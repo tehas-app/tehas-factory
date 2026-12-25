@@ -2,6 +2,13 @@
 //! `TEHAS_NEUTRAL_PROOF` and the laws that keep the committed proof
 //! honest. The writer answers through the served neutral host and writes
 //! the digest of the bytes that ran; the laws bind it to today's bytes.
+//! The writer is an ignored test, so no other run calls it passed. Its
+//! command, from the root of the checkout, writes .tehas/riphub-neutral.proof:
+//!
+//! ```text
+//! TEHAS_NEUTRAL_PROOF=1 cargo nextest run --locked --manifest-path console/Cargo.toml \
+//!   -p tehas-adapter --test neutral_proof_laws --run-ignored only the_proof_writer
+//! ```
 
 pub mod common;
 
@@ -44,15 +51,17 @@ fn today() -> String {
 
 /// The writer of the fixture proof of measure 4a. The digest is the
 /// digest of the bytes that ran, never typed by hand: a change of the
-/// WIT under `api/adapter` or of the test generator before the tag day
-/// falls the digest law and asks for a new gated run, and the tag tool
-/// refuses a proof whose day is not before the tag day.
+/// WIT under `api/adapter` or of the test generator falls the digest law
+/// and asks for a new gated run. The tag tool compares the tag's day with
+/// nothing: from a beta on it refuses a proof dated later than today, and
+/// of an alpha it asks nothing.
 #[test]
+#[ignore = "writes the committed proof: needs TEHAS_NEUTRAL_PROOF"]
 fn the_proof_writer_writes_the_digest_of_the_bytes_that_ran() {
-    if std::env::var_os("TEHAS_NEUTRAL_PROOF").is_none() {
-        tehas_core::outln!("skipped: the writer runs only under TEHAS_NEUTRAL_PROOF");
-        return;
-    }
+    assert!(
+        std::env::var_os("TEHAS_NEUTRAL_PROOF").is_some(),
+        "the writer runs only under TEHAS_NEUTRAL_PROOF"
+    );
     let bytes = plain();
     let sock = temp();
     fs::write(sock.join("plain.wasm"), &bytes).expect("the bytes go");
@@ -220,7 +229,7 @@ fn the_shipped_host_under_the_source_holds_no_foreign_word() {
             for word in &banned {
                 for (at, _) in low.match_indices(word.as_str()) {
                     let said = line.get(at..at + word.len()).unwrap_or("");
-                    if !(on_table && no + 1 == 1075 && said == kind) {
+                    if !(on_table && no + 1 == 1180 && said == kind) {
                         panic!("carries a foreign word at {}:{}", file.display(), no + 1);
                     }
                 }

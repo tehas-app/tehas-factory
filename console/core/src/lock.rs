@@ -101,6 +101,20 @@ pub fn try_lock(path: &Path) -> Result<Option<Held>, String> {
     Ok(None)
 }
 
+/// The time now in the lock file at `path`, for [`since`] to read. Written by
+/// the holder alone. A file that does not take it costs a line its time.
+pub fn stamp(path: &Path) {
+    let _ = fs::write(path, crate::time::iso(crate::time::now()));
+}
+
+/// Since when the holder of `path` has its lock, as [`stamp`] wrote it. None
+/// where no time can be read there.
+pub fn since(path: &Path) -> Option<String> {
+    let said = fs::read_to_string(path).ok()?;
+    let said = said.trim();
+    crate::time::from_iso(said).map(|_| said.to_string())
+}
+
 /// The names of the `*.lock` files in `dir` that are held, in the order of a
 /// glob. One that cannot be read counts as held: nothing may guess that nobody
 /// holds it.
@@ -255,6 +269,20 @@ mod tests {
             b"123 7",
             "giving the lock back emptied the file"
         );
+    }
+
+    #[test]
+    fn a_holders_time_is_read_and_anything_else_is_none() {
+        let d = TestDir::new("since");
+        let p = d.join("plan-7.json.lock");
+        assert_eq!(since(&p), None, "no file");
+        for other in ["", "123 7", "yesterday\n"] {
+            fs::write(&p, other).unwrap();
+            assert_eq!(since(&p), None, "{other:?}");
+        }
+        stamp(&p);
+        let said = since(&p).expect("a time");
+        assert_eq!(fs::read_to_string(&p).unwrap(), said);
     }
 
     #[test]

@@ -45,6 +45,10 @@ pub(super) mod laws {
     const ISSUE_EDITED: &str = r#"{"number":7,"id":107,"node_id":"I_107","title":"law title","body":"law body","state":"open","html_url":"https://github.com/tehas-app/tehas-factory/issues/7","user":{"login":"tehas-person","id":77,"type":"User"},"labels":[],"assignees":[],"comments":0,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-02T00:00:00Z"}"#;
     const FILE: &[u8] = b"2.0.0\n";
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    /// The refusal of an industry's gateway that does not know the query. A
+    /// law that scripts it stands behind such a gateway.
+    pub(in super::super) const NOT_TAKEN: &str =
+        "the body is not one released query of the entry on the factory's own project\n";
     struct Code {
         answers: BTreeMap<String, (u16, String)>,
         headers: &'static [(&'static str, &'static str)],
@@ -70,8 +74,10 @@ pub(super) mod laws {
             });
             let answer =
                 got.unwrap_or_else(|| panic!("the law was asked an unscripted request: {key}"));
+            let word = [("tehas-upstream-error", "board")];
             let headers = [("content-type", "application/json")]
                 .iter()
+                .chain(word.iter().filter(|_| answer.1 == NOT_TAKEN))
                 .chain(self.headers)
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect();
@@ -83,7 +89,7 @@ pub(super) mod laws {
             })
         }
         fn upstream(&self) -> bool {
-            false
+            self.answers.values().any(|a| a.1 == NOT_TAKEN)
         }
     }
     /// One call: the staged component under `reach`, the desk lending both a
@@ -165,7 +171,12 @@ pub(super) mod laws {
             Some((7, Token::new(fac, until))),
             None,
             None,
-            Stamp::default(),
+            Stamp {
+                request: Some([9; 16]),
+                scope: Some(p::Scope::Full),
+                port: None,
+                resolved: vec![("up.example".into(), vec![[192, 0, 2, 1].into()])],
+            },
             lend.then(|| Token::new(per, until)),
         );
         let table = rt.table.clone();
@@ -502,7 +513,7 @@ pub(super) mod laws {
         }
     }
     fn whole_law(name: &str) -> Option<Arc<Table>> {
-        let dir = staged()?;
+        let dir = staged();
         let (n, answers, ask) = WHOLE.iter().find(|w| w.0 == name).expect("a law");
         let want: Vec<&str> = answers.iter().map(|(s, _, _)| *s).collect();
         let out = run(&dir, answers, tree_reach(), true, ask);
@@ -526,34 +537,41 @@ pub(super) mod laws {
         out.2
     }
     fn refused_law(word: &str, answers: &[A], reach: p::Reach, ask: impl FnOnce(&Adapter<Data>)) {
-        let Some(dir) = staged() else { return };
+        let dir = staged();
         refused_whole(word, &run(&dir, answers, reach, true, ask), word);
     }
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_code_host_facts_go_whole_under_the_person() {
         whole_law("code-host.facts");
     }
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_filed_ticket_goes_whole_under_the_person() {
         whole_law("ticket-writes.file");
     }
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_ticket_edit_goes_whole_under_the_person() {
         whole_law("ticket-writes.edit");
     }
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_applied_step_goes_whole_under_the_person() {
         whole_law("ticket-writes.apply");
     }
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_added_part_goes_whole_under_the_person() {
         whole_law("ticket-writes.add_part");
     }
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_set_target_goes_whole_under_the_person() {
         whole_law("ticket-writes.set_target");
     }
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_edited_target_goes_whole_under_the_person() {
         whole_law("ticket-writes.edit_target");
     }
@@ -566,12 +584,8 @@ pub(super) mod laws {
     /// test together at the table check, where one refused row would
     /// have held the method out of the call.
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_proposal_keeps_all_nine_of_its_rest_rows() {
-        // Without a staged entry the law steps aside, as its neighbours
-        // do; with one, a table that will not load still falls below.
-        if staged().is_none() {
-            return;
-        }
         let table = whole_law("code-host-writes.propose").expect("the table loaded");
         let read = format!("GET {}", tree_reach().roots[0].path);
         let rows: Vec<String> = table
@@ -594,10 +608,12 @@ pub(super) mod laws {
     }
     /// Nobody calls the merge yet; the law asks the handle directly.
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_merge_goes_whole_though_no_caller_stands_yet() {
         whole_law("code-host-writes.merge");
     }
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_board_item_is_refused_whole_where_its_documents_fall() {
         refused_law("board.work_item", &[], tree_reach(), |a| {
             let mut h = p::Site::board(a, &by(), c()).expect("the board opens");
@@ -606,6 +622,7 @@ pub(super) mod laws {
         });
     }
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_what_is_is_refused_whole_on_its_one_stored_row() {
         refused_law("tickets.what_is", &[], tree_reach(), |a| {
             let mut h = p::Site::tickets(a, &by(), c()).expect("the tickets open");
@@ -615,6 +632,7 @@ pub(super) mod laws {
     /// The entry's row of the account names the method and stands under no
     /// root of the reach: it lies with no instance, the method goes refused.
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_filed_by_is_refused_whole_where_the_account_row_falls() {
         refused_law("tickets.filed_by", &[], tree_reach(), |a| {
             let mut h = p::Site::tickets(a, &by(), c()).expect("the tickets open");
@@ -624,6 +642,7 @@ pub(super) mod laws {
     }
     /// The reach's search word hitting a planted row of the method falls it.
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_search_word_refuses_the_step_whole_too() {
         let mut reach = tree_reach();
         let mut row = stored_row();
@@ -648,8 +667,9 @@ pub(super) mod laws {
     /// asks the document under its own credential, as the law beside it
     /// proves.
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_person_me_leaves_the_document_and_goes_on_the_row() {
-        let Some(dir) = staged() else { return };
+        let dir = staged();
         let out = run(
             &dir,
             &[("GET /user", "200", PERSON_BODY)],
@@ -687,8 +707,9 @@ pub(super) mod laws {
     }
     /// Beside it, untouched: the factory handle still asks the Viewer.
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_factory_me_still_asks_the_viewer_over_the_document() {
-        let Some(dir) = staged() else { return };
+        let dir = staged();
         let viewer = r#"{"data":{"viewer":{"id":"MDQ6VXNlcjE=","login":"tehas-factory"}}}"#;
         let out = run(
             &dir,
@@ -714,8 +735,9 @@ pub(super) mod laws {
     /// Planted beside each whole method: one stored row of the document
     /// naming the method falls, and the method goes refused with nothing sent.
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn a_planted_stored_row_refuses_the_method_whole() {
-        let Some(dir) = staged() else { return };
+        let dir = staged();
         for (name, _, ask) in WHOLE {
             let mut reach = tree_reach();
             let mut row = stored_row();
@@ -731,8 +753,9 @@ pub(super) mod laws {
     /// stands for its own credential call alone and enters no person's
     /// call. Turning the pair of rows in the entry changes nothing.
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_two_user_rows_keep_their_own_call_in_both_orders() {
-        let Some(dir) = staged() else { return };
+        let dir = staged();
         for reverse in [false, true] {
             let mut reach = tree_reach();
             let pair: Vec<usize> = reach
@@ -808,6 +831,7 @@ pub(super) mod laws {
     /// class lies under a root and names the method, yet reads an account
     /// word from the wire: not the instance's own, the method goes refused.
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn a_planted_row_from_the_wire_refuses_the_method_whole() {
         for word in ["username", "repoLogin", "nameWithOwner"] {
             let mut reach = tree_reach();
@@ -827,6 +851,7 @@ pub(super) mod laws {
     /// one planted beside the account row of the entry itself, refuses
     /// the method whole, until a real row needs them.
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn a_person_row_with_vars_or_keys_refuses_the_method_whole() {
         for hole in ["vars", "keys"] {
             let mut reach = tree_reach();
@@ -858,8 +883,9 @@ pub(super) mod laws {
     /// `Data` opens only over the staged table, so the staged gate
     /// stands: the law proves the plan, not a send.
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_person_me_goes_whole_on_its_person_row_alone() {
-        let Some(dir) = staged() else { return };
+        let dir = staged();
         let reach = tree_reach();
         let rt = Runtime::open_held(
             &dir.join("adapter.wasm"),

@@ -38,7 +38,7 @@ fn refuse_unmark(f: tehas_ports::fake::FakeSite) -> Faulty<tehas_ports::fake::Fa
 fn a_label_change_that_github_refuses_once_is_made_again() {
     let (_, applied, sent) = through("st-label-once", handed_off, |f| refuse_unmark(f).times(1));
     assert_eq!(count_lines(&sent, "unmark State(Running)"), 2);
-    has(&applied, "unmark State(Running)\nmark State(AwaitingMerge)");
+    has(&applied, "mark State(AwaitingMerge)\nunmark State(Running)");
     lacks(&applied, "could not be changed");
     has(&applied, "Pull request waiting for a human");
 }
@@ -51,7 +51,8 @@ fn after_three_refusals_it_gives_up_says_so_in_the_log_and_still_reports() {
         &w.report_log(),
         "WARN: label change on #7 failed: off State(Running), on State(AwaitingMerge)",
     );
-    lacks(&sent, "mark State(AwaitingMerge)");
+    // The mark that says what waits is on: the poll takes the other off.
+    has(&applied, "mark State(AwaitingMerge)");
     has(&applied, "Pull request waiting for a human");
 }
 
@@ -410,7 +411,7 @@ fn a_stop_while_github_does_not_answer_is_reported_with_one_bounded_try_a_call_a
     }
     let writes = [mark, TOLD].into_iter().filter(|op| reached(*op)).count();
     assert_eq!(
-        said("WARN: a write on #7 may have been posted"),
+        said("WARN: a write on #7 may have been made"),
         writes,
         "{ops:?}\n{}",
         r.out
@@ -563,7 +564,7 @@ fn a_comment_github_answered_with_a_5xx_that_no_read_settles_is_not_posted_again
     assert!(ended_at(&w));
     assert_eq!(count_lines(&s.sent(), NOTE), 1);
     assert_eq!(journal_open(&w), json!([["comment-post", "unknown"]]));
-    has(&r.out, "may have been posted");
+    has(&r.out, "may have been made");
 }
 
 #[test]
@@ -571,10 +572,12 @@ fn a_list_of_pull_requests_that_github_refuses_once_is_asked_for_again() {
     let (_w, s, _) = ended_on("st-list-once", HANDOFF, |f| {
         f.on(CHANGES, Fault::Unreachable).times(1)
     });
-    assert_eq!(s.count(CHANGES), 2);
+    // The list that was refused, the list again, and the cycle's own pull
+    // request by its number: each once, and nothing is asked a time more.
+    assert_eq!(s.count(CHANGES), 3);
     has(
         &s.wrote(),
-        "unmark State(Running)\nmark State(AwaitingMerge)",
+        "mark State(AwaitingMerge)\nunmark State(Running)",
     );
 }
 

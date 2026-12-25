@@ -103,10 +103,7 @@ fn a_parked_end_of_an_issue_past_the_history_read_is_handed_to_a_person() {
     let s = w.serve(past_the_read(600));
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(
-        &r.out,
-        "the label history of #8 is past what the board's read holds",
-    );
+    has(&r.out, "the board could not read #8 whole");
     has(&r.out, "park #8: it is marked");
     lacks(&r.out, "skip #8");
     // Its marks as the site's list gives them: a read with its history would
@@ -232,7 +229,7 @@ fn a_question_the_site_took_without_an_answer_is_found_not_asked_again() {
     parked_end(&w);
     let s = site_that_took_it_unanswered(&w);
     let r = w.poll();
-    has(&r.out, "may have been posted");
+    has(&r.out, "may have been made");
     assert_eq!(s.marks_of(8), [RUNNING, ATTENTION], "{}", r.out);
     for _ in 0..2 {
         let r = w.poll();
@@ -260,4 +257,102 @@ fn a_question_the_site_took_is_not_asked_again_after_a_poll_that_could_not_read_
     assert_eq!(s.notes_on(8).len(), 1, "{}", r.out);
     assert_eq!(s.marks_of(8), [ATTENTION, QUESTION], "{}", r.out);
     assert_ne!(w.park_q(8), "none");
+}
+
+/// #8's cycle on record as ended with its pull request waiting for a merge.
+fn waiting_end(w: &World) {
+    let how = ["--status", "handoff", "--step", "review", "--rc", "10"];
+    let cap = ["--cap", "awaiting-human-merge"];
+    w.t_ended(8, "alice", "approved", &[&how[..], &cap].concat());
+}
+
+const AWAITING: Mark = Mark::State(State::AwaitingMerge);
+
+/// A finished cycle whose take-off of the running mark waited for a lost
+/// claim, or whose new mark did not go on, or whose lost claim landed after
+/// its end: the poll puts the marks right and parks nothing.
+#[test]
+fn a_pull_request_that_waits_for_its_merge_is_never_parked_for_its_marks() {
+    let now = tehas_core::time::now();
+    for (name, there, since) in [
+        ("both", true, now - 600),
+        ("only-running", false, now - 600),
+        ("landed-late", true, now + 5),
+    ] {
+        let w = World::new(&format!("ended-merge-{name}"));
+        waiting_end(&w);
+        let s = w.serve(default_world().ticket(8, |t| {
+            let t = t.title("Eight").text("Words.").mark(RUNNING);
+            let t = if there { t.mark(AWAITING) } else { t };
+            let at = Some(At::new(since));
+            t.event(Happened::Marked(RUNNING), Some("tehas-bot"), at)
+        }));
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{name}: {}", r.out);
+        assert_eq!(s.marks_of(8), [AWAITING], "{name}: {}", r.out);
+        assert_eq!(s.notes_on(8), Vec::<String>::new(), "{name}");
+        lacks(&r.out, "park #8");
+    }
+}
+
+/// From the lost claim to the poll after the settle time: the open rows hold
+/// the take-off, which is said and parks nothing, and the poll that settles
+/// them takes the mark off.
+#[test]
+fn a_lost_claim_ends_as_a_pull_request_that_waits_for_its_merge() {
+    // The claim was sent twice, so that it is there settles neither row
+    // before the settle time.
+    for (name, ago, marks) in [
+        ("early", 30, vec![RUNNING, AWAITING]),
+        ("late", 1400, vec![AWAITING]),
+    ] {
+        let w = World::new(&format!("ended-claim-{name}"));
+        waiting_end(&w);
+        let since = At::new(tehas_core::time::now() - 600);
+        let s = w.serve(default_world().ticket(8, |t| {
+            let t = t.title("Eight").text("Words.").mark(RUNNING).mark(AWAITING);
+            t.event(Happened::Marked(RUNNING), Some("tehas-bot"), Some(since))
+        }));
+        let on = tehas_ports::Write::Mark {
+            ticket: s.world.key(8),
+            mark: RUNNING,
+        };
+        let write = serde_json::to_string(&on).unwrap();
+        let args = json!({ "repo": s.world.project().as_str() }).to_string();
+        for at in [ago, ago - 10].map(|ago| tehas_core::time::now() - ago) {
+            let must = |args: &[&str]| {
+                let r = w.store_at(at, args);
+                assert_eq!(r.rc, 0, "{args:?}: {}", r.out);
+                r.out
+            };
+            must(&["poll-begin"]);
+            let poll = at.to_string();
+            let made = must(&[
+                "journal-record",
+                "--poll",
+                &poll,
+                "--write",
+                &write,
+                "--args",
+                &args,
+                "--before",
+                &poll,
+            ]);
+            let made: serde_json::Value = serde_json::from_str(&made).unwrap();
+            let id = made["action"].to_string();
+            must(&["journal-attempt", "--action", &id]);
+            must(&["journal-settle", "--action", &id, "--result", "unknown"]);
+        }
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{name}: {}", r.out);
+        lacks(&r.out, "park #8");
+        assert_eq!(s.marks_of(8), marks, "{name}: {}", r.out);
+        assert_eq!(s.notes_on(8), Vec::<String>::new(), "{name}");
+        if name == "early" {
+            has(&r.out, "may still land until");
+            let r = w.poll();
+            lacks(&r.out, "may still land until");
+            lacks(&r.out, "park #8");
+        }
+    }
 }

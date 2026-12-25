@@ -97,3 +97,29 @@ fn a_turn_that_ends_while_its_issue_is_open_posts_as_before() {
     );
     lacks(&r.out, "dropped: the issue is closed");
 }
+
+/// A person who closes an issue may write a comment first. Read closed, the
+/// issue runs no turn on it: its session ends.
+#[test]
+fn a_comment_on_a_closed_issue_whose_question_waited_runs_no_turn() {
+    let question = plan_body(" ", " ", " ", 1, "");
+    for closed in [true, false] {
+        let site = issue7(closed, |t| {
+            t.mark(Mark::State(State::Question))
+                .note(4001, "tehas-bot", At::new(1), &question)
+                .note(4002, "alice", At::new(2), "Withdrawn by alice: not needed.")
+        });
+        let (w, served) = served_world(&site, "closed-issue", 1);
+        common::bot_by_login(&w);
+        w.t_plan(
+            7,
+            json!({"turns": 1, "options": ["Adopt all", "Change some"], "comment": 4001}),
+        );
+        w.clear_calls();
+        let r = w.poll();
+        drop(served);
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert_eq!(w.plan_calls().is_empty(), closed, "{}", r.out);
+        assert_eq!(w.rec_open() == "none", closed, "{}", r.out);
+    }
+}

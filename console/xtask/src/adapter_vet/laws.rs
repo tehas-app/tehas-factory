@@ -2,8 +2,8 @@
 //! the host's own table load, the exact row no route uses, and the
 //! corpus laws over every document (tehas-app/tehas-factory#5177). The
 //! reach keeps its laws through [`tehas_ports::Reach::check`]; the table
-//! and its documents through the same reader the host reads through,
-//! [`tehas_core::plugin::dist::read_adapter`], so vetting and the host
+//! and its documents through the host's own load,
+//! [`tehas_adapter::host::refuses_table`], so vetting and the host
 //! never hold two rules for one file. The words of the corpus laws come
 //! from the entry's own `reach.answers`, never from a table the factory
 //! keeps beside them.
@@ -22,11 +22,15 @@ pub fn check(derived: &Derived) -> Vec<String> {
         Ok(a) => a,
         Err(why) => return vec![format!("the table is refused: {why}")],
     };
+    let host = || {
+        let (routes, operations) = (&derived.routes, derived.operations.as_deref());
+        let why = tehas_adapter::host::refuses_table(routes, operations, &derived.entry);
+        why.map(|why| format!("the host refuses the table: {why}"))
+    };
     let Some(reach) = reach else {
-        // No reach: the host loads no table and sends nothing. The
-        // package still has to read as the host reads it, with nothing
-        // fitted inside, and that is all the load above asked.
-        return Vec::new();
+        // No reach: there is no law of one to ask, and the host's own word
+        // stands alone.
+        return host().into_iter().collect();
     };
     if let Err(why) = reach.check() {
         // Say it once, from the reach: the load above would refuse the
@@ -37,10 +41,53 @@ pub fn check(derived: &Derived) -> Vec<String> {
     if let Some(why) = unused_rows(reach, &adapter) {
         out.push(why);
     }
+    out.extend(chosen_names_a_label(reach, &adapter));
     if let Some(answers) = &reach.answers {
         out.extend(corpus(derived, reach, answers, &adapter));
     }
+    out.extend(host());
     out
+}
+
+/// One line for each list a question sends whose longest value the table
+/// does not say: it names no fixed words for it, so the size of the
+/// question counted the list as null and a long one may still go past the
+/// host's cap. No refusal: the reader of the entry is told.
+pub fn unmeasured(derived: &Derived) -> Vec<String> {
+    let reach = derived.entry.reach.as_ref();
+    let read = dist::read_adapter(&derived.routes, derived.operations.as_deref(), reach);
+    let Ok(adapter) = read else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for r in &adapter.routes().routes {
+        for v in &r.variables {
+            if r.kind == dist::routes::RouteKind::Graphql
+                && v.ty.starts_with("list(")
+                && v.words.is_empty()
+            {
+                out.push(format!(
+                    "not measured: {}: the list {} has no longest value and counted as null",
+                    super::escaped(&r.operation),
+                    super::escaped(&v.name)
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// One line for each set of answer words the running host holds otherwise
+/// than the entry, whose words the laws of the documents read by. No
+/// refusal: the two may differ in a word no document asks, and the reader
+/// of the entry is told which.
+pub fn answers_otherwise(derived: &Derived) -> Vec<String> {
+    let reach = derived.entry.reach.as_ref();
+    let Some(answers) = reach.and_then(|r| r.answers.as_ref()) else {
+        return Vec::new();
+    };
+    let lines = tehas_adapter::host::answers_otherwise(answers);
+    lines.iter().map(|l| super::escaped(l)).collect()
 }
 
 /// An exact row no route of the table uses: a reach that lies idle is
@@ -125,6 +172,72 @@ fn unused_rows(reach: &Reach, adapter: &dist::Adapter) -> Option<String> {
         }
     }
     None
+}
+
+/// Each chosen row that carries no figure and ends in a variable is a
+/// label row, and the reach takes a name with a slash in that one
+/// segment. So a fixed word of the row's own stands just before it, past
+/// every root the row lies under; and the row itself says no kind, so the
+/// table says it: a route of the row's method at its place, on an origin
+/// of such a root, and every route there, of any method, with that
+/// variable typed `label` (tehas-app/tehas-factory#5752).
+fn chosen_names_a_label(reach: &Reach, adapter: &dist::Adapter) -> Vec<String> {
+    let mut out = Vec::new();
+    for row in &reach.chosen {
+        let of_row = segments(&row.path);
+        if row.carried.is_some() || !of_row.last().is_some_and(|s| is_variable(s)) {
+            continue;
+        }
+        let roots: Vec<_> = reach
+            .roots
+            .iter()
+            .filter(|root| {
+                let of_root = segments(&root.path);
+                of_row.len() > of_root.len()
+                    && of_one_place(&root.path, &of_row[..of_root.len()].join("/"))
+            })
+            .collect();
+        let before = of_row.len() - 2;
+        let fixed = !of_row[before].is_empty()
+            && !is_variable(of_row[before])
+            && roots.iter().all(|r| segments(&r.path).len() <= before);
+        if !fixed {
+            out.push(format!(
+                "{} {} is chosen and carries no figure, so its last segment may carry a slash: a fixed word stands just before it, past the root, or the row must carry the figure",
+                row.method, row.path
+            ));
+            continue;
+        }
+        let at_place: Vec<_> = adapter
+            .routes()
+            .routes
+            .iter()
+            .filter(|r| {
+                (roots.is_empty() || roots.iter().any(|root| root.origin == r.origin))
+                    && r.path
+                        .as_deref()
+                        .is_some_and(|path| of_one_place(&row.path, path))
+            })
+            .collect();
+        let of_its_method = at_place
+            .iter()
+            .any(|r| super::diff::method_word(r.method).is_some_and(|m| m == row.method));
+        let all_labels = at_place.iter().all(|r| {
+            let path = r.path.as_deref().unwrap_or_default();
+            segments(path).last().is_some_and(|name| {
+                r.variables
+                    .iter()
+                    .any(|v| format!("{{{}}}", v.name) == *name && v.ty == "label")
+            })
+        });
+        if !of_its_method || !all_labels {
+            out.push(format!(
+                "{} {} is chosen and carries no figure, so its last segment may carry a slash: type it `label` in every route of the table at that place, the row's own among them, or let the row carry the figure",
+                row.method, row.path
+            ));
+        }
+    }
+    out
 }
 
 /// Whether `route_path` runs at the place of `row_path`: the same

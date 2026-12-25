@@ -171,16 +171,19 @@ owner's (T4). Where each sits against the ports is in
   the host;
 - the cycle's forge supervisor (`console/forge-supervise`, started by
   `console/cycle/src/forge.rs`), between the container and the host on
-  forge.sock, on the same one state of the relay's rules;
+  forge.sock, on the same one state of the relay's rules. A merge of any
+  session's goes through the journal behind its trait `Merges`, which
+  `console/cycle/src/merges.rs` fills on the host's store;
 - a planning turn's and a dev session's forge supervisor, started by
   `console/src/forge.rs` from the cycle's pieces, held to the session's
   scope and the project pin, and to no rule of the relay's; that of a
   session on a person's token is held to the methods a person's token serves
-  (`PERSON_METHODS`), and writes nothing on a read-only instance.
+  (`PERSON_METHODS`) and the two that send nothing and are lent nothing
+  (`Row::sends`), and writes nothing on a read-only instance.
 
 tehas-forge (`console/forge`) is the container's client of forge.sock. It
-guards nothing: what it checks, a container could skip. No image and no host
-has it yet.
+guards nothing: what it checks, a container could skip. The release and
+the image have it, and a container's `gh` is the plugin's.
 
 ## Crate graph
 
@@ -210,10 +213,10 @@ of a manifest changes the table in the same commit.
 | tehas-mcp | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-ops | store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch |
 | tehas-plugin | tehas-core, tehas-ops, tehas-ports | tehas-adapter-api |
-| tehas-xtask | tehas-adapter-api, tehas-core, tehas-ops, tehas-ports | tehas-core |
 | console | attach, store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-forge-supervise, tehas-ops, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch, tehas-forge, tehas-mcp, tehas-ops, tehas-ports |
 | tehas-adapter | tehas-adapter-api, tehas-core, tehas-ports | attach, tehas-adapter-api, tehas-forge-supervise |
 | tehas-plugin-gate | tehas-adapter-api, tehas-core, tehas-ops, tehas-plugin, tehas-ports | tehas-adapter-api, tehas-core |
+| tehas-xtask | tehas-adapter, tehas-adapter-api, tehas-core, tehas-ops, tehas-ports | tehas-core |
 
 The same test checks the direction (R8). Each crate has a layer, inner
 to outer as the rows are grouped above, and a normal edge points to an
@@ -222,6 +225,14 @@ tehas-plugin-manifest, takes outside
 crates only from serde, serde_json, regex and sha2; the `ports-deps`
 check holds tehas-ports to serde alone. Only a program, a crate with a bin target, depends on
 A dev edge is held to the table, not to the layers.
+tehas-xtask, the repository's own tools, is the outermost layer: nothing
+that ships depends on it. It depends on tehas-adapter so that
+`adapter-vet` refuses exactly the route tables the host refuses, by the
+host's own load and not by a second copy of its rules.
+The price is in the build of the tools alone: 35 outside crates more, all
+in the lock file before, one of which (aws-lc-sys) builds C code. A build of
+tehas-xtask from nothing went from 84 to 93 seconds. It needed a C compiler
+before too, for the bundled SQLite.
 
 core is not pure yet: it mixes the rules with effects (`sandbox.rs`,
 `access.rs`, `call.rs`, `retry.rs`) and uses libc. T6 splits it, and
@@ -307,8 +318,8 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | Actor of the stop handle | a written departure, no check counts it | `console/ops/src/stop.rs`, the handle `stop::main` is given | T4.10 (#2987) made `tehas stop` read and take off the running mark through the tickets port. The handle is no gh on `PATH` any more, as tehas puts no gh there: `stop_tickets` (`console/src/commands.rs` line 523) makes it through `wiring::tickets` (`console/src/main.rs` line 651), the ticket writes of the operator's site, asked as the factory's own account (`Actor::Ours`). Where no site stands there is no handle, and stop says why and exits 78. On a read-only instance the site's writes are held, as every write handle's are. R2 would have it take `Actor::Operator` (`console/ports/src/account.rs` line 110) from the site's actors; it takes the factory's account in its place, and this is a written departure from that; it ends when stop asks as the operator (#3652, milestone 2.1) |
 | std4 §7, decisions with weight in proved Rust (a should rule) | a written departure, no check counts it | `console/core/src/credit.rs`, `console/core/src/accounts.rs`, `console/plugin-api/src/grant.rs`, and the rest of the decisions not surveyed yet | where the decisions live holds: the pages decide nothing of weight, their models shape what a page shows, and the permissions, transitions and limits are decided in Rust. The proofs do not: Kani proofs stand in five modules only (`console/core/src/grant.rs`, `slice.rs` and `retry.rs`, `console/attach/src/unpack.rs` and `zip.rs`). Proved first: the credit of an approval (`credit.rs`, `judge`), the accounts that may authorise work (`accounts.rs`, `vouch`) and what a plugin's run may reach (`plugin-api/src/grant.rs`); then the store's transitions and the limits, each proved or written down with its reason. Met by #4359 (milestone 2.2) |
 | Value forms of the upstream settings, written three times | a written departure, no check counts it | `console/core/src/settings/rules.rs` (the `upstream`, `spki-pins` and `path` rules), `bootstrap.sh` (its plugin part) and `host/release/install` | the four settings of an upstream (`TEHAS_ADAPTER_UPSTREAM`, `_SPKI`, `_CERT`, `_CERT_KEY`) are held to their forms by the Rust settings rules when tehas loads, and again by `bootstrap.sh` and the release installer, which take the same values as options. The two scripts run as root before tehas is built or downloaded on the host, so they cannot ask the Rust rules, and a value they let through would be written into the adapter host's unit and then stop every load with 78. So the forms are written once in each, with the same reasons. install.sh compares the unit's four lines with the instance's settings as text and holds no forms. A shared table of good and bad values run against all three would hold them equal (2.1.1) |
-| C10, the `gh` face of tehas-forge | a written departure, no check counts it | `console/forge/src/gh.rs`, `console/forge/src/exit.rs` | run as `gh`, tehas-forge is to stand in for gh 2.107.0 on the lines of `api/forge/subset.toml`, so that pi-rukas v1.0.0 runs unchanged: statuses 0, 1, 4 and 8 as gh's, and no help or usage of C10's form. Today it serves `--version` alone and refuses every other line with 64. Three things are not gh's: 64 for a line it does not serve, where gh says 1 for a flag it does not know and 0 for its help; a `--version` of one line, where gh prints two; and 0 for a write that a read-only host did not make, with one line on standard error that says so. The program's own face keeps C10, with 2 for wrong usage where tehas's older commands have 64. It ends when pi-rukas asks the program's own face (tehas-app/tehas-factory#5666) |
-| R1, a second module with the words of `gh` | allowed by name in github-rest, gh-argv and tests-stub-gh | `console/forge/src/gh.rs`, `console/forge/src/gh/`, `console/forge/tests/` | the lines, flags and field names of the face above are written in one owner module beside the adapter's; today that is the name, the version and one error of an old gh. What it is to ask names ports and methods only, and nothing runs gh. Allowed for tehas-app/tehas-factory#5666; it ends with the face, when pi-rukas asks the program's own face |
+| C10, the `gh` face of tehas-forge | a written departure, no check counts it | `console/forge/src/gh.rs`, `console/forge/src/gh/`, `console/forge/src/exit.rs` | run as `gh`, tehas-forge is to stand in for gh 2.107.0 on the lines of `api/forge/subset.toml`, so that pi-rukas v1.0.0 runs unchanged: statuses 0, 1, 4 and 8 as gh's, and no help or usage of C10's form. Today it serves `--version`, the reads of issues, of pull requests, their checks and runs, of labels' names and of the project, the writes of issues, labels and pull requests and two fixed questions for one's own comments, ends `pr ready` and a pull request's label changes with 10, as nothing serves them yet, and refuses every other line with 64. Six things are not gh's: 64 for a line it does not serve, where gh says 1 for a flag it does not know and 0 for its help; a `--version` of one line, where gh prints two; 10 for a line that is not served here, by the program or by the host's adapter, with nothing changed; 5 for a list of labels that lacks some, which it counts on standard error; a field or line that the ports do not answer, which is left out and named in `tehas-forge help gh`; and 0 for a write that a read-only host did not make, with one line on standard error that says so. The program's own face keeps C10, with 2 for wrong usage where tehas's older commands have 64. It ends when pi-rukas asks the program's own face (tehas-app/tehas-factory#5666) |
+| R1, a second module with the words of `gh` | allowed by name in github-rest, gh-argv and tests-stub-gh | `console/forge/src/gh.rs`, `console/forge/src/gh/`, `console/forge/tests/` | the lines, flags and field names of the face above are written in one owner module beside the adapter's; today that is the lines that read issues, pull requests, runs, labels' names and the project, the lines that write issues, labels and pull requests, two questions of the code host's query language that are matched to the letter and never sent, the ids of the rows still to be served, the version and one error of an old gh. What it asks names ports and methods only, and nothing runs gh. Allowed for tehas-app/tehas-factory#5666; it ends with the face, when pi-rukas asks the program's own face |
 
 ### The bash that stays (T8)
 
@@ -331,7 +342,7 @@ What is still bash, and why it stays bash in 2.0:
 | `lib/config.sh`, `lib/paths.sh`, `host/env.sh` | loading the instance's settings and the tool PATH into a login shell and a unit | a shell's environment is set by sourcing; the settings' names and rules are core's, which `lib/config.sh` asks through the console |
 | `lib/adapter-app.sh` | a login shell's git acting as the adapter's app | the environment of the shell, git's credential helper given as environment config; the token is made in Rust |
 | `bin/`, `libexec/` | finding the console and running it | 24 and 55 lines that exec the console; `libexec/setup` builds one where a new host has none |
-| `host/sandbox/build.sh`, `host/sandbox/kit-install` | the image build, and the plugin's kit put into it | they run before the image stands, and the kit is checked inside the build |
+| `host/sandbox/build.sh`, `host/sandbox/kit-install`, `host/sandbox/forge-install`, `host/sandbox/forge-switch` | the image build, the plugin's kit and tehas-forge put into it, and the choice between their two `gh` | they run before the image stands, and the kit is checked inside the build |
 | `scripts/` | the gate and the release | they run in a checkout and in CI, before anything is built |
 
 The lines of `bin/`, `lib/` and `libexec/` have their own ceiling,

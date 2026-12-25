@@ -907,9 +907,9 @@ if [ "$mode" = S ]; then
 fi
 STUB
 chmod 755 "$T/bin/minisign"
-run_sign() { # the sign step over $dist, as the runner runs it
+run_sign() { # the sign step over $dist, as the runner runs it, with the sums the pack gave
   rm -f "$T/minisign-calls"
-  t_run "cd '$T_ROOT' && TAG='$new_tag' DIST='$dist' RUNNER_TEMP='$T/rt' \
+  t_run "cd '$T_ROOT' && TAG='$new_tag' DIST='$dist' RUNNER_TEMP='$T/rt' SUM_TEHAS='$(cut -d' ' -f1 "$dist/$old_gz.sha256")' SUM_TEHAS_FACTORY='$(cut -d' ' -f1 "$dist/$new_gz.sha256")' \
     MINISIGN_SECRET_KEY='a key' MINISIGN_CALLS='$T/minisign-calls' \
     bash -eo pipefail '$sign_step'"
 }
@@ -943,7 +943,7 @@ rm -f "$dist/stray" "$dist"/*.minisig
 t_case "two packages with another mode are not signed"
 # The pack's own comparison keeps the two files alike; the workflow trusts
 # no one: a package whose bytes are no longer the ones the pack hashed
-# fails its .sha256 and never reaches the key.
+# fails its sum and never reaches the key.
 t_pack_reset
 t_pack_tag "$new_tag"
 t_eq "$t_rc" 0

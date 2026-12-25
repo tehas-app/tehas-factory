@@ -278,15 +278,24 @@ fn every_pinned_document_gives_a_foreign_node_as_its_stub_alone() {
     every_foreign_node_is_cut_to_its_stub(super::replay_tests::OPERATIONS);
 }
 
-/// The law over the documents beside the staged component. With no
-/// staged release standing the law says SKIPPED by its name.
+/// The law over a question of several tickets by their numbers, each with
+/// its repository: no document this checkout pins asks one.
 #[test]
+fn a_question_of_several_tickets_gives_a_moved_one_as_its_stub_alone() {
+    let ticket = "issue(number: 1) { number repository { databaseId nameWithOwner } title \
+         parent { number repository { databaseId nameWithOwner } } \
+         closedByPullRequestsReferences { nodes { number baseRepository { databaseId nameWithOwner } } } \
+         closers: closedByPullRequestsReferences { nodes { number baseRepository { databaseId nameWithOwner } } } }";
+    let text = format!("query Several {{ repository {{ databaseId s0: {ticket} s9: {ticket} }} }}");
+    let operations = json!({"operations": [{"name": "Several", "text": text}]});
+    every_foreign_node_is_cut_to_its_stub(&operations.to_string());
+}
+
+/// The law over the documents beside the staged component.
+#[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_published_documents_give_a_foreign_node_as_its_stub_alone() {
-    const LAW: &str = "the_published_documents_give_a_foreign_node_as_its_stub_alone";
-    let Some(dir) = super::pinworld_laws::staged() else {
-        eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
-        return;
-    };
+    let dir = super::pinworld_laws::staged();
     let text = std::fs::read_to_string(dir.join("dist/operations.json"))
         .expect("the staged documents read");
     every_foreign_node_is_cut_to_its_stub(&text);

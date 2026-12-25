@@ -14,6 +14,7 @@ pub mod health;
 pub mod holds;
 pub mod host_message;
 pub mod ids;
+mod instance_file;
 pub mod mcp;
 pub mod operator;
 pub mod plugin;
@@ -35,7 +36,16 @@ use tehas_core::jq;
 /// The answer for one asset of a signing repository's newest release: its
 /// bytes, or the reason there are none. The update's caller brings it, as
 /// it brings the network.
-type ListFetch = dyn Fn(&str, &str) -> Result<Vec<u8>, String>;
+type ListFetch = dyn Fn(&str, &str) -> Result<Vec<u8>, NoAsset>;
+
+/// Why an asset did not come.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoAsset {
+    /// The newest release has no such file.
+    NotThere,
+    /// Anything else, in its own words.
+    Failed(String),
+}
 
 /// The answer for a fetched list and bundle against the identities the
 /// release allows: nothing, or the check that refused the pair.

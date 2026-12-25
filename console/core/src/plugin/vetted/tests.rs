@@ -676,6 +676,7 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
         kit_sha256: None,
         kit_names: None,
         token_shapes: None,
+        settle_seconds: None,
         grants: vec![],
         policy: adapter_world(),
         tests: "passed".to_string(),
@@ -807,6 +808,59 @@ fn the_shipped_default_entry_admits_the_adapter_it_runs_by() {
     .expect("the shipped entry admits the adapter, it does not refuse it");
     assert_eq!(run.source, EntrySource::ReleaseDefault);
     assert_eq!(run.commit, d.entries[0].entry.commit);
+}
+
+/// A host that comes from 2.2 holds v2.0.2 of the adapter as taken, by the
+/// entry 2.2 shipped, in the old form: no settle time and no grant of the
+/// lend. The release's own entry runs there: it is a later release, so its
+/// new fields and grants are no growth of the old one.
+#[test]
+fn a_host_from_2_2_runs_the_releases_entry_of_the_new_form() {
+    const WAS: &str = "826f6ac0a6328b055e66ad7033f31087038d0e1e";
+    let shipped = parse_defaults(api("plugins-default").to_string().as_bytes())
+        .expect("the shipped default entries parse");
+    let new = &shipped.entries[0].entry;
+    assert_eq!(new.settle_seconds, Some(60), "the entry is of the new form");
+    let mut old = new.clone();
+    old.version = "2.0.2".to_string();
+    old.commit = WAS.to_string();
+    old.settle_seconds = None;
+    for row in &mut old.reach.as_mut().expect("a reach").exact {
+        if let Some(grants) = row.grants.as_mut() {
+            grants.remove("cycle-lend");
+        }
+    }
+    let empty: VettedList = serde_json::from_value(json!({
+        "api": 1, "serial": 8, "expires": "2027-01-01T00:00:00Z", "plugins": []
+    }))
+    .expect("an empty list");
+    let mut first = accept(&record_with(Vec::new(), Vec::new()), &empty);
+    first.releases.push(Release {
+        plugin: "github".to_string(),
+        repo: old.repo.clone(),
+        version: old.version.clone(),
+        commit: old.commit.clone(),
+        grants: old.grants.clone(),
+        binds: true,
+        taken: true,
+    });
+    let run = which_entry(
+        &WhichCase {
+            list: &empty,
+            defaults: &shipped,
+            plugin: "github",
+            blessed: true,
+            pins: &pins_empty(),
+            grants_given: &[],
+        },
+        &no_revocations,
+        &supports_all,
+        &first,
+    )
+    .expect("the release's entry runs");
+    assert_eq!(run.source, EntrySource::ReleaseDefault);
+    assert_eq!(run.commit, new.commit);
+    assert_ne!(run.commit, WAS);
 }
 
 /// The shipped `api/plugins-default` names, for the adapter it runs,
@@ -2886,6 +2940,7 @@ fn full_list() -> VettedList {
                     // a no would drop it on the way back out.
                     person: true,
                 }]),
+                settle_seconds: Some(60),
                 grants: vec!["view".to_string()],
                 policy: adapter_world(),
                 tests: "passed".to_string(),
@@ -5884,6 +5939,7 @@ impl MDomain {
                     kit_sha256: None,
                     kit_names: None,
                     token_shapes: None,
+                    settle_seconds: None,
                     grants: m_strings(M_GRANTS[r.grants]),
                     policy: plugin_world(),
                     tests: "passed".to_string(),
@@ -7162,6 +7218,16 @@ fn the_default_adapter_is_the_pins_entry_and_one() {
     lean.git_root = None;
     lean.container_hosts = None;
     lean.token_shapes = None;
+    lean.settle_seconds = None;
+    // Neither key stands as a null: a 2.2 host refuses a list that has one.
+    let bare = super::Entry {
+        external: None,
+        ..lean.clone()
+    };
+    let wrote = serde_json::to_string(&bare).expect("an entry writes");
+    for key in ["settle_seconds", "external"] {
+        assert!(!wrote.contains(&format!("\"{key}\":")), "{key} in {wrote}");
+    }
     assert!(
         super::default_adapter(
             &defaults_of(vec![default_of("fixture", lean)]),
@@ -7186,6 +7252,7 @@ fn an_ordinary_plugins_entry_has_no_reach() {
         format!(r#""kit_sha256":"{HASH}""#),
         r#""kit_names":["fixture-kit"]"#.to_string(),
         r#""token_shapes":[{"prefix":"fix_","rest":"base64url","least":20}]"#.to_string(),
+        r#""settle_seconds":60"#.to_string(),
     ] {
         let entry = with_fields(
             &entry_json(COMMIT, &["view"], &plugin_world()),
@@ -7289,6 +7356,11 @@ fn the_declared_shapes_are_held_to_their_words() {
         r#""token_shapes":[{"prefix":"fix_","rest":"hex","least":20}]"#,
         r#""token_shapes":[{"prefix":"fix_","rest":"base64url","least":9}]"#,
         r#""token_shapes":[{"prefix":"fix_","rest":"base64url","least":65}]"#,
+        // The settle time: 1 to 600 whole seconds.
+        r#""settle_seconds":0"#,
+        r#""settle_seconds":601"#,
+        r#""settle_seconds":1.5"#,
+        r#""settle_seconds":"60""#,
     ] {
         let entry = with_fields(&good, bad);
         assert!(parsed_with(&entry).is_err(), "{bad}");
@@ -7301,13 +7373,15 @@ fn the_declared_shapes_are_held_to_their_words() {
              \"docs\":\"https://docs.example/adapter\",\"git_root\":\"https://crates.io/\",\
              \"container_hosts\":[\"depot.example\",\"kit.example\"],\"kit_sha256\":\"{HASH}\",\
              \"kit_names\":[\"fixture-kit\"],\
-             \"token_shapes\":[{{\"prefix\":\"fix_\",\"rest\":\"base64url\",\"least\":20}}]"
+             \"token_shapes\":[{{\"prefix\":\"fix_\",\"rest\":\"base64url\",\"least\":20}}],\
+             \"settle_seconds\":60"
         ),
     );
     let list = parsed_with(&entry).expect("the fields well-formed");
     let e = list.plugins[0].vetted.as_ref().expect("the entry");
     assert_eq!(e.label.as_deref(), Some("Fixture"));
     assert_eq!(e.container_hosts.as_ref().expect("hosts").len(), 2);
+    assert_eq!(e.settle_seconds, Some(60));
     assert_eq!(
         e.token_shapes,
         Some(vec![TokenShape {
@@ -7487,6 +7561,7 @@ fn the_default_adapter_label_answers_or_names_its_refusal() {
     ordinary.kit_sha256 = None;
     ordinary.kit_names = None;
     ordinary.token_shapes = None;
+    ordinary.settle_seconds = None;
     let bytes = serde_json::to_vec(&defaults_of(vec![default_of("fixture", ordinary)]))
         .expect("the fixture bytes");
     let why = default_adapter_label(&bytes).expect_err("a plugin's entry is no adapter's");

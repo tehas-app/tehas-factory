@@ -160,6 +160,15 @@ pub const FORGE_DIR: &str = "/run/tehas/forge";
 /// the host, `<state>/forge`.
 pub const FORGE_SOCKET: &str = "forge.sock";
 
+/// Where the image names the release its tehas-forge is of, in the words of
+/// `docs/version.txt` on the host that built it (host/sandbox/build.sh).
+pub const FORGE_RELEASE: &str = "/opt/tehas/forge/version.txt";
+
+/// The switch `gh` leads to in an image that has both the kit's `gh` and
+/// tehas-forge (host/sandbox/forge-switch): `TEHAS_GH=forge` runs tehas-forge,
+/// any other word or none the kit's. No container is given the variable.
+pub const GH_SWITCH: &str = "/opt/tehas/forge/switch";
+
 /// Where a container has the two files of its origin's credential, the
 /// secret and the name git sends with it, kept fresh by the host and read
 /// by host/sandbox/tehas-git-credential and by the gh of the plugin's kit.
@@ -197,6 +206,26 @@ pub fn adapter_origin() -> Result<String, String> {
     origin_of(ADAPTER_PIN, DEFAULT_ENTRIES)
 }
 
+/// The settle time of the release's adapter in seconds
+/// (`adapter.settle_seconds` of its manifest, as its vetted entry carries
+/// it): how long after the end of its call a write whose answer was lost
+/// may still land or stay out of the site's reads. An entry that names
+/// none, and one that does not read, give the longest: a write that waits
+/// too long is late, one that waits too short is made twice.
+pub fn settle_seconds() -> u64 {
+    settle_seconds_of(ADAPTER_PIN, DEFAULT_ENTRIES)
+}
+
+fn settle_seconds_of(pin: &str, defaults: &[u8]) -> u64 {
+    let entry = || {
+        let pinned = crate::features::AdapterPin::parse(pin).ok()?;
+        let read = crate::plugin::vetted::parse_defaults(defaults).ok()?;
+        let one = crate::plugin::vetted::default_adapter(&read, &pinned).ok()?;
+        one.entry.settle_seconds
+    };
+    entry().unwrap_or(tehas_plugin_manifest::shapes::SETTLE_SECONDS_MOST)
+}
+
 /// [`adapter_origin`] over given pin text and entries: the one reading,
 /// asked of whatever bytes a law puts under it.
 fn origin_of(pin: &str, defaults: &[u8]) -> Result<String, String> {
@@ -228,10 +257,15 @@ pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";
 
 /// The record of a sandbox that cannot push: `<home>/state/push-fault.json`,
 /// one host fact with no issue in its name. The cycle supervisor writes it when
-/// its push check is refused (Part 1), the poll holds starts while it is young
-/// (Part 2), and the poll's own re-probe and `tehasbot health` read it (Part 3).
+/// its push check is refused, the poll starts no cycle and no refresh while it
+/// stands, the push probe takes it off or writes it fresh, and `tehasbot health`
+/// reads it.
 /// Every reader and writer of the file names it here.
 pub const PUSH_FAULT: &str = crate::home::State::PushFault.relative();
+
+/// The name of the push probe's container, and of the unit the poll runs it
+/// in: one probe at a time, and a killed one leaves nothing without a name.
+pub const PUSH_PROBE: &str = "tehas-push-probe";
 
 /// A line of git's with the host's secrets replaced. The mask is a feature of
 /// `tehas_core`: a build without it masks nothing.
@@ -819,6 +853,11 @@ pub fn capabilities(image: &str) -> Vec<String> {
 /// a container's git: `test -x` at the helper's installed place, no mounts
 /// and no variables, one file answering for itself.
 pub fn helper_present(image: &str) -> Vec<String> {
+    program_present(image, CREDENTIAL_HELPER)
+}
+
+/// The same words for the program at `path` in the image.
+fn program_present(image: &str, path: &str) -> Vec<String> {
     let mut w = words(&[
         "docker",
         "run",
@@ -828,7 +867,7 @@ pub fn helper_present(image: &str) -> Vec<String> {
         "test",
         image,
     ]);
-    w.extend(words(&["-x", CREDENTIAL_HELPER]));
+    w.extend(words(&["-x", path]));
     w
 }
 
@@ -836,20 +875,30 @@ pub fn helper_present(image: &str) -> Vec<String> {
 /// that signs with it begins. An image of an older release carries no
 /// [`CREDENTIAL_HELPER`]: the push check's git then prints not found and
 /// `could not read Username`, a start takes that for a refused push and
-/// writes `state/push-fault.json`, which then holds starts off for its ten
-/// minutes and frees one to be tried again when it ages out
-/// (tehas-app/tehas-factory#5087). Ok is the image's own
+/// writes `state/push-fault.json`, which then holds every start until a push
+/// probe passes (tehas-app/tehas-factory#5087). Ok is the image's own
 /// answer, the word of `test -x`: true when the file stands, false when
 /// it does not. Err is the host failing to ask at all, its own words and
 /// not the image's absence: every start that cannot reach its docker has
 /// that question to answer elsewhere, and none of them stops a cycle for
 /// a daemon it cannot reach here.
 pub fn image_holds_helper(image: &str) -> Result<bool, String> {
+    image_holds(image, CREDENTIAL_HELPER, "credential helper")
+}
+
+/// Whether the image has [`GH_SWITCH`], asked and answered as
+/// [`image_holds_helper`] is: an image of an older release, one built with no
+/// tehas-forge and one with no kit's `gh` say no.
+pub fn image_holds_switch(image: &str) -> Result<bool, String> {
+    image_holds(image, GH_SWITCH, "gh switch")
+}
+
+fn image_holds(image: &str, path: &str, what: &str) -> Result<bool, String> {
     let mut cmd = Command::new("timeout");
     cmd.arg("-k");
     cmd.arg("10");
     cmd.arg("30");
-    for w in helper_present(image) {
+    for w in program_present(image, path) {
         cmd.arg(w);
     }
     cmd.stdin(Stdio::null());
@@ -862,7 +911,7 @@ pub fn image_holds_helper(image: &str) -> Result<bool, String> {
     let line = probe_line(&out.stderr);
     if host_words(&line, rc) {
         return Err(if line.is_empty() {
-            format!("the image could not be asked about its credential helper (exit {rc})")
+            format!("the image could not be asked about its {what} (exit {rc})")
         } else {
             line
         });
@@ -871,7 +920,7 @@ pub fn image_holds_helper(image: &str) -> Result<bool, String> {
         0 => Ok(true),
         1 => Ok(false),
         _ => Err(format!(
-            "the image answered the helper question oddly (exit {rc})"
+            "the image answered the question of its {what} oddly (exit {rc})"
         )),
     }
 }
@@ -1602,7 +1651,7 @@ mod tests {
         let fake = d.join("docker");
         crate::testing::write_exe(
             &fake,
-            "#!/bin/sh\ncase \"$*\" in\n *\"-x /usr/local/bin/tehas-git-credential\")\n   case \"$TEHAS_FAKE_IMAGE\" in\n     old) exit 1 ;;\n     daemon) printf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;\n     odd) exit 9 ;;\n     *) exit 0 ;;\n   esac ;;\nesac\nexit 0\n",
+            "#!/bin/sh\ncase \"$*\" in\n *\"-x /usr/local/bin/tehas-git-credential\" | *\"-x /opt/tehas/forge/switch\")\n   case \"$TEHAS_FAKE_IMAGE\" in\n     old) exit 1 ;;\n     daemon) printf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;\n     odd) exit 9 ;;\n     *) exit 0 ;;\n   esac ;;\nesac\nexit 0\n",
         )
         .unwrap();
         let old = std::env::var_os("PATH");
@@ -1621,6 +1670,7 @@ mod tests {
                 want,
                 "the image {answer} answers for itself"
             );
+            assert_eq!(image_holds_switch("tehas/sandbox:t1"), want, "{answer}");
         }
         for answer in ["daemon", "odd"] {
             std::env::set_var("TEHAS_FAKE_IMAGE", answer);
@@ -1628,6 +1678,7 @@ mod tests {
                 image_holds_helper("tehas/sandbox:t1").is_err(),
                 "the host's words of {answer} are no answer of the image"
             );
+            assert!(image_holds_switch("tehas/sandbox:t1").is_err(), "{answer}");
         }
         std::env::remove_var("TEHAS_FAKE_IMAGE");
         match old {
@@ -2114,6 +2165,25 @@ mod tests {
         adapter["entry"]["git_root"] = serde_json::Value::Null;
         let why = origin_of(ADAPTER_PIN, &serde_json::to_vec(&doc).unwrap()).unwrap_err();
         assert!(why.contains("names no git root"), "{why}");
+    }
+
+    /// The settle time is the vetted entry's, as the release's own names it.
+    /// One that names none, and entries or a pin that do not read, give the
+    /// longest: too short a time makes a write twice.
+    #[test]
+    fn the_settle_time_is_the_entrys_and_the_longest_where_none_is_said() {
+        let mut doc: serde_json::Value = serde_json::from_slice(DEFAULT_ENTRIES).unwrap();
+        let mut with = |n: serde_json::Value| {
+            for e in doc["entries"].as_array_mut().unwrap() {
+                e["entry"]["settle_seconds"] = n.clone();
+            }
+            settle_seconds_of(ADAPTER_PIN, &serde_json::to_vec(&doc).unwrap())
+        };
+        assert_eq!(with(60.into()), 60);
+        assert_eq!(with(serde_json::Value::Null), 600);
+        assert_eq!(with(601.into()), 600, "an entry that is refused");
+        assert_eq!(settle_seconds_of("not a pin", DEFAULT_ENTRIES), 600);
+        assert_eq!(settle_seconds_of(ADAPTER_PIN, b"not entries"), 600);
     }
 
     #[test]

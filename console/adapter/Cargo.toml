@@ -61,6 +61,10 @@ sha2 = "0.10"
 # A certificate's dates and its key, read for the pin.
 x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+# malloc_trim, which gives the compiler's freed memory back (src/host.rs).
+libc = "0.2"
+
 [dev-dependencies]
 # The route-words laws ride the shim's own entry supply (src/host/
 # route_words_laws.rs): the same crate the host links, opened by the

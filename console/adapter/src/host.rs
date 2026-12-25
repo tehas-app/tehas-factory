@@ -1919,12 +1919,18 @@ impl wh::Host for Data {
                     Some(&shipped_answers()),
                 ) {
                     Checked::Pass => {}
-                    Checked::Cut { body, cut } => {
+                    Checked::Cut { body, cut, moved } => {
                         // The cut body is the answer's own bytes with
-                        // the refused references spliced down to their
-                        // coordinates: the line names the count of the
-                        // nodes cut and nothing else of the answer.
-                        eprintln!("adapter[{}]: {}", self.instance, cut_line(cut));
+                        // the refused references and the moved tickets
+                        // spliced down to their coordinates: a line names
+                        // the count of each and nothing else of the
+                        // answer.
+                        if cut > 0 {
+                            eprintln!("adapter[{}]: {}", self.instance, cut_line(cut));
+                        }
+                        if moved > 0 {
+                            eprintln!("adapter[{}]: {}", self.instance, moved_line(moved));
+                        }
                         // A `content-length` on the answer names the
                         // body the cut just replaced, and would tell
                         // the size of the dropped content: the adapter
@@ -2317,29 +2323,13 @@ fn table_beside(
             routes::ROUTES
         )));
     }
-    let documents =
-        one.entry.operations.as_ref().ok_or_else(|| {
-            refused("the vetted entry declares no operations to hold".to_string())
-        })?;
-    let origins = one
-        .entry
-        .origins
-        .as_ref()
-        .ok_or_else(|| refused("the vetted entry declares no origins to grant".to_string()))?;
-    let reach = one.entry.reach.as_ref().ok_or_else(|| {
-        refused("the vetted entry holds no reach to fit the table under".to_string())
-    })?;
+    let entry = FromEntry::of(&one.entry).map_err(refused)?;
     if repository.is_some_and(|r| !tehas_core::release::repo_ok(r)) {
         return Err(refused(format!(
             "TEHAS_REPO {} is not owner/name",
             repository.unwrap_or_default()
         )));
     }
-    let entry = FromEntry {
-        documents,
-        origins,
-        reach,
-    };
     let operations = read(operations::OPERATIONS)?;
     let table = Table::load(&routes, operations.as_deref(), &entry, repository).map_err(refused)?;
     if table.uses_instance {
@@ -2474,6 +2464,7 @@ impl Runtime {
                 }
             }
         };
+        give_back();
         Ok(Runtime {
             engine,
             component: made,
@@ -2491,6 +2482,19 @@ impl Runtime {
     /// Why there is no component, where there is none.
     pub fn held(&self) -> Option<&str> {
         self.why.as_deref()
+    }
+}
+
+/// Gives the memory the compiler freed back to the system, once: glibc
+/// keeps it for the process, about 60 MB with the pinned component
+/// (tehas-app/tehas-factory#5897). No dependency of the host has a safe
+/// call for it. Another libc has no such call and goes on without.
+fn give_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim may be called at any time, from any thread. It
+    // takes each arena's own lock and moves or frees nothing in use.
+    unsafe {
+        libc::malloc_trim(0);
     }
 }
 
@@ -3015,13 +3019,18 @@ pub fn bind_and_serve_credentialled(
             }
         }));
     }
-    // The agent's socket stands where the unit named its uid and nowhere
-    // else: its folder is the host's own, its peer is the agent and root
+    // The agent's socket stands where the unit named its uids and nowhere
+    // else: its folder is the host's own, its peers are those uids and root
     // alone, and its places are counted against the host beside every
     // other caller's.
     if let Some(agent) = &cfg.agent {
         let listener = sockets::bind_agent(&agent.dir)?;
-        let want = peer::Peer::Own { uid: agent.uid };
+        let want = match agent.uids[..] {
+            [uid] => peer::Peer::Own { uid },
+            _ => peer::Peer::Agents {
+                uids: agent.uids.clone(),
+            },
+        };
         let ctx = Accept {
             make: make.clone(),
             answers: answers.clone(),
@@ -3114,7 +3123,7 @@ pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<Joi
 
 /// One connection, seen from the listener: refused on sight if its peer
 /// is not the account its socket admits (the login user holding the
-/// instance's group, or the agent's uid and root alone on the agent's
+/// instance's group, or the agent's uids and root alone on the agent's
 /// socket), or if it finds no place: its socket's own kept place is
 /// taken and the shared places, its socket's own bound or the host's
 /// whole are full. Answered on a thread of its own else.
@@ -3792,6 +3801,51 @@ mod tests {
             assert_eq!(begun.routes.is_empty(), refused);
             assert_eq!(begun.writes == 0, refused);
             assert_eq!(d.desk.person_refused(), refused);
+        }
+    }
+
+    /// The runs go under the person by a REST route of the instance; a plan
+    /// of a stored document is refused whole and the desk is told so.
+    #[test]
+    fn the_runs_go_under_the_person_by_rest_and_never_by_a_document() {
+        use sha2::Digest as _;
+        use tehas_adapter_api::http::grant::{Kind, Operation, Var};
+        let search = tehas_ports::Search {
+            scope: "repo".to_string(),
+            plain: Vec::new(),
+            dated: Vec::new(),
+            refused: Vec::new(),
+            field: Some("search".to_string()),
+            argument: Some("query".to_string()),
+            key: None,
+            order: None,
+        };
+        let text = "query Runs { viewer { login } }";
+        let sum: String = sha2::Sha256::digest(text)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let none = |_name: &str| None;
+        for method in ["runs.recent", "runs.run"] {
+            for document in [false, true] {
+                // Whose words fill the path is all the rule reads of it.
+                let mut route = filing_route(Var::Instance("tehas-app".to_string()));
+                route.method = "GET".to_string();
+                route.write = false;
+                route.idempotent = true;
+                route.body = None;
+                if document {
+                    let stored = Operation::new("Runs", Kind::Query, &sum, text, &search);
+                    route.persisted = Some(stored.expect("the operation is its own"));
+                }
+                let mut d = person_law_data_of(method, route);
+                d.test_person = Some(law_person_token());
+                d.enter(Some((method, &none)), At::new(now_secs() + 30));
+                let begun = d.last.clone().expect("a call began");
+                assert_eq!(begun.credential, Credential::Person, "{method}");
+                assert_eq!(begun.routes.is_empty(), document, "{method}");
+                assert_eq!(d.desk.person_refused(), document, "{method}");
+            }
         }
     }
 

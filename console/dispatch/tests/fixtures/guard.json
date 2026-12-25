@@ -732,7 +732,7 @@
    }
   },
   {
-   "case": "a fresh push fault holds no refresh: what it would push already stands",
+   "case": "a fresh push fault holds a refresh too: its request waits",
    "settings": {
     "TEHAS_SIZE_MAX_FILES": "3"
    },
@@ -834,13 +834,13 @@
    },
    "expect": {
     "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
+    "picked": [],
+    "no_actions": [
      {
-      "start": 7,
-      "given": "refresh"
+      "start": 7
+     },
+     {
+      "refresh_drop": 7
      }
     ],
     "report": {
@@ -850,7 +850,7 @@
    }
   },
   {
-   "case": "a refresh a person asked for by number starts under the fault with no lane kept",
+   "case": "a refresh a person asked for by number waits under the fault with no lane kept",
    "settings": {
     "TEHAS_REFRESH_SLOTS": "0"
    },
@@ -953,6 +953,194 @@
    },
    "expect": {
     "exit": 0,
+    "picked": [],
+    "no_actions": [
+     {
+      "start": 7
+     },
+     {
+      "refresh_drop": 7
+     }
+    ],
+    "report": {
+     "why": "lane"
+    }
+   }
+  },
+  {
+   "case": "open pull requests that could not be read start no ready issue, and the poll says why once",
+   "settings": {
+    "TEHAS_MAX_CYCLES": 3
+   },
+   "queue": [
+    7,
+    8
+   ],
+   "snapshot": {
+    "pulls_unread": "the answer does not agree with itself"
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "nothing": true,
+    "log": [
+     "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue"
+    ],
+    "log_count": {
+     "the open pull requests could not be read": 1
+    },
+    "report": {
+     "why": "unreadable",
+     "hold": "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue"
+    }
+   }
+  },
+  {
+   "case": "open pull requests that could not be read hold no planning turn",
+   "snapshot": {
+    "ready": [],
+    "plans": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:plan"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:plan"
+        },
+        "actor": {
+         "login": "alice"
+        }
+       }
+      ],
+      "view": {
+       "title": "Faster search",
+       "body": "Make it fast."
+      }
+     }
+    },
+    "pulls_unread": "the answer does not agree with itself"
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "actions": [
+     {
+      "plan_turn": 7,
+      "kind": "first",
+      "label": "tehas:plan"
+     }
+    ]
+   }
+  },
+  {
+   "case": "open pull requests that could not be read hold no refresh: its own pull request is read by number",
+   "settings": {
+    "TEHAS_SIZE_MAX_FILES": "3"
+   },
+   "snapshot": {
+    "ready": [],
+    "awaiting": [
+     {
+      "number": 7
+     }
+    ],
+    "refresh_requests": [
+     7
+    ],
+    "continues": true,
+    "refreshing": [],
+    "pulls": {
+     "50": {
+      "state": "OPEN",
+      "number": 50,
+      "url": "https://github.com/acme/widget/pull/50",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseRefName": "main",
+      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+      "mergeable": "CONFLICTING",
+      "author": {
+       "login": "tehas-bot"
+      },
+      "headRepository": {
+       "nameWithOwner": "acme/widget"
+      },
+      "labels": {
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "number": 7,
+         "state": "OPEN",
+         "labels": {
+          "nodes": [
+           {
+            "name": "tehas:awaiting-merge"
+           }
+          ]
+         },
+         "closedByPullRequestsReferences": {
+          "nodes": [
+           {
+            "number": 50,
+            "state": "OPEN"
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    },
+    "issues": {
+     "7": {
+      "events": [],
+      "request": {
+       "at": "2026-10-17T09:00:00Z",
+       "pr": 50,
+       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
+      },
+      "history": [],
+      "work": {
+       "number": 7,
+       "state": "open",
+       "labels": [
+        {
+         "name": "tehas:awaiting-merge"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "body": "Words."
+      }
+     }
+    },
+    "pulls_unread": "the answer does not agree with itself"
+   },
+   "expect": {
+    "exit": 0,
     "picked": [
      7
     ],
@@ -963,8 +1151,180 @@
      }
     ],
     "report": {
-     "why": "lane"
+     "why": "unreadable",
+     "hold": "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue"
     }
+   }
+  },
+  {
+   "case": "a refresh with no lane kept starts while the open pull requests could not be read",
+   "settings": {
+    "TEHAS_REFRESH_SLOTS": "0"
+   },
+   "snapshot": {
+    "ready": [],
+    "awaiting": [
+     {
+      "number": 7
+     }
+    ],
+    "refresh_requests": [
+     7
+    ],
+    "continues": true,
+    "refreshing": [],
+    "pulls": {
+     "50": {
+      "state": "OPEN",
+      "number": 50,
+      "url": "https://github.com/acme/widget/pull/50",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseRefName": "main",
+      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+      "mergeable": "CONFLICTING",
+      "author": {
+       "login": "tehas-bot"
+      },
+      "headRepository": {
+       "nameWithOwner": "acme/widget"
+      },
+      "labels": {
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "number": 7,
+         "state": "OPEN",
+         "labels": {
+          "nodes": [
+           {
+            "name": "tehas:awaiting-merge"
+           }
+          ]
+         },
+         "closedByPullRequestsReferences": {
+          "nodes": [
+           {
+            "number": 50,
+            "state": "OPEN"
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    },
+    "issues": {
+     "7": {
+      "events": [],
+      "request": {
+       "at": "2026-10-17T09:00:00Z",
+       "pr": 50,
+       "asked": "pr",
+       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
+      },
+      "history": [],
+      "work": {
+       "number": 7,
+       "state": "open",
+       "labels": [
+        {
+         "name": "tehas:awaiting-merge"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "body": "Words."
+      }
+     }
+    },
+    "pulls_unread": "the answer does not agree with itself"
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [
+     7
+    ],
+    "actions": [
+     {
+      "start": 7,
+      "given": "refresh"
+     }
+    ],
+    "report": {
+     "why": "unreadable",
+     "hold": "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue"
+    }
+   }
+  },
+  {
+   "case": "a cycle whose pull request is merged is stopped while the open pull requests could not be read, and its slot stays free",
+   "snapshot": {
+    "running": [
+     {
+      "issue": 9,
+      "how": "by-hand",
+      "took": 1793404795,
+      "heard": 1793404795
+     }
+    ],
+    "bot_prs": [
+     {
+      "url": "https://github.com/acme/widget/pull/90",
+      "state": "MERGED",
+      "body": "Fixes #9",
+      "headRefName": "feature/issue-9-x",
+      "createdAt": "2099-01-01T00:00:00Z"
+     }
+    ],
+    "pulls_unread": "the answer does not agree with itself"
+   },
+   "expect": {
+    "log": [
+     "stop #9: its pull request https://github.com/acme/widget/pull/90 is merged"
+    ],
+    "actions": [
+     {
+      "stop_done": 9,
+      "why": "merged"
+     }
+    ],
+    "picked": []
+   }
+  },
+  {
+   "case": "an answered retry waits while the open pull requests could not be read, and its question stays",
+   "world": "parked",
+   "park_q": [
+    "x",
+    " ",
+    " ",
+    "alice"
+   ],
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "nothing": true,
+    "log": [
+     "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue"
+    ]
+   },
+   "snapshot": {
+    "pulls_unread": "the answer does not agree with itself"
    }
   }
  ]

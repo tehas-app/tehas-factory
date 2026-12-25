@@ -24,5 +24,7 @@ typescript = "7.x"
 profiles = ["rust"]
 
 [sha256]
+"scripts/api_changes.py" = "eaa64971bb34eaf279709f50165bbea7acc39fe94950d47925bc5b00fc5b117c"
+"scripts/api_changes_test.py" = "12027db126adee92c51defd178dee63f3e1ecbb6cb0ab1b096d8e987aa4bdfa5"
 "scripts/architecture.py" = "a18e4dff34468ccb1762b2e0c76940de35c85013c4005502eccefd472e361907"
 "scripts/architecture_test.py" = "425fdb769f33b0e1724eb77ca10b2460b47a7aa664371a0f811afd98c0eba8eb"

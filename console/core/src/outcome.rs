@@ -128,6 +128,15 @@ pub struct Line<'a> {
     pub failure_kind: Option<&'a str>,
 }
 
+/// The caps of a handoff whose open pull request waits only for a merge.
+/// `lens-fix-reposition` is a second review round whose fix could not be laid
+/// on the branch: the branch already holds the first round's fix, reviewed and
+/// pushed, so a park there threw a finished pull request back to a person. It
+/// was the top cap from 2026-10-31, 32 parks, all with the pull request open.
+pub fn waits_only_for_a_merge(cap: &str) -> bool {
+    matches!(cap, "awaiting-human-merge" | "lens-fix-reposition")
+}
+
 /// The end of a work line, a word of `OUTCOMES`: the first row that
 /// matches.
 ///

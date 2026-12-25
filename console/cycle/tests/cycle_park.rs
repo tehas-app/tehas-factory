@@ -619,7 +619,7 @@ fn a_question_github_answered_with_a_5xx_and_took_is_read_back_and_asked() {
     // Sent once, read back, and asked: no plain comment after it.
     assert_eq!(sent.matches("note: ").count(), 1);
     assert_eq!(marker_kinds(&applied), ["Park, Question"]);
-    lacks(&w.report_log(), "may have been posted");
+    lacks(&w.report_log(), "may have been made");
     assert_eq!(park_q(&w), "4002");
     has(&applied, "mark State(Question)");
 }
@@ -641,7 +641,7 @@ fn a_question_github_answered_with_a_5xx_and_did_not_take_gets_the_plain_comment
     // The question once, then the plain comment once.
     assert_eq!(marker_kinds(&sent), ["Park, Question", "Park"]);
     assert_eq!(marker_kinds(&applied), ["Park"]);
-    lacks(&w.report_log(), "may have been posted");
+    lacks(&w.report_log(), "may have been made");
     assert_eq!(park_q(&w), "none");
 }
 
@@ -662,7 +662,7 @@ fn a_question_github_answered_with_a_5xx_that_no_read_settles_is_not_posted_agai
         },
     );
     assert_eq!(marker_kinds(&sent), ["Park, Question"]);
-    has(&w.report_log(), "may have been posted");
+    has(&w.report_log(), "may have been made");
     // The row stays open for the poll's read to settle.
     let open = w.store_ok(&["journal-open"]);
     let rows: Vec<Value> = open["actions"]

@@ -2,8 +2,9 @@
 //! 4.1: what a host keeps, when a candidate is accepted, and which entry
 //! runs (plugin spec 2.0.0 parts 4 and 4.1; tehas-app/tehas-factory#3302).
 //!
-//! The list is `plugins.json` beside its Sigstore bundle `plugins.json.sig`.
-//! A host trusts it only through the signature, never through where it was
+//! The list is `plugins-v2.json` beside its Sigstore bundle
+//! `plugins-v2.json.sig`; hosts before 2.3 read `plugins.json`, and
+//! `vetted/pair.rs` says what the two owe each other. A host trusts it only through the signature, never through where it was
 //! fetched from. The bytes go to the port below, which answers bytes in and
 //! a typed verdict out; the rules beside it keep the accepted state. The
 //! signature check itself is the adapter of `vetted/verify.rs`, behind the
@@ -93,11 +94,13 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use tehas_plugin_manifest::held;
 pub(crate) use tehas_plugin_manifest::shapes::{
     git_host, is_container_host, is_docs, is_git_root, is_kit_name, is_token_prefix,
+    SETTLE_SECONDS_MOST,
 };
 pub use tehas_plugin_manifest::shapes::{TokenRest, TokenShape};
 
 #[cfg(feature = "mask")]
 pub mod embedded;
+pub mod pair;
 #[cfg(feature = "vetted-list")]
 pub mod verify;
 
@@ -458,7 +461,8 @@ pub struct Entry {
     /// hashed, never rebuilt, and an entry carrying it is never blessed
     /// (the decision of 2026-12-16). None: every module of the entry is
     /// rebuilt.
-    #[serde(default)]
+    // Absent, never null: a host of 2.1 or 2.2 refuses a key it does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<External>,
     /// The network origins, with their credential flags: an adapter's
     /// entry has them, an ordinary plugin's has none.
@@ -487,6 +491,11 @@ pub struct Entry {
     /// The shapes of the adapter's tokens: what a token begins with,
     /// what it goes on with, and how long it is at the least.
     pub token_shapes: Option<Vec<TokenShape>>,
+    /// The adapter's settle time in whole seconds, copied from the
+    /// manifest: how long after the end of its call a write may still land
+    /// or stay out of the site's reads. None where the manifest says none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settle_seconds: Option<u64>,
     /// The grants the vetted commit asks.
     pub grants: Vec<String>,
     /// The policy world and version, the plugin's or the adapter's,
@@ -625,7 +634,7 @@ pub struct Needs {
     pub tehas: String,
 }
 
-/// The signed list itself: `plugins.json`.
+/// The signed list itself, either file of a release.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VettedList {
@@ -1037,6 +1046,7 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
         ("kit hash", e.kit_sha256.is_some()),
         ("kit names", e.kit_names.is_some()),
         ("token shapes", e.token_shapes.is_some()),
+        ("settle time", e.settle_seconds.is_some()),
     ] {
         if had && !adapter {
             return Err(format!(
@@ -1131,6 +1141,13 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
         {
             return Err(format!(
                 "the plugin {plugin}'s entry names a token shape it cannot hold"
+            ));
+        }
+    }
+    if let Some(n) = e.settle_seconds {
+        if !(1..=SETTLE_SECONDS_MOST).contains(&n) {
+            return Err(format!(
+                "the plugin {plugin}'s entry names a settle time of {n} seconds, not 1 to {SETTLE_SECONDS_MOST}"
             ));
         }
     }

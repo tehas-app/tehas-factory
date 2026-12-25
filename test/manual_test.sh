@@ -172,10 +172,10 @@ done
 # `## tehasbot review` went with the review loop in 2.0, `## tehasbot protolab`
 # with the Protolab, `## tehas outsource` with outsource, `## tehasbot top` with
 # the host panel, `## tehas console` with the tail verb, `## tehas preview` with
-# the previews read, `## tehas config` with the live change of the counts and
+# the previews read, `## tehas version`, `## tehas config` with the counts and
 # `## tehas phase` when the lift of a gate hold got its own front verb.
-t_case "the tools pages hold the 50 sections of the commands, each once"
-t_eq "$(cat "${TOOLS_PAGES[@]}" | grep -c '^## ')" 50
+t_case "the tools pages hold the 51 sections of the commands, each once"
+t_eq "$(cat "${TOOLS_PAGES[@]}" | grep -c '^## ')" 51
 t_eq "$(cat "${TOOLS_PAGES[@]}" | grep '^## ' | grep -v '^## The pages$' \
    | sort | uniq -d | wc -l | tr -d ' ')" 0
 
@@ -239,11 +239,11 @@ t_lists_of() { # <tehas|tehasbot> <file>
 t_case "the front's verbs and the lists of the pages are both read"
 t_front_verbs tehas "$T/verbs-tehas"
 t_front_verbs tehasbot "$T/verbs-tehasbot"
-t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 42
-# Fourteen with git-credential, the helper of the host's git. The front routes
+t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 43
+# Fifteen with git-credential, the helper of the host's git. The front routes
 # the old writes word of each program so it can answer with the refusal, and
 # a word that answers is a word the front routes.
-t_eq "$(sort -u "$T/verbs-tehasbot" | grep -c . | tr -d ' ')" 14
+t_eq "$(sort -u "$T/verbs-tehasbot" | grep -c . | tr -d ' ')" 15
 t_lists_of tehas "$T/list-tehas"
 t_lists_of tehasbot "$T/list-tehasbot"
 [ "$(grep -c . "$T/list-tehas" | tr -d ' ')" -ge 25 ] ||

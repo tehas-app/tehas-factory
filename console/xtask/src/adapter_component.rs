@@ -950,14 +950,14 @@ mod tests {
 
     #[test]
     fn a_component_of_3_1_0_without_what_3_1_0_added_is_refused() {
-        let text = of_the_world_without("\"[method]runs.list-runs\" (func");
+        let text = of_the_world_without("\"[method]runs.recent\" (func");
         refused_naming(
             &text,
             &[
                 "exports",
                 &imports::import_of("site"),
                 "without",
-                "runs.list-runs",
+                "runs.recent",
             ],
         );
     }

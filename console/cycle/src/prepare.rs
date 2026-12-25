@@ -38,6 +38,7 @@ use tehas_core::exit::work::{NOT_STARTED, NO_PUSH};
 use tehas_core::home::{Home, State};
 use tehas_core::install::{self, Step};
 use tehas_core::models;
+use tehas_core::refresh::Request;
 use tehas_core::sandbox::{self, Identity, Kind, Paths, HANDOFF_SECONDS};
 use tehas_core::slice::{self, Load};
 use tehas_core::verb::{End, Verb};
@@ -557,7 +558,9 @@ pub fn check(c: &Check) -> i32 {
         .as_ref()
         .filter(|_| refresh)
         .and_then(|r| r.get("refresh_of"))
-        .map(|of| json!({"pr": of.get("pr"), "head": of.get("head_sha")}))
+        .map(|of| {
+            json!({"pr": of.get("pr"), "head": of.get("head_sha"), "base": of.get("base_sha")})
+        })
         .unwrap_or(Value::Null);
     // A refresh is refused below unless the image lists --continue-pr for
     // work-lean. A restart passes no flag (run_flags).
@@ -993,8 +996,7 @@ fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path
     // An image of alpha.11 or of 2.1 lacks the file, its git then prints
     // not found and could not read Username, and a start that mistook
     // that for a refusal would write a push fault that holds every later
-    // start off for its ten minutes and frees one to be tried again when
-    // it ages out, as
+    // start, as
     // [`tehas_core::sandbox::image_holds_helper`] tells
     // (tehas-app/tehas-factory#5087). Without the file the start stops
     // with 78, says the image is older than the host, names the command
@@ -1064,6 +1066,10 @@ fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path
     if matches!(rc, 124 | 137) {
         let line = format!("the push check did not end within {}s", t.push_wait);
         to_preflight(preflight, &line);
+    } else if preflight_line(preflight).is_empty() {
+        // A refusal with no word of its own is a refusal: the fault needs a line.
+        let line = format!("the push check ended with exit {rc} and said nothing");
+        to_preflight(preflight, &line);
     }
     say("tehas work: the sandbox cannot push to origin, not starting a cycle:");
     for line in last_lines(preflight, 3, &format!("the push check (exit {rc})")) {
@@ -1118,22 +1124,69 @@ pub fn preflight_line(preflight: &Path) -> String {
     fault_line(&fs::read(preflight).unwrap_or_default())
 }
 
+/// What a refresh continues, as its record names it.
+#[derive(serde::Deserialize)]
+struct Continues {
+    pr: u64,
+    head: String,
+    base: String,
+}
+
+/// The request of the refresh this start was, to stand again when it runs
+/// nothing: `of` is what the start continues, None for one that is no refresh.
+/// Err: what the log says of a record that does not hold all of it, as one
+/// that a tehas from before `base_sha` wrote.
+fn asked_again(
+    issue: u64,
+    of: serde_json::Result<Option<Continues>>,
+) -> Result<Option<Request>, String> {
+    let sha = |s: &str| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    match of {
+        Ok(None) => Ok(None),
+        Ok(Some(Continues { pr, head, base })) if sha(&head) && sha(&base) => {
+            Ok(Some(Request { pr, head, base }))
+        }
+        _ => Err(format!(
+            "tehas work: the refresh of #{issue} is not asked again, its record does not name the pull request, its head and its base: ask for it with tehas refresh --pr N"
+        )),
+    }
+}
+
 /// A sandbox that cannot push is the factory's fault, not the issue's: the host
 /// says so in one file, and the start that found it ends its own record as
-/// `push-fault` and gets the short comment, never a park with retry boxes. The
-/// store keeps the word as it was given (`an_end` accepts it); its readers name
-/// it in part 3. The issue keeps `tehas:ready`: nothing here changes a label.
+/// `push-fault`. A refresh's request stands again, after the fault, so that no
+/// poll sees the request without what holds it; one written meanwhile is newer
+/// and stays. Under tehasbot cycle the report tells the issue and sets its
+/// labels; a run by hand has no report, so it says why it started nothing here.
 /// A check the host could not run at all records no fault: that is no refusal
 /// of a push, and its own words say what stopped it. The check ends 78 for one
 /// docker or `timeout` could not start, and the empty line of a log that could
 /// not be read records nothing here.
-pub fn push_fault(home: &Path, issue: u64, line: &str, notes: Option<crate::apply::HandlesOf>) {
+pub fn push_fault(
+    home: &Path,
+    issue: u64,
+    line: &str,
+    refresh: Option<&Request>,
+    notes: Option<crate::apply::HandlesOf>,
+) {
     if line.is_empty() {
         return;
     }
     record_fault(home, line, time::now());
     let attempt = env("TEHAS_CYCLE_ATTEMPT");
     let n = issue.to_string();
+    let request = Home::new(home).refresh_request(issue);
+    if let Some(r) = refresh.filter(|_| !request.exists()) {
+        let dir = Home::new(home).state(State::Refreshes);
+        let put = fs::create_dir_all(dir)
+            .and_then(|()| tehas_core::refresh::put(&request, &r.text(&time::iso(time::now()))));
+        if let Err(e) = put {
+            eprintln!(
+                "tehas work: the refresh of #{issue} is not asked again, {} could not be written: {e}",
+                request.display()
+            );
+        }
+    }
     if is_attempt(&attempt) {
         let end = Verb::CycleEnd {
             issue,
@@ -1146,6 +1199,7 @@ pub fn push_fault(home: &Path, issue: u64, line: &str, notes: Option<crate::appl
                 refused.line
             );
         }
+        return;
     }
     start::tell(
         home,
@@ -1370,7 +1424,13 @@ pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
         // that could not be run at all is not: it wrote no words of its own, and
         // the filesystem fault that stopped it is no refusal of a push.
         if rc == i32::from(NO_PUSH) {
-            push_fault(home, t.issue, &preflight_line(&preflight), t.notes);
+            let line = preflight_line(&preflight);
+            let again = asked_again(t.issue, serde_json::from_value(state["continues"].clone()))
+                .unwrap_or_else(|why| {
+                    eprintln!("{why}");
+                    None
+                });
+            push_fault(home, t.issue, &line, again.as_ref(), t.notes);
         }
         return rc;
     }
@@ -1802,6 +1862,37 @@ pub(crate) mod tests {
         assert!(d.join("w.before-retry/old").exists());
         assert!(!d.join("w.before-retry.old").exists());
         assert!(lines[0].contains("could not move"), "{lines:?}");
+    }
+
+    /// A refresh that ran nothing is asked again whole, or the log names the
+    /// issue; a start that is no refresh says nothing.
+    #[test]
+    fn a_refresh_that_cannot_be_asked_again_says_so() {
+        let (head, base) = ("a".repeat(40), "b".repeat(40));
+        assert_eq!(
+            asked_again(7, serde_json::from_value(Value::Null)),
+            Ok(None)
+        );
+        let whole = json!({"pr": 9, "head": head, "base": base});
+        let asked = Request { pr: 9, head, base };
+        assert_eq!(
+            asked_again(7, serde_json::from_value(whole.clone())),
+            Ok(Some(asked))
+        );
+        for (key, wrong) in [
+            ("pr", Value::Null),
+            ("head", Value::Null),
+            ("base", Value::Null),
+            ("base", json!("main")),
+        ] {
+            let mut of = whole.clone();
+            of[key] = wrong;
+            let why = asked_again(7, serde_json::from_value(of)).unwrap_err();
+            assert!(
+                why.contains("the refresh of #7 is not asked again"),
+                "{key}: {why}"
+            );
+        }
     }
 
     #[test]
@@ -2295,7 +2386,7 @@ pub(crate) mod tests {
             served: true,
         };
         std::env::remove_var("TEHAS_CYCLE_ATTEMPT");
-        push_fault(d.path(), 7, "remote: Permission denied.", g.notes());
+        push_fault(d.path(), 7, "remote: Permission denied.", None, g.notes());
         let notes = w
             .wrote()
             .into_iter()
@@ -2324,7 +2415,7 @@ pub(crate) mod tests {
             } else {
                 std::env::set_var("TEHAS_CYCLE_ATTEMPT", attempt);
             }
-            push_fault(d.path(), 7, git.trim_end(), None);
+            push_fault(d.path(), 7, git.trim_end(), None, None);
         }
         std::env::remove_var("TEHAS_CYCLE_ATTEMPT");
         std::env::remove_var("TEHAS_FAULT_CALLS");
@@ -2376,7 +2467,7 @@ pub(crate) mod tests {
         let d = tehas_core::testdir::TestDir::new("push-fault-unmade");
         fs::create_dir_all(Home::new(d.path()).state_dir()).unwrap();
         fs::write(d.join(PUSH_FAULT), "a fault of an earlier start\n").unwrap();
-        push_fault(d.path(), 7, &preflight_line(nowhere), None);
+        push_fault(d.path(), 7, &preflight_line(nowhere), None, None);
         assert_eq!(
             fs::read_to_string(d.join(PUSH_FAULT)).unwrap().trim_end(),
             "a fault of an earlier start"
@@ -2441,7 +2532,7 @@ pub(crate) mod tests {
             "\nremote: Permission to acme/widget denied to acme-app[bot].\n",
         )
         .unwrap();
-        push_fault(d.path(), 7, &preflight_line(&preflight), None);
+        push_fault(d.path(), 7, &preflight_line(&preflight), None, None);
         let file = d.join(PUSH_FAULT);
         let v: Value = serde_json::from_str(fs::read_to_string(&file).unwrap().trim_end()).unwrap();
         assert_eq!(v["login"], "acme-app[bot]");
@@ -2472,7 +2563,7 @@ pub(crate) mod tests {
         let d = tehas_core::testdir::TestDir::new("push-fault-no-attempt");
         let preflight = d.join("work-7.preflight");
         fs::write(&preflight, "fatal: could not read from remote repository\n").unwrap();
-        push_fault(d.path(), 7, &preflight_line(&preflight), None);
+        push_fault(d.path(), 7, &preflight_line(&preflight), None, None);
         let v: Value =
             serde_json::from_str(fs::read_to_string(d.join(PUSH_FAULT)).unwrap().trim_end())
                 .unwrap();

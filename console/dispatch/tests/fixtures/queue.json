@@ -344,7 +344,7 @@
        "log_count": {"the sandbox cannot push": 1},
        "report": {"why": "lane",
                   "hold": "holding: the sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot)"}}},
-    {"case": "a push fault older than ten minutes holds: the poll asked and the sandbox refused",
+    {"case": "a push fault older than ten minutes holds until a push probe takes it off",
      "settings": {"TEHAS_MAX_CYCLES": 3}, "queue": [7, 8],
      "snapshot": {"push_fault": {"at": "2026-10-30T23:40:00Z", "login": "tehas-bot",
                                  "line": "remote: Permission to acme/widget denied to tehas-bot"}},

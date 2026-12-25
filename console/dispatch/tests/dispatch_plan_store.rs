@@ -914,10 +914,7 @@ fn a_session_ends_on_the_labels_of_an_issue_past_the_history_read() {
     let r = w.poll();
     drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(
-        &r.out,
-        "the label history of #7 is past what the board's read holds",
-    );
+    has(&r.out, "the board could not read #7 whole");
     has(
         &r.out,
         "the history of marks of #7 is past what the read holds, so its planning session ends on its labels",

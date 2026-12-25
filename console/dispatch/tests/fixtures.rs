@@ -4,8 +4,10 @@
 //! reset() makes, and a few shorthands stand for its helpers.
 
 use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
 use std::fs;
 use tehas_core::credit::Credits;
+use tehas_core::label_pins::GRANTING;
 use tehas_core::question::box_line;
 
 #[path = "common/credits.rs"]
@@ -48,51 +50,6 @@ const NOW: u64 = 1_793_404_800;
 const SPEC_BODY: &str = "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
 /// The plan text of the `planned` shorthand: a plan the one driver can read.
 const PLAN_BODY: &str = "## Plan\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
-
-/// The world of reset(): one issue, #7, labelled tehas:ready by alice; one
-/// slot; a slice of 20 GiB with nothing in it; 40 GB of disk.
-fn base() -> (Value, Value) {
-    let settings = json!({
-        "TEHAS_REPO": "acme/widget",
-        "TEHAS_ALLOWED_LABELERS": "alice", "TEHAS_MAX_CYCLES": 1,
-        "TEHAS_BOT_LOGIN": "tehas-bot",
-    });
-    let snapshot = json!({
-        "repo": "acme/widget",
-        "plan_open": [],
-        "running": [],
-        "ready": [{"number": 7, "labels": [{"name": "tehas:ready"}]}],
-        "blocked": [],
-        "awaiting": [],
-        "limit": {"state": "none"},
-        "slice": {
-            "show": {"FragmentPath": "/etc/systemd/system/tehas.slice", "ActiveState": "active",
-                     "MemoryMax": (20 * GIB).to_string()},
-            "docker": "systemd 2",
-            "controllers": "cpuset cpu io memory hugetlb pids rdma misc",
-            "cpus": "8",
-            "root": "/sys/fs/cgroup",
-            "scopes": {},
-            "pressure": pressure("0.00", "0.00"),
-        },
-        "endpoint": {},
-        "disk_kb": 40 * 1_048_576,
-        "issues": {},
-        "now": NOW,
-        "hostname": "tehas-test",
-        "bot_prs": [],
-        "marked": [],
-        "planning": [],
-        "refresh_history": [],
-        "leftovers": [],
-        "asking": [],
-        "owed": [],
-        "plans": [],
-        "refines": [],
-        "refines_owed": [],
-    });
-    (settings, snapshot)
-}
 
 fn pressure(full: &str, some: &str) -> String {
     format!("some avg10=0.00 avg60={some} avg300=0.00 total=0\nfull avg10=0.00 avg60={full} avg300=0.00 total=0\n")
@@ -440,6 +397,21 @@ fn expand(c: &Value, snap: &mut Value) {
     // is named: the reader is given no way to guess which of the five a case
     // meant, and a case that leaves one out is a fixture error, not a body
     // with a different shape.
+    // A planning session on record always says when it was opened, at the
+    // first second of 2026 unless the case names a time, and the poll reads
+    // the label events of its issue: none unless the case gives some.
+    for i in snap["issues"]
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|m| m.values_mut())
+    {
+        if let Some(Value::Object(p)) = i.pointer_mut("/question/plan") {
+            p.entry("opened_at").or_insert(json!(1767225600));
+            if i.get("events").is_none() {
+                i["events"] = json!([]);
+            }
+        }
+    }
     // asked: {n: [body, editor, later comments]}: the same for any body.
     let mut asked: Vec<(String, Value)> = Vec::new();
     if let Some(x) = c.get("park_q").and_then(Value::as_array) {
@@ -645,6 +617,129 @@ fn credits(case: &str, snap: &str, settings: &Settings) -> Credits {
     )
 }
 
+/// The settings and the snapshot of a case of `suite`, over the world of
+/// reset(): one issue, #7, labelled tehas:ready by alice; one
+/// slot; a slice of 20 GiB with nothing in it; 40 GB of disk.
+fn world_of(suite: &Value, c: &Value) -> (Value, Value) {
+    let mut settings = json!({
+        "TEHAS_REPO": "acme/widget",
+        "TEHAS_ALLOWED_LABELERS": "alice", "TEHAS_MAX_CYCLES": 1,
+        "TEHAS_BOT_LOGIN": "tehas-bot",
+    });
+    let mut snap = json!({
+        "repo": "acme/widget",
+        "plan_open": [],
+        "running": [],
+        "ready": [{"number": 7, "labels": [{"name": "tehas:ready"}]}],
+        "blocked": [],
+        "awaiting": [],
+        "limit": {"state": "none"},
+        "slice": {
+            "show": {"FragmentPath": "/etc/systemd/system/tehas.slice", "ActiveState": "active",
+                     "MemoryMax": (20 * GIB).to_string()},
+            "docker": "systemd 2",
+            "controllers": "cpuset cpu io memory hugetlb pids rdma misc",
+            "cpus": "8",
+            "root": "/sys/fs/cgroup",
+            "scopes": {},
+            "pressure": pressure("0.00", "0.00"),
+        },
+        "endpoint": {},
+        "disk_kb": 40 * 1_048_576,
+        "issues": {},
+        "now": NOW,
+        "hostname": "tehas-test",
+        "bot_prs": [],
+        "marked": [],
+        "planning": [],
+        "refresh_history": [],
+        "leftovers": [],
+        "asking": [],
+        "owed": [],
+        "plans": [],
+        "refines": [],
+        "refines_owed": [],
+    });
+    // A suite's own settings, under each case's.
+    if let Some(s) = suite.get("settings") {
+        merge(&mut settings, s);
+    }
+    if let Some(s) = c.get("settings") {
+        merge(&mut settings, s);
+    }
+    if let Some(s) = c.get("snapshot") {
+        merge(&mut snap, s);
+    }
+    expand(c, &mut snap);
+    if let Some(s) = c.get("after") {
+        merge(&mut snap, s);
+    }
+    // `rawBody` is the issue's text as GitHub gives it. A record that a
+    // case gives none has its body as it is, or the empty text.
+    let issues = snap["issues"].as_object_mut().into_iter().flatten();
+    for (_, i) in issues {
+        for k in ["edit", "work", "view"] {
+            let Some(r) = i.get_mut(k).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            if r.is_empty() || r.get("failed") == Some(&json!(true)) {
+                continue;
+            }
+            let body = r.get("body").filter(|b| !b.is_null());
+            let body = body.cloned().unwrap_or_else(|| json!(""));
+            r.entry("rawBody").or_insert(body);
+            // The site's word on the files of the text, as the queue
+            // read stamps it: the fixture world lists what its text
+            // links. A case may stamp its own, null included.
+            if k == "work" && !r.contains_key("attachments") {
+                let raw = r.get("rawBody").and_then(Value::as_str).unwrap_or("");
+                r.insert(
+                    "attachments".into(),
+                    json!(tehas_dispatch::text::link_list(raw)),
+                );
+            }
+        }
+    }
+    // drop: facts the snapshot lacks, as dotted paths.
+    for path in c
+        .get("drop")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let keys: Vec<&str> = path.as_str().unwrap().split('.').collect();
+        let (last, up) = keys.split_last().unwrap();
+        let mut at = &mut snap;
+        for k in up {
+            at = &mut at[*k];
+        }
+        at.as_object_mut().unwrap().remove(*last);
+    }
+    // A row an issue carries as its approval is a row the claim put
+    // into the store: it holds the proof of the event that credited its
+    // account, and a row of the host holds the host's proof. A case that
+    // means a row of no proof says so with `"proof": null`. Rows the
+    // `approved` shorthand writes already carry their proof. The root a
+    // derived row rests on reads with its own proof.
+    if let Some(issues) = snap.get_mut("issues").and_then(Value::as_object_mut) {
+        for (_, i) in issues.iter_mut() {
+            if let Some(a) = i.get_mut("approval").and_then(Value::as_object_mut) {
+                if !a.contains_key("proof") {
+                    let host = a.get("how").and_then(Value::as_str) == Some("host");
+                    a.insert("proof".into(), json!(if host { "host" } else { "event" }));
+                }
+                if let Some(r) = a.get_mut("rests_on").and_then(Value::as_object_mut) {
+                    if !r.contains_key("proof") {
+                        let host = r.get("how").and_then(Value::as_str) == Some("host");
+                        r.insert("proof".into(), json!(if host { "host" } else { "event" }));
+                    }
+                }
+            }
+        }
+    }
+    (settings, snap)
+}
+
 fn run_suite(name: &str) {
     let path = format!("{}/tests/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"));
     let suite: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap())
@@ -652,84 +747,7 @@ fn run_suite(name: &str) {
     let mut failures = Vec::new();
     for c in suite["cases"].as_array().unwrap() {
         let name = c["case"].as_str().unwrap();
-        let (mut settings, mut snap) = base();
-        // A suite's own settings, under each case's.
-        if let Some(s) = suite.get("settings") {
-            merge(&mut settings, s);
-        }
-        if let Some(s) = c.get("settings") {
-            merge(&mut settings, s);
-        }
-        if let Some(s) = c.get("snapshot") {
-            merge(&mut snap, s);
-        }
-        expand(c, &mut snap);
-        if let Some(s) = c.get("after") {
-            merge(&mut snap, s);
-        }
-        // `rawBody` is the issue's text as GitHub gives it. A record that a
-        // case gives none has its body as it is, or the empty text.
-        let issues = snap["issues"].as_object_mut().into_iter().flatten();
-        for (_, i) in issues {
-            for k in ["edit", "work", "view"] {
-                let Some(r) = i.get_mut(k).and_then(Value::as_object_mut) else {
-                    continue;
-                };
-                if r.is_empty() || r.get("failed") == Some(&json!(true)) {
-                    continue;
-                }
-                let body = r.get("body").filter(|b| !b.is_null());
-                let body = body.cloned().unwrap_or_else(|| json!(""));
-                r.entry("rawBody").or_insert(body);
-                // The site's word on the files of the text, as the queue
-                // read stamps it: the fixture world lists what its text
-                // links. A case may stamp its own, null included.
-                if k == "work" && !r.contains_key("attachments") {
-                    let raw = r.get("rawBody").and_then(Value::as_str).unwrap_or("");
-                    r.insert(
-                        "attachments".into(),
-                        json!(tehas_dispatch::text::link_list(raw)),
-                    );
-                }
-            }
-        }
-        // drop: facts the snapshot lacks, as dotted paths.
-        for path in c
-            .get("drop")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let keys: Vec<&str> = path.as_str().unwrap().split('.').collect();
-            let (last, up) = keys.split_last().unwrap();
-            let mut at = &mut snap;
-            for k in up {
-                at = &mut at[*k];
-            }
-            at.as_object_mut().unwrap().remove(*last);
-        }
-        // A row an issue carries as its approval is a row the claim put
-        // into the store: it holds the proof of the event that credited its
-        // account, and a row of the host holds the host's proof. A case that
-        // means a row of no proof says so with `"proof": null`. Rows the
-        // `approved` shorthand writes already carry their proof. The root a
-        // derived row rests on reads with its own proof.
-        if let Some(issues) = snap.get_mut("issues").and_then(Value::as_object_mut) {
-            for (_, i) in issues.iter_mut() {
-                if let Some(a) = i.get_mut("approval").and_then(Value::as_object_mut) {
-                    if !a.contains_key("proof") {
-                        let host = a.get("how").and_then(Value::as_str) == Some("host");
-                        a.insert("proof".into(), json!(if host { "host" } else { "event" }));
-                    }
-                    if let Some(r) = a.get_mut("rests_on").and_then(Value::as_object_mut) {
-                        if !r.contains_key("proof") {
-                            let host = r.get("how").and_then(Value::as_str) == Some("host");
-                            r.insert("proof".into(), json!(if host { "host" } else { "event" }));
-                        }
-                    }
-                }
-            }
-        }
+        let (settings, snap) = world_of(&suite, c);
         let dry = c.get("dry") == Some(&json!(true));
         let settings = Settings::parse(&settings);
         let credited = credits(&c.to_string(), &snap.to_string(), &settings);
@@ -943,6 +961,23 @@ fn run_suite(name: &str) {
                 .collect::<Vec<_>>())
         };
         let code = |v: &Value| v["reason"]["code"].as_str().unwrap_or("start").to_string();
+        // texts: the issue's reason, word for word.
+        for (n, x) in e
+            .get("texts")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            let got = record["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["issue"].as_u64() == n.parse().ok())
+                .map(|v| &v["reason"]["text"]);
+            if got != Some(x) {
+                bad.push(format!("the reason of #{n} is {got:?}, not {x}"));
+            }
+        }
         let got = [
             (
                 "starts",
@@ -1063,42 +1098,7 @@ fn held_and_the_rest_decided(name: &str) {
         .expect("the case is in known.json");
     let why = c["expect"]["log"][0].as_str().unwrap();
     let why = why.strip_prefix("ERROR: ").unwrap_or(why).to_string();
-    let (mut settings, mut snap) = base();
-    if let Some(s) = c.get("settings") {
-        merge(&mut settings, s);
-    }
-    if let Some(s) = c.get("snapshot") {
-        merge(&mut snap, s);
-    }
-    expand(c, &mut snap);
-    if let Some(s) = c.get("after") {
-        merge(&mut snap, s);
-    }
-    // The held path reads the same records as the poll: fill them the same
-    // way, so a case that means to start holds its own text.
-    let issues = snap["issues"].as_object_mut().into_iter().flatten();
-    for (_, i) in issues {
-        for k in ["edit", "work", "view"] {
-            let Some(r) = i.get_mut(k).and_then(Value::as_object_mut) else {
-                continue;
-            };
-            if r.is_empty() || r.get("failed") == Some(&json!(true)) {
-                continue;
-            }
-            let body = r.get("body").filter(|b| !b.is_null());
-            let body = body.cloned().unwrap_or_else(|| json!(""));
-            r.entry("rawBody").or_insert(body);
-            // The site's word, as the queue read stamps it; see the poll's
-            // loader.
-            if k == "work" && !r.contains_key("attachments") {
-                let raw = r.get("rawBody").and_then(Value::as_str).unwrap_or("");
-                r.insert(
-                    "attachments".into(),
-                    json!(tehas_dispatch::text::link_list(raw)),
-                );
-            }
-        }
-    }
+    let (settings, snap) = world_of(&suite, c);
     let (s, settings) = (Snapshot::parse(&snap), Settings::parse(&settings));
     let credited = credits(&c.to_string(), &snap.to_string(), &settings);
     let mut held = Vec::new();
@@ -1106,7 +1106,7 @@ fn held_and_the_rest_decided(name: &str) {
     assert_eq!(d.exit, 0, "{:?}", d.log);
     assert_eq!(d.picked, vec![8]);
     assert_eq!(held.len(), 1);
-    assert_eq!(held[0].0, 7);
+    assert_eq!(held[0].issue, 7);
     let line = format!("skip #7: it could not be read this poll ({why}");
     let said: Vec<&String> = d.log.iter().filter(|l| l.starts_with(&line)).collect();
     assert_eq!(said.len(), 1, "{:?}", d.log);
@@ -1274,6 +1274,227 @@ fn text_kept() {
     run_suite("text_kept");
 }
 
+/// The one hold a poll with no room must not read: the answer of the image
+/// and the model costs a call, so the poll asks it only for a start.
+const ASKED_FOR_A_START: &str = "its text links an attachment and TEHAS_WORK_IMAGES is 1";
+
+/// The words for a hold whose line the start path left out, as one a poll
+/// said already.
+const NOT_LOGGED: &str = "the poll held it; the dispatch log says why";
+
+/// The law of #5714 over every case of every suite: what a poll with no room
+/// for a cycle says of an issue in the order is what the same poll with room
+/// for all of them says, word for word, and `held` stands only on an issue
+/// that poll starts. It acts on nothing and asks for no read of its own.
+#[test]
+fn a_poll_with_no_room_gives_each_issue_the_reason_a_poll_with_room_gives() {
+    use tehas_core::starts::code;
+    let dir = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
+    let (mut judged, mut wrong) = (BTreeSet::new(), Vec::new());
+    for e in fs::read_dir(&dir).unwrap().flatten() {
+        if e.path().extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let suite: Value = serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap();
+        for c in suite["cases"].as_array().into_iter().flatten() {
+            let (mut settings, mut snap) = world_of(&suite, c);
+            settings["TEHAS_MAX_CYCLES"] = json!(50);
+            settings["TEHAS_MAX_AWAITING"] = json!(500);
+            // Every road to a start: the three lists of rule 6, a retry
+            // answered, a retry owed and a refresh asked for.
+            const ROADS: [&str; 6] = [
+                "ready",
+                "blocked",
+                "host_starts",
+                "asking",
+                "owed",
+                "refresh_requests",
+            ];
+            let mut issues: Vec<u64> = ROADS
+                .iter()
+                .flat_map(|k| snap[*k].as_array().cloned().unwrap_or_default())
+                .filter_map(|i| {
+                    let named = i.get("number").or(i.get("issue")).cloned();
+                    named.or(Some(i).filter(Value::is_u64))
+                })
+                .filter_map(|n| n.as_u64().or_else(|| n.as_str()?.parse().ok()))
+                .collect();
+            issues.sort_unstable();
+            issues.dedup();
+            snap["order"] = json!({"state": "ok", "issues": issues, "only": false});
+            let settings = Settings::parse(&settings);
+            let credited = credits(&c.to_string(), &snap.to_string(), &settings);
+            let mut poll = |limit: Value| {
+                snap["limit"] = limit;
+                decide(&Snapshot::parse(&snap), &settings, &credited, false)
+            };
+            let open = poll(json!({"state": "none"}));
+            let shut = poll(json!({"state": "ok", "cycles": 0, "plan": true}));
+            // A poll that ended early, waits for a read or is paused judged
+            // nothing, and one short of room for another reason not all.
+            let whole = |d: &tehas_dispatch::Decision| {
+                d.exit == 0 && d.needs.is_empty() && !d.paused && d.unread.is_empty()
+            };
+            if !whole(&open) || !whole(&shut) {
+                continue;
+            }
+            let hold = shut
+                .report
+                .as_ref()
+                .map(|r| r.hold.clone())
+                .unwrap_or_default();
+            // What the demand counts as waiting never says it is not ready.
+            let demand = shut.demand.as_ref().map(Value::from);
+            let waiting = demand.and_then(|d| d["waiting"].as_u64()).unwrap_or(0);
+            let ready = |r: &Option<tehas_core::starts::Reason>| {
+                r.as_ref().is_none_or(|r| r.code != code::NOT_READY)
+            };
+            let asked = shut.starts.issues.iter().filter(|(_, r)| ready(r));
+            if (asked.count() as u64) < waiting {
+                wrong.push(format!(
+                    "{}: {waiting} wait, and the record is {:?}",
+                    c["case"], shut.starts.issues
+                ));
+            }
+            for (n, with) in &open.starts.issues {
+                let Some(without) = shut.starts.verdict(*n) else {
+                    wrong.push(format!("{}: #{n} is not judged", c["case"]));
+                    continue;
+                };
+                let want = match with {
+                    Some(r) if ["held", "no-room"].contains(&r.code.as_str()) => continue,
+                    Some(r) if r.text.starts_with(ASKED_FOR_A_START) => continue,
+                    // A hold the poll did not log again: with no room it is named.
+                    Some(r) if r.text == NOT_LOGGED => continue,
+                    Some(r) => (r.code.clone(), r.text.clone()),
+                    None => ("held".to_string(), hold.clone()),
+                };
+                judged.insert(want.0.clone());
+                let got = without.map(|r| (r.code.clone(), r.text.clone()));
+                if got.as_ref() != Some(&want) {
+                    wrong.push(format!("{}: #{n} is {got:?}, not {want:?}", c["case"]));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    // The law is only as good as the checks the cases reach.
+    for code in [
+        code::HELD,
+        code::PLANNING,
+        code::BLOCKED,
+        code::BLOCKED_LINK,
+        code::OPEN_PR,
+        code::EPIC,
+        code::TOO_LARGE,
+        code::PARKED,
+        code::TEXT_CHANGED,
+        code::NOT_ALLOWED,
+        code::LABEL_OFF,
+        code::MILLWRIGHT,
+        code::DRIVER,
+        code::ATTACHMENT,
+        code::NO_APPROVAL,
+    ] {
+        assert!(judged.contains(code), "no case reaches {code}: {judged:?}");
+    }
+}
+
+/// An issue whose label events could not be read leaves the demand unknown, and
+/// changes nothing of what a poll with no room says of a refresh: over every
+/// case with a request, the poll still asks the image what decides one, and
+/// asks nothing else. The answer changes the reasons alone: no line and no
+/// action.
+#[test]
+fn an_unread_issue_leaves_the_reason_of_a_refresh_as_it_is() {
+    const UNREAD: u64 = 990;
+    let dir = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
+    let (mut codes, mut wrong) = (BTreeSet::new(), Vec::new());
+    for e in fs::read_dir(&dir).unwrap().flatten() {
+        if e.path().extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let suite: Value = serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap();
+        for c in suite["cases"].as_array().into_iter().flatten() {
+            let (settings, mut snap) = world_of(&suite, c);
+            let requests = snap["refresh_requests"].clone();
+            let (Some(asked), Some(answer)) = (requests.as_array(), snap.get("continues").cloned())
+            else {
+                continue;
+            };
+            let asked: Vec<u64> = asked.iter().filter_map(Value::as_u64).collect();
+            if asked.is_empty() {
+                continue;
+            }
+            snap["order"] = json!({"state": "ok", "issues": asked, "only": false});
+            snap["limit"] = json!({"state": "ok", "cycles": 0, "plan": true});
+            let settings = Settings::parse(&settings);
+            let poll = |snap: &Value| {
+                let credited = credits(&c.to_string(), &snap.to_string(), &settings);
+                decide(&Snapshot::parse(snap), &settings, &credited, false)
+            };
+            let read = poll(&snap);
+            if read.exit != 0 || read.paused || !read.needs.is_empty() || !read.unread.is_empty() {
+                continue;
+            }
+            let ready = snap["ready"].as_array_mut().unwrap();
+            ready.push(json!({"number": UNREAD, "labels": [{"name": GRANTING[0]}]}));
+            snap["issues"][UNREAD.to_string()] = json!({"events": "not a list of events"});
+            snap.as_object_mut().unwrap().remove("continues");
+            let first = poll(&snap);
+            assert_eq!(first.demand.as_ref().map(Value::from), Some(Value::Null));
+            // As the poll does: what a decision needs is read, and it decides
+            // again.
+            if first.needs.contains(&"continues") {
+                snap["continues"] = answer;
+            }
+            let last = poll(&snap);
+            let done = |d: &tehas_dispatch::Decision| {
+                let actions: Vec<Value> = d.actions.iter().map(Value::from).collect();
+                (d.exit, d.picked.clone(), d.log.clone(), actions)
+            };
+            if first.needs != ["continues"] || !last.needs.is_empty() || done(&first) != done(&last)
+            {
+                wrong.push(format!(
+                    "{}: needs {:?}, then {:?}; {:?}, then {:?}",
+                    c["case"],
+                    first.needs,
+                    last.needs,
+                    done(&first),
+                    done(&last)
+                ));
+            }
+            for n in asked {
+                let of = |d: &tehas_dispatch::Decision| {
+                    let why = d.starts.verdict(n).expect("the order names it");
+                    why.map(|r| (r.code.clone(), r.text.clone()))
+                };
+                let (want, got) = (of(&read), of(&last));
+                codes.extend(want.iter().map(|(code, _)| code.clone()));
+                if got != want {
+                    wrong.push(format!("{}: #{n} is {got:?}, not {want:?}", c["case"]));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    // The law is only as good as the reasons the cases reach.
+    assert!(
+        codes.contains(tehas_core::starts::code::HELD) && codes.len() > 1,
+        "{codes:?}"
+    );
+}
+
 /// Every hold a fixture expects the poll to log has a code of its own, so a
 /// rule whose words change does not fall to `other` unseen. A line listed
 /// here has no code yet on purpose.
@@ -1353,4 +1574,82 @@ fn an_issue_to_plan_with_an_unreadable_edit_history_is_held_and_the_poll_decides
     held_and_the_rest_decided(
         "an issue labelled to plan whose edit history could not be read is held and the poll decides the rest",
     );
+}
+
+/// Every case of every suite whose decision begins a planning turn is decided
+/// again with the locks of its issues held and #88 ready: no turn begins, the
+/// one that waits is said, and #88 starts as it does with no issue to plan.
+/// The one place that begins a turn is counted too, so a new road goes by it.
+#[test]
+fn a_turn_that_waits_never_ends_the_decision_of_any_fixture() {
+    let dir = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
+    let (mut first, mut next, mut refine) = (0, 0, 0);
+    let mut bad = Vec::new();
+    for file in fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
+        if file.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let suite: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        for c in suite["cases"].as_array().unwrap() {
+            let (settings, mut snap) = world_of(&suite, c);
+            let settings = Settings::parse(&settings);
+            let decided = |snap: &Value| {
+                let credited = credits(&c.to_string(), &snap.to_string(), &settings);
+                let d = decide(&Snapshot::parse(snap), &settings, &credited, false);
+                let turn = d
+                    .actions
+                    .iter()
+                    .map(Value::from)
+                    .find(|a| a.get("plan_turn").is_some());
+                (d, turn)
+            };
+            let Some(turn) = decided(&snap).1 else {
+                continue;
+            };
+            let n = &turn["plan_turn"];
+            snap["ready"] = json!([{"number": 88, "labels": [{"name": GRANTING[0]}]}]);
+            snap["issues"]["88"] = json!({"events": [ready_event("alice", None)],
+                "edit": {"lastEditedAt": null, "editor": null, "body": SPEC_BODY, "rawBody": SPEC_BODY},
+                "work": {"number": 88, "state": "open", "body": "", "rawBody": "", "attachments": []},
+                "prs": [], "comments": {"failed": true}, "park": null, "approval": null,
+                "current": null, "refresh_said": ""});
+            let mut none = snap.clone();
+            let mut locks = Map::new();
+            for (list, key) in [
+                ("plans", "number"),
+                ("refines", "number"),
+                ("asking", "number"),
+                ("refines_owed", "issue"),
+            ] {
+                for x in snap[list].as_array().into_iter().flatten() {
+                    locks.insert(x[key].to_string(), json!("T"));
+                }
+                none[list] = json!([]);
+            }
+            // A world that starts no cycle whatever is planned says nothing.
+            if !decided(&none).0.picked.contains(&88) {
+                continue;
+            }
+            snap["plan_locks"] = Value::Object(locks);
+            let (d, begun) = decided(&snap);
+            let line = format!("planning #{n} waits: a turn run by hand holds its lock since T");
+            if begun.is_some() || !d.picked.contains(&88) || !d.log.contains(&line) {
+                bad.push(format!("{} {}: {:?}", file.display(), c["case"], d.log));
+            }
+            match (turn["kind"].as_str(), turn["auto"].as_str()) {
+                (Some("next"), _) => next += 1,
+                (_, Some(_)) => refine += 1,
+                _ => first += 1,
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert!(
+        first > 0 && next > 0 && refine > 0,
+        "{first} first turns, {next} answers, {refine} refines"
+    );
+    let rules = include_str!("../src/decide/plan.rs").to_owned()
+        + include_str!("../src/decide/retry.rs")
+        + include_str!("../src/decide.rs");
+    assert_eq!(rules.matches("Action::PlanTurn {").count(), 1);
 }

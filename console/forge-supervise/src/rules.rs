@@ -57,10 +57,6 @@ pub const ANSWER_BY: i64 = 110;
 /// look whether it was made.
 pub const LEAST: i64 = 60;
 
-/// How old an open whose end is not known is before a search that does
-/// not find it reads as not made, in seconds: the index lags a write.
-pub const SETTLED_AFTER: i64 = 60;
-
 /// The hits a search for an open whose end is not known reads.
 const HITS: u32 = 20;
 
@@ -341,18 +337,16 @@ pub enum Found {
 pub enum Settle {
     /// Answer with the first open's issue, and write nothing.
     Answer,
-    /// The first is known not made: open it.
-    Open,
     /// Refuse it, and write nothing.
     Held,
 }
 
-/// The second open's way, by what the search found and whether the first
-/// is old enough for the index ([`SETTLED_AFTER`]).
-pub fn settle(found: Found, old: bool) -> Settle {
+/// The second open's way, by what the search found. One not found may still
+/// land, and no cycle waits for a site's settle time: it is never opened
+/// again in that cycle.
+pub fn settle(found: Found) -> Settle {
     match found {
         Found::Ours => Settle::Answer,
-        Found::None if old => Settle::Open,
         Found::None | Found::Cannot => Settle::Held,
     }
 }
@@ -442,6 +436,12 @@ impl Rules {
     /// panic left is refused: its count is not known.
     pub fn hold(&self) -> Result<MutexGuard<'_, State>, Outcome> {
         self.state.lock().map_err(|_| Outcome::Forbidden)
+    }
+
+    /// The state where no write holds it now; None where one does, or where
+    /// a panic left it.
+    pub fn free(&self) -> Option<MutexGuard<'_, State>> {
+        self.state.try_lock().ok()
     }
 }
 
@@ -565,9 +565,8 @@ fn open(
     now: i64,
 ) -> Got<Posted<BlueprintNo>> {
     if let Some(first) = state.unknown.get(title).cloned() {
-        let old = now.saturating_sub(first.since) >= SETTLED_AFTER;
-        let (found, posted) = opened(w, title, &first.body, first.since, old, state);
-        match settle(found, old) {
+        let (found, posted) = opened(w, title, &first.body, first.since, state);
+        match settle(found) {
             Settle::Answer => {
                 if let Some(posted) = posted {
                     state.created.insert(posted.id.get());
@@ -575,9 +574,6 @@ fn open(
                     return Ok(posted);
                 }
                 return Err(Why::Held.outcome());
-            }
-            Settle::Open => {
-                state.unknown.remove(title);
             }
             Settle::Held => return Err(Why::Held.outcome()),
         }
@@ -592,7 +588,7 @@ fn open(
             state.created.insert(posted.id.get());
             Ok(posted)
         }
-        Err(e) if maybe_sent(&e) => match opened(w, title, body, now, false, state) {
+        Err(e) if maybe_sent(&e) => match opened(w, title, body, now, state) {
             (Found::Ours, Some(posted)) => {
                 state.created.insert(posted.id.get());
                 Ok(posted)
@@ -617,23 +613,18 @@ fn open(
 /// Whether an open the site may have taken is there: an open issue with
 /// `title` and `body`, made since `since` and not one the cycle has
 /// already, by the factory's own account. A person's copy is not ours; an
-/// account the site does not vouch for, a read that fails, or an empty
-/// list read too soon for the index (`empty_settles` false) cannot tell.
+/// account the site does not vouch for, or a read that fails, cannot tell.
 fn opened(
     w: &mut dyn Writer,
     title: &str,
     body: &str,
     since: i64,
-    empty_settles: bool,
     state: &State,
 ) -> (Found, Option<Posted<BlueprintNo>>) {
     let first = NonZeroU32::new(HITS).unwrap_or(NonZeroU32::MIN);
     let Ok(hits) = w.search(title, first) else {
         return (Found::Cannot, None);
     };
-    if hits.items.is_empty() && !empty_settles {
-        return (Found::Cannot, None);
-    }
     for hit in hits.items.iter().filter(|h| h.title == title) {
         if state.created.contains(&hit.no.get()) {
             continue;

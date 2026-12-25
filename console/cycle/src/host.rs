@@ -66,7 +66,7 @@ use crate::runner;
 ///   disk          `cap <held> <max>` or `floor <held> <free> <floor>`, in
 ///                 bytes, then the step in flight: tehas work stopped the
 ///                 cycle for its scratch's disk (src/scratch.rs).
-pub const FILES: [&str; 18] = [
+pub const FILES: [&str; 19] = [
     "result.json",
     "progress.json",
     "runner_exit",
@@ -76,6 +76,7 @@ pub const FILES: [&str; 18] = [
     "refused",
     "plugin-files-changed",
     "refresh-conflict",
+    "opens-unknown.json",
     "comments",
     "oom",
     "forks",
@@ -98,12 +99,16 @@ pub struct Start {
     pub how: String,
     pub approval_at: String,
     pub requeued: bool,
+    /// The issue carried `needs-human-attention` when it was started.
+    pub attention: bool,
     /// When the report began, as tehas-cycle read it; None reads the clock.
     pub now: Option<i64>,
     /// The cycle's console and status programs, for the report.
     pub console: String,
     pub status_cmd: String,
     pub status_args: Vec<String>,
+    /// Set by a stop that comes while the report runs.
+    pub stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// A file of the protocol as the host saw it: [`File`]'s text, link or
@@ -139,11 +144,16 @@ pub struct Refused {
     pub rc: i32,
 }
 
-/// One verb of the state store in its words, bounded and with its failure as
+/// The most one store call takes, and how long after it one that is told to
+/// end may still run.
+pub const STORE_BOUND: Duration = Duration::from_secs(20);
+pub const STORE_GRACE: Duration = Duration::from_secs(2);
+
+/// One verb of the state store in its words, held to `bound` and with its failure as
 /// tehas_core::call keeps it. The typed entry points are [`store`],
 /// [`store_said`] and [`store_try`]; this one is the journal's seam, which
 /// takes the words `tehas_core::journal` builds (T5 types that seam there).
-pub fn store_value(home: &Path, args: &[&str]) -> Result<Value, Value> {
+pub fn store_value(home: &Path, args: &[&str], bound: Duration) -> Result<Value, Value> {
     let program = home.join("libexec/store");
     let program = program.to_string_lossy();
     if !call::store_executable(&program) {
@@ -151,13 +161,7 @@ pub fn store_value(home: &Path, args: &[&str]) -> Result<Value, Value> {
         return Err(call::store_failed(78, "absent", &line));
     }
     let extra = [("TEHAS_HOME", home.to_str().unwrap_or(""))];
-    call::store(
-        &program,
-        args,
-        Duration::from_secs(20),
-        Duration::from_secs(2),
-        &extra,
-    )
+    call::store(&program, args, bound, STORE_GRACE, &extra)
 }
 
 fn refused(f: Value) -> Refused {
@@ -179,19 +183,19 @@ fn with_words<T>(call: &Verb, f: impl FnOnce(&[&str]) -> T) -> T {
 
 /// One verb of the state store, its JSON answer or the word of its failure.
 pub fn store(home: &Path, call: &Verb) -> Result<Value, String> {
-    with_words(call, |a| store_value(home, a)).map_err(|f| refused(f).word)
+    with_words(call, |a| store_value(home, a, STORE_BOUND)).map_err(|f| refused(f).word)
 }
 
 /// One verb of the state store, the word, line and status of its failure.
 pub fn store_said(home: &Path, call: &Verb) -> Result<Value, Refused> {
-    with_words(call, |a| store_value(home, a)).map_err(refused)
+    with_words(call, |a| store_value(home, a, STORE_BOUND)).map_err(refused)
 }
 
 /// tehas_store_try: asked again, a second apart, while the store is busy or
 /// did not answer in time.
 pub fn store_try(home: &Path, tries: u32, call: &Verb) -> Result<Value, Refused> {
     call::store_try(tries, Duration::from_secs(1), || {
-        with_words(call, |a| store_value(home, a))
+        with_words(call, |a| store_value(home, a, STORE_BOUND))
     })
     .map_err(refused)
 }
@@ -273,6 +277,7 @@ pub fn facts_with(home: &Path, s: &Start, env: &dyn Fn(&str) -> String) -> Facts
             .map(|n| n.to_string())
             .unwrap_or_default(),
         requeued: s.requeued,
+        attention: s.attention,
         driver_default: Driver::default_of(&env("TEHAS_DRIVER")),
         files,
         run_log,
@@ -531,10 +536,12 @@ mod tests {
             how: "b".into(),
             approval_at: "0900".into(),
             requeued: true,
+            attention: false,
             now: Some(1600),
             console: String::new(),
             status_cmd: String::new(),
             status_args: vec![],
+            stop: None,
         };
         let f = facts_with(d.path(), &s, &env("acme/widget"));
         assert_eq!(

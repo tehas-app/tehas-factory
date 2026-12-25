@@ -688,8 +688,8 @@ fn an_entry_of_no_routes_hash_holds_the_adapter() {
     // what the reader of the defaults takes for a plugin that is no
     // adapter. The entry the release ships names container hosts, its
     // label, its operations, its reach and its git root, which belong to
-    // an adapter only, beside its docs word, its token shapes and its kit, so
-    // the plugin's world reads those null beside the routes hash and
+    // an adapter only, beside its docs word, its token shapes, its kit and
+    // its settle time, so the plugin's world reads those null beside the routes hash and
     // origins: the refusal is the missing hash, not a field an ordinary
     // plugin's entry never carries. The policy word is
     // written from concat as the vetting module writes its worlds, so
@@ -708,6 +708,7 @@ fn an_entry_of_no_routes_hash_holds_the_adapter() {
             "token_shapes",
             "kit_sha256",
             "kit_names",
+            "settle_seconds",
         ],
     );
     let pinned = tehas_core::features::AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
@@ -1301,13 +1302,12 @@ fn the_carried_send_inherits_the_transport_laws() {
 /// through `Table::load`, and the host standing on it. The pin-world
 /// check fetches the release, holds it to the pin's digests, stages the
 /// three files beside the component and names the staging directory in
-/// `TEHAS_PINWORLD_DIR`; without that word the law stands aside, as no
-/// published files are on hand.
+/// `TEHAS_PINWORLD_DIR`; the law is an ignored one, for it needs those
+/// files.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_published_component_starts_the_adapter_host() {
-    let Ok(dir) = std::env::var("TEHAS_PINWORLD_DIR") else {
-        return;
-    };
+    let dir = super::pinworld_laws::staged();
     let wasm = std::path::Path::new(&dir).join("adapter.wasm");
     let rt = Runtime::open_held(
         &wasm,
@@ -1454,13 +1454,12 @@ fn a_download_answer_longer_than_the_row_expects_leaves_no_file() {
 /// Without the plan from the rows every one of them dies refused, for
 /// the published table names no method of the five (tehas-app/tehas-factory#5533).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_published_entry_plans_the_five_credential_calls() {
     use super::CredentialDesk;
     use tehas_adapter_api::credential::{Args, CredentialHost, Method};
     use tehas_adapter_api::sockets::Socket;
-    let Ok(dir) = std::env::var("TEHAS_PINWORLD_DIR") else {
-        return;
-    };
+    let dir = super::pinworld_laws::staged();
     let wasm = std::path::Path::new(&dir).join("adapter.wasm");
     let rt = Runtime::open_held(
         &wasm,
@@ -1516,10 +1515,9 @@ fn the_published_entry_plans_the_five_credential_calls() {
 /// and nothing of the published component can plan one of them
 /// (tehas-app/tehas-factory#5533).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_published_table_names_no_credential_call() {
-    let Ok(dir) = std::env::var("TEHAS_PINWORLD_DIR") else {
-        return;
-    };
+    let dir = super::pinworld_laws::staged();
     let bytes = std::fs::read(std::path::Path::new(&dir).join("dist/routes.json"))
         .expect("the published routes file is staged");
     let all: serde_json::Value =

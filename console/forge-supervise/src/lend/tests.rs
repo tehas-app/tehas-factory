@@ -11,7 +11,10 @@ fn person() -> Who {
 }
 
 fn lent(from: Source, by: Actor) -> Result<Lent, Refusal> {
-    Ok(Lent { from, by })
+    Ok(Lent {
+        from: Some(from),
+        by,
+    })
 }
 
 #[test]
@@ -33,14 +36,14 @@ fn a_cycle_writes_blueprints_and_tickets_on_the_app_token_as_the_cycle() {
             choose(&who, Port::BlueprintWrites).by,
             Actor::Ours(Scope::Full)
         );
-        assert_eq!(choose(&who, Port::TicketWrites).from, Source::App);
+        assert_eq!(choose(&who, Port::TicketWrites).from, Some(Source::App));
         for (port, method) in [
             (Port::CodeHost, "change"),
             (Port::CodeHostWrites, "propose"),
             (Port::CodeHostWrites, "set-draft"),
             (Port::CodeHostWrites, "change"),
             (Port::Blueprints, "search"),
-            (Port::Runs, "list-runs"),
+            (Port::Runs, "recent"),
             (Port::Identity, "me"),
         ] {
             assert_eq!(
@@ -132,14 +135,15 @@ fn a_persons_session_admits_the_persons_methods_alone_on_the_persons_token() {
         for method in WORDS {
             match decide(&who, port, method) {
                 Ok(l) => {
-                    assert_eq!(
-                        l,
-                        Lent {
-                            from: Source::Person,
-                            by: by.clone()
-                        }
-                    );
-                    assert!(serves_person(port.name(), method), "{port:?} {method}");
+                    // A row that sends nothing is lent nothing, and an
+                    // address needs no place on the list of the person's
+                    // token.
+                    let address = ["link", "read-page"].contains(&method);
+                    let unsent = address || method == "untold";
+                    let from = (!unsent).then_some(Source::Person);
+                    let by = by.clone();
+                    assert_eq!(l, Lent { from, by });
+                    assert_eq!(serves_person(port.name(), method), !address, "{method}");
                     admitted.push((port.name(), method));
                 }
                 Err(_) => assert!(
@@ -151,23 +155,21 @@ fn a_persons_session_admits_the_persons_methods_alone_on_the_persons_token() {
         }
     }
     admitted.sort();
-    // Every row of the supervisor's list but the runs, on its own port.
+    // Every row of the supervisor's list, on its own port.
     let mut rows: Vec<(&str, &str)> = ROWS
         .iter()
-        .filter(|row| row.port != Port::Runs)
         .map(|row| (row.port.name(), row.method))
         .collect();
     rows.sort();
     assert_eq!(admitted, rows);
-    assert_eq!(admitted.len(), 28);
     // Each admitted method is on the list a person's token serves.
+    admitted.retain(|(_, method)| !["link", "read-page"].contains(method));
     for (port, method) in &admitted {
         assert!(PERSON_METHODS.contains(&(*port, *method)));
     }
-    // The two reads of runs are rows of the list, and no person's yet.
-    for method in ["list-runs", "run"] {
-        assert_eq!(decide(&who, Port::Runs, method), Err(Refusal::Person));
-    }
+    // A row added later that no person's token serves is told as not served.
+    let unsupported = tehas_ports::Outcome::Refused(tehas_ports::Refusal::Unsupported);
+    assert_eq!(Refusal::Person.outcome(), unsupported);
 }
 
 /// The permissions of the token the direct path lends a call from `source`:
@@ -198,7 +200,11 @@ fn the_upstreams_bound_is_the_direct_lend_or_less_for_every_session_and_port() {
     for who in [Who::Cycle, Who::CycleMerge, Who::Turn] {
         let scope = who.scope().expect("a scope");
         for row in ROWS {
-            let from = choose(&who, row.port).from;
+            let from = choose(&who, row.port).from.expect("a source");
+            if row.port == Port::Site {
+                // It is asked of no handle, and with no scope.
+                continue;
+            }
             let got = bound(scope, Some(row.port));
             let at = format!("{who:?} {:?}", row.port);
             assert!(!got.is_empty(), "{at}");
@@ -273,9 +279,27 @@ fn the_lend_is_total_over_every_session_and_port() {
                 (Who::Turn, _) => Source::Turn,
                 (Who::Person(_), _) => Source::Person,
             };
-            assert_eq!(l.from, want);
+            assert_eq!(l.from, Some(want));
         }
     }
     assert_eq!(person().scope(), None);
     assert_eq!(Who::Turn.scope(), Some(Scope::Session));
+}
+
+/// Every session may ask the two addresses, as itself and lent nothing; on
+/// another port than its own a session is held as for any other read.
+#[test]
+fn the_addresses_are_lent_nothing_to_any_session() {
+    for who in [Who::Cycle, Who::CycleMerge, Who::Turn, person()] {
+        let none = Ok(Lent {
+            from: None,
+            by: who.actor(),
+        });
+        assert_eq!(decide(&who, Port::Tickets, "link"), none, "{who:?}");
+        assert_eq!(decide(&who, Port::Site, "read-page"), none, "{who:?}");
+    }
+    let on_writes = |who: &Who| decide(who, Port::TicketWrites, "link");
+    assert_eq!(on_writes(&Who::Cycle).map(|l| l.from), Ok(None));
+    assert_eq!(on_writes(&Who::Turn), Err(Refusal::Scope));
+    assert_eq!(on_writes(&person()), Err(Refusal::Person));
 }

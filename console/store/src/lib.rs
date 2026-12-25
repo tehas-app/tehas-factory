@@ -6,6 +6,7 @@
 mod answer;
 mod approval;
 mod batch;
+mod by_hand;
 mod call;
 mod cycle;
 mod db;

@@ -224,6 +224,7 @@ fn main() {
         tehas_dispatch::apply::Wiring {
             handles,
             board,
+            identity,
             mark_of,
             mark_name,
             marker_text,
@@ -472,6 +473,20 @@ fn assignee_of(login: &str) -> Option<Result<tehas_ports::AccountId, String>> {
             .id
             .ok_or_else(|| "the site gives the account no id".to_string()),
         Err(o) => Err(o.line().to_string()),
+    })
+}
+
+/// The site's identity, for the standing of an account.
+fn identity(
+    calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> tehas_ports::Got<Box<dyn tehas_ports::Identity + Send>> {
+    use tehas_ports::{Actor, Caller, Scope, Site};
+    let counted = OPERATOR.lock().unwrap().is_some();
+    let made = poll_site()?.identity(&Actor::Ours(Scope::Full), Caller::new("poll"))?;
+    Ok(if counted {
+        tehas_dispatch::counted::identity(made, &calls)
+    } else {
+        made
     })
 }
 

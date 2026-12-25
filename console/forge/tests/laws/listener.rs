@@ -5,7 +5,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tehas_core::testdir::TestDir;
 
@@ -50,19 +50,54 @@ fn bound() -> (TestDir, PathBuf, UnixListener) {
 /// A listener that takes one connection and follows `script`, a step for
 /// each frame.
 pub fn listen(script: Vec<Then>) -> Listener {
+    listening(vec![script])
+}
+
+/// The same with a second connection, made after the first, that follows
+/// `then`. What came is of both.
+pub fn listen_again(script: Vec<Then>, then: Vec<Then>) -> Listener {
+    listening(vec![script, then])
+}
+
+fn listening(scripts: Vec<Vec<Then>>) -> Listener {
     let (dir, sock, listener) = bound();
     let thread = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("a connection");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(30)))
-            .expect("a timeout");
-        let came = follow(stream, script);
-        (listener, came)
+        let mut all = Came {
+            frames: Vec::new(),
+            after: Vec::new(),
+        };
+        for script in scripts {
+            let stream = accepted(&listener);
+            stream
+                .set_nonblocking(false)
+                .and_then(|()| stream.set_read_timeout(Some(Duration::from_secs(30))))
+                .expect("a timeout");
+            let mut came = follow(stream, script);
+            all.frames.append(&mut came.frames);
+            all.after.append(&mut came.after);
+        }
+        (listener, all)
     });
     Listener {
         sock,
         thread,
         _dir: dir,
+    }
+}
+
+/// The connection that comes. One that never does fails the test, which would
+/// else wait for it without an end.
+fn accepted(listener: &UnixListener) -> UnixStream {
+    listener.set_nonblocking(true).expect("set");
+    let by = Instant::now() + Duration::from_secs(10);
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => return stream,
+            Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < by => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(e) => panic!("no connection came: {e}"),
+        }
     }
 }
 

@@ -73,7 +73,7 @@ const HELD_SHAPES: [(&str, &str, &str); 1] = [
 /// each with its reason: a page token the first page of a walk carries no
 /// value for, and a narrowing the call's own argument does not name, are
 /// the null ones by purpose (tehas-app/tehas-factory#5608).
-const NULLS: [(&str, &str, &str, &str); 16] = [
+const NULLS: [(&str, &str, &str, &str); 20] = [
     (
         "board.work_item",
         "IssueFirst",
@@ -100,7 +100,19 @@ const NULLS: [(&str, &str, &str, &str); 16] = [
     ),
     (
         "code-host.changes",
+        "PullsListPage",
+        "labels",
+        "the plugin keeps the changes by their marks itself after each page, and an ask it would leave to this word is held",
+    ),
+    (
+        "code-host.changes",
         "PullsListBodies",
+        "labels",
+        "the plugin keeps the changes by their marks itself after each page, and an ask it would leave to this word is held",
+    ),
+    (
+        "code-host.changes",
+        "PullsListBodiesPage",
         "labels",
         "the plugin keeps the changes by their marks itself after each page, and an ask it would leave to this word is held",
     ),
@@ -112,7 +124,19 @@ const NULLS: [(&str, &str, &str, &str); 16] = [
     ),
     (
         "code-host.changes",
+        "PullsListViewerPage",
+        "labels",
+        "the plugin keeps the changes by their marks itself after each page, and an ask it would leave to this word is held",
+    ),
+    (
+        "code-host.changes",
         "PullsListViewerBodies",
+        "labels",
+        "the plugin keeps the changes by their marks itself after each page, and an ask it would leave to this word is held",
+    ),
+    (
+        "code-host.changes",
+        "PullsListViewerBodiesPage",
         "labels",
         "the plugin keeps the changes by their marks itself after each page, and an ask it would leave to this word is held",
     ),
@@ -496,6 +520,38 @@ fn the_replay_fixture_is_the_table_the_release_ships() {
             .expect("the entry names its table digest"),
         "the replay fixture is the route table the vetted entry names"
     );
+}
+
+/// The stored documents that the 2.0 line of the plugin added after 2.0.2:
+/// with them a list the site refuses is asked again in smaller pages. A
+/// plugin of a later line has them too.
+const DOCUMENTS_OF_2_0: [&str; 9] = [
+    "BodyHistory",
+    "BranchChecksPage",
+    "ChangeCloses",
+    "IssueCommentEditsPage",
+    "PullByNumber",
+    "PullsListBodiesPage",
+    "PullsListPage",
+    "PullsListViewerBodiesPage",
+    "PullsListViewerPage",
+];
+
+/// The pinned plugin has every document of [`DOCUMENTS_OF_2_0`].
+#[test]
+fn the_release_ships_the_documents_of_the_2_0_line() {
+    let ops: serde_json::Value = serde_json::from_str(OPERATIONS).expect("the operations parse");
+    let names: Vec<&str> = ops["operations"]
+        .as_array()
+        .expect("a list of operations")
+        .iter()
+        .filter_map(|o| o["name"].as_str())
+        .collect();
+    let gone: Vec<&&str> = DOCUMENTS_OF_2_0
+        .iter()
+        .filter(|c| !names.contains(c))
+        .collect();
+    assert!(gone.is_empty(), "the pinned plugin lacks {gone:?}");
 }
 
 /// The dispatcher's queue read, through the host's own gate: the board's

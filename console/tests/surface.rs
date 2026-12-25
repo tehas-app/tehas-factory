@@ -87,6 +87,13 @@ const BUILDING_SCHEMAS: &[(&str, &str)] = &[
     ("remote-token", "remote-runner"),
 ];
 
+/// The mark of the rows of api/commands.txt that are what a container is to
+/// have and no commands of tehas. It is no feature of features.rs: no setting
+/// turns it on, and `tehas api --json` does not list it.
+/// console/forge/tests/laws/commands.rs says which rows have it, and until
+/// when.
+const CONTAINER_MARK: &str = "tehas-forge";
+
 /// Fields whose own fields may change: one driver's steps.
 /// The field itself is public, what is under it is not.
 const OPEN_FIELDS: &[&str] = &[
@@ -181,9 +188,12 @@ fn flag_word<'a>(
 
 /// Whether the surface name `what`, marked `building=<feature>` in
 /// api/commands.txt, may be: the feature is building, or it has shipped and
-/// [`OPEN`] lists the name.
+/// [`OPEN`] lists the name, or the mark is a container's, on a whole row.
 fn marked(what: &str, feature: &str, features: &[Feature]) -> Result<(), String> {
     let (_, word) = what.rsplit_once(' ').unwrap_or(("", what));
+    if feature == CONTAINER_MARK && what.starts_with("command ") {
+        return Ok(());
+    }
     match features.iter().find(|f| f.name == feature) {
         Some(f) if f.stage == Stage::Building => Ok(()),
         Some(_) if OPEN.contains(&(feature, what)) => Ok(()),
@@ -908,6 +918,19 @@ fn the_read_refuses_a_shipped_features_mark_the_open_list_does_not_hold() {
 #[should_panic(expected = "which is no feature")]
 fn the_read_refuses_a_flag_of_no_feature() {
     commands("status --json:building=nope\n", &mut BTreeSet::new());
+}
+
+#[test]
+fn a_containers_mark_is_a_whole_rows_and_no_flags() {
+    let mut out = BTreeSet::new();
+    commands("TEHAS_GH building=tehas-forge\n", &mut out);
+    assert_eq!(out, BTreeSet::new());
+    assert_eq!(
+        flag_word("--x:building=tehas-forge", "status", FEATURES),
+        Err(
+            "api/commands.txt: --x is marked building=tehas-forge, which is no feature".to_string()
+        )
+    );
 }
 
 #[test]

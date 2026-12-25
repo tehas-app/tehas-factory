@@ -14,8 +14,10 @@
 //! (turn.rs), with the spends of a park's retry.
 
 mod gate;
+mod owed;
 mod park_ask;
 mod plan;
+mod probe;
 mod settle;
 pub mod start;
 mod stop;
@@ -81,11 +83,6 @@ pub struct Writer {
     pub wrote: Writes,
     /// The issues marked running this poll, for the poll's cost.
     pub starts: u32,
-    /// Set by the poll when a push fault has aged out and the poll may start:
-    /// the fault on record is not taken off, and `starts` lets the first
-    /// start of the poll through alone, asking again with its own push check.
-    /// None for every other poll.
-    pub one_start: Option<String>,
     /// The checkout was refreshed this poll by the index's gate, so the
     /// starts do not refresh it again.
     pub fetched: bool,
@@ -93,6 +90,24 @@ pub struct Writer {
     /// (`looked_key`): one found done is not sent again, and one no read
     /// could settle is not sent at all (#1754).
     pub looked: HashMap<String, Looked>,
+    /// The writes whose end this poll knows and whose row it could not close,
+    /// by the same key: a cycle's owed note waits until the row is closed.
+    pub unclosed: std::collections::HashSet<String>,
+    /// The last write that failed was turned down by the site for what it is,
+    /// not for a site that is down or an account that is signed out.
+    pub turned_down: bool,
+    /// The site's settle time in seconds: a write whose answer was lost was
+    /// not made only by a read that began later than that after its call.
+    pub settle_seconds: u64,
+    /// The journal's open rows could not be read, so this poll makes no
+    /// write: any of them may be one whose answer was lost.
+    pub open_unread: bool,
+    /// What `state/journal-waits` held as this poll began, and what it holds
+    /// of this poll: each row that waits, and what was said of it, a line each.
+    pub waited: String,
+    pub waits: String,
+    /// A write was held since a caller last cleared this.
+    pub was_held: bool,
     /// Writes a line of the poll's log at once. A start's lines go through it
     /// before its unit runs, so they come before the lines of the cycle itself,
     /// which writes to the same log. None keeps them with the rest.
@@ -152,6 +167,9 @@ pub struct Wiring {
     /// The board the snapshot reads the blockers' states through, made as
     /// the handles are.
     pub board: BoardOf,
+    /// The site's word on an account's standing, opened by a poll that has
+    /// an account to ask about.
+    pub identity: IdentityOf,
     /// The poll's word to mark map, made as [`HandlesOf`] opens the site:
     /// the host inverts the site's `mark-name` over the closed mark list
     /// once per open, and the poll resolves every ask's label word
@@ -228,6 +246,11 @@ pub type BoardOf = fn(
     calls: Arc<AtomicU64>,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>>;
 
+/// The wiring's identity, made and counted as [`HandlesOf`] makes the
+/// handles.
+pub type IdentityOf =
+    fn(calls: Arc<AtomicU64>) -> tehas_ports::Got<Box<dyn tehas_ports::Identity + Send>>;
+
 /// What the settle's read found of an open write that this poll may decide
 /// to make again.
 #[derive(Debug, Clone, PartialEq)]
@@ -236,12 +259,24 @@ pub enum Looked {
     Done(String),
     /// The read failed: the write stays open and is not sent.
     Unread(String),
+    /// It is not there, may still land, and may go again at once: the row
+    /// that is open stays so.
+    Again,
 }
 
 /// One write of the ports as the journal keeps it: its issue and its write.
 /// Two writes with the same key are the same write.
 pub fn looked_key(issue: u64, write: &Value) -> String {
     format!("{issue} {write}")
+}
+
+/// The key of a write decided on issue `n`, as its row has it: the store
+/// files a write under the number it names, which for a comment on a pull
+/// request is not the issue's. None when its body cannot be summed.
+fn write_key(n: u64, write: &Write) -> Option<String> {
+    let kept = tehas_core::journal::kept(write).ok()?;
+    let row = tehas_core::journal::issue_of(write).and_then(|n| u64::try_from(n).ok());
+    Some(looked_key(row.unwrap_or(n), &json!(kept)))
 }
 
 /// What applying a decision did: the lines the poll logs, in order, and the
@@ -547,14 +582,15 @@ impl Writer {
             self.plan_post(n, log);
         } else if let Some(n) = a.get("plan_close").and_then(Value::as_u64) {
             // A session is closed on the reason this poll read: its issue
-            // closed, read again here, or its question mark taken off. One
+            // closed, read again here, its question mark taken off, or the
+            // approval its waiting turn ran on ended. One
             // with no such reason is refused, and the poll ends.
             let of_it = a.pointer("/reason/issue").and_then(Value::as_u64) == Some(n);
             let due = match a.pointer("/reason/kind").and_then(Value::as_str) {
                 Some("closed") if of_it => {
                     Some(self.closed_still(n, "its planning session stays open", log))
                 }
-                Some("question-off") if of_it => Some(true),
+                Some("question-off" | "withdrawn") if of_it => Some(true),
                 _ => None,
             };
             match due {
@@ -616,38 +652,46 @@ impl Writer {
     /// landing belongs to the call that landed it, not to this one. The
     /// key is the one `send` looks the row up by.
     fn write_looked(&self, n: u64, write: &Write) -> bool {
-        let Ok(kept) = tehas_core::journal::kept(write) else {
-            return false;
-        };
-        self.looked.contains_key(&looked_key(n, &json!(kept)))
+        let looked = write_key(n, write).and_then(|k| self.looked.get(&k));
+        matches!(looked, Some(Looked::Done(_)))
+    }
+
+    /// Whether the same write of an earlier poll may still land.
+    fn may_go_again(&self, n: u64, write: &Write) -> bool {
+        let looked = write_key(n, write).and_then(|k| self.looked.get(&k));
+        matches!(looked, Some(Looked::Again))
     }
 
     /// A write of the ports, journaled: one this poll's settle found done is not sent again, one it could not
     /// read is not sent at all (`looked`, by the write as its row keeps it).
     /// `Done` holds the id a comment was given, else nothing.
     fn send(&mut self, n: u64, write: &Write) -> Wrote {
-        let Ok(kept) = tehas_core::journal::kept(write) else {
+        let Some(key) = write_key(n, write) else {
             return Wrote::Failed(": its body could not be summed".into());
         };
-        let key = looked_key(n, &json!(kept));
+        if self.open_unread {
+            return Wrote::Unrecorded;
+        }
         match self.looked.get(&key) {
             Some(Looked::Done(out)) => {
                 let out = out.clone();
                 self.looked.remove(&key);
                 return Wrote::Done(out);
             }
-            Some(Looked::Unread(why)) => return Wrote::Unknown(format!(": {why}")),
-            None => {}
+            Some(Looked::Unread(why)) => return Wrote::Unknown(format!(": {why}"), None),
+            Some(Looked::Again) | None => {}
         }
         let Some(ports) = self.ports.as_mut() else {
             return Wrote::Failed(": the poll has no handles of the code host".into());
         };
+        self.turned_down = false;
         let mut journal = Journal {
             repo: &self.repo,
             before: self.before,
             poll_at: &mut self.poll_at,
             row_not_begun: &mut self.row_not_begun,
             cycle: None,
+            person: None,
         };
         let calls = &mut self.calls;
         let sent = journal.send_on(
@@ -663,6 +707,7 @@ impl Writer {
         ) {
             self.wrote.add(write.kind());
         }
+        let held = matches!(sent, Journaled::Held(_));
         let wrote = match sent {
             Journaled::Answered(Ok(Receipt::Comment(posted))) => {
                 Wrote::Done(posted.id.as_str().to_string())
@@ -679,7 +724,16 @@ impl Writer {
             Journaled::Answered(Err(Outcome::Refused(Refusal::ReadOnly))) => {
                 Wrote::Done(String::new())
             }
-            Journaled::Answered(Err(o)) => Wrote::Failed(format!(": {}", o.line())),
+            Journaled::Answered(Err(o)) => {
+                self.turned_down = matches!(
+                    o,
+                    Outcome::Refused(_)
+                        | Outcome::Forbidden
+                        | Outcome::NotFound
+                        | Outcome::Conflict(_)
+                );
+                Wrote::Failed(format!(": {}", o.line()))
+            }
             // The site answered, but the store did not take the settle. A
             // close's seconds are the fact the raiser of `ticket.closed`
             // keys on and cannot recover from the row: this round says
@@ -691,14 +745,22 @@ impl Writer {
             // the same case done (src/apply.rs).
             Journaled::AnsweredUnrecorded(Receipt::Closed(_)) => Wrote::Unknown(
                 ": the site answered and the settle did not reach the store".to_string(),
+                None,
             ),
+            Journaled::AnsweredUnrecorded(Receipt::Comment(posted)) => {
+                Wrote::Done(posted.id.as_str().to_string())
+            }
             Journaled::AnsweredUnrecorded(_) => Wrote::Done(String::new()),
-            Journaled::Unknown { answer, .. } => Wrote::Unknown(format!(": {}", answer.line())),
-            Journaled::Unrecorded => Wrote::Unrecorded,
+            Journaled::Unknown { answer, row, .. } => {
+                Wrote::Unknown(format!(": {}", answer.line()), Some(row))
+            }
+            // Not made, and decided again by a later poll.
+            Journaled::Held(hold) => Wrote::Held(hold),
+            Journaled::Unasked | Journaled::Unrecorded => Wrote::Unrecorded,
         };
         // The queue changes here: the poll's end owes a status and a sample.
         // Its calls of gh are counted by the handles' runner.
-        if !matches!(wrote, Wrote::Unrecorded) {
+        if !held && !matches!(wrote, Wrote::Unrecorded) {
             self.changed = true;
         }
         wrote
@@ -758,8 +820,36 @@ impl Writer {
     }
 
     /// A write GitHub may have taken: it is read before it is sent again.
-    fn unknown(n: u64, what: &str, why: &str) -> String {
-        format!("WARN: the {what} on #{n} may have been posted{why}; the next poll reads it before it is sent again")
+    /// The line of a write that may have been made. None while its row waits
+    /// for the settle time: the settle said that row once.
+    fn unknown(n: u64, what: &str, why: &str) -> Option<String> {
+        (!why.ends_with(settle::MAY_LAND)).then(|| format!("WARN: the {what} on #{n} may have been made{why}; the next poll reads it before it is sent again"))
+    }
+
+    /// The line of a write that an earlier one holds, once for each row that
+    /// holds `what`: why, and until when.
+    fn held(
+        &mut self,
+        n: u64,
+        what: &str,
+        hold: &tehas_core::journal::Hold,
+        log: &mut Vec<String>,
+    ) {
+        self.was_held = true;
+        let key = format!("{} holds {what} of #{n}", hold.row);
+        if self.waits.lines().any(|l| l == key) {
+            return;
+        }
+        self.waits.push_str(&format!("{key}\n"));
+        self.waits_kept(log);
+        let most = tehas_core::time::now() + tehas_core::journal::settle::CALL_WHOLE;
+        let ended = hold.ended.min(most);
+        let from = tehas_core::journal::settle::Settles::of(ended, self.settle_seconds).from();
+        log.push(format!(
+            "#{n}: {what} waits: an earlier write that sets it otherwise (action {}) got no answer and may still land until {}; a later poll makes it",
+            hold.row,
+            tehas_core::time::iso(from)
+        ));
     }
 
     fn unrecorded(n: u64) -> String {
@@ -822,8 +912,12 @@ impl Writer {
                 log.push(format!("WARN: comment on #{n} failed"));
                 false
             }
-            Wrote::Unknown(why) => {
-                log.push(Self::unknown(n, "comment", &why));
+            Wrote::Unknown(why, _) => {
+                log.extend(Self::unknown(n, "comment", &why));
+                false
+            }
+            Wrote::Held(hold) => {
+                self.held(n, "a comment", &hold, log);
                 false
             }
             Wrote::Unrecorded => {
@@ -958,20 +1052,24 @@ impl Writer {
             Write::Unmark { ticket, mark }
         };
         let wrote = self.send(n, &write);
-        Self::label_landed(n, wrote, fail, log)
+        self.label_landed(n, wrote, fail, log)
     }
 
     /// Whether a part of a label change went: true when done, else false with
     /// its line said, after `fail` when it failed.
-    fn label_landed(n: u64, wrote: Wrote, fail: &str, log: &mut Vec<String>) -> bool {
+    fn label_landed(&mut self, n: u64, wrote: Wrote, fail: &str, log: &mut Vec<String>) -> bool {
         match wrote {
             Wrote::Done(_) => true,
             Wrote::Failed(why) => {
                 log.push(format!("{fail}{why}"));
                 false
             }
-            Wrote::Unknown(why) => {
-                log.push(Self::unknown(n, "label change", &why));
+            Wrote::Unknown(why, _) => {
+                log.extend(Self::unknown(n, "label change", &why));
+                false
+            }
+            Wrote::Held(hold) => {
+                self.held(n, "a label change", &hold, log);
                 false
             }
             Wrote::Unrecorded => {
@@ -1186,7 +1284,8 @@ impl Writer {
         let wrote = self.send(n, &edit);
         match wrote {
             Wrote::Done(_) => Ok(()),
-            Wrote::Failed(why) | Wrote::Unknown(why) => Err(why),
+            Wrote::Failed(why) | Wrote::Unknown(why, _) => Err(why),
+            Wrote::Held(_) => Err(tehas_core::journal::HELD.to_string()),
             Wrote::Unrecorded => {
                 Err(": the journal could not record it, so it was not made".into())
             }
@@ -1224,8 +1323,12 @@ impl Writer {
         let worked = match wrote {
             Wrote::Done(_) => true,
             Wrote::Failed(_) => false,
-            Wrote::Unknown(why) => {
-                log.push(Self::unknown(pr, "label change", &why));
+            Wrote::Unknown(why, _) => {
+                log.extend(Self::unknown(pr, "label change", &why));
+                return;
+            }
+            Wrote::Held(hold) => {
+                self.held(pr, &format!("taking {word} off"), &hold, log);
                 return;
             }
             Wrote::Unrecorded => {

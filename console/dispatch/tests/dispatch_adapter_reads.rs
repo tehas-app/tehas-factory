@@ -78,6 +78,8 @@ fn world_on(dir: &std::path::Path, repo: &str, seed: impl FnOnce(&World)) -> Wor
             &format!("TEHAS_WORK_REPO={}", w.checkout().display()),
         ],
     );
+    // The ready label by the id the site names it with.
+    common::pin_ready(&w);
     w
 }
 
@@ -122,6 +124,48 @@ fn no_gh_ran(w: &World) {
     let runs = denied(w);
     let ran = runs.lines().any(|l| l.starts_with("gh "));
     assert!(!ran, "gh ran: {runs}");
+}
+
+/// Polls that cannot read the queue leave the health file as the last good
+/// one wrote it: `tehas status` says since when none read it, with nobody
+/// running health by hand, and the first poll that reads it again takes the
+/// line away.
+#[test]
+fn status_says_since_when_no_poll_has_read_the_queue() {
+    let world = tehas_ports::fake::World::new();
+    let site = Faulty::new(FakeSite::new(&world))
+        .on(Op::Board(BoardOp::OpenWork), Fault::Cut)
+        .after(1)
+        .times(3);
+    let site = Arc::new(common::CleanIds::new(Arc::new(site))) as Arc<dyn Site>;
+    let served = Served::temp(site).expect("the sockets bind");
+    let w = world_on(served.dir(), PROJECT, |w| w.real_health());
+    let factory = || {
+        let out = w.sh("\"$T/front/bin/tehas\" status").out;
+        let line = out.lines().find(|l| l.starts_with("factory "));
+        line.unwrap_or_else(|| panic!("no factory line: {out}"))
+            .to_string()
+    };
+    assert_eq!(w.poll().rc, 0);
+    let good = factory();
+    lacks(&good, "no poll has read the queue");
+    // That poll is six minutes old.
+    let file = Home::new(&w.home).live(tehas_core::home::Live::Health);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut health: serde_json::Value = serde_json::from_str(&text).unwrap();
+    health["time"] = tehas_core::time::iso(tehas_core::time::now() - 360).into();
+    std::fs::write(&file, health.to_string()).unwrap();
+    for _ in 0..3 {
+        lacks(&factory(), "no poll has read the queue");
+        let r = w.poll();
+        assert_eq!(r.rc, 1, "{}", r.out);
+        has(&r.out, "close the ones that are done with");
+    }
+    let said = factory();
+    has(&said, "factory   warn: no poll has read the queue since ");
+    has(&said, "The reason is in logs/dispatch.log. Failed calls of the adapter in the last 10 min: 3, the last: the adapter's answer could not be read.");
+    assert_eq!(w.poll().rc, 0);
+    lacks(&factory(), "no poll has read the queue");
 }
 
 /// The times the poll asked this host's token command: one ask serves all.
@@ -219,10 +263,7 @@ fn a_journal_row_of_no_write_is_left_open_with_its_line() {
         &r.out,
         "could not be settled: it was written by 1.x and no read of 2.2 tells whether it landed",
     );
-    has(
-        &r.out,
-        "settle it with store journal-settle --action 1 --result ok, or --abandoned",
-    );
+    has(&r.out, "journal-settle --action 1 --made`");
     // The row asks the site nothing: no read is made for it.
     lacks(&r.out, "would read");
     lacks(&r.out, "issues/7 failed");
@@ -265,13 +306,12 @@ fn a_due_auto_finish_reads_its_issue_through_the_tickets_port() {
     );
 }
 
-/// A push fault past its wait, with an issue to start: the poll frees that
-/// one start, which asks again with its own push check. Nothing is minted
-/// of the App or asked of the sandbox by the poll itself; the token is had
-/// from the token command once, and the record on disk stands untouched
-/// for that start's check to end or renew.
+/// A push fault past its wait, with an issue to start: the poll starts the push
+/// probe's unit and no issue. It mints nothing of the App for it and asks the
+/// sandbox nothing itself, and the record on disk stands for the probe to end
+/// or renew.
 #[test]
-fn an_aged_push_fault_frees_one_start_and_asks_the_sandbox_nothing() {
+fn an_aged_push_fault_starts_the_probe_and_the_poll_asks_the_sandbox_nothing() {
     let site = tehas_ports::fake::World::new();
     let ready = ready_mark(&site);
     let asked = credited_mark(
@@ -301,22 +341,12 @@ fn an_aged_push_fault_frees_one_start_and_asks_the_sandbox_nothing() {
         "one ask serves the lends: {}",
         w.calls("tehasbot")
     );
-    // No push is tried in the sandbox. The one run there is the question
-    // every start puts to its image, whether it carries git's helper.
+    // Nothing is run in the sandbox: no push, and no question of an image that
+    // no start is made for.
     let docker = w.calls(tehas_core::testing::DOCKER_BIN);
-    let runs: Vec<&str> = docker.lines().filter(|l| l.starts_with("run ")).collect();
-    assert_eq!(runs.len(), 1, "{docker}");
-    assert!(
-        runs[0].ends_with(&format!("-x {}", tehas_core::sandbox::CREDENTIAL_HELPER)),
-        "{docker}"
-    );
-    has(
-        &r.out,
-        &format!(
-            "starting #7 alone: the sandbox could not push at {at}, and this start asks again"
-        ),
-    );
-    assert_eq!(w.started(), "7 ");
+    assert!(!docker.lines().any(|l| l.starts_with("run ")), "{docker}");
+    has(&w.calls("systemd-run"), "--unit tehas-push-probe");
+    assert_eq!(w.started(), "");
     let kept = std::fs::read_to_string(file(&w)).unwrap();
     assert_eq!(kept.trim(), fault);
 }
@@ -529,9 +559,12 @@ fn a_name_with_control_characters_is_cut_in_the_rename_line() {
 /// 50, the bot's, which conflicts with the branch. `marked` carries the
 /// refreshing mark on the pull request, applied by alice.
 fn refresh_site(marked: bool) -> tehas_ports::fake::World {
-    let world = tehas_ports::fake::World::new().ticket(7, |t| {
+    let world = tehas_ports::fake::World::new();
+    common::ready_known(&world);
+    let world = world.ticket(7, |t| {
         t.title("Count")
             .text(common::WORDS)
+            .seeded(common::approved_event())
             .marked(Mark::State(PState::AwaitingMerge), "alice")
     });
     world.change(50, "work-50", |c| {
@@ -606,6 +639,47 @@ fn the_pull_of_a_due_refresh_is_read_from_the_ports_and_starts() {
     has(&r.out, "start #7 (refresh by alice)");
     assert_eq!(w.started(), "7 ");
     assert!(!Home::new(&w.home)
+        .state(State::Refreshes)
+        .join("7.json")
+        .exists());
+}
+
+/// A due refresh whose pull request cannot be read waits with its request:
+/// the ready issue beside it starts.
+#[test]
+fn a_refresh_whose_pull_request_cannot_be_read_waits_and_the_rest_start() {
+    let site = refresh_site(false);
+    let ready = ready_mark(&site);
+    let asked = credited_mark(
+        &site,
+        ready.clone(),
+        "alice",
+        tehas_core::time::now() - 60,
+        READY_PIN,
+    );
+    let world = site
+        .ticket(8, |t| {
+            t.title("Next")
+                .text(common::WORDS)
+                .mark(ready)
+                .seeded(asked)
+        })
+        .unread_item(50);
+    let head = world.head("work-50").unwrap().as_str().to_string();
+    let (w, r) = poll_after(Arc::new(FakeSite::new(&world)), PROJECT, |w| {
+        seed_refresh(w, &head);
+        pin_ready(w);
+        // #7 awaits its merge, and is counted once.
+        w.env("TEHAS_MAX_AWAITING", "2");
+    });
+    // The rest is decided, and the status says that a read was not made.
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(
+        &r.out,
+        "skip #7: it could not be read this poll (unreadable pull request #50: ",
+    );
+    assert_eq!(w.started(), "8 ", "{}", r.out);
+    assert!(Home::new(&w.home)
         .state(State::Refreshes)
         .join("7.json")
         .exists());
@@ -919,4 +993,94 @@ fn a_write_the_site_refuses_is_said_as_the_refusal_it_is_today() {
         "one ask serves the lends: {}",
         w.calls("tehasbot")
     );
+}
+
+/// A write no read can settle waits for a person: a lost merge whose change
+/// was merged into another base, and a lost comment an outsider copied.
+/// Either command of the poll's own line, typed as it is printed, settles
+/// the row, and the next poll says nothing of it.
+#[test]
+fn a_person_settles_a_row_with_the_command_the_poll_prints() {
+    use tehas_ports::fake;
+    let merge = || {
+        let site = fake::World::new()
+            .named("acme/widget")
+            .change(9, "work", |c| c.title("work"));
+        site.push("next", "the next minor", fake::FACTORY);
+        let head = site.head("work").unwrap();
+        site.move_base(9, "next");
+        site.merge_change(9, fake::FACTORY);
+        let write = tehas_ports::Write::MergeAs {
+            no: tehas_ports::ChangeNo::new(9).unwrap(),
+            head,
+            base: tehas_ports::Branch::new("main").unwrap(),
+            how: tehas_ports::MergeHow::Squash,
+            subject: None,
+            drop_head: false,
+        };
+        (site, write, "change-merge-as on #9")
+    };
+    let copy = || {
+        let site = fake::World::new()
+            .named("acme/widget")
+            .with_account(
+                "outsider",
+                tehas_ports::AccountKind::Bot,
+                tehas_ports::Standing::None,
+            )
+            .ticket(7, |t| t.title("work"));
+        site.set_now(tehas_ports::At::new(tehas_core::time::now()));
+        site.add_comment(7, "outsider", "One.").unwrap();
+        let note = tehas_ports::Write::TicketNote {
+            ticket: tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(7).unwrap()),
+            body: tehas_ports::Body::Text("One.".into()),
+            markers: vec![],
+        };
+        let kept = tehas_core::journal::kept(&note).unwrap();
+        (site, kept, "comment-post on #7")
+    };
+    let cases: [&dyn Fn() -> (fake::World, tehas_ports::Write, &'static str); 2] = [&merge, &copy];
+    for (case, how) in cases
+        .iter()
+        .flat_map(|c| [(c, "--made"), (c, "--not-made")])
+    {
+        let (site, write, names) = case();
+        let (w, served) = common::served_world(&site, "row-by-hand", 1);
+        let at = tehas_core::time::now() - 2000;
+        let write = serde_json::to_string(&write).unwrap();
+        let (poll, args) = (at.to_string(), r#"{"repo":"acme/widget"}"#);
+        for call in [
+            &["poll-begin"][..],
+            &[
+                "journal-record",
+                "--poll",
+                &poll,
+                "--write",
+                &write,
+                "--args",
+                args,
+                "--before",
+                &poll,
+            ],
+            &["journal-attempt", "--action", "1"],
+            &["journal-settle", "--action", "1", "--result", "unknown"],
+        ] {
+            assert_eq!(w.store_at(at, call).rc, 0, "{call:?}");
+        }
+        let r = w.poll();
+        has(&r.out, &format!("the journal's action 1 ({names}"));
+        has(&r.out, "waits for a person");
+        let typed = r.out.split('`').find(|c| c.ends_with(&format!(" {how}")));
+        let ran = std::process::Command::new("bash")
+            .args(["-c", typed.expect("the command")])
+            .env_remove("TEHAS_HOME")
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        let r = w.poll();
+        lacks(&r.out, "action 1 (");
+        let open = w.store_ok(&["journal-open"]);
+        assert_eq!(open["actions"], serde_json::json!([]));
+        drop(served);
+    }
 }

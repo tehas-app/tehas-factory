@@ -104,7 +104,7 @@ fn the_host_holds_an_agent_socket_where_the_unit_named_the_uid() {
     };
     let cfg = load(&lookup, own(), &passwd(), "").expect("the host loads");
     let agent = cfg.agent.expect("the unit named the uid");
-    assert_eq!(agent.uid, 4012);
+    assert_eq!(agent.uids, [4012]);
     assert_eq!(agent.dir, run.join("0a1b2c3d").join("agent"));
     // The host's own reading of its environment holds the setting of
     // spaces alone for unset, as every other setting's does.
@@ -123,7 +123,7 @@ fn the_agents_uid_may_be_the_login_users_own() {
         _ => inner(name),
     };
     let cfg = load(&lookup, own(), &passwd(), "").expect("the host loads");
-    assert_eq!(cfg.agent.expect("the unit named the uid").uid, own());
+    assert_eq!(cfg.agent.expect("the unit named the uid").uids, [own()]);
     let crate::peer::Peer::Login {
         login_uid,
         group_gid,
@@ -156,6 +156,98 @@ fn an_agent_uid_that_is_no_uid_stops_the_host() {
         };
         let why = load(&lookup, own(), &passwd, "").expect_err(&format!("{word:?} is no uid"));
         assert!(why.contains(AGENT_UID), "{word:?}: {why}");
+    }
+}
+
+/// The agent of a host whose unit gives `value`, where the uids 0, 4012,
+/// 4020, 4031 and 5000 to 5063 are accounts beside the host's own.
+fn agent_of(value: &str) -> Result<Option<Agent>, String> {
+    let run = temp();
+    let inner = happy(&run, "0a1b2c3d");
+    let lookup = |name: &str| match name {
+        AGENT_UID => Some(value.to_string()),
+        _ => inner(name),
+    };
+    let accounts: String = [0, 4012, 4020, 4031]
+        .into_iter()
+        .chain(5000..5064)
+        .map(|uid| format!("u{uid}:x:{uid}:{uid}::/nowhere:/bin/sh\n"))
+        .collect();
+    load(&lookup, own(), &(passwd() + &accounts), "").map(|cfg| cfg.agent)
+}
+
+/// One number reads as it did: spaces around it, a plus, zeros before it,
+/// one that is no account, root's and the largest. A word that is none is
+/// told as it was.
+#[test]
+fn one_agent_uid_reads_as_before() {
+    for (value, uid) in [
+        ("4012", 4012),
+        (" 4012\n", 4012),
+        ("4999", 4999),
+        ("+4012", 4012),
+        ("04012", 4012),
+        ("0", 0),
+        ("4294967295", u32::MAX),
+    ] {
+        let agent = agent_of(value).expect("one uid").expect("a socket");
+        assert_eq!(agent.uids, [uid], "{value:?}");
+    }
+    assert_eq!(
+        agent_of(" 40x").expect_err("no uid"),
+        "the TEHAS_ADAPTER_AGENT_UID  40x the unit gave does not read as a uid: invalid digit found in string"
+    );
+}
+
+/// Two and three uids are taken as given, root's and the host's own
+/// among them.
+#[test]
+fn several_agent_uids_are_read_in_order() {
+    let own = own();
+    for (value, uids) in [
+        ("4012 4020".to_string(), vec![4012, 4020]),
+        ("4031 4012 4020".to_string(), vec![4031, 4012, 4020]),
+        ("0 4012".to_string(), vec![0, 4012]),
+        (format!("{own} 4012"), vec![own, 4012]),
+    ] {
+        let agent = agent_of(&value).expect("a list").expect("a socket");
+        assert_eq!(agent.uids, uids, "{value:?}");
+    }
+}
+
+/// A list with a word that is no uid, an empty place, a uid named twice, a
+/// uid that is no account or more than 64 uids stops the host at the load,
+/// and the message names what is wrong.
+#[test]
+fn a_list_of_agent_uids_that_does_not_read_stops_the_host() {
+    let list = |n: u32| {
+        let words: Vec<String> = (0..n).map(|at| (5000 + at).to_string()).collect();
+        words.join(" ")
+    };
+    let agent = agent_of(&list(64)).expect("a full list");
+    assert_eq!(agent.expect("a socket").uids.len(), MAX_AGENT_UIDS);
+    let over = list(65);
+    for (value, told) in [
+        ("4012 zebra", " zebra "),
+        ("zebra 4012", " zebra "),
+        ("4012 -3", " -3 "),
+        ("4012 4294967296", " 4294967296 "),
+        ("4012,4020", " 4012,4020 "),
+        ("4012\t4020", " 4012\t4020 "),
+        ("4012 \t4020", " \t4020 "),
+        ("4012  4020", "empty place"),
+        ("4012 4012", "uid 4012 twice"),
+        ("4012 4020 04012", "uid 4012 twice"),
+        ("4012 4999", "the uid 4999, which is no account"),
+        ("4999 4012", "the uid 4999, which is no account"),
+        ("4999 zebra", " zebra "),
+        (&over, "more than 64 uids"),
+    ] {
+        let why = agent_of(value).expect_err(value);
+        assert!(
+            why.contains(AGENT_UID) && why.contains(told),
+            "{value:?}: {why}"
+        );
     }
 }
 
@@ -227,6 +319,8 @@ fn the_real_reading_refuses_an_agent_uid_it_cannot_read() {
     from_env_of(Some(OsString::from_vec(vec![0xff, 0xfe])), "refused");
     from_env_of(None, "none");
     from_env_of(Some(OsString::from("4012")), "bound");
+    from_env_of(Some(OsString::from("4012 zebra")), "refused");
+    from_env_of(Some(OsString::from("4012 4012")), "refused");
 }
 
 /// The child run of [`from_env_of`]: nothing unless [`CHILD`] is set.
@@ -248,7 +342,7 @@ fn agent_env_in_a_child() {
     } else {
         let cfg = got.expect("the host loads");
         let agent = cfg.agent.expect("the unit named the uid");
-        assert_eq!(agent.uid, 4012);
+        assert_eq!(agent.uids, [4012]);
         assert!(agent.dir.ends_with("agent"), "the folder of its own");
     }
 }

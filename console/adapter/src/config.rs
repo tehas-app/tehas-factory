@@ -21,8 +21,8 @@
 //! `TEHAS_REPO`, which the route table's calls name, so a host with a
 //! table and no repository holds the adapter; the upstream every
 //! request leaves through, `TEHAS_ADAPTER_UPSTREAM`, with its pinned keys,
-//! `TEHAS_ADAPTER_UPSTREAM_SPKI` (`egress::config`); and the uid of the
-//! agent that has a socket of its own, [`AGENT_UID`], which the unit of
+//! `TEHAS_ADAPTER_UPSTREAM_SPKI` (`egress::config`); and the uids that
+//! the agent's own socket admits, [`AGENT_UID`], which the unit of
 //! the rows that have one renders in, and whose absence leaves the host
 //! with no agent socket. It reads two
 //! credentials, the upstream's client certificate and its key, from the
@@ -60,15 +60,25 @@ pub const LOGIN_UID: &str = "TEHAS_ADAPTER_LOGIN_UID";
 /// The uid of the agent that has a socket of its own, `agent.sock`,
 /// which the unit of the rows that have one renders in: the host admits
 /// that uid on the agent's socket alone, and binds the socket nowhere
-/// else and not at all when the setting is absent.
+/// else and not at all when the setting is absent. It may name up to
+/// [`MAX_AGENT_UIDS`] uids, one space between two: the socket admits each.
 ///
 /// The host does not know `TEHAS_READ_ONLY`: the factory's own programs
 /// hold it, so an agent that writes its own frames to this socket can
-/// write from a read-only instance. The uid may be the login user's own
+/// write from a read-only instance. A uid may be the login user's own
 /// only where `/etc/group` does not list that user in `tehas-<id>`, the
 /// group the other sockets ask for; `bootstrap.sh plugins` lists it, so an
 /// instance it made gives the agent a uid of its own.
 pub const AGENT_UID: &str = "TEHAS_ADAPTER_AGENT_UID";
+/// The most uids [`AGENT_UID`] may name: far past the users of one host,
+/// and short enough that a list pasted in by mistake stops the host.
+///
+/// It is no count of connections. All the uids share the
+/// [`MAX_AGENT`](tehas_adapter_api::sockets::MAX_AGENT) connections the
+/// socket holds at once, and one user may hold them all. A caller past
+/// them does not wait: its connection is closed unread, which it reads as
+/// a host that is not there.
+pub const MAX_AGENT_UIDS: usize = 64;
 
 /// Where the instance records live on a host.
 const RECORDS: &str = "/etc/tehas/instances";
@@ -122,13 +132,13 @@ pub struct Config {
     pub agent: Option<Agent>,
 }
 
-/// The agent's own socket, as the unit's [`AGENT_UID`] names it: the uid
+/// The agent's own socket, as the unit's [`AGENT_UID`] names it: the uids
 /// it admits alone, and the folder of its own it stands in, beside the
 /// socket folder and not in it, so the agent never sees the five.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agent {
-    /// The uid the socket admits, and root beside it: no other account.
-    pub uid: u32,
+    /// The uids the socket admits, and root beside them: no other account.
+    pub uids: Vec<u32>,
     /// The folder the socket is bound in: `agent` under the run
     /// directory, the sibling of the socket folder.
     pub dir: PathBuf,
@@ -162,6 +172,45 @@ pub fn instance_dir(record: &str) -> Option<String> {
 /// The component beside the program, where the unit binds it read-only.
 fn component_beside(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.join(tehas_core::features::ADAPTER_COMPONENT))
+}
+
+/// The uids `value` names, one space between two: one at least, each once,
+/// [`MAX_AGENT_UIDS`] at most. Of several, each is an account of `passwd`;
+/// one alone is taken as it is.
+fn agent_uids(value: &str, passwd: &str) -> Result<Vec<u32>, String> {
+    let words: Vec<&str> = value.trim().split(' ').collect();
+    if words.len() > MAX_AGENT_UIDS {
+        return Err(format!(
+            "the {AGENT_UID} {value} the unit gave names more than {MAX_AGENT_UIDS} uids"
+        ));
+    }
+    let mut uids = Vec::with_capacity(words.len());
+    for word in &words {
+        if word.is_empty() && words.len() > 1 {
+            return Err(format!(
+                "the {AGENT_UID} {value} the unit gave has an empty place: one space stands between two uids"
+            ));
+        }
+        // One word is told as the unit gave it, a word of a list alone.
+        let told = if words.len() == 1 { value } else { word };
+        let uid = word.parse::<u32>().map_err(|why| {
+            format!("the {AGENT_UID} {told} the unit gave does not read as a uid: {why}")
+        })?;
+        if uids.contains(&uid) {
+            return Err(format!(
+                "the {AGENT_UID} {value} the unit gave names the uid {uid} twice"
+            ));
+        }
+        uids.push(uid);
+    }
+    if uids.len() > 1 {
+        if let Some(uid) = uids.iter().find(|uid| user_of(passwd, **uid).is_none()) {
+            return Err(format!(
+                "the {AGENT_UID} {value} the unit gave names the uid {uid}, which is no account in the passwd"
+            ));
+        }
+    }
+    Ok(uids)
 }
 
 /// The config of `lookup`, the host running as `own_uid`, with the
@@ -270,15 +319,10 @@ pub fn load(
     // anything, never read as unset (hard rule 2).
     let agent = match lookup(AGENT_UID) {
         None => None,
-        Some(word) => {
-            let uid = word.trim().parse::<u32>().map_err(|why| {
-                format!("the {AGENT_UID} {word} the unit gave does not read as a uid: {why}")
-            })?;
-            Some(Agent {
-                uid,
-                dir: run.join("agent"),
-            })
-        }
+        Some(word) => Some(Agent {
+            uids: agent_uids(&word, passwd)?,
+            dir: run.join("agent"),
+        }),
     };
     Ok(Config {
         settings_row,

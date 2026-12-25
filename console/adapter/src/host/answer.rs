@@ -57,6 +57,24 @@
 // prove hold the whole answer as before. A cut answer is read by the
 // check again, and it is refused whole unless that reading proves every
 // node.
+//
+// A document that asks several tickets by their numbers asks each under
+// an alias of its own (`ASKED`), directly under the repository of the
+// request. The supplier may answer a number whose ticket was moved with
+// the ticket at its new place, in another repository. That one ticket is
+// cut to its coordinates and the others pass, byte for byte as the
+// origin answered them; without the cut one moved ticket would hold the
+// answer of all. It is cut at that place alone, and only where each
+// identity it carries is one plain number and one plain name that is not
+// the instance's, and all of them the same. Any other node asked there
+// is walked as every node under the root is.
+// What the adapter so learns of a moved ticket is its coordinates, as far
+// as the question asks for them: the name and the number of the other
+// repository, and the ticket's number there, its type, its state and its
+// address. It may ask any number of its own repository, so it can learn
+// where any ticket of it was moved to. A closing reference to another
+// repository gives the same coordinates today, and nothing of the content
+// passes with either.
 
 use crate::egress::config::mint::{read, Number, Word};
 use tehas_ports::{AnswerRoot, Answers};
@@ -105,6 +123,30 @@ impl Proof<'_> {
                 .iter()
                 .all(|key| id.iter().filter(|(k, _)| k == *key).count() < 2)
     }
+}
+
+/// The aliases a document asks its tickets under, one ticket each, by
+/// number and directly under the repository of the request.
+const ASKED: [&str; 10] = [
+    "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9",
+];
+
+/// Whether `value`, met under `key` directly under the repository of the
+/// request, is a ticket asked by its number that lives in another
+/// repository: every identity it carries, one at least, is a plain one,
+/// and all of them name the same repository, not the instance's. The
+/// root's own number `here` must stand to tell the two apart: without it
+/// a renamed instance would read as another repository.
+fn moved_away(key: &str, value: &Word, here: Option<u64>, p: &Proof) -> bool {
+    let Word::Object(entries) = value else {
+        return false;
+    };
+    let mut ids = entries.iter().filter(|(k, _)| p.is_identity(k)).peekable();
+    ASKED.contains(&key)
+        && here.is_some()
+        && ids.peek().is_some()
+        && ids.all(|(_, id)| plain_identity(id, p))
+        && one_stranger(entries, here, p)
 }
 
 /// Why the answer of a persisted read is refused, or None when every
@@ -199,14 +241,20 @@ fn held_root(entries: &[(String, Word)], p: &Proof) -> usize {
 /// The count within the root's own object. Its identity keys and its
 /// name are not read again: the request named this repository by owner
 /// and name, and reading its name off the answer again would refuse a
-/// repository the instance renamed.
+/// repository the instance renamed. A ticket asked by its number that
+/// lives elsewhere ([`moved_away`]) passes as a stub alone, as a foreign
+/// node of a reference position does.
 fn own_root(entries: &[(String, Word)], here: Option<u64>, p: &Proof) -> usize {
     let mut foreign = 0;
     for (key, value) in entries {
         if p.is_identity(key) || *key == p.a.identity.name {
             continue;
         }
-        foreign += own_entry(key, value, here, p);
+        foreign += if moved_away(key, value, here, p) {
+            reference_node(value, false, here, p)
+        } else {
+            own_entry(key, value, here, p)
+        };
     }
     foreign
 }
@@ -488,13 +536,18 @@ fn number_of(entries: &[(String, Word)], key: &str) -> Option<u64> {
 /// What the host does with a persisted read's answer once the check has
 /// spoken. `Checked::Pass` hands on the bytes as they came,
 /// `Checked::Cut` the answer with the foreign references the check
-/// refuses spliced down to their coordinates, and
+/// refuses (`cut` of them) and the tickets asked by number that live
+/// elsewhere (`moved`) spliced down to their coordinates, and
 /// `Checked::Refused` the whole answer back with the reason naming the
 /// count alone. The shape has no `Debug` on purpose: a cut holds the
 /// answer's bytes, and nothing may print them.
 enum Checked {
     Pass,
-    Cut { body: Vec<u8>, cut: usize },
+    Cut {
+        body: Vec<u8>,
+        cut: usize,
+        moved: usize,
+    },
     Refused { why: String },
 }
 
@@ -505,6 +558,20 @@ fn cut_line(cut: usize) -> String {
         "{cut} {} to another repository cut to {} coordinates",
         if cut == 1 { "reference" } else { "references" },
         if cut == 1 { "its" } else { "their" }
+    )
+}
+
+/// The host's line for the tickets [`moved_away`] that were cut: their
+/// count and nothing else of the answer. No reference led to them, the
+/// document asked for them, so they get words of their own.
+fn moved_line(moved: usize) -> String {
+    let (tickets, its, live, it, were) = if moved == 1 {
+        ("ticket", "its number", "lives", "its", "was")
+    } else {
+        ("tickets", "their numbers", "live", "their", "were")
+    };
+    format!(
+        "{moved} {tickets} asked by {its} {live} in another repository and {were} cut to {it} coordinates"
     )
 }
 
@@ -555,7 +622,7 @@ fn checked_persisted_answer(
         None => return Checked::Pass,
         Some(why) => why,
     };
-    let (cut_body, cut) = match cut_plan(body, repository, answers) {
+    let (cut_body, cut, moved) = match cut_plan(body, repository, answers) {
         Some(cut) => cut,
         None => return Checked::Refused { why },
     };
@@ -563,6 +630,7 @@ fn checked_persisted_answer(
         None => Checked::Cut {
             body: cut_body,
             cut,
+            moved,
         },
         Some(_) => Checked::Refused { why },
     }
@@ -577,14 +645,14 @@ fn cut_plan(
     body: &[u8],
     repository: Option<&str>,
     answers: Option<&Answers>,
-) -> Option<(Vec<u8>, usize)> {
+) -> Option<(Vec<u8>, usize, usize)> {
     let (owner, name) = repository?.split_once('/')?;
     let a = answers?;
     let p = Proof { owner, name, a };
     let top = read(body)?;
     let spans = read_spans(body)?;
     let mut marks: Vec<(usize, usize, Vec<u8>)> = Vec::new();
-    plan_answer(&top, &spans, &p, &mut marks)?;
+    let moved = plan_answer(&top, &spans, &p, &mut marks)?;
     if marks.is_empty() {
         return None;
     }
@@ -600,21 +668,22 @@ fn cut_plan(
         at = *to;
     }
     out.extend_from_slice(&body[at..]);
-    Some((out, marks.len()))
+    Some((out, marks.len() - moved, moved))
 }
 
 /// The marks within one answer, walked as [`refused_persisted_answer`]
 /// walks it: the same keys under the same anchors, so a node the walk
 /// never sees is never cut. A disagreement between the word tree and
-/// the spans gives no marks at all.
+/// the spans gives no marks at all. Gives how many of the marks are
+/// tickets [`moved_away`].
 fn plan_answer(
     top: &Word,
     span: &Spanned,
     p: &Proof,
     marks: &mut Vec<(usize, usize, Vec<u8>)>,
-) -> Option<()> {
+) -> Option<usize> {
     let Word::Object(pairs) = top else {
-        return Some(());
+        return Some(0);
     };
     let (_, w, e) = zip_obj(pairs, span)?
         .into_iter()
@@ -629,10 +698,11 @@ fn plan_data<'s>(
     s: &'s Spanned<'s>,
     p: &Proof,
     marks: &mut Vec<(usize, usize, Vec<u8>)>,
-) -> Option<()> {
+) -> Option<usize> {
     let Word::Object(pairs) = w else {
-        return Some(());
+        return Some(0);
     };
+    let mut moved = 0;
     for (key, vw, ve) in zip_obj(pairs, s)? {
         match p.a.roots.get(key) {
             Some(AnswerRoot::Own) => {
@@ -649,7 +719,11 @@ fn plan_data<'s>(
                         if p.is_identity(k) || *k == p.a.identity.name {
                             continue;
                         }
-                        plan_entry(k, kw, &ke.value, here, p, marks)?;
+                        if moved_away(k, kw, here, p) {
+                            moved += plan_stranger(kw, &ke.value, here, p, marks)?;
+                        } else {
+                            plan_entry(k, kw, &ke.value, here, p, marks)?;
+                        }
                     }
                 }
             }
@@ -657,7 +731,7 @@ fn plan_data<'s>(
             _ => {}
         }
     }
-    Some(())
+    Some(moved)
 }
 
 /// One entry under a proven object, walked as [`own_entry`] walks it.
@@ -790,20 +864,48 @@ fn plan_reference_node(
     Some(())
 }
 
+/// The mark of a ticket [`moved_away`]: cut where the check refuses it,
+/// so a clean stub keeps every byte it came with. What lies below its
+/// coordinates is not walked and not kept, and one that leaves no clean
+/// stub marks nothing: the check refuses the answer whole. Gives the
+/// count of its marks.
+fn plan_stranger(
+    w: &Word,
+    s: &Spanned,
+    here: Option<u64>,
+    p: &Proof,
+    marks: &mut Vec<(usize, usize, Vec<u8>)>,
+) -> Option<usize> {
+    let Word::Object(entries) = w else {
+        return Some(0);
+    };
+    if reference_node(w, false, here, p) != 1 {
+        return Some(0);
+    }
+    let Some(kept) = kept_bytes(&zip_obj(entries, s)?, s, p) else {
+        return Some(0);
+    };
+    marks.push((s.from, s.to, kept));
+    Some(1)
+}
+
 /// Whether a foreign node is a reference and no more: its identity
 /// `id` is one plain number and one plain name, not the instance's, and
 /// every other value it carries is a scalar.
 fn plain_reference(entries: &[(String, Word)], id: &Word, p: &Proof) -> bool {
+    plain_identity(id, p) && entries.iter().all(|(k, v)| p.is_identity(k) || scalar(v))
+}
+
+/// Whether `id` is the identity of another repository and no more: one
+/// plain number and one plain name, not the instance's, and no third key.
+fn plain_identity(id: &Word, p: &Proof) -> bool {
     let Word::Object(id) = id else {
         return false;
     };
     let named = id
         .iter()
         .any(|(k, v)| *k == p.a.identity.name && matches!(v, Word::Text(t) if !p.is_own_name(t)));
-    id.len() == 2
-        && named
-        && number_of(id, &p.a.identity.number).is_some()
-        && entries.iter().all(|(k, v)| p.is_identity(k) || scalar(v))
+    id.len() == 2 && named && number_of(id, &p.a.identity.number).is_some()
 }
 
 /// An own object, walked as [`own`] walks it.

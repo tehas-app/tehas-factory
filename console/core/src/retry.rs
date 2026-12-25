@@ -86,6 +86,20 @@ pub fn again<T>(mut ask: impl FnMut() -> tehas_ports::Got<T>) -> tehas_ports::Go
     }
 }
 
+/// As [`again`], for a read that may need the whole time of its call: one
+/// that timed out is not asked a second time, which would take as long again.
+/// The next run asks.
+pub fn again_in_time<T>(mut ask: impl FnMut() -> tehas_ports::Got<T>) -> tehas_ports::Got<T> {
+    let first = ask();
+    match &first {
+        Err(tehas_ports::Outcome::Unavailable {
+            why: tehas_ports::Passing::Server,
+            ..
+        }) => ask(),
+        _ => first,
+    }
+}
+
 /// Why a run of asks stopped: the answer it kept, or the bound, the clock or
 /// the budget that refused the retry a rule asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,6 +228,29 @@ mod tests {
             });
             assert_eq!(asks, 1, "{o:?} was asked again");
             assert_eq!(got, Err(o.clone()));
+        }
+    }
+
+    /// A read that may need its call's whole time is asked once more where
+    /// the site failed it, and not where its time was over.
+    #[test]
+    fn a_long_read_that_timed_out_is_asked_once() {
+        use tehas_ports::{Outcome, Passing, Sent};
+        for (why, most) in [
+            (Passing::Server, 2),
+            (Passing::Timeout, 1),
+            (Passing::Unreachable, 1),
+        ] {
+            let mut asks = 0;
+            let failed = Outcome::Unavailable {
+                why,
+                sent: Sent::No,
+            };
+            let got: tehas_ports::Got<u32> = again_in_time(|| {
+                asks += 1;
+                Err(failed.clone())
+            });
+            assert_eq!((asks, got), (most, Err(failed)));
         }
     }
 

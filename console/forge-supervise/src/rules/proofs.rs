@@ -70,16 +70,13 @@ pub(crate) fn k9_left(until: i64, now: i64) {
 }
 
 /// K10: a second open of a title whose first open is not settled writes
-/// nothing: it answers the first's issue or is held, and it opens only
-/// when the search found none and the first is old enough.
-pub(crate) fn k10(f: usize, old: bool) {
+/// nothing: it answers the first's issue where the search found it, and
+/// else it is held.
+pub(crate) fn k10(f: usize) {
     let found = FOUND[f];
-    let way = settle(found, old);
-    assert_eq!(way == Settle::Open, found == Found::None && old);
+    let way = settle(found);
     assert_eq!(way == Settle::Answer, found == Found::Ours);
-    if found == Found::Cannot || (found == Found::None && !old) {
-        assert_eq!(way, Settle::Held);
-    }
+    assert_eq!(way == Settle::Held, found != Found::Ours);
 }
 
 #[cfg(kani)]
@@ -122,7 +119,7 @@ mod harnesses {
             $(
                 #[kani::proof]
                 fn $k10() {
-                    super::k10($i, kani::any());
+                    super::k10($i);
                 }
             )*
 
@@ -222,8 +219,7 @@ mod tests {
     #[test]
     fn k10_holds_on_every_answer() {
         for f in 0..FOUND.len() {
-            k10(f, false);
-            k10(f, true);
+            k10(f);
         }
     }
 }

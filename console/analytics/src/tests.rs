@@ -6182,3 +6182,46 @@ fn an_open_rewrites_the_hows_of_before_2_0_once_and_the_sessions_list_them() {
         .expect("the run is listed");
     assert_eq!(run["how"], "millwright", "{run}");
 }
+
+/// What a stopped call left is written by each call the manual names.
+#[test]
+fn a_run_a_plan_and_a_copy_write_the_event_a_stopped_call_left() {
+    let now = 1_792_000_000;
+    for what in ["run", "plan", "copy"] {
+        let home = scratch(&format!("left-{what}"));
+        execute(&home, &Cmd::Keep(3, "ended".into(), Some(now - 60)), now).unwrap();
+        let cmd = match what {
+            "run" => {
+                history(
+                    &home,
+                    7,
+                    &[json!({"at": iso(now), "started": now - 300, "rc": 0})],
+                );
+                Cmd::Run(7, given(&home, 7))
+            }
+            "plan" => {
+                turn(
+                    &home,
+                    json!({"session": "s1", "turns": 0, "running": true, "startedAt": iso(now - 300)}),
+                    None::<Value>,
+                );
+                plan_cmd(&home, "0")
+            }
+            _ => Cmd::Copy(home.join("copy.db"), false),
+        };
+        execute(&home, &cmd, now).unwrap();
+        let file = match what {
+            "copy" => home.join("copy.db"),
+            _ => db::path(&home),
+        };
+        let conn = Connection::open(file).unwrap();
+        assert_eq!(
+            one::<i64>(
+                &conn,
+                "SELECT coalesce(sum(at), 0) FROM issue_events WHERE issue = 3 AND event = 'ended'"
+            ),
+            now - 60,
+            "{what}"
+        );
+    }
+}

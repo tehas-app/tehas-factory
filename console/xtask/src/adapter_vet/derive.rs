@@ -173,6 +173,7 @@ pub fn entry(asset: &Asset, pin: &AdapterPin) -> Result<Derived, Vec<String>> {
         kit_sha256,
         kit_names,
         token_shapes: adapter.token_shapes.clone(),
+        settle_seconds: adapter.settle_seconds,
         grants: manifest.asks.clone(),
         policy: adapter.world.clone(),
         tests: "passed".to_string(),
@@ -297,7 +298,7 @@ fn origin_host(url: &str) -> String {
 /// fields of [`LIST_STATE`] stand outside it: no asset speaks them.
 pub fn differences(base: &Entry, now: &Entry) -> Vec<(String, String, String)> {
     let mut out: Vec<(String, String, String)> = Vec::new();
-    let pairs: [(&str, String, String); 18] = [
+    let pairs: [(&str, String, String); 19] = [
         ("repo", json(&base.repo), json(&now.repo)),
         ("commit", json(&base.commit), json(&now.commit)),
         ("version", json(&base.version), json(&now.version)),
@@ -335,6 +336,11 @@ pub fn differences(base: &Entry, now: &Entry) -> Vec<(String, String, String)> {
             "token_shapes",
             json(&base.token_shapes),
             json(&now.token_shapes),
+        ),
+        (
+            "settle_seconds",
+            json(&base.settle_seconds),
+            json(&now.settle_seconds),
         ),
     ];
     for (name, was, now) in pairs {

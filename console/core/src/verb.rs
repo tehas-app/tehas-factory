@@ -309,6 +309,11 @@ pub enum Verb {
         evidence: Option<String>,
         abandoned: bool,
     },
+    /// `journal-settle --action <id> --for-person`: no read can settle the
+    /// action, so the store lets a person do it.
+    JournalForPerson {
+        action: String,
+    },
     /// `cycle-note <n> --kind quiet --said-for <key>`: the quiet episode on
     /// record, and whether the poll owes the cycle a word.
     CycleNote {
@@ -491,7 +496,7 @@ impl Verb {
             Verb::ParkTold { .. } => "park-told",
             Verb::PlanNote { .. } => "plan-note",
             Verb::JournalOpen => "journal-open",
-            Verb::JournalSettle { .. } => "journal-settle",
+            Verb::JournalSettle { .. } | Verb::JournalForPerson { .. } => "journal-settle",
             Verb::CycleNote { .. } => "cycle-note",
             Verb::CycleStopAsked { .. } => "cycle-stop-asked",
             Verb::PlanBegin { .. } | Verb::PlanBeginUndo { .. } => "plan-begin",
@@ -850,6 +855,10 @@ impl Verb {
                     a.flag("--result", result.as_deref().unwrap_or("ok"));
                     a.maybe("--evidence", evidence.as_ref());
                 }
+            }
+            Verb::JournalForPerson { action } => {
+                a.flag("--action", action);
+                a.switch("--for-person", true);
             }
             Verb::CycleNote { issue, said_for } => {
                 a.issue(*issue);

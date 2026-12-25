@@ -112,7 +112,7 @@ struct Entry {
 pub enum Why {
     /// The slice could not be read or used: nothing is known about room.
     Slice,
-    /// The slice's use could not be read.
+    /// The slice's use, or the open pull requests, could not be read.
     Unreadable,
     /// No model endpoint answered.
     Resources,

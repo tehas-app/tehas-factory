@@ -15,7 +15,7 @@ use tehas_core::plugin::Pinned;
 const VERSIONS: &str = "versions.json";
 
 /// The exit of `timeout` when the time ran out.
-const TIMED_OUT: i32 = 124;
+pub(super) const TIMED_OUT: i32 = 124;
 
 /// What the host keeps of a plugin's versions. A file that is not there, or
 /// that does not read, confirms nothing.
@@ -62,12 +62,13 @@ fn keep(
 }
 
 /// What each tag names, `asked` being the addresses with their tags: all
-/// asked side by side, as nobody.
+/// asked side by side, with no account of the host's own.
 pub fn ask(x: &mut dyn Exec, asked: &[(&str, &str)]) -> Vec<Tag> {
     let cmds: Vec<Cmd> = asked
         .iter()
         .map(|(url, tag)| Cmd {
             git: Git::Stranger,
+            asks: Some(url.to_string()),
             ..Cmd::new("timeout", fetch::tag(url, tag))
         })
         .collect();
@@ -125,6 +126,20 @@ pub fn settle<'a>(
         .collect()
 }
 
+/// Keep that the tag `version` names `commit`, as its repository just said in
+/// a list of its releases: an update that meets a silent one goes by it.
+pub fn remember(
+    home: &Path,
+    (name, url, version): (&str, &str, &str),
+    commit: &str,
+    now: i64,
+) -> Result<(), String> {
+    let was = read(home, name);
+    let mut record = was.clone();
+    record.keep(url, version, &Tag::At(commit.to_string()), now);
+    keep(home, name, &was, &record, true).map_err(|why| format!("{name}: {why}"))
+}
+
 /// The commit the tag `version` names now, for a person who reviews it: the
 /// answer is kept as an update's is, and without one there is nothing to
 /// review.
@@ -143,15 +158,18 @@ pub fn named(
     keep(home, name, &was, &record, answered).map_err(|why| format!("{name}: {why}"))?;
     match tag {
         Tag::At(commit) => Ok(commit),
-        Tag::Gone => Err(format!("{name}: {url} has no tag {version}")),
+        Tag::Gone => Err(format!("{name}: {url} has no tag {version}: push the tag, or name a version it has")),
         Tag::Silent(why) => Err(format!(
-            "{name}: {url} did not say which commit the tag {version} is at, asked without an account: {why}; a commit in place of the version works only where this host's git files can fetch it"
+            "{name}: {url} did not say which commit the tag {version} is at: {why}; a commit in place of the version works only where this host can fetch it"
         )),
     }
 }
 
 /// One question's end. Only what git ended well is an answer.
 fn told(done: &Done, tag: &str) -> Tag {
+    if let Some(why) = &done.why {
+        return Tag::Silent(why.clone());
+    }
     match done.exit {
         Some(0) => answer(&done.text(), tag),
         Some(TIMED_OUT) => Tag::Silent(format!("nothing came in {} seconds", fetch::TAG_LIMIT)),

@@ -63,9 +63,56 @@ fn edge(dir: PathBuf, who: Who) -> Edge {
         bound: Duration::from_secs(30),
         held: Arc::default(),
         rules: Some(Arc::new(Rules::new(3, false))),
+        merges: Some(Book::new(Kept::Asked)),
         pin: Ok(None),
         own: Arc::default(),
         read_only: false,
+    }
+}
+
+/// A journal of the tests: it keeps each merge it was asked and what its send
+/// answered, sends where it is `Asked`, and says what it is set to say.
+struct Book {
+    does: Kept,
+    says: Kept,
+    /// How long it takes before the send.
+    slow: Duration,
+    seen: Mutex<Vec<(p::Write, Option<p::Got<p::Receipt>>)>>,
+}
+
+impl Book {
+    fn new(does: Kept) -> Arc<Book> {
+        Book::saying(does, does, Duration::ZERO)
+    }
+
+    fn saying(does: Kept, says: Kept, slow: Duration) -> Arc<Book> {
+        Arc::new(Book {
+            does,
+            says,
+            slow,
+            seen: Mutex::default(),
+        })
+    }
+
+    fn seen(&self) -> Vec<(p::Write, Option<p::Got<p::Receipt>>)> {
+        self.seen.lock().expect("one lock").clone()
+    }
+}
+
+impl Merges for Book {
+    fn merge(&self, write: &p::Write, _: Instant, send: merges::Sending<'_>) -> Kept {
+        std::thread::sleep(self.slow);
+        // Kept before the send, as a row is.
+        self.seen
+            .lock()
+            .expect("one lock")
+            .push((write.clone(), None));
+        if self.does == Kept::Asked {
+            let got = send();
+            let mut seen = self.seen.lock().expect("one lock");
+            seen.last_mut().expect("its own").1 = Some(got);
+        }
+        self.says
     }
 }
 
@@ -131,7 +178,7 @@ impl Host {
     }
 
     /// As [`Host::start`], a call of a method `ends` names ended as it says,
-    /// `*` any method but an open and a drop.
+    /// an open by its name alone and `*` any other method but a drop.
     fn ending(ends: Vec<(&'static str, Body)>) -> Host {
         let dir = short_dir();
         let seen: Arc<Mutex<Vec<Frame>>> = Arc::default();
@@ -195,6 +242,7 @@ fn answer(mut line: Line, kept: &Mutex<Vec<Frame>>, named: &AtomicBool, ends: &[
         let method = f.body.text("method").unwrap_or_default();
         let told = ends.iter().find(|(m, _)| *m == method || *m == "*");
         match (method, told) {
+            ("open", Some(("open", end))) => line.send(Kind::End, f.call, end.clone()),
             ("open", _) => {
                 line.send(Kind::End, f.call, ok(Item::Int(next)));
                 next += 1;
@@ -1117,6 +1165,32 @@ fn a_frame_inside_both_bounds_is_asked_on_a_fresh_host_connection() {
     c.close();
 }
 
+/// An answer longer than a reply may be is cut by the host, as the
+/// container reads one frame and no longer; its connection stays, and the
+/// call after it is answered.
+#[test]
+fn an_answer_past_one_frame_is_cut_and_the_containers_connection_stays() {
+    let long = "x".repeat(frame::MAX_FRAME + 1);
+    let world = site_world()
+        .blueprint(2, |b| b.title("long").body(&long))
+        .with_account("pat", p::AccountKind::Person, p::Standing::Write)
+        .person("pat", "pat");
+    let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
+    let served = Served::temp(site).expect("served");
+    for who in [Who::Cycle, Who::Person(p::PersonKey::new("pat"))] {
+        let mut c = Container::on(edge(served.dir().to_path_buf(), who.clone()));
+        let read = |n| encode(&(bp(n), p::Depth::Cut { notes: 0 })).expect("encodes");
+        c.ask(Port::Blueprints, "blueprint", read(2));
+        let end = c.until_end();
+        let cut = Reply::Outcome(Outcome::Unread(p::Unread::Cut), None);
+        let got = wire::read_reply(&mut c.heard.as_slice());
+        assert_eq!(got, Ok(cut), "{who:?}: {} replies", end.len());
+        c.ask(Port::Blueprints, "blueprint", read(1));
+        assert!(is_ok(&c.until_end()), "{who:?}");
+        c.close();
+    }
+}
+
 /// A frame whose first byte came while the host connection was still
 /// fresh, and whose last came when it was quiet past [`HOLD`], is asked
 /// on a new connection, its handle opened again there first.
@@ -1225,6 +1299,8 @@ fn an_edge_rides_the_cycles_socket_and_no_other() {
 }
 
 mod lent;
+mod links;
+mod merged;
 mod person;
 mod ruled;
 mod upstream;

@@ -39,6 +39,7 @@ use tehas_adapter_api::sockets::Socket;
 use tehas_core::token_ask::{self, Program, Row};
 use tehas_forge_supervise::edge::{self, Edge, Held, CALL_BOUND};
 use tehas_forge_supervise::lend::{Lender, Source, Upstream, Who};
+use tehas_forge_supervise::merges::Merges;
 use tehas_forge_supervise::person::Own;
 use tehas_forge_supervise::rules::Rules;
 use tehas_forge_supervise::start::{self, Running};
@@ -163,21 +164,25 @@ impl Supervisor {
     }
 }
 
-/// forge.sock bound in `dir` and served for `who`: its calls ride the
+/// forge.sock bound in the folder [`DIR`] of `state`, the session's own state
+/// folder, and served for `who`: its calls ride the
 /// socket of that session ([`edge::rides`]) in the adapter host's folder
 /// `sock_dir` by the caller name `forge`, its tokens lent by `lender`, its
 /// writes held to `rules` where it has some and to the project's id on
-/// record under `home`, where a person's session keeps its logs too.
+/// record under `home`, where a person's session keeps its logs too, and
+/// its merges sent through `merges`, and not at all where it has none.
 /// Err is why the socket could not be bound.
 pub fn serve(
-    dir: &Path,
+    state: &Path,
     sock_dir: PathBuf,
     home: &Path,
     who: Who,
     rules: Option<Arc<Rules>>,
+    merges: Option<Arc<dyn Merges>>,
     lender: Arc<dyn Lender>,
 ) -> io::Result<Supervisor> {
-    let listener = start::bind(dir)?;
+    let dir = state.join(DIR);
+    let listener = start::bind(&dir)?;
     let own = match who {
         Who::Person(_) => Own::new(home.to_path_buf()),
         _ => Own::default(),
@@ -192,6 +197,7 @@ pub fn serve(
         bound: CALL_BOUND,
         held: Arc::new(Held::default()),
         rules,
+        merges,
         pin: tehas_core::call::project_pin(home),
         own: Arc::new(own),
         read_only: tehas_core::read_only::on(),
@@ -206,12 +212,13 @@ pub fn serve(
 /// The supervisor of the cycle of `rules`, its socket in the folder
 /// `state/forge`, its calls on the adapter host's socket folder `lookup`
 /// names, its writes held to the project's id on record under `home`, as
-/// the relay's site holds them; None, said in one line, where it is not
-/// served.
+/// the relay's site holds them, its merges sent through `merges`; None, said
+/// in one line, where it is not served.
 pub fn start(
     state: &Path,
     home: &Path,
     rules: Arc<Rules>,
+    merges: Option<Arc<dyn Merges>>,
     lender: Arc<dyn Lender>,
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Supervisor> {
@@ -223,11 +230,12 @@ pub fn start(
         }
     };
     match serve(
-        &state.join(DIR),
+        state,
         sock_dir,
         home,
         Who::Cycle,
         Some(rules),
+        merges,
         lender,
     ) {
         Ok(supervisor) => Some(supervisor),
@@ -385,7 +393,7 @@ mod tests {
             }
             assert_eq!(l.stamped(&Who::Cycle), Some(cycle));
             assert_eq!(l.stamped(&Who::Turn), Some(turn));
-            let got = start(&state, d.path(), rules(), l, &lookup).expect("served");
+            let got = start(&state, d.path(), rules(), None, l, &lookup).expect("served");
             assert!(state.join(DIR).join(start::SOCKET).exists());
             assert!(got.end(Instant::now() + std::time::Duration::from_secs(5)));
         }
@@ -400,7 +408,9 @@ mod tests {
     #[test]
     fn with_no_host_folder_or_a_path_past_the_bound_no_socket_is_bound() {
         let (d, state) = state("forge-no-host");
-        let got = start(&state, d.path(), rules(), Arc::new(lender()), &|_| None);
+        let got = start(&state, d.path(), rules(), None, Arc::new(lender()), &|_| {
+            None
+        });
         assert!(got.is_none());
         assert_eq!(std::fs::read_dir(state.join(DIR)).unwrap().count(), 0);
         let long = state.join("x".repeat(120));
@@ -412,7 +422,7 @@ mod tests {
         let lookup = |name: &str| {
             (name == tehas_adapter_api::operator::SOCK_DIR).then(|| "/nowhere".to_string())
         };
-        let got = start(&long, d.path(), rules(), Arc::new(lender()), &lookup);
+        let got = start(&long, d.path(), rules(), None, Arc::new(lender()), &lookup);
         assert!(got.is_none());
         assert_eq!(std::fs::read_dir(long.join(DIR)).unwrap().count(), 0);
     }

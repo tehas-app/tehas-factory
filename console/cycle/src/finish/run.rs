@@ -31,9 +31,10 @@ use super::Ports;
 use std::path::{Path, PathBuf};
 use tehas_core::accounts::folded;
 use tehas_core::issue_pull::names_change;
+use tehas_core::own_changes::{in_parts, Failed};
 use tehas_ports::{
-    Access, BlueprintNo, Body, Bound, Branch, ChangeDigest, ChangeFilter, ChangeStates, NewChange,
-    Outcome, Sent, Unread, OPEN_PULLS_PAGES_MAX,
+    Access, BlueprintNo, Body, Bound, Branch, ChangeFilter, ChangeStates, NewChange, Outcome, Sent,
+    Unread, OPEN_PULLS_PAGES_MAX,
 };
 
 /// Where the run's repository keeps the workspace's refs: its branches under
@@ -382,43 +383,41 @@ pub fn has_commits(count: &str) -> bool {
 ///
 /// One list of the repository's open pull requests is read and asked twice.
 /// `--head` would be the narrower ask for the branch, but a pull request whose
-/// head is named otherwise names the issue just the same, so the heads and the
-/// bodies have to be read either way and one call answers both questions.
+/// head is named otherwise names the issue just the same, so the heads have to
+/// be read either way.
 ///
 /// Only the factory's own count, by the poll's rule: a branch of the repository
 /// that the bot or an allowed account opened. GraphQL is asked because that
 /// rule reads the author's user id, which `gh pr list` does not give.
 ///
 /// The list is read to its last page. A page that says more follow but names
-/// no cursor, or more pages than [`OPEN_PULLS_PAGES_MAX`], refuses the run: a
+/// no cursor, or a list too long to be read whole, refuses the run: a
 /// pull request beyond the first page names the issue just the same.
 fn open_pull(plan: &Plan, ports: &mut Ports, pushed: &str) -> Result<Option<String>, Why> {
     let filter = ChangeFilter {
         states: ChangeStates::Open,
-        bodies: true,
         ..Default::default()
     };
     let bound = Bound::new(100 * OPEN_PULLS_PAGES_MAX).expect("a bound");
-    let all = match ports.code_host.changes(&filter, bound) {
-        Ok(all) => all,
-        Err(Outcome::Unread(Unread::Cut)) => {
-            return Err(Why::only(format!(
-                "{UNREAD}: more than {OPEN_PULLS_PAGES_MAX} pages of them"
-            )))
-        }
+    let allowed = |l: &str| plan.allowed.iter().any(|a| folded(a) == folded(l));
+    let own = match in_parts(
+        &filter,
+        bound,
+        |c| ports.accounts.own_change(c, allowed),
+        |filter, bound| ports.code_host.changes(filter, bound),
+    ) {
+        Ok(own) => own,
+        Err(Failed {
+            why: Outcome::Unread(Unread::Cut),
+            no: None,
+        }) => return Err(Why::only(format!("{UNREAD} whole"))),
         Err(e) => {
             return Err(Why {
                 why: UNREAD.to_string(),
-                said: e.line().to_string(),
+                said: e.line(),
             })
         }
     };
-    let allowed = |l: &str| plan.allowed.iter().any(|a| folded(a) == folded(l));
-    let own: Vec<&ChangeDigest> = all
-        .items()
-        .iter()
-        .filter(|c| ports.accounts.own_change(c, allowed))
-        .collect();
     let named = own.iter().find(|c| c.head.as_str() == pushed);
     let of_issue = || {
         own.iter()

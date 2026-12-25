@@ -13,8 +13,9 @@ use crate::snapshot::{hex40, pull_read};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
+use tehas_core::refresh::put;
 use tehas_ports::{
     Actor, BoardAsk, Caller, ChangeNo, ChangeStates, Depth, Mark, OpenWork, Outcome, Ref, Refusal,
     Scope, Site, TicketKey, Whole, Window, WorkItem, ALL_MAX,
@@ -45,16 +46,14 @@ fn kept_at(request: &str, pr: u64, head: &str) -> Option<String> {
     (!at.is_empty()).then(|| at.to_string())
 }
 
-/// The request `--pr` writes, in the field order and layout the
-/// dispatcher's readers and a person have always seen, `asked` last.
+/// The request `--pr` writes.
 fn request(at: &str, c: &Conflict) -> String {
-    format!(
-        "{{\n  \"at\": {},\n  \"pr\": {},\n  \"head_sha\": {},\n  \"base_sha\": {},\n  \"asked\": \"pr\"\n}}\n",
-        json!(at),
-        c.pr,
-        json!(c.head),
-        json!(c.base)
-    )
+    tehas_core::refresh::Request {
+        pr: c.pr,
+        head: c.head.clone(),
+        base: c.base.clone(),
+    }
+    .text(at)
 }
 
 /// What the refresh rule makes of the pull request asked for: the request
@@ -104,18 +103,6 @@ pub fn asked_pr(args: &[&str]) -> Option<u64> {
     (*flag == "--pr" && number)
         .then(|| n.parse().ok())
         .flatten()
-}
-
-/// Write a file whole or not at all.
-fn put(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut new = path.as_os_str().to_owned();
-    new.push(".new");
-    let new = PathBuf::from(new);
-    let wrote = fs::write(&new, text).and_then(|()| fs::rename(&new, path));
-    if wrote.is_err() {
-        let _ = fs::remove_file(&new);
-    }
-    wrote
 }
 
 /// What `--pr N --json` prints: whether a request was written, and why not

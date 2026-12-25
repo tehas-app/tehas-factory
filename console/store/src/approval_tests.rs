@@ -864,6 +864,43 @@ fn an_easy_refresh_start_is_marked_and_counted() {
     assert_eq!(v["easy"], true, "{v}");
 }
 
+/// A refresh the sandbox's push check refused ran nothing: it is not counted
+/// and has not had the easy merge. The next one that runs is and has.
+#[test]
+fn a_refresh_that_ended_as_push_fault_is_not_counted() {
+    let home = home("approval-push-fault");
+    let (l, a) = start_by(&home, 52, "alice", "approved", NOW);
+    end(&home, 52, a, "handoff");
+    drop(l);
+    let mut said = Vec::new();
+    for (k, status) in ["push-fault", "push-fault", "handoff"].iter().enumerate() {
+        let at = NOW + 1 + k as i64;
+        let of = [
+            "--refresh-pr",
+            "40",
+            "--refresh-head",
+            "0123456789abcdef0123456789abcdef01234567",
+            "--easy",
+        ];
+        record_extra(&home, 52, at, "alice", "refresh", &of);
+        let lock = hold(&home, 52);
+        let v = ok_at(&home, at, &["cycle-start", "52"]);
+        end(&home, 52, v["attempt"].as_i64().unwrap(), status);
+        drop(lock);
+        let v = current(&home, 52);
+        assert_eq!(v["rests_on"]["how"], "approved", "{v}");
+        said.push(json!([v["current"]["how"], v["refreshes"], v["easy"]]));
+    }
+    assert_eq!(
+        said,
+        [
+            json!(["refresh", 0, false]),
+            json!(["refresh", 0, false]),
+            json!(["refresh", 1, true]),
+        ]
+    );
+}
+
 /// The mark belongs to a refresh alone, and a row without it answers `easy`
 /// false: what a refresh of an older store ran was a full cycle.
 #[test]

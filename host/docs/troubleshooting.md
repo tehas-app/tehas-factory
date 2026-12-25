@@ -142,6 +142,15 @@ Run `tehas dispatch --dry-run` and read what it prints.
 - `holding: the slice's use could not be read: <file> ...`: a file under
   `/sys/fs/cgroup/tehas.slice` is missing or unreadable; the line names it
   and what was missing in it. See "The dispatcher holds on the slice" below.
+- `holding: the open pull requests could not be read (<why>): no cycle starts,
+  since one of them may already close a ready issue`: the next poll reads them
+  again, so a line that goes away by itself asks nothing of you. When every
+  poll says it, nothing starts until they can be read, and `<why>` says what
+  helps. Where the list is too long to be read whole, close the pull requests
+  that are done with, or take issues out of one that names very many. Where it
+  begins with the number of a pull request, it is that one: shorten its
+  description, or close it. Where the call timed out or the answer does not
+  read, look whether the code host is slow: the `adapter` line of `tehas status` counts the calls that failed.
 - Any other `holding:` line that names the slice, Docker, `systemctl` or
   `TEHAS_CYCLE_RESERVE`: the slice cannot be used. See "The dispatcher holds
   on the slice" below.
@@ -243,12 +252,24 @@ Run `tehas dispatch --dry-run` and read what it prints.
   starts; running cycles and planning turns go on. Fix the branch: once the
   check passes on a new head, or is run again and passes, the next poll
   starts cycles and logs `released: cycles may start again`.
+- `holding: main is red at <sha>: red when last read, at <time>; not readable
+  since: the last read failed. It holds until main has a new commit or the
+  check can be read`: main was red, the check cannot be read now, and main is
+  still at that commit, so the hold stands. With `the commit has more checks
+  than tehas reads`, an answer came but was cut. Two things free it: a new
+  commit on the branch, or a check that reads again and is not red. With `and
+  the head of main could not be read either`, it holds until one of the two
+  can be read. The log has the line on every such poll while issues wait, and
+  `tehas status` has it for as long as it holds. If it stays, see
+  [the permission to read the checks](/adapter-app#the-permission-to-read-the-checks).
+  A new name in `TEHAS_BRANCH_CHECK` or `TEHAS_BRANCH` drops the kept word.
 - `the check <name> on main could not be read: cycles start`, `main has no
   check named <name> on its head commit: cycles start` or `the check <name>
   on main at <sha> has not finished: cycles start`: the poll could not tell
-  whether the branch is red, so it did not hold. Said once each time it
-  changes. A name that is never found is a wrong `TEHAS_BRANCH_CHECK`, or a
-  product repository that runs no such check.
+  whether the branch is red, so it did not hold. The first of them is said
+  only where the commit was not red when last read: a red one holds, as
+  above. Said once each time it changes. A name that is never found is a wrong
+  `TEHAS_BRANCH_CHECK`, or a product repository that runs no such check.
 - `stop #N: its issue is closed` or `stop #N: its pull request <url> is
   merged`: the cycle's work was done, so the poll stopped it and gave its slot
   to the next issue. Nothing more is needed.
@@ -419,7 +440,11 @@ Run `tehas dispatch --dry-run` and read what it prints.
   EOF`); nothing else of gh's error is logged, since an agent can write it.
   A 5xx was tried once more already, and the line ends `(tried 2 times)`.
   The poll ends there on purpose: the pause switch, the limit and the
-  labeller check are never decided on an answer that did not come. When it
+  labeller check are never decided on an answer that did not come. Where the
+  read is `the open work of the queue` and there are too many open issues
+  for one read, the line says so and what to do: close the ones that are done
+  with. A project of about 300 open issues is normally read whole where the
+  site answers in time. When it
   repeats, `tehas status` shows an `adapter` line with the count of the last
   ten minutes; github.com's status page is often green through these.
 - `ERROR: unreadable comments of #N` (or `edit record of #N`, `pull requests
@@ -430,6 +455,23 @@ Run `tehas dispatch --dry-run` and read what it prints.
   5xx tried once more ends the line `(tried 2 times)`. With nothing after
   the read, no gh call failed: the answer came without that issue or that
   field.
+  An answer that came and cannot be read holds its own issue instead, however
+  many there are: `skip #7: it could not be read this poll (unreadable
+  comments of #7: ...)`, and the same for the pull request of a refresh, whose
+  request stays. The poll decides the rest and ends with exit 1.
+- `remote: Repository not found.` and `fatal: repository
+  'https://github.com/<owner>/<name>/' not found`, for a repository that is
+  there, or `no pi-rukas commit for PI_RUKAS_FOLLOW=…`: the repository is
+  private and is not the one of `TEHAS_REPO`. The factory's token reads that one
+  alone, since 2.3 on every host, and its settings leave git no other credential
+  helper for github.com. This concerns a private fork in `PI_RUKAS_REPO`, a
+  private platform checkout over https and a private submodule. Give the
+  factory's user an SSH key that may read the repository, such as a deploy key,
+  and send git there by it:
+  `git config --global url."git@github.com:<owner>/<name>".insteadOf "https://github.com/<owner>/<name>"`.
+  Then `git ls-remote https://github.com/<owner>/<name>` answers, as that user.
+  A plugin's repository is another matter: see
+  [a plugin in a private repository](/plugins#a-plugin-in-a-private-repository).
 - `ERROR: <repo> is now <other> on the code host`: the repository was renamed or
   moved. Until it is put right the dashboard shows empty lists. Set
   `TEHAS_REPO` to the new name. Point the product checkout's `origin` at it, move the
@@ -438,7 +480,9 @@ Run `tehas dispatch --dry-run` and read what it prints.
   checkout's `origin` at it as well, or `tehas update` pulls from the old
   name. Previews follow the product checkout on their next run. The
   dispatcher checks this at every poll because the adapter answers a list call
-  under the old name with an empty list, not an error.
+  under the old name with an empty list, not an error. Where the adapter's app
+  makes the factory's token itself, commands can stop earlier, with `the code
+  host did not give the app a token` and the old name: the cure is the same.
 - `tehas: ... is a checkout of ..., not of ...` or `no product checkout at ...`:
   the product checkout is missing or is a clone of another repository than
   `TEHAS_REPO`. Nothing is polled until that is put right.
@@ -1018,22 +1062,54 @@ Check the push by hand:
 tehas work <issue>      # exits 3 at once, with git's message, if it cannot push
 ```
 
+What to do when it cannot is under [The sandbox cannot push](#the-sandbox-cannot-push).
+
+The work of a parked cycle is not lost. Its commits are in the cycle's own
+workspace, `~/tehas/work/<product>-<N>/.worktrees/issue-<N>-*`, and the
+driver's combined commit is on the local branch `feature/issue-<N>-...` there.
+A retry moves that workspace to `<product>-<N>.before-retry`.
+Once the push works, retry.
+
+### The sandbox cannot push
+
 While the sandbox cannot push, `tehas work` records the fault in
 `~/tehas/state/push-fault.json` with the time, the bot's login and git's line,
-and the poll holds every start while the file stands. The log has one line,
+and the poll holds every start and every refresh while the file stands. The log has one line,
 `holding: the sandbox cannot push: <git's line> (<login>)`, and `tehas status`
 prints `push      the sandbox cannot push: <git's line> (<login>)` while the
-file stands. Nothing is parked and no issue loses `tehas:ready`. Once the file
-is ten minutes old, and only when the poll could start a cycle (not while the
-factory is paused or nothing is ready), the poll lets one start go and holds
-the rest: the poll itself asks the sandbox nothing, and the freed start asks
-again with its own push check, the same dry-run push every start runs. The
-poll's log says `starting #<issue> alone: the sandbox could not push at <the
-fault's time>, and this start asks again`. A check that passes takes the file
-off and the queue starts as usual; one that is refused writes the fault fresh
-and the hold begins again from that moment. A start refused before it begins
-uses up itself and nothing more: the next poll frees one start again when the
-file is ten minutes old. Planning turns and refreshes run through the hold.
+file stands.
+
+The start that found it out parks nothing and asks nothing. Its issue gets one
+comment: this host cannot push, and nothing is wrong with the issue.
+
+- **A start.** `tehas:running` comes off and `needs-human-attention` goes on.
+  The start is not taken up by itself, since only a person authorises one:
+  apply `tehas:ready` to the issue again once the push works. That start takes
+  `needs-human-attention` off.
+- **A refresh of a pull request.** `tehas:refreshing` comes off the pull
+  request, which stays open, and the issue gets back the label it came with.
+  Its request stands again, so it goes on by itself, and it does not count
+  against `TEHAS_REFRESH_MAX_PER_PR`. Only where the state store took the end
+  of the refresh neither from `tehas work` nor from the report is it counted.
+
+The other ready issues keep `tehas:ready` and wait, and so do the requests for
+refreshes. No issue is spent to find out that the push works again. Once the
+file is ten minutes old, and something waits, the poll starts a check that
+belongs to no issue: `tehas-push-probe.service`, the same dry-run push every
+start runs. The log says `push probe: asking the sandbox whether it can push`.
+
+- **It can push.** The file goes, and the queue and the refreshes go on at once.
+- **It cannot.** The fault is written fresh, and the next check is in ten
+  minutes.
+- **The host could not ask**, for example with no cycle token or with Docker
+  down. The file stays, the log has a `WARN` line, and the next poll asks again.
+
+`~/tehas/logs/dispatch-push-probe.log` says what the last check found. Running
+cycles and planning turns go on. To check at once, after a fix:
+
+```
+~/tehas/bin/tehasbot push-probe   # 0 can push, 3 cannot, 78 could not ask
+```
 
 The fix is nearly always the install of the adapter's app rather than the host's git: the
 install whose token the sandbox is given needs **Contents: Read and write** on
@@ -1047,12 +1123,6 @@ git -C ~/tehas/repos/<name> push --dry-run origin HEAD:refs/heads/tehas-prefligh
 When that push is refused too, the repository, not the container, is the
 problem. When it works, the fault is in what the sandbox is given: a token
 without Contents write, a remote that is not the app's, or an expired install.
-
-The work of a parked cycle is not lost. Its commits are in the cycle's own
-workspace, `~/tehas/work/<product>-<N>/.worktrees/issue-<N>-*`, and the
-driver's combined commit is on the local branch `feature/issue-<N>-...` there.
-A retry moves that workspace to `<product>-<N>.before-retry`.
-Once the push works, retry.
 
 ### `existing-pr-detected`
 

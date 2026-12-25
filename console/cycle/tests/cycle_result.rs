@@ -202,7 +202,7 @@ fn a_pull_request_whose_head_is_the_issues_branch_names_it_whatever_its_body_say
     pr9(&w);
     w.fx("pr-body", "No keyword here.\n");
     let said = w.report_said();
-    has(&said, "unmark State(Running)\nmark State(AwaitingMerge)");
+    has(&said, "mark State(AwaitingMerge)\nunmark State(Running)");
 }
 
 #[test]
@@ -283,7 +283,7 @@ fn an_open_pull_request_beside_a_closed_one_is_the_cycles() {
         .to_string(),
     );
     let said = common::said(&w.report_writes(&common::site()));
-    has(&said, "unmark State(Running)\nmark State(AwaitingMerge)");
+    has(&said, "mark State(AwaitingMerge)\nunmark State(Running)");
     has(
         &said,
         "Pull request waiting for a human: https://fake.test/acme/widget/c/9",

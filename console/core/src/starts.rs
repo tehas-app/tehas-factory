@@ -21,7 +21,8 @@ pub fn path(home: &Path) -> PathBuf {
 pub mod code {
     /// The poll was paused.
     pub const PAUSED: &str = "paused";
-    /// The factory held every start: the hold's own line says why.
+    /// It would start with room, but the factory held every start: the hold's
+    /// own line says why.
     pub const HELD: &str = "held";
     /// Ready, but the poll had no room left when it came to it; its own holds
     /// were not read.

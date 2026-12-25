@@ -62,6 +62,19 @@ fn installed(bin: &Path) -> bool {
     tehas_core::file::runnable(bin)
 }
 
+/// What became of an event the program was asked to record.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Asked {
+    Done,
+    /// The program will not take this event, whatever the database does.
+    Refused,
+    /// It failed or ran out of time.
+    Failed,
+}
+
+/// The program's exit for an event it refuses, as for any wrong argument.
+const REFUSED: i32 = 64;
+
 pub struct Analytics {
     home: PathBuf,
     bin: PathBuf,
@@ -118,14 +131,22 @@ impl Analytics {
         Some(rc)
     }
 
-    /// One issue event of the factory's analytics.
-    pub fn event(&self, issue: &str, event: &str, at: Option<i64>) {
+    /// One issue event of the factory's analytics. With `keep` the program
+    /// only keeps it for a later run and opens no database.
+    pub fn event(&self, issue: &str, event: &str, at: Option<i64>, keep: bool) -> Asked {
         let at = at.map(|t| t.to_string());
         let mut args = vec!["event", issue, event];
         if let Some(at) = &at {
             args.extend(["--at", at]);
         }
-        self.call(&args, false);
+        if keep {
+            args.push("--keep");
+        }
+        match self.call(&args, false) {
+            None | Some(0) => Asked::Done,
+            Some(REFUSED) => Asked::Refused,
+            Some(_) => Asked::Failed,
+        }
     }
 
     /// The MCP server's files, in the order a run asks for them.
@@ -216,12 +237,16 @@ mod tests {
         let h = Host::new("call", "echo printed");
         let a = h.analytics(true, 7);
         assert_eq!(a.timed()[..3], ["-k", "1", "7"]);
-        a.event("7", "ready", None);
-        a.event("8", "merged", Some(100));
+        assert_eq!(a.event("7", "ready", None, false), Asked::Done);
+        assert_eq!(a.event("8", "merged", Some(100), false), Asked::Done);
+        assert_eq!(a.event("9", "merged", Some(100), true), Asked::Done);
         let home = h.0.display();
         assert_eq!(
             h.calls(),
-            format!("event 7 ready {home}\nevent 8 merged --at 100 {home}\n")
+            format!(
+                "event 7 ready {home}\nevent 8 merged --at 100 {home}\n\
+                 event 9 merged --at 100 --keep {home}\n"
+            )
         );
     }
 
@@ -230,6 +255,9 @@ mod tests {
         let h = Host::new("fail", "exit 70");
         let a = h.analytics(true, 1);
         assert_eq!(a.call(&["sample"], false), Some(70));
+        assert_eq!(a.event("7", "ready", None, false), Asked::Failed);
+        h.program("exit 64");
+        assert_eq!(a.event("7", "ready", None, false), Asked::Refused);
         h.program("exec sleep 30");
         let at = std::time::Instant::now();
         assert_eq!(a.call(&["sample"], false), Some(124));

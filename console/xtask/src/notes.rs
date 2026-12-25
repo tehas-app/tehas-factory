@@ -220,7 +220,7 @@ pub fn delta(now: &str, before: &str, since: &str) -> String {
 pub struct Fail(pub String);
 
 /// What git says in `dir`, None when it fails.
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let o = Command::new("git")
         .current_dir(dir)
         .args(args)

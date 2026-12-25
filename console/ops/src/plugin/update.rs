@@ -11,13 +11,16 @@
 //! granted without `menu` is served but not listed. With the feature off
 //! it runs nothing, and only takes the file away.
 //! Then the signed vetted list of our own plugins: each signing repository
-//! the release's `api/plugins-signers` names is asked for `plugins.json`
+//! the release's `api/plugins-signers` names is asked for `plugins-v2.json`
 //! and its bundle from its newest release, the candidate is staged beside
 //! the stored one, and it takes its place only when it parses, `check`
 //! answers for it against the allowed identities, and its serial is not
-//! below the stored one. A candidate that fails one of these is discarded
+//! below the stored one, nor below that of the `plugins.json` a host before
+//! 2.3 stored, which stays as it is. A candidate that fails one of these is discarded
 //! and said, and the last known good stays; a list that cannot be fetched
-//! is no news and nothing of the update is held by it.
+//! is no news and nothing of the update is held by it. This release has no
+//! signature check: the `check` its console gives answers for no list, so
+//! none is accepted yet.
 
 use super::exec::{Cmd, Exec};
 use super::prepare::{self, prepare_view, Shown};
@@ -28,7 +31,10 @@ use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, Live, State as HomeState};
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::state::{State, Word};
-use tehas_core::plugin::vetted;
+use tehas_core::plugin::vetted::{
+    self,
+    pair::{LIST_FILE, OLDER_LIST_FILE},
+};
 use tehas_core::plugin::{self, is_name, needs, Cap, Pin, Pinned};
 use tehas_core::settings::rules::switch;
 
@@ -37,6 +43,27 @@ use tehas_core::settings::rules::switch;
 pub struct Said {
     pub lines: Vec<String>,
     pub refused: bool,
+    /// Each plugin that this step built, and how it came out.
+    pub came: Vec<Came>,
+    /// What stands between a ready plugin and its being served, each with
+    /// why: its enablement, the menu or the gate's restart.
+    pub unapplied: Vec<String>,
+}
+
+/// How a plugin came out of the step: ready, or refused with why.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Came {
+    pub name: String,
+    pub commit: String,
+    pub refusal: Option<String>,
+}
+
+impl Said {
+    /// A failure that leaves the host on what it had, said and kept.
+    fn unapplied(&mut self, why: String) {
+        self.lines.push(why.clone());
+        self.unapplied.push(why);
+    }
 }
 
 /// A plugin as `needs::resolve` reads it: the needs of its manifest at the
@@ -171,24 +198,58 @@ pub fn step(
     said.lines
         .extend(super::annexes::read(instance, &blessing, uid, gid).lines);
     vetted(home, fetch, check, &mut said);
+    if let Err(why) = regate(x) {
+        said.unapplied(format!("plugins: {why}"));
+    }
+    said
+}
+
+/// The gate restarted, where it runs, so that it reads the settings again.
+pub fn regate(x: &mut dyn Exec) -> Result<(), String> {
     let args = ["--user", "try-restart", GATE];
     let d = x.run(&Cmd::new(
         "systemctl",
         args.iter().map(|a| a.to_string()).collect(),
     ));
-    if !d.ok {
-        said.lines.push(format!(
-            "plugins: systemctl could not restart {GATE}: {}",
-            d.err
-        ));
+    if d.ok {
+        return Ok(());
     }
-    said
+    Err(format!("systemctl could not restart {GATE}: {}", d.err))
 }
 
-/// The list and its bundle, as the signing repository's release carries
-/// them.
-const VETTED_LIST_FILE: &str = "plugins.json";
-const VETTED_BUNDLE_FILE: &str = "plugins.json.sig";
+/// `live/plugins.json` as it is read back: its entries, each kept as it was.
+#[derive(Default, serde::Deserialize)]
+struct Menu {
+    plugins: Vec<serde_json::Value>,
+}
+
+impl Menu {
+    /// The menu of `home`, empty when it is not there or does not read.
+    fn read(home: &Path) -> Menu {
+        let text = fs::read(Home::new(home).live(Live::Plugins)).unwrap_or_default();
+        serde_json::from_slice(&text).unwrap_or_default()
+    }
+}
+
+/// Whether this host still serves the plugin `name`, whatever the settings
+/// say: its enablement record reads as on, or the menu names it.
+pub fn serves(home: &Path, name: &str) -> bool {
+    prepare::read_enablement(home, name).is_some_and(|e| e.enabled)
+        || Menu::read(home).plugins.iter().any(|p| p["name"] == name)
+}
+
+/// The menu without the plugin `name`. One that does not read is taken away:
+/// the next update writes it again.
+pub fn unlisted(home: &Path, name: &str) -> Result<(), String> {
+    let menu = Menu::read(home).plugins;
+    let left: Vec<_> = menu.into_iter().filter(|p| p["name"] != name).collect();
+    let mut said = Said::default();
+    menued(home, &left, &mut said);
+    said.lines.pop().map_or(Ok(()), Err)
+}
+
+/// The list's bundle, as the signing repository's release carries it.
+const VETTED_BUNDLE_FILE: &str = "plugins-v2.json.sig";
 
 /// The release's `api/plugins-signers`, read at build time beside the
 /// other api release files: who may sign the list, and which repository of
@@ -203,7 +264,17 @@ const RELEASE_SIGNERS: &str = include_str!("../../../../api/plugins-signers");
 /// last known good stays in force, the step says which check refused it,
 /// and nothing of the update is held by it: a host off the network, or a
 /// site under attack, cannot stop a factory.
+///
+/// When a stored file is there and does not read, the lowest serial to take
+/// is not known, so nothing is asked and the way out is said.
 fn vetted(home: &Path, fetch: &crate::ListFetch, check: &crate::ListCheck, said: &mut Said) {
+    let stored = match super::Stored::read(home) {
+        Ok(stored) => stored,
+        Err(unread) => {
+            said.lines.extend(unread.lines());
+            return;
+        }
+    };
     let allowed = match vetted::parse_signers(RELEASE_SIGNERS.as_bytes()) {
         Ok(a) if !a.is_empty() => a,
         Ok(_) => {
@@ -228,14 +299,14 @@ fn vetted(home: &Path, fetch: &crate::ListFetch, check: &crate::ListCheck, said:
         at.state(HomeState::VettedListStaging),
         at.state(HomeState::VettedBundleStaging),
     );
-    let kept = super::stored_list(home).map(|l| l.serial);
-    // The accepted list's own bytes, read beside its serial: one serial
+    let floor = stored.floor();
+    // The accepted list's own bytes are kept beside its serial: one serial
     // signs one list, so at the accepted serial a candidate must carry
     // the accepted list's bytes again, or one serial has signed two
     // lists (the equal serial floor of 4.1, as the core's accept rule
     // holds it; the accepted bytes again may verify, as that rule lets
-    // the same list stand again).
-    let stored_bytes = fs::read(&list_at).ok();
+    // the same list stand again). The older file of the same release has
+    // the same serial and other bytes, so it is not asked here.
     for signer in &allowed {
         let named = |why: String| {
             format!(
@@ -243,7 +314,18 @@ fn vetted(home: &Path, fetch: &crate::ListFetch, check: &crate::ListCheck, said:
                 signer.repository
             )
         };
-        let (list, bundle) = match fetch(&signer.repository, VETTED_LIST_FILE)
+        let list = fetch(&signer.repository, LIST_FILE);
+        // A release with the older file alone is no outage, and is said.
+        // The older file itself is not taken.
+        if list == Err(crate::NoAsset::NotThere)
+            && fetch(&signer.repository, OLDER_LIST_FILE).is_ok()
+        {
+            said.lines.push(format!(
+                "plugins: the newest release of {} has {OLDER_LIST_FILE} and no {LIST_FILE}: the host keeps the list it has",
+                signer.repository
+            ));
+        }
+        let (list, bundle) = match list
             .and_then(|l| fetch(&signer.repository, VETTED_BUNDLE_FILE).map(|b| (l, b)))
         {
             Ok(pair) => pair,
@@ -276,15 +358,16 @@ fn vetted(home: &Path, fetch: &crate::ListFetch, check: &crate::ListCheck, said:
             discard(said, why);
             continue;
         }
-        if let Some(kept) = kept {
-            if parsed.serial < kept {
-                discard(
-                    said,
-                    format!("its serial {} is below the accepted {kept}", parsed.serial),
-                );
-                continue;
-            }
-            if parsed.serial == kept && stored_bytes.as_deref() != Some(list.as_slice()) {
+        if let Some(floor) = floor.filter(|f| parsed.serial < *f) {
+            discard(
+                said,
+                format!("its serial {} is below the accepted {floor}", parsed.serial),
+            );
+            continue;
+        }
+        if let Some((kept, bytes)) = &stored.list {
+            let kept = kept.serial;
+            if parsed.serial == kept && *bytes != list {
                 discard(
                     said,
                     format!("its serial {kept} equals the accepted {kept} but its bytes differ"),
@@ -343,8 +426,7 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
         };
         if prepare::read_enablement(home, name).as_ref() != Some(&want) {
             if let Err(e) = prepare::write_enablement(home, name, &want) {
-                said.lines
-                    .push(format!("plugin {name}: enablement.json: {e}"));
+                said.unapplied(format!("plugin {name}: enablement.json: {e}"));
             }
         }
         if is_off(name) {
@@ -462,8 +544,16 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
                 menu.push(entry);
             }
         }
+        said.came.push(Came {
+            name: pin.name.clone(),
+            commit: pin.commit.clone(),
+            refusal: (s.state != Word::Ready).then(|| {
+                let why = s.refusal.clone();
+                why.unwrap_or_else(|| "no reason was kept".to_string())
+            }),
+        });
         let line = match (s.state, &s.refusal) {
-            (Word::Ready, _) => format!("plugin {}: ready", pin.name),
+            (Word::Ready, _) => format!("plugin {}: {}", pin.name, s.told()),
             (_, why) => {
                 said.refused = true;
                 format!(
@@ -555,16 +645,16 @@ fn menued(home: &Path, menu: &[serde_json::Value], said: &mut Said) {
             .and_then(|()| fs::rename(&new, &file))
     };
     if let Err(e) = written {
-        said.lines
-            .push(format!("plugins: live/plugins.json was not written: {e}"));
+        said.unapplied(format!("plugins: live/plugins.json was not written: {e}"));
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::exec::fake::{fails, ok, Fake};
     use super::super::prepare::tests::{commit_files, good, manifest, C, URL};
     use super::*;
+    use crate::NoAsset;
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
     use tehas_core::plugin::vetted::AllowedIdentity;
@@ -597,7 +687,7 @@ mod tests {
             home,
             instance,
             get,
-            &|_, _| Err("nothing is fetched".to_string()),
+            &|_, _| Err(NoAsset::Failed("nothing is fetched".to_string())),
             &|_, _, _| Err("nothing verifies".to_string()),
         )
     }
@@ -636,16 +726,16 @@ mod tests {
     /// The two assets of the newest release of the signer repository,
     /// answered from memory: another repository, or another file, answers
     /// nothing.
-    fn fetcher(list: &[u8], bundle: &[u8]) -> impl Fn(&str, &str) -> Result<Vec<u8>, String> {
+    fn fetcher(list: &[u8], bundle: &[u8]) -> impl Fn(&str, &str) -> Result<Vec<u8>, NoAsset> {
         let (list, bundle) = (list.to_vec(), bundle.to_vec());
         move |repo, name| {
             if repo != SIGNER_REPO {
-                return Err("no such repository".to_string());
+                return Err(NoAsset::Failed("no such repository".to_string()));
             }
             match name {
-                "plugins.json" => Ok(list.to_vec()),
-                "plugins.json.sig" => Ok(bundle.to_vec()),
-                other => Err(format!("no such file: {other}")),
+                "plugins-v2.json" => Ok(list.to_vec()),
+                "plugins-v2.json.sig" => Ok(bundle.to_vec()),
+                _ => Err(NoAsset::NotThere),
             }
         }
     }
@@ -790,8 +880,8 @@ mod tests {
         );
         let mut x = Fake::new();
         x.on(SYSTEMCTL_BIN, ok(""));
-        let missing = |_r: &str, _n: &str| -> Result<Vec<u8>, String> {
-            Err("the site did not answer".to_string())
+        let missing = |_r: &str, _n: &str| -> Result<Vec<u8>, NoAsset> {
+            Err(NoAsset::Failed("the site did not answer".to_string()))
         };
         let got = super::step(&mut x, &home, &home, &on(&[]), &missing, &verifies);
         assert_eq!(held_list(&home).as_deref(), Some(old.as_bytes()));
@@ -925,6 +1015,253 @@ mod tests {
             got.lines
         );
         assert!(!got.refused);
+    }
+
+    /// What a host before 2.3 left in the home: its list and its bundle.
+    fn from_older(home: &Path, list: &str) {
+        let at = Home::new(home).state(HomeState::OlderVettedList);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(&at, list).unwrap();
+        fs::write(at.with_file_name("plugins.json.sig"), "older bundle").unwrap();
+    }
+
+    /// The step over `home` with `list` as the new file of the release.
+    fn offered(home: &Path, list: &str) -> Said {
+        let mut x = Fake::new();
+        x.on(SYSTEMCTL_BIN, ok(""));
+        let fetch = fetcher(list.as_bytes(), b"bundle");
+        super::step(&mut x, home, home, &on(&[]), &fetch, &verifies)
+    }
+
+    /// The upgrade from 2.2: the list that host accepted is the floor of the
+    /// first new one. Below it is refused. At its serial the new file of
+    /// that release has other bytes, and is accepted. The older files stay
+    /// as they were, for a host that goes back.
+    #[test]
+    fn the_older_list_is_the_floor_of_the_first_new_one_and_stays() {
+        let home = TestDir::new("plugin-update-vetted-upgrade");
+        let older = list_json(7);
+        from_older(&home, &older);
+        let got = offered(&home, &list_json(6));
+        assert_eq!(held_list(&home), None);
+        assert!(
+            got.lines
+                .iter()
+                .any(|l| l.contains("its serial 6 is below the accepted 7")),
+            "{:?}",
+            got.lines
+        );
+        let new = list_json(7).replace(&"a".repeat(64), &"b".repeat(64));
+        let got = offered(&home, &new);
+        assert!(
+            got.lines
+                .iter()
+                .any(|l| l == "plugins: the vetted list is accepted at serial 7"),
+            "{:?}",
+            got.lines
+        );
+        assert_eq!(held_list(&home).as_deref(), Some(new.as_bytes()));
+        let at = Home::new(home.path()).state(HomeState::OlderVettedList);
+        assert_eq!(fs::read_to_string(&at).unwrap(), older);
+        assert_eq!(
+            fs::read_to_string(at.with_file_name("plugins.json.sig")).unwrap(),
+            "older bundle"
+        );
+    }
+
+    /// A host back from 2.2 with a newer list from there: the floor is the
+    /// higher of its two serials, though it has a new list already.
+    #[test]
+    fn the_floor_is_the_higher_of_the_two_stored_serials() {
+        let home = TestDir::new("plugin-update-vetted-forward");
+        let kept = list_json(5);
+        offered(&home, &kept);
+        from_older(&home, &list_json(8));
+        for low in [5, 7] {
+            let got = offered(&home, &list_json(low));
+            let why = format!("its serial {low} is below the accepted 8");
+            assert!(
+                got.lines.iter().any(|l| l.contains(&why)),
+                "{:?}",
+                got.lines
+            );
+            assert_eq!(held_list(&home).as_deref(), Some(kept.as_bytes()));
+        }
+        offered(&home, &list_json(8));
+        assert_eq!(held_list(&home), Some(list_json(8).into_bytes()));
+    }
+
+    /// The older file is never taken in place of the new one. A release that
+    /// has it alone is said; after any other failure the site is not asked
+    /// again and nothing is said.
+    #[test]
+    fn a_release_with_the_older_file_alone_is_said_and_not_taken() {
+        let home = TestDir::new("plugin-update-vetted-older-alone");
+        for (miss, asks) in [
+            (NoAsset::NotThere, 2),
+            (NoAsset::Failed("timed out".to_string()), 1),
+        ] {
+            let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+            let (count, answer) = (asked.clone(), miss.clone());
+            let fetch = move |_: &str, name: &str| match name {
+                "plugins.json" | "plugins-v2.json" => {
+                    count.set(count.get() + 1);
+                    match name {
+                        "plugins.json" => Ok(list_json(3).into_bytes()),
+                        _ => Err(answer.clone()),
+                    }
+                }
+                _ => Err(NoAsset::NotThere),
+            };
+            let mut x = Fake::new();
+            x.on(SYSTEMCTL_BIN, ok(""));
+            let got = super::step(&mut x, &home, &home, &on(&[]), &fetch, &verifies);
+            assert_eq!(asked.get(), asks, "{miss:?}");
+            let said = got
+                .lines
+                .iter()
+                .any(|l| l.contains("has plugins.json and no plugins-v2.json"));
+            assert_eq!(said, miss == NoAsset::NotThere, "{:?}", got.lines);
+            assert!(!got.refused);
+            assert_eq!(held_list(&home), None);
+        }
+    }
+
+    /// What a law does to the file at a path.
+    type Spoil = fn(&Path);
+
+    /// The ways a stored file is there and gives no list, each made at its
+    /// path whatever stood there.
+    pub(in super::super) const SPOILS: [(&str, Spoil); 4] = [
+        ("damaged", |at| {
+            cleared(at);
+            fs::write(at, "{ not a list").unwrap();
+        }),
+        ("empty", |at| {
+            cleared(at);
+            fs::write(at, "").unwrap();
+        }),
+        ("not a file", |at| {
+            cleared(at);
+            fs::create_dir(at).unwrap();
+        }),
+        ("a link to nothing", |at| {
+            cleared(at);
+            std::os::unix::fs::symlink("nowhere", at).unwrap();
+        }),
+    ];
+
+    /// The way out a person takes: the file, whatever it is, is away.
+    fn cleared(at: &Path) {
+        match fs::symlink_metadata(at) {
+            Ok(m) if m.is_dir() => fs::remove_dir(at).unwrap(),
+            Ok(_) => fs::remove_file(at).unwrap(),
+            Err(_) => {}
+        }
+    }
+
+    fn says(said: &Said, words: &str) -> bool {
+        said.lines.iter().any(|l| l.contains(words))
+    }
+
+    /// The whole road of a stored file that does not read. A new list, even
+    /// one above every serial, is not asked for, and the lines name the file
+    /// and the way out. The person moves it away. The serial of the other
+    /// file holds as before, and the next signed list from there on is
+    /// taken.
+    #[test]
+    fn a_stored_file_that_does_not_read_keeps_new_lists_out_until_a_person_acts() {
+        for (lost, other) in [
+            (HomeState::OlderVettedList, HomeState::VettedList),
+            (HomeState::VettedList, HomeState::OlderVettedList),
+        ] {
+            for (what, spoil) in SPOILS {
+                let home = TestDir::new("plugin-update-vetted-unread");
+                let at = |file| Home::new(home.path()).state(file);
+                fs::create_dir_all(at(lost).parent().unwrap()).unwrap();
+                fs::write(at(other), list_json(5)).unwrap();
+                spoil(&at(lost));
+                let mut x = Fake::new();
+                x.on(SYSTEMCTL_BIN, ok(""));
+                let asked = |_: &str, _: &str| -> Result<Vec<u8>, NoAsset> {
+                    panic!("a list was asked for")
+                };
+                let got = super::step(&mut x, &home, &home, &on(&[]), &asked, &verifies);
+                let file = format!("plugins: {} does not read: ", at(lost).display());
+                assert!(says(&got, &file), "{what}: {:?}", got.lines);
+                assert!(says(&got, "no new one is taken"), "{:?}", got.lines);
+                assert!(says(&got, "the way out: make the file readable"));
+                assert!(says(&got, "forgets what the lost list withdrew"));
+                assert!(says(&got, "The other file's serial 5 still holds"));
+                assert!(!got.refused && got.unapplied.is_empty());
+                assert!(fs::symlink_metadata(at(lost)).is_ok(), "{what}");
+                assert_eq!(fs::read_to_string(at(other)).unwrap(), list_json(5));
+
+                cleared(&at(lost));
+                let got = offered(&home, &list_json(4));
+                assert!(says(&got, "its serial 4 is below the accepted 5"));
+                let got = offered(&home, &list_json(6));
+                assert!(says(&got, "accepted at serial 6"), "{:?}", got.lines);
+                assert_eq!(held_list(&home), Some(list_json(6).into_bytes()));
+            }
+        }
+    }
+
+    /// With no other file that reads there is no serial left after the way
+    /// out, and the lines say so before a person takes it.
+    #[test]
+    fn a_way_out_that_leaves_no_serial_says_the_floor_begins_anew() {
+        let home = TestDir::new("plugin-update-vetted-unread-alone");
+        let at = |file| Home::new(home.path()).state(file);
+        let files = [HomeState::VettedList, HomeState::OlderVettedList];
+        fs::create_dir_all(at(files[0]).parent().unwrap()).unwrap();
+        let anew = "No serial is left then: the floor begins anew with the next signed list";
+        for file in files {
+            fs::write(at(file), "{ not a list").unwrap();
+            let got = offered(&home, &list_json(9));
+            assert!(says(&got, anew), "{:?}", got.lines);
+            assert!(!says(&got, "still holds") && !says(&got, "accepted at"));
+        }
+        // Both are lost now: one away is not enough, and is said again.
+        let got = offered(&home, &list_json(9));
+        assert!(says(&got, "move them away"), "{:?}", got.lines);
+        cleared(&at(files[0]));
+        assert!(says(&offered(&home, &list_json(9)), anew));
+        cleared(&at(files[1]));
+        let got = offered(&home, &list_json(1));
+        assert!(says(&got, "accepted at serial 1"), "{:?}", got.lines);
+    }
+
+    /// No list is no stop: a plugin of the settings is built, ready and in
+    /// the menu as with one, and the update refuses nothing for it.
+    #[test]
+    fn a_stored_file_that_does_not_read_stops_no_plugin() {
+        let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan", "asks": ["product"]}"#;
+        for (what, spoil) in SPOILS {
+            let (home, mut x) = good("plugin-update-unread", &[("tehas-plugin.json", m)]);
+            for (rule, answer) in [
+                (SYSTEMCTL_BIN, ok("")),
+                ("for-each-ref", ok("")),
+                ("gc --prune=now", ok("")),
+            ] {
+                x.on(rule, answer);
+            }
+            let at = Home::new(home.path()).state(HomeState::VettedList);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            spoil(&at);
+            let get = on(&[
+                ("TEHAS_PLUGINS", format!("floorplan={URL}@{C}")),
+                ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", format!("{C} product")),
+            ]);
+            let got = step(&mut x, &home, &home, &get);
+            assert!(says(&got, "the way out"), "{what}: {:?}", got.lines);
+            assert!(!got.refused && got.unapplied.is_empty(), "{what}");
+            assert_eq!(got.lines[0], "plugin floorplan: ready");
+            assert_eq!(got.came[0].refusal, None);
+            let state = prepare::read_state(&home, "floorplan").unwrap();
+            assert_eq!(state.state, Word::Ready);
+            assert!(x.ran_any("try-restart"), "{what}: the gate starts again");
+        }
     }
 
     /// Bytes that are no list under the reader's schema are refused the
@@ -1083,7 +1420,12 @@ mod tests {
             step(&mut x, &home, &home, &get),
             Said {
                 lines: vec!["plugin floorplan: ready".to_string()],
-                refused: false
+                came: vec![Came {
+                    name: "floorplan".to_string(),
+                    commit: C.to_string(),
+                    refusal: None,
+                }],
+                ..Said::default()
             }
         );
         assert!(x.ran_any(&format!("update-ref -d refs/tehas/{}", "f".repeat(40))));
@@ -1095,6 +1437,16 @@ mod tests {
             said.lines,
             ["plugin floorplan: refused and left off: product is asked and not granted"]
         );
+        let why = said.came[0].refusal.as_deref();
+        assert_eq!(why, Some("product is asked and not granted"));
+        assert_eq!(said.unapplied, [""; 0]);
+        // A gate that keeps running on the old settings is no refusal, and
+        // it is kept apart from the lines.
+        x.rules.retain(|(what, _, _)| what != SYSTEMCTL_BIN);
+        x.on(SYSTEMCTL_BIN, fails("test-bus"));
+        let said = step(&mut x, &home, &home, &get);
+        assert_eq!(said.unapplied.len(), 1);
+        assert!(said.lines.contains(&said.unapplied[0]));
     }
 
     /// The step over floorplan pinned at v1.2.0 and granted at C, with a
@@ -1286,7 +1638,7 @@ mod tests {
     #[test]
     fn a_running_gate_is_restarted_and_a_failure_said() {
         let (home, mut x) = good("plugin-update-gate", &[]);
-        x.on("systemctl", ok(""));
+        x.on(SYSTEMCTL_BIN, ok(""));
         let get = on(&[]);
         step(&mut x, &home, &home, &get);
         assert!(x.ran_any("systemctl --user try-restart tehas-plugin-gate.service"));
@@ -1308,6 +1660,10 @@ mod tests {
             .ok()
             .map(|t| serde_json::from_str(&t).unwrap())
     }
+
+    /// The line of a ready plugin that has a view.
+    const READY: &str =
+        "plugin floorplan: on, but not working: this tehas does not run a plugin's code yet";
 
     #[test]
     fn a_plugin_granted_menu_lists_its_granted_views() {
@@ -1345,7 +1701,7 @@ mod tests {
             &home,
             &set("menu view:map view:health view:debts"),
         );
-        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert_eq!(said.lines, [READY]);
         let base = "https://plugin-floorplan-demo.example.org";
         assert_eq!(
             menu_file(&home).unwrap(),
@@ -1405,7 +1761,7 @@ mod tests {
             ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
         ]);
         let said = step(&mut x, &home, &home, &get);
-        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert_eq!(said.lines, [READY]);
         assert_eq!(
             menu_file(&home).unwrap(),
             serde_json::json!({"api": 1, "plugins": [{"name": "floorplan", "label": "Floorplan", "views": [
@@ -1446,7 +1802,7 @@ mod tests {
             ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
         ]);
         let said = step(&mut x, &home, &home, &get);
-        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert_eq!(said.lines, [READY]);
         assert_eq!(menu_file(&home), None);
     }
 
@@ -1580,7 +1936,7 @@ mod tests {
             ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
         ]);
         let said = step(&mut x, &home, &home, &get);
-        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert_eq!(said.lines, [READY]);
         assert_eq!(menu_file(&home), None);
     }
 
@@ -1644,14 +2000,14 @@ mod tests {
             said.lines,
             [
                 "plugin floorplan: its view was made at another commit and is removed until a refresh at the pin".to_string(),
-                "plugin floorplan: ready".to_string(),
+                READY.to_string(),
             ]
         );
         assert!(!runs::view(&home, "floorplan").exists());
         // A view made at the pin stays.
         made(C);
         let said = step(&mut x, &home, &home, &get);
-        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert_eq!(said.lines, [READY]);
         assert_eq!(runs::view_made_at(&home, "floorplan").as_deref(), Some(C));
         // A view that says no commit, from before the record, goes too.
         fs::remove_file(runs::view_commit(&runs::view(&home, "floorplan"))).unwrap();
@@ -1720,7 +2076,7 @@ mod tests {
             said.lines,
             [
                 "plugin github: off: named in TEHAS_PLUGINS_OFF".to_string(),
-                "plugin floorplan: ready".to_string(),
+                READY.to_string(),
             ]
         );
         assert!(!said.refused);
@@ -1752,10 +2108,7 @@ mod tests {
         // Out of the off list: the record flips to on, it builds, and its
         // entry joins the menu.
         let said = step(&mut x, &home, &home, &pins(false));
-        assert_eq!(
-            said.lines,
-            ["plugin github: ready", "plugin floorplan: ready"]
-        );
+        assert_eq!(said.lines, [&*READY.replace("floorplan", "github"), READY]);
         assert!(!said.refused);
         assert_eq!(
             prepare::read_enablement(&home, "github"),

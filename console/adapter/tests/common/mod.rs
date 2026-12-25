@@ -793,8 +793,9 @@ fn credential_traps(resolve: &Resolve, world: WorldId) -> String {
 /// interface holds, its types the world's own, and a bump allocator for
 /// the answers. `realms` and the site's plain answers are zeroed memory,
 /// which reads as the empty list or string; the resource makers answer an
-/// own handle; the exports of the law's subject run as `kind` asks; every
-/// other method traps.
+/// own handle; `untold` answers the empty list, but of the plain kind; the
+/// exports of the law's subject run as `kind` asks; every other method
+/// traps.
 fn module(resolve: &Resolve, world: WorldId, kind: &Kind) -> String {
     let site = resolve
         .interfaces
@@ -970,6 +971,21 @@ fn module(resolve: &Resolve, world: WorldId, kind: &Kind) -> String {
                  \x20 (i32.store (local.get $r) (local.get $b))\n\
                  \x20 (i32.store offset=4 (local.get $r) (i32.const 1))\n\
                  \x20 (local.get $r))"
+            )
+            .unwrap();
+            continue;
+        }
+        if f.name.ends_with(".untold") && !matches!(kind, Kind::Plain) {
+            // The handles of these laws are the factory's own, which tell
+            // all: the empty list. The host asks it before a handle's first
+            // read. The plain kind reads nothing, and keeps the trap.
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $r i32)\n\
+                 \x20 (local.set $r (call $alloc (i32.const 8)))\n\
+                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const 8))\n\
+                 \x20 (local.get $r))",
+                f.name,
             )
             .unwrap();
             continue;

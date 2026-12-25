@@ -143,7 +143,7 @@
 //! The product against the contract, and the files it is missing proposed in a
 //! pull request, see src/product.rs.
 //!
-//!   console tehas status|disk|state|limit|pause|analytics|top|api|labels|resume|drain|history|export|stop|dev|dev-login|mcp ...
+//!   console tehas status|disk|state|limit|pause|analytics|top|api|labels|resume|drain|history|export|stop|dev|dev-login|mcp|version ...
 //!   console tehasbot health|status|mcp
 //!   console usage <command>
 //!
@@ -210,6 +210,7 @@ mod status;
 mod tail;
 mod tickets;
 mod top;
+mod version;
 mod wake;
 
 use render::Entry;
@@ -445,6 +446,7 @@ fn complain(message: &str) {
 /// here, and its own code and tests know the port alone.
 mod wiring {
     use std::time::Duration;
+    use tehas_ops::NoAsset;
     use tehas_ports::{Mark, MarkName, TicketWrites};
 
     /// The words the github entry of the shipped defaults speaks of
@@ -838,6 +840,20 @@ mod wiring {
                 .map_err(|_| "no site serves the tickets port".to_string()),
             Settled::Direct => Err("no site serves the tickets port".to_string()),
             Settled::Refused(why) => Err(why),
+        }
+    }
+
+    /// The operator's site, for what a hold comment asks: the comments of an
+    /// issue and what an account may do on the project.
+    pub(crate) fn hold_site() -> tehas_ports::Got<Box<dyn tehas_ports::Site>> {
+        let (home, pin) = home_pin();
+        let lookup = &tehas_core::features::env_lookup;
+        let ask = tehas_ops::operator::operator_site_in;
+        match settle(lookup, home.as_deref(), pin, ask) {
+            Settled::Site(site) => Ok(site),
+            _ => Err(tehas_ports::Outcome::Refused(
+                tehas_ports::Refusal::Unsupported,
+            )),
         }
     }
 
@@ -1241,7 +1257,8 @@ mod wiring {
         program: &std::path::Path,
         repo: &str,
         name: &str,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, NoAsset> {
+        let failed = |o: tehas_ports::Outcome| NoAsset::Failed(o.line().to_string());
         let mut host = release_host(
             starter,
             children,
@@ -1250,26 +1267,30 @@ mod wiring {
             repo,
             "vetted",
         )
-        .map_err(|o| o.line().to_string())?;
+        .map_err(failed)?;
         let release = host
             .latest_release()
-            .map_err(|o| o.line().to_string())?
-            .ok_or_else(|| "the repository has no release".to_string())?;
-        let file = tehas_ports::FileName::new(name).map_err(|_| "not a file name".to_string())?;
+            .map_err(failed)?
+            .ok_or_else(|| NoAsset::Failed("the repository has no release".to_string()))?;
+        let file = tehas_ports::FileName::new(name)
+            .map_err(|_| NoAsset::Failed("not a file name".to_string()))?;
         // A list is a few kilobytes and its bundle the size of a certificate
         // chain: one megabyte is far above both, and far below anything that
         // is no list.
         let mut bytes: Vec<u8> = Vec::new();
         host.download(&release.tag, &file, 1 << 20, &mut bytes)
-            .map_err(|o| o.line().to_string())?;
+            .map_err(|o| match o {
+                tehas_ports::Outcome::NotFound => NoAsset::NotThere,
+                o => failed(o),
+            })?;
         Ok(bytes)
     }
 
     /// The vetted asset of the run's own child host.
-    pub(crate) fn vetted_asset(repo: &str, name: &str) -> Result<Vec<u8>, String> {
+    pub(crate) fn vetted_asset(repo: &str, name: &str) -> Result<Vec<u8>, NoAsset> {
         match child_program() {
             Ok(program) => vetted_asset_on(&start_child, children(), &program, repo, name),
-            Err(why) => Err(why),
+            Err(why) => Err(NoAsset::Failed(why)),
         }
     }
 
@@ -1814,6 +1835,16 @@ mod wiring {
                 "the vetted read was not asked as nobody: {:?}",
                 site.asked()
             );
+            // A file the release does not have is told apart from a read
+            // that failed: the update asks on only after the first.
+            let absent = super::vetted_asset_on(
+                &starter,
+                &children,
+                &program(),
+                signer.as_str(),
+                "tehas-other.json",
+            );
+            assert_eq!(absent, Err(super::NoAsset::NotThere));
             let refused = super::vetted_asset_on(
                 &starter,
                 &children,
@@ -1821,7 +1852,10 @@ mod wiring {
                 "someone/else",
                 "tehas-vetted.json",
             );
-            assert!(refused.is_err(), "a stranger served the list");
+            assert!(
+                matches!(refused, Err(super::NoAsset::Failed(_))),
+                "a stranger served the list"
+            );
         }
     }
 }

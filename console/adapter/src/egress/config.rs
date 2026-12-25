@@ -43,6 +43,7 @@ use x509_cert::Certificate;
 
 pub(crate) mod app;
 pub(crate) mod mint;
+mod narrow;
 pub(crate) mod send;
 pub(crate) mod signin;
 
@@ -103,6 +104,9 @@ struct Inner {
     /// The wall clock the dates are read by, in the handshake too: the
     /// system's, and a law's own in the laws.
     clock: fn() -> SystemTime,
+    /// Whether the upstream refused the supervisor's lend, as every pass of
+    /// this process knows it.
+    narrow: narrow::Narrow,
 }
 
 impl Inner {
@@ -288,6 +292,7 @@ fn build(
         own,
         pins,
         clock,
+        narrow: narrow::Narrow::default(),
     })))
 }
 

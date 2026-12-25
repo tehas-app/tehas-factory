@@ -53,10 +53,10 @@
 "console/ops/src/account.rs" = { count = 1, why = "id names the account's owner" }
 "console/ops/src/checkout.rs" = { count = 1, why = "git brings a checkout on a run road" }
 "console/ops/src/clean.rs" = { count = 7, why = "docker and fuser take a clean's levers" }
-"console/ops/src/config.rs" = { count = 1, why = "bash evaluates a config's command" }
 "console/ops/src/edge.rs" = { count = 1, why = "docker answers the edge's questions" }
 "console/ops/src/github.rs" = { count = 2, why = "curl mints and openssl signs on the App's direct road; the read lender now asks through the holder's kept token, its start of the command lives in the asker" }
 "console/ops/src/ids.rs" = { count = 1, why = "the record's child host: the adapter's program answers the logins; where none stands the record refuses and starts no gh (tehas-app/tehas-factory#5522)" }
+"console/ops/src/instance_file.rs" = { count = 1, why = "bash parses the lines above a setting, and runs none" }
 "console/ops/src/mcp.rs" = { count = 7, why = "docker runs the MCP server's container" }
 "console/ops/src/plugin/vet.rs" = { count = 1, why = "a vetted program is run to be vetted" }
 "console/ops/src/rukas.rs" = { count = 2, why = "rukas' checks on a run road, and git behind them" }
@@ -94,3 +94,5 @@
 
 [gh]
 "console/ops/src/github.rs" = { count = 2, why = "curl mints the App's token at GitHub's API and openssl signs the JWT it is minted with, the App's direct road: tehas-app/tehas-factory#5658" }
+"host/sandbox/forge-install" = { count = 6, why = "the image's build puts tehas-forge beside the kit's gh and asks both for their version, with no call to a code host: tehas-app/tehas-factory#5825" }
+"host/sandbox/forge-switch" = { count = 2, why = "gh in a container: the kit's, or tehas-forge under that name where TEHAS_GH says so, which no container is given yet: tehas-app/tehas-factory#5825" }

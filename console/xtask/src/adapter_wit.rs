@@ -31,7 +31,7 @@
 //!   is `open-blueprint`);
 //! - a method named as its resource, which the component model does not
 //!   allow beside the resource's own name, is written `list-<name>`
-//!   (`Runs::runs` is `list-runs`);
+//!   (`people` of `People` is `list-people`);
 //! - a sink, a `&mut dyn Write` argument, is not written: the method
 //!   answers the request to make, `result<outbound, outcome>` with
 //!   `outbound` from `http`, and the host sends it and streams the answer

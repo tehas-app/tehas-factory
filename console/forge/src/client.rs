@@ -25,6 +25,8 @@ use crate::words::Call;
 pub struct Ask<T> {
     pub call: Call,
     frame: Vec<u8>,
+    /// Whether the port answers `T` itself, with no outcome of its own.
+    bare: bool,
     answer: PhantomData<T>,
 }
 
@@ -44,8 +46,14 @@ impl<T> Ask<T> {
         Ok(Ask {
             call,
             frame,
+            bare: false,
             answer: PhantomData,
         })
+    }
+
+    /// The same of a method that answers `T` and no outcome of its own.
+    pub fn bare(self) -> Ask<T> {
+        Ask { bare: true, ..self }
     }
 }
 
@@ -87,26 +95,58 @@ impl Client {
 
     /// The answer of one call, or how else it ended.
     pub fn ask<T: DeserializeOwned>(&mut self, ask: &Ask<T>) -> Result<T, End> {
+        self.end(ask, None)
+    }
+
+    /// What one call streams, at most `most` bytes, once it ended well: of a
+    /// stream that broke off or was too long there is nothing.
+    pub fn stream(&mut self, ask: &Ask<()>, most: usize) -> Result<Vec<u8>, End> {
+        let mut bytes = Vec::new();
+        self.end(ask, Some((&mut bytes, most)))?;
+        Ok(bytes)
+    }
+
+    fn end<T: DeserializeOwned>(
+        &mut self,
+        ask: &Ask<T>,
+        mut into: Option<(&mut Vec<u8>, usize)>,
+    ) -> Result<T, End> {
         let mut timed = Timed::new(&self.stream, self.wait);
         if timed.write_all(&ask.frame).is_err() {
             return Err(timed.failed(ask.call.kind()));
         }
-        let mut timed = Timed::new(&self.stream, self.wait);
-        match wire::read_reply(&mut timed) {
-            Ok(Reply::Answer(item)) => match decode::<Got<T>>(&item) {
-                Ok(got) => got.map_err(|outcome| End::Outcome {
-                    outcome,
-                    cause: None,
-                    form: Form::Typed,
-                }),
-                Err(_) => Err(End::NoReply),
-            },
+        let (reply, timed) = loop {
+            let mut timed = Timed::new(&self.stream, self.wait);
+            match (wire::read_reply(&mut timed), &mut into) {
+                (Ok(Reply::Chunk(part)), Some((bytes, most)))
+                    if part.len() <= most.saturating_sub(bytes.len()) =>
+                {
+                    bytes.extend_from_slice(&part);
+                }
+                (reply, _) => break (reply, timed),
+            }
+        };
+        match reply {
+            Ok(Reply::Answer(item)) => {
+                let read = match ask.bare {
+                    true => decode::<T>(&item).map(Ok),
+                    false => decode::<Got<T>>(&item),
+                };
+                match read {
+                    Ok(got) => got.map_err(|outcome| End::Outcome {
+                        outcome,
+                        cause: None,
+                        form: Form::Typed,
+                    }),
+                    Err(_) => Err(End::NoReply),
+                }
+            }
             Ok(Reply::Outcome(outcome, cause)) => Err(End::Outcome {
                 outcome,
                 cause,
                 form: Form::Frame,
             }),
-            // No call here has a stream.
+            // More than was asked for, or of a call that has no stream.
             Ok(Reply::Chunk(_)) => Err(End::NoReply),
             Err(_) => Err(timed.failed(ask.call.kind())),
         }

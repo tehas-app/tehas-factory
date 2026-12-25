@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{root, MINIMAL};
+use common::{root, MINIMAL, SYSTEMCTL_BIN};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
+use tehas_core::testing::write_exe;
 
 /// The flag that asks the list for one JSON object.
 const JSON: &str = "--json";
@@ -31,6 +32,9 @@ impl Fresh {
         fs::create_dir_all(t.join("home/tehas")).unwrap();
         fs::create_dir_all(t.join("instance")).unwrap();
         fs::create_dir_all(t.join("tmp")).unwrap();
+        // No run here reaches the units of the machine.
+        fs::create_dir_all(t.join("bin")).unwrap();
+        write_exe(t.join("bin").join(SYSTEMCTL_BIN), "#!/bin/sh\nexit 0\n").unwrap();
         let mut lines: Vec<&str> = MINIMAL.to_vec();
         lines.extend_from_slice(more);
         fs::write(
@@ -56,7 +60,14 @@ impl Fresh {
         let out = Command::new(root().join("bin/tehas"))
             .args(words)
             .env_clear()
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    self.t.join("bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
             .env("HOME", self.t.join("home"))
             .env("TEHAS_HOME", self.home())
             .env("TEHAS_INSTANCE_DIR", self.t.join("instance"))
@@ -182,7 +193,7 @@ fn the_list_with_the_feature_off_fits_its_schema_with_many_plugins() {
     }
 }
 
-/// The four verbs that need the feature still stop: 78 while it is off.
+/// The seven verbs that need the feature still stop: 78 while it is off.
 #[test]
 fn every_other_verb_stops_while_the_feature_is_off() {
     let h = Fresh::new(
@@ -200,6 +211,9 @@ fn every_other_verb_stops_while_the_feature_is_off() {
         &["plugin", "skills"],
         &["plugin", "skills", JSON],
         &["plugin", "take", "floorplan", PIN],
+        &["plugin", "disable", "floorplan", "--yes", PIN],
+        &["plugin", "remove", "floorplan", "--yes", PIN],
+        &["plugin", "update", "floorplan"],
         &["plugin", "test", folder],
     ] {
         let (rc, out, err) = h.tehas(words);
@@ -209,6 +223,11 @@ fn every_other_verb_stops_while_the_feature_is_off() {
             "{words:?}: {err}"
         );
     }
+    // `enable` turns the feature on, so it goes on to ask the repository.
+    let gone = "https://127.0.0.1:1/acme/guard@v1.0.0";
+    let (rc, out, err) = h.tehas(&["plugin", "enable", gone]);
+    assert_eq!((rc, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("nothing is written"), "{err}");
 }
 
 /// TEHAS_PLUGIN=on loads, and the list answers with the plugin of the
@@ -280,8 +299,10 @@ fn a_version_is_listed_and_a_branch_stops_the_command() {
 
 /// The accepted list's external entry speaks in both answers: the row
 /// `--json` prints says `external` true beside `vetted_serial`, the
-/// listing says it beside the name, and every other row says false. The
-/// whole object fits `api/plugin.schema.json`.
+/// listing says it beside the name, and every other row leaves the field
+/// out. The whole object fits `api/plugin.schema.json`. The schema of 2.2
+/// refuses it for the external row alone: before the host accepted the
+/// list, the same settings answered with rows that schema takes.
 #[test]
 fn an_accepted_external_entry_shows_in_the_listing_and_the_json() {
     let pin = format!("TEHAS_PLUGINS=floorplan=https://github.com/acme/floorplan@{PIN}");
@@ -303,6 +324,20 @@ fn an_accepted_external_entry_shows_in_the_listing_and_the_json() {
         &fs::read_to_string(root().join("api/vetted-list.sample.json")).unwrap(),
     )
     .unwrap();
+    // api/plugin.schema.json of the tag v2.2.1, kept beside tehas-core's
+    // tests.
+    let of_2_2: serde_json::Value = serde_json::from_str(include_str!(
+        "../core/src/plugin/schema/plugin.schema.2.2.json"
+    ))
+    .unwrap();
+    let (rc, out, err) = h.tehas(&["plugin", JSON]);
+    assert_eq!(rc, 0, "{out}{err}");
+    let before: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        fits::fits(&before, &of_2_2),
+        "a field or value the schema of 2.2 does not take: a released \
+         industry (2.1.0, 2.2.0) refuses the adapter's row for one unknown field: {out}"
+    );
     let external = list["plugins"][3]["vetted"]["external"].clone();
     list["plugins"][1]["state"] = serde_json::json!("vetted");
     list["plugins"][1]["vetted"] = serde_json::json!({
@@ -347,8 +382,15 @@ fn an_accepted_external_entry_shows_in_the_listing_and_the_json() {
     let floorplan = rows.iter().find(|p| p["name"] == "floorplan").expect(&out);
     assert_eq!(floorplan["external"], serde_json::json!(true), "{out}");
     for p in rows.iter().filter(|p| p["name"] != "floorplan") {
-        assert_eq!(p["external"], serde_json::json!(false), "{out}");
+        assert_eq!(p.get("external"), None, "{out}");
     }
+    assert!(!fits::fits(&j, &of_2_2), "2.2 knows no external: {out}");
+    let mut others = j.clone();
+    others["plugins"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["name"] != "floorplan");
+    assert!(fits::fits(&others, &of_2_2), "{out}");
     // The two answers agree row by row: the listing says external beside
     // the name of just the rows the json marks true.
     for p in rows {
@@ -360,6 +402,63 @@ fn an_accepted_external_entry_shows_in_the_listing_and_the_json() {
             "{name}: json says {said}, the listing: {listed}"
         );
     }
+}
+
+/// A stored list that is there and does not read is no list and no failure:
+/// the listing answers as with none, on standard output alone, and names the
+/// file on standard error.
+#[test]
+fn a_stored_list_that_does_not_read_is_said_beside_the_listing() {
+    let h = Fresh::new("unread", &["TEHAS_PLUGIN=on"]);
+    let answers = || [h.tehas(&["plugin"]), h.tehas(&["plugin", JSON])];
+    let none = answers();
+    for file in [State::OlderVettedList, State::VettedList] {
+        let at = Home::new(h.home()).state(file);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(&at, "{ not a list").unwrap();
+        for ((rc, out, err), was) in answers().iter().zip(&none) {
+            assert_eq!((rc, out), (&0, &was.1), "{err}");
+            let file = format!("tehas plugin: {} does not read: ", at.display());
+            assert!(err.contains(&file), "{err}");
+            assert!(err.contains("tehas update says the way out"), "{err}");
+        }
+        fs::remove_file(&at).unwrap();
+    }
+    assert_eq!(answers(), none);
+}
+
+/// Nothing that starts a host or runs a plugin reads the stored list, so one
+/// that does not read stops neither: the plugin commands and the update's
+/// plugins step are its only readers.
+#[test]
+fn only_the_plugin_commands_and_the_update_read_the_stored_list() {
+    let mut files = BTreeMap::new();
+    for e in fs::read_dir(root().join("console")).unwrap() {
+        let at = e.unwrap().path();
+        let src = if at.ends_with("src") {
+            at
+        } else {
+            at.join("src")
+        };
+        if src.is_dir() {
+            walk(&src, &mut files);
+        }
+    }
+    let mut readers: Vec<String> = files
+        .into_keys()
+        .filter(|f| f.extension().is_some_and(|e| e == "rs"))
+        .filter(|f| fs::read_to_string(f).unwrap().contains("State::VettedList"))
+        .map(|f| f.strip_prefix(root()).unwrap().display().to_string())
+        .collect();
+    readers.sort_unstable();
+    assert_eq!(
+        readers,
+        [
+            "console/core/src/home.rs",
+            "console/ops/src/plugin.rs",
+            "console/ops/src/plugin/update.rs",
+        ]
+    );
 }
 
 /// On a fresh home the list on a feature that is on answers with 0: the
@@ -437,6 +536,92 @@ const PACK: &[&str] = &[
     "4be4020000ce006cd51031fd651f82e1b85c9b1dd81c5aaa1bfbf554",
 ];
 
+/// `tehas plugin disable` and `remove` from the program's words to the file:
+/// each status that needs no failing host, and a refusal that writes nothing.
+#[test]
+fn disable_and_remove_write_the_settings_after_a_yes() {
+    let plugins = format!("TEHAS_PLUGINS=floorplan=https://github.com/acme/floorplan@{PIN}");
+    let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN='{PIN} product'");
+    let h = Fresh::new("change", &["TEHAS_PLUGIN=on", &plugins, &grants]);
+    let file = h.t.join("instance/instance.env");
+    let text = || fs::read_to_string(&file).unwrap();
+    let was = text();
+    let refused = |words: &[&str], want: i32, says: &str| {
+        let (rc, out, err) = h.tehas(&[&["plugin"], words].concat());
+        assert_eq!((rc, out.as_str()), (want, ""), "{words:?}: {err}");
+        assert!(err.contains(says), "{words:?}: {err}");
+        assert_eq!(text(), was, "{words:?}");
+    };
+    refused(&["update"], 64, "usage");
+    refused(&["update", "floorplan", "main"], 64, "usage");
+    refused(
+        &["update", "floorplan", "v1.0.0", "--yes", "0123"],
+        64,
+        "usage",
+    );
+    for bad in [
+        &["0"][..],
+        &["1e6"],
+        &["1000000000"],
+        &[],
+        &["5", "--tokens", "6"],
+        &["5", "v1.0.0"],
+    ] {
+        let words = [&["update", "floorplan", "--tokens"], bad].concat();
+        refused(&words, 64, "usage");
+    }
+    let both = ["update", "guard", "--yes", PIN, "--tokens", "5"];
+    refused(&both, 64, "names no such plugin");
+    refused(&["update", "guard"], 64, "names no such plugin");
+    let gone = "https://127.0.0.1:1/acme/guard";
+    refused(&["enable"], 64, "usage");
+    refused(&["enable", gone, "v1.0.0"], 64, "usage");
+    refused(&["enable", "guard"], 64, "expected an https:// address");
+    refused(&["enable", gone], 1, "nothing is written");
+    let there = "https://github.com/acme/floorplan@v9.0.0";
+    refused(
+        &["enable", there],
+        64,
+        "tehas plugin update floorplan v9.0.0",
+    );
+    for verb in ["disable", "remove"] {
+        refused(&[verb], 64, "usage");
+        refused(&[verb, "floorplan", "--yes"], 64, "usage");
+        refused(&[verb, "floorplan", "--yes", "0123"], 64, "usage");
+        refused(&[verb, "guard"], 64, "names no such plugin");
+        refused(&[verb, "floorplan"], 75, "nobody can be asked here");
+        refused(
+            &[verb, "floorplan", "--yes", TAKEN],
+            3,
+            "nothing is written",
+        );
+    }
+    let marks = h.t.join("home/.config/tehas");
+    fs::create_dir_all(&marks).unwrap();
+    fs::write(marks.join("env"), "TEHAS_MANAGER_VERSION=v1.0.0\n").unwrap();
+    refused(
+        &["disable", "floorplan", "--yes", PIN],
+        78,
+        "TEHAS_MANAGER_VERSION",
+    );
+    refused(&["update", "floorplan"], 78, "TEHAS_MANAGER_VERSION");
+    refused(&["enable", gone], 78, "TEHAS_MANAGER_VERSION");
+    fs::remove_file(marks.join("env")).unwrap();
+    let done = |verb: &str| {
+        let (rc, out, err) = h.tehas(&["plugin", verb, "floorplan", "--yes", PIN]);
+        assert_eq!(rc, 0, "{err}");
+        out
+    };
+    assert_eq!(done("disable"), "floorplan is off\n");
+    assert_eq!(text(), format!("{was}TEHAS_PLUGINS_OFF=floorplan\n"));
+    let (_, list, _) = h.tehas(&["plugin"]);
+    assert!(list.contains("off: named in TEHAS_PLUGINS_OFF"), "{list}");
+    assert!(done("disable").contains("off already"));
+    assert_eq!(done("remove"), "floorplan is removed\n");
+    assert!(!text().contains("floorplan"), "{}", text());
+    assert_eq!(h.tehas(&["plugin"]).0, 0);
+}
+
 /// Each status of `tehas plugin take` that needs no failing host, one line
 /// that names the plugin with each but 0, and nothing on standard output.
 #[test]
@@ -475,7 +660,13 @@ fn take_answers_with_its_status_alone() {
     fs::create_dir_all(home.state_dir()).unwrap();
     let lock = fs::File::create(home.state(State::UpdateLock)).unwrap();
     lock.lock().unwrap();
-    take("floorplan", TAKEN, true, 75, "another take is running");
+    take(
+        "floorplan",
+        TAKEN,
+        true,
+        75,
+        "another take or a change of a plugin is running",
+    );
     lock.unlock().unwrap();
     take("floorplan", TAKEN, true, 0, "");
     // It is there now, so nothing has to be given.

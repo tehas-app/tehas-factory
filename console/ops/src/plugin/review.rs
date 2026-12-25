@@ -35,6 +35,10 @@ pub struct Endpoint {
     pub here: bool,
 }
 
+/// What a person has to know before writing a plugin with a start hook into
+/// the settings: refused or not, the dispatcher asks it, and holds the start.
+const HOLDS: &str = "it has a start hook, and no tehas runs one yet: with this plugin in TEHAS_PLUGINS each cycle start of this factory is held until a person lifts that issue";
+
 /// What a review found. A commit whose manifest could not be read at all is
 /// no review but a failure, exit 1.
 #[derive(Debug)]
@@ -159,7 +163,7 @@ impl Review {
         self.reading.refusals.clone()
     }
 
-    fn asks(&self) -> &[String] {
+    pub fn asks(&self) -> &[String] {
         self.reading
             .manifest
             .as_ref()
@@ -171,6 +175,10 @@ impl Review {
         let mut out = warnings(self.asks());
         out.extend(left_out(self.asks()));
         out.extend(self.version.as_ref().and_then(|v| v.note.clone()));
+        let m = self.reading.manifest.as_ref();
+        if m.is_some_and(|m| !manifest::cycle_started_hooks(m).is_empty()) {
+            out.push(HOLDS.to_string());
+        }
         out
     }
 
@@ -340,6 +348,7 @@ impl Review {
         for w in self.warnings() {
             out.push(format!("warning: {w}"));
         }
+        out.extend(self.reading.notes.iter().map(|n| format!("note: {n}")));
         match &self.changes {
             Some(c) if c.is_empty() => out.push("since the pin: nothing changed".to_string()),
             Some(c) => {
@@ -366,7 +375,7 @@ impl Review {
 /// whole so the operator can read it, and the tarballs an upstream check
 /// fetches. The folder is the account's alone and removed when the review
 /// ends.
-fn scratch_dir() -> Result<PathBuf, String> {
+pub(super) fn scratch_dir() -> Result<PathBuf, String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let base = std::env::temp_dir().join(format!(
@@ -603,7 +612,9 @@ pub fn review(x: &mut dyn Exec, g: &Given, pin: &Pin, commit: &str) -> Result<Re
 #[cfg(test)]
 mod tests {
     use super::super::exec::fake::{fails, ok};
-    use super::super::prepare::tests::{commit_files, good, manifest, pin, C, URL};
+    use super::super::prepare::tests::{
+        commit_files, good, manifest, pin, skills_manifest, C, URL,
+    };
     use super::*;
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
@@ -665,6 +676,91 @@ mod tests {
         assert_eq!(j["warnings"].as_array().unwrap().len(), 1);
         let line = j["settings"][0].as_str().unwrap();
         assert!(line.ends_with(" product\""), "{line}");
+    }
+
+    /// A plugin kept to the standard has its dist/ in a package that this
+    /// host does not read: the refusal says that, not only which file.
+    #[test]
+    fn a_commit_without_dist_is_refused_with_why() {
+        let bare = manifest("");
+        let driver = bare.replace(
+            "\"asks\"",
+            "\"driver\": \"dist/driver/main.js\", \"timeout\": 60, \"asks\"",
+        );
+        let models = models();
+        for (m, said) in [(&driver, true), (&bare, false)] {
+            let (home, mut x) = good("review-no-dist", &[("tehas-plugin.json", m)]);
+            let g = Given {
+                home: &home,
+                get: &vars(&[]),
+                models: &models,
+                names: &[],
+                operator: None,
+                vetted: None,
+            };
+            let why = review(&mut x, &g, &pin(C), C).unwrap().refusals();
+            let found = why.iter().any(|w| w.starts_with("the commit has no dist/"));
+            assert_eq!(found, said, "{why:?}");
+        }
+    }
+
+    /// #5728: a skill that no chat shows is taken, and the person who may
+    /// grant it is told so.
+    #[test]
+    fn a_review_says_that_no_chat_shows_a_skill() {
+        let models = models();
+        for (chats, notes) in [("", 1), ("chats: [obeya]\n", 0)] {
+            let skill = format!("---\nname: grill\ndescription: Grill\n{chats}---\nAsk.\n");
+            let files = [
+                ("tehas-plugin.json", &*skills_manifest()),
+                ("skills/grill/SKILL.md", &skill),
+            ];
+            let (home, mut x) = good("review-no-chat", &files);
+            let g = Given {
+                home: &home,
+                get: &vars(&[]),
+                models: &models,
+                names: &[],
+                operator: None,
+                vetted: None,
+            };
+            let text = review(&mut x, &g, &pin(C), C).unwrap().text();
+            let said = "note: skill \"skills/grill/SKILL.md\": no chat shows it: ";
+            let found = text.iter().filter(|l| l.starts_with(said)).count();
+            assert_eq!(found, notes, "{text:#?}");
+        }
+    }
+
+    /// The review prints the lines to write by hand, so it says what a start
+    /// hook does once they are written.
+    #[test]
+    fn a_review_warns_of_a_start_hook() {
+        let models = models();
+        for (at, held) in [
+            ("hook:before:cycle.started", 1),
+            ("hook:after:change.offered", 0),
+        ] {
+            let hooks =
+                format!(r#""hooks": [{{"at": "{at}", "entry": "dist/hook/a.js"}}], "asks""#);
+            let m = manifest(&format!("\"{at}\"")).replace("\"asks\"", &hooks);
+            let files = [
+                ("tehas-plugin.json", &*m),
+                ("dist/hook/a.js", "export {};\n"),
+            ];
+            let (home, mut x) = good("review-hook", &files);
+            let g = Given {
+                home: &home,
+                get: &vars(&[]),
+                models: &models,
+                names: &[],
+                operator: None,
+                vetted: None,
+            };
+            let text = review(&mut x, &g, &pin(C), C).unwrap().text();
+            let said = "warning: it has a start hook, and no tehas runs one yet: ";
+            let found = text.iter().filter(|l| l.starts_with(said)).count();
+            assert_eq!(found, held, "{text:#?}");
+        }
     }
 
     #[test]
@@ -851,7 +947,7 @@ mod tests {
             "  TEHAS_PLUGINS: floorplan=https://github.com/tehas-app/tehas-plugin-floorplan@{D}"
         )));
         assert!(text.contains(&format!(
-            "  TEHAS_PLUGIN_GRANTS_FLOORPLAN=\"{D} product model:<tokens>\""
+            "  TEHAS_PLUGIN_GRANTS_FLOORPLAN=\"{D} product model:2000000\""
         )));
         assert!(r.answer().asks.iter().all(|a| !a.granted));
         let j: Value = serde_json::from_str(&r.json().unwrap()).unwrap();
@@ -1143,6 +1239,7 @@ mod tests {
             kit_sha256: None,
             kit_names: None,
             token_shapes: None,
+            settle_seconds: None,
             grants: grants.iter().map(|w| w.to_string()).collect(),
             // The world word from `concat`, as the vetted module writes
             // its own: the state labels keep their one owner.

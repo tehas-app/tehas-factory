@@ -672,6 +672,7 @@ fn a_digest_collision_outside_the_package_path_gets_nothing() {
         kit_sha256: None,
         kit_names: None,
         token_shapes: None,
+        settle_seconds: None,
         grants: vec!["product".into()],
         policy: format!("{}@2.0.0", super::super::WORLD_PLUGIN),
         tests: "passed".into(),
@@ -1164,6 +1165,22 @@ fn a_long_path_in_the_index_is_shown_cut_and_quoted() {
         ),
     ]);
     assert!(faults.is_empty(), "{faults:?}");
+}
+
+#[test]
+fn a_skill_named_by_its_folder_is_found_in_the_root() {
+    let m = manifest(
+        "panel",
+        &["product", "skill:guide"],
+        &json!({"skills": ["skills/guide"]}).to_string(),
+    );
+    let lacks = refusals(&root_files("panel", &[(MANIFEST, &m)]));
+    let has = [(MANIFEST, &m[..]), ("skills/guide/SKILL.md", b"x")];
+    read(&root_files("panel", &has));
+    assert!(
+        lacks.iter().any(|e| e.contains("names the skill")),
+        "{lacks:?}"
+    );
 }
 
 #[test]

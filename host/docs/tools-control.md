@@ -34,6 +34,38 @@ of its arguments, loads the settings, and stops with 78 without an instance or
 1 when the file could not be written. Exit 0; 64 on a bad
 argument, which writes nothing; 78 without an instance.
 
+`tehas status` prints the limit that was in force when the health file was last
+written. Each poll writes that file after it has decided, and so does the end of
+a cycle. When another limit was set after that, or the limit was cleared, the
+line says so before the old words, also where there was no limit then:
+
+```
+limit     read before the last change of the limit, made at 2026-10-17T14:00:10Z: 2 cycles at once, planning on, until cleared
+```
+
+`tehas limit` prints the limit in force now, and the next poll acts on it. The
+mark goes when the health file is written again, by that poll at the latest. If
+it stays, no poll runs: see that the timer does, as
+[Nothing happens after I label an issue](/troubleshooting#nothing-happens-after-i-label-an-issue)
+says.
+
+A line with no mark does not say that a poll has acted on the limit. One set
+while a poll runs, or just before a cycle ends, can be on the line at once, though
+the last poll decided on the one before it. The next poll acts on it.
+
+The time is when the limit in force was set, the `set` of `tehas limit --json`.
+There is none for a limit that was cleared, for a file that cannot be read, and
+for one written by hand or by a tehas that kept no `set`.
+
+The same limit set again is no change, also with another end: a program that
+renews its limit every minute marks nothing. One case is marked, with no time:
+the health file has the limit as expired, and it is in force again. A limit that
+ran out after the file was written is not marked. Its line names the end, and
+the next poll says that it expired.
+
+`tehas status --json` has `outdated` and `changedAt` in `limit` for all this
+([the factory API](/api#tehas-status---json)).
+
 ## tehas config
 
 ```
@@ -375,20 +407,33 @@ cannot be used, which changes nothing.
 ```
 tehas plugin [--json]
 tehas plugin review <name> [<commit>|<version>] [--json]
+tehas plugin skills [--chat <chat>] [--json]
 tehas plugin check <dir> [--json]
+tehas plugin enable <address>[@<version>|@<commit>] [--tokens <number>] [--yes <commit>]
+tehas plugin disable <name> [--yes <commit>]
+tehas plugin remove <name> [--yes <commit>]
+tehas plugin update <name> [<version>|<commit>] [--tokens <number>] [--yes <commit>]
 tehas plugin take <name> <commit> < <pack>
 tehas plugin test <dir> [--filter <text>] [--json]
 ```
 
 The plugins of this factory, as its settings set them: each one's pin, with
 the commit beside [a version](/plugins#pin-a-version), what
-is granted at the pin, its state: `unbuilt`, `ready` or `refused` with why, as the last `tehas update` left it, or `off` with the reason its enablement record keeps for a plugin named on `TEHAS_PLUGINS_OFF`, and its last run and the
+is granted at the pin, its state: `unbuilt`, `ready` (with the parts that do not work yet, or `on, but not working` where nothing does) or `refused` with why, as the last `tehas update` left it, or `off` with the reason its enablement record keeps for a plugin named on `TEHAS_PLUGINS_OFF`, and its last run and the
 model tokens its runs used today, from the state store. With the feature on,
 `tehas update` fetches each pin into `~/tehas/plugins/<name>/repo.git`,
 checks its manifest, skills and `dist/`, then prunes the repository to the
 pin's commit. It builds no image and runs no container. A plugin that
 breaks a rule is refused and left off, and the update exits 1 at the end. A
 plugin taken out of `TEHAS_PLUGINS` loses its directory.
+
+`enable` writes `instance.env` after one yes and turns a plugin on from the
+address of its repository ([Turn one on](/plugins#turn-one-on)). `disable` and
+`remove` write it after one yes and turn the plugin
+off at once ([Turn one off](/plugins#turn-one-off)). `update` writes it after
+one yes and moves a plugin to another version ([Move one to another
+version](/plugins#move-one-to-another-version)). [Their
+statuses](/contract#tehas-plugin).
 
 `take` reads the code of a plugin from standard input in place of the
 network: a git pack of the one commit the settings run it at, whole, with
@@ -586,7 +631,8 @@ that the engine parses the code and the plugin's tests pass, each library
 against its upstream, the audit of each module, and each import of
 `solid-js` and `@solidjs/web` against the kit's exports.
 
-With the feature off the four verbs that need it exit 78. The
+With the feature off the seven verbs that need it exit 78, and `enable`
+turns it on. The
 list, `tehas plugin [--json]`, still answers with 0: it shows each plugin
 `off`, with the reason that the feature needs `TEHAS_PLUGIN=on`, and the
 adapter's row. It reads no state, no enablement record and no runs for
@@ -608,8 +654,8 @@ must be mode 600; with an upstream named it reads the client id alone, and the
 industry's gateway holds the secret. Off, it says so and ends 0. A setting or a client file
 missing or malformed ends it with 78, and systemd does not start it again;
 any other end is restarted after 5 seconds. A restart signs everyone out.
-The gate reads its settings once, when it starts, so `tehas update` restarts
-it when it is running (`systemctl --user try-restart`): a changed
+The gate reads its settings once, when it starts, so `tehas update`, `tehas
+plugin disable` and `tehas plugin remove` restart it when it is running (`systemctl --user try-restart`): a changed
 `TEHAS_PLUGIN_ACCESS`, `TEHAS_REPO`, pin or grant applies, and everyone
 signed in signs in again. A restart that fails is said, and the update goes
 on.

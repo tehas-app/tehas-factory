@@ -290,6 +290,7 @@
     "requeued": false
    },
    "files": {
+    "runner_exit": "3\n",
     "progress.json": "{\"roles\":[],\"reason\":\"\",\"reviewHeld\":false}\n"
    },
    "record": {
@@ -371,6 +372,8 @@
     "0",
     "--forks",
     "0",
+    "--runner-exit",
+    "3",
     "--parked"
    ],
    "park": [

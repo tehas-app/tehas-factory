@@ -16,7 +16,7 @@
 
 use super::grant::{self, Schedule};
 use super::needs::Need;
-use super::{is_action_id, is_ask_shape, is_key, is_name, json_shown, params, shown};
+use super::{is_action_id, is_ask_shape, is_key, is_name, is_skill_id, json_shown, params, shown};
 use serde_json::{Map, Value};
 use tehas_ports::Realm;
 
@@ -86,7 +86,9 @@ pub const SOLID_MAX: usize = 32;
 pub const WORD_MAX: usize = 64;
 /// The longest a version may be, of a vendored library or of `solid`.
 pub const VERSION_MAX: usize = 32;
-/// The longest line a chat shows for a skill.
+/// The file of a skill that the manifest names by its folder.
+pub const SKILL_FILE: &str = "SKILL.md";
+/// The longest line a chat gets for a skill.
 pub const ABOUT_MAX: usize = 120;
 /// The chat hosts of the host's own parts a skill may go to. An annex's
 /// chat is named by the annex's name, by [`is_chat`] (#4479).
@@ -370,6 +372,11 @@ pub struct Adapter {
     pub kit_names: Option<Vec<String>>,
     /// The shapes of the adapter's tokens.
     pub token_shapes: Option<Vec<crate::shapes::TokenShape>>,
+    /// How long, in whole seconds from the end of a write's call, a write
+    /// of the site may still land or stay out of its reads. None where the
+    /// adapter does not say: a reader then takes
+    /// [`crate::shapes::SETTLE_SECONDS_MOST`].
+    pub settle_seconds: Option<u64>,
 }
 
 /// A tool: a run of the plugin's image the chats it names may call. 1.x
@@ -442,7 +449,8 @@ pub struct Manifest {
     pub actions: Vec<Action>,
     pub views: Vec<View>,
     pub groups: Vec<Group>,
-    /// The skill files, each a path under `skills/`. A skill's about and its
+    /// The skill files, each a path under `skills/`; one named by its
+    /// folder is here as its [`SKILL_FILE`]. A skill's about and its
     /// chats are in the file's own frontmatter (#3371), read by
     /// tehas-core's `plugin::skill::read`.
     pub skills: Vec<String>,
@@ -609,7 +617,8 @@ fn view_page(s: String, field: &str, out: &mut Refusals) -> Option<String> {
     None
 }
 
-/// A skill's file: a `.md` under `skills/`. Its id is the folder it is in.
+/// A skill's file: the `SKILL.md` of the folder `skills/<name>` that std5
+/// names a skill by, or a `.md` under `skills/`. Its id is its folder.
 fn skill_path(v: &Value, field: &str, out: &mut Refusals) -> Option<String> {
     let s = file_path(v, field, "skills/", out)?;
     if s.rsplit('/')
@@ -618,8 +627,11 @@ fn skill_path(v: &Value, field: &str, out: &mut Refusals) -> Option<String> {
     {
         return Some(s);
     }
+    if s.strip_prefix("skills/").is_some_and(is_skill_id) {
+        return Some(format!("{s}/{SKILL_FILE}"));
+    }
     out.say(format!(
-        "{field} {}: expected a .md file under skills/",
+        "{field} {}: expected a skill's folder, skills/<name>, or a .md file under skills/",
         json_shown(v.to_string())
     ));
     None
@@ -1858,7 +1870,8 @@ fn groups(v: &Value, out: &mut Refusals) -> Vec<Group> {
     got.into_iter().map(|(_, g)| g).collect()
 }
 
-/// `skills`: each a `.md` under `skills/` (spec 2.2 :426). Each is asked as
+/// `skills`: each a folder of `skills/` (std5 §3c), or a `.md` under
+/// `skills/` (spec 2.2 :426). Each is asked as
 /// `skill:<id>`, by the folder the file is in.
 fn skills(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<String> {
     let Some(list) = v.as_array() else {
@@ -1869,21 +1882,37 @@ fn skills(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<String> {
         out.say(format!("skills: at most {SKILLS_MAX}"));
     }
     let mut got: Vec<String> = Vec::new();
+    // The ids of the skills named by their folder, each then its only skill.
+    let folder = |s: &&str| !s.ends_with(".md");
+    let folders = list.iter().filter_map(Value::as_str).filter(folder);
+    let folders: Vec<&str> = folders.filter_map(|s| s.strip_prefix("skills/")).collect();
     for (i, v) in list.iter().enumerate() {
         let at = format!("skills[{i}]");
         let Some(s) = skill_path(v, &at, out) else {
             continue;
         };
+        let id = skill_id(&s);
+        let mut same = got.iter().filter(|g| skill_id(g) == id);
         if got.contains(&s) {
             out.say(format!("{at}: {} is there twice", shown(&s, true)));
+        } else if let Some(id) = id.filter(|id| folders.contains(id) && same.next().is_some()) {
+            out.say(format!(
+                "{at}: the skill {} is there twice",
+                shown(id, true)
+            ));
         }
-        if let Some(id) = skill_id(&s) {
+        if let Some(id) = id {
             let ask = format!("skill:{id}");
             if !asks.contains(&ask) {
                 out.say(format!(
                     "{at}: the skill {} needs the ask {}",
                     shown(id, true),
-                    shown(&ask, true)
+                    // An ask to copy is said whole.
+                    if is_skill_id(id) {
+                        ask.clone()
+                    } else {
+                        shown(&ask, true)
+                    }
                 ));
             }
         }
@@ -2156,6 +2185,7 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
             "kit_sha256",
             "kit_names",
             "token_shapes",
+            "settle_seconds",
         ],
         "adapter.",
         out,
@@ -2346,6 +2376,10 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
             }
         },
     };
+    let settle_seconds = o.get("settle_seconds").and_then(|v| {
+        let bounds = (1, crate::shapes::SETTLE_SECONDS_MOST);
+        seconds(v, "adapter.settle_seconds", bounds, out)
+    });
     Some(Adapter {
         world: world?,
         component: component?,
@@ -2359,6 +2393,7 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
         kit_sha256,
         kit_names,
         token_shapes,
+        settle_seconds,
     })
 }
 
@@ -3783,6 +3818,21 @@ mod tests {
                 adapter_field_null("token_shapes"),
                 false,
             ),
+            (
+                "an adapter settle time stood null",
+                adapter_field_null("settle_seconds"),
+                false,
+            ),
+            ("a settle time of 1", settle_seconds("1"), true),
+            ("a settle time of 600", settle_seconds("600"), true),
+            ("a settle time of 0", settle_seconds("0"), false),
+            ("a settle time of 601", settle_seconds("601"), false),
+            ("a settle time of 1.5", settle_seconds("1.5"), false),
+            (
+                "a settle time in a string",
+                settle_seconds(r#""60""#),
+                false,
+            ),
         ];
         for (what, m, accepts) in cases {
             let m: Value = serde_json::from_str(&m).unwrap();
@@ -4195,8 +4245,52 @@ mod tests {
         reads(&set(&full(), "skills", json!(["skills/grill/GRILL.md"])));
         refuses(
             &set(&full(), "skills", json!(["skills/grill/GRILL.txt"])),
-            "expected a .md file under skills/",
+            "or a .md file under skills/",
         );
+        // std5 names a skill by its folder: the same skill, read as its file.
+        let asked = |id: &str, skills: Value| {
+            let m = set(&full(), "skills", skills);
+            set(
+                &m,
+                "asks",
+                json!([
+                    format!("skill:{id}"),
+                    "action:refresh",
+                    "view:map",
+                    "view:notes"
+                ]),
+            )
+        };
+        for id in ["grill", "greet2", "a-name-of-more-than-16"] {
+            let m = asked(id, json!([format!("skills/{id}")]));
+            let m = reads(&set(&m, "hooks", json!([])));
+            assert_eq!(m.skills, [format!("skills/{id}/SKILL.md")]);
+        }
+        for other in ["skills/grill/SKILL.md", "skills/grill/GRILL.md"] {
+            refuses(
+                &asked("grill", json!(["skills/grill", other])),
+                "is there twice",
+            );
+            refuses(
+                &asked("grill", json!([other, "skills/grill"])),
+                "is there twice",
+            );
+        }
+        let long = "a".repeat(64);
+        let ask = format!("needs the ask skill:{long}");
+        refuses(&asked("grill", json!([format!("skills/{long}")])), &ask);
+        refuses(
+            &asked("grill", json!(["skills/greet2"])),
+            "needs the ask skill:greet2",
+        );
+        for not in [
+            "skills/Grill",
+            "skills/a/b",
+            "skills/grill.txt",
+            "skills/a_b",
+        ] {
+            refuses(&asked("grill", json!([not])), "expected a skill's folder");
+        }
         // The id is the folder the file is in: a file straight under
         // skills/ would be the skill "skills", and must be asked as that.
         refuses(
@@ -4461,6 +4555,7 @@ mod tests {
                 kit_sha256: None,
                 kit_names: None,
                 token_shapes: None,
+                settle_seconds: None,
             })
         );
     }
@@ -4505,7 +4600,29 @@ mod tests {
             "token_shapes".into(),
             json!([{"prefix": "fix_", "rest": "base64url", "least": 20}]),
         );
+        b.insert("settle_seconds".into(), json!(60));
         Value::Object(b).to_string()
+    }
+
+    /// An adapter's manifest whose block says this settle time.
+    fn settle_seconds(n: &str) -> String {
+        let mut b: Map<String, Value> = serde_json::from_str(&adapter_block()).unwrap();
+        b.insert("settle_seconds".into(), serde_json::from_str(n).unwrap());
+        set(&adapter(), "adapter", Value::Object(b))
+    }
+
+    /// The settle time is whole seconds, 1 to 600, and a block that does
+    /// not say it reads as one that does not.
+    #[test]
+    fn an_adapters_settle_time_is_whole_seconds_within_its_bounds() {
+        let read = |m: &String| reads(m).adapter.expect("the block").settle_seconds;
+        for n in [1, 60, 600] {
+            assert_eq!(read(&settle_seconds(&n.to_string())), Some(n));
+        }
+        assert_eq!(read(&adapter()), None);
+        for bad in ["0", "601", r#""60""#, "1.5", "-1"] {
+            refuses(&settle_seconds(bad), "adapter.settle_seconds");
+        }
     }
 
     fn declared() -> String {
@@ -6227,7 +6344,7 @@ mod tests {
                 }),
             ),
             (
-                "expected a .md file under skills/",
+                "or a .md file under skills/",
                 false,
                 Box::new(|t| {
                     let p = format!("skills/x/{}", &t[..200]);

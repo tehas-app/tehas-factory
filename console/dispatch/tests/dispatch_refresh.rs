@@ -18,6 +18,8 @@
 //! `draft` of `ChangeSpec`.
 
 mod common;
+#[path = "refresh/ended.rs"]
+mod ended;
 #[allow(dead_code)] // the helpers are shared with the laws of this file
 mod refresh;
 
@@ -102,6 +104,35 @@ fn a_refresh_starts_the_pull_request_is_marked_first_then_the_issue_and_the_requ
     assert!(pr_mark < issue_mark, "{wrote:?}");
     no_pinned_tool_ran(&c.w);
     assert_eq!(requests(&c.w), 0);
+}
+
+/// A refresh pushes as a start does, so while the sandbox cannot push its
+/// request waits, and it alone is reason enough to ask. It goes on by itself
+/// once the fault is off.
+#[test]
+fn a_refresh_waits_while_the_sandbox_cannot_push_and_goes_on_by_itself() {
+    let c = refresh_world("push-fault", &[]);
+    let fault = Home::new(&c.w.home).state(home::State::PushFault);
+    let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
+    fs::write(
+        &fault,
+        json!({"at": at, "login": "tehas-bot", "line": "denied"}).to_string(),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let r = c.w.poll();
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert_eq!(c.w.started(), "", "{}", r.out);
+        has(&r.out, "push probe: asking the sandbox");
+        assert_eq!(requests(&c.w), 1);
+    }
+    assert!(c.world.wrote().is_empty(), "{:?}", c.world.wrote());
+    fs::remove_file(&fault).unwrap();
+    let r = c.w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(c.w.started(), "7 ", "{}", r.out);
+    assert_eq!(requests(&c.w), 0);
+    assert_eq!(record_refreshes(&c.w), "1");
 }
 
 #[test]
@@ -330,6 +361,7 @@ fn a_request_whose_pull_request_closes_the_old_control_number_starts_too() {
         .ticket(1, |t| {
             t.title("Old")
                 .text(common::WORDS)
+                .seeded(approved_event())
                 .marked(Mark::State(State::AwaitingMerge), "alice")
         })
         .ticket(7, |t| t.title("Seven").text(common::WORDS));
@@ -407,6 +439,44 @@ fn a_pr_request_whose_pull_request_no_longer_conflicts_is_dropped() {
     asked_pr(&c.w, 7);
     let r = c.w.poll();
     refresh_dropped(&c, &r, "pull request #50 no longer conflicts");
+}
+
+/// The list of the open pull requests does not say whether one can merge.
+/// That alone starts no refresh, and one that was asked for is judged by the
+/// pull request itself, asked by its number.
+#[test]
+fn a_list_that_does_not_know_the_merge_state_starts_no_refresh_and_drops_none() {
+    let world = pr(base(), 7, false, |c| c).lean_lists();
+    let c = host("lean-list", &world, &[]);
+    let r = c.w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!((c.w.started(), requests(&c.w)), (String::new(), 0));
+    assert!(c.world.wrote().is_empty(), "{:?}", c.world.wrote());
+    seed(&c.w, &c.head);
+    let r = c.w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "start #7 (refresh by alice)");
+    assert_eq!((c.w.started(), requests(&c.w)), ("7 ".to_string(), 0));
+    no_pinned_tool_ran(&c.w);
+}
+
+/// A pull request whose own answer does not say yet whether it can merge
+/// neither starts the refresh nor drops it: the request waits.
+#[test]
+fn a_refresh_waits_while_the_merge_state_is_not_known() {
+    let world = pr(base(), 7, false, |c| c.merge_state(Mergeable::Unknown)).lean_lists();
+    let c = host("merge-unknown", &world, &[]);
+    seed(&c.w, &c.head);
+    let r = c.w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&r.out, "drop the refresh");
+    has(
+        &r.out,
+        "wait #7: GitHub has not said yet whether pull request #50 conflicts",
+    );
+    assert_eq!((c.w.started(), requests(&c.w)), (String::new(), 1));
+    assert!(c.world.wrote().is_empty(), "{:?}", c.world.wrote());
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -585,6 +655,7 @@ fn handed_off_site(marks: &[Mark]) -> tehas_ports::fake::World {
     let mut t = tehas_ports::fake::World::new().ticket(7, |t| {
         t.title("Count")
             .text(common::WORDS)
+            .seeded(approved_event())
             .marked(Mark::State(State::NeedsPerson), "alice")
     });
     if !marks.is_empty() {
