@@ -424,9 +424,11 @@ one, is `MINISIGN_PASSWORD`. The environment takes only tags and waits for a
 required reviewer, so the release job signs only after a person approves its run
 under "Review deployments". The approval is asked for after the build, when the
 packages are made. The notes on a release's page are under no signature: a
-signature covers a package alone. Read them before you approve, above all their
-commands and links: they are `release-notes.md` in the artifact
-`release-packages`, at the foot of the run's page.
+signature covers a package alone. A tag runs the `release.yml` of its own commit:
+approve only a tag you expect, on main or on its minor's branch, whose run shows
+the three jobs `build`, `release` and `component`. Read the notes before you
+approve, above all their commands and links: they are `release-notes.md` in the
+artifact `release-packages`, at the foot of the run's page.
 The repository holds no copy of the key outside that environment.
 `SECURITY.md` says how to report a vulnerability. A run that
 cannot sign, or whose signature the key in the tree does not check, publishes

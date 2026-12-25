@@ -235,6 +235,12 @@ const RELEASE: &str = r#"    # A clean GitHub-hosted runner of its own, gone aft
         run: |
 "#;
 
+/// What to do when a job is not the one that is held here.
+const READ_AGAIN: &str = "release.yml has another line outside its scripts than the text held \
+     here: before that text is changed, read the whole job for its rights, its environment and its \
+     secrets, what it waits for, its steps and their order, the hash of each action, and what it \
+     hands over or takes; then write the new line in both places";
+
 /// Words by which a step would build, run a program of the tree or of the
 /// build, or leave something for the steps after it.
 const NOT_IN_THE_RELEASE_JOB: [&str; 23] = [
@@ -367,7 +373,7 @@ fn the_release_has_three_jobs_and_nothing_is_set_for_all_of_them() {
     let (head, _) = text.split_once("\njobs:\n").unwrap();
     let (said, head) = head.split_once("\nname: ").unwrap();
     assert!(said.lines().all(|l| l.starts_with('#')), "{said}");
-    assert_eq!(head, HEAD);
+    assert_eq!(head, HEAD, "{READ_AGAIN}");
     // One reading of its lines and spaces, for the runner and for these laws.
     assert!(text.is_ascii() && !text.contains(['\r', '\t']));
     let names: Vec<String> = jobs(&text).into_iter().map(|(n, _)| n).collect();
@@ -389,7 +395,7 @@ fn the_release_has_three_jobs_and_nothing_is_set_for_all_of_them() {
 fn the_jobs_that_build_have_no_secret_no_environment_and_a_token_that_reads() {
     for (name, whole) in [("build", BUILD), ("component", COMPONENT)] {
         let job = job(name);
-        assert_eq!(frame(&job), whole, "{name}");
+        assert_eq!(frame(&job), whole, "{name}: {READ_AGAIN}");
         for word in [
             "secrets",
             "environment:",
@@ -425,7 +431,7 @@ fn the_jobs_that_build_have_no_secret_no_environment_and_a_token_that_reads() {
 
 #[test]
 fn the_release_job_has_these_steps_and_waits_for_the_build() {
-    assert_eq!(frame(&job("release")), RELEASE);
+    assert_eq!(frame(&job("release")), RELEASE, "{READ_AGAIN}");
 }
 
 #[test]
@@ -588,8 +594,92 @@ fn a_step_of_the_release_job_is_the_one_that_was_read() {
     );
 }
 
-/// The environment and its two secrets are named in release.yml alone. The
-/// other workflows take the run's own token and the private list of names.
+/// What stands after each `key` and its colon in a line, quoted or not.
+fn values<'a>(line: &'a str, key: &str) -> Vec<&'a str> {
+    line.match_indices(key)
+        .filter(|(at, _)| !line[..*at].ends_with(|c: char| c.is_ascii_alphanumeric()))
+        .filter_map(|(at, _)| {
+            line[at + key.len()..]
+                .trim_start_matches(['"', '\'', ' '])
+                .strip_prefix(':')
+        })
+        .collect()
+}
+
+/// One of GitHub's own actions at a whole commit, as `actions/name@<hash>`.
+fn own_action(value: &str) -> bool {
+    let value = value.split(" #").next().unwrap().trim();
+    let Some((name, hash)) = value.split_once('@') else {
+        return false;
+    };
+    let word = |w: &str| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    name.strip_prefix("actions/").is_some_and(word)
+        && hash.len() == 40
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// What a workflow beside release.yml has that belongs to a release alone, or
+/// that hides what it says from these laws.
+fn of_a_release(text: &str) -> Vec<String> {
+    let text = text.to_lowercase();
+    let mut found = Vec::new();
+    // A line that goes on after a backslash is one word with the next.
+    let mut joined = String::new();
+    for line in text.lines() {
+        let start = if joined.ends_with('\\') {
+            joined.pop();
+            line.trim_start()
+        } else {
+            joined.push('\n');
+            line
+        };
+        joined += start;
+    }
+    let joined = joined
+        .replace("${{ secrets.github_token }}", "")
+        .replace("${{ secrets.generic_names }}", "");
+    for word in ["secrets", "environment", "minisign", "write-all"] {
+        if joined.contains(word) {
+            found.push(format!("names {word}"));
+        }
+    }
+    if !text.contains("\npermissions:") {
+        found.push("sets no rights for the whole file".to_string());
+    }
+    for line in text.lines() {
+        let mut say = |what: &str| found.push(format!("{what}: {line}"));
+        if ["\\x", "\\u"].iter().any(|escape| line.contains(escape)) {
+            say("writes a letter as an escape");
+        }
+        let words = || line.split([' ', '[', '{', ',']);
+        let name = |w: &str| w.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        if words().any(|w| w.strip_prefix(['&', '*']).is_some_and(name)) {
+            say("gives a value by another name");
+        }
+        if line.contains("!!") || line.trim_start().starts_with("? ") {
+            say("writes a key or a value in another form");
+        }
+        if values(line, "uses").iter().any(|v| !own_action(v)) {
+            say("calls other than an action of GitHub's");
+        }
+        let reads = |v: &&str| {
+            let value = v.split(" #").next().unwrap();
+            ["read", "none"].contains(&value.trim())
+        };
+        if !values(line, "contents").iter().all(reads) {
+            say("does more than read the contents");
+        }
+    }
+    found
+}
+
+/// The environment, its two secrets and the right to write the repository's
+/// contents are in release.yml alone. The other workflows take the run's own
+/// token and the private list of names, and call no workflow.
 #[test]
 fn no_other_workflow_names_the_key_or_an_environment() {
     let folder = root().join(".github/workflows");
@@ -600,17 +690,48 @@ fn no_other_workflow_names_the_key_or_an_environment() {
             continue;
         }
         read += 1;
-        let text = fs::read_to_string(&file).unwrap().to_lowercase();
-        for line in text.lines() {
-            let rest = line
-                .replace("${{ secrets.github_token }}", "")
-                .replace("${{ secrets.generic_names }}", "");
-            for word in ["secrets", "environment", "minisign"] {
-                assert!(!rest.contains(word), "{}: {line}", file.display());
-            }
-        }
+        let found = of_a_release(&fs::read_to_string(&file).unwrap());
+        assert!(found.is_empty(), "{}: {found:#?}", file.display());
     }
     assert!(read > 5, "{read} workflows read");
+}
+
+#[test]
+fn a_workflow_with_a_part_of_a_release_is_seen() {
+    let plain = "name: x\non: push\npermissions:\n  contents: read # the tree\njobs:\n  a:\n    \
+                 runs-on: ubuntu-24.04\n    steps:\n      \
+                 - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n      \
+                 - run: |\n          echo \"a\\n\" && b \\\n            --c\n";
+    assert_eq!(of_a_release(plain), Vec::<String>::new());
+    assert_eq!(of_a_release(&plain.replace("permissions:\n", "")).len(), 1);
+    for (more, what) in [
+        ("    environment: release\n", "names environment"),
+        ("    \"\\x65nvironment\": release\n", "as an escape"),
+        ("    \"\\u0065nvironment\": release\n", "as an escape"),
+        ("    env: {A: \"${{ s\\x65crets.A }}\"}\n", "as an escape"),
+        ("    env: {A: \"${{ secr\\\n      ets.A }}\"}\n", "names secrets"),
+        ("    secrets: inherit\n", "names secrets"),
+        ("    !!binary eA==: release\n", "in another form"),
+        ("    ? x\n", "in another form"),
+        ("    *a : release\n", "by another name"),
+        ("    env: &a release\n", "by another name"),
+        (
+            "    uses: acme/widget/.github/workflows/x.yml@3d3c42e5aac5ba805825da76410c181273ba90b1\n",
+            "calls other than",
+        ),
+        ("    uses: ./.github/workflows/x.yml\n", "calls other than"),
+        ("    \"uses\" : acme/widget@v1\n", "calls other than"),
+        ("    {uses: acme/widget@v1}\n", "calls other than"),
+        ("    uses:\n      acme/widget@v1\n", "calls other than"),
+        ("      - uses: actions/checkout@v7\n", "calls other than"),
+        ("    permissions:\n      contents: write\n", "more than read"),
+        ("    permissions: {\"contents\": \"write\"}\n", "more than read"),
+        ("    permissions:\n      contents:\n        write\n", "more than read"),
+        ("    permissions: write-all\n", "names write-all"),
+    ] {
+        let found = of_a_release(&format!("{plain}{more}"));
+        assert!(found.iter().any(|f| f.contains(what)), "{more}{found:#?}");
+    }
 }
 
 #[test]
@@ -818,6 +939,59 @@ fn a_moved_tag_or_one_that_is_no_releases_stops_both_jobs() {
         let (code, said) = run("v1.2.3", "decaf");
         assert_eq!(code, 1, "{job}: {said}");
         assert!(said.contains("the run is of c0ffee"), "{job}: {said}");
+    }
+}
+
+const NAMES: &str = "every public name of the release before is kept";
+
+/// The step that compares the public names, over these pages of releases and
+/// with an xtask that ends with `code`: its exit code, what it said, and what
+/// xtask was called with.
+fn names_kept(pages: &[&str], code: i32) -> (i32, String, String) {
+    let m = Machine::new();
+    for (n, page) in pages.iter().enumerate() {
+        fs::write(m.dir.join(format!("rt/page{}", n + 1)), page).unwrap();
+    }
+    // A page that is not there is one that curl cannot read.
+    m.curl("url=${!#}\ncat \"$RUNNER_TEMP/page${url##*&page=}\" 2>/dev/null || exit 22");
+    let cargo = format!(
+        "#!/usr/bin/env bash\n\
+         {{ echo \"$*, token ${{GH_TOKEN-none}}\"; cat \"$5\"; }} >>\"$RUNNER_TEMP/called\"\n\
+         echo compared\nexit {code}\n"
+    );
+    write_exe(m.dir.join("bin/cargo"), cargo).unwrap();
+    let summary = m.dir.join("summary").display().to_string();
+    let text = script(&step("build", NAMES));
+    let (code, said) = m.run(&text, &[("GITHUB_STEP_SUMMARY", &summary)]);
+    let called = fs::read_to_string(m.dir.join("rt/called")).unwrap_or_default();
+    let list = m.dir.join("rt/published").display().to_string();
+    if code == 0 {
+        assert_eq!(fs::read_to_string(&summary).unwrap(), "compared\n");
+    }
+    (code, said, called.replace(&list, "LIST"))
+}
+
+#[test]
+fn the_public_names_are_compared_with_every_published_release_or_the_build_stops() {
+    let one = r#"[{"tag_name":"v9.8.6","draft":false},{"tag_name":"v9.8.7-rc.1","draft":true}]"#;
+    let two = r#"[{"tag_name":"v9.8.5","draft":false}]"#;
+    let whole = "xtask api-changes v9.8.7 --published LIST, token none\nv9.8.6\nv9.8.5\n";
+    let (code, said, called) = names_kept(&[one, two, "[]"], 0);
+    assert_eq!((code, called.as_str()), (0, whole), "{said}");
+    for ends in [1, 2] {
+        let (code, said, called) = names_kept(&[one, two, "[]"], ends);
+        assert_eq!((code, called.as_str()), (ends, whole), "{said}");
+    }
+    // The second page cannot be read, is no list, or is nothing at all.
+    for pages in [
+        &[one][..],
+        &[one, r#"{"message":"later"}"#, "[]"],
+        &[one, "<html>", "[]"],
+        &[one, "", "[]"],
+    ] {
+        let (code, said, called) = names_kept(pages, 0);
+        assert_ne!(code, 0, "{pages:?}: {said}");
+        assert_eq!(called, "", "{pages:?}");
     }
 }
 
