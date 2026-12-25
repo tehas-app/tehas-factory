@@ -207,6 +207,25 @@ fn filled_path(row: &Row) -> String {
     out
 }
 
+/// The download row of the store that `row`'s answer redirects to, for a
+/// row on the factory's credential. The diff of a change is answered on
+/// the code host itself, so it alone has none.
+fn store_twin<'r>(rows: &'r [Row], row: &Row) -> Option<&'r Row> {
+    if row.class != "factory" {
+        return None;
+    }
+    let twin = rows
+        .iter()
+        .find(|t| t.origin != "api" && t.method == row.method && t.origin != row.origin);
+    assert_eq!(
+        twin.is_none(),
+        row.operation == "code_host.diff",
+        "{} has a download row of the store, or is the diff",
+        row.operation
+    );
+    twin
+}
+
 /// The args of row: each adapter variable with its planted word. The
 /// planted words are constants, so the rows stand on statics alone.
 fn args_of(row: &Row) -> Vec<(&'static str, &'static [&'static str])> {
@@ -218,6 +237,7 @@ fn args_of(row: &Row) -> Vec<(&'static str, &'static [&'static str])> {
                 "file" => "file",
                 "name" => "name",
                 "no" => "no",
+                "number" => "number",
                 "id" => "id",
                 "uid" => "uid",
                 "sha" => "sha",
@@ -415,7 +435,7 @@ fn published_table(dir: &Path) -> Arc<super::Table> {
 fn every_shipped_download_row_leaves_bare_or_fails_closed() {
     let dir = pinworld();
     let (rows, hosts) = published(&dir);
-    assert_eq!(rows.len(), 11, "the release ships eleven download rows");
+    assert_eq!(rows.len(), 12, "the release ships twelve download rows");
     let table = published_table(&dir);
     let bytes: Vec<u8> = b"download-bytes".to_vec();
     for row in &rows {
@@ -506,19 +526,11 @@ fn a_download_is_fetched_behind_a_gateway_under_the_word_its_row_names() {
             .find(|(id, _)| *id == row.origin)
             .map(|(_, h)| h.clone())
             .expect("the shipped entry names the row's origin");
-        // The two rows on the factory's host are answered with the
-        // store's signed address, at the download row of the very same
-        // call: the hop goes only to a route the method of the call
-        // lists, and carries no credential of its own.
-        let twin = if row.class == "factory" {
-            let twin = rows
-                .iter()
-                .find(|t| t.origin != "api" && t.method == row.method && t.origin != row.origin)
-                .expect("the call lists a download row of the store");
-            Some(twin)
-        } else {
-            None
-        };
+        // A row on the factory's host is answered with the store's
+        // signed address, at the download row of the very same call: the
+        // hop goes only to a route the method of the call lists, and
+        // carries no credential of its own. The diff alone has none.
+        let twin = store_twin(&rows, row);
         let answers = match &twin {
             None => vec![(200u16, Vec::new(), bytes.clone())],
             Some(twin) => {
@@ -648,15 +660,7 @@ fn the_lent_token_rides_the_factory_rows_on_the_direct_road_and_no_further() {
     let bytes: Vec<u8> = b"lent-bytes".to_vec();
     let mut factory_walked = 0;
     for row in &rows {
-        let twin = if row.class == "factory" {
-            let twin = rows
-                .iter()
-                .find(|t| t.origin != "api" && t.method == row.method && t.origin != row.origin)
-                .expect("the call lists a download row of the store");
-            Some(twin)
-        } else {
-            None
-        };
+        let twin = store_twin(&rows, row);
         let answers = match &twin {
             None => vec![(200u16, Vec::new(), bytes.clone())],
             Some(twin) => {
@@ -751,8 +755,8 @@ fn the_lent_token_rides_the_factory_rows_on_the_direct_road_and_no_further() {
         }
     }
     assert_eq!(
-        factory_walked, 6,
-        "the release ships six factory rows and all six went"
+        factory_walked, 7,
+        "the release ships seven factory rows and all seven went"
     );
 }
 
@@ -863,7 +867,7 @@ fn a_foreign_owner_and_name_is_refused_on_the_shipped_rows_direct_and_behind_a_g
             row.operation
         );
     }
-    assert_eq!(walked, 5, "five shipped rows stand on instance words");
+    assert_eq!(walked, 6, "six shipped rows stand on instance words");
 }
 
 /// The caller word the attachment program opens its handles as.

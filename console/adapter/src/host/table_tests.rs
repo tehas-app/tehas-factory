@@ -1018,11 +1018,10 @@ fn the_words_rows_turn_the_call_s_words_into_the_site_s() {
 }
 
 /// A happened kind the caller's words law does not spell is refused at
-/// the fill, fail closed: the loader admits an unknown and a priority
-/// row, but a row that happens to carry the word such a kind answers
-/// turns no call, so a newer kind of the ports cannot be turned by a
-/// table word that was no kind's own. A spelled kind of the same table
-/// turns as before.
+/// the fill, fail closed: the loader admits a priority row, but it turns
+/// no call, and neither does the empty word a newer kind of the ports
+/// answers. The unknown, which a ticket's move comes as, turns by its own
+/// row, and is refused where the table has none.
 #[test]
 fn the_fill_refuses_a_happened_kind_the_words_law_does_not_spell() {
     let s = |v: &str| v.to_string();
@@ -1069,8 +1068,19 @@ fn the_fill_refuses_a_happened_kind_the_words_law_does_not_spell() {
     };
     assert_eq!(
         types_of(&t, &["unknown"]),
+        Some(Var::Arguments(Type::Text(32), vec![s("GHOST_EVENT")])),
+        "the unknown turns by its row"
+    );
+    let older = history_table(r#"[{"kind": "closed", "word": "CLOSED_EVENT"}]"#);
+    assert_eq!(
+        types_of(&older, &["closed", "unknown"]),
         None,
-        "a row of the catch-all's word turns no call: the route is left out, fail closed"
+        "a table with no row for it leaves the route out"
+    );
+    assert_eq!(
+        types_of(&t, &[""]),
+        None,
+        "a newer kind's word turns no call"
     );
     assert_eq!(
         types_of(&t, &["closed", "priority"]),

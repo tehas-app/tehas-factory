@@ -1029,16 +1029,13 @@ fn a_part_that_cannot_be_read_is_a_refusal() {
 }
 
 #[test]
-fn a_list_longer_than_the_pages_a_run_reads_is_a_refusal() {
+fn a_list_not_read_whole_is_a_refusal() {
     let w = World::new("list-cut");
     w.kept("feature/issue-7-default", &[("a.txt", "x\n")]);
     let mut h = w.host();
     let mut ports = w.faulty(Op::CodeHost(CodeHostOp::Changes), Fault::Cut);
     let got = finish(&w.plan(), &mut h, &mut ports);
-    assert_eq!(
-        got.why,
-        "the open pull requests could not be read: the list is too long to be read whole"
-    );
+    assert_eq!(got.why, "the open pull requests could not be read whole");
     assert!(!w.remote_has("finish/issue-7"));
     assert!(w.drafts().is_empty(), "a draft was opened");
 }

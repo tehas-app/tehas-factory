@@ -67,11 +67,13 @@ pub fn an_unknown_run_is_not_found(h: &mut dyn Runs, absent: RunId) -> Law {
 
 /// A list the site could not read is an outcome, never an empty list: no
 /// caller reads a failure as a branch with no run. `failing` is a handle
-/// whose calls fail, as a site down or a credential gone.
+/// whose calls fail, as a site down or a credential gone. A call that this
+/// side refuses never asked the site, so it shows nothing of a failure there.
 pub fn a_failure_is_never_no_runs(failing: &mut dyn Runs) -> Law {
     const LAW: &str = "runs::a_failure_is_never_no_runs";
     let answer = failing.recent(&RunFilter::default(), ALL);
-    hold(answer.is_err(), LAW, || {
+    let failed = matches!(&answer, Err(o) if !matches!(o, Outcome::Refused(_)));
+    hold(failed, LAW, || {
         format!("a failing handle answered {answer:?}")
     })
 }

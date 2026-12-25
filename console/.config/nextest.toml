@@ -28,5 +28,8 @@ test-group = "timed-laws"
 # These laws say SKIPPED on a host that cannot run them. nextest drops what a
 # passing test prints, and scripts/verify.sh names them from it.
 [[profile.default.overrides]]
-filter = "package(tehas-operator) & binary(gate_real_laws)"
+filter = """
+(package(tehas-operator) & binary(gate_real_laws))
+| (package(tehas-adapter) & test(=child_tests::a_fenced_child_writes_its_served_call_to_the_record))
+"""
 success-output = "immediate"

@@ -470,6 +470,11 @@ pub fn law_entries() -> Vec<LawEntry> {
         &en_work_items(&[seven.clone(), key.clone()], &plain_ask)
             .with(super::words::numbers(&[n.get().to_string()])),
     );
+    push(
+        "board.work_items",
+        &en_work_items(&[seven.clone(), key.clone()], &history_ask)
+            .with(super::words::numbers(&[n.get().to_string()])),
+    );
     push("board.closed_work", &en_closed_work(&ask, at3, bound));
     push(
         "board.target_work",

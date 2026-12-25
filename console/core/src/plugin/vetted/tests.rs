@@ -810,6 +810,59 @@ fn the_shipped_default_entry_admits_the_adapter_it_runs_by() {
     assert_eq!(run.commit, d.entries[0].entry.commit);
 }
 
+/// A host that comes from 2.2 holds v2.0.2 of the adapter as taken, by the
+/// entry 2.2 shipped, in the old form: no settle time and no grant of the
+/// lend. The release's own entry runs there: it is a later release, so its
+/// new fields and grants are no growth of the old one.
+#[test]
+fn a_host_from_2_2_runs_the_releases_entry_of_the_new_form() {
+    const WAS: &str = "826f6ac0a6328b055e66ad7033f31087038d0e1e";
+    let shipped = parse_defaults(api("plugins-default").to_string().as_bytes())
+        .expect("the shipped default entries parse");
+    let new = &shipped.entries[0].entry;
+    assert_eq!(new.settle_seconds, Some(60), "the entry is of the new form");
+    let mut old = new.clone();
+    old.version = "2.0.2".to_string();
+    old.commit = WAS.to_string();
+    old.settle_seconds = None;
+    for row in &mut old.reach.as_mut().expect("a reach").exact {
+        if let Some(grants) = row.grants.as_mut() {
+            grants.remove("cycle-lend");
+        }
+    }
+    let empty: VettedList = serde_json::from_value(json!({
+        "api": 1, "serial": 8, "expires": "2027-01-01T00:00:00Z", "plugins": []
+    }))
+    .expect("an empty list");
+    let mut first = accept(&record_with(Vec::new(), Vec::new()), &empty);
+    first.releases.push(Release {
+        plugin: "github".to_string(),
+        repo: old.repo.clone(),
+        version: old.version.clone(),
+        commit: old.commit.clone(),
+        grants: old.grants.clone(),
+        binds: true,
+        taken: true,
+    });
+    let run = which_entry(
+        &WhichCase {
+            list: &empty,
+            defaults: &shipped,
+            plugin: "github",
+            blessed: true,
+            pins: &pins_empty(),
+            grants_given: &[],
+        },
+        &no_revocations,
+        &supports_all,
+        &first,
+    )
+    .expect("the release's entry runs");
+    assert_eq!(run.source, EntrySource::ReleaseDefault);
+    assert_eq!(run.commit, new.commit);
+    assert_ne!(run.commit, WAS);
+}
+
 /// The shipped `api/plugins-default` names, for the adapter it runs,
 /// the label a person sees: one to twenty four characters, no control or
 /// hidden character, none of the markup characters. Nothing calls the

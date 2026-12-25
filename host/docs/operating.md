@@ -740,10 +740,12 @@ it does that the bash did not:
   text, a label by name. Found, it is done. Not found, it may still land
   until the adapter's settle time is over: `settle_seconds` in the adapter's
   manifest, ten minutes where it names none, counted from the end of the
-  call. The report waits for that, at most two minutes in all, and reads once
-  more. Still not found, it is sent again with the tries it has left; a park
-  question gets the plain park comment, as a refused one does. A write that
-  only sets a state, such as a label, is sent again at once. When the time is
+  call. It is the time of the plugin that serves: the adapter host serves with
+  the plugin its own release pins and no other, and a host that goes back to an
+  older release waits as that release says. The report waits for that, at most
+  two minutes in all, and reads once more. Still not found, it is sent again
+  with the tries it has left; a park question gets the plain park comment, as a
+  refused one does. A write that only sets a state, such as a label, is sent again at once. When the time is
   too long to wait for, the cycle is stopped, or the read fails, the
   write stays as it is: its row stays open as `unknown`, the report logs
   `WARN: a write on #N may have been made`, a park question is not followed
@@ -1966,15 +1968,23 @@ exits 78.
   the log says `skip #N: it could not be read this poll (...)` once, and the
   poll decides the rest. So a cycle is never given up on a guess and holds its
   slot until a later poll can read its issue. An issue whose history of label
-  changes is longer than the adapter reads is not held: the poll reads it
-  again from its labels, up to 20 such issues a poll, and its cycle is
-  stopped and its running mark cleared as any other's. When the mark went on
-  is past what the poll reads, so the end on record is not told as that
-  mark's own: such an issue is handed to a person with the note of a cycle
-  that ended without changing the label, or never started. Its labels
-  are credited only when its own history, read apart, comes whole; otherwise
-  no work starts on it. The log says
-  `WARN: the label history of #N is past what the board's read holds: it is read from its labels, and none of them is credited unless its own history reads whole`. An issue it cannot read counts
+  changes, or whose list of pull requests that would close it, is longer than
+  the adapter reads is read again, up to 20 such issues a poll: from its labels,
+  and with its open pull requests alone. Where that read comes whole the issue
+  is not held: its cycle is stopped and its running mark cleared as any other's.
+  Where it is cut too, the issue stays held as above, with the same `skip #N`
+  line in the log. So it is with the GitHub adapter while more than ten open
+  pull requests would close the issue: close some, until ten are left, and the
+  next poll reads it. Merging one that closes the issue closes the issue too.
+  To end its cycle before that, run [`tehas stop N`](/tools-control#tehas-stop)
+  on the host, which removes the cycle's workspace too unless you give
+  `--keep-workspace`. When the mark went on is
+  past what the poll reads, so the end on record is not told as that mark's own:
+  such an issue is handed to a person with the note of a cycle that ended
+  without changing the label, or never started. Its labels are credited only
+  when its own history, read apart, comes whole; otherwise no work starts on it.
+  The log says
+  `WARN: the board could not read #N whole: it is read from its labels, and none of them is credited unless its own history reads whole`. An issue it cannot read counts
   toward `TEHAS_MAX_AWAITING` only when this host knows a cycle or a pull
   request of it. When the decision itself ends in
   an error, the poll applies only what ends work for a reason it read that

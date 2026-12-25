@@ -566,25 +566,18 @@ steps:
 2. **The factory.** `api/adapter/component.pin` and `api/plugins-default`
    move together in one pull request, with the release law's constants in
    `console/xtask/src/tag/lane.rs` and a changelog fragment. The first two
-   are gate files, approved by a maintainer. Write the new `tag`, `commit`
-   and `asset-sha256` into `component.pin` by hand. Then
+   are gate files, approved by a maintainer. Write the new `tag`, `commit`,
+   `asset-sha256` and `component-sha256` into `component.pin` by hand. Then
    `cargo xtask adapter-vet --package <tgz> --write` checks the package
-   against them and writes the rest of the pin and the entry. The constants
-   in `lane.rs` are changed by hand. A patch never waits for the tool.
-   - **One exception:** the entry holds the grant `cycle-lend` by hand, since
-     the plugin's manifest does not ask for it yet
-     (tehas-app/tehas-plugin-github#371). The tool lets it stand on the two
-     rows that mint a token, with exactly the permissions the factory lends,
-     and prints a line that says `exception used`. With `--write` it keeps the
-     grant, adds it to no entry that lacks it, and stops without writing when
-     the grant stands in any other way. For a plugin whose manifest asks for
-     the grant itself the tool fails and says to take the exception out: do
-     that in the same pull request, then run it again.
+   against the two sums, refuses one that is not the package's, and writes
+   the entry. It cannot tell a wrong `tag` or `commit`: hold those two to
+   the release's provenance. The constants in `lane.rs` are changed by hand.
+   A patch never waits for the tool.
    - **By hand:** download the release. Check its provenance (the plugin's
      release workflow, the tag, the commit), that the commit is on the
      plugin's main, and every file against the package's index. Stop if the
-     origins, the grants or the world differ from the vetted entry, the
-     exception above aside: a person decides. Then write the values and run
+     origins, the grants or the world differ from the vetted entry: a person
+     decides. Then write the values and run
      the laws of the pin, the entry, the adapter host and the update.
    - **A second read:** a second person or session works out the values
      again. A change that the tool does not call `same`, a return to an

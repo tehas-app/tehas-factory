@@ -2,6 +2,13 @@
 //! `TEHAS_NEUTRAL_PROOF` and the laws that keep the committed proof
 //! honest. The writer answers through the served neutral host and writes
 //! the digest of the bytes that ran; the laws bind it to today's bytes.
+//! The writer is an ignored test, so no other run calls it passed. Its
+//! command, from the root of the checkout, writes .tehas/riphub-neutral.proof:
+//!
+//! ```text
+//! TEHAS_NEUTRAL_PROOF=1 cargo nextest run --locked --manifest-path console/Cargo.toml \
+//!   -p tehas-adapter --test neutral_proof_laws --run-ignored only the_proof_writer
+//! ```
 
 pub mod common;
 
@@ -49,11 +56,12 @@ fn today() -> String {
 /// nothing: from a beta on it refuses a proof dated later than today, and
 /// of an alpha it asks nothing.
 #[test]
+#[ignore = "writes the committed proof: needs TEHAS_NEUTRAL_PROOF"]
 fn the_proof_writer_writes_the_digest_of_the_bytes_that_ran() {
-    if std::env::var_os("TEHAS_NEUTRAL_PROOF").is_none() {
-        tehas_core::outln!("skipped: the writer runs only under TEHAS_NEUTRAL_PROOF");
-        return;
-    }
+    assert!(
+        std::env::var_os("TEHAS_NEUTRAL_PROOF").is_some(),
+        "the writer runs only under TEHAS_NEUTRAL_PROOF"
+    );
     let bytes = plain();
     let sock = temp();
     fs::write(sock.join("plain.wasm"), &bytes).expect("the bytes go");

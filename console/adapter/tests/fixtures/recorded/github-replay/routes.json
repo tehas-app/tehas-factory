@@ -1968,6 +1968,106 @@
       ]
     },
     {
+      "operation": "IssueEventsMoved",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument",
+          "words": [
+            {
+              "kind": "marked",
+              "word": "LABELED_EVENT"
+            },
+            {
+              "kind": "unmarked",
+              "word": "UNLABELED_EVENT"
+            },
+            {
+              "kind": "assigned",
+              "word": "ASSIGNED_EVENT"
+            },
+            {
+              "kind": "unassigned",
+              "word": "UNASSIGNED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "MILESTONED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "DEMILESTONED_EVENT"
+            },
+            {
+              "kind": "retitled",
+              "word": "RENAMED_TITLE_EVENT"
+            },
+            {
+              "kind": "closed",
+              "word": "CLOSED_EVENT"
+            },
+            {
+              "kind": "reopened",
+              "word": "REOPENED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_ADDED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_CHANGED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_REMOVED_EVENT"
+            },
+            {
+              "kind": "blocker-added",
+              "word": "BLOCKED_BY_ADDED_EVENT"
+            },
+            {
+              "kind": "blocker-removed",
+              "word": "BLOCKED_BY_REMOVED_EVENT"
+            },
+            {
+              "kind": "unknown",
+              "word": "TRANSFERRED_EVENT"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "operation": "IssueEventsLast",
       "kind": "graphql",
       "method": "POST",
@@ -2058,6 +2158,106 @@
             {
               "kind": "blocker-removed",
               "word": "BLOCKED_BY_REMOVED_EVENT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "IssueEventsLastMoved",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument",
+          "words": [
+            {
+              "kind": "marked",
+              "word": "LABELED_EVENT"
+            },
+            {
+              "kind": "unmarked",
+              "word": "UNLABELED_EVENT"
+            },
+            {
+              "kind": "assigned",
+              "word": "ASSIGNED_EVENT"
+            },
+            {
+              "kind": "unassigned",
+              "word": "UNASSIGNED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "MILESTONED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "DEMILESTONED_EVENT"
+            },
+            {
+              "kind": "retitled",
+              "word": "RENAMED_TITLE_EVENT"
+            },
+            {
+              "kind": "closed",
+              "word": "CLOSED_EVENT"
+            },
+            {
+              "kind": "reopened",
+              "word": "REOPENED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_ADDED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_CHANGED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_REMOVED_EVENT"
+            },
+            {
+              "kind": "blocker-added",
+              "word": "BLOCKED_BY_ADDED_EVENT"
+            },
+            {
+              "kind": "blocker-removed",
+              "word": "BLOCKED_BY_REMOVED_EVENT"
+            },
+            {
+              "kind": "unknown",
+              "word": "TRANSFERRED_EVENT"
             }
           ]
         }
@@ -3584,6 +3784,101 @@
       ]
     },
     {
+      "operation": "OpenWorkEventsMoved",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument",
+          "words": [
+            {
+              "kind": "marked",
+              "word": "LABELED_EVENT"
+            },
+            {
+              "kind": "unmarked",
+              "word": "UNLABELED_EVENT"
+            },
+            {
+              "kind": "assigned",
+              "word": "ASSIGNED_EVENT"
+            },
+            {
+              "kind": "unassigned",
+              "word": "UNASSIGNED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "MILESTONED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "DEMILESTONED_EVENT"
+            },
+            {
+              "kind": "retitled",
+              "word": "RENAMED_TITLE_EVENT"
+            },
+            {
+              "kind": "closed",
+              "word": "CLOSED_EVENT"
+            },
+            {
+              "kind": "reopened",
+              "word": "REOPENED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_ADDED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_CHANGED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_REMOVED_EVENT"
+            },
+            {
+              "kind": "blocker-added",
+              "word": "BLOCKED_BY_ADDED_EVENT"
+            },
+            {
+              "kind": "blocker-removed",
+              "word": "BLOCKED_BY_REMOVED_EVENT"
+            },
+            {
+              "kind": "unknown",
+              "word": "TRANSFERRED_EVENT"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "operation": "OneTicketNotes",
       "kind": "graphql",
       "method": "POST",
@@ -3622,6 +3917,101 @@
       ]
     },
     {
+      "operation": "OpenWorkEventsChangesMoved",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument",
+          "words": [
+            {
+              "kind": "marked",
+              "word": "LABELED_EVENT"
+            },
+            {
+              "kind": "unmarked",
+              "word": "UNLABELED_EVENT"
+            },
+            {
+              "kind": "assigned",
+              "word": "ASSIGNED_EVENT"
+            },
+            {
+              "kind": "unassigned",
+              "word": "UNASSIGNED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "MILESTONED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "DEMILESTONED_EVENT"
+            },
+            {
+              "kind": "retitled",
+              "word": "RENAMED_TITLE_EVENT"
+            },
+            {
+              "kind": "closed",
+              "word": "CLOSED_EVENT"
+            },
+            {
+              "kind": "reopened",
+              "word": "REOPENED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_ADDED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_CHANGED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_REMOVED_EVENT"
+            },
+            {
+              "kind": "blocker-added",
+              "word": "BLOCKED_BY_ADDED_EVENT"
+            },
+            {
+              "kind": "blocker-removed",
+              "word": "BLOCKED_BY_REMOVED_EVENT"
+            },
+            {
+              "kind": "unknown",
+              "word": "TRANSFERRED_EVENT"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "operation": "OneTicketClosers",
       "kind": "graphql",
       "method": "POST",
@@ -3644,6 +4034,484 @@
         },
         {
           "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "OpenWorkEventsNotesMoved",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "notes",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument",
+          "words": [
+            {
+              "kind": "marked",
+              "word": "LABELED_EVENT"
+            },
+            {
+              "kind": "unmarked",
+              "word": "UNLABELED_EVENT"
+            },
+            {
+              "kind": "assigned",
+              "word": "ASSIGNED_EVENT"
+            },
+            {
+              "kind": "unassigned",
+              "word": "UNASSIGNED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "MILESTONED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "DEMILESTONED_EVENT"
+            },
+            {
+              "kind": "retitled",
+              "word": "RENAMED_TITLE_EVENT"
+            },
+            {
+              "kind": "closed",
+              "word": "CLOSED_EVENT"
+            },
+            {
+              "kind": "reopened",
+              "word": "REOPENED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_ADDED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_CHANGED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_REMOVED_EVENT"
+            },
+            {
+              "kind": "blocker-added",
+              "word": "BLOCKED_BY_ADDED_EVENT"
+            },
+            {
+              "kind": "blocker-removed",
+              "word": "BLOCKED_BY_REMOVED_EVENT"
+            },
+            {
+              "kind": "unknown",
+              "word": "TRANSFERRED_EVENT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "OpenWorkEventsChangesNotesMoved",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "notes",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument",
+          "words": [
+            {
+              "kind": "marked",
+              "word": "LABELED_EVENT"
+            },
+            {
+              "kind": "unmarked",
+              "word": "UNLABELED_EVENT"
+            },
+            {
+              "kind": "assigned",
+              "word": "ASSIGNED_EVENT"
+            },
+            {
+              "kind": "unassigned",
+              "word": "UNASSIGNED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "MILESTONED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "DEMILESTONED_EVENT"
+            },
+            {
+              "kind": "retitled",
+              "word": "RENAMED_TITLE_EVENT"
+            },
+            {
+              "kind": "closed",
+              "word": "CLOSED_EVENT"
+            },
+            {
+              "kind": "reopened",
+              "word": "REOPENED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_ADDED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_CHANGED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_REMOVED_EVENT"
+            },
+            {
+              "kind": "blocker-added",
+              "word": "BLOCKED_BY_ADDED_EVENT"
+            },
+            {
+              "kind": "blocker-removed",
+              "word": "BLOCKED_BY_REMOVED_EVENT"
+            },
+            {
+              "kind": "unknown",
+              "word": "TRANSFERRED_EVENT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "PartsSince",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "n0",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use0",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n1",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use1",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n2",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use2",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n3",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use3",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n4",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use4",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n5",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use5",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n6",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use6",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n7",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use7",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n8",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use8",
+          "ty": "bool",
+          "source": "argument"
+        },
+        {
+          "name": "n9",
+          "ty": "number",
+          "source": "argument"
+        },
+        {
+          "name": "use9",
+          "ty": "bool",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "WorkItems",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))?",
+          "source": "argument",
+          "words": [
+            {
+              "kind": "marked",
+              "word": "LABELED_EVENT"
+            },
+            {
+              "kind": "unmarked",
+              "word": "UNLABELED_EVENT"
+            },
+            {
+              "kind": "assigned",
+              "word": "ASSIGNED_EVENT"
+            },
+            {
+              "kind": "unassigned",
+              "word": "UNASSIGNED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "MILESTONED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "DEMILESTONED_EVENT"
+            },
+            {
+              "kind": "retitled",
+              "word": "RENAMED_TITLE_EVENT"
+            },
+            {
+              "kind": "closed",
+              "word": "CLOSED_EVENT"
+            },
+            {
+              "kind": "reopened",
+              "word": "REOPENED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_ADDED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_CHANGED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_REMOVED_EVENT"
+            },
+            {
+              "kind": "blocker-added",
+              "word": "BLOCKED_BY_ADDED_EVENT"
+            },
+            {
+              "kind": "blocker-removed",
+              "word": "BLOCKED_BY_REMOVED_EVENT"
+            },
+            {
+              "kind": "unknown",
+              "word": "TRANSFERRED_EVENT"
+            }
+          ]
+        },
+        {
+          "name": "n0",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "use0",
+          "ty": "bool",
+          "source": "adapter"
+        },
+        {
+          "name": "n1",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "use1",
+          "ty": "bool",
+          "source": "adapter"
+        },
+        {
+          "name": "n2",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "use2",
+          "ty": "bool",
+          "source": "adapter"
+        },
+        {
+          "name": "events",
+          "ty": "bool",
+          "source": "adapter"
+        },
+        {
+          "name": "changes",
+          "ty": "bool",
+          "source": "adapter"
+        },
+        {
+          "name": "every",
+          "ty": "bool",
+          "source": "adapter"
+        },
+        {
+          "name": "noted",
+          "ty": "bool",
+          "source": "adapter"
+        },
+        {
+          "name": "notes",
           "ty": "number",
           "source": "adapter"
         }
@@ -5476,6 +6344,14 @@
           "sha"
         ],
         [
+          "branch",
+          "ref"
+        ],
+        [
+          "exclude_pull_requests",
+          "text(4)"
+        ],
+        [
           "per_page",
           "number"
         ],
@@ -6244,6 +7120,99 @@
           "source": "taken"
         }
       ]
+    },
+    {
+      "operation": "code_host.diff",
+      "kind": "sink",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/pulls/{number}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "accept": "application/vnd.github.diff",
+      "expect_size": "1073741824",
+      "limit": "1073741824",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "actions.run",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/actions/runs/{run_id}",
+      "origin": "api",
+      "keys": [
+        [
+          "exclude_pull_requests",
+          "text(4)"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "run_id",
+          "ty": "bigid",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "git.matching_refs",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/git/matching-refs/{ref}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "ref",
+          "ty": "text(1024)",
+          "source": "adapter"
+        }
+      ]
     }
   ],
   "methods": {
@@ -6369,7 +7338,9 @@
       "writes": 0,
       "operations": [
         "IssueEvents",
-        "IssueEventsLast"
+        "IssueEventsLast",
+        "IssueEventsMoved",
+        "IssueEventsLastMoved"
       ]
     },
     "tickets.blockers": {
@@ -6423,6 +7394,20 @@
       "writes": 0,
       "operations": [
         "LabelsWithIds"
+      ]
+    },
+    "tickets.label_names": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "LabelsWithIds"
+      ]
+    },
+    "tickets.parts_since": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "PartsSince"
       ]
     },
     "tickets.list": {
@@ -6521,6 +7506,11 @@
         "OpenWorkEventsChangesNotes",
         "IssueEventsLast",
         "OneTicketNotes",
+        "OpenWorkEventsMoved",
+        "OpenWorkEventsChangesMoved",
+        "OpenWorkEventsNotesMoved",
+        "OpenWorkEventsChangesNotesMoved",
+        "IssueEventsLastMoved",
         "ChangeCloses"
       ]
     },
@@ -7078,6 +8068,18 @@
         "IssuesWithClosers",
         "OneTicketClosers",
         "OneTicketNotes",
+        "IssueEventsLastMoved",
+        "ChangeCloses"
+      ]
+    },
+    "board.work_items": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "WorkItems",
+        "IssueEventsLast",
+        "IssueEventsLastMoved",
+        "OneTicketNotes",
         "ChangeCloses"
       ]
     },
@@ -7163,6 +8165,18 @@
         "no": "number"
       }
     },
+    "code-host-writes.merge_as": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "pulls.get",
+        "pulls.merge",
+        "git.ref.get"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
     "code-host-writes.tag": {
       "credential": "factory",
       "writes": 1,
@@ -7177,6 +8191,36 @@
       "writes": 0,
       "operations": [
         "identity.permission"
+      ]
+    },
+    "code-host.diff": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "code_host.diff"
+      ]
+    },
+    "code-host.merge_ways": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "repos.get"
+      ]
+    },
+    "runs.recent": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "actions.workflow_runs",
+        "git.matching_refs"
+      ]
+    },
+    "runs.run": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "actions.run",
+        "git.matching_refs"
       ]
     }
   }

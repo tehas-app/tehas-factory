@@ -340,11 +340,11 @@ fn own_open(
 const LABEL_READS_MAX: usize = credit::OWN_READS_MAX;
 
 /// The open work, each issue the board cut read again from its labels: the
-/// board cuts an issue whose history of marks is past what it reads whole,
-/// and the second read asks no history at all. That history stands as cut,
-/// so the credit reads the issue's own history: where that is cut too,
-/// nothing is credited on it and no work starts on it. What ends a cycle or
-/// a planning session reads the issue as any other. Up to
+/// board cuts an issue whose history of marks or whose changes are past what
+/// it reads whole, and the second read asks no history at all. That history
+/// stands as cut, so the credit reads the issue's own history: where that is
+/// cut too, nothing is credited on it and no work starts on it. What ends a
+/// cycle or a planning session reads the issue as any other. Up to
 /// [`LABEL_READS_MAX`] a poll; past it, or where the second read fails too,
 /// the issue stays the board's cut item and is unread (#5657).
 pub(super) fn from_labels(
@@ -375,7 +375,7 @@ pub(super) fn from_labels(
                 history.more = true;
                 labels.ticket.history = history;
                 said.push(format!(
-                    "the label history of #{n} is past what the board's read holds: it is read from its labels, and none of them is credited unless its own history reads whole"
+                    "the board could not read #{n} whole: it is read from its labels, and none of them is credited unless its own history reads whole"
                 ));
                 items.push((key, Ok(labels)));
             }
@@ -1852,8 +1852,32 @@ mod tests {
         assert_eq!(said.len(), max as usize - 1, "{said:?}");
         assert_eq!(
             said[0],
-            "the label history of #1 is past what the board's read holds: it is read from its labels, and none of them is credited unless its own history reads whole"
+            "the board could not read #1 whole: it is read from its labels, and none of them is credited unless its own history reads whole"
         );
+    }
+
+    /// An issue whose second read is cut too, as one with more open pull
+    /// requests than a read holds, stays the board's cut item: nothing is
+    /// said of its labels, and it starts nothing.
+    #[test]
+    fn an_issue_cut_twice_stays_unread() {
+        use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op};
+        use tehas_ports::{Act, Actor, Caller, Scope, Site, Whole};
+        let world = World::new()
+            .named("acme/widget")
+            .ticket(1, |t| t.title("t").mark(Mark::Act(Act::Approve)));
+        let mut board = Faulty::new(FakeSite::new(&world))
+            .on(Op::Board(BoardOp::WorkItem), Fault::Cut)
+            .board(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap();
+        let key = TicketKey::Number(NonZeroU64::new(1).unwrap());
+        let cut = vec![(key, Err(Outcome::Unread(Unread::Cut)))];
+        let mut work = tehas_ports::OpenWork::default();
+        work.items = Whole::new(cut.clone());
+        let mut said = Vec::new();
+        let got = from_labels(board.as_mut(), work, None, &mut said);
+        assert_eq!(got.items.items(), cut);
+        assert!(said.is_empty(), "{said:?}");
     }
 
     /// No read of a poll asks for the kind a move comes as yet: an adapter

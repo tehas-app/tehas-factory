@@ -376,7 +376,9 @@ fn a_carried_polyfill_is_three_words_the_last_taking_the_rest() {
 
 #[test]
 fn a_kept_polyfill_needs_live_upstream_work() {
-    let c = carried("open i#1 p#1\nmerged i#2 p#2\nclosed i#3 p#3\ngone i#4 p#4\nnoissue i#5 p#5\nnopr i#6\nunnamed\nexpired i#9 p#9\n");
+    let c = carried(
+        "open i#1 p#1\nmerged i#2 p#2\nclosed i#3 p#3\ngone i#4 p#4\nnoissue i#5 p#5\nnopr i#6\nunnamed\nexpired i#9 p#9\n",
+    );
     let issue = |i: &str| i != "i#5";
     let pr = |p: &str| match p {
         "p#1" => Some(Upstream::Open),
@@ -388,7 +390,9 @@ fn a_kept_polyfill_needs_live_upstream_work() {
     let (merged, untracked) = upstream(&c, &["expired"], "the pi-rukas of x", issue, pr);
     assert_eq!(
         merged,
-        ["tag-release: p#2 is merged, but the pi-rukas of x does not set features.merged: its polyfill stays until a release has it; check the feature's name"]
+        [
+            "tag-release: p#2 is merged, but the pi-rukas of x does not set features.merged: its polyfill stays until a release has it; check the feature's name"
+        ]
     );
     assert_eq!(
         untracked,
@@ -1145,11 +1149,21 @@ fn the_fragments_adopter_action_counts_and_a_bad_fragment_stops_it() {
 #[test]
 fn the_pull_request_that_collects_names_the_fragments() {
     assert_eq!(
-        fragments_body("Unreleased", &["changelog.d/3.md", "changelog.d/12.md"], "v0.1.1-rc.1", None),
+        fragments_body(
+            "Unreleased",
+            &["changelog.d/3.md", "changelog.d/12.md"],
+            "v0.1.1-rc.1",
+            None
+        ),
         "The lines of the changelog fragments, moved into the Unreleased section of CHANGELOG.md, and the fragments deleted:\n\n- changelog.d/3.md\n- changelog.d/12.md\n\nOpened by scripts/tag-release.sh, which tags v0.1.1-rc.1 once this is merged."
     );
     assert_eq!(
-        fragments_body("Unreleased", &["changelog.d/3.md"], "v0.1.1", Some("2026-11-19")),
+        fragments_body(
+            "Unreleased",
+            &["changelog.d/3.md"],
+            "v0.1.1",
+            Some("2026-11-19")
+        ),
         "The Unreleased section of CHANGELOG.md, named v0.1.1 (2026-11-19) for the release's notes, with a new empty Unreleased above it.\n\nThe lines of the changelog fragments, moved into the Unreleased section of CHANGELOG.md, and the fragments deleted:\n\n- changelog.d/3.md\n\nOpened by scripts/tag-release.sh, which tags v0.1.1 once this is merged."
     );
     assert_eq!(
@@ -2127,7 +2141,9 @@ fn fragments_are_collected_by_the_heads_own_script_in_a_pull_request_and_then_ta
     let day = named_on(&file, "v0.1.1");
     assert_eq!(
         file,
-        format!("# Changelog\n\n## Unreleased\n\n## v0.1.1 ({day})\n\n### Changes\n\n- in the file\n- from three\n- from twelve\n\n### Adopter action\n\nSet TEHAS_TWELVE.\n\n## v0.1.0 (2026-01-01)\n\n### Adopter action\n\nNone.")
+        format!(
+            "# Changelog\n\n## Unreleased\n\n## v0.1.1 ({day})\n\n### Changes\n\n- in the file\n- from three\n- from twelve\n\n### Adopter action\n\nSet TEHAS_TWELVE.\n\n## v0.1.0 (2026-01-01)\n\n### Adopter action\n\nNone."
+        )
     );
     assert_eq!(
         r.origin(&["ls-tree", "--name-only", "changelog-v0.1.1", "changelog.d/"]),
@@ -2163,7 +2179,9 @@ fn an_open_pull_request_that_collects_the_fragments_holds_the_tag() {
     assert_eq!(status, 2, "{heard}");
     says(
         &heard,
-        &format!("https://fake.test/{PROJECT}/c/14 readies CHANGELOG.md for the release; merge it, then tag"),
+        &format!(
+            "https://fake.test/{PROJECT}/c/14 readies CHANGELOG.md for the release; merge it, then tag"
+        ),
     );
     assert!(r.opened().is_empty());
     assert_eq!(r.calls("collect"), "");
@@ -2256,7 +2274,9 @@ fn a_release_without_a_section_gets_one_in_a_pull_request_then_a_prerelease_publ
     let day = named_on(&file, "v0.1.1");
     assert_eq!(
         file,
-        format!("# Changelog\n\n## Unreleased\n\n## v0.1.1 ({day})\n\n### Changes\n\n- one\n\n### Adopter action\n\nNone.\n\n## v0.1.0 (2026-01-01)\n\n### Adopter action\n\nNone.")
+        format!(
+            "# Changelog\n\n## Unreleased\n\n## v0.1.1 ({day})\n\n### Changes\n\n- one\n\n### Adopter action\n\nNone.\n\n## v0.1.0 (2026-01-01)\n\n### Adopter action\n\nNone."
+        )
     );
 
     // The named head is tagged; the new Unreleased is empty, so there is
@@ -2694,7 +2714,9 @@ fn a_counter_that_cannot_measure_is_one_refusal_that_says_so() {
     }
     assert_eq!(
         one(ran(Some(1), "\n", "")),
-        ["scripts/riphub-count.py of the head could not measure the head (exit 1): it said nothing"]
+        [
+            "scripts/riphub-count.py of the head could not measure the head (exit 1): it said nothing"
+        ]
     );
     let cut = Ran {
         unread: true,
@@ -2783,9 +2805,9 @@ fn the_live_ledger_is_refused_while_a_row_lacks_its_day() {
 
 const LEDGER_PATH: &str = ".tehas/riphub-live-ledger.tsv";
 const LEDGER_INDUSTRY_PATH: &str = ".tehas/riphub-live-ledger-industry.tsv";
-/// The 116 methods the live ledger holds today, sorted: the two ledger
+/// The 121 methods the live ledger holds today, sorted: the two ledger
 /// files together are exactly these, by name, none twice.
-const LEDGER_NAMES: &str = "blueprint-writes.comment blueprint-writes.edit blueprint-writes.edit-comment blueprint-writes.open blueprint-writes.open-blueprint blueprint-writes.take-reports blueprints.attachments blueprints.attachments-in blueprints.blueprint blueprints.body-edits-together blueprints.comments blueprints.comments-by-id blueprints.delta blueprints.fetch blueprints.open blueprints.search blueprints.several blueprints.take-reports board.as-blockers board.closed-work board.open board.open-changes board.open-work board.take-reports board.target-work board.work-item code-host-writes.close-change code-host-writes.comment-change code-host-writes.edit-change code-host-writes.mark-change code-host-writes.merge code-host-writes.open code-host-writes.open-change code-host-writes.propose code-host-writes.tag code-host-writes.take-reports code-host-writes.unmark-change code-host.activity code-host.branch code-host.branch-checks code-host.change code-host.changed-files code-host.changes code-host.checks code-host.cite code-host.conversation code-host.delta code-host.download code-host.facts code-host.file code-host.latest-release code-host.link code-host.may-write code-host.open code-host.recent-releases code-host.recent-tags code-host.release code-host.releases code-host.remote code-host.resolve-tag code-host.review-comments code-host.reviews code-host.tags code-host.take-reports identity.account-by-login identity.assignable identity.me identity.open identity.standing identity.take-reports site.configure-instance site.mark-name site.names-in site.page site.realms ticket-writes.add-part ticket-writes.apply ticket-writes.assign ticket-writes.close ticket-writes.close-at ticket-writes.edit ticket-writes.edit-target ticket-writes.ensure-mark ticket-writes.file ticket-writes.mark ticket-writes.new-target ticket-writes.note ticket-writes.open ticket-writes.prepare ticket-writes.prepare-one ticket-writes.set-kind ticket-writes.set-target ticket-writes.take-reports ticket-writes.unmark tickets.closed-since tickets.count tickets.delta tickets.find-marked tickets.history tickets.kinds tickets.link tickets.list tickets.marks tickets.note-edits tickets.notes tickets.open tickets.parts tickets.recent tickets.search tickets.several tickets.several-with-closers tickets.take-reports tickets.targets tickets.ticket tickets.what-are tickets.what-is";
+const LEDGER_NAMES: &str = "blueprint-writes.comment blueprint-writes.edit blueprint-writes.edit-comment blueprint-writes.open blueprint-writes.open-blueprint blueprint-writes.take-reports blueprints.attachments blueprints.attachments-in blueprints.blueprint blueprints.body-edits-together blueprints.comments blueprints.comments-by-id blueprints.delta blueprints.fetch blueprints.open blueprints.search blueprints.several blueprints.take-reports board.as-blockers board.closed-work board.open board.open-changes board.open-work board.take-reports board.target-work board.work-item code-host-writes.close-change code-host-writes.comment-change code-host-writes.edit-change code-host-writes.mark-change code-host-writes.merge code-host-writes.open code-host-writes.open-change code-host-writes.propose code-host-writes.tag code-host-writes.take-reports code-host-writes.unmark-change code-host.activity code-host.branch code-host.branch-checks code-host.change code-host.changed-files code-host.changes code-host.checks code-host.cite code-host.conversation code-host.delta code-host.diff code-host.download code-host.facts code-host.file code-host.latest-release code-host.link code-host.may-write code-host.merge-ways code-host.open code-host.recent-releases code-host.recent-tags code-host.release code-host.releases code-host.remote code-host.resolve-tag code-host.review-comments code-host.reviews code-host.tags code-host.take-reports identity.account-by-login identity.assignable identity.me identity.open identity.standing identity.take-reports runs.recent runs.run site.configure-instance site.mark-name site.names-in site.page site.realms ticket-writes.add-part ticket-writes.apply ticket-writes.assign ticket-writes.close ticket-writes.close-at ticket-writes.edit ticket-writes.edit-target ticket-writes.ensure-mark ticket-writes.file ticket-writes.mark ticket-writes.new-target ticket-writes.note ticket-writes.open ticket-writes.prepare ticket-writes.prepare-one ticket-writes.set-kind ticket-writes.set-target ticket-writes.take-reports ticket-writes.unmark tickets.closed-since tickets.count tickets.delta tickets.find-marked tickets.history tickets.kinds tickets.label-names tickets.link tickets.list tickets.marks tickets.note-edits tickets.notes tickets.open tickets.parts tickets.recent tickets.search tickets.several tickets.several-with-closers tickets.take-reports tickets.targets tickets.ticket tickets.what-are tickets.what-is";
 
 /// The method names of one live ledger file of the repository, after its header.
 fn ledger_rows(path: &str) -> Vec<String> {
@@ -2802,16 +2824,142 @@ fn ledger_rows(path: &str) -> Vec<String> {
 fn no_ledger_row_stands_in_both_ledger_files() {
     let factory = ledger_rows(LEDGER_PATH);
     let industry = ledger_rows(LEDGER_INDUSTRY_PATH);
-    assert_eq!((factory.len(), industry.len()), (80, 36));
+    assert_eq!((factory.len(), industry.len()), (85, 36));
     assert!(factory.iter().all(|m| !industry.contains(m)));
 }
 
 #[test]
-fn the_two_ledger_files_together_hold_the_116_methods_of_today() {
+fn the_two_ledger_files_together_hold_the_121_methods_of_today() {
     let mut all = ledger_rows(LEDGER_PATH);
     all.extend(ledger_rows(LEDGER_INDUSTRY_PATH));
     all.sort();
     assert_eq!(all.join(" "), LEDGER_NAMES);
+}
+
+/// The one call that `tehas-forge` can bring to an end in no session. A
+/// cycle's merge needs the merge grant, which no core gives a session: the
+/// core that does writes these words, and the row is due. In a person's session
+/// the merge first reads the pull request, which the plugin refuses a person's
+/// token: the row is due too once a plugin serves that read. The method itself
+/// is served to a person's session, as `merge` is; no program of ours asks it
+/// without that read.
+const HELD: (&str, &str) = ("code-host-writes.merge-as", "Who::CycleMerge");
+
+/// The crates whose calls are not the factory's: they hold the ports, carry
+/// a call between processes, or check the tree.
+const NO_CORE: [&str; 5] = [
+    "adapter",
+    "adapter-api",
+    "forge-supervise",
+    "ports",
+    "xtask",
+];
+
+/// The Rust files under `dir` that ship, `tests` and what is built aside.
+fn shipped(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if !name.ends_with("tests") && !["target", "node_modules"].contains(&name.as_str()) {
+                shipped(&path, out);
+            }
+        } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// `text` without its items for tests alone, which stand at a line's start.
+fn without_tests(text: &str) -> String {
+    let mut parts = text.split("\n#[cfg(test)]\n");
+    let mut kept = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let one_line = part.lines().find(|l| !l.starts_with("#[")).unwrap_or("");
+        let end = match one_line.chars().last() {
+            Some(last @ (';' | '}')) => format!("{last}\n"),
+            _ => "\n}\n".to_string(),
+        };
+        kept.push('\n');
+        kept.push_str(part.split_once(&end).map_or("", |(_, rest)| rest));
+    }
+    kept
+}
+
+/// Whether `text` asks `method`, written `port.method-name`: by a call on a
+/// handle or by its path, by the words of `tehas-forge`, or by a write it
+/// makes. A pattern that only reads a write ends in `..`, or an arm or another
+/// pattern follows.
+fn asks(text: &str, method: &str) -> bool {
+    let camel = |s: &str| -> String {
+        let up = |w: &str| w[..1].to_uppercase() + &w[1..];
+        s.split('-').map(up).collect()
+    };
+    let (port, name) = method.split_once('.').unwrap();
+    let call = format!(".{}(", name.replace('-', "_"));
+    let path = format!("::{}", &call[1..]);
+    let dense: String = text.split_whitespace().collect();
+    let made = format!("made(Port::{},\"{name}\"", camel(port));
+    let write = format!("Write::{}{{", camel(name));
+    text.match_indices(&call)
+        .any(|(at, _)| !text[..at].ends_with("self"))
+        || text.contains(&path)
+        || dense.contains(&made)
+        || dense.split(&write).skip(1).any(|rest| {
+            let (fields, after) = rest.split_once('}').unwrap_or((rest, ""));
+            !fields.ends_with("..") && !["=", "|"].iter().any(|s| after.starts_with(s))
+        })
+}
+
+#[test]
+fn a_method_that_a_core_calls_has_its_row_in_a_live_ledger() {
+    let console = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for entry in fs::read_dir(&console).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if path.join("Cargo.toml").is_file() && !NO_CORE.contains(&name.as_str()) {
+            shipped(&path, &mut files);
+        }
+    }
+    shipped(&console.join("src"), &mut files);
+    let texts: Vec<(PathBuf, String)> = files
+        .into_iter()
+        .map(|path| {
+            let text = without_tests(&fs::read_to_string(&path).unwrap());
+            (path, text)
+        })
+        .collect();
+    let table = console.join("adapter/tests/fixtures/recorded/github-replay/routes.json");
+    let table: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(table).unwrap()).unwrap();
+    let methods: Vec<String> = table["methods"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|m| m.replace('_', "-"))
+        .collect();
+    // The search finds a call, a call of tehas-forge and a write that stand.
+    for known in [
+        "board.work-item",
+        "code-host.merge-ways",
+        "ticket-writes.add-part",
+    ] {
+        assert!(methods.iter().any(|m| m == known) && texts.iter().any(|(_, t)| asks(t, known)));
+    }
+    let mut rows = ledger_rows(LEDGER_PATH);
+    rows.extend(ledger_rows(LEDGER_INDUSTRY_PATH));
+    let held = !texts.iter().any(|(_, text)| text.contains(HELD.1));
+    for method in methods.iter().filter(|m| !rows.contains(m)) {
+        for (path, text) in &texts {
+            let forge = held && method == HELD.0 && path.starts_with(console.join("forge"));
+            assert!(
+                forge || !asks(text, method),
+                "{} asks {method}: add its row to {LEDGER_PATH}, with no day",
+                path.display()
+            );
+        }
+    }
 }
 
 #[test]
@@ -2880,4 +3028,82 @@ fn a_failed_call_of_gh_is_its_first_line_or_its_exit() {
         ..ran(Some(0), "half", "")
     };
     assert_eq!(answer(cut), Err("gh gave no answer".to_string()));
+}
+
+/// The ignored tests that no script runs, each with the reason.
+const RUN_BY_NOBODY: [(&str, &str); 4] = [
+    (
+        "the_proof_writer_writes_the_digest_of_the_bytes_that_ran",
+        "writes the committed proof: by hand, when the bytes change",
+    ),
+    (
+        "the_release_read_of_a_setups_child_reaches_its_host",
+        "reaches the network from an optimized release: by hand",
+    ),
+    (
+        "the_component_beside_the_program_is_the_pinned_one",
+        "reads an optimized release: by hand, beside the two that do",
+    ),
+    (
+        "the_made_up_code_leaves_the_setups_own_opener_and_comes_back_forbidden",
+        "reaches the network from an optimized release: by hand",
+    ),
+];
+
+/// Every `.rs` file under `dir`, the tests among them.
+fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() && !path.ends_with("target") && !path.ends_with("node_modules") {
+            sources(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// An ignored test is green in no whole run and red in none, so each has a
+/// script that runs it, by the setting its reason names, or a row above.
+#[test]
+fn an_ignored_test_is_run_by_a_script_or_says_why_nobody_runs_it() {
+    let console = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let script = fs::read_to_string(console.join("../scripts/pinworld-laws.sh")).unwrap();
+    let staged: Vec<&str> = script
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .flat_map(|l| l.split(|c: char| !c.is_alphanumeric() && c != '_'))
+        .collect();
+    let mut files = Vec::new();
+    sources(&console, &mut files);
+    let (mut lost, mut by_hand) = (Vec::new(), Vec::new());
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap();
+        let mut lines = text.lines().map(str::trim_start);
+        while let Some(line) = lines.next() {
+            if !line.starts_with("#[ignore") {
+                continue;
+            }
+            let of = lines.find_map(|l| l.split_once("fn ")?.1.split_once('('));
+            let name = of.expect("a test under its mark").0.to_string();
+            let run = if line.contains("TEHAS_PINWORLD_DIR") {
+                staged.contains(&name.as_str())
+            } else if line.contains("TEHAS_PLUGIN_ADAPTER_") {
+                // scripts/plugin-laws.sh asks for this module but these names.
+                file.ends_with("host/plugin_laws_tests.rs")
+                    && !["the_published_", "the_staged_"]
+                        .iter()
+                        .any(|n| name.contains(n))
+            } else {
+                by_hand.push(name.clone());
+                RUN_BY_NOBODY.iter().any(|(n, _)| *n == name)
+            };
+            if !run {
+                lost.push(format!("{}: {name}", file.display()));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "ignored, and no script runs: {lost:#?}");
+    for (name, why) in RUN_BY_NOBODY {
+        assert!(by_hand.iter().any(|n| n == name), "{name} ({why}) is gone");
+    }
 }

@@ -39,7 +39,7 @@ pub(super) fn en_work_items(keys_: &[TicketKey], ask: &BoardAsk) -> Entry {
         "board.work_items",
         vec![("keys", keys_.iter().flat_map(as_key).collect())],
     )
-    .with(words::board_ask(ask))
+    .with(Some(words::keyed_ask(ask)))
 }
 
 /// One answer for each key, as the wire holds them.

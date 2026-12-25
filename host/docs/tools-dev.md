@@ -246,14 +246,22 @@ no code host command.
 
 Through it the session acts in your name. It can open issues and pull
 requests, comment on them, set and take off your project's labels, edit a
-pull request's title and text, make it a draft or ready, and merge it where
-you may. A merge is written in the factory's journal before it is sent, with
-your login and no cycle, and is not sent where that fails. One whose answer
-was lost is settled by a poll's read, never sent again by the factory; until
-then a second merge of that pull request is not sent, and the session is told
-that the earlier one may have been made. It cannot yet read issues or pull requests, search them, edit an
-issue or read workflow runs; it is told that these are not served yet
+pull request's title and text, merge it where you may, and read a pull
+request's diff, the checks of a commit and the workflow runs. A merge is
+written in the factory's journal before it is sent, with your login and no
+cycle, and is not sent where that fails. One whose answer was lost is settled
+by a poll's read, never sent again by the factory. One that a read cannot
+settle, such as a merge that landed in another base branch,
+[waits for a person](/operating#a-write-that-waits-for-a-person). Until it is
+settled a second merge of that pull request is not sent, and the session is
+told that the earlier one may have been made. It cannot yet read issues or the text of pull requests,
+search them, list the project's labels, edit an issue, or make a pull request
+a draft or ready; it is told that these are not served yet
 ([the list](/contract#amended-for-23)).
+
+This is what forge.sock serves. In your session `gh pr merge` and
+`gh pr checks` of `tehas-forge` do not work through it yet: both first read
+the pull request, which is not served.
 
 It cannot approve or start work through it. You do these in the browser:
 

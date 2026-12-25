@@ -228,10 +228,11 @@ Known limits of forge.sock in 2.3:
   nothing sent: the adapter host refuses a person's call whose routes in the
   adapter hold a GraphQL document or a search. With the GitHub adapter of
   this release these are `blueprint`, `comments` and `search` of issues,
-  `ticket`, `recent` and `marks` of tickets, and `change`, `changes` and
-  `conversation` of pull requests. That adapter has no `runs` either. A
-  session on a person's token hears each of these as `refused` of
-  `unsupported`: not served yet, and never as an empty list.
+  `ticket`, `recent`, `marks` and `label-names` of tickets, and `change`,
+  `changes` and `conversation` of pull requests. That adapter serves no
+  `set-draft` either, to anybody. A session on a person's token hears each of
+  these as `refused` of `unsupported`: not served yet, and never as an empty
+  list.
 - What a person's session can still do to work the person approved: where the
   person set `tehas:plan`, a comment of the session steers that plan, and
   [a plan without open points](/operating#a-plan-with-no-open-points) is then
@@ -415,9 +416,13 @@ and opened again after the approval, by anyone, has lost it: no sub-issue gets
 its first start or a planning session from it until a person applies
 `tehas:ready` to the epic again. `tehas:ready` taken off the epic, by any
 account but the factory's own, ends that approval for the sub-issues that ran
-already too: [nothing begins on them](/operating#the-millwright) with no act of
-a person until a person applies the label again, to the epic, as they stand
-then, or to the sub-issue. A known limit in 2.3:
+already too: [no retry, refine or refresh begins on them](/operating#the-millwright),
+and no planning turn that waited or answer of the millwright goes on, until a
+person applies the label again, to the epic, as they stand then, or to the
+sub-issue. A finish does not ask for it, nor does a planning session that a
+person's own label on the sub-issue opened. One that the millwright's label
+opened asks the epic its issue is under now, and one the factory opened for a
+park asks what the approval of the parked cycle came from. A known limit in 2.3:
 tehas does not see when an issue was linked to an epic. An issue written
 before the approval, and open and unchanged since, that is linked to the epic
 after it starts once the millwright sets `tehas:ready` on it. Such an issue
@@ -2501,8 +2506,9 @@ and no `building` mark.
   2.0.0 through 2.x; the adapter's world became 3.0.0 in the first
   interface pass of 2.2, with the socket's PROTOCOL_V 2, and is 3.1.0 in
   2.3. The minor 3.1.0 only adds to 3.0.0: the code host's `diff` and
-  `merge-ways`, its writes' `set-draft` and `merge-as`, and the read-only
-  `runs` resource. `api/adapter/shapes-3.0.0.txt` stays beside the new
+  `merge-ways`, its writes' `set-draft` and `merge-as`, the tickets'
+  `label-names` and `parts-since`, the board's `work-items`, `untold` of the
+  blueprints and the code host, and the read-only `runs` resource. `api/adapter/shapes-3.0.0.txt` stays beside the new
   list, and a law holds that every member of 3.0.0 stands unchanged. The
   host still loads a component built for 3.0.0, and answers each method it
   lacks `refused` of `unsupported` with nothing sent to the site. The host
@@ -2514,15 +2520,19 @@ and no `building` mark.
   checked, and a change that merges into another one is a `conflict` with
   nothing merged; asked to drop the head, the host reads the change first
   and deletes only its own branch, never a branch of another project or
-  the default branch; the answer names a branch that was kept. On a site
+  the default branch; the answer names a branch that was kept. The GitHub
+  adapter of this release deletes none: its answer names the branch, which
+  still stands. On a site
   that cannot hold a merge to a base, the base can change in the moment
   between the adapter's read of the change and its merge, and the merge
   then goes through. A merge whose answer was lost, its change then found
   merged into another base, is `unavailable` of `maybe`, not a `conflict`.
   A person's own token is served both
   reads and both writes. For the forge.sock of a session on a person's token
-  it is served twenty-two methods more: an issue read, its comments and the
-  search of issues; a ticket, the recent ones and their labels; an issue
+  it is served twenty-five methods more: an issue read, its comments and the
+  search of issues; a ticket, the recent ones, their labels and the names of
+  the project's labels; what the reads of issues and of pull requests leave
+  untold (`untold`, two methods, which send nothing); an issue
   opened, edited and commented on; a label set, taken off and made; a change
   and the list of changes, its reviews, conversation and checks; a change
   opened, edited and commented on; and the newest workflow runs and one run

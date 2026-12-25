@@ -145,10 +145,7 @@ fn a_cycle_of_an_issue_past_the_history_read_is_stopped_for_its_merged_pull_requ
     );
     let r = w.poll();
     drop(served);
-    has(
-        &r.out,
-        "the label history of #9 is past what the board's read holds",
-    );
+    has(&r.out, "the board could not read #9 whole");
     lacks(&r.out, "skip #9");
     has(&r.out, "stop #9: its pull request");
     assert_ne!(w.calls("fake-stop"), "", "{}", r.out);

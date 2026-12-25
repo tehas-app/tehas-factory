@@ -12,31 +12,26 @@
 //! words the entry's `reach.answers` gives.
 //!
 //! Without `--write` it compares every derived field with the entry of
-//! `api/plugins-default`: an entry that is not the asset's own is
-//! refused. With `--write` it writes the pin and the entry, keeping the
-//! fields the list itself owns. One grant may stand in the entry without
-//! the asset's word, `cycle-lend`, as [`lend`] bounds it: the run says so
-//! on a line of its own, and `--write` keeps it or refuses. Either way it
-//! then compares entry, table and method rows with the `--base` ref
-//! (default `HEAD`) and prints every difference whole, documents with
-//! their text: the differences the closed list covers end the run in
-//! `same`, and every other difference ends it in `wider`, for an ask of
-//! its own with a security read. What it prints was written by the
-//! plugin: control, bidirectional and invisible characters are escaped,
-//! and every such line gets a prefix, so none reads as the last line or
-//! as a command of the workflow.
+//! `api/plugins-default`: an entry that is not the asset's own is refused.
+//! With `--write` it writes the pin and the entry, keeping the fields the
+//! list itself owns. Either way it then compares entry, table and method rows
+//! with the `--base` ref (default `HEAD`) and prints every difference whole,
+//! documents with their text: the differences the closed list covers end the
+//! run in `same`, and every other difference ends it in `wider`, for an ask
+//! of its own with a security read. What it prints was written by the plugin:
+//! control, bidirectional and invisible characters are escaped, and every
+//! such line gets a prefix, so none reads as the last line or as a command of
+//! the workflow.
 //!
 //! Exit: 0 the entry is the asset's own (the last line says `same` or
-//! `wider`); 2 an entry the asset does not give, a reach refused, a
-//! table refused, a row no route uses, a document that breaks a corpus
-//! law or an exception that is no longer needed; 64 usage; 78 a pin, a
-//! package, a list or a base it cannot read.
+//! `wider`); 2 an entry the asset does not give, a reach refused, a table
+//! refused, a row no route uses or a document that breaks a corpus law; 64
+//! usage; 78 a pin, a package, a list or a base it cannot read.
 
 pub mod asset;
 pub mod derive;
 pub mod diff;
 pub mod laws;
-mod lend;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -154,10 +149,7 @@ pub fn vet(opts: &Options, effects: &Effects<'_>) -> Result<Report, (u8, Vec<Str
     let pin = read_pin(&opts.root)?;
     let package =
         asset::read(&opts.package, &pin.asset).map_err(|(code, why)| (code, vec![why]))?;
-    let mut derived = derive::entry(&package, &pin).map_err(|why| (2, why))?;
-    if let Some(why) = lend::outlived(&derived.entry, &pin.tag) {
-        return Err((2, vec![why]));
-    }
+    let derived = derive::entry(&package, &pin).map_err(|why| (2, why))?;
     let refusals = laws::check(&derived);
     if !refusals.is_empty() {
         return Err((2, refusals));
@@ -171,21 +163,6 @@ pub fn vet(opts: &Options, effects: &Effects<'_>) -> Result<Report, (u8, Vec<Str
     })?;
     let mut notes = laws::unmeasured(&derived);
     notes.extend(laws::answers_otherwise(&derived));
-    let mut said = Vec::new();
-    match lend::held(&current.entry, &derived.entry) {
-        lend::Held::AsLent(with)
-            if opts.write || derive::differences(&current.entry, &with).is_empty() =>
-        {
-            derived.entry = *with;
-            let refusals = laws::check(&derived);
-            if !refusals.is_empty() {
-                return Err((2, refusals));
-            }
-            said.push(lend::used(&pin.tag));
-        }
-        lend::Held::Otherwise if opts.write => return Err((2, vec![lend::unkept()])),
-        _ => {}
-    }
     if opts.write {
         let mut report = write(
             opts,
@@ -196,8 +173,6 @@ pub fn vet(opts: &Options, effects: &Effects<'_>) -> Result<Report, (u8, Vec<Str
             &current,
             &base_bytes,
         )?;
-        said.append(&mut report.lines);
-        report.lines = said;
         report.notes = notes;
         return Ok(report);
     }
@@ -211,10 +186,9 @@ pub fn vet(opts: &Options, effects: &Effects<'_>) -> Result<Report, (u8, Vec<Str
         return Err((2, lines));
     }
     let verdicts = compare(effects, &pin, &opts.base, &derived, &base_bytes);
-    said.extend(report_lines(&verdicts));
     Ok(Report {
         notes,
-        lines: said,
+        lines: report_lines(&verdicts),
         last: verdicts.last_line(),
     })
 }

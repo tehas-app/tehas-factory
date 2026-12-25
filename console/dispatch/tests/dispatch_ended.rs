@@ -103,10 +103,7 @@ fn a_parked_end_of_an_issue_past_the_history_read_is_handed_to_a_person() {
     let s = w.serve(past_the_read(600));
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(
-        &r.out,
-        "the label history of #8 is past what the board's read holds",
-    );
+    has(&r.out, "the board could not read #8 whole");
     has(&r.out, "park #8: it is marked");
     lacks(&r.out, "skip #8");
     // Its marks as the site's list gives them: a read with its history would

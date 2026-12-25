@@ -4162,7 +4162,9 @@ fn the_lend_word_is_the_stamps_own_table() {
 
 /// The shipped entry's lend grant is the stamp's lend table, name for
 /// name and level for level, on every row that holds grants; the
-/// session's grant is still the cycle's mounted table.
+/// session's grant is still the cycle's mounted table. Keep this law: the
+/// vetting tool takes a manifest with a wider lend and says `wider`, so
+/// this alone is red for it.
 #[test]
 fn the_shipped_lend_grant_is_the_stamps_lend_table() {
     use std::collections::BTreeMap;

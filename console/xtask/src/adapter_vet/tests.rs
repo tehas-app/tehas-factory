@@ -22,8 +22,6 @@ use tehas_core::features::AdapterPin;
 use tehas_core::plugin::dist;
 use tehas_core::plugin::vetted::{parse_defaults, DefaultEntry, Defaults, Entry, Origin};
 
-mod lend;
-
 const TAG: &str = "v2.0.0-alpha.9";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const COMPONENT: &[u8] = b"the depot component";

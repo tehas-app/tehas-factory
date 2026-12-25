@@ -2045,8 +2045,8 @@ mod tests {
         assert!(why.contains("names no git root"), "{why}");
     }
 
-    /// The settle time is the vetted entry's. One that names none, as the
-    /// release's own today, and entries or a pin that do not read give the
+    /// The settle time is the vetted entry's, as the release's own names it.
+    /// One that names none, and entries or a pin that do not read, give the
     /// longest: too short a time makes a write twice.
     #[test]
     fn the_settle_time_is_the_entrys_and_the_longest_where_none_is_said() {

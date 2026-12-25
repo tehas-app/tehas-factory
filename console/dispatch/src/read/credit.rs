@@ -627,6 +627,68 @@ mod tests {
         );
     }
 
+    /// An issue the board cut, whose second read does not give its open
+    /// pull requests whole, is credited nothing: its own history, whole
+    /// here, is not even asked. More of them than the window holds, or a
+    /// read that fails: either way one of them may close the issue.
+    #[test]
+    fn an_issue_whose_open_pull_requests_are_not_read_whole_is_never_credited() {
+        use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op};
+        use tehas_ports::{Actor, Caller, ChangeStates, Scope, Site, Window};
+        let one = Window::Last(std::num::NonZeroU32::MIN);
+        let past = |n: u64| {
+            (0..n).fold(world(1), |w, i| {
+                w.change(90 + i, &format!("other-{i}"), |c| c.closes(1))
+            })
+        };
+        for (w, fault) in [
+            (past(2), None),
+            (past(1), Some(Fault::Cut)),
+            (past(1), Some(Fault::Unreachable)),
+        ] {
+            let key = TicketKey::Number(NonZeroU64::new(1).unwrap());
+            let mut cut = OpenWork::default();
+            cut.items = Whole::new(vec![(key, Err(Outcome::Unread(Unread::Cut)))]);
+            let mut site = Faulty::new(FakeSite::new(&w));
+            if let Some(fault) = fault {
+                site = site.on(Op::Board(BoardOp::WorkItem), fault);
+            }
+            let mut board = site
+                .board(&Actor::Ours(Scope::Full), Caller::new("test"))
+                .unwrap();
+            let open = crate::read::build::from_labels(
+                board.as_mut(),
+                cut,
+                Some((ChangeStates::Open, one)),
+                &mut Vec::new(),
+            );
+            assert!(open.items.items()[0].1.is_err(), "{fault:?}: it is unread");
+            let mut stub = Stub {
+                world: w,
+                marks: vec![held(READY_ID)],
+                calls: Vec::new(),
+            };
+            let j = judge(
+                &mut stub,
+                &open,
+                &BTreeSet::new(),
+                &Default::default(),
+                &Default::default(),
+                &held(READY_ID),
+                &pins(),
+                &approvers(),
+                &label,
+                Some(&BTreeMap::new()),
+                None,
+            );
+            assert!(stub.calls.is_empty(), "{fault:?}: {:?}", stub.calls);
+            assert!(
+                why(j.credits.start_credit(1)).is_some(),
+                "{fault:?}: it is credited"
+            );
+        }
+    }
+
     /// The answers are judged by the same rules as an own read: who
     /// applied and what the newest event is decide the same way through
     /// the answers, so a sequence of two accounts is not judged more

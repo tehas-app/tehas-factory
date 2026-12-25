@@ -54,18 +54,6 @@ const FIVE: [Method; 5] = [
 /// The calls the gate's socket refuses: all but the sign-in.
 const REFUSED: [Method; 4] = [Method::App, Method::IsGroup, Method::Mint, Method::AppMade];
 
-/// The staged release, for a law that needs the released component:
-/// where none stands, the law names itself on the error stream and
-/// stands aside. A law that cannot run is never silent
-/// (tehas-app/tehas-industry#3100).
-fn staged_or_skip(law: &str) -> Option<std::path::PathBuf> {
-    let dir = staged();
-    if dir.is_none() {
-        eprintln!("SKIPPED {law}");
-    }
-    dir
-}
-
 /// The desk of a law, over the held adapter: the component of the
 /// asking laws with no routes file beside it, the way out none and no
 /// settings row, so the guard is all the desk brings to these ends.
@@ -276,7 +264,7 @@ fn five_reach(group: bool) -> tehas_ports::Reach {
 #[test]
 #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_app_call_ends_at_its_facts_over_the_rig() {
-    let dir = staged().expect("TEHAS_PINWORLD_DIR names the staged release");
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(Method::App, None, None, None, None)
@@ -291,7 +279,7 @@ fn the_app_call_ends_at_its_facts_over_the_rig() {
 #[test]
 #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_group_call_ends_at_its_bool_over_the_rig() {
-    let dir = staged().expect("TEHAS_PINWORLD_DIR names the staged release");
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(Method::IsGroup, None, Some(ORG.to_string()), None, None)
@@ -306,7 +294,7 @@ fn the_group_call_ends_at_its_bool_over_the_rig() {
 #[test]
 #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_mint_call_ends_at_its_token_over_the_rig() {
-    let dir = staged().expect("TEHAS_PINWORLD_DIR names the staged release");
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(Method::Mint, Some(Scope::Files), None, None, None)
@@ -322,7 +310,7 @@ fn the_mint_call_ends_at_its_token_over_the_rig() {
 #[test]
 #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_sign_in_call_ends_at_its_person_over_the_rig() {
-    let dir = staged().expect("TEHAS_PINWORLD_DIR names the staged release");
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(
@@ -343,7 +331,7 @@ fn the_sign_in_call_ends_at_its_person_over_the_rig() {
 #[test]
 #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_made_app_call_ends_at_its_figure_over_the_rig() {
-    let dir = staged().expect("TEHAS_PINWORLD_DIR names the staged release");
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(
@@ -368,7 +356,7 @@ fn the_made_app_call_ends_at_its_figure_over_the_rig() {
 #[test]
 #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_installation_row_names_a_repository_whose_name_holds_a_dot() {
-    let dir = staged().expect("TEHAS_PINWORLD_DIR names the staged release");
+    let dir = staged();
     let repo = "8am/my.app";
     let rig = rig_at(&dir, Script::whole_at(repo), tree_reach(), repo);
     let got = rig
@@ -399,7 +387,7 @@ fn the_installation_row_names_a_repository_whose_name_holds_a_dot() {
 #[test]
 #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn an_entry_that_lacks_the_row_of_one_call_holds_the_adapter() {
-    let dir = staged().expect("TEHAS_PINWORLD_DIR names the staged release");
+    let dir = staged();
     let mut reach = tree_reach();
     reach.exact.retain(|r| r.path != "/users/{group}");
     let why = held_over(&dir, reach, RIG_REPO)
@@ -1192,11 +1180,9 @@ fn the_two_refusals_of_the_app_end_forbidden_and_no_other_word_does() {
 /// the component's answer, and no /v2/app is asked of anywhere
 /// (tehas-app/tehas-industry#3100).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_direct_path_still_answers_the_app_from_the_component() {
-    let Some(dir) = staged_or_skip("the_direct_path_still_answers_the_app_from_the_component")
-    else {
-        return;
-    };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig.ended(
         "the direct app ends",
@@ -1220,10 +1206,9 @@ fn the_direct_path_still_answers_the_app_from_the_component() {
 /// entered for nothing of it, and the end carries the token with the
 /// answer's project id and name.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_typed_client_walks_the_upstream_row_end_to_end() {
-    let Some(dir) = staged_or_skip("the_typed_client_walks_the_upstream_row_end_to_end") else {
-        return;
-    };
+    let dir = staged();
     let app_body = tehas_ports::APP_ANSWER
         .replace("acme/web", RIG_REPO)
         .replacen(

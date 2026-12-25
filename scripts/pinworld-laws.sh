@@ -9,9 +9,9 @@
 # component run first, alone: the whole-address law, the law of a text's
 # files, the law of a ticket's marks and the two laws of what an ask by
 # marks comes back with. Each takes its component from
-# TEHAS_PINWORLD_DIR the way the rig laws do and says SKIPPED by its name
-# when none stands, and a law that did not stand green by its name falls the
-# step, for a silent skip is a fault
+# TEHAS_PINWORLD_DIR the way the rig laws do. They are ignored tests, asked
+# for here: with no release there each fails, and one that did not stand
+# green by its name falls the step
 # (tehas-app/tehas-factory#5236, tehas-app/tehas-factory#5578). The run then fails when its
 # filters match no test at all, and the log must hold a green line of the
 # rig module for each of the five laws that end at the answer of a
@@ -36,9 +36,10 @@
 # (tehas-app/tehas-plugin-github#310). The law of the memory a ready host
 # keeps starts the program itself on the staged release, asked for by its
 # name too (tehas-app/tehas-factory#5897). The laws are asked for by
-# module, so a new one runs here with no line of its own; the list below still
-# names each that must have run, so a module renamed or a law gone is red. A
-# law that takes the staged release and is not in that list is not held here.
+# module; the lists below name each that must have run, so a module renamed
+# or a law gone is red. Every ignored law that asks for the staged release
+# has to stand in them: a law of console/xtask/src/tag/tests.rs reads the
+# tree and is red for one that does not.
 set -u
 stage=${1:?usage: scripts/pinworld-laws.sh <staged release dir>}
 # The script stands among the tools of the head and names its own root,
@@ -54,7 +55,7 @@ agent=$road::an_agents_write_leaves_the_pinned_component_under_its_own_word
 # The laws of the readers stand on the staged component alone, so they run
 # alone: no other law's fall may cancel them before they speak.
 TEHAS_PINWORLD_DIR="$stage" cargo nextest run --locked \
-  --manifest-path console/Cargo.toml -p tehas-adapter --no-tests fail \
+  --manifest-path console/Cargo.toml -p tehas-adapter --no-tests fail --run-ignored all \
   host::plugin_laws_tests::the_published_component_names_a_whole_address_where_the_readers_look \
   host::plugin_laws_tests::the_staged_component_answers_a_texts_files_from_the_text_alone \
   host::plugin_laws_tests::the_published_component_answers_a_tickets_marks_over_the_whole_window \
@@ -107,6 +108,8 @@ for law in "$agent" "$memory" \
   host::pinworld_downloads::the_attach_caller_brings_a_published_attachment_down_over_the_sockets \
   host::pinworld_downloads::a_planted_token_reaches_no_request_and_no_file \
   host::pinworld_downloads::a_site_that_sends_slowly_ends_with_the_host_s_words \
+  "$road::a_cycle_a_turn_and_a_session_are_served_the_checks_and_the_runs" \
+  "$road::a_merge_that_leaves_the_branch_names_it" \
   "$road::an_agents_edit_of_a_change_goes_by_the_issues_route_with_issues_write_alone" \
   "$road::an_agents_close_of_a_change_goes_by_the_issues_route_with_issues_write_alone" \
   "$road::with_pull_requests_write_an_agents_edit_and_close_take_the_pull_route_alone" \
@@ -123,7 +126,26 @@ for law in "$agent" "$memory" \
   host::answer_laws::the_published_documents_give_a_foreign_node_as_its_stub_alone \
   host::plugin_laws_tests::the_published_component_lists_a_target_with_a_closer_of_another_repository \
   host::plugin_laws_tests::the_published_component_reads_a_limit_with_its_time \
+  host::loaded_tests::the_published_component_starts_the_adapter_host \
+  host::loaded_tests::the_published_entry_plans_the_five_credential_calls \
+  host::loaded_tests::the_published_table_names_no_credential_call \
+  host::pinworld_laws::the_installed_list_answer_ends_the_app_not_unread \
+  host::pinworld_laws::an_equal_that_refuses_ends_the_mint_unread \
+  host::pinworld_laws::the_group_and_the_made_app_end_forbidden_on_the_two_refusals_alone \
+  host::pinworld_laws::a_host_read_call_that_asked_nothing_ends_told_never_unread \
+  host::pinworld_laws::a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread \
+  host::pinworld_laws::no_installation_ends_the_app_installed_nowhere \
+  host::pinworld_laws::an_app_installed_here_is_unread_when_the_bots_row_proves_no_id \
+  host::pinworld_laws::an_app_installed_nowhere_is_unread_when_the_bots_row_proves_no_id \
+  host::pinworld_laws::an_account_github_does_not_know_is_refused \
+  host::plugin_laws_tests::the_published_component_of_3_1_0_serves_each_method_it_added_but_the_draft \
+  host::plugin_laws_tests::the_published_component_reads_a_queue_with_a_part_of_another_repository \
+  host::plugin_laws_tests::large::the_published_component_stops_the_pull_requests_at_a_time \
+  host::plugin_laws_tests::large::the_published_component_lists_one_mark_by_the_marked_document \
+  host::plugin_laws_tests::large::the_published_component_searches_marks_in_parts_under_a_long_name \
+  host::plugin_laws_tests::large::the_published_component_searches_the_plain_words_of_a_title \
   host::plugin_laws_tests::large::the_published_component_asks_a_refused_list_in_smaller_pages \
+  host::plugin_laws_tests::large::the_published_component_behind_an_older_gateway_keeps_the_first_answer \
   host::plugin_laws_tests::large::the_published_component_reads_a_ticket_beside_a_change_whose_tickets_are_not_all_given \
   "$person::the_added_part_goes_whole_under_the_person" \
   "$person::the_code_host_facts_go_whole_under_the_person" \

@@ -60,7 +60,7 @@ env -u TEHAS_PINWORLD_DIR \
   TEHAS_PLUGIN_ADAPTER_RECORDED="$tests" \
   TEHAS_PLUGIN_ADAPTER_REQUIRED=1 \
   cargo nextest run --locked --manifest-path console/Cargo.toml -p tehas-adapter \
-  --no-tests fail --success-output immediate -E "$filter" >"$laws" 2>&1
+  --no-tests fail --run-ignored all --success-output immediate -E "$filter" >"$laws" 2>&1
 rc=$?
 cat "$laws"
 if [ "$rc" != 0 ]; then
@@ -76,4 +76,8 @@ if [ "$passed" = 0 ]; then
   echo "no plugin law that needs the component passed" >&2
   exit 1
 fi
-echo "$passed plugin laws ran green on the component $wasm_sum"
+# A test passes over a law that its table lists as not run, so the last line
+# counts the laws by their own score.
+green=$(grep -cE '^ *score\|[^|]*\|[^|]*\|pass\|' "$laws")
+left=$(grep -cE '^ *score\|[^|]*\|[^|]*\|not run\|' "$laws")
+echo "$passed plugin tests are green on the component $wasm_sum: $green of their laws and samples passed on it, $left are not run, each with its reason above"
