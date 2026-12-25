@@ -1,0 +1,3 @@
+### Changes
+
+- In a repository with no CI the cycle's agent may still read the empty list of checks as a failure and stop with `CI failed 2 times in a row`, though no check failed: a known issue while the factory follows pi-rukas 1.0. At such a stop tehas now reads the checks at the last commit of the pull request once, and the park comment says that there are none there and so none failed there, with the line for `AGENTS.md` that helps in a repository with no CI; that every check there has passed by now; or that tehas could not look, with the same line. With that line it says that the cause pi-rukas names does not hold in such a repository. An industry of 2.2 refuses that read. The stop, its choices and the pull request stay as they are.

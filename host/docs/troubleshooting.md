@@ -770,8 +770,12 @@ container-killed`.
 
 A handoff that says `CI failed 2 times in a row` on a repository with no CI
 may be no failure at all: the agent took the empty list of checks for one.
-The pull request stays as it is and can be merged, and a reply to the park
-comment with one of its retries starts the issue again. [A repository with no
+The park comment then says `The pull request has no checks at its last commit,
+so none failed there`, or that tehas could not look whether there are any. In a
+repository with no CI the cause that pi-rukas names below that, and its advice
+to fix the change, do not hold. The pull request stays as
+it is and can be merged, and a reply to the park comment with one of its
+retries starts the issue again. [A repository with no
 CI](/new-project#what-the-product-repository-must-provide) says the sentence
 to put in the product's `AGENTS.md`.
 
