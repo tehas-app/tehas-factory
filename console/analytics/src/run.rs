@@ -479,7 +479,7 @@ pub fn read(home: &Path, issue: i64, given: &Given) -> Result<Run, String> {
         .and_then(|r| r.issues.items().iter().find(|e| e.issue.0 == Some(issue)));
     if let Some(r) = &result {
         run.result_schema = schema;
-        run.rukas_version = r.build_version.get().and_then(|v| plain40(v));
+        run.rukas_version = r.build_version.get().and_then(|v| masked(v, 40));
         run.rukas_commit = r.build_commit.get().filter(|c| is_hex(c, 7, 40)).cloned();
         if run.exit_code.is_none() {
             run.exit_code = r.exit_code.0;
@@ -530,6 +530,8 @@ pub fn read(home: &Path, issue: i64, given: &Given) -> Result<Run, String> {
         r.model = pick("PI_ENSEMBLE_MODEL_", "PI_ENSEMBLE_SUBAGENT_MODEL");
         r.provider = pick("PI_ENSEMBLE_PROVIDER_", "PI_ENSEMBLE_SUBAGENT_PROVIDER");
     }
+
+    number_roles(&mut run.roles);
 
     // The image's label as the container started, else as the cycle began.
     if run.rukas_commit.is_none() {
@@ -609,7 +611,7 @@ pub fn tehas_version(home: &Path) -> (Option<String>, Option<String>) {
         None => (None, v.as_str()),
     };
     (
-        version.and_then(plain40),
+        version.and_then(|v| plain(v, 40)),
         Some(commit)
             .filter(|c| is_hex(c, 7, 40))
             .map(str::to_string),
@@ -654,7 +656,7 @@ fn read_entry(run: &mut Run, e: &ResultIssue) {
             run.roles = by
                 .iter()
                 .filter_map(|(name, v)| {
-                    let name = plain(name, 80).unwrap_or_else(|| "driver".to_string());
+                    let name = masked(name, 80).unwrap_or_else(|| "driver".to_string());
                     Some(role(name, v.object()?))
                 })
                 .collect();
@@ -680,6 +682,21 @@ fn read_entry(run: &mut Run, e: &ResultIssue) {
     }
     if let Some(last) = run.steps.last() {
         run.last_step = Some(last.step.clone());
+    }
+}
+
+/// A role is a row by its name. Two that the mask gave one name are two rows
+/// still, each with its own usage: the later ones are numbered.
+fn number_roles(roles: &mut [Role]) {
+    let mut taken = std::collections::BTreeSet::new();
+    for r in roles {
+        let mut name = r.role.clone();
+        let mut n = 1;
+        while !taken.insert(name.clone()) {
+            n += 1;
+            name = format!("{}-{n}", r.role);
+        }
+        r.role = name;
     }
 }
 
@@ -990,22 +1007,25 @@ fn text(v: &Loose<String>) -> Option<String> {
     v.0.clone().filter(|s| !s.is_empty())
 }
 
-/// A field as a word of the published vocabularies: [A-Za-z0-9_.:-], cut.
+/// A field as a word of the published vocabularies.
 fn word(v: &Loose<String>, max: usize) -> Option<String> {
-    v.get().and_then(|s| plain(s, max))
+    v.get().and_then(|s| masked(s, max))
 }
 
+/// A text of a run as a word: masked by the rule tehas-cycle uses too, then
+/// filtered to [A-Za-z0-9_.:-], then cut.
+fn masked(s: &str, max: usize) -> Option<String> {
+    mask::word(s, in_word, max)
+}
+
+fn in_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-')
+}
+
+/// The filter and the cut alone, for the version the factory itself wrote.
 fn plain(s: &str, max: usize) -> Option<String> {
-    let w: String = s
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
-        .take(max)
-        .collect();
+    let w: String = s.chars().filter(|c| in_word(*c)).take(max).collect();
     (!w.is_empty()).then_some(w)
-}
-
-fn plain40(s: &str) -> Option<String> {
-    plain(s, 40)
 }
 
 // A model or provider as tehas-cycle work's settings snapshot holds it, which may
@@ -1014,7 +1034,7 @@ fn plain_model(s: &str) -> Option<String> {
     if s == "[withheld]" {
         return Some(s.to_string());
     }
-    plain(s, 80)
+    masked(s, 80)
 }
 
 fn pattern(p: &str) -> Regex {
@@ -1074,14 +1094,17 @@ fn is_ipv6(found: &str) -> bool {
     groups >= 2 && (found.contains("::") || found.matches(':').count() >= 3)
 }
 
-/// The failure's cause masked as the console masks and as above, then cut,
+/// The failure's cause as one line, its secrets hidden as the text came, then
+/// masked as above and as the console masks ([`mask::one_line_by`]), then cut,
 /// so a cut never leaves part of a secret the mask would have known whole.
 pub fn cause(c: &str) -> String {
-    let one_line: String = c
-        .chars()
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .collect();
-    let s = PRIVATE_KEY.replace_all(&one_line, "[private key]");
+    let line = mask::one_line_by(c, CAUSE_CHARS, &in_one_line);
+    line.chars().take(CAUSE_CHARS).collect()
+}
+
+/// The masks of a cause that is one line already.
+pub(crate) fn in_one_line(line: &str) -> String {
+    let s = PRIVATE_KEY.replace_all(line, "[private key]");
     let s = API_KEY.replace_all(&s, "${1}${2}${3}${4}***");
     let s = JWT.replace_all(&s, "[jwt]");
     let s = mask::mask(&s);
@@ -1102,7 +1125,7 @@ pub fn cause(c: &str) -> String {
             m[0].to_string()
         }
     });
-    s.chars().take(CAUSE_CHARS).collect()
+    s.into_owned()
 }
 
 /// The number of a pull request from its address, .../pull/<n>.

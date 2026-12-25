@@ -22,6 +22,27 @@ pub(crate) fn hold() -> MutexGuard<'static, ()> {
     ENV.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether this process has `secret` in its environment. One that has not runs
+/// the case `name` again in a process of its own that does: the mask reads the
+/// environment once for a process, and no other case is to meet the value.
+// The mark is the module's in lib.rs too; scripts/start-list.py reads it here.
+#[cfg(test)]
+pub(crate) fn has_secret(name: &str, secret: &str) -> bool {
+    const VAR: &str = "MADEUP_CASE_SECRET";
+    if std::env::var(VAR).is_ok_and(|v| v == secret) {
+        return true;
+    }
+    let out = std::process::Command::new(std::env::current_exe().expect("this program"))
+        .args(["--exact", name])
+        .env(VAR, secret)
+        .env("HOME", "/nonexistent")
+        .output()
+        .expect("the case runs again");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+    false
+}
+
 /// The lock itself, for the laws that name it as the one lock.
 pub(crate) fn handle() -> &'static Mutex<()> {
     &ENV

@@ -616,7 +616,7 @@ fn inflight(outcome: Option<&Outcome>, now: &Path) -> String {
         }
     }
     let keep = |c: char| c.is_ascii_alphanumeric() || "_.:-".contains(c);
-    let step = runner::cut(&runner::kept(&step, keep), 40);
+    let step = runner::word(&step, keep, 40);
     if step.is_empty() {
         "-".to_string()
     } else {
@@ -1425,7 +1425,11 @@ fn signal_line(sig: &str, step: &str, gates: &[(String, String)]) -> String {
     let mut line =
         format!("tehas work: {what} came at step {step}, so tehas stopped the container");
     for (s, _) in gates {
-        let s = if s.is_empty() { "-" } else { s };
+        let keep = |c: char| c.is_ascii_alphanumeric() || "_.:-".contains(c);
+        let s = match runner::word(s, keep, 80) {
+            s if s.is_empty() => "-".to_string(),
+            s => s,
+        };
         line += &format!("; the gate of step {s} was left open and is closed as aborted");
     }
     line + "\n"
@@ -2212,6 +2216,25 @@ mod tests {
         assert_eq!(v["event"]["step"], "verify");
         assert_eq!(v["event"]["signal"], "TERM");
         assert_eq!(v["event"]["at"], 5000);
+    }
+
+    #[test]
+    fn a_secret_is_not_in_a_step_in_flight_or_the_step_of_an_open_gate() {
+        let name = "watch::tests::a_secret_is_not_in_a_step_in_flight_or_the_step_of_an_open_gate";
+        let secret = "made+up/value-that=is-longer-than-forty-characters+8871";
+        if !crate::testenv::has_secret(name, secret) {
+            return;
+        }
+        let d = dir("inflight-masked");
+        let now = d.join("now");
+        fs::write(&now, format!("review {secret}\nnotice\n")).unwrap();
+        assert_eq!(inflight(None, &now), "review");
+        let gates = [(format!("gate {secret}"), String::new())];
+        let line = signal_line("-", "verify", &gates);
+        assert!(
+            line.contains("the gate of step gate was left open"),
+            "{line}"
+        );
     }
 
     #[test]
