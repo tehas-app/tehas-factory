@@ -49,6 +49,10 @@
 //!     with one line on stderr when neither brings it.
 //!
 //! Exit 64 for any other words.
+//!
+//! [`too_old`] is the answer `console settings require` and `console update
+//! findings` give about an instance that follows a commit or a branch: a
+//! release line says which pi-rukas it is, and these two do not.
 
 use crate::store::bounded;
 use std::env;
@@ -61,6 +65,7 @@ use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, Live, State};
 use tehas_core::jq::{obj, J};
 use tehas_core::rukas;
+use tehas_core::settings::load::Vars;
 use tehas_core::time;
 
 const FETCH_EVERY: i64 = 3600;
@@ -85,6 +90,13 @@ fn ran(program: &str, args: &[&str]) -> Option<String> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let r = call::run(program, &args, LIMIT);
     r.ok().then_some(r.out)
+}
+
+/// What git answers in the clone in `dir`.
+fn in_clone(dir: &Path, words: &[&str]) -> Option<String> {
+    let mut all = vec!["-C", dir.to_str()?];
+    all.extend_from_slice(words);
+    ran("git", &all)
 }
 
 impl Outside for Real {
@@ -118,8 +130,7 @@ impl Outside for Real {
     }
 
     fn head(&mut self, dir: &Path) -> Option<String> {
-        let dir = dir.to_str()?;
-        ran("git", &["-C", dir, "rev-parse", "--verify", "HEAD"])
+        in_clone(dir, &["rev-parse", "--verify", "HEAD"])
     }
 }
 
@@ -420,8 +431,16 @@ const USAGE: &str = "usage: console rukas target <PI_RUKAS_FOLLOW> <PI_RUKAS_REP
 /// The fetches are bounded as build.sh bounded its own: five minutes each.
 const FETCH_LIMIT: &str = "300";
 
+/// The same for [`too_old`]: with the 30 seconds of `ls_remote` it stays under
+/// the 120 an update waits for the settings check of its target.
+const CHECK_LIMIT: &str = "25";
+
 /// Bring `commit` into the clone in `dir`, or say why it is not there.
 pub fn fetch(dir: &Path, commit: &str) -> Result<(), String> {
+    fetch_within(FETCH_LIMIT, dir, commit)
+}
+
+fn fetch_within(limit: &str, dir: &Path, commit: &str) -> Result<(), String> {
     if !tehas_core::grammar::commit_id(commit) {
         return Err(format!("{commit} is not a commit id"));
     }
@@ -445,7 +464,7 @@ pub fn fetch(dir: &Path, commit: &str) -> Result<(), String> {
         &["fetch", "-q", "--tags", "--force", "origin"][..],
         &["fetch", "-q", "origin", commit],
     ] {
-        why = match bounded("10", FETCH_LIMIT, "git")
+        why = match bounded("10", limit, "git")
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -464,6 +483,53 @@ pub fn fetch(dir: &Path, commit: &str) -> Result<(), String> {
         "the pi-rukas clone in {} does not hold {commit}, and a fetch of its tags and of the commit by id did not bring it{}",
         dir.display(),
         if why.is_empty() { String::new() } else { format!(": {why}") }
+    ))
+}
+
+/// The version of the pi-rukas at `commit` of the clone in `dir`, as its
+/// `--capabilities` would answer it.
+fn version_at(dir: &Path, commit: &str) -> Result<String, String> {
+    fetch_within(CHECK_LIMIT, dir, commit)?;
+    in_clone(dir, &["show", &format!("{commit}:extension/package.json")])
+        .and_then(|text| J::parse(&text))
+        .and_then(|p| p.get("version").as_str().map(str::to_string))
+        .filter(|v| version_shaped(v))
+        .ok_or_else(|| format!("{commit} has no version in its extension/package.json"))
+}
+
+/// The line for an instance whose own `commit:` or `branch:` names a pi-rukas
+/// older than the sandbox image of this release runs, or one whose version
+/// cannot be read. Only a line of instance.env is judged: the environment of an
+/// update may still hold the pin of the release it leaves. A host with no
+/// clone yet is the build's to answer, which names the clone.
+pub(crate) fn too_old(vars: &Vars) -> Option<String> {
+    let file = format!("{}/instance.env", vars.text("TEHAS_INSTANCE_DIR"));
+    let text = fs::read_to_string(&file).ok()?;
+    tehas_core::env_file::value(&text, "PI_RUKAS_FOLLOW")?;
+    let follow = vars.text("PI_RUKAS_FOLLOW");
+    let home = PathBuf::from(vars.text("TEHAS_HOME"));
+    let clone = home.join("repos/pi-rukas");
+    let named = follow.starts_with("commit:") || follow.starts_with("branch:");
+    if !named || !clone.join(".git").exists() {
+        return None;
+    }
+    let mut repo = vars.text("PI_RUKAS_REPO");
+    if repo.is_empty() {
+        let versions = fs::read_to_string(home.join("versions.env")).unwrap_or_default();
+        repo = rukas::pinned(&versions, "PI_RUKAS_REPO").to_string();
+    }
+    let version = rukas::target(&follow, &repo, ls_remote)
+        .ok_or_else(|| format!("{repo} did not answer with one commit for it"))
+        .and_then(|(commit, _)| version_at(&clone, &commit));
+    let floor = rukas::LEAN_FLOOR;
+    let why = match version {
+        Ok(v) if rukas::from_floor(&v) => return None,
+        Ok(v) => format!("names pi-rukas v{v}, older than the v{floor} the sandbox image of this release needs;"),
+        Err(why) => format!("names a pi-rukas whose version cannot be read, not known to be the v{floor} or later the sandbox image of this release needs: {why}; try again when it can be read, or"),
+    };
+    let (major, minor) = rukas::LINES.floor;
+    Some(format!(
+        "tehas: PI_RUKAS_FOLLOW={follow} {why} set PI_RUKAS_FOLLOW=release:{major}.{minor}, or a commit or branch of v{floor} or later, or drop the line to follow the pin this release carries (see {file})"
     ))
 }
 
@@ -600,6 +666,123 @@ mod tests {
             fetch(&clone, "main"),
             Err("main is not a commit id".to_string())
         );
+    }
+
+    /// A host whose instance follows `follow`, with a clone of an upstream
+    /// that has a branch and a commit of each version; the commits come back.
+    fn follower(t: &TestDir) -> (impl Fn(&str) -> Option<String>, Vec<String>) {
+        let up = t.join("up");
+        fs::create_dir_all(up.join("extension")).unwrap();
+        git(&up, &["init", "-q", "-b", "main"]);
+        let commits = ["2.1.1", "2.2.0", "3.0.0", "next"]
+            .map(|v| {
+                let text = format!("{{\"version\": \"{v}\"}}\n");
+                fs::write(up.join("extension/package.json"), text).unwrap();
+                git(&up, &["add", "extension/package.json"]);
+                git(&up, &["commit", "-q", "-m", v]);
+                git(&up, &["branch", &format!("at-{v}")]);
+                git(&up, &["rev-parse", "HEAD"])
+            })
+            .to_vec();
+        let url = format!("file://{}", up.display());
+        let (home, inst) = (t.join("home"), t.join("inst"));
+        fs::create_dir_all(home.join("repos")).unwrap();
+        fs::create_dir_all(&inst).unwrap();
+        fs::write(home.join("versions.env"), format!("PI_RUKAS_REPO={url}\n")).unwrap();
+        // A clone from before the versions: what is followed is fetched.
+        git(&home, &["init", "-q", "repos/pi-rukas"]);
+        let clone = home.join("repos/pi-rukas");
+        git(&clone, &["remote", "add", "origin", &url]);
+        let said = move |follow: &str| {
+            fs::write(
+                inst.join("instance.env"),
+                format!("PI_RUKAS_FOLLOW={follow}\n"),
+            )
+            .unwrap();
+            let var = |n: &str, v: String| (n.as_bytes().to_vec(), v.into_bytes());
+            too_old(&Vars::new([
+                var("TEHAS_HOME", home.display().to_string()),
+                var("TEHAS_INSTANCE_DIR", inst.display().to_string()),
+                var("PI_RUKAS_FOLLOW", follow.to_string()),
+            ]))
+        };
+        (said, commits)
+    }
+
+    #[test]
+    fn a_commit_or_branch_followed_is_held_to_the_oldest_pi_rukas_the_image_runs() {
+        let t = TestDir::new("rukas-too-old");
+        let (said, commits) = follower(&t);
+        let see = t.join("inst/instance.env").display().to_string();
+        for old in [format!("commit:{}", commits[0]), "branch:at-2.1.1".into()] {
+            assert_eq!(
+                said(&old).unwrap(),
+                format!("tehas: PI_RUKAS_FOLLOW={old} names pi-rukas v2.1.1, older than the v2.2.0 the sandbox image of this release needs; set PI_RUKAS_FOLLOW=release:2.2, or a commit or branch of v2.2.0 or later, or drop the line to follow the pin this release carries (see {see})")
+            );
+        }
+        for good in [
+            format!("commit:{}", commits[1]),
+            "branch:at-2.2.0".into(),
+            "branch:at-3.0.0".into(),
+            // A release line is told by its number, with nothing asked.
+            "release:2.1".into(),
+        ] {
+            assert_eq!(said(&good), None, "{good}");
+        }
+    }
+
+    #[test]
+    fn a_followed_pi_rukas_whose_version_cannot_be_read_is_refused_with_why() {
+        let t = TestDir::new("rukas-unread");
+        let (said, commits) = follower(&t);
+        let gone = format!("commit:{}", hex('d'));
+        for (follow, why) in [
+            (
+                "branch:at-next",
+                format!(
+                    "{} has no version in its extension/package.json",
+                    commits[3]
+                ),
+            ),
+            (
+                "branch:none",
+                "did not answer with one commit for it".to_string(),
+            ),
+            (&gone, format!("does not hold {}", hex('d'))),
+        ] {
+            let line = said(follow).unwrap();
+            assert!(
+                line.contains("whose version cannot be read, not known to be the v2.2.0 or later"),
+                "{line}"
+            );
+            assert!(line.contains(&why), "{line}");
+            assert!(
+                line.contains(
+                    "; try again when it can be read, or set PI_RUKAS_FOLLOW=release:2.2,"
+                ),
+                "{line}"
+            );
+            assert!(!line.contains("older than"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_pin_that_is_not_the_instances_own_and_a_host_with_no_clone_are_not_judged() {
+        let t = TestDir::new("rukas-not-judged");
+        let (said, _) = follower(&t);
+        fs::remove_dir_all(t.join("home/repos/pi-rukas")).unwrap();
+        assert_eq!(said("branch:at-2.1.1"), None);
+        // The pin of the release an update leaves, still in its environment.
+        let (home, inst) = (t.join("home"), t.join("inst"));
+        fs::create_dir_all(home.join("repos/pi-rukas/.git")).unwrap();
+        fs::write(inst.join("instance.env"), "TEHAS_REPO=a/b\n").unwrap();
+        let var = |n: &str, v: String| (n.as_bytes().to_vec(), v.into_bytes());
+        let vars = Vars::new([
+            var("TEHAS_HOME", home.display().to_string()),
+            var("TEHAS_INSTANCE_DIR", inst.display().to_string()),
+            var("PI_RUKAS_FOLLOW", format!("commit:{}", hex('d'))),
+        ]);
+        assert_eq!(too_old(&vars), None);
     }
 
     #[derive(Default)]

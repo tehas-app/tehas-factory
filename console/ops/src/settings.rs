@@ -339,7 +339,7 @@ fn run_require(uid: &str, bash: &str) -> u8 {
         say_refused(&start, &vars, &line, bash);
         return exit::SETTINGS;
     }
-    match instance_refusal(&vars) {
+    match instance_refusal(&vars).or_else(|| crate::rukas::too_old(&vars)) {
         Some(line) => {
             eprintln!("{line}");
             exit::SETTINGS

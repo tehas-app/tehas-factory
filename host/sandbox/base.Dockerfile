@@ -257,8 +257,12 @@ ENV PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:
 RUN cd ${PI_ENSEMBLE_DIR}/extension && bun install --frozen-lockfile && rm -rf /home/vscode/.bun/install/cache
 # --in-place: the build is handed the tree of the commit followed, with no git
 # in it. Without the flag the installer moves a clone to the newest release.
-RUN cd ${PI_ENSEMBLE_DIR} && ./install.sh --in-place \
- && test -s dist/prompts/standard/developer.md
+RUN cd ${PI_ENSEMBLE_DIR} && ./install.sh --in-place
+# The prompts lean starts its seats with.
+RUN for role in developer explore code-review-specialist; do \
+      test -s "${PI_ENSEMBLE_DIR}/dist/prompts/standard/$role.md" \
+      || { echo "base: ${PI_ENSEMBLE_DIR}/dist/prompts/standard/$role.md is missing or empty: lean starts its $role with it, and install.sh did not build it" >&2; exit 1; }; \
+    done
 # install.sh builds the bundles a child loads in aot mode, and goes on without
 # them if that fails; aot then falls back to compiling the TypeScript, 15 s
 # per child, so a missing bundle fails the build here instead. build:aot
