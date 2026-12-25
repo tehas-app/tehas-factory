@@ -1287,6 +1287,9 @@ enum Probe {
     ClosedSince,
     /// Change 20 made a draft.
     SetDraft,
+    /// The edits of blueprints 7, 8, 9999 and 7 in one read, at the 99
+    /// versions of each that the dispatcher asks (its `EDITS_MAX`).
+    EditsTogether,
 }
 
 impl Probe {
@@ -1319,6 +1322,10 @@ impl Probe {
                 .code_host_writes(&full(), C)
                 .and_then(|mut h| h.set_draft(cn(20), true))
                 .map(drop),
+            Probe::EditsTogether => s
+                .blueprints(&full(), C)
+                .and_then(|mut h| h.body_edits_together(&edited(), b(EDITS)))
+                .and_then(|each| each.into_iter().try_for_each(|(_, e)| e.map(drop))),
         }
     }
 
@@ -1329,6 +1336,14 @@ impl Probe {
             Probe::ClosedSince => Some(&[
                 r#""operationName":"ClosedSince""#,
                 r#""since":"1970-01-01T00:00:00Z""#,
+            ]),
+            Probe::EditsTogether => Some(&[
+                r#""operationName":"BodiesHistory""#,
+                r#""first":99,"#,
+                r#""n0":7"#,
+                r#""n1":8"#,
+                r#""n2":9999"#,
+                r#""n3":7"#,
             ]),
             _ => None,
         }
@@ -1401,7 +1416,7 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("tickets", L("part_takes_the_parts_of_it"), Why::LeftNotRun(HOST_GATE), &[]),
     ("tickets", L("mention_takes_the_tickets_that_mention_it"), Why::LeftNotRun(HOST_GATE), &[]),
     ("tickets", L("every_digest_answers_parent_or_refuses"), Why::Unrecorded, &[P::ClosedSince]),
-    ("blueprints", L("several_edits_are_each_ones"), Why::LeftNotRun(HOST_GATE), &[]),
+    ("blueprints", L("several_edits_are_each_ones"), Why::Unrecorded, &[P::EditsTogether]),
     ("code_host", L("carrying_takes_changes_with_every_mark"), Why::LeftNotRun(HOST_GATE), &[]),
     ("identity", L("an_accounts_spellings_fold_to_one_login"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::LeftNotRun(PUBLIC_REPO), &[]),
@@ -1654,18 +1669,27 @@ impl<'a> Score<'a> {
 /// The verdict and the words of the line of a law the recordings leave
 /// not run, from what the law gave when it was run: not run, under its
 /// reason and ticket, where it does not pass; where it passes, a fail
-/// that says its row stands over a law that passes. So is one whose call the
-/// host's own gate refused, but for the rows that wait for that gate: no
-/// recording can answer a request that never leaves.
+/// that says its row stands over a law that passes. A row of the host's gate
+/// stands only where that gate refused a request and none missed its
+/// recording, any other only where each request reached the recordings: a
+/// recording cannot answer a request that never leaves, and the gate is no
+/// reason for a recording that is missing.
 fn left_line(why: Why, ran: Law, asked: &[String]) -> (&'static str, String) {
-    let gate = asked.iter().find(|a| a.starts_with("refused Rule::"));
+    let is = |a: &String, words: &[&str]| words.iter().any(|w| a.starts_with(w));
+    let gate = "refused Rule::";
+    let (stands, may) = if matches!(why, Why::LeftNotRun(HOST_GATE)) {
+        (asked.iter().any(|a| is(a, &[gate])), ["hit ", gate])
+    } else {
+        (!asked.is_empty(), ["hit ", "miss "])
+    };
+    let other = asked.iter().find(|a| !is(a, &may));
     match ran {
-        Err(_) if gate.is_some() && !matches!(why, Why::LeftNotRun(HOST_GATE)) => {
-            let what = format!("listed not run ({why:?}) but the host refused it: {gate:?}");
-            ("fail", what)
-        }
         Ok(()) => ("fail", format!("listed not run ({why:?}) but it passes")),
-        Err(_) => ("not run", why.line()),
+        Err(_) if stands && other.is_none() => ("not run", why.line()),
+        Err(broken) => {
+            let what = format!("listed not run ({why:?}) but it asked {other:?}: {broken:?}");
+            ("fail", what.replace('\n', " "))
+        }
     }
 }
 
@@ -1822,7 +1846,6 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
             "carrying_takes_changes_with_every_mark",
             HOST_GATE,
         ),
-        ("blueprints", "several_edits_are_each_ones", HOST_GATE),
         (
             "anonymous",
             "reads_public_releases_and_writes_nothing",
@@ -2056,8 +2079,9 @@ fn a_first_page_line_stands_only_over_its_exact_answer_and_one_send() {
 /// exactly one request, a miss of the very request its probe names: a
 /// send, a hit, a second request, a miss of another request or of a
 /// later time, a request refused or held, none asked, or any other
-/// answer runs the law. Its law rows are the two closed since laws
-/// alone, each asking the tickets closed since the epoch.
+/// answer runs the law. Its law rows are the two closed since laws, each
+/// asking the tickets closed since the epoch, and the law of the edits of
+/// several texts, asking them in one read.
 #[test]
 fn an_unrecorded_law_line_stands_only_over_its_one_miss_and_nothing_sent() {
     let unsent: Got<()> = Err(Outcome::Unavailable {
@@ -2095,22 +2119,34 @@ fn an_unrecorded_law_line_stands_only_over_its_one_miss_and_nothing_sent() {
     }
     assert!(P::Remote.unrecorded().is_none());
     assert!(P::ChangesWithBodies.unrecorded().is_none());
+    let of = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dispatch/src/read/build.rs");
+    let asks = fs::read_to_string(&of).expect("the dispatcher's read");
+    let bound = format!("const EDITS_MAX: u32 = {EDITS};");
+    assert!(
+        asks.contains(&bound),
+        "the dispatcher asks no {EDITS} versions"
+    );
     let rows: Vec<&str> = NOT_RUN
         .iter()
         .filter(|(_, named, why, _)| *why == Why::Unrecorded && matches!(named, Named::Law(_)))
-        .map(|(of, named, _, probes)| {
-            assert_eq!(*of, "tickets");
-            assert!(matches!(probes, [P::ClosedSince]), "{named:?}");
-            match named {
-                Named::Law(l) => *l,
-                _ => unreachable!(),
+        .map(|(of, named, _, probes)| match named {
+            Named::Law(l) => {
+                let own = match *of {
+                    "tickets" => matches!(probes, [P::ClosedSince]),
+                    "blueprints" => matches!(probes, [P::EditsTogether]),
+                    _ => false,
+                };
+                assert!(own, "{of}: {named:?}");
+                *l
             }
+            _ => unreachable!(),
         })
         .collect();
     assert_eq!(
         rows,
         [
             "every_digest_answers_parent_or_refuses",
+            "several_edits_are_each_ones",
             "several_lists_merged_as_closed_since"
         ]
     );
@@ -2154,8 +2190,9 @@ fn a_line_not_run_for_a_refusal_stands_only_over_a_call_that_sent_nothing() {
 /// that does not pass, under its plugin ticket: a law of such a row that
 /// passes fails, and says its row stands over a law that passes. A law
 /// that passes only on a host that leaves an argument with no value out
-/// is judged so too, under the host's ticket. A law whose call the host's
-/// gate refused is left not run by the rows of that gate alone. Only the
+/// is judged so too, under the host's ticket. A row of the host's gate
+/// stands only over a request the gate refused, with no recording missed;
+/// any other only over requests that reached the recordings. Only the
 /// laws of these rows are run in place of a call; their rows ask none.
 #[test]
 fn a_line_left_not_run_stands_only_over_a_law_that_does_not_pass() {
@@ -2191,13 +2228,26 @@ fn a_line_left_not_run_stands_only_over_a_law_that_does_not_pass() {
     let (verdict, what) = left_line(Why::NullArgument, Ok(()), &missed);
     assert_eq!(verdict, "fail");
     assert_eq!(what, "listed not run (NullArgument) but it passes");
-    // A request the host's gate refused is no request a recording lacks.
-    let refused = ["refused Rule::Route GET api /repos/acme/widget/actions/runs".to_string()];
-    let (verdict, what) = left_line(why, Err(broken.clone()), &refused);
-    assert_eq!(verdict, "fail");
-    assert!(what.contains(&refused[0]), "{what}");
-    let (verdict, _) = left_line(Why::LeftNotRun(HOST_GATE), Err(broken), &refused);
-    assert_eq!(verdict, "not run");
+    // What each kind of row stands over, and what it does not.
+    let gate = Why::LeftNotRun(HOST_GATE);
+    let line = |a: &str| format!("{a} GET api /repos/acme/widget/actions/runs");
+    let asks = |of: &[&str]| of.iter().map(|a| line(a)).collect::<Vec<_>>();
+    for (asked, in_recordings, at_the_gate) in [
+        (asks(&["miss"]), "not run", "fail"),
+        (asks(&["hit"]), "not run", "fail"),
+        (asks(&["hit", "refused Rule::Route"]), "fail", "not run"),
+        (asks(&["refused Rule::Body"]), "fail", "not run"),
+        (asks(&["miss", "refused Rule::Route"]), "fail", "fail"),
+        (asks(&["refused after send Rule::Route"]), "fail", "fail"),
+        (asks(&["held"]), "fail", "fail"),
+        (asks(&["unsent"]), "fail", "fail"),
+        (asks(&[]), "fail", "fail"),
+    ] {
+        for (row, want) in [(why, in_recordings), (gate, at_the_gate)] {
+            let (verdict, what) = left_line(row, Err(broken.clone()), &asked);
+            assert_eq!(verdict, want, "{row:?} over {asked:?}: {what}");
+        }
+    }
     for (of, named, why, probes) in NOT_RUN {
         if let Why::LeftNotRun(ticket) = why {
             assert!(matches!(named, Named::Law(_)), "{of}: {named:?}");
@@ -2372,6 +2422,17 @@ fn every_law_of_the_ports_has_a_line() {
 fn full() -> Actor {
     Actor::Ours(Scope::Full)
 }
+
+/// Blueprints 7 and 8, tests/recorded/issue-7/issue.json and
+/// tests/recorded/issue-8/issue.json, and 9999, which no recording holds:
+/// absent on purpose, the law asks for what is not there.
+fn edited() -> [BlueprintNo; 4] {
+    [7, 8, 9999, 7].map(bp)
+}
+
+/// The versions of a text that the dispatcher asks, its `EDITS_MAX`. The
+/// host's gate lets no page by that is over 100.
+const EDITS: u32 = 99;
 
 fn b(n: u32) -> Bound {
     Bound::new(n).unwrap()
@@ -3326,15 +3387,7 @@ fn blueprints_laws() {
     });
     score.law("several_edits_are_each_ones", || {
         let mut h = open!("blueprints", bl());
-        // Blueprints 7 and 8, tests/recorded/issue-7/issue.json and
-        // tests/recorded/issue-8/issue.json. Blueprint 9999, which no
-        // recording holds: absent on purpose, the law asks for what is
-        // not there.
-        laws::blueprints::several_edits_are_each_ones(
-            h.as_mut(),
-            &[bp(7), bp(8), bp(9999), bp(7)],
-            ALL_MAX,
-        )
+        laws::blueprints::several_edits_are_each_ones(h.as_mut(), &edited(), b(EDITS))
     });
     score.law("an_attachment_has_a_link_and_a_pasted_one_no_name", || {
         let mut h = open!("blueprints", bl());

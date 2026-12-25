@@ -55,7 +55,8 @@ these lines, with these flags and fields and no others:
 These end 10, and nothing is asked: issue create with --label, label create
 without --force, a label's name with another character than letters, digits,
 spaces and - _ : . / or with more than 50, pr ready N [--undo], and pr edit N
-with --add-label or --remove-label. So does a line whose call this host's
+with --add-label or --remove-label. In a cycle the plugin's gh takes
+pr ready N [--undo] instead, so it is served there. So does a line whose call this host's
 adapter does not serve, once it was asked, as label list with an adapter made
 for an older interface. Every other line is refused with 64, and nothing is
 asked. The answers are of this container's project:
@@ -100,7 +101,9 @@ headRefOid prints passed, or it has none. Checks that run, failed or were
 cancelled are UNSTABLE. Where they cannot be read, or the head moves while
 they are, it is UNKNOWN, and one line on standard error says why.
 
-pr merge takes no --subject for a pull request that another account opened. A
+pr merge takes any pull request that the factory's own account opened, and in a
+cycle no other. Nobody looks at its checks, its reviews or its base but the code
+host's own rules for the branch. It takes no --subject for a pull request that another account opened. A
 merge that leaves its branch says so on standard error and ends 0.
 
 A write is sent once and never again by this program. One whose answer is lost

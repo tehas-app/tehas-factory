@@ -7,9 +7,13 @@
 # The package's sum is checked before anything is unpacked from it, and the
 # component is held to its own line of the package's index. The run requires
 # the laws: a missing component or recordings fails it, and so does any law
-# that says it skipped, or a run in which no law that needs the component
-# passed. The module's pure laws run too but do not count, since they pass
-# on any component. The laws of the pinned world (the_published_*,
+# that says it skipped, or one of the laws named below that did not pass. A
+# law that needs the component has to stand in that list: a law of
+# console/xtask/src/tag/tests.rs reads the tree and is red for one that does
+# not. Each scores the laws of the ports in lines of one form; a group with
+# no such line, or a line of another form, fails the run. The module's pure
+# laws run too and are not named: they pass on any component and run in
+# every whole run. The laws of the pinned world (the_published_*,
 # the_staged_*) are left out: they need the vetted entry of the pin, and
 # scripts/pinworld-laws.sh runs them.
 #
@@ -22,7 +26,8 @@
 #   The tests dir is the plugin source's tests/, holding recorded/ and
 #   replay/exchanges.json; the package does not carry them.
 # Exit: 0 every law ran green, 1 a refused argument, a sum that does not
-# hold, or a skipped or absent law; otherwise nextest's own status.
+# hold, a skipped or absent law, or a score that does not read; otherwise
+# nextest's own status.
 set -u
 usage="usage: scripts/plugin-laws.sh <package.tgz> <package sha256> <plugin tests dir>"
 tgz=${1:?$usage}
@@ -51,9 +56,7 @@ line=$(grep -E "^[0-9a-f]{64}  dist/wasm/adapter\.wasm\$" "$dir/$index")
 wasm_sum=${line%% *}
 echo "the component run: $wasm_sum"
 module=host::plugin_laws_tests
-# The laws that start the host on the component, and the replay of its
-# recordings: the only ones the guard below counts.
-needs='([a-z_]+_laws|samples_[a-z_]+|the_replay_answers_every_recorded_exchange)'
+replay=$module::the_replay_answers_every_recorded_exchange
 filter="test(/^$module::/) - test(/the_published_|the_staged_/)"
 env -u TEHAS_PINWORLD_DIR \
   TEHAS_PLUGIN_ADAPTER_WASM="$dir/$component" \
@@ -64,20 +67,72 @@ env -u TEHAS_PINWORLD_DIR \
 rc=$?
 cat "$laws"
 if [ "$rc" != 0 ]; then
-  echo "a plugin law fell on the component $wasm_sum" >&2
+  echo "a plugin law fell on the component $wasm_sum, or the tree does not build: see above" >&2
   exit "$rc"
 fi
 if grep -qE 'skipped:|SKIPPED' "$laws"; then
   echo "a plugin law skipped: a run meant to test may not pass on nothing" >&2
   exit 1
 fi
-passed=$(grep -cE "PASS .* $module::$needs\$" "$laws")
-if [ "$passed" = 0 ]; then
-  echo "no plugin law that needs the component passed" >&2
-  exit 1
+# The laws that start the host on the component, and the replay of its
+# recordings, each by name.
+bad=0 ran=0
+form='(pass\|\||not run\|[^|]+\|)asked [0-9]+(;|$)'
+for law in \
+  "$module::tickets_laws" \
+  "$module::writes_laws" \
+  "$module::code_host_laws" \
+  "$module::lists_laws" \
+  "$module::board_laws" \
+  "$module::labels_laws" \
+  "$module::parts_laws" \
+  "$module::runs_laws" \
+  "$module::items_laws" \
+  "$module::untold_laws" \
+  "$module::history_laws" \
+  "$module::blueprints_laws" \
+  "$module::cites_laws" \
+  "$module::named_laws" \
+  "$module::marks_laws" \
+  "$module::delta_laws" \
+  "$module::search_laws" \
+  "$module::markers_laws" \
+  "$module::scopes_laws" \
+  "$module::anonymous_laws" \
+  "$module::pin_laws" \
+  "$module::identity_laws" \
+  "$module::health_laws" \
+  "$module::sinks_laws" \
+  "$module::ledger_laws" \
+  "$module::the_replay_answers_every_recorded_exchange"; do
+  if ! grep -qE "PASS.*[[:space:]]${law}[[:space:]]*$" "$laws"; then
+    echo "the plugin law did not run: $law" >&2
+    echo "  put it back; if it was renamed or taken out on purpose, change its name in this list" >&2
+    bad=1
+    continue
+  fi
+  ran=$((ran + 1))
+  group=${law#"$module"::}
+  if [ "$law" != "$replay" ] &&
+    ! grep -qE "^ *score\|${group%_laws}\|[^|]+\|$form" "$laws"; then
+    echo "the plugin law gave no score line that reads: $law" >&2
+    echo "  a line is score|group|law|pass||asked N or score|group|law|not run|why|asked N" >&2
+    bad=1
+  fi
+done
+# A line of another form counts nowhere, so none may stand.
+other=$(grep -E '^ *score' "$laws" | grep -vE "^ *score\|(map\||[a-z_/-]+\|[^|]+\|$form)")
+if [ -n "$other" ]; then
+  printf 'a score line of another form: give it the form that this script reads\n%s\n' "$other" >&2
+  bad=1
 fi
 # A test passes over a law that its table lists as not run, so the last line
 # counts the laws by their own score.
-green=$(grep -cE '^ *score\|[^|]*\|[^|]*\|pass\|' "$laws")
-left=$(grep -cE '^ *score\|[^|]*\|[^|]*\|not run\|' "$laws")
-echo "$passed plugin tests are green on the component $wasm_sum: $green of their laws and samples passed on it, $left are not run, each with its reason above"
+green=$(grep -cE "^ *score\|[^|]+\|[^|]+\|pass\|" "$laws")
+left=$(grep -cE "^ *score\|[^|]+\|[^|]+\|not run\|" "$laws")
+if [ "$green" = 0 ]; then
+  echo "0 laws passed on the component by the score: a run that shows none tests nothing" >&2
+  bad=1
+fi
+[ "$bad" = 0 ] || exit 1
+echo "$ran plugin tests are green on the component $wasm_sum: $green of their laws and samples passed on it, $left are not run, each with its reason above"

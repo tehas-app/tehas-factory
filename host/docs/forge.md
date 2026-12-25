@@ -29,8 +29,10 @@ answer for a method yet, the host refuses the call, and the command does not
 ask the code host another way. Some calls are no questions of a port and still go to
 the code host themselves: the token of the adapter's app and the lookups of its installation where
 no upstream is named, git's fetch and push, the download of a release by the
-installer, and the `gh` of a cycle's container: what the agent reads with it,
-and the pull request the agent opens, with the token of the cycle. What each question rides on is in
+installer, and the plugin's `gh` in a container, with the container's own token:
+a session's, a cycle's `gh pr ready`, and everything a cycle or a planning turn
+asks with it where the start did not give it
+[tehas-forge](/tools-adapter#tehas-forge). What each question rides on is in
 [Outside the port today](#outside-the-port-today).
 
 ## The tickets port today

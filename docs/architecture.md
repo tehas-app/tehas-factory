@@ -171,8 +171,8 @@ owner's (T4). Where each sits against the ports is in
   the host;
 - the cycle's forge supervisor (`console/forge-supervise`, started by
   `console/cycle/src/forge.rs`), between the container and the host on
-  forge.sock, on the same one state of the relay's rules. A merge of any
-  session's goes through the journal behind its trait `Merges`, which
+  forge.sock, on the same one state of the relay's rules. A merge, which a
+  cycle and a person's session alone may ask, goes through the journal behind its trait `Merges`, which
   `console/cycle/src/merges.rs` fills on the host's store;
 - a planning turn's and a dev session's forge supervisor, started by
   `console/src/forge.rs` from the cycle's pieces, held to the session's
@@ -182,8 +182,9 @@ owner's (T4). Where each sits against the ports is in
   (`Row::sends`), and writes nothing on a read-only instance.
 
 tehas-forge (`console/forge`) is the container's client of forge.sock. It
-guards nothing: what it checks, a container could skip. The release and
-the image have it, and a container's `gh` is the plugin's.
+guards nothing: what it checks, a container could skip. It is `gh` in the
+container of a cycle and a planning turn; `console/cycle/src/container_gh.rs`
+says where the start leaves them the plugin's.
 
 ## Crate graph
 

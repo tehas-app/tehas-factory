@@ -13,10 +13,15 @@
 
 use std::collections::BTreeSet;
 
-/// The table proofs on a person's session, by the start of their names: the
+/// The table proofs on a person's session, a cycle's of the scope rule (K4), and
+/// a cycle's two others of the writes on the code host, by the start of their
+/// names: the
 /// proofs that take more than 6 GB of memory each are all among them. A new
 /// proof that takes more belongs here.
-const HEAVY: [&str; 3] = [
+const HEAVY: [&str; 6] = [
+    "proofs::harnesses::k3_cycle_code_host_writes",
+    "proofs::harnesses::k4_cycle_",
+    "proofs::harnesses::k5_cycle_code_host_writes",
     "proofs::harnesses::k3_person_",
     "proofs::harnesses::k4_person_",
     "proofs::harnesses::k5_person_",
@@ -107,7 +112,7 @@ mod tests {
     const LIGHT_GB: u32 = 6;
 
     /// The largest proofs, with the memory each took at its peak, in GB.
-    const MEASURED: [(&str, u32); 12] = [
+    const MEASURED: [(&str, u32); 26] = [
         ("proofs::harnesses::k4_person_ticket_writes", 25),
         ("proofs::harnesses::k4_person_code_host", 23),
         ("proofs::harnesses::k4_person_code_host_writes", 21),
@@ -119,7 +124,21 @@ mod tests {
         ("proofs::harnesses::k3_person_ticket_writes", 8),
         ("proofs::harnesses::k5_person_code_host", 7),
         ("proofs::harnesses::k3_person_code_host", 7),
-        ("proofs::harnesses::k4_grant_code_host_writes", 6),
+        ("proofs::harnesses::k4_cycle_code_host_writes", 12),
+        ("proofs::harnesses::k4_cycle_blueprint_writes", 11),
+        ("proofs::harnesses::k4_cycle_ticket_writes", 11),
+        ("proofs::harnesses::k4_cycle_blueprints", 10),
+        ("proofs::harnesses::k4_cycle_board", 10),
+        ("proofs::harnesses::k4_cycle_code_host", 10),
+        ("proofs::harnesses::k4_cycle_credential", 10),
+        ("proofs::harnesses::k4_cycle_identity", 10),
+        ("proofs::harnesses::k4_cycle_mint", 10),
+        ("proofs::harnesses::k4_cycle_runs", 10),
+        ("proofs::harnesses::k4_cycle_site", 10),
+        ("proofs::harnesses::k4_cycle_tickets", 10),
+        ("proofs::harnesses::k3_cycle_code_host_writes", 7),
+        ("proofs::harnesses::k5_cycle_code_host_writes", 7),
+        ("proofs::harnesses::k4_turn_code_host_writes", 6),
     ];
 
     fn list(std: &[(&str, &[&str])], total: usize) -> String {
@@ -219,7 +238,8 @@ mod tests {
     #[test]
     fn the_real_heavy_proofs_exist_and_the_table_is_shared_out_once() {
         let names = table();
-        assert!(names.len() >= 144, "{} proofs read", names.len());
+        // Three properties, of three sessions on twelve ports.
+        assert_eq!(names.len(), 3 * 3 * 12, "{names:?}");
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let l = list(&[("forge-supervise/src/proofs.rs", &refs)], refs.len());
         let (one, two) = (shard(&l, 1, 2).unwrap(), shard(&l, 2, 2).unwrap());

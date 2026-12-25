@@ -331,6 +331,7 @@
 //! dispatch-completed lines and a reason read from lines the runner marks
 //! unstable, which may be empty.
 
+use crate::container_gh;
 use crate::forge;
 use crate::gives::{self, Gap, NoAnswer};
 use crate::merges;
@@ -351,7 +352,7 @@ use tehas_core::cycle_notes::Note;
 use tehas_core::driver::Driver;
 use tehas_core::exit::work::NOT_STARTED;
 use tehas_core::home::{Home, State};
-use tehas_core::sandbox::Misshaped;
+use tehas_core::sandbox::{Kind, Misshaped};
 use tehas_core::text::disarm;
 use tehas_core::{self, sandbox, slice, time};
 
@@ -1178,7 +1179,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
 
     // The cycle's image and settings on its record, the notes of an earlier cycle
     // cleared, and the words of its docker run.
-    let docker = match prepare::record(
+    let mut docker = match prepare::record(
         home,
         &prepare::Record {
             issue: n,
@@ -1224,6 +1225,13 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         }
     };
     set.started();
+    // Nothing of this cycle can ask yet, so a pull request that is kept for the
+    // status is an earlier start's.
+    if tehas_core::read_only::on() {
+        if let Err(e) = tehas_core::read_only::drop_change(home, n) {
+            eprintln!("tehas work: WARN: read-only: the pull request kept of an earlier start of #{n} could not be removed: {e}");
+        }
+    }
 
     // The runner is the container's command, so a docker stop reaches it: it
     // ends the cycle as interrupted and still writes its result.
@@ -1256,6 +1264,17 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         });
         forge::start(&state_dir, home, rules.clone(), merges, lender, &lookup)
     });
+    // Only beside a socket that stands: tehas-forge has no other road.
+    if let Some(Some(forge)) = &forge {
+        let lookup = tehas_core::features::env_lookup;
+        let image = env("PI_ENSEMBLE_IMAGE");
+        let sock = forge.sock();
+        let gh = container_gh::options("tehas work", Kind::Cycle, &image, home, sock, &lookup);
+        // After `docker run`.
+        docker.splice(2..2, gh);
+    } else {
+        container_gh::unserved(home);
+    }
     let given = watch::Given {
         issue: n,
         attempt,

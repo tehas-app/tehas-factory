@@ -69,6 +69,8 @@ case "$*" in
 */repos/*/installation*) if [ -n "${INSTALL_404:-}" ]; then echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; fi
   if [ -n "${INSTALL_ANSWER:-}" ]; then printf "%s" "$INSTALL_ANSWER"; else printf '{"id":174742089,"account":{"login":"acme"},"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}'; fi ;;
 */app) printf "{\"slug\":\"tehas-app-bot\"}" ;;
+*/users/tehas-app-bot%5Bbot%5D) [ -z "${USERS_DOWN:-}" ] || exit 22
+  printf "{\"login\":\"tehas-app-bot[bot]\",\"id\":903}" ;;
 # The log holds each argument from its last space on, a trimmed view the
 # test reads for the page's query alone; this match is what holds the
 # request to GitHub's path, as it sees all of curl's arguments.
@@ -257,9 +259,15 @@ fn with_no_token_kept_one_is_made_kept_with_mode_600_and_printed() {
     has(&curl, "-X POST");
     has(&curl, "/app/installations/174742089/access_tokens");
     has(&curl, &format!("{}app/", adapter_words::API));
-    // One JWT for the mint and one for GET /app, which says whether the app
-    // was renamed since its login was kept.
-    assert_eq!(w.calls("auth").lines().count(), 2);
+    // One JWT for the mint, one for GET /app, which says whether the app was
+    // renamed since its login was kept, and the new token for the user id of
+    // that login, looked at once.
+    assert_eq!(w.calls("auth").lines().count(), 3);
+    has(w.calls("auth").lines().last().unwrap(), "Bearer ghs_fresh1");
+    has(
+        &r.out,
+        "tehas: tehas-app-bot[bot] is recorded with the user id 903, as the code host gives it",
+    );
 
     // The JWT goes to curl on standard input, never on its command line.
     has(&w.calls("auth"), "header = \"Authorization: Bearer ");
@@ -751,7 +759,11 @@ fn the_release_ask_is_not_held_to_the_pin_of_the_project() {
         [r#"{"repositories":["releases"],"permissions":{"contents":"read"}}"#]
     );
     let kept = w.at().token_dir(TokenDir::Release).join("token");
-    assert_eq!(fs::read_to_string(kept).unwrap().trim_end(), r.out);
+    // The first token also says the user id it recorded for the app's login.
+    assert_eq!(
+        fs::read_to_string(kept).unwrap().trim_end(),
+        r.out.lines().last().unwrap_or_default()
+    );
     let releases = r#"{"token":"ghs_other","expires_at":"2099-01-01T00:00:00Z","repositories":[{"id":654321,"full_name":"acme/releases"}]}"#;
     w.set_env(&[&format!("CURL_ANSWER={releases}")]);
     let r = token(&w, "--cycle");
@@ -765,6 +777,60 @@ fn the_release_ask_is_not_held_to_the_pin_of_the_project() {
     let r = token(&w, "--cycle");
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "ghs_fresh");
+}
+
+fn keep_no_token(w: &World, of: TokenDir) {
+    fs::remove_file(w.at().token_dir(of).join("token")).unwrap();
+}
+
+/// What a person is told to type of the user id of the app's login: a new
+/// token of the factory's own, whichever ask found it, and the accept of the
+/// id that differs from the one on record.
+#[test]
+fn a_user_id_not_read_or_not_accepted_names_the_command_to_type() {
+    let w = host("id-lines");
+    w.store_home();
+    w.instance(&[
+        "TEHAS_REPO=acme/widget",
+        "TEHAS_ADAPTER_APP_ID=5452597",
+        "TEHAS_RELEASE_REPO=acme/releases",
+    ]);
+    w.set_env(&["USERS_DOWN=1"]);
+    let r = token(&w, "--release");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let own = w.at().token_dir(TokenDir::App).join("token");
+    has(
+        &r.out,
+        &format!(
+            "To ask now, run rm -f {} && tehasbot adapter-token >/dev/null",
+            own.display()
+        ),
+    );
+    w.set_env(&[]);
+    let ids = w.at().state(State::AccountIds);
+    fs::write(&ids, "code-host tehas-app-bot[bot] 7001\n").unwrap();
+    // The settings may not hold the login a release token finds first.
+    keep_no_token(&w, TokenDir::Release);
+    let r = token(&w, "--release");
+    has(
+        &r.out,
+        "If tehas-app-bot[bot] is the factory's app, run tehas update\n",
+    );
+    let line = format!(
+        "7 tehas-app-bot[bot] {}\n",
+        adapter_words::API.trim_end_matches('/')
+    );
+    fs::write(app_dir(&w).join("login.app"), line).unwrap();
+    let r = token(&w, "");
+    has(
+        &r.out,
+        "tehas: the adapter's app is now 5452597, not 7, under the same login tehas-app-bot[bot]",
+    );
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "has the user id 903, not the recorded 7001, so what the factory does under it counts as another account's. If tehas-app-bot[bot] is the factory's app, run tehas update --accept-id 'tehas-app-bot[bot]'",
+    );
 }
 
 /// The release token is kept with the repository it was asked for and
@@ -786,7 +852,8 @@ fn a_change_of_the_release_repository_asks_a_new_token() {
     assert_eq!(first.rc, 0, "{}", first.out);
     let again = token(&w, "--release");
     assert_eq!(
-        again.out, first.out,
+        again.out,
+        first.out.lines().last().unwrap_or_default(),
         "the kept token answers its own repository"
     );
     assert_eq!(mints(&w), 1);

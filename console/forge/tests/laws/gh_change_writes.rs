@@ -216,6 +216,37 @@ fn a_change_that_cannot_be_opened_writes_nothing() {
     }
 }
 
+/// The site's word for a branch it does not have is that an input is not
+/// valid: the line names the branch and what to do.
+#[test]
+fn a_change_from_a_branch_that_is_not_pushed_says_to_push_it() {
+    let line = [
+        "pr",
+        "create",
+        "--title",
+        "T",
+        "--body",
+        "B",
+        "--head",
+        "main...fix/x",
+    ];
+    let invalid = || Outcome::Refused(Refusal::Invalid);
+    for refused in [typed(invalid()), frame(invalid())] {
+        let (_, status, out, err) = told(&line, vec![list(vec![]), refused]);
+        assert_eq!((status, out.as_str()), (1, ""), "{err}");
+        for part in [
+            ": refused invalid: did not open a pull request: ",
+            "the branch \"fix/x\" may not be on the code host",
+            "push it",
+        ] {
+            assert!(err.contains(part), "{err}");
+        }
+    }
+    let other = typed(Outcome::Refused(Refusal::Exists));
+    let (_, _, _, err) = told(&line, vec![list(vec![]), other]);
+    assert!(!err.contains("push it"), "{err}");
+}
+
 #[test]
 fn a_text_and_a_comment_are_each_one_write() {
     let (_dir, path) = file("A text.\n");
@@ -365,8 +396,10 @@ fn a_merge_that_keeps_its_branch_says_so() {
     let answers = vec![list(vec![change()]), left(Some(branch("fix/x")))];
     let (_, status, out, err) = told(&merge(&[]), answers);
     assert_eq!((status, out.as_str()), (0, ""));
-    let line = merge(&[]).join(" ");
-    assert_eq!(err, format!("gh: {line}: merged; its branch fix/x was not deleted, or may still stand (tehas-forge)\n"));
+    assert_eq!(
+        err,
+        "gh: pr merge 7: merged; its branch fix/x was not deleted, or may still stand (tehas-forge)\n"
+    );
     // The port drops no fork's branch and would merge nothing.
     let mut fork = change();
     fork.from_fork = true;
@@ -554,6 +587,135 @@ fn a_refused_merge_is_told_and_nothing_is_read_after_it() {
     }
 }
 
+/// What pi-rukas v1.0.0 takes for a merge refused at its pin
+/// (extension/src/work-driver-merged-pin.ts, `isHeadPinRefusal`), read on the
+/// program's whole line: the head beside a word for a mismatch, and the pin's
+/// flag or field.
+fn pin_refusal(line: &str) -> bool {
+    let m = line.to_lowercase();
+    let word = |b: Option<char>| b.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    let heads: Vec<(usize, usize)> = m
+        .match_indices("head")
+        .filter(|(at, _)| !word(m[..*at].chars().next_back()))
+        .filter_map(|(at, _)| {
+            let rest = &m[at + 4..];
+            let tails = [
+                "_ref_oid", "_refoid", "ref_oid", "refoid", "_oid", "oid", "_sha", "",
+            ];
+            let tail = tails.iter().find(|t| {
+                let after = rest.strip_prefix(**t).map(|r| r.chars().next());
+                after.is_some_and(|c| !word(c))
+            })?;
+            Some((at, at + 4 + tail.len()))
+        })
+        .collect();
+    let beside =
+        |from: usize, to: usize| from >= to || (to - from <= 60 && !m[from..to].contains('\n'));
+    let words = [
+        "does not match",
+        "no longer match",
+        "mismatch",
+        "changed",
+        "moved",
+    ];
+    let mismatch = words.iter().any(|w| {
+        m.match_indices(w).any(|(at, w)| {
+            let mut near = heads.iter();
+            near.any(|(from, to)| match at >= *to {
+                true => beside(*to, at),
+                false => at + w.len() <= *from && beside(at + w.len(), *from),
+            })
+        })
+    });
+    let field = [
+        "headoid",
+        "headrefoid",
+        "headref_oid",
+        "head_oid",
+        "head_refoid",
+        "head_ref_oid",
+        "head_sha",
+    ];
+    let names = ["match-head-commit", "--sha"].iter().chain(&field);
+    (mismatch || m.contains("head commit") || m.contains("commit mismatch"))
+        && names.into_iter().any(|w| m.contains(w))
+}
+
+/// Of the ends of a merge only a moved head reads to pi-rukas as one, whatever
+/// the line's subject says: for that it asks for the head again, and for every
+/// other it stops.
+#[test]
+fn only_a_moved_head_reads_to_the_driver_as_one() {
+    let subjects = ["The head changed", "head moved", "x"];
+    let outcomes = [
+        (Outcome::Conflict(Lost::HeadMoved), true),
+        (Outcome::Conflict(Lost::Changed), false),
+        (Outcome::Refused(Refusal::NotMergeable), false),
+        (Outcome::Refused(Refusal::Invalid), false),
+        (Outcome::Refused(Refusal::Unsupported), false),
+        (Outcome::Forbidden, false),
+        (Outcome::SignedOut, false),
+        (
+            Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::No,
+            },
+            false,
+        ),
+    ];
+    for subject in subjects {
+        for (outcome, moved) in &outcomes {
+            let mut c = change();
+            c.author = Some(ours());
+            let answers = vec![list(vec![c]), typed(outcome.clone())];
+            let (_, status, _, err) = told(&merge(&["--subject", subject]), answers);
+            assert_ne!(status, 0, "{err}");
+            assert_eq!(pin_refusal(&err), *moved, "{outcome:?}: {err}");
+            assert!(err.starts_with("gh: pr merge 7: "), "{err}");
+        }
+    }
+    // It is the pattern that reads the flag of an echoed line for one.
+    assert!(pin_refusal(
+        "gh: pr merge 7 --match-head-commit x --subject the head changed: forbidden: no"
+    ));
+}
+
+/// The one word the port has for the site's reasons is told with the line that
+/// says more of them.
+#[test]
+fn a_merge_the_code_host_refuses_names_where_to_look() {
+    let refused = typed(Outcome::Refused(Refusal::NotMergeable));
+    let (_, status, _, err) = told(&merge(&[]), vec![list(vec![change()]), refused]);
+    assert_eq!(status, 1, "{err}");
+    assert!(err.contains("did not merge #7: the code host refuses it."));
+    assert!(err.contains("`gh pr view 7 --json mergeStateStatus,isDraft` says more"));
+}
+
+/// A merge of a pull request that the factory did not open is not blamed on
+/// the App's rights; one of its own is told them.
+#[test]
+fn a_merge_of_anothers_change_says_whose_it_is() {
+    let bot = account("fixer", Some("8"), AccountKind::Bot);
+    for (author, factorys) in [
+        (Some(ours()), true),
+        (Some(alice()), false),
+        (Some(bot), false),
+        (None, false),
+    ] {
+        for refused in [typed(Outcome::Forbidden), frame(Outcome::Forbidden)] {
+            let mut c = change();
+            c.author = author.clone();
+            let (calls, status, out, err) = told(&merge(&[]), vec![list(vec![c]), refused]);
+            assert_eq!((status, out.as_str()), (1, ""), "{err}");
+            assert_eq!(calls, [CHANGES, MERGE], "{err}");
+            assert!(err.contains(": forbidden: did not merge #7: "), "{err}");
+            let whose = err.contains("the factory's own account did not open it");
+            assert_eq!(whose, !factorys, "{err}");
+            assert_eq!(err.contains("the App needs"), factorys, "{err}");
+        }
+    }
+}
+
 fn world() -> World {
     World::new()
         .named("acme/widget")
@@ -563,14 +725,14 @@ fn world() -> World {
         .change(8, "theirs", |c| c.title("Closes #3").author("alice"))
 }
 
-/// The lines as pi-rukas writes them, through the supervisor of a cycle with
-/// the merge grant and of one without. The answers are the fake site's.
+/// The lines as pi-rukas writes them, through the supervisor of a cycle. The
+/// answers are the fake site's.
 #[test]
 fn a_cycle_opens_edits_and_merges_a_change() {
     let (_dir, path) = file("A text.\n");
     let world = world();
     world.push("fix/y", "work", "alice");
-    let forge = Forge::merging(&world);
+    let forge = Forge::on(&world);
     let create = [
         "pr",
         "create",
@@ -630,10 +792,6 @@ fn a_cycle_opens_edits_and_merges_a_change() {
         merges.count()
     };
     let pin = head("7");
-    let plain = Forge::on(&world);
-    let (status, _, err) = merge(&plain.sock, "7", &pin);
-    assert_eq!((status, merges()), (1, 0));
-    assert!(err.contains(": forbidden"), "{err}");
     let (status, _, err) = merge(&forge.sock, "8", &head("8"));
     assert_eq!((status, merges()), (1, 0));
     assert!(err.contains("--subject is not taken"), "{err}");
@@ -658,6 +816,7 @@ fn a_read_only_cycle_changes_no_change_and_says_so() {
     let world = world();
     world.push("fix/y", "work", "alice");
     let forge = Forge::read_only(&world);
+    let pin = world.head("fix/x").unwrap().as_str().to_string();
     let before = world.wrote().len();
     for line in [
         &[
@@ -672,6 +831,7 @@ fn a_read_only_cycle_changes_no_change_and_says_so() {
         ][..],
         &["pr", "edit", "7", "--body-file", &path],
         &["pr", "comment", "7", "--body-file", &path],
+        &["pr", "merge", "7", "--squash", "--match-head-commit", &pin],
     ] {
         let (status, out, err) = run_gh(&forge.sock, line);
         assert_eq!((status, out.as_str()), (0, ""), "{err}");
@@ -710,6 +870,6 @@ fn a_merge_the_journal_did_not_send_says_why() {
         wrote.any(|w| matches!(w.what, Write::MergeAs { .. }))
     };
     assert!(!merged());
-    assert_eq!(Forge::merging(&world).gh(&line), "");
+    assert_eq!(Forge::on(&world).gh(&line), "");
     assert!(merged());
 }

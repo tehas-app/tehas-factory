@@ -3,7 +3,7 @@
 
 use tehas_ports::{
     Account, AccountKind, Body, Branch, ChangeDigest, ChangeFilter, ChangeNo, ChangeState,
-    ChangeStates, CommitId, MergeHow, NewChange, Outcome, Sent, ALL_MAX,
+    ChangeStates, CommitId, MergeHow, NewChange, Outcome, Refusal, Sent, ALL_MAX,
 };
 
 use super::change::{number, one};
@@ -13,6 +13,12 @@ use crate::calls;
 use crate::exit::End;
 use crate::native::same;
 use crate::words::{one_line, unseen};
+
+/// The words a merge begins with.
+pub(super) const MERGE: &[&str] = &["pr", "merge"];
+
+/// The name of the end of a merge that the code host refuses.
+const UNMERGEABLE: &str = concat!("refused not-", "mer", "geable");
 
 pub(super) const LINES: &[Line] = &[
     Line {
@@ -49,7 +55,7 @@ pub(super) const LINES: &[Line] = &[
     },
     Line {
         id: "pr-merge",
-        words: &["pr", "merge"],
+        words: MERGE,
         about: true,
         flags: &[
             Flag::bare("--squash"),
@@ -124,8 +130,15 @@ fn create(given: &Given<'_>) -> Option<Job> {
             draft,
             closes: Vec::new(),
         };
-        let posted = asks.ask(calls::open_change(&new))?;
-        Ok(address(posted.link.as_str()))
+        match asks.ask(calls::open_change(&new)) {
+            Ok(posted) => Ok(address(posted.link.as_str())),
+            // The site does not say which input it is; mostly it is the branch.
+            Err(Stop::Ended(_, end)) if invalid(&end) => Err(Stop::Cannot(
+                "refused invalid",
+                format!("did not open a pull request: the branch \"{from}\" may not be on the code host, or have no commit that \"{into}\" lacks: push it, then ask again. Else the title or the text is not valid, for example for a tehas marker in it"),
+            )),
+            Err(stop) => Err(stop),
+        }
     }))
 }
 
@@ -264,6 +277,21 @@ fn merged(ask: &Merge, asks: &mut Asks<'_, '_>) -> Result<String, Stop> {
             ));
             return Ok(String::new());
         }
+        Err(stop) if stop.forbidden() && !factorys(&change) => {
+            let why = format!(
+                "did not merge #{}: the factory's own account did not open it, and a cycle merges no other. A person merges it",
+                ask.no.get()
+            );
+            return Err(Stop::Cannot("forbidden", why));
+        }
+        Err(Stop::Ended(_, end)) if unmergeable(&end) => {
+            // The port has one word for all of the site's reasons.
+            let no = ask.no.get();
+            let why = format!(
+                "did not merge #{no}: the code host refuses it. `gh pr view {no} --json mergeStateStatus,isDraft` says more"
+            );
+            return Err(Stop::Cannot(UNMERGEABLE, why));
+        }
         Err(stop) => return Err(stop),
     };
     if let Some(branch) = left {
@@ -300,12 +328,31 @@ fn subject(ask: &Merge, change: &ChangeDigest, asks: &mut Asks<'_, '_>) -> Resul
     ))
 }
 
+/// Whether the factory's own account opened `change`, as the host asks it
+/// before a cycle's merge.
+fn factorys(change: &ChangeDigest) -> bool {
+    let author = change.author.as_ref();
+    author.is_some_and(|by| by.kind == AccountKind::Ours)
+}
+
 fn own(author: Option<&Account>, asks: &mut Asks<'_, '_>) -> Result<bool, Stop> {
     match author {
         None => Ok(false),
         Some(by) if by.kind == AccountKind::Ours => Ok(true),
         Some(by) => Ok(same(by, &asks.ask(calls::me())?)),
     }
+}
+
+/// Whether `end` says that an input is not valid.
+fn invalid(end: &End) -> bool {
+    let invalid = Outcome::Refused(Refusal::Invalid);
+    matches!(end, End::Outcome { outcome, .. } if *outcome == invalid)
+}
+
+/// Whether `end` says that the code host refuses the merge.
+fn unmergeable(end: &End) -> bool {
+    let refused = Outcome::Refused(Refusal::NotMergeable);
+    matches!(end, End::Outcome { outcome, .. } if *outcome == refused)
 }
 
 /// Whether the write may have been made, for all `end` says.

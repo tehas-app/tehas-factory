@@ -298,10 +298,13 @@ named stops every command with exit 78; take them out too.
   upstream when one is named, renewed every 5 minutes
   while the container runs (`tehasbot adapter-token --session`) and kept in
   `~/tehas/state/adapter-session`, read-only, never the key or the app's own
-  token, and the `gh` the plugin brings reads the token there at every call.
+  token, and the plugin's `gh`, where the container has it, reads the token
+  there at every call.
   Neither token can label an issue or comment on one: the issue writes of a
   container are not made with it. A cycle's `gh issue create`, `gh issue edit`
-  and `gh issue comment` go to the host instead, through the cycle's relay
+  and `gh issue comment` go to the host instead: through forge.sock, told
+  below, where `gh` is [tehas-forge](/tools-adapter#tehas-forge), and where it is
+  the plugin's through the cycle's relay
   directory (`<workspace>.state/relay`, `/run/tehas/relay` in the container):
   `tehas work` runs them with the app's token, asked for each one, and only
   with a title, a body and an issue number. A comment goes only on the
@@ -341,14 +344,23 @@ named stops every command with exit 78; take them out too.
   github.com who it is. The millwright is that same login unless
   `TEHAS_MILLWRIGHT_APP` names a second app, and only a second app's labels
   can start an epic's parts (see [the millwright](/operating#the-millwright)).
-- When a new token finds the app renamed (see
-  [the commands page](/tools-adapter)), the bot's user id in
-  `~/tehas/state/account-ids` is recorded under the new login before
-  `~/tehas/state/github/login` is rewritten; the old pair stays. If that
-  record cannot be written, the old login is kept and the next token tries
-  again. The dispatcher knows the bot's comments by that user id, and by
-  login only when none is recorded, so a question asked before the rename is
-  still found.
+- When a new token finds the app renamed or changed for another one (see
+  [the commands page](/tools-adapter)), github.com is asked for the user id of
+  the new login, which is recorded in `~/tehas/state/account-ids` before
+  `~/tehas/state/github/login` is rewritten; the old pair stays.
+  `~/tehas/state/github/login.app` says which app the login was kept for, and
+  at which address; while it names none, the id is asked at each new token. A
+  recorded id that differs stays, no app is kept for it, and each new token
+  says so again and names `tehas update --accept-id`. Look at the account on
+  GitHub before you accept an id: a name that was given up can be taken by
+  somebody else. When the bot has no pair of its own and its bare
+  name holds another id, nothing is recorded either: the line names both ids
+  and `console ids record`, which asks a person
+  ([accounts by user id](/tools-update#accounts-by-user-id)). A bare name the
+  settings list as an account of that id holds nothing back. If the id cannot
+  be read or written, the kept login stays and the next token tries again. The
+  dispatcher knows the bot's comments by that user id, and by login only when
+  none is recorded, so a question asked before the rename is still found.
 
 No program of the factory starts `gh`, and neither `install.sh` nor
 `bootstrap.sh` puts one on the host. What the dispatcher writes goes through
@@ -530,8 +542,10 @@ per label. If it cannot be repaired, check on the code host that each granting
 
 ## The relay is a security channel
 
-The relay is the one way a cycle's container reaches the code host's issues with
-more than read access, so it is a host channel and is held to the rule that
+The relay and forge.sock are the two ways a cycle's container reaches the code
+host's issues with more than read access, and one set of rules holds both. The
+plugin's `gh` and `tehas-ask` take the relay, tehas-forge takes forge.sock. The
+relay is a host channel and is held to the rule that
 nothing may widen what a container is given (the mounts and variables of
 `tehas work` are pinned by `console/cycle/tests/work_container.rs`). The container gets a
 directory to leave requests in. It gets no token for it and no way to ask for

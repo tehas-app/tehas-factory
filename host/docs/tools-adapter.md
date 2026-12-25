@@ -158,10 +158,14 @@ On the app's own road, the app's installation on `TEHAS_REPO` is looked up at
 the code host with the app's key and kept in `~/tehas/state/github/installation`. On
 both roads the app's login is looked up at the code host with the app's key, in this
 process, and kept in `~/tehas/state/github/login`. Each new token asks the code host for the login again
-and rewrites the file when the app was renamed, with a line on standard error,
-and so does `TEHAS_BOT_LOGIN` for the rest of that command. A renamed app also
-needs `console ids record` for its new login: until then `state/account-ids`
-holds the old one, and the millwright's labels do not count. If the app is not
+and rewrites the file when the app was renamed or is another one, with a line on
+standard error, and so does `TEHAS_BOT_LOGIN` for the rest of that command. For
+a new login, another app, or one that `state/github/login.app` does not name,
+the code host is asked for the user id, which goes to `state/account-ids`; one
+that differs from the id on record is not taken, and each new token says so
+until `tehas update --accept-id` accepts it ([the bot's login](/adapter-app)).
+Look at the account on GitHub before you accept an id: a name that was given up
+can be taken by somebody else. If the app is not
 installed on `TEHAS_REPO`, the command names the repository and the install
 link. It signs a JSON Web
 Token with the app's key, `~/.config/tehas/adapter-app.pem` (mode 600, never
@@ -222,11 +226,11 @@ widening the token a container is given. It is kept in
 and no other flag is answered from there.
 
 The adapter host mints it under the grant `cycle-lend`, on the direct path
-alone. The command asks the host's credential port for it by the scope `cycle-merge`:
-no product lets a cycle merge, so that word stands free, and it needs none of
-its own. The token could merge, so the supervisor refuses a merge that a
-cycle, a turn or a session asks, before anything is sent. A merge that is ever
-served gets a flag, a folder and a grant of its own. The credential port
+alone. The command asks the host's credential port for it by the scope `cycle-merge`.
+The token could merge, so the supervisor holds what is asked with it: of a cycle
+the one merge `merge-as` is served, under the merge grant that no other call of
+it has ([its bounds](/contract#amended-for-23)), and any merge that a turn or a
+session asks is refused before anything is sent. The credential port
 answers a mint on the cycle's and the console's sockets alone, so a program of
 the instance's own user on the host can ask for this token, as it can for the
 app's own; the sockets of the agent, the MCP server and the plugin gate refuse
@@ -333,8 +337,8 @@ project's address is refused. A write the rules forbid says which rule in one wo
 factory's is lent: every other call of a cycle, a planning turn or a session on the
 app's token carries a scope word, and the adapter host bounds it, a cycle's
 calls on the issue write ports to Issues write and every other call to the
-permissions of `--lend`, or to those of `session` where the upstream refuses that word. An upstream that
-does not know the words refuses a cycle's issue writes and every call of a session that may merge, and the container is
+permissions of `--lend`, or to those of `session` where the upstream refuses that word, which a cycle's merge never goes by. An upstream that
+does not know the words refuses a cycle's issue writes and its merge, and the container is
 told `not-served` ([its known limits](/contract#amended-for-23)). A planning turn's and
 a dev session's containers have one of their own, served by `tehas plan` and
 `tehas dev` as the session, on the direct path with the `--lend` token too: the writes of
@@ -346,12 +350,19 @@ carries no scope word and is never told `not-served`; and what it writes is the 
 own, never marked as the factory's. A label or a comment of it that could
 start work is refused with a word of its own (`person-mark`, `person-start`
 or `person-retry`). The client
-for it is [tehas-forge](#tehas-forge), which the image has. A container's
-`gh` is still the plugin's.
+for it is [tehas-forge](#tehas-forge), which the image has, and which is `gh`
+in the container of a cycle and a planning turn.
 
-What an agent can use today in a cycle's container is `gh issue create`,
+What an agent types for an issue in a cycle's container is `gh issue create`,
 `gh issue edit` and `gh issue comment`: these write through the host, which
-posts with the app's token. The fields an issue write carries are a title
+posts with the app's token. Where `gh` is tehas-forge, as it is unless the start
+says otherwise, it takes [its own lines](#tehas-forge) and no other form:
+`gh issue create --title TITLE --body-file FILE`,
+`gh issue comment N --body-file FILE` and `gh issue edit N --body-file FILE`,
+with N a plain number. `-t`, `-b`, `-F`, `--body`, a number with a hash sign, an
+address and a new title of an issue are refused there with 64.
+
+Where `gh` is the plugin's, these lines go through the relay. The fields an issue write carries are a title
 (`-t`, `--title`), a body (`-b`, `--body`, a body file with `-F` or
 `--body-file`, also from standard input with `-`), an issue number (plain,
 with a hash sign, or the whole address of the issue, which gives the number
@@ -366,8 +377,9 @@ A planning turn's and a manual session's container is given
 `/run/tehas/adapter`, never the key
 or the app's own token, its token minted
 through the upstream when one is named. The
-`gh` of a container is the one the provider's plugin brings in its kit, at
-`/opt/tehas/kit/bin/gh`: the sandbox image has none of its own. An image built
+`gh` of a session's container, and of any other whose start does not give it
+tehas-forge, is the one the provider's plugin brings in its kit, at
+`/opt/tehas/kit/bin/gh`. An image built
 without a kit has no `gh`, the build says so, and a cycle in it cannot open a
 pull request. The plugin's `gh` reads
 the token there at every call, and a container's git runs the installed helper
@@ -412,22 +424,59 @@ time-out or a reset beats the limit's words, because the code host may have take
 ## tehas-forge
 
 tehas-forge is the program a container asks forge.sock with. The sandbox image
-has it at `/opt/tehas/forge/tehas-forge`, outside `PATH`, and its commands may
-still change. `/opt/tehas/forge/tehas-forge --version` names the release the
+has it at `/opt/tehas/forge/tehas-forge`, outside `PATH`, and the commands of
+its own face may still change. `/opt/tehas/forge/tehas-forge --version` names the release the
 image was built from. A host has the program in `~/tehas/libexec/` only for
 `sandbox/build.sh` to put it into the image: an update that brings another one
 builds the image again, and a host without one builds an image without it,
 which the build says. The program is static, so an instance's own layer may
 stand on any libc.
 
-`gh` in the image is a switch, `/opt/tehas/forge/switch`. It runs the
-plugin's `gh`, and tehas-forge under the name `gh` only where `TEHAS_GH` is
-`forge`; any other word is the plugin's. No container is given the variable, so
-`gh` is the plugin's in all of them. A dev session keeps the plugin's `gh`
-through 2.3; that changes in 2.4. An image without tehas-forge, or without a
-kit, has no switch. `api/commands.txt` lists `TEHAS_GH` and the `gh` commands
-tehas-forge is to answer under that name, marked `building=tehas-forge`: neither
-is public yet, and both may change.
+`gh` in the image is a switch, `/opt/tehas/forge/cli-switch`. It runs the
+plugin's `gh`, and tehas-forge under the name `gh` where `TEHAS_GH` is
+`forge`; any other word is the plugin's. `tehas work` and `tehas plan` give their
+containers `TEHAS_GH=forge`, so `gh` is tehas-forge there. On the host nothing
+changes, and a dev session keeps the plugin's `gh` through 2.3; that changes in
+2.4. `api/commands.txt` lists `TEHAS_GH` and the `gh` commands tehas-forge
+answers under that name.
+
+A start leaves the variable out, and says why in one WARN line of its log and in
+the line `gh` of `tehas status` until a start finds it well, where:
+
+- the image has no switch: one of an older release, or one without tehas-forge
+  or without a kit. Build it again with `~/tehas/sandbox/build.sh`;
+- the image has a `gh` before the switch, as an instance's own layer may put one
+  into `/usr/local/bin`. That program is then what runs, which is neither
+  tehas-forge nor the plugin's. Take it out of the layer and build the image;
+- the gateway of `TEHAS_ADAPTER_UPSTREAM` does not know the words of a
+  container's calls. Upgrade it. That it knows them does not say that it grants
+  them;
+- the App lacks a permission the calls are lent, each named. Without read on
+  Actions, Checks and Commit statuses `mergeStateStatus` would stay `UNKNOWN` and
+  no cycle would merge. Grant it and accept it on the installation;
+- the adapter's component does not say how a cycle may merge. One made for an
+  older interface does not, and serves a cycle no merge; it changes with the
+  plugin's next release. Nor does one whose App may not see the project's merge
+  settings, for which the App needs Contents write. The start asks
+  `code-host.merge-ways` on its own `forge.sock` for it, and only for a cycle of an
+  instance that is not read-only: nobody else is served a merge;
+- one of these could not be asked.
+
+Where `forge.sock` is not served the variable is left out too, for tehas-forge has
+no other road. The start says why the socket is not served, and `tehas status`
+that it was not.
+
+The variable chooses a program and takes no right away. In 2.3 the container of
+a cycle still holds a token, mounted at `/run/tehas/adapter`, for git and for one
+line: `gh pr ready N`, or `gh pr ready N --undo`, with N a plain number. tehas-forge
+holds none and does not serve that line, so the switch gives it to the plugin's
+`gh`, for the project forge.sock says the container is of and with no variable
+and no option of the caller. With `TEHAS_EGRESS=1` it goes through the factory's
+proxy, whose address the switch knows. Such a write is not in the journal and does not
+count among the cycle's 50. Where the project cannot be asked nothing is sent
+and the status is 1. In any other form the line stays with tehas-forge, which
+refuses it, and so does the line of a planning turn. No other line goes to the
+plugin's `gh`, one that tehas-forge refuses neither.
 
 `tehas-forge help` lists the commands, and `tehas-forge <noun> <verb> --help` says what one does:
 
@@ -470,6 +519,11 @@ of a line, stand there as JSON escapes: the value is the same. A call that
 fails prints nothing there. The program uses one connection for a run and
 waits at most 120 seconds for it, and 120 for each answer. It reads no
 variable of the environment.
+
+A read that is answered `unavailable not-sent unreachable` is asked again for up
+to 20 seconds, for the host's places may all be taken for a moment: so a line may
+take 20 seconds to fail while the adapter host is down. No other answer and no
+write is asked again, and a socket that cannot be opened fails at once.
 
 A call may post any file its container can read, a token's file too. The
 program holds none back, and what a cycle posts is masked by its supervisor;
@@ -624,6 +678,8 @@ says so, and the status stays 0. These differ from gh too:
 - `pr merge --delete-branch` leaves the branch where the adapter cannot delete it
   or it is another project's. One line on standard error says so, and the status
   stays 0. No local branch is deleted.
+- A merge that the code host refuses is told without its reason, for which the
+  adapter has one word: `gh pr view N --json mergeStateStatus,isDraft` says more.
 - After a merge whose answer is lost the pull request is read once. Where it is
   merged at that commit into that base the status is 0 and a line says how that
   is known; else it is 1 and the merge may have been made. It is never asked again.
@@ -634,7 +690,15 @@ says so, and the status stays 0. These differ from gh too:
   escape such as `\u{1b}`, and in `--json` as a JSON escape.
 
 Every other line, one with another flag or field too, is refused with 64, a
-status gh itself does not have, and nothing is asked. A write that is made and whose address
+status gh itself does not have, and nothing is asked. The refusal names the next
+step where there is one: a line to type in its place, or that a person does it.
+`gh help`, `gh --help`, `gh -h` and `gh` alone print the lines it takes. The log of
+a run is not served: `gh pr checks N` names the checks that failed.
+
+A merge that fails is named `pr merge N` in its line, without its flags: pi-rukas
+takes a failed merge whose line has `--match-head-commit` for a head that moved.
+
+A write that is made and whose address
 cannot be printed ends with 1 on a full standard output and with 141 on a
 closed pipe, and one line on standard error says that it is made. gh itself
 ends with 0 on a full one, and says so on neither.
@@ -673,6 +737,7 @@ of the program's own face and of `gh`.
 | a write | frame | `forbidden person-start` | not posted: this comment could approve or start work, so a person writes it, in the browser | 9 | 1 |
 | a write | frame | `forbidden person-retry` | not posted: a comment that says this and nothing more would start a new cycle, which a person does. Reply so in the browser | 9 | 1 |
 | any | frame | `forbidden not-served` | the upstream does not serve this call yet; nothing was sent to the code host | 9 | 1 |
+| `code-host-writes.merge-as` | either | `forbidden` | did not merge {it}: a cycle alone may ask it on the App's token, of a pull request that the App opened, and the App needs Contents and Pull requests write, and behind an upstream also Actions, Checks and Commit statuses read. A rule of the branch may refuse it too | 9 | 1 |
 | any | frame | `forbidden` | this container may not ask this, or this actor may not do it | 9 | 1 |
 | a write | either | `refused read-only` | read-only: nothing was written | 9 | 0 |
 | a write | frame | `refused invalid` | refused: an input is not valid, for example a tehas marker, a used approval mark, or an edit with no title or body | 1 | 1 |

@@ -354,7 +354,7 @@ With `--out` the lines go to `<directory>/sessions.jsonl` instead of standard
 output, mode 600 in a directory of mode 700, made from a name of this run and
 moved into place: the modes are the program's, not the caller's umask. This is
 how `tehasbot status` asks for the snapshot (see [The
-host](/host#what-is-in-the-home)).
+host](/host#layout)).
 
 Before reading the runs the command compares the database with a line it leaves
 beside the file, `<directory>/sessions.jsonl.stamp`, mode 600: `runs=<count>;

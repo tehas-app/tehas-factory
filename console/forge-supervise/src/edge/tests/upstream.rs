@@ -89,7 +89,7 @@ fn a_call_carries_the_sessions_word_and_the_addresses_and_no_token() {
 }
 
 /// The cycle's writes over the count are refused here as on the direct
-/// path, and a merge is refused by who asks with nothing sent, whatever the
+/// path, and a merge that is not a cycle's one is refused with nothing sent, whatever the
 /// upstream's word would let the call do.
 #[test]
 fn the_rules_and_the_merges_refusal_hold_on_the_upstream_path() {
@@ -115,13 +115,15 @@ fn the_rules_and_the_merges_refusal_hold_on_the_upstream_path() {
     let merge = encode(&(ch(4), &commit, how)).expect("encodes");
     let merge_as =
         encode(&(ch(4), &commit, "main", how, Some("a subject"), true)).expect("encodes");
-    for who in [Who::Cycle, Who::Turn] {
-        for (method, args) in [("merge", &merge), ("merge-as", &merge_as)] {
-            let mut c = Container::on(upstream(&host, who.clone(), false));
-            c.ask(Port::CodeHostWrites, method, args.clone());
-            assert_eq!(c.until_end()[0].text("outcome"), Some("forbidden"));
-            c.close();
-        }
+    for (who, method, args) in [
+        (Who::Cycle, "merge", &merge),
+        (Who::Turn, "merge", &merge),
+        (Who::Turn, "merge-as", &merge_as),
+    ] {
+        let mut c = Container::on(upstream(&host, who, false));
+        c.ask(Port::CodeHostWrites, method, args.clone());
+        assert_eq!(c.until_end()[0].text("outcome"), Some("forbidden"));
+        c.close();
     }
     assert_eq!(host.seen().len(), 0, "the host was sent a frame");
 }

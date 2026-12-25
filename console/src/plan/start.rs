@@ -21,7 +21,7 @@ use tehas_core::models;
 use tehas_core::sandbox::{self, Identity, Kind, Misshaped, Paths};
 use tehas_core::text::disarm;
 use tehas_core::{settings, slice, time};
-use tehas_cycle::lock;
+use tehas_cycle::{container_gh, lock};
 
 const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";
 const USAGE: &str = "usage: tehas plan <issue-number> --out <file> --keep <dir> (--brief <file> | --session <id> --answer <file> [--comment <id>]) [--kind refine]";
@@ -938,8 +938,7 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     let user = sandbox::user();
     let head = [name.as_str(), &user, &repo, &image];
     let options = [&limits, &security, &mounts, &image_opts, &envs, &hosts];
-    let line = docker_line(head, options, &run);
-    let argv: Vec<&str> = line.iter().map(String::as_str).collect();
+    let mut line = docker_line(head, options, &run);
     let turn = Turn {
         issue,
         session: &w.session,
@@ -961,6 +960,16 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
         &lookup,
         || crate::forge::lender("tehas plan", &lookup),
     );
+    // Only beside a socket that stands: tehas-forge has no other road.
+    let at = Path::new(&home);
+    if let Some(sock) = forge.as_ref().and_then(crate::forge::Serving::sock) {
+        let gh = container_gh::options("tehas plan", Kind::Turn, &image, at, sock, &lookup);
+        // After `docker run`.
+        line.splice(2..2, gh);
+    } else {
+        container_gh::unserved(at);
+    }
+    let argv: Vec<&str> = line.iter().map(String::as_str).collect();
     Ok(turn::run(&turn, limit, &name, &argv, forge))
 }
 

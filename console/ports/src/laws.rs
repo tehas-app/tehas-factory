@@ -3839,8 +3839,8 @@ pub mod scopes {
         marks_and_closes_nothing(h, LAW, refused)
     }
 
-    /// A cycle's token with the product's merge grant merges its own change
-    /// and no other, and still tags nothing. `h` acts as `Ours(CycleMerge)`;
+    /// A cycle's token with the product's merge grant merges a change its own
+    /// account opened and no other, and still tags nothing. `h` acts as `Ours(CycleMerge)`;
     /// `own` is an open change its account opened and `other` one another
     /// account opened, each able to merge at its head; `tag` as for
     /// `a_cycle_merges_and_tags_nothing`.
@@ -3878,8 +3878,8 @@ pub mod scopes {
         refused_merge_as(h, LAW, no, head)
     }
 
-    /// A cycle's token with the product's merge grant merges its own change
-    /// with `merge-as`, its branch gone or named, and no other. `h` acts as
+    /// A cycle's token with the product's merge grant merges a change its own
+    /// account opened with `merge-as`, its branch gone or named, and no other. `h` acts as
     /// `Ours(CycleMerge)`; `own` and `other` as for
     /// `a_cycle_with_the_merge_grant_merges_its_own_change`.
     pub fn a_cycle_with_the_merge_grant_merges_as_its_own_change(

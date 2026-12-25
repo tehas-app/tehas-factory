@@ -1180,7 +1180,7 @@ then the label `tehas:finish`, from the same account within ten minutes.
 The one ask a caller with no SSH makes of the factory through the code host alone: the
 factory opens the draft pull request of a stopped cycle from what its kept
 workspace holds, with [`tehas-cycle
-finish`](/tools-tehasbot#the-pull-request-of-a-stopped-cycle). A factory whose `tehas
+finish`](/tools-tehasbot#tehasbot-cycle). A factory whose `tehas
 api` lists the feature `finish` takes it; one that does not leaves the label
 and the comment alone. [Finishing a stopped
 cycle](/operating#finishing-a-stopped-cycle) is the whole of it.

@@ -9,6 +9,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::marker::PhantomData;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
@@ -62,10 +63,23 @@ pub fn too_large(len: usize) -> String {
     format!("the input is too large: {len} bytes or more, and a call takes {FORGE_MAX}")
 }
 
+/// How long a run asks its reads again where the host is out of reach or its
+/// places are all taken: the cycles of an instance share a few of them.
+pub const AGAIN: Duration = Duration::from_secs(20);
+
+/// The first pause before a read is asked again, and the longest.
+const PAUSE: Duration = Duration::from_millis(100);
+const PAUSE_MOST: Duration = Duration::from_secs(2);
+
 /// The connection of one run.
 pub struct Client {
     stream: UnixStream,
     wait: Duration,
+    made: Instant,
+    /// The end of the run's time for [`AGAIN`], from the first read that was
+    /// not sent, and the next pause.
+    again: Option<Instant>,
+    pause: Duration,
 }
 
 impl Client {
@@ -76,7 +90,13 @@ impl Client {
         let socket = socket.to_path_buf();
         let at = socket.clone();
         match within(wait, move || UnixStream::connect(at)) {
-            Some(Ok(stream)) => Ok(Client { stream, wait }),
+            Some(Ok(stream)) => Ok(Client {
+                stream,
+                wait,
+                made: Instant::now(),
+                again: None,
+                pause: PAUSE,
+            }),
             None => Err(End::NotConnected { socket }),
             // No thread to wait with, or no room in the queue.
             Some(Err(why)) if why.kind() == ErrorKind::WouldBlock => {
@@ -95,15 +115,55 @@ impl Client {
 
     /// The answer of one call, or how else it ended.
     pub fn ask<T: DeserializeOwned>(&mut self, ask: &Ask<T>) -> Result<T, End> {
-        self.end(ask, None)
+        loop {
+            match self.end(ask, None) {
+                Err(end) if self.waits(ask.call.kind(), &end) => {}
+                end => return end,
+            }
+        }
+    }
+
+    /// Whether the call that ended so is asked again, once a pause has passed:
+    /// a read whose answer says that nothing was sent because the host could
+    /// not be reached, within the run's time. A write never is: the same answer
+    /// may come after it was counted and its row was made.
+    fn waits(&mut self, kind: Kind, end: &End) -> bool {
+        let unreached = End::Outcome {
+            outcome: Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            },
+            cause: None,
+            form: Form::Frame,
+        };
+        if kind != Kind::Read || *end != unreached {
+            return false;
+        }
+        let now = Instant::now();
+        let by = *self.again.get_or_insert(now + AGAIN.min(self.wait));
+        // A part of the pause that differs from run to run, so that lines
+        // which were turned away at once do not come back at once.
+        let spread = self.pause * (self.made.elapsed().subsec_nanos() % 100) / 100;
+        let pause = self.pause + spread;
+        if now + pause >= by {
+            return false;
+        }
+        sleep(pause);
+        self.pause = (self.pause * 2).min(PAUSE_MOST);
+        true
     }
 
     /// What one call streams, at most `most` bytes, once it ended well: of a
     /// stream that broke off or was too long there is nothing.
     pub fn stream(&mut self, ask: &Ask<()>, most: usize) -> Result<Vec<u8>, End> {
-        let mut bytes = Vec::new();
-        self.end(ask, Some((&mut bytes, most)))?;
-        Ok(bytes)
+        loop {
+            let mut bytes = Vec::new();
+            match self.end(ask, Some((&mut bytes, most))) {
+                Ok(()) => return Ok(bytes),
+                Err(end) if self.waits(ask.call.kind(), &end) => {}
+                Err(end) => return Err(end),
+            }
+        }
     }
 
     fn end<T: DeserializeOwned>(

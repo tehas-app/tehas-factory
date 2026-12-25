@@ -25,13 +25,13 @@ for page in "${prose[@]}"; do
 done
 
 # t_slug <heading>: the anchor the docs server gives a heading. Caddy renders
-# the page with its markdown directive, whose rule is: lowercase, spaces to
-# dashes, and no other punctuation. `## scripts/test.sh` is #scriptstestsh and
-# `## bootstrap.sh` is #bootstrapsh.
+# the page with its markdown directive, whose rule is: lowercase, spaces and
+# underscores to dashes, and no other punctuation. `## scripts/test.sh` is
+# #scriptstestsh and `### run_steps` is #run-steps.
 t_slug() {
   local text=$1
   text=${text,,}
-  text=${text// /-}
+  text=${text//[ _]/-}
   printf '%s\n' "${text//[^a-z0-9-]/}"
 }
 
@@ -41,7 +41,7 @@ t_case "the slug rule gives the anchors the manual already links"
 t_eq "$(t_slug 'tehasbot health')" "tehasbot-health"
 t_eq "$(t_slug 'Sandbox image')" "sandbox-image"
 t_eq "$(t_slug 'scripts/test.sh')" "scriptstestsh"
-t_eq "$(t_slug 'bootstrap.sh')" "bootstrapsh"
+t_eq "$(t_slug 'run_steps')" "run-steps"
 
 t_case "no line that names libexec says all bash"
 hits=$(grep -in 'libexec' "${prose[@]}" | grep -i 'all bash' || true)
@@ -88,14 +88,13 @@ for page in "${TOOLS_PAGES[@]}"; do
   [ -f "$page" ] || t_bad "not a page: $page"
 done
 
-# t_anchors <page> <file>: the anchors of a page, written to <file>. Its `## `
-# and `### ` headings, and the lead-in of a paragraph that is nothing but bold,
-# which the markdown directive turns into a heading of the rendered page as
-# well. The list goes to a file and not down a pipe: grep closes its standard
+# t_anchors <page> <file>: the anchors of a page, written to <file>: its
+# headings from `## ` down. A paragraph's bold lead-in is no heading and gets
+# no anchor. The list goes to a file and not down a pipe: grep closes its standard
 # input as soon as it matches, and with pipefail set the writer's signal reads
 # as a failure of the case.
 t_anchors() {
-  sed -n 's/^#\{2,3\} //p; s/^\*\*\(.\{1,\}\)\.\*\*.*/\1/p' "$1" \
+  sed -n 's/^#\{2,6\} //p' "$1" \
     | while IFS= read -r text; do t_slug "$text"; done > "$2"
 }
 
@@ -106,25 +105,23 @@ t_case "the anchor rule finds the headings of a tools page"
 t_anchors "$docs/tools-health.md" "$T/anchors"
 t_eq "$(grep -c . "$T/anchors")" 3
 t_anchors "$docs/tools-tehasbot.md" "$T/anchors"
-grep -qxF -- the-pull-request-of-a-stopped-cycle "$T/anchors" \
-  || t_bad "the bold lead-in of the finish section is no anchor"
+! grep -qxF -- the-pull-request-of-a-stopped-cycle "$T/anchors" \
+  || t_bad "a bold lead-in is taken for an anchor"
 
-# A link to a section of the commands page names the page that holds it now, so
-# the page is the file of that name and the anchor is the field after the `#`.
-# Every such link of the manual and of the README has to name a heading of the
-# page it names. tools.md is one of the pages: it keeps the settings, the gates
-# and scripts/test.sh.
+# A link to a page of the manual is `/<page>` or `/<page>#<anchor>`: the page is
+# the file of that name, and the anchor is one of its headings. This holds for
+# every such link of the manual and of the README. The dashboard is a .frag.
 t_links_of() {
-  grep -oE '\]\(/tools(-[a-z]+)?#[a-z0-9-]+\)' "$1" | sed 's/^](\///; s/)$//'
+  grep -oE '\]\(/[a-z0-9-]+(#[^)]*)?\)' "$1" | sed 's/^](\///; s/)$//'
 }
 
-t_case "every link to a tools page names a heading of that page"
+t_case "every link to a page of the manual names a page and a heading of it"
 for from in "${pages[@]}"; do
   while IFS= read -r link; do
     [ -n "$link" ] || continue
     file=${link%%#*}
     anchor=${link#*#}
-    [ -e "$docs/$file.md" ] || { echo "$from: no page $file.md"; continue; }
+    [ -e "$docs/$file.md" ] || [ -e "$docs/$file.frag" ] || { echo "$from: no page $file.md"; continue; }
     [ "$anchor" = "$link" ] && continue      # a link with no anchor
     # The anchors go to a file rather than down a pipe, as t_anchors says.
     t_anchors "$docs/$file.md" "$T/anchors"
@@ -132,16 +129,16 @@ for from in "${pages[@]}"; do
       || echo "$from: ](/$link) names no heading of $file.md"
   done < <(t_links_of "$from" | sort -u)
 done > "$T/tmp-links" 2>&1
-t_eq "$(wc -l < "$T/tmp-links" | tr -d ' ')" 0
+t_eq "$(cat "$T/tmp-links")" ""
 
 # Within a page, `](#anchor)` is a promise about that page alone: a section
 # that moved and left its links behind breaks here.
 t_same_page_links_of() {
-  grep -oE '\]\(#[a-z0-9-]+\)' "$1" | sed 's/^](#//; s/)$//'
+  grep -oE '\]\(#[^)]+\)' "$1" | sed 's/^](#//; s/)$//'
 }
 
-t_case "every same-page link of a tools page names a heading of that page"
-for page in "${TOOLS_PAGES[@]}"; do
+t_case "every same-page link of a page names a heading of that page"
+for page in "${pages[@]}"; do
   while IFS= read -r anchor; do
     [ -n "$anchor" ] || continue
     t_anchors "$page" "$T/anchors"

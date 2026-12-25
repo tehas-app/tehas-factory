@@ -79,7 +79,8 @@
 //! files, so a cycle's own directory holds its token, its expiry and the
 //! name git sends with it, and nothing else. A new
 //! token asks for the login again and rewrites the file when the app was
-//! renamed (`App::login_now`).
+//! renamed or is another one (`App::login_now`); state/github/login.app names
+//! the app the login was kept for.
 //!
 //! The token is $TEHAS_HOME/state/github/token (mode 600), its expiry
 //! token.expires (epoch seconds) and the name git sends with it, user,
@@ -100,6 +101,7 @@
 //! permission of --lend and its mint was refused; 64 an argument it does
 //! not know; 78 the settings name no GitHub App, or an App-only ask with an upstream named.
 
+use crate::ids::Beside;
 use serde_json::Value;
 use std::env;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -239,6 +241,19 @@ fn curl_config(
 
 fn curl(bearer: &str, flags: &[&str], url: &str) -> Option<Vec<u8>> {
     curl_why(bearer, flags, url).ok()
+}
+
+/// The user id GitHub gives `login`, a bot's with its `[bot]`, asked with an
+/// installation token. None when GitHub does not answer, or answers for
+/// another login.
+fn account_id(token: &str, login: &str) -> Option<u64> {
+    let name = login.replace('[', "%5B").replace(']', "%5D");
+    let answer = curl(token, &[], &format!("{}/users/{name}", api()))?;
+    let answer: Value = serde_json::from_slice(&answer).ok()?;
+    answer["login"]
+        .as_str()
+        .filter(|l| l.eq_ignore_ascii_case(login))?;
+    answer["id"].as_u64().filter(|id| *id > 0)
 }
 
 /// The app's slug in GitHub's answer for GET /app.
@@ -528,8 +543,16 @@ impl App {
     /// is not the kept one. An app can be renamed, and a login kept from
     /// before then names no account: a cycle that lists its pull requests by
     /// it finds none. The kept login when GitHub does not answer. Asked when a
-    /// token is made, so about once an hour.
-    pub fn login_now(&self, dir: &Path) -> Option<String> {
+    /// token is made, so about once an hour; `token` is that token.
+    ///
+    /// While `dir/login.app` names this app for the kept login, and GitHub
+    /// still says that login, nothing more is asked. At a new login, another
+    /// app, or one not known, GitHub is asked for the user id of the login
+    /// ([`App::account_afresh`]): a renamed app's bot keeps its id, and an
+    /// old login's pair may be another account's by now, so none is carried.
+    /// The app is kept there only while the id on record is the one GitHub
+    /// gave, so each new token asks and says so again until a person settles it.
+    pub fn login_now(&self, dir: &Path, token: &str) -> Option<String> {
         let kept = fs::read(dir.join("login"))
             .ok()
             .and_then(|t| settings::login_of(&t));
@@ -537,23 +560,86 @@ impl App {
             return kept;
         };
         let login = format!("{slug}[bot]");
-        if kept.as_deref() == Some(login.as_str()) {
+        let app = kept.as_deref().and_then(|kept| app_of_login(dir, kept));
+        let same_app = app.as_deref() == Some(self.id.as_str());
+        let stands = kept.as_deref() == Some(login.as_str());
+        if same_app && stands {
             return Some(login);
         }
-        if let Some(old) = &kept {
-            eprintln!("tehas: the login of the adapter's app is now {login}, not {old}");
-            renamed(old, &login);
-            if !crate::ids::carry_beside(dir, old, &login) {
-                return Some(login);
+        match (&kept, &app) {
+            (Some(old), _) if !stands => {
+                eprintln!("tehas: the login of the adapter's app is now {login}, not {old}");
+                renamed(old, &login);
             }
+            (_, Some(was)) => eprintln!(
+                "tehas: the adapter's app is now {}, not {was}, under the same login {login}",
+                self.id
+            ),
+            _ => {}
         }
-        if !keep_line(dir, "login", &login) {
+        let pair = self.account_afresh(dir, &login, token);
+        // The old login stays where the new one has no id yet: the next token
+        // then finds the change again.
+        if pair == Pair::Unsettled && kept.is_some() {
+            return Some(login);
+        }
+        let app_kept = match pair {
+            Pair::Stands => keep_line(dir, LOGIN_APP, &app_line(&self.id, &login)),
+            _ => gone(&dir.join(LOGIN_APP)),
+        };
+        if !app_kept {
+            eprintln!(
+                "tehas: the app of the login {login} could not be kept in {}",
+                dir.display()
+            );
+        }
+        if !stands && !keep_line(dir, "login", &login) {
             eprintln!(
                 "tehas: the app's login could not be kept in {}",
                 dir.display()
             );
         }
         Some(login)
+    }
+
+    /// Asks GitHub for the user id of `login`, the app's own, and records it
+    /// where none is on record. A recorded id that differs stays, and the line names
+    /// the command with which a person confirms the new one. `dir` may be the
+    /// release token's folder; the token a person makes again is the factory's
+    /// own, in state/github beside it.
+    fn account_afresh(&self, dir: &Path, login: &str, token: &str) -> Pair {
+        let Some(id) = account_id(token, login) else {
+            eprintln!(
+                "tehas: the user id of {login} could not be read, so nothing is recorded: the next new token asks again. To ask now, run rm -f {} && tehasbot adapter-token >/dev/null",
+                dir.with_file_name("github").join("token").display()
+            );
+            return Pair::Unsettled;
+        };
+        let ask = |name: &str| account_id(token, name);
+        match crate::ids::record_beside(dir, login, id, &ask) {
+            Ok(Beside::Stands) => Pair::Stands,
+            Ok(Beside::Bare(was)) => {
+                eprintln!(
+                    "tehas: the bot {login} has the user id {id}; {} keeps {was} under {}, which may be this bot or another account of that name, so nothing is recorded. Run console ids record (tehas update runs it)",
+                    tehas_core::accounts::FILE,
+                    tehas_core::accounts::account(login)
+                );
+                Pair::Differs
+            }
+            Ok(Beside::Differs(was)) => {
+                // Only the factory's own token has put the login in the
+                // settings, which the accept must find it in.
+                let accept = match dir.ends_with("github") {
+                    true => format!(" --accept-id '{login}'"),
+                    false => String::new(),
+                };
+                eprintln!(
+                    "tehas: the login {login} has the user id {id}, not the recorded {was}, so what the factory does under it counts as another account's. If {login} is the factory's app, run tehas update{accept}"
+                );
+                Pair::Differs
+            }
+            Err(_) => Pair::Unsettled,
+        }
     }
 
     /// How many installations the app has, from GET /app/installations, or
@@ -962,6 +1048,42 @@ fn failure_time(file: &Path) -> Option<i64> {
         .trim()
         .parse::<i64>()
         .ok()
+}
+
+/// How the user id on record for the app's login stands.
+#[derive(PartialEq)]
+enum Pair {
+    /// It is the app's.
+    Stands,
+    /// GitHub gives another id.
+    Differs,
+    /// The id could not be read or written.
+    Unsettled,
+}
+
+/// The file beside `login` that names the app the login was kept for, one
+/// line, `<app id> <login> <address of the code host's API>`. It answers for
+/// its own login at its own address alone: a login written without it, by an
+/// older version or by a setup, has no known app.
+const LOGIN_APP: &str = "login.app";
+
+fn app_line(app: &str, login: &str) -> String {
+    format!("{app} {login} {}", api())
+}
+
+/// The id of the app that `login` was kept for in `dir`, where it is known.
+fn app_of_login(dir: &Path, login: &str) -> Option<String> {
+    let line = text(&dir.join(LOGIN_APP))?;
+    let (id, _) = line.split_once(' ')?;
+    (digits(id) && line == app_line(id, login)).then(|| id.to_string())
+}
+
+/// Whether `file` is gone, taken away here or not there.
+fn gone(file: &Path) -> bool {
+    match fs::remove_file(file) {
+        Ok(()) => true,
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    }
 }
 
 /// Keeps `login` as the app's login in `dir`, as a lookup would.
@@ -1960,7 +2082,7 @@ fn token_held(
             }
         }
     }
-    if let Some(login) = app.login_now(lookup) {
+    if let Some(login) = app.login_now(lookup, &token) {
         adopt(&login);
     }
     Ok(token)
@@ -4778,6 +4900,20 @@ mod tests {
         url: String,
         hits: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         bodies: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        /// The Authorization of each GET /users/, and the arguments of the
+        /// curls that ran as it was asked.
+        asked: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
+
+    /// The arguments of every curl on this machine, as /proc shows them.
+    fn curls() -> String {
+        fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|p| fs::read(p.path().join("cmdline")).ok())
+            .map(|c| String::from_utf8_lossy(&c).replace('\0', " "))
+            .filter(|c| c.starts_with("curl "))
+            .collect()
     }
 
     fn fake(routes: &[(&str, u16, &str)]) -> Fake {
@@ -4805,6 +4941,8 @@ mod tests {
         let seen = Arc::clone(&hits);
         let bodies = Arc::new(Mutex::new(Vec::new()));
         let sent = Arc::clone(&bodies);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let users = Arc::clone(&asked);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
@@ -4821,6 +4959,15 @@ mod tests {
                     line.next().unwrap_or("")
                 );
                 seen.lock().unwrap().push(route.clone());
+                if route.starts_with("GET /users/") {
+                    let bearer = head.lines().find_map(|l| {
+                        let (name, value) = l.split_once(':')?;
+                        name.eq_ignore_ascii_case("authorization")
+                            .then(|| value.trim().to_string())
+                    });
+                    let ask = (bearer.unwrap_or_default(), curls());
+                    users.lock().unwrap().push(ask);
+                }
                 let length = head
                     .lines()
                     .find_map(|l| {
@@ -4848,7 +4995,12 @@ mod tests {
                 );
             }
         });
-        Fake { url, hits, bodies }
+        Fake {
+            url,
+            hits,
+            bodies,
+            asked,
+        }
     }
 
     impl Fake {
@@ -5769,7 +5921,9 @@ mod tests {
         let app = app_of(&d);
         fs::write(d.join("installation"), "acme 77\n").unwrap();
         fs::write(d.join("login"), "acme-old[bot]\n").unwrap();
-        let f = fake(&[SLUG, MINTED]);
+        let f = fake(&[SLUG, MINTED, BOT]);
+        let line = format!("5 acme-old[bot] {}\n", f.url);
+        fs::write(d.join("login.app"), line).unwrap();
         let _held = API.lock().unwrap_or_else(|e| e.into_inner());
         env::set_var("TEHAS_BOT_LOGIN", "acme-old[bot]");
         env::set_var("TEHAS_MILLWRIGHT_LOGIN", "someone");
@@ -5799,31 +5953,343 @@ mod tests {
         fs::create_dir_all(&lookup).unwrap();
         fs::write(lookup.join("login"), "acme-old[bot]\n").unwrap();
         let ids = d.join(tehas_core::accounts::FILE);
-        fs::write(&ids, "acme-old[bot] 4242\n").unwrap();
+        fs::write(&ids, "acme-old[bot] 903\n").unwrap();
         // A pair that cannot be written leaves the old login kept: here a
         // directory stands where the new file is written first.
         let tmp = ids.with_extension(format!("tmp{}", std::process::id()));
         fs::create_dir_all(&tmp).unwrap();
-        let f = fake(&[SLUG]);
-        let got = against(&f, || app.login_now(&lookup));
+        let f = fake(&[SLUG, BOT]);
+        let line = format!("5 acme-old[bot] {}\n", f.url);
+        fs::write(lookup.join("login.app"), line).unwrap();
+        let got = against(&f, || app.login_now(&lookup, "ghs_new"));
         assert_eq!(got.as_deref(), Some("acme-factory[bot]"));
-        assert_eq!(fs::read_to_string(&ids).unwrap(), "acme-old[bot] 4242\n");
+        assert_eq!(fs::read_to_string(&ids).unwrap(), "acme-old[bot] 903\n");
         assert_eq!(
             fs::read_to_string(lookup.join("login")).unwrap(),
             "acme-old[bot]\n"
         );
         // The next token sees the rename again and records the id first.
         fs::remove_dir_all(&tmp).unwrap();
-        let got = against(&f, || app.login_now(&lookup));
+        let got = against(&f, || app.login_now(&lookup, "ghs_new"));
         assert_eq!(got.as_deref(), Some("acme-factory[bot]"));
         assert_eq!(
             fs::read_to_string(&ids).unwrap(),
-            "code-host acme-factory[bot] 4242\ncode-host acme-old[bot] 4242\n"
+            "code-host acme-factory[bot] 903\ncode-host acme-old[bot] 903\n"
         );
         assert_eq!(
             fs::read_to_string(lookup.join("login")).unwrap(),
             "acme-factory[bot]\n"
         );
+    }
+
+    /// GitHub's answer for the bot of [`SLUG`]'s app.
+    const BOT: (&str, u16, &str) = (
+        "GET /users/acme-factory%5Bbot%5D",
+        200,
+        r#"{"login":"acme-factory[bot]","id":903,"type":"Bot"}"#,
+    );
+    const BOT_DOWN: (&str, u16, &str) = (BOT.0, 502, "");
+    const OLD_PAIR: &str = "code-host acme-old[bot] 7001\n";
+
+    /// A home whose app's login is kept, and app 5 in its settings.
+    struct Kept {
+        d: TestDir,
+        lookup: PathBuf,
+        app: App,
+    }
+
+    impl Kept {
+        /// `login` kept, for `app` where one is given, and the pairs `ids`.
+        fn new(name: &str, login: &str, app: Option<&str>, ids: &str) -> Kept {
+            let d = dir(name);
+            let lookup = Home::new(d.path()).token_dir(TokenDir::App);
+            fs::create_dir_all(&lookup).unwrap();
+            fs::write(lookup.join("login"), format!("{login}\n")).unwrap();
+            if let Some(app) = app {
+                fs::write(lookup.join("login.app"), format!("{app} {login}\n")).unwrap();
+            }
+            fs::write(d.join(tehas_core::accounts::FILE), ids).unwrap();
+            let app = app_of(&d);
+            Kept { d, lookup, app }
+        }
+
+        /// One new token's look at the login: how often GitHub was asked for
+        /// the user id. Each fake has its own address, so the line of the app
+        /// is given the one it is asked at, and has it off again after.
+        fn look(&self, routes: &[(&str, u16, &str)]) -> usize {
+            self.look_as("acme-factory[bot]", routes)
+        }
+
+        fn look_as(&self, login: &str, routes: &[(&str, u16, &str)]) -> usize {
+            let f = fake(routes);
+            let file = self.lookup.join("login.app");
+            let at = format!(" {}\n", f.url);
+            if let Ok(line) = fs::read_to_string(&file) {
+                fs::write(&file, line.replace('\n', &at)).unwrap();
+            }
+            let got = against(&f, || self.app.login_now(&self.lookup, "ghs_new"));
+            assert_eq!(got.as_deref(), Some(login));
+            if let Ok(line) = fs::read_to_string(&file) {
+                assert!(line.ends_with(&at), "{line}");
+                fs::write(&file, line.replace(&at, "\n")).unwrap();
+            }
+            for (bearer, curls) in f.asked.lock().unwrap().iter() {
+                assert_eq!(bearer, "Bearer ghs_new");
+                assert!(curls.contains(&f.url), "the ask is not seen: {curls}");
+                assert!(!curls.contains("ghs_new"), "{curls}");
+            }
+            let asks = f.asked.lock().unwrap().len();
+            asks
+        }
+
+        fn ids(&self) -> String {
+            fs::read_to_string(self.d.join(tehas_core::accounts::FILE)).unwrap()
+        }
+
+        fn line(&self, name: &str) -> String {
+            fs::read_to_string(self.lookup.join(name)).unwrap_or_default()
+        }
+    }
+
+    /// Another app by hand, and one not known, as in a home of before the
+    /// line: each login gets the id GitHub gives it, never the old one's.
+    #[test]
+    fn a_new_login_of_an_app_not_known_as_the_same_gets_its_own_user_id() {
+        for (name, app) in [("other-app", Some("4")), ("no-app-kept", None)] {
+            let k = Kept::new(name, "acme-old[bot]", app, OLD_PAIR);
+            assert_eq!(k.look(&[SLUG, BOT]), 1, "{name}");
+            assert_eq!(
+                k.ids(),
+                format!("code-host acme-factory[bot] 903\n{OLD_PAIR}"),
+                "{name}"
+            );
+            assert_eq!(k.line("login"), "acme-factory[bot]\n", "{name}");
+            assert_eq!(k.line("login.app"), "5 acme-factory[bot]\n", "{name}");
+        }
+    }
+
+    /// The line answers for its own login alone: a version that does not
+    /// write it changed the login since.
+    #[test]
+    fn an_app_kept_for_another_login_is_not_known() {
+        let k = Kept::new("stale-app", "acme-old[bot]", None, OLD_PAIR);
+        fs::write(k.lookup.join("login.app"), "5 acme-older[bot]\n").unwrap();
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        assert!(k.ids().contains("acme-factory[bot] 903\n"), "{}", k.ids());
+    }
+
+    /// A rename asks once, also where the app is known: the pair of the old
+    /// login may be the id of an account that took the freed name since.
+    #[test]
+    fn a_rename_asks_once_and_carries_no_pair_of_the_old_login() {
+        let stranger = "code-host acme-old[bot] 666\n";
+        let k = Kept::new("same-app", "acme-old[bot]", Some("5"), stranger);
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        let now = format!("code-host acme-factory[bot] 903\n{stranger}");
+        assert_eq!(k.ids(), now);
+        assert_eq!(k.line("login.app"), "5 acme-factory[bot]\n");
+        assert_eq!(k.look(&[SLUG, BOT]), 0);
+        assert_eq!(k.ids(), now);
+    }
+
+    #[test]
+    fn a_user_id_not_read_or_not_written_records_nothing_and_the_next_token_asks_again() {
+        let k = Kept::new("id-down", "acme-old[bot]", Some("4"), OLD_PAIR);
+        let foreign = (BOT.0, 200, r#"{"login":"acme-factory","id":904}"#);
+        let zero = (BOT.0, 200, r#"{"login":"acme-factory[bot]","id":0}"#);
+        for answer in [BOT_DOWN, foreign, zero] {
+            assert_eq!(k.look(&[SLUG, answer]), 1);
+            assert_eq!(k.ids(), OLD_PAIR);
+            assert_eq!(k.line("login"), "acme-old[bot]\n");
+            assert_eq!(k.line("login.app"), "4 acme-old[bot]\n");
+        }
+        // Nor does one that cannot be written: a directory stands where the
+        // new file is written first.
+        let ids = k.d.join(tehas_core::accounts::FILE);
+        let tmp = ids.with_extension(format!("tmp{}", std::process::id()));
+        fs::create_dir_all(&tmp).unwrap();
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        assert_eq!(k.ids(), OLD_PAIR);
+        assert_eq!(k.line("login"), "acme-old[bot]\n");
+        fs::remove_dir_all(&tmp).unwrap();
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        assert!(k.ids().contains("acme-factory[bot] 903\n"), "{}", k.ids());
+        assert_eq!(k.line("login"), "acme-factory[bot]\n");
+    }
+
+    /// Two apps swapped back find the pair of before. A pair with another id
+    /// is a person's to replace: the login is kept, so the settings name it
+    /// and the command the line gives records the new id.
+    #[test]
+    fn a_recorded_id_of_the_new_login_stays_until_a_person_accepts_the_new_one() {
+        for (name, id) in [("swapped-back", 903), ("wrong-pair", 7001)] {
+            let had = format!("code-host acme-factory[bot] {id}\n{OLD_PAIR}");
+            let k = Kept::new(name, "acme-old[bot]", Some("4"), &had);
+            assert_eq!(k.look(&[SLUG, BOT]), 1, "{name}");
+            assert_eq!(k.ids(), had, "{name}");
+            let login = k.line("login").trim_end().to_string();
+            assert_eq!(login, "acme-factory[bot]", "{name}");
+            let pairs = tehas_core::accounts::load(k.d.path()).unwrap().ids;
+            let named = [login];
+            let (now, _) =
+                crate::ids::record(&named, &pairs, &named, &mut |_| crate::ids::Asked::Id(903))
+                    .unwrap();
+            assert_eq!(now["acme-factory[bot]"], 903, "{name}");
+        }
+    }
+
+    /// The app renamed once more, and GitHub's answer for its bot.
+    const THIRD: (&str, u16, &str) = ("GET /app", 200, r#"{"slug":"acme-third"}"#);
+    const THIRD_BOT: (&str, u16, &str) = (
+        "GET /users/acme-third%5Bbot%5D",
+        200,
+        r#"{"login":"acme-third[bot]","id":903,"type":"Bot"}"#,
+    );
+
+    /// An id on record that GitHub does not give is asked and said again at
+    /// each token, and never carried on by a rename: after a swap to a login
+    /// with a wrong pair, and for the wrong pair of a login that stands in a
+    /// home of before the line. Once accepted, the app is known.
+    #[test]
+    fn an_id_nobody_accepted_is_asked_again_and_not_carried_by_a_rename() {
+        let had = format!("code-host acme-factory[bot] 7001\n{OLD_PAIR}");
+        for (name, login, app) in [
+            ("swap-rename", "acme-old[bot]", Some("4")),
+            ("standing-wrong", "acme-factory[bot]", None),
+            ("standing-other", "acme-factory[bot]", Some("4")),
+        ] {
+            let k = Kept::new(name, login, app, &had);
+            for _ in 0..2 {
+                assert_eq!(k.look(&[SLUG, BOT]), 1, "{name}");
+                assert_eq!(k.ids(), had, "{name}");
+                assert_eq!(k.line("login"), "acme-factory[bot]\n", "{name}");
+                assert_eq!(k.line("login.app"), "", "{name}");
+            }
+            assert_eq!(
+                k.look_as("acme-third[bot]", &[THIRD, THIRD_BOT]),
+                1,
+                "{name}"
+            );
+            assert!(
+                k.ids().contains("acme-third[bot] 903\n"),
+                "{name}: {}",
+                k.ids()
+            );
+            assert_eq!(k.line("login.app"), "5 acme-third[bot]\n", "{name}");
+
+            let k = Kept::new(&format!("{name}-yes"), login, app, &had);
+            k.look(&[SLUG, BOT]);
+            let ids = k.d.join(tehas_core::accounts::FILE);
+            fs::write(&ids, "code-host acme-factory[bot] 903\n").unwrap();
+            assert_eq!(k.look(&[SLUG, BOT]), 1, "{name}");
+            assert_eq!(k.line("login.app"), "5 acme-factory[bot]\n", "{name}");
+            assert_eq!(k.look(&[SLUG, BOT]), 0, "{name}");
+        }
+    }
+
+    /// A file of before keeps the bot under its bare name. With another id
+    /// there, whose it is stays a person's to say: nothing is written, at a
+    /// login that stands and at a new one, so the readers still stop and the
+    /// record still names both ids. A bare pair that holds the bot's own id is
+    /// the bot's.
+    #[test]
+    fn a_bare_pair_with_another_id_is_left_for_a_person() {
+        let had = "code-host acme-factory 7001\n";
+        for (name, login) in [
+            ("bare-stands", "acme-factory[bot]"),
+            ("bare-new", "acme-old[bot]"),
+        ] {
+            let k = Kept::new(name, login, None, had);
+            for _ in 0..2 {
+                assert_eq!(k.look(&[SLUG, BOT]), 1, "{name}");
+                assert_eq!(k.ids(), had, "{name}");
+                assert_eq!(k.line("login"), "acme-factory[bot]\n", "{name}");
+                assert_eq!(k.line("login.app"), "", "{name}");
+            }
+            assert!(tehas_core::accounts::settled(k.d.path()).is_err(), "{name}");
+            let pairs = tehas_core::accounts::load(k.d.path()).unwrap().ids;
+            let named = ["acme-factory[bot]".to_string()];
+            let said = crate::ids::record(&named, &pairs, &[], &mut |_| crate::ids::Asked::Id(903))
+                .unwrap_err()
+                .join("\n");
+            assert!(said.contains("903") && said.contains("7001"), "{said}");
+        }
+        let k = Kept::new(
+            "bare-same",
+            "acme-factory[bot]",
+            None,
+            "code-host acme-factory 903\n",
+        );
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        assert!(k.ids().contains("acme-factory[bot] 903\n"), "{}", k.ids());
+        assert_eq!(k.line("login.app"), "5 acme-factory[bot]\n");
+    }
+
+    /// The bare pair is an account's of that name, and no bot's, where the
+    /// settings list the name and GitHub gives the account that very id.
+    #[test]
+    fn a_bare_pair_of_a_listed_account_does_not_hold_the_bot_back() {
+        const ORG: &str = "GET /users/acme-factory";
+        let had = "code-host acme-factory 7001\n";
+        for (name, listed, org, written) in [
+            ("listed", "alice Acme-Factory", 7001, true),
+            ("listed-other", "alice acme-factory", 7002, false),
+            ("not-listed", "alice", 7001, false),
+        ] {
+            let k = Kept::new(name, "acme-factory[bot]", None, had);
+            let org = format!(r#"{{"login":"acme-factory","id":{org}}}"#);
+            let f = fake(&[SLUG, BOT, (ORG, 200, &org)]);
+            against(&f, || {
+                env::set_var("TEHAS_ALLOWED_LABELERS", listed);
+                k.app.login_now(&k.lookup, "ghs_new");
+                env::remove_var("TEHAS_ALLOWED_LABELERS");
+            });
+            let now = k.ids();
+            assert!(now.contains(had), "{name}: {now}");
+            assert_eq!(now.contains("[bot] 903\n"), written, "{name}: {now}");
+            assert_eq!(k.line("login.app").is_empty(), !written, "{name}");
+        }
+    }
+
+    /// The first token after an update looks at the id of the login that
+    /// stands and keeps its app; no later one asks. An id not read keeps no
+    /// app, so the next token asks. Another app that took the same login is
+    /// another account.
+    #[test]
+    fn a_standing_login_is_kept_for_its_app_once_its_id_is_seen() {
+        let had = "code-host acme-factory[bot] 903\n";
+        for (name, app) in [("first-run", None), ("same-login", Some("4"))] {
+            let k = Kept::new(name, "acme-factory[bot]", app, had);
+            let line = k.line("login.app");
+            assert_eq!(k.look(&[SLUG, BOT_DOWN]), 1, "{name}");
+            assert_eq!(k.line("login.app"), line, "{name}");
+            for asked in [1, 0] {
+                assert_eq!(k.look(&[SLUG, BOT]), asked, "{name}");
+                assert_eq!(k.line("login.app"), "5 acme-factory[bot]\n", "{name}");
+                assert_eq!(k.ids(), had, "{name}");
+            }
+        }
+    }
+
+    /// A rename to a login that has another id on record does not take it.
+    #[test]
+    fn a_rename_onto_a_recorded_login_keeps_its_id_for_a_person() {
+        let other = format!("code-host acme-factory[bot] 7002\n{OLD_PAIR}");
+        let k = Kept::new("rename-onto", "acme-old[bot]", Some("5"), &other);
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        assert_eq!(k.ids(), other);
+        assert_eq!(k.line("login.app"), "");
+    }
+
+    /// The same number at another code host is another app.
+    #[test]
+    fn an_app_kept_at_another_address_is_not_known() {
+        let k = Kept::new("other-host", "acme-old[bot]", None, OLD_PAIR);
+        let line = "5 acme-old[bot] http://127.0.0.1:1\n";
+        fs::write(k.lookup.join("login.app"), line).unwrap();
+        let f = fake(&[SLUG, BOT]);
+        against(&f, || k.app.login_now(&k.lookup, "ghs_new"));
+        assert!(k.ids().contains("acme-factory[bot] 903\n"), "{}", k.ids());
     }
 
     #[test]
@@ -5833,7 +6299,7 @@ mod tests {
         fs::write(d.join("login"), "acme-factory[bot]\n").unwrap();
         let before = fs::metadata(d.join("login")).unwrap().ino();
         let f = fake(&[SLUG]);
-        let got = against(&f, || app.login_now(d.path()));
+        let got = against(&f, || app.login_now(d.path(), "ghs_new"));
         assert_eq!(got.as_deref(), Some("acme-factory[bot]"));
         assert_eq!(f.count("GET /app"), 1);
         assert_eq!(fs::metadata(d.join("login")).unwrap().ino(), before);
@@ -5845,7 +6311,7 @@ mod tests {
         let app = app_of(&d);
         fs::write(d.join("login"), "acme-old[bot]\n").unwrap();
         let f = fake(&[("GET /app", 502, "")]);
-        let got = against(&f, || app.login_now(d.path()));
+        let got = against(&f, || app.login_now(d.path(), "ghs_new"));
         assert_eq!(got.as_deref(), Some("acme-old[bot]"));
         assert_eq!(
             fs::read_to_string(d.join("login")).unwrap(),

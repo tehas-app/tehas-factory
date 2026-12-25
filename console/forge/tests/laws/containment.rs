@@ -77,6 +77,7 @@ const STD: &[&str] = &[
     "std::process::ExitCode",
     "std::sync::mpsc",
     "std::thread::Builder",
+    "std::thread::sleep",
     "std::time::Duration",
     "std::time::Instant",
 ];
@@ -244,6 +245,20 @@ fn the_program_connects_and_opens_a_file_in_one_place_each() {
     }
 }
 
+/// The program waits in one place alone, the pause before a read is asked
+/// again.
+#[test]
+fn the_program_sleeps_in_one_place() {
+    let mut places = Vec::new();
+    for (path, text) in source() {
+        let words = tokens(&text).into_iter().filter(|word| word == "sleep");
+        places.extend(words.map(|_| path.clone()));
+    }
+    // What it is taken by, and the one call.
+    assert_eq!(places.len(), 2, "{places:?}");
+    assert!(places.iter().all(|path| path.ends_with("src/client.rs")));
+}
+
 /// Each path into another crate of the workspace: up to its end, or to the
 /// end of its braces.
 fn reaches(text: &str, krate: &str) -> Vec<String> {
@@ -336,4 +351,39 @@ fn the_program_has_the_dependencies_named_here_and_no_other() {
         ]
     );
     assert!(deps.contains(r#"path = "../adapter-api", default-features = false"#));
+}
+
+/// The word of `.pi/work.json` by which a repository lets a cycle merge its
+/// own pull request stands in no source of the console: the runner in the
+/// container reads it, and tehas neither asks it nor decides by it. A
+/// repository without it is served as any other.
+#[test]
+fn no_source_of_the_console_names_the_repositorys_word_for_a_merge() {
+    let console = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut dirs = vec![console.join("src")];
+    for member in fs::read_dir(&console).unwrap() {
+        dirs.push(member.unwrap().path().join("src"));
+    }
+    dirs.retain(|dir| dir.is_dir());
+    assert!(dirs.len() > 10, "{dirs:?}");
+    let (mut read, mut named) = (0, Vec::new());
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                // The laws of a source may name it.
+                if path.file_name().unwrap() != "tests" {
+                    dirs.push(path);
+                }
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                read += 1;
+                let text = fs::read_to_string(&path).unwrap().to_lowercase();
+                if text.contains("automerge") || text.contains("auto_merge") {
+                    named.push(path);
+                }
+            }
+        }
+    }
+    assert!(read > 100, "{read} files");
+    assert!(named.is_empty(), "{named:?}");
 }

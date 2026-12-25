@@ -159,8 +159,9 @@ pub const FORGE_RELEASE: &str = "/opt/tehas/forge/version.txt";
 
 /// The switch `gh` leads to in an image that has both the kit's `gh` and
 /// tehas-forge (host/sandbox/forge-switch): `TEHAS_GH=forge` runs tehas-forge,
-/// any other word or none the kit's. No container is given the variable.
-pub const GH_SWITCH: &str = "/opt/tehas/forge/switch";
+/// any other word or none the kit's ([`gh_options`]). An alpha of 2.3 had one
+/// at another path that passed no line on to the kit's `gh`: it is none.
+pub const GH_SWITCH: &str = "/opt/tehas/forge/cli-switch";
 
 /// Where a container has the two files of its origin's credential, the
 /// secret and the name git sends with it, kept fresh by the host and read
@@ -593,6 +594,25 @@ fn env_options_of(
     Ok(pair("-e", vars))
 }
 
+/// Which program a container's `gh` is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gh {
+    /// The one of the plugin's kit.
+    Kit,
+    /// tehas-forge.
+    Forge,
+}
+
+/// The variable of [`GH_SWITCH`] for a container of `kind`, beside its
+/// [`env_options`]: a cycle's and a planning turn's where `gh` is tehas-forge.
+/// A dev session keeps the kit's.
+pub fn gh_options(kind: Kind, gh: Gh) -> Vec<String> {
+    match (kind, gh) {
+        (Kind::Cycle | Kind::Turn, Gh::Forge) => pair("-e", vec!["TEHAS_GH=forge".to_string()]),
+        (Kind::Session, _) | (_, Gh::Kit) => Vec::new(),
+    }
+}
+
 /// Where a push to a URL of github.com goes on a read-only instance: nowhere a
 /// push can land, so it fails before it leaves the container.
 const NO_PUSH: &str = "file:///nonexistent/tehas-read-only/";
@@ -779,16 +799,22 @@ pub fn helper_present(image: &str) -> Vec<String> {
 
 /// The same words for the program at `path` in the image.
 fn program_present(image: &str, path: &str) -> Vec<String> {
+    asks_image(image, "test", ["-x", path])
+}
+
+/// The words that run `program` alone in the image, with no mount and no
+/// variable.
+fn asks_image(image: &str, program: &str, args: [&str; 2]) -> Vec<String> {
     let mut w = words(&[
         "docker",
         "run",
         NEVER_PULL,
         "--rm",
         "--entrypoint",
-        "test",
+        program,
         image,
     ]);
-    w.extend(words(&["-x", path]));
+    w.extend(words(&args));
     w
 }
 
@@ -807,19 +833,59 @@ pub fn image_holds_helper(image: &str) -> Result<bool, String> {
     image_holds(image, CREDENTIAL_HELPER, "credential helper")
 }
 
-/// Whether the image has [`GH_SWITCH`], asked and answered as
-/// [`image_holds_helper`] is: an image of an older release, one built with no
-/// tehas-forge and one with no kit's `gh` say no.
-pub fn image_holds_switch(image: &str) -> Result<bool, String> {
-    image_holds(image, GH_SWITCH, "gh switch")
+/// What `gh` is in an image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageGh {
+    /// [`GH_SWITCH`].
+    Switch,
+    /// The image has no switch: one of an older release, one built with no
+    /// tehas-forge or with no kit's `gh`.
+    None,
+    /// A `gh` that stands before the switch on the path, as an instance's own
+    /// layer may bring one: it runs whatever the container is given.
+    Own,
+}
+
+/// The words that ask an image what its `gh` is, as a container of a cycle
+/// finds it: 0 the switch, 3 no switch, 4 another program.
+fn gh_present(image: &str) -> Vec<String> {
+    let ask = format!(
+        "[ -x {GH_SWITCH} ] || exit 3; [ \"$(readlink -f \"$(command -v gh)\")\" = {GH_SWITCH} ] || exit 4"
+    );
+    asks_image(image, "sh", ["-c", &ask])
+}
+
+/// What `gh` is in the image, asked as [`image_holds_helper`] asks. Err is a
+/// host that cannot ask.
+pub fn image_gh(image: &str) -> Result<ImageGh, String> {
+    let what = "gh command";
+    match image_asked(gh_present(image), what)? {
+        0 => Ok(ImageGh::Switch),
+        3 => Ok(ImageGh::None),
+        4 => Ok(ImageGh::Own),
+        rc => Err(oddly(what, rc)),
+    }
 }
 
 fn image_holds(image: &str, path: &str, what: &str) -> Result<bool, String> {
+    match image_asked(program_present(image, path), what)? {
+        0 => Ok(true),
+        1 => Ok(false),
+        rc => Err(oddly(what, rc)),
+    }
+}
+
+fn oddly(what: &str, rc: i32) -> String {
+    format!("the image answered the question of its {what} oddly (exit {rc})")
+}
+
+/// The status of a question an image answers for itself, `words` whole.
+fn image_asked(words: Vec<String>, what: &str) -> Result<i32, String> {
     let mut cmd = Command::new("timeout");
     cmd.arg("-k");
     cmd.arg("10");
     cmd.arg("30");
-    for w in program_present(image, path) {
+    for w in words {
         cmd.arg(w);
     }
     cmd.stdin(Stdio::null());
@@ -837,13 +903,7 @@ fn image_holds(image: &str, path: &str, what: &str) -> Result<bool, String> {
             line
         });
     }
-    match rc {
-        0 => Ok(true),
-        1 => Ok(false),
-        _ => Err(format!(
-            "the image answered the question of its {what} oddly (exit {rc})"
-        )),
-    }
+    Ok(rc)
 }
 
 /// The shape `TEHAS_CAPS_WAIT` accepts, in the words a refusal names.
@@ -1529,7 +1589,7 @@ mod tests {
         let fake = d.join("docker");
         crate::testing::write_exe(
             &fake,
-            "#!/bin/sh\ncase \"$*\" in\n *\"-x /usr/local/bin/tehas-git-credential\" | *\"-x /opt/tehas/forge/switch\")\n   case \"$TEHAS_FAKE_IMAGE\" in\n     old) exit 1 ;;\n     daemon) printf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;\n     odd) exit 9 ;;\n     *) exit 0 ;;\n   esac ;;\nesac\nexit 0\n",
+            "#!/bin/sh\ncase \"$*\" in\n *\"-x /usr/local/bin/tehas-git-credential\")\n   case \"$TEHAS_FAKE_IMAGE\" in\n     old) exit 1 ;;\n     daemon) printf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;\n     odd) exit 9 ;;\n     *) exit 0 ;;\n   esac ;;\nesac\nexit 0\n",
         )
         .unwrap();
         let old = std::env::var_os("PATH");
@@ -1548,7 +1608,6 @@ mod tests {
                 want,
                 "the image {answer} answers for itself"
             );
-            assert_eq!(image_holds_switch("tehas/sandbox:t1"), want, "{answer}");
         }
         for answer in ["daemon", "odd"] {
             std::env::set_var("TEHAS_FAKE_IMAGE", answer);
@@ -1556,7 +1615,6 @@ mod tests {
                 image_holds_helper("tehas/sandbox:t1").is_err(),
                 "the host's words of {answer} are no answer of the image"
             );
-            assert!(image_holds_switch("tehas/sandbox:t1").is_err(), "{answer}");
         }
         std::env::remove_var("TEHAS_FAKE_IMAGE");
         match old {
@@ -2014,6 +2072,67 @@ mod tests {
             env_word(&env, "GIT_CONFIG_VALUE_1"),
             Some(&format!("{CREDENTIAL_HELPER} {}", adapter_origin().unwrap())[..])
         );
+    }
+
+    /// `gh` is tehas-forge in a cycle's and a planning turn's container where
+    /// the start chose it, by the one variable, and in no session's. No list of
+    /// [`env_options`] names the variable.
+    #[test]
+    fn a_cycle_and_a_turn_alone_are_given_tehas_forge_as_gh() {
+        let one = words("-e TEHAS_GH=forge");
+        for (kind, want) in [
+            (Kind::Cycle, one.clone()),
+            (Kind::Turn, one),
+            (Kind::Session, vec![]),
+        ] {
+            assert_eq!(gh_options(kind, Gh::Forge), want, "{kind:?}");
+            assert_eq!(gh_options(kind, Gh::Kit), [""; 0], "{kind:?}");
+            for read_only in [false, true] {
+                let env = env_in(kind, read_only);
+                assert!(!env.iter().any(|w| w.starts_with("TEHAS_GH")), "{kind:?}");
+            }
+        }
+    }
+
+    /// The question of an image's `gh`, answered by the very words in a shell of
+    /// this machine: the switch where `gh` leads to it, none where it is not
+    /// there, and another program that stands before it.
+    #[test]
+    fn an_image_says_what_its_gh_is() {
+        use std::os::unix::fs::symlink;
+        let d = crate::testdir::TestDir::new("image-gh");
+        let (switch, own, gh) = (d.join("switch"), d.join("front/gh"), d.join("bin/gh"));
+        let dir = |of: &std::path::Path| of.parent().unwrap().to_path_buf();
+        let words = gh_present("tehas/sandbox:t1");
+        assert_eq!(
+            words[2..8],
+            words_of("--pull=never --rm --entrypoint sh tehas/sandbox:t1 -c")
+        );
+        let script = words[8].replace(GH_SWITCH, &switch.display().to_string());
+        let asked = || {
+            let (own, gh) = (dir(&own), dir(&gh));
+            let path = format!("{}:{}:/usr/bin:/bin", own.display(), gh.display());
+            let mut sh = Command::new("/bin/sh");
+            sh.args(["-c", &script]).env("PATH", path);
+            sh.status().unwrap().code().unwrap()
+        };
+        fs::create_dir_all(dir(&own)).unwrap();
+        fs::create_dir_all(dir(&gh)).unwrap();
+        assert_eq!(asked(), 3);
+        crate::testing::write_exe(&switch, "#!/bin/sh\n").unwrap();
+        symlink(&switch, &gh).unwrap();
+        assert_eq!(asked(), 0);
+        crate::testing::write_exe(&own, "#!/bin/sh\n").unwrap();
+        assert_eq!(asked(), 4);
+        // A layer that replaced the link itself.
+        fs::remove_file(&own).unwrap();
+        fs::remove_file(&gh).unwrap();
+        crate::testing::write_exe(&gh, "#!/bin/sh\n").unwrap();
+        assert_eq!(asked(), 4);
+    }
+
+    fn words_of(text: &str) -> Vec<String> {
+        text.split(' ').map(String::from).collect()
     }
 
     /// The origin is the one the release's vetted entry names, read the light

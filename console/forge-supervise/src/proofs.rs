@@ -7,10 +7,10 @@ use tehas_adapter_api::frame::{Kind, MAX_FRAME};
 use tehas_adapter_api::lend::{serves_person, PERSON_METHODS};
 use tehas_adapter_api::may;
 use tehas_adapter_api::sockets::Port;
-use tehas_ports::PersonKey;
+use tehas_ports::{Actor, PersonKey, Scope};
 
 use crate::allow::{reads_of, ROWS};
-use crate::lend::{choose, decide, Source, Who};
+use crate::lend::{choose, decide, Source, Who, MERGE};
 use crate::wire::{admits_len, exact, passes, FORGE_MAX, MEMBERS, OWN_MAX};
 
 /// Every port word names.
@@ -92,12 +92,11 @@ pub(crate) const KINDS: [Kind; 6] = [
     Kind::End,
 ];
 
-/// The session `i` names, of the four.
+/// The session `i` names, of the three.
 pub(crate) fn who(i: u8) -> Who {
-    match i % 4 {
+    match i % 3 {
         0 => Who::Cycle,
-        1 => Who::CycleMerge,
-        2 => Who::Turn,
+        1 => Who::Turn,
         _ => Who::Person(PersonKey::new("person")),
     }
 }
@@ -130,7 +129,7 @@ pub(crate) fn k2(n: u8, a: u8, b: u8, c: u8, d: u8) {
 }
 
 /// K3: only a row of the list is admitted, its own port's or, on a write
-/// port, its read port's; and a row under the grant for the merge grant
+/// port, its read port's; and a row under the grant for a cycle's one merge
 /// and a person's own token alone.
 pub(crate) fn k3(w: u8, p: u8, m: u8) {
     let (who, port, method) = (who(w), port(p), word(m));
@@ -141,17 +140,34 @@ pub(crate) fn k3(w: u8, p: u8, m: u8) {
         let Some(row) = row else {
             panic!("an unlisted call was admitted");
         };
-        assert!(!row.grant || matches!(who, Who::CycleMerge | Who::Person(_)));
+        let merges = is_cycles_merge(&who, port, method);
+        assert!(!row.grant || merges || matches!(who, Who::Person(_)));
+    }
+}
+
+/// Whether the call is the one a cycle asks under the merge grant.
+fn is_cycles_merge(who: &Who, port: Port, method: &str) -> bool {
+    *who == Who::Cycle && port == Port::CodeHostWrites && method == MERGE
+}
+
+/// The actor of an admitted call: the merge grant for a cycle's one merge,
+/// and the session's own for every other.
+fn actor(who: &Who, port: Port, method: &str) -> Actor {
+    if is_cycles_merge(who, port, method) {
+        Actor::Ours(Scope::CycleMerge)
+    } else {
+        who.actor()
     }
 }
 
 /// K4: an admitted call is one the host's scope rule allows its actor,
-/// the session's own; and a person's is one of a person's methods, or
+/// the merge grant for a cycle's one merge and the session's own for every
+/// other; and a person's is one of a person's methods, or
 /// a row that sends nothing, asked on its own port.
 pub(crate) fn k4(w: u8, p: u8, m: u8) {
     let (who, port, method) = (who(w), port(p), word(m));
     if let Ok(lent) = decide(&who, port, method) {
-        assert_eq!(lent.by, who.actor());
+        assert_eq!(lent.by, actor(&who, port, method));
         assert!(may(&lent.by, port, method));
         if matches!(who, Who::Person(_)) {
             let unsent = ROWS
@@ -178,9 +194,10 @@ pub(crate) fn k5(w: u8, p: u8, m: u8) {
         assert_eq!(lent.from, None);
         return;
     }
-    assert_eq!(lent, choose(&who, port));
+    assert_eq!(lent.from, choose(&who, port).from);
+    assert_eq!(lent.by, actor(&who, port, method));
     let want = match who {
-        Who::Cycle | Who::CycleMerge => {
+        Who::Cycle => {
             if matches!(port, Port::BlueprintWrites | Port::TicketWrites) {
                 Source::App
             } else {
@@ -247,25 +264,25 @@ mod harnesses {
 
     // K3, K4 and K5, split. The original harness of each handed `k3`,
     // `k4` or `k5` three `kani::any()` u8 that `who`, `port` and `word`
-    // take modulo 4, 12 and 44: their domain is every (session, port,
-    // word) of `who(0..4)` x `PORTS` x `WORDS`, 2112 calls, and no Kani
+    // take modulo 3, 12 and 44: their domain is every (session, port,
+    // word) of `who(0..3)` x `PORTS` x `WORDS`, 1584 calls, and no Kani
     // run of it ended (K3: 42 minutes at 43 GB; K4 and K5: over 35 minutes
-    // at 20 to 40 GB). Here each of the 48 pairs (session, port) has a
+    // at 20 to 40 GB). Here each of the 36 pairs (session, port) has a
     // harness of its own for K3, one for K4 and one for K5,
     // with the session and the port concrete and the word symbolic,
     // `any_word()`: any index below `WORDS.len()`, which `word` maps onto
-    // itself, so the harness asks every word of the list. The 48 pairs
-    // are all of `0..4` x `0..PORTS.len()`, each once, and `SPLIT` below
-    // fails to build if one is missing or named twice; so the 48 harnesses
-    // of a property ask exactly the 2112 calls the original did, no fewer
+    // itself, so the harness asks every word of the list. The 36 pairs
+    // are all of `0..3` x `0..PORTS.len()`, each once, and `SPLIT` below
+    // fails to build if one is missing or named twice; so the 36 harnesses
+    // of a property ask exactly the 1584 calls the original did, no fewer
     // and none outside them, and assert all it asserted. A u8 of the
-    // original at or above 4, 12 or 44 asks the same call as its residue,
+    // original at or above 3, 12 or 44 asks the same call as its residue,
     // since `who`, `port` and `word` read nothing but the residue; and
     // `any_word()` assumes only that the index is below `WORDS.len()`,
     // which leaves out no word. For K3 that is: on every session, port and
     // word, an admitted call has its row, its own port's or its read
-    // port's, and a row under the grant is admitted to the merge grant
-    // and a person's session alone; both assertions as they were.
+    // port's, and a row under the grant is admitted to a cycle's one merge
+    // and a person's session alone.
     //
     // A person's session asks `serves_person`, whose `method.replace`
     // allocates a `String`: with a symbolic word Kani does not get through
@@ -274,7 +291,7 @@ mod harnesses {
     // the unit test `the_model_of_serves_person_is_serves_person` holds
     // the two equal on every port word and word of the proofs, and the
     // model's doc comment says why they are equal on every input. A
-    // harness of the cycle's, the merge grant's or the turn's session
+    // harness of the cycle's or the turn's session
     // never reaches it (`decide` and `k4` ask it of a person's alone).
     // K3 asks it only through `decide`, and asserts nothing of it, so
     // the same equality carries K3 over to `serves_person`.
@@ -338,50 +355,38 @@ mod harnesses {
         k3_cycle_runs k4_cycle_runs k5_cycle_runs = 0, 9;
         k3_cycle_mint k4_cycle_mint k5_cycle_mint = 0, 10;
         k3_cycle_credential k4_cycle_credential k5_cycle_credential = 0, 11;
-        k3_grant_site k4_grant_site k5_grant_site = 1, 0;
-        k3_grant_tickets k4_grant_tickets k5_grant_tickets = 1, 1;
-        k3_grant_ticket_writes k4_grant_ticket_writes k5_grant_ticket_writes = 1, 2;
-        k3_grant_blueprints k4_grant_blueprints k5_grant_blueprints = 1, 3;
-        k3_grant_blueprint_writes k4_grant_blueprint_writes k5_grant_blueprint_writes = 1, 4;
-        k3_grant_code_host k4_grant_code_host k5_grant_code_host = 1, 5;
-        k3_grant_code_host_writes k4_grant_code_host_writes k5_grant_code_host_writes = 1, 6;
-        k3_grant_identity k4_grant_identity k5_grant_identity = 1, 7;
-        k3_grant_board k4_grant_board k5_grant_board = 1, 8;
-        k3_grant_runs k4_grant_runs k5_grant_runs = 1, 9;
-        k3_grant_mint k4_grant_mint k5_grant_mint = 1, 10;
-        k3_grant_credential k4_grant_credential k5_grant_credential = 1, 11;
-        k3_turn_site k4_turn_site k5_turn_site = 2, 0;
-        k3_turn_tickets k4_turn_tickets k5_turn_tickets = 2, 1;
-        k3_turn_ticket_writes k4_turn_ticket_writes k5_turn_ticket_writes = 2, 2;
-        k3_turn_blueprints k4_turn_blueprints k5_turn_blueprints = 2, 3;
-        k3_turn_blueprint_writes k4_turn_blueprint_writes k5_turn_blueprint_writes = 2, 4;
-        k3_turn_code_host k4_turn_code_host k5_turn_code_host = 2, 5;
-        k3_turn_code_host_writes k4_turn_code_host_writes k5_turn_code_host_writes = 2, 6;
-        k3_turn_identity k4_turn_identity k5_turn_identity = 2, 7;
-        k3_turn_board k4_turn_board k5_turn_board = 2, 8;
-        k3_turn_runs k4_turn_runs k5_turn_runs = 2, 9;
-        k3_turn_mint k4_turn_mint k5_turn_mint = 2, 10;
-        k3_turn_credential k4_turn_credential k5_turn_credential = 2, 11;
-        k3_person_site k4_person_site k5_person_site = 3, 0;
-        k3_person_tickets k4_person_tickets k5_person_tickets = 3, 1;
-        k3_person_ticket_writes k4_person_ticket_writes k5_person_ticket_writes = 3, 2;
-        k3_person_blueprints k4_person_blueprints k5_person_blueprints = 3, 3;
-        k3_person_blueprint_writes k4_person_blueprint_writes k5_person_blueprint_writes = 3, 4;
-        k3_person_code_host k4_person_code_host k5_person_code_host = 3, 5;
-        k3_person_code_host_writes k4_person_code_host_writes k5_person_code_host_writes = 3, 6;
-        k3_person_identity k4_person_identity k5_person_identity = 3, 7;
-        k3_person_board k4_person_board k5_person_board = 3, 8;
-        k3_person_runs k4_person_runs k5_person_runs = 3, 9;
-        k3_person_mint k4_person_mint k5_person_mint = 3, 10;
-        k3_person_credential k4_person_credential k5_person_credential = 3, 11;
+        k3_turn_site k4_turn_site k5_turn_site = 1, 0;
+        k3_turn_tickets k4_turn_tickets k5_turn_tickets = 1, 1;
+        k3_turn_ticket_writes k4_turn_ticket_writes k5_turn_ticket_writes = 1, 2;
+        k3_turn_blueprints k4_turn_blueprints k5_turn_blueprints = 1, 3;
+        k3_turn_blueprint_writes k4_turn_blueprint_writes k5_turn_blueprint_writes = 1, 4;
+        k3_turn_code_host k4_turn_code_host k5_turn_code_host = 1, 5;
+        k3_turn_code_host_writes k4_turn_code_host_writes k5_turn_code_host_writes = 1, 6;
+        k3_turn_identity k4_turn_identity k5_turn_identity = 1, 7;
+        k3_turn_board k4_turn_board k5_turn_board = 1, 8;
+        k3_turn_runs k4_turn_runs k5_turn_runs = 1, 9;
+        k3_turn_mint k4_turn_mint k5_turn_mint = 1, 10;
+        k3_turn_credential k4_turn_credential k5_turn_credential = 1, 11;
+        k3_person_site k4_person_site k5_person_site = 2, 0;
+        k3_person_tickets k4_person_tickets k5_person_tickets = 2, 1;
+        k3_person_ticket_writes k4_person_ticket_writes k5_person_ticket_writes = 2, 2;
+        k3_person_blueprints k4_person_blueprints k5_person_blueprints = 2, 3;
+        k3_person_blueprint_writes k4_person_blueprint_writes k5_person_blueprint_writes = 2, 4;
+        k3_person_code_host k4_person_code_host k5_person_code_host = 2, 5;
+        k3_person_code_host_writes k4_person_code_host_writes k5_person_code_host_writes = 2, 6;
+        k3_person_identity k4_person_identity k5_person_identity = 2, 7;
+        k3_person_board k4_person_board k5_person_board = 2, 8;
+        k3_person_runs k4_person_runs k5_person_runs = 2, 9;
+        k3_person_mint k4_person_mint k5_person_mint = 2, 10;
+        k3_person_credential k4_person_credential k5_person_credential = 2, 11;
     }
 
-    // `SPLIT` names every pair of the domain, 4 sessions by every port,
+    // `SPLIT` names every pair of the domain, 3 sessions by every port,
     // each once, and nothing else.
     const _: () = {
-        assert!(SPLIT.len() == 4 * super::PORTS.len());
+        assert!(SPLIT.len() == 3 * super::PORTS.len());
         let mut w = 0;
-        while w < 4 {
+        while w < 3 {
             let mut p = 0;
             while p < super::PORTS.len() {
                 let mut seen = 0;
@@ -438,7 +443,7 @@ mod tests {
 
     /// Every session, port and word.
     fn every(check: fn(u8, u8, u8)) {
-        for w in 0..4 {
+        for w in 0..3 {
             for p in 0..PORTS.len() as u8 {
                 for m in 0..WORDS.len() as u8 {
                     check(w, p, m);

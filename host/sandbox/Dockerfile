@@ -299,9 +299,9 @@ LABEL tehas.kit=$KIT_SHA256
 # the program the host installed and the release it is of (version.txt) as a
 # build context, an empty one when the host has none. It is static, so it runs
 # on whatever libc the image or an instance's layer has. It answers in place of
-# the kit's command line only in a container that asks for it, and none does:
+# the kit's command line in a container that asks for it (TEHAS_GH=forge):
 # forge-install says how, and asks both as the cycle's own user.
-COPY forge-switch /opt/tehas/forge/switch
+COPY forge-switch /opt/tehas/forge/cli-switch
 COPY --from=forge . /opt/tehas/forge/
 RUN --mount=type=bind,source=forge-install,target=/tmp/forge-install sh /tmp/forge-install place
 USER vscode
@@ -336,7 +336,7 @@ RUN for tool in bash cargo curl fd file find git jq node npm pi python3 rg shell
  && if [ -d /opt/tehas/kit/bin ]; then \
       for tool in $(ls /opt/tehas/kit/bin); do \
         at=$(readlink -f "$(command -v "$tool")"); \
-        [ "$at" = "/opt/tehas/kit/bin/$tool" ] || [ "$at" = /opt/tehas/forge/switch ] || { echo "sandbox: $tool of the kit does not answer in this image" >&2; exit 1; }; \
+        [ "$at" = "/opt/tehas/kit/bin/$tool" ] || [ "$at" = /opt/tehas/forge/cli-switch ] || { echo "sandbox: $tool of the kit does not answer in this image" >&2; exit 1; }; \
         echo "sandbox: $tool is the kit's"; \
       done; \
     else echo "sandbox: this image has no kit, so it has no command line of the forge"; fi \

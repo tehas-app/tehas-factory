@@ -94,4 +94,4 @@
 [gh]
 "console/ops/src/github.rs" = { count = 2, why = "curl mints the App's token at GitHub's API and openssl signs the JWT it is minted with, the App's direct road: tehas-app/tehas-factory#5658" }
 "host/sandbox/forge-install" = { count = 6, why = "the image's build puts tehas-forge beside the kit's gh and asks both for their version, with no call to a code host: tehas-app/tehas-factory#5825" }
-"host/sandbox/forge-switch" = { count = 2, why = "gh in a container: the kit's, or tehas-forge under that name where TEHAS_GH says so, which no container is given yet: tehas-app/tehas-factory#5825" }
+"host/sandbox/forge-switch" = { count = 2, why = "gh in a container: the kit's, or tehas-forge under that name where TEHAS_GH says so, and a cycle's pr ready passed on to the kit's: tehas-app/tehas-factory#5825" }
