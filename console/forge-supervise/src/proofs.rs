@@ -272,10 +272,13 @@ mod harnesses {
     // with the session and the port concrete and the word symbolic,
     // `any_word()`: any index below `WORDS.len()`, which `word` maps onto
     // itself, so the harness asks every word of the list. The 36 pairs
-    // are all of `0..3` x `0..PORTS.len()`, each once, and `SPLIT` below
-    // fails to build if one is missing or named twice; so the 36 harnesses
-    // of a property ask exactly the 1584 calls the original did, no fewer
-    // and none outside them, and assert all it asserted. A u8 of the
+    // are all of `0..3` x `0..PORTS.len()`, each once: the unit test
+    // `the_split_names_every_pair_once_by_its_name` fails if one is missing,
+    // named twice or under another's name. A `const` assertion here would not
+    // do: Kani builds and proves past one that fails.
+    // So the 36 harnesses of a property ask exactly the 1584 calls the
+    // original did, no fewer and none outside them, and assert all it
+    // asserted. A u8 of the
     // original at or above 3, 12 or 44 asks the same call as its residue,
     // since `who`, `port` and `word` read nothing but the residue; and
     // `any_word()` assumes only that the index is below `WORDS.len()`,
@@ -311,8 +314,7 @@ mod harnesses {
         m
     }
 
-    /// A K3, a K4 and a K5 harness for each (session, port) named, and
-    /// `SPLIT`, the pairs named.
+    /// A K3, a K4 and a K5 harness for each (session, port) named.
     macro_rules! split {
         ($($k3:ident $k4:ident $k5:ident = $w:literal, $p:literal;)*) => {
             $(
@@ -337,8 +339,6 @@ mod harnesses {
                     super::k5($w, $p, any_word());
                 }
             )*
-
-            const SPLIT: &[(u8, u8)] = &[$(($w, $p)),*];
         };
     }
 
@@ -381,33 +381,23 @@ mod harnesses {
         k3_person_credential k4_person_credential k5_person_credential = 2, 11;
     }
 
-    // `SPLIT` names every pair of the domain, 3 sessions by every port,
-    // each once, and nothing else.
-    const _: () = {
-        assert!(SPLIT.len() == 3 * super::PORTS.len());
-        let mut w = 0;
-        while w < 3 {
-            let mut p = 0;
-            while p < super::PORTS.len() {
-                let mut seen = 0;
-                let mut i = 0;
-                while i < SPLIT.len() {
-                    if SPLIT[i].0 as usize == w && SPLIT[i].1 as usize == p {
-                        seen += 1;
-                    }
-                    i += 1;
-                }
-                assert!(seen == 1);
-                p += 1;
-            }
-            w += 1;
-        }
-    };
-
     #[kani::proof]
     fn k6_end_and_stream_alone() {
         super::k6(kani::any(), kani::any());
     }
+}
+
+/// The rows of the table of `call!` in the text of a source file, sorted. The
+/// tables are built under Kani alone, so a test reads them from the source.
+#[cfg(test)]
+pub(crate) fn rows<'a>(source: &'a str, call: &str) -> Vec<&'a str> {
+    let (_, table) = source
+        .split_once(&format!("\n    {call}! {{\n"))
+        .expect("the table begins");
+    let (table, _) = table.split_once("\n    }\n").expect("the table ends");
+    let mut rows: Vec<&str> = table.lines().map(str::trim).collect();
+    rows.sort_unstable();
+    rows
 }
 
 #[cfg(test)]
@@ -514,6 +504,27 @@ mod tests {
         }
         // The check is not empty on either side.
         assert!(served > 0 && served < ports.len() * methods.len());
+    }
+
+    /// The table of `split!` has a row for every session and port, once, and
+    /// the names of a row say its session and its port.
+    #[test]
+    fn the_split_names_every_pair_once_by_its_name() {
+        let mut want = Vec::new();
+        for (w, session) in ["cycle", "turn", "person"].iter().enumerate() {
+            let named = match who(w as u8) {
+                Who::Cycle => "cycle",
+                Who::Turn => "turn",
+                _ => "person",
+            };
+            assert_eq!(*session, named);
+            for (p, port) in PORTS.iter().enumerate() {
+                let at = format!("{session}_{}", port.name().replace('-', "_"));
+                want.push(format!("k3_{at} k4_{at} k5_{at} = {w}, {p};"));
+            }
+        }
+        want.sort_unstable();
+        assert_eq!(rows(include_str!("proofs.rs"), "split"), want);
     }
 
     /// The words of the proofs hold every row of the list, so the proofs

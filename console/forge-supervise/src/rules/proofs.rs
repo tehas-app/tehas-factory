@@ -85,9 +85,10 @@ mod harnesses {
 
     // K7 and K8 split by the kind of write, one harness each; the issue
     // numbers, the count and whether the issue was created are symbolic.
-    // `SPLIT_OPS` names every kind of `OPS` once. K10 is split by what the
-    // search found, `SPLIT_FOUND` every answer of `FOUND` once. K9 is two
-    // harnesses over the whole clock, each two integers.
+    // K10 is split by what the search found. The unit test
+    // `the_splits_name_every_part_once_by_its_name` holds the two tables to
+    // `OPS` and `FOUND`. K9 is two harnesses over the whole clock, each two
+    // integers.
 
     macro_rules! by_op {
         ($($k7:ident $k8:ident = $i:literal;)*) => {
@@ -102,8 +103,6 @@ mod harnesses {
                     super::k8(OPS[$i], kani::any(), kani::any(), kani::any(), kani::any());
                 }
             )*
-
-            const SPLIT_OPS: &[usize] = &[$($i),*];
         };
     }
 
@@ -122,8 +121,6 @@ mod harnesses {
                     super::k10($i);
                 }
             )*
-
-            const SPLIT_FOUND: &[usize] = &[$($i),*];
         };
     }
 
@@ -132,31 +129,6 @@ mod harnesses {
         k10_none = 1;
         k10_cannot = 2;
     }
-
-    /// Each index of `0..len` is in `split` once, and nothing else.
-    const fn once(split: &[usize], len: usize) -> bool {
-        if split.len() != len {
-            return false;
-        }
-        let mut i = 0;
-        while i < len {
-            let (mut seen, mut j) = (0, 0);
-            while j < split.len() {
-                if split[j] == i {
-                    seen += 1;
-                }
-                j += 1;
-            }
-            if seen != 1 {
-                return false;
-            }
-            i += 1;
-        }
-        true
-    }
-
-    const _: () = assert!(once(SPLIT_OPS, OPS.len()));
-    const _: () = assert!(once(SPLIT_FOUND, FOUND.len()));
 
     #[kani::proof]
     fn k9_until() {
@@ -184,6 +156,39 @@ mod tests {
         i64::MAX - 110,
         i64::MAX,
     ];
+
+    /// The tables of `by_op!` and `by_found!` have a row for every part of
+    /// their domain, once, and the names of a row say its part.
+    #[test]
+    fn the_splits_name_every_part_once_by_its_name() {
+        use crate::proofs::rows;
+        let source = include_str!("proofs.rs");
+        let mut ops: Vec<String> = (0..OPS.len())
+            .map(|i| {
+                let kind = match op(OPS[i], 1) {
+                    Op::Open => "open",
+                    Op::Edit(_) => "edit",
+                    Op::Comment(_) => "comment",
+                    Op::Other => "other",
+                };
+                format!("k7_{kind} k8_{kind} = {i};")
+            })
+            .collect();
+        ops.sort_unstable();
+        assert_eq!(rows(source, "by_op"), ops);
+        let mut found: Vec<String> = (0..FOUND.len())
+            .map(|i| {
+                let what = match FOUND[i] {
+                    Found::Ours => "ours",
+                    Found::None => "none",
+                    Found::Cannot => "cannot",
+                };
+                format!("k10_{what} = {i};")
+            })
+            .collect();
+        found.sort_unstable();
+        assert_eq!(rows(source, "by_found"), found);
+    }
 
     #[test]
     fn k7_and_k8_hold_on_every_kind_at_the_edges() {

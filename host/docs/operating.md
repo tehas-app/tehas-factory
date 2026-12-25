@@ -3103,9 +3103,13 @@ Three things run there:
   two jobs, `proofs (1)` and `proofs (2)`, each on the runner of its own
   label, side by side, four proofs at a time. The heavy proofs run together
   on the first, which has the memory for it, and all others on the second.
-  Nothing measures a new proof by itself: one that takes more than 6 GB gets
-  a row with its memory in `MEASURED` in `console/xtask/src/kani.rs`, and the
-  test beside it fails until the proof is on the first runner.
+  Each job starts only when Kani lists every proof that the sources name, and
+  no other. `.tehas/kani-proofs.txt` has the name of each, and a test of
+  `scripts/verify.sh` fails for a proof that is deleted, renamed or added
+  without its line there. Nothing measures a new proof by itself: one that takes more than
+  6 GiB gets a row with its memory in `MEASURED` in `console/xtask/src/kani.rs`,
+  and the tests beside it fail until the proof is on the first runner, and when
+  the largest proofs that may run together do not fit a runner.
   The proofs run only here, not in
   `scripts/verify.sh` or on pull requests; the property tests run their
   pull request number of 100 cases there, and their larger number only in
@@ -3190,8 +3194,8 @@ its pi-rukas clone in `~/.cache/tehas-speedlane/repos/pi-rukas` between runs.
 The release gate has two proofs jobs. They ask for `[self-hosted,
 kani-shard-1]` and `[self-hosted, kani-shard-2]`, so register one runner for
 each, on a machine of its own. The heavy proofs run together on shard 1,
-which has the memory for it: give it 100 GB or more free for the job, and
-shard 2 30 GB or more. Each needs 8 or more cores, network access to
+which has the memory for it: give it 100 GiB or more free for the job, and
+shard 2 30 GiB or more. Each needs 8 or more cores, network access to
 github.com and the Rust toolchain servers, and an account of its own that
 holds nothing else: no tehas settings, no SSH keys, no gh login. The job
 runs the gated commit's code as that account.
