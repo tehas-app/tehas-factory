@@ -560,3 +560,27 @@ fn a_sample_that_cannot_be_written_is_not_kept() {
     let spool = Home::new(home.path()).state(State::AnalyticsSpool);
     assert_eq!(std::fs::read_dir(spool).map_or(0, |d| d.count()), 0);
 }
+
+/// A turn with a word of another release goes with a line that says so, as a
+/// run does: the insert that passes over a turn that is there hides nothing.
+#[test]
+fn a_kept_turn_the_schema_refuses_is_named_in_a_warning() {
+    let home = scratch("turn-refused");
+    let h = home.to_str().unwrap();
+    assert_eq!(status(Some(h), &["sample"]), (0, String::new()));
+    let spool = Home::new(home.path()).state(State::AnalyticsSpool);
+    std::fs::create_dir_all(&spool).unwrap();
+    // Kept now, so that its age is no reason to remove it.
+    let file = spool.join(format!("{:020}-1.run", tehas_core::time::now_ms()));
+    let started = tehas_core::time::now() - 60;
+    let line = format!(
+        r#"{{"plan":{{"id":"plan-8-{started}","issue":8,"started":{started},"outcome":"teleported"}}}}"#
+    );
+    std::fs::write(&file, line + "\n").unwrap();
+    let (code, said) = status(Some(h), &["sample"]);
+    assert_eq!(code, 0, "{said}");
+    let lost = format!("analytics: WARN a kept run is lost: {}: ", file.display());
+    assert!(said.starts_with(&lost), "{said:?}");
+    assert!(said.contains("CHECK constraint failed"), "{said:?}");
+    assert_eq!((runs(&home).len(), file.exists()), (0, false));
+}

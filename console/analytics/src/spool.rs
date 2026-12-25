@@ -514,6 +514,22 @@ mod tests {
         }))
     }
 
+    /// The call that records a run of `issue`, its facts written for it.
+    fn run_call(home: &Path, issue: i64) -> Cmd {
+        let (at, started) = (tehas_core::time::iso(NOW), NOW - 600);
+        let facts = home.join(format!("facts-{issue}.json"));
+        fs::write(
+            &facts,
+            format!(r#"{{"line":{{"at":"{at}","started":{started}}}}}"#),
+        )
+        .unwrap();
+        let given = run::Given {
+            facts: Some(facts),
+            ..run::Given::default()
+        };
+        Cmd::Run(issue, given)
+    }
+
     fn text(fact: &Fact) -> String {
         fact.text().unwrap()
     }
@@ -929,14 +945,27 @@ mod tests {
         }
         let why = keep(&home, &turn(101, NOW)).unwrap_err();
         assert!(why.ends_with("holds 100 files, the most it may"), "{why}");
+        execute(&home, &run_call(&home, 101), NOW).unwrap();
         let conn = open(&home);
-        write_kept(&home, &conn).unwrap();
-        assert_eq!((count(&conn, "runs"), rows(&conn).len()), (100, MAX_KEPT));
+        assert_eq!((count(&conn, "runs"), rows(&conn).len()), (101, MAX_KEPT));
 
-        let mut large = ended_run(7);
-        large.steps = vec![large.steps[0].clone(); 10_000];
-        let why = keep(&home, &work(large)).unwrap_err();
+        let steps = vec![format!(r#"{{"step":"{}"}}"#, "s".repeat(80)); 4000].join(",");
+        let result =
+            format!(r#"{{"schemaVersion":5,"issues":[{{"issue":102,"steps":[{steps}]}}]}}"#);
+        let note = Home::new(home.path()).cycle_note(102, tehas_core::cycle_notes::Note::Result);
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        fs::write(note, result).unwrap();
+        let large = run_call(&home, 102);
+        let Cmd::Run(_, given) = &large else {
+            unreachable!()
+        };
+        let why = keep(&home, &work(run::read(&home, 102, given).unwrap())).unwrap_err();
         assert!(why.ends_with("and a file may hold 524288"), "{why}");
+        execute(&home, &large, NOW).unwrap();
+        assert_eq!(
+            (count(&conn, "runs"), count(&conn, "run_steps")),
+            (102, 4000)
+        );
         assert_eq!(fs::read_dir(dir(&home)).unwrap().count(), 0);
     }
 
@@ -970,6 +999,70 @@ mod tests {
         fs::create_dir(db::path(&home)).unwrap();
         assert_eq!(execute(&home, &Cmd::Sample, NOW).unwrap_err().0, 70);
         assert!(!old.exists() && young.exists() && event.exists());
+    }
+
+    /// An error that passes is no refusal: behind another program's write lock,
+    /// on a full disk and on a database that may not be written now, the run
+    /// stays kept, and the call after it writes the run. The waits are none, so
+    /// no speed of the machine decides.
+    #[test]
+    fn a_kept_run_stays_through_an_error_that_passes() {
+        let home = home("passes");
+        let conn = open(&home);
+        let holder = open(&home);
+        let pages: i64 = conn
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap();
+        let full = format!("PRAGMA max_page_count = {pages}");
+        // More than the free room of the pages there are.
+        let mut most = ended_run(7);
+        most.gates = vec![most.gates[0].clone(); 500];
+        let code = std::cell::Cell::new(None);
+        let once = || {
+            write_batches(&home, &conn, |work| {
+                conn.busy_timeout(Duration::ZERO).unwrap();
+                work().map_err(|e| {
+                    code.set(e.sqlite_error_code());
+                    e.to_string()
+                })
+            })
+        };
+        for (on, begin, end, want) in [
+            (
+                &holder,
+                "BEGIN IMMEDIATE",
+                "ROLLBACK",
+                ErrorCode::DatabaseBusy,
+            ),
+            (
+                &conn,
+                "PRAGMA query_only = ON",
+                "PRAGMA query_only = OFF",
+                ErrorCode::ReadOnly,
+            ),
+            (
+                &conn,
+                &full,
+                "PRAGMA max_page_count = 1000000",
+                ErrorCode::DiskFull,
+            ),
+        ] {
+            conn.execute_batch("DELETE FROM runs; VACUUM").unwrap();
+            let file = put(
+                &home,
+                "00000000000000000001-1.run",
+                text(&work(most.clone())).as_bytes(),
+            );
+            on.query_row(begin, [], |_| Ok(())).ok();
+            let failed = once();
+            assert!(file.exists(), "{want:?}: the run is lost");
+            assert!(failed.is_err(), "{want:?}");
+            assert_eq!(code.take(), Some(want));
+            assert_eq!(runs(&conn), [], "{want:?}");
+            on.query_row(end, [], |_| Ok(())).ok();
+            once().unwrap();
+            assert_eq!((runs(&conn).len(), file.exists()), (1, false), "{want:?}");
+        }
     }
 
     /// A word the schema does not know would fail at every call, and with it
