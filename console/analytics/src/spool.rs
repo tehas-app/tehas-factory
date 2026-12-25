@@ -437,6 +437,10 @@ fn insert_or_refuse(tx: &Connection, kind: Kind, fact: &Fact) -> rusqlite::Resul
     let refused = match fact.insert(tx) {
         Ok(()) => None,
         Err(e) if e.sqlite_error_code() == Some(ErrorCode::ConstraintViolation) => {
+            // The insert takes the run's older row away first: that one comes
+            // back. Only the row of `runs` can be refused. The rows under it
+            // have no CHECK, their NOT NULL columns are never null in `Run`,
+            // their keys are counted or replaced, and their run is there.
             tx.execute_batch("ROLLBACK TO kept")?;
             Some(e.to_string())
         }
@@ -999,6 +1003,35 @@ mod tests {
         fs::create_dir(db::path(&home)).unwrap();
         assert_eq!(execute(&home, &Cmd::Sample, NOW).unwrap_err().0, 70);
         assert!(!old.exists() && young.exists() && event.exists());
+    }
+
+    /// A run written again takes its older row away first, and with it the rows
+    /// under it. When the new one is refused, the older one stays whole, and
+    /// what is kept behind it is written.
+    #[test]
+    fn a_refused_run_leaves_the_older_row_of_its_id_whole() {
+        let home = home("older-row");
+        let conn = open(&home);
+        put(
+            &home,
+            "00000000000000000001-1.run",
+            text(&work(ended_run(7))).as_bytes(),
+        );
+        write_kept(&home, &conn).unwrap();
+        let mut again = ended_run(7);
+        again.outcome = Some("teleported".to_string());
+        put(
+            &home,
+            "00000000000000000002-1.run",
+            text(&work(again)).as_bytes(),
+        );
+        put(&home, &name(3), format!("8 ended {NOW}\n").as_bytes());
+        write_kept(&home, &conn).unwrap();
+        for table in ["runs", "run_steps", "run_roles", "run_gate_runs"] {
+            assert_eq!(count(&conn, table), 1, "{table}");
+        }
+        assert_eq!(rows(&conn), [(8, NOW)]);
+        assert_eq!(kept(&dir(&home)).len(), 0);
     }
 
     /// An error that passes is no refusal: behind another program's write lock,
