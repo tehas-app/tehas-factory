@@ -527,9 +527,9 @@ fn arm_writes(conn: &mut Connection, file: &Path, write: Duration) -> Result<(),
     }))
 }
 
-/// How long a copy waits for the write lock to write the kept events into the
-/// database first, all of them together and whatever the holder does: a copy
-/// is a read, and the events can wait for the next call.
+/// How long a copy waits for the write lock to write what is kept into the
+/// database first, all of it together and whatever the holder does: a copy
+/// is a read, and what is kept can wait for the next call.
 const COPY_WAIT: Duration = Duration::from_secs(1);
 
 /// Runs `work`, which sets the connection's wait itself and is given
