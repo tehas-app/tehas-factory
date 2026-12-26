@@ -25,7 +25,6 @@ use std::path::PathBuf;
 use tehas_core::credit::{Credit, Credited, GrantLabel};
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
-use tehas_core::mask::mask;
 use tehas_core::plan::{
     after_end, carries_update, clear_plan, draft_holds, is_refusal, keep_spec, refusal_document,
     refused_by_draft, says_refusal, text_of, Refused, WHY_MAX,
@@ -94,17 +93,23 @@ fn refused_document(why: &str, session: Option<&Value>) -> Value {
     refusal_document(why, "", session)
 }
 
+/// Text a planner wrote, masked whole and then disarmed (text::disarm): what
+/// goes onto the site of it. A cut comes after, never before.
+fn written(text: &str) -> String {
+    tehas_core::text::disarm(&tehas_core::mask::text(text, usize::MAX)).into_owned()
+}
+
 /// The comment of a replaced issue: the issues that hold the plan, then the
 /// planner's words, masked and disarmed (text::disarm). With `open` the
 /// original stays open, and the one sentence says why in the plan's own
 /// terms and that a person closes it by hand when nothing is left.
 pub(crate) fn replaced_text(said: &str, words: &str, open: Option<&str>) -> String {
-    let words = mask(words);
+    let words = written(words);
     let words = words.trim_end_matches('\n');
     let tail = if words.is_empty() {
         String::new()
     } else {
-        format!("\n\n{}", tehas_core::text::disarm(words))
+        format!("\n\n{words}")
     };
     let stays = match open {
         None => String::new(),
@@ -123,7 +128,10 @@ const TITLE_MAX: usize = 256;
 /// what GitHub holds. The mask leaves masked text as it is, so the sum of a
 /// start taken of this text matches the text the write puts on the issue.
 pub(crate) fn update_text(title: &str, body: &str) -> (String, String) {
-    (mask(title).chars().take(TITLE_MAX).collect(), mask(body))
+    (
+        written(title).chars().take(TITLE_MAX).collect(),
+        written(body),
+    )
 }
 
 /// How the write of a plan onto its issue ended.
@@ -145,9 +153,10 @@ enum Planned {
 /// it, before the turn or during it.
 const NOT_OVER: &str = "Tehas did not write its plan onto this issue. The title or the text was changed after the planning session had read it, and a plan never goes over a person's edit.";
 
-/// What the issue is told whose text was changed while nobody knew whether the
-/// plan was on it.
-const NOT_SURE: &str = "It is not known whether Tehas wrote its plan onto this issue: the write got no answer, and the title or the text was changed before Tehas could look. The text as it stands is the person's, and a plan never goes over it.";
+/// What the issue is told whose text is neither the one read nor the plan while
+/// nobody knows whether the plan was on it. It can be a person's, or the plan as
+/// an earlier write left it.
+const NOT_SURE: &str = "It is not known whether Tehas wrote its plan onto this issue: the write got no answer, and the title or the text is now neither what the planning session read nor the plan as Tehas would write it now. A person may have changed it, or it may be the plan as an earlier write left it. Look at what the issue says: Tehas writes nothing over it.";
 
 /// What the issue is told whose plan was made from a text nobody kept a sum
 /// of: a session of a release before this one, or a poll that died between
@@ -1011,7 +1020,8 @@ impl Writer {
             // agent string this file posts.
             // The scrub runs on the whole reason and the cut after it, so a
             // secret that straddles the bound is masked, not left half shown.
-            let reason = s(&out, "/why").replace(['\r', '\n'], " ");
+            // It runs before the lines are joined too, for one of several lines.
+            let reason = question::masked(s(&out, "/why"), WHY_MAX).replace(['\r', '\n'], " ");
             let reason = question::q_clean(&reason, WHY_MAX);
             let said = if reason.is_empty() {
                 why
@@ -1687,7 +1697,7 @@ impl Writer {
                         NOT_OVER,
                     ),
                     Planned::Maybe => (
-                        "its text was changed after a write of the plan that got no answer",
+                        "its text is neither what the plan's session read nor the plan, after a write of the plan that got no answer",
                         NOT_SURE,
                     ),
                     _ => (
@@ -2104,11 +2114,11 @@ impl Writer {
             if lost {
                 return false;
             }
-            self.say(n, &tehas_core::text::disarm(&mask(said)), log);
+            self.say(n, &written(said), log);
             return true;
         }
         self.plans_ended.push(n);
-        self.say(n, &tehas_core::text::disarm(&mask(said)), log);
+        self.say(n, &written(said), log);
         log.push(format!("planning #{n} ended"));
         true
     }

@@ -1018,8 +1018,20 @@ fn a_cycles_change_text_is_posted_masked_and_keeps_a_spec_block() {
         draft: false,
         closes: vec![],
     };
+    // A proposal's change is posted as an opened one is.
+    let proposal = p::Proposal {
+        base: p::CommitId::new("a".repeat(40)).expect("a commit"),
+        branch: new.head.clone(),
+        files: vec![],
+        message: "work".into(),
+        change: new.clone(),
+        takeover: p::Takeover::Never,
+    };
+    let sent = posted_change("propose", &encode(&(proposal,)).expect("encodes")).expect("posted");
+    let (proposed,): (p::Proposal,) = tehas_adapter_api::typed::decode(&sent).expect("reads");
     let sent = posted_change("open-change", &encode(&(new,)).expect("encodes")).expect("posted");
     let (got,): (p::NewChange,) = tehas_adapter_api::typed::decode(&sent).expect("reads");
+    assert_eq!(proposed.change, got);
     assert_eq!(got.title, "ghp_*** for @\u{200b}bob");
     let p::Body::Text(body) = got.body else {
         panic!("a text")

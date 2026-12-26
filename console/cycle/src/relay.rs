@@ -87,7 +87,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tehas_core::approval::used_mark_of;
-use tehas_core::text::has_marker;
+use tehas_core::text::{has_marker, posted};
 use tehas_forge_supervise::rules::{self, Rules, State, Why};
 use tehas_ports::{
     AccountKind, At, BlueprintNo, BlueprintWrites, Body, Depth, Got, Lost, MarkerEdit,
@@ -253,21 +253,6 @@ pub fn plan(f: &Fields, project: &str) -> Result<Ask, String> {
         (_, Some(_), None, None) => Err(no("needs a title or a body for edit")),
         (_, Some(no), title, body) => Ok(Ask::Edit { no, title, body }),
     }
-}
-
-/// A title or body as the host posts it: masked as the console masks a log,
-/// and with every mention broken, so a cycle's text notifies nobody.
-fn posted(text: &str) -> String {
-    let masked = tehas_core::mask::mask(text);
-    let mut out = String::with_capacity(masked.len());
-    let mut chars = masked.chars().peekable();
-    while let Some(c) = chars.next() {
-        out.push(c);
-        if c == '@' && chars.peek().is_some_and(char::is_ascii_alphanumeric) {
-            out.push('\u{200b}');
-        }
-    }
-    out
 }
 
 /// Which issues a cycle's writes may touch, and how many it has run.

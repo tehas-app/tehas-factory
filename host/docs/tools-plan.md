@@ -116,7 +116,8 @@ no criteria, is checked as it came.
 What the dispatcher writes of a plan goes through the console's mask
 (`tehas_core::mask`) first: the issue's new title and body, the comment that
 ends the session and the comment on an issue a refine replaced. Tokens,
-passwords, private addresses and the host's secret values are replaced, and
+passwords, private addresses and the host's secret values are replaced, but not
+[in every form](/host#what-the-mask-reads), and
 the title is cut at 256 characters, the most github.com takes. The sum a start is
 bound to is taken of the masked text, which is the text the issue holds.
 Any other answer runs `--answer`. The first

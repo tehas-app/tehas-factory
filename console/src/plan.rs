@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use std::io::Read;
 use std::path::Path;
 use tehas_core::plan::{
-    checked, clip, keep_spec, later_parts, made, refusal_document, text_of, APPLY_READY, CLIP,
+    checked, clip_plan, keep_spec, later_parts, made, refusal_document, text_of, APPLY_READY, CLIP,
     FILE_AND_CLOSE, SPEC_INFO,
 };
 use tehas_core::question;
@@ -232,7 +232,7 @@ pub fn outcome(
             if let Err(refused) = checked(&draft) {
                 return Ok(document(
                     session,
-                    &format!("{said}\n\n### {title}\n\n{}", clip(&spec, "the plan")),
+                    &format!("{said}\n\n### {title}\n\n{}", clip_plan(&spec)),
                     &json!({"question": format!("{open}{WITHHELD}: {}. {WITHHELD_NEXT}", refused.line), "options": []}),
                     &[],
                     "",
@@ -255,7 +255,7 @@ pub fn outcome(
                 }
                 DRAFTED
             };
-            let text = format!("{said}\n\n### {title}\n\n{}", clip(&spec, "the plan"));
+            let text = format!("{said}\n\n### {title}\n\n{}", clip_plan(&spec));
             // `shown`: the plan as this question displays it, which a tick to
             // file files byte for byte (plan/file.rs). None is kept for a plan
             // the comment does not show whole: nothing is filed for it.
@@ -1356,6 +1356,53 @@ mod tests {
     fn shown(spec: &str) -> String {
         json!({"text": "Drafted.", "title": "feat: fast", "spec": spec, "questions": []})
             .to_string()
+    }
+
+    /// A plan with a secret of two lines in it is still shown and filed as one
+    /// text, without the secret.
+    #[test]
+    fn a_plan_with_a_secret_is_filed_as_it_is_shown() {
+        const SECRET: &str = "first-half-4417\nsecond-half-9026";
+        // The mask reads the environment once for a process, so the case runs
+        // again in one of its own that has the secret.
+        if std::env::var("MADEUP_SECRET").is_err() {
+            let name = "plan::tests::a_plan_with_a_secret_is_filed_as_it_is_shown";
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env("MADEUP_SECRET", SECRET)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        for end in ["\n", "\r\n"] {
+            let spec = format!(
+                "## Plan\r\n\nlogin {} refused\n- [ ] one\n",
+                SECRET.replace('\n', end)
+            );
+            let text = format!("Drafted.\n\n### Fast\n\n{spec}");
+            let (title, body) = displayed(&text, "Fast", &spec).expect("the plan is shown whole");
+            assert_eq!(title, "Fast");
+            assert_eq!(body, "## Plan\n\nlogin *** refused\n- \u{2610} one");
+            // One too long is shown cut, and no half of the secret at the cut.
+            let secret = SECRET.replace('\n', end);
+            let spec = format!("{}{secret}{}", "x ".repeat(CLIP / 2 - 10), " y".repeat(100));
+            // The second title is refused, and its plan is shown all the same.
+            for (title, refused) in [("feat: fast", false), ("EPIC: EPIC", true)] {
+                let k = keep();
+                let ran =
+                    json!({"text": "Drafted.", "title": title, "spec": spec, "questions": []});
+                let doc = parsed(&outcome(12, "abc", &k, &ran.to_string(), true, false).unwrap());
+                let asked = doc["question"]["question"].as_str().unwrap();
+                assert_eq!(asked.contains(WITHHELD), refused, "{asked}");
+                let text = doc["text"].as_str().unwrap();
+                assert!(text.contains("(cut: the plan is longer"), "{text:.200}");
+                for piece in ["first-h", "4417", "second-h", "9026"] {
+                    assert!(!text.contains(piece), "{piece} is shown");
+                }
+            }
+        }
     }
 
     /// The plan a tick to file files is the plan the question displayed,

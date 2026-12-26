@@ -59,6 +59,25 @@ pub fn clip(s: &str, what: &str) -> String {
     }
 }
 
+/// A planner's text, masked whole. A build without the mask has none of the
+/// writers of a plan: they are the console and the dispatcher, which need it.
+fn masked(text: &str) -> String {
+    #[cfg(feature = "mask")]
+    let text = crate::mask::text(text, usize::MAX);
+    text.to_string()
+}
+
+/// A plan's text as [`clip`] cuts it, masked before: half a secret at the cut
+/// is known to nobody who masks after it. A plan that is not cut is given as it
+/// came. Its writers mask it, and until then it is compared with its draft
+/// ([`draft_holds`]).
+pub fn clip_plan(spec: &str) -> String {
+    if spec.chars().nth(CLIP).is_none() {
+        return spec.to_string();
+    }
+    clip(&masked(spec), "the plan")
+}
+
 /// A value as jq's `(. // "") | tostring` gives it.
 pub fn text_of(v: Option<&Value>) -> String {
     match v {
@@ -557,7 +576,12 @@ pub fn keep_spec(new: &str, was: &str) -> String {
     if CLIP <= overhead {
         return block;
     }
-    let new = clip(new.trim_end_matches(['\n', '\r']), "the plan");
+    let new = new.trim_end_matches(['\n', '\r']);
+    // Masked first where it is cut, as in `clip_plan`.
+    let new = match new.chars().nth(CLIP - overhead) {
+        Some(_) => clip(&masked(new), "the plan"),
+        None => new.to_string(),
+    };
     let new = match new.char_indices().nth(CLIP - overhead) {
         Some((at, _)) => format!(
             "{}\n\n(cut: the plan is longer than a comment holds)",
@@ -622,7 +646,7 @@ pub fn made(draft: &Value, was: &Value, said: &str) -> Result<Made, Refused> {
         // block back on top when it is ready to write: the checks a dispatcher
         // makes of this body are then the checks of the text the draft made,
         // not of what the issue already held. `keep_spec` clips as it goes.
-        body: crate::text::disarm(&clip(&text_of(draft.get("spec")), "the plan")).into_owned(),
+        body: crate::text::disarm(&clip_plan(&text_of(draft.get("spec")))).into_owned(),
         // The old text is the issue's own, quoted, and `said` may carry the
         // runner's words: neither writes a marker.
         text: crate::text::disarm(&format!(
@@ -795,6 +819,59 @@ mod tests {
         assert_eq!(keep_spec("## Plan", ""), "## Plan");
         // Nothing to put under the block: the block alone.
         assert_eq!(keep_spec("\n\n", &was), block);
+    }
+
+    /// Half a secret is not left at the cut of a plan, with or without the
+    /// block over it. A plan that is not cut stays as its draft has it: the
+    /// outcome is compared with the draft, and the sum of a start is of it.
+    #[cfg(feature = "mask")]
+    #[test]
+    fn a_plan_is_masked_before_it_is_cut() {
+        const SECRET: &str = "first-half-4417\nsecond-half-9026";
+        // The mask reads the environment once for a process, so the case runs
+        // in one of its own that has the secret.
+        if std::env::var("MADEUP_SECRET").is_err() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "plan::tests::a_plan_is_masked_before_it_is_cut"])
+                .env("MADEUP_SECRET", SECRET)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let was = json!({"title": "search", "body": spec_body("What the person wrote.")});
+        let block = spec_block(was["body"].as_str().unwrap()).unwrap();
+        let under = CLIP - (block.chars().count() + 3 + 2 * NOTE.len());
+        for end in ["\n", "\r\n"] {
+            let secret = SECRET.replace('\n', end);
+            let at = |cut: usize| (cut - 36..cut).step_by(3).map(move |before| (cut, before));
+            for (cut, before) in at(CLIP).chain(at(under)) {
+                let lead = "x ".repeat(before / 2);
+                let draft = json!({"title": "feat: fast", "spec": format!("{lead}{secret}{}", " y".repeat(40))});
+                let made = made(&draft, &was, "Said.").unwrap();
+                // Under a block the cut comes earlier, so only that one cuts it.
+                assert_eq!(made.body.ends_with(NOTE), cut == CLIP);
+                let kept = keep_spec(&made.body, was["body"].as_str().unwrap());
+                let mut cuts = vec![kept];
+                if cut == CLIP {
+                    cuts.push(made.body);
+                }
+                for body in cuts {
+                    assert!(body.ends_with(NOTE), "{cut} {before}");
+                    for piece in ["first-h", "4417", "second-h", "9026"] {
+                        assert!(!body.contains(piece), "{piece} at {before} of {cut}");
+                    }
+                }
+            }
+            let spec = format!("Do it.\n\nlogin {secret} at once.");
+            let whole = json!({"title": "feat: fast", "spec": spec});
+            assert_eq!(made(&whole, &was, "Said.").unwrap().body, spec);
+            assert_eq!(
+                keep_spec(&spec, was["body"].as_str().unwrap()),
+                format!("{block}\n\n{spec}")
+            );
+        }
     }
 
     /// What is written never passes the length a comment holds, and a body

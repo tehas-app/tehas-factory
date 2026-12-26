@@ -4411,6 +4411,123 @@ fn the_reason_of_a_failed_turn_is_scrubbed_before_the_comment() {
     assert!(said.contains("<\\!--"));
 }
 
+const TWO_LINES: &str = "first-half-4417\nsecond-half-9026";
+
+/// Whether this process has the made-up secret. One that has not runs the case
+/// again in a process of its own that does: the mask reads the environment once
+/// for a process.
+fn has_two_lines(name: &str) -> bool {
+    if std::env::var("MADEUP_SECRET").is_ok_and(|v| v == TWO_LINES) {
+        return true;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("apply::tests::{name}")])
+        .env("MADEUP_SECRET", TWO_LINES)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+    false
+}
+
+fn holds_no_secret(said: &str) {
+    for piece in ["first-h", "4417", "second-h", "9026"] {
+        assert!(!said.contains(piece), "{piece} is in {said}");
+    }
+}
+
+/// What a plan puts onto its issue: its title and body, and the words beside
+/// them; the words of a plan that replaced its issue; and those that end a
+/// session, whether or not the store took its end.
+#[test]
+fn a_secret_of_two_lines_is_in_nothing_a_plan_writes() {
+    if !has_two_lines("a_secret_of_two_lines_is_in_nothing_a_plan_writes") {
+        return;
+    }
+    for end in ["\n", "\r\n"] {
+        let words = format!("login {} refused", TWO_LINES.replace('\n', end));
+        let mut t = world();
+        plan_row(&t, json!({"turns": 2, "session": "s-1", "label": PLAN}));
+        let title = format!("feat: {words}");
+        let body = format!("{PLAN_BODY}\n\n{words}\n- [ ] one");
+        let update = json!({"title": title, "body": body});
+        turn_ended(
+            &t,
+            7,
+            "0",
+            json!({"session": "s-1", "text": words, "question": null, "update": update}),
+        );
+        let keep = t.dir.join("works/tehas-work-plan-7.keep");
+        fs::create_dir_all(&keep).unwrap();
+        let draft = json!({"title": title, "spec": body}).to_string();
+        fs::write(keep.join("draft.json"), draft).unwrap();
+        t.apply(json!([{"plan_collect": 7}]));
+        let w = t.writes();
+        let (title, body) = edit_of(&w, 7).unwrap_or_else(|| panic!("{w:?}"));
+        // A title is one line: the line end of the secret goes with it.
+        assert_eq!(title.as_deref(), Some("feat: login *** refused"));
+        assert!(body.ends_with("\n\nlogin *** refused\n- [ ] one"), "{body}");
+        let said = fs::read_to_string(t.dir.join("calls.log")).unwrap();
+        holds_no_secret(&said);
+
+        // Across the cut of a title too.
+        for before in 215..256 {
+            let long = format!("{}{words}", "x".repeat(before));
+            let (title, _) = super::plan::update_text(&long, "");
+            holds_no_secret(&title);
+            assert!(title.chars().count() <= 256, "{title}");
+        }
+
+        let said = super::plan::replaced_text("#9", &format!("{words}\n"), None);
+        assert_eq!(said, "Replaced by #9.\n\nlogin *** refused");
+
+        for fails in [false, true] {
+            let mut t = world();
+            plan_row(&t, json!({"turns": 2, "session": "s-1", "label": PLAN}));
+            if fails {
+                t.fail("store", "plan-end 7");
+            }
+            let a = t.apply(json!([{"plan_end": 7, "say": words}]));
+            let ended = a.log.iter().any(|l| l == "planning #7 ended");
+            assert_eq!(ended, !fails, "{:?}", a.log);
+            let said: Vec<String> = t.writes().into_iter().map(|c| note_text(&c)).collect();
+            let said = said.join("\n");
+            assert_eq!(said.matches("login *** refused").count(), 1, "{said}");
+            holds_no_secret(&said);
+        }
+    }
+}
+
+/// Every comment of a planning turn: the reason of a failed one, its text, and
+/// its question with the options.
+#[test]
+fn a_secret_of_two_lines_is_in_no_comment_of_a_planning_turn() {
+    if !has_two_lines("a_secret_of_two_lines_is_in_no_comment_of_a_planning_turn") {
+        return;
+    }
+    for end in ["\n", "\r\n"] {
+        let words = format!("login {} refused", TWO_LINES.replace('\n', end));
+        let asked = json!({"session": "s-1", "text": words, "question": {"question": words,
+            "options": [{"label": words, "description": words}]}});
+        for (rc, out, times) in [
+            ("1", json!({"session": "s-1", "why": words}), 1),
+            ("0", asked, 4),
+        ] {
+            let mut t = world();
+            plan_row(
+                &t,
+                json!({"turns": 2, "session": "s-1", "label": PLAN, "failed": true}),
+            );
+            turn_ended(&t, 7, rc, out);
+            t.apply(json!([{"plan_collect": 7}]));
+            let said: Vec<String> = t.writes().into_iter().map(|c| note_text(&c)).collect();
+            let said = said.join("\n");
+            assert_eq!(said.matches("login *** refused").count(), times, "{said}");
+            holds_no_secret(&said);
+        }
+    }
+}
+
 #[test]
 fn a_secret_across_the_bound_of_the_reason_is_scrubbed_not_cut() {
     let mut t = world();

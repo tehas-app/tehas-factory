@@ -376,6 +376,15 @@ fn a_secret_is_not_in_a_model_a_provider_a_tier_or_how_a_run_started() {
 }
 
 #[test]
+fn a_secret_is_not_in_the_kind_of_a_gate_s_target() {
+    let line = json!({"v": 1, "kind": "verify-completed", "issue": 7,
+        "event": {"command": "./verify", "target.kind": format!("quick {ONE_LINE}"), "ms": 1000}});
+    let (_dir, db) = recorded("target", json!({}), &[format!("{line}\n")]);
+    let kept = one(&db, "SELECT tier FROM run_gate_runs");
+    assert_eq!(kept, Some("quick".to_string()));
+}
+
+#[test]
 fn a_secret_is_not_in_a_step_of_the_driver_s_own_record() {
     let left = Left::new("lean", json!({}), &[]);
     let state = json!({"steps": [{"state": "ready"}, {"state": ONE_LINE}, {"state": "build"}]});

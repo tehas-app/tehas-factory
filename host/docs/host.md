@@ -2311,7 +2311,9 @@ What it does not catch:
 
 - A value in another form: in base64, with a URL's percent signs, in JSON that
   escapes more than it must (`\/`, `\u00e9`), or split over two entries of a
-  log.
+  log or two fields, such as a title and a text.
+- A value of several lines whose lines are quoted with `> `, indented, or joined
+  by spaces.
 - A value of fewer than 8 characters, as it would hide ordinary words. `tehas
   setup` says so when it is given one.
 - A client secret, or a key in `models.json`, that has white space in it or more
