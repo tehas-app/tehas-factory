@@ -8,7 +8,7 @@
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
 
-retry='curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o '
+retry='-fsSL --retry 5 --retry-all-errors --retry-delay 5 -o '
 
 for w in verify.yml release-gate.yml release.yml plugin-laws.yml; do
   workflow=$T_ROOT/.github/workflows/$w
@@ -33,7 +33,7 @@ for w in verify.yml release-gate.yml release.yml plugin-laws.yml; do
 
   t_case "$w: every curl is a retried download or a call of the GitHub API"
   others=$(grep -E '(^|[^a-z])curl ' "$workflow" | grep -v '^ *#' | grep -vF -- "$retry" |
-    grep -vF -e 'Authorization: Bearer $GH_TOKEN' -e '"${auth[@]}"')
+    grep -vF -e ' github() { # curl with the token, ' -e '"$GH_TOKEN" | curl -q -sS -K - "$@"')
   t_eq "$others" ""
   t_lacks "$(cat "$workflow")" 'wget '
 done

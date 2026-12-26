@@ -3191,26 +3191,52 @@ Three things run there:
 it. It looks for a green `release-gate` run whose title names that exact
 commit; a run on another commit does not count. The run must have been
 started from the branch being tagged, `main` for a release candidate or a
-final: a run started from another branch ran that branch's copy of the
-workflow, so it counts only when `TEHAS_GATE_RUN=<run id>` names it. With
+final, its minor's branch for a patch of an older minor, and the
+`release-gate.yml` it ran must be the same file as the commit's: a run with
+another copy of the workflow does not count. When the branch gets another copy
+between the look and the start, `tag-release` says so and ends: run it again,
+and it tags the branch as it is by then. With
 one, it runs no gate of its own. With none, or only red ones, it starts one
 (`gh workflow run release-gate.yml --ref main -f commit=<sha>`) and waits for
 it; a run already going is waited for. It looks every `TEHAS_GATE_POLL`
 seconds (30) for up to `--gate-wait` minutes (90). A run it waited for that
 fails, or no green run in time, tags nothing and exits 1. The proofs run last
-in the run, so a release that needs them wants a longer bound: 180 covers the
-gate's 90 minutes and the proofs' 90. A red run whose failed jobs were run
+in the run, so a release that needs them wants a longer bound: 240 covers the
+gate's 90 minutes, the proofs' 90 and an hour of waiting for a runner. A red run
+whose failed jobs were run
 again (`gh run rerun <run> --failed`) and passed is green, and the next
 `tag-release` takes it; while the rerun goes, `tag-release` waits for it
 and starts none. `tag-release` still
 pushes the tag itself, so `release.yml` starts as before.
 
-`--local-gate` runs `scripts/verify.sh` on the laptop instead, as before the
-lane: use it when no `speedlane` runner is online. `--no-verify` runs no gate
-at all. std4 §7 tags a release candidate or a final only on a release gate run
-in which every Kani proof passed, and no option skips them: `tag-release`
-refuses both options for a release candidate and a final, and keeps them for
-an alpha and a beta. The gate before a pull request `tag-release` opens (polyfills, changelog
+The release workflow asks for that run once more before it builds, in its job
+`gate`: with the proofs for a release candidate and a final, with or without
+them for an alpha and a beta, started on a branch the tag may stand on, and
+with the `release-gate.yml` of the tagged commit. It
+takes every run that `tag-release` takes. The job looks five times, for the list
+may lag behind. When it says that the answer is not known, run the job again.
+When it says that the commit a run was started on is gone, start a new run of
+the gate on the tagged commit.
+When it names two versions of `release-gate.yml`, start the gate again from a
+branch that holds the file of the commit; with no such branch left, tag the head
+of the branch as the next version.
+The job compares that one file. It does not see three things, and the person who
+approves the release looks at them: a tagged commit that itself changes
+`release-gate.yml`; what an earlier job left on a runner of the project's own,
+which keeps its account and its folders from run to run; and a secret
+`GENERIC_NAMES` that is empty, with which the gate's job `names` is green and
+says that no names were checked.
+A run of the gate that is stuck holds back a new one for the same commit: cancel
+the stuck one first. A green run names on its page the laws its runner could not
+run, each with its reason.
+
+There is no way around the lane. With no `speedlane` runner online there is no
+release of any kind, also no alpha, until one is back. `--local-gate` and
+`TEHAS_GATE_RUN` end `tag-release` without a tag. `--no-verify` is refused for a
+release candidate and a final; for an alpha or a beta it only skips the check
+before a pull request, and no tag is made with it. std4 §7 tags a release
+candidate or a final only on a release gate run in which every Kani proof
+passed. The gate before a pull request `tag-release` opens (polyfills, changelog
 fragments, pins) still runs where `tag-release` runs.
 
 ### Registering a speedlane runner

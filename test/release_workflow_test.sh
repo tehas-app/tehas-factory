@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for .github/workflows/release.yml: its first step, that the tagged
-# commit is on main, or an alpha's or a beta's on its minor's branch, and the account that pushed the tag is an admin of the
+# commit is on main, or an alpha's, a beta's or an older minor's patch on its minor's branch, and the account that pushed the tag is an admin of the
 # repository, and the clean hosted runner it runs on, which gets every tool
 # from the job's own steps, the pi-rukas pin its pack step takes from the tag, and the
 # notes its build job writes and its publish step takes. The steps' own scripts run here against
@@ -9,7 +9,7 @@
 . "$(dirname "$0")/lib.sh" || exit 1
 
 workflow=$T_ROOT/.github/workflows/release.yml
-name="the tag is a commit on main, or an alpha or a beta on its minor's branch, pushed by an admin of the repository"
+name="the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository"
 
 t_case "the check is the first step after the checkout, which fetches all of history"
 steps=$(grep -E '^      - (name|uses):' "$workflow")
@@ -22,7 +22,7 @@ awk -v n="      - name: $name" '$0 == n {s = 1; next}
   s && /^      - (name|uses):/ {exit}
   s == 2 {print substr($0, 11)}
   s && /^        run: \|$/ {s = 2}' "$workflow" >"$T/guard.sh"
-t_contains "$(cat "$T/guard.sh")" 'git merge-base --is-ancestor HEAD refs/remotes/origin/main'
+t_contains "$(cat "$T/guard.sh")" 'plain merge-base --is-ancestor HEAD refs/remotes/origin/main'
 
 # origin with main and a side branch, and a clone of it as the checkout makes it.
 git init -q -b main "$T/origin"
@@ -49,25 +49,25 @@ guard() {
 }
 
 t_case "a commit on main pushed by an admin passes"
-t_stub curl 'echo "{\"permission\":\"admin\"}"'
+t_stub curl 'cat >/dev/null; echo "{\"permission\":\"admin\"}"'
 guard "$main" alice
 t_eq "$t_rc" 0
 t_contains "$(t_calls curl)" 'https://api.github.com/repos/acme/widget/collaborators/alice/permission'
 
 t_case "an older commit of main passes"
-t_stub curl 'echo "{\"permission\":\"admin\"}"'
+t_stub curl 'cat >/dev/null; echo "{\"permission\":\"admin\"}"'
 guard "$main~1" alice
 t_eq "$t_rc" 0
 
 t_case "a commit that is not on main stops the release before the API is asked"
-t_stub curl 'echo "{\"permission\":\"admin\"}"'
+t_stub curl 'cat >/dev/null; echo "{\"permission\":\"admin\"}"'
 guard "$side" alice
 t_eq "$t_rc" 1
-t_contains "$t_out" "v1.2.3 is not on main, nor an alpha or a beta on v1.2: $side"
+t_contains "$t_out" "v1.2.3 is not on main, nor an alpha, a beta or a patch of an older minor on v1.2: $side"
 t_eq "$(t_calls curl)" ""
 
 t_case "an alpha or a beta passes on its minor's branch; a final, an rc, a pre-alpha or another branch does not"
-t_stub curl 'echo "{\"permission\":\"admin\"}"'
+t_stub curl 'cat >/dev/null; echo "{\"permission\":\"admin\"}"'
 for c in "0 origin/v2.3 v2.3.0-alpha.1" "0 origin/v2.3 v2.3.0-beta.12" "1 origin/v2.3 v2.3.0-alpha.0.1" "1 origin/v2.3 v2.3.0" \
   "1 origin/v2.3 v2.2.0-alpha.1" "1 origin/v2.3 v2.4.0-alpha.1" "1 $v22 v2.3.0-alpha.1" "1 $side v2.2.0-alpha.1" \
   "0 $v22 v2.2.0-alpha.1" "0 $v22 v2.2.0-beta.3" "1 $v22 v2.2.0" "1 $v22 v2.2.0-alpha.1x" "1 $v22 v2.2.0-rc.1"; do
@@ -75,23 +75,23 @@ for c in "0 origin/v2.3 v2.3.0-alpha.1" "0 origin/v2.3 v2.3.0-beta.12" "1 origin
   guard "$sha" alice "$tag"
   t_eq "$tag at $sha: $t_rc" "$tag at $sha: $want"
 done
-t_contains "$t_out" "v2.2.0-rc.1 is not on main, nor an alpha or a beta on v22_riphub: $v22"
+t_contains "$t_out" "v2.2.0-rc.1 is not on main, nor an alpha, a beta or a patch of an older minor on v22_riphub: $v22"
 
 t_case "a tag pushed by a bot stops the release"
-t_stub curl 'echo "{\"permission\":\"admin\"}"'
+t_stub curl 'cat >/dev/null; echo "{\"permission\":\"admin\"}"'
 guard "$main" 'tehas-app-bot[bot]'
 t_eq "$t_rc" 1
 t_contains "$t_out" "not by a person"
 t_eq "$(t_calls curl)" ""
 
 t_case "a tag pushed by an account with write access stops the release"
-t_stub curl 'echo "{\"permission\":\"write\"}"'
+t_stub curl 'cat >/dev/null; echo "{\"permission\":\"write\"}"'
 guard "$main" bob
 t_eq "$t_rc" 1
 t_contains "$t_out" "bob, who is not an admin of acme/widget"
 
 t_case "an API that does not answer stops the release"
-t_stub curl 'exit 22'
+t_stub curl 'cat >/dev/null; exit 22'
 guard "$main" alice
 t_eq "$t_rc" 1
 t_contains "$t_out" "who is not an admin"
@@ -312,7 +312,7 @@ cp "$T_ROOT/scripts/release-notes.sh" "$T/pub/scripts/"
 printf '%s\n' '# Changelog' '' '## Unreleased' '' '### Changes' '' '- every change since the last release' '' \
   '## v1.0.0-rc.1 (2026-11-19)' '' '### Changes' '' '- the candidate' >"$T/pub/CHANGELOG.md"
 # shellcheck disable=SC2016  # the stub's own variables
-publish_curl='case "$*" in */commits/refs/tags/*) echo "$GITHUB_SHA"; exit ;; esac; echo "$*" >>"$T/curl.args"; echo "{\"id\": 7, \"html_url\": \"https://example.invalid/r\"}"'
+publish_curl='cat >/dev/null; case "$*" in */commits/refs/tags/*) echo "$GITHUB_SHA"; exit ;; */releases\?per_page=*) echo "[]"; exit ;; esac; echo "$*" >>"$T/curl.args"; echo "{\"id\": 7, \"html_url\": \"https://example.invalid/r\"}"'
 publish() {
   rm -f "$T/curl.args"
   t_stub curl "$publish_curl"
@@ -336,7 +336,7 @@ t_lacks "$(cat "$T/curl.args")" "every change since the last release"
 # The pack step in a tree of its own: a git that answers for the tag's
 # message and a pack-release.sh that records what it is given.
 step 'pack' >"$T/pack.sh"
-mkdir -p "$T/pk/scripts" "$T/pk/rt/programs" "$T/pk/dist"
+mkdir -p "$T/pk/scripts" "$T/pk/rt/programs" "$T/pk/dist" "$T/pk/host" && printf 'PI_RUKAS_REPO=https://github.com/acme/rukas.git\nPI_RUKAS_FOLLOW=release:0.14\n' >"$T/pk/host/versions.env" && echo v0.14.94 >"$T/pk/rt/rukas-published"
 pin=$(printf 'c%.0s' {1..40})
 cat >"$T/pk/scripts/pack-release.sh" <<STUB
 #!$T_BASH
@@ -348,7 +348,7 @@ packstep() {
   rm -f "$T/pack.args"
   printf '%b' "$1" >"$T/tag.message"
   t_stub git "case \"\$1\" in
-  fetch) ;;
+  fetch) ;; ls-remote) echo '$pin	refs/tags/v0.14.94' ;;
   for-each-ref) cat '$T/tag.message' ;;
   *) echo 1111111111111111111111111111111111111111 ;;
 esac"
@@ -363,7 +363,7 @@ t_eq "$t_rc" 0
 t_contains "$(t_calls git)" "fetch --quiet --force origin +refs/tags/v1.2.3:refs/tags/v1.2.3"
 t_contains "$(cat "$T/pack.args")" "--rukas-commit $pin"
 t_lacks "$(cat "$T/pack.args")" "--rukas-digest"
-t_contains "$t_out" "pi-rukas pinned at $pin, release v0.14.94"
+t_contains "$t_out" "pi-rukas pinned at $pin, release v0.14.94 of https://github.com/acme/rukas.git"
 
 t_case "a tag that names no pi-rukas commit, or a malformed one, stops the release before anything is packed"
 for message in "Release v1.2.3 - x\n" "Release v1.2.3 - x\n\npi-rukas ${pin:0:39} release v0.14.94\n"; do

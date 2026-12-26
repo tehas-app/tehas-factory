@@ -73,19 +73,18 @@
 # The gate before the tag is the release gate on the speed lane
 # (.github/workflows/release-gate.yml, on a [self-hosted, speedlane] runner):
 # a green run of it on the exact commit, started from the branch it tags
-# (main for a release candidate or a final), is taken and no gate runs here.
-# A run started from another branch counts only when TEHAS_GATE_RUN names its
-# id. A red run whose failed jobs passed on a rerun is green. With
+# (main for a release candidate or a final, but for a patch of an older minor,
+# which has its minor's branch), is taken and no gate runs here.
+# A run from another branch or with another release-gate.yml does not count; the
+# release workflow asks the same before it builds. A red run whose failed jobs passed on a rerun is green. With
 # none, or only red ones, it starts one with `gh workflow run` and waits for it,
 # looking every TEHAS_GATE_POLL seconds [30], up to --gate-wait minutes [90];
 # a run already going is waited for. A run it waited for that fails, or no
 # green run within the bound, tags nothing. An alpha or a beta starts it
 # with proofs=false, without the Kani proofs and without the property tests
 # at their larger number, and takes a run with or without them; any other
-# release takes only a run with both. --local-gate runs scripts/verify.sh
-# here instead, as before the lane. std4 §7 keeps the proofs inside the gate
-# of a release candidate and a final: --no-verify and --local-gate are refused
-# for those, and stay for an alpha and a beta. The gate before a pull request it opens
+# release takes only a run with both. No option makes a tag without that run.
+# The gate before a pull request it opens
 # (polyfills, fragments, pins) still runs here; verify.yml gates that pull
 # request too.
 #
@@ -100,7 +99,7 @@
 #                               [--message <text>]
 #                               [--no-verify] [--dry-run] [--remote <name>]
 #                               [--rukas-caps <file>] [--no-pins]
-#                               [--local-gate] [--gate-wait <minutes>]
+#                               [--gate-wait <minutes>]
 #                               [--pre alpha|beta|rc] [--branch <name>]
 #   --patch      the default: v0.7.6 becomes v0.7.7
 #   --minor      v0.7.6 becomes v0.8.0
@@ -112,11 +111,8 @@
 #                v1.0.0-alpha.2; no alpha once a beta of it is out. The release
 #                workflow publishes it as a GitHub prerelease
 #   --message    the tag's message instead of the head's subject
-#   --no-verify  no gate at all: neither the release gate nor scripts/verify.sh
-#                (an alpha and a beta only: a release candidate and a final
-#                are refused it, std4 §7 never lets a tag skip the proofs)
-#   --local-gate run scripts/verify.sh here instead of the release gate
-#                (an alpha and a beta only, as with --no-verify)
+#   --no-verify  open a pull request without scripts/verify.sh here before it
+#                (an alpha and a beta only); it leads to no tag
 #   --gate-wait  the minutes to wait for the release gate, default 90
 #   --dry-run    check CHANGELOG.md and print the tag it would make, the
 #                section with the fragments collected when there are any, and
@@ -127,12 +123,12 @@
 #                instead of asking its image
 #   --no-pins    tag without moving the pinned tools
 #   --branch     tag the head of that branch of the remote instead of its
-#                default branch: an alpha and a beta only, and only the
-#                branch their minor is made on, the one the release
-#                workflow takes: v2.3 for v2.3.0, and v22_riphub for
-#                v2.2.0 alone. The gate runs there and a changelog pull
-#                request goes into it. The release workflow holds an rc
-#                and a final to main
+#                default branch: an alpha, a beta or a patch of an older
+#                minor, and only the branch their minor is made on, the one
+#                the release workflow takes: v2.3 for v2.3.0, and v22_riphub
+#                for v2.2.0 alone. The gate runs there and a changelog pull
+#                request goes into it. The release workflow holds any other
+#                rc and final to main
 #
 # The head must carry api/plugins-default and api/plugins-blessed, and both
 # must parse: the release carries each inside its signed tarball, and a
