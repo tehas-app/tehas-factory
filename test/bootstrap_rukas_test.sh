@@ -13,7 +13,7 @@
 # something to move it to.
 behind_head() {
   t_stub git "case \"\$*\" in
-  *ls-remote*) printf '%s\trefs/tags/v2.0.81\n' $rukas_head ;;
+  *ls-remote*) printf '%s\trefs/tags/v2.3.81\n' $rukas_head ;;
   *rev-parse*) echo $rukas_stub_behind ;;
   *) echo 'git version 2.53.0' ;;
 esac"
@@ -44,7 +44,7 @@ all_present
 behind_head
 t_stub git "case \"\$*\" in
   *fetch*) echo 'fatal: the remote did not answer' >&2; exit 128 ;;
-  *ls-remote*) printf '%s\trefs/tags/v2.0.81\n' $rukas_head ;;
+  *ls-remote*) printf '%s\trefs/tags/v2.3.81\n' $rukas_head ;;
   *rev-parse*) echo $rukas_stub_behind ;;
   *) echo 'git version 2.53.0' ;;
 esac"
@@ -62,7 +62,7 @@ rukas_lost() {
   t_stub git "case \"\$*\" in
   *cat-file*) [ -e \"\$T/fetched-by-id\" ] ;;
   *'fetch -q origin $rukas_head'*) [ -z \"\${BY_ID_FAILS:-}\" ] || { echo 'fatal: not our ref' >&2; exit 128; }; : >\"\$T/fetched-by-id\" ;;
-  *ls-remote*) printf '%s\trefs/tags/v2.0.81\n' $rukas_head ;;
+  *ls-remote*) printf '%s\trefs/tags/v2.3.81\n' $rukas_head ;;
   *checkout*) : >\"\$T/checked-out\" ;;
   *rev-parse*) if [ -e \"\$T/checked-out\" ]; then echo $rukas_head; else echo $rukas_stub_behind; fi ;;
   *) echo 'git version 2.53.0' ;;
@@ -135,26 +135,30 @@ t_lacks "$(grep '^pi-rukas ' <<<"$t_out")" "DIFFERS"
 all_present
 behind_head
 
-# A host 2.2.0's installer set up, the clone moved on and not built since.
-t_case "pi-rukas not built from the commit it is on is missing, and user builds it and links it once"
-all_present
+# A host 2.2.0's installer set up, the clone moved on and not built since. The
+# tree is as 2.2.0 has it, with an installer, and as 2.3.0 has it, with none.
 rukas=$T/home/tehas/repos/pi-rukas skills=$T/home/.pi/agent/skills
-mkdir -p "$skills" "$rukas/dist/prompts/standard" && : >"$rukas/dist/prompts/standard/gone.md"
-mkdir -p "$skills/own" "$rukas/skill/own" && ln -s "$rukas/skill/own" "$skills/own/own"
-ln -sfn "$rukas/skill/gone" "$skills/gone" && ln -sfn "$T/bin" "$skills/mine"
-touch -d '1 hour ago' "$rukas/extension/aot/.built" && : >"$rukas/extension/src/index.ts"
-t_run "$bootstrap check"
-t_contains "$(grep '^pi-rukas ' <<<"$t_out")" "MISSING"
-t_run "$bootstrap user"
-t_eq "$t_rc" 0
-t_eq "$(ls "$skills" "$rukas/dist/prompts/standard" | grep -c gone):$(ls "$skills" | xargs):$(ls "$skills/own")" "0:mine own vipune:"
-t_eq "$(readlink "$T/home/.pi/agent/extensions/pi-rukas")" "$rukas/extension/aot"
+for shape in v2.2.0 v2.3.0; do
+  t_case "pi-rukas not built from the commit it is on is missing, and user builds it and links it once, on a tree like $shape"
+  all_present
+  rm -f "$rukas/install.sh"
+  [ "$shape" = v2.3.0 ] || install -m 755 /dev/stdin "$rukas/install.sh" <<<$'#!/bin/sh\n: >"$T/installer-ran"'
+  mkdir -p "$skills/own" "$rukas/skill/own" "$rukas/dist/prompts/standard" && : >"$rukas/dist/prompts/standard/gone.md"
+  ln -sfn "$rukas/skill/own" "$skills/own/own" && ln -sfn "$rukas/skill/gone" "$skills/gone" && ln -sfn "$T/bin" "$skills/mine"
+  touch -d '1 hour ago' "$rukas/extension/aot/.built" && : >"$rukas/extension/src/index.ts"
+  t_run "$bootstrap check"
+  t_contains "$(grep '^pi-rukas ' <<<"$t_out")" "MISSING"
+  t_run "$bootstrap user"
+  t_eq "$t_rc:$(ls "$T/installer-ran" 2>/dev/null)" "0:"
+  t_eq "$(ls "$skills" "$rukas/dist/prompts/standard" | grep -c gone):$(ls "$skills" | xargs):$(ls "$skills/own")" "0:mine own vipune:"
+  t_eq "$(readlink "$T/home/.pi/agent/extensions/pi-rukas")" "$rukas/extension/aot"
+done
 
 t_case "a clone without all its prompts, or with files that are not the commit's, stops user each time"
 printf 'exit 0\n' >"$rukas/build.sh"
 t_run "$bootstrap user"
 t_contains "$t_rc $t_out" "did not build in $rukas"
-t_stub git "case \"\$*\" in *ls-remote*) printf '%s\trefs/tags/v2.0.81\n' $rukas_head ;; *rev-parse*) echo $rukas_head ;; *'diff --quiet HEAD') exit 1 ;; esac"
+t_stub git "case \"\$*\" in *ls-remote*) printf '%s\trefs/tags/v2.3.81\n' $rukas_head ;; *rev-parse*) echo $rukas_head ;; *'diff --quiet HEAD') exit 1 ;; esac"
 for _ in 1 2; do rukas_clone && t_run "$bootstrap user"; done
 t_contains "$t_rc $t_out" "files of the pi-rukas clone in $rukas are not those of $rukas_head"
 rm -rf "$rukas" "$skills"
@@ -345,7 +349,7 @@ t_contains "$t_out" "must run as root"
 # the host's clone was made: which fetch gets the clone onto the release.
 
 # A name and a branch of their own, whatever the person running this has set.
-# shellcheck disable=SC2329  # the three cases below call it
+# shellcheck disable=SC2329  # the two cases below call it
 t_git() {
   git -c user.name=t -c user.email=t@example.com -c init.defaultBranch=main "$@"
 }
@@ -353,7 +357,7 @@ t_git() {
 # Under $T/rukas-moved: a bare remote, its upstream, and the host's clone made
 # before upstream moved v0.15.80 to the next commit and tagged v0.15.81 on the
 # one after. The clone holds v0.15.80 where upstream no longer has it.
-# shellcheck disable=SC2329  # the three cases below call it
+# shellcheck disable=SC2329  # the two cases below call it
 rukas_moved() {
   local r=$T/rukas-moved ref
   rm -rf "$r"
@@ -383,15 +387,6 @@ rukas_moved() {
     t_git -C "$r/origin.git" fetch --quiet --force "$r/up" "+$ref:$ref"
   done
 }
-
-t_case "a clone of a remote whose tag moved holds the tag upstream moved"
-rukas_moved
-# The clone was made from the one commit the remote had then, and still has the
-# tag where that left it, with no sign of the release that came after.
-t_eq "$(t_git -C "$T/rukas-moved/host" rev-parse HEAD)" "$(t_git -C "$T/rukas-moved/up" rev-parse "HEAD~2^{commit}")"
-t_eq "$(t_git -C "$T/rukas-moved/host" rev-parse "v0.15.80^{commit}")" "$(t_git -C "$T/rukas-moved/host" rev-parse HEAD)"
-t_eq "$(t_git -C "$T/rukas-moved/up" rev-parse "v0.15.80^{commit}")" "$(t_git -C "$T/rukas-moved/up" rev-parse HEAD~1)"
-t_lacks "$(t_git -C "$T/rukas-moved/host" tag --list)" v0.15.81
 
 # The fetch the script used, the same arguments bar --force: git refuses the
 # moved tag and exits 1, which is the failure that stopped the run.

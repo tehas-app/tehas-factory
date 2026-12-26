@@ -76,7 +76,7 @@ pub struct Lines {
 pub const LINES: Lines = Lines {
     floor: (2, 2),
     end: (3, 0),
-    follow: "release:2",
+    follow: "release:2.3",
 };
 
 /// The lines of a release before 2.4. From 2.1 the image runs the verb

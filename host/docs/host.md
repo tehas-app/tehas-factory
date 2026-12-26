@@ -1951,8 +1951,8 @@ commit a host follows:
 - `release:<line>`, the default: the commit of the newest `vX.Y.Z` tag of that
   line, by version. `release:0` takes the newest `v0.Y.Z`, `release:1` the
   newest `v1.Y.Z`, `release:1.0` the newest `v1.0.Z`. `versions.env` names the
-  line this tehas works with, `release:2`, so a new 2.Y.Z reaches a host
-  installed from a checkout at its next `tehas update`. A 3.0 waits for a
+  line this tehas works with, `release:2.3`, so a new 2.3.Z reaches a host
+  installed from a checkout at its next `tehas update`. A 2.4 or a 3.0 waits for a
   tehas change that moves the line. A release archive pins: its `versions.env` ends with
   `PI_RUKAS_FOLLOW=commit:<sha>`, the commit the line resolved to when the
   release was packed, so a host installed from releases gets a new pi-rukas
@@ -2014,7 +2014,7 @@ What follows from it:
 - The health of the factory (`checks.harness`) names the commit the image runs,
   the one the host follows and the clone's, and says `warn` while the image is
   behind, or while its instance layer is not the one `sandbox.Dockerfile` sums
-  to now. With `PI_RUKAS_FOLLOW=release:2` the line of `versions.env` stays the
+  to now. With `PI_RUKAS_FOLLOW=release:2.3` the line of `versions.env` stays the
   same from one pi-rukas release to the next, so no `install.sh` owes a build;
   `tehas update` runs `build.sh --if-moved` on every update, and health is what
   says a host that has not run one is behind.
