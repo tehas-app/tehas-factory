@@ -5414,3 +5414,133 @@ fn the_published_component_reads_a_limit_with_its_time() {
         assert_eq!(sent.len(), 1, "{status}: the call asked once");
     }
 }
+
+/// The law of an app's name: the pinned component gives a comment of an app
+/// and one of a person whose login is the app's name without `[bot]`. The
+/// login alone does not tell them apart in every read, so the kind of the
+/// account has to come with it, and the id of each its own. The answers are
+/// written by hand in the site's shape; the numbers are made up.
+#[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
+fn the_published_component_tells_an_app_from_a_person_of_its_name() {
+    use super::person_laws::laws::run;
+    const ISSUE: &str = r#"{"number":7,"id":107,"node_id":"I_107","title":"t","body":"b","state":"open","html_url":"https://github.com/tehas-app/tehas-factory/issues/7","user":{"login":"alice","id":4101,"node_id":"U_4101","type":"User"},"labels":[],"assignees":[],"comments":2,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-02T00:00:00Z"}"#;
+    const COMMENTS: &str = include_str!("../../tests/fixtures/app-and-person-comments.json");
+    let mut got = None;
+    let (_, refused, _) = run(
+        &super::pinworld_laws::staged(),
+        &[
+            ("GET /repos/tehas-app/tehas-factory/issues/7", "200", ISSUE),
+            (
+                "GET /repos/tehas-app/tehas-factory/issues/7/comments",
+                "200",
+                COMMENTS,
+            ),
+        ],
+        super::pinworld_laws::tree_reach(),
+        false,
+        |a| {
+            let mut b = Site::blueprints(a, &full(), C).expect("the blueprints open");
+            let no = BlueprintNo::new(7).expect("a number");
+            let whole = b.comments(no, ALL_MAX).map(Whole::into_items);
+            let mut t = Site::tickets(a, &full(), C).expect("the tickets open");
+            let last = t
+                .notes(&k(7), Window::Last(n32(100)))
+                .map(|took| took.items);
+            let all = t
+                .notes(&k(7), Window::Whole(ALL_MAX))
+                .map(|took| took.items);
+            got = Some([
+                ("blueprints.comments", whole),
+                ("tickets.notes last", last),
+                ("tickets.notes whole", all),
+            ]);
+        },
+    );
+    let mut fell = Vec::new();
+    for (read, items) in got.expect("the calls were made") {
+        let items = items.unwrap_or_else(|why| panic!("{read} fell: {why:?}; {refused:?}"));
+        let who: Vec<(String, AccountKind, Option<String>)> = items
+            .into_iter()
+            .map(|c| c.author.expect("an author"))
+            .map(|a| {
+                let id = a.id.map(|i| i.as_str().to_string());
+                (a.login.as_str().to_string(), a.kind, id)
+            })
+            .collect();
+        tehas_core::outln!("ROW {read}: {who:?}");
+        // The older reads name an account by its node id, the others by the
+        // user's number.
+        let numbers = read == "blueprints.comments";
+        let ids = if numbers {
+            ["8101", "9202"]
+        } else {
+            ["BOT_8101", "U_9202"]
+        };
+        let want = [
+            ("mill", AccountKind::Bot, ids[0]),
+            ("mill", AccountKind::Person, ids[1]),
+        ]
+        .map(|(login, kind, id)| (login.to_string(), kind, Some(id.to_string())));
+        if who != want {
+            fell.push(format!("{read}: {who:?}, not {want:?}"));
+        }
+    }
+    assert!(fell.is_empty(), "{fell:#?}");
+}
+
+/// The law of an editor that is gone: for an edit whose editor the site does
+/// not name the pinned component gives an account all the same, and it is the
+/// one the readers take for nobody (`Account::names_nobody`). The writer, and
+/// the real account named `ghost`, are themselves. The answers are written by
+/// hand in the site's shape; the numbers are made up.
+#[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
+fn the_published_component_names_nobody_for_an_editor_that_is_gone() {
+    use super::person_laws::laws::{run, DOCUMENT};
+    const ANSWERS: &str = include_str!("../../tests/fixtures/edited-comment.json");
+    for (editor, nobody) in [
+        ("null", true),
+        (
+            r#"{"__typename":"User","login":"alice","databaseId":4101}"#,
+            false,
+        ),
+        (
+            r#"{"__typename":"User","login":"ghost","databaseId":10137}"#,
+            false,
+        ),
+    ] {
+        let answers = ANSWERS.replace(r#""EDITOR""#, editor);
+        let answers: Vec<(String, serde_json::Value)> =
+            serde_json::from_str(&answers).expect("the answers read");
+        let answers: Vec<(&'static str, &'static str, &'static str)> = answers
+            .into_iter()
+            .map(|(call, body)| {
+                let call = if call == "DOCUMENT" {
+                    DOCUMENT
+                } else {
+                    call.leak()
+                };
+                (call, "200", &*body.to_string().leak())
+            })
+            .collect();
+        let mut got = None;
+        let (_, refused, _) = run(
+            &super::pinworld_laws::staged(),
+            &answers,
+            super::pinworld_laws::tree_reach(),
+            false,
+            |a| {
+                let mut b = Site::blueprints(a, &full(), C).expect("the blueprints open");
+                let no = BlueprintNo::new(7).expect("a number");
+                got = Some(b.comments(no, ALL_MAX).map(Whole::into_items));
+            },
+        );
+        let items = got.expect("the call was made");
+        let items = items.unwrap_or_else(|why| panic!("{editor}: {why:?}; {refused:?}"));
+        let by = items[0].editor.as_ref().expect("an editor");
+        tehas_core::outln!("ROW editor {editor}: {by:?} edited {:?}", items[0].edited);
+        assert!(items[0].edited.is_some(), "{editor}");
+        assert_eq!(by.names_nobody(), nobody, "{editor}: {by:?}");
+    }
+}

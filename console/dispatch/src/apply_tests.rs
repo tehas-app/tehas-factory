@@ -303,6 +303,22 @@ fn reads_from(t: &mut World, world: &tehas_ports::fake::World) {
     });
 }
 
+/// `world` as a host whose record of user ids has `logins`, each by the number
+/// its comments come with.
+fn on_record(
+    t: &World,
+    world: tehas_ports::fake::World,
+    logins: &[&str],
+) -> tehas_ports::fake::World {
+    fn number(login: &str) -> u64 {
+        login.bytes().map(u64::from).sum()
+    }
+    let pairs = logins.iter().map(|l| format!("{l} {}\n", number(l)));
+    let ids = Home::new(t.dir.join("home")).state(tehas_core::home::State::AccountIds);
+    fs::write(ids, pairs.collect::<String>()).unwrap();
+    world.user_ids(number)
+}
+
 /// The open world with issue `n` as `f` shapes it, for the reads of the
 /// ports: the issue a plan turn reads, and the child a refine reads.
 fn reads_issue(
@@ -1817,6 +1833,7 @@ fn credits_with(f: PlanProof) -> tehas_core::credit::Credits {
         marks_after: &held,
         approvers: &Approvers {
             allowed: ["U_alice".to_string(), "U_bob".to_string()].into(),
+            unrecorded: Default::default(),
             bot: Account {
                 login: "tehas-bot".to_string(),
                 id: Some("U_bot".to_string()),
@@ -2887,6 +2904,7 @@ fn a_comments_retry_records_the_text_of_the_issue_and_its_pull_requests() {
             tehas_ports::AccountKind::Person,
             tehas_ports::Standing::Write,
         );
+    let w = on_record(&t, w, &["alice"]);
     reads_from(&mut t, &w);
     // The tick is the opt-in.
     t.apply(json!([comments_retry()]));
@@ -2997,6 +3015,7 @@ fn a_comments_retry_names_no_link_of_its_pull_request() {
             tehas_ports::AccountKind::Person,
             tehas_ports::Standing::Write,
         );
+    let w = on_record(&t, w, &["alice"]);
     reads_from(&mut t, &w);
     t.apply(json!([comments_retry()]));
     let input = input_of(&t);
@@ -3060,6 +3079,7 @@ fn a_comments_retry_leaves_out_what_does_not_count() {
             tehas_ports::AccountKind::Person,
             tehas_ports::Standing::Read,
         );
+    let w = on_record(&t, w, &["alice", "carol"]);
     reads_from(&mut t, &w);
     let r = t.apply(json!([comments_retry()]));
     let ctx = input_of(&t)["retry_context"].clone();
@@ -3076,6 +3096,178 @@ fn a_comments_retry_leaves_out_what_does_not_count() {
         "{:?}",
         r.log
     );
+}
+
+/// A review, a note on a file and a comment of a pull request count for a
+/// retry by the user id of their writer too, and the log names who is left out.
+#[test]
+fn a_comments_retry_takes_a_pull_request_s_words_by_their_accounts_user_ids() {
+    use tehas_ports::{AccountKind, Standing};
+    for (on_file, want) in [(510, vec!["talk", "review", "note"]), (990001, vec![])] {
+        let mut t = world();
+        let at = fake_at("2026-10-26T09:05:00Z");
+        let w = open_issues()
+            .change(30, "feature/issue-7-x", |c| {
+                c.talk(2, "alice", at, "talk")
+                    .review(6, "alice", at, "review")
+                    .note(9, "alice", at, "note", "src/x.rs", 88)
+            })
+            .with_account("alice", AccountKind::Person, Standing::Write);
+        let w = on_record(&t, w, &["alice"]);
+        let ids = Home::new(t.dir.join("home")).state(tehas_core::home::State::AccountIds);
+        fs::write(ids, format!("alice {on_file}\n")).unwrap();
+        reads_from(&mut t, &w);
+        let r = t.apply(json!([comments_retry()]));
+        let ctx = input_of(&t)["retry_context"].clone();
+        // With nothing to take along the input names none.
+        let texts = ctx.as_array().into_iter().flatten();
+        let texts: Vec<&str> = texts.map(|c| c["text"].as_str().unwrap()).collect();
+        assert_eq!(texts, want, "{:?}", r.log);
+        let left = "a comment of alice is left out of the retry";
+        let said = r.log.iter().any(|l| l.contains(left));
+        assert_eq!(said, want.is_empty(), "{:?}", r.log);
+    }
+}
+
+/// Words that were edited, where the read does not name who did it, are not
+/// their writer's: they are left out of a retry, and the log says so.
+#[test]
+fn a_comments_retry_leaves_out_words_edited_by_nobody_named() {
+    let mut t = world();
+    t.w.host.allowed = vec!["alice".into(), "carol".into()];
+    let at = fake_at("2026-10-26T09:05:00Z");
+    let w = open_issues()
+        .ticket(7, |i| {
+            i.note(1, "alice", at, "as written")
+                .note(2, "alice", at, "changed")
+                .note(4, "carol", at, "changed")
+        })
+        .change(30, "feature/issue-7-x", |c| c.talk(3, "alice", at, "talk"));
+    let w = on_record(&t, w, &["alice", "carol"]);
+    w.clock().set(fake_at("2026-10-26T09:30:00Z"));
+    // By no editor, and by the plugin's word for an account that is gone.
+    let gone = tehas_ports::Account::new(
+        tehas_ports::Realm::CodeHost,
+        tehas_ports::Login::new("ghost"),
+        tehas_ports::AccountKind::Unknown,
+    );
+    for (id, by) in [("2", None), ("3", None), ("4", Some(gone))] {
+        w.edit_comment_as(&tehas_ports::CommentId::new(id), "changed", by);
+    }
+    let person = tehas_ports::AccountKind::Person;
+    let w = w.with_account("alice", person, tehas_ports::Standing::Write);
+    reads_from(&mut t, &w);
+    let r = t.apply(json!([comments_retry()]));
+    let ctx = input_of(&t)["retry_context"].clone();
+    assert_eq!(ctx.as_array().unwrap().len(), 1, "{ctx}");
+    assert_eq!(ctx[0]["text"], "as written");
+    for who in ["alice", "carol"] {
+        let line = format!("a comment of {who} is left out of the retry, since it does not count: who edited it could not be read; write a new comment");
+        let said = r.log.iter().filter(|l| l.contains(&line)).count();
+        assert_eq!(said, 1, "{who}: {:?}", r.log);
+    }
+}
+
+/// A note that a retry takes and that was edited has one line in the log, with
+/// its kind, its writer and its link, and nothing of its text. One nobody
+/// edited, or that the retry does not take, has none.
+#[test]
+fn a_comments_retry_names_each_edited_note_it_takes() {
+    use tehas_ports::{AccountKind, Standing};
+    let mut t = world();
+    t.w.host.allowed = vec!["alice".into(), "carol".into()];
+    let at = fake_at("2026-10-26T09:05:00Z");
+    let later = fake_at("2026-10-26T09:30:00Z");
+    let w = open_issues()
+        .change(30, "feature/issue-7-x", |c| {
+            c.note(8, "alice", at, "as written", "src/x.rs", 88)
+                .note(9, "alice", at, "changed words", "src/x.rs", 89)
+                .note_edited(later)
+                .note(10, "carol", at, "hers, who may not write", "src/x.rs", 90)
+                .note_edited(later)
+        })
+        .with_account("alice", AccountKind::Person, Standing::Write)
+        .with_account("carol", AccountKind::Person, Standing::Read);
+    let w = on_record(&t, w, &["alice", "carol"]);
+    reads_from(&mut t, &w);
+    let r = t.apply(json!([comments_retry()]));
+    let ctx = input_of(&t)["retry_context"].clone();
+    assert_eq!(ctx.as_array().unwrap().len(), 2, "{ctx}");
+    let link = ctx[1]["url"].as_str().unwrap();
+    assert!(link.starts_with("https://"), "{ctx}");
+    let line = format!("WARN: #7: the retry takes a review-comment of alice whose time of edit is not that of its writing: {link}");
+    let said: Vec<_> = (r.log.iter())
+        .filter(|l| l.contains("time of edit"))
+        .collect();
+    assert_eq!(said, [&line], "{:?}", r.log);
+    assert!(!r.log.iter().any(|l| l.contains("changed words")));
+}
+
+/// An app whose words a retry leaves out is healed under the name the record
+/// has for it.
+#[test]
+fn an_app_left_out_of_a_retry_is_healed_under_its_own_name() {
+    let mut t = world();
+    t.w.host.allowed = vec!["alice".into(), "mill[bot]".into()];
+    let mut by = tehas_ports::Account::new(
+        tehas_ports::Realm::CodeHost,
+        tehas_ports::Login::new("mill"),
+        tehas_ports::AccountKind::Bot,
+    );
+    by.id = Some(tehas_ports::AccountId::new("990001"));
+    let w = open_issues().blueprint(7, |b| b.comment_as(by, "its words"));
+    let w = on_record(&t, w, &["alice", "mill[bot]"]);
+    reads_from(&mut t, &w);
+    let r = t.apply(json!([comments_retry()]));
+    let command = "`tehas update --accept-id mill[bot]`";
+    assert!(r.log.iter().any(|l| l.contains(command)), "{:?}", r.log);
+}
+
+/// A retry's comments count by the user id of the writer, and an edit by that
+/// of the editor; the log names each login left out for its id.
+#[test]
+fn a_comments_retry_takes_comments_by_their_accounts_user_ids() {
+    use tehas_ports::{Account, AccountId, AccountKind, Login, Realm};
+    let as_id = |id: Option<&str>| {
+        let mut a = Account::new(Realm::CodeHost, Login::new("alice"), AccountKind::Person);
+        a.id = id.map(AccountId::new);
+        a
+    };
+    let mut t = world();
+    let at = fake_at("2026-10-26T09:05:00Z");
+    let w = open_issues().ticket(7, |i| {
+        (1..=6).fold(i, |i, k| i.note(k, "alice", at, &format!("text {k}")))
+    });
+    let w = on_record(&t, w, &["alice"]);
+    w.clock().set(fake_at("2026-10-26T09:30:00Z"));
+    for (k, id) in [(2, Some("990001")), (3, None), (4, Some("510"))] {
+        let of = tehas_ports::CommentId::new(k.to_string());
+        w.edit_comment_as(&of, &format!("text {k}"), as_id(id));
+    }
+    for (body, id) in [("another writer", Some("990001")), ("no id", None)] {
+        let by = as_id(id);
+        let _ = w.clone().blueprint(7, |b| b.comment_as(by, body));
+    }
+    let w = w.with_account("alice", AccountKind::Person, tehas_ports::Standing::Write);
+    reads_from(&mut t, &w);
+    let r = t.apply(json!([comments_retry()]));
+    let ctx = input_of(&t)["retry_context"].clone();
+    let texts: Vec<&str> = (ctx.as_array().unwrap().iter())
+        .map(|c| c["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        texts,
+        ["text 1", "text 4", "text 5", "text 6"],
+        "{:?}",
+        r.log
+    );
+    let said = |w: &str| {
+        let line = "a comment of alice is left out of the retry, since it does not count: ";
+        let line = format!("WARN: #7: {line}{w}");
+        r.log.iter().filter(|l| l.starts_with(&line)).count()
+    };
+    assert_eq!(said("it has another user id"), 1, "{:?}", r.log);
+    assert_eq!(said("it came without a user id"), 1, "{:?}", r.log);
 }
 
 #[test]
@@ -3099,6 +3291,7 @@ fn a_permission_that_cannot_be_read_leaves_that_author_out_and_says_so() {
             tehas_ports::AccountKind::Person,
             tehas_ports::Standing::Write,
         );
+    let w = on_record(&t, w, &["alice", "carol"]);
     reads_from(&mut t, &w);
     let r = t.apply(json!([comments_retry()]));
     assert_eq!(r.exit, None);
@@ -3135,6 +3328,7 @@ fn a_comments_retry_over_the_record_bound_keeps_the_newest() {
         tehas_ports::AccountKind::Person,
         tehas_ports::Standing::Write,
     );
+    let w = on_record(&t, w, &["alice"]);
     reads_from(&mut t, &w);
     let r = t.apply(json!([comments_retry()]));
     let ctx = input_of(&t)["retry_context"].as_array().unwrap().clone();
@@ -3204,7 +3398,8 @@ fn a_start_of_the_issue_alone_reads_no_comment_of_the_issue_or_its_pull_request(
     // A tick of the comments retry under the same host reads both, so the
     // case above really is the guard and not a world that reads nothing.
     let mut t = world();
-    reads_from(&mut t, &alone_world());
+    let w = on_record(&t, alone_world(), &["alice"]);
+    reads_from(&mut t, &w);
     let mut a = start_of(7, "reply");
     a["since"] = json!("2026-10-26T09:00:00Z");
     t.apply(json!([a]));
@@ -3226,7 +3421,8 @@ fn a_start_of_the_issue_alone_reads_no_comment_of_the_issue_or_its_pull_request(
 fn a_start_whose_issue_alone_is_not_a_bool_is_said_and_reads_its_comments() {
     for v in [json!("true"), json!(1), json!("yes")] {
         let mut t = world();
-        reads_from(&mut t, &alone_world());
+        let w = on_record(&t, alone_world(), &["alice"]);
+        reads_from(&mut t, &w);
         let mut a = start_of(7, "reply");
         a["issue_alone"] = v.clone();
         a["since"] = json!("2026-10-26T09:00:00Z");

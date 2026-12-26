@@ -267,6 +267,29 @@ impl World {
         }
     }
 
+    /// The same world whose accounts of the code host carry the user number
+    /// `of` gives a login, as a host's do, in every comment it already has and
+    /// in all it takes. An id a test gave an account stays.
+    pub fn user_ids(self, of: fn(&str) -> u64) -> Self {
+        {
+            let mut s = self.lock();
+            s.user_ids = Some(of);
+            let s = &mut *s;
+            let given = s
+                .comments
+                .iter_mut()
+                .flat_map(|c| [&mut c.author, &mut c.editor])
+                .flatten();
+            for a in given.filter(|a| a.login.as_str() != FACTORY) {
+                let own = super::state::account_id(a.login.as_str(), Realm::CodeHost);
+                if a.id == Some(own) {
+                    a.id = Some(crate::AccountId::new(of(a.login.as_str()).to_string()));
+                }
+            }
+        }
+        self
+    }
+
     /// An account of the world in a realm, by login.
     pub fn account(&self, login: &str, realm: Realm) -> Account {
         self.lock().account(login, realm)
@@ -1166,21 +1189,30 @@ impl World {
     /// and `Tickets::note_edits` answer. The text is kept as given: the
     /// world strips no markers.
     pub fn edit_comment_elsewhere(&self, id: &CommentId, text: &str, by: &str) {
+        let editor = {
+            let s = self.lock();
+            s.account(by, s.ticket_realm())
+        };
+        self.edit_comment_as(id, text, editor);
+    }
+
+    /// The same edit by an account given whole, its id and its kind as a test
+    /// wants them, or by one the site does not name.
+    pub fn edit_comment_as(&self, id: &CommentId, text: &str, editor: impl Into<Option<Account>>) {
+        let editor = editor.into();
         let now = self.now();
         let mut s = self.lock();
         if let Some(at) = s.comment_at(id) {
-            let realm = s.ticket_realm();
-            let editor = s.account(by, realm);
             let seq = s.bump();
             let c = &mut s.comments[at];
             c.body = text.to_string();
             c.raw = Some(text.to_string());
-            c.editor = Some(editor.clone());
+            c.editor.clone_from(&editor);
             c.edited = Some(now);
             c.revision += 1;
             c.seq = seq;
             c.edits.push(Edit {
-                by: Some(editor),
+                by: editor,
                 at: now,
                 after: text.to_string(),
                 markers: Vec::new(),

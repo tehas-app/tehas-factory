@@ -1054,10 +1054,9 @@ fi
 # resolve, or whose id changed, stops the run before the first copy. With an
 # upstream named the record mints its token through the upstream, and a first
 # install has not enabled the units the mint travels on yet: its one status 75,
-# no token could be minted, is then the record's word that the ids come with
-# the first update, which runs the record of its own
-# (console/ops/src/update/mod.rs), and the dispatcher authorises nothing until
-# they are there (console/core/src/accounts.rs). The first install is read as
+# no token could be minted, is then no failure. late_ids asks again when the
+# units run, and until the ids are there the dispatcher authorises nothing and
+# counts no reply (console/core/src/accounts.rs). The first install is read as
 # first_install reads it, before anything in this run can change it: tehas
 # setup's word, kept across both of the install's runs, or no env.sh yet, or
 # the first-install file this run has not taken away; every other failure, and
@@ -1073,7 +1072,7 @@ if [ "$check" != 1 ]; then
   "$steps_console" ids record || ids_rc=$?
   if [ "$ids_rc" != 0 ]; then
     if [ "$ids_rc" = 75 ] && [ "$first_run" = 1 ] && names_upstream; then
-      echo "tehas: the ids of the accounts come with the first update, which records them"
+      echo "tehas: the ids of the accounts are asked for again at the end of this install"
     else
       echo "tehas: nothing was installed" >&2
       exit 78
@@ -1559,6 +1558,18 @@ report_login() {
   fi
 }
 
+# The ids a first install behind an upstream could not ask for at its start, once
+# the units the token travels on run. An install that still has none ends well
+# and says what does not count and what records them.
+late_ids() {
+  [ "${ids_rc:-0}" = 75 ] || return 0
+  if "$steps_console" ids record; then
+    echo "first install: the ids of the accounts are recorded"
+  else
+    echo "later: $TEHAS_HOME/bin/tehas update   (no user id of an account is recorded: until then no label, no answer and no comment of anyone counts)"
+  fi
+}
+
 # The plugin units of this instance, which root installs with bootstrap.sh
 # (plugin spec 10.5): once a program they run is installed, each is restarted
 # through the instance's sudo rule, never enabled as a user unit. An instance
@@ -1664,6 +1675,7 @@ if [ "${#changed[@]}" = 0 ] && [ "$sandbox_changed" != 1 ]; then
   dispatch_release
   reset_failed_units
   first_install
+  late_ids
   report_login
   first_index
   exit 0
@@ -1735,6 +1747,7 @@ dispatch_release
 [ -z "$retire_later" ] || echo "later: ./install.sh again $retire_later"
 reset_failed_units
 first_install
+late_ids
 report_login
 first_index
 exit 0

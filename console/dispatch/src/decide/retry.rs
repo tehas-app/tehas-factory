@@ -483,6 +483,7 @@ impl Poll<'_> {
             ));
             return Ok(None);
         }
+        self.uncounted_replies(n, &ans);
         Ok(Some(Open {
             ans,
             id: qid,

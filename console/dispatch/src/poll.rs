@@ -1583,6 +1583,7 @@ fn finish_step(home: &Path, root: RootCheck, w: &mut Writer, snap: &Value, d: &c
     if numbers.is_empty() {
         return;
     }
+    let who = crate::read::who::Who::of(home, settings);
     let running: Vec<u64> = snap["running"]
         .as_array()
         .into_iter()
@@ -1604,6 +1605,7 @@ fn finish_step(home: &Path, root: RootCheck, w: &mut Writer, snap: &Value, d: &c
         // The finish asks judge no comment's edits, so no history is read.
         let words = crate::read::comments::Words {
             marker: &root.src.marker_text,
+            who: &who,
         };
         let comments = crate::read::comments::unjudged(
             root.src.tickets.as_deref_mut(),

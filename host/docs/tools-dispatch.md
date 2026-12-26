@@ -605,5 +605,8 @@ those updated since the issue was created. Comments that
 cannot be read stop the retry: `ERROR: the comments on the pull request of
 #N could not be read`, exit 1, and the answer stands. So does a list of pull
 requests that cannot be read: `ERROR: the list of the bot's pull requests for
-#N could not be read: <reason>`. Only conversation comments
-are read, not review comments or reviews.
+#N could not be read: <reason>`. Of a pull request the retry reads the
+conversation, the reviews and the notes on files. Each comment it takes whose
+time of edit is not that of its writing has a line in the log: `WARN: #N: the
+retry takes a <kind> of <login> whose time of edit is not that of its writing:
+<link>`.

@@ -695,6 +695,13 @@ impl Accounts {
             .collect()
     }
 
+    /// The listed logins with no id on record, folded: all of them when the
+    /// file could not be read.
+    pub fn unrecorded(&self) -> std::collections::BTreeSet<String> {
+        let had = |l: &&String| !self.ids.contains_key(*l);
+        self.listed.iter().filter(had).cloned().collect()
+    }
+
     /// Why the recorded ids could not be read, when they could not: then no
     /// listed login counts.
     pub fn unread(&self) -> Option<&str> {

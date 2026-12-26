@@ -55,7 +55,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tehas_ports::{Comment, Got, Happened, Mark, MarkHeld, TicketEvent, Took, Whole};
 
-use crate::accounts::factorys;
+use crate::accounts::{factorys, folded};
 use crate::label_pins::{Record, Unreadable, GRANTING};
 
 /// A label whose application grants: one of [`GRANTING`], in its order.
@@ -209,6 +209,9 @@ pub struct Approvers {
     /// The site's ids of the allowed accounts, as `state/account-ids`
     /// records them. An id, not a login: a login can be renamed or taken.
     pub allowed: BTreeSet<String>,
+    /// The allowed logins with no id on record, folded: none of them approves,
+    /// and a hold of one counts.
+    pub unrecorded: BTreeSet<String>,
     /// The factory's own account. It applies and removes labels itself and
     /// never approves, on the allowed list or not.
     pub bot: Account,
@@ -714,7 +717,8 @@ impl HoldRead {
 }
 
 /// Whose hold comment counts: any app's first, whose standing the site gives
-/// as none; one the site does not name whole; an account that may approve;
+/// as none; one the site does not name whole; an account that may approve, or
+/// may be one, as no id is on record for the allowed login it gives;
 /// and any other by its standing, [`HOLDS_FROM`] or more.
 fn may_hold(by: Option<&tehas_ports::Account>, approvers: &Approvers) -> MayHold {
     use tehas_ports::AccountKind::{Bot, Ours, Unknown};
@@ -729,7 +733,12 @@ fn may_hold(by: Option<&tehas_ports::Account>, approvers: &Approvers) -> MayHold
         return MayHold::Yes;
     }
     match by.id.filter(|i| !i.is_empty()) {
-        Some(id) if !approvers.allowed.contains(&id) => MayHold::Ask(id),
+        Some(id)
+            if !approvers.allowed.contains(&id)
+                && !approvers.unrecorded.contains(&folded(&by.login)) =>
+        {
+            MayHold::Ask(id)
+        }
         _ => MayHold::Yes,
     }
 }
@@ -1970,6 +1979,7 @@ mod tests {
     fn approvers() -> Approvers {
         Approvers {
             allowed: ["U_ann", "U_bob"].map(String::from).into(),
+            unrecorded: Default::default(),
             bot: who("factory-bot").expect("account"),
             millwright: who("mill"),
         }
@@ -2921,6 +2931,7 @@ mod tests {
             allowed: ["U_ann", "U_mill-user", "U_bot-user"]
                 .map(String::from)
                 .into(),
+            unrecorded: Default::default(),
             bot: Account {
                 login: "factory-bot[bot]".to_string(),
                 id: Some("U_factory-bot".to_string()),
@@ -3551,6 +3562,8 @@ mod tests {
         use tehas_ports::AccountKind::{Bot, Ours, Person, Unknown};
         let mut nobody = hold_by(Person, "ann", None);
         nobody.author = None;
+        let mut edited = hold_by(Person, "ann", Some("U_ann"));
+        edited.edited = Some(tehas_ports::At::new(320));
         for (c, by) in [
             (hold_by(Person, "ann", Some("U_ann")), "ann"),
             (
@@ -3562,6 +3575,8 @@ mod tests {
             (hold_by(Person, "ann", None), "ann"),
             (hold_by(Unknown, "ghost", Some("U_ghost")), "ghost"),
             (nobody, ""),
+            // Edited by somebody the read does not name.
+            (edited, "ann"),
         ] {
             let got = held(Ok(Whole::new(vec![c])), 200, vec![]);
             assert_eq!(got, Err(Ended::Held(by.to_string())), "{by}");

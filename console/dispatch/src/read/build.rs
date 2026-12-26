@@ -971,8 +971,10 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // The comments come through the tickets port: each issue's notes, the
     // blueprint's comments where the item answers none, mapped by
     // `read::comments`.
+    let who = crate::read::who::Who::of(home, c);
     let words = comments::Words {
         marker: &src.marker_text,
+        who: &who,
     };
     let mut read = comments::all(
         src.tickets.as_deref_mut(),
@@ -2286,9 +2288,12 @@ mod tests {
             ["plan-show", "history-show", "park-show"].join("\n"),
         )
         .unwrap();
-        // `account-ids`: "unreadable" puts a directory at the file's name.
+        // `account-ids`: the file's text, and "unreadable" puts a directory at
+        // its name.
         if world["account-ids"] == "unreadable" {
             std::fs::create_dir_all(Home::new(&*dir).state(State::AccountIds)).unwrap();
+        } else if let Some(text) = world["account-ids"].as_str() {
+            std::fs::write(Home::new(&*dir).state(State::AccountIds), text).unwrap();
         }
         // `parks`: the store's answer of `park-show <n>`, as its park.
         for (n, park) in world["parks"].as_object().into_iter().flatten() {
@@ -2472,6 +2477,7 @@ esac"#,
             c["data"]["repository"]["issue"]["comments"]["nodes"][0]["author"]["login"] =
                 json!("alice");
         }
+        w["account-ids"] = json!("alice 510\n");
         w["states"] = json!({"11": "CLOSED", "12": "CLOSED", "13": "CLOSED"});
         w
     }
@@ -2686,6 +2692,7 @@ esac"#,
     /// site refuses.
     fn seed(queue: &World, world: &str, broken: &[u64]) {
         let world: Value = serde_json::from_str(world).unwrap();
+        let _ = queue.clone().user_ids(|l| l.bytes().map(u64::from).sum());
         queue.clear_broken_comments();
         for n in broken {
             queue.fail_comments(*n);

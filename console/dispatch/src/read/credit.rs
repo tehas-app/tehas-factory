@@ -200,6 +200,7 @@ pub fn approvers(home: &Path, c: &Settings) -> Approvers {
     };
     Approvers {
         allowed: accts.listed_ids(),
+        unrecorded: accts.unrecorded(),
         bot: account(&c.bot_login, accounts::bot_key(&c.bot_login)),
         millwright: (!c.millwright.is_empty())
             .then(|| account(&c.millwright, accounts::bot_key(&c.millwright))),
@@ -447,6 +448,7 @@ mod tests {
     fn approvers() -> Approvers {
         Approvers {
             allowed: ["101".to_string()].into(),
+            unrecorded: Default::default(),
             bot: Account {
                 login: "tehas-bot".to_string(),
                 id: Some("9".to_string()),

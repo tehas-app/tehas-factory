@@ -14,8 +14,16 @@ mod gone;
 mod held;
 #[path = "taken_off/held_epic.rs"]
 mod held_epic;
+#[path = "taken_off/ids.rs"]
+mod ids;
+#[path = "taken_off/ids_doubt.rs"]
+mod ids_doubt;
+#[path = "taken_off/ids_newer.rs"]
+mod ids_newer;
 #[path = "taken_off/refused.rs"]
 mod refused;
+#[path = "taken_off/split_tracker.rs"]
+mod split_tracker;
 
 use common::*;
 use tehas_core::home::{Home, State as Kept};

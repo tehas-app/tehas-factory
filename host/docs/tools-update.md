@@ -363,9 +363,14 @@ and records the pairs in `~/tehas/state/account-ids`, one
 read as the code host's, and the update writes the file once in the new
 form. `install.sh` does the same before its first copy. The pair of a login
 taken off the list stays, so the login, listed again, must still be the same
-account. On the upstream path the update records the project pin (when none
+account. What to do when a person leaves or renames their account stands with
+[the setting](/tools#instance-settings). On the upstream path the update records the project pin (when none
 is on record) and then the ids through the mint, and when no token can be
-minted it stops with 78 before anything moves.
+minted it stops with 78 before anything moves. A first install with an
+upstream has no unit running yet that could mint, so `install.sh` asks again
+at its end. When that fails too, it ends well and says that no user id is
+recorded and that `tehas update` records them: until then no label, no answer
+and no comment of anyone counts.
 
 `install.sh` asks through the adapter program of the release it installs, not
 the older one still in `~/tehas/libexec`. It asks the one in `~/tehas/libexec`
@@ -408,6 +413,53 @@ two different ids in two cases cannot be read, as below. `tehas update`
 records ignoring case too: a pair of the login in another case is its pair, so a change of
 case in the settings meets the check below, and the recorded pair is kept
 under the login as the settings write it, in place of every other case.
+
+For a comment on an issue this goes for its last editor too: one that a listed
+account wrote and another account edited is not the listed account's word. An
+edited comment whose editor GitHub does not name is nobody's word: it answers
+and starts nothing, a hold in it holds, and the writer says it again in a new
+comment. A retry leaves such a comment out too, on the issue and in a pull
+request's conversation. For a review and a note on a file only the writer is
+known: anybody with write access to the repository, an app or a workflow with
+that right too, can change a person's note before a retry, and the changed
+words go in under that person's name. The dispatcher's log names each note a
+retry takes that was edited, with its link; for a review GitHub gives no time
+of an edit, so none is named.
+
+A hold comment ends a retry chosen before it whatever its id, since it starts
+nothing. Against an approval, a hold comment of a listed account counts by its
+recorded id, or while the id is missing or none is recorded. With another id
+it holds only where that account has at least triage access to the repository,
+as any other account's does.
+
+The millwright answers as its app alone: a person whose login is the app's bare
+name is not it.
+
+A reply, a park's choice, a `tehas:blocked` comment, a finish's reason or a
+comment for a retry that does not count stays on the issue, and tehas writes
+nothing on GitHub about its id. The newest reply decides, at a park the
+newest that names a choice: while a listed
+login's newest reply has no id, none is recorded for it, or who edited it is
+not known, no older reply acts either, and the issue waits. A reply with another id is skipped, and an older
+one that counts still acts. The dispatcher's log names the login, the
+reason and what to do. While the issue waits for a reply, a park's choice or
+a `tehas:blocked` comment, `tehas status` says the same on the issue's line
+(`held` with `why` `account` in
+[`status --json`](/api#tehas-status---json)). The list of what needs a person
+in the industry does not say it yet, so look here when an answer seems to be
+ignored:
+
+| What it says | What to do |
+|---|---|
+| No user id is recorded for the login, as on a host whose first install could not ask for the ids, or whose `account-ids` was deleted | `tehas update`, which records it |
+| The comment came without a user id | `tehas update`, which brings an adapter that gives it. On an issue with more than 100 comments an older adapter names an account without its number; the dispatcher then reads the newest comment of each listed account by itself for it |
+| The login has another id than the recorded one | Find out first who has the login now: after it changed hands it is another person. Only if it is the same person, `tehas update --accept-id <login>`, for an app `<slug>[bot]`, as the log writes it |
+| Who edited the comment could not be read | Write a new comment |
+| One is an app and the other is not | Nothing, unless the settings mean this account |
+
+In each case [`tehas answer`](/api#tehas-answer) on the host answers a waiting
+question at once. The next poll reads the comments again, so a reply that
+counts after the update needs no second one.
 
 A bot listed in `TEHAS_ALLOWED_LABELERS` no longer counts in 2.0: only the
 millwright (the factory's own app, or the app `TEHAS_MILLWRIGHT_APP` names) is

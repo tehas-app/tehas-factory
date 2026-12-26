@@ -1107,6 +1107,44 @@ pub(crate) mod tests {
         assert!(said[0].contains("99") && said[0].contains("it was 5"));
     }
 
+    /// After a rename the new name on the list is recorded by a plain update, as
+    /// the manual says; the old name's pair stays.
+    #[test]
+    fn a_renamed_account_listed_by_its_new_name_is_recorded_with_nothing_to_accept() {
+        let had = accounts::parse("alice 1001\nbob 1002\n").unwrap();
+        let mut now = |l: &str| match l {
+            "alice" => Asked::Id(1001),
+            "bobby" => Asked::Id(1002),
+            _ => Asked::Missing,
+        };
+        let (ids, _) = record(&logins(&["alice", "bobby"]), &had, &[], &mut now).unwrap();
+        let want = accounts::parse("alice 1001\nbob 1002\nbobby 1002\n").unwrap();
+        assert_eq!(ids, want);
+    }
+
+    /// The command a doubted account is told of heals that account and no other,
+    /// where the app and a person of its bare name are both listed.
+    #[test]
+    fn the_command_that_heals_an_account_takes_its_new_id_and_no_other_s() {
+        use tehas_dispatch::snapshot::Doubt;
+        let both = logins(&["mill", "mill[bot]"]);
+        let had = accounts::parse("mill 1\nmill[bot] 2\n").unwrap();
+        for (app, person_now, app_now) in [(false, 11, 2), (true, 1, 22)] {
+            let (_, clear) = Doubt::Other.says("mill", app);
+            let named = clear.split("--accept-id ").nth(1).unwrap();
+            let accept = logins(&[named.trim_end_matches('`')]);
+            assert_eq!(unlisted(&accept, &both), None, "{clear}");
+            let now = |person: u64, app: u64| {
+                move |l: &str| Asked::Id(if l == "mill" { person } else { app })
+            };
+            let got = record(&both, &had, &accept, &mut now(person_now, app_now));
+            let want = accounts::parse(&format!("mill {person_now}\nmill[bot] {app_now}\n"));
+            assert_eq!(got.unwrap().0, want.unwrap(), "{clear}");
+            // The other one's new id is not taken with it.
+            assert!(record(&both, &had, &accept, &mut now(11, 22)).is_err());
+        }
+    }
+
     #[test]
     fn an_accept_names_a_listed_login_in_any_case() {
         let listed = logins(&["Alice", "mill[bot]"]);

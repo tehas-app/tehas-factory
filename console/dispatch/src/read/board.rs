@@ -17,9 +17,9 @@ use serde_json::{json, Value};
 use tehas_core::events::RAW_BODY;
 use tehas_core::time::iso;
 use tehas_ports::{
-    Account, AccountKind, At, BlockerState, BlueprintNo, ChangeDigest, ChangeEvent, ChangeHappened,
-    ChangeItem, ChangeState, Edit, Got, Happened, Kind, Mark, Mergeable, NotMergeable, OpenWork,
-    Outcome, Ref, Refusal, Ticket, TicketEvent, TicketKey, TicketState, Unread, Whole, WorkItem,
+    Account, At, BlockerState, BlueprintNo, ChangeDigest, ChangeEvent, ChangeHappened, ChangeItem,
+    ChangeState, Edit, Got, Happened, Kind, Mark, Mergeable, NotMergeable, OpenWork, Outcome, Ref,
+    Refusal, Ticket, TicketEvent, TicketKey, TicketState, Unread, Whole, WorkItem,
 };
 
 /// How the site spells what today's shapes name by text.
@@ -295,9 +295,9 @@ pub type EditsRead = Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>>;
 /// Issue `n`'s body edits, from the blueprints port's read of several
 /// together (`Blueprints::body_edits_together`), as the history
 /// `edit_holds` reads beside the issue's last edit: its nodes newest
-/// first, each its stamp and editor. An editor the site gives no id and
-/// no kind for, as a deleted account, is nobody, whatever its login: it
-/// holds whatever the allowed list names. A history the port says is cut,
+/// first, each its stamp and editor. One the site cannot name
+/// (`Account::names_nobody`) is nobody: it holds whatever the allowed list
+/// names. A history the port says is cut,
 /// or whose own parts disagree (a version deleted from it among them), has
 /// no nodes: it holds that issue as one by nobody known and the poll goes
 /// on, so no edit of a history stops the poll. A read the port fails
@@ -315,9 +315,7 @@ pub fn history(read: &EditsRead, n: u64) -> Value {
         Ok(edits) => {
             let nodes: Vec<Value> = (edits.items().iter().rev())
                 .map(|e| {
-                    let by =
-                        e.by.as_ref()
-                            .filter(|a| a.id.is_some() || a.kind != AccountKind::Unknown);
+                    let by = e.by.as_ref().filter(|a| !a.names_nobody());
                     json!({"editedAt": stamp(e.at), "editor": account!(by)})
                 })
                 .collect();
@@ -1093,7 +1091,7 @@ mod tests {
     #[test]
     fn a_body_s_edits_read_as_the_history_the_holds_judge() {
         use tehas_core::events::{edit_history_unread, edit_holds};
-        use tehas_ports::{Account, Login, Passing, Realm, Sent};
+        use tehas_ports::{Account, AccountKind, Login, Passing, Realm, Sent};
         let edit = |by: Option<&str>, at: &str| {
             let mut e = Edit::new(At::new(tehas_core::time::from_iso(at).unwrap()));
             e.by = by.map(|l| Account::new(Realm::CodeHost, Login::new(l), AccountKind::Person));
@@ -1145,6 +1143,13 @@ mod tests {
             edit_holds(&record(by_ghost), since, "alice", &ghost_too).as_deref(),
             Some("unknown")
         );
+        // The real account of that name has an id, and is itself.
+        let mut real = Account::new(Realm::CodeHost, Login::new("ghost"), AccountKind::Person);
+        real.id = Some(tehas_ports::AccountId::new("10137"));
+        let mut by_real = edit(None, "2026-01-02T10:05:00Z");
+        by_real.by = Some(real);
+        let by_real = own(Ok(Whole::new(vec![by_real])));
+        assert_eq!(by_real["nodes"][0]["editor"]["login"], "ghost");
         for why in [Unread::Cut, Unread::Inconsistent, Unread::TooLarge] {
             let cut = record(own(Err(Outcome::Unread(why))));
             assert_eq!(

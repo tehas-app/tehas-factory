@@ -12,14 +12,15 @@
 //! them. The whole read names a bound no tail carries, so a tail that
 //! answers none after a cut fails the read closed. Where the tail names the
 //! program that asked a question by no user number, one comment of it is read
-//! alone for the number.
+//! alone for the number, and so is one of each account with a listed login.
 
+use crate::read::who::Who;
 use crate::snapshot::FailedRead;
 use serde_json::{json, Value};
 use tehas_core::time::iso;
 use tehas_ports::{
-    Account, AccountId, AccountKind, At, Blueprints, Bound, Comment, CommentId, Got, Login, Marker,
-    Outcome, Realm, TicketKey, Tickets, Unread, Window,
+    Account, AccountId, AccountKind, At, Blueprints, Bound, Comment, CommentId, Got, Marker,
+    Outcome, TicketKey, Tickets, Unread, Window,
 };
 
 /// A comment answer no read failed: the failed read of a handle the wiring
@@ -60,19 +61,6 @@ impl std::fmt::Display for Answer {
     }
 }
 
-/// The account a page names, or null for none. The same spelling as
-/// `read::board`: an id no number is named by its site word.
-macro_rules! account {
-    ($a:expr) => {
-        match $a {
-            Some(a) => json!({"login": a.login.as_str(), "databaseId": a.id.as_ref().map(|id| {
-                id.as_str().parse::<u64>().map_or_else(|_| json!(id.as_str()), |n| json!(n))
-            })}),
-            None => json!(null),
-        }
-    };
-}
-
 /// How the site spells what the typed answers name by word.
 pub struct Words<'a> {
     /// A marker as the site writes it: the site's `Site::marker_text`,
@@ -81,6 +69,8 @@ pub struct Words<'a> {
     /// markers from its text, and a comment of the factory's names its
     /// kind on its own line.
     pub marker: &'a dyn Fn(&Marker) -> String,
+    /// Who a comment's writer and editor count as.
+    pub who: &'a Who,
 }
 
 /// The comments of every asked issue, in the order asked: each one issue's
@@ -157,7 +147,7 @@ fn one(
             Ok(whole) => whole.into_items(),
             Err(Outcome::Unread(Unread::Cut)) => match t.notes(&key, Window::Last(NEWEST)) {
                 Ok(mut took) if !took.items.is_empty() => {
-                    number_askers(&mut took.items, |ids| b.comments_by_id(ids));
+                    number_askers(&mut took.items, words.who, |ids| b.comments_by_id(ids));
                     took.items
                 }
                 Ok(_) => return fail(&Outcome::Unread(Unread::Cut)),
@@ -186,9 +176,9 @@ fn one(
                     let mut versions: Vec<Value> = edits
                         .iter()
                         .rev()
-                        .map(|e| json!({"editor": account!(&e.by)}))
+                        .map(|e| json!({"editor": words.who.node(&e.by)}))
                         .collect();
-                    versions.push(json!({"editor": account!(&c.author)}));
+                    versions.push(json!({"editor": words.who.node(&c.author)}));
                     json!({"totalCount": edits.len() + 1, "nodes": versions})
                 }
                 Err(Outcome::Unread(why)) if super::board::past_judging(&why) => {
@@ -201,11 +191,11 @@ fn one(
         };
         let mut node = json!({
             "databaseId": c.id.as_str().parse::<u64>().ok(),
-            "author": account!(&c.author),
+            "author": words.who.node(&c.author),
             "body": body(c, words),
             (CREATED_AT): iso(c.created.secs()),
             "lastEditedAt": c.edited.map(stamp),
-            "editor": account!(&c.editor),
+            "editor": words.who.editor(c),
         });
         if let Some(h) = history {
             node["userContentEdits"] = h;
@@ -222,43 +212,46 @@ fn one(
 pub const UNNAMED: &str = "(unnamed)";
 
 /// The ticket's tail may name an account by another id than the user number
-/// (GitHub's node id), by which no rule knows the factory's own question. The
-/// newest question of each program named so is read alone (`by_id`), and the
-/// account that read names stands on every comment of that same id. The
-/// comments, their order and the editors it names stay the tail's. A read
-/// that fails, or names no number either, changes nothing. An edit whose
-/// editor the tail does not name is by an account no list holds, never by
-/// the comment's author.
+/// (GitHub's node id), by which no rule knows anyone. One comment of each
+/// account a rule may count is read alone (`by_id`): the newest question of a
+/// program, and the newest comment of an account with a listed login. The
+/// account that read names stands on every comment, as writer and as editor,
+/// that names the same id. The comments, their order and the editors it names
+/// stay the tail's. A read that fails, or names no number either, changes
+/// nothing, so the account counts as nobody. An edit whose editor the tail
+/// does not name is nobody's word, as in every read (`Who::editor`).
 fn number_askers(
     items: &mut [Comment],
+    who: &Who,
     by_id: impl FnOnce(&[CommentId]) -> Vec<(CommentId, Got<Comment>)>,
 ) {
-    for c in items.iter_mut() {
-        if c.editor.is_none() && c.edited.is_some_and(|at| at != c.created) {
-            c.editor = Some(Account::new(
-                Realm::Tickets,
-                Login::new(UNNAMED),
-                AccountKind::Person,
-            ));
-        }
-    }
     let numbered = |id: &AccountId| id.as_str().parse::<u64>().is_ok();
-    let id_of = |c: &Comment| c.author.as_ref().and_then(|a| a.id.clone());
-    let mut asked = std::collections::HashMap::new();
+    let unnumbered = |a: &Account| a.id.clone().filter(|id| !numbered(id));
+    let mut asked = std::collections::BTreeMap::new();
     for c in items.iter() {
         let question = (c.markers.iter()).any(|m| matches!(m, Marker::Question { .. }));
-        let person = (c.author.as_ref()).is_some_and(|a| a.kind == AccountKind::Person);
-        if let Some(id) = id_of(c).filter(|id| question && !person && !numbered(id)) {
-            asked.insert(id, c.id.clone());
+        let Some(a) = c.author.as_ref() else { continue };
+        let program = question && a.kind != AccountKind::Person;
+        if let Some(id) = unnumbered(a).filter(|_| program || who.claims(a)) {
+            asked.insert(id.as_str().to_string(), c.id.clone());
         }
     }
     let ids: Vec<CommentId> = asked.values().cloned().collect();
     let read = if ids.is_empty() { vec![] } else { by_id(&ids) };
     for got in read.into_iter().filter_map(|(_, got)| got.ok()) {
-        let told = id_of(&got).is_some_and(|id| numbered(&id));
-        let its = |c: &Comment| id_of(c).is_some_and(|id| asked.get(&id) == Some(&got.id));
-        for c in items.iter_mut().filter(|c| told && its(c)) {
-            c.author.clone_from(&got.author);
+        let Some(told) = (got.author).filter(|a| a.id.as_ref().is_some_and(numbered)) else {
+            continue;
+        };
+        let its = |a: &Account| {
+            let same = a.login == told.login && a.kind == told.kind;
+            same && unnumbered(a).is_some_and(|id| asked.get(id.as_str()) == Some(&got.id))
+        };
+        for c in items.iter_mut() {
+            for a in [&mut c.author, &mut c.editor].into_iter().flatten() {
+                if its(a) {
+                    *a = told.clone();
+                }
+            }
         }
     }
 }
@@ -302,7 +295,7 @@ fn stamp(at: At) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{all, number_askers, unjudged, Answer, Words, CREATED_AT, NO_HANDLE};
+    use super::{all, number_askers, unjudged, Answer, Who, Words, CREATED_AT, NO_HANDLE};
     use serde_json::{json, Value};
     use std::num::NonZeroU32;
     use tehas_ports::fake::{
@@ -318,8 +311,17 @@ mod tests {
         marker_text(m)
     }
 
+    /// Who counts where the settings list no account.
+    fn nobody() -> &'static Who {
+        static NOBODY: std::sync::OnceLock<Who> = std::sync::OnceLock::new();
+        NOBODY.get_or_init(|| Who::new(std::path::Path::new("/nowhere"), &[], "", ""))
+    }
+
     fn words() -> Words<'static> {
-        Words { marker: &marker }
+        Words {
+            marker: &marker,
+            who: nobody(),
+        }
     }
 
     /// The comment of a case-world by the spec: its id, when the world has
@@ -464,6 +466,7 @@ mod tests {
         let mut c = whole.into_items().remove(1);
         assert_eq!(c.markers.len(), 1, "the port's word of it: {c:?}");
         let unnamed = Words {
+            who: nobody(),
             marker: &|_| String::new(),
         };
         assert_eq!(super::body(&c, &unnamed), "Which way?");
@@ -704,9 +707,9 @@ mod tests {
         let page: Vec<Value> = (items.iter())
             .map(|c| {
                 json!({"databaseId": c.id.as_str().parse::<u64>().unwrap(),
-                    "author": account!(&c.author), "body": c.raw.clone().unwrap_or_default(),
+                    "author": nobody().node(&c.author), "body": c.raw.clone().unwrap_or_default(),
                     (CREATED_AT): "2026-10-01T00:00:00Z",
-                    "lastEditedAt": c.edited.map(super::stamp), "editor": account!(&c.editor)})
+                    "lastEditedAt": c.edited.map(super::stamp), "editor": nobody().editor(c)})
             })
             .collect();
         let allowed = ["alice".to_string()];
@@ -730,7 +733,7 @@ mod tests {
         assert!(!asks(&before), "the node id is no user number");
         let mut items = before.clone();
         let mut calls = Vec::new();
-        number_askers(&mut items, |ids| {
+        number_askers(&mut items, nobody(), |ids| {
             calls.push(ids.to_vec());
             by_number(&before, OURS)(ids)
         });
@@ -750,11 +753,13 @@ mod tests {
     fn past_a_hundred_comments_another_accounts_question_stays_another_accounts() {
         let before = tail(OTHER);
         let mut items = before.clone();
-        number_askers(&mut items, by_number(&before, OTHER));
+        number_askers(&mut items, nobody(), by_number(&before, OTHER));
         assert!(!asks(&items), "another app's");
         assert_eq!(items[40], before[40], "its number stands on its own alone");
         let mut items = tail(PERSON);
-        number_askers(&mut items, |_| panic!("a person asks no question"));
+        number_askers(&mut items, nobody(), |_| {
+            panic!("a person asks no question")
+        });
         assert!(!asks(&items), "a person of the factory's name");
     }
 
@@ -775,7 +780,7 @@ mod tests {
                 items[99].created
             });
             items[99].editor = editor.clone();
-            number_askers(&mut items, by_number(&before, OURS));
+            number_askers(&mut items, nobody(), by_number(&before, OURS));
             assert_eq!(answered(&items), (true, by.into()), "{editor:?} {moved}");
         }
     }
@@ -795,8 +800,143 @@ mod tests {
             items[99].raw = Some("<!-- tehas:millwright issue=7 action=answer -->\nretry".into());
             items[99].edited = Some(super::At::new(items[99].created.secs() + moved));
             items[99].editor = editor.clone();
-            number_askers(&mut items, |_| panic!("the number is there"));
+            number_askers(&mut items, nobody(), |_| panic!("the number is there"));
             assert_eq!(judged(&items, "mill").2, counts, "{editor:?} {moved}");
+        }
+    }
+
+    /// However the comments are read, an edit whose editor is not named is not
+    /// the writer's own word, and a comment nobody edited, or its own writer
+    /// with the name there, is as before.
+    #[test]
+    fn an_edit_by_nobody_named_is_no_word_of_the_writer_in_either_read() {
+        let alice = || Account::new(Realm::CodeHost, Login::new("alice"), AccountKind::Person);
+        // What the plugin gives for an editor the site does not name, and the
+        // real account of that login.
+        let ghost = || Account::new(Realm::CodeHost, Login::new("ghost"), AccountKind::Unknown);
+        let mut real = ghost();
+        real.id = Some(tehas_ports::AccountId::new("10137"));
+        // Each mark alone is not enough to be nobody.
+        let a_person = Account::new(Realm::CodeHost, Login::new("ghost"), AccountKind::Person);
+        let a_stranger = Account::new(Realm::CodeHost, Login::new("mallory"), AccountKind::Unknown);
+        for (editor, name, doubt) in [
+            (None, None, None),
+            (Some(Some(alice())), Some("alice"), None),
+            (Some(None), Some(super::UNNAMED), Some("no-editor")),
+            (Some(Some(ghost())), Some(super::UNNAMED), Some("no-editor")),
+            (Some(Some(real)), Some("ghost"), None),
+            (Some(Some(a_person)), Some("ghost"), None),
+            (Some(Some(a_stranger)), Some("mallory"), None),
+        ] {
+            let world = World::new()
+                .same_item_notes()
+                .ticket(7, |t| t.comment("alice", "retry"));
+            if let Some(editor) = &editor {
+                world.set_now(tehas_ports::At::new(world.now().secs() + 60));
+                world.edit_comment_as(&only_id(), "retry", editor.clone());
+            }
+            let site = FakeSite::new(&world);
+            let (by, caller) = (Actor::Ours(Scope::Full), Caller::new("test"));
+            for whole in [true, false] {
+                let mut tickets = site.tickets(&by, caller).unwrap();
+                let mut blueprints = site.blueprints(&by, caller).unwrap();
+                let b = blueprints.as_mut();
+                let b: Option<&mut dyn tehas_ports::Blueprints> = whole.then_some(b);
+                let got = nodes(all(Some(tickets.as_mut()), b, &words(), &[7]).remove(0));
+                let got = &got[0]["editor"];
+                assert_eq!(got["login"].as_str(), name, "whole {whole}: {got}");
+                assert_eq!(got["doubt"].as_str(), doubt, "whole {whole}: {got}");
+                assert_eq!(got["claims"] == "alice", doubt.is_some(), "{got}");
+            }
+        }
+    }
+
+    /// The page says of an account with the millwright's bare name whether it is
+    /// the app, so that a person of that name, listed and with their own id on
+    /// record, does not answer as the millwright.
+    #[test]
+    fn a_listed_person_with_the_millwright_s_name_does_not_answer_as_the_app() {
+        let d = tehas_core::testdir::TestDir::new("mill-person");
+        let file = d.path().join(tehas_core::accounts::FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "mill 5\nmill[bot] 6\n").unwrap();
+        let people = ["mill".to_string()];
+        let who = Who::new(d.path(), &people, "mill[bot]", "acme-factory[bot]");
+        use tehas_core::question::{q_render, Kind};
+        let question = q_render(Kind::Plan, 7, 1, &json!({"text": "Which?"}), "");
+        let marked = format!("{}\nAdopt all.", crate::questions::answer_mark(7));
+        for (kind, id, mills) in [
+            (AccountKind::Person, "5", false),
+            (AccountKind::Bot, "6", true),
+        ] {
+            let by = account(("mill", kind, "", ""), id);
+            let node = json!(who.node(&Some(by)));
+            assert!(node["doubt"].is_null(), "{node}");
+            let page = json!({"data": {"repository": {"issue": {"comments": {"nodes": [
+                {"databaseId": 1, "author": {"login": "acme-factory", "databaseId": 932}, "body": question},
+                {"databaseId": 2, "author": node, "body": marked},
+            ]}}}}});
+            let bot = "acme-factory[bot]";
+            let got = crate::questions::answer(&page, bot, Some(932), &people, "1", "mill");
+            let got = got.unwrap();
+            assert_eq!(!got["millwright_reply"].is_null(), mills, "{got}");
+        }
+    }
+
+    /// Where the record of the ids cannot be read, nobody listed counts.
+    #[test]
+    fn a_record_that_cannot_be_read_counts_nobody() {
+        let d = tehas_core::testdir::TestDir::new("unreadable-ids");
+        std::fs::create_dir_all(d.path().join(tehas_core::accounts::FILE)).unwrap();
+        let who = Who::new(d.path(), &["alice".to_string()], "", "acme-factory[bot]");
+        for (login, doubt) in [("alice", Some("unreadable")), ("mallory", None)] {
+            let by = account((login, AccountKind::Person, "", ""), "5");
+            let node = json!(who.node(&Some(by)));
+            assert_eq!(node["doubt"].as_str(), doubt, "{node}");
+            assert_eq!(node["login"] == login, doubt.is_none(), "{node}");
+        }
+    }
+
+    /// The tail of an adapter that names an account by its node id alone: the
+    /// newest comment of a listed login is read by itself for the number, and
+    /// one it does not give stays doubted, never taken as a match.
+    #[test]
+    fn past_a_hundred_comments_a_listed_login_counts_by_its_user_number() {
+        let d = tehas_core::testdir::TestDir::new("listed-tail");
+        let file = d.path().join(tehas_core::accounts::FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "alice 5\n").unwrap();
+        let who = Who::new(d.path(), &["alice".to_string()], "", "acme-factory[bot]");
+        let alice = |id: &str| account(("alice", AccountKind::Person, "", ""), id);
+        for (number, doubt) in [
+            ("5", None),
+            ("6", Some("other-id")),
+            ("U_kgDOAAAABQ", Some("no-id")),
+        ] {
+            let before = tail(OURS);
+            let mut items = before.clone();
+            let mut calls = Vec::new();
+            number_askers(&mut items, &who, |ids| {
+                calls.extend(ids.to_vec());
+                (ids.iter())
+                    .map(|id| {
+                        let mut c = before.iter().find(|c| c.id == *id).unwrap().clone();
+                        c.author = match c.id.as_str() {
+                            "4098" => Some(account(OURS, OURS.2)),
+                            _ => Some(alice(number)),
+                        };
+                        (id.clone(), Ok(c))
+                    })
+                    .collect()
+            });
+            // One read for the factory's question and one for all of alice's.
+            assert_eq!(calls.len(), 2, "{calls:?}");
+            assert!(calls.contains(&CommentId::new("4099")), "{calls:?}");
+            for i in [0, 50, 99] {
+                let node = json!(who.node(&items[i].author));
+                assert_eq!(node["doubt"].as_str(), doubt, "{i}: {node}");
+                assert_eq!(node["login"] == "alice", doubt.is_none(), "{node}");
+            }
         }
     }
 
@@ -805,23 +945,23 @@ mod tests {
         let before = tail(OURS);
         for why in [Unread::TooLarge, Unread::Cut, Unread::Inconsistent] {
             let mut items = before.clone();
-            number_askers(&mut items, |ids| {
+            number_askers(&mut items, nobody(), |ids| {
                 vec![(ids[0].clone(), Err(Outcome::Unread(why)))]
             });
             assert_eq!(items, before);
         }
         let mut items = before.clone();
-        number_askers(&mut items, |_| Vec::new());
+        number_askers(&mut items, nobody(), |_| Vec::new());
         assert_eq!(items, before, "no answer");
-        number_askers(&mut items, |ids| {
+        number_askers(&mut items, nobody(), |ids| {
             vec![(ids[0].clone(), Ok(before[98].clone()))]
         });
         assert_eq!(items, before, "no number either");
         // A tail that names the number, or holds no question, asks nothing.
         items[98].author = Some(account(OURS, OURS.2));
-        number_askers(&mut items, |_| panic!("the number is there"));
+        number_askers(&mut items, nobody(), |_| panic!("the number is there"));
         items[98] = before[97].clone();
-        number_askers(&mut items, |_| panic!("no question is there"));
+        number_askers(&mut items, nobody(), |_| panic!("no question is there"));
     }
 
     #[test]

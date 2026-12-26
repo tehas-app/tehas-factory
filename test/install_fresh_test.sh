@@ -83,8 +83,8 @@ t_eq "$([ -e "$th/state/first-install" ] && echo owed)" ""
 t_eq "$(t_calls systemctl)" "--user daemon-reload
 --user enable --now tehas-dispatch.timer tehas-dispatch.path"
 # The record cannot mint through an upstream whose units are not up yet:
-# the first install says the ids come with the first update and goes on.
-t_contains "$t_out" "tehas: the ids of the accounts come with the first update, which records them"
+# the first install asks once more at its end and says what is then missing.
+t_contains "$t_out" "bin/tehas update   (no user id of an account is recorded: until then no label, no answer and no comment of anyone counts)"
 
 t_case "an installed upstream factory stops with 78 when no token can be minted, and goes on on setup's first install word"
 fresh
@@ -95,12 +95,12 @@ t_run "$install"
 t_eq "$t_rc" 78
 t_contains "$t_out" "no token minted through the upstream"
 t_contains "$t_out" "tehas: nothing was installed"
-t_lacks "$t_out" "come with the first update"
+t_lacks "$t_out" "asked for again at the end"
 t_eq "$([ -e "$th/bin/tehas" ] || [ -e "$th/state/account-ids" ] || echo none)" none
 # The same home is what setup's first install leaves its second run.
 t_run "TEHAS_FIRST_INSTALL=1 $install"
 t_eq "$t_rc" 0
-t_contains "$t_out" "tehas: the ids of the accounts come with the first update, which records them"
+t_contains "$t_out" "tehas: the ids of the accounts are asked for again at the end of this install"
 
 # The mint port has no host in these tests, and the folder planted here is
 # the one an older alpha leaves behind: a token, its expiry and the mark
@@ -112,7 +112,7 @@ t_contains "$t_out" "tehas: the ids of the accounts come with the first update, 
 # program, whose world holds no alice. The record ends 78, not 75, and the first
 # install stops with it: the go-on word belongs to 75 alone. This is the
 # upgrade in the small, proved by the install itself.
-t_case "a first upstream install whose record ends 78 stops with 78, not with the first-update word"
+t_case "a first upstream install whose record ends 78 stops with 78, not with the word of a later ask"
 fresh
 instance TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org "TEHAS_ADAPTER_UPSTREAM_SPKI='00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100'" TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/adapter.crt TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/adapter.key
 mkdir -p "$th/state/adapter-cycle"
@@ -124,7 +124,7 @@ plant_home_child "$T/no-alice.json"
 t_run "$install"
 t_eq "$t_rc" 78
 t_contains "$t_out" "tehas: nothing was installed"
-t_lacks "$t_out" "come with the first update"
+t_lacks "$t_out" "asked for again at the end"
 t_eq "$([ -e "$th/bin/tehas" ] || [ -e "$th/state/account-ids" ] || echo none)" none
 # The folder gained its name while keeping its token: the completion ran
 # under the lock, and 78 (not the 75 of an ask that found no host) is the
@@ -134,8 +134,8 @@ t_eq "$([ -e "$th/state/adapter-cycle/user" ] && echo some || echo none)" some
 # An unfinished first install: the copies of a run that stopped midway left
 # env.sh and the marker, and the units never came up, so the owed file
 # stands. The record cannot mint (no adapter host here) and ends 75, and the
-# run still reads itself as the first install: it says the ids come with the
-# first update and goes on.
+# run still reads itself as the first install: it says that it asks for the ids
+# again at its end and goes on.
 t_case "an unfinished first install with an upstream named goes on as a first install"
 fresh
 instance TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org "TEHAS_ADAPTER_UPSTREAM_SPKI='00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100'" TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/adapter.crt TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/adapter.key
@@ -143,7 +143,7 @@ mkdir -p "$th/state" && : >"$th/env.sh" && : >"$th/.tehas-home"
 : > "$th/state/first-install"
 t_run "$install"
 t_eq "$t_rc" 0
-t_contains "$t_out" "tehas: the ids of the accounts come with the first update, which records them"
+t_contains "$t_out" "tehas: the ids of the accounts are asked for again at the end of this install"
 t_contains "$t_out" "first install:"
 t_eq "$([ -e "$th/state/first-install" ] && echo owed)" ""
 

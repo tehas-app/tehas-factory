@@ -687,6 +687,10 @@ case it is:
   start afresh. The last is what a factory does when the account that posted
   the question is gone: see
   [a GitHub App for a factory](/adapter-app#things-seen-on-the-first-app).
+- `WARN: #N: a reply of LOGIN is there and does not count`: the reply came
+  without the user id on record for the login, or with another. The line says
+  which and what to do, and so does `tehas status`; see
+  [accounts by user id](/tools-update#accounts-by-user-id).
 - `WARN: could not record the park question of #N, a reply to it will not count`
   in the cycle's log: the question was posted while the store did not take
   it. Apply `tehas:ready`.

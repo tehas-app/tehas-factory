@@ -212,6 +212,9 @@ pub(crate) struct State {
     /// comments, as the site that wires both faces of one issue does.
     /// Off by default: a same-item ticket answers none.
     pub same_item_notes: bool,
+    /// The user number of a login on the code host (`World::user_ids`); None
+    /// for the world's own words, `id-<login>`.
+    pub user_ids: Option<fn(&str) -> u64>,
     pub changes: Vec<ChangeRec>,
     /// Whether a list of changes gives bodies only where its filter names
     /// the changes. Off by default.
@@ -555,6 +558,7 @@ impl State {
             broken_comments: Vec::new(),
             unread_items: Vec::new(),
             same_item_notes: false,
+            user_ids: None,
             changes: Vec::new(),
             bodies_by_number: false,
             lean_lists: false,
@@ -651,8 +655,19 @@ impl State {
         Account {
             realm,
             login: crate::Login::new(login),
-            id: Some(account_id(login, realm)),
+            id: Some(self.id_of(login, realm)),
             kind,
+        }
+    }
+
+    /// The id of `login` in a realm: the number the world was given, or its
+    /// own word.
+    pub fn id_of(&self, login: &str, realm: Realm) -> crate::AccountId {
+        match self.user_ids {
+            Some(of) if realm == Realm::CodeHost && login != FACTORY => {
+                crate::AccountId::new(of(login).to_string())
+            }
+            _ => account_id(login, realm),
         }
     }
 
@@ -801,7 +816,7 @@ impl State {
     pub fn login_of(&self, id: &crate::AccountId, realm: Realm) -> Option<&AccountRec> {
         self.accounts
             .iter()
-            .find(|a| account_id(&a.login, realm) == *id)
+            .find(|a| account_id(&a.login, realm) == *id || self.id_of(&a.login, realm) == *id)
     }
 
     /// Bump the world's version, the one every change token and cursor

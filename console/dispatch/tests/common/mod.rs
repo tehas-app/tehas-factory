@@ -2578,6 +2578,8 @@ pub fn served_over(
     name: &str,
     slots: u32,
 ) -> (World, tehas_adapter_api::serve::Served) {
+    // The accounts carry the numbers `account-ids` has for them.
+    let _ = world.clone().user_ids(uid);
     let served = tehas_adapter_api::serve::Served::temp(site).expect("the sockets bind");
     let w = World::new(name);
     w.home_file("libexec/tehas-adapter", "");
@@ -2610,8 +2612,7 @@ pub fn served_over(
 }
 
 /// The bot known by its login alone: the record of user ids keeps no pair
-/// of the bot's. The fake names an account's id as text, which no user id
-/// is, so a served comment can never match the bot by id.
+/// of the bot's, as before the first record of them.
 pub fn bot_by_login(w: &World) {
     let file = Home::new(&w.home).state(State::AccountIds);
     let text = std::fs::read_to_string(&file).unwrap();
@@ -3181,7 +3182,26 @@ fn denum_id(id: &tehas_ports::CommentId) -> tehas_ports::CommentId {
 fn num_comment(c: tehas_ports::Comment) -> tehas_ports::Comment {
     let mut c = c;
     c.id = num_id(&c.id);
+    c.author = c.author.map(num_account);
+    c.editor = c.editor.map(num_account);
     c
+}
+
+/// An account of a comment as a host names it: by the number `account-ids` has
+/// for its login, where the world gave it that or its own word for the login,
+/// and an app of the tests of an app's kind. Any other id, and none, stays.
+fn num_account(a: tehas_ports::Account) -> tehas_ports::Account {
+    let mut a = a;
+    let login = a.login.as_str().to_string();
+    let number = uid(&login).to_string();
+    let own = |id: &str| id == number || id.split_once("id-").is_some_and(|(_, l)| l == login);
+    if a.id.as_ref().is_some_and(|id| own(id.as_str())) {
+        a.id = Some(tehas_ports::AccountId::new(number));
+        if ["tehas-bot", "mill"].contains(&login.as_str()) {
+            a.kind = tehas_ports::AccountKind::Bot;
+        }
+    }
+    a
 }
 
 fn num_posted(
@@ -3696,7 +3716,7 @@ impl World {
         ) -> tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>,
     ) -> Stand {
         let faulty = std::sync::Arc::new(faults(tehas_ports::fake::Faulty::new(
-            tehas_ports::fake::FakeSite::new(&site),
+            tehas_ports::fake::FakeSite::new(&site.clone().user_ids(uid)),
         )));
         // The marks read's ids are made clean, as every served path does:
         // the store keeps a label id as a node id, which knows no `:`.

@@ -128,6 +128,9 @@ pub enum Overlay {
     /// A person's tick or reply came after it, by the account named: that
     /// stands, and the caller takes the answer away.
     Later(String),
+    /// A reply after it may be a listed person's: neither acts, and the answer
+    /// is kept until that is settled.
+    Unsettled,
     /// The question offers no such choice, or the account may no longer
     /// answer: why. The caller takes the answer away.
     Refused(String),
@@ -170,6 +173,13 @@ pub fn overlay(ans: &mut Asked, a: Option<&Answer>, allowed: impl Fn(&str) -> bo
             return Overlay::Later(r.by.clone());
         }
     }
+    // An answer given after a reply in doubt settles the question.
+    if let Some(at) = &ans.in_doubt {
+        if at.as_str() >= a.at.as_str() {
+            return Overlay::Unsettled;
+        }
+    }
+    ans.in_doubt = None;
     // The index of the first box whose label is one of `labels`.
     let box_of = |labels: &[&str]| ans.labels.iter().position(|l| labels.contains(&l.as_str()));
     let index = match &a.choice {
@@ -250,6 +260,7 @@ mod tests {
                 reply: $reply,
                 millwright_reply: None,
                 held: None,
+                in_doubt: None,
             }
         }};
     }
@@ -272,6 +283,24 @@ mod tests {
 
     fn anyone(_: &str) -> bool {
         true
+    }
+
+    /// A reply after the answer that may be a listed person's leaves nothing to
+    /// act, and the answer is kept; one given after such a reply settles it.
+    #[test]
+    fn an_answer_older_than_a_reply_in_doubt_waits_and_a_newer_one_stands() {
+        for (doubted, got, by) in [
+            ("2026-01-01T03:00:00Z", Overlay::Unsettled, ""),
+            ("2026-01-01T02:00:00Z", Overlay::Unsettled, ""),
+            ("2026-01-01T01:00:00Z", Overlay::Given, "alice"),
+        ] {
+            let mut ans = park!();
+            ans.in_doubt = Some(doubted.into());
+            let a = answer("park", Choice::Retry);
+            assert_eq!(overlay(&mut ans, Some(&a), |_| true), got, "{doubted}");
+            assert_eq!(ans.tick.by, by, "{doubted}");
+            assert_eq!(ans.in_doubt.is_some(), by.is_empty(), "{doubted}");
+        }
     }
 
     #[test]
