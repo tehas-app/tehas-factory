@@ -146,6 +146,26 @@ fn install(from: &Path, to: &Path) -> io::Result<()> {
     )))
 }
 
+/// The kernel's folder of a process whose protections hold, made at `at`: a
+/// network of its own with a host's fallback tunnel in it. For a law that
+/// starts the operator's program, which looks at itself before it serves,
+/// on a host whose tests share the host's network.
+pub fn held_process(at: &std::path::Path) {
+    std::fs::create_dir_all(at.join("net")).expect("the process's folder");
+    for (file, text) in [
+        ("status", "Name:\ttehas-operator\nNoNewPrivs:\t1\n"),
+        ("net/dev", "head\nhead\n    lo: 0\n  sit0: 0\n"),
+        (
+            "net/fib_trie",
+            "Local:\n  |-- 127.0.0.1\n     /32 host LOCAL\n",
+        ),
+        ("net/if_inet6", ""),
+        ("net/ipv6_route", ""),
+    ] {
+        std::fs::write(at.join(file), text).expect("the process's file");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

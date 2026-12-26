@@ -12,10 +12,10 @@
 # "### Adopter action" heading, each with at least one line under it, the
 # lines of its changelog fragments (changelog.d/*.md) counted: an Adopter
 # action of "None." over no changes is a page that describes nothing. The
-# section must also be small enough to publish: the release workflow hands
-# the notes to jq as one argument, which Linux refuses above 131071 bytes,
-# and GitHub takes at most 125000 characters, so a section of 120000 bytes
-# or more is refused before the tag, the dry run included; a prerelease
+# section must also be small enough to publish: the release workflow sends
+# the notes as one argument, which Linux refuses above 131071 bytes, and
+# GitHub takes at most 125000 characters, so a section over 125000 bytes as
+# it is sent is refused before the tag, the dry run included; a prerelease
 # whose page is what is new since the tag before it is not refused for a
 # large Unreleased. Only
 # the collection of those fragments, the naming of a release's section and

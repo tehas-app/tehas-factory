@@ -19,7 +19,7 @@ use tehas_core::driver::Driver;
 use tehas_core::question::{close_open_fence, q_clean, q_render, Kind};
 use tehas_core::text::disarm;
 use tehas_core::verb::{EndByReport, Verb};
-use tehas_ports::{BlueprintNo, Mark, Marker, MarkerWord, ParkMarker, Sha256, State};
+use tehas_ports::{BlueprintNo, Mark, Marker, MarkerWord, Overall, ParkMarker, Sha256, State};
 
 /// What a report asks GitHub, as the bash asks it: each with its tries and
 /// bounds, which are the caller's.
@@ -33,6 +33,9 @@ pub trait Ask {
     /// The issue's body as the site holds it; None when it could not be
     /// read.
     fn issue(&mut self) -> Option<last_attempt::IssueBody>;
+    /// What the checks on the commit `head` add up to; None when they could
+    /// not be read.
+    fn checks(&mut self, head: &str) -> Option<Overall>;
 }
 
 /// GitHub's answers as facts hold them under "github": "prs", the list (null
@@ -78,6 +81,10 @@ impl Ask for Given {
                 .and_then(Node::into_object)
                 .unwrap_or_default()
         })
+    }
+
+    fn checks(&mut self, _: &str) -> Option<Overall> {
+        serde_json::from_value(self.0.get("checks")?.clone()).ok()
     }
 }
 
@@ -674,6 +681,30 @@ pub fn record_image(rec: &Value, attempt: u64) -> (String, String) {
 /// issue, which a relative link would not reach.
 const LEAN_SETTINGS_DOC: &str =
     "https://github.com/tehas-app/tehas-factory/blob/main/host/docs/new-project.md#the-lean-drivers-settings";
+
+/// The cap of a cycle whose agent saw the checks of its pull request fail as
+/// often as pi-rukas lets it. The agent may take an empty list for a failure.
+const CI_CAP: &str = "ci-retry";
+
+/// What the note of a stop at [`CI_CAP`] says of the checks as the code host
+/// has them, None where they could not be read. Nothing where one failed or
+/// did not finish. No text of the code host is in it.
+fn checks_said(checks: Option<Overall>) -> String {
+    let line = "If this repository has no CI, the cycle's agent took the empty list for a failure, and the cause that pi-rukas names below does not hold: put this line in its `AGENTS.md`: `This repository has no CI: a pull request with no checks has passed its checks.` ([a repository with no CI](https://github.com/tehas-app/tehas-factory/blob/main/host/docs/new-project.md#what-the-product-repository-must-provide)).";
+    match checks {
+        Some(Overall::None) => format!(
+            " The pull request has no checks at its last commit, so none failed there. {line}"
+        ),
+        Some(Overall::Pass) => {
+            " On the code host every check at the last commit of the pull request has passed now."
+                .into()
+        }
+        Some(_) => String::new(),
+        None => format!(
+            " Tehas could not look whether the pull request has checks at its last commit. {line}"
+        ),
+    }
+}
 
 /// A lean end whose reason pi-rukas gives in `failure.kind` and
 /// `failure.message` only, with no handoff body that says it. The park says
@@ -1787,10 +1818,18 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         } else if cap.is_empty() {
             why = " The result names no cap, so it is not taken for a pull request that waits only for a merge.".into();
         }
+        let of_pr = prs.iter().find(|p| url_of(p) == pr);
+        let checks = match of_pr.filter(|_| cap == CI_CAP) {
+            Some(p) => {
+                r.asked.push("checks".into());
+                checks_said(ask.checks(p["headCommit"].as_str().unwrap_or_default()))
+            }
+            None => String::new(),
+        };
         r.arm = "handoff-parked";
         parked_now = true;
         r.actions.push(park(park_args("", &cap, &status, &step, &pr), format!(
-            "Tehas cycle handed off with its pull request open: {summary} (runner exit {runner_rc}).{why}{held} Read the pull request before you retry: {pr}. {kept_said}; {log_where}.{killed}{foreign}"
+            "Tehas cycle handed off with its pull request open: {summary} (runner exit {runner_rc}).{why}{held}{checks} Read the pull request before you retry: {pr}. {kept_said}; {log_where}.{killed}{foreign}"
         ), String::new()));
     } else if done_why == "closed" {
         r.arm = "issue-closed";
@@ -2949,8 +2988,14 @@ mod tests {
     }
 
     fn handed_at(cap: &str, progress: Option<&str>) -> Report {
+        handed_by(cap, progress, "")
+    }
+
+    /// [`handed_at`] with what the checks of the pull request add up to.
+    fn handed_by(cap: &str, progress: Option<&str>, checks: &str) -> Report {
         let result = json!({"schemaVersion": runner::RESULT_SCHEMA, "issues": [
-            {"issue": 7, "status": "handoff", "branch": "feature/x", "cap": cap}]});
+            {"issue": 7, "status": "handoff", "branch": "feature/x", "cap": cap,
+             "handoff": {"body": "<!-- pi-rukas:handoff issue=7 -->\nCI failed 2 times in a row."}}]});
         let pr = json!({"url": "https://fake.test/acme/widget/c/9", "number": 9, "state": "OPEN", "isDraft": false,
                         "body": "Fixes #7", "title": "x", "headRefName": "feature/x"});
         let mut files = json!({"result.json": result.to_string(), "runner_exit": "10\n"});
@@ -2968,7 +3013,7 @@ mod tests {
             "start": { "attempt": 1 },
             "files": files,
             "record": { "cycle": { "attempt": 1 } },
-            "github": { "prs": [pr], "attention": false },
+            "github": { "prs": [pr], "attention": false, "checks": checks },
         });
         let mut f = Facts::from_json(&facts).expect("the facts read");
         f.site = test_site();
@@ -3082,6 +3127,61 @@ mod tests {
             let said = comments(&r).join("\n");
             assert!(said.contains("ran out of rounds"), "{cap}: {said}");
         }
+    }
+
+    /// In a repository with no CI the agent takes the empty list of checks for
+    /// a failure. The note says what the code host has of them; the rest of it
+    /// and how the cycle ends are the same whatever that is.
+    #[test]
+    fn a_stop_at_the_ci_step_says_when_no_check_failed() {
+        let said = |cap, checks| {
+            let r = handed_by(cap, None, checks);
+            let park = r.actions.iter().find_map(|a| match a {
+                Action::Park(p) => Some(p),
+                _ => None,
+            });
+            let p = park.expect("the cycle parks");
+            let ends = format!("{} {:?} {:?}", p.handoff, p.call, r.end);
+            let asked = r.asked.iter().filter(|a| *a == "checks").count();
+            (p.text.clone(), ends, asked)
+        };
+        let (failed, ends, _) = said("ci-retry", "Fail");
+        assert!(ends.contains("CI failed 2 times in a row."), "{ends}");
+        for left in ["Pending", "Unknown"] {
+            assert_eq!(said("ci-retry", left).0, failed, "{left}");
+        }
+        let line =
+            "This repository has no CI: a pull request with no checks has passed its checks.";
+        assert!(include_str!("../../../host/docs/new-project.md").contains(line));
+        for (checks, says, helps) in [
+            (
+                "None",
+                "has no checks at its last commit, so none failed there",
+                true,
+            ),
+            (
+                "Pass",
+                "every check at the last commit of the pull request has passed now",
+                false,
+            ),
+            (
+                "",
+                "could not look whether the pull request has checks at its last commit",
+                true,
+            ),
+        ] {
+            let (note, end, asked) = said("ci-retry", checks);
+            assert!(note.contains(says) && !failed.contains(says), "{note}");
+            let cause = "the cause that pi-rukas names below does not hold";
+            for help in [line, cause, "#what-the-product-repository-must-provide"] {
+                assert_eq!(note.contains(help), helps, "{note}");
+            }
+            assert_eq!((end, asked), (ends.clone(), 1), "{says}");
+            // With the words out the note is the same: nothing of it is lost.
+            let (head, tail) = failed.split_once(" Read the pull").unwrap();
+            assert!(note.starts_with(head) && note.ends_with(tail), "{note}");
+        }
+        assert_eq!(said("round-cap", "None").2, 0, "no other stop asks");
     }
 
     fn end_cap(r: &Report) -> Option<String> {

@@ -6,8 +6,14 @@
 mod common;
 #[path = "taken_off/epic.rs"]
 mod epic;
+#[path = "taken_off/finish.rs"]
+mod finish;
+#[path = "taken_off/gone.rs"]
+mod gone;
 #[path = "taken_off/held.rs"]
 mod held;
+#[path = "taken_off/held_epic.rs"]
+mod held_epic;
 
 use common::*;
 use tehas_core::home::{Home, State as Kept};
@@ -52,6 +58,15 @@ fn site(from: From, approved: &[i64], turns: &[Turn]) -> Fake {
     site_with(&[Mark::Act(Act::Approve)], from, approved, turns)
 }
 
+/// An issue that does not carry the label its last turn put on is one that the
+/// factory took it off, as a start does: that turn. None where the last took it
+/// off, and where nothing says which was the last.
+fn taken_since(turns: &[Turn]) -> Option<Turn> {
+    let &(_, ago, on) = turns.iter().filter(|t| t.1 > 0).min_by_key(|t| t.1)?;
+    let alone = turns.iter().filter(|t| t.1 == ago).count() == 1;
+    (on && alone).then_some((FACTORY, ago - 1, false))
+}
+
 /// The same with the marks of `carried` on issue 7.
 fn site_with(carried: &[Mark], from: From, approved: &[i64], turns: &[Turn]) -> Fake {
     let now = tehas_core::time::now();
@@ -74,7 +89,8 @@ fn site_with(carried: &[Mark], from: From, approved: &[i64], turns: &[Turn]) -> 
         }
         e
     };
-    let events: Vec<_> = turns.iter().map(turn).collect();
+    let taken = taken_since(turns).filter(|_| !carried.contains(&ready));
+    let events: Vec<_> = turns.iter().chain(&taken).map(turn).collect();
     let on_epic: Vec<_> = approved
         .iter()
         .map(|ago| {
@@ -130,7 +146,61 @@ fn host_on(
     world: &Fake,
     from: &[From],
 ) -> (World, tehas_adapter_api::serve::Served) {
+    carried_as_on_record(world);
     let (w, served) = served_over(site, world, "taken-off", 1);
+    set_up(&w, world, from, 1);
+    pin_ready(&w);
+    let ids = Home::new(&w.home).state(Kept::AccountIds);
+    let mut kept = std::fs::read_to_string(&ids).unwrap();
+    kept.push_str(&format!("{MILL} {}\n", uid(MILL)));
+    std::fs::write(&ids, kept).unwrap();
+    (w, served)
+}
+
+/// The title of an epic 5 that does not carry what its history has on.
+const BARE: &str = "Five, bare";
+
+/// Marks epic 5 with the label that its history has on, as the site shows it,
+/// but for a [`BARE`] one.
+fn carried_as_on_record(world: &Fake) {
+    use tehas_ports::{Actor, Caller, Scope, Site as _, TicketKey, Window, ALL_MAX};
+    let site = tehas_ports::fake::FakeSite::new(world);
+    let by = Actor::Ours(Scope::Full);
+    let mut tickets = site.tickets(&by, Caller::new("test")).unwrap();
+    let five = TicketKey::Number(std::num::NonZeroU64::new(5).unwrap());
+    let depth = tehas_ports::Depth::Cut { notes: 0 };
+    let epic = tickets.ticket(&five, depth, None);
+    if epic.is_ok_and(|t| t.digest.title == BARE) {
+        return;
+    }
+    let Ok(took) = tickets.history(&five, Window::Whole(ALL_MAX), None) else {
+        return;
+    };
+    let ready = Mark::Act(Act::Approve);
+    let mut turns: Vec<_> = (took.items.iter())
+        .filter(|e| {
+            e.what == Happened::Marked(ready.clone()) || e.what == Happened::Unmarked(ready.clone())
+        })
+        .collect();
+    turns.sort_by_key(|e| e.at.map(|at| at.secs()));
+    if turns
+        .last()
+        .is_some_and(|e| e.what == Happened::Marked(ready.clone()))
+    {
+        let _ = world.clone().ticket(5, |t| t.mark(ready));
+    }
+}
+
+/// How many the demand says wait beside the epic 5 itself, which counts where
+/// it carries the label.
+fn waiting(w: &World, epic: bool) -> i64 {
+    let text = std::fs::read_to_string(w.demand_file()).unwrap();
+    let demand: serde_json::Value = serde_json::from_str(&text).unwrap();
+    demand["waiting"].as_i64().unwrap() - i64::from(epic)
+}
+
+/// The settings of [`host_on`], for a host of `slots`.
+fn set_up(w: &World, world: &Fake, from: &[From], slots: u32) {
     let repo = format!("TEHAS_REPO={}", world.project().as_str());
     let tree = format!("TEHAS_WORK_REPO={}", w.checkout().display());
     let mut set = vec![&*repo, &*tree, "TEHAS_MILLWRIGHT_APP=mill[bot]"];
@@ -138,13 +208,7 @@ fn host_on(
         From::Epic => "TEHAS_MILLWRIGHT_EPICS=on",
         From::Comment => "TEHAS_COMMENT_APPROVAL=on",
     }));
-    w.slots(1, &set);
-    pin_ready(&w);
-    let ids = Home::new(&w.home).state(Kept::AccountIds);
-    let mut kept = std::fs::read_to_string(&ids).unwrap();
-    kept.push_str(&format!("{MILL} {}\n", uid(MILL)));
-    std::fs::write(&ids, kept).unwrap();
-    (w, served)
+    w.slots(slots, &set);
 }
 
 /// `world` with alice's approval comment on issue 7, `ago` seconds back.
@@ -371,9 +435,8 @@ fn an_issue_whose_approval_ended_is_not_counted_as_one_that_waits_for_room() {
             w.hold(9);
             let out = w.poll().out;
             assert_eq!(w.started(), "", "{from:?}: {out}");
-            let text = std::fs::read_to_string(w.demand_file()).unwrap();
-            let demand: serde_json::Value = serde_json::from_str(&text).unwrap();
-            assert_eq!(demand["waiting"], want, "{from:?} {turns:?}: {text} {out}");
+            let count = waiting(&w, from == From::Epic);
+            assert_eq!(count, want, "{from:?} {turns:?}: {out}");
         }
     }
 }
@@ -441,9 +504,7 @@ fn an_issue_whose_comment_ended_is_counted_only_where_its_epic_approves_it() {
         w.hold(9);
         let out = w.poll().out;
         assert_eq!(w.started(), "", "{epic}: {out}");
-        let text = std::fs::read_to_string(w.demand_file()).unwrap();
-        let demand: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(demand["waiting"], want, "{epic}: {text} {out}");
+        assert_eq!(waiting(&w, true), want, "{epic}: {out}");
     }
 }
 
@@ -597,7 +658,7 @@ fn a_host_no_program_manages_reads_no_comments_for_a_hold() {
 #[test]
 fn a_held_issue_says_so_once_and_counts_as_waiting_until_it_was_asked() {
     let ready = tehas_core::label_pins::GRANTING[0];
-    for (from, line, waiting) in [
+    for (from, line, count) in [
         (From::Epic, "holds this issue since", 1),
         (
             From::Comment,
@@ -611,9 +672,7 @@ fn a_held_issue_says_so_once_and_counts_as_waiting_until_it_was_asked() {
         w.env_always("TEHAS_MANAGER_NAME", "industry");
         w.hold(9);
         let out = w.poll().out;
-        let text = std::fs::read_to_string(w.demand_file()).unwrap();
-        let demand: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(demand["waiting"], waiting, "{from:?}: {text} {out}");
+        assert_eq!(waiting(&w, from == From::Epic), count, "{from:?}: {out}");
         w.release();
         w.poll();
         w.poll();
@@ -712,7 +771,8 @@ fn parked_in(
             t.mark(Mark::Act(Act::Block))
         });
     let block = Mark::Act(Act::Block);
-    let on_seven = blocked.iter().map(|(who, ago, on)| {
+    let taken = taken_since(blocked);
+    let on_seven = blocked.iter().chain(&taken).map(|(who, ago, on)| {
         let mut e = credited_mark(&world, block.clone(), who, now - ago, BLOCKED_PIN);
         e.event_id = Some(tehas_ports::EventId::new(format!("E-b-{who}-{ago}-{on}")));
         if !on {
@@ -1092,9 +1152,7 @@ fn an_approval_of_the_host_starts_nothing_once_a_person_took_the_label_off() {
         if starts || turns[0].1 == NO_TIME {
             continue;
         }
-        let text = std::fs::read_to_string(w.demand_file()).unwrap();
-        let demand: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(demand["waiting"], 0, "{turns:?}: {text}");
+        assert_eq!(waiting(&w, true), 0, "{turns:?}: {out}");
         let ready = Mark::Act(Act::Approve);
         let anew = credited_mark(&world, ready.clone(), "alice", now - 1, READY_PIN);
         world.ticket(7, |t| t.mark(ready).seeded(anew));

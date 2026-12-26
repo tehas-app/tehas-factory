@@ -150,7 +150,7 @@ fn approval_label(s: &str) -> Option<String> {
 
 /// A site's node id, of a label event or a label: letters, digits, `_`,
 /// `-` and `=`, at most 100.
-fn node_id(s: &str) -> Option<String> {
+pub(crate) fn node_id(s: &str) -> Option<String> {
     let ok = (1..=100).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'='));

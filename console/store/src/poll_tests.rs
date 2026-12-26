@@ -655,7 +655,7 @@ fn poll_idle_prunes_with_the_other_records_of_the_poll() {
 fn the_old_word_of_the_count_is_read_and_the_two_must_agree() {
     // 2.2 renamed the count's word from gh to calls. The store still answers
     // the old one and records the same row; given both, it asks for one
-    // answer; and the notice says what went, what stands, and when it goes.
+    // answer; and the notice says which word went and which stands.
     let home = home("poll-oldword");
     let v = ok_at(
         &home,
@@ -687,9 +687,10 @@ fn the_old_word_of_the_count_is_read_and_the_two_must_agree() {
         "1",
     ])
     .contains("must answer alike"));
-    let notice = poll::CALLS_KEY.notice();
-    assert!(notice.contains("gh is deprecated in tehas 2.2"), "{notice}");
-    assert!(notice.contains("renamed calls"), "{notice}");
+    assert_eq!(
+        poll::CALLS_KEY.notice(),
+        "flag `gh` is deprecated since 2.2: use `calls`. The old name is still read; a later release ends that and says so one release ahead."
+    );
 }
 
 /// The manual says where the poll's writes come from: the poll counts them, and

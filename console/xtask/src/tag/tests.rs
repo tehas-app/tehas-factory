@@ -608,6 +608,10 @@ impl Remote {
 
     /// A new commit on the remote's main with this CHANGELOG.md.
     fn changelog(&self, text: &str) {
+        self.changelog_bytes(text.as_bytes());
+    }
+
+    fn changelog_bytes(&self, text: &[u8]) {
         fs::write(self.dir.join("up/CHANGELOG.md"), text).unwrap();
         self.git(&["-C", "up", "add", "CHANGELOG.md"]);
         self.git(&["-C", "up", "commit", "--quiet", "-m", "changelog"]);
@@ -921,13 +925,13 @@ fn a_release_without_an_adopter_action_or_a_changelog_is_not_tagged() {
 }
 
 /// A section of exactly `len` bytes as release-notes prints it: the one the
-/// release workflow hands to jq as an argument, with the two headings the
-/// section checks ask for.
+/// release workflow reads from its file, with the two headings the section
+/// checks ask for.
 fn page_section(len: usize) -> String {
-    let head = "### Changes\n\n- ";
-    let tail = "\n\n### Adopter action\n\nNone.";
-    assert!(len > head.len() + tail.len(), "the section does not fit");
-    format!("{head}{}{tail}", "a".repeat(len - head.len() - tail.len()))
+    let page = |text: &str| format!("### Changes\n\n- {text}\n\n### Adopter action\n\nNone.");
+    let section = page(&"a".repeat(len - as_sent(&page(""))));
+    assert_eq!(as_sent(&section), len);
+    section
 }
 
 /// A changelog whose only section, named `name`, is `section`.
@@ -938,9 +942,9 @@ fn changelog_with(name: &str, section: &str) -> String {
 #[test]
 fn a_section_too_large_to_publish_is_refused_before_it_tags() {
     let r = Remote::new();
-    // One byte over the limit: the release workflow hands the notes to jq
-    // as one argument, which Linux refuses above 131071 bytes, and GitHub
-    // takes at most 125000 characters.
+    // One byte over the limit: the release workflow sends the notes as one
+    // argument, which Linux refuses above 131071 bytes, and GitHub takes at
+    // most 125000 characters.
     r.changelog(&changelog_with(
         "Unreleased",
         &page_section(NOTES_MAX_BYTES + 1),
@@ -950,7 +954,7 @@ fn a_section_too_large_to_publish_is_refused_before_it_tags() {
     says(
         &heard,
         &format!(
-            "the Unreleased section of CHANGELOG.md is {} bytes, at or over the {NOTES_MAX_BYTES} byte limit",
+            "the Unreleased section of CHANGELOG.md is {} bytes as a release sends it, where a quote and a line end are two each, over the {NOTES_MAX_BYTES} byte limit",
             NOTES_MAX_BYTES + 1
         ),
     );
@@ -965,31 +969,92 @@ fn a_section_too_large_to_publish_is_refused_before_it_tags() {
 }
 
 #[test]
-fn a_section_exactly_at_the_limit_is_refused_and_one_byte_under_is_tagged() {
+fn a_section_exactly_at_the_limit_is_tagged() {
     let r = Remote::new();
     r.changelog(&changelog_with(
-        "Unreleased",
-        &page_section(NOTES_MAX_BYTES),
-    ));
-    let (status, heard) = r.tag(&["--dry-run"]);
-    assert_eq!(status, 1, "{heard}");
-    says(
-        &heard,
-        &format!(
-            "the Unreleased section of CHANGELOG.md is {NOTES_MAX_BYTES} bytes, at or over the {NOTES_MAX_BYTES} byte limit"
-        ),
-    );
-    let (status, _) = r.tag(&[]);
-    assert_eq!(status, 1);
-    assert_eq!(r.tags(), "v0.1.0");
-    // One byte under, a release of its own publishes.
-    r.changelog(&changelog_with(
         "v0.1.1 (2026-11-19)",
-        &page_section(NOTES_MAX_BYTES - 1),
+        &page_section(NOTES_MAX_BYTES),
     ));
     assert_eq!(r.run(&["--dry-run"]), 0);
     assert_eq!(r.run(&[]), 0);
     assert_eq!(r.tags(), "v0.1.0 v0.1.1");
+}
+
+/// What the release job says of these notes, by its own lines: whether it
+/// takes them, and its words.
+fn release_takes(notes: &str) -> (bool, String) {
+    let yml = include_str!("../../../../.github/workflows/release.yml");
+    let start = yml
+        .find("          size=$(stat -c %s \"$notes\")\n")
+        .unwrap();
+    let lines = &yml[start..];
+    let end = "nothing was published\" >&2; exit 1; }\n";
+    let lines = &lines[..lines.find(end).unwrap() + end.len()];
+    let limit = format!("[ \"$sent\" -le {NOTES_MAX_BYTES} ] ||\n");
+    assert!(lines.contains(&limit), "another limit than the command's");
+    let dir = TestDir::new("notes-weighed");
+    let file = dir.join("release-notes.md");
+    fs::write(&file, notes).unwrap();
+    let out = std::process::Command::new("bash")
+        .args(["-eo", "pipefail", "-c", &format!("{lines}\necho \"$sent\"")])
+        .env("notes", &file)
+        .env("TAG", "v0.1.1")
+        .output()
+        .unwrap();
+    let said = [out.stdout, out.stderr].concat();
+    let said = String::from_utf8(said).unwrap().trim().to_string();
+    (out.status.success(), said)
+}
+
+/// The first byte that is not UTF-8 is said by its line and its place in it.
+#[test]
+fn a_changelog_that_is_not_utf8_is_not_tagged() {
+    let page = changelog_with("Unreleased", &page_section(100));
+    let good = page.as_bytes();
+    let line = page.lines().count() + 1;
+    for (bad, at) in [(&b"\xc3\xa9 \xff\xfe\n"[..], 4), (b"\xe2\x82", 1)] {
+        let r = Remote::new();
+        r.changelog_bytes(&[good, bad].concat());
+        for args in [&[][..], &["--dry-run"]] {
+            let (status, heard) = r.tag(args);
+            assert_eq!(status, 1, "{heard}");
+            says(
+                &heard,
+                &format!("CHANGELOG.md is not UTF-8 at line {line}, byte {at}; nothing was tagged"),
+            );
+        }
+        assert_eq!(r.tags(), "v0.1.0");
+    }
+    let r = Remote::new();
+    r.changelog_bytes(&[good, "\u{e9}\u{20ac}\n".as_bytes()].concat());
+    assert_eq!(r.tag(&["--dry-run"]).0, 0);
+}
+
+/// The command and the release weigh one page the same way, against one
+/// number: what the command tags, the release can publish.
+#[test]
+fn the_command_and_the_release_weigh_the_notes_the_same_way() {
+    let odd =
+        "a \"quote\", a \\ and a\ttab\r\n\u{8}\u{c}\u{1}\u{1f}\u{7f}</p> \u{e9}\u{20ac}\u{1f600}\n";
+    assert_eq!(release_takes(odd), (true, as_sent(odd).to_string()));
+    let at = page_section(NOTES_MAX_BYTES);
+    assert_eq!(release_takes(&at), (true, NOTES_MAX_BYTES.to_string()));
+    let over = page_section(NOTES_MAX_BYTES + 1);
+    // Far under the limit as it lies in the file, and over it as it is sent.
+    let quotes = page_section(100).replace("- a", &format!("- {}", "\"".repeat(62_500)));
+    assert!(quotes.len() < 70_000);
+    for page in [over, quotes] {
+        let (taken, said) = release_takes(&page);
+        let sent = as_sent(&page);
+        assert!(!taken, "{said}");
+        assert!(said.contains(&format!("{sent} as they are sent")), "{said}");
+        let r = Remote::new();
+        r.changelog(&changelog_with("Unreleased", &page));
+        let (status, heard) = r.tag(&[]);
+        assert_eq!(status, 1, "{heard}");
+        says(&heard, &format!("is {sent} bytes as a release sends it"));
+        assert_eq!(r.tags(), "v0.1.0");
+    }
 }
 
 #[test]

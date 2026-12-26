@@ -347,16 +347,9 @@ values ([tehas setup](/tools-setup#tehas-setup)).
 The unit then carries `Environment=TEHAS_ADAPTER_UPSTREAM=<url>`,
 `Environment="TEHAS_ADAPTER_UPSTREAM_SPKI=<pins>"`,
 `LoadCredential=upstream-cert:<cert path>` and
-`LoadCredential=upstream-key:<key path>`, and `bootstrap.sh` writes a
-drop in beside it, `tehas-ad-<id>.service.d/zzzz-tehas.conf`, which says
-both `LoadCredential=` sources and the four protections `NoNewPrivileges`,
-`ProtectProc`, `ProtectKernelTunables` and `ProtectControlGroups` again.
-An image built with distrobuilder writes a drop in of its own for every
-service at each start of a system container, an empty `LoadCredential=`
-and those four protections open, and a line written on the unit loses to
-it; the drop in's name sorts after the image's, so the adapter host keeps
-its credentials directory and its fences. On a plain host the drop in
-says what the unit says. systemd reads the two files as root when the
+`LoadCredential=upstream-key:<key path>`, and the
+[drop in](#the-drop-ins-of-the-plugin-services) beside it says both
+`LoadCredential=` sources again. systemd reads the two files as root when the
 unit starts and hands the adapter host copies it alone can read.
 `--upstream direct` takes the four lines out. Without an upstream option,
 a run keeps the four lines of the installed unit and its drop in, read as
@@ -365,11 +358,7 @@ the drop in alone, so unit and drop in take them from one render and can
 never disagree. A unit or a drop in with some of the four lines, or a
 value out of its form, stops the run with no change, and the message
 names the `plugins` run with the instance's upstream settings, which
-names the upstream again and writes the drop in. Where the run proves the
-adapter host up it reads `NoNewPrivs` of the running process too. systemd sets
-it some moments after the process begins, so the run looks again for about 5
-seconds, at the process that is the main one then, and goes on at the first 1.
-It stops when the value stays 0 or cannot be read. The unit of the adapter host settles the rest: wherever its unit stands the part brings the callers' drop ins and the person's socket file (above), upstream named or none. Every adapter host unit stops
+names the upstream again and writes the drop in. The unit of the adapter host settles the rest: wherever its unit stands the part brings the callers' drop ins and the person's socket file (above), upstream named or none. Every adapter host unit stops
 for good, with no
 restart, on 78 and on 243, systemd's exit when it cannot load a
 credential.
@@ -476,7 +465,8 @@ was made for, as that user, then a daemon-reload of that user's user manager
 (`systemctl --user daemon-reload`, as that user);
 `systemctl disable --now tehas-ad-<id>.service tehas-af-<id>.timer
 tehas-af-<id>.service tehas-op-<id>.socket tehas-op-<id>.service`; remove
-those five files from
+those five files and the folders `tehas-ad-<id>.service.d`,
+`tehas-af-<id>.service.d` and `tehas-op-<id>.service.d` from
 `/etc/systemd/system` and run `systemctl daemon-reload`;
 `rm -rf /var/lib/tehas/<id>`; take every member out of the group,
 `gpasswd -M '' tehas-<id>`, so no new login gets it;
@@ -500,6 +490,93 @@ that path again, root renames the kept group,
 `groupmod -n tehas-<id>-gone tehas-<id>`, which keeps its gid taken so it is
 never handed on, then runs bootstrap; or the user makes the instance at
 another path.
+
+#### The drop ins of the plugin services
+
+Beside each of the three services `bootstrap.sh` writes a drop in,
+`tehas-ad-<id>.service.d/zzzz-tehas.conf` and the same for `tehas-op-<id>`
+and `tehas-af-<id>`. It says the unit's own `[Service]` lines again, read from
+the unit itself: every one but those that name the program, its account, its
+settings, its restarts and its time, memory and CPU. So the protections, the
+paths a service may write and the adapter host's two `LoadCredential=` sources
+are in it. An image built with distrobuilder writes a drop in of its own for
+every service at each start of a system container, which sets some of these,
+and in a privileged container more of them; the name of the drop in here sorts
+after the image's, so the unit's lines are the ones systemd takes. On a plain
+host the drop in says what the unit says. A drop in of your own that is to win
+over it needs a name that sorts after `zzzz-tehas.conf`; `MemoryMax=` and
+`CPUQuota=` are not in it, so for those any name does. A run writes a drop in
+that is not there or has other text, and restarts its service if it runs; with
+nothing to change it restarts nothing. The `override.conf` that
+`systemctl edit` writes sorts before it, so for a line both have, the drop in
+here wins.
+
+What systemd takes is not yet what the process gets: a container may refuse
+systemd the mounts or the network of its own that a line asks for. So at its
+end the run proves the adapter host and the operator on the running process:
+`NoNewPrivs` in `/proc/<pid>/status` is 1, and the operator's
+`/proc/<pid>/ns/net` is another than process 1's. systemd sets both some
+moments after the process begins, so the run looks again for about 5 seconds,
+at the process that is the main one then. A service that does not hold, or that
+cannot be read, is a line that names it, and the run ends with 1, with
+everything written; `root` does the user part first and says it last. So is one
+that failed, with any status, or whose end systemd does not tell, and that no
+other process follows; for the operator, with plugins off, that is a line only
+and does not end the run with 1. A service that
+only does not run is proven neither way, and the run says so. No release
+carries the operator's program yet: while plugins are off the run says nothing
+of it, and while they are on one line says so, and that the update that brings
+it says when to run this step. The fetch-only run,
+`tehas-af-<id>`, has a process only while it fetches, so its process is not
+read. In a container, with an upstream named, the run starts it once and reads
+whether systemd got its mounts.
+
+| Service | Where the host does not give it its protections |
+| --- | --- |
+| `tehas-op-<id>`, the operator, which runs the plugins | It does not run. It looks at itself at each start and again before each job: `NoNewPrivs`, that its network has no interface but `lo` and the fallback tunnels the kernel puts into each new network, up or not, and no address and no route but the loopback's. It ends with 77 then, or when it cannot read that twice in a row, with a line in `journalctl -u tehas-op-<id>`. Its service is not restarted, but its socket starts it for each new ask, until systemd's limit of starts stops the socket too; root's step starts both again |
+| `tehas-ad-<id>`, the adapter host, and `tehas-af-<id>`, its fetch-only run | Neither looks at itself, as a factory does no work without them. Each run writes the whole drop in and tries it, for each of the two by itself. Where a container refuses the mounts of one (status 226), that one gets a drop in with five lines alone, `NoNewPrivileges=`, `LoadCredential=`, `ProtectProc=`, `ProtectKernelTunables=` and `ProtectControlGroups=`, and is started again; the last line of the run names it and the file. Where it does not start with those either, the whole drop in is put back, and the run says that the service is down and ends with 1. A privileged container without nesting is such a one: no factory runs there, nor did one with 2.2.3 |
+
+In a container that refuses, each run restarts the adapter host to try. Once
+the container takes the mounts, the next run leaves the whole drop in; there is
+no file to take out by hand. The run can try only a program that is there: where
+it came before `install.sh` put the adapter host in place, the adapter host is
+down with 226 in such a container, `tehas adapter check` says so, and this run
+once more starts it.
+
+There are two ways out: let the container nest (`security.nesting=true` in LXD
+and Incus), start it again and run this again; or run without plugins, with
+`TEHAS_PLUGIN` off. On a host that is no container the first is not said:
+`journalctl -u tehas-op-<id>` says there what stands in the way. With plugins
+on, a run in a container that refuses any of
+this ends with 1 and names what helps. With plugins off nothing waits for the
+operator, so the run says the same in one line, its last, and ends with 0. It
+reads `TEHAS_PLUGIN` as the user from the instance's `instance.env`, as the
+settings load does, and runs none of that file. Where a line there is more than
+a plain `NAME=value`, such as an `if` or a file it reads in, root cannot tell
+for certain, so plugins count as on and the last line says so. The last line
+names each service that is down or not proven, not the operator alone.
+
+Later, [tehas adapter check](/tools-adapter#tehas-adapter-check) reads the same
+processes on the host, names the service and what it is without, and says who
+mends it: root's step, or the host. `tehasbot health` keeps the alert
+`plugin-units` meanwhile; the alert is served with the health file, so it says
+no more than where to look. An account that is not root cannot read the link
+`ns/net` of another's process, so these two compare the number of the kernel's
+file `/proc/<pid>/net/dev`, which each network has once.
+
+The programs of these units lie in the home of `<user>`, in
+`~/tehas/libexec`, as `install.sh` puts them there without root. So the unit's
+lines and the operator's look at itself hold what a plugin or an answer from
+outside may do, and not `<user>`, who can put another program there. Whoever
+may write that home is trusted with what the units may do.
+
+The adapter host's unit of an instance with no upstream carries a list of
+addresses it may not reach too, `IPAddressDeny=`: the loopback, private,
+link-local, carrier, metadata and multicast ranges. The list is a second
+fence. The program refuses these addresses itself, on the very address it is
+about to connect to and on each redirect again, before it opens a socket. In
+an unprivileged system container systemd cannot apply the list, and it does
+nothing there; the program's own refusal is the one that holds.
 
 ### `slice`
 

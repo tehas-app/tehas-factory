@@ -436,7 +436,11 @@ impl Export {
             };
             gone.map_err(|_| failed())?;
         }
-        if !put(&out, "history.json", format!("{line}\n").as_bytes()) {
+        if !put(
+            &out,
+            "history.json",
+            &masked(format!("{line}\n").into_bytes()),
+        ) {
             return Err(failed());
         }
         let mut ok = true;

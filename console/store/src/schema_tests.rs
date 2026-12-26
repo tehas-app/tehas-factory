@@ -113,6 +113,7 @@ fn step_sql(to: i64) -> &'static str {
         35 => db::STEP_35,
         36 => db::STEP_36,
         37 => db::STEP_37,
+        38 => db::STEP_38,
         _ => unreachable!("no step to {to}"),
     }
 }
@@ -254,19 +255,23 @@ fn columns(c: &Connection, table: &str) -> Vec<String> {
 }
 
 #[test]
-fn init_writes_schema_37() {
-    assert_eq!(db::SCHEMA_VERSION, 37);
+fn init_writes_schema_38() {
+    assert_eq!(db::SCHEMA_VERSION, 38);
     let home = home("schema-33");
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 37);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 38);
     assert_eq!(
         one::<String>(&home, "SELECT value FROM meta WHERE key = 'schema'"),
-        "37"
+        "38"
     );
-    // Schema 37: the polls a waiting turn has waited, last of the row.
-    assert_eq!(
-        columns(&conn(&home), "planning").last().map(String::as_str),
-        Some("waits")
+    // Schema 38: what a planning session was opened on, last of the row after
+    // the polls a waiting turn has waited of schema 37, and when an answer came.
+    let planning = columns(&conn(&home), "planning");
+    assert!(
+        planning.ends_with(&["waits", "event_id", "epic_issue"].map(str::to_string)),
+        "{planning:?}"
     );
+    let answers = columns(&conn(&home), "planning_answers");
+    assert_eq!(answers.last().map(String::as_str), Some("at"));
     // Schema 33: what a question's sum sums.
     assert_eq!(
         columns(&conn(&home), "questions")
@@ -1443,8 +1448,8 @@ fn the_step_to_34_adds_the_approvals_form_null_on_every_row() {
     assert!(kept >= 2, "{kept}");
     let rows = host_rows(&conn(&home));
     migrate(&home).unwrap();
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 37);
-    assert_eq!(db::SCHEMA_VERSION, 37);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 38);
+    assert_eq!(db::SCHEMA_VERSION, 38);
     assert_eq!(host_rows(&conn(&home)), rows);
     assert_eq!(count(&home, "approvals WHERE body_form IS NULL"), kept);
     assert!(columns(&conn(&home), "approvals").contains(&"body_form".to_string()));
@@ -1496,7 +1501,7 @@ fn the_step_to_35_reads_null_proof_on_every_old_row() {
     assert!(kept >= 2, "{kept}");
     let rows = host_rows(&conn(&home));
     migrate(&home).unwrap();
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 37);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 38);
     assert_eq!(host_rows(&conn(&home)), rows);
     for column in [
         "event_id",
@@ -1905,6 +1910,32 @@ fn a_copy_of_the_store_of_2_3_0_alpha_2_is_not_loaded() {
     }
 }
 
+/// The step to 38 from a store at 37 with an open session and an answer: every
+/// row is kept, and none says what it was opened on or when it was given.
+#[test]
+fn the_step_to_38_guesses_nothing_of_an_open_session() {
+    let home = at("step-38", 37);
+    let c = conn(&home);
+    c.execute_batch(
+        "INSERT OR IGNORE INTO issues (issue, kind, kind_at, checked_at) VALUES (77, 'issue', 1, 1);
+         INSERT INTO planning (issue, by_account, opened_at) VALUES (77, 'alice', 5);
+         INSERT INTO planning_answers (issue, turn, by_account) VALUES (77, 2, 'alice');",
+    )
+    .unwrap();
+    drop(c);
+    let before = rows(&conn(&home));
+    migrate(&home).unwrap();
+    assert_eq!(rows(&conn(&home)), before);
+    let none = "planning WHERE issue = 77 AND event_id IS NULL AND epic_issue IS NULL";
+    assert_eq!(count(&home, none), 1);
+    assert_eq!(
+        count(&home, "planning_answers WHERE at IS NULL AND issue = 77"),
+        1
+    );
+    let made = crate::verbs_tests::home("step-38-shape");
+    same_shape_as_init(&home, &conn(&made), "37");
+}
+
 /// The copy put back is an ordinary 35, and so are the 36 and 37 of a store
 /// that never met that alpha.
 #[test]
@@ -1916,7 +1947,7 @@ fn an_ordinary_35_36_and_37_come_to_this_schema_as_before() {
         execute(&home, &Verb::Check, NOW).unwrap();
         rehearse(&home, &Home::new(home.path()).state(State::Backups)).unwrap();
         let said: serde_json::Value = serde_json::from_str(&migrate(&home).unwrap()).unwrap();
-        assert_eq!((&said["from"], &said["to"]), (&schema.into(), &37.into()));
+        assert_eq!((&said["from"], &said["to"]), (&schema.into(), &38.into()));
         assert_eq!(rows(&conn(&home)), before);
         assert!(columns(&conn(&home), "poll_cost").contains(&"adapter".to_string()));
         same_shape_as_init(&home, &conn(&made), &format!("schema {schema}"));

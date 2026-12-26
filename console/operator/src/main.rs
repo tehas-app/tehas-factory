@@ -19,11 +19,14 @@
 //! run; 64 usage; 78 the folder holds no manifest that reads or no test.
 //! Exit, vet: 0 every file kept; 1 a file was refused; 64 usage; 78 the
 //! folder holds no manifest that reads.
+//! Exit, service: 77 its own protections are not in force or cannot be seen,
+//! at its start or before a job, so it takes none; 78 a setting it cannot read.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde_json::json;
+use tehas_core::plugin::fences;
 use tehas_core::{exit, outln};
 use tehas_operator::cases::{self, Ran};
 
@@ -56,13 +59,49 @@ fn main() -> ExitCode {
     ExitCode::from(code)
 }
 
-/// `service`: the door on the socket handed on its standard input. Its
+/// The tests' stand-in for the kernel's folder of this process, for a law
+/// that starts the door on a host whose tests share the host's network. Only
+/// a build with debug assertions reads it, so no release does.
+#[cfg(debug_assertions)]
+const TEST_PROCESS: &str = "TEHAS_TEST_OPERATOR_PROCESS";
+
+/// The kernel's folder of this process.
+fn own_process() -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(given) = std::env::var_os(TEST_PROCESS) {
+        return PathBuf::from(given);
+    }
+    Path::new(fences::PROC).join("self")
+}
+
+/// `service`: the door on the socket handed on its standard input. Before
+/// anything else it looks at its own protections, at each start: systemd
+/// starts a service without its own network where the host gives none, and
+/// plugins do not run in such a process. It looks again before each job:
+/// at the start of a container its network may not be there yet. It ends
+/// with [`fences::NOT_HELD`] then, which its unit does not start again. Its
 /// settings are that socket and the login user named to it; either one
 /// wrong or missing stops the command before it listens (exit 78, the
 /// exit for a setting it cannot read). Once listening it serves until an
 /// accept fault it cannot pass.
 fn service() -> u8 {
-    match tehas_operator::service::door_from_env() {
+    let held = || match fences::own(&own_process()) {
+        Ok(()) => true,
+        Err(why) => {
+            eprintln!("tehas-operator: {why}");
+            false
+        }
+    };
+    if !held() {
+        return fences::NOT_HELD;
+    }
+    // The whole process ends, and with it each run in the same network.
+    let before_each = move || {
+        if !held() {
+            std::process::exit(fences::NOT_HELD.into());
+        }
+    };
+    match tehas_operator::service::door_from_env(Box::new(before_each)) {
         // The engine takes many seconds to compile, so the door answers
         // beside it: until it is there an ask of a script is no answer.
         Ok((service, listener)) => std::thread::scope(|scope| {

@@ -16,9 +16,10 @@
 //! poll logs is the record: `finish #<n>: ...` in `dispatch.log`, which
 //! `factory_decisions` answers.
 
-use crate::decide::{base_approver, base_stands, record_base};
+use crate::decide::{base_approver, base_stands, record_base, Halt};
 use crate::read::comments::UNNAMED;
 use crate::settings::account;
+use crate::snapshot::{Approval, Base};
 use crate::text::body_sum;
 use crate::Settings;
 use serde_json::Value;
@@ -128,6 +129,35 @@ pub fn counted(credits: &Credits, snap: &Value) -> (Vec<u64>, Vec<String>) {
         asks.push(n);
     }
     (asks, ignored)
+}
+
+/// Whether a person's label asks on `n`.
+pub fn by_person(credits: &Credits, n: u64) -> bool {
+    let asks = credits.standing(n, GrantLabel::Finish);
+    matches!(asks, Credit::Credited(_))
+}
+
+/// Puts `list` in the order this poll takes its first `room` from: as it is
+/// where all have room, else from a place on that the time of the poll says,
+/// so that none waits behind the same others poll after poll.
+fn go_round<T>(list: &mut [T], room: usize, now: i64) {
+    if list.len() > room {
+        list.rotate_left(tehas_core::hold_reads::place(now, list.len()));
+    }
+}
+
+/// The asks the poll at `now` takes, at most [`PER_POLL`]: those of `persons`
+/// before `others`. The last place goes round among all that are left, so asks
+/// that wait, whoever made them, keep no other from its turn for good.
+pub fn turns(mut persons: Vec<u64>, mut others: Vec<u64>, now: i64) -> Vec<u64> {
+    go_round(&mut persons, PER_POLL, now);
+    if !others.is_empty() && persons.len() >= PER_POLL {
+        others.extend(persons.split_off(PER_POLL - 1));
+    }
+    go_round(&mut others, PER_POLL.saturating_sub(persons.len()), now);
+    persons.extend(others);
+    persons.truncate(PER_POLL);
+    persons
 }
 
 /// What the step knows of one asked issue.
@@ -325,6 +355,9 @@ pub fn judge(c: &Settings, credits: &Credits, a: &Ask) -> Verdict {
 /// What the step needs of the host: the label off, the finish run, the issue
 /// told and the poll's log.
 pub trait Hands {
+    /// Whether the approval `root` that the cycle rests on still stands, asked
+    /// last, of the millwright's ask alone.
+    fn stands(&mut self, n: u64, root: &Base) -> Result<(), Halt>;
     /// `tehas:finish` off the issue; false when it did not come off.
     fn unlabel(&mut self, n: u64) -> bool;
     /// Record the person's ask as `ticket.acted`, keyed on the moment their
@@ -419,7 +452,26 @@ pub fn step(c: &Settings, credits: &Credits, asks: &[Ask], hands: &mut dyn Hands
                 reason,
                 at,
             } => {
+                // No person asks: a removal or a hold since ends the approval.
+                let root = a.approval.as_ref().ok().and_then(Option::as_ref);
+                let root = root.and_then(|r| Approval::of(r).base(c.comment_approval));
+                let stands = match (how, root) {
+                    ("millwright", Some(root)) => hands.stands(n, &root),
+                    _ => Ok(()),
+                };
+                if let Err(Halt::Unread(why)) = stands {
+                    hands.log(format!(
+                        "wait #{n}: {LABEL} waits: {why}; an allowed account's own {LABEL} runs it without that"
+                    ));
+                    continue;
+                }
                 if !hands.unlabel(n) {
+                    continue;
+                }
+                if let Err(Halt::Ended(why)) = stands {
+                    let why = format!("the millwright may not ask it: {why}");
+                    hands.log(format!("finish #{n}: refused, asked by {by}: {why}"));
+                    hands.say(n, refused(n, &why));
                     continue;
                 }
                 // The person's ask is a recorded act of theirs, once, of

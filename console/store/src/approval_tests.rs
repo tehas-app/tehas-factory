@@ -193,6 +193,30 @@ fn a_millwright_start_rests_on_the_person_and_is_a_base_of_its_own() {
     assert_eq!(b, a + 1);
 }
 
+/// A retry's start rests on the approval of the start before it, and names
+/// the label event that one was given with.
+#[test]
+fn a_retry_rests_on_the_label_event_of_the_approval_before_it() {
+    let home = home("approval-retry-event");
+    let event = ["--event-id", "LE_epic", "--label-id", "LA_1"];
+    record_extra(&home, 45, 1000, "alice", "approved", &event);
+    let first = {
+        let _l = hold(&home, 45);
+        let v = ok_at(&home, NOW, &["cycle-start", "45"]);
+        v["attempt"].as_i64().unwrap()
+    };
+    let l = hold(&home, 45);
+    end(&home, 45, first, "failed");
+    let root = ["--rests-issue-at", "1000"];
+    record_extra(&home, 45, 1100, "alice", "outage-retry", &root);
+    ok_at(&home, NOW, &["cycle-start", "45"]);
+    drop(l);
+    let v = current(&home, 45);
+    assert_eq!(v["current"]["how"], "outage-retry");
+    assert_eq!(v["rests_on"]["used_by"], first);
+    assert_eq!(v["rests_on"]["event_id"], "LE_epic");
+}
+
 #[test]
 fn approval_record_refuses_bad_arguments() {
     let base = [

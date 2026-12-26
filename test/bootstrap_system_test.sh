@@ -690,6 +690,15 @@ t_contains "$t_out" "bootstrap: root part done"
 t_eq "$(t_calls runuser)" ""
 t_contains "$t_out" "./bootstrap.sh user"
 
+t_case "root does the user part too where the plugin part is not proven, and ends 1 with that sentence last"
+mkdir "$T/b" && ln -s "$T_ROOT"/* "$T/b" && rm "$T/b/bootstrap.sh" # a checkout whose plugin part ends so
+sed 's/^plugin_apply() {.*/plugin_apply() { plug_unproven="no plugin runs here"; }\nplugin_apply_real() {/' "$T_ROOT/bootstrap.sh" >"$T/b/bootstrap.sh"
+for only in "" " --root-only"; do
+  fresh_slice && slice_stubs 0 && root_stubs
+  t_run "bash '$T/b/bootstrap.sh' root boss$only"
+  t_eq "$t_rc:$(tail -n 1 <<<"$t_out"):$(t_calls runuser | wc -l)" "1:bootstrap: no plugin runs here:$([ -n "$only" ] && echo 0 || echo 1)"
+done; t_stub runuser 'exit 1' && t_run "bash '$T/b/bootstrap.sh' root boss" && t_contains "$(tail -n 1 <<<"$t_out")" "the user part failed; run it again as boss: $T/b/bootstrap.sh user. Beside that, no plugin runs here"
+
 t_case "root fails when the user part fails"
 fresh_slice
 slice_stubs 0

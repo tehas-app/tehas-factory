@@ -421,7 +421,7 @@ mod tests {
 
     #[test]
     fn every_name_the_load_keeps_is_ruled_or_internal() {
-        // A carry row is a third home: kept and read under the old name until 2.3.
+        // A carry row is a third home: kept and still read under the old name.
         let internal = |n: &str| {
             UNRULED.iter().any(|(u, _)| *u == n)
                 || FAMILIES.iter().any(|(f, _)| n.starts_with(f))

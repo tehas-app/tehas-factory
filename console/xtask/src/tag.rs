@@ -394,11 +394,25 @@ pub fn prerelease_branch(release: &str) -> &str {
     }
 }
 
-/// The release workflow hands a release's notes to jq as one argument, which
-/// Linux refuses above 131071 bytes, and GitHub takes at most 125000
-/// characters: a section at or over this number of bytes cannot be
-/// published, so tag-release refuses it before it tags.
-pub const NOTES_MAX_BYTES: usize = 120_000;
+/// The most bytes a release's notes may have as they are sent (`as_sent`).
+/// The release workflow sends them to GitHub as one argument, which Linux
+/// refuses above 131071 bytes, and GitHub takes at most 125000 characters. Its
+/// release job stops above the same number, so tag-release refuses such a
+/// section before it tags.
+pub const NOTES_MAX_BYTES: usize = 125_000;
+
+/// The bytes of a release's notes as the release workflow weighs and sends
+/// them, `jq -Rs . | wc -c`: one JSON string and its line end, in which a
+/// quote, a backslash and a line end are two bytes each and another control
+/// character is six.
+pub fn as_sent(notes: &str) -> usize {
+    let bytes = notes.chars().map(|c| match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' | '\u{7f}' => 6,
+        c => c.len_utf8(),
+    });
+    bytes.sum::<usize>() + "\"\"\n".len()
+}
 
 /// std4 §7's reason, as both refusals say it.
 const PROOFS_WHY: &str = "std4 §7 tags a release candidate or a final only on a release gate run in which every Kani proof passed, and no option of the tagging tool skips them, the local gate included";
@@ -1045,12 +1059,23 @@ pub fn run(
         .stderr(Stdio::null())
         .output();
     let changelog = match show {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Ok(o) if o.status.success() => o.stdout,
         _ => {
             say!(
                 "tag-release: {} has no CHANGELOG.md; nothing was tagged",
                 short(&head)
             );
+            return 1;
+        }
+    };
+    let changelog = match String::from_utf8(changelog) {
+        Ok(text) => text,
+        Err(e) => {
+            // The place of the first bad byte, both counted from 1.
+            let good = &e.as_bytes()[..e.utf8_error().valid_up_to()];
+            let line = good.split(|b| *b == b'\n').count();
+            let byte = good.iter().rev().take_while(|b| **b != b'\n').count() + 1;
+            say!("tag-release: CHANGELOG.md is not UTF-8 at line {line}, byte {byte}; nothing was tagged");
             return 1;
         }
     };
@@ -1093,16 +1118,15 @@ pub fn run(
         say!("tag-release: the {name} section of CHANGELOG.md lists no changes: it needs a \"### Changes\" heading with a line under it; nothing was tagged");
         return 1;
     }
-    // The release workflow hands the notes to jq as one argument, which
-    // Linux refuses above 131071 bytes, and GitHub takes at most 125000
-    // characters: the section the task has just measured, read by the same
-    // `section` the release-notes task runs for the tag, cannot be
-    // published once it reaches NOTES_MAX_BYTES, so it is refused before
-    // the tag and in the dry run as well. A prerelease whose page is what
-    // is new since the tag before it takes its notes another way, so a
+    // The section the task has just read, by the same `section` the
+    // release-notes task runs for the tag, is weighed as the release workflow
+    // weighs it: over NOTES_MAX_BYTES it cannot be published, so it is refused
+    // before the tag and in the dry run as well. A prerelease whose page is
+    // what is new since the tag before it takes its notes another way, so a
     // large Unreleased does not refuse it here.
-    if (a.pre.is_none() || name == next) && text.len() >= NOTES_MAX_BYTES {
-        say!("tag-release: the {name} section of CHANGELOG.md is {} bytes, at or over the {NOTES_MAX_BYTES} byte limit for a release's notes: the release workflow hands them to jq as one argument, which Linux refuses above 131071 bytes, and GitHub takes at most 125000 characters; nothing was tagged", text.len());
+    let sent = as_sent(&text);
+    if (a.pre.is_none() || name == next) && sent > NOTES_MAX_BYTES {
+        say!("tag-release: the {name} section of CHANGELOG.md is {sent} bytes as a release sends it, where a quote and a line end are two each, over the {NOTES_MAX_BYTES} byte limit for a release's notes: the release workflow sends them as one argument, which Linux refuses above 131071 bytes, and GitHub takes at most 125000 characters; nothing was tagged");
         return 1;
     }
     // The release carries its plugin lists inside its tarball, and a chain

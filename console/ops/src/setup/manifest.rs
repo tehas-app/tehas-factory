@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tehas_core::file::base64;
 
 /// The app the factory needs: what a cycle and the host write and read, no
@@ -120,7 +120,8 @@ pub fn checked_code(pasted: &str, state: &str) -> Result<String, &'static str> {
     Ok(code)
 }
 
-/// 48 hex digits from the system's random source.
+/// 48 hex digits from the system's random source: the state of a run, and the
+/// name of a file no other run has.
 pub fn new_state() -> io::Result<String> {
     let mut bytes = [0u8; 24];
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -154,17 +155,36 @@ pub fn key_can_go(file: &Path) -> io::Result<()> {
     }
 }
 
-/// The new app's key, mode 600, in a file that was not there.
-pub fn write_key(file: &Path, pem: &str) -> io::Result<()> {
+/// The text in a new file beside `file`, mode 600, which the caller then puts
+/// in its place: who reads `file` meanwhile finds it whole or as it was.
+fn copy_beside(file: &Path, text: impl AsRef<[u8]>) -> io::Result<PathBuf> {
     real_parent(file)?;
+    let mut name = file.as_os_str().to_owned();
+    name.push(".new");
+    let copy = PathBuf::from(name);
+    // One a killed run left.
+    let _ = fs::remove_file(&copy);
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(file)?;
-    f.write_all(pem.as_bytes())?;
-    f.sync_all()
+        .open(&copy)?;
+    let written = f.write_all(text.as_ref()).and_then(|()| f.sync_all());
+    if let Err(e) = written {
+        let _ = fs::remove_file(&copy);
+        return Err(e);
+    }
+    Ok(copy)
+}
+
+/// An app's key, mode 600, in a file that was not there.
+pub fn write_key(file: &Path, pem: impl AsRef<[u8]>) -> io::Result<()> {
+    let copy = copy_beside(file, pem)?;
+    // A second name and not a rename: it never goes over a file.
+    let linked = fs::hard_link(&copy, file);
+    let _ = fs::remove_file(&copy);
+    linked
 }
 
 /// A value of the App's client as its file holds it: one line, mode 600,
@@ -175,17 +195,16 @@ pub fn write_client(file: &Path, value: &str) -> io::Result<()> {
 
 /// The page, mode 600, never written through a link.
 pub fn write_page(file: &Path, html: &str) -> io::Result<()> {
-    real_parent(file)?;
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(file)?;
-    use std::os::unix::fs::PermissionsExt;
-    f.set_permissions(fs::Permissions::from_mode(0o600))?;
-    f.write_all(html.as_bytes())
+    if fs::symlink_metadata(file).is_ok_and(|m| !m.is_file()) {
+        return Err(io::Error::other(format!(
+            "{} is not a regular file",
+            file.display()
+        )));
+    }
+    let copy = copy_beside(file, html)?;
+    fs::rename(&copy, file).inspect_err(|_| {
+        let _ = fs::remove_file(&copy);
+    })
 }
 
 #[cfg(test)]
@@ -381,6 +400,38 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(write_client(&link, "x").is_err());
         assert_eq!(fs::read_to_string(&target).unwrap(), "kept");
+    }
+
+    #[test]
+    fn each_file_is_put_in_its_place_whole() {
+        let d = tehas_core::testdir::TestDir::new("manifest-whole");
+        let read = |mut open: fs::File| {
+            let mut text = String::new();
+            io::Read::read_to_string(&mut open, &mut text).unwrap();
+            text
+        };
+        for (name, write) in [
+            ("secret", write_client as fn(&Path, &str) -> io::Result<()>),
+            ("page", write_page),
+        ] {
+            let f = d.join(name);
+            write(&f, "old").unwrap();
+            let before = fs::File::open(&f).unwrap();
+            // One a killed run left is no hindrance.
+            fs::write(d.join(format!("{name}.new")), "half").unwrap();
+            write(&f, "new").unwrap();
+            assert_eq!(read(before).trim_end(), "old", "{name}");
+            assert_eq!(fs::read_to_string(&f).unwrap().trim_end(), "new");
+        }
+        let key = d.join("key.pem");
+        write_key(&key, "-----BEGIN x\n").unwrap();
+        assert!(write_key(&key, "-----BEGIN y\n").is_err());
+        assert_eq!(fs::read_to_string(&key).unwrap(), "-----BEGIN x\n");
+        assert_eq!(
+            fs::read_dir(d.path()).unwrap().count(),
+            3,
+            "no copy is left"
+        );
     }
 
     #[test]

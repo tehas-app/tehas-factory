@@ -139,7 +139,7 @@ main() {
   fi
   # A release through 2.2 is taken by its older name, which each of them has:
   # the files go to the installer of that very release, and those published in
-  # 2.2 know the older name alone. From 2.3 on a release has the new name alone.
+  # 2.2 know the older name alone. One of 2.3 or later is taken by the new name.
   case $version in
     v0.* | v1.* | v2.0.* | v2.1.* | v2.2.*) word=tehas ;;
     *) word=tehas-factory ;;

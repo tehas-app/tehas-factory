@@ -19,11 +19,11 @@
 use crate::apply::start::Host;
 use crate::apply::Writer;
 use crate::clock::iso_now;
-use crate::decide::{decide_held, iso, Action, LabelChange, PlanStep};
+use crate::decide::{decide_held, iso, root_goes, Action, Halt, LabelChange, PlanStep};
 use crate::read::build::{fill, may_start, snapshot, Sources};
 use crate::read::host::{hostname, push_fault_aged_out};
 use crate::read::run::Calls;
-use crate::snapshot::{PlanRow, Work};
+use crate::snapshot::{Base, Issue, Labels, PlanRow, Work};
 use crate::{Settings, Snapshot};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -33,6 +33,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
+use tehas_core::credit::Credits;
+use tehas_core::hold_reads::{HoldAsk, HoldPorts, Holds};
 use tehas_core::home::{Home, Live, State};
 use tehas_core::poll_cost::{read_tally, Writes};
 use tehas_core::verb::Verb;
@@ -1002,32 +1004,21 @@ fn body(
     // rest decided again (`decide_held`). Whether a comment holds work is
     // read last, once the decision would begin it.
     let mut held = Vec::new();
-    let mut holds = tehas_core::hold_reads::Holds::new(now);
+    let mut holds = Holds::new(now);
     let mut d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
     loop {
         if !fill(&src, &mut snap, &d.needs) {
             if d.hold_asks.is_empty() {
                 break;
             }
-            // With no handle nothing was judged, and nothing begins.
-            let Some(tickets) = src.tickets.as_mut() else {
-                for (n, _) in &d.hold_asks {
-                    credits.read_holds(*n, None);
-                }
-                d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
-                continue;
-            };
-            let ports = tehas_core::hold_reads::HoldPorts {
-                blueprints: match src.blueprints.as_mut() {
-                    Some(b) => Some(&mut **b),
-                    None => None,
-                },
-                tickets: &mut **tickets,
-                identity: || identity(w.port_calls.clone()),
-            };
-            for line in holds.read(&d.hold_asks, &d.hold_order, ports, &mut credits) {
-                say(&line);
-            }
+            read_holds(
+                &mut src,
+                &d.hold_asks,
+                &d.hold_order,
+                &mut holds,
+                &mut credits,
+                || identity(w.port_calls.clone()),
+            );
         }
         d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
     }
@@ -1191,8 +1182,16 @@ fn body(
         write_starts(home, &d);
     }
     if d.exit == 0 && d.tidy && !d.paused && !dry {
-        finish_step(home, settings, &credits, &mut src, w, &snap, &d);
-        auto_finish_step(home, settings, &credits, &mut src, w, &snap, &d);
+        let mut root = RootCheck {
+            snap: Snapshot::parse(&snap),
+            settings,
+            credits: &mut credits,
+            holds: &mut holds,
+            src: &mut src,
+            identity,
+        };
+        finish_step(home, root.again(), w, &snap, &d);
+        auto_finish_step(home, root, w, &snap, &d);
     }
     // A poll that held an issue for a read it could not make still says so
     // in its status, having decided the rest.
@@ -1202,29 +1201,114 @@ fn body(
     d.exit
 }
 
-/// The epics outside the open work of the issues owed a retry, a refine or a
-/// refresh, and of those with a planning session that waits for the answer to
-/// its question or for its own turn: an approval may come from one.
-fn epics_of(snap: &Snapshot, work: &tehas_ports::OpenWork) -> BTreeSet<u64> {
+/// Read what `asks` need for a hold into `credits`, within what the poll's
+/// `holds` have left. After it none of them is open.
+fn read_holds(
+    src: &mut Sources,
+    asks: &[HoldAsk],
+    order: &[u64],
+    holds: &mut Holds,
+    credits: &mut Credits,
+    identity: impl Fn() -> tehas_ports::Got<Box<dyn tehas_ports::Identity + Send>>,
+) {
+    // With no handle nothing was judged, and nothing begins.
+    let Some(tickets) = src.tickets.as_mut() else {
+        for ask in asks {
+            credits.read_holds(ask.issue, None);
+        }
+        return;
+    };
+    let ports = HoldPorts {
+        blueprints: match src.blueprints.as_mut() {
+            Some(b) => Some(&mut **b),
+            None => None,
+        },
+        tickets: &mut **tickets,
+        mark_name: &src.mark_name,
+        identity,
+    };
+    for line in holds.read(asks, order, ports, credits) {
+        say(&line);
+    }
+}
+
+/// The epics outside the open work that an approval may come from: those of
+/// `finishes` and of the issues owed a retry, a refine or a refresh, and of
+/// those with a planning session that waits for the answer to its question or
+/// for its own turn. A session whose record names what it was opened on asks
+/// that epic alone.
+fn epics_of(
+    snap: &Snapshot,
+    work: &tehas_ports::OpenWork,
+    finishes: BTreeSet<u64>,
+) -> BTreeSet<u64> {
     let parks = [&snap.owed, &snap.refines_owed];
     let parks = parks.into_iter().flatten().flatten().flatten();
-    let mut asked: BTreeSet<u64> = parks.filter_map(|p| p.issue).collect();
+    let mut asked = finishes;
+    asked.extend(parks.filter_map(|p| p.issue));
     asked.extend(&snap.refresh_requests);
-    asked.extend(snap.sessions.iter().filter(|s| s.refused).map(|s| s.issue));
-    let planned = |i: &crate::snapshot::Issue| matches!(&i.question, Some(Ok(q)) if matches!(q.plan, PlanRow::Open(_)));
-    let mut epics: BTreeSet<u64> = (snap.issues.iter())
-        .filter(|(n, i)| asked.contains(n) || planned(i))
-        .filter_map(|(_, i)| match i.work.as_ref()? {
-            Work::Issue(w) => w.parent,
-            Work::Unreadable => None,
-        })
-        .collect();
+    let asking = (snap.issues.iter()).filter_map(|(n, i)| match &i.question {
+        Some(Ok(q)) => match &q.plan {
+            PlanRow::Open(p) => Some((*n, &p.view.opened)),
+            _ => None,
+        },
+        _ => None,
+    });
+    let waiting = (snap.sessions.iter()).filter(|s| s.refused);
+    let mut epics = BTreeSet::new();
+    for (n, on) in asking.chain(waiting.map(|s| (s.issue, &s.opened))) {
+        match on.event {
+            Some(_) => epics.extend(on.epic),
+            None => {
+                asked.insert(n);
+            }
+        }
+    }
+    epics.extend(
+        asked
+            .iter()
+            .filter_map(|n| match snap.issues.get(n)?.work.as_ref()? {
+                Work::Issue(w) => w.parent,
+                Work::Unreadable => None,
+            }),
+    );
     for (key, item) in work.items.items() {
         if let (tehas_ports::TicketKey::Number(n), Ok(_)) = (key, item) {
             epics.remove(&n.get());
         }
     }
     epics
+}
+
+/// The issues of which a finish that no person asks for may begin in this poll:
+/// those where the millwright's label asks, and those whose failed end is due
+/// and that carry no such label. No other ask needs what the epic says.
+fn finishes(home: &Path, settings: &Settings, snap: &Snapshot) -> BTreeSet<u64> {
+    use crate::finish::LABEL;
+    use tehas_core::events::Events;
+    let now = tehas_core::time::now();
+    let due = tehas_core::end_fault::all(home).into_iter();
+    let due = due.filter(|r| r.due(now) == tehas_core::end_fault::Due::Now);
+    let asked = |i: &Issue| match &i.work {
+        Some(Work::Issue(w)) => match &w.labels {
+            Labels::Names(l) => l.iter().any(|l| l == LABEL),
+            _ => false,
+        },
+        _ => false,
+    };
+    let bot = crate::settings::account(&settings.bot_login);
+    let by_app = |i: &Issue| match &i.events {
+        Events::Read(ev) => {
+            let state = tehas_core::events::label_state(ev, LABEL);
+            let who = crate::settings::account(state.actor());
+            !who.is_empty() && (settings.is_millwright(who) || who == bot)
+        }
+        _ => false,
+    };
+    let due = due.map(|r| r.issue);
+    let due = due.filter(|n| !snap.issues.get(n).is_some_and(asked));
+    let asks = snap.issues.iter().filter(|(_, i)| asked(i) && by_app(i));
+    due.chain(asks.map(|(n, _)| *n)).collect()
 }
 
 /// Who credits each approval: the snapshot's reads judged on `pins`, with
@@ -1282,7 +1366,7 @@ fn credits(
         &mut **tickets,
         &inputs.work,
         &inputs.cut,
-        &epics_of(snap, &inputs.work),
+        &epics_of(snap, &inputs.work, finishes(home, settings, snap)),
         &inputs.answers,
         &inputs.marks_before,
         pins,
@@ -1301,9 +1385,46 @@ fn credits(
 /// a pull request.
 const FINISH_BOUND: u64 = 600;
 
+/// What a finish that no person asked for asks last: the poll's reads, and
+/// what is left of its reads for a hold.
+struct RootCheck<'a, 's> {
+    snap: Snapshot,
+    settings: &'a Settings,
+    credits: &'a mut Credits,
+    holds: &'a mut Holds,
+    src: &'a mut Sources<'s>,
+    identity: crate::apply::IdentityOf,
+}
+
+impl<'s> RootCheck<'_, 's> {
+    /// The same for a step before another one.
+    fn again(&mut self) -> RootCheck<'_, 's> {
+        RootCheck {
+            snap: self.snap.clone(),
+            settings: self.settings,
+            credits: self.credits,
+            holds: self.holds,
+            src: self.src,
+            identity: self.identity,
+        }
+    }
+
+    fn stands(&mut self, n: u64, root: &Base, w: &Writer) -> Result<(), Halt> {
+        loop {
+            let asks = root_goes(&self.snap, self.settings, self.credits, n, root)?;
+            if asks.is_empty() {
+                return Ok(());
+            }
+            let site = || (self.identity)(w.port_calls.clone());
+            read_holds(self.src, &asks, &[], self.holds, self.credits, site);
+        }
+    }
+}
+
 /// The poll's hands for the finish step: its writes and the host's
 /// `tehas-cycle finish`, or the command `TEHAS_FINISH_CMD` names for a test.
-struct FinishHands<'a> {
+struct FinishHands<'a, 's> {
+    root: RootCheck<'a, 's>,
     w: &'a mut Writer,
     cmd: String,
     home: String,
@@ -1311,7 +1432,11 @@ struct FinishHands<'a> {
     branch: String,
 }
 
-impl crate::finish::Hands for FinishHands<'_> {
+impl crate::finish::Hands for FinishHands<'_, '_> {
+    fn stands(&mut self, n: u64, root: &Base) -> Result<(), Halt> {
+        self.root.stands(n, root, self.w)
+    }
+
     fn unlabel(&mut self, n: u64) -> bool {
         let label = crate::finish::LABEL;
         let done = format!("finish #{n}: {label} off");
@@ -1362,7 +1487,11 @@ impl crate::finish::Hands for FinishHands<'_> {
     }
 }
 
-impl crate::auto_finish::Hands for FinishHands<'_> {
+impl crate::auto_finish::Hands for FinishHands<'_, '_> {
+    fn stands(&mut self, n: u64, root: &Base) -> Result<(), Halt> {
+        self.root.stands(n, root, self.w)
+    }
+
     fn finish(&mut self, n: u64, reason: &str) -> Result<String, String> {
         self.run(n, reason)
     }
@@ -1394,7 +1523,7 @@ impl crate::auto_finish::Hands for FinishHands<'_> {
     }
 }
 
-impl FinishHands<'_> {
+impl FinishHands<'_, '_> {
     /// `tehas-cycle finish` for `n`.
     fn run(&mut self, n: u64, reason: &str) -> Result<String, String> {
         let args: Vec<String> = [
@@ -1443,18 +1572,11 @@ impl FinishHands<'_> {
 /// The finish step (src/finish.rs): the issues that carry `tehas:finish`,
 /// what the rules read of each, and the step over them. No slot, no agent and
 /// no cycle: a poll that holds, pauses or failed runs none.
-fn finish_step(
-    home: &Path,
-    settings: &Settings,
-    credits: &tehas_core::credit::Credits,
-    src: &mut Sources,
-    w: &mut Writer,
-    snap: &Value,
-    d: &crate::Decision,
-) {
-    use crate::finish::{counted, step, Ask, PER_POLL};
+fn finish_step(home: &Path, root: RootCheck, w: &mut Writer, snap: &Value, d: &crate::Decision) {
+    use crate::finish::{by_person, counted, step, turns, Ask};
     use tehas_core::events::Events;
-    let (numbers, ignored) = counted(credits, snap);
+    let settings = root.settings;
+    let (numbers, ignored) = counted(root.credits, snap);
     for line in ignored {
         say(&line);
     }
@@ -1468,11 +1590,9 @@ fn finish_step(
         .filter_map(|r| r["issue"].as_u64())
         .collect();
     let mut asks = Vec::new();
-    for n in numbers
-        .into_iter()
-        .filter(|n| !d.unread.contains(n))
-        .take(PER_POLL)
-    {
+    let numbers = numbers.into_iter().filter(|n| !d.unread.contains(n));
+    let (persons, others) = numbers.partition(|n| by_person(root.credits, *n));
+    for n in turns(persons, others, tehas_core::time::now()) {
         let issue = &snap["issues"][n.to_string()];
         let labels = issue["work"]["labels"]
             .as_array()
@@ -1483,15 +1603,15 @@ fn finish_step(
             .any(|l| l["name"] == crate::read::queue_shapes::RUNNING);
         // The finish asks judge no comment's edits, so no history is read.
         let words = crate::read::comments::Words {
-            marker: &src.marker_text,
+            marker: &root.src.marker_text,
         };
         let comments = crate::read::comments::unjudged(
-            src.tickets.as_deref_mut(),
-            src.blueprints.as_deref_mut(),
+            root.src.tickets.as_deref_mut(),
+            root.src.blueprints.as_deref_mut(),
             &words,
             n,
         );
-        let approval = match src.calls.store(&Verb::ApprovalCurrent { issue: n }) {
+        let approval = match root.src.calls.store(&Verb::ApprovalCurrent { issue: n }) {
             Ok(v) => match crate::read::store::approval_shape(&v) {
                 Some(Value::Null) => Ok(None),
                 Some(a) => Ok(Some(a)),
@@ -1508,11 +1628,16 @@ fn finish_step(
             running: marked || running.contains(&n) || d.picked.contains(&n),
         });
     }
-    let mut hands = finish_hands(home, settings, w);
-    step(settings, credits, &asks, &mut hands);
+    let credits = root.credits.clone();
+    let mut hands = finish_hands(home, root, w);
+    step(settings, &credits, &asks, &mut hands);
 }
 
-fn finish_hands<'a>(home: &Path, settings: &Settings, w: &'a mut Writer) -> FinishHands<'a> {
+fn finish_hands<'a, 's>(
+    home: &Path,
+    root: RootCheck<'a, 's>,
+    w: &'a mut Writer,
+) -> FinishHands<'a, 's> {
     FinishHands {
         cmd: std::env::var("TEHAS_FINISH_CMD")
             .ok()
@@ -1524,8 +1649,9 @@ fn finish_hands<'a>(home: &Path, settings: &Settings, w: &'a mut Writer) -> Fini
                     .into_owned()
             }),
         home: home.to_string_lossy().into_owned(),
-        repo: settings.repo.clone(),
-        branch: settings.branch.clone(),
+        repo: root.settings.repo.clone(),
+        branch: root.settings.branch.clone(),
+        root,
         w,
     }
 }
@@ -1537,19 +1663,18 @@ fn finish_hands<'a>(home: &Path, settings: &Settings, w: &'a mut Writer) -> Fini
 /// now waits.
 fn auto_finish_step(
     home: &Path,
-    settings: &Settings,
-    credits: &tehas_core::credit::Credits,
-    src: &mut Sources,
+    root: RootCheck,
     w: &mut Writer,
     snap: &Value,
     d: &crate::Decision,
 ) {
-    use crate::auto_finish::{step, wants, Case, PER_POLL};
+    use crate::auto_finish::{order, step, wants, Case, PER_POLL};
     let records = tehas_core::end_fault::all(home);
     if records.is_empty() {
         return;
     }
-    let (asked, _) = crate::finish::counted(credits, snap);
+    let settings = root.settings;
+    let (asked, _) = crate::finish::counted(root.credits, snap);
     let locks = crate::read::host::cycles(home);
     let running: Vec<u64> = snap["running"]
         .as_array()
@@ -1561,7 +1686,6 @@ fn auto_finish_step(
     // A cycle that cannot be seen may be running: every record is held.
     let unseen = locks.is_none();
     let now = tehas_core::time::now();
-    let mut read = 0;
     let mut cases = Vec::new();
     for rec in records {
         let n = rec.issue;
@@ -1570,31 +1694,34 @@ fn auto_finish_step(
             || running.contains(&n)
             || d.picked.contains(&n)
             || d.unread.contains(&n);
-        let mut c = Case {
+        cases.push(Case {
             rec,
             held,
             issue: None,
             approval: Ok(None),
-        };
-        if wants(&c, now) && read < PER_POLL {
-            read += 1;
-            c.issue = auto_finish_issue(src, n).map(|f| {
-                let state = if f.closed { "closed" } else { "open" };
-                let labels: Vec<Value> = f.marks.iter().map(|w| json!({"name": w})).collect();
-                json!({"state": state, "labels": labels})
-            });
-            c.approval = match src.calls.store(&Verb::ApprovalCurrent { issue: n }) {
-                Ok(v) => match crate::read::store::approval_shape(&v) {
-                    Some(Value::Null) => Ok(None),
-                    Some(a) => Ok(Some(crate::snapshot::Approval::of(&a))),
-                    None => Err(()),
-                },
-                Err(_) => Err(()),
-            };
-        }
-        cases.push(c);
+        });
     }
-    let mut hands = finish_hands(home, settings, w);
+    // The step takes the first of those that want a try, in this order.
+    let (mut cases, rest): (Vec<_>, Vec<_>) = cases.into_iter().partition(|c| wants(c, now));
+    order(&mut cases, now);
+    for c in cases.iter_mut().take(PER_POLL) {
+        let n = c.rec.issue;
+        c.issue = auto_finish_issue(root.src, n).map(|f| {
+            let state = if f.closed { "closed" } else { "open" };
+            let labels: Vec<Value> = f.marks.iter().map(|w| json!({"name": w})).collect();
+            json!({"state": state, "labels": labels})
+        });
+        c.approval = match root.src.calls.store(&Verb::ApprovalCurrent { issue: n }) {
+            Ok(v) => match crate::read::store::approval_shape(&v) {
+                Some(Value::Null) => Ok(None),
+                Some(a) => Ok(Some(crate::snapshot::Approval::of(&a))),
+                None => Err(()),
+            },
+            Err(_) => Err(()),
+        };
+    }
+    cases.extend(rest);
+    let mut hands = finish_hands(home, root, w);
     step(cases, now, &mut hands, settings);
 }
 
@@ -2323,10 +2450,17 @@ mod tests {
         };
         let pins = tehas_core::credit::PinState::of(&Ok(tehas_core::label_pins::Record::Absent));
         let approvers = crate::read::credit::approvers(&home, &settings);
-        let credits = crate::read::credit::nothing(&pins, &approvers);
         let snap = json!({});
         let d = crate::Decision::default();
-        super::auto_finish_step(&home, &settings, &credits, &mut src, &mut w, &snap, &d);
+        let root = super::RootCheck {
+            snap: Snapshot::parse(&snap),
+            settings: &settings,
+            credits: &mut crate::read::credit::nothing(&pins, &approvers),
+            holds: &mut super::Holds::new(0),
+            src: &mut src,
+            identity: |_| Err(tehas_ports::Outcome::NotFound),
+        };
+        super::auto_finish_step(&home, root, &mut w, &snap, &d);
         // No port answered, so nothing was decided of the record: it stands
         // for the next poll, which reads the issue on the ports or waits
         // again. Nothing ran, and the step's own line says why.

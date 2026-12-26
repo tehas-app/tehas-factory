@@ -15,3 +15,7 @@ for the publisher's tests to compare against. Captured from these inputs:
 Each cycle file was written with tehas work's jq -n expression; `attempt`,
 `how` and `by`, the start's, came after it (T11.5). kept.txt is
 what was left in live/cycles/ afterwards.
+
+ends-alone.json is not of that capture: it is what live/endings.json may say of
+four ends whose store holds a login, reasons and the driver's words. Anyone who
+can reach the site can read that file, so a line here changes only on purpose.

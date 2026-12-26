@@ -720,6 +720,8 @@ fn while_a_later_turn_runs_the_record_names_no_question() {
     let _ = w.poll();
     drop(served);
     let t = seen(&w, "record.at-turn")["planning"].clone();
+    let answer = &t["answers"][0];
+    assert!(answer["at"].is_i64(), "{t}");
     assert_eq!(
         json!([
             t["session"],
@@ -729,10 +731,20 @@ fn while_a_later_turn_runs_the_record_names_no_question() {
             t["failed"],
             t["running"],
             t["comment_id"],
-            t["answers"]
+            t["answers"].as_array().map(Vec::len),
+            [answer["turn"], answer["by"], answer["millwright"]]
         ]),
-        json!(["abc-123", 1, ["Adopt all", "Change some"], false, false, true, null,
-            [{"turn": 2, "by": "alice", "millwright": false}]])
+        json!([
+            "abc-123",
+            1,
+            ["Adopt all", "Change some"],
+            false,
+            false,
+            true,
+            null,
+            1,
+            [2, "alice", false]
+        ])
     );
     assert!(t["started_at"].is_number(), "{t}");
     // The question answered is answered on record by whoever answered it.
@@ -1130,6 +1142,7 @@ fn waiting_site(road: Road) -> tehas_ports::fake::World {
             t.title("Faster search")
                 .text(PARKED_TEXT)
                 .seeded(common::approved_event())
+                .seeded(common::taken_event())
                 .mark(Mark::State(State::NeedsPerson))
                 .mark(Mark::State(State::Question))
                 .note(

@@ -312,11 +312,11 @@ cp "$T_ROOT/scripts/release-notes.sh" "$T/pub/scripts/"
 printf '%s\n' '# Changelog' '' '## Unreleased' '' '### Changes' '' '- every change since the last release' '' \
   '## v1.0.0-rc.1 (2026-11-19)' '' '### Changes' '' '- the candidate' >"$T/pub/CHANGELOG.md"
 # shellcheck disable=SC2016  # the stub's own variables
-publish_curl='echo "$*" >>"$T/curl.args"; echo "{\"id\": 7, \"html_url\": \"https://example.invalid/r\"}"'
+publish_curl='case "$*" in */commits/refs/tags/*) echo "$GITHUB_SHA"; exit ;; esac; echo "$*" >>"$T/curl.args"; echo "{\"id\": 7, \"html_url\": \"https://example.invalid/r\"}"'
 publish() {
   rm -f "$T/curl.args"
   t_stub curl "$publish_curl"
-  t_run "cd '$T/pub' && TAG=$1 DIST='$T/pub/dist' RUNNER_TEMP='$T/pub' GH_TOKEN=x REPO=acme/widget bash -eo pipefail '$T/publish.sh'"
+  t_run "cd '$T/pub' && TAG=$1 DIST='$T/pub/dist' RUNNER_TEMP='$T/pub' GH_TOKEN=x GITHUB_SHA=$(printf 'c%.0s' {1..40}) REPO=acme/widget bash -eo pipefail '$T/publish.sh'"
 }
 
 t_case "a release without a section of its own is not published with Unreleased in its place"
@@ -353,7 +353,7 @@ packstep() {
   *) echo 1111111111111111111111111111111111111111 ;;
 esac"
   t_stub sha256sum 'exit 0'
-  t_run "cd '$T/pk' && TAG=v1.2.3 DIST='$T/pk/dist' RUNNER_TEMP='$T/pk/rt' bash -eo pipefail '$T/pack.sh'"
+  t_run "cd '$T/pk' && TAG=v1.2.3 GITHUB_SHA=$(printf '1%.0s' {1..40}) DIST='$T/pk/dist' RUNNER_TEMP='$T/pk/rt' bash -eo pipefail '$T/pack.sh'"
 }
 
 t_case "a release pins the pi-rukas commit its tag names, and no digest"

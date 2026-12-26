@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use tehas_ports::{
-    Blueprints, Comment, Got, Identity, Outcome, Refusal, TicketKey, Tickets, Unread, Whole,
-    Window, ALL_MAX,
+    Blueprints, Comment, Depth, Got, Identity, Mark, Outcome, Refusal, TicketKey, Tickets, Unread,
+    Whole, Window, ALL_MAX,
 };
 
 use crate::credit::{self, Credits};
@@ -43,9 +43,36 @@ pub const HOLD_READS_MAX: usize = 20;
 /// The accounts a poll asks the standing of for their hold comments.
 pub const STANDINGS_MAX: usize = 10;
 
+/// One question a poll has before it begins work: whether a comment holds
+/// `issue` against an approval given at `since`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HoldAsk {
+    pub issue: u64,
+    pub since: i64,
+    /// The part whose work it is, where `issue` is the epic that one's
+    /// approval came from.
+    pub part: Option<u64>,
+    /// Asks not for a hold but which labels `issue` carries now: an epic
+    /// outside the open work.
+    pub labels: bool,
+}
+
+impl HoldAsk {
+    /// The question about the approval of `issue` itself.
+    pub fn own(issue: u64, since: i64) -> HoldAsk {
+        HoldAsk {
+            issue,
+            since,
+            part: None,
+            labels: false,
+        }
+    }
+}
+
 /// What a poll reads to know whether a comment holds work it would begin
 /// now, and what of its bounds is left. Each issue costs one read of its
-/// comments, and each author outside the list whose standing decides one
+/// comments, and one more of an epic outside the open work for the labels it
+/// carries. Each author outside the list whose standing decides costs one
 /// more, asked once a poll for all issues. The first half of either bound
 /// goes to the issues in the order the work begins. From then on a place that
 /// moves with the poll's time ([`place`]) says which of the issues left come
@@ -69,6 +96,8 @@ pub struct HoldPorts<'a, I> {
     /// None where the caller could not open them.
     pub blueprints: Option<&'a mut dyn Blueprints>,
     pub tickets: &'a mut dyn Tickets,
+    /// A mark's label name as the site spells it.
+    pub mark_name: &'a dyn Fn(&Mark) -> String,
     pub identity: I,
 }
 
@@ -85,12 +114,11 @@ impl Holds {
         }
     }
 
-    /// Read what `asks` need, each an issue and the time of the approval its
-    /// work would begin on, into `credits`: after it none of them is open.
+    /// Read what `asks` need into `credits`: after it none of them is open.
     /// `order` is every issue that asked for work, in its order.
     pub fn read<I>(
         &mut self,
-        asks: &[(u64, i64)],
+        asks: &[HoldAsk],
         order: &[u64],
         mut ports: HoldPorts<I>,
         credits: &mut Credits,
@@ -99,19 +127,61 @@ impl Holds {
         I: Fn() -> Got<Box<dyn Identity + Send>>,
     {
         let mut lines = Vec::new();
-        for (n, since) in asks {
-            let why = self.issue(*n, *since, &mut ports, credits);
-            self.done.insert(*n);
+        for ask in asks {
+            let HoldAsk { issue, part, .. } = ask;
+            let why = match ask.labels {
+                true => self.labels(*issue, &mut ports, credits),
+                false => self.issue(*issue, ask.since, &mut ports, credits),
+            };
+            self.done.insert(*issue);
             if let Some(why) = why {
-                credits.read_holds(*n, None);
+                match ask.labels {
+                    true => credits.read_labels(*issue, None),
+                    false => credits.read_holds(*issue, None),
+                }
+                let (who, on) = match part {
+                    None => (format!("#{issue} waits"), String::new()),
+                    Some(n) => (
+                        format!("#{n} waits for its epic #{issue}"),
+                        format!(" on #{n}"),
+                    ),
+                };
                 lines.push(format!(
-                    "tehas: #{n} waits: {why}. `{}` by an account of TEHAS_ALLOWED_LABELERS gets past it",
+                    "tehas: {who}: {why}. `{}`{on} by an account of TEHAS_ALLOWED_LABELERS gets past it",
                     credit::GrantLabel::Ready.name()
                 ));
             }
             self.pass_over(order, credits);
         }
         lines
+    }
+
+    /// Why the labels `n` carries now stay unknown this poll, None once they
+    /// were asked for: the parts of one epic ask for the same.
+    fn labels<I>(
+        &mut self,
+        n: u64,
+        ports: &mut HoldPorts<I>,
+        credits: &mut Credits,
+    ) -> Option<String> {
+        if !credits.labels_open(n) {
+            return None;
+        }
+        if self.comments == 0 {
+            return Some(format!(
+                "this poll made its {HOLD_READS_MAX} reads for a hold already, and which labels it carries is not known"
+            ));
+        }
+        self.comments -= 1;
+        let key = TicketKey::Number(NonZeroU64::new(n)?);
+        match (ports.tickets).ticket(&key, Depth::Cut { notes: 0 }, None) {
+            Ok(t) => {
+                let names = t.digest.marks.iter().map(ports.mark_name).collect();
+                credits.read_labels(n, Some(names));
+                None
+            }
+            Err(o) => Some(format!("its labels could not be read: {}", o.line())),
+        }
     }
 
     /// Why whether a comment holds `n` stays unknown this poll, None once it
@@ -212,7 +282,7 @@ impl Holds {
 /// Which of `len` issues the poll at `now` begins with. A digest of the time
 /// and not the time itself: polls come at a steady interval, and a remainder
 /// of the time could fall on the same few places every time.
-fn place(now: i64, len: usize) -> usize {
+pub fn place(now: i64, len: usize) -> usize {
     let digest = crate::sum::sha256_hex(now.to_string().as_bytes());
     let part = usize::from_str_radix(&digest[..8], 16).unwrap_or(0);
     part % len.max(1)

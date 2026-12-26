@@ -1,16 +1,19 @@
 //! Masks tokens (the shapes of crate::secret), keys, passwords, the program's
 //! own secret settings, the provider keys the host's models.json holds as
-//! literals, and private network addresses.
+//! literals, the secrets of the files the factory keeps under ~/.config/tehas
+//! (crate::kept), and private network addresses.
 //!
 //! An agent can print its environment and the console file is served by the
 //! dashboard, which may be on the internet. The mask is a net for accidents,
 //! not a wall: an agent that means to can print a secret in a form no pattern
 //! knows.
 //!
-//! The file of the host is read once for the run, bounded, and by the same
+//! The files of the host are read once for the run, bounded, and by the same
 //! rule the store reads a host file by (file::read_regular): a missing,
 //! unreadable, oversized, linked or malformed file adds nothing, and nothing
-//! says so on any output.
+//! says so on any output. A value that is replaced in its file while a
+//! program runs is known to the programs started after that, and the one it
+//! replaced to none of them.
 //!
 //! models::keys_ok refuses a literal apiKey that holds `$` or `!` at the load of
 //! the commands that check it; the mask serves the programs that do not, so it
@@ -18,9 +21,11 @@
 //! literal, and so is short: what keeps it out of the pattern is its length.
 
 use crate::file::read_regular;
+use crate::kept::{self, Holds};
 use crate::secret::secret_name;
 use regex::{Captures, Regex};
 use std::cmp::Reverse;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
 
@@ -31,6 +36,8 @@ pub use read::mask_stream;
 
 #[cfg(test)]
 mod block_tests;
+#[cfg(test)]
+mod kept_tests;
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a pattern of the mask is not a regular expression")
@@ -1143,9 +1150,138 @@ fn mark_left(line: &str) -> bool {
 // mask() then hides the whole text, see secret_values. The environment is
 // read with vars_os, so no variable's bytes panic it: see secret_env_vars.
 static ENV_SECRETS: LazyLock<Masks> = LazyLock::new(|| {
-    let models = model_values();
-    secret_masks(secret_env_vars().into_iter(), &models)
+    let host = host_secrets();
+    secret_masks(given_vars(&host), &host.values)
 });
+
+// The secrets of the host's files: the settings among them whose names say
+// they are secret, and the values that stand without a name.
+#[derive(Default)]
+struct HostSecrets {
+    named: Vec<(String, String)>,
+    values: Vec<String>,
+    // How many secrets of the files of lines are not among them.
+    left_out: usize,
+}
+
+// Read once for the run: models.json where Pi reads it, and the files of the
+// factory's own folder. Nothing here may panic: it runs inside the LazyLock
+// above.
+fn host_secrets() -> HostSecrets {
+    let mut host = home().map(|h| kept_secrets(&h)).unwrap_or_default();
+    host.values.extend(model_values());
+    if host.left_out > 0 && LEFT_OUT_SAID.set(()).is_ok() {
+        // Not eprintln, which panics on a standard error that is closed.
+        let _ = writeln!(std::io::stderr(), "{}", left_out_words(host.left_out));
+    }
+    host
+}
+
+// Said once by a program, whoever asks first.
+static LEFT_OUT_SAID: OnceLock<()> = OnceLock::new();
+
+// How many, never which.
+fn left_out_words(many: usize) -> String {
+    format!(
+        "tehas: the mask of the logs leaves out {many} secrets of the files in ~/.config/tehas: it holds the {MOST_KEPT} longest, each of {LONGEST_KEPT} bytes at most"
+    )
+}
+
+// The variables of the process and the settings of the host's files, as one
+// list to the rule that keeps the secret ones.
+fn given_vars(host: &HostSecrets) -> impl Iterator<Item = (String, String)> + '_ {
+    secret_env_vars()
+        .into_iter()
+        .chain(host.named.iter().cloned())
+}
+
+// The most values the files of lines add, each word of a list and each line
+// of a value of several lines one: a program given more sums than
+// sums::MOST_SUMS does not start, and no file may bring that about.
+const MOST_KEPT: usize = 64;
+
+// The longest value of a file, in bytes: a token is some hundred.
+const LONGEST_KEPT: usize = 8 * 1024;
+
+// The secrets of the files under a home that crate::kept names. A file of a
+// key block adds none: the key block rule knows it by its shape. Where the
+// files of lines hold more than fit, the longest are taken: those are the
+// tokens, and the short ones the words a person chose.
+fn kept_secrets(home: &Path) -> HostSecrets {
+    let mut host = HostSecrets::default();
+    let mut found: Vec<(String, String)> = Vec::new();
+    for file in kept::FILES {
+        let text = || read_text(&file.of_home(home)).unwrap_or_default();
+        match file.holds() {
+            Holds::Value => host.values.extend(literal(&text())),
+            Holds::Models => host.values.extend(model_key_values(&text())),
+            Holds::Lines => {
+                for (name, value) in crate::env_file::assigned(&text()) {
+                    if !secret_name(&name) {
+                        continue;
+                    }
+                    if is_list(&name) {
+                        let words = value.split_whitespace();
+                        found.extend(words.map(|word| (name.clone(), word.to_string())));
+                    } else {
+                        found.push((name, value));
+                    }
+                }
+            }
+            Holds::Block | Holds::Nothing(_) => {}
+        }
+    }
+    // One the mask would not hide anyway takes no place and is no loss here.
+    found.retain(|(_, value)| !stands_bare(value));
+    found.sort_by(|a, b| {
+        Reverse(a.1.len())
+            .cmp(&Reverse(b.1.len()))
+            .then(a.1.cmp(&b.1))
+    });
+    found.dedup_by(|a, b| a.1 == b.1);
+    let mut left = MOST_KEPT;
+    for (name, value) in found {
+        let places = value.lines().count();
+        if value.len() > LONGEST_KEPT || places > left {
+            host.left_out += 1;
+            continue;
+        }
+        left -= places;
+        host.named.push((name, value));
+    }
+    let escaped: Vec<String> = host
+        .values
+        .iter()
+        .chain(host.named.iter().map(|(_, value)| value))
+        .filter(|value| !stands_bare(value))
+        .filter_map(|value| json_escaped(value))
+        .collect();
+    host.values.extend(escaped);
+    host
+}
+
+// A value as it stands inside a JSON string, when that is not the value
+// itself: a quote, a backslash, a tab or a line end is written with a
+// backslash. The log of an agent's session is JSON.
+fn json_escaped(value: &str) -> Option<String> {
+    let value = without_format(value);
+    let value = value.trim();
+    let string = serde_json::to_string(value).ok()?;
+    let inner = string.strip_prefix('"')?.strip_suffix('"')?;
+    (inner != value).then(|| inner.to_string())
+}
+
+// A setting whose value is a list of secrets, split at white space.
+fn is_list(name: &str) -> bool {
+    name.to_ascii_uppercase().ends_with("KEYS")
+}
+
+/// Whether the mask leaves `value` as it stands wherever a log prints it
+/// bare: it is shorter than the shortest value the mask hides, or a piece of
+/// what every key holds. For a command that takes a secret, to say so.
+pub fn stands_bare(value: &str) -> bool {
+    kept(vec![without_format(value)]).is_empty()
+}
 
 // The secret-named variables of the process's environment, as text: the
 // pairs secret_list keeps. Read with vars_os, where vars() would panic on
@@ -1191,8 +1327,24 @@ const MODELS_BYTES: u64 = crate::file::READ_BOUND;
 // Once per run, with the mask: a missing, unreadable, oversized or linked file
 // holds nothing, and that is no error.
 fn read_models_of_home(home: &Path) -> Option<String> {
-    let (bytes, _) = read_regular(&models_of_home(home), MODELS_BYTES).ok()?;
+    read_text(&models_of_home(home))
+}
+
+fn read_text(file: &Path) -> Option<String> {
+    let (bytes, _) = read_regular(file, MODELS_BYTES).ok()?;
     String::from_utf8(bytes).ok()
+}
+
+// A value that stands in a file as text: trimmed, without its format
+// characters, as the mask reads a text. None for a value that holds white
+// space, which the mask of a log read line by line could never match in the
+// whole, and for one out of the bounds.
+fn literal(text: &str) -> Option<String> {
+    let text = without_format(text);
+    let text = text.trim();
+    (!text.chars().any(char::is_whitespace)
+        && (SHORTEST_SECRET..=LONGEST_KEY).contains(&text.chars().count()))
+    .then(|| text.to_string())
 }
 
 // The text to take keys from: the host's file.
@@ -1241,17 +1393,8 @@ fn model_key_values(text: &str) -> Vec<String> {
             if values.len() == MOST_KEYS {
                 break 'providers;
             }
-            let Some(literal) = provider.get(name).and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let literal = without_format(literal);
-            let literal = literal.trim();
-            if !literal.starts_with('$')
-                && !literal.chars().any(char::is_whitespace)
-                && (SHORTEST_SECRET..=LONGEST_KEY).contains(&literal.chars().count())
-            {
-                values.push(literal.to_string());
-            }
+            let value = provider.get(name).and_then(|v| v.as_str());
+            values.extend(value.and_then(literal).filter(|v| !v.starts_with('$')));
         }
     }
     values
@@ -1377,8 +1520,9 @@ fn marker_name(name: &str) -> bool {
         .any(|marker| marker.to_lowercase().contains(&name))
 }
 
-/// The secret values: those of the environment whose names say they are
-/// secret, and the literals of models.json, which name themselves. Both are
+/// The secret values: those of the environment and of the host's files whose
+/// names say they are secret, and the values that stand without a name, the
+/// literals of models.json among them. Both are
 /// trimmed and measured here, by the one bound, so a list a caller brings is no
 /// different from one read from the environment. The longest first, so a value
 /// that holds another is hidden whole. A setting whose name ends in KEYS is a
@@ -1395,10 +1539,7 @@ fn marker_name(name: &str) -> bool {
 fn secret_list(vars: impl Iterator<Item = (String, String)>, models: &[String]) -> Held {
     let given: Vec<(bool, String)> = vars
         .filter(|(name, _)| secret_name(name))
-        .map(|(name, value)| {
-            let list = name.to_ascii_uppercase().ends_with("KEYS");
-            (list, without_format(&value))
-        })
+        .map(|(name, value)| (is_list(&name), without_format(&value)))
         .chain(models.iter().map(|value| (false, without_format(value))))
         .collect();
     let mut whole: Vec<String> = Vec::new();
@@ -1612,15 +1753,22 @@ fn values_by(list: &[String], build: &dyn Fn(&str) -> Option<Regex>) -> Values {
 /// salt is the caller's, fresh for each start. Each line of a value of
 /// several lines that secret_list holds is one more value of the line, and
 /// counts toward the most a line may carry.
+///
+/// Every value the mask holds is in it, a short one too. Whoever reads the
+/// line can guess a short one back from its sum, and a fresh salt does not
+/// stop that: the manual asks for secrets of 20 characters or more.
 pub fn sums_line(salt: &[u8; 16]) -> String {
-    let held = secret_list(secret_env_vars().into_iter(), &model_values());
+    let host = host_secrets();
+    summed(secret_list(given_vars(&host), &host.values), salt)
+}
+
+fn summed(held: Held, salt: &[u8; 16]) -> String {
     sums::line(&held.whole, &held.lines, salt)
 }
 
 /// The same for values a caller brings, through the same bound.
 pub fn sums_line_of(values: &[String], salt: &[u8; 16]) -> String {
-    let held = secret_list(std::iter::empty(), values);
-    sums::line(&held.whole, &held.lines, salt)
+    summed(secret_list(std::iter::empty(), values), salt)
 }
 
 /// Sets the sums for the rest of the run, from a line of sums_line. Once: the
@@ -2511,7 +2659,7 @@ mod tests {
     #[test]
     fn a_value_given_as_a_sum_is_masked_bare() {
         // The process's own sums: no other test's text holds this value.
-        let value = "Hq7vNc3Xs9Jd2Wr5Tb";
+        let value = "Hq7vNc3Xs9Jd2Wr5Tb4L";
         let line = super::sums_line_of(&[format!(" {value} "), "short".to_string()], &[7; 16]);
         assert!(!line.contains(value));
         assert_eq!(line.split(' ').count(), 2);
@@ -2524,7 +2672,10 @@ mod tests {
     fn a_value_that_holds_a_format_character_is_hidden_as_the_mask_sees_it() {
         // A key pasted with a byte order mark, and one with a zero width
         // space inside: the mask strips both from the text it reads.
-        let (lead, inside) = ("\u{feff}9f3a7c21b6e04d58", "Rk4Wm9Qs\u{200b}2Vx7Tz3Np");
+        let (lead, inside) = (
+            "\u{feff}9f3a7c21b6e04d58a1c2",
+            "Rk4Wm9Qs\u{200b}2Vx7Tz3Np5Lc",
+        );
         let vars = [("API_SECRET", lead), ("GH_TOKEN", inside)];
         for value in [lead, inside] {
             let seen: String = value.chars().filter(|c| !super::is_format(*c)).collect();
@@ -2543,7 +2694,10 @@ mod tests {
     #[test]
     fn a_value_that_holds_a_format_character_is_summed_as_the_mask_sees_it() {
         let mut out = Vec::new();
-        for value in ["\u{feff}9f3a7c21b6e04d58", "Rk4Wm9Qs\u{200b}2Vx7Tz3Np"] {
+        for value in [
+            "\u{feff}9f3a7c21b6e04d58a1c2",
+            "Rk4Wm9Qs\u{200b}2Vx7Tz3Np5Lc",
+        ] {
             let line = super::sums_line_of(&[value.to_string()], &[9; 16]);
             let sums = super::sums::parse(&line).expect("one value is taken");
             let seen = super::without_format(value);
@@ -2659,7 +2813,7 @@ mod tests {
 
     #[test]
     fn a_literal_key_pasted_with_a_byte_order_mark_is_hidden() {
-        let value = "Zt5Qp8Wm2Lx7Rk4N";
+        let value = "Zt5Qp8Wm2Lx7Rk4NdF3H";
         let text = models_with(&format!("{{\"p\": {{\"apiKey\": \"\\ufeff{value}\"}}}}"));
         let models = model_key_values(&text);
         let values = secret_values(std::iter::empty(), &models);

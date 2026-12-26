@@ -86,7 +86,12 @@ digits, and a client secret that has the form of a client id; it does not show
 the values. Whether the secret is the app's is not checked, and it is sent
 nowhere: a wrong one shows at the first sign-in. Then setup writes the two
 files, mode 600.
-Remove the file you copied the secret into. Plugins has shipped and
+Remove the file you copied the secret into. To replace a secret, run the same
+with `--force`, then delete the old one under **Client secrets**: it is valid
+until you do, and logs may hold it, which the mask no longer hides
+([what the mask reads](/host#what-the-mask-reads)). Then restart the programs
+that read the secret at their start: `systemctl --user try-restart
+tehas-plugin-gate.service tehas-mcp.service`. Plugins has shipped and
 lifted: the gate reads the two files, so nothing reads them until the
 feature is on and the gate runs. With an upstream named the gate reads the
 client id alone: the industry's gateway holds the client secret and trades

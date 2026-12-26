@@ -50,6 +50,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use tehas_core::exit;
 use tehas_core::file::runnable;
+use tehas_core::kept::{self, Folder};
+use tehas_core::mask;
 use tehas_core::settings::load::{self, Vars};
 use tehas_core::settings::rules::{check as rule_check, is_login, is_repo};
 use tehas_core::verb::Verb;
@@ -86,6 +88,10 @@ thread_local! {
 
 fn record(what: &str) {
     SAID.with(|said| said.borrow_mut().push(what.to_string()));
+}
+
+fn recorded(what: &str) -> bool {
+    SAID.with(|said| said.borrow().iter().any(|line| line == what))
 }
 
 fn say(what: &str) {
@@ -128,15 +134,12 @@ pub fn main(given: &[String]) -> u8 {
     };
     let mut vars = settings::this_environment();
     let dir = settings::instance_dir(&vars);
-    let done = files(
-        Path::new(&dir),
-        rest,
-        &Path::new(libexec).join("tehas-adapter"),
-    )
-    .and_then(|mut written| {
-        steps(Path::new(libexec), &shell, &mut vars, &mut written)
-            .map(|()| (written.plugins, written.owes.tehas_home))
-    });
+    let done = files(&dir, rest, &Path::new(libexec).join("tehas-adapter"), bash).and_then(
+        |mut written| {
+            steps(Path::new(libexec), &shell, &mut vars, &mut written)
+                .map(|()| (written.plugins, written.owes.tehas_home))
+        },
+    );
     match done {
         Ok((plugins, tehas_home)) => {
             // The root step of the adapter host, the last word of the
@@ -318,6 +321,125 @@ fn used_in(file: &Path, key: &str) -> Result<String, Fail> {
     tehas_core::env_file::literal(&text, key)
         .map(Option::unwrap_or_default)
         .map_err(|why| Bad(format!("{why} (see {})", file.display())))
+}
+
+/// What the load of the steps runs on: the shell instance.env runs in, and the
+/// environment this program was given.
+struct Loader<'a> {
+    bash: &'a str,
+    given: Vars,
+}
+
+/// The app instance.env names, as the load takes it.
+struct KeptApp {
+    /// Its ID; empty when the file names no app.
+    id: String,
+    /// The name the ID stands under: the old one of 2.1 where that line alone
+    /// gives it, so that a changed ID goes into the line that is there.
+    name: &'static str,
+    /// The file the key is read from, when the instance names one.
+    key: Option<PathBuf>,
+    /// What the load takes otherwise, by a name left in the shell setup runs
+    /// in; None where no such name stands there.
+    left: Option<LeftInShell>,
+}
+
+/// The app as the load takes it with the names left in the shell.
+struct LeftInShell {
+    /// The names, in one line for `unset`.
+    names: String,
+    id: String,
+    key: String,
+}
+
+/// The app `inst` names under the new names or those of 2.1, as the load takes
+/// it: the load's own shell runs the file and its answer alone says what is
+/// set, whatever line sets it, a file read in by `.` too; the load's own
+/// reading of the carried names says its notices. A line of its own that is
+/// used and holds a `$` is refused, as every setting setup reads is; the old
+/// line is not used where the new name has one. The key's line is no matter to
+/// a run behind an upstream, so there a `$` in it does not stop the run.
+fn app_in(
+    inst: &Path,
+    upstream_named: bool,
+    home: &Path,
+    loader: &Loader<'_>,
+) -> Result<KeptApp, Fail> {
+    const ID: &str = "TEHAS_ADAPTER_APP_ID";
+    const KEY: &str = "TEHAS_ADAPTER_APP_KEY";
+    let rows: Vec<_> = tehas_core::carry::rows()
+        .into_iter()
+        .filter(|row| row.new == ID || row.new == KEY)
+        .collect();
+    let names: Vec<&str> = rows.iter().flat_map(|row| [row.old, row.new]).collect();
+    // The four names as the load has them once the file has run in `env`.
+    let after = |mut env: Vars| -> Result<Vars, Fail> {
+        env.set("HOME", home.display().to_string());
+        let dir = inst.parent().unwrap_or(Path::new("."));
+        env.set("TEHAS_INSTANCE_DIR", dir.display().to_string());
+        let sourced = if inst.exists() {
+            settings::source_of(&inst.display().to_string(), &env, loader.bash).map_err(Bad)?
+        } else {
+            env
+        };
+        let mut vars = Vars::new([]);
+        for name in names.iter().filter(|name| sourced.is_set(name)) {
+            vars.set(name, sourced.text(name));
+        }
+        Ok(vars)
+    };
+    let mut bare = loader.given.clone();
+    for name in &names {
+        bare.unset(name.as_bytes());
+    }
+    let mut vars = after(bare)?;
+    for row in &rows {
+        let used = if vars.is_set(row.new) {
+            row.new
+        } else {
+            row.old
+        };
+        match used_in(inst, used) {
+            Err(_) if row.new == KEY && upstream_named => {
+                vars.unset(row.old.as_bytes());
+                vars.unset(row.new.as_bytes());
+            }
+            other => {
+                other?;
+            }
+        }
+    }
+    let name = rows
+        .iter()
+        .find(|row| row.new == ID && !vars.is_set(ID) && !vars.text(row.old).is_empty())
+        .map_or(ID, |row| row.old);
+    load::carried_settings(&mut vars, &mut |line| {
+        eprintln!("tehas: {line}");
+        record(line);
+    });
+    let standing: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| loader.given.is_set(name))
+        .collect();
+    let left = if standing.is_empty() {
+        None
+    } else {
+        let mut vars = after(loader.given.clone())?;
+        load::carried_settings(&mut vars, &mut |_| {});
+        Some(LeftInShell {
+            names: standing.join(" "),
+            id: vars.text(ID),
+            key: vars.text(KEY),
+        })
+    };
+    let key = vars.text(KEY);
+    Ok(KeptApp {
+        id: vars.text(ID),
+        name,
+        key: (!key.is_empty()).then(|| PathBuf::from(key)),
+        left,
+    })
 }
 
 /// Drops the tokens kept for the repository `was` once the factory works in
@@ -598,6 +720,10 @@ fn upstream_option(name: &str) -> &'static str {
     }
 }
 
+const SYSTEMCTL: &str = "systemctl";
+/// The unit of the MCP server, by the one name it has on every host.
+const MCP_UNIT: &str = "tehas-mcp.service";
+
 /// The four caller units bootstrap.sh writes drop ins for, so the
 /// factory's units reach the adapter host through its socket directory
 /// (the `plugin_callers` of bootstrap.sh). Their drop ins and the
@@ -607,7 +733,7 @@ fn upstream_option(name: &str) -> &'static str {
 const PLUGIN_CALLERS: [&str; 4] = [
     "tehas-dispatch.service",
     "tehas-cycle@.service",
-    "tehas-mcp.service",
+    MCP_UNIT,
     "tehas-plugin-gate.service",
 ];
 
@@ -619,7 +745,7 @@ fn plugins_written(home: &Path) -> bool {
         home.join(".config/systemd/user")
             .join(format!("{caller}.d/tehas-adapter.conf"))
             .is_file()
-    }) && home.join(crate::github::ADAPTER_SOCK_FILE).is_file()
+    }) && crate::github::adapter_sock_file(home).is_file()
 }
 
 /// What the files leave for the steps: the app's login and its user's ID,
@@ -764,9 +890,9 @@ fn app_settings(owner: &str, is_org: bool, slug: &str) -> String {
 
 /// The App's client, for the plugins' sign-in: its id and its secret, each in
 /// its file beside the key, mode 600.
-fn keep_client(config: &Path, id: &str, secret: &str) -> io::Result<()> {
-    manifest::write_client(&config.join(tehas_core::plugin::CLIENT_ID_FILE), id)?;
-    manifest::write_client(&config.join(tehas_core::plugin::CLIENT_SECRET_FILE), secret)
+fn keep_client(config: &Folder, id: &str, secret: &str) -> io::Result<()> {
+    manifest::write_client(&config.file(kept::CLIENT_ID), id)?;
+    manifest::write_client(&config.file(kept::CLIENT_SECRET), secret)
 }
 
 /// The client of --app-client-id and --app-secret-file, each held to its
@@ -866,6 +992,62 @@ fn client_in(file: &Path) -> Option<String> {
     let file = &tehas_core::carry::readable(file).unwrap_or_else(|| file.to_path_buf());
     let text = fs::read_to_string(file).ok()?;
     Some(text.trim_end_matches('\n').to_string())
+}
+
+/// The App's client secret as the folder has it, under the name of today or
+/// the one of 2.1; empty without one.
+fn client_secret_in(config: &Folder) -> String {
+    [kept::CLIENT_SECRET, kept::OLD_CLIENT_SECRET]
+        .into_iter()
+        .find_map(|file| fs::read_to_string(config.file(file)).ok())
+        .map(|text| text.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// A secret this run may have written: what it is, how the one before it is
+/// made worthless, and its value before and after the run.
+struct Rewritten<'a> {
+    what: &'a str,
+    drop_the_old: &'a str,
+    before: &'a str,
+    after: &'a str,
+}
+
+/// What a person is told of the secrets this run changed, for the mask of the
+/// logs: one the mask leaves bare, the one before that is still valid, and
+/// the MCP server, which knows the values of its start. Never a value.
+fn say_of_the_secrets(secrets: &[Rewritten], mcp_on: bool) {
+    let mut changed = false;
+    for s in secrets {
+        if s.before == s.after || s.after.is_empty() {
+            continue;
+        }
+        changed = true;
+        if mask::stands_bare(s.after) {
+            say(&format!(
+                "{} is too short for the mask of the logs: a log that prints it alone shows it",
+                s.what
+            ));
+        }
+        if !s.before.is_empty() {
+            say(&format!(
+                "{} was replaced; the one before it is valid until {}, and logs may hold it",
+                s.what, s.drop_the_old
+            ));
+        }
+    }
+    if changed && mcp_on {
+        say(&format!(
+            "the MCP server masks the values it had at its start; for the new ones run: {SYSTEMCTL} --user try-restart {MCP_UNIT}"
+        ));
+    }
+}
+
+/// Whether the settings switch the MCP server on: instance.env is read after
+/// the credential file, so its line wins.
+fn mcp_on(env_file: &Path, inst: &Path) -> bool {
+    let set = Some(value_in(inst, "TEHAS_MCP")).filter(|v| !v.is_empty());
+    set.unwrap_or_else(|| value_in(env_file, "TEHAS_MCP")) == "1"
 }
 
 /// The callback of the plugins' sign-in, when instance.env names a domain.
@@ -1004,7 +1186,7 @@ fn make_app(
     name: &str,
     repo: &str,
     callback: Option<&str>,
-    paths: (&Path, &Path, &Path),
+    paths: (&Folder, &Folder, &Path),
     adapter: &Path,
     open: &ChildCredentials<'_>,
 ) -> Result<github::App, Fail> {
@@ -1033,16 +1215,16 @@ fn make_app(
     let manifest = manifest::json(name, &owner_url, &owner_url, callback);
     let action = manifest::form_url(owner, is_org);
     let state = manifest::new_state().map_err(|e| Die(format!("no random source: {e}")))?;
-    made_dir(dir)
-        .and_then(|_| made_dir(config))
-        .map_err(|_| Die(format!("could not make {}", config.display())))?;
+    made_dir(dir.bare_path())
+        .and_then(|_| made_dir(config.bare_path()))
+        .map_err(|_| Die(format!("could not make {}", config.bare_path().display())))?;
     manifest::key_can_go(app_key).map_err(|e| {
         Bad(format!(
             "the new app's key cannot go to {} ({e}); no app was made",
             app_key.display()
         ))
     })?;
-    let page_file = config.join("new-app.html");
+    let page_file = config.file(kept::NEW_APP_PAGE);
     let page = manifest::page(&manifest, &action, &state);
     let kept_page = manifest::write_page(&page_file, &page);
     if let Err(e) = &kept_page {
@@ -1131,7 +1313,7 @@ fn make_app(
             label = tehas_core::plugin::adapter_label()
         ))
         })?;
-    let (id, slug) = keep_new_app(&made, dir, app_key, |slug| {
+    let (id, slug) = keep_new_app(&made, dir, config, app_key, |slug| {
         app_settings(owner, is_org, slug)
     })?;
     if kept_page.is_ok() {
@@ -1139,7 +1321,7 @@ fn make_app(
     }
     say(&format!(
         "made the adapter's app {slug}: TEHAS_ADAPTER_APP_ID={id} written to {}, its key to {}",
-        dir.join("instance.env").display(),
+        dir.file(kept::INSTANCE_ENV).display(),
         app_key.display()
     ));
     let install = format!("https://github.com/apps/{slug}/installations/new");
@@ -1163,7 +1345,7 @@ fn make_app(
         .map_err(|why| {
             Die(format!(
                 "could not wait for the installation of {slug}: no adapter host answers for {repo} ({why}); its ID and its key stand at {} and {}, so you need make no new app: install it at {install} and run tehas setup again: it finds app {id} and checks it",
-                dir.join("instance.env").display(),
+                dir.file(kept::INSTANCE_ENV).display(),
                 app_key.display()
             ))
         })?;
@@ -1182,7 +1364,7 @@ fn make_app(
         if started.elapsed() >= INSTALL_WAIT {
             return Err(Die(format!(
                 "the app {slug} is not installed after 10 minutes; its ID and its key stand at {} and {}, so you need make no new app: install it at {install} and run tehas setup again: it finds app {id} and checks it",
-                dir.join("instance.env").display(),
+                dir.file(kept::INSTANCE_ENV).display(),
                 app_key.display()
             )));
         }
@@ -1201,7 +1383,8 @@ fn make_app(
 /// The app's ID and slug.
 fn keep_new_app(
     made: &tehas_ports::AppMade,
-    dir: &Path,
+    dir: &Folder,
+    config: &Folder,
     app_key: &Path,
     settings_page: impl Fn(&str) -> String,
 ) -> Result<(String, String), Fail> {
@@ -1218,7 +1401,7 @@ fn keep_new_app(
             settings_page(slug)
         ))
     })?;
-    let inst = dir.join("instance.env");
+    let inst = dir.file(kept::INSTANCE_ENV);
     if !inst.exists() {
         write_new(&inst, INSTANCE_HEADER).map_err(|_| {
             Die(format!(
@@ -1236,7 +1419,6 @@ fn keep_new_app(
         ))
     })?;
     let _ = fs::set_permissions(&inst, fs::Permissions::from_mode(0o600));
-    let config = app_key.parent().unwrap_or(Path::new("."));
     let later = format!(
         "the plugins' sign-in needs it: make a client secret at {} and run tehas setup --app-client-id <id> --app-secret-file <file>",
         settings_page(slug)
@@ -1246,12 +1428,24 @@ fn keep_new_app(
             if tehas_core::plugin::is_client_value(&client.id)
                 && tehas_core::plugin::is_client_value(client.secret.expose()) =>
         {
+            let before = client_secret_in(config);
             if let Err(e) = keep_client(config, &client.id, client.secret.expose()) {
                 say(&format!(
                     "the app's client could not be written to {} ({e}); {later}",
-                    config.display()
+                    config.bare_path().display()
                 ));
             }
+            // Said here and not at the run's end: the wait for the
+            // installation may end the run first.
+            say_of_the_secrets(
+                &[Rewritten {
+                    what: "the app's client secret",
+                    drop_the_old: "you delete it on the settings page of the app it was made for",
+                    before: &before,
+                    after: &client_secret_in(config),
+                }],
+                mcp_on(&config.file(kept::ENV), &inst),
+            );
         }
         _ => say(&format!(
             "the adapter's answer for the new app held no client id and secret; {later}"
@@ -1387,7 +1581,7 @@ fn check_app(
 /// so none of them is swept. The `etc` the instance's bootstrap wrote
 /// under comes from the same edge (`BOOTSTRAP_ETC`, `/etc` where unset),
 /// and a law gives an `etc` of its own for the same reason.
-fn files(dir: &Path, args: &[String], adapter: &Path) -> Result<Written, Fail> {
+fn files(dir: &Folder, args: &[String], adapter: &Path, bash: &str) -> Result<Written, Fail> {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let tehas_home = match std::env::var_os("TEHAS_HOME") {
         Some(v) if v.is_empty() => home.join("tehas"),
@@ -1417,6 +1611,10 @@ fn files(dir: &Path, args: &[String], adapter: &Path) -> Result<Written, Fail> {
         },
         io::stdin().is_terminal(),
         adapter,
+        &Loader {
+            bash,
+            given: settings::this_environment(),
+        },
         &|adapter, repo, keys, holder| {
             open_credential_child(
                 adapter,
@@ -1439,13 +1637,14 @@ fn files(dir: &Path, args: &[String], adapter: &Path) -> Result<Written, Fail> {
 /// `etc` the instance's bootstrap wrote its records and units under, as
 /// install.sh reads it: the three are what the decision about the adapter
 /// host's unit reads. `adapter` is the adapter host's program the App's
-/// asks open a child of.
+/// asks open a child of, and `loader` what the load of the steps runs on.
 fn files_in(
-    dir: &Path,
+    dir: &Folder,
     args: &[String],
     boot: &tehas_core::plugin::unit::Bootstrap<'_>,
     is_tty: bool,
     adapter: &Path,
+    loader: &Loader<'_>,
     open: &ChildCredentials<'_>,
 ) -> Result<Written, Fail> {
     let home = boot.home;
@@ -1502,13 +1701,10 @@ fn files_in(
         }
     }
 
-    let config = home.join(".config/tehas");
-    let env_file = config.join("env");
-    // The key a 2.1 host left under the old name answers, with its notice.
-    let app_key = tehas_core::carry::readable(&config.join("adapter-app.pem"))
-        .unwrap_or_else(|| config.join("adapter-app.pem"));
-    let inst = dir.join("instance.env");
-    let models = dir.join("models.json");
+    let config = Folder::of_home(home);
+    let env_file = config.file(kept::ENV);
+    let inst = dir.file(kept::INSTANCE_ENV);
+    let models = dir.file(kept::MODELS);
 
     // What is asked for: the options, then the files, then the terminal.
     let fill = |v: &mut String, key: &str| -> Result<(), Fail> {
@@ -1536,12 +1732,61 @@ fn files_in(
             g.endpoint = base_url(&m, &g.provider);
         }
     }
-    let kept_id = used_in(&inst, "TEHAS_ADAPTER_APP_ID")?;
+    let KeptApp {
+        id: kept_id,
+        name: id_name,
+        key: kept_key,
+        left,
+    } = app_in(&inst, upstream_named, home, loader)?;
+    // The key is where the factory reads it: the file the instance names, else
+    // the one in the config folder. The key a 2.1 host left under the old name
+    // answers, with its notice.
+    let own_key = config.file(kept::APP_KEY);
+    let app_key = kept_key.unwrap_or_else(|| {
+        tehas_core::carry::readable(&own_key).unwrap_or_else(|| own_key.clone())
+    });
+    if !upstream_named {
+        let not = if !app_key.is_absolute() {
+            Some("an absolute path")
+        } else if app_key.exists() && !app_key.is_file() {
+            Some("a regular file")
+        } else {
+            None
+        };
+        if let Some(not) = not {
+            return Err(Bad(format!(
+                "the app's key: {} is not {not} (see {})",
+                app_key.display(),
+                inst.display()
+            )));
+        }
+        // The load of the steps takes a name left in this shell where the file
+        // sets none: the run and the factory would part on the app.
+        if let Some(left) = left {
+            let key_parts = !left.key.is_empty() && Path::new(&left.key) != app_key;
+            let id_parts = !kept_id.is_empty() && left.id != kept_id;
+            if key_parts || id_parts {
+                let taken = if key_parts {
+                    format!(
+                        "the app's key at {}, not at {}",
+                        left.key,
+                        app_key.display()
+                    )
+                } else {
+                    format!("the app {}, not {kept_id}", left.id)
+                };
+                return Err(Bad(format!(
+                    "the shell tehas setup runs in has {0} set, and with it the factory would take {taken}: run unset {0} in that shell, then tehas setup again; no app was made and nothing was written",
+                    left.names
+                )));
+            }
+        }
+    }
     let configured = !kept_id.is_empty() && app_key.exists();
     let sign_in = callback(&inst)?;
     let client_files = [
-        config.join(tehas_core::plugin::CLIENT_ID_FILE),
-        config.join(tehas_core::plugin::CLIENT_SECRET_FILE),
+        config.file(kept::CLIENT_ID),
+        config.file(kept::CLIENT_SECRET),
     ];
     let client = if has_client {
         let (id, secret) = given_client(&g.app_client_id, &g.app_secret_file)?;
@@ -1668,6 +1913,13 @@ fn files_in(
                 app_key.display(),
                 app_key.display()
             )));
+        } else if g.new_app && app_key != own_key {
+            // Its key would go where the factory does not look for it.
+            return Err(Bad(format!(
+                "{} names the app's key at {}, and no file is there: take that line out and run tehas setup --new-app again, or give --app-id <id> --app-key-file <key>; no app was made",
+                inst.display(),
+                app_key.display()
+            )));
         } else if g.new_app {
             let (repo_owner, repo_name) = g.repo.split_once('/').unwrap_or_default();
             let owner = if g.app_owner.is_empty() {
@@ -1708,8 +1960,7 @@ fn files_in(
                 "the app ID is a number, and what was given is none (not shown)".into(),
             ));
         }
-        let length = fs::File::open(key)
-            .and_then(|file| file.metadata())
+        let length = regular(key)
             .map_err(|e| {
                 Bad(format!(
                     "cannot read the app's key from the file --app-key-file names (not shown): {e}"
@@ -1745,7 +1996,11 @@ fn files_in(
         conflicts.differs(&inst, name, &value);
     }
     if let Some(Way::Given { id, key }) = &way {
-        conflicts.differs(&inst, "TEHAS_ADAPTER_APP_ID", id);
+        if !kept_id.is_empty() && kept_id != *id {
+            conflicts
+                .list
+                .push(format!("{id_name} in {}", inst.display()));
+        }
         if app_key.exists() && fs::read(&app_key).ok() != fs::read(key).ok() {
             conflicts
                 .list
@@ -1869,7 +2124,7 @@ fn files_in(
                         name,
                         &g.repo,
                         sign_in.as_deref(),
-                        (dir, &config, &app_key),
+                        (dir, &config, &own_key),
                         adapter,
                         open,
                     )?,
@@ -1894,9 +2149,9 @@ fn files_in(
     let login = named.map(|named| named.login()).unwrap_or_default();
 
     // The files.
-    made_dir(dir)
-        .and_then(|_| made_dir(&config))
-        .map_err(|_| Die(format!("could not make {}", dir.display())))?;
+    made_dir(dir.bare_path())
+        .and_then(|_| made_dir(config.bare_path()))
+        .map_err(|_| Die(format!("could not make {}", dir.bare_path().display())))?;
     if !inst.exists() {
         write_new(&inst, INSTANCE_HEADER)?;
     }
@@ -1951,9 +2206,9 @@ fn files_in(
         };
         if let Way::Given { key, .. } = way {
             if fs::read(&app_key).ok() != fs::read(key).ok() {
-                install_key(key, &app_key).map_err(|_| {
+                install_key(key, &app_key).map_err(|e| {
                     Die(format!(
-                        "could not install the app's key at {}",
+                        "could not install the app's key at {}: {e}",
                         app_key.display()
                     ))
                 })?;
@@ -1963,7 +2218,10 @@ fn files_in(
                 }
             }
         }
-        let _ = fs::set_permissions(&app_key, fs::Permissions::from_mode(0o600));
+        // A key the instance keeps somewhere else has the mode its owner gave.
+        if app_key.parent() == own_key.parent() {
+            let _ = fs::set_permissions(&app_key, fs::Permissions::from_mode(0o600));
+        }
         // What was kept for another app, or made with the key before this one,
         // in the app's own place and in the places of its narrowed reads. The
         // push rides the cycle's folder too, so the sweep takes it.
@@ -2017,6 +2275,8 @@ fn files_in(
             }
         }
     }
+    // Read after an app was made: what that changed is said already.
+    let kept_client_secret = client_secret_in(&config);
     if let Some((id, secret, line)) = &client {
         let same = client_files
             .iter()
@@ -2026,7 +2286,7 @@ fn files_in(
             keep_client(&config, id, secret).map_err(|e| {
                 Die(format!(
                     "could not write the app's client to {}: {e}",
-                    config.display()
+                    config.bare_path().display()
                 ))
             })?;
             say(&format!(
@@ -2039,8 +2299,8 @@ fn files_in(
             say(line);
         }
     }
-    if !app.id.is_empty() {
-        set(&inst, "TEHAS_ADAPTER_APP_ID", &app.id, false)?;
+    if !app.id.is_empty() && app.id != kept_id {
+        set(&inst, id_name, &app.id, false)?;
     }
     // The first poll knows the bot from this file.
     // check_app has asked GitHub for the login already.
@@ -2055,9 +2315,27 @@ fn files_in(
             )));
         }
     }
+    let kept_key = value_in(&env_file, &key_name);
     if !key.is_empty() {
         set(&env_file, &key_name, &key, false)?;
     }
+    say_of_the_secrets(
+        &[
+            Rewritten {
+                what: "the app's client secret",
+                drop_the_old: "you delete it on the app's settings page",
+                before: &kept_client_secret,
+                after: &client_secret_in(&config),
+            },
+            Rewritten {
+                what: &key_name,
+                drop_the_old: "it is revoked where the model is served",
+                before: &kept_key,
+                after: &key,
+            },
+        ],
+        mcp_on(&env_file, &inst),
+    );
     if env_file.exists() {
         let _ = fs::set_permissions(&env_file, fs::Permissions::from_mode(0o600));
     }
@@ -2076,7 +2354,7 @@ fn files_in(
     );
     if old_models.as_ref() != Some(&new) {
         let text = serde_json::to_string_pretty(&new).unwrap_or_default() + "\n";
-        write_file(&models, &text)
+        replace(&models, &text)
             .map_err(|_| Die(format!("could not write {}", models.display())))?;
         say(&format!(
             "{} names {} at {} with {}",
@@ -2101,7 +2379,7 @@ fn files_in(
             home: home.to_path_buf(),
             tehas_home: tehas_home.clone(),
             etc: boot.etc.to_path_buf(),
-            instance: dir.to_path_buf(),
+            instance: dir.bare_path().to_path_buf(),
             upstream: !g.upstream.is_empty(),
         },
     };
@@ -2130,7 +2408,9 @@ impl Shell<'_> {
         {
             let mut said = self.said.borrow_mut();
             for line in warned {
-                if said.insert(line.clone()) {
+                // The run's own reading of instance.env, before the first
+                // load, may have said a notice of an old name already.
+                if said.insert(line.clone()) && !recorded(&line) {
                     eprintln!("tehas: {line}");
                     record(&line);
                 }
@@ -2187,10 +2467,14 @@ fn status_of(done: io::Result<ExitStatus>) -> u8 {
 /// A step's settings stop setup with 78; any other failure of a step is a
 /// failed setup, whatever the step's own status means to that step.
 fn step(name: &str, command: &mut Command) -> Result<(), Fail> {
-    step_owed(name, command, false)
+    step_rc(name, status_of(command.status()), false)
 }
 
-/// `step`, with one grace: where `owed` is true, an exit 78 that comes
+/// `step`, with two graces. An exit 78 whose cause is a protection of a
+/// plugin unit, by the check's own line for it, passes in every run: the
+/// token's answers passed, root's step and the ways out stand in what the
+/// check said, and no step of setup mends it. And where `owed` is true, an
+/// exit 78 that comes
 /// with the check's own line of the owed unit is the command's answer
 /// that the instance owes the root step of the plugins (the adapter check
 /// ends so while the adapter host's unit of the instance is missing,
@@ -2201,9 +2485,6 @@ fn step(name: &str, command: &mut Command) -> Result<(), Fail> {
 /// `step`. To read the line the command's standard output is taken and
 /// said again as it came; its standard input and error stay the run's.
 fn step_owed(name: &str, command: &mut Command, owed: bool) -> Result<(), Fail> {
-    if !owed {
-        return step_rc(name, status_of(command.status()), false);
-    }
     let done = command
         .stdin(Stdio::inherit())
         .stderr(Stdio::inherit())
@@ -2218,7 +2499,16 @@ fn step_owed(name: &str, command: &mut Command, owed: bool) -> Result<(), Fail> 
     let unit_said = said
         .lines()
         .any(|line| line.ends_with(github::UNIT_OWED_WORDS));
-    step_rc(name, status_of(done.map(|d| d.status)), unit_said)
+    let fences_said = said.lines().any(|line| line == github::FENCES_OWED_WORDS);
+    let grace = match unit_said {
+        true => owed,
+        false => fences_said,
+    };
+    let rc = status_of(done.map(|d| d.status));
+    if grace && fences_said && rc == exit::SETTINGS {
+        tell("setup goes on; what the plugin units still wait for is said above, and tehas adapter check says it again");
+    }
+    step_rc(name, rc, grace)
 }
 
 /// The end of a step by its status: 0 passes, and so does 78 where
@@ -3446,7 +3736,7 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &mut Written) -> 
     let poll = poll_interval(vars)?;
     step(
         "systemctl --user daemon-reload",
-        program(vars, "systemctl").args(["--user", "daemon-reload"]),
+        program(vars, SYSTEMCTL).args(["--user", "daemon-reload"]),
     )?;
     // A unit the copies changed and that already runs restarts at once,
     // which leaves a running unit as it was; none is left owed.
@@ -4089,6 +4379,22 @@ fn write_new(file: &Path, text: &str) -> Result<(), Fail> {
     write_file(file, text).map_err(|_| Die(format!("could not write {}", file.display())))
 }
 
+/// `text` in the place of `file`, whole at every moment: a copy beside it,
+/// renamed. Its mode stays, and a link's file is written, not the link.
+fn replace(file: &Path, text: &str) -> io::Result<()> {
+    let file = &landing(file);
+    let mode = fs::metadata(file).map_or(0o600, |m| m.permissions().mode() & 0o777);
+    let tmp = file.with_extension("new");
+    let _ = fs::remove_file(&tmp);
+    let done = write_file(&tmp, text)
+        .and_then(|_| fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)))
+        .and_then(|_| fs::rename(&tmp, file));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
 fn write_file(file: &Path, text: &str) -> io::Result<()> {
     OpenOptions::new()
         .write(true)
@@ -4099,19 +4405,50 @@ fn write_file(file: &Path, text: &str) -> io::Result<()> {
         .write_all(text.as_bytes())
 }
 
+/// What is at `path`, when that is a regular file. It is not opened: opening a
+/// FIFO waits for its writer.
+fn regular(path: &Path) -> io::Result<fs::Metadata> {
+    let found = fs::metadata(path)?;
+    if !found.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it is not a regular file",
+        ));
+    }
+    Ok(found)
+}
+
+/// The key `from` holds, put at `to`, mode 600. It is read whole before
+/// anything is made, written to a file of this run's own beside `to` and then
+/// renamed, so `from` may stand anywhere, beside `to` or at it, and what was at
+/// `to` stays until the new key is on the disk. No file but its own is removed.
 fn install_key(from: &Path, to: &Path) -> io::Result<()> {
-    let tmp = to.with_extension("pem.new");
-    let _ = fs::remove_file(&tmp);
-    // A new file, mode 600 from the start, and never through a link.
-    let done = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&tmp)
-        .and_then(|mut out| io::copy(&mut fs::File::open(from)?, &mut out))
-        .and_then(|_| fs::rename(&tmp, to));
-    if done.is_err() {
+    install_key_by(from, to, &|tmp, to| fs::rename(tmp, to))
+}
+
+/// [`install_key`] with the rename given: a law makes it fail.
+fn install_key_by(
+    from: &Path,
+    to: &Path,
+    rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    regular(from)?;
+    let key = fs::read(from)?;
+    if key.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the given key is empty",
+        ));
+    }
+    // The folder itself, where a link names it.
+    let dir = match to.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => fs::canonicalize(dir)?,
+        _ => fs::canonicalize(".")?,
+    };
+    let tmp = dir.join(format!(".tehas-key.{}", manifest::new_state()?));
+    let done = manifest::write_key(&tmp, &key).and_then(|()| rename(&tmp, to));
+    // A name that was there already is not this run's file.
+    if matches!(&done, Err(e) if e.kind() != io::ErrorKind::AlreadyExists) {
         let _ = fs::remove_file(&tmp);
     }
     done
@@ -4156,6 +4493,28 @@ mod tests {
         tehas_core::testdir::TestDir::new(&format!("setup-{name}"))
     }
 
+    fn at(dir: &Path) -> Folder {
+        Folder::instance(dir)
+    }
+
+    /// The load of the laws: bash, and an environment with none of the
+    /// factory's names in it.
+    fn loader() -> Loader<'static> {
+        loader_with(&[])
+    }
+
+    /// The same, with `left` standing in the shell that runs setup.
+    fn loader_with(left: &[(&str, &str)]) -> Loader<'static> {
+        let mut given = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        for (name, value) in left {
+            given.set(name, *value);
+        }
+        Loader {
+            bash: "bash",
+            given,
+        }
+    }
+
     /// The App the credential port answers for a made conversion.
     fn made_app(client: Option<(&str, &str)>) -> tehas_ports::AppMade {
         let mut made = tehas_ports::AppMade::new(
@@ -4175,7 +4534,7 @@ mod tests {
     fn conversion_writes_key_600_and_id() {
         let d = scratch("conversion");
         let key = d.join("adapter-app.pem");
-        let (id, slug) = keep_new_app(&made_app(None), d.path(), &key, |s| s.to_string())
+        let (id, slug) = keep_new_app(&made_app(None), &at(&d), &at(&d), &key, |s| s.to_string())
             .ok()
             .unwrap();
         assert_eq!((id.as_str(), slug.as_str()), ("9", "acme-factory"));
@@ -4199,7 +4558,9 @@ mod tests {
         let other = scratch("conversion-again");
         let there = other.join("adapter-app.pem");
         fs::write(&there, "old key").unwrap();
-        let again = keep_new_app(&made_app(None), other.path(), &there, |s| s.to_string());
+        let again = keep_new_app(&made_app(None), &at(&other), &at(&other), &there, |s| {
+            s.to_string()
+        });
         assert!(matches!(again, Err(Die(m)) if !m.contains("BEGIN")));
         assert_eq!(fs::read_to_string(&there).unwrap(), "old key");
         assert!(!other.join("instance.env").exists());
@@ -4211,7 +4572,8 @@ mod tests {
             tehas_ports::Secret::new("not a key"),
         );
         assert!(matches!(
-            keep_new_app(&no_id, other.path(), &d.join("x.pem"), |s| s.to_string()),
+            keep_new_app(&no_id, &at(&other), &at(&other), &d.join("x.pem"), |s| s
+                .to_string()),
             Err(Die(_))
         ));
     }
@@ -4222,7 +4584,8 @@ mod tests {
         let key = d.join("adapter-app.pem");
         keep_new_app(
             &made_app(Some(("Iv23li0123", "0123abcd"))),
-            d.path(),
+            &at(&d),
+            &at(&d),
             &key,
             |s| s.to_string(),
         )
@@ -4248,7 +4611,8 @@ mod tests {
         said_reset();
         keep_new_app(
             &made_app(Some(("Iv23li0123", "c s"))),
-            bad.path(),
+            &at(&bad),
+            &at(&bad),
             &bad.join("adapter-app.pem"),
             |s| s.to_string(),
         )
@@ -4258,6 +4622,55 @@ mod tests {
         assert!(said_lines()
             .iter()
             .any(|l| l.contains("no client id and secret")));
+    }
+
+    /// The wait for the installation comes after this and may end the run.
+    #[test]
+    fn a_new_apps_secret_is_spoken_of_as_soon_as_it_is_written() {
+        let d = scratch("conversion-said");
+        fs::write(d.join("env"), "TEHAS_MCP=1\n").unwrap();
+        fs::write(d.join("adapter-app.client-secret"), "0ld5ecretValue\n").unwrap();
+        said_reset();
+        keep_new_app(
+            &made_app(Some(("Iv23li0123", "n3w5ecretValue"))),
+            &at(&d),
+            &at(&d),
+            &d.join("adapter-app.pem"),
+            |s| s.to_string(),
+        )
+        .ok()
+        .unwrap();
+        let lines = said_lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("was replaced; the one before it is valid until"));
+        assert!(lines[1].ends_with("try-restart tehas-mcp.service"));
+        assert!(!lines.join("\n").contains("ecretValue"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_file_replaced_is_whole_at_every_moment_and_keeps_its_mode() {
+        let d = scratch("replace");
+        let (real, link) = (d.join("real.json"), d.join("models.json"));
+        fs::write(&real, "old").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // Who opened the file before still reads the old text, all of it.
+        let mut open = fs::File::open(&link).unwrap();
+        replace(&link, "new").unwrap();
+        let mut held = String::new();
+        io::Read::read_to_string(&mut open, &mut held).unwrap();
+        assert_eq!(held, "old");
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        let mode = |file: &Path| fs::metadata(file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&real), 0o640);
+        replace(&d.join("fresh.json"), "x").unwrap();
+        assert_eq!(mode(&d.join("fresh.json")), 0o600);
+        assert_eq!(
+            fs::read_dir(d.path()).unwrap().count(),
+            3,
+            "no copy is left"
+        );
     }
 
     #[test]
@@ -4388,7 +4801,7 @@ mod tests {
             .map(str::to_string)
             .collect();
         let done = files_in(
-            &dir,
+            &at(&dir),
             &args,
             &tehas_core::plugin::unit::Bootstrap {
                 home: &dir,
@@ -4397,6 +4810,7 @@ mod tests {
             },
             true,
             &std::env::current_exe().unwrap(),
+            &loader(),
             &|_, _, _, _| {
                 fs::write(dir.join("asked"), "").unwrap();
                 Err("the law stands no host".to_string())
@@ -4460,12 +4874,67 @@ mod tests {
         let d = scratch("client-in");
         let f = d.join(tehas_core::plugin::CLIENT_ID_FILE);
         assert_eq!(client_in(&f), None);
-        keep_client(d.path(), "Iv1.ab", "s3cret").unwrap();
+        keep_client(&at(&d), "Iv1.ab", "s3cret").unwrap();
         assert_eq!(client_in(&f).as_deref(), Some("Iv1.ab"));
         assert_eq!(
             client_in(&d.join(tehas_core::plugin::CLIENT_SECRET_FILE)).as_deref(),
             Some("s3cret")
         );
+    }
+
+    #[test]
+    fn a_changed_secret_is_said_with_its_rest_and_never_its_value() {
+        let (old, new) = ("0ld5ecretValue", "n3w5ecretValue");
+        let said = |before: &str, after: &str, on: bool| {
+            said_reset();
+            let secret = Rewritten {
+                what: "the app's client secret",
+                drop_the_old: "you delete it on the app's settings page",
+                before,
+                after,
+            };
+            say_of_the_secrets(&[secret], on);
+            let lines = said_lines();
+            for value in [before, after].into_iter().filter(|v| !v.is_empty()) {
+                assert!(!lines.join("\n").contains(value), "{lines:?}");
+            }
+            lines
+        };
+        let restart = format!("{SYSTEMCTL} --user try-restart tehas-mcp.service");
+        let lines = said(old, new, true);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("valid until you delete it on the app's settings page"));
+        assert!(lines[1].ends_with(&restart), "{lines:?}");
+        // The server is off, nothing changed, nothing was written.
+        assert_eq!(said(old, new, false).len(), 1);
+        assert!(said(old, old, true).is_empty() && said(old, "", true).is_empty());
+        // A first secret has none before it; a running server knows it as little.
+        let lines = said("", new, true);
+        assert!(
+            lines.len() == 1 && lines[0].ends_with(&restart),
+            "{lines:?}"
+        );
+        // Seven characters are under the mask's shortest, eight are not.
+        let lines = said("", "Zq7xW2p", false);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("too short for the mask"), "{lines:?}");
+        assert!(said("", "Zq7xW2pL", false).is_empty());
+    }
+
+    #[test]
+    fn the_secret_before_and_the_switch_are_read_from_the_folder() {
+        let d = scratch("client-secret-in");
+        assert_eq!(client_secret_in(&at(&d)), "");
+        fs::write(kept::OLD_CLIENT_SECRET.within(d.path()), "0ld5ecretValue\n").unwrap();
+        assert_eq!(client_secret_in(&at(&d)), "0ld5ecretValue");
+        keep_client(&at(&d), "Iv1.ab", "n3w5ecretValue").unwrap();
+        assert_eq!(client_secret_in(&at(&d)), "n3w5ecretValue");
+        let (env, inst) = (d.join("env"), d.join("instance.env"));
+        assert!(!mcp_on(&env, &inst));
+        fs::write(&env, "TEHAS_MCP=1\n").unwrap();
+        assert!(mcp_on(&env, &inst));
+        fs::write(&inst, "TEHAS_MCP=0\n").unwrap();
+        assert!(!mcp_on(&env, &inst));
     }
 
     #[test]
@@ -5029,9 +5498,19 @@ mod tests {
     /// `is_tty` false, so no law reaches `ask` and none reads the process's
     /// environment.
     fn files_law(dir: &Path, args: &[String], home: &Path) -> Result<Written, Fail> {
+        files_law_on(dir, args, home, &loader())
+    }
+
+    /// [`files_law`] on a load of the law's own.
+    fn files_law_on(
+        dir: &Path,
+        args: &[String],
+        home: &Path,
+        loader: &Loader<'_>,
+    ) -> Result<Written, Fail> {
         said_reset();
         files_in(
-            dir,
+            &at(dir),
             args,
             &tehas_core::plugin::unit::Bootstrap {
                 home,
@@ -5040,6 +5519,7 @@ mod tests {
             },
             false,
             Path::new("/nonexistent/libexec/tehas-adapter"),
+            loader,
             &|_, _, _, _| panic!("no App ask opens a child in this law"),
         )
     }
@@ -5097,9 +5577,10 @@ mod tests {
             .map(str::to_string)
             .collect();
         let rc = match files(
-            Path::new(&dir),
+            &Folder::instance(&dir),
             &args,
             Path::new("/nonexistent/libexec/tehas-adapter"),
+            "bash",
         ) {
             Ok(_) => 0,
             Err(Stop(s)) => s,
@@ -5147,6 +5628,533 @@ mod tests {
             Err(Bad(m)) => panic!("the run must stop at the planted key, not elsewhere: {m}"),
             _ => panic!("the planted key must stop the run with 78"),
         }
+    }
+
+    /// A home as 2.1 left it, with `lines` in its instance.env and its key at
+    /// `key`, run again with nothing about the app but `more`. The adapter
+    /// host's program is missing on purpose: a run that takes the app ends at
+    /// that program's words, before it asks GitHub or writes anything.
+    fn again_on_2_1(name: &str, lines: &[&str], key: &str, more: &[&str]) -> (String, Vec<String>) {
+        again_with(name, lines, key, more, &[])
+    }
+
+    /// [`again_on_2_1`] with names `left` in the shell that runs setup.
+    fn again_with(
+        name: &str,
+        lines: &[&str],
+        key: &str,
+        more: &[&str],
+        left: &[(&str, &str)],
+    ) -> (String, Vec<String>) {
+        let d = scratch(name);
+        let place = d.path().to_str().unwrap().to_string();
+        let file = d.join(key);
+        fs::create_dir_all(d.join(".config/tehas")).unwrap();
+        fs::write(&file, "k").unwrap();
+        let text = lines.join("\n").replace("@", &place) + "\n";
+        fs::write(d.join("instance.env"), &text).unwrap();
+        let endpoint = models_endpoint();
+        let args: Vec<String> = ["--repo", "a/b", "--labelers", "alice", "--endpoint"]
+            .into_iter()
+            .chain([endpoint.as_str()])
+            .chain(more.iter().copied())
+            .map(|arg| arg.replace('@', &place))
+            .collect();
+        let left: Vec<(&str, String)> = left
+            .iter()
+            .map(|(k, v)| (*k, v.replace('@', &place)))
+            .collect();
+        let left: Vec<(&str, &str)> = left.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let Err(Bad(end)) = files_law_on(d.path(), &args, d.path(), &loader_with(&left)) else {
+            panic!("{name}: the run ends with 78, at the app or at the missing program");
+        };
+        // Nothing is renamed and no line is added.
+        assert_eq!(fs::read_to_string(d.join("instance.env")).unwrap(), text);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "k");
+        (end.replace(&place, "@"), said_lines())
+    }
+
+    const PAST_THE_APP: &str = "no adapter host stands for this instance";
+
+    fn notice(old: &str) -> String {
+        tehas_core::carry::carried(old).unwrap().notice()
+    }
+
+    #[test]
+    fn a_second_run_on_a_home_of_2_1_finds_its_app_and_its_key() {
+        let (id, key) = ("TEHAS_GITHUB_APP_ID", "TEHAS_GITHUB_APP_KEY");
+        let line = format!("{key}=@/elsewhere.pem");
+        let id_line = format!("{id}=7");
+        for (name, lines, file, named) in [
+            (
+                "old-file",
+                vec![id_line.as_str()],
+                ".config/tehas/github-app.pem",
+                vec![id],
+            ),
+            (
+                "old-key",
+                vec![&id_line, &line],
+                "elsewhere.pem",
+                vec![id, key],
+            ),
+            (
+                "new-key",
+                vec![
+                    "TEHAS_ADAPTER_APP_ID=7",
+                    "TEHAS_ADAPTER_APP_KEY=@/elsewhere.pem",
+                ],
+                "elsewhere.pem",
+                vec![],
+            ),
+        ] {
+            let (end, said) = again_on_2_1(name, &lines, file, &["--new-app"]);
+            assert!(end.contains(PAST_THE_APP), "{name}: {end}");
+            for old in [id, key] {
+                let count = said.iter().filter(|l| **l == notice(old)).count();
+                assert_eq!(count, usize::from(named.contains(&old)), "{name}: {said:?}");
+            }
+            assert!(
+                said.iter()
+                    .any(|l| l.contains("names the app 7 and its key is at")),
+                "{name}: {said:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_run_takes_the_id_the_load_takes_where_the_two_names_differ() {
+        let lines = ["TEHAS_GITHUB_APP_ID=7", "TEHAS_ADAPTER_APP_ID=8"];
+        let (end, said) = again_on_2_1(
+            "two-ids",
+            &lines,
+            ".config/tehas/adapter-app.pem",
+            &["--new-app"],
+        );
+        assert!(end.contains(PAST_THE_APP), "{end}");
+        assert!(
+            said.iter().any(|l| l.contains("names the app 8 ")),
+            "{said:?}"
+        );
+        assert!(
+            said.iter().any(|l| l.starts_with(
+                "TEHAS_GITHUB_APP_ID and TEHAS_ADAPTER_APP_ID are both set and differ: TEHAS_ADAPTER_APP_ID is used;"
+            )),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn a_home_that_names_no_app_under_either_name_still_ends_with_78() {
+        let key = ".config/tehas/github-app.pem";
+        let (end, _) = again_on_2_1("no-id", &["TEHAS_REPO=a/b"], key, &[]);
+        assert!(end.contains("instance.env names no app"), "{end}");
+        let (end, _) = again_on_2_1("no-app", &["TEHAS_REPO=a/b"], "other.pem", &[]);
+        assert!(end.contains("no adapter's app: give --new-app"), "{end}");
+        // An ID whose key is nowhere is said with the place that was read.
+        let lines = ["TEHAS_GITHUB_APP_ID=7", "TEHAS_GITHUB_APP_KEY=@/gone.pem"];
+        let (end, _) = again_on_2_1("no-key", &lines, key, &[]);
+        assert!(
+            end.contains("names the app 7, and its key is not at @/gone.pem"),
+            "{end}"
+        );
+    }
+
+    #[test]
+    fn another_app_than_the_one_under_the_old_name_is_refused_by_that_name() {
+        let (end, said) = again_on_2_1(
+            "other-id",
+            &["TEHAS_GITHUB_APP_ID=7"],
+            ".config/tehas/github-app.pem",
+            &[
+                "--app-id",
+                "9",
+                "--app-key-file",
+                "@/.config/tehas/github-app.pem",
+            ],
+        );
+        assert!(end.contains("--force"), "{end}");
+        assert!(
+            said.iter()
+                .any(|l| l.contains("differs from what is there: TEHAS_GITHUB_APP_ID in ")),
+            "{said:?}"
+        );
+    }
+
+    /// The load runs instance.env in a shell, so a path is what a shell
+    /// leaves of it: `~`, quotes and a comment behind the value.
+    #[test]
+    fn the_app_s_lines_are_taken_as_the_load_takes_them() {
+        let id = "TEHAS_ADAPTER_APP_ID=7";
+        for (name, lines) in [
+            ("tilde", [id, "TEHAS_ADAPTER_APP_KEY=~/elsewhere.pem"]),
+            ("old-tilde", [id, "TEHAS_GITHUB_APP_KEY=~/elsewhere.pem"]),
+            (
+                "comment",
+                [id, "TEHAS_ADAPTER_APP_KEY=@/elsewhere.pem # ours"],
+            ),
+            ("double", [id, "TEHAS_ADAPTER_APP_KEY=\"@/elsewhere.pem\""]),
+            (
+                "single",
+                [id, "TEHAS_ADAPTER_APP_KEY='@/elsewhere.pem' # ours"],
+            ),
+            (
+                "id-comment",
+                [
+                    "TEHAS_ADAPTER_APP_ID=7 # ours",
+                    "TEHAS_ADAPTER_APP_KEY=@/elsewhere.pem",
+                ],
+            ),
+        ] {
+            let (end, said) = again_on_2_1(name, &lines, "elsewhere.pem", &["--new-app"]);
+            assert!(end.contains(PAST_THE_APP), "{name}: {end}");
+            let found = "names the app 7 and its key is at ";
+            assert!(
+                said.iter()
+                    .any(|l| l.contains(found) && l.contains("/elsewhere.pem: ")),
+                "{name}: {said:?}"
+            );
+            // The same app given again is no other app.
+            let given = ["--app-id", "7", "--app-key-file", "@/elsewhere.pem"];
+            let (end, said) = again_on_2_1(name, &lines, "elsewhere.pem", &given);
+            assert!(end.contains(PAST_THE_APP), "{name}: {end} {said:?}");
+        }
+        // In quotes a `~` is no home, for the load too. No key can be put at
+        // such a path, so the run says so and does not ask for one.
+        let lines = [id, "TEHAS_ADAPTER_APP_KEY=\"~/elsewhere.pem\""];
+        let (end, _) = again_on_2_1("quoted-tilde", &lines, "elsewhere.pem", &[]);
+        assert!(
+            end.contains("~/elsewhere.pem is not an absolute path"),
+            "{end}"
+        );
+    }
+
+    /// The load never reads the old line where the new name has one.
+    #[test]
+    fn an_old_line_the_new_name_overrides_does_not_stop_the_run() {
+        let lines = [
+            "TEHAS_ADAPTER_APP_ID=7",
+            "TEHAS_ADAPTER_APP_KEY=@/elsewhere.pem",
+            "TEHAS_GITHUB_APP_ID=$OLD_ID",
+            "TEHAS_GITHUB_APP_KEY=$HOME/old.pem",
+        ];
+        let (end, _) = again_on_2_1("overridden", &lines, "elsewhere.pem", &["--new-app"]);
+        assert!(end.contains(PAST_THE_APP), "{end}");
+    }
+
+    /// The new app's key goes to the config folder, so a line that names
+    /// another file would leave the factory without it.
+    #[test]
+    fn a_new_app_beside_a_line_that_names_a_missing_key_is_refused_first() {
+        for key in ["TEHAS_ADAPTER_APP_KEY", "TEHAS_GITHUB_APP_KEY"] {
+            let line = format!("{key}=@/gone.pem");
+            let (end, _) = again_on_2_1("new-app-gone", &[&line], "other.pem", &["--new-app"]);
+            assert!(
+                end.contains("@/gone.pem") && end.contains("no app was made"),
+                "{end}"
+            );
+        }
+        let line = "TEHAS_ADAPTER_APP_KEY=@/.config/tehas/adapter-app.pem";
+        let (end, _) = again_on_2_1("new-app-there", &[line], "other.pem", &["--new-app"]);
+        assert!(end.contains(PAST_THE_APP), "{end}");
+    }
+
+    /// Lines that set the key's path where a search of the text for a line of
+    /// its own finds none, or finds another. `@` is the home.
+    const PATH_LINES: [&str; 12] = [
+        "export\tTEHAS_ADAPTER_APP_KEY=@/far.pem",
+        "export X=1 TEHAS_ADAPTER_APP_KEY=@/far.pem",
+        "X=1; TEHAS_ADAPTER_APP_KEY=@/far.pem",
+        ". @/other.env",
+        "declare -x TEHAS_ADAPTER_APP_KEY=@/far.pem",
+        "[ -d / ] && TEHAS_ADAPTER_APP_KEY=@/far.pem",
+        "TEHAS_GITHUB_APP_KEY=@/old.pem\nexport\tTEHAS_ADAPTER_APP_KEY=@/far.pem",
+        "export\tTEHAS_GITHUB_APP_KEY=@/far.pem",
+        "TEHAS_ADAPTER_APP_KEY=@/old.pem\nX=1; TEHAS_ADAPTER_APP_KEY=@/far.pem",
+        "TEHAS_ADAPTER_APP_KEY=@/far.pem\nunset TEHAS_ADAPTER_APP_KEY",
+        "if false; then\nTEHAS_ADAPTER_APP_KEY=@/far.pem\nfi",
+        "TEHAS_ADAPTER_APP_KEY=~/far.pem # ours",
+    ];
+
+    /// Setup's path of the key held to the load's own, asked of the load.
+    #[test]
+    fn the_key_s_path_is_the_one_the_load_answers_whatever_line_gives_it() {
+        let d = scratch("path-of-the-load");
+        let place = d.path().to_str().unwrap().to_string();
+        let inst = d.join("instance.env");
+        fs::write(
+            d.join("other.env"),
+            format!("TEHAS_ADAPTER_APP_KEY={place}/far.pem\n"),
+        )
+        .unwrap();
+        let mut far = 0;
+        for line in PATH_LINES {
+            let text = format!("export\tTEHAS_ADAPTER_APP_ID=7\n{line}\n").replace('@', &place);
+            fs::write(&inst, text).unwrap();
+            let kept = app_in(&inst, false, d.path(), &loader()).ok().unwrap();
+            let mut vars = loader().given;
+            vars.set("HOME", place.as_str());
+            vars.set("TEHAS_INSTANCE_DIR", place.as_str());
+            settings::load_keeping_warnings(&mut vars, "1000", "bash", &mut Vec::new()).unwrap();
+            let read = vars.text("TEHAS_ADAPTER_APP_KEY");
+            let ours = kept.key.map(|key| key.display().to_string());
+            assert_eq!(ours.unwrap_or_default(), read, "{line:?}");
+            assert_eq!(kept.id, vars.text("TEHAS_ADAPTER_APP_ID"), "{line:?}");
+            far += usize::from(read == format!("{place}/far.pem"));
+        }
+        assert_eq!(far, PATH_LINES.len() - 2, "the unset and the untaken line");
+    }
+
+    /// A new app's key would go where the load does not look, and a given one
+    /// over a key the run did not say it found.
+    #[test]
+    fn a_path_no_line_of_its_own_gives_stops_a_new_app_and_shows_the_old_key() {
+        for line in PATH_LINES.iter().filter(|l| !l.contains("other.env")) {
+            if line.contains("unset") || line.contains("false") {
+                continue;
+            }
+            let (end, _) = again_on_2_1("odd-new", &[line], "other.pem", &["--new-app"]);
+            assert!(
+                end.contains("@/far.pem") && end.contains("no app was made"),
+                "{line:?}: {end}"
+            );
+            let given = ["--app-id", "7", "--app-key-file", "@/instance.env"];
+            let (end, said) = again_on_2_1("odd-given", &[line], "far.pem", &given);
+            assert!(end.contains("--force"), "{line:?}: {end}");
+            assert!(
+                said.iter()
+                    .any(|l| l.contains("the app's key in ") && l.ends_with("/far.pem")),
+                "{line:?}: {said:?}"
+            );
+        }
+    }
+
+    /// The load of the steps takes a path left in the shell where the file
+    /// sets none, so a run that would part from it stops first.
+    #[test]
+    fn a_key_path_left_in_the_shell_stops_the_run_before_an_app_is_made() {
+        let new = "TEHAS_ADAPTER_APP_KEY";
+        let old = "TEHAS_GITHUB_APP_KEY";
+        let old_line = format!("{old}=@/file.pem");
+        let new_line = format!("{new}=@/file.pem");
+        let id = "TEHAS_ADAPTER_APP_ID=7";
+        for (lines, left, more) in [
+            (vec![], new, vec!["--new-app"]),
+            (vec![], old, vec!["--new-app"]),
+            (vec![id, old_line.as_str()], new, vec![]),
+            (
+                vec![],
+                new,
+                vec!["--app-id", "7", "--app-key-file", "@/file.pem"],
+            ),
+        ] {
+            let left_there = [(left, "@/left.pem")];
+            let (end, _) = again_with("left", &lines, "file.pem", &more, &left_there);
+            for word in [&format!("unset {left}"), "@/left.pem", "no app was made"] {
+                assert!(end.contains(word), "{lines:?} {left} {more:?}: {end}");
+            }
+        }
+        // The ID the same: the new name in the shell wins over the old line.
+        let lines = ["TEHAS_GITHUB_APP_ID=7", new_line.as_str()];
+        let left_there = [("TEHAS_ADAPTER_APP_ID", "8")];
+        let (end, _) = again_with("left-id", &lines, "file.pem", &[], &left_there);
+        assert!(end.contains("unset TEHAS_ADAPTER_APP_ID"), "{end}");
+        // A line of the file wins over the shell, and the same path is no matter.
+        for (line, left, value) in [
+            (&new_line, new, "@/left.pem"),
+            (&new_line, old, "@/left.pem"),
+            (&old_line, old, "@/left.pem"),
+            (&old_line, new, "@/file.pem"),
+        ] {
+            let (end, _) = again_with("left-same", &[id, line], "file.pem", &[], &[(left, value)]);
+            assert!(end.contains(PAST_THE_APP), "{line} {left}={value}: {end}");
+        }
+        let own = [(new, "@/.config/tehas/adapter-app.pem")];
+        let (end, _) = again_with("left-own", &[], "file.pem", &["--new-app"], &own);
+        assert!(end.contains(PAST_THE_APP), "{end}");
+    }
+
+    /// The load runs in many folders: a file that stands under this one is no
+    /// place the factory finds.
+    #[test]
+    fn a_relative_key_path_is_refused_though_a_file_stands_there() {
+        assert!(Path::new("Cargo.toml").exists());
+        let line = "TEHAS_ADAPTER_APP_KEY=Cargo.toml";
+        let given = ["--app-id", "7", "--app-key-file", "@/k.pem"];
+        let (end, _) = again_on_2_1("relative", &[line], "k.pem", &given);
+        assert!(end.contains("is not an absolute path"), "{end}");
+    }
+
+    #[test]
+    fn a_key_that_is_no_regular_file_is_refused_at_once() {
+        let d = scratch("fifo");
+        let place = d.path().to_path_buf();
+        fs::create_dir_all(place.join(".config/tehas")).unwrap();
+        let fifo = place.join("fifo");
+        let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(made.success());
+        fs::write(place.join("k.pem"), "k").unwrap();
+        let named = format!("TEHAS_ADAPTER_APP_KEY={}\n", fifo.display());
+        for (text, given) in [("", "fifo"), (named.as_str(), "k.pem"), ("", ".config")] {
+            fs::write(place.join("instance.env"), text).unwrap();
+            let args: Vec<String> = [
+                "--repo",
+                "a/b",
+                "--labelers",
+                "alice",
+                "--endpoint",
+                SILENT,
+                "--app-id",
+                "7",
+                "--app-key-file",
+                place.join(given).to_str().unwrap(),
+            ]
+            .map(str::to_string)
+            .to_vec();
+            let (tell, told) = std::sync::mpsc::channel();
+            let home = place.clone();
+            std::thread::spawn(move || {
+                let end = match files_law(&home, &args, &home) {
+                    Err(Bad(why)) => why,
+                    _ => "the run did not end with 78".to_string(),
+                };
+                let _ = tell.send(end);
+            });
+            let end = told
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .unwrap_or_else(|_| "the run waits for a writer of the FIFO".to_string());
+            assert!(
+                end.contains("not a regular file"),
+                "{text:?} {given}: {end}"
+            );
+        }
+    }
+
+    /// The old key stands, whole and with its mode, at the moment the new one
+    /// is put in its place, and after a rename that failed.
+    #[test]
+    fn a_rename_that_fails_leaves_the_old_key_whole_and_nothing_else() {
+        let d = scratch("install-rename");
+        let (to, from) = (d.join("a.pem"), d.join("given"));
+        fs::write(&to, "old").unwrap();
+        fs::set_permissions(&to, fs::Permissions::from_mode(0o640)).unwrap();
+        fs::write(&from, "new").unwrap();
+        let old_stands = |when: &str| {
+            assert_eq!(
+                fs::read_to_string(&to).ok().as_deref(),
+                Some("old"),
+                "{when}"
+            );
+            let mode = fs::metadata(&to).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o640, "{when}");
+        };
+        let done = install_key_by(&from, &to, &|tmp, _| {
+            old_stands("before the rename");
+            assert_eq!(fs::read_to_string(tmp).unwrap(), "new");
+            Err(io::Error::other("no rename"))
+        });
+        assert!(done.is_err());
+        old_stands("after the rename failed");
+        assert_eq!(names_in(d.path()), ["a.pem", "given"]);
+        // The system's own refusal: a folder stands where the key would go.
+        let folder = d.join("folder.pem");
+        fs::create_dir(&folder).unwrap();
+        assert!(install_key(&from, &folder).is_err());
+        assert_eq!(names_in(d.path()), ["a.pem", "folder.pem", "given"]);
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_given_key_beside_the_old_one_is_installed_and_never_lost() {
+        for old in [None, Some("old")] {
+            let d = scratch("install-beside");
+            let (to, from) = (d.join("a.pem"), d.join("a.pem.new"));
+            fs::write(&from, "new").unwrap();
+            if let Some(old) = old {
+                fs::write(&to, old).unwrap();
+            }
+            install_key(&from, &to).unwrap();
+            assert_eq!(fs::read_to_string(&to).unwrap(), "new", "{old:?}");
+            assert_eq!(fs::read_to_string(&from).unwrap(), "new", "{old:?}");
+            assert_eq!(
+                fs::metadata(&to).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(names_in(d.path()), ["a.pem", "a.pem.new"]);
+        }
+        let d = scratch("install-itself");
+        let to = d.join("a.pem");
+        fs::write(&to, "k").unwrap();
+        install_key(&to, &to).unwrap();
+        assert_eq!(fs::read_to_string(&to).unwrap(), "k");
+        assert_eq!(names_in(d.path()), ["a.pem"]);
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_installed_takes_nothing_away() {
+        let d = scratch("install-none");
+        let (to, from) = (d.join("a.pem"), d.join("given.pem"));
+        fs::write(&to, "old").unwrap();
+        fs::write(d.join("a.pem.new"), "someone's").unwrap();
+        // Empty, then not there at all.
+        fs::write(&from, "").unwrap();
+        for _ in 0..2 {
+            assert!(install_key(&from, &to).is_err());
+            assert_eq!(fs::read_to_string(&to).unwrap(), "old");
+            assert_eq!(
+                fs::read_to_string(d.join("a.pem.new")).unwrap(),
+                "someone's"
+            );
+            let _ = fs::remove_file(&from);
+        }
+        assert_eq!(names_in(d.path()), ["a.pem", "a.pem.new"]);
+        // A folder reached through a link takes a key as before.
+        let link = d.join("link");
+        fs::create_dir(d.join("real")).unwrap();
+        std::os::unix::fs::symlink(d.join("real"), &link).unwrap();
+        install_key(&to, &link.join("k.pem")).unwrap();
+        assert_eq!(names_in(&d.join("real")), ["k.pem"]);
+    }
+
+    /// The line a changed ID goes into, and a key's path only a shell knows.
+    #[test]
+    fn the_app_an_instance_names_is_read_with_the_line_it_stands_on() {
+        let (old, new) = ("TEHAS_GITHUB_APP_ID", "TEHAS_ADAPTER_APP_ID");
+        let d = scratch("kept-app");
+        let inst = d.join("instance.env");
+        for (text, id, name) in [
+            ("", "", new),
+            ("TEHAS_GITHUB_APP_ID=7\n", "7", old),
+            ("export TEHAS_GITHUB_APP_ID='7'\n", "7", old),
+            ("TEHAS_ADAPTER_APP_ID=8\n", "8", new),
+            ("TEHAS_ADAPTER_APP_ID=8\nTEHAS_GITHUB_APP_ID=7\n", "8", new),
+            ("# TEHAS_GITHUB_APP_ID=7\n", "", new),
+            ("TEHAS_GITHUB_APP_ID=\n", "", new),
+        ] {
+            fs::write(&inst, text).unwrap();
+            let kept = app_in(&inst, false, d.path(), &loader()).ok().unwrap();
+            assert_eq!((kept.id.as_str(), kept.name), (id, name), "{text:?}");
+            assert_eq!(kept.key, None, "{text:?}");
+        }
+        fs::write(
+            &inst,
+            "TEHAS_GITHUB_APP_ID=7\nTEHAS_GITHUB_APP_KEY=$HOME/k\n",
+        )
+        .unwrap();
+        let Err(Bad(why)) = app_in(&inst, false, d.path(), &loader()) else {
+            panic!("a path only a shell can tell stops the run");
+        };
+        assert!(why.contains("TEHAS_GITHUB_APP_KEY holds a $"), "{why}");
+        let kept = app_in(&inst, true, d.path(), &loader()).ok().unwrap();
+        assert_eq!((kept.id.as_str(), kept.key), ("7", None));
     }
 
     #[test]
@@ -5457,7 +6465,7 @@ mod tests {
                 "the socket file comes with the drop ins: {caller}"
             );
         }
-        let sock = home.join(crate::github::ADAPTER_SOCK_FILE);
+        let sock = crate::github::adapter_sock_file(home);
         fs::create_dir_all(sock.parent().unwrap()).unwrap();
         fs::write(&sock, "TEHAS_ADAPTER_SOCK_DIR=/run/tehas-ad/sock\n").unwrap();
         assert!(plugins_written(home), "the five standing files ask nothing");
@@ -5483,7 +6491,7 @@ mod tests {
             fs::create_dir_all(drop_in.parent().unwrap()).unwrap();
             fs::write(&drop_in, "[Service]\n").unwrap();
         }
-        let sock = home.join(crate::github::ADAPTER_SOCK_FILE);
+        let sock = crate::github::adapter_sock_file(home);
         fs::create_dir_all(sock.parent().unwrap()).unwrap();
         fs::write(&sock, "TEHAS_ADAPTER_SOCK_DIR=/run/tehas-ad/sock\n").unwrap();
     }
@@ -5545,7 +6553,7 @@ mod tests {
                 args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
                 said_reset();
                 match files_in(
-                    d.path(),
+                    &at(d.path()),
                     &a(&args),
                     &tehas_core::plugin::unit::Bootstrap {
                         home: d.path(),
@@ -5556,6 +6564,7 @@ mod tests {
                     // The running tree's program, as main gives it: not
                     // the one the decision reads.
                     &d.join("tehas/current/libexec/tehas-adapter"),
+                    &loader(),
                     &|_, _, _, _| panic!("no App ask opens a child in this law"),
                 ) {
                     Ok(done) => (done.plugins_owed, done.plugins),
@@ -5656,7 +6665,7 @@ mod tests {
             args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
             said_reset();
             let Ok(mut done) = files_in(
-                d.path(),
+                &at(d.path()),
                 &a(&args),
                 &tehas_core::plugin::unit::Bootstrap {
                     home: d.path(),
@@ -5665,6 +6674,7 @@ mod tests {
                 },
                 false,
                 &d.join("tehas/current/libexec/tehas-adapter"),
+                &loader(),
                 &|_, _, _, _| panic!("no App ask opens a child in this law"),
             ) else {
                 panic!("the upstream run of the files does not stop");
@@ -6034,6 +7044,21 @@ mod tests {
             ),
             "a 78 the run does not owe stays the settings fault"
         );
+        // A protection of a plugin unit is no fault of the settings, in a
+        // run that owes nothing too: setup passed there before the check
+        // read the units. The missing unit beside it still has to be owed.
+        let fences = crate::github::FENCES_OWED_WORDS;
+        check_ending_78(&format!("tehas-op-0a1b2c3d.service: a line\n{fences}"));
+        assert!(matches!(
+            check_the_app_token(&vars, &done, &tehasbot),
+            Ok(())
+        ));
+        let unit = crate::github::UNIT_OWED_WORDS;
+        check_ending_78(&format!("the unit is missing: {unit}\n{fences}"));
+        assert!(matches!(
+            check_the_app_token(&vars, &done, &tehasbot),
+            Err(Stop(rc)) if rc == exit::SETTINGS
+        ));
     }
 
     /// With the upstream options given and an App option among them, the
@@ -7064,12 +8089,11 @@ mod tests {
         fs::create_dir_all(&bin).unwrap();
         let script = bin.join("tehas");
         let marker = d.join("ran");
-        fs::write(
+        tehas_core::testing::write_exe(
             &script,
             format!("#!/bin/sh\necho ran > {}\n", marker.display()),
         )
         .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         let home = d.path().display().to_string();
         let vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
         // The law's tree carries no adapter program: the labels command
@@ -7109,12 +8133,11 @@ mod tests {
         let marker = d.join("ran");
         let bin = d.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        fs::write(
+        tehas_core::testing::write_exe(
             bin.join("tehas"),
             format!("#!/bin/sh\necho ran > {}\n", marker.display()),
         )
         .unwrap();
-        fs::set_permissions(bin.join("tehas"), fs::Permissions::from_mode(0o755)).unwrap();
         let world = World::new();
         let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let asked = opened.clone();

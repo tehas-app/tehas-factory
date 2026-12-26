@@ -390,6 +390,8 @@ jobs:
         with:
           ref: ${{ inputs.commit }}
           persist-credentials: false
+      - name: the checkout is the commit
+        run: test "$(git rev-parse HEAD)" = "$COMMIT"
       - name: names in the files
         env:
           GENERIC_NAMES: ${{ secrets.GENERIC_NAMES }}
@@ -480,7 +482,9 @@ jobs:
     needs: [verify, adapter, image, build, names, properties]
     if: inputs.proofs
     runs-on: [self-hosted, "kani-shard-${{ matrix.shard }}"]
-    timeout-minutes: 60
+    # Shard 1 took 51 minutes on 2026-12-24, and the heavy proofs added since
+    # take about 11 more, four at a time.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:

@@ -1,7 +1,13 @@
 //! kani-shard: the share of the Kani harnesses that one runner of the
 //! release gate's proofs job checks. It reads the `kani-list.json` that
 //! `cargo kani list --format json` writes and prints the names of shard
-//! `<index>` of `<count>`, one per line, for `--exact --harness`.
+//! `<index>` of `<count>`, one per line, for `--exact --harness`. A list that
+//! is not the proofs of the sources (`tree`), each as often, is refused, and so
+//! are sources whose proofs are not the ones the repository names (`named`).
+//!
+//! kani-ran: whether the run of that shard checked what it was given. It reads
+//! what `cargo kani` wrote (`ran`): each proof of the shard ran, once, and ended
+//! SUCCESSFUL.
 //!
 //! The heavy proofs run together on the first shard, whose runner has the
 //! memory for it. The others are sorted and dealt out in turn over the shards
@@ -11,13 +17,20 @@
 //! list without a group of heavy proofs and a shard with no harness: a harness
 //! left out would pass unchecked.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+mod named;
+mod ran;
+mod tree;
+
+pub use named::FILE;
+pub use tree::Proof;
 
 /// The table proofs on a person's session, a cycle's of the scope rule (K4), and
 /// a cycle's two others of the writes on the code host, by the start of their
-/// names: the
-/// proofs that take more than 6 GB of memory each are all among them. A new
-/// proof that takes more belongs here.
+/// names: the proofs that take more than 6 GiB of memory each are all among
+/// them. A new proof that takes more belongs here.
 const HEAVY: [&str; 6] = [
     "proofs::harnesses::k3_cycle_code_host_writes",
     "proofs::harnesses::k4_cycle_",
@@ -27,10 +40,75 @@ const HEAVY: [&str; 6] = [
     "proofs::harnesses::k5_person_",
 ];
 
+/// The proofs of the sources of the checkout at `root`, which its list names,
+/// each of them and no other.
+pub fn sources(root: &Path) -> Result<Vec<Proof>, String> {
+    let tree = tree::of(&root.join("console"))?;
+    let list = std::fs::read_to_string(root.join(FILE)).map_err(|e| format!("{FILE}: {e}"))?;
+    named::held(&list, &tree)?;
+    Ok(tree)
+}
+
 /// The names of shard `index` (1-based) of `count`, from the text of a
-/// `kani-list.json`.
-pub fn shard(list: &str, index: usize, count: usize) -> Result<Vec<String>, String> {
+/// `kani-list.json` that lists the proofs of the sources, `tree`, and no other.
+pub fn shard(
+    list: &str,
+    tree: &[Proof],
+    index: usize,
+    count: usize,
+) -> Result<Vec<String>, String> {
+    of_the_tree(list, tree)?;
     deal(list, index, count, &HEAVY)
+}
+
+/// Holds `out`, what `cargo kani` wrote as it ran a shard, to the shard's
+/// proofs: each ran, once, and ended SUCCESSFUL. Says how many they are.
+pub fn ran(
+    list: &str,
+    tree: &[Proof],
+    index: usize,
+    count: usize,
+    out: &str,
+) -> Result<usize, String> {
+    let names = shard(list, tree, index, count)?;
+    // A name that two crates hold runs in both.
+    let want: Vec<String> = listed(list)?
+        .into_iter()
+        .map(|(_, n)| n)
+        .filter(|n| names.contains(n))
+        .collect();
+    ran::held(&want, out)?;
+    Ok(want.len())
+}
+
+/// Refuses a list that misses a proof of the sources, or has one they do not.
+fn of_the_tree(list: &str, tree: &[Proof]) -> Result<(), String> {
+    let count = |proofs: &[Proof]| {
+        let mut n: BTreeMap<Proof, usize> = BTreeMap::new();
+        for p in proofs {
+            *n.entry(p.clone()).or_default() += 1;
+        }
+        n
+    };
+    let (kani, tree) = (count(&listed(list)?), count(tree));
+    let mut wrong = Vec::new();
+    for p in kani.keys().chain(tree.keys()).collect::<BTreeSet<_>>() {
+        let of = |n: &BTreeMap<Proof, usize>| n.get(p).copied().unwrap_or(0);
+        if of(&kani) != of(&tree) {
+            wrong.push(format!(
+                "{} of {}: {} in the sources, {} in Kani's list",
+                p.1,
+                p.0,
+                of(&tree),
+                of(&kani)
+            ));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
 }
 
 fn deal(list: &str, index: usize, count: usize, heavy: &[&str]) -> Result<Vec<String>, String> {
@@ -64,10 +142,14 @@ fn deal(list: &str, index: usize, count: usize, heavy: &[&str]) -> Result<Vec<St
 /// Every harness the list names, sorted, each once. Two crates can hold a
 /// harness of the same path; `--exact --harness` checks both.
 fn harnesses(list: &str) -> Result<BTreeSet<String>, String> {
+    Ok(listed(list)?.into_iter().map(|(_, n)| n).collect())
+}
+
+/// Every harness the list names, with its file, as often as it is there.
+fn listed(list: &str) -> Result<Vec<Proof>, String> {
     let v: serde_json::Value =
         serde_json::from_str(list).map_err(|e| format!("not a kani list: {e}"))?;
-    let mut names = BTreeSet::new();
-    let mut listed = 0;
+    let mut names = Vec::new();
     let mut total = 0;
     for kind in ["standard-harnesses", "contract-harnesses"] {
         let files = v
@@ -83,8 +165,7 @@ fn harnesses(list: &str) -> Result<BTreeSet<String>, String> {
                     .as_str()
                     .filter(|n| !n.is_empty())
                     .ok_or_else(|| format!("a harness of {file} has no name"))?;
-                names.insert(n.to_string());
-                listed += 1;
+                names.push((file.clone(), n.to_string()));
             }
         }
         total += v
@@ -93,9 +174,10 @@ fn harnesses(list: &str) -> Result<BTreeSet<String>, String> {
             .and_then(|t| t.as_u64())
             .ok_or_else(|| format!("the list has no total of {kind}"))?;
     }
-    if listed != total {
+    if names.len() as u64 != total {
         return Err(format!(
-            "the list names {listed} harnesses, its totals say {total}"
+            "the list names {} harnesses, its totals say {total}",
+            names.len()
         ));
     }
     if names.is_empty() {
@@ -109,24 +191,20 @@ mod tests {
     use super::*;
 
     /// The size, in GB, above which a proof is heavy.
-    const LIGHT_GB: u32 = 6;
+    const LIGHT: u32 = 6;
 
-    /// The largest proofs, with the memory each took at its peak, in GB.
-    const MEASURED: [(&str, u32); 26] = [
-        ("proofs::harnesses::k4_person_ticket_writes", 25),
-        ("proofs::harnesses::k4_person_code_host", 23),
-        ("proofs::harnesses::k4_person_code_host_writes", 21),
-        ("proofs::harnesses::k4_person_tickets", 12),
-        ("proofs::harnesses::k4_person_blueprint_writes", 11),
-        ("proofs::harnesses::k4_person_blueprints", 10),
-        ("proofs::harnesses::k4_person_runs", 9),
-        ("proofs::harnesses::k5_person_ticket_writes", 8),
-        ("proofs::harnesses::k3_person_ticket_writes", 8),
-        ("proofs::harnesses::k5_person_code_host", 7),
-        ("proofs::harnesses::k3_person_code_host", 7),
+    /// Every proof that `HEAVY` names, and the largest beside them, with the
+    /// memory each took at its peak, in GiB, rounded up.
+    const MEASURED: [(&str, u32); 51] = [
+        ("proofs::harnesses::k4_person_code_host", 29),
+        ("proofs::harnesses::k4_person_ticket_writes", 27),
+        ("proofs::harnesses::k4_person_code_host_writes", 22),
+        ("proofs::harnesses::k4_person_tickets", 17),
+        ("proofs::harnesses::k4_person_blueprints", 13),
         ("proofs::harnesses::k4_cycle_code_host_writes", 12),
         ("proofs::harnesses::k4_cycle_blueprint_writes", 11),
         ("proofs::harnesses::k4_cycle_ticket_writes", 11),
+        ("proofs::harnesses::k4_person_blueprint_writes", 11),
         ("proofs::harnesses::k4_cycle_blueprints", 10),
         ("proofs::harnesses::k4_cycle_board", 10),
         ("proofs::harnesses::k4_cycle_code_host", 10),
@@ -136,9 +214,39 @@ mod tests {
         ("proofs::harnesses::k4_cycle_runs", 10),
         ("proofs::harnesses::k4_cycle_site", 10),
         ("proofs::harnesses::k4_cycle_tickets", 10),
+        ("proofs::harnesses::k3_person_code_host", 9),
+        ("proofs::harnesses::k3_person_ticket_writes", 9),
+        ("proofs::harnesses::k4_person_runs", 9),
+        ("proofs::harnesses::k5_person_code_host", 9),
+        ("proofs::harnesses::k5_person_ticket_writes", 9),
         ("proofs::harnesses::k3_cycle_code_host_writes", 7),
+        ("proofs::harnesses::k3_person_code_host_writes", 7),
+        ("proofs::harnesses::k4_person_identity", 7),
         ("proofs::harnesses::k5_cycle_code_host_writes", 7),
+        ("proofs::harnesses::k5_person_code_host_writes", 7),
+        ("proofs::harnesses::k3_person_tickets", 6),
+        ("proofs::harnesses::k4_person_site", 6),
         ("proofs::harnesses::k4_turn_code_host_writes", 6),
+        ("proofs::harnesses::k5_person_tickets", 6),
+        ("proofs::harnesses::k3_person_blueprints", 4),
+        ("proofs::harnesses::k5_person_blueprint_writes", 4),
+        ("proofs::harnesses::k5_person_blueprints", 4),
+        ("proofs::harnesses::k3_person_blueprint_writes", 3),
+        ("proofs::harnesses::k3_person_runs", 3),
+        ("proofs::harnesses::k5_person_runs", 3),
+        ("proofs::harnesses::k3_person_identity", 2),
+        ("proofs::harnesses::k3_person_site", 2),
+        ("proofs::harnesses::k5_person_identity", 2),
+        ("proofs::harnesses::k3_person_board", 1),
+        ("proofs::harnesses::k3_person_credential", 1),
+        ("proofs::harnesses::k3_person_mint", 1),
+        ("proofs::harnesses::k4_person_board", 1),
+        ("proofs::harnesses::k4_person_credential", 1),
+        ("proofs::harnesses::k4_person_mint", 1),
+        ("proofs::harnesses::k5_person_board", 1),
+        ("proofs::harnesses::k5_person_credential", 1),
+        ("proofs::harnesses::k5_person_mint", 1),
+        ("proofs::harnesses::k5_person_site", 1),
     ];
 
     fn list(std: &[(&str, &[&str])], total: usize) -> String {
@@ -223,38 +331,169 @@ mod tests {
         }
     }
 
-    /// Every table proof that forge-supervise/src/proofs.rs names.
-    fn table() -> Vec<String> {
-        include_str!("../../forge-supervise/src/proofs.rs")
-            .lines()
-            .filter_map(|l| l.trim().strip_suffix(';')?.split_once(" = "))
-            .map(|(names, _)| names.split(' ').collect::<Vec<_>>())
-            .filter(|n| n.len() == 3 && n.iter().all(|n| n.starts_with('k')))
-            .flatten()
-            .map(|n| format!("proofs::harnesses::{n}"))
-            .collect()
+    /// The proofs of this workspace's sources.
+    fn sources() -> Vec<Proof> {
+        tree::of(&Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap()
     }
 
     #[test]
-    fn the_real_heavy_proofs_exist_and_the_table_is_shared_out_once() {
-        let names = table();
-        // Three properties, of three sessions on twelve ports.
-        assert_eq!(names.len(), 3 * 3 * 12, "{names:?}");
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        let l = list(&[("forge-supervise/src/proofs.rs", &refs)], refs.len());
-        let (one, two) = (shard(&l, 1, 2).unwrap(), shard(&l, 2, 2).unwrap());
-        let mut all = [one.clone(), two.clone()].concat();
+    fn the_proofs_of_the_sources_are_the_ones_the_repository_names() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert_eq!(
+            super::sources(&root).unwrap_or_else(|e| panic!("{e}")),
+            sources()
+        );
+    }
+
+    /// The list Kani writes of `proofs`.
+    fn list_of(proofs: &[Proof]) -> String {
+        let mut files: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (file, name) in proofs {
+            files.entry(file).or_default().push(name);
+        }
+        let files: Vec<(&str, &[&str])> = files.iter().map(|(f, n)| (*f, &n[..])).collect();
+        list(&files, proofs.len())
+    }
+
+    #[test]
+    fn every_proof_of_the_sources_is_in_one_shard_and_the_heavy_ones_in_the_first() {
+        let tree = sources();
+        let l = list_of(&tree);
+        let (one, two) = (
+            shard(&l, &tree, 1, 2).unwrap(),
+            shard(&l, &tree, 2, 2).unwrap(),
+        );
+        let mut all = [one, two.clone()].concat();
         all.sort();
-        let mut want = names.clone();
+        let mut want: Vec<String> = tree.into_iter().map(|(_, n)| n).collect();
         want.sort();
+        want.dedup();
         assert_eq!(all, want);
-        for (n, gb) in MEASURED {
-            assert!(names.iter().any(|x| x == n), "no proof {n}");
+        for (n, gib) in MEASURED {
+            assert!(want.iter().any(|x| x == n), "no proof {n}");
             assert!(
-                gb <= LIGHT_GB || !two.iter().any(|x| x == n),
-                "{n}: {gb} GB"
+                gib <= LIGHT || !two.iter().any(|x| x == n),
+                "{n}: {gib} GiB"
             );
         }
+    }
+
+    /// A proof with no row counts as light, so a heavy one needs its row.
+    #[test]
+    fn every_proof_that_is_named_heavy_is_measured() {
+        let heavy: Vec<String> = sources()
+            .into_iter()
+            .map(|(_, n)| n)
+            .filter(|n| HEAVY.iter().any(|h| n.starts_with(h)))
+            .collect();
+        assert!(!heavy.is_empty());
+        for n in heavy {
+            assert!(
+                MEASURED.iter().any(|m| m.0 == n),
+                "{n} is named in HEAVY and has no row in MEASURED"
+            );
+        }
+    }
+
+    #[test]
+    fn the_largest_proofs_of_a_shard_fit_its_runner_together() {
+        let gate = include_str!("../../../.github/workflows/release-gate.yml");
+        let jobs: usize = gate
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("KANI_JOBS: "))
+            .expect("the gate says how many proofs run at once")
+            .parse()
+            .unwrap();
+        let page = include_str!("../../../host/docs/operating.md");
+        let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
+        let tree = sources();
+        let l = list_of(&tree);
+        for (index, room, says) in [
+            (1, 100, "give it 100 GiB or more free"),
+            (2, 30, "shard 2 30 GiB or more"),
+        ] {
+            assert!(page.contains(says), "operating.md does not say: {says}");
+            let mut sizes: Vec<u32> = shard(&l, &tree, index, 2)
+                .unwrap()
+                .iter()
+                .map(|n| MEASURED.iter().find(|m| m.0 == n).map_or(LIGHT, |m| m.1))
+                .collect();
+            sizes.sort_unstable_by(|a, b| b.cmp(a));
+            let most: u32 = sizes.iter().take(jobs).sum();
+            assert!(most <= room, "shard {index}: {most} GiB of {room}");
+        }
+    }
+
+    #[test]
+    fn a_list_that_is_not_the_sources_is_refused_by_name() {
+        let tree = sources();
+        assert_eq!(of_the_tree(&list_of(&tree), &tree), Ok(()));
+        let (file, name) = tree[0].clone();
+        let less = list_of(&tree[1..]);
+        for (index, count) in [(1, 1), (1, 2), (2, 2)] {
+            assert_eq!(
+                shard(&less, &tree, index, count),
+                Err(format!(
+                    "{name} of {file}: 1 in the sources, 0 in Kani's list"
+                ))
+            );
+        }
+        assert_eq!(
+            shard(&list_of(&tree), &tree[1..], 1, 2),
+            Err(format!(
+                "{name} of {file}: 0 in the sources, 1 in Kani's list"
+            ))
+        );
+        let mut twice = tree.clone();
+        twice.push(tree[0].clone());
+        assert_eq!(
+            shard(&list_of(&twice), &tree, 1, 2),
+            Err(format!(
+                "{name} of {file}: 1 in the sources, 2 in Kani's list"
+            ))
+        );
+    }
+
+    /// What Kani writes when it runs `names`, one after the other.
+    fn output(names: &[String]) -> String {
+        let mut out = String::new();
+        for n in names {
+            out += &format!("Thread 0: Checking harness {n}...\nThread 0: \n");
+            out += "VERIFICATION RESULT:\nVERIFICATION:- SUCCESSFUL\n";
+        }
+        let n = names.len();
+        out + &format!("Complete - {n} successfully verified harnesses, 0 failures, {n} total.\n")
+    }
+
+    #[test]
+    fn a_shard_is_held_to_what_ran() {
+        let tree = sources();
+        let l = list_of(&tree);
+        let mut counted = 0;
+        for index in [1, 2] {
+            let names = shard(&l, &tree, index, 2).unwrap();
+            let n = ran(&l, &tree, index, 2, &output(&names)).unwrap();
+            assert_eq!(n, names.len());
+            counted += n;
+            let why = ran(&l, &tree, index, 2, &output(&names[1..])).unwrap_err();
+            assert!(
+                why.starts_with(&format!("{} did not run\n", names[0])),
+                "{why}"
+            );
+        }
+        assert_eq!(counted, tree.len());
+    }
+
+    #[test]
+    fn a_name_that_two_crates_hold_runs_in_both() {
+        let tree: Vec<Proof> = ["a/src/p.rs", "b/src/p.rs"]
+            .map(|f| (f.to_string(), "p::x".to_string()))
+            .into();
+        let l = list_of(&tree);
+        let twice = output(&["p::x".to_string(), "p::x".to_string()]);
+        let want: Vec<String> = listed(&l).unwrap().into_iter().map(|(_, n)| n).collect();
+        assert_eq!(ran::held(&want, &twice), Ok(()));
+        assert_eq!(deal(&l, 1, 1, &[]).unwrap(), ["p::x"]);
     }
 
     #[test]

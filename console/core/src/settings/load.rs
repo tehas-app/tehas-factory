@@ -33,7 +33,9 @@ use super::rules::{self, When, HOST, ROLES, SWITCH_WORDS, TABLE};
 use crate::driver::Driver;
 use crate::features;
 use crate::home::State;
+use crate::kept::{self, Folder, Kept};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 /// The names of the two families the environment may give: the home, the
 /// instance directory, the tests' hooks, the poll's word to tehasbot status
@@ -425,18 +427,30 @@ fn has(vars: &Vars, name: &str) -> bool {
 
 /// Where the instance's settings are: the environment, else the first line of
 /// ~/.config/tehas/instance-dir, else ~/.config/tehas.
-pub fn instance_dir(vars: &Vars, host: &dyn Host) -> String {
+pub fn instance_dir(vars: &Vars, host: &dyn Host) -> Folder {
     let dir = vars.text("TEHAS_INSTANCE_DIR");
     if !dir.is_empty() {
-        return dir;
+        return Folder::instance(dir);
     }
-    let config = format!("{}/.config/tehas", vars.text("HOME"));
-    let line = host.read(&format!("{config}/instance-dir")).map(|bytes| {
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        let first = text.split('\n').next().unwrap_or("");
-        first.trim_matches([' ', '\t']).to_string()
-    });
-    line.filter(|l| !l.is_empty()).unwrap_or(config)
+    let line = host
+        .read(&in_config(vars, kept::INSTANCE_DIR))
+        .map(|bytes| {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let first = text.split('\n').next().unwrap_or("");
+            first.trim_matches([' ', '\t']).to_string()
+        });
+    line.filter(|l| !l.is_empty())
+        .map_or_else(|| config(vars), Folder::instance)
+}
+
+/// The factory's own folder, for the home the variables name.
+fn config(vars: &Vars) -> Folder {
+    Folder::of_home(Path::new(&vars.text("HOME")))
+}
+
+/// The path of a file of that folder, as text.
+fn in_config(vars: &Vars, file: Kept) -> String {
+    config(vars).file(file).display().to_string()
 }
 
 fn sweep(vars: &mut Vars) {
@@ -595,7 +609,7 @@ const NO_LONGER_USED: &str = "is no longer used: the factory acts as the adapter
 
 /// Where the factory's own credentials are kept, besides the instance.
 fn credential_file(vars: &Vars) -> String {
-    format!("{}/.config/tehas/env", vars.text("HOME"))
+    in_config(vars, kept::ENV)
 }
 
 /// A personal token or a cycle token as the factory's account is refused.
@@ -775,20 +789,21 @@ fn ignored_names(vars: &mut Vars, host: &mut dyn Host, list: &[(&str, &str, &str
 }
 
 /// 2.2 renamed the five adapter settings. A 2.1 instance that still names
-/// them the old way is read under the old name with the row's notice, the
-/// new name winning when both stand, which is said where the two differ; the
-/// old name is retired after the read.
-fn carried_settings(vars: &mut Vars, host: &mut dyn Host) {
+/// them the old way is still read, with the row's notice, the new name winning
+/// when both stand, which is said where the two differ; the old name is
+/// retired after the read. Public for `tehas setup`, which reads instance.env
+/// before any load and must take the same value of it.
+pub fn carried_settings(vars: &mut Vars, warn: &mut dyn FnMut(&str)) {
     for row in crate::carry::rows() {
         if row.kind != "setting" || !vars.is_set(row.old) {
             continue;
         }
-        host.warn(&row.notice());
+        warn(&row.notice());
         let held = |name: &str| vars.map.get(name.as_bytes()).cloned();
         let old = held(row.old).unwrap_or_default();
         match held(row.new) {
             None => vars.put(row.new.as_bytes().to_vec(), old),
-            Some(new) if new != old => host.warn(&format!(
+            Some(new) if new != old => warn(&format!(
                 "{0} and {1} are both set and differ: {1} is used; keep the right value under {1} and take the line of {0} out",
                 row.old, row.new
             )),
@@ -1042,10 +1057,9 @@ fn host_values(vars: &Vars, text: &[u8], file: &str) -> Result<(), String> {
             let place = match name.as_str() {
                 _ if assigns(text, name) => file.to_string(),
                 "TEHAS_HOME" => "the environment".to_string(),
-                "TEHAS_INSTANCE_DIR" => format!(
-                    "the environment or {}/.config/tehas/instance-dir",
-                    vars.text("HOME")
-                ),
+                "TEHAS_INSTANCE_DIR" => {
+                    format!("the environment or {}", in_config(vars, kept::INSTANCE_DIR))
+                }
                 _ => credential_file(vars),
             };
             return Err(format!("{name} is not valid: {why} (see {place})"));
@@ -1333,8 +1347,9 @@ fn last(vars: &mut Vars) {
 /// `vars` holds what the load had done either way.
 pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), String> {
     or_default(vars, "TEHAS_HOME", format!("{}/tehas", vars.text("HOME")));
-    let dir = instance_dir(vars, host);
-    let file = format!("{dir}/instance.env");
+    let instance = instance_dir(vars, host);
+    let dir = instance.bare_path().display().to_string();
+    let file = instance.file(kept::INSTANCE_ENV).display().to_string();
     let Some(text) = host.read(&file) else {
         return Err(format!(
             "no instance.env in {dir} (run tehas setup, or copy instances/example and fill it in)"
@@ -1352,7 +1367,7 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     if !sourced.ok {
         return Err(format!("{file} could not be read as shell"));
     }
-    carried_settings(vars, host);
+    carried_settings(vars, &mut |line| host.warn(line));
     role_models(vars, &file)?;
     tokens(vars, host, &text, &file)?;
     retired_names(vars, &file)?;
@@ -4089,7 +4104,7 @@ mod tests {
                 }
             };
             if !table.iter().any(|s| s.name == name) {
-                // A carry row is a third home: read under the old name until 2.3.
+                // A carry row is a third home: still read under the old name.
                 let carried = crate::carry::carried(name).is_some();
                 assert!(carried || ignored(name), "{name} not in any home");
                 assert!(!carried || KEPT.contains(&name), "{name} unswept");

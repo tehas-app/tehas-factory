@@ -39,6 +39,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tehas_core::adapter_fails;
+use tehas_core::carry::Row;
 use tehas_core::exit;
 use tehas_core::hold::{KEY_CEILING_BYTES, KEY_MAX_CYCLES, KEY_SLICE_CONTAINERS};
 use tehas_core::home::{Home, Live, State};
@@ -549,16 +550,14 @@ pub fn state_lines(h: &J, now: i64, stale: bool, poll: &str) -> Vec<String> {
     }
     // The failed adapter calls answer under `checks.adapter` since 2.2
     // merged the old `checks.github` into it. A health file of a host that
-    // has not updated yet still carries them under the old name: read with
-    // a notice until 2.3 takes that name away.
+    // has not updated yet still carries them under the old name: still
+    // read, with a notice.
     let g = checks.get("adapter");
     let carried = g.get("failed").is_null() && checks.get("github").truthy();
     let g = if carried { checks.get("github") } else { g };
     if g.get("failed").above_zero() {
         if carried {
-            lines.push(
-                "adapter   checks.github: 2.2 renamed it into checks.adapter, and the old name is read with a notice until 2.3".to_string(),
-            );
+            lines.push(format!("adapter   {}", CHECK_KEY.notice()));
         }
         lines.push(format!(
             "adapter   {} failed calls in the last {} min, the last {}: {}",
@@ -1401,6 +1400,14 @@ fn start_row(r: &J) -> Option<J> {
     Some(obj(f))
 }
 
+/// The health file's key of the failed adapter calls, which 2.2 renamed.
+const CHECK_KEY: Row = Row {
+    old: "checks.github",
+    new: "checks.adapter",
+    kind: "field",
+    note: "the failed adapter calls of the health file",
+};
+
 /// The lists of the queue's own file a cycle's title is looked up in, in
 /// the order the dashboard looks: the running list first.
 const TITLED: [&str; 6] = [
@@ -2051,13 +2058,13 @@ mod tests {
     fn a_health_file_of_the_old_name_reads_the_failed_calls_with_a_notice() {
         // A host that has not updated yet: 2.1 kept the failed calls in
         // `checks.github`. The line is the same one, and the notice says the
-        // old name is read until 2.3.
+        // old name is still read.
         let old = h(
             r#"{"status":"warn","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"inLine":0},"adapter":{"on":true,"installed":true},"github":{"failed":3,"windowSeconds":600,"lastAt":"2026-10-17T13:59:20Z","last":"GitHub failed with a server error"}}}"#,
         );
         let lines = state_lines(&old, NOW, false, "");
         assert!(
-            lines.contains(&"adapter   checks.github: 2.2 renamed it into checks.adapter, and the old name is read with a notice until 2.3".to_string()),
+            lines.contains(&"adapter   field `checks.github` is deprecated since 2.2: use `checks.adapter`. The old name is still read; a later release ends that and says so one release ahead.".to_string()),
             "{lines:?}"
         );
         assert!(

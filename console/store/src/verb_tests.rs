@@ -310,6 +310,8 @@ fn samples() -> Vec<Verb> {
             label: refine_label(),
             brief_file: s("/tmp/plan-5.brief"),
             auto: true,
+            event_id: Some(s("LE_1")),
+            epic: Some(4),
         },
         Verb::PlanBeginUndo { issue: 5 },
         Verb::PlanAnswer {
@@ -318,6 +320,7 @@ fn samples() -> Vec<Verb> {
             by: s("alice"),
             text_file: s("/tmp/answer.md"),
             millwright: true,
+            at: Some(1_700_000_000),
         },
         Verb::PlanAnswerUndo {
             issue: 5,

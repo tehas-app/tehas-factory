@@ -319,12 +319,21 @@ pub fn of_snapshot(snap: &str, who: &Who, short: &Short) -> Credits {
         bot: account(who.bot),
         millwright: (!who.millwright.is_empty()).then(|| account(who.millwright)),
     };
-    credit::judge(CreditRead {
+    let mut credits = credit::judge(CreditRead {
         pins: &pins,
         marks_before: &marks,
         marks_after: &marks,
         approvers: &approvers,
         mark_name: &name_of,
         issues: &reads,
-    })
+    });
+    // A snapshot lists neither the marks of an epic nor the factory's own
+    // removal at a start: what an issue carries agrees with its history here.
+    // The laws over whole polls hold the two against each other.
+    for (n, carried) in carried.iter().filter(|(n, _)| !short.carried.contains(n)) {
+        let on = GRANTING.iter().map(|l| l.to_string());
+        let names = carried.iter().map(name_of).chain(on).collect();
+        credits.read_labels(*n, Some(names));
+    }
+    credits
 }

@@ -8,6 +8,8 @@ use super::*;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use tehas_core::testdir::TestDir;
 
+const FILE: &str = kept::VOUCHED.name();
+
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 

@@ -2133,11 +2133,11 @@ fn the_way_back_that_the_refusal_names_is_open_when_its_steps_are_followed() {
     });
     let running = r
         .out
-        .find(" /opt/tehas checkout --detach v2.2.0 && sudo /opt/tehas/bootstrap.sh plugins ");
+        .find(" /opt/tehas checkout --detach v2.2.0 && { sudo /opt/tehas/bootstrap.sh plugins ");
     let root = r
         .out
         .find(" /opt/tehas checkout --detach v2.1.4 && sudo /opt/tehas/bootstrap.sh plugins ");
-    let direct = r.out.find(" --upstream direct\n");
+    let direct = r.out.find(" --upstream direct && [ $first = 0 ]; }\n");
     let commit = r
         .out
         .find("3. commit the change of factories/<project>/factory.toml");
@@ -2149,6 +2149,12 @@ fn the_way_back_that_the_refusal_names_is_open_when_its_steps_are_followed() {
         r.out
     );
     assert!(root < direct, "{}", r.out);
+    // A first part that is refused leaves a host in between, whose line ends
+    // with a fault: it says what to do then.
+    has(
+        &r.out,
+        "mend what the first part names, then run the same line again",
+    );
     assert!(direct < commit && commit < again, "{}", r.out);
     // With the pair out, the industry pushes an instance without the lines;
     // root's unit names the upstream still, and the older version stops.

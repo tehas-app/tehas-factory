@@ -306,7 +306,8 @@ impl Ask for Tried<'_> {
             // keeps it and asks the site for none.
             serde_json::json!({"url": d.link.as_str(), "number": d.no.get(),
                 "state": state, "body": body,
-                "headRefName": head, "isDraft": d.draft, "createdAt": created})
+                "headRefName": head, "isDraft": d.draft, "createdAt": created,
+                "headCommit": d.head_commit.as_str()})
         });
         Some(list.collect())
     }
@@ -331,6 +332,18 @@ impl Ask for Tried<'_> {
             }
         }
         None
+    }
+
+    /// The checks at the head the list gave, one read: the note says as much
+    /// where it fails.
+    fn checks(&mut self, head: &str) -> Option<tehas_ports::Overall> {
+        let head = tehas_ports::CommitId::new(head).ok()?;
+        let mut fresh = self.gh.fresh();
+        let h: &mut dyn tehas_ports::CodeHost = match &mut fresh {
+            Some(h) => h.code_host.as_mut(),
+            None => self.code_host.as_deref_mut()?,
+        };
+        Some(h.checks(&head, None).ok()?.overall)
     }
 
     /// The issue's body as the site holds it, one read.
@@ -1666,6 +1679,53 @@ mod tests {
         let f = Facts::from_json(&facts).expect("the facts read");
         let r = report(&f, &mut ask);
         assert_eq!(r.arm, "prs-unread", "{:?}", r.log);
+    }
+
+    /// The checks are those at the head of the pull request, asked for once:
+    /// a queued one is there, and a read that fails says nothing.
+    #[test]
+    fn the_checks_of_the_pull_request_are_read_once_at_its_head() {
+        use super::{Gh, Tried};
+        use crate::report::Ask;
+        use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+        use tehas_ports::{Actor, Caller, Check, CheckStatus, Overall, Scope, Site};
+        let by = Actor::Ours(Scope::Full);
+        let read = Op::CodeHost(CodeHostOp::Checks);
+        for (queued, fault, want) in [
+            (false, None, Some(Overall::None)),
+            (true, None, Some(Overall::Pending)),
+            (true, Some(Fault::Forbidden), None),
+            (true, Some(Fault::Unreachable), None),
+        ] {
+            let mut w = World::new().change(9, "feature/x", |c| c.body("Fixes #7"));
+            let mut h = FakeSite::new(&w)
+                .code_host(&by, Caller::new("test"))
+                .unwrap();
+            let head = h.branch(&tehas_ports::Branch::new("feature/x").unwrap());
+            if queued {
+                let check = Check::new("build".to_string(), CheckStatus::Queued);
+                w = w.check(&head.unwrap().unwrap(), check);
+            }
+            let site = Faulty::new(FakeSite::new(&w));
+            let site = fault.into_iter().fold(site, |s, f| s.on(read, f));
+            let mut h = site.code_host(&by, Caller::new("test")).unwrap();
+            let gh = Gh {
+                tries: 3,
+                retry_wait: std::time::Duration::ZERO,
+                bound: std::time::Duration::from_secs(5),
+                again: None,
+            };
+            let mut ask = Tried {
+                issue: 7,
+                gh,
+                code_host: Some(h.as_mut()),
+                tickets: None,
+                blueprints: None,
+            };
+            let prs = ask.prs("feature/x").expect("a whole list");
+            assert_eq!(ask.checks(prs[0]["headCommit"].as_str().unwrap()), want);
+            assert_eq!(site.calls(read), 1);
+        }
     }
 
     /// The report names the cycle's own pull request, whose head is in the

@@ -118,9 +118,13 @@ use tehas_adapter_api::operator;
 use tehas_adapter_api::site::Lender;
 use tehas_adapter_api::sockets::Socket;
 use tehas_adapter_api::stamp::Stamped;
+use tehas_core::features;
 use tehas_core::file::base64url as b64url;
 use tehas_core::home::{Home, TokenDir};
+use tehas_core::kept;
 use tehas_core::lock::Held;
+use tehas_core::plugin::fences::{self, Cure, Look, Seen};
+use tehas_core::plugin::unit;
 use tehas_core::{read_only, settings, time};
 use tehas_cycle::renew;
 use tehas_ports::{Outcome, Passing, Secret, Sent, Unread};
@@ -363,8 +367,8 @@ impl App {
             .filter(|k| !k.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                let fresh = PathBuf::from(lookup("HOME").unwrap_or_default())
-                    .join(".config/tehas/adapter-app.pem");
+                let home = lookup("HOME").unwrap_or_default();
+                let fresh = kept::APP_KEY.of_home(Path::new(&home));
                 tehas_core::carry::readable(&fresh).unwrap_or(fresh)
             });
         App {
@@ -2251,7 +2255,9 @@ pub(crate) fn names_upstream_with(lookup: &dyn Fn(&str) -> Option<String>) -> bo
 /// exports from it, and a command that did not start from a login shell
 /// asks it for the name, so the person's commands find the mint port
 /// where the host put it.
-pub(crate) const ADAPTER_SOCK_FILE: &str = ".config/tehas/adapter-sock.env";
+pub(crate) fn adapter_sock_file(home: &Path) -> PathBuf {
+    kept::ADAPTER_SOCK.of_home(home)
+}
 
 /// The name under which the mint reads the adapter host's socket
 /// directory, the one the file exports and the units carry.
@@ -2272,7 +2278,7 @@ pub(crate) const ADAPTER_SOCK_NAME: &str = operator::SOCK_DIR;
 /// file would.
 pub(crate) fn adapter_sock_from_file() -> Option<String> {
     let home = env::var_os("HOME")?;
-    let path = Path::new(&home).join(ADAPTER_SOCK_FILE);
+    let path = adapter_sock_file(Path::new(&home));
     // Open once: the handle says what the file is, and neither a link
     // nor a pipe swapped in before this open can mislead or delay it.
     let file = match File::options()
@@ -2958,7 +2964,8 @@ fn level_rank(level: &str) -> u8 {
 /// check's question with a secret the check has no need of. Beside these
 /// answers the check says the adapter host's unit of the instance when it
 /// is missing, and a check that passed then ends 78: the step of root is
-/// owed, as it is for `tehas setup` (#5605).
+/// owed, as it is for `tehas setup` (#5605). So does a check that finds a
+/// protection of a plugin unit not in force on its running process.
 fn check(app: &App, lookup: &Path, repo: &str) -> u8 {
     let table = tehas_adapter_api::stamp::permissions(tehas_ports::Scope::Session, read_only::on());
     check_of(app, lookup, repo, table)
@@ -2967,20 +2974,140 @@ fn check(app: &App, lookup: &Path, repo: &str) -> u8 {
 /// [`check`], the installation compared against `table`.
 fn check_of(app: &App, lookup: &Path, repo: &str, table: &[(&'static str, &'static str)]) -> u8 {
     let status = installation_check(app, lookup, repo, table);
-    match owed_adapter_unit() {
-        Some(lines) => {
-            for line in lines {
-                say(&line);
-            }
-            if status == 0 {
-                78
-            } else {
-                status
-            }
+    let mut owed = false;
+    if let Some(lines) = owed_adapter_unit() {
+        lines.iter().for_each(|line| say(line));
+        owed = true;
+    }
+    if say_the_fences() {
+        // setup reads this line: said only where the answers passed, so a
+        // settings fault beside it stays one.
+        if status == 0 {
+            say(FENCES_OWED_WORDS);
         }
-        None => status,
+        owed = true;
+    }
+    if owed && status == 0 {
+        78
+    } else {
+        status
     }
 }
+
+/// Says what the running processes of the instance's plugin units have of
+/// their protections, and whether one waits for a cure: see
+/// [`fence_lines`].
+fn say_the_fences() -> bool {
+    say_the_fences_of(Path::new("systemctl"), Path::new(fences::PROC))
+}
+
+/// [`say_the_fences`] with the reader of systemd and the kernel's tree given.
+fn say_the_fences_of(systemd: &Path, proc: &Path) -> bool {
+    let Some(instance) = env::var_os("TEHAS_INSTANCE_DIR").filter(|v| !v.is_empty()) else {
+        return false;
+    };
+    let etc = unit::bootstrap_etc();
+    let looks = fences::looks(
+        &unit::records_dir(&etc),
+        Path::new(&instance),
+        systemd,
+        proc,
+    );
+    let (lines, owed) = fence_lines(&looks, features::on("plugins"), fences::in_container());
+    lines.iter().for_each(|line| say(line));
+    fewer_lines(&etc, Path::new(&instance))
+        .iter()
+        .for_each(|line| say(line));
+    owed
+}
+
+/// A line for each unit that a container's refusal left with fewer of its
+/// protections, with the file that says so. It changes no status: the
+/// service runs with what the container gives.
+fn fewer_lines(etc: &Path, instance: &Path) -> Vec<String> {
+    unit::fewer_lines(&etc.join("systemd/system"), &unit::records_dir(etc), instance)
+        .iter()
+        .map(|(unit, drop_in)| {
+            format!(
+                "{unit}: this container refused the mounts of part of its protections, so {} has fewer of the unit's lines: {}, and root's step tries them all again; this changes no status",
+                drop_in.display(),
+                fences::NESTING
+            )
+        })
+        .collect()
+}
+
+/// The lines for what was seen, and whether one waits for a cure. A unit
+/// that waits for root's step has it under the lines, once; one that the
+/// host does not give what its unit names has the ways out, which on a
+/// `container` is to allow nesting. What was not
+/// seen is a line, which is no fault and no proof either, and so is what
+/// the mounts do not show.
+fn fence_lines(looks: &[Look], plugins: bool, container: bool) -> (Vec<String>, bool) {
+    let mut lines = Vec::new();
+    let mut said = Vec::new();
+    for Look { unit, seen, mounts } in looks {
+        match seen {
+            Seen::Held => {}
+            Seen::Missing { names, named } => {
+                let names = names.join(" and ");
+                lines.push(match named {
+                    false => format!("{unit}: its running process is without {names}, which the unit names"),
+                    true => format!(
+                        "{unit}: its running process is without {names}, though systemd has it for the unit: the process is older than that, or the host does not give it. One restart of {unit} tells which; where it stays so, {}",
+                        fences::ways_out(plugins, container)
+                    ),
+                });
+            }
+            Seen::Stopped { .. } if !plugins => said.push(format!(
+                "{unit}: it ended at its start, as its protections are not in force; plugins are off, so nothing waits for it"
+            )),
+            Seen::Stopped { named: false } => lines.push(format!(
+                "{unit}: it ended at its start, as its protections are not in force, so no plugin runs"
+            )),
+            Seen::Stopped { named: true } => lines.push(format!(
+                "{unit}: it ended at its start, as this host does not give it the protections its unit names, so no plugin runs: {}. journalctl -u {unit} has its own line",
+                fences::ways_out(plugins, container)
+            )),
+            Seen::Refused => lines.push(format!(
+                "{unit}: it is down with status 226, as this host refused the mounts its unit names, and a factory does no work without it. {}",
+                match container {
+                    true => format!("Root's step starts it with the lines a container takes; journalctl -u {unit} says what was refused"),
+                    false => format!("This is no container, so root's step has no other lines for it: journalctl -u {unit} names the path that was refused. Put that right as root, then restart {unit}"),
+                }
+            )),
+            Seen::NotRunning => said.push(format!(
+                "{unit}: its protections were not seen, as it has no process"
+            )),
+            Seen::NoAnswer => said.push(format!(
+                "{unit}: its protections were not seen: systemd or the process gave no answer; run this again"
+            )),
+        }
+        match (seen, mounts) {
+            (Seen::Held | Seen::Missing { .. }, None) => said.push(format!(
+                "{unit}: its mounts did not read, so ProtectProc, ProtectKernelTunables and ProtectControlGroups were not seen; this changes no status"
+            )),
+            (_, Some(names)) if !names.is_empty() => said.push(format!(
+                "{unit}: the mounts of its process do not show {}, which the unit names; this changes no status",
+                names.join(" and ")
+            )),
+            _ => {}
+        }
+    }
+    let cures: Vec<Cure> = looks
+        .iter()
+        .filter_map(|l| l.seen.cure(plugins, container))
+        .collect();
+    if cures.contains(&Cure::RootsStep) {
+        lines.push(format!("Root's step:\n{}", plugins_step()));
+    }
+    lines.extend(said);
+    (lines, !cures.is_empty())
+}
+
+/// The line the check says last where the token's answers all passed and a
+/// protection of a plugin unit is why it ends 78: setup goes on past it.
+pub(crate) const FENCES_OWED_WORDS: &str = "The answers on the app above passed; what is said of the plugin units is why this ends with 78";
 
 /// The words that close the line the check says when the instance owes
 /// the adapter host's unit: setup's step of the check reads its 78 as the
@@ -2996,14 +3123,10 @@ pub(crate) const UNIT_OWED_WORDS: &str = "the unit, the callers' drop ins and th
 /// `BOOTSTRAP_ETC`, as install.sh decides it. The command of root's step
 /// is the one src/update/root.rs words for every line of this kind.
 fn owed_adapter_unit() -> Option<Vec<String>> {
-    use tehas_core::plugin::unit;
     let home = env::var_os("HOME").filter(|v| !v.is_empty())?;
     let instance = env::var_os("TEHAS_INSTANCE_DIR").filter(|v| !v.is_empty())?;
     let home = PathBuf::from(home);
-    let tehas_home = match env::var_os("TEHAS_HOME") {
-        Some(v) if !v.is_empty() => PathBuf::from(v),
-        _ => home.join("tehas"),
-    };
+    let tehas_home = tehas_home();
     let etc = unit::bootstrap_etc();
     let owed = unit::adapter_unit_owed(
         &unit::Bootstrap {
@@ -3022,24 +3145,36 @@ fn owed_adapter_unit() -> Option<Vec<String>> {
             records.display()
         ),
     };
+    Some(vec![
+        format!("{missing}: {UNIT_OWED_WORDS}"),
+        format!("Root's step:\n{}", plugins_step()),
+    ])
+}
+
+/// `TEHAS_HOME`, or `~/tehas` where it is unset or empty.
+fn tehas_home() -> PathBuf {
+    match env::var_os("TEHAS_HOME") {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => PathBuf::from(env::var_os("HOME").unwrap_or_default()).join("tehas"),
+    }
+}
+
+/// The command of root's step, the plugins part, for this account.
+fn plugins_step() -> String {
     // The tree the step is worded for is the one the update takes: the
     // release in TEHAS_HOME's `current`, or the platform checkout of a host
     // that updates from git. TEHAS_HOME itself holds no git, VERSION or
     // COMMIT to name the version by.
     let host = crate::update::Host {
-        home: tehas_home.clone(),
+        home: tehas_home(),
         image: String::new(),
         from: env::var("TEHAS_UPDATE_FROM").unwrap_or_default(),
     };
-    let step = crate::update::root::plugins(
+    crate::update::root::plugins(
         &crate::update::release::running_tree(&host),
         &crate::account::name(),
         &|name| env::var(name).unwrap_or_default(),
-    );
-    Some(vec![
-        format!("{missing}: {UNIT_OWED_WORDS}"),
-        format!("Root's step:\n{step}"),
-    ])
+    )
 }
 
 /// The answers of GitHub to `--check`, beside the unit line of `check`.
@@ -3770,6 +3905,11 @@ pub fn main(given: &[String]) -> u8 {
         } else {
             ""
         };
+        if ask.check {
+            // The units stand with an upstream too, and this asks the App
+            // nothing.
+            say_the_fences();
+        }
         if !what.is_empty() {
             return no_route(what);
         }
@@ -8225,6 +8365,198 @@ mod tests {
             run(&home.join("tehas")),
             (0, None),
             "a checkout without the program says nothing new"
+        );
+    }
+
+    /// The check reads the running processes of the plugin units: one that
+    /// lacks a protection is a line with root's step under it, and owed; one
+    /// that has no process or gave no answer is said, and owes nothing.
+    #[test]
+    fn the_check_names_a_protection_the_running_process_is_without() {
+        let d = dir("check-fences");
+        let instance = d.join("inst");
+        let etc = d.join("etc");
+        let records = unit::records_dir(&etc);
+        fs::create_dir_all(&records).unwrap();
+        fs::write(
+            records.join("0a1b2c3d"),
+            format!("{}\n", instance.display()),
+        )
+        .unwrap();
+        // The adapter host is process 40 and the operator process 41.
+        let systemd = d.join(tehas_core::testing::SYSTEMCTL_BIN);
+        let running = |ad: &str, op: &str| {
+            tehas_core::testing::write_exe(
+                &systemd,
+                format!("#!/bin/sh\nfor n in {ad}; do case $2 in tehas-ad-*) echo $n ;; esac; done\nfor n in {op}; do case $2 in tehas-op-*) echo $n ;; esac; done\n"),
+            )
+            .unwrap();
+        };
+        let proc = d.join("proc");
+        let first = proc.join("1/net/dev");
+        fs::create_dir_all(first.parent().unwrap()).unwrap();
+        fs::write(&first, "").unwrap();
+        let mounts = "1 0 0:1 / /proc rw - proc proc rw,hidepid=invisible\n\
+                      2 1 0:1 / /proc/sys ro - proc proc rw\n\
+                      3 0 0:2 / /sys/fs/cgroup ro - cgroup2 cgroup2 rw\n";
+        let process = |pid: u32, name: &str, privileges: u8, own: bool, mounts: &str| {
+            let at = proc.join(pid.to_string());
+            let _ = fs::remove_dir_all(&at);
+            fs::create_dir_all(at.join("net")).unwrap();
+            fs::write(
+                at.join("status"),
+                format!("Name:\t{name}\nNoNewPrivs:\t{privileges}\n"),
+            )
+            .unwrap();
+            fs::write(at.join("mountinfo"), mounts).unwrap();
+            match own {
+                true => fs::write(at.join("net/dev"), "").unwrap(),
+                false => fs::hard_link(&first, at.join("net/dev")).unwrap(),
+            }
+        };
+        let run = || {
+            with_vars(
+                &[
+                    ("TEHAS_INSTANCE_DIR", Some(&instance)),
+                    ("BOOTSTRAP_ETC", Some(&etc)),
+                    ("TEHAS_PLUGIN", Some(Path::new("on"))),
+                ],
+                || {
+                    let owed = say_the_fences_of(&systemd, &proc);
+                    let looks = fences::looks(&records, &instance, &systemd, &proc);
+                    let (lines, same) = fence_lines(&looks, true, true);
+                    assert_eq!(owed, same);
+                    (lines, owed)
+                },
+            )
+        };
+        let op = "tehas-op-0a1b2c3d.service";
+        running("MainPID=40", "MainPID=41");
+        process(40, "tehas-adapter", 1, false, mounts);
+        process(41, "tehas-operator", 0, false, mounts);
+        let (lines, owed) = run();
+        assert!(owed, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            format!("{op}: its running process is without NoNewPrivileges and PrivateNetwork, which the unit names")
+        );
+        assert!(
+            lines[1].starts_with("Root's step:\n") && lines[1].contains("plugins"),
+            "{lines:?}"
+        );
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        process(41, "tehas-operator", 1, true, mounts);
+        assert_eq!(run(), (vec![], false), "mended");
+        // The mounts are said and decide nothing.
+        for (text, said) in [
+            (
+                mounts.replace(",hidepid=invisible", ""),
+                "do not show ProtectProc,",
+            ),
+            (String::new(), "did not read"),
+        ] {
+            process(41, "tehas-operator", 1, true, &text);
+            let (lines, owed) = run();
+            assert!(
+                !owed && lines.len() == 1 && lines[0].contains(said),
+                "{lines:?}"
+            );
+        }
+        running("MainPID=40", "MainPID=0");
+        assert_eq!(
+            run(),
+            (
+                vec![format!(
+                    "{op}: its protections were not seen, as it has no process"
+                )],
+                false
+            )
+        );
+        running("MainPID=40", "MainPID=42");
+        let (lines, owed) = run();
+        assert!(!owed && lines[0].contains("gave no answer"), "{lines:?}");
+    }
+
+    /// A drop in that a container's refusal left with fewer lines is named,
+    /// by the words bootstrap.sh writes into it; a whole one is not.
+    #[test]
+    fn the_check_names_the_drop_in_that_has_fewer_lines() {
+        let d = dir("check-fewer");
+        let instance = d.join("inst");
+        let records = unit::records_dir(d.path());
+        fs::create_dir_all(&records).unwrap();
+        fs::write(
+            records.join("0a1b2c3d"),
+            format!("{}\n", instance.display()),
+        )
+        .unwrap();
+        let mark = include_str!("../../../bootstrap.sh")
+            .lines()
+            .find_map(|l| l.strip_prefix("plugin_less=\"")?.strip_suffix('"'))
+            .expect("bootstrap.sh has the words");
+        let drop_in = |role: &str, second: &str| {
+            let at = d.join(format!("systemd/system/tehas-{role}-0a1b2c3d.service.d"));
+            fs::create_dir_all(&at).unwrap();
+            let text = format!("# Written by bootstrap.sh\n{second}\nNoNewPrivileges=yes\n");
+            fs::write(at.join("zzzz-tehas.conf"), text).unwrap();
+        };
+        drop_in("ad", "[Service]");
+        drop_in("af", mark);
+        let lines = fewer_lines(d.path(), &instance);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("tehas-af-0a1b2c3d.service: this container refused")
+                && lines[0].contains("tehas-af-0a1b2c3d.service.d/zzzz-tehas.conf"),
+            "{lines:?}"
+        );
+    }
+
+    /// Where systemd has the protections and the host did not give them, the
+    /// check names the ways out and asks for no step of root's, which would
+    /// change nothing. It ends 78 all the same, and setup's line comes last.
+    #[test]
+    fn a_host_that_gives_no_network_is_named_with_the_ways_out_and_no_step_of_roots() {
+        let look = |seen| Look {
+            unit: "tehas-op-0a1b2c3d.service".to_string(),
+            seen,
+            mounts: None,
+        };
+        let names = vec!["PrivateNetwork"];
+        for seen in [
+            Seen::Missing { names, named: true },
+            Seen::Stopped { named: true },
+        ] {
+            for container in [true, false] {
+                let (lines, owed) = fence_lines(&[look(seen.clone())], true, container);
+                assert!(
+                    owed && lines[0].contains(&fences::ways_out(true, container)),
+                    "{lines:?}"
+                );
+                assert!(!lines.concat().contains("Root's step"), "{lines:?}");
+            }
+        }
+        let (lines, owed) = fence_lines(&[look(Seen::Stopped { named: true })], false, true);
+        assert!(!owed && lines[0].contains("plugins are off"), "{lines:?}");
+        // Nobody is told to switch off what is off.
+        let names = vec!["PrivateNetwork"];
+        let seen = Seen::Missing { names, named: true };
+        let (lines, _) = fence_lines(&[look(seen)], false, true);
+        assert!(lines[0].contains(fences::NESTING), "{lines:?}");
+        assert!(!lines.concat().contains("TEHAS_PLUGIN"), "{lines:?}");
+        let (lines, owed) = fence_lines(&[look(Seen::Stopped { named: false })], true, true);
+        assert!(owed && lines[1].starts_with("Root's step:"), "{lines:?}");
+        // The adapter host is waited for with plugins off too.
+        let (lines, owed) = fence_lines(&[look(Seen::Refused)], false, true);
+        assert!(
+            owed && lines[0].contains("down with status 226"),
+            "{lines:?}"
+        );
+        assert!(lines[1].starts_with("Root's step:"), "{lines:?}");
+        let (lines, owed) = fence_lines(&[look(Seen::Refused)], false, false);
+        assert!(owed && lines.len() == 1, "{lines:?}");
+        assert!(
+            lines[0].contains("names the path that was refused"),
+            "{lines:?}"
         );
     }
 

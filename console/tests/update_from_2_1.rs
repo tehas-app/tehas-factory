@@ -263,6 +263,112 @@ fn the_update_from_2_1_records_the_ids_on_a_home_with_no_adapter_at_all() {
     went_through(&h, &r);
 }
 
+/// What 2.1 leaves of its app under names that 2.2 changed: the settings, the
+/// key, the two files of the sign-in and the failures health counts. The names
+/// are those of the tag v2.1.7, written out here and not taken from the table
+/// that reads them (console/core/src/carry.rs).
+#[test]
+fn a_host_that_goes_from_2_1_to_this_release_keeps_its_app_and_its_key() {
+    for named in [false, true] {
+        let (mut h, _site) = from_2_1(
+            if named {
+                "from-2-1-key"
+            } else {
+                "from-2-1-app"
+            },
+            &[],
+        );
+        let conf = h.join("home/.config/tehas");
+        fs::create_dir_all(&conf).unwrap();
+        fs::set_permissions(&conf, fs::Permissions::from_mode(0o700)).unwrap();
+        // 2.1 took the key from the file of the setting, where one is named.
+        let key = if named {
+            h.join("elsewhere.pem")
+        } else {
+            conf.join("github-app.pem")
+        };
+        let files = [
+            key.clone(),
+            conf.join("github-app.client-id"),
+            conf.join("github-app.client-secret"),
+        ];
+        for file in &files {
+            fs::write(file, "of 2.1\n").unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let failed = Home::new(&h.home).state_dir().join("github-failures");
+        fs::write(&failed, format!("{}\tfail\n", now())).unwrap();
+        let line = format!("TEHAS_GITHUB_APP_KEY={}", key.display());
+        let mut set = lines(&old().join("instance.env"));
+        assert!(set.contains(&"TEHAS_GITHUB_APP_ID=1".to_string()));
+        set.push("TEHAS_GITHUB_RENEW_EVERY=240".to_string());
+        set.extend(named.then_some(line));
+        let set: Vec<&str> = set.iter().map(String::as_str).collect();
+        instance(&mut h, &set);
+
+        let r = install(&h);
+        went_through(&h, &r);
+
+        // The programs that stand on the host now. The check signs with the
+        // app's key each time, whatever token is kept.
+        h.stub("openssl", "cat >/dev/null; printf signature");
+        h.stub(
+            "curl",
+            r#"cat >/dev/null
+case "$*" in
+*/installation) printf '{"id":174742089,"account":{"login":"acme"},"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}' ;;
+*/app) printf '{"slug":"tehas-bot"}' ;;
+*) exit 22 ;;
+esac"#,
+        );
+        let r = h.sh(&format!(
+            "unset GH_TOKEN TEHAS_CONSOLE TEHAS_SETTINGS_CMD {}; '{}/bin/tehas' adapter check",
+            features::ADAPTER_SOCK_VAR,
+            h.home.display()
+        ));
+        has(&r.out, "app 1, installation ");
+        has(&r.out, "acting as tehas-bot[bot]");
+        has(&r.out, "installed here on acme/widget");
+        has(
+            &h.calls("openssl"),
+            &format!("dgst -sha256 -sign {}", key.display()),
+        );
+        let said = |kind: &str, old: &str, new: &str| {
+            has(&r.out, &format!("tehas: {kind} `{old}` is deprecated since 2.2: use `{new}`. The old name is still read; a later release ends that and says so one release ahead."));
+        };
+        said("setting", "TEHAS_GITHUB_APP_ID", "TEHAS_ADAPTER_APP_ID");
+        if named {
+            said("setting", "TEHAS_GITHUB_APP_KEY", "TEHAS_ADAPTER_APP_KEY");
+        } else {
+            said("file", "github-app.pem", "adapter-app.pem");
+        }
+        let r = h.sh(&format!(
+            "unset TEHAS_CONSOLE TEHAS_SETTINGS_CMD; . '{}/lib/config.sh' && tehas_load && echo \"every=$TEHAS_ADAPTER_RENEW_EVERY\"",
+            h.home.display()
+        ));
+        has(&r.out, "every=240");
+        for (new, old) in [
+            (tehas_core::plugin::CLIENT_ID_FILE, &files[1]),
+            (tehas_core::plugin::CLIENT_SECRET_FILE, &files[2]),
+        ] {
+            assert_eq!(
+                tehas_core::carry::readable(&conf.join(new)).as_ref(),
+                Some(old)
+            );
+        }
+        assert_eq!(
+            tehas_core::adapter_fails::recent(&h.home, now()).count,
+            1,
+            "the failures 2.1 noted"
+        );
+        // The update renames nothing of the person's.
+        for file in &files {
+            assert_eq!(fs::read_to_string(file).unwrap(), "of 2.1\n");
+        }
+        assert!(!conf.join("adapter-app.pem").exists());
+    }
+}
+
 /// A database as 2.1 left it, with the project on record, made by the store of
 /// this build at `program`.
 fn database_of_2_1(h: &Host, program: &Path) {
@@ -276,12 +382,15 @@ fn database_of_2_1(h: &Host, program: &Path) {
         let r = asks(h, program, args);
         assert_eq!(r.rc, 0, "{}", r.out);
     }
-    // What schemas 36 and 37 added goes again.
+    // What schemas 36 to 38 added goes again.
     rusqlite::Connection::open(&db)
         .unwrap()
         .execute_batch(
             "ALTER TABLE poll_cost DROP COLUMN adapter;
              ALTER TABLE planning DROP COLUMN waits;
+             ALTER TABLE planning DROP COLUMN event_id;
+             ALTER TABLE planning DROP COLUMN epic_issue;
+             ALTER TABLE planning_answers DROP COLUMN at;
              UPDATE meta SET value = '35' WHERE key = 'schema';
              PRAGMA user_version = 35;",
         )

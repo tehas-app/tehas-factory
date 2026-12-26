@@ -2724,6 +2724,19 @@ pub fn approved_event() -> tehas_ports::TicketEvent {
     e
 }
 
+/// The factory taking that label off as it started the cycle, for the ticket
+/// spec of the issue after [`approved_event`].
+pub fn taken_event() -> tehas_ports::TicketEvent {
+    let mut e = approved_event();
+    let bot = tehas_ports::Login::new("tehas-bot");
+    let (realm, kind) = (tehas_ports::Realm::CodeHost, tehas_ports::AccountKind::Ours);
+    e.what = tehas_ports::Happened::Unmarked(tehas_ports::Mark::Act(tehas_ports::Act::Approve));
+    e.by = Some(tehas_ports::Account::new(realm, bot, kind));
+    e.at = Some(tehas_ports::At::new(epoch("2026-09-01T00:00:01Z")));
+    e.event_id = Some(tehas_ports::EventId::new("LE_2"));
+    e
+}
+
 /// What the denied programs were asked, one run a line.
 pub fn denied(w: &World) -> String {
     std::fs::read_to_string(w.t().join("denied")).unwrap_or_default()

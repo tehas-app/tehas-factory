@@ -2145,14 +2145,35 @@ to the tag; a script that then sets a persistent cookie usually needs the
 visitor's consent. The example instance uses this for its public pages. The
 same `docker compose ... up -d` applies after a change.
 
+### Who can see the dashboard
+
+The dashboard has no sign-in. Whoever reaches its address sees all of it, for a
+private repository too. This is open:
+
+- the repository's name, and the numbers, titles and links of its issues, its
+  epics and the pull requests with a preview;
+- each running cycle and the last ones: the issue, the step, and the login of who
+  started it;
+- why nothing starts: the reason given with a pause, a limit or an order;
+- the previews: their branch or pull request, commit and state;
+- on a read-only instance, each start it held back: the whole proposed change,
+  with its title, its branch and its full text;
+- the host's health: its versions, free disk space, failed units and messages.
+
+By default the docs server listens on `127.0.0.1`, or on the private address in
+`TEHAS_HOST_ADDR`, and nowhere else. A person who puts a proxy before it and
+makes that public opens all of the above to everybody. To keep it private, give
+the proxy a sign-in before every path and not the page alone: `/live/`,
+`/health` and the manual's Markdown copies are read on their own.
+
 ### The live console on the site
 
 The live console of a running cycle shows what its agents did, the commands
 they ran and the start of each result. It is masked, but it is still the
 factory's logs, and the docs server has no sign-in. So by default the server
-does not serve it: `/live/console-<n>.txt` and `/live/console-<n>.txt.now`
-answer 404, and the console panel of the dashboard stays empty; the
-dashboard still marks the cycle live or ended. Everything else under `/live/` is served as before.
+does not serve it: `/live/console-<n>.txt` answers 404, and the console panel
+of the dashboard stays empty; the dashboard still marks the cycle live or
+ended. The setting changes nothing else under `/live/`.
 `TEHAS_SITE_CONSOLE=on` in `instance.env` serves the console to anyone who can
 reach the site, for an instance whose site is also its demo. A full key of
 [the MCP server](/mcp-server) reads the console either way, with
@@ -2219,6 +2240,9 @@ named and how big they may grow is on [The front end](/frontend).
 - `~/.config/tehas/adapter-app.pem`: the key of
   [the adapter's app](/adapter-app), mode 600. Never given to a container: it is given
   a token narrowed to the product repository, from `~/tehas/state/adapter-cycle` or `~/tehas/state/adapter-session`, read-only.
+  A `tehas setup` that is killed while it installs a key can leave a file
+  `.tehas-key.<letters and digits>` beside it, mode 600: a copy of the key.
+  Nothing reads it. Delete it when no `tehas setup` is running.
 - `~/.config/tehas/env`: no adapter token. `GH_TOKEN` and `GH_CYCLE_TOKEN`
   in it stop every command with 78, since the factory acts as the adapter's app.
   It holds the model
@@ -2226,8 +2250,12 @@ named and how big they may grow is on [The front end](/frontend).
   [A backup model endpoint](#a-backup-model-endpoint)), mode 600.
 - `~/.config/tehas/deploy_key`: the read-only deploy key the platform checkout
   is pulled with.
+- `~/.config/tehas/adapter-app.client-secret`: the client secret of the adapter's
+  app, for [the plugins' sign-in](/adapter-app#the-client-for-the-plugins-sign-in),
+  mode 600.
 
-Both are outside the repository and the tehas tree.
+All are outside the repository and the tehas tree. The mask hides their values
+in the logs, within [its limits](#what-the-mask-reads).
 
 | Question                               | Answer                                                                                                                                  |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2264,6 +2292,53 @@ Two recommendations follow from that table:
 given: the mounts, the variables and every other option of both `docker run`
 calls, the security options of [What a container may not
 do](#what-a-container-may-not-do) among them.
+
+### What the mask reads
+
+The mask hides these values of `~/.config/tehas` in a text that holds them
+character for character, or as JSON writes them in a string, with a name or
+without one. The console goes through it on the host. A cycle's other logs, its
+transcript, result and preflight among them, are kept as they were printed, and
+are masked when the console, `tehas export` or the MCP server shows them:
+
+| File | What is hidden |
+| --- | --- |
+| `adapter-app.client-secret`, and `github-app.client-secret` of 2.1 | The whole value |
+| `env`, `private.env`, `instance.env` | The values whose names hold TOKEN, SECRET, PASSWORD, PASSWD, KEY or CREDENTIAL. The other settings stay readable |
+| `models.json` | The keys written out in it |
+| `adapter-app.pem`, `github-app.pem`, `deploy_key` | A private key by its shape, from its header to its footer |
+
+What it does not catch:
+
+- A value in another form: in base64, with a URL's percent signs, in JSON that
+  escapes more than it must (`\/`, `\u00e9`), or split over two entries of a
+  log.
+- A value of fewer than 8 characters, as it would hide ordinary words. `tehas
+  setup` says so when it is given one.
+- A client secret, or a key in `models.json`, that has white space in it or more
+  than 512 characters.
+- In `env`, `private.env` and `instance.env`, a value the shell would expand
+  (`$NAME` or a backtick outside single quotes) and one over 8 KiB. The three
+  files give 64 values at most, each word of a list and each line of a
+  value of several lines counted. Of more, the longest are kept. A program that
+  leaves some out for their size or their number says how many on standard
+  error, never which.
+- A file that is a link, over 1 MiB, not readable or not UTF-8 is not read, and
+  the mask works on without it.
+- An instance directory elsewhere, one `instance-dir` or `TEHAS_INSTANCE_DIR`
+  names, is not read. Its `models.json` is, as the install copies it to
+  `~/.pi/agent/models.json`.
+- In an input over 4 MiB, a value of several lines that has a `*` in it, or that
+  stands beside a value of some 3.5 KB, makes `console --mask` hide the rest of
+  the input: too much, not too little.
+- A program reads the files once, at its start. The MCP server knows a changed
+  secret after `systemctl --user try-restart tehas-mcp.service`, a running
+  cycle or session only once it has ended and another starts.
+- The mask does not remember a secret that was replaced. Delete the old one at
+  the code host, or where the model is served: it is valid until then, and logs
+  may hold it.
+
+It is a net for accidents, not a wall.
 
 ### A session by hand
 

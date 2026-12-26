@@ -7,7 +7,7 @@ use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op};
 use tehas_ports::{AccountKind, Standing};
 
 /// `text` on issue `n` by `by`, `ago` seconds back.
-fn said_by(world: &Fake, n: u64, by: tehas_ports::Account, ago: i64, texts: &[&str]) {
+pub(super) fn said_by(world: &Fake, n: u64, by: tehas_ports::Account, ago: i64, texts: &[&str]) {
     let now = tehas_core::time::now();
     let clock = world.clock();
     clock.set(At::new(now - ago));
@@ -23,7 +23,7 @@ fn held_by_alice(world: &Fake, ago: i64) {
 }
 
 /// Tells the poll that a program manages the host.
-fn manage(w: &World) {
+pub(super) fn manage(w: &World) {
     w.env_always("TEHAS_MANAGER_NAME", "industry");
 }
 
@@ -139,7 +139,8 @@ fn wide(blocked: bool) -> Fake {
         parts.into_iter().fold(t, |t, p| t.part(p))
     });
     clock.set(At::new(now));
-    world
+    // An earlier poll took it off: an epic is never started.
+    super::epic::on_epic(world, &[(FACTORY, 590, false)])
 }
 
 /// Parts that wait for another one spend none of the poll's reads.
@@ -340,6 +341,31 @@ fn an_approval_of_the_host_starts_nothing_while_a_comment_holds_the_issue() {
         world.ticket(7, |t| t.mark(ready).seeded(anew));
         let out = w.poll().out;
         assert_eq!(w.started(), "7 ", "{ago}: {out}");
+    }
+}
+
+/// An approval of the host's counts as waiting until a poll read that a
+/// comment holds its issue: a poll with no room reads none. The count is made
+/// before the starts of its poll.
+#[test]
+fn a_held_approval_of_the_host_counts_as_waiting_until_it_was_asked() {
+    for (room, held, count) in [(true, true, 0), (false, true, 1), (true, false, 1)] {
+        let world = site_with(&[], From::Epic, &[600], &[])
+            .ticket(8, |t| t.title("Eight").mark(Mark::Act(Act::Approve)));
+        if held {
+            held_by_alice(&world, 500);
+        }
+        let (w, _served) = host(&world, From::Epic);
+        manage(&w);
+        let now = tehas_core::time::now();
+        w.t_approve(7, "host", "host", now - 350, &["--body-form", "raw"]);
+        if !room {
+            w.hold(9);
+        }
+        let out = w.poll().out;
+        assert_eq!(w.started() == "7 ", room && !held, "{out}");
+        assert_eq!(waiting(&w, true), count, "{room} {held}: {out}");
+        w.release();
     }
 }
 

@@ -97,17 +97,25 @@ A repository with no CI says so in its `AGENTS.md`. In its ci step the cycle's
 agent reads the checks of its pull request, and the pi-rukas 1.0 the factory
 follows has no rule for a pull request with no checks: it may take the empty
 list for a failure, and after two such rounds the cycle parks with `CI failed
-2 times in a row` though nothing failed. Put this sentence in `AGENTS.md`,
+2 times in a row` though no check failed. Put this sentence in `AGENTS.md`,
 which the agent reads in that step:
 
 ```
 This repository has no CI: a pull request with no checks has passed its checks.
 ```
 
-It is a hint to the agent, not a rule pi-rukas keeps. A cycle that parked this
-way leaves its pull request as it is: merge it, or reply to the park comment
-with one of the retries it offers to start the issue again ([when a cycle
-stops](/operating#5-when-a-cycle-stops)).
+It is a hint to the agent, not a rule pi-rukas keeps. When a cycle parks at
+that limit, tehas reads the checks at the last commit of its pull request once.
+The park comment then says that there are none there and so none failed there,
+and gives the sentence; that every check there has passed by now; or that tehas
+could not look, with the sentence too. Checks of an earlier commit are not
+looked at. In a repository with no CI the cause that pi-rukas names in the same
+comment, and its advice to fix the change, do not hold. An industry of 2.2
+refuses that read. Where a check failed or did not finish, the comment says
+nothing more. A
+cycle that parked this way leaves its pull request as it is: merge it, or reply
+to the park comment with one of the retries it offers to start the issue again
+([when a cycle stops](/operating#5-when-a-cycle-stops)).
 
 Work lands on the repository's default branch: pi-rukas branches from it and
 the pull request targets it. tehas reads the default branch from the checkout.
@@ -470,7 +478,7 @@ turn one on.
 | `PI_ENSEMBLE_SUBAGENT_MODEL`, `_PROVIDER` | The model the session and every agent role use unless one has its own. Must be listed in `models.json` |
 | `PI_ENSEMBLE_MODEL_<ROLE>`, `PI_ENSEMBLE_PROVIDER_<ROLE>` | Optional. A model for one role, such as the lens reviewers, so cycles do not all wait on one model. See [A model per role](/host#a-model-per-role) |
 | `PI_ENSEMBLE_HOST_ALIASES`             | Optional. `name:address` pairs the sandbox needs, such as a model host whose name only resolves privately |
-| `TEHAS_HOST_ADDR`                      | Optional. The host's private address, to reach the dashboard from other devices. Without it: `127.0.0.1` |
+| `TEHAS_HOST_ADDR`                      | Optional. The host's private address, to reach the dashboard from other devices: it has no sign-in, so read [who can see it](/host#who-can-see-the-dashboard) first. Without it: `127.0.0.1` |
 
 `models.json` next to it names the provider's `baseUrl` and the models it
 serves. List the model you use first: an agent that loses its model setting
