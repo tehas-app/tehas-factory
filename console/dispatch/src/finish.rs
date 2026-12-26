@@ -19,10 +19,11 @@
 use crate::decide::{base_approver, base_stands, record_base, Halt};
 use crate::read::comments::UNNAMED;
 use crate::settings::account;
-use crate::snapshot::{Approval, Base, Doubt};
+use crate::snapshot::{Account, Approval, Base, Doubt};
 use crate::text::body_sum;
 use crate::Settings;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use tehas_core::call::Ran;
 use tehas_core::credit::{Credit, Credits, GrantLabel, Why};
 use tehas_core::events::{
@@ -177,6 +178,9 @@ pub struct Ask {
     pub comments: Value,
     /// The edit record of the snapshot: title, body, lastEditedAt, editor.
     pub edit: Value,
+    /// The accounts of its events and edits that do not count as the login
+    /// they give, by the name the rules read.
+    pub doubted: BTreeMap<String, Account>,
     /// approval-current shaped as the rules read it; Err when the store
     /// could not answer.
     pub approval: Result<Option<Value>, ()>,
@@ -316,6 +320,27 @@ fn uncounted(a: &Ask) -> Vec<String> {
         }
     }
     out
+}
+
+/// The log's line of a change since the approval the millwright's ask rests on
+/// by an account that does not count as the login it gives. The issue is told
+/// that its text was changed, and no more.
+fn uncounted_change(c: &Settings, a: &Ask) -> Option<String> {
+    let base = record_base(a.approval.as_ref().ok()?.as_ref()?, c.comment_approval)?;
+    let (since, approver) = (base["at"].as_str().unwrap_or(""), base_approver(&base));
+    let allowed = |w: &str| c.allowed(w);
+    let renamed = match &a.events {
+        Events::Read(ev) => first_unallowed_rename(ev, since, approver, &allowed),
+        _ => None,
+    };
+    let who = edit_holds(&a.edit, since, approver, &allowed).or(renamed)?;
+    let who = a.doubted.get(&who)?;
+    let login = who.claimed();
+    let (why, clear) = who.doubt?.says(login, who.app == Some(true));
+    Some(format!(
+        "WARN: #{}: an edit of {login} is there and does not count: {why}; {clear}; then ask for the finish again",
+        a.n
+    ))
 }
 
 /// What the millwright's ask rests on: a person's approval of the text as it
@@ -511,6 +536,9 @@ pub fn step(c: &Settings, credits: &Credits, asks: &[Ask], hands: &mut dyn Hands
         match judge(c, credits, a) {
             Verdict::Ignore(line) | Verdict::Wait(line) => hands.log(line),
             Verdict::Refuse { by, why } => {
+                if let Some(line) = uncounted_change(c, a) {
+                    hands.log(line);
+                }
                 if hands.unlabel(n) {
                     hands.log(format!(
                         "finish #{n}: refused, asked by {by}: {}",

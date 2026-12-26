@@ -57,6 +57,9 @@ pub struct Issue {
     /// The edit record: lastEditedAt, the editor's login, the body and the
     /// title. None when the call failed or the answer is no object.
     pub edit: Option<EditRecord>,
+    /// The accounts of its events and edits that do not count as the login
+    /// they give, by the name the rules read.
+    pub doubted: BTreeMap<String, Account>,
     /// `gh api repos/<repo>/issues/<n>`, or None when the call failed.
     pub work: Option<Work>,
     /// The pull requests that close it; None when the call failed or the
@@ -413,6 +416,21 @@ pub(crate) fn shape(row: &Value) -> Value {
     v
 }
 
+/// The account a page names in `$a`, an optional node: an empty one for none.
+macro_rules! account {
+    ($a:expr) => {{
+        let a: Option<&Value> = $a;
+        let text = |k: &str| a.and_then(|a| a.get(k)).and_then(Value::as_str);
+        Account {
+            login: text("login").unwrap_or("").to_string(),
+            id: a.and_then(|a| a.get("databaseId")).and_then(number),
+            app: a.and_then(|a| a.get("app")).and_then(Value::as_bool),
+            claims: text("claims").map(str::to_string),
+            doubt: text("doubt").and_then(Doubt::of),
+        }
+    }};
+}
+
 /// An issue's comment read (GraphQL's .data.repository.issue.comments.nodes).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Comments {
@@ -428,23 +446,7 @@ pub enum Comments {
 impl Comments {
     /// The comments of an answer, the GraphQL nodes or a bare list.
     pub fn parse(v: &Value) -> Comments {
-        let account = |a: Option<&Value>| Account {
-            login: a
-                .and_then(|a| a.get("login"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            id: a.and_then(|a| a.get("databaseId")).and_then(number),
-            app: a.and_then(|a| a.get("app")).and_then(Value::as_bool),
-            claims: a
-                .and_then(|a| a.get("claims"))
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            doubt: a
-                .and_then(|a| a.get("doubt"))
-                .and_then(Value::as_str)
-                .and_then(Doubt::of),
-        };
+        let account = |a: Option<&Value>| account!(a);
         let comment = |x: &Value| {
             let s = |k: &str| x.get(k).and_then(Value::as_str).map(str::to_string);
             let created = x.get("createdAt");
@@ -1896,6 +1898,20 @@ fn issue(v: &Value) -> Issue {
     };
     Issue {
         events: v.get("events").map(Events::parse).unwrap_or(Events::Failed),
+        doubted: {
+            let list = |at: &str| v.pointer(at).and_then(Value::as_array);
+            let events = list("/events").into_iter().flatten();
+            let edits = list("/edit/userContentEdits/nodes").into_iter().flatten();
+            events
+                .filter_map(|e| e.get("actor"))
+                .chain(edits.filter_map(|e| e.get("editor")))
+                .chain(v.pointer("/edit/editor"))
+                .chain(v.pointer("/edit/author"))
+                .map(|a| account!(Some(a)))
+                .filter(|a| a.doubt.is_some())
+                .map(|a| (a.login.clone(), a))
+                .collect()
+        },
         edit: v
             .get("edit")
             .filter(|e| !failed(e) && e.is_object())

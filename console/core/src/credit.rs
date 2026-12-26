@@ -53,7 +53,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use tehas_ports::{Comment, Got, Happened, Mark, MarkHeld, TicketEvent, Took, Whole};
+use tehas_ports::{AccountKind, Comment, Got, Happened, Mark, MarkHeld, TicketEvent, Took, Whole};
 
 use crate::accounts::{factorys, folded};
 use crate::label_pins::{Record, Unreadable, GRANTING};
@@ -106,6 +106,8 @@ pub struct Account {
     pub login: String,
     /// The site's id of the account, None where the site gave none.
     pub id: Option<String>,
+    /// The site says it is a person: no app, whatever its login.
+    pub person: bool,
 }
 
 /// One label event of an issue's history.
@@ -233,15 +235,15 @@ impl Approvers {
 }
 
 /// Whether `a` is `b`: their ids when both carry one, else their logins in
-/// any of an app's spellings (`accounts::factorys`). A login that folds as
-/// `b`'s under another id is another account.
+/// any of an app's spellings (`accounts::factorys`), which no person has. A
+/// login that folds as `b`'s under another id is another account.
 fn same_account(a: &Account, b: &Account) -> bool {
     fn id(a: &Account) -> Option<&str> {
         a.id.as_deref().filter(|id| !id.is_empty())
     }
     match (id(a), id(b)) {
         (Some(x), Some(y)) => x == y,
-        _ => factorys(&a.login, &b.login),
+        _ => !a.person && factorys(&a.login, &b.login),
     }
 }
 
@@ -292,11 +294,12 @@ struct CommentNote {
     at: i64,
 }
 
-/// A comment in credit's terms: the author as an [`Account`].
-fn comment_account(a: &tehas_ports::Account) -> Account {
+/// Who wrote a comment or made an event, in credit's terms.
+fn account_of(a: &tehas_ports::Account) -> Account {
     Account {
         login: a.login.as_str().to_string(),
         id: a.id.as_ref().map(|i| i.as_str().to_string()),
+        person: a.kind == AccountKind::Person,
     }
 }
 
@@ -333,7 +336,7 @@ fn approval_of(a: &Approves, number: u64, approvers: &Approvers) -> Approval {
     for c in whole.items() {
         if c.author
             .as_ref()
-            .is_some_and(|x| approvers.is_bot(&comment_account(x)))
+            .is_some_and(|x| approvers.is_bot(&account_of(x)))
         {
             if let Some(id) = crate::approval::used_mark_of(&c.body) {
                 used.insert(id);
@@ -353,9 +356,7 @@ fn approval_of(a: &Approves, number: u64, approvers: &Approvers) -> Approval {
         naming
             .iter()
             .copied()
-            .filter(|c| {
-                !may || may_approve(c.author.as_ref().map(comment_account).as_ref(), approvers)
-            })
+            .filter(|c| !may || may_approve(c.author.as_ref().map(account_of).as_ref(), approvers))
             .max_by_key(|c| (c.created.secs(), c.id.as_str().to_string()))
     };
     let Some(c) = newest(true).or_else(|| newest(false)) else {
@@ -363,7 +364,7 @@ fn approval_of(a: &Approves, number: u64, approvers: &Approvers) -> Approval {
     };
     let note = CommentNote {
         id: c.id.as_str().to_string(),
-        by: c.author.as_ref().map(comment_account),
+        by: c.author.as_ref().map(account_of),
         at: c.created.secs(),
     };
     if !may_approve(note.by.as_ref(), approvers) {
@@ -725,7 +726,7 @@ fn may_hold(by: Option<&tehas_ports::Account>, approvers: &Approvers) -> MayHold
     let Some(a) = by else {
         return MayHold::Yes;
     };
-    let by = comment_account(a);
+    let by = account_of(a);
     if matches!(a.kind, Bot | Ours | Unknown)
         || approvers.is_bot(&by)
         || approvers.is_millwright(&by)
@@ -883,10 +884,7 @@ fn label_event(e: &TicketEvent, name: &dyn Fn(&Mark) -> String) -> Option<Event>
         label: name(mark),
         label_id: e.mark_id.as_ref().map(|i| i.as_str().to_string()),
         event_id: e.event_id.as_ref().map(|i| i.as_str().to_string()),
-        by: e.by.as_ref().map(|a| Account {
-            login: a.login.as_str().to_string(),
-            id: a.id.as_ref().map(|i| i.as_str().to_string()),
-        }),
+        by: e.by.as_ref().map(account_of),
         at: e.at.map(|t| t.secs()),
     })
 }
@@ -1941,6 +1939,7 @@ mod tests {
         Some(Account {
             login: login.to_string(),
             id: Some(format!("U_{login}")),
+            person: false,
         })
     }
 
@@ -2262,6 +2261,7 @@ mod tests {
         no_account_id.by = Some(Account {
             login: "ann".to_string(),
             id: None,
+            person: false,
         });
         let mut nobody = on(Ready, "E1", "ann", 100);
         nobody.by = None;
@@ -2546,6 +2546,7 @@ mod tests {
         gone.by = Some(Account {
             login: "renamed-bot".to_string(),
             id: Some("U_factory-bot".to_string()),
+            person: false,
         });
         let i = issue(&[], vec![on(Ready, "E1", "ann", 100), gone]);
         let past = judged(i).standing_past_bot(7, Ready);
@@ -2577,11 +2578,13 @@ mod tests {
         renamed.by = Some(Account {
             login: "renamed-bot".to_string(),
             id: Some("U_factory-bot".to_string()),
+            person: false,
         });
         let mut app = on(Ready, "E4", "factory-bot", 400);
         app.by = Some(Account {
             login: "app/factory-bot".to_string(),
             id: Some("U_factory-bot".to_string()),
+            person: false,
         });
         for e in [on(Ready, "E1", "factory-bot", 100), renamed, app] {
             let i = issue(&[Ready], vec![e]);
@@ -2592,6 +2595,26 @@ mod tests {
         }
     }
 
+    /// With the bot's id not on record its login names it still, but never a
+    /// person who has the bare name: that one's removal ends the approval.
+    #[test]
+    fn a_person_with_the_bot_s_name_is_not_the_bot_where_an_id_is_missing() {
+        let mut who = apps();
+        who.bot.id = None;
+        for (person, id, want) in [
+            (false, Some("U_factory-bot"), None),
+            (false, None, None),
+            (true, Some("U_someone"), Some(Why::TakenOff)),
+            (true, None, Some(Why::TakenOff)),
+        ] {
+            let mut gone = by(off(Ready, "E2", "x", 200), "factory-bot", id);
+            gone.by.as_mut().unwrap().person = person;
+            let i = issue(&[], vec![on(Ready, "E1", "ann", 100), gone]);
+            let c = judge_issues(&pins(), &marks(), &who, &[i]);
+            assert_eq!(why(c.standing_past_bot(7, Ready)), want, "{person} {id:?}");
+        }
+    }
+
     #[test]
     fn an_account_counts_by_its_id_not_its_login() {
         // ann renamed: the allowed id, a new login.
@@ -2599,6 +2622,7 @@ mod tests {
         renamed.by = Some(Account {
             login: "ann-new".to_string(),
             id: Some("U_ann".to_string()),
+            person: false,
         });
         let c = judged(issue(&[Ready], vec![renamed])).standing(7, Ready);
         assert_eq!(c.credited().map(Credited::by), Some("ann-new"));
@@ -2608,6 +2632,7 @@ mod tests {
         taken.by = Some(Account {
             login: "ann".to_string(),
             id: Some("U_someone".to_string()),
+            person: false,
         });
         assert_eq!(
             standing(issue(&[Ready], vec![taken]), Ready),
@@ -2903,6 +2928,7 @@ mod tests {
         renamed.by = Some(Account {
             login: "mill-new".to_string(),
             id: Some("U_mill".to_string()),
+            person: false,
         });
         for e in [on(Ready, "E1", "mill", 100), renamed] {
             let i = issue(&[Ready], vec![e]);
@@ -2919,6 +2945,7 @@ mod tests {
             by: Some(Account {
                 login: login.to_string(),
                 id: id.map(String::from),
+                person: false,
             }),
             ..e
         }
@@ -2935,10 +2962,12 @@ mod tests {
             bot: Account {
                 login: "factory-bot[bot]".to_string(),
                 id: Some("U_factory-bot".to_string()),
+                person: false,
             },
             millwright: Some(Account {
                 login: "mill[bot]".to_string(),
                 id: Some("U_mill".to_string()),
+                person: false,
             }),
         }
     }
@@ -3043,6 +3072,7 @@ mod tests {
         bot.millwright = Some(Account {
             login: "factory-bot".to_string(),
             id: None,
+            person: false,
         });
         assert_eq!(
             applied(&bot, "factory-bot[bot]", "U_factory-bot"),

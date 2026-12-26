@@ -147,6 +147,29 @@ impl Default for World {
     }
 }
 
+/// The accounts of items, of their events and of their edits.
+fn on_items(items: &mut [super::state::ItemRec]) -> impl Iterator<Item = &mut Option<Account>> {
+    items.iter_mut().flat_map(|i| {
+        let events = i.history.iter_mut().map(|e| &mut e.by);
+        let edits = i.body_edits.iter_mut().map(|e| &mut e.by);
+        [&mut i.author, &mut i.editor]
+            .into_iter()
+            .chain(events)
+            .chain(edits)
+    })
+}
+
+/// The accounts of changes and of their events.
+fn on_changes(
+    changes: &mut [super::state::ChangeRec],
+) -> impl Iterator<Item = &mut Option<Account>> {
+    changes.iter_mut().flat_map(|c| {
+        [&mut c.author]
+            .into_iter()
+            .chain(c.events.iter_mut().map(|e| &mut e.by))
+    })
+}
+
 impl World {
     /// A world where every ticket is its own blueprint: `same_item`.
     pub fn new() -> Self {
@@ -267,9 +290,44 @@ impl World {
         }
     }
 
+    /// The same world where each of `logins` is an app's bot, as the site says
+    /// of one, in all it has and takes. An account a test gave another id
+    /// stays what the test made it.
+    pub fn apps(self, logins: &[&str]) -> Self {
+        {
+            let mut s = self.lock();
+            for login in logins {
+                let had = s.accounts.iter_mut().find(|a| a.login == *login);
+                match had {
+                    Some(a) => a.kind = AccountKind::Bot,
+                    None => s.add_account(login, AccountKind::Bot, Standing::None),
+                }
+            }
+            let s = &mut *s;
+            let ids: Vec<_> = (logins.iter())
+                .map(|l| s.id_of(l, Realm::CodeHost))
+                .collect();
+            let own = |a: &Account| {
+                let at = logins.iter().position(|l| *l == a.login.as_str());
+                at.is_some_and(|i| {
+                    let word = super::state::account_id(logins[i], Realm::CodeHost);
+                    a.id.as_ref().is_some_and(|id| *id == word || *id == ids[i])
+                })
+            };
+            for a in (on_items(&mut s.items)
+                .chain(on_changes(&mut s.changes))
+                .flatten())
+            .filter(|a| own(a))
+            {
+                a.kind = AccountKind::Bot;
+            }
+        }
+        self
+    }
+
     /// The same world whose accounts of the code host carry the user number
-    /// `of` gives a login, as a host's do, in every comment it already has and
-    /// in all it takes. An id a test gave an account stays.
+    /// `of` gives a login, as a host's do, in every comment, ticket and
+    /// change it already has and in all it takes. An id a test gave an account stays.
     pub fn user_ids(self, of: fn(&str) -> u64) -> Self {
         {
             let mut s = self.lock();
@@ -279,6 +337,8 @@ impl World {
                 .comments
                 .iter_mut()
                 .flat_map(|c| [&mut c.author, &mut c.editor])
+                .chain(on_items(&mut s.items))
+                .chain(on_changes(&mut s.changes))
                 .flatten();
             for a in given.filter(|a| a.login.as_str() != FACTORY) {
                 let own = super::state::account_id(a.login.as_str(), Realm::CodeHost);
@@ -1181,6 +1241,32 @@ impl World {
             s.items[at].editor = Some(editor);
             s.items[at].edited = Some(now);
             s.touch(at, now);
+        }
+    }
+
+    /// `edit_elsewhere` by the account `editor` itself, with the history of the
+    /// edit that `Blueprints::body_edits_together` answers.
+    pub fn edit_as(&self, key: &TicketKey, text: &str, editor: Account) {
+        let at = self.now();
+        self.edit_elsewhere(key, text, editor.login.as_str());
+        let mut s = self.lock();
+        if let Some(i) = s.ticket_at(key) {
+            s.items[i].editor = Some(editor.clone());
+            let markers = s.items[i].markers.clone();
+            s.items[i].body_edits.push(crate::Edit {
+                by: Some(editor),
+                at,
+                after: text.to_string(),
+                markers,
+            });
+        }
+    }
+
+    /// The account that wrote a ticket, in the place of the one its spec names.
+    pub fn written_by(&self, key: &TicketKey, author: Account) {
+        let mut s = self.lock();
+        if let Some(i) = s.ticket_at(key) {
+            s.items[i].author = Some(author);
         }
     }
 

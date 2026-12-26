@@ -18,6 +18,8 @@ mod held_epic;
 mod ids;
 #[path = "taken_off/ids_doubt.rs"]
 mod ids_doubt;
+#[path = "taken_off/ids_edit.rs"]
+mod ids_edit;
 #[path = "taken_off/ids_newer.rs"]
 mod ids_newer;
 #[path = "taken_off/refused.rs"]

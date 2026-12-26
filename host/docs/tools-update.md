@@ -435,15 +435,28 @@ as any other account's does.
 The millwright answers as its app alone: a person whose login is the app's bare
 name is not it.
 
+It goes for a change of an issue too. A listed person who edits an issue or
+gives it a new title after it was approved leaves the approval as it was. The
+same change by an account with that login and another id, by one that came
+without an id, or by a listed person with no id on record holds the issue: it
+starts nothing until the login counts or a person applies the label again.
+Every edit since the approval is read, not only the last, and in a part of an
+approved epic its author as well. A `tehas:blocked` label and an open pull
+request still hold their issue whatever the id. `tehas update` records the id
+of everybody the settings name, or stops before it installs anything, so
+after it nobody listed is without one. A login you add to
+`TEHAS_ALLOWED_LABELERS` later has none until the next `tehas update`.
+
 A reply, a park's choice, a `tehas:blocked` comment, a finish's reason or a
-comment for a retry that does not count stays on the issue, and tehas writes
-nothing on GitHub about its id. The newest reply decides, at a park the
-newest that names a choice: while a listed
-login's newest reply has no id, none is recorded for it, or who edited it is
-not known, no older reply acts either, and the issue waits. A reply with another id is skipped, and an older
-one that counts still acts. The dispatcher's log names the login, the
+comment for a retry that does not count, and a change that holds the issue,
+stays on the issue, and tehas writes nothing on GitHub about its id. The newest
+reply decides, at a park the newest that names a choice: while a listed login's
+newest reply has no id, none is recorded for it, or who edited it is not known,
+no older reply acts either, and the issue waits. A reply with another id is
+skipped, and an older one that counts still acts. The dispatcher's log names
+the login, the
 reason and what to do. While the issue waits for a reply, a park's choice or
-a `tehas:blocked` comment, `tehas status` says the same on the issue's line
+a `tehas:blocked` comment, or a change holds it, `tehas status` says the same on the issue's line
 (`held` with `why` `account` in
 [`status --json`](/api#tehas-status---json)). The list of what needs a person
 in the industry does not say it yet, so look here when an answer seems to be
@@ -451,7 +464,7 @@ ignored:
 
 | What it says | What to do |
 |---|---|
-| No user id is recorded for the login, as on a host whose first install could not ask for the ids, or whose `account-ids` was deleted | `tehas update`, which records it |
+| No user id is recorded for the login, as on a host whose first install could not ask for the ids, or whose `account-ids` was deleted | `tehas update`, which records it and prints each login with the user id it records for the first time. It takes the account that has the login now, so look whether that is the person: `gh api users/<login>` names its id |
 | The comment came without a user id | `tehas update`, which brings an adapter that gives it. On an issue with more than 100 comments an older adapter names an account without its number; the dispatcher then reads the newest comment of each listed account by itself for it |
 | The login has another id than the recorded one | Find out first who has the login now: after it changed hands it is another person. Only if it is the same person, `tehas update --accept-id <login>`, for an app `<slug>[bot]`, as the log writes it |
 | Who edited the comment could not be read | Write a new comment |

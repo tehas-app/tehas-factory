@@ -2579,7 +2579,7 @@ pub fn served_over(
     slots: u32,
 ) -> (World, tehas_adapter_api::serve::Served) {
     // The accounts carry the numbers `account-ids` has for them.
-    let _ = world.clone().user_ids(uid);
+    let _ = world.clone().user_ids(uid).apps(&APPS);
     let served = tehas_adapter_api::serve::Served::temp(site).expect("the sockets bind");
     let w = World::new(name);
     w.home_file("libexec/tehas-adapter", "");
@@ -3187,6 +3187,9 @@ fn num_comment(c: tehas_ports::Comment) -> tehas_ports::Comment {
     c
 }
 
+/// The apps of the tests, as the site names them in an event and beside one.
+const APPS: [&str; 4] = ["tehas-bot", "tehas-bot[bot]", "mill", "mill[bot]"];
+
 /// An account of a comment as a host names it: by the number `account-ids` has
 /// for its login, where the world gave it that or its own word for the login,
 /// and an app of the tests of an app's kind. Any other id, and none, stays.
@@ -3716,7 +3719,7 @@ impl World {
         ) -> tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>,
     ) -> Stand {
         let faulty = std::sync::Arc::new(faults(tehas_ports::fake::Faulty::new(
-            tehas_ports::fake::FakeSite::new(&site.clone().user_ids(uid)),
+            tehas_ports::fake::FakeSite::new(&site.clone().user_ids(uid).apps(&APPS)),
         )));
         // The marks read's ids are made clean, as every served path does:
         // the store keeps a label id as a node id, which knows no `:`.

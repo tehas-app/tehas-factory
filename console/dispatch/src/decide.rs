@@ -15,8 +15,9 @@ use startable::{Ask, ByComment, HostText};
 use tehas_core::credit::{Credit, Credited, Credits, Ended, EndedOn, GrantLabel, Why as Refused};
 use tehas_core::driver::Driver;
 use tehas_core::events::{
-    edit_history_unjudged_of, edit_history_unread_of, edit_holds_of, first_unallowed_rename,
-    label_state, EditRecord, Event, Events, History, LabelState, Stamp, NOBODY, UNKNOWN_ACTOR,
+    claimed, edit_history_unjudged_of, edit_history_unread_of, edit_holds_of,
+    first_unallowed_rename, label_state, EditRecord, Event, Events, History, LabelState, Stamp,
+    NOBODY, UNKNOWN_ACTOR,
 };
 use tehas_core::hold::{Held, Report, Why, HELD_ACCOUNT, HELD_PARKED, HELD_TEXT_MAX};
 use tehas_core::hold_reads::HoldAsk;
@@ -665,6 +666,10 @@ enum EpicPart {
     Granted(EpicGrant),
 }
 
+/// What an issue is told of a text by an account that does not count as the
+/// login it gives: the reason is for the host's log alone.
+const NOT_SETTLED: &str = "who wrote or changed its text could not be settled; the log of the host says why and what to do";
+
 /// Whether a title and a text are what an approval covered.
 #[derive(Clone, Copy, PartialEq)]
 enum Since {
@@ -1086,7 +1091,7 @@ impl<'a> Poll<'a> {
         GrantLabel::named(label)
             .and_then(|l| self.credits.applier(n, l))
             .map(|(who, _)| who)
-            .unwrap_or_else(|| label_state(ev, label).actor().to_string())
+            .unwrap_or_else(|| claimed(label_state(ev, label).actor()).to_string())
     }
 
     fn plan_open(&self, n: u64) -> bool {
@@ -2118,9 +2123,10 @@ impl<'a> Poll<'a> {
     /// the label stand: an application by an allowed account or the millwright,
     /// one of nobody, or one whose label the pins refuse. A refused pin starts
     /// nothing, but a hold that may not be a person's still holds, so a
-    /// refused pin never lets an issue start sooner.
+    /// refused pin never lets an issue start sooner. So does one of an account
+    /// that gives a listed login and does not count as it.
     fn order_stands(&self, n: u64, label: &str, state: &LabelState) -> bool {
-        let by = state.actor();
+        let by = claimed(state.actor());
         state.event() == "labeled"
             && (by == NOBODY
                 || self.c.allowed(by)
@@ -2197,7 +2203,8 @@ impl<'a> Poll<'a> {
         let Some(label) = read.iter().copied().find(|l| on(l)) else {
             for l in read {
                 if let Some(who) = self.taken_off(n, l) {
-                    return Ok(stranger(who, true, l));
+                    self.uncounted_change(n, &format!("a removal of {l}"), &who, "");
+                    return Ok(stranger(claimed(&who).to_string(), true, l));
                 }
             }
             return Ok(self.default_driver(n));
@@ -2461,6 +2468,7 @@ impl<'a> Poll<'a> {
             self.log(format!(
                 "skip #{n}: its text was changed by '{stale}' after {what}; {again} to approve it"
             ));
+            self.uncounted_change(n, "an edit", &stale, &format!("; or {again}"));
             return Ok(Since::Changed);
         }
         Ok(Since::Same)
@@ -3412,6 +3420,9 @@ impl<'a> Poll<'a> {
         };
         let author = t.author.clone();
         if !ours(&author) {
+            if self.uncounted_change(n, "the text", &author, "") {
+                return refuse(NOT_SETTLED.into());
+            }
             return refuse(format!(
                 "its author {} is neither tehas nor named in `TEHAS_ALLOWED_LABELERS`",
                 or_unknown(&author)
@@ -3419,6 +3430,9 @@ impl<'a> Poll<'a> {
         }
         let editor = t.editor.clone();
         if edited && !ours(&editor) {
+            if self.uncounted_change(n, "an edit", &editor, "") {
+                return refuse(NOT_SETTLED.into());
+            }
             return refuse(format!(
                 "its text was last changed by {}",
                 or_unknown(&editor)
@@ -3434,9 +3448,15 @@ impl<'a> Poll<'a> {
                 self.unjudged(n, "since it was written", out);
                 return Ok(EpicPart::Unjudged);
             }
+            if self.uncounted_change(n, "an edit", &who, "") {
+                return refuse(NOT_SETTLED.into());
+            }
             return refuse(format!("its text was changed by {who}"));
         }
         if let Some(who) = first_unallowed_rename(&ev, "", "", &ours) {
+            if self.uncounted_change(n, "an edit", &who, "") {
+                return refuse(NOT_SETTLED.into());
+            }
             return refuse(format!("its title was changed by {who}"));
         }
         Ok(EpicPart::Granted(EpicGrant { by, at, epic: p }))
@@ -3861,6 +3881,18 @@ impl<'a> Poll<'a> {
             clear,
         };
         self.uncounted.push((held, waits));
+    }
+
+    /// Says that `what` of `n`, a change or the text itself, is by `name`, an
+    /// account that does not count as the login it gives, as [`Self::uncounted`]
+    /// says it. False for any other name.
+    fn uncounted_change(&mut self, n: u64, what: &str, name: &str, also: &str) -> bool {
+        let who = self.s.issues.get(&n).and_then(|i| i.doubted.get(name));
+        let Some(who) = who.cloned() else {
+            return false;
+        };
+        self.uncounted(n, what, &who, Waits::Yes, also);
+        true
     }
 
     /// Says of each reply to the question `ans` of `n` that would have

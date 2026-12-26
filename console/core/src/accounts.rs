@@ -610,6 +610,15 @@ impl Kind {
     }
 }
 
+/// The kind of an account of a port's answer.
+fn kind_of(a: &tehas_ports::Account) -> Kind {
+    match a.kind {
+        AccountKind::Bot | AccountKind::Ours => Kind::Bot,
+        AccountKind::Person => Kind::Other,
+        _ => Kind::Unknown,
+    }
+}
+
 /// What [`Accounts::of`] says of a list that names no account.
 pub const UNLISTED: &str = "TEHAS_ALLOWED_LABELERS and TEHAS_MILLWRIGHT_LOGIN name no account";
 
@@ -721,6 +730,15 @@ impl Accounts {
         grant::doubt(self.is_listed(login), a.recorded, a.carried)
     }
 
+    /// Whether `a` counts as the listed login it gives: by its number on
+    /// record, and as an account of its kind.
+    pub fn counts(&self, a: &tehas_ports::Account) -> bool {
+        let login = a.login.as_str();
+        let id = a.id.as_ref().and_then(|i| i.as_str().parse().ok());
+        let kind = kind_of(a);
+        self.is_listed(login) && id.is_some() && self.recorded(login, kind) == id
+    }
+
     /// Whether a change counts as the factory's own, the ports' form of
     /// [`own_pull`]: anyone can open a change from a fork with any branch name
     /// and any body, so no other one stands for an issue. `from_fork` is the
@@ -751,12 +769,10 @@ impl Accounts {
             .id
             .as_ref()
             .and_then(|i| i.as_str().parse::<u64>().ok());
-        let kind = match author.kind {
-            AccountKind::Bot => Kind::Bot,
-            AccountKind::Person => Kind::Other,
-            _ => Kind::Unknown,
-        };
-        match (self.recorded(author.login.as_str(), kind), carried) {
+        match (
+            self.recorded(author.login.as_str(), kind_of(author)),
+            carried,
+        ) {
             (Some(recorded), Some(id)) => recorded == id,
             _ => false,
         }

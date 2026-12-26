@@ -95,6 +95,7 @@ fn item() -> WorkItem {
 fn mapped(item: &WorkItem) -> Open {
     let words = Words {
         repo: "acme/widget",
+        who: &tehas_dispatch::read::who::Who::app("tehas-bot"),
         mark: &|_| "mark".to_string(),
     };
     issue(item, &words).unwrap()

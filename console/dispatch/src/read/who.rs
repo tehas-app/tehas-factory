@@ -4,7 +4,8 @@
 //! same one. An account that names a listed login counts as it only with the
 //! id on record for it, and only of its kind; any other is written as
 //! `<login>#<id>`, which no list holds, with the login it claims beside it for
-//! the readers that hold on a doubt.
+//! the readers that hold on a doubt. Who wrote or changed an issue, and who
+//! put a label on it, is named the same way.
 
 use super::comments::UNNAMED;
 use crate::snapshot::Doubt;
@@ -150,6 +151,43 @@ impl Who {
         })
     }
 
+    /// Who reads only whether an account is the factory's own app `bot`.
+    pub fn app(bot: &str) -> Who {
+        Who {
+            accounts: Accounts::new(Vec::new(), Default::default()),
+            listed: Vec::new(),
+            apps: Some(folded(account(bot)))
+                .filter(|l| !l.is_empty())
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    /// Whether `a` is a person whose login is the bare name of the factory's
+    /// app, on no list.
+    fn as_the_app(&self, a: &Account) -> bool {
+        a.kind == AccountKind::Person
+            && !self.claims(a)
+            && self.apps.contains(&folded(account(a.login.as_str())))
+    }
+
+    /// Who wrote, edited or renamed an issue, or put a label on it or took
+    /// one off, as the page names them, or null for none: the node of a
+    /// comment's account, and a person with the name of the factory's app
+    /// is named so that the rules do not take them for it.
+    pub fn actor(&self, a: Option<&Account>) -> Option<Node> {
+        let a = a?;
+        let mut node = self.node(&Some(a.clone()))?;
+        // Told only of one in doubt, whose healing command names an app whole.
+        node.app = node.app.filter(|_| node.doubt.is_some());
+        if self.as_the_app(a) {
+            node.login = numbered(a);
+            node.claims = Some(a.login.as_str().to_string());
+            node.doubt = Some(Doubt::Kind.word());
+        }
+        Some(node)
+    }
+
     /// The last editor of `c` as its page names them, or null for a comment
     /// nobody edited. An edit whose editor the read does not name is nobody's
     /// word: its editor is a name no login can be, with a doubt that it is the
@@ -169,13 +207,22 @@ impl Who {
 
     /// The name `a` counts by: its login, or `<login>#<id>` of a doubted one.
     pub fn name(&self, a: &Account) -> String {
-        let login = a.login.as_str();
         match self.doubt(a) {
-            None => login.to_string(),
-            Some(_) => {
-                let id = number(a).map(|n| n.to_string()).unwrap_or_default();
-                format!("{login}#{id}")
-            }
+            None => a.login.as_str().to_string(),
+            Some(_) => numbered(a),
         }
     }
+}
+
+/// `<login>#<id>`: a name no list holds, and no login is one.
+fn numbered(a: &Account) -> String {
+    let id = number(a).map(|n| n.to_string()).unwrap_or_default();
+    format!("{}#{id}", a.login.as_str())
+}
+
+/// Who names no account at all: the pages of a test that asks for none.
+#[cfg(test)]
+pub(crate) fn nobody() -> &'static Who {
+    static NOBODY: std::sync::OnceLock<Who> = std::sync::OnceLock::new();
+    NOBODY.get_or_init(|| Who::app(""))
 }

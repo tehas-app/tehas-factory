@@ -80,6 +80,7 @@ fn approvers(
     let account = |login: &str, key: String| Account {
         login: login.to_string(),
         id: accounts::id_of(&ids, &key).map(|i| i.to_string()),
+        person: false,
     };
     (
         Approvers {

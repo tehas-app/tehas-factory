@@ -49,6 +49,7 @@ fn ask(by: &str) -> Ask {
         events: labelled(by),
         comments: comments(vec![ask_comment(by)]),
         edit: json!({"body": BODY, "title": "T", "lastEditedAt": null, "editor": null}),
+        doubted: Default::default(),
         approval: Ok(Some(approved())),
         running: false,
     }
@@ -335,6 +336,54 @@ fn the_millwright_asks_on_a_persons_approval() {
     let mut f = Fake::default();
     run(a, &mut f);
     assert_eq!(f.finished.len(), 1, "{:?}", f.lines);
+}
+
+/// An edit or a rename since by another account with the approver's login
+/// refuses the finish. The log has the reason and what heals it, and the issue
+/// is told only that its text was changed.
+#[test]
+fn a_change_by_another_account_of_the_approver_s_login_refuses_and_the_log_says_why() {
+    let by = json!({"login": "alice#990001", "databaseId": 990001, "claims": "alice", "doubt": "other-id"});
+    let at = "2026-10-31T00:00:00Z";
+    let edited = json!({"body": BODY, "rawBody": BODY, "title": "T", "lastEditedAt": at, "editor": by,
+        "userContentEdits": {"totalCount": 1, "nodes": [{"editedAt": at, "editor": by}]}});
+    let renamed = json!([{"event": "renamed", "actor": by, "created_at": at}]);
+    for (edit, events) in [(Some(edited), json!([])), (None, renamed)] {
+        let mut a = filled(ask("acme-millwright"));
+        a.doubted = crate::snapshot::Snapshot::parse(
+            &json!({"issues": {"7": {"edit": edit, "events": events}}}),
+        )
+        .issues[&7]
+            .doubted
+            .clone();
+        assert_eq!(a.doubted.len(), 1);
+        if let Some(edit) = edit {
+            a.edit = edit;
+        }
+        let (Events::Read(all), Events::Read(more)) = (&mut a.events, Events::parse(&events))
+        else {
+            unreachable!()
+        };
+        all.splice(0..0, more);
+        let mut f = Fake::default();
+        run(a, &mut f);
+        assert!(f.finished.is_empty(), "{:?}", f.lines);
+        assert_eq!(f.unlabelled, [7]);
+        let line = "WARN: #7: an edit of alice is there and does not count: it has another user id";
+        assert!(
+            f.lines
+                .iter()
+                .any(|l| l.starts_with(line) && l.contains("--accept-id alice")),
+            "{:?}",
+            f.lines
+        );
+        let said = &f.said[0].1;
+        assert!(said.contains("changed since alice approved it"), "{said}");
+        assert!(
+            !said.contains("990001") && !said.contains("user id"),
+            "{said}"
+        );
+    }
 }
 
 /// H1, the millwright's ask: it runs on the base, so a row of no proof, a

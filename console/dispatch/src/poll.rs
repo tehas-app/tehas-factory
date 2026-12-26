@@ -1590,6 +1590,7 @@ fn finish_step(home: &Path, root: RootCheck, w: &mut Writer, snap: &Value, d: &c
         .flatten()
         .filter_map(|r| r["issue"].as_u64())
         .collect();
+    let typed = Snapshot::parse(snap);
     let mut asks = Vec::new();
     let numbers = numbers.into_iter().filter(|n| !d.unread.contains(n));
     let (persons, others) = numbers.partition(|n| by_person(root.credits, *n));
@@ -1626,6 +1627,11 @@ fn finish_step(home: &Path, root: RootCheck, w: &mut Writer, snap: &Value, d: &c
             events: Events::parse(&issue["events"]),
             comments: (*comments).clone(),
             edit: issue["edit"].clone(),
+            doubted: typed
+                .issues
+                .get(&n)
+                .map(|i| i.doubted.clone())
+                .unwrap_or_default(),
             approval,
             running: marked || running.contains(&n) || d.picked.contains(&n),
         });

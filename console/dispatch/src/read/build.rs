@@ -4,6 +4,7 @@
 //! and locks. Nothing is written.
 
 use super::run::{Calls, GhFail};
+use super::who::Who;
 use super::{board, comments, credit, host, models, queue_shapes, store};
 use crate::apply::{said_file, SAID_MAX};
 use crate::decide::has;
@@ -245,9 +246,11 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
                 .map_err(|o| fail("the owner's issue types", o))
         })
         .transpose()?;
+    let who = Who::of(src.home, c);
     let words = board::Words {
         repo: &c.repo,
         mark: &mark_name,
+        who: &who,
     };
     // An answer that could not be read, or that took longer than its call
     // has, holds the starts, which are what rests on it. Any other failure is
@@ -474,6 +477,7 @@ fn past_the_read(got: &tehas_ports::Got<Took<TicketEvent>>) -> bool {
 /// without failed.
 pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     let home = src.home;
+    let who = Who::of(home, c);
     let mut s = json!({"now": src.now, "hostname": host::hostname()});
     s["pause_flag"] = host::pause(home);
     s["limit"] = host::limit(home, src.now);
@@ -604,7 +608,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         });
         issues[&n.to_string()]["events"] = match page_events(&got) {
             Some(items) => queue_shapes::events(&json!({queue_shapes::TIMELINE: {"nodes":
-                board::event_nodes(items, &src.mark_name)}})),
+                board::event_nodes(items, &who, &src.mark_name)}})),
             None => json!({"failed": true}),
         };
         if let Some(got) = got {
@@ -932,6 +936,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
             let words = board::Words {
                 repo: &c.repo,
                 mark: &src.mark_name,
+                who: &who,
             };
             // The closing information comes from the board's answer the
             // queue read already holds, kept beside the credit reads.
@@ -971,7 +976,6 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // The comments come through the tickets port: each issue's notes, the
     // blueprint's comments where the item answers none, mapped by
     // `read::comments`.
-    let who = crate::read::who::Who::of(home, c);
     let words = comments::Words {
         marker: &src.marker_text,
         who: &who,
@@ -1068,7 +1072,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         .collect();
     // The whole history of each comes from the tickets port, the same read
     // the credit judge makes of a cut page.
-    let answers = history_all(src.tickets.as_deref_mut(), src.mark_name, &behind);
+    let answers = history_all(src.tickets.as_deref_mut(), src.mark_name, &who, &behind);
     for (n, r) in behind.iter().zip(answers) {
         issues[&n.to_string()]["events"] = r;
     }
@@ -1181,7 +1185,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     };
     s["unread"] = json!(unread);
     let wanted = edit_wanted(&s, &q, &candidates);
-    edit_histories(src.blueprints.as_deref_mut(), &mut issues, &wanted);
+    edit_histories(src.blueprints.as_deref_mut(), &mut issues, &who, &wanted);
     s["issues"] = Value::Object(issues);
     // Last, so the reads above still knew which issues ask: decide skips the
     // questions of a failed list and goes on with the poll.
@@ -1410,6 +1414,7 @@ fn edits_by_halves(
 fn edit_histories(
     blueprints: Option<&mut (dyn tehas_ports::Blueprints + 'static)>,
     issues: &mut Map<String, Value>,
+    who: &Who,
     ns: &[u64],
 ) {
     if ns.is_empty() {
@@ -1423,7 +1428,7 @@ fn edit_histories(
     };
     let whole = read.is_err() && ns.len() > 1;
     for n in ns {
-        let mut h = board::history(&read, *n);
+        let mut h = board::history(&read, *n, who);
         if whole {
             h["whole"] = Value::Bool(true);
         }
@@ -1721,6 +1726,7 @@ fn activity_all(
 fn history_all(
     mut tickets: Option<&mut (dyn tehas_ports::Tickets + '_)>,
     mark_name: crate::apply::MarkName,
+    who: &Who,
     ns: &[u64],
 ) -> Vec<Value> {
     ns.iter()
@@ -1729,7 +1735,7 @@ fn history_all(
                 .and_then(|no| tickets.as_deref_mut().map(|t| credit::whole_history(t, no)));
             match page_events(&got) {
                 Some(items) => queue_shapes::events(&json!({queue_shapes::TIMELINE: {"nodes":
-                    board::event_nodes(items, &mark_name)}})),
+                    board::event_nodes(items, who, &mark_name)}})),
                 None => json!({"failed": true}),
             }
         })
@@ -1913,7 +1919,7 @@ mod tests {
         let mark_name = &|_: &Mark| String::new();
         let answer = |got: &Option<Got<Took<TicketEvent>>>| match page_events(got) {
             Some(items) => queue_shapes::events(&json!({queue_shapes::TIMELINE: {"nodes":
-                board::event_nodes(items, mark_name)}})),
+                board::event_nodes(items, &Who::app("tehas-bot"), mark_name)}})),
             None => json!({"failed": true}),
         };
         let mut took = Took::default();
@@ -2048,7 +2054,7 @@ mod tests {
             for n in [7, 8] {
                 entry(&mut issues, n)["edit"] = json!({});
             }
-            edit_histories(b, &mut issues, &[7]);
+            edit_histories(b, &mut issues, &Who::app("tehas-bot"), &[7]);
             assert_eq!(issues["8"]["edit"], json!({}), "only the issues asked");
             issues["7"]["edit"]["userContentEdits"].clone()
         };
@@ -3238,7 +3244,8 @@ esac"#,
                 .map(|a| {
                     a.iter()
                         .filter(|e| e["event"] == "renamed")
-                        .map(|e| e["actor"]["login"].as_str().unwrap_or("?").to_string())
+                        .map(|e| e["actor"]["login"].as_str().unwrap_or("?"))
+                        .map(|name| tehas_core::events::claimed(name).to_string())
                         .collect()
                 })
                 .unwrap_or_else(|| vec!["refused".to_string()])

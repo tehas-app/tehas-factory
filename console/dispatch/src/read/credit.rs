@@ -197,6 +197,7 @@ pub fn approvers(home: &Path, c: &Settings) -> Approvers {
     let account = |login: &str, key: String| Account {
         login: login.to_string(),
         id: accounts::id_of(&ids, &key).map(|i| i.to_string()),
+        person: false,
     };
     Approvers {
         allowed: accts.listed_ids(),
@@ -452,6 +453,7 @@ mod tests {
             bot: Account {
                 login: "tehas-bot".to_string(),
                 id: Some("9".to_string()),
+                person: false,
             },
             millwright: None,
         }

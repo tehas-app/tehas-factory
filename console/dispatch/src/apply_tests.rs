@@ -1837,6 +1837,7 @@ fn credits_with(f: PlanProof) -> tehas_core::credit::Credits {
             bot: Account {
                 login: "tehas-bot".to_string(),
                 id: Some("U_bot".to_string()),
+                person: false,
             },
             millwright: None,
         },
