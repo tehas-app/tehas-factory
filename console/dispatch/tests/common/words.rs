@@ -1,20 +1,5 @@
-//! The table words the test files ask for: labels from `host/labels.tsv`,
-//! markers from `host/markers.tsv`, each table the one owner of its words (R1).
-
-/// The label of the port word `word`, as `host/labels.tsv`, the labels' one
-/// owner, spells it.
-pub fn label_of(word: &str) -> &'static str {
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../host/labels.tsv"
-    ))
-    .lines()
-    .find(|l| l.split('\t').next_back() == Some(word))
-    .unwrap_or_else(|| panic!("no port word {word} in host/labels.tsv"))
-    .split('\t')
-    .next()
-    .unwrap()
-}
+//! The table words the test files ask for: markers from `host/markers.tsv`, the
+//! one owner of its words (R1).
 
 /// The open text of the row of kind `kind` in `host/markers.tsv`, the
 /// markers' one owner.
@@ -30,20 +15,6 @@ pub fn open(kind: &str) -> &'static str {
         (c.next() == Some(kind)).then(|| c.next()).flatten()
     })
     .unwrap_or_else(|| panic!("no row {kind} in host/markers.tsv"))
-}
-
-/// The close text of the block row of kind `kind` in `host/markers.tsv`.
-pub fn close(kind: &str) -> &'static str {
-    include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../host/markers.tsv"
-    ))
-    .lines()
-    .filter(|l| !l.starts_with('#') && !l.is_empty())
-    .find(|l| l.split('\t').next() == Some(kind))
-    .and_then(|l| l.split('\t').nth(2))
-    .filter(|c| !c.is_empty())
-    .unwrap_or_else(|| panic!("no block row {kind} in host/markers.tsv"))
 }
 
 /// The fields the row of `kind` marks optional: each clause of its fields
@@ -92,11 +63,4 @@ pub fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// A question marker's words before its issue: what a gh log line holds.
-pub fn ask_words(kind: &str) -> String {
-    let m = marker("Question", &[("kind", kind), ("issue", "0"), ("turn", "0")]);
-    let body = m.strip_prefix("<!-- ").unwrap_or(&m);
-    body[..body.find(" issue=").unwrap()].to_string()
 }
