@@ -178,12 +178,13 @@ fn the_release_compares_before_it_builds_signs_or_publishes_with_every_tag_there
     let step = at(STEP);
     assert!(at("fetch-depth: 0") < step);
     assert!(at("- name: rust at the pinned version") < step);
+    assert!(at(LIST) < step);
     assert!(step < at("- name: build the programs"));
     assert!(step < at("- name: sign, and check"));
     assert!(step < at("- name: publish the release"));
     let text = &job[step + 10..];
     let text = &text[..text.find("      - name: ").unwrap()];
-    let line = "cargo xtask api-changes \"$TAG\" --published \"$published\" | tee -a \"$GITHUB_STEP_SUMMARY\"\n";
+    let line = "cargo xtask api-changes \"$TAG\" --published \"$RUNNER_TEMP/published\" | tee -a \"$GITHUB_STEP_SUMMARY\"\n";
     assert!(text.contains(line), "{text}");
     for way_round in ["if:", "continue-on-error", "||"] {
         assert!(!text.contains(way_round), "{text}");
@@ -236,17 +237,23 @@ fn a_list_that_is_empty_or_cut_or_names_a_tag_not_here_stops_the_release() {
     assert_eq!(check(&r.dir, "v2.3.0-alpha.6", gone).0, 2);
 }
 
-/// The step's own shell with a curl that answers page N from the file pN and
+/// The step before it, which lists the releases.
+const LIST: &str = "- name: the published releases of this repository and of pi-rukas\n";
+
+/// The shell of the two steps, the first alone with the token, with a curl that answers page N from the file pN and
 /// a cargo that keeps the list it is given, and the token if it sees one: the
 /// status, and what cargo kept.
 fn step(pages: &[&str]) -> (bool, Option<String>) {
     let yml = fs::read_to_string(repo_root().join(".github/workflows/release.yml")).unwrap();
-    let from = &yml[yml.find(STEP).unwrap()..];
-    let from = &from[from.find("        run: |\n").unwrap() + 15..];
-    let script: String = from[..from.find("      - name: ").unwrap()]
-        .lines()
-        .map(|l| format!("{}\n", l.trim_start_matches("          ")))
-        .collect();
+    let script = |name: &str| -> String {
+        let from = &yml[yml.find(name).unwrap()..];
+        let from = &from[from.find("        run: |\n").unwrap() + 15..];
+        from[..from.find("      - name: ").unwrap()]
+            .lines()
+            .map(|l| format!("{}\n", l.trim_start_matches("          ")))
+            .collect()
+    };
+    let (list, script) = (script(LIST), script(STEP));
     let d = TestDir::new("xtask-api-step");
     for (i, page) in pages.iter().enumerate() {
         fs::write(d.join(format!("p{}", i + 1)), page).unwrap();
@@ -254,14 +261,11 @@ fn step(pages: &[&str]) -> (bool, Option<String>) {
     let stubs = "curl() { local url; for url; do :; done; cat \"$RUNNER_TEMP/p$(sed 's/.*page=//' <<<\"$url\")\"; }\ncargo() { { cat \"$5\"; env | grep ^GH_TOKEN= || :; } >\"$RUNNER_TEMP/given\"; echo said; }\n";
     let o = Command::new("bash")
         .args(["--noprofile", "--norc", "-eo", "pipefail", "-c"])
-        .arg(format!("{stubs}{script}"))
+        .arg(format!("{stubs}(\nexport GH_TOKEN=x\n{list})\n{script}"))
+        .current_dir(repo_root())
         .env("RUNNER_TEMP", &*d)
         .env("GITHUB_STEP_SUMMARY", d.join("summary"))
-        .envs([
-            ("TAG", "v1.0.0"),
-            ("GH_TOKEN", "x"),
-            ("REPO", "acme/widget"),
-        ])
+        .envs([("TAG", "v1.0.0"), ("REPO", "acme/widget")])
         .output()
         .unwrap();
     (o.status.success(), fs::read_to_string(d.join("given")).ok())
@@ -269,8 +273,8 @@ fn step(pages: &[&str]) -> (bool, Option<String>) {
 
 #[test]
 fn the_step_hands_over_every_page_without_drafts_and_stops_on_an_unread_one() {
-    let one = r#"[{"tag_name":"v2.3.0-alpha.5","draft":true},{"tag_name":"v2.3.0-alpha.4","draft":false}]"#;
-    let two = r#"[{"tag_name":"v2.2.1","draft":false}]"#;
+    let one = r#"[{"tag_name":"v2.3.0-alpha.5","draft":true,"prerelease":true},{"tag_name":"v2.3.0-alpha.4","draft":false,"prerelease":true}]"#;
+    let two = r#"[{"tag_name":"v2.2.1","draft":false,"prerelease":false}]"#;
     let all = "v2.3.0-alpha.4\nv2.2.1\n".to_string();
     assert_eq!(step(&[one, two, "[]"]), (true, Some(all)));
     // No page, a page that is missing, empty, cut or an error's object.

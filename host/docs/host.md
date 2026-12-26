@@ -334,8 +334,7 @@ From a checkout of tehas on another machine, two scripts release and deploy.
 Both fetch the remote's tags with `--force`, so a tag the remote re-points
 follows the remote instead of stopping the script.
 `scripts/tag-release.sh` gates the head of the remote's default branch, with
-a green run of the release gate on that commit on the speed lane, or, for an
-alpha or a beta, with `--local-gate` in a temporary worktree here
+a green run of the release gate on that commit on the speed lane
 ([The speed lane](/operating#the-speed-lane)), tags that commit as the next `vX.Y.Z` with an
 annotated tag, and pushes the tag. It refuses a commit whose `CHANGELOG.md`
 has no "Adopter action" for the release ([Releases](/tools-releases#release-notes-and-the-adopter-action)).

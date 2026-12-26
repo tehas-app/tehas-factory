@@ -85,6 +85,9 @@ pub trait CodeHost {
     fn has_issue(&self, project: &str, number: NonZeroU64) -> bool;
 
     fn open_pull(&self, project: &str, new: &NewChange) -> Result<WebLink, String>;
+
+    /// The tags of the published finals: no draft and no prerelease.
+    fn finals(&self, project: &str) -> Result<Vec<String>, String>;
 }
 
 /// gh's own name for the branch a pull request merges from.
@@ -104,6 +107,36 @@ impl Operator {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         answer(tehas_core::call::run_input("gh", &args, input, ASK_BOUND))
     }
+
+    /// The `fields` of what `gh <noun> list` lists of a project with `only`.
+    fn list(
+        &self,
+        noun: &str,
+        project: &str,
+        only: &[&str],
+        fields: &str,
+    ) -> Result<String, String> {
+        let args = listing(noun, project, only, fields);
+        self.ask(&args.iter().map(String::as_str).collect::<Vec<_>>(), None)
+    }
+}
+
+/// The arguments of gh that list all of a project's `noun` that `only` takes.
+fn listing(noun: &str, project: &str, only: &[&str], fields: &str) -> Vec<String> {
+    let limit = ALL_MAX.get().to_string();
+    let mut args = vec![noun, "list", "--repo", project, "--limit", &limit];
+    args.extend(["--json", fields]);
+    args.extend(only);
+    args.into_iter().map(str::to_string).collect()
+}
+
+/// The published finals of the project whose releases `list` lists by the
+/// arguments and the fields it is given.
+fn finals_by(
+    list: impl Fn(&[&str], &str) -> Result<String, String>,
+) -> Result<Vec<String>, String> {
+    let out = list(&["--exclude-drafts", "--exclude-pre-releases"], "tagName")?;
+    read_finals(&out).ok_or("gh's answer is not a list of releases".to_string())
 }
 
 /// What a call of gh printed, or the first line it said of its failure: the
@@ -205,6 +238,14 @@ fn read_pulls(out: &str) -> Option<Vec<(Branch, WebLink)>> {
     Some(pulls)
 }
 
+/// The tags of the answer to `gh release list` with their names alone. None when
+/// the text is not a list of them.
+fn read_finals(out: &str) -> Option<Vec<String>> {
+    let v: Value = serde_json::from_str(out).ok()?;
+    let tag = |r: &Value| Some(r.get("tagName")?.as_str()?.to_string());
+    v.as_array()?.iter().map(tag).collect()
+}
+
 /// When a state the answer does not date happened.
 fn dated_now() -> At {
     tehas_ports::At::new(tehas_core::time::now())
@@ -219,15 +260,7 @@ impl CodeHost for Operator {
     }
 
     fn open_pulls(&self, project: &str) -> Result<Vec<(Branch, WebLink)>, String> {
-        let limit = ALL_MAX.get().to_string();
-        let fields = format!("url,{HEAD}");
-        let out = self.ask(
-            &[
-                "pr", "list", "--repo", project, "--state", "open", "--limit", &limit, "--json",
-                &fields,
-            ],
-            None,
-        )?;
+        let out = self.list("pr", project, &["--state", "open"], &format!("url,{HEAD}"))?;
         read_pulls(&out).ok_or("gh's answer is not a list of pull requests".to_string())
     }
 
@@ -307,6 +340,10 @@ impl CodeHost for Operator {
         )?;
         WebLink::new(out.lines().next().unwrap_or_default()).map_err(|e| e.to_string())
     }
+
+    fn finals(&self, project: &str) -> Result<Vec<String>, String> {
+        finals_by(|only, fields| self.list("release", project, only, fields))
+    }
 }
 
 /// What the operator's environment names that the task runs, read by the
@@ -342,6 +379,7 @@ pub struct Args {
     /// A prerelease of the next version, at this stage, instead of the release.
     pub pre: Option<Pre>,
     pub dry: bool,
+    /// The check here before a pull request it opens. Without it no tag is made.
     pub verify: bool,
     /// The tag's message; empty takes the head's subject.
     pub message: String,
@@ -349,12 +387,10 @@ pub struct Args {
     /// The --capabilities answer, absolute, when --rukas-caps gave one.
     pub rukas_caps: Option<PathBuf>,
     pub pins: bool,
-    /// The gate before the tag runs here, not on the speed lane.
-    pub local_gate: bool,
     /// The minutes tag-release waits for the release gate.
     pub gate_wait: u64,
     /// The branch whose head is tagged, named by --branch, instead of the
-    /// remote's default branch: an alpha and a beta only.
+    /// remote's default branch: an alpha, a beta or a patch of an older minor.
     pub branch: Option<String>,
 }
 
@@ -370,7 +406,6 @@ impl Default for Args {
             remote: "origin".into(),
             rukas_caps: None,
             pins: true,
-            local_gate: false,
             gate_wait: 90,
             branch: None,
         }
@@ -383,8 +418,8 @@ pub enum Parsed {
     Run(Args),
 }
 
-/// The one branch besides the default the release workflow takes an alpha or
-/// a beta of `release` (vX.Y.Z) from (.github/workflows/release.yml, its
+/// The one branch besides the default the release workflow takes an alpha, a
+/// beta or a patch of `release` (vX.Y.Z) from (.github/workflows/release.yml, its
 /// first step): the branch where that minor is made, named vX.Y after it.
 /// 2.2 alone is made on a branch of another name.
 pub fn prerelease_branch(release: &str) -> &str {
@@ -392,6 +427,32 @@ pub fn prerelease_branch(release: &str) -> &str {
         "v2.2" => "v22_riphub",
         line => line,
     }
+}
+
+/// The minor that is made on `branch`, named vX.Y: `prerelease_branch` read
+/// the other way.
+pub fn minor_made_on(branch: &str) -> &str {
+    match branch {
+        "v22_riphub" => "v2.2",
+        line => line,
+    }
+}
+
+/// The first of `tags`, the ones a commit holds, that is of a higher minor than
+/// `release` (vX.Y.Z), compared as numbers, at whatever stage: a pre-alpha is
+/// work of that minor as its final is. With one on the default branch, a patch
+/// of `release` stands on its own branch; with one on the commit itself, no tag
+/// of `release` stands there at all, as the release workflow has it.
+pub fn later_minor<'a>(tags: &'a str, release: &str) -> Option<&'a str> {
+    let minor = |t: &str| -> Option<(u64, u64)> {
+        let mut parts = t.strip_prefix('v')?.split('.').map(|p| p.parse().ok());
+        Some((parts.next()??, parts.next()??))
+    };
+    let own = minor(release)?;
+    tags.lines().find(|t| {
+        let (base, stage) = t.split_once('-').unwrap_or((t, "final"));
+        version::is_release(base) && !stage.is_empty() && minor(base).is_some_and(|m| m > own)
+    })
 }
 
 /// The most bytes a release's notes may have as they are sent (`as_sent`).
@@ -414,13 +475,17 @@ pub fn as_sent(notes: &str) -> usize {
     bytes.sum::<usize>() + "\"\"\n".len()
 }
 
-/// std4 §7's reason, as both refusals say it.
+/// Why no tag is made without a run of the release gate, said after the option
+/// or the setting that asked for one.
+const GATE_WHY: &str = "leads to no tag: the release workflow publishes only a commit that has a green run of the release gate, started from the branch it is tagged on";
+
+/// std4 §7's reason.
 const PROOFS_WHY: &str = "std4 §7 tags a release candidate or a final only on a release gate run in which every Kani proof passed, and no option of the tagging tool skips them, the local gate included";
 
 /// The refusal of an option that skips the proofs, said for a release
 /// candidate or a final.
 fn skip_refused(opt: &str) -> String {
-    format!("{opt} is refused for a release candidate or a final: {PROOFS_WHY}. An alpha and a beta may still use it.")
+    format!("{opt} is refused for a release candidate or a final: {PROOFS_WHY}. For an alpha or a beta it skips the check before a pull request, and leads to no tag.")
 }
 
 /// The arguments, as the script's loop read them: the first error in their
@@ -452,7 +517,7 @@ pub fn parse(args: &[String], pwd: &Path) -> Result<Parsed, String> {
             "--dry-run" => a.dry = true,
             "--no-verify" => a.verify = false,
             "--no-pins" => a.pins = false,
-            "--local-gate" => a.local_gate = true,
+            "--local-gate" => return Err(format!("--local-gate {GATE_WHY}")),
             "--gate-wait" => {
                 a.gate_wait = it
                     .next()
@@ -480,19 +545,19 @@ pub fn parse(args: &[String], pwd: &Path) -> Result<Parsed, String> {
     // std4 §7: no option skips the proofs of a release candidate or a final.
     // The refusal lands here, where the options are read: nothing of the tag
     // task has run yet, no gate, no network, no write.
-    if needs_proofs(a.pre) {
-        if !a.verify {
-            return Err(skip_refused("--no-verify"));
-        }
-        if a.local_gate {
-            return Err(skip_refused("--local-gate"));
-        }
+    if needs_proofs(a.pre) && !a.verify {
+        return Err(skip_refused("--no-verify"));
     }
     // An rc and a final are cut from the default branch, the one the release
     // workflow holds them to; an alpha and a beta may come from the branch
-    // where the next minor is made.
-    if a.branch.is_some() && !matches!(a.pre, Some(Pre::Alpha | Pre::Beta)) {
-        return Err("--branch is for an alpha or a beta: a release candidate and a final are tagged on the default branch".into());
+    // where the next minor is made. A patch of an older minor, once the
+    // default branch is on a later one, stands on its minor's branch.
+    let patch = match &a.version {
+        Some(v) => !v.ends_with(".0"),
+        None => a.part == Part::Patch,
+    };
+    if a.branch.is_some() && needs_proofs(a.pre) && !patch {
+        return Err("--branch is for an alpha, a beta or a patch of an older minor: any other release candidate or final is tagged on the default branch".into());
     }
     Ok(Parsed::Run(a))
 }
@@ -519,6 +584,13 @@ pub fn branch_head(text: &str, branch: &str) -> Option<String> {
             _ => None,
         }
     })
+}
+
+/// The commit of a tag, from `git show-ref --verify --dereference
+/// refs/tags/<tag>`: a tag with an object of its own has it on a second line.
+fn tag_commit(text: &str) -> Option<String> {
+    let sha = text.lines().last()?.split_whitespace().next()?;
+    Some(sha.to_string())
 }
 
 /// The default branch and its commit, from `git ls-remote --symref <remote>
@@ -903,6 +975,14 @@ fn runs(cmd: &mut Command, quiet_out: bool) -> bool {
     ends_0(cmd.stdout(out))
 }
 
+/// Whether the branches and the tags of the remote were fetched.
+fn fetched(mut git: Command, remote: &str) -> bool {
+    runs(
+        git.args(["fetch", "--quiet", "--tags", "--force", remote]),
+        false,
+    )
+}
+
 /// Whether a command ran and ended 0, its stdout where it was set.
 fn ends_0(cmd: &mut Command) -> bool {
     match cmd.status() {
@@ -946,16 +1026,27 @@ pub fn run(
     let git = || {
         let mut c = Command::new("git");
         c.current_dir(root);
-        c
+        if let Some(path) = &programs.path {
+            c.env("PATH", path);
+        }
+        as_made(c)
     };
     let remote = a.remote.as_str();
-    if !runs(
-        git().args(["fetch", "--quiet", "--tags", "--force", remote]),
-        false,
-    ) {
+    if !fetched(git(), remote) {
         say!("tag-release: git fetch --tags --force from {remote} failed");
         return 1;
     }
+    let default_head = || {
+        let Some(listing) = ok_out(git().args(["ls-remote", "--symref", remote, "HEAD"])) else {
+            say!("tag-release: cannot read HEAD of {remote}");
+            return None;
+        };
+        let pair = remote_head(&listing);
+        if pair.is_none() {
+            say!("tag-release: {remote} did not name its default branch");
+        }
+        pair
+    };
     let (branch, head) = if let Some(named) = &a.branch {
         let want = format!("refs/heads/{named}");
         let Some(listing) = ok_out(git().args(["ls-remote", remote, &want])) else {
@@ -968,19 +1059,27 @@ pub fn run(
         };
         (named.clone(), head)
     } else {
-        let Some(listing) = ok_out(git().args(["ls-remote", "--symref", remote, "HEAD"])) else {
-            say!("tag-release: cannot read HEAD of {remote}");
-            return 1;
-        };
-        let Some(pair) = remote_head(&listing) else {
-            say!("tag-release: {remote} did not name its default branch");
+        let Some(pair) = default_head() else {
             return 1;
         };
         pair
     };
 
     let (tags, _) = capture(git().args(["tag", "--list", "v*", "--sort=-v:refname"]));
-    let latest = newest(&tags);
+    // A release candidate or a final on a branch is a patch of that branch's
+    // minor: it is numbered after the newest final of it.
+    let patch_on = a.branch.as_deref().filter(|_| needs_proofs(a.pre));
+    let latest = match patch_on {
+        Some(named) => {
+            let own = |t: &&str| version::is_release(t) && prerelease_branch(t) == named;
+            let Some(last) = tags.lines().find(own) else {
+                say!("tag-release: no final of a minor made on {named} is out: its first one is tagged on the default branch; nothing was tagged");
+                return 1;
+            };
+            Some(last.to_string())
+        }
+        None => newest(&tags),
+    };
     if let Some(latest) = &latest {
         let rev = format!("{latest}^{{commit}}");
         let Some(latest_commit) = ok_out(git().args(["rev-parse", "--verify", "--quiet", &rev]))
@@ -997,16 +1096,61 @@ pub fn run(
             tehas_core::outln!("{latest}");
             return 0;
         }
+        // The head holds the newest final. For a patch on a branch it is the
+        // last published one, as the release workflow asks it: a tag whose
+        // release was stopped has a number and holds nothing up.
+        let (last, last_commit) = if patch_on.is_some() {
+            let project = match project_of(git(), remote, code_host) {
+                Ok(project) => project,
+                Err(code) => return code,
+            };
+            let finals = match code_host.finals(&project) {
+                Ok(finals) => finals,
+                Err(why) => {
+                    say!(
+                        "tag-release: cannot list the published releases: {why}; nothing was tagged"
+                    );
+                    return 1;
+                }
+            };
+            let own = |t: &String| version::is_release(t) && prerelease_branch(t) == branch;
+            let after = |a: &str, b: &str| chosen_version(Some(a), Part::Patch, Some(b)).is_ok();
+            let last = finals.into_iter().filter(own);
+            let Some(last) = last.reduce(|a, b| if after(&a, &b) { b } else { a }) else {
+                say!("tag-release: no final of the minor made on {branch} is published, and its newest tag is {latest}: publish the release of one first, the release workflow takes no patch before it; nothing was tagged");
+                return 1;
+            };
+            // show-ref takes the full name alone: the tag has to be there by that
+            // very name. The commit is on the last line.
+            let named = format!("refs/tags/{last}");
+            let at = ok_out(git().args(["show-ref", "--verify", "--dereference", &named]));
+            let Some(commit) = at.as_deref().and_then(tag_commit) else {
+                say!("tag-release: {last} is published and there is no tag of it: the release workflow takes no patch that does not hold it; nothing was tagged");
+                return 1;
+            };
+            (last, commit)
+        } else {
+            (latest.clone(), latest_commit)
+        };
         if !runs(
-            git().args(["merge-base", "--is-ancestor", &latest_commit, &head]),
+            git().args(["merge-base", "--is-ancestor", &last_commit, &head]),
             false,
         ) {
-            if a.branch.is_some() {
+            if patch_on.is_some() {
+                let main = default_head().map_or("the default branch".into(), |(main, _)| main);
+                say!("tag-release: {last} is not on {branch}: merge the tag {last} into {branch} first, not {main}: a branch that holds a tag of a later minor gets no tag of its own any more; nothing was tagged");
+            } else if a.branch.is_some() {
+                let first = format!("{}.0", minor_made_on(&branch));
+                if later_minor(latest, &first).is_some() {
+                    say!("tag-release: {latest} is out, a later minor than the one made on {branch}: a patch of an older minor has no alpha and no beta, tag its release candidate or its final with --patch --branch {branch}; nothing was tagged");
+                } else {
+                    say!("tag-release: {latest} is not on {branch}: merge the tag {latest} into {branch} first; nothing was tagged");
+                }
+            } else {
                 // A hand-made tag carries no pi-rukas line, which the release
                 // refuses: the way through is the merge, not a hand tag.
-                say!("tag-release: {latest} is not on {branch}: merge the release line that holds it into {branch} first");
-            } else {
-                say!("tag-release: {latest} is not on {branch}; tag by hand");
+                let line = prerelease_branch(latest);
+                say!("tag-release: {latest} is not on {branch}: merge {line} into {branch} first; nothing was tagged");
             }
             return 1;
         }
@@ -1023,7 +1167,36 @@ pub fn run(
     if let Some(named) = &a.branch {
         let line = prerelease_branch(&next);
         if named != line {
-            say!("tag-release: an alpha or a beta of {next} is tagged on {line}, the branch the release workflow takes it from, not on {named}; nothing was tagged");
+            say!("tag-release: an alpha, a beta or a patch of {next} is tagged on {line}, the branch the release workflow takes it from, not on {named}; nothing was tagged");
+            return 1;
+        }
+    }
+    let held = |rev: &str| ok_out(git().args(["tag", "--merged", rev]));
+    let Some(own) = held(&head) else {
+        say!(
+            "tag-release: cannot read the tags that {} holds; nothing was tagged",
+            short(&head)
+        );
+        return 1;
+    };
+    if let Some(over) = later_minor(&own, &next) {
+        let line = prerelease_branch(&next);
+        let way = if a.branch.is_some() {
+            format!("a later minor was merged into {branch}, and no tag of {next} stands on it any more. Make {branch} again from the last tag before that merge, and bring over the commits that are its own")
+        } else if next.ends_with(".0") {
+            format!("a later minor was merged into {branch} before the final of this one")
+        } else {
+            format!("a patch of the older one is tagged on {line}, with --patch --branch {line}")
+        };
+        say!("tag-release: {branch} at {} holds {over}, of a later minor than {next}: {way}; nothing was tagged", short(&head));
+        return 1;
+    }
+    if patch_on.is_some() {
+        let Some((main, at)) = default_head() else {
+            return 1;
+        };
+        if !held(&at).is_some_and(|tags| later_minor(&tags, &next).is_some()) {
+            say!("tag-release: {main} holds no tag of a later minor: {next} is tagged on {main}, not on {branch}; nothing was tagged");
             return 1;
         }
     }
@@ -1274,21 +1447,23 @@ pub fn run(
         }
     }
 
+    if !a.verify {
+        say!("tag-release: --no-verify {GATE_WHY}; nothing was tagged");
+        return 1;
+    }
+
     // The pi-rukas a release pins is the one the gate built against: named
     // before the gate starts, asked again after it, and written in the tag,
     // where the release workflow reads it.
     let rukas_before = ctx.rukas_pin();
-
-    if a.verify && a.local_gate {
-        say!("tag-release: running the gate on {}", short(&head));
-        if !ctx.gate() {
-            say!(
-                "tag-release: the gate failed on {}; nothing was tagged",
-                short(&head)
-            );
+    if let Some(Some((_, what))) = &rukas_before {
+        if let Some(why) = ctx.rukas_unpublished(what) {
+            say!("tag-release: {why}; nothing was tagged");
             return 1;
         }
-    } else if a.verify && !ctx.release_gate(&head, a.gate_wait, needs_proofs(a.pre)) {
+    }
+
+    if !ctx.release_gate(&head, a.gate_wait, needs_proofs(a.pre)) {
         return 1;
     }
 
@@ -1334,6 +1509,20 @@ fn needs_proofs(pre: Option<Pre>) -> bool {
     !matches!(pre, Some(Pre::Alpha | Pre::Beta))
 }
 
+/// The checkout's own project, as its remote names it: the line alone when it
+/// names the project plainly, the code host's view otherwise. A remote that
+/// names no project of the code host stops the task, 78.
+fn project_of(mut git: Command, remote: &str, code_host: &dyn CodeHost) -> Result<String, u8> {
+    let url = ok_out(git.args(["remote", "get-url", remote])).unwrap_or_default();
+    if let Some(project) = project_from_url(&url) {
+        return Ok(project);
+    }
+    code_host.project_of(&url).ok_or_else(|| {
+        say!("tag-release: the remote {remote} names no project of the code host; nothing was tagged");
+        78
+    })
+}
+
 struct Ctx<'a> {
     root: &'a Path,
     tree: &'a Path,
@@ -1372,6 +1561,10 @@ impl Ctx<'_> {
     /// A green run of the release gate on `commit`, found, or started and
     /// waited for up to `minutes`. A failure is said.
     fn release_gate(&self, commit: &str, minutes: u64, proofs: bool) -> bool {
+        if std::env::var_os("TEHAS_GATE_RUN").is_some_and(|id| !id.is_empty()) {
+            say!("tag-release: TEHAS_GATE_RUN {GATE_WHY}; nothing was tagged");
+            return false;
+        }
         let gh = || {
             let mut c = self.cmd("gh");
             c.current_dir(self.tree);
@@ -1400,6 +1593,27 @@ impl Ctx<'_> {
                 false,
             )
         };
+        // A run ran the workflow file of its own commit. That commit may be
+        // newer than the last fetch, so one that is not here is fetched.
+        let path = format!(".github/workflows/{}", lane::WORKFLOW);
+        let Some(own) = head_blob(self.root, commit, &path) else {
+            say!(
+                "tag-release: {} has no {path}; nothing was tagged",
+                short(commit)
+            );
+            return false;
+        };
+        let same = |head: &str| {
+            if head.len() != 40 || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let blob = || head_blob(self.root, head, &path);
+            let theirs = blob().or_else(|| {
+                fetched(git_quiet(self.root), self.remote);
+                blob()
+            })?;
+            Some(theirs == own)
+        };
         // TEHAS_GATE_POLL: the seconds between looks, 30 by default.
         let poll = std::env::var("TEHAS_GATE_POLL")
             .ok()
@@ -1416,25 +1630,30 @@ impl Ctx<'_> {
         };
         let c = short(commit);
         let say = |m: &str| say!("tag-release: {m}");
-        let hint = "tag-release: --local-gate runs the gate here instead";
+        let hint = "tag-release: no release of any kind is tagged without that run, and only a speedlane runner makes it";
         if !proofs {
             say("an alpha or a beta: the release gate runs without the Kani proofs and the property tests at their larger number");
         }
         // A run counts when it was started from the branch tagged, as the
-        // run started here is, or when TEHAS_GATE_RUN names it by id.
-        let from = lane::Dispatch {
-            branch: self.branch,
-            named: std::env::var("TEHAS_GATE_RUN")
-                .ok()
-                .and_then(|id| id.parse().ok()),
+        // run started here is, and ran the commit's own workflow file.
+        let judge = |runs: &[lane::Run], after: u64| {
+            lane::judge(runs, commit, after, proofs, self.branch, same)
         };
-        match lane::gate(commit, proofs, from, list, start, wait, say) {
+        match lane::gate(judge, list, start, wait, say) {
             lane::Outcome::Green(url) => {
                 say!("tag-release: the release gate passed on {c}, {url}; no local gate");
                 true
             }
             lane::Outcome::Red(url) => {
                 say!("tag-release: the release gate failed on {c}, {url}; nothing was tagged");
+                false
+            }
+            lane::Outcome::Other(url) => {
+                say!("tag-release: {} has another {} by now than {c}, and the run started on it does not count: {url}. Run this again to tag the branch as it is now; nothing was tagged", self.branch, lane::WORKFLOW);
+                false
+            }
+            lane::Outcome::Unread(url) => {
+                say!("tag-release: not known whether {url} counts: the {} it ran cannot be read. Run this again; nothing was tagged", lane::WORKFLOW);
                 false
             }
             lane::Outcome::TimedOut(url) => {
@@ -1463,22 +1682,8 @@ impl Ctx<'_> {
         }
     }
 
-    /// The checkout's own project, as its remote names it: the line alone
-    /// when it names the project plainly, the code host's view otherwise. A
-    /// remote that names no project of the code host stops the task, 78.
     fn project(&self) -> Result<String, u8> {
-        let url =
-            ok_out(self.cmd("git").args(["remote", "get-url", self.remote])).unwrap_or_default();
-        if let Some(project) = project_from_url(&url) {
-            return Ok(project);
-        }
-        self.code_host.project_of(&url).ok_or_else(|| {
-            say!(
-                "tag-release: the remote {} names no project of the code host; nothing was tagged",
-                self.remote
-            );
-            78
-        })
+        project_of(self.cmd("git"), self.remote, self.code_host)
     }
 
     /// The link of an open pull request from a branch whose name starts with
@@ -1578,6 +1783,25 @@ impl Ctx<'_> {
         }))
     }
 
+    /// Why the release workflow would not take the release of pi-rukas that
+    /// `what` names: the console goes by the tags, and a tag comes before its
+    /// release. None when it is published, or when `what` names no release,
+    /// which is refused beside it.
+    fn rukas_unpublished(&self, what: &str) -> Option<String> {
+        let tag = what.strip_prefix("release ")?;
+        let env = std::fs::read_to_string(self.tree.join("host/versions.env")).ok()?;
+        let repo = tehas_core::env_file::value(&env, "PI_RUKAS_REPO").unwrap_or_default();
+        let project = project_from_url(&repo).or_else(|| self.code_host.project_of(&repo));
+        let finals = project
+            .ok_or("PI_RUKAS_REPO names no project of the code host".to_string())
+            .and_then(|p| self.code_host.finals(&p));
+        match finals {
+            Ok(finals) if finals.iter().any(|t| t == tag) => None,
+            Ok(_) => Some(format!("pi-rukas {tag} is tagged and its release is not published, and the release workflow takes a published one only: publish the release of pi-rukas {tag}, or wait until it is there, and run this again")),
+            Err(why) => Some(format!("cannot list the published releases of pi-rukas: {why}")),
+        }
+    }
+
     /// The image of the pi-rukas host/versions.env follows, and what that
     /// commit is, as the console names them.
     fn followed(&self) -> Option<(String, String)> {
@@ -1594,7 +1818,7 @@ impl Ctx<'_> {
 }
 
 /// The pi-rukas a tag pins, from what PI_RUKAS_FOLLOW named before the gate
-/// and after it: the same commit both times, or nothing when versions.env
+/// and after it: the same release both times, or nothing when versions.env
 /// names no follow. Err says why there is no tag.
 fn settle(
     before: Option<Option<(String, String)>>,
@@ -1602,7 +1826,12 @@ fn settle(
 ) -> Result<Option<(String, String)>, String> {
     match (before, after) {
         (None, None) => Ok(None),
-        (Some(Some(b)), Some(Some(a))) if b.0 == a.0 => Ok(Some(a)),
+        (Some(Some(b)), Some(Some(a))) if b.0 == a.0 && a.1.starts_with("release ") => Ok(Some(a)),
+        (Some(Some(b)), Some(Some(a))) if b.0 == a.0 => Err(format!(
+            "host/versions.env follows pi-rukas at {} ({}), and the release workflow takes only a release of pi-rukas",
+            short(&a.0),
+            a.1
+        )),
         (Some(Some(b)), Some(Some(a))) => Err(format!(
             "pi-rukas moved from {} to {} ({}) while the gate ran; run again to gate it",
             short(&b.0),
@@ -1670,15 +1899,38 @@ fn plugin_release_is_frozen(root: &Path, head: &str) -> Result<(), String> {
 fn git_quiet(root: &Path) -> Command {
     let mut c = Command::new("git");
     c.current_dir(root).stderr(Stdio::null());
-    c
+    as_made(c)
+}
+
+/// A git that goes by the commits as they were made: it takes no parent from
+/// a replaced object, a graft or the commit graph of the checkout. The last
+/// setting silences git's hint about the variable.
+fn as_made(mut git: Command) -> Command {
+    git.env("GIT_GRAFT_FILE", "/dev/null")
+        .arg("--no-replace-objects")
+        .args(["-c", "core.commitGraph=false"])
+        .args(["-c", "advice.graftFileDeprecated=false"]);
+    git
 }
 
 /// The blob of one path at a commit, read the way [`head_fragments`] does.
 /// None when the commit has no regular file there: an absent path, a
 /// symlink (mode 120000) and a tree all read as absent.
 fn head_file(root: &Path, commit: &str, path: &str) -> Option<Vec<u8>> {
-    let git = || git_quiet(root);
-    let o = git().args(["ls-tree", "-z", commit, path]).output().ok()?;
+    let sha = head_blob(root, commit, path)?;
+    let mut git = git_quiet(root);
+    let o = git.args(["cat-file", "blob", &sha]).output().ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    Some(o.stdout)
+}
+
+/// The hash of that blob, None as [`head_file`] says and when the checkout
+/// has no such commit.
+fn head_blob(root: &Path, commit: &str, path: &str) -> Option<String> {
+    let mut git = git_quiet(root);
+    let o = git.args(["ls-tree", "-z", commit, path]).output().ok()?;
     if !o.status.success() {
         return None;
     }
@@ -1693,11 +1945,7 @@ fn head_file(root: &Path, commit: &str, path: &str) -> Option<Vec<u8>> {
     if kind != "blob" || mode == "120000" {
         return None;
     }
-    let o = git().args(["cat-file", "blob", sha]).output().ok()?;
-    if !o.status.success() {
-        return None;
-    }
-    Some(o.stdout)
+    Some(sha.to_string())
 }
 
 /// How long the head's counter may take over the head: it reads every
@@ -1770,10 +2018,11 @@ pub fn head_fragments(root: &Path, commit: &str) -> Option<Vec<(String, String)>
         if !o.status.success() {
             return None;
         }
-        out.push((
-            format!("changelog.d/{n}"),
-            String::from_utf8_lossy(&o.stdout).into_owned(),
-        ));
+        let Ok(text) = String::from_utf8(o.stdout) else {
+            say!("tag-release: changelog.d/{n} is not UTF-8");
+            return None;
+        };
+        out.push((format!("changelog.d/{n}"), text));
     }
     Some(out)
 }
@@ -1787,7 +2036,7 @@ fn tag_before(root: &Path, head: &str, next: &str) -> Result<(), String> {
         c.current_dir(root)
             .stdin(Stdio::null())
             .stderr(Stdio::null());
-        c
+        as_made(c)
     };
     let merged = git()
         .args(["tag", "--list", "v*", "--merged", head])

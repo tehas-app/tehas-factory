@@ -116,8 +116,14 @@ the commit the tag's own `PI_RUKAS_FOLLOW` and `PI_RUKAS_REPO` name before the
 gate starts and again after it passes, and writes it in the tag's message as
 `pi-rukas <sha> <what it is>`. When the answers differ, upstream released
 while the gate ran, and nothing is tagged: run it again to gate the new one.
+That release has to be published: with its tag alone nothing is tagged, and the
+command says to publish it, or to wait, before it starts the gate.
 The release workflow reads that line from the tag, logs it and passes the
-commit as `--rukas-commit`; a tag without one is not published. A new
+commit as `--rukas-commit`; a tag without one is not published. It takes the
+commit only when a published release of the repository `PI_RUKAS_REPO` names, on
+the line `PI_RUKAS_FOLLOW` names, is made of it, no draft and no prerelease, and
+asks that repository for its releases and its tags:
+without an answer nothing is published. A new
 pi-rukas then reaches a host installed from releases with the next release of
 tehas. An instance that sets `PI_RUKAS_FOLLOW` in `instance.env` still wins
 over the pin, for the sandbox image and for the host's clone that
@@ -129,9 +135,29 @@ tag.
 
 ### Branches
 
-`main` is the line that is released: every final and every release
-candidate is cut from it, and the release workflow publishes those only from
-`main`. An alpha or a beta of the next minor may also be cut from the branch
+`main` is the line that is released. An rc and a final stand on main. A patch
+of an older minor, once main is on a later one, stands on its minor's branch:
+v2.3.1 on `v2.3` when `main` holds a tag of 2.4 or later, an alpha or a beta
+too. Such a patch holds the last published final of its minor, v2.3.0 in v2.3.1
+and v2.3.1 in v2.3.2, and `scripts/tag-release.sh --patch --branch v2.3` tags
+it. A vX.Y.0 and its candidates stand on `main` always. No tag stands on a
+commit that holds a tag of a later minor than its own, at whatever stage, on
+`main` or on a branch. The release workflow and the tagging command refuse any
+other. So the work of 2.4 is merged into `main` after v2.3.0 is tagged there:
+until then its alphas and betas stand on `v2.4`.
+
+At least one final of the minor is published before a patch is tagged on its
+branch, and the patch holds the last published one. A tag whose release was
+stopped keeps its number and holds nothing up: the next patch is one higher.
+Before the first patch, merge the tag of the .0 into the branch, not `main`:
+`git merge v2.3.0` on `v2.3`. A branch that took in a later minor gets no tag of
+its own any more. Make it again from its last tag before that merge, and bring
+over the commits that are its own.
+After a patch on its branch, merge that branch into `main` before the
+next candidate or the final of the later minor: until then the tagging command
+makes none.
+
+An alpha or a beta of the next minor may also be cut from the branch
 where that minor is made, named for it, `v2.3` for 2.3 (2.2 alone is made on a
 branch of another name, `v22_riphub`): the workflow takes an alpha or a beta
 whose commit is on that branch, and `scripts/tag-release.sh --version v2.3.0
@@ -157,8 +183,8 @@ request of the branch into `main`, and `scripts/tag-release.sh --minor`. Its
 alphas and betas may be tagged from its own branch before that, with
 `--branch`, once the newest final has been merged into it; its release
 candidates and its final are tagged from `main`, so the pull request lands
-before the first candidate. Patches to the old line after that need a branch
-to tag from that is not `main`, which the release workflow does not take today.
+before the first candidate. From the first tag of the new minor that `main`
+holds on, an alpha too, patches to the old line are tagged on its own branch.
 
 `--version vX.Y.Z` names the release instead of raising a part, so a
 release can skip a version: from v1.2.0, `--version v1.4.0` tags v1.4.0,
@@ -329,7 +355,8 @@ tools when its tag moves, on its next `bootstrap.sh user`.
 `.github/workflows/release.yml` runs on the push of a `vX.Y.Z` tag, or of a
 prerelease tag (below), on clean
 GitHub-hosted runners (`ubuntu-24.04`), not on the organisation's own runners
-that pull requests run on. The job `build` builds and packs, and the job
+that pull requests run on. The job `build` builds and packs, the job `try`
+starts what was packed, and the job
 `release` signs and publishes, each on a machine of its own. The build job
 installs what it builds with: jq and rustup at the versions and
 hashes `host/versions.env` pins (each download tried again when its transfer
@@ -352,6 +379,19 @@ one its `--arch` promises) with the front and the plugin engine
 the release. It has no secret and only reads the repository. It hands the two
 tarballs and the notes to the release job as an artifact kept for a week, and
 the hash of each as an output of its own.
+
+The job `try` takes the two tarballs as the release job does, by the build's
+hashes, unpacks each into an empty folder and starts every program of it once,
+with nothing of the build's machine beside it. `tehas --version` says the
+release and the commit, `oo` its own pinned version, and `tehas-forge` says
+"release not known", for only the sandbox image tells it its release. The other
+programs name no version and are asked how they are used. A program that is
+missing, does not start, says something else or gives no answer in a minute stops
+the run before anyone is asked to approve it, and so does a file that can be
+started and is neither one of the build's programs nor a script of the tagged
+commit. The scripts, and what the kit holds, are not started. The job has no
+secret, no environment and a token with no rights, and hands nothing on. It sets
+nothing up: `tehas setup` with a new release stays a trial by hand.
 
 The release job builds nothing and runs no program of the tree or of the
 build. It checks the tag and who pushed it once more, stops when a release of
@@ -414,24 +454,43 @@ output. The build job checks the files against that hash and the
 component against the pin's component hash before the pack, and the
 pack checks it again.
 
-Each job of a release checks that it works on the tagged commit, and the
+The first job, `gate`, asks GitHub for a green run of the release gate on the
+tagged commit, with the proofs for a release candidate and a final, that ran the
+commit's own `release-gate.yml`. Without one,
+or when the runs or their file cannot be read, nothing is built
+([How a release is gated and tagged](/operating#how-a-release-is-gated-and-tagged)).
+It holds the right to read the runs, no other job does, and it has no checkout:
+it compares the file by its hash.
+
+Each job with a checkout checks that it works on the tagged commit, and the
 release job asks GitHub for the tag's commit again before it publishes. When the
 tag names another commit by then, a draft can be left, and the run says what to
-do with it.
+do with it. A run that is started again makes a draft of its own and does not
+speak of the first one: delete that one on the page of releases before.
 
 The release is made as a draft and published only when every file is on it.
 Everything is fetched, checked and packed before then, and nothing is added
 to a release after it is published: a bad release is followed by a new
 version.
+
+A final is marked as the latest release only when no published final has a
+higher version: v2.3.1 after v2.4.0 is published and v2.4.0 stays the latest,
+the one `host/release/get` fetches. The run looks before it makes the draft and
+again before it publishes it. When the published releases cannot be read, it
+stops, and the second time it says what to do with the draft: its own draft is
+on that list, so an empty one is no answer. Two finals that are published within
+the same seconds are not held apart, and the older one can be marked as the
+latest: approve one release after the other is published, and look at the mark.
+
 The signing key is the secret `MINISIGN_SECRET_KEY` of the repository's
 environment `release`, the whole secret key file, and its password, if it has
 one, is `MINISIGN_PASSWORD`. The environment takes only tags and waits for a
 required reviewer, so the release job signs only after a person approves its run
-under "Review deployments". The approval is asked for after the build, when the
-packages are made. The notes on a release's page are under no signature: a
+under "Review deployments". The approval is asked for after the build and the
+job `try`, when the packages are made and have started. The notes on a release's page are under no signature: a
 signature covers a package alone. A tag runs the `release.yml` of its own commit:
 approve only a tag you expect, on main or on its minor's branch, whose run shows
-the three jobs `build`, `release` and `component`. Read the notes before you
+the five jobs `gate`, `component`, `build`, `try` and `release`. Read the notes before you
 approve, above all their commands and links: they are `release-notes.md` in the
 artifact `release-packages`, at the foot of the run's page.
 The repository holds no copy of the key outside that environment.
