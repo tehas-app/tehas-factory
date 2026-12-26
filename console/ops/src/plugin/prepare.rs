@@ -4,17 +4,20 @@
 //! skill files and `dist/` read from it and held to their rules. `review`
 //! reads; `update` keeps what it came to in `state.json`.
 
-use super::exec::{Cmd, Exec, Git};
-use super::versions::Settled;
+use super::exec::{Cmd, Done, Exec, Git, Over, Within};
+use super::versions::{Settled, TIMED_OUT};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::fetch::{self, MANIFEST};
 use tehas_core::plugin::manifest::{self, Manifest};
+use tehas_core::plugin::needs::Need;
 use tehas_core::plugin::state::{State, Word};
 use tehas_core::plugin::{compare, dist, hosts, requires, skill, version_pin, Grants, Pin};
+use tehas_core::text::unseen_in;
 
 pub(super) use tehas_core::sum::sha256_hex as sha256;
 
@@ -97,6 +100,17 @@ pub fn init(x: &mut dyn Exec, repo: &str) -> Result<(), String> {
 
 /// The commit in `repo.git`, fetched when it is not there yet. Err: why not.
 pub fn fetched(x: &mut dyn Exec, home: &Path, pin: &Pin, commit: &str) -> Result<(), String> {
+    fetched_in(x, home, pin, commit, Time::of_one()).map_err(String::from)
+}
+
+/// [`fetched`] in what is left of the time of an update.
+pub fn fetched_in(
+    x: &mut dyn Exec,
+    home: &Path,
+    pin: &Pin,
+    commit: &str,
+    time: Time,
+) -> Result<(), Unread> {
     let repo = repo(home, &pin.name);
     let has = |x: &mut dyn Exec| {
         x.run(&git_local(
@@ -106,7 +120,7 @@ pub fn fetched(x: &mut dyn Exec, home: &Path, pin: &Pin, commit: &str) -> Result
         .ok
     };
     if !Path::new(&repo).join("HEAD").is_file() {
-        init(x, &repo)?;
+        init(x, &repo).map_err(Unread::No)?;
     } else if has(x) {
         // A take that was cut off can have left it without its ref, and the
         // clean-up drops what no ref names. One that has it needs no write.
@@ -117,85 +131,390 @@ pub fn fetched(x: &mut dyn Exec, home: &Path, pin: &Pin, commit: &str) -> Result
         if named.ok && named.text() == commit {
             return Ok(());
         }
-        return keep(x, &repo, commit);
+        return keep(x, &repo, commit).map_err(Unread::No);
     }
+    let left = time.left();
+    let limit = left.unwrap_or(fetch::FETCH_LIMIT).min(fetch::FETCH_LIMIT);
     // `timeout` runs git, so the command is given git's environment.
     let f = x.run(&Cmd {
         git: Git::Fetch,
         asks: Some(pin.url.clone()),
-        ..Cmd::new("timeout", fetch::fetch(&repo, &pin.url, commit))
+        ..Cmd::new("timeout", fetch::fetch(&repo, &pin.url, commit, limit))
     });
+    if f.exit == Some(TIMED_OUT) {
+        return Err(if left == Some(limit) {
+            Unread::StepLate
+        } else {
+            Unread::FetchLate
+        });
+    }
     if !f.ok {
         let why = f.why.unwrap_or_else(|| super::quoted(&f.err));
-        return Err(format!("the fetch of {commit} failed: {why}"));
+        return Err(Unread::No(format!("the fetch of {commit} failed: {why}")));
     }
     if !has(x) {
-        return Err(format!("the fetch did not bring the commit {commit}"));
+        let why = format!("the fetch did not bring the commit {commit}");
+        return Err(Unread::No(why));
     }
     Ok(())
 }
 
-/// A file of the commit, at most `max` bytes. Ok(None): no such file. Err:
-/// one larger, or a read that failed.
-fn blob(
-    x: &mut dyn Exec,
-    repo: &str,
-    commit: &str,
-    path: &str,
-    max: u64,
-) -> Result<Option<Vec<u8>>, String> {
-    let at = super::quoted(path);
-    // The entry's mode, not `cat-file -t`, which calls a link a blob too.
-    let listed = x.run(&git_local(
-        repo,
-        &["--literal-pathspecs", "ls-tree", "-z", commit, "--", path],
-    ));
-    if !listed.ok {
-        return Err(format!(
-            "{at} could not be listed: {}",
-            super::quoted(&listed.err)
-        ));
+/// The time one read of a commit has, all its files together.
+const READ_TIME: Duration = Duration::from_secs(120);
+/// The time all plugins of one update have together. Once it is over no
+/// commit is read or fetched any more.
+const STEP_TIME: Duration = Duration::from_secs(300);
+
+/// The time that reads of commits have.
+#[derive(Clone, Copy, Debug)]
+pub struct Time {
+    /// Each of them.
+    pub read: Duration,
+    /// All of them, where they are those of one update.
+    pub until: Option<Instant>,
+}
+
+impl Time {
+    /// Of a read on its own.
+    pub fn of_one() -> Time {
+        Time {
+            read: READ_TIME,
+            until: None,
+        }
     }
-    let entry = listed.out.split(|b| *b == 0).find_map(|e| {
-        let (meta, at) = std::str::from_utf8(e).ok()?.split_once('\t')?;
-        (at == path).then(|| meta.split(' ').next().unwrap_or("").to_string())
-    });
-    match entry.as_deref() {
-        None => return Ok(None),
-        Some("100644" | "100755") => {}
-        Some(_) => return Err(format!("{at} is not a regular file")),
+
+    /// Of an update that begins now.
+    pub fn of_step() -> Time {
+        Time {
+            until: Some(Instant::now() + STEP_TIME),
+            ..Time::of_one()
+        }
     }
-    let spec = format!("{commit}:{path}");
-    let size = x.run(&git_local(repo, &["cat-file", "-s", &spec]));
-    let n: u64 = size
-        .text()
-        .parse()
-        .map_err(|_| format!("the size of {at} could not be read"))?;
-    if n > max {
-        return Err(format!("{at} is over {max} bytes"));
+
+    pub fn over(&self) -> bool {
+        self.until.is_some_and(|end| Instant::now() >= end)
     }
-    let got = x.run(&git_local(repo, &["cat-file", "blob", &spec]));
-    if !got.ok {
-        return Err(format!(
-            "{at} could not be read: {}",
-            super::quoted(&got.err)
-        ));
+
+    /// The seconds left of all, one at least.
+    fn left(&self) -> Option<u32> {
+        let left = self.until?.saturating_duration_since(Instant::now());
+        Some(u32::try_from(left.as_secs()).unwrap_or(u32::MAX).max(1))
     }
-    Ok(Some(got.out))
+
+    /// The seconds for the next of `many` that share what is left, none when it
+    /// is over: one that takes long leaves the others their part. None has
+    /// more than a read, so a store that never fits does not take it all.
+    pub fn share(&self, many: usize) -> u32 {
+        let left = self.left().unwrap_or(STEP_TIME.as_secs() as u32);
+        match u32::try_from(many) {
+            Ok(many) if !self.over() => {
+                let most = self.read.as_secs() as u32;
+                (left / many.max(1)).min(most).max(1)
+            }
+            _ => 0,
+        }
+    }
+
+    /// The end of a read that begins now, and what is over then.
+    fn end(&self) -> (Instant, Unread) {
+        let own = Instant::now() + self.read;
+        match self.until {
+            Some(end) if end < own => (end, Unread::StepLate),
+            _ => (own, Unread::Late),
+        }
+    }
+}
+
+/// The most bytes of names one commit is listed with. git can hold one
+/// folder many times over, so the size of a commit bounds no listing.
+const NAMES_MAX: usize = 16 << 20;
+/// The most bytes git answers with for one path that is no file's text.
+const ENTRY_MAX: usize = 64 << 10;
+/// The most files of `dist/`, and the most bytes of them together.
+const DIST_FILES_MAX: usize = 10_000;
+const DIST_BYTES_MAX: u64 = 128 << 20;
+/// The most refusals said of one commit.
+const REFUSALS_MAX: usize = 100;
+/// The most warnings of characters that do not show, of the manifest and of
+/// the skills' files each.
+const MARKS_MAX: usize = 100;
+
+/// Why nothing is known of a commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// Its time was over, which says nothing against the commit: the host
+    /// may be busy.
+    Late,
+    /// The fetch's time was over.
+    FetchLate,
+    /// The time of all plugins of the update was over.
+    StepLate,
+    /// It needs the plugin named, of which nothing is known now.
+    Needs(String),
+    /// The manifest could not be read at all.
+    No(String),
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let busy = "this host may be busy, try again";
+        match self {
+            Unread::Late => write!(
+                f,
+                "the commit was not read in its time, {} seconds: {busy}",
+                READ_TIME.as_secs()
+            ),
+            Unread::FetchLate => write!(
+                f,
+                "the commit was not fetched in its time, {} seconds: {busy}",
+                fetch::FETCH_LIMIT
+            ),
+            Unread::StepLate => write!(
+                f,
+                "the time that one update has for all plugins, {} seconds, was over: {busy}",
+                STEP_TIME.as_secs()
+            ),
+            Unread::Needs(name) => write!(f, "it needs {name}, which is not known now either"),
+            Unread::No(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<Unread> for String {
+    fn from(u: Unread) -> String {
+        u.to_string()
+    }
+}
+
+/// git's reads of one commit of a plugin's repository, held to one end.
+struct Commit<'a> {
+    x: &'a mut dyn Exec,
+    repo: String,
+    commit: &'a str,
+    until: Instant,
+    /// What is over at `until`.
+    over: Unread,
+    /// Whether it was over at one of them.
+    late: bool,
+}
+
+impl<'a> Commit<'a> {
+    fn new(
+        x: &'a mut dyn Exec,
+        home: &Path,
+        (name, commit): (&str, &'a str),
+        time: Time,
+    ) -> Commit<'a> {
+        let (until, over) = time.end();
+        Commit {
+            x,
+            repo: repo(home, name),
+            commit,
+            until,
+            over,
+            late: false,
+        }
+    }
+
+    /// The end of git with `args`, its answer at most `most` bytes. Err: it
+    /// was ended at a bound, and `what` was asked for.
+    fn git(&mut self, args: &[&str], most: usize, what: &str) -> Result<Done, String> {
+        let until = self.until;
+        let done = self.x.run(&Cmd {
+            within: Some(Within { until, most }),
+            ..git_local(&self.repo, args)
+        });
+        match done.over {
+            None => Ok(done),
+            Some(Over::Late) => {
+                self.late = true;
+                Err(self.over.to_string())
+            }
+            Some(Over::Long) => Err(format!("{what}: git answers with over {most} bytes")),
+        }
+    }
+
+    /// A file of the commit, at most `max` bytes. Ok(None): no such file.
+    /// Err: one larger, or a read that failed.
+    fn blob(&mut self, path: &str, max: u64) -> Result<Option<Vec<u8>>, String> {
+        let at = super::quoted(path);
+        // The entry's mode, not `cat-file -t`, which calls a link a blob too.
+        let args = [
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            self.commit,
+            "--",
+            path,
+        ];
+        let listed = self.git(&args, ENTRY_MAX, &at)?;
+        if !listed.ok {
+            return Err(format!(
+                "{at} could not be listed: {}",
+                super::quoted(&listed.err)
+            ));
+        }
+        let entry = listed.out.split(|b| *b == 0).find_map(|e| {
+            let (meta, at) = std::str::from_utf8(e).ok()?.split_once('\t')?;
+            (at == path).then(|| meta.split(' ').next().unwrap_or("").to_string())
+        });
+        match entry.as_deref() {
+            None => return Ok(None),
+            Some("100644" | "100755") => {}
+            Some(_) => return Err(format!("{at} is not a regular file")),
+        }
+        let spec = format!("{}:{path}", self.commit);
+        let size = self.git(&["cat-file", "-s", &spec], ENTRY_MAX, &at)?;
+        let n: u64 = size
+            .text()
+            .parse()
+            .map_err(|_| format!("the size of {at} could not be read"))?;
+        if n > max {
+            return Err(format!("{at} is over {max} bytes"));
+        }
+        let most = usize::try_from(max).unwrap_or(usize::MAX);
+        let got = self.git(&["cat-file", "blob", &spec], most, &at)?;
+        if !got.ok {
+            return Err(format!(
+                "{at} could not be read: {}",
+                super::quoted(&got.err)
+            ));
+        }
+        Ok(Some(got.out))
+    }
 }
 
 /// A skill's file of the fetched commit, read as [`read`] reads it and held
 /// to the skill's rules: its frontmatter's about and chats, and its text.
+/// With it, what a person who reads the file does not see.
 pub fn skill_file(
     x: &mut dyn Exec,
     home: &Path,
     name: &str,
     commit: &str,
     path: &str,
-) -> Result<skill::File, String> {
-    let bytes = blob(x, &repo(home, name), commit, path, skill::BYTES_MAX as u64)?
+) -> Result<(skill::File, Vec<String>), String> {
+    let mut of = Commit::new(x, home, (name, commit), Time::of_one());
+    let bytes = of
+        .blob(path, skill::BYTES_MAX as u64)?
         .ok_or_else(|| format!("{}: not in the commit", super::quoted(path)))?;
-    skill::read(&bytes, path).map_err(|why| format!("{}: {why}", super::quoted(path)))
+    let file =
+        skill::read(&bytes, path).map_err(|why| format!("{}: {why}", super::quoted(path)))?;
+    let mut marks = Marks::default();
+    marks.of_skill(path, &bytes);
+    Ok((file, marks.told("the skill")))
+}
+
+/// How many more of a character there are after the first one.
+fn more(many: usize) -> String {
+    match many {
+        1 => String::new(),
+        n => format!(", and {} more of it", n - 1),
+    }
+}
+
+/// What a warning says of a character: its code, its line, its place in the
+/// line and how many there are of it.
+type Found = (String, usize, usize, usize);
+
+/// The warnings of characters that a person does not see.
+#[derive(Default)]
+struct Marks {
+    lines: Vec<String>,
+    /// Whether there are more than are kept.
+    over: bool,
+}
+
+impl Marks {
+    /// Those of `text`, each as `line` says it.
+    fn of(&mut self, text: &str, line: impl Fn(Found) -> String) {
+        let room = MARKS_MAX - self.lines.len();
+        let mut found = unseen_in(text, room + 1);
+        self.over |= found.len() > room;
+        found.truncate(room);
+        self.lines.extend(found.into_iter().map(line));
+    }
+
+    /// Those of the skill's file at `path`.
+    fn of_skill(&mut self, path: &str, bytes: &[u8]) {
+        let text = String::from_utf8_lossy(bytes);
+        self.of(&text, |(code, line, at, many)| {
+            format!(
+                "skill {}: line {line}, character {at} is {code}, which does not show and a chat's model reads{}",
+                super::quoted(path),
+                more(many)
+            )
+        });
+    }
+
+    /// The lines, with a last one where there are more in `what`.
+    fn told(mut self, what: &str) -> Vec<String> {
+        if self.over {
+            self.lines.push(format!(
+                "{what}: more characters that do not show than are listed here"
+            ));
+        }
+        self.lines
+    }
+}
+
+/// One step into the manifest. The path of a field is text only where a
+/// warning names it: a manifest can hold a long name over thousands of them.
+#[derive(Clone, Copy)]
+enum Step<'a> {
+    Field(&'a str),
+    Nth(usize),
+}
+
+fn placed(path: &[Step]) -> String {
+    #[cfg(test)]
+    tests::PLACED.with(|n| n.set(n.get() + 1));
+    let mut at = String::new();
+    for step in path {
+        match step {
+            Step::Nth(n) => at.push_str(&format!("[{n}]")),
+            Step::Field(key) => {
+                at.push_str(if at.is_empty() { "" } else { "." });
+                at.push_str(key);
+            }
+        }
+    }
+    at
+}
+
+/// The fields a person decides by come first: the label, what the plugin may
+/// reach, the labels of its actions, then every other.
+fn rank(path: &[Step]) -> u8 {
+    use Step::Field;
+    match path {
+        [Field("label"), ..] => 0,
+        [Field("asks" | "origins"), ..] => 1,
+        [Field("actions"), Field(_), Field("label"), ..] => 2,
+        _ => RANKS - 1,
+    }
+}
+const RANKS: u8 = 4;
+
+/// A character of the text of the manifest's field `at`.
+fn field_line(at: &str, (code, line, n, many): Found) -> String {
+    let field = super::shown(at, at.bytes().all(|b| b.is_ascii_graphic()));
+    let line = if line > 1 {
+        format!("line {line}, ")
+    } else {
+        String::new()
+    };
+    let more = more(many);
+    format!("{MANIFEST}: {field}: {line}character {n} is {code}, which does not show{more}")
+}
+
+/// A character of the name of a field that stands in the field `at`.
+fn key_line(at: &str, (code, _, n, many): Found) -> String {
+    let within = if at.is_empty() { "the manifest" } else { at };
+    let within = super::shown(within, true);
+    let more = more(many);
+    format!(
+        "{MANIFEST}: {within}: character {n} of the name of a field is {code}, which does not show{more}"
+    )
 }
 
 /// A commit's manifest as read.
@@ -218,9 +537,44 @@ pub struct Reading {
     /// drops. The last is deprecated for removal in v3.0, when such a name
     /// is a refusal.
     pub notes: Vec<String>,
+    /// Each character of the manifest and the skills that a person who reads
+    /// them does not see, with its place. It refuses nothing.
+    pub unseen: Vec<String>,
 }
 
 impl Reading {
+    /// Notes each such character of the manifest, by the [`rank`] of its field.
+    fn mark_manifest(&mut self) {
+        let mut marks = Marks::default();
+        for ranked in 0..RANKS {
+            let mut path: Vec<Step> = Vec::new();
+            // What is to be read yet, each with the steps that lead to it.
+            let mut open = vec![(0, None, &self.raw)];
+            while let Some((above, step, v)) = open.pop().filter(|_| !marks.over) {
+                path.truncate(above);
+                path.extend(step);
+                let here = rank(&path) == ranked;
+                if let (true, Some(Step::Field(key))) = (here, step) {
+                    marks.of(key, |f| key_line(&placed(&path[..above]), f));
+                }
+                let below = path.len();
+                match v {
+                    Value::String(s) if here => marks.of(s, |f| field_line(&placed(&path), f)),
+                    Value::Array(a) => {
+                        let each = a.iter().enumerate().rev();
+                        open.extend(each.map(|(n, v)| (below, Some(Step::Nth(n)), v)));
+                    }
+                    Value::Object(o) => {
+                        let each = o.iter().rev();
+                        open.extend(each.map(|(key, v)| (below, Some(Step::Field(key)), v)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.unseen = marks.told(MANIFEST);
+    }
+
     /// Whether the manifest read now is not the one `kept` records.
     pub fn manifest_sha256_differs(&self, kept: Option<&str>) -> bool {
         kept != Some(self.sha256.as_str())
@@ -228,63 +582,123 @@ impl Reading {
 }
 
 /// The manifest, its skills and its `dist/`, read from the
-/// fetched commit. Err: the manifest could not be read at all.
-pub fn read(x: &mut dyn Exec, home: &Path, name: &str, commit: &str) -> Result<Reading, String> {
-    let repo = repo(home, name);
-    let listed = x.run(&git_local(
-        &repo,
-        &["ls-tree", "-r", "-z", "--name-only", commit],
-    ));
-    let paths: Vec<String> = if listed.ok {
-        listed
-            .out
-            .split(|b| *b == 0)
-            .filter(|p| !p.is_empty())
-            .map(|p| String::from_utf8_lossy(p).into_owned())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let mut file = |path: &str, max: u64| blob(x, &repo, commit, path, max);
+/// fetched commit. Err: the manifest could not be read at all, or the time
+/// was over, which leaves nothing known.
+pub fn read(x: &mut dyn Exec, home: &Path, name: &str, commit: &str) -> Result<Reading, Unread> {
+    read_in(x, home, (name, commit), Time::of_one())
+}
+
+/// [`read`] with another time.
+pub fn read_in(
+    x: &mut dyn Exec,
+    home: &Path,
+    (name, commit): (&str, &str),
+    time: Time,
+) -> Result<Reading, Unread> {
+    let mut of = Commit::new(x, home, (name, commit), time);
+    let r = read_of(&mut of, name);
+    // Whatever was made of the parts that were read.
+    if of.late {
+        return Err(of.over);
+    }
+    r.map_err(Unread::No)
+}
+
+fn read_of(of: &mut Commit, name: &str) -> Result<Reading, String> {
+    let commit = of.commit;
+    let args = ["ls-tree", "-r", "-z", "--name-only", commit];
+    let listed =
+        of.git(&args, NAMES_MAX, "its files").and_then(
+            |d| {
+                if d.ok {
+                    Ok(d.out)
+                } else {
+                    Err(d.err)
+                }
+            },
+        );
+    if of.late {
+        return Err(of.over.to_string());
+    }
+    let mut file = |path: &str, max: u64| of.blob(path, max);
     let mut r = reading(
         &mut file,
         name,
         &format!("the commit {commit}"),
         "the commit",
     )?;
-    if listed.ok {
-        r.refusals.extend(attributes_refusals(&paths));
-        vet_dist(&mut r, &mut file, &paths);
-        // The standard ships dist/ in the release package alone (#4206).
-        let built = paths.iter().any(|p| p.starts_with(dist::DIST));
-        if !built && r.refusals.iter().any(|w| w.ends_with(", not in dist/")) {
-            r.refusals.push(format!(
-                "the commit has no dist/, which is no fault of the plugin: {NO_PACKAGE}"
-            ));
-        }
-    } else {
-        r.refusals.push(format!(
-            "the commit's files could not be listed: {}",
-            listed.err
-        ));
+    match listed {
+        Ok(names) => vet_names(&mut r, &mut file, &names),
+        Err(why) => r
+            .refusals
+            .push(format!("the commit's files could not be listed: {why}")),
+    }
+    if r.refusals.len() > REFUSALS_MAX {
+        r.refusals.truncate(REFUSALS_MAX);
+        r.refusals
+            .push("it breaks more rules than are listed here".to_string());
     }
     Ok(r)
+}
+
+/// What a commit's files, whose `names` git ended each by NUL, come to.
+fn vet_names(r: &mut Reading, file: &mut File, names: &[u8]) {
+    let text = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
+    let names = || names.split(|b| *b == 0);
+    let attributes = names().filter(|p| p.rsplit(|b| *b == b'/').next() == Some(b".gitattributes"));
+    let attributes: Vec<String> = attributes.take(REFUSALS_MAX + 1).map(text).collect();
+    r.refusals.extend(attributes_refusals(&attributes));
+    let mut built: Vec<&[u8]> = names()
+        .filter(|p| p.starts_with(dist::DIST.as_bytes()))
+        .take(DIST_FILES_MAX + 1)
+        .collect();
+    built.sort_unstable();
+    // git answers for the first of them alone.
+    if let Some(two) = built.windows(2).find(|w| w[0] == w[1]) {
+        r.refusals.push(format!(
+            "the commit holds {} more than once",
+            super::quoted(&text(two[0]))
+        ));
+        return;
+    }
+    let built: Vec<String> = built.into_iter().map(text).collect();
+    vet_dist(r, file, &built);
+    // The standard ships dist/ in the release package alone (#4206).
+    if built.is_empty() && r.refusals.iter().any(|w| w.ends_with(", not in dist/")) {
+        r.refusals.push(format!(
+            "the commit has no dist/, which is no fault of the plugin: {NO_PACKAGE}"
+        ));
+    }
 }
 
 /// Vet the files of `dist/` among `paths`, each read through `file` up to
 /// its area's cap (the gate's one component at the door's component cap),
 /// against the manifest `r` read (plugin spec 2.0.0,
 /// part 3): their refusals join `r`'s, and their hash is kept. A file that
-/// cannot be read, a link or one over its cap among them, is refused.
+/// cannot be read, a link or one over its cap among them, is refused, and of
+/// more files or bytes than a `dist/` may have none is vetted.
 pub fn vet_dist<S: AsRef<str>>(r: &mut Reading, file: &mut File, paths: &[S]) {
     let Some(m) = &r.manifest else { return };
+    let paths = paths.iter().map(AsRef::as_ref);
+    let paths: Vec<&str> = paths.filter(|p| p.starts_with(dist::DIST)).collect();
+    if paths.len() > DIST_FILES_MAX {
+        r.refusals
+            .push(format!("dist/ has over {DIST_FILES_MAX} files"));
+        return;
+    }
     let mut got = Vec::new();
-    for p in paths.iter().map(AsRef::as_ref) {
-        if !p.starts_with(dist::DIST) {
-            continue;
-        }
+    let mut held = 0;
+    for p in paths {
         match file(p, dist::read_max_of(m, p)) {
-            Ok(Some(bytes)) => got.push((p.to_string(), bytes)),
+            Ok(Some(bytes)) => {
+                held += bytes.len() as u64;
+                if held > DIST_BYTES_MAX {
+                    r.refusals
+                        .push(format!("dist/ has over {DIST_BYTES_MAX} bytes"));
+                    return;
+                }
+                got.push((p.to_string(), bytes));
+            }
             Ok(None) => {}
             Err(why) => r.refusals.push(why),
         }
@@ -332,6 +746,7 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
         sha256: sha256(&bytes),
         ..Reading::default()
     };
+    r.mark_manifest();
     let m = match manifest::read(&bytes, name) {
         Ok(m) => m,
         Err(why) => {
@@ -342,16 +757,20 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
             return Ok(r);
         }
     };
+    let mut marks = Marks::default();
     for path in &m.skills {
         let said = match file(path, skill::BYTES_MAX as u64) {
-            Ok(Some(b)) => match skill::read(&b, path) {
-                Ok(f) => {
-                    let of = |n| format!("skill {}: {n}", super::quoted(path));
-                    r.notes.extend(f.notes().into_iter().map(of));
-                    None
+            Ok(Some(b)) => {
+                marks.of_skill(path, &b);
+                match skill::read(&b, path) {
+                    Ok(f) => {
+                        let of = |n| format!("skill {}: {n}", super::quoted(path));
+                        r.notes.extend(f.notes().into_iter().map(of));
+                        None
+                    }
+                    Err(why) => Some(why),
                 }
-                Err(why) => Some(why),
-            },
+            }
             Ok(None) => Some(format!("not in {place}")),
             Err(why) => Some(why),
         };
@@ -360,6 +779,7 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
                 .push(format!("skill {}: {why}", super::quoted(path)));
         }
     }
+    r.unseen.extend(marks.told("the skills' files"));
     r.manifest = Some(m);
     Ok(r)
 }
@@ -369,7 +789,12 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
 /// [`prepare_view`]; this is the tests' way in.
 #[cfg(test)]
 pub fn prepare(x: &mut dyn Exec, home: &Path, pin: &Pin, grants: Option<&Grants>) -> State {
-    prepare_view(x, home, pin, grants, None).state
+    let so_far = SoFar {
+        time: Time::of_one(),
+        read: None,
+        unknown: &[],
+    };
+    prepare_view(x, home, pin, grants, None, so_far).state
 }
 
 /// What the dashboard may show of a ready plugin: its label, v1's view's
@@ -383,11 +808,25 @@ pub struct Shown {
 
 /// What an update made of a plugin.
 pub struct Prepared {
+    /// Where nothing is known of the commit, the state it had there.
     pub state: State,
+    /// Why nothing is known, where that is so.
+    pub unknown: Option<Unread>,
+    /// The needs of its manifest.
+    pub needs: Vec<Need>,
     /// What the dashboard may show of it, when it is ready.
     pub view: Option<Shown>,
     /// What a person is told of its version's tag, refused or not.
     pub says: Vec<String>,
+}
+
+/// What an update has of a plugin before it prepares it.
+pub struct SoFar<'a> {
+    pub time: Time,
+    /// Its commit, where it was there and is read already.
+    pub read: Option<Reading>,
+    /// The plugins of which nothing is known.
+    pub unknown: &'a [String],
 }
 
 /// The pin fetched, read and held to its grants and, of a version, to what
@@ -398,54 +837,88 @@ pub fn prepare_view(
     pin: &Pin,
     grants: Option<&Grants>,
     version: Option<&Settled>,
+    so_far: SoFar,
 ) -> Prepared {
-    let mut view = None;
-    let mut says = Vec::new();
-    let state = prepared(x, home, pin, grants, version, &mut view, &mut says);
-    if let Err(e) = write_state(home, &pin.name, &state) {
-        let why = format!("state.json could not be written: {e}");
-        return Prepared {
-            state: State::refused(&pin.commit, why),
-            view: None,
-            says,
-        };
+    let mut made = Prepared {
+        state: State::new(Word::Unbuilt, &pin.commit),
+        unknown: None,
+        needs: Vec::new(),
+        view: None,
+        says: Vec::new(),
+    };
+    let state = match prepared(x, home, pin, grants, version, so_far, &mut made) {
+        Ok(state) => state,
+        Err(why) => return not_known(home, pin, why),
+    };
+    made.state = match write_state(home, &pin.name, &state) {
+        Ok(()) => state,
+        Err(e) => State::refused(&pin.commit, format!("state.json could not be written: {e}")),
+    };
+    if made.state.state != Word::Ready {
+        made.view = None;
     }
-    let view = view.filter(|_| state.state == Word::Ready);
-    Prepared { state, view, says }
+    made
 }
 
+/// A plugin of which nothing is known, with the state it has at its pin.
+/// Nothing of it is written.
+pub fn not_known(home: &Path, pin: &Pin, why: Unread) -> Prepared {
+    let had = read_state(home, &pin.name).filter(|s| s.commit == pin.commit);
+    Prepared {
+        state: had.unwrap_or_else(|| State::new(Word::Unbuilt, &pin.commit)),
+        unknown: Some(why),
+        needs: Vec::new(),
+        view: None,
+        says: Vec::new(),
+    }
+}
+
+/// The state of the plugin at its pin. Err: nothing is known of it.
 fn prepared(
     x: &mut dyn Exec,
     home: &Path,
     pin: &Pin,
     grants: Option<&Grants>,
     version: Option<&Settled>,
-    view: &mut Option<Shown>,
-    says: &mut Vec<String>,
-) -> State {
+    so_far: SoFar,
+    made: &mut Prepared,
+) -> Result<State, Unread> {
     let c = &pin.commit;
     // Before the fetch: nothing of a version its tag refuses is brought.
     match version.map(|v| &v.tag) {
-        Some(Err(why)) => return State::refused(c, why.clone()),
-        Some(Ok(note)) => says.extend(note.clone()),
+        Some(Err(why)) => return Ok(State::refused(c, why.clone())),
+        Some(Ok(note)) => made.says.extend(note.clone()),
         None => {}
     }
-    if let Err(why) = fetched(x, home, pin, c) {
-        return State::refused(c, why);
+    if so_far.read.is_none() && so_far.time.over() {
+        return Err(Unread::StepLate);
     }
-    let r = match read(x, home, &pin.name, c) {
+    match fetched_in(x, home, pin, c, so_far.time) {
+        Err(Unread::No(why)) => return Ok(State::refused(c, why)),
+        other => other?,
+    }
+    let r = so_far
+        .read
+        .map_or_else(|| read_in(x, home, (&pin.name, c), so_far.time), Ok);
+    let r = match r {
         Ok(r) => r,
-        Err(why) => return State::refused(c, why),
+        Err(Unread::No(why)) => return Ok(State::refused(c, why)),
+        Err(why) => return Err(why),
     };
     let mut refusals = r.refusals.clone();
     let Some(m) = &r.manifest else {
-        return refused(c, &r, refusals);
+        return Ok(refused(c, &r, refusals));
     };
+    made.needs = m.v1.needs.clone();
+    // Neither met nor missing: it cannot be told.
+    if let Some(n) = made.needs.iter().find(|n| so_far.unknown.contains(&n.name)) {
+        return Err(Unread::Needs(n.name.clone()));
+    }
     refusals.extend(tehas_unmet(home, m));
     if let Some(v) = version {
         let named = m.version.as_ref().map(ToString::to_string);
         match version_pin::fits((&pin.name, &pin.url, &v.version), c, named.as_deref()) {
-            Ok(note) => says.extend(note),
+            Ok(note) => made.says.extend(note),
             Err(why) => refusals.push(why),
         }
     }
@@ -461,10 +934,10 @@ fn prepared(
                 pin.name
             ));
         }
-        return refused(c, &r, refusals);
+        return Ok(refused(c, &r, refusals));
     }
     let mut s = State::new(Word::Ready, c);
-    *view = Some(Shown {
+    made.view = Some(Shown {
         label: m.label.clone(),
         panel: m.v1.view.clone(),
         views: m.views.clone(),
@@ -472,7 +945,7 @@ fn prepared(
     s.manifest_sha256 = Some(r.sha256.clone());
     s.waits = waits(m);
     s.idle = s.waits.is_some() && m.skills.is_empty();
-    s
+    Ok(s)
 }
 
 /// The parts of a plugin that only a run makes work: no tehas of this line
@@ -509,9 +982,10 @@ fn refused(commit: &str, r: &Reading, why: Vec<String>) -> State {
 }
 
 /// The refs of `repo.git` but the pin's taken out, so what a review fetched
-/// goes, then `git gc`, and what a killed `tehas plugin take` left. Nothing
-/// to do when there is no repository yet.
-pub fn prune(x: &mut dyn Exec, home: &Path, pin: &Pin) -> Result<(), String> {
+/// goes, then `git gc` in `limit` seconds, and what a killed `tehas plugin
+/// take` left. Nothing to do when there is no repository yet. Err: a line for
+/// a person. It says nothing against the plugin, which is as it was.
+pub fn prune(x: &mut dyn Exec, home: &Path, pin: &Pin, limit: u32) -> Result<(), String> {
     super::take::clear(home, &pin.name)
         .map_err(|e| format!("what a take left could not be removed: {e}"))?;
     let repo = repo(home, &pin.name);
@@ -532,7 +1006,21 @@ pub fn prune(x: &mut dyn Exec, home: &Path, pin: &Pin) -> Result<(), String> {
             return Err(format!("{r} could not be removed: {}", d.err));
         }
     }
-    let gc = x.run(&git_local(&repo, &["gc", "--prune=now", "--quiet"]));
+    let stays = "The plugin stays as it is, and the next update tries again";
+    if limit == 0 {
+        return Err(format!(
+            "its store was not cleaned up: the time of the update was over. {stays}"
+        ));
+    }
+    let gc = x.run(&Cmd {
+        git: Git::Local,
+        ..Cmd::new("timeout", fetch::gc(&repo, limit))
+    });
+    if gc.exit == Some(TIMED_OUT) {
+        return Err(format!(
+            "its store was not cleaned up: that was ended after {limit} seconds. {stays}"
+        ));
+    }
     if !gc.ok {
         return Err(format!("git gc failed: {}", gc.err));
     }
@@ -956,7 +1444,9 @@ pub(super) mod tests {
         );
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
         assert_eq!(s.state, Word::Ready, "{s:?}");
-        let f = skill_file(&mut x, &home, "floorplan", C, "skills/grill/SKILL.md").unwrap();
+        let (f, unseen) =
+            skill_file(&mut x, &home, "floorplan", C, "skills/grill/SKILL.md").unwrap();
+        assert_eq!(unseen, [""; 0]);
         assert_eq!(
             (f.about.as_str(), f.text.as_str()),
             ("Grill", "### Grill\n")
@@ -1059,17 +1549,17 @@ pub(super) mod tests {
         );
         x.on("update-ref -d", ok(""));
         x.on("gc --prune=now --quiet", ok(""));
-        prune(&mut x, &home, &pin(C)).unwrap();
+        prune(&mut x, &home, &pin(C), 7).unwrap();
         assert!(x.ran_any(&format!("update-ref -d refs/tehas/{other}")));
         assert!(!x.ran_any(&format!("update-ref -d refs/tehas/{C}")));
         let gc = x.ran.last().unwrap();
         assert!(
-            gc.starts_with("git -C ") && gc.ends_with(" gc --prune=now --quiet"),
+            gc.starts_with("timeout 7 git -C ") && gc.ends_with(" gc --prune=now --quiet"),
             "{gc}"
         );
         let fresh = TestDir::new("plugin-prune-none");
         let mut y = Fake::new();
-        prune(&mut y, &fresh, &pin(C)).unwrap();
+        prune(&mut y, &fresh, &pin(C), 7).unwrap();
         assert!(y.ran.is_empty());
     }
 
@@ -1107,5 +1597,447 @@ pub(super) mod tests {
         let s = prepare(&mut x, &home, &pin(C), None);
         got.extend(super::super::unruly(s.refusal.as_deref().unwrap_or("")));
         assert!(got.is_empty(), "{got:#?}");
+    }
+
+    /// The reach of an adapter whose origin hides characters, which its
+    /// refusal copies.
+    pub const HIDDEN_REACH: &str = r#"{
+            "roots": [{"origin": "a\u001b[2K\u202eb", "path": "/v9/yards/{owner}/sheds/{name}", "barred": []}],
+            "exact": [],
+            "persisted": {"origin": "depot", "path": "/v9/ask"},
+            "search": {"scope": "shed", "plain": ["is"], "dated": ["closed"], "refused": ["org"], "key": "q"},
+            "answers": {"data": "note", "roots": {"note": "own"},
+                "identity": {"at": ["at"], "number": "no", "name": "who"},
+                "references": [], "accounts": [], "account_keys": [], "self_keys": [], "stub_keys": [],
+                "bare_keys": [], "connection": [], "items": "nodes", "linked": []}
+        }"#;
+
+    thread_local! {
+        /// How often [`placed`] made the text of a path.
+        pub static PLACED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// `s` in characters that show nothing, one for each byte.
+    pub fn hide(s: &str) -> String {
+        let of = |b: u8| match b {
+            0..16 => 0xfe00 + u32::from(b),
+            _ => 0xe0100 + u32::from(b) - 16,
+        };
+        s.bytes().map(|b| char::from_u32(of(b)).unwrap()).collect()
+    }
+
+    /// The warnings of the manifest `m` and of its one skill's file.
+    fn marks_of(m: &str, skill: &str) -> Vec<String> {
+        let mut file = |p: &str, _: u64| {
+            let text = if p == MANIFEST { m } else { skill };
+            Ok(Some(text.as_bytes().to_vec()))
+        };
+        reading(&mut file, "floorplan", "it", "it").unwrap().unseen
+    }
+
+    const MORE: &str = "more characters that do not show than are listed here";
+
+    /// The fields a person decides by have their warning, whatever stands in
+    /// the others; one line says that there are more, and only where there
+    /// are.
+    #[test]
+    fn the_warnings_have_a_bound_that_is_said_and_the_label_comes_first() {
+        let of = |views: usize| {
+            let title = "\u{200d}\u{ad}";
+            let views = vec![serde_json::json!({ "group": title }); views];
+            let m = serde_json::json!({
+                "actions": {"go": {"about": title, "label": "\u{2066}"}},
+                "asks": ["\u{200f}"],
+                "label": "Flo\u{202e}or",
+                "views": views,
+            });
+            marks_of(&m.to_string(), "")
+        };
+        let front = [
+            r"tehas-plugin.json: label: character 4 is \u{202e}, which does not show",
+            r"tehas-plugin.json: asks[0]: character 1 is \u{200f}, which does not show",
+            r"tehas-plugin.json: actions.go.label: character 1 is \u{2066}, which does not show",
+        ];
+        let whole = of(10);
+        assert_eq!(
+            (&whole[..3], whole.len()),
+            (&front.map(String::from)[..], 25)
+        );
+        assert!(!whole[24].contains(MORE), "{whole:?}");
+        let past = of(300);
+        assert_eq!(past[..3], front);
+        assert_eq!(past.len(), 101);
+        assert_eq!(past[100], format!("tehas-plugin.json: {MORE}"));
+    }
+
+    /// In one object, one list and one text alike. 100 are listed whole.
+    #[test]
+    fn the_warnings_of_one_object_one_list_and_one_skill_have_the_same_bound() {
+        let code = |n: usize| char::from_u32(0xe0100 + n as u32).unwrap();
+        let object = |many: usize| {
+            let keys: Vec<String> = (0..many).map(|n| format!("\"\u{ad}{n:x}\":0")).collect();
+            marks_of(&format!("{{{}}}", keys.join(",")), "")
+        };
+        let list = |many: usize| marks_of(&format!("[{}]", vec!["\"\u{ad}\""; many].join(",")), "");
+        let skill = |many: usize| {
+            let text: String = (0..many).map(code).collect();
+            let text = format!("---\ndescription: Grill\nchats: [obeya]\n---\n{text}\n");
+            marks_of(&skills_manifest(), &text)
+        };
+        for (what, of) in [
+            (
+                "tehas-plugin.json",
+                &object as &dyn Fn(usize) -> Vec<String>,
+            ),
+            ("tehas-plugin.json", &list),
+            ("the skills' files", &skill),
+        ] {
+            for many in [99, 100] {
+                let got = of(many);
+                assert_eq!(got.len(), many, "{what}");
+                assert!(!got.iter().any(|l| l.contains(MORE)), "{what}: {got:?}");
+            }
+            for many in [101, 200] {
+                let got = of(many);
+                assert_eq!(got.len(), 101, "{what}");
+                assert_eq!(got[100], format!("{what}: {MORE}"));
+            }
+        }
+    }
+
+    /// Both have more than are listed: neither uses up what the other has.
+    #[test]
+    fn a_full_manifest_and_a_full_skill_have_their_warnings_each() {
+        let tags = |g: u32| -> String {
+            let of = |n| char::from_u32(0xe0020 + g * 10 + n).unwrap();
+            (0..24).map(of).collect()
+        };
+        let ids = ["a", "b", "c", "d"];
+        let of = |f: &dyn Fn(usize, &str) -> Value| -> Vec<Value> {
+            ids.iter().enumerate().map(|(n, id)| f(n, id)).collect()
+        };
+        let groups = of(
+            &|n, id| serde_json::json!({"id": id, "title": tags(n as u32), "area": "top", "order": n}),
+        );
+        let views = of(&|_, id| {
+            let entry = format!("dist/view/{id}.html");
+            serde_json::json!({"id": id, "entry": entry, "open": "dock", "group": id})
+        });
+        let none =
+            serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false});
+        let m = serde_json::json!({
+            "plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floor",
+            "asks": ["action:go", "menu", "skill:grill", "view:a", "view:b", "view:c", "view:d"],
+            "driver": "dist/driver/main.js", "timeout": 60,
+            "actions": {"go": {"label": tags(5), "args": none}},
+            "groups": groups, "views": views, "skills": ["skills/grill/SKILL.md"],
+        });
+        let text = hide(
+            &(0..=255)
+                .map(char::from)
+                .filter(char::is_ascii)
+                .collect::<String>(),
+        );
+        let skill = format!("---\ndescription: Grill\nchats: [obeya]\n---\n{text}\n");
+        let got = marks_of(&m.to_string(), &skill);
+        assert_eq!(got.len(), 202, "{got:#?}");
+        let (manifest, skills) = got.split_at(101);
+        for (part, start, what) in [
+            (manifest, "tehas-plugin.json: ", "tehas-plugin.json"),
+            (
+                skills,
+                "skill \"skills/grill/SKILL.md\": ",
+                "the skills' files",
+            ),
+        ] {
+            assert!(
+                part[..100].iter().all(|l| l.starts_with(start)),
+                "{part:#?}"
+            );
+            assert_eq!(part[100], format!("{what}: {MORE}"));
+        }
+    }
+
+    /// Counted, not measured: the text of a path is made for a warning alone,
+    /// and 64 KiB of a long name over thousands of elements has none.
+    #[test]
+    fn the_path_of_a_field_is_made_only_for_a_warning() {
+        let of = |last: &str| {
+            let (key, zeros) = ("k".repeat(32_000), "0,".repeat(16_000));
+            PLACED.with(|n| n.set(0));
+            let got = marks_of(&format!("{{\"{key}\":[{zeros}\"{last}\"]}}"), "");
+            (got.len(), PLACED.with(|n| n.get()))
+        };
+        assert_eq!(of("x"), (0, 0), "warnings, and paths made");
+        assert_eq!(of("\u{ad}\u{200d}"), (2, 2), "warnings, and paths made");
+    }
+
+    /// A real repository of the plugin with one commit made of raw objects,
+    /// so that it can hold what git itself would not write.
+    pub struct Planted {
+        pub home: TestDir,
+        pub commit: String,
+    }
+
+    /// The entries of a tree: mode, name and object.
+    type Tree<'a> = Vec<(&'a str, String, String)>;
+
+    impl Planted {
+        /// `root` gives the entries beside the manifest.
+        pub fn new(name: &str, root: fn(&Path) -> Tree<'static>) -> Planted {
+            Planted::of(name, &manifest(""), root)
+        }
+
+        pub fn of(name: &str, m: &str, root: fn(&Path) -> Tree<'static>) -> Planted {
+            let home = TestDir::new(name);
+            let repo = dir(&home, "floorplan").join("repo.git");
+            init(&mut super::super::exec::Host, &repo.display().to_string()).unwrap();
+            let mut all = root(&repo);
+            all.push((
+                "100644",
+                MANIFEST.into(),
+                object(&repo, "blob", m.as_bytes()),
+            ));
+            let who = "t <t@example.invalid> 1700000000 +0000";
+            let text = format!(
+                "tree {}\nauthor {who}\ncommitter {who}\n\nx\n",
+                tree(&repo, all)
+            );
+            let commit = object(&repo, "commit", text.as_bytes());
+            Planted { home, commit }
+        }
+
+        fn read(&self, x: &mut dyn Exec, time: Duration) -> Result<Reading, Unread> {
+            let time = Time {
+                read: time,
+                until: None,
+            };
+            read_in(x, &self.home, ("floorplan", &self.commit), time)
+        }
+    }
+
+    fn object(repo: &Path, kind: &str, bytes: &[u8]) -> String {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut git = Command::new(tehas_core::testing::GIT_BIN)
+            .arg("-C")
+            .arg(repo)
+            .args(["hash-object", "-w", "--literally", "--stdin", "-t", kind])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        git.stdin.take().unwrap().write_all(bytes).unwrap();
+        let out = git.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    fn tree(repo: &Path, mut entries: Tree) -> String {
+        entries.sort_by(|a, b| a.1.cmp(&b.1));
+        tree_as_given(repo, entries)
+    }
+
+    fn tree_as_given(repo: &Path, entries: Tree) -> String {
+        let mut bytes = Vec::new();
+        for (mode, name, of) in entries {
+            bytes.extend_from_slice(format!("{mode} {name}\0").as_bytes());
+            let hex = |n: usize| u8::from_str_radix(&of[n..n + 2], 16).unwrap();
+            bytes.extend((0..of.len()).step_by(2).map(hex));
+        }
+        object(repo, "tree", &bytes)
+    }
+
+    /// `leaf` named 50 times in a folder, that one 50 times in the next, and
+    /// so on: 50 to the 8th of them.
+    fn nested(repo: &Path, leaf: (&'static str, String)) -> Tree<'static> {
+        let (mut mode, mut of) = leaf;
+        for _ in 0..8 {
+            let entries = (0..50).map(|n| (mode, format!("folder-{n:02}"), of.clone()));
+            of = tree(repo, entries.collect());
+            mode = "40000";
+        }
+        vec![(mode, "a".into(), of)]
+    }
+
+    /// Names without end.
+    pub fn many_named(repo: &Path) -> Tree<'static> {
+        nested(repo, ("100644", object(repo, "blob", b"x")))
+    }
+
+    /// Folders without end, and not one name.
+    fn many_walked(repo: &Path) -> Tree<'static> {
+        nested(repo, ("40000", object(repo, "tree", b"")))
+    }
+
+    #[test]
+    fn a_commit_whose_folders_are_walked_for_ever_ends_in_its_time() {
+        let p = Planted::new("plugin-walked", many_walked);
+        let objects = dir(&p.home, "floorplan").join("repo.git/objects");
+        let sizes = fs::read_dir(objects).unwrap().flatten().filter_map(|d| {
+            let files = fs::read_dir(d.path()).ok()?.flatten();
+            Some(files.map(|f| f.metadata().unwrap().len()).sum::<u64>())
+        });
+        assert!(sizes.sum::<u64>() < 16 << 10, "it is small");
+        let begun = Instant::now();
+        let r = p.read(&mut super::super::exec::Host, Duration::from_secs(2));
+        assert_eq!(r.unwrap_err(), Unread::Late);
+        assert!(begun.elapsed() < Duration::from_secs(20));
+    }
+
+    /// git lists a tree in the order it was written in, and here another file
+    /// stands between the two.
+    #[test]
+    fn two_files_of_one_path_are_found_with_another_between_them() {
+        let p = Planted::new("plugin-twice-apart", |repo| {
+            let file = object(repo, "blob", b"export {};\n");
+            let of = |n: &str| ("100644", n.to_string(), file.clone());
+            let same = tree_as_given(repo, ["a.js", "b.js", "a.js"].map(of).to_vec());
+            vec![("40000", "dist".into(), same)]
+        });
+        let r = p.read(&mut super::super::exec::Host, READ_TIME).unwrap();
+        assert_eq!(
+            r.refusals,
+            [r#"the commit holds "dist/a.js" more than once"#]
+        );
+    }
+
+    /// Counts the texts git is asked for.
+    struct Texts(usize);
+
+    impl Exec for Texts {
+        fn run(&mut self, cmd: &Cmd) -> Done {
+            self.0 += usize::from(cmd.line().contains("cat-file blob"));
+            super::super::exec::Host.run(cmd)
+        }
+    }
+
+    #[test]
+    fn a_path_that_a_commit_holds_many_times_over_is_not_read() {
+        let p = Planted::new("plugin-twice", |repo| {
+            let file = object(repo, "blob", b"export {};\n");
+            let same = (0..500).map(|_| ("100644", "a.js".to_string(), file.clone()));
+            let same = tree(repo, same.collect());
+            vec![("40000", "dist".into(), same)]
+        });
+        let mut x = Texts(0);
+        let r = p.read(&mut x, READ_TIME).unwrap();
+        assert_eq!(
+            r.refusals,
+            [r#"the commit holds "dist/a.js" more than once"#]
+        );
+        assert_eq!((x.0, r.dist_files.len()), (1, 0), "the manifest alone");
+    }
+
+    #[test]
+    fn a_dist_of_too_many_files_or_bytes_is_refused_and_not_all_read() {
+        let names: Vec<String> = (0..=DIST_FILES_MAX)
+            .map(|n| format!("dist/{n}.css"))
+            .collect();
+        let vetted = |names: &[String], each: usize| {
+            let m = manifest::read(manifest("").as_bytes(), "floorplan").unwrap();
+            let mut r = Reading {
+                manifest: Some(m),
+                ..Reading::default()
+            };
+            let mut read = 0;
+            let mut file = |_: &str, _: u64| {
+                read += 1;
+                Ok(Some(vec![b' '; each]))
+            };
+            vet_dist(&mut r, &mut file, names);
+            (r.refusals.last().cloned().unwrap_or_default(), read)
+        };
+        assert_eq!(
+            vetted(&names, 1),
+            ("dist/ has over 10000 files".to_string(), 0)
+        );
+        let (why, read) = vetted(&names[..40], 8 << 20);
+        assert_eq!((why.as_str(), read), ("dist/ has over 134217728 bytes", 17));
+        assert!(!vetted(&names[1..], 1).0.starts_with("dist/ has over"));
+    }
+
+    #[test]
+    fn the_refusals_said_of_a_commit_are_bounded() {
+        let files: Vec<String> = (0..300).map(|n| format!("d{n}/.gitattributes")).collect();
+        let m = manifest("");
+        let mut all = vec![("tehas-plugin.json", m.as_str())];
+        all.extend(files.iter().map(|f| (f.as_str(), "")));
+        let (home, mut x) = good("plugin-many-refusals", &all);
+        let r = read(&mut x, &home, "floorplan", C).unwrap();
+        assert_eq!(r.refusals.len(), REFUSALS_MAX + 1);
+        assert_eq!(
+            r.refusals[REFUSALS_MAX],
+            "it breaks more rules than are listed here"
+        );
+    }
+
+    /// The shape of the adapter this release ships, and of a plugin with a
+    /// view and a skill: read from a real commit, each file of `dist/` and
+    /// what vetting makes of them are what they are without git.
+    #[test]
+    fn an_ordinary_plugin_reads_as_its_files_say() {
+        const FILES: [(&str, &str); 4] = [
+            ("adapter.wasm", "\0asm\u{d}\0\u{1}\0"),
+            ("map.html", "<!doctype html><p>x</p>\n"),
+            ("operations.json", "{}\n"),
+            ("routes.json", "{}\n"),
+        ];
+        let root = |repo: &Path| {
+            let of = |n: usize| {
+                (
+                    "100644",
+                    FILES[n].0.to_string(),
+                    object(repo, "blob", FILES[n].1.as_bytes()),
+                )
+            };
+            let wasm = ("40000", "wasm".to_string(), tree(repo, vec![of(0)]));
+            let view = ("40000", "view".to_string(), tree(repo, vec![of(1)]));
+            let dist = tree(repo, vec![wasm, view, of(2), of(3)]);
+            let skill = GRILL.replace("description", "name: grill\ndescription");
+            let skill = object(repo, "blob", skill.as_bytes());
+            let grill = tree(repo, vec![("100644", "SKILL.md".into(), skill)]);
+            let skills = tree(repo, vec![("40000", "grill".into(), grill)]);
+            vec![
+                ("40000", "dist".into(), dist),
+                ("40000", "skills".into(), skills),
+            ]
+        };
+        let adapter = serde_json::json!({"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "GitHub",
+            "kind": "adapter", "runtime": "component", "asks": [],
+            "origins": {"api": {"url": "https://api.example.com", "credential": true, "methods": ["GET"], "body": "none"}},
+            "adapter": {"world": manifest::adapter_world("2.0.0"), "component": "dist/wasm/adapter.wasm",
+                "realms": ["code-host"], "ports": ["status"], "credential": "github"}});
+        let mut viewed: Value = serde_json::from_str(&skills_manifest()).unwrap();
+        viewed["asks"] = serde_json::json!(["skill:grill", "view:map"]);
+        viewed["views"] =
+            serde_json::json!([{"id": "map", "entry": "dist/view/map.html", "open": "dock"}]);
+        for m in [adapter.to_string(), viewed.to_string()] {
+            let p = Planted::of("plugin-ordinary", &m, root);
+            let r = read(
+                &mut super::super::exec::Host,
+                &p.home,
+                "floorplan",
+                &p.commit,
+            )
+            .unwrap();
+            let read = manifest::read(m.as_bytes(), "floorplan").unwrap();
+            let files = [
+                ("dist/operations.json", 2),
+                ("dist/routes.json", 3),
+                ("dist/view/map.html", 1),
+                ("dist/wasm/adapter.wasm", 0),
+            ];
+            let files = files.map(|(p, n)| (p.to_string(), FILES[n].1.as_bytes().to_vec()));
+            let vetted = dist::vet(&read, &files, hosts::shipped());
+            assert_eq!(r.dist_files, files);
+            assert_eq!(
+                (r.dist_sha256, r.refusals),
+                (Some(vetted.sha256), vetted.refusals)
+            );
+            assert_eq!(r.manifest, Some(read));
+            assert_eq!(r.sha256, sha256(m.as_bytes()));
+            assert_eq!((r.unseen, r.notes), (vec![], vec![]));
+        }
     }
 }

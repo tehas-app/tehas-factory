@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{root, MINIMAL, SYSTEMCTL_BIN};
+use common::{git, root, MINIMAL, SYSTEMCTL_BIN};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -671,4 +671,51 @@ fn take_answers_with_its_status_alone() {
     take("floorplan", TAKEN, true, 0, "");
     // It is there now, so nothing has to be given.
     take("floorplan", TAKEN, false, 0, "");
+}
+
+/// Why a plugin is refused can hold a text of its manifest: `enable` and
+/// `update` show it by its codes, in the review they tell and in their last
+/// line. Both read the host's own copy here, so nothing is fetched.
+#[test]
+fn enable_and_update_show_what_a_refusal_hides_by_its_code() {
+    let made = TestDir::new("plugin-list-refused-made");
+    let reach = r#"{"roots": [{"origin": "a\u001b[2K\u202eb", "path": "/v9/a", "barred": []}], "exact": [], "persisted": {"origin": "depot", "path": "/v9/ask"}, "search": {"scope": "shed", "plain": ["is"], "dated": ["closed"], "refused": ["org"], "key": "q"}, "answers": {"data": "note", "roots": {"note": "own"}, "identity": {"at": ["at"], "number": "no", "name": "who"}, "references": [], "accounts": [], "account_keys": [], "self_keys": [], "stub_keys": [], "bare_keys": [], "connection": [], "items": "nodes", "linked": []}}"#;
+    let manifest = format!(
+        r#"{{"plugin": 2, "spec": "2.0.0-r8", "name": "demo", "label": "De\u202emo", "asks": [], "kind": "adapter", "adapter": {{"reach": {reach}}}}}"#
+    );
+    fs::write(made.join("tehas-plugin.json"), manifest).unwrap();
+    git(&made, &["init", "--quiet"]);
+    git(&made, &["add", "--all"]);
+    git(&made, &["commit", "--quiet", "-m", "x"]);
+    let commit = git(&made, &["rev-parse", "HEAD"]);
+    let url = "https://127.0.0.1:1/acme/demo";
+    let pin = format!("TEHAS_PLUGINS=demo={url}@{commit}");
+    for (verb, more, words) in [
+        ("enable", &["TEHAS_PLUGINS_OFF=demo"][..], &[url][..]),
+        ("update", &[], &["demo", &commit]),
+    ] {
+        let h = Fresh::new(verb, &[&["TEHAS_PLUGIN=on", &pin], more].concat());
+        let store = h.home().join("plugins/demo");
+        fs::create_dir_all(&store).unwrap();
+        let (from, to) = (made.join(".git"), store.join("repo.git"));
+        git(
+            &store,
+            &[
+                "clone",
+                "--quiet",
+                "--bare",
+                &from.to_string_lossy(),
+                &to.to_string_lossy(),
+            ],
+        );
+        let (rc, out, err) = h.tehas(&[&["plugin", verb], words].concat());
+        assert_eq!((rc, out.as_str()), (3, ""), "{err}");
+        let shown = r"names no origin: a\u{1b}[2K\u{202e}b";
+        let said: Vec<&str> = err.lines().filter(|l| l.contains(shown)).collect();
+        assert_eq!(said.len(), 2, "{verb}: {err}");
+        assert!(said[0].starts_with("  tehas-plugin.json: "), "{err}");
+        let last = format!("tehas plugin {verb}: {}: {commit} is refused: ", words[0]);
+        assert!(said[1].starts_with(&last), "{err}");
+        assert!(!err.contains(['\u{1b}', '\u{202e}']), "{verb}: {err:?}");
+    }
 }

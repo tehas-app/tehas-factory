@@ -79,7 +79,11 @@ version's tag is at now, into
 lets it do and whether it is granted at that commit, whether the model runs
 on this host, what changed since the pin, and the lines to write to grant
 it. Of a tag it keeps the answer in versions.json beside it. It writes
-nothing else.
+nothing else. A character of the plugin's text that is not seen, or that
+turns the order of a line, is shown by its code, such as \u{202e}, and a
+warning line says where it stands. The read has 120 seconds, and so has that
+of the pin's commit beside it: when they are over it exits 1 and says to try
+again.
 
 skills lists, for the chat hosts, the granted skills of every ready plugin,
 or of those for one chat with --chat. A chat is the assistant, the plugin
@@ -101,6 +105,8 @@ check reads a plugin's folder on this machine as review reads a commit: the
 manifest and its skills' text, each ask known and not reserved. It needs no
 settings, runs no git or docker, reaches no network and works with the
 feature off. It reads only regular files of the folder, through no link.
+A warning line names each character that is not seen, with its field or
+line, its place and its code. It changes no exit status.
 
 enable turns a plugin on from the https address of its repository, at a
 version, a commit or, with none named, the newest final release. It takes

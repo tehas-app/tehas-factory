@@ -10,7 +10,8 @@
 //! foreign part is, before it is wrapped.
 
 use std::borrow::Cow;
-pub use tehas_plugin_manifest::unseen::hidden;
+pub use tehas_plugin_manifest::shown::{coded, unseen_in};
+pub use tehas_plugin_manifest::unseen::{hidden, ignorable};
 
 /// A line from outside, cut for a log as the bash cuts it: the control
 /// characters of anything a container wrote are no part of a log line, and a

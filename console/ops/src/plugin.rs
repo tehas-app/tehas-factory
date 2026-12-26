@@ -47,6 +47,7 @@ use tehas_core::plugin::state::{State, Word};
 use tehas_core::plugin::version_pin::{self, Record};
 use tehas_core::plugin::vetted::{Blessing, VettedList};
 use tehas_core::plugin::{self, Pin};
+use tehas_core::text::{coded, hidden, ignorable};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
@@ -258,7 +259,7 @@ fn check_main(dir: &str, json_out: bool, operator: Option<&std::path::Path>) -> 
     let c = match check::check(std::path::Path::new(dir), operator) {
         Ok(c) => c,
         Err(why) => {
-            eprintln!("tehas plugin check: {why}");
+            eprintln!("tehas plugin check: {}", coded(&why));
             return exit::NO;
         }
     };
@@ -276,6 +277,7 @@ fn check_main(dir: &str, json_out: bool, operator: Option<&std::path::Path>) -> 
         }
     }
     for (line, why) in &c.left {
+        let why = coded(why);
         eprintln!("tehas plugin check: not checked here: {line}: {why}");
     }
     if c.refusals().is_empty() {
@@ -1116,7 +1118,7 @@ pub fn text(rows: &[Row]) -> Vec<String> {
     let mut lines = plugin_lines(&plugins);
     for r in adapters {
         let state = match &r.state.refusal {
-            Some(why) => format!("{}: {why}", r.state.state.word()),
+            Some(why) => format!("{}: {}", r.state.state.word(), coded(why)),
             None => r.state.state.word().to_string(),
         };
         lines.push(match &r.kind {
@@ -1147,6 +1149,7 @@ fn plugin_lines(rows: &[&Row]) -> Vec<String> {
                 (None, Some(why)) => format!("{}: {why}", r.state.state.word()),
                 (None, None) => r.state.told(),
             };
+            let state = coded(&state);
             if let Some(annex) = &r.annex {
                 let standing = match r.standing_why {
                     Some(_) => "none",
@@ -1177,7 +1180,7 @@ fn plugin_lines(rows: &[&Row]) -> Vec<String> {
                 Some(v) => format!("{} ({})", v.tag, r.pin.commit),
             };
             let note = match r.version.as_ref().and_then(|v| v.note.as_ref()) {
-                Some(note) => format!("; {note}"),
+                Some(note) => format!("; {}", coded(note)),
                 None => String::new(),
             };
             format!(
@@ -1282,7 +1285,7 @@ fn review_main(
     } = match target(&mut x, home, &pinned, at, now) {
         Ok(t) => t,
         Err(why) => {
-            eprintln!("tehas plugin review: {why}");
+            eprintln!("tehas plugin review: {}", coded(&why));
             return exit::FAILED;
         }
     };
@@ -1312,7 +1315,7 @@ fn review_main(
             }
         },
         Err(why) => {
-            eprintln!("tehas plugin review: {why}");
+            eprintln!("tehas plugin review: {}", coded(&why));
             return exit::FAILED;
         }
     };
@@ -1330,6 +1333,7 @@ fn review_main(
         }
     }
     for (line, why) in &r.left {
+        let why = coded(why);
         eprintln!("tehas plugin review: not checked here: {line}: {why}");
     }
     if r.refusals().is_empty() {
@@ -1368,7 +1372,9 @@ fn moved(given: &change::Given, get: &dyn Fn(&str) -> String, by: &Caller, asked
     let mut host = crate::settings::quiet_host(given.bash);
     let person = &mut raise::Person {
         ask: &mut change::ask,
-        tell: &mut |line| eprintln!("{line}"),
+        // The review is coded in its own text: this is a second guard, and
+        // no law fails without it.
+        tell: &mut |line| eprintln!("{}", coded(line)),
     };
     let mut bare = exec::Host;
     let x = &mut account::WithAccount::of_the_app(&mut bare);
@@ -1389,7 +1395,7 @@ fn moved(given: &change::Given, get: &dyn Fn(&str) -> String, by: &Caller, asked
             exit::OK
         }
         Err(crate::instance_file::Refused(rc, why)) => {
-            eprintln!("tehas plugin {what}: {why}");
+            eprintln!("tehas plugin {what}: {}", coded(&why));
             rc
         }
     }
@@ -1555,6 +1561,7 @@ pub fn main(given: &[String], by: &Caller) -> u8 {
             if json {
                 outln!("{}", l.json().dump());
                 for (name, why) in &l.left_out {
+                    let why = coded(why);
                     eprintln!("tehas plugin skills: left out {name}: {why}");
                 }
             } else {
@@ -1678,7 +1685,7 @@ fn fit(chars: impl Iterator<Item = char>, room: usize) -> (Vec<String>, bool) {
 /// One character as a reason prints it: escaped when it does not print,
 /// else as it is.
 fn printed(c: char) -> String {
-    if !c.is_ascii() && (tehas_core::text::hidden(c) || blank(c)) {
+    if !c.is_ascii() && (hidden(c) || ignorable(c) || blank(c)) {
         c.escape_unicode().to_string()
     } else {
         c.escape_debug().to_string()
@@ -1686,21 +1693,9 @@ fn printed(c: char) -> String {
 }
 
 /// A character std may take for printable that prints blank: a space
-/// other than U+0020, the zero width space and joiners, the Hangul
-/// fillers, the Mongolian vowel separator and the braille blank.
+/// other than U+0020, and the braille blank.
 fn blank(c: char) -> bool {
-    c.is_whitespace()
-        || matches!(
-            c,
-            '\u{200b}'
-                ..='\u{200d}'
-                    | '\u{115f}'
-                    | '\u{1160}'
-                    | '\u{3164}'
-                    | '\u{ffa0}'
-                    | '\u{180e}'
-                    | '\u{2800}'
-        )
+    c.is_whitespace() || c == '\u{2800}'
 }
 
 /// Why `reason` breaks the rule of a copied text, or None when it keeps
@@ -1708,13 +1703,8 @@ fn blank(c: char) -> bool {
 /// digits is longer than the cut, and a cut shows its mark.
 #[cfg(test)]
 fn unruly(reason: &str) -> Option<String> {
-    let raw = |c: char| {
-        c != ' '
-            && (c.is_control()
-                || c.is_whitespace()
-                || tehas_core::text::hidden(c)
-                || ('\u{200b}'..='\u{200d}').contains(&c))
-    };
+    let raw =
+        |c: char| c != ' ' && (c.is_control() || c.is_whitespace() || hidden(c) || ignorable(c));
     if let Some(c) = reason.chars().find(|&c| raw(c)) {
         return Some(format!("{c:?} prints raw: {reason:?}"));
     }
@@ -3536,5 +3526,26 @@ mod tests {
             row.get("refusal").as_str(),
             Some("named in TEHAS_PLUGINS_OFF, not applied until tehas update")
         );
+    }
+
+    /// The reason of a refusal can hold a text of the plugin: the list shows
+    /// its codes and keeps its own columns, and `--json` gives the text.
+    #[test]
+    fn a_reason_that_hides_a_character_is_listed_by_its_code() {
+        let get = vars(&[("TEHAS_PLUGIN", "on"), ("TEHAS_PLUGINS", &floorplan())]);
+        let why = "reach: a\u{1b}[2K\u{202e}\tb";
+        let list = rows(
+            &get,
+            &|_| Some(State::refused(PIN, why)),
+            &never,
+            &no_record,
+        );
+        let line = &text(&list)[0];
+        assert!(
+            line.contains("\trefused: reach: a\\u{1b}[2K\\u{202e}\\tb\t"),
+            "{line}"
+        );
+        let j: Value = serde_json::from_str(&json(&list).dump()).unwrap();
+        assert_eq!(j["plugins"][0]["refusal"], why);
     }
 }

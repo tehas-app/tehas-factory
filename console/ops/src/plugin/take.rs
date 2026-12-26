@@ -81,7 +81,15 @@ pub fn clear(home: &Path, name: &str) -> io::Result<()> {
     }
     let repo = prepare::dir(home, name).join("repo.git");
     unlock(&repo)?;
-    old_locks(&repo.join("refs/tehas"))?;
+    let lock = |path: &Path| path.extension().is_some_and(|e| e == "lock");
+    old(&repo.join("refs/tehas"), Duration::from_secs(60), lock)?;
+    // A review can be fetching into the store: its file is young.
+    let unfinished = |path: &Path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with("tmp_") || name.starts_with(".tmp-")
+    };
+    let day = Duration::from_secs(24 * 60 * 60);
+    old(&repo.join(PACKS), day, unfinished)?;
     let listed = match fs::read_dir(repo.join(PACKS)) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         listed => listed?,
@@ -246,23 +254,23 @@ fn unlock(repo: &Path) -> io::Result<()> {
     unless_gone(fs::remove_file(&ours))
 }
 
-/// The locks a kill left on the refs that keep commits, removed: git holds
-/// one for a moment.
-fn old_locks(refs: &Path) -> io::Result<()> {
-    let listed = match fs::read_dir(refs) {
+/// What a kill left in `dir`, removed: each file that `is` one of git's own
+/// for a while, once it is older than `most`.
+fn old(dir: &Path, most: Duration, is: impl Fn(&Path) -> bool) -> io::Result<()> {
+    let listed = match fs::read_dir(dir) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         listed => listed?,
     };
     for entry in listed {
         let path = entry?.path();
-        if path.extension().is_none_or(|e| e != "lock") {
+        if !is(&path) {
             continue;
         }
         let age = match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             m => m?.modified()?.elapsed().unwrap_or_default(),
         };
-        if age > Duration::from_secs(60) {
+        if age > most {
             unless_gone(fs::remove_file(&path))?;
         }
     }
@@ -635,7 +643,7 @@ mod tests {
         assert_eq!(w.take(&w.pack), Ok(Took::Taken));
         assert!(!stage(&w.home, NAME).exists());
         let pin = w.pin();
-        prepare::prune(&mut Host, &w.home, &pin).unwrap();
+        prepare::prune(&mut Host, &w.home, &pin, 60).unwrap();
         let file = format!("{}:dist/a.js", w.commit);
         assert_eq!(git(&w.store(), &["cat-file", "blob", &file]), "export {};");
         // The update's own look finds it, so nothing is asked of h.example.
@@ -887,7 +895,7 @@ mod tests {
         for also in [false, true] {
             left(also);
             // An update clears it, for the case that no take comes.
-            prepare::prune(&mut Host, &w.home, &w.pin()).unwrap();
+            prepare::prune(&mut Host, &w.home, &w.pin(), 60).unwrap();
             w.nothing_kept();
         }
         left(true);
@@ -897,7 +905,7 @@ mod tests {
         // through its own clean-up.
         fs::remove_file(w.store().join(fetch::keep_ref(&w.commit))).unwrap();
         prepare::fetched(&mut Host, &w.home, &w.pin(), &w.commit).unwrap();
-        prepare::prune(&mut Host, &w.home, &w.pin()).unwrap();
+        prepare::prune(&mut Host, &w.home, &w.pin(), 60).unwrap();
         let there = whole(&mut Host, plenty(), &w.store(), &w.commit);
         assert!(matches!(there, Ok(Some(_))), "{there:?}");
     }
@@ -988,6 +996,54 @@ mod tests {
         assert!(at.exists() && !lock.exists());
     }
 
+    /// A clean-up ended while it wrote leaves half a pack, and one killed hard
+    /// its note that it runs. The commit is read beside them, and the next
+    /// clean-up runs through. git takes such a pack away only at the end of a
+    /// clean-up, so one that never ends leaves them: they go after a day.
+    #[test]
+    fn what_a_killed_clean_up_left_goes_after_a_day_and_stops_no_other() {
+        let w = world("take-gc-left");
+        assert_eq!(w.take(&w.pack), Ok(Took::Taken));
+        let store = w.store();
+        let old = std::time::SystemTime::now() - Duration::from_secs(25 * 60 * 60);
+        let left = |name: &str, is_old: bool| {
+            let path = store.join(PACKS).join(name);
+            fs::write(&path, &w.pack[..w.pack.len() / 2]).unwrap();
+            if is_old {
+                File::open(&path).unwrap().set_modified(old).unwrap();
+            }
+            path
+        };
+        let of_old = [
+            left("tmp_pack_aB3xYz", true),
+            left(".tmp-4711-pack-aB3xYz.pack", true),
+        ];
+        let young = left("tmp_pack_cD4wVu", false);
+        // The note of a clean-up that runs, of a program that is gone.
+        let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        let note = store.join("gc.pid");
+        fs::write(&note, format!("999999999 {host}")).unwrap();
+        let reads = || {
+            prepare::fetched(&mut Host, &w.home, &w.pin(), &w.commit).unwrap();
+            // It was listed and looked through: it is one with no manifest.
+            let why = format!("the commit {} has no tehas-plugin.json", w.commit);
+            let read = prepare::read(&mut Host, &w.home, NAME, &w.commit);
+            assert_eq!(read.unwrap_err().to_string(), why);
+            let file = format!("{}:dist/a.js", w.commit);
+            assert_eq!(git(&store, &["cat-file", "blob", &file]), "export {};");
+        };
+        reads();
+        clear(&w.home, NAME).unwrap();
+        assert!(!of_old.iter().any(|p| p.exists()), "{of_old:?}");
+        assert!(young.exists() && note.exists());
+        prepare::prune(&mut Host, &w.home, &w.pin(), 60).unwrap();
+        assert!(!young.exists() && !note.exists());
+        let packs = fs::read_dir(store.join(PACKS)).unwrap().flatten();
+        let packs = packs.filter(|e| e.path().extension().is_some_and(|e| e == "pack"));
+        assert_eq!(packs.count(), 1);
+        reads();
+    }
+
     #[test]
     fn a_lock_a_killed_take_left_is_cleared_and_one_of_git_is_not() {
         let w = world("take-lock");
@@ -996,7 +1052,7 @@ mod tests {
         // Killed with the lock held.
         fs::write(&ours, "").unwrap();
         fs::hard_link(&ours, &lock).unwrap();
-        prepare::prune(&mut Host, &w.home, &w.pin()).unwrap();
+        prepare::prune(&mut Host, &w.home, &w.pin(), 60).unwrap();
         assert!(!lock.exists() && !ours.exists());
         // Killed before it had the lock, and git holds it.
         fs::write(&ours, "").unwrap();
