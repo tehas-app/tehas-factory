@@ -727,10 +727,10 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
 5. **pi-rukas.** A checkout follows pi-rukas's 2.3 line
    (`PI_RUKAS_FOLLOW=release:2.3`). 2.0 needs pi-rukas v0.15.9 or later.
    From 2.1 the sandbox base needs the bundles of pi-rukas, so pi-rukas
-   v0.16.11 or later, the first that can build them. 2.1 runs the classic driver as the verb `work-classic`,
-   which pi-rukas has from v0.17.0, so its sandbox image needs v0.17.0 or
-   later. From 2.4 lean is the only driver, so a sandbox image needs v2.2.0 or
-   later.
+   v0.16.11 or later, the first that can build them. 2.1 runs the classic
+   driver as the verb `work-classic`, which pi-rukas has from v0.17.0, so its
+   sandbox image needs v0.17.0 or later. From 2.4 lean is the only driver, so a
+   sandbox image needs v2.2.0 or later.
 6. **Build and host steps.** These change nothing a program sees. A host
    that builds tehas without `bootstrap.sh` needs Rust 1.100. When
    `tehas update` ends with a `later:` line that names `bootstrap.sh user`,

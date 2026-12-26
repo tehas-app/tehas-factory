@@ -1842,6 +1842,8 @@ found_rust() {
 found_vipune() { version_of vipune version; }
 found_oo() { version_of oo --version; }
 found_cbm() { version_of codebase-memory-mcp --version; }
+# What git says of the host's pi-rukas clone.
+rukas_git() { git -C "$TEHAS_HOME/repos/pi-rukas" "$@"; }
 # pi-rukas counts as there when Pi finds it, its files are those of the commit
 # the clone is on, and its bundles, which are built last, are newer than them: a
 # run that stopped between the checkout and the end of the build is made again.
@@ -1851,8 +1853,8 @@ found_rukas() {
   [ -e "$HOME/.pi/agent/extensions/pi-rukas" ] && [ -f "$built" ] || return 0
   [ -z "$(cd "$dir" && find extension/src extension/package.json extension/bun.lock \
     agents-base modules manifests agents.json build.sh -type f -newer "$built" -print -quit 2>/dev/null)" ] || return 0
-  git -C "$dir" diff --quiet HEAD >/dev/null 2>&1 || return 0
-  git -C "$dir" rev-parse HEAD 2>/dev/null || true
+  rukas_git diff --quiet HEAD >/dev/null 2>&1 || return 0
+  rukas_git rev-parse HEAD 2>/dev/null || true
 }
 # The instance's PI_RUKAS_FOLLOW and PI_RUKAS_REPO win over versions.env's, as
 # in sandbox/build.sh, so the clone follows the pi-rukas the image does. The
@@ -2213,9 +2215,9 @@ install_rukas() {
   again "pi-rukas $rukas_want" with_why "$(console_of)" rukas fetch "$dir" "$rukas_want" || die "$why"
   why=$(git -C "$dir" checkout -q "$rukas_want" 2>&1) ||
     die "git checkout of $rukas_want failed in the pi-rukas clone in $dir: ${why:-git gave no reason}"
-  why=$(git -C "$dir" rev-parse HEAD 2>&1) || true
+  why=$(rukas_git rev-parse HEAD 2>&1) || true
   [ "$why" = "$rukas_want" ] || die "the pi-rukas clone in $dir is on ${why:-no commit}, not on $rukas_want"
-  git -C "$dir" diff --quiet HEAD ||
+  rukas_git diff --quiet HEAD ||
     die "files of the pi-rukas clone in $dir are not those of $rukas_want: move the clone away and run ./bootstrap.sh user again"
   # The steps the base image takes (host/sandbox/base.Dockerfile), the same for
   # 2.2.0, the last pi-rukas with an installer of its own, and for a later one.
