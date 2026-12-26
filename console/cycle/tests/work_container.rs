@@ -836,7 +836,9 @@ fn two_endpoints(w: &World) {
     let models = json!({"providers": {"test-provider": {"baseUrl": "https://main.test/v1",
         "apiKey": "$TEHAS_MODEL_KEY_MAIN", "backupBaseUrl": "https://fleet.test/v1",
         "backupApiKey": "$TEHAS_MODEL_KEY_FLEET", "models": [{"id": "test-model"}]}}});
-    w.fs("home/.pi/agent/models.json", format!("{models}\n"));
+    for list in ["instance/models.json", "home/.pi/agent/models.json"] {
+        w.fs(list, format!("{models}\n"));
+    }
     w.stub(
         "curl",
         r#"case "$*" in *fleet.test*) echo "{\"data\":[{\"id\":\"test-model\"}]}" ;; *) exit 7 ;; esac"#,
@@ -886,6 +888,27 @@ fn a_token_models_json_names_and_the_host_has_not_set_stops_the_cycle_before_doc
         &r.out,
         "models.json names TEHAS_MODEL_KEY_FLEET and it is not set",
     );
+    assert_eq!(format!("{}{}", w.calls(DOCKER_BIN), w.calls("curl")), "");
+}
+
+/// The instance's list names another main endpoint than the installed one.
+#[test]
+fn a_cycle_stops_before_docker_while_the_installed_list_is_not_the_instance_s() {
+    let w = World::new("model-list-old");
+    two_endpoints(&w);
+    w.env("TEHAS_MODEL_KEY_MAIN", "main-secret");
+    w.env("TEHAS_MODEL_KEY_FLEET", "fleet-secret");
+    let own = fs::read_to_string(w.path("instance/models.json")).unwrap();
+    w.fs(
+        "instance/models.json",
+        own.replace("https://main.test", "https://new.test"),
+    );
+    w.clear_calls();
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "is not the model list of the settings");
+    has(&r.out, "run the install.sh");
+    lacks(&r.out, "secret");
     assert_eq!(format!("{}{}", w.calls(DOCKER_BIN), w.calls("curl")), "");
 }
 

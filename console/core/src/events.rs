@@ -487,6 +487,14 @@ pub struct HistoryEdit {
     pub editor: String,
 }
 
+/// The account that edited an issue last, as the site names it: the record's
+/// `editor` may name one that does not count as its login in another way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Editor {
+    pub login: String,
+    pub id: Option<String>,
+}
+
 /// The edit record of an issue as the poll reads it from GraphQL: the stamp
 /// and author of the last edit, the author, the time it was written, the
 /// body, the title and the history of edits. A login or time that is missing
@@ -497,6 +505,8 @@ pub struct EditRecord {
     pub empty: bool,
     pub last_edited: Stamp,
     pub editor: String,
+    /// The account behind `editor`, None where the read names none.
+    pub last_editor: Option<Editor>,
     pub author: String,
     pub created_at: String,
     pub body: Text,
@@ -513,6 +523,7 @@ impl Default for EditRecord {
             empty: true,
             last_edited: Stamp::Unread,
             editor: String::new(),
+            last_editor: None,
             author: String::new(),
             created_at: String::new(),
             body: Text::None,
@@ -537,6 +548,21 @@ impl EditRecord {
                 _ => Stamp::Unread,
             },
             editor: login(v.get("editor")),
+            last_editor: v.get("editor").and_then(|e| {
+                // The login it claims, where the rules name it otherwise.
+                let login = e
+                    .get("claims")
+                    .filter(|c| !c.is_null())
+                    .or(e.get("login"))?;
+                Some(Editor {
+                    login: login.as_str()?.to_string(),
+                    id: match e.get("databaseId") {
+                        Some(Value::Number(n)) => Some(n.to_string()),
+                        Some(Value::String(s)) => Some(s.clone()),
+                        _ => None,
+                    },
+                })
+            }),
             author: login(v.get("author")),
             created_at: text(v.get("createdAt")),
             body: match v.get("body") {

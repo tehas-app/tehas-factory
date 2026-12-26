@@ -11,15 +11,17 @@ mod common;
 use common::{default_world, has, no_gh_ran, World};
 use serde_json::json;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
 
 const OFFERS: &str = r#"{"data":[{"id":"test-model"}]}"#;
 
+/// The instance's model list and the installed copy of it.
 fn models_json(w: &World, text: &str) {
-    fs::write(
-        w.t().join("home/.pi/agent/models.json"),
-        format!("{text}\n"),
-    )
-    .unwrap();
+    for list in ["instance/models.json", "home/.pi/agent/models.json"] {
+        w.fs(list, &format!("{text}\n"));
+    }
 }
 
 /// The stand-in for curl of a main endpoint and a backup: main.test answers
@@ -75,6 +77,82 @@ fn a_token_models_json_names_and_the_host_has_not_set_stops_the_dispatcher_exit_
         s.asked().is_empty(),
         "the poll called the site before its guard: {:?}",
         s.asked()
+    );
+    drop(s);
+}
+
+/// A listener on this machine that answers as a model endpoint does, and what
+/// each request said to it.
+fn endpoint() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let said = heard.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut head = String::new();
+            let mut lines = BufReader::new(stream.try_clone().unwrap());
+            while lines.read_line(&mut head).is_ok_and(|n| n > 2) {}
+            said.lock().unwrap().push(head);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{OFFERS}",
+                OFFERS.len()
+            );
+        }
+    });
+    (url, heard)
+}
+
+/// With both lists the same the endpoint is asked, so the poll that stops
+/// stops by the lists and not by the listener.
+#[test]
+fn a_poll_stops_while_the_installed_list_is_not_the_instance_s() {
+    let w = World::new("room-holds");
+    let s = w.serve(default_world());
+    w.stub("curl", "PATH=/usr/bin:/bin exec curl \"$@\"");
+    w.env("TEHAS_MODEL_KEY_MAIN", "made-up-key");
+    let (old, heard) = endpoint();
+    let list = |url: &str| {
+        json!({"providers": {"test-provider": {
+            "baseUrl": url, "apiKey": "$TEHAS_MODEL_KEY_MAIN"}}})
+        .to_string()
+    };
+    models_json(&w, &list(&old));
+    w.fs("instance/models.json", &list("http://127.0.0.1:1/v1"));
+    let r = w.poll();
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [""; 0],
+        "an endpoint was asked: {}",
+        r.out
+    );
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "is not the model list of the settings");
+    has(&r.out, "run the install.sh");
+    assert_eq!(w.started(), "");
+
+    // The instance's list that cannot be read is named, with what is wrong.
+    let own = w.t().join("instance/models.json");
+    w.fs("instance/models.json", "{");
+    let r = w.poll();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, &format!("{} is not valid JSON", own.display()));
+    fs::remove_file(&own).unwrap();
+    let r = w.poll();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, &format!("{} is not there", own.display()));
+    assert_eq!(*heard.lock().unwrap(), [""; 0]);
+
+    w.fs("instance/models.json", &list(&old));
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let heard = heard.lock().unwrap();
+    assert!(
+        heard.iter().any(|h| h.contains("Bearer made-up-key")),
+        "{heard:?}: {}",
+        r.out
     );
     drop(s);
 }

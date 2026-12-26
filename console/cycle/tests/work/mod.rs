@@ -1950,7 +1950,7 @@ impl World {
         }
         let mut input =
             json!({"links": j.get("links").cloned().filter(|v| !v.is_null()).unwrap_or(json!([]))});
-        for k in ["retry_context", "driver"] {
+        for k in ["retry_context", "driver", "last_edit"] {
             if let Some(v) = j.get(k) {
                 input[k] = v.clone();
             }

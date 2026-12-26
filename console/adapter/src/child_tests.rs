@@ -549,3 +549,100 @@ fn a_fenced_child_writes_its_served_call_to_the_record() {
         "the meter counted the read: {whole:?}"
     );
 }
+
+/// The marker that tells this binary, started again by the law below, to
+/// be the child of that law.
+const LONG_LIST_LAW: &str = "TEHAS_CHILD_LONG_LIST_LAW";
+
+/// The releases of the long list, and the bytes of the text of each: over
+/// 3 MiB in all, and over one frame in the newest hundred.
+const RELEASES: usize = 300;
+const TEXT: usize = 11_000;
+
+/// A site with the long list, and what a child or the service answers with
+/// beside it.
+fn long_list() -> Serving {
+    let world = (0..RELEASES).fold(World::new(), |world, n| {
+        let tag = format!("v1.{n}.0");
+        world
+            .release(&tag, &[])
+            .release_notes(&tag, &"x".repeat(TEXT))
+    });
+    let site = Arc::new(FakeSite::new(&world));
+    let make: Arc<Make> = Arc::new(move |_desk: &Desk| site.clone() as Arc<dyn p::Site>);
+    let servers = Arc::new(ChildServers {
+        mint: Arc::new(host::CycleMint::new(None, None)),
+        cred: Arc::new(NoDesk),
+    });
+    (make, servers)
+}
+
+/// The bytes of the releases' texts, as `tehas update` asks for all of them
+/// and as the status asks for the newest hundred.
+fn texts_read(site: &AdapterSite) -> [p::Got<usize>; 2] {
+    let by = p::Actor::Anonymous;
+    let mut h = p::Site::code_host(site, &by, p::Caller::new("update")).expect("a handle");
+    let bytes = |all: Vec<p::Release>| all.iter().map(|r| r.notes.len()).sum();
+    let hundred = std::num::NonZeroU32::new(100).expect("a hundred");
+    [
+        h.releases(p::ALL_MAX).map(|all| bytes(all.into_items())),
+        h.recent_releases(hundred).map(|took| bytes(took.items)),
+    ]
+}
+
+/// A list of releases longer than one frame comes whole from a child host:
+/// the program started by its caller's own starter, its path from its words
+/// to its end, its fence and its socket, a fake's answers alone behind it.
+/// The service's MCP socket cuts the same list, also for a caller that takes
+/// it for a child's and names a child's longest answer.
+#[test]
+fn a_child_gives_a_long_list_whole_and_the_mcp_socket_of_the_service_cuts_it() {
+    use tehas_adapter_api::sockets::Serve;
+    const LAW: &str =
+        "child_tests::a_child_gives_a_long_list_whole_and_the_mcp_socket_of_the_service_cuts_it";
+    if std::env::var_os(LONG_LIST_LAW).is_some() {
+        let words = ["--socket", "mcp", "--for", "a/b"];
+        let ran = child_path(&words, |_cfg, dir, fenced| {
+            let serving = long_list();
+            tehas_core::out::print(&confine::ready_line(dir, fenced));
+            Ok(serving)
+        });
+        std::process::exit(i32::from(ran != Ok(Over::Caller)));
+    }
+    let dir = temp();
+    let program = dir.join("tehas-adapter");
+    let own_binary = std::env::current_exe().expect("the test binary");
+    // The harness of the binary says lines of its own before the child's.
+    let script = format!(
+        "#!/bin/sh\n{LONG_LIST_LAW}=1 '{}' --exact {LAW} --nocapture | grep --line-buffered -o 'ready /.*'\n",
+        own_binary.display()
+    );
+    fs::write(&program, script).expect("the program stands");
+    let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&program, runs).expect("the program runs");
+    let child = tehas_adapter_api::child::Child::start(&program, Socket::Mcp, &repo("a/b"), None)
+        .expect("the child says ready");
+    let site = child.site(Ok(None), None, None).expect("it answers");
+    let read = texts_read(&site);
+    drop(site);
+    drop(child);
+    assert_eq!(read, [Ok(RELEASES * TEXT), Ok(100 * TEXT)]);
+
+    let service = temp();
+    let args = config::ChildArgs {
+        socket: Socket::Mcp,
+        projects: vec![repo("a/b")],
+        dir: service.clone(),
+    };
+    let cfg = config::child(&args, own()).expect("the settings of a host");
+    let (make, _) = long_list();
+    let _threads = host::bind_and_serve_with(&cfg, move |desk| make(desk)).expect("it binds");
+    for door in [Serve::Caller(Socket::Mcp), Serve::Child(Socket::Mcp)] {
+        let site = AdapterSite::connect(&service, door, Ok(None)).expect("the service answers");
+        let cut = || Err(p::Outcome::Unread(p::Unread::Cut));
+        assert_eq!(texts_read(&site), [cut(), cut()], "{door:?}");
+    }
+    for gone in [&dir, &service] {
+        let _ = fs::remove_dir_all(gone);
+    }
+}

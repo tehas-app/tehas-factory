@@ -546,7 +546,7 @@ fn an_update_that_makes_its_token_first_still_stops_on_a_bare_pair_with_another_
     );
     has(
         &r.out,
-        &format!("tehas: the bot tehas-bot[bot] has the user id {bot}; state/account-ids keeps 4242 under tehas-bot, which may be this bot or another account of that name. If it was this bot, run tehas update --accept-id tehas-bot[bot]"),
+        &format!("tehas: the bot tehas-bot[bot] has the user id {bot}; state/account-ids keeps 4242 under tehas-bot, which may be this bot or another account of that name. Compare the new id with the one on an old comment that you know this bot wrote. If it is the same, or you made its app anew yourself, run tehas update --accept-id tehas-bot[bot]"),
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), had);
 }

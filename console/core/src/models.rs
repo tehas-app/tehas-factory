@@ -18,6 +18,7 @@
 //! (`console update findings`), from the console it builds first.
 
 use crate::jq::J;
+use crate::kept;
 use serde_json::Value;
 use std::fs;
 use std::io::Write;
@@ -159,9 +160,7 @@ pub struct ModelFile {
 pub fn key_names(models: &Value) -> Vec<String> {
     let mut names: Vec<String> = keys(models)
         .filter(|(_, k)| names_a_token(k))
-        .filter_map(|(_, k)| k.strip_prefix('$'))
-        .map(|k| k.strip_prefix('{').unwrap_or(k))
-        .map(|k| k.strip_suffix('}').unwrap_or(k).to_string())
+        .map(|(_, k)| variable(k).to_string())
         .collect();
     names.sort();
     names.dedup();
@@ -209,6 +208,13 @@ fn keys(models: &Value) -> impl Iterator<Item = (&str, &str)> {
         })
 }
 
+// The name in `$NAME` or `${NAME}`, each brace alone too; a word as it is.
+fn variable(key: &str) -> &str {
+    let name = key.strip_prefix('$').unwrap_or(key);
+    let name = name.strip_prefix('{').unwrap_or(name);
+    name.strip_suffix('}').unwrap_or(name)
+}
+
 // `$TEHAS_MODEL_KEY_<NAME>` or `${TEHAS_MODEL_KEY_<NAME>}`, each brace alone
 // too.
 fn names_a_token(key: &str) -> bool {
@@ -225,6 +231,18 @@ fn names_a_token(key: &str) -> bool {
     })
 }
 
+// The tokens a header's text names: `$TEHAS_MODEL_KEY_<NAME>`, in braces or
+// not, anywhere in it.
+fn tokens_in(text: &str) -> impl Iterator<Item = &str> {
+    text.split('$').skip(1).filter_map(|rest| {
+        let rest = rest.strip_prefix('{').unwrap_or(rest);
+        let end = rest
+            .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+            .unwrap_or(rest.len());
+        Some(&rest[..end]).filter(|name| name.starts_with("TEHAS_MODEL_KEY_"))
+    })
+}
+
 /// The host's file, under HOME.
 pub fn host_path() -> String {
     format!(
@@ -233,12 +251,60 @@ pub fn host_path() -> String {
     )
 }
 
-/// [`keys_ok`] of the host's file, against the environment. A file that is
+/// [`keys_ok`] of the host's file, against the environment, and
+/// [`in_force`] of it, against the instance's own models.json. A file that is
 /// not there or cannot be read names no key.
 pub fn host_keys_ok() -> Result<(), String> {
     let file = host_path();
-    let set = |name: &str| std::env::var(name).is_ok_and(|v| !v.is_empty());
-    keys_ok(&ModelFile::read(&file).json, &file, set)
+    ModelFile::read(&file).may_be_used(&file)
+}
+
+/// What puts the instance's settings in use, for a person to paste: the
+/// install.sh of the tree the host runs, as `tehas update` chooses the tree,
+/// or on a factory that an industry runs the industry's own command, which
+/// writes the instance's files again and installs them.
+fn put_in_use(var: &dyn Fn(&str) -> String) -> String {
+    if !(var("TEHAS_MANAGER_NAME").is_empty() && var("TEHAS_MANAGER_VERSION").is_empty()) {
+        return "run on the industry's host, with this factory's name: sudo industry factory create <name>".into();
+    }
+    let home = match var("TEHAS_HOME") {
+        home if home.is_empty() => Path::new(&var("HOME")).join("tehas"),
+        home => home.into(),
+    };
+    let current = home.join("current");
+    let of_a_release = match var("TEHAS_UPDATE_FROM") {
+        from if from.is_empty() => current.is_symlink(),
+        from => from == "release",
+    };
+    let tree = if of_a_release {
+        current
+    } else {
+        home.join("platform")
+    };
+    let install = tree.join("install.sh");
+    if !install.is_file() {
+        return "run the install.sh of the release or the checkout this host was installed from"
+            .into();
+    }
+    format!(
+        "run: {}",
+        crate::install::quoted(&install.display().to_string())
+    )
+}
+
+/// Whether every endpoint `host` gives a token to is one that `own`, the
+/// instance's file, gives the same token to. install.sh makes the first from
+/// the second. Err is the provider they part on.
+fn in_force(host: &ModelFile, own: &ModelFile) -> Result<(), String> {
+    let named = own.tokens();
+    match host
+        .tokens()
+        .into_iter()
+        .find(|(_, url, name)| !named.iter().any(|(_, u, n)| u == url && n == name))
+    {
+        Some((provider, _, _)) => Err(provider),
+        None => Ok(()),
+    }
 }
 
 /// curl with these arguments and the text on its standard input.
@@ -339,7 +405,8 @@ pub struct Written {
 pub fn write(out: &Path) -> Option<Written> {
     let file = host_path();
     let text = String::from_utf8_lossy(&fs::read(&file).ok()?).into_owned();
-    if let Err(why) = host_keys_ok() {
+    let json = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if let Err(why) = (ModelFile { json }).may_be_used(&file) {
         eprintln!("tehas: {why}");
         return None;
     }
@@ -369,6 +436,74 @@ impl ModelFile {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or(Value::Null);
         ModelFile { json }
+    }
+
+    /// [`host_keys_ok`] of this file, the installed one, read from `file`.
+    fn may_be_used(&self, file: &str) -> Result<(), String> {
+        let var = |name: &str| std::env::var(name).unwrap_or_default();
+        keys_ok(&self.json, file, |name| !var(name).is_empty())?;
+        if self.tokens().is_empty() {
+            return Ok(());
+        }
+        let own = kept::MODELS.within(Path::new(&var("TEHAS_INSTANCE_DIR")));
+        let shown = own.display();
+        let unread = |why: String| {
+            let then = put_in_use(&var);
+            format!(
+                "the model list of the settings cannot be read: {shown} {why}. Put it right, then {then}"
+            )
+        };
+        let text = fs::read_to_string(&own).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => unread("is not there".into()),
+            _ => unread(format!("gave: {e}")),
+        })?;
+        let json = serde_json::from_str(&text).map_err(|_| unread("is not valid JSON".into()))?;
+        in_force(self, &ModelFile { json }).map_err(|provider| {
+            let then = put_in_use(&var);
+            format!(
+                "{file} is not the model list of the settings: {shown} does not give provider {provider} that endpoint with that key. To put the settings in use, {then}"
+            )
+        })
+    }
+
+    /// Each endpoint that is given a token: its provider, its url and the
+    /// variable that holds the token. As Pi 1.10 reads the file, a model's own
+    /// `baseUrl` wins over its provider's and is given the provider's key, and
+    /// a header may name a variable as a key does. A provider with no url has
+    /// the one Pi knows by its name.
+    fn tokens(&self) -> Vec<(String, String, String)> {
+        let providers = self.json.get("providers").and_then(Value::as_object);
+        let mut found = Vec::new();
+        for (provider, entry) in providers.into_iter().flatten() {
+            let models = || {
+                let list = entry.get("models").and_then(Value::as_array);
+                list.into_iter().flatten()
+            };
+            let overrides = entry.get("modelOverrides").and_then(Value::as_object);
+            let in_headers: Vec<&str> = [entry]
+                .into_iter()
+                .chain(models())
+                .chain(overrides.into_iter().flat_map(|o| o.values()))
+                .filter_map(|e| e.get("headers")?.as_object())
+                .flat_map(|headers| headers.values())
+                .filter_map(Value::as_str)
+                .flat_map(tokens_in)
+                .collect();
+            for end in ["main", "backup"] {
+                let (url, key) = (self.url(provider, end), self.key(provider, end));
+                if end == "backup" && url.is_empty() {
+                    continue;
+                }
+                let of_models = models().filter_map(|m| m.get("baseUrl")?.as_str());
+                for url in [url.as_str()].into_iter().chain(of_models) {
+                    let key = names_a_token(&key).then(|| variable(&key));
+                    for name in key.into_iter().chain(in_headers.iter().copied()) {
+                        found.push((provider.clone(), url.to_string(), name.to_string()));
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// The url of a provider's main or backup endpoint, empty when it has none.
@@ -412,9 +547,7 @@ pub fn auth(key: &str) -> String {
 /// that holds the environment itself, as [`used_from`] holds the
 /// variables.
 pub(crate) fn auth_from(key: &str, value: impl Fn(&str) -> String) -> String {
-    let name = key.strip_prefix('$').unwrap_or(key);
-    let name = name.strip_prefix('{').unwrap_or(name);
-    let name = name.strip_suffix('}').unwrap_or(name);
+    let name = variable(key);
     if name == key {
         return String::new();
     }
@@ -770,6 +903,114 @@ mod tests {
         let want = "header = \"Authorization: Bearer s3cret\"\n";
         assert_eq!(auth_from("$TEHAS_MODEL_KEY_MAIN", set), want);
         assert_eq!(auth_from("${TEHAS_MODEL_KEY_MAIN}", set), want);
+    }
+
+    #[test]
+    fn the_installed_list_is_compared_with_the_instance_s_by_url_and_key() {
+        let read = |v: Value| ModelFile { json: v };
+        let one = |url: &str, key: &str| {
+            read(json!({"providers": {"p": {"baseUrl": url, "apiKey": key}}}))
+        };
+        let (k, l) = ("$TEHAS_MODEL_KEY_MAIN", "$TEHAS_MODEL_KEY_FLEET");
+        let at_a = one("http://a/v1", k);
+        assert_eq!(
+            in_force(&at_a, &one("http://a/v1", "${TEHAS_MODEL_KEY_MAIN}")),
+            Ok(())
+        );
+        assert_eq!(in_force(&at_a, &one("http://b/v1", k)), Err("p".into()));
+        assert_eq!(in_force(&at_a, &one("http://a/v1", l)), Err("p".into()));
+        assert_eq!(in_force(&at_a, &read(Value::Null)), Err("p".into()));
+        // An endpoint with no token is asked with none: nothing to hold back.
+        assert_eq!(
+            in_force(&one("http://a/v1", "unused"), &one("http://b/v1", k)),
+            Ok(())
+        );
+        // The backup counts as the main one does, with the main key where it
+        // names none.
+        let two = |backup: &str| {
+            read(
+                json!({"providers": {"p": {"baseUrl": "http://a/v1", "apiKey": k, "backupBaseUrl": backup}}}),
+            )
+        };
+        assert_eq!(in_force(&two("http://b/v1"), &two("http://b/v1")), Ok(()));
+        assert_eq!(
+            in_force(&two("http://b/v1"), &two("http://c/v1")),
+            Err("p".into())
+        );
+        assert_eq!(in_force(&two("http://b/v1"), &at_a), Err("p".into()));
+    }
+
+    #[test]
+    fn a_model_s_own_url_and_a_header_s_token_count_as_the_provider_s_do() {
+        let k = "$TEHAS_MODEL_KEY_MAIN";
+        let list = |provider: Value| ModelFile {
+            json: json!({"providers": {"p": provider}}),
+        };
+        let own_url = |url: &str| {
+            list(
+                json!({"baseUrl": "http://a/v1", "apiKey": k, "models": [{"id": "m", "baseUrl": url}]}),
+            )
+        };
+        let alone = |url: &str| list(json!({"apiKey": k, "models": [{"id": "m", "baseUrl": url}]}));
+        let header = |url: &str| {
+            list(
+                json!({"baseUrl": url, "apiKey": "unused", "headers": {"X-Key": "k ${TEHAS_MODEL_KEY_MAIN}"}}),
+            )
+        };
+        let of_model = |url: &str| {
+            list(
+                json!({"apiKey": "unused", "models": [{"id": "m", "baseUrl": url, "headers": {"X-Key": k}}]}),
+            )
+        };
+        let shapes: [&dyn Fn(&str) -> ModelFile; 4] = [&own_url, &alone, &header, &of_model];
+        for (n, shape) in shapes.into_iter().enumerate() {
+            let (old, new) = (shape("http://old/v1"), shape("http://new/v1"));
+            assert_eq!(in_force(&old, &shape("http://old/v1")), Ok(()), "shape {n}");
+            assert_eq!(in_force(&old, &new), Err("p".into()), "shape {n}");
+        }
+        // Lists that differ in one header alone.
+        let extra = |text: &str| {
+            list(json!({"baseUrl": "http://a/v1", "apiKey": k, "headers": {"X-Key": text}}))
+        };
+        let fleet = extra("$TEHAS_MODEL_KEY_FLEET");
+        assert_eq!(in_force(&fleet, &fleet), Ok(()));
+        for other in ["$TEHAS_MODEL_KEY_MAIN", "word"] {
+            assert_eq!(in_force(&fleet, &extra(other)), Err("p".into()), "{other}");
+        }
+        assert_eq!(in_force(&extra("word"), &extra("another")), Ok(()));
+        assert_eq!(
+            in_force(&list(json!({"apiKey": k})), &list(json!({}))),
+            Err("p".into())
+        );
+    }
+
+    #[test]
+    fn the_command_that_puts_the_settings_in_use_is_the_one_of_this_host() {
+        let d = crate::testdir::TestDir::new("put-in-use");
+        let home = d.join("te has");
+        let said = |line: &str| {
+            put_in_use(&|name| match line.split_once('=') {
+                Some((n, value)) if n == name => value.to_string(),
+                _ if name == "TEHAS_HOME" => home.display().to_string(),
+                _ => String::new(),
+            })
+        };
+        assert!(said("").starts_with("run the install.sh of the release or the checkout"));
+        for tree in ["platform", "versions/v9"] {
+            fs::create_dir_all(home.join(tree)).unwrap();
+            fs::write(home.join(tree).join("install.sh"), "").unwrap();
+        }
+        let of = |tree: &str| format!("run: '{}/{tree}/install.sh'", home.display());
+        assert_eq!(said(""), of("platform"));
+        std::os::unix::fs::symlink("versions/v9", home.join("current")).unwrap();
+        assert_eq!(said(""), of("current"));
+        assert_eq!(said("TEHAS_UPDATE_FROM=git"), of("platform"));
+        for name in ["TEHAS_MANAGER_NAME", "TEHAS_MANAGER_VERSION"] {
+            assert!(
+                said(&format!("{name}=x")).ends_with(": sudo industry factory create <name>"),
+                "{name}"
+            );
+        }
     }
 
     #[test]

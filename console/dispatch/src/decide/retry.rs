@@ -743,11 +743,6 @@ impl Poll<'_> {
                 return Err(End(0));
             }
             self.act_gates(n);
-            self.act(Action::Say {
-                issue: n,
-                say: "Tehas starts this issue again on its own: its last cycle was parked by a provider outage, and the model endpoint answers again. It does this once. If the new cycle is parked the same way, it waits for a person.".into(),
-                markers: Vec::new(),
-            });
             self.d.picked.push(n);
             self.act_start(n, *start);
             return Err(End(0));
@@ -784,6 +779,16 @@ impl Poll<'_> {
             return Ok(None);
         };
         Ok(Some(matches!(self.owed_start(p)?, Owed::Start(..))))
+    }
+
+    /// Says on `n` that its text is not the one its retry rests on.
+    /// The retry is spent with it, so it is said once.
+    fn outage_text_changed(&mut self, n: u64) {
+        self.act(Action::Say {
+            issue: n,
+            say: format!("Tehas did not start this issue again after the provider outage: its title or text was changed after it was first approved. To start it, an account named in `TEHAS_ALLOWED_LABELERS` applies `{READY}` to this issue itself."),
+            markers: Vec::new(),
+        });
     }
 
     /// What the retry the park `p` is owed comes to: every check of rule 4a
@@ -891,6 +896,7 @@ impl Poll<'_> {
                 return Ok(Owed::Held);
             }
         };
+        let mut changed = false;
         let held = matches!(driver, Choice::Stranger(_))
             || view.state.as_deref() != Some("OPEN")
             || !has(&have, "needs-human-attention")
@@ -901,7 +907,10 @@ impl Poll<'_> {
                 let (what, again) = ("its last cycle began", "apply tehas:ready");
                 match self.text_since(n, &root.at, root.approver(), what, again)? {
                     super::Since::Same => false,
-                    super::Since::Changed => true,
+                    super::Since::Changed => {
+                        changed = true;
+                        true
+                    }
                     super::Since::Unjudged => {
                         let out = format!("to go on with it, a person must {again}");
                         self.unjudged(n, &format!("after {what}"), &out);
@@ -926,6 +935,9 @@ impl Poll<'_> {
                         say,
                         markers: Vec::new(),
                     });
+                }
+                if changed {
+                    self.outage_text_changed(n);
                 }
             }
             return Ok(Owed::Held);
@@ -965,8 +977,26 @@ impl Poll<'_> {
             }
             return Ok(Owed::Held);
         }
-        if !self.raw_ok(n) {
-            return Ok(Owed::Held);
+        // Whoever changed it: the text is the one approved, as a refresh and a
+        // finish ask.
+        match text::is_approved(&self.text(n), &root.body_sha256) {
+            Some(true) => {}
+            None => {
+                self.text_waits(n, None);
+                return Ok(Owed::Held);
+            }
+            Some(false) => {
+                let by = &root.by;
+                self.log(format!("skip #{n}: its retry after a provider outage is not started: its text is not the text {by} first approved; it waits for a person"));
+                if !self.dry {
+                    self.act(Action::ParkRetry {
+                        issue: n,
+                        how: Spend::Outage,
+                    });
+                    self.outage_text_changed(n);
+                }
+                return Ok(Owed::Held);
+            }
         }
         let mut remove = if has(&have, "tehas:question") {
             vec!["tehas:question".to_string()]
@@ -1235,19 +1265,11 @@ impl Poll<'_> {
                 &format!("its title or text was changed since {by} approved it"),
             );
         }
-        let t = self.text(n);
-        let Some(raw) = t.raw.text().map(text::body_sum) else {
+        let Some(same) = text::is_approved(&self.text(n), &rests.body_sha256) else {
             self.text_waits(n, None);
             return Ok(None);
         };
-        // As in `park_holds`: the fallback holds only while the body was
-        // never edited since the approval. An approval taken before the site
-        // held its own text records the rendered text, so it holds on that;
-        // a body changed since, by tehas's own marker included, needs one
-        // fresh approval.
-        let old = !matches!(t.last_edited, tehas_core::events::Stamp::At(_))
-            && text::body_sum(t.body_text()) == rests.body_sha256;
-        if raw != rests.body_sha256 && !old {
+        if !same {
             return self.refresh_drop(n, &format!("its text is not the text {by} approved"));
         }
         let node = match self.s.pulls.get(&pr).cloned() {

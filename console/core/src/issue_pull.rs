@@ -23,6 +23,25 @@ pub fn names_change(head: &str, body: Option<&str>, issue: u64) -> bool {
     named || body.is_some_and(|b| closes_issue(b, issue))
 }
 
+/// The issue whose branch `head` is, `feature/issue-<n>` or
+/// `feature/issue-<n>-<slug>`. None for a head that names no issue.
+pub fn issue_of_head(head: &str) -> Option<u64> {
+    let n = head.strip_prefix("feature/issue-")?.split('-').next()?;
+    let number = !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit());
+    n.parse().ok().filter(|_| number)
+}
+
+/// Whether what was said on a change was said of `issue`: its head is the
+/// issue's branch, or it names no issue and its body closes this one. Narrower
+/// than [`names_change`]: a change on another issue's branch is that one's,
+/// whatever its body closes beside it.
+pub fn is_change_of(head: &str, body: Option<&str>, issue: u64) -> bool {
+    match issue_of_head(head) {
+        Some(n) => n == issue,
+        None => names_change(head, body, issue),
+    }
+}
+
 /// Whether a pull request's body closes the issue: a word of closing, the
 /// reference, and no longer number after it. The reading the shell gave a
 /// jq program, held to the ASCII words the factory's own bodies use. `#70` does
@@ -204,6 +223,24 @@ mod tests {
         for (head, body, yes) in cases {
             assert_eq!(names_change(head, body, 7), yes, "{head:?} {body:?}");
         }
+    }
+
+    #[test]
+    fn a_change_on_the_branch_of_an_issue_is_of_that_one_alone() {
+        for (head, body, yes) in [
+            ("feature/issue-7", "", true),
+            ("feature/issue-7-x", "Fixes #9", true),
+            ("feature/issue-9-x", "Fixes #7", false),
+            ("feature/issue-70", "Fixes #7", false),
+            ("feature/issue-x", "Fixes #7", true),
+            ("feature/issue-07", "Fixes #7", true),
+            ("feature/issue-7x", "", false),
+            ("anything", "Fixes #7", true),
+            ("anything", "see #7", false),
+        ] {
+            assert_eq!(is_change_of(head, Some(body), 7), yes, "{head:?} {body:?}");
+        }
+        assert!(!is_change_of("anything", None, 7));
     }
 
     #[test]

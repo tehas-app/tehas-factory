@@ -59,7 +59,7 @@ fn a_report_goes_by_the_settings_the_cycle_started_with_whatever_instance_env_sa
 }
 
 #[test]
-fn a_store_gone_by_the_end_still_gets_the_issue_its_comment_and_its_label_off_70() {
+fn a_store_gone_by_the_end_still_gets_the_issue_its_comment_and_no_label_changes() {
     let mut w = World::new("report-store-gone");
     w.ended("aborted", "develop", "", "");
     w.work(r#"rm "$TEHAS_HOME/libexec/store""#);
@@ -70,6 +70,7 @@ fn a_store_gone_by_the_end_still_gets_the_issue_its_comment_and_its_label_off_70
     assert!(!w.home.join("libexec/store").exists());
     let said = writes(&world);
     has(&said, "note: Tehas cycle stopped without a pull request");
-    has(&said, "unmark State(Running)");
+    lacks(&said, "mark State(");
+    has(&r.out, "its labels and its edit of the issue are not made");
     has(&r.out, "ERROR: the end of #7 is not on record (absent: ");
 }

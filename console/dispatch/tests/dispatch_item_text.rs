@@ -6,9 +6,9 @@
 mod common;
 
 use common::{
-    credited_mark, epoch, pin_ready, ready_known, ready_mark, served_world, World, READY_PIN,
+    credited_mark, epoch, pin_ready, ready_known, ready_mark, served_world, uid, World, READY_PIN,
 };
-use tehas_core::approval::hold;
+use tehas_core::approval::{hold, LastEdit};
 use tehas_core::question::question_marker;
 
 const READ: &str = "Read the old export.";
@@ -220,4 +220,54 @@ fn refine_is_spent_once_for_a_closed_issue_after_carol() {
 fn refine_is_spent_once_when_the_starter_may_not_label() {
     let why = "its cycle was not started by an account that may label (carol)";
     refine_is_spent("it-12", "carol", "OPEN", why);
+}
+
+/// The approval of a start keeps the last edit that the poll read with the
+/// text, and says so of a text nobody edited.
+#[test]
+fn a_start_keeps_the_last_edit_of_its_text() {
+    let filter = "[.last_edit.at, .last_edit.by]";
+    for (name, edited) in [("it-8", false), ("it-9", true)] {
+        let world = ready_site7(READ);
+        let mut kept = "[null,null]".to_string();
+        if edited {
+            let key = tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(7).unwrap());
+            let at = tehas_core::time::iso(world.now().secs());
+            world.edit_elsewhere(&key, READ, "alice");
+            kept = format!(r#"["{at}","alice"]"#);
+        }
+        let (w, served) = served_world(&world, name, 1);
+        pin_ready(&w);
+        let r = w.poll();
+        drop(served);
+        assert_eq!((r.rc, w.started().as_str()), (0, "7 "), "{}", r.out);
+        assert_eq!(w.approval(filter, 7), kept, "{name}");
+    }
+}
+
+/// The approval of a start keeps the id of the last editor too, and the start
+/// is held to it: in the second judged, another account of the same login is
+/// another editor.
+#[test]
+fn a_start_is_held_to_the_id_of_the_last_editor() {
+    let world = ready_site7(READ);
+    let key = tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(7).unwrap());
+    let at = Some(world.now());
+    world.edit_elsewhere(&key, READ, "alice");
+    let (w, served) = served_world(&world, "it-13", 1);
+    // The served site gives each account its number.
+    let as_id = |id: u64| {
+        let mut a = world.account("alice", tehas_ports::Realm::CodeHost);
+        a.id = Some(tehas_ports::AccountId::new(id.to_string()));
+        a
+    };
+    let (alice, other) = (uid("alice"), uid("alice") + 1);
+    pin_ready(&w);
+    let r = w.poll();
+    drop(served);
+    assert_eq!((r.rc, w.started().as_str()), (0, "7 "), "{}", r.out);
+    let kept: LastEdit = serde_json::from_str(&w.approval(".last_edit", 7)).unwrap();
+    assert_eq!(kept.id, Some(alice.to_string()));
+    assert_eq!(kept.hold(at, Some(&as_id(alice))), Ok(()));
+    assert!(kept.hold(at, Some(&as_id(other))).is_err(), "{kept:?}");
 }

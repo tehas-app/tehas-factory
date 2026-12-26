@@ -302,7 +302,8 @@ fn a_cycle_without_rules_writes_nothing() {
     assert!(host.calls("comment").is_empty());
 }
 
-/// A planning turn's writes are not the rules': no count, no scope.
+/// A planning turn's writes are not the rules': no count, no scope, no
+/// mention broken.
 #[test]
 fn a_turns_writes_are_not_held_by_a_cycles_rules() {
     let host = Host::start();

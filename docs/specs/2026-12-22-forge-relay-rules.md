@@ -7,14 +7,15 @@ cycle's issue writes to a set of rules. forge.sock serves the same writes,
 and more, to a cycle's container through the supervisor
 (`console/forge-supervise`). Its `rules` module holds each relay rule, in
 the relay's own order, on the writes of a cycle's session
-(`Ours(Cycle)`, and its one merge, `merge-as`, asked as `Ours(CycleMerge)`). A planning turn and a person's
-session have none.
+(`Ours(Cycle)`, and its one merge, `merge-as`, asked as `Ours(CycleMerge)`). A planning turn's and an
+App session's writes have their texts masked (`rules::told`) and no other
+rule; a person's session has none.
 
 ## Where each rule applies
 
 | Rule | blueprint-writes | code-host-writes | ticket-writes |
 | --- | --- | --- | --- |
-| Text masked, mentions broken | title, body | a change's title and body, an edit's, a comment's | none written |
+| Text masked, mentions broken | title, body | a change's title and body, an edit's, a comment's; a merge's subject, its mentions as they came | a label's words, their mentions as they came; a name the mask changes is refused |
 | Marker refused | yes | no: pi-rukas v1.0.0 writes its spec block (`extension/src/issue-spec-block.ts:30`, `:205`) into a change's body | none written |
 | Used approval mark refused | yes | no | none written |
 | Own and created issues | comment, edit | no such op | no such op on the list |
@@ -133,6 +134,10 @@ moved from the lines the brief names.
 - `rules::tests::a_cycles_change_text_is_posted_masked_and_keeps_a_spec_block`,
   `edge::tests::ruled::a_cycles_change_text_goes_up_posted` and
   `edge::tests::ruled::a_turns_writes_are_not_held_by_a_cycles_rules`.
+- `edge::tests::masked`: every write of the list, asked as a cycle and as a
+  planning turn with a made-up secret in each of its texts, carries none of
+  it. `console/tests/posted_roads.rs` lists the other places a text goes to
+  the code host from.
 - Kani, `rules::proofs`: K7 (`k7_open`, `k7_edit`, `k7_comment`,
   `k7_other`), K8 (`k8_open`, `k8_edit`, `k8_comment`, `k8_other`), K9
   (`k9_until`, `k9_left`), K10 (`k10_ours`, `k10_none`, `k10_cannot`).

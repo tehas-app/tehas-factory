@@ -139,7 +139,8 @@ pub fn steps(repo: &str, rev: &str) -> Option<Vec<Step>> {
     git_out(repo, &["ls-tree", "-r", rev]).map(|l| detect(&l))
 }
 
-fn quoted(word: &str) -> String {
+/// A word as a shell reads it back whole.
+pub fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 

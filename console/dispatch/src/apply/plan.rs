@@ -26,8 +26,8 @@ use tehas_core::credit::{Credit, Credited, GrantLabel};
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
 use tehas_core::plan::{
-    after_end, carries_update, checked, is_refusal, made, refusal_document, says_refusal, text_of,
-    text_over, Refused, WHY_MAX,
+    after_end, carries_update, checked, holds_whole, is_refusal, made, refusal_document,
+    says_refusal, text_of, text_over, Refused, APPLY_READY, WHY_MAX,
 };
 use tehas_core::question::{self, Kind, MAX_OPTIONS};
 use tehas_core::verb::{Plans, Verb};
@@ -134,6 +134,12 @@ pub(crate) fn update_text(title: &str, body: &str) -> (String, String) {
     )
 }
 
+/// Whether an issue holds all of a plan's `title`. A space at its end is no
+/// part of it.
+fn title_fits(title: &str) -> bool {
+    written(title).trim_end().chars().count() <= TITLE_MAX
+}
+
 /// How the write of a plan onto its issue ended.
 enum Planned {
     There,
@@ -162,6 +168,17 @@ const NOT_SURE: &str = "It is not known whether Tehas wrote its plan onto this i
 /// of: a session of a release before this one, or a poll that died between
 /// the session's record and the sum.
 const NOT_KNOWN: &str = "Tehas did not write its plan onto this issue. There is no record of the text the plan was made from: the factory was updated or stopped as the planning session began. So Tehas cannot tell whether somebody changed the text since.";
+
+/// Why a plan with no open points asks when a part of it would be lost.
+const CUT: &str = "the issue cannot hold the whole plan, so it would be cut";
+
+/// What the question that offers such a plan says of it.
+const CUT_ASKED: &str = "This issue cannot hold the whole plan: with **Update this issue**, the end of its text or of its title is cut.";
+
+/// What the issue is told, after `APPLY_READY`, that got a cut plan an earlier
+/// release had kept to start.
+const CUT_THERE: &str =
+    "The plan was longer than the issue can hold and is cut at its end, so read it first.";
 
 /// How the text gets its plan after either.
 fn plan_anew(why: &str) -> String {
@@ -225,8 +242,9 @@ pub fn plan_view(row: &Value) -> Value {
 /// strings: `plan_post` asks nothing of one that does not, as it holds no text
 /// for the write and the pre-check has nothing to refuse.
 enum DraftCheck {
-    /// The draft behind the document holds text the check lets through.
-    Write,
+    /// The draft behind the document holds text the check lets through, and
+    /// whether the document holds all of it.
+    Write { whole: bool },
     /// The rule the draft's own text failed, in a [`Refused`] whose line the
     /// poll posts as its own comment. The document keeps the `update` it
     /// holds on disk, as `plan_clear` leaves the outcome for a clear draft it
@@ -1235,7 +1253,19 @@ impl Writer {
         // is said once, whichever of them refused it.
         let mut why = if comment.is_empty() && carries_update(&out) {
             match self.draft_refused(n, &out) {
-                DraftCheck::Write => None,
+                DraftCheck::Write { whole } => {
+                    if !whole && out.get("start").is_some() {
+                        self.plan_start_drop(n);
+                        log.push(format!("planning #{n} asks: {CUT}"));
+                        let said = s(&out, "/text");
+                        let old = said.find("\n\n<details>").map_or("", |at| &said[at..]);
+                        out["text"] = json!(format!("{APPLY_READY} {CUT_THERE}{old}"));
+                        if let Some(o) = out.as_object_mut() {
+                            o.remove("start");
+                        }
+                    }
+                    None
+                }
                 DraftCheck::Refused(refused) => Some(refused.line()),
                 DraftCheck::Unknown(why) => {
                     // No write, and no comment of its own either: the question
@@ -1410,12 +1440,39 @@ impl Writer {
         if !what.is_empty() && label == "tehas:refine" {
             return self.plan_replace(n, &what, &out, &ask, log);
         }
-        let line = if what.is_empty() {
+        let mut line = if what.is_empty() {
             String::new()
         } else {
             format!("Filed in this turn: {what}")
         };
+        let offers = |o: &Value| s(o, "/label") == tehas_core::plan::UPDATE;
+        let options = out.pointer("/question/options").and_then(Value::as_array);
+        if ask.comment.is_empty() && options.is_some_and(|o| o.iter().any(offers)) {
+            match self.would_cut(n) {
+                Some(true) if line.is_empty() => line = CUT_ASKED.to_string(),
+                Some(true) => line = format!("{line}\n\n{CUT_ASKED}"),
+                Some(false) => {}
+                None => log.push(format!(
+                    "WARN: #{n} could not be read before its plan was shown, so its question does not say whether the plan would be cut"
+                )),
+            }
+        }
         self.plan_ask(n, &out, &line, &ask, log)
+    }
+
+    /// Whether the issue, as it is now, would hold the kept draft cut. None
+    /// when the issue could not be read. With no draft there is nothing to say.
+    fn would_cut(&mut self, n: u64) -> Option<bool> {
+        let Some(draft) = std::fs::read_to_string(self.keep(n).join("draft.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        else {
+            return Some(false);
+        };
+        let now = self.plan_ticket(n)?;
+        let was = json!({"title": now.digest.title, "body": now.text});
+        let (title, body) = text_over(&draft, &was);
+        Some(!holds_whole(&body, &text_of(draft.get("spec"))) || !title_fits(&title))
     }
 
     /// The ask of a posted turn: the turn's question on the issue when
@@ -1527,12 +1584,15 @@ impl Writer {
             Err(_) => kept,
         };
         let (its_title, its_body) = text_over(&draft, &was);
-        if update_text(&its_title, &its_body) != (title, body) {
+        let whole = holds_whole(&its_body, &text_of(draft.get("spec"))) && title_fits(&its_title);
+        let (its_title, its_body) = update_text(&its_title, &its_body);
+        // A title is the same with a space at its end, as in `text_sum`.
+        if (its_title.trim(), &its_body) != (title.trim(), &body) {
             return DraftCheck::Unknown("the kept draft does not make its text".to_string());
         }
         match checked(&draft) {
             Err(refused) => DraftCheck::Refused(refused),
-            Ok(()) => DraftCheck::Write,
+            Ok(()) => DraftCheck::Write { whole },
         }
     }
 
@@ -1596,6 +1656,10 @@ impl Writer {
         // The reason a person reads, so the line the poll logs and the line
         // the poll posts say which rule the draft failed.
         .map_err(|refused| refused.line())?;
+        // Work starts on a whole plan alone: a person reads one that is cut.
+        if !plan.whole || !title_fits(&plan.title) {
+            return Err(CUT.into());
+        }
         // The body the issue is about to hold, the person's spec block on top
         // of it. The two checks below ask this text, the one GitHub will hold:
         // `tehas:plan` approves the links it names, and the bot's `tehas:ready`

@@ -47,7 +47,7 @@ fn every_method_the_subsets_first_phase_names_is_on_the_list() {
 }
 
 #[test]
-fn every_row_is_of_the_subset_or_the_rulings() {
+fn every_row_is_of_the_subset() {
     let fields = subset_fields();
     for row in ROWS {
         // A row is named whole, or as a further word of a field that
@@ -57,18 +57,7 @@ fn every_row_is_of_the_subset_or_the_rulings() {
             words(f).any(|w| w == format!("{port}{}", row.method))
                 || (words(f).any(|w| w.starts_with(&port)) && words(f).any(|w| w == row.method))
         });
-        // merge stands beside merge-as under the grant, and propose is a
-        // cycle's push, by ruling.
-        let ruled = matches!(
-            (row.port, row.method),
-            (Port::CodeHostWrites, "merge" | "propose")
-        );
-        assert!(
-            named || ruled,
-            "{}.{} is on no row",
-            row.port.name(),
-            row.method
-        );
+        assert!(named, "{}.{} is on no row", row.port.name(), row.method);
     }
 }
 
@@ -92,6 +81,8 @@ fn no_row_names_the_board_mint_or_credential_nor_a_handles_open() {
             "open",
             "drop",
             "edit-comment",
+            "propose",
+            "merge",
             "tag",
             "close-change",
             "mark-change",
@@ -102,7 +93,7 @@ fn no_row_names_the_board_mint_or_credential_nor_a_handles_open() {
 }
 
 #[test]
-fn the_code_hosts_writes_are_the_rulings_and_the_merges_need_the_grant() {
+fn the_code_hosts_writes_are_the_rulings_and_the_merge_needs_the_grant() {
     let writes: Vec<(&str, bool)> = ROWS
         .iter()
         .filter(|r| r.port == Port::CodeHostWrites)
@@ -111,12 +102,10 @@ fn the_code_hosts_writes_are_the_rulings_and_the_merges_need_the_grant() {
     assert_eq!(
         writes,
         vec![
-            ("propose", false),
             ("open-change", false),
             ("edit-change", false),
             ("comment-change", false),
             ("set-draft", false),
-            ("merge", true),
             ("merge-as", true),
         ]
     );

@@ -837,6 +837,9 @@
   {
    "case": "a cycle a provider outage parked starts again once, without a tick, and the issue is told",
    "world": "parked",
+   "body": {
+    "7": "Words."
+   },
    "park_q": [
     " ",
     " ",
@@ -877,10 +880,6 @@
      7
     ],
     "actions": [
-     {
-      "issue": 7,
-      "say": "Tehas starts this issue again on its own: its last cycle was parked by a provider outage, and the model endpoint answers again. It does this once. If the new cycle is parked the same way, it waits for a person."
-     },
      {
       "start": 7,
       "by": "alice",
@@ -1027,6 +1026,9 @@
   {
    "case": "a dry run says what it would do and changes nothing",
    "world": "parked",
+   "body": {
+    "7": "Words."
+   },
    "park_q": [
     " ",
     " ",
@@ -1188,11 +1190,10 @@
     "actions": [
      {
       "park_retry": 7
-     }
-    ],
-    "no_actions": [
+     },
      {
-      "issue": 7
+      "issue": 7,
+      "say": "Tehas did not start this issue again after the provider outage: its title or text was changed after it was first approved. To start it, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` to this issue itself."
      }
     ]
    },
@@ -1368,7 +1369,7 @@
       "park_retry": 7
      },
      {
-      "say": "Tehas starts this issue again on its own: its last cycle was parked by a provider outage, and the model endpoint answers again. It does this once. If the new cycle is parked the same way, it waits for a person."
+      "given": "outage-retry"
      }
     ]
    },

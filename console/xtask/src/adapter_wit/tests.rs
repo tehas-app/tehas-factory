@@ -781,7 +781,9 @@ fn the_ports_site_holds_its_meter_and_names_and_leaves_until_to_the_host() {
     ] {
         assert!(site.contains(line), "{line} is not in:\n{site}");
     }
-    assert!(!site.contains("until"), "until is in:\n{site}");
+    // The doc lines may say the word: the world's own lines may not.
+    let mut own = site.lines().filter(|l| !l.trim_start().starts_with("///"));
+    assert!(!own.any(|l| l.contains("until")), "until is in:\n{site}");
 }
 
 #[test]

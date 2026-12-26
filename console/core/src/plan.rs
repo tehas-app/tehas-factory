@@ -154,6 +154,8 @@ pub struct Made {
     pub title: String,
     pub body: String,
     pub text: String,
+    /// Whether `body` holds the whole plan ([`holds_whole`]).
+    pub whole: bool,
 }
 
 /// What [`made`] gives a person when the draft's text says nothing of the
@@ -570,6 +572,17 @@ pub fn text_over(draft: &Value, was: &Value) -> (String, String) {
     )
 }
 
+/// Whether `body` holds all of the drafted plan `spec`. Asked of the text that
+/// is written, so it sees a cut whatever made it: the plan's own length, or the
+/// block above it. Line ends at the end of either are no part of the plan, and
+/// a body whose plan was masked to be measured holds the masked plan.
+pub fn holds_whole(body: &str, spec: &str) -> bool {
+    let ends = ['\n', '\r'];
+    let body = body.trim_end_matches(ends);
+    let holds = |plan: &str| body.ends_with(crate::text::disarm(plan).trim_end_matches(ends));
+    holds(spec) || holds(&masked(spec))
+}
+
 /// `said`, then the text the plan replaces, folded and quoted. `draft` is the
 /// {title, spec} a turn kept, `was` the issue's {title, body}.
 ///
@@ -594,6 +607,7 @@ pub fn made(draft: &Value, was: &Value, said: &str) -> Result<Made, Refused> {
         .collect::<Vec<_>>()
         .join("\n");
     Ok(Made {
+        whole: holds_whole(&body, &text_of(draft.get("spec"))),
         title,
         body,
         // The old text is the issue's own, quoted, and `said` may carry the
@@ -861,6 +875,53 @@ mod tests {
         // block twice is not a body, so the plan stands as it is.
         let both = "```pi-spec v1\n{\"a\":1}\n```\nx";
         assert_eq!(keep_spec(both, "```pi-spec v1\n{\"b\":2}\n```"), both);
+    }
+
+    /// A plan that lost anything on its way to the issue says so, whether its
+    /// own length cut it, the block above it, or a block with no room under it.
+    #[test]
+    fn a_plan_that_was_cut_is_not_whole() {
+        let blocked = spec_body("What the person wrote.");
+        let block = spec_block(&blocked).unwrap().chars().count();
+        let room = CLIP - (block + 3 + 2 * NOTE.len());
+        let fat = format!("```pi-spec v1\n[{}1]\n```", "1,".repeat(CLIP / 2));
+        let marker = "<!-- Tehas:x -->\n";
+        let long = |chars: usize| format!("Do it.\n{}", "x".repeat(chars - 7));
+        for (was, spec, whole) in [
+            ("fast", long(CLIP), true),
+            ("fast", long(CLIP + 1), false),
+            (&blocked, long(room), true),
+            (&blocked, long(room + 1), false),
+            (&blocked, format!("{marker}Do it.\n"), true),
+            ("fast", "Do it.\n".to_string(), true),
+            ("fast", "Do it.\r\n".to_string(), true),
+            (&fat, "Do it.".to_string(), false),
+        ] {
+            let was = json!({"title": "search", "body": was});
+            let m = made(&json!({"title": "feat: fast", "spec": spec}), &was, "Said.").unwrap();
+            assert_eq!(m.whole, whole, "{} over {:.40}", spec.len(), was["body"]);
+        }
+    }
+
+    /// A plan that is short enough once its secret is masked is whole, with a
+    /// block above it and without. One that is not is cut.
+    #[cfg(feature = "mask")]
+    #[test]
+    fn a_plan_that_fits_once_it_is_masked_is_whole() {
+        const SECRET: &str = "ghp_abcdefghijklmnop1234";
+        let blocked = spec_body("What the person wrote.");
+        let block = spec_block(&blocked).unwrap().chars().count();
+        let under = CLIP - (block + 3 + 2 * NOTE.len());
+        for (was, room) in [("fast", CLIP), (&blocked, under)] {
+            for (over, whole) in [(0, true), (1, false)] {
+                let long = "x".repeat(room - " ghp_***".len() - 7 + over);
+                let spec = format!("Do it.\n{long} {SECRET}");
+                let was = json!({"title": "search", "body": was});
+                let m = made(&json!({"title": "feat: fast", "spec": spec}), &was, "Said.").unwrap();
+                assert_eq!(m.whole, whole, "{room} and {over}");
+                assert!(!m.body.contains(SECRET));
+            }
+        }
     }
 
     /// Over its own answer a draft gives the same text again: a poll that

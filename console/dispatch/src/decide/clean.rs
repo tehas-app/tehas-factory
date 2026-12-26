@@ -414,11 +414,13 @@ impl Poll<'_> {
     /// The change of marks a cycle left owed on `n` whose pull request waits
     /// for its merge by the end on record: its running mark may still be on
     /// for a lost write that held the take-off, or that landed late, and its
-    /// new mark may not have gone on. No park: the work is done.
+    /// new mark may not have gone on. No park, on record or by the end's own
+    /// word: the work is done.
     fn waits_for_merge(&self, n: u64, labels: &[String]) -> Option<LabelChange> {
         let end = self.s.issues.get(&n)?.ended.clone()?.ok()??;
         let waits = end.line.status == "handoff"
             && end.park.is_none()
+            && end.line.parked != Some(true)
             && matches!(end.line.rc, Some(10 | 11))
             && end.line.cap.as_deref().is_some_and(waits_only_for_a_merge)
             && !has(labels, ATTENTION);

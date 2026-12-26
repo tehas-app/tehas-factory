@@ -197,7 +197,14 @@ ran (exit 4): an approval that started no cycle is no approval a later start
 can rest on. So a person who runs
 `tehas work` by hand on an issue this host dispatched is held to that record
 too: text edited since the approval needs a fresh `tehas:ready` from an allowed
-account before it starts a cycle.
+account before it starts a cycle. So does an edit made after the dispatcher read
+the issue for the start, or one of that same second by another account, even
+where the text reads the same.
+
+Behind an industry, when every issue is told `Tehas started no cycle: the issue
+could not be read for its text: the call through the industry failed`, the
+industry may be older than this version: upgrade the industry first, then apply
+`tehas:ready` again.
 
 | Exit | Meaning                                                          |
 | ---- | ---------------------------------------------------------------- |

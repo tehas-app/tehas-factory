@@ -16,6 +16,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use tehas_core::text::masked;
 
 /// How long one call may take before its process group is signalled.
 pub const BOUND: Duration = Duration::from_secs(600);
@@ -74,11 +75,12 @@ impl Done {
         self.status == Some(0)
     }
 
-    /// The command's own words: the first line it said on either stream.
+    /// The command's own words: the first line it said on either stream, each
+    /// masked whole before the line is taken.
     pub fn said(&self) -> Option<String> {
-        self.err
-            .lines()
-            .chain(self.out.lines())
+        let (err, out) = (masked(&self.err), masked(&self.out));
+        err.lines()
+            .chain(out.lines())
             .map(str::trim)
             .find(|l| !l.is_empty())
             .map(str::to_string)

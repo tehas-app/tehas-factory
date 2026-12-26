@@ -47,6 +47,59 @@
     {
       "data": {
         "repository": {
+          "databaseId": 1,
+          "issue": {
+            "parent": null,
+            "closes": {
+              "nodes": []
+            },
+            "blockedBy": {
+              "totalCount": 0,
+              "nodes": []
+            },
+            "subIssues": {
+              "totalCount": 0,
+              "pageInfo": {
+                "hasNextPage": false,
+                "endCursor": null
+              },
+              "nodes": []
+            },
+            "mentions": {
+              "totalCount": 0,
+              "pageInfo": {
+                "hasNextPage": false,
+                "endCursor": null
+              },
+              "nodes": []
+            },
+            "number": 7,
+            "title": "t",
+            "body": "b",
+            "lastEditedAt": "2026-01-01T00:05:00Z",
+            "editor": "EDITOR",
+            "comments": {
+              "totalCount": 1,
+              "pageInfo": {
+                "hasPreviousPage": false,
+                "startCursor": null
+              },
+              "nodes": [
+                {
+                  "databaseId": 501,
+                  "body": "n",
+                  "author": {
+                    "__typename": "User",
+                    "login": "alice",
+                    "databaseId": 4101
+                  },
+                  "createdAt": "2026-01-01T00:05:00Z",
+                  "lastEditedAt": "2026-01-01T00:05:00Z",
+                  "editor": "EDITOR"
+                }
+              ]
+            }
+          },
           "issueOrPullRequest": {
             "__typename": "Issue",
             "comments": {

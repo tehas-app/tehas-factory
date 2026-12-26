@@ -136,6 +136,27 @@ fn a_secret_is_not_in_the_summary_of_the_progress() {
     }
 }
 
+/// What the report and the end's record read of the progress: its words are
+/// masked as they came, so no filter and no cut leaves a part of a secret.
+#[test]
+fn a_secret_is_in_no_word_read_of_the_progress() {
+    secrets();
+    for secret in [TWO_LINES, SIGNS] {
+        for before in [0, 28, 34, 52, 1_990] {
+            let words = format!("{}{secret} refused", "x".repeat(before));
+            let text = json!({"reason": words, "failure": {"kind": words, "role": words,
+                "cause": words}, "roles": [{"role": words, "dispatches": 1}]})
+            .to_string();
+            let read = runner::progress_fields(Some(&text));
+            clean(&read.join("|"));
+            assert!(read[5].starts_with(if before == 0 { "refused" } else { "xx" }));
+            let (table, _) = runner::usage(None, Some(&text));
+            assert!(table.contains("refused"), "{table}");
+            clean(&table);
+        }
+    }
+}
+
 #[test]
 fn a_secret_is_not_in_why_the_comments_were_not_read() {
     secrets();

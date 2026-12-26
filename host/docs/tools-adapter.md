@@ -552,8 +552,9 @@ take 20 seconds to fail while the adapter host is down. No other answer and no
 write is asked again, and a socket that cannot be opened fails at once.
 
 A call may post any file its container can read, a token's file too. The
-program holds none back, and what a cycle posts is masked by its supervisor;
-what a session posts is not.
+program holds none back. What a cycle, a planning turn or a session on the
+factory's own account posts is masked by its supervisor. What a session on a
+person's own token posts is not: it goes out as the person's own.
 
 It has two faces, chosen by the name it is run as. Run as anything but `gh` it
 has its own, `tehas-forge <noun> <verb>`. Its statuses are not those of the
@@ -767,8 +768,8 @@ of the program's own face and of `gh`.
 | any | frame | `forbidden` | this container may not ask this, or this actor may not do it | 9 | 1 |
 | a write | either | `refused read-only` | read-only: nothing was written | 9 | 0 |
 | a write | frame | `refused invalid` | refused: an input is not valid, for example a tehas marker, a used approval mark, or an edit with no title or body | 1 | 1 |
-| `code-host-writes.merge`, `code-host-writes.merge-as` | frame | `unavailable not-sent timeout not-recorded` | not merged: the factory could not first keep a record of this merge, so nothing was sent. Ask again | 6 | 1 |
-| `code-host-writes.merge`, `code-host-writes.merge-as` | frame | `unavailable maybe-sent timeout earlier-merge` | an earlier merge of this pull request may have been made, and its end is not known, so this one was not sent. Read {it} before you ask again | 7 | 1 |
+| `code-host-writes.merge-as` | frame | `unavailable not-sent timeout not-recorded` | not merged: the factory could not first keep a record of this merge, so nothing was sent. Ask again | 6 | 1 |
+| `code-host-writes.merge-as` | frame | `unavailable maybe-sent timeout earlier-merge` | an earlier merge of this pull request may have been made, and its end is not known, so this one was not sent. Read {it} before you ask again | 7 | 1 |
 | a write | frame | `unavailable not-sent timeout` | did not run this: its time went while it waited. Nothing was written; ask again | 6 | 1 |
 | a read | frame | `unavailable not-sent timeout` | no answer came in time. A read changes nothing: ask again | 6 | 1 |
 | any | frame | `unavailable not-sent unreachable` | not sent: the adapter host or the site could not be reached, or the host's places are all taken. Ask again | 6 | 1 |

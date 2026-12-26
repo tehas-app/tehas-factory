@@ -315,6 +315,126 @@ fn an_action_never_attempted_has_no_result_and_is_only_abandoned() {
     );
 }
 
+/// The poll closes a row as never sent only while it is intended, and the
+/// writer that goes on is then refused its attempt. A row attempted meanwhile
+/// is the site's to tell of: it stays open.
+#[test]
+fn a_row_is_closed_as_never_sent_from_intended_alone() {
+    let home = home("journal-never-sent");
+    let closed = intend(&home, 6000, "6").to_string();
+    let said = ok(
+        &home,
+        &["journal-settle", "--action", &closed, "--never-sent"],
+    );
+    assert_eq!(said["state"], "abandoned");
+    let refuses = |id: &str, args: &[&str]| {
+        let what = [&[args[0], "--action", id][..], &args[1..]].concat();
+        assert_eq!(refused(&home, &what), (1, "action".into()), "{what:?}");
+    };
+    refuses(&closed, &["journal-attempt"]);
+    refuses(&closed, &["journal-settle", "--never-sent"]);
+    let sent = intend(&home, 6010, "7").to_string();
+    ok(&home, &["journal-attempt", "--action", &sent]);
+    refuses(&sent, &["journal-settle", "--never-sent"]);
+    ok(
+        &home,
+        &["journal-settle", "--action", &sent, "--result", "unknown"],
+    );
+    refuses(&sent, &["journal-settle", "--never-sent"]);
+    let open = ok(&home, &["journal-open"]);
+    assert_eq!(open["actions"].as_array().unwrap().len(), 1, "{open}");
+    assert_eq!(open["actions"][0]["state"], "unknown");
+    assert!(usage(&[
+        "journal-settle",
+        "--action",
+        "1",
+        "--never-sent",
+        "--abandoned"
+    ])
+    .contains("--never-sent is taken with --action alone"));
+}
+
+/// A write is not recorded while an open row of its project holds it, an
+/// intended one too, and the answer names the row that ends last, wherever it
+/// stands. The same state, another ticket and another project wait for
+/// nobody, and a row that is closed holds nothing.
+#[test]
+fn a_held_write_is_not_recorded_and_hears_the_latest_end() {
+    let home = home("journal-held");
+    ok_at(&home, 1000, &["poll-begin"]);
+    let mark = |n: u64, on: bool| {
+        let mark = tehas_ports::Mark::State(tehas_ports::State::Running);
+        write_json(&match on {
+            true => tehas_ports::Write::Mark {
+                ticket: ticket(n),
+                mark,
+            },
+            false => tehas_ports::Write::Unmark {
+                ticket: ticket(n),
+                mark,
+            },
+        })
+    };
+    let record = |at: i64, write: &str, repo: &str| {
+        let args = json!({ "repo": repo }).to_string();
+        let mut said = ok_at(
+            &home,
+            at,
+            &[
+                "journal-record",
+                "--poll",
+                "1000",
+                "--write",
+                write,
+                "--args",
+                &args,
+                "--before",
+                "995",
+            ],
+        );
+        (said["action"].take(), said["held"].take())
+    };
+    let row = |at: i64, write: &str| {
+        let (id, held) = record(at, write, "a/b");
+        assert_eq!(held, json!(null));
+        id.to_string()
+    };
+    // Three of one state: they wait for nobody, and each holds its opposite.
+    let long = row(1000, &mark(7, true));
+    ok_at(&home, 1001, &["journal-attempt", "--action", &long]);
+    let ended = r#"{"ended":5000}"#;
+    let lost = ["journal-settle", "--action", &long, "--result", "unknown"];
+    ok(&home, &[&lost[..], &["--evidence", ended]].concat());
+    let early = row(1010, &mark(7, true));
+    ok_at(&home, 1011, &["journal-attempt", "--action", &early]);
+    let intended = row(1020, &mark(7, true));
+    let held = |row: &str, ended: i64| {
+        let row: i64 = row.parse().unwrap();
+        (json!(null), json!({"action": row, "ended": ended}))
+    };
+    let off = mark(7, false);
+    assert_eq!(record(1030, &off, "a/b"), held(&long, 5000));
+    for other in [
+        record(1030, &off, "a/c"),
+        record(1030, &mark(8, false), "a/b"),
+    ] {
+        assert_eq!(other.1, json!(null));
+    }
+    ok(
+        &home,
+        &["journal-settle", "--action", &long, "--result", "ok"],
+    );
+    assert_eq!(record(1030, &off, "a/b"), held(&intended, 1080));
+    let never = ["journal-settle", "--action", &intended, "--never-sent"];
+    ok(&home, &never);
+    assert_eq!(record(1030, &off, "a/b"), held(&early, 1071));
+    ok(
+        &home,
+        &["journal-settle", "--action", &early, "--result", "ok"],
+    );
+    assert_eq!(record(1030, &off, "a/b").1, json!(null));
+}
+
 #[test]
 fn the_kinds_of_a_planning_sessions_end_and_of_a_changes_mark_are_taken() {
     let home = home("journal-kinds");
@@ -710,4 +830,46 @@ fn each_write_kind_has_its_own_word_in_kinds() {
     assert_eq!(words.len(), all.len() - 2);
     assert_eq!(crate::journal::word(K::EditChange), None);
     assert_eq!(crate::journal::word(K::Unknown), None);
+}
+
+/// Two writes that undo each other, recorded at the same moment: one row
+/// stands, and the other write hears of it. Both on record, each would be
+/// sent, and the later to land would win.
+#[test]
+fn of_two_opposite_writes_recorded_at_once_one_is_on_record() {
+    let home = home("journal-opposite");
+    ok_at(&home, 1000, &["poll-begin"]);
+    let mark = tehas_ports::Mark::State(tehas_ports::State::Running);
+    let on = tehas_ports::Write::Mark {
+        ticket: ticket(7),
+        mark: mark.clone(),
+    };
+    let off = tehas_ports::Write::Unmark {
+        ticket: ticket(7),
+        mark,
+    };
+    let args = r#"{"repo":"example-owner/example-product"}"#;
+    let both = std::sync::Barrier::new(2);
+    let (home, both) = (&home, &both);
+    std::thread::scope(|s| {
+        for write in [write_json(&on), write_json(&off)] {
+            s.spawn(move || {
+                let record = [
+                    "journal-record",
+                    "--poll",
+                    "1000",
+                    "--write",
+                    &write,
+                    "--args",
+                    args,
+                    "--before",
+                    "995",
+                ];
+                both.wait();
+                let _ = call_at(home, 1000, &record);
+            });
+        }
+    });
+    let open = ok(home, &["journal-open"]);
+    assert_eq!(open["actions"].as_array().unwrap().len(), 1, "{open}");
 }

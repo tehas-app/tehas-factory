@@ -17,7 +17,7 @@
 //!     The command a person types (`print`): the lines or the object of the
 //!     health file of this home, at this moment, with the poll line the store
 //!     gives. No network, no model, no instance settings, and it writes
-//!     nothing.
+//!     nothing. A state store that is damaged is its first line.
 //!
 //! The files of live/ beside the health file are read when they are there:
 //! previews.json, which the factory writes only with previews on, as
@@ -28,7 +28,7 @@
 //! first line says stale.
 //!
 //! Exit: 0 the factory is taking work or is paused (pass, warn); 3 it is not
-//! (fail), the file is stale, or there is no health file with a status in it;
+//! (fail), the file is stale, the state store is damaged, or there is no health file with a status in it;
 //! 2 usage; 64 an argument of `tehas status` other than --json, or a test clock
 //! that is not a Unix time.
 
@@ -119,17 +119,40 @@ pub fn print(given: &[String]) -> u8 {
         .and_then(|units| tehas_ops::poll_timer::written(&units));
     let poll = with_interval(poll_line(&home), every);
     let product = Home::new(&home).state(State::CheckProduct);
+    // Before the health file, which may be old or not there for this reason.
+    let damaged = damaged_line(&home);
+    if let Some(line) = &damaged {
+        tehas_core::outln!("{line}");
+    }
     let mut ends = host_lines(&home, now);
     ends.extend(end_lines(&tehas_core::end_fault::all(&home), now));
     ends.extend(owed_lines(&home));
     ends.extend(gh_line(&home));
-    answer(
+    let rc = answer(
         &file,
         now,
         Some(&limit),
         Some((&poll, product.to_str(), &Failing::of(&home, now, every))),
         &ends,
-    )
+    );
+    match damaged {
+        Some(_) => exit::NO,
+        None => rc,
+    }
+}
+
+/// The line of a store that is damaged or cannot be read, from the store's own
+/// check of the whole file: its reads may still answer while no write goes. A
+/// store that is busy, not installed or of another schema is no line.
+fn damaged_line(home: &Path) -> Option<String> {
+    let no = store::call(home, &Verb::Check).err()?;
+    if !matches!(no.word.as_str(), "corrupt" | "unreadable") {
+        return None;
+    }
+    Some(format!(
+        "store     the state store is damaged or cannot be read ({}). Until it is mended nothing starts and no label changes: an issue whose cycle ended may keep its running label. \"Backups and restore\" in the manual puts a copy back; tehas state check says when it is whole",
+        oneline(&no.line)
+    ))
 }
 
 /// The starts `tehas start` asked for (#1967): each cycle one started that

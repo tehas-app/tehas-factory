@@ -69,6 +69,8 @@ struct Fake {
     /// The markers beside each text said, in the same order.
     markers: Vec<Vec<Marker>>,
     lines: Vec<String>,
+    /// What the report is given.
+    held: Vec<Held>,
     /// Why the approval does not let the millwright's finish begin.
     over: Option<Halt>,
 }
@@ -96,6 +98,9 @@ impl Hands for Fake {
     }
     fn log(&mut self, line: String) {
         self.lines.push(line);
+    }
+    fn held(&mut self, held: Held) {
+        self.held.push(held);
     }
 }
 
@@ -857,6 +862,19 @@ fn the_command_is_read_by_its_exit_and_its_one_line() {
 }
 
 #[test]
+fn a_line_that_is_not_the_commands_own_is_never_quoted() {
+    for err in [
+        "/i/instance.env: line 9: Made0Up1Word2: command not found\n",
+        "tehas-cycle: finish: #7: the rebase conflicts\nMade0Up1Word2\n",
+        "tehas-cycle: finish: #8: Made0Up1Word2\n",
+    ] {
+        let why = outcome(7, &ran(Some(1), "", err), 300).unwrap_err();
+        assert_eq!(why, "tehas-cycle finish ended without a reason of its own");
+        assert!(!refused(7, &why).text.contains("Made0Up1Word2"));
+    }
+}
+
+#[test]
 fn what_the_refusing_command_said_goes_to_the_log_and_not_the_issue() {
     let err = "tehas-cycle: finish: #7: the command said: Rebasing (1/1)\rerror: could not apply 1a2b... @alice <b>\n\
                tehas-cycle: finish: #7: the rebase onto origin/main conflicts\n";
@@ -885,6 +903,23 @@ fn a_long_reason_is_one_short_line_in_the_log() {
     assert!(l.starts_with("line one line two x"));
     assert!(l.ends_with("..."));
     assert_eq!(l.chars().count(), LINE_MAX + 3);
+}
+
+/// A secret across a cut, made up, is masked before the cut.
+#[test]
+fn a_secret_across_a_cut_leaves_no_half() {
+    let secret = format!("ghp_{}", "Q".repeat(36));
+    let line = one_line(&format!("{} {secret}", "x".repeat(LINE_MAX - 9)));
+    assert!(line.ends_with(" ghp_***"), "{line}");
+    let words = format!("{} {secret}", "x".repeat(REASON_MAX - 9));
+    let mut a = ask("alice");
+    a.comments = comments(vec![comment(
+        "alice",
+        "2026-11-01T09:58:00Z",
+        &format!("{}\n{words}", marker(7)),
+    )]);
+    let reason = reason_of(&a, "alice", AT).unwrap();
+    assert!(reason.ends_with(" ghp_***"), "{reason}");
 }
 
 /// The finish's marker of issue `n` on an ask, typed.
@@ -1041,12 +1076,21 @@ fn a_reason_counts_by_the_ids_of_its_writer_and_of_its_editor() {
         let word = |v: &Value| v["doubt"].as_str().unwrap_or("").to_string();
         let log = "WARN: #7: a finish comment of alice is there and does not count: ";
         let heals = match (word(&author) + &word(&editor)).as_str() {
-            "no-id" => "it came without a user id; a newer adapter gives the id: run `tehas update`",
-            "other-id" => "it has another user id than the recorded one, so another account may have this login now; find out who it is; only if it is the same person, run `tehas update --accept-id alice`; then ask for the finish again",
+            "no-id" => "it came without a user id; nothing on this host gives it one, unless `tehas update` brings a newer adapter; or a person takes the label off, writes the reason in a new comment and asks again",
+            "other-id" => "it has another user id than the recorded one, so another account may have this login now; find out who has the login now: compare its user id with the one on an old comment that you know is theirs; only if it is the same person, run `tehas update --accept-id alice`; once that is done, ask for the finish again",
             _ => "",
         };
         let lines: Vec<_> = f.lines.iter().filter(|l| l.starts_with(log)).collect();
         assert_eq!(lines.len(), usize::from(doubt), "{row}");
+        // The report has the same where the ask came to nothing for it.
+        let held = f.held.iter().map(crate::decide::uncounted_line);
+        let held: Vec<_> = held.collect();
+        let want: Vec<_> = lines.iter().filter(|_| !finishes).collect();
+        assert_eq!(
+            held.iter().collect::<Vec<_>>(),
+            want.into_iter().copied().collect::<Vec<_>>(),
+            "{row}"
+        );
         assert!(
             lines.iter().all(|l| **l == format!("{log}{heals}")),
             "{row}"

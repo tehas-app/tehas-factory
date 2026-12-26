@@ -1558,6 +1558,19 @@ fn a_refusal_names_the_rule_and_one_line_of_what_the_command_said() {
     ));
     assert_eq!(plain.why, "the rebase onto origin/main conflicts");
     assert_eq!(plain.said.chars().count(), 300);
+    // One across the cut is masked whole before it. Made up.
+    let secret = format!("ghp_{}", "Q".repeat(36));
+    let across = Why::new("no").said(&said(&format!("{} {secret}", "x".repeat(285)), ""));
+    assert!(across.said.ends_with(" ghp_***"), "{}", across.said);
+}
+
+/// The asker's reason is masked in the draft, a marker in it broken and its
+/// mentions as they came.
+#[test]
+fn a_secret_in_the_reason_is_not_in_the_draft() {
+    let secret = format!("ghp_{}", "Q".repeat(36));
+    let b = body(7, &format!("for @alice: {secret} was refused"), "main");
+    assert!(b.contains("for @alice: ghp_*** was refused"), "{b}");
 }
 
 #[test]

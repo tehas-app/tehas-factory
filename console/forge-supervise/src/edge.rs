@@ -26,7 +26,9 @@
 //! A cycle's writes are held to the relay's rules (`crate::rules`): its
 //! one state, shared by every connection of the cycle, is held from a
 //! write's permit through its make, and a write's calls end
-//! [`rules::ANSWER_BY`] after its frame arrived.
+//! [`rules::ANSWER_BY`] after its frame arrived. A planning turn's and an App
+//! session's have their texts masked (`rules::told`); a person's own go out as
+//! they are.
 //!
 //! A merge goes through the factory's journal ([`crate::merges`]): its row
 //! stands before the call, and the call's end is the container's answer
@@ -56,6 +58,7 @@ use tehas_adapter_api::site::stamp_args;
 use tehas_adapter_api::sockets::{Port, Serve, Socket, MAX_CYCLE};
 use tehas_adapter_api::typed::encode;
 use tehas_adapter_api::words::{self, scope_word};
+use tehas_core::text::{masked, posted};
 use tehas_ports::{
     Act, Actor, At, BlueprintNo, Caller, Facts, Got, Mark, Outcome, Passing, ProjectId, Refusal,
     Sent, Unread,
@@ -514,6 +517,12 @@ impl<'e> Upstream<'e> {
                 self.edit_at(ask.port, &lent, no, title.as_deref(), body.as_deref())?
             }
         };
+        // What a planning turn and an App session write goes out under the
+        // App's name as a cycle's does: masked, and held to nothing else.
+        let sent = match write {
+            true => rules::told(&ask.method, &sent, masked).map_err(rules::Why::outcome)?,
+            false => sent,
+        };
         if sent_len(&sent) > wire::FORGE_MAX {
             return Err(Outcome::Unread(Unread::TooLarge).into());
         }
@@ -637,7 +646,7 @@ impl<'e> Upstream<'e> {
         until: i64,
     ) -> (Result<End, Outcome>, Option<Cause>) {
         self.rode = false;
-        let Some(write) = merges::write_of(&ask.method, &args) else {
+        let Some(write) = merges::write_of(&args) else {
             return (Err(invalid()), None);
         };
         let by = merges::record_by(until, now_secs());
@@ -656,7 +665,7 @@ impl<'e> Upstream<'e> {
                     // From here a failure is the call's own, never "not
                     // recorded".
                     let got = self.send_merge(ask, args, lent);
-                    let told = merges::receipt(&ask.method, &got, self.rode);
+                    let told = merges::receipt(&got, self.rode);
                     answered = Some(got);
                     told
                 }),
@@ -743,10 +752,9 @@ impl<'e> Upstream<'e> {
             (Port::BlueprintWrites, call) => {
                 Ok(rules::plan_blueprint(&ask.method, &call).map_err(rules::Why::outcome)?)
             }
-            (Port::CodeHostWrites, Call::Args(item)) => {
-                Err(rules::posted_change(&ask.method, &item).map_err(rules::Why::outcome)?)
+            (_, Call::Args(item)) => {
+                Err(rules::told(&ask.method, &item, posted).map_err(rules::Why::outcome)?)
             }
-            (_, Call::Args(item)) => Err(item),
             (_, Call::EditAt { .. }) => return Err(invalid().into()),
         };
         let op = planned.as_ref().map_or(rules::Op::Other, rules::Write::op);

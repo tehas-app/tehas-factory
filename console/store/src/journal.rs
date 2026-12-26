@@ -14,9 +14,14 @@
 //!     The same for a `Write` of the ports, with its bodies summed: kept as
 //!     the `write` field of --args, its kind the write's word and its issue
 //!     the ticket, blueprint or change it names. A write that names no such
-//!     number is refused.
+//!     number is refused. Nothing is recorded while an open row of the same
+//!     project, an intended one too, holds the write: one that sets the same
+//!     state otherwise, edits the same item or merges the same change.
+//!     {"held":{"action":N,"ended":T}} then names the row whose call ends last
+//!     of all that hold it, and when. The look and the record are one step.
 //!   store journal-attempt --action N
-//!     The step just before the call: intended becomes attempted.
+//!     The step just before the call: intended becomes attempted, and no other
+//!     state does.
 //!   store journal-settle --action N (--result <result> | --abandoned)
 //!                        [--evidence <json>]
 //!     After the call: ok or empty is done, read-failed or timed-out is
@@ -24,6 +29,10 @@
 //!     the row stays open as unknown, with no settled time, until a read
 //!     settles it (#1754). --abandoned is the settling poll's word for an
 //!     action whose fresh read says it did not happen and need not.
+//!   store journal-settle --action N --never-sent
+//!     The settling poll's word for a row that was never attempted: abandoned,
+//!     from intended alone, in one step. Whoever wrote it, still alive, is then
+//!     refused the attempt and sends nothing.
 //!   store journal-settle --action N --for-person
 //!     The settling poll's word for an open action no read can settle: it
 //!     stays open, and a person may settle it.
@@ -44,7 +53,8 @@ use crate::verbs::{self, j, line, list, obj, refuse, Args, Fail, Kind, Q};
 use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 use std::path::Path;
-use tehas_core::journal::{issue_of, ISSUE_MAX};
+use tehas_core::journal::settle::ended_of;
+use tehas_core::journal::{issue_of, waits_for, ISSUE_MAX};
 use tehas_ports::{Write, WriteKind};
 
 /// The kinds of section 5's table, and the three a planning session's end
@@ -163,6 +173,7 @@ pub enum Call {
     Record(Record),
     Attempt(i64),
     Settle(Settle),
+    NeverSent(i64),
     ForPerson(i64),
     ByHand { action: i64, made: bool },
     Open,
@@ -251,6 +262,7 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
                 ("--result", Kind::Value),
                 ("--abandoned", Kind::Switch),
                 ("--evidence", Kind::Value),
+                ("--never-sent", Kind::Switch),
                 ("--for-person", Kind::Switch),
                 ("--made", Kind::Switch),
                 ("--not-made", Kind::Switch),
@@ -258,7 +270,7 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
             false,
         )
         .and_then(|a| {
-            let one = ["--for-person", "--made", "--not-made"];
+            let one = ["--never-sent", "--for-person", "--made", "--not-made"];
             if let Some(flag) = one.into_iter().find(|f| a.has(f)) {
                 let others = ["--result", "--abandoned", "--evidence"];
                 if one.iter().chain(&others).any(|f| *f != flag && a.has(f)) {
@@ -266,6 +278,7 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
                 }
                 let action = a.strict_need("--action", "an action number", verbs::number)?;
                 return Ok(match flag {
+                    "--never-sent" => Call::NeverSent(action),
                     "--for-person" => Call::ForPerson(action),
                     _ => Call::ByHand {
                         action,
@@ -283,7 +296,7 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
                 (false, false) => {
                     return Err(a.usage(
                         "--result",
-                        "or --abandoned is required; a person gives --made or --not-made",
+                        "or --abandoned is required, or --never-sent for a row never attempted; a person gives --made or --not-made",
                     ))
                 }
                 _ => {}
@@ -349,6 +362,7 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
         Call::Record(r) => record(home, r, now),
         Call::Attempt(id) => attempt(home, *id, now),
         Call::Settle(s) => settle(home, s, now),
+        Call::NeverSent(id) => never_sent(home, *id, now),
         Call::ForPerson(id) => for_person(home, *id),
         Call::ByHand { action, made } => crate::by_hand::settle(home, *action, *made, now),
         Call::Open => open(home),
@@ -367,6 +381,51 @@ fn begin(home: &Path, now: i64) -> Result<String, Fail> {
     Ok(line("poll-begin", &[("at", j(now))]))
 }
 
+/// The open row that holds the write of `args`, as (row, end of its call); of
+/// several, the one whose call ends last. An intended one may still be sent:
+/// it counts as a call that began when it was recorded.
+fn holder(c: &rusqlite::Connection, args: &str) -> Result<Option<(i64, i64)>, Fail> {
+    let read = |args: &str| -> Option<(Value, Write)> {
+        let args: Value = serde_json::from_str(args).ok()?;
+        let write = serde_json::from_value(args.get("write")?.clone()).ok()?;
+        Some((args.get("repo").cloned().unwrap_or_default(), write))
+    };
+    let Some((repo, write)) = read(args) else {
+        return Ok(None);
+    };
+    let mut q = c
+        .prepare(
+            "SELECT id, args_json, coalesce(attempted_at, intended_at), evidence_json
+             FROM actions WHERE state IN ('intended','attempted','unknown')",
+        )
+        .q()?;
+    let rows = q
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .q()?;
+    let mut last = None;
+    for row in rows {
+        let (id, args, began, evidence) = row.q()?;
+        if !read(&args).is_some_and(|(of, earlier)| of == repo && waits_for(&write, &earlier)) {
+            continue;
+        }
+        let said = evidence
+            .and_then(|e| serde_json::from_str::<Value>(&e).ok())
+            .and_then(|e| e.get("ended").and_then(Value::as_i64));
+        let ended = ended_of(began, said);
+        if last.is_none_or(|(_, end)| ended >= end) {
+            last = Some((id, ended));
+        }
+    }
+    Ok(last)
+}
+
 fn record(home: &Path, r: &Record, now: i64) -> Result<String, Fail> {
     let id = verbs::write(home, |c| {
         let known: bool = c
@@ -382,6 +441,9 @@ fn record(home: &Path, r: &Record, now: i64) -> Result<String, Fail> {
                 "is not on record; run poll-begin first",
             ));
         }
+        if let Some(held) = holder(c, &r.args)? {
+            return Ok(Err(held));
+        }
         c.execute(
             "INSERT INTO actions (poll_at, kind, issue, args_json, before_snapshot, state, intended_at)
              VALUES (?1, ?2, ?3, ?4, ?5, 'intended', ?6)",
@@ -394,9 +456,13 @@ fn record(home: &Path, r: &Record, now: i64) -> Result<String, Fail> {
             params![id, now],
         )
         .q()?;
-        Ok(id)
+        Ok(Ok(id))
     })?;
-    Ok(line("journal-record", &[("action", j(id))]))
+    let said = match id {
+        Ok(id) => ("action", j(id)),
+        Err((row, ended)) => ("held", obj(&[("action", j(row)), ("ended", j(ended))])),
+    };
+    Ok(line("journal-record", &[said]))
 }
 
 /// The state of an action, or the refusal for one that is not on record.
@@ -466,7 +532,7 @@ fn settle(home: &Path, s: &Settle, now: i64) -> Result<String, Fail> {
             return Err(refuse(
                 "action",
                 s.action,
-                "was never attempted, so it has no result; --abandoned settles it",
+                "was never attempted, so it has no result; --never-sent closes it",
             ));
         }
         c.execute(
@@ -489,6 +555,30 @@ fn settle(home: &Path, s: &Settle, now: i64) -> Result<String, Fail> {
             ("state", j(to)),
             ("result", j(result)),
         ],
+    ))
+}
+
+/// Closes a row that was never attempted, and no other.
+fn never_sent(home: &Path, id: i64, now: i64) -> Result<String, Fail> {
+    verbs::write(home, |c| {
+        let was = state(c, id)?;
+        if was != "intended" {
+            return Err(refuse("action", id, &format!("is {was}, not intended")));
+        }
+        c.execute(
+            "UPDATE actions SET state = 'abandoned', settled_at = ?2 WHERE id = ?1",
+            params![id, now],
+        )
+        .q()?;
+        c.execute(
+            "INSERT INTO journal (action, at, step, detail) VALUES (?1, ?2, 'settle', 'never sent')",
+            params![id, now],
+        )
+        .q()
+    })?;
+    Ok(line(
+        "journal-settle",
+        &[("action", j(id)), ("state", j("abandoned"))],
     ))
 }
 

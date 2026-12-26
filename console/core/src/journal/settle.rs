@@ -10,12 +10,13 @@
 //!
 //! What a read did not find settles a row only after the site's settle time
 //! ([`Settles`], tehas-app/tehas-factory#5844): before that the write may
-//! still land, or be there and not in the read.
+//! still land, or be there and not in the read. So does a state or a text a
+//! read did find: a person may have set the same by hand.
 //!
 //! The kinds a cycle's report sends are here. The poll's other kinds join
 //! them at T4.7.
 
-use super::{sha256, Found, Handles};
+use super::{sha256, undoable, Found, Handles};
 use serde_json::json;
 use tehas_ports::{
     AccountKind, At, Body, ChangeDigest, ChangeNo, ChangeState, Comment, Depth, TicketState, Write,
@@ -98,12 +99,15 @@ impl Settles {
         self.end.saturating_add(1)
     }
 
-    /// What `found` tells, by a whole read that began at `began`. A write
-    /// that is there settles its row at once, unless it was sent `twice`:
-    /// the read may see one of the two while the other is still under way.
-    pub fn told(self, found: Found, began: i64, twice: bool) -> Told {
+    /// What `found` tells of `write`, by a whole read that began at `began`. A
+    /// write that is there settles its row at once, unless it was sent
+    /// `twice`, for the read may see one of the two while the other is still
+    /// under way, or another write can undo it ([`undoable`]): somebody else
+    /// may have made what the read shows, and the row's own write still land.
+    /// A settled row says that the state is there, not who set it.
+    pub fn told(self, write: &Write, found: Found, began: i64, twice: bool) -> Told {
         let there = matches!(found, Found::Landed | Found::Closed { .. });
-        if (there && !twice) || began >= self.from() {
+        if (there && !twice && !undoable(write)) || began >= self.from() {
             Told::Settled(found)
         } else {
             Told::Early(found)
@@ -452,26 +456,27 @@ mod tests {
         assert_eq!(ended_of(90, None), 150);
     }
 
-    /// A write that is there settles at any time. One that is not settles
+    /// A comment that is there settles at any time. One that is not settles
     /// only by a read that began after the settle time: one second before
     /// it, and in its last second, the read is too early.
     #[test]
     fn what_a_read_did_not_find_settles_only_after_the_settle_time() {
         let settles = Settles::of(100, 60);
+        let note = note("Hi.");
         assert_eq!(settles.from(), 161);
         for began in [100, 159, 160, 161, 900] {
             assert_eq!(
-                settles.told(Found::Landed, began, false),
+                settles.told(&note, Found::Landed, began, false),
                 Told::Settled(Found::Landed)
             );
         }
         for gone in [Found::NotSent, Found::Changed] {
             for began in [100, 159, 160] {
-                let told = settles.told(gone.clone(), began, false);
+                let told = settles.told(&note, gone.clone(), began, false);
                 assert_eq!(told, Told::Early(gone.clone()), "{began}");
             }
             for began in [161, 900] {
-                let told = settles.told(gone.clone(), began, false);
+                let told = settles.told(&note, gone.clone(), began, false);
                 assert_eq!(told, Told::Settled(gone.clone()), "{began}");
             }
         }
@@ -482,14 +487,52 @@ mod tests {
     #[test]
     fn a_write_sent_twice_settles_only_after_the_settle_time_though_found() {
         let settles = Settles::of(100, 60);
+        let note = note("Hi.");
         assert_eq!(
-            settles.told(Found::Landed, 160, true),
+            settles.told(&note, Found::Landed, 160, true),
             Told::Early(Found::Landed)
         );
         assert_eq!(
-            settles.told(Found::Landed, 161, true),
+            settles.told(&note, Found::Landed, 161, true),
             Told::Settled(Found::Landed)
         );
+    }
+
+    /// A state or a text that is there may be somebody else's: the row waits
+    /// for the settle time. A merge and a close stand once they are there.
+    #[test]
+    fn a_state_that_is_there_settles_only_after_the_settle_time() {
+        let settles = Settles::of(100, 60);
+        let (mark, no) = (running(), change());
+        let edit = Write::EditTicket {
+            ticket: ticket(),
+            title: Some("T".into()),
+            text: None,
+            markers: MarkerEdit::default(),
+            since: Revision::new("1"),
+        };
+        for write in [
+            Write::Mark {
+                ticket: ticket(),
+                mark: mark.clone(),
+            },
+            Write::UnmarkChange { no, mark },
+            Write::SetDraft { no, draft: true },
+            edit,
+        ] {
+            let told = |began| settles.told(&write, Found::Landed, began, false);
+            assert_eq!(told(160), Told::Early(Found::Landed), "{write:?}");
+            assert_eq!(told(161), Told::Settled(Found::Landed), "{write:?}");
+        }
+        let merge = Write::Merge {
+            no,
+            head: tehas_ports::CommitId::new("a".repeat(40)).unwrap(),
+            how: tehas_ports::MergeHow::Squash,
+        };
+        for write in [merge, Write::CloseChange { no }] {
+            let told = settles.told(&write, Found::Landed, 100, false);
+            assert_eq!(told, Told::Settled(Found::Landed), "{write:?}");
+        }
     }
 
     /// An edit is done where its text stands, not sent where the item is

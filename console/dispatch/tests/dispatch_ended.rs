@@ -356,3 +356,113 @@ fn a_lost_claim_ends_as_a_pull_request_that_waits_for_its_merge() {
         }
     }
 }
+
+/// A pull request closed unmerged, or a park the store did not take, ends with
+/// the words of one that waits for its merge, and parked: a person's turn.
+#[test]
+fn a_parked_end_with_no_park_on_record_does_not_wait_for_a_merge() {
+    let w = World::new("ended-parked-unrecorded");
+    let end = ["--status", "handoff", "--step", "review", "--rc", "10"];
+    let cap = ["--cap", "awaiting-human-merge", "--parked"];
+    w.t_ended(8, "alice", "approved", &[&end[..], &cap].concat());
+    let s = w.serve(site(600));
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(s.marks_of(8), [ATTENTION], "{}", r.out);
+}
+
+/// Three polls after a cycle's comment whose record got no answer: its row is
+/// intended, the comment went with none, and a note of the same text is owed.
+/// The row is closed, and the comment is not sent again, `there` or not yet to
+/// be seen. The log does not say that it was not made.
+#[test]
+fn a_comment_that_went_with_no_row_is_not_sent_again_as_its_row_is_closed() {
+    use tehas_ports::{Body, TicketKey, Write};
+    let text = "Tehas cycle stopped, said once.";
+    for there in [true, false] {
+        let w = World::new(&format!("ended-no-row-{there}"));
+        let now = tehas_core::time::now();
+        w.t_ended(8, "alice", "approved", &["--step", "develop", "--rc", "30"]);
+        let note = Write::TicketNote {
+            ticket: TicketKey::Number(std::num::NonZeroU64::new(8).unwrap()),
+            body: Body::Text(text.into()),
+            markers: vec![],
+        };
+        let (since, at) = (now - 300, (now - 300).to_string());
+        w.store_at(since, &["poll-begin"]);
+        let kept = serde_json::to_string(&tehas_core::journal::kept(&note).unwrap()).unwrap();
+        let args = r#"{"repo":"acme/widget","cycle":{"issue":8,"attempt":1}}"#;
+        let mut record = vec!["journal-record", "--poll", &at, "--before", &at];
+        record.extend(["--write", &kept, "--args", args]);
+        let r = w.store_at(since, &record);
+        assert_eq!(r.rc, 0, "{}", r.out);
+        let owed = tehas_core::owed::Owed {
+            attempt: 1,
+            note,
+            since,
+            ended: now - 1,
+            offers: None,
+            known: None,
+            tried_since: None,
+        };
+        tehas_core::owed::keep(&w.home, 8, &[owed]).unwrap();
+        let s = w.serve(default_world().ticket(8, |t| {
+            let t = t.title("Eight").text("Words.").mark(ATTENTION);
+            match there {
+                true => t.note(77, tehas_ports::fake::FACTORY, At::new(since + 1), text),
+                false => t,
+            }
+        }));
+        let mut out = String::new();
+        for _ in 0..3 {
+            let r = w.poll();
+            assert_eq!(r.rc, 0, "{}", r.out);
+            out += &r.out;
+        }
+        assert_eq!(s.notes_on(8), Vec::<String>::new(), "{there}: {out}");
+        assert_eq!(w.store_ok(&["journal-open"])["actions"], json!([]), "{out}");
+        has(&out, "is closed, for nothing records an attempt: look at ");
+        lacks(&out, "did not happen");
+        lacks(&out, "decides it again");
+    }
+}
+
+/// A report that died after any number of the writes of a park, its end not on
+/// record and its lock free: the polls leave the issue to a person, with one
+/// comment at most, and start nothing.
+#[test]
+fn a_park_cut_off_at_any_step_is_a_persons_and_starts_nothing() {
+    for step in 0..=5 {
+        let w = World::new(&format!("ended-cut-{step}"));
+        let now = tehas_core::time::now();
+        w.t_approve(8, "alice", "approved", 1_700_000_000, &[]);
+        w.t_started(8, Some(now - 7200), &[]);
+        if step >= 2 {
+            let question = if step >= 4 { "77" } else { "-" };
+            w.t_park(8, "verify-failed:develop", question, &["--step", "develop"]);
+        }
+        let s = w.serve(default_world().ticket(8, |t| {
+            let on = Happened::Marked(RUNNING);
+            let since = Some(At::new(now - 7260));
+            let mut t = t.title("Eight").text("Words.").mark(RUNNING);
+            t = t.event(on, Some("tehas-bot"), since);
+            if step >= 1 {
+                t = t.mark(ATTENTION);
+            }
+            if step >= 3 {
+                let at = At::new(now - 100);
+                t = t.note(77, tehas_ports::fake::FACTORY, at, "The question.");
+            }
+            if step >= 5 {
+                t = t.mark(QUESTION);
+            }
+            t
+        }));
+        let out: String = (0..3).map(|_| w.poll().out).collect();
+        let marks = s.marks_of(8);
+        assert!(!marks.contains(&RUNNING), "{step}: {marks:?} {out}");
+        assert!(marks.contains(&ATTENTION), "{step}: {marks:?} {out}");
+        assert!(s.notes_on(8).len() <= 1, "{step}: {out}");
+        assert_eq!(w.calls("fake-start"), "", "{step}: {out}");
+    }
+}

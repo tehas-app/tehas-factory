@@ -223,6 +223,13 @@ const RELEASE: &str = r#"    # A clean GitHub-hosted runner of its own, gone aft
     if: needs.build.result == 'success' && needs.try.result == 'success'
     runs-on: ubuntu-24.04
     environment: release
+    # One release at a time, whatever its tag, so each one reads which finals
+    # are published after the one before it is through. The others wait, run
+    # one after the other, and none is cancelled for another.
+    concurrency:
+      group: publish-release
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
     timeout-minutes: 30
@@ -510,6 +517,40 @@ fn the_release_job_has_these_steps_and_waits_for_the_build() {
     assert_eq!(frame(&job("release")), RELEASE, "{READ_AGAIN}");
 }
 
+/// One release job at a time over all tags, and none is cancelled: the group
+/// names no tag, every other one can wait, and nothing else is in the group.
+#[test]
+fn the_release_jobs_of_all_tags_run_one_after_the_other() {
+    let group = "    concurrency:\n      group: publish-release\n      cancel-in-progress: false\n      queue: max\n";
+    assert_eq!(job("release").matches(group).count(), 1);
+    let mut others = 0;
+    for file in fs::read_dir(root().join(".github/workflows")).unwrap() {
+        let text = fs::read_to_string(file.unwrap().path()).unwrap();
+        others += text.matches("group: publish-release").count();
+    }
+    assert_eq!(others, 1);
+}
+
+/// The branch that the release looks for is the one AGENTS.md names, for the
+/// minor whose branch has a name of its own too.
+#[test]
+fn the_rules_name_the_branch_of_a_minor_that_has_another_name() {
+    let guard = script(&step("release", GUARD));
+    let own: Vec<&str> = guard
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("[ \"$line\" != v")?
+                .split_once(" ] || line=")
+        })
+        .flat_map(|(minor, branch)| [minor, branch])
+        .collect();
+    assert_eq!(own, ["2.2", "v22_riphub"]);
+    let rules = fs::read_to_string(root().join("AGENTS.md")).unwrap();
+    let words = rules.split_whitespace().collect::<Vec<_>>().join(" ");
+    let said = format!("the branch of {} is named `{}`", own[0], own[1]);
+    assert!(words.contains(&said), "AGENTS.md does not say: {said}");
+}
+
 #[test]
 fn the_release_job_builds_nothing_and_runs_no_program_of_the_tree() {
     let job = job("release");
@@ -623,7 +664,7 @@ fn a_step_of_the_release_job_is_the_one_that_was_read() {
     let read = [
         (
             "the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository",
-            "5f36d24f567bb4d66713bab9dc447d44beee0dc9b81e2abbcde2f5ea9f92fe31",
+            "e61d9c971bd3e44624ab50b4c5c98c1339a0907e804722b6b41c1558b55babf5",
         ),
         (
             "the commit is the one the run is of, and its tag a release's",
@@ -3175,16 +3216,18 @@ exec {GIT_BIN} \"$@\"\n"
     assert_eq!(code, 0, "{said}");
 }
 
-/// The minor's branch, and the tag of the last published final, are there by
-/// their full names, or both looks refuse the tag.
+/// Main, the minor's branch and the tag of the last published final are there
+/// by their full names, or both looks refuse the tag.
 #[test]
-fn the_branch_and_the_last_final_are_there_by_their_full_names() {
+fn main_the_branch_and_the_last_final_are_there_by_their_full_names() {
     let tags = [("v2.3.0", "final"), ("v2.4.0", "next")];
     let none = "is not on main, nor an alpha, a beta or a patch of an older minor on";
     let held = "does not hold the last published final of v2.3 (v2.3.4)";
     let one = &["v2.3.0"][..];
+    let main = "the checkout has no branch main of origin by its full name; nothing";
     for job in ["build", "release"] {
         for (tag, published, name, at, words) in [
+            ("v2.3.1", one, "refs/remotes/origin/main", "patch", main),
             ("v2.3.1", one, "refs/remotes/origin/v2.3", "second", none),
             (
                 "v2.9.0-alpha.1",
@@ -3574,12 +3617,15 @@ fn tried_by(runs: &str, more: &str, change: impl Fn(&Path)) -> (i32, String) {
     assert_eq!(code, 0, "{said}");
     let named = fs::read_to_string(&output).unwrap();
     let programs = built().join(" ");
-    let scripts = "bin/tehas host/a.sh";
+    let sum = |path: &str| sha256_hex(&fs::read(m.dir.join("tree").join(path)).unwrap());
+    let scripts = ["bin/tehas", "host/a.sh"].map(|path| format!("{}:{path}", sum(path)));
+    let scripts = scripts.join(" ");
     assert_eq!(named, format!("programs={programs}\nscripts={scripts}\n"));
     let named = programs + more;
     fs::create_dir(m.dir.join("rt/dist")).unwrap();
     for (word, file) in [("tehas", OLD), ("tehas-factory", NEW)] {
-        let top = m.dir.join("packed").join(format!("{word}-{TAG}"));
+        let packed = m.dir.join("packed").join(word);
+        let top = packed.join(format!("{word}-{TAG}"));
         for d in ["bin", "host", "libexec/front", "libexec/tools"] {
             fs::create_dir_all(top.join(d)).unwrap();
         }
@@ -3601,8 +3647,12 @@ fn tried_by(runs: &str, more: &str, change: impl Fn(&Path)) -> (i32, String) {
             .arg("-czf")
             .arg(m.dir.join("rt/dist").join(file))
             .arg("-C")
-            .arg(m.dir.join("packed"))
-            .arg(format!("{word}-{TAG}"))
+            .arg(&packed)
+            .args(
+                fs::read_dir(&packed)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name()),
+            )
             .status();
         assert!(tar.unwrap().success());
     }
@@ -3610,7 +3660,7 @@ fn tried_by(runs: &str, more: &str, change: impl Fn(&Path)) -> (i32, String) {
         runs,
         &[
             ("PROGRAMS", &named),
-            ("SCRIPTS", scripts),
+            ("SCRIPTS", &scripts),
             ("GITHUB_SHA", RUN),
             ("TEHAS_CONSOLE", "/elsewhere/console"),
         ],
@@ -3740,6 +3790,83 @@ fn a_compiled_file_in_the_place_of_a_script_stops_the_release() {
         }
     }
     assert_eq!(taken, [""; 0]);
+}
+
+/// A script of the package has the text it has in the tagged commit, whether it
+/// can be started or not.
+#[test]
+fn a_script_with_another_text_than_the_commits_stops_the_release() {
+    let mut taken = Vec::new();
+    for path in ["bin/tehas", "host/a.sh"] {
+        for starts in [true, false] {
+            let (code, said) = tried("", |t| {
+                let mut text = fs::read_to_string(t.join(path)).unwrap();
+                text.push_str("# one line more\n");
+                fs::remove_file(t.join(path)).unwrap();
+                if starts {
+                    write_exe(t.join(path), &text).unwrap();
+                } else {
+                    fs::write(t.join(path), &text).unwrap();
+                }
+            });
+            let words =
+                format!("it holds {path} with another text than the tagged commit; nothing");
+            if code != 1 || !said.contains(&words) {
+                taken.push(format!("{path}, starts: {starts}, exit {code}"));
+            }
+        }
+    }
+    assert_eq!(taken, [""; 0]);
+}
+
+/// A package is files and folders with plain names in its one folder: a link of
+/// either kind, a pipe, a name of other letters or a file beside the folder
+/// stops the release.
+#[test]
+fn a_link_or_an_odd_name_in_a_package_stops_the_release() {
+    fn write(at: PathBuf) {
+        fs::write(at, "x\n").unwrap();
+    }
+    type Change = fn(&Path);
+    // What is added, how the step may name it, and how it is made.
+    let cases: [(&str, &[&str], Change); 9] = [
+        ("a link", &["host/link"], |t| {
+            symlink("a.sh", t.join("host/link")).unwrap();
+        }),
+        ("a link to a folder", &["host/away"], |t| {
+            symlink("/etc", t.join("host/away")).unwrap();
+        }),
+        ("a second name", &["host/twice", "host/versions.env"], |t| {
+            fs::hard_link(t.join("host/versions.env"), t.join("host/twice")).unwrap();
+        }),
+        ("a pipe", &["host/pipe"], |t| {
+            let made = Command::new("mkfifo").arg(t.join("host/pipe")).status();
+            assert!(made.unwrap().success());
+        }),
+        ("a space", &["host/a\\ b"], |t| write(t.join("host/a b"))),
+        ("a line end", &["host/a\\nb'"], |t| {
+            write(t.join("host/a\nb"))
+        }),
+        ("a star", &["host/a\\*"], |t| write(t.join("host/a*"))),
+        ("another letter", &["host/\\303\\251'"], |t| {
+            fs::create_dir(t.join("host/\u{e9}")).unwrap();
+        }),
+        ("a file beside the folder", &["it holds beside,"], |t| {
+            write(t.with_file_name("beside"));
+        }),
+    ];
+    let why = ", which is a link, no plain file or folder, oddly named or outside its folder; nothing was published";
+    let mut taken = Vec::new();
+    for (what, names, change) in cases {
+        let (code, said) = tried("", change);
+        if code != 1 || !said.contains(why) || !names.iter().any(|n| said.contains(n)) {
+            taken.push(format!("{what}, exit {code}: {said}"));
+        }
+    }
+    assert_eq!(taken, [""; 0]);
+    // A service's name has an @.
+    let (code, said) = tried("", |t| write(t.join("host/a@.service")));
+    assert_eq!(code, 0, "{said}");
 }
 
 /// A program that hangs is ended, also one that does not listen to the first

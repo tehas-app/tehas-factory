@@ -11,47 +11,21 @@ fn pat() -> Who {
     Who::Person(p::PersonKey::new("pat"))
 }
 
-/// The two merges of change 50, by their methods.
-fn asks() -> [(&'static str, Item, p::Write); 2] {
+/// The one merge a container may ask, of change 50.
+pub(super) fn merge_as() -> (&'static str, Item, p::Write) {
     let head = p::CommitId::new(HEAD).expect("a commit");
     let (no, how) = (ch(50), p::MergeHow::Squash);
     let base = p::Branch::new("main").expect("a branch");
-    [
-        (
-            "merge",
-            encode(&(no, &head, how)).expect("encodes"),
-            p::Write::Merge {
-                no,
-                head: head.clone(),
-                how,
-            },
-        ),
-        (
-            "merge-as",
-            encode(&(no, &head, &base, how, Some("a subject"), true)).expect("encodes"),
-            p::Write::MergeAs {
-                no,
-                head,
-                base,
-                how,
-                subject: Some("a subject".to_string()),
-                drop_head: true,
-            },
-        ),
-    ]
-}
-
-/// The merge a cycle asks.
-pub(super) fn merge_as() -> (&'static str, Item, p::Write) {
-    let [_, one] = asks();
-    one
-}
-
-/// The merges `who` may ask: a cycle's is the one that names its base.
-fn asks_of(who: &Who) -> Vec<(&'static str, Item, p::Write)> {
-    let all = asks().into_iter();
-    all.filter(|(method, ..)| *who != Who::Cycle || *method == MERGE)
-        .collect()
+    let args = encode(&(no, &head, &base, how, Some("a subject"), true)).expect("encodes");
+    let write = p::Write::MergeAs {
+        no,
+        head,
+        base,
+        how,
+        subject: Some("a subject".to_string()),
+        drop_head: true,
+    };
+    (MERGE, args, write)
 }
 
 /// `who`'s edge on `host`, its merges through `book`.
@@ -96,39 +70,38 @@ fn unsent_end(sent: p::Sent, rule: Cause) -> Body {
 #[test]
 fn no_merge_goes_to_the_host_but_by_the_journals_send() {
     for who in [Who::Cycle, pat()] {
-        for (method, args, write) in asks_of(&who) {
-            let host = Host::start();
-            let book = Book::new(Kept::Asked);
-            ended(on(&host, who.clone(), &book), method, args.clone());
-            assert_eq!(host.calls(method).len(), 1, "{who:?} {method}");
-            let seen = book.seen();
-            assert_eq!(seen.len(), 1);
-            assert_eq!(seen[0].0, write);
-            assert!(seen[0].1.is_some(), "settled by the call's end");
+        let (method, args, write) = merge_as();
+        let host = Host::start();
+        let book = Book::new(Kept::Asked);
+        ended(on(&host, who.clone(), &book), method, args.clone());
+        assert_eq!(host.calls(method).len(), 1, "{who:?} {method}");
+        let seen = book.seen();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, write);
+        assert!(seen[0].1.is_some(), "settled by the call's end");
 
-            let host = Host::start();
-            for (kept, sent, rule) in [
-                (Kept::Unrecorded, p::Sent::No, Cause::NotRecorded),
-                (Kept::Held, p::Sent::Maybe, Cause::EarlierMerge),
-            ] {
-                let book = Book::new(kept);
-                let (end, _) = ended(on(&host, who.clone(), &book), method, args.clone());
-                assert_eq!(
-                    told(&end),
-                    told(&unsent_end(sent, rule)),
-                    "{who:?} {method}"
-                );
-                assert_eq!(book.seen().len(), 1);
-            }
-            let none = Edge {
-                merges: None,
-                ..edge(host.dir.clone(), who.clone())
-            };
-            let (end, _) = ended(none, method, args.clone());
-            let want = unsent_end(p::Sent::No, Cause::NotRecorded);
-            assert_eq!(told(&end), told(&want), "{who:?} {method}");
-            assert_eq!(host.calls(method).len(), 0, "{who:?} {method}: sent");
+        let host = Host::start();
+        for (kept, sent, rule) in [
+            (Kept::Unrecorded, p::Sent::No, Cause::NotRecorded),
+            (Kept::Held, p::Sent::Maybe, Cause::EarlierMerge),
+        ] {
+            let book = Book::new(kept);
+            let (end, _) = ended(on(&host, who.clone(), &book), method, args.clone());
+            assert_eq!(
+                told(&end),
+                told(&unsent_end(sent, rule)),
+                "{who:?} {method}"
+            );
+            assert_eq!(book.seen().len(), 1);
         }
+        let none = Edge {
+            merges: None,
+            ..edge(host.dir.clone(), who.clone())
+        };
+        let (end, _) = ended(none, method, args.clone());
+        let want = unsent_end(p::Sent::No, Cause::NotRecorded);
+        assert_eq!(told(&end), told(&want), "{who:?} {method}");
+        assert_eq!(host.calls(method).len(), 0, "{who:?} {method}: sent");
     }
 }
 
@@ -137,8 +110,7 @@ fn no_merge_goes_to_the_host_but_by_the_journals_send() {
 #[test]
 fn a_merge_that_was_sent_is_answered_as_the_site_answered() {
     let left: p::Got<Option<p::Branch>> = Ok(p::Branch::new("work").ok());
-    let done: p::Got<()> = Ok(());
-    let refused: p::Got<()> = Err(Outcome::Refused(Refusal::NotMergeable));
+    let refused: p::Got<Option<p::Branch>> = Err(Outcome::Refused(Refusal::NotMergeable));
     let maybe = Outcome::Unavailable {
         why: Passing::Server,
         sent: p::Sent::Maybe,
@@ -147,45 +119,35 @@ fn a_merge_that_was_sent_is_answered_as_the_site_answered() {
     let typed = |item: Result<Item, String>| ok(item.expect("encodes"));
     let ends = [
         (
-            "merge-as",
             typed(encode(&left)),
             Ok(p::Receipt::Merged(p::Branch::new("work").ok())),
         ),
-        ("merge", typed(encode(&done)), Ok(p::Receipt::Done)),
         (
-            "merge",
             typed(encode(&refused)),
             Err(Outcome::Refused(Refusal::NotMergeable)),
         ),
-        ("merge-as", of(&maybe), Err(maybe.clone())),
-        ("merge", of(&Outcome::Forbidden), Err(Outcome::Forbidden)),
+        (of(&maybe), Err(maybe.clone())),
+        (of(&Outcome::Forbidden), Err(Outcome::Forbidden)),
         // An answer that is not the method's own is a merge that may be made.
-        (
-            "merge",
-            ok(Item::Int(7)),
-            Err(Outcome::Unread(Unread::Malformed)),
-        ),
+        (ok(Item::Int(7)), Err(Outcome::Unread(Unread::Malformed))),
     ];
-    for (method, end, settles) in ends {
-        let args = asks().into_iter().find(|a| a.0 == method).expect("one").1;
+    let (method, args, _) = merge_as();
+    for (end, settles) in ends {
         for who in [Who::Cycle, pat()] {
-            if who == Who::Cycle && method != MERGE {
-                continue;
-            }
             let mut heard = Vec::new();
             for says in [Kept::Asked, Kept::Unrecorded, Kept::Held] {
                 let host = Host::ending(vec![(method, end.clone())]);
                 let book = Book::saying(Kept::Asked, says, Duration::ZERO);
                 let (_, bytes) = ended(on(&host, who.clone(), &book), method, args.clone());
                 assert_eq!(host.calls(method).len(), 1);
-                assert_eq!(book.seen()[0].1, Some(settles.clone()), "{method}");
+                assert_eq!(book.seen()[0].1, Some(settles.clone()), "{who:?}");
                 heard.push(bytes);
             }
             let want = match end.get("ok") {
                 Some(item) => wire::reply(&Reply::Answer(item)),
                 None => wire::reply(&Reply::Outcome(settles.clone().unwrap_err(), None)),
             };
-            assert!(heard.iter().all(|b| *b == want), "{method} {who:?}");
+            assert!(heard.iter().all(|b| *b == want), "{end:?} {who:?}");
         }
     }
 }
@@ -207,7 +169,7 @@ fn a_merge_whose_connection_breaks_may_be_made() {
         }
     });
     let book = Book::new(Kept::Asked);
-    let (method, args, _) = asks()[1].clone();
+    let (method, args, _) = merge_as();
     let e = Edge {
         merges: Some(book.clone()),
         ..edge(dir.clone(), Who::Cycle)
@@ -234,26 +196,25 @@ fn a_merge_whose_connection_breaks_may_be_made() {
 /// sent, not as unknown, and the container hears what it hears of any write.
 #[test]
 fn a_merge_the_pin_stops_settles_as_not_sent() {
-    for (method, args, _) in asks_of(&Who::Cycle) {
-        let host = Host::start();
-        let book = Book::new(Kept::Asked);
-        let mut e = on(&host, Who::Cycle, &book);
-        e.pin = Err("unread".to_string());
-        let (end, _) = ended(e, method, args);
-        assert_eq!(end.text("outcome"), Some("unread"));
-        assert_eq!(host.calls(method).len(), 0);
-        let settled = book.seen()[0].1.clone();
-        assert!(
-            matches!(
-                settled,
-                Some(Err(Outcome::Unavailable {
-                    sent: p::Sent::No,
-                    ..
-                }))
-            ),
-            "{settled:?}"
-        );
-    }
+    let (method, args, _) = merge_as();
+    let host = Host::start();
+    let book = Book::new(Kept::Asked);
+    let mut e = on(&host, Who::Cycle, &book);
+    e.pin = Err("unread".to_string());
+    let (end, _) = ended(e, method, args);
+    assert_eq!(end.text("outcome"), Some("unread"));
+    assert_eq!(host.calls(method).len(), 0);
+    let settled = book.seen()[0].1.clone();
+    assert!(
+        matches!(
+            settled,
+            Some(Err(Outcome::Unavailable {
+                sent: p::Sent::No,
+                ..
+            }))
+        ),
+        "{settled:?}"
+    );
 }
 
 /// A journal that comes back after the row's time sends nothing: the send
@@ -261,7 +222,7 @@ fn a_merge_the_pin_stops_settles_as_not_sent() {
 #[test]
 fn a_journal_that_is_late_sends_nothing() {
     let host = Host::start();
-    let (method, args, _) = asks()[1].clone();
+    let (method, args, _) = merge_as();
     let book = Book::saying(Kept::Asked, Kept::Asked, Duration::from_secs(4));
     let e = on(&host, Who::Cycle, &book);
     let ask = Ask {
@@ -288,7 +249,7 @@ fn a_journal_that_is_late_sends_nothing() {
 fn a_merges_call_ends_within_the_sends_time() {
     for who in [Who::Cycle, pat()] {
         let host = Host::start();
-        let (method, args, _) = asks()[1].clone();
+        let (method, args, _) = merge_as();
         let mut e = on(&host, who, &Book::new(Kept::Asked));
         e.bound = CALL_BOUND;
         let before = now_secs();
@@ -302,16 +263,20 @@ fn a_merges_call_ends_within_the_sends_time() {
     }
 }
 
-/// `merge` of a cycle and any merge of a turn are refused before the journal
-/// is asked, and so is a cycle past its count.
+/// Any merge of a turn is refused before the journal is asked, and so is
+/// `merge`, whoever asks it, and a cycle past its count.
 #[test]
 fn a_merge_that_is_refused_asks_the_journal_nothing() {
     let host = Host::start();
     let book = Book::new(Kept::Asked);
-    let [(plain, plain_args, _), (method, args, _)] = asks();
+    let head = p::CommitId::new(HEAD).expect("a commit");
+    let plain = "merge";
+    let plain_args = encode(&(ch(50), &head, p::MergeHow::Squash)).expect("encodes");
+    let (method, args, _) = merge_as();
     for (who, method, args) in [
         (Who::Cycle, plain, &plain_args),
         (Who::Turn, plain, &plain_args),
+        (pat(), plain, &plain_args),
         (Who::Turn, method, &args),
     ] {
         let (end, _) = ended(on(&host, who, &book), method, args.clone());
@@ -333,15 +298,14 @@ fn a_merge_that_is_refused_asks_the_journal_nothing() {
 fn a_read_only_instance_merges_nothing() {
     let book = Book::new(Kept::Asked);
     for who in [Who::Cycle, pat()] {
-        for (method, args, _) in asks_of(&who) {
-            let host = Host::start();
-            let mut e = on(&host, who.clone(), &book);
-            e.rules = Some(Arc::new(Rules::new(3, true)));
-            e.read_only = true;
-            let (end, _) = ended(e, method, args);
-            assert_eq!(end.text("why"), Some("read-only"), "{end:?}");
-            assert_eq!(host.seen().len(), 0, "{who:?} {method}");
-        }
+        let (method, args, _) = merge_as();
+        let host = Host::start();
+        let mut e = on(&host, who.clone(), &book);
+        e.rules = Some(Arc::new(Rules::new(3, true)));
+        e.read_only = true;
+        let (end, _) = ended(e, method, args);
+        assert_eq!(end.text("why"), Some("read-only"), "{end:?}");
+        assert_eq!(host.seen().len(), 0, "{who:?} {method}");
     }
     assert_eq!(book.seen().len(), 0);
 }
@@ -352,7 +316,7 @@ fn a_read_only_instance_merges_nothing() {
 #[test]
 fn the_merge_shares_no_handle_and_no_word_with_a_cycles_other_calls() {
     let host = Host::start();
-    let (method, args, _) = asks_of(&Who::Cycle).remove(0);
+    let (method, args, _) = merge_as();
     let mut c = Container::on(on(&host, Who::Cycle, &Book::new(Kept::Asked)));
     let draft = || encode(&(ch(50), true)).expect("encodes");
     c.ask(Port::CodeHostWrites, "set-draft", draft());

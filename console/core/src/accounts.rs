@@ -611,7 +611,7 @@ impl Kind {
 }
 
 /// The kind of an account of a port's answer.
-fn kind_of(a: &tehas_ports::Account) -> Kind {
+pub fn kind_of(a: &tehas_ports::Account) -> Kind {
     match a.kind {
         AccountKind::Bot | AccountKind::Ours => Kind::Bot,
         AccountKind::Person => Kind::Other,
@@ -878,10 +878,10 @@ pub fn says(login: &str, id: Option<u64>, doubt: &Doubt) -> String {
     match doubt {
         Doubt::NoId => format!("tehas: an action of {login} carries no user id, so it does not count"),
         Doubt::Unrecorded => format!(
-            "tehas: no user id is recorded for {login} in {FILE}, so its actions do not count; run tehas update"
+            "tehas: no user id is recorded for {login} in {FILE}, so its actions do not count. Compare the login's user id with the one on an old comment that you know is theirs. If it is the same, run tehas update. If it is not, take the login out of TEHAS_ALLOWED_LABELERS before the next tehas update"
         ),
         Doubt::Other { recorded } => format!(
-            "tehas: {login} acted with the user id {}, not the recorded {recorded}, so it does not count: the login may have changed hands. If it is the same person, run tehas update --accept-id {login}",
+            "tehas: {login} acted with the user id {}, not the recorded {recorded}, so it does not count: the login may have changed hands. Compare this id with the one on an old comment that you know is theirs. If it is the same person, run tehas update --accept-id {login}",
             id.unwrap_or_default()
         ),
     }
@@ -1485,7 +1485,12 @@ mod tests {
         let line = says("alice", Some(66), &Doubt::Other { recorded: 1001 });
         assert!(line.contains("alice") && line.contains("66") && line.contains("1001"));
         assert!(line.contains("may have changed hands"));
-        assert!(line.contains("If it is the same person, run tehas update --accept-id alice"));
+        let look = "with the one on an old comment that you know is theirs";
+        let heal = "If it is the same person, run tehas update --accept-id alice";
+        assert!(line.contains(&format!("Compare this id {look}. {heal}")));
+        let line = says("alice", Some(66), &Doubt::Unrecorded);
+        assert!(line.contains(&format!("Compare the login's user id {look}")));
+        assert!(line.contains("If it is the same, run tehas update. If it is not, take the login out of TEHAS_ALLOWED_LABELERS before the next tehas update"));
     }
 
     /// A change of this project by `login` of `kind` carrying `id`.

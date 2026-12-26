@@ -285,7 +285,7 @@ fn runner_exit_137_with_no_end_state_is_status_killed_in_the_comment_and_the_rec
     w.work(&format!("{LOG}; exit 137"));
     let (r, said) = w.run_on(&plain_world());
     assert_eq!(r.rc, 0);
-    has(&said, "mark State(NeedsPerson)\nunmark State(Running)");
+    World::parked(&said);
     has(
         &said,
         "Tehas cycle stopped without a pull request: status `killed`",

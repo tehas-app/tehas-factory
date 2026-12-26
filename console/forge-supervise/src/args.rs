@@ -141,9 +141,6 @@ pub fn retyped(port: Port, method: &str, args: &Item) -> Result<Call, Unsent> {
         (Port::CodeHost, "changes") => again::<(p::ChangeFilter, p::Bound)>(args),
         (Port::CodeHost, "checks") => again::<(p::CommitId, Option<String>)>(args),
         (Port::CodeHost, "diff") => again::<(p::ChangeNo, u64)>(args),
-        (Port::CodeHostWrites, "propose") => kept(args, |(proposal,): &mut (p::Proposal,)| {
-            text(&proposal.change.body)
-        }),
         (Port::CodeHostWrites, "open-change") => {
             kept(args, |(new,): &mut (p::NewChange,)| text(&new.body))
         }
@@ -167,7 +164,6 @@ pub fn retyped(port: Port, method: &str, args: &Item) -> Result<Call, Unsent> {
             },
         ),
         (Port::CodeHostWrites, "set-draft") => again::<(p::ChangeNo, bool)>(args),
-        (Port::CodeHostWrites, "merge") => again::<(p::ChangeNo, p::CommitId, p::MergeHow)>(args),
         (Port::CodeHostWrites, "merge-as") => again::<(
             p::ChangeNo,
             p::CommitId,

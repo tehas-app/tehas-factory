@@ -638,7 +638,8 @@ impl App {
                     false => String::new(),
                 };
                 eprintln!(
-                    "tehas: the login {login} has the user id {id}, not the recorded {was}, so what the factory does under it counts as another account's. If {login} is the factory's app, run tehas update{accept}"
+                    "tehas: the login {login} has the user id {id}, not the recorded {was}, so what the factory does under it counts as another account's. {} run tehas update{accept}",
+                    crate::ids::SAME_BOT
                 );
                 Pair::Differs
             }

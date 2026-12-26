@@ -96,7 +96,7 @@ echo '{"subcommand":"plan","mode":"turn","exitCode":11,"status":"question","sess
 printf '# Faster search\n\nMake it fast.\n' >"$T/brief.md"
 printf 'yes\n' >"$T/answer.md"
 # Two tokens by name, as a host has them, to pin their order; no backupBaseUrl.
-echo '{"providers":{"test-provider":{"baseUrl":"http://models.test/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN","backupApiKey":"$TEHAS_MODEL_KEY_FLEET"}}}' >"$T/home/.pi/agent/models.json"
+mkdir -p "$T/instance" && echo '{"providers":{"test-provider":{"baseUrl":"http://models.test/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN","backupApiKey":"$TEHAS_MODEL_KEY_FLEET"}}}' | tee "$T/instance/models.json" >"$T/home/.pi/agent/models.json"
 
 # The instance of every case, and the tokens of the host's environment: all a
 # container can be given by name.

@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 use tehas_core::credit::Credits;
+use tehas_core::hold::{Held, Report, HELD_TEXT_MAX};
 use tehas_core::hold_reads::{HoldAsk, HoldPorts, Holds};
 use tehas_core::home::{Home, Live, State};
 use tehas_core::poll_cost::{read_tally, Writes};
@@ -1193,7 +1194,8 @@ fn body(
             src: &mut src,
             identity,
         };
-        finish_step(home, root.again(), w, &snap, &d);
+        let doubts = finish_step(home, root.again(), w, &snap, &d);
+        report_again(home, w, &mut d, doubts);
         auto_finish_step(home, root, w, &snap, &d);
     }
     // A poll that held an issue for a read it could not make still says so
@@ -1433,6 +1435,8 @@ struct FinishHands<'a, 's> {
     home: String,
     repo: String,
     branch: String,
+    /// The asks that came to nothing for an account that does not count.
+    held: Vec<Held>,
 }
 
 impl crate::finish::Hands for FinishHands<'_, '_> {
@@ -1487,6 +1491,10 @@ impl crate::finish::Hands for FinishHands<'_, '_> {
 
     fn log(&mut self, line: String) {
         say(&line);
+    }
+
+    fn held(&mut self, held: Held) {
+        self.held.push(held);
     }
 }
 
@@ -1574,8 +1582,15 @@ impl FinishHands<'_, '_> {
 
 /// The finish step (src/finish.rs): the issues that carry `tehas:finish`,
 /// what the rules read of each, and the step over them. No slot, no agent and
-/// no cycle: a poll that holds, pauses or failed runs none.
-fn finish_step(home: &Path, root: RootCheck, w: &mut Writer, snap: &Value, d: &crate::Decision) {
+/// no cycle: a poll that holds, pauses or failed runs none. What it holds for
+/// an account comes back, for the report.
+fn finish_step(
+    home: &Path,
+    root: RootCheck,
+    w: &mut Writer,
+    snap: &Value,
+    d: &crate::Decision,
+) -> Vec<Held> {
     use crate::finish::{by_person, counted, step, turns, Ask};
     use tehas_core::events::Events;
     let settings = root.settings;
@@ -1584,7 +1599,7 @@ fn finish_step(home: &Path, root: RootCheck, w: &mut Writer, snap: &Value, d: &c
         say(&line);
     }
     if numbers.is_empty() {
-        return;
+        return Vec::new();
     }
     let who = crate::read::who::Who::of(home, settings);
     let running: Vec<u64> = snap["running"]
@@ -1642,6 +1657,7 @@ fn finish_step(home: &Path, root: RootCheck, w: &mut Writer, snap: &Value, d: &c
     let credits = root.credits.clone();
     let mut hands = finish_hands(home, root, w);
     step(settings, &credits, &asks, &mut hands);
+    hands.held
 }
 
 fn finish_hands<'a, 's>(
@@ -1664,6 +1680,7 @@ fn finish_hands<'a, 's>(
         branch: root.settings.branch.clone(),
         root,
         w,
+        held: Vec::new(),
     }
 }
 
@@ -1868,6 +1885,30 @@ fn report(home: &Path, w: &mut Writer, d: &crate::Decision, snap: &Value) {
     let Some(report) = &d.report else {
         return;
     };
+    publish_report(home, w, report);
+    let before = snap.get("last_why").and_then(Value::as_str).unwrap_or("");
+    if report.why.map_or("", |w| w.as_str()) != before {
+        refresh_status(w);
+    }
+}
+
+/// live/dispatch.json again with what the finish step holds for an account:
+/// the step runs once the report is written.
+fn report_again(home: &Path, w: &mut Writer, d: &mut crate::Decision, doubts: Vec<Held>) {
+    let Some(report) = d.report.as_mut().filter(|_| !doubts.is_empty()) else {
+        return;
+    };
+    for h in doubts {
+        report.held.retain(|x| x.issue != h.issue);
+        report.held.push(Held {
+            text: h.text.chars().take(HELD_TEXT_MAX).collect(),
+            ..h
+        });
+    }
+    publish_report(home, w, report);
+}
+
+fn publish_report(home: &Path, w: &mut Writer, report: &Report) {
     let now = iso_now();
     let v = json!(report.written(Some(&now)));
     let file = Home::new(home).live(Live::Dispatch);
@@ -1894,10 +1935,6 @@ fn report(home: &Path, w: &mut Writer, d: &crate::Decision, snap: &Value) {
             }
             let _ = std::fs::remove_file(&tmp);
         }
-    }
-    let before = snap.get("last_why").and_then(Value::as_str).unwrap_or("");
-    if report.why.map_or("", |w| w.as_str()) != before {
-        refresh_status(w);
     }
 }
 

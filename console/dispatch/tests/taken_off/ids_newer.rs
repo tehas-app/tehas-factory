@@ -51,7 +51,7 @@ fn told(w: &World, ((login, id), bob, acts): Newer, out: &str) {
             text.contains(&format!("a reply of {login} is there")),
             "{text}"
         );
-        assert!(clear.contains("run `tehas update`"), "{clear}");
+        assert!(clear.contains("`tehas update`"), "{clear}");
         assert!(clear.contains("no older answer acts"), "{clear}");
     }
 }

@@ -60,6 +60,23 @@ so. A key in `~/.config/tehas/adapter-app.pem` with no
 `TEHAS_ADAPTER_APP_ID`, or an app ID with no key, stops `--new-app` with 78 and
 names `--app-id` and `--app-key-file`.
 
+To change the model endpoint, its key or the model of a running factory, drain
+it first with `tehas drain --wait <seconds>`: a cycle that is being prepared
+while the settings change ends with 78, and its issue is parked until a person
+asks for a retry. Then run `tehas setup --force` with the new `--endpoint`,
+`--model-key-file` or `--model`, and `tehas limit clear` once it says done.
+A cycle or session that already runs keeps the old endpoint and key to its end.
+Setup runs `install.sh`, which puts the change in use: the one beside
+the command, else that of `~/tehas/current`, or of the platform checkout on a
+host that updates from git. Where it finds none it says so, changes nothing and
+exits 78. Where `install.sh` fails, setup fails too: the settings are written and
+not in force yet, and the line names the command that puts them in force. Where
+the shell's `TEHAS_INSTANCE_DIR` names another folder than the factory's units
+read, setup changes nothing, names both and exits 78. On a factory that an
+industry runs it says that the industry writes
+its own gateway back at its next upgrade: change it in the industry's settings
+too.
+
 With an upstream given, or kept in an `instance.env` of an earlier run,
 setup prints the commands that take the four onto the adapter host's
 unit after its steps, as the last thing the run says, in the words
@@ -181,7 +198,8 @@ In order, stopping at the first step that fails:
    over 120 seconds is left as it is: the run names the path and the reason in
    a line `no fast-forward of the product checkout <path> (<why>); the checkout
    was left as it is`, and goes on with its status unchanged.
-5. It runs `install.sh` from the same tree as the command, then
+5. It runs `install.sh`, the one beside the command or else that of the tree
+   the host runs, then
    [tehas labels](#tehas-labels). With an upstream named neither the run nor
    `install.sh` makes labels, and each says the skip: this release leaves
    the labels out, and industry create and upgrade make them.

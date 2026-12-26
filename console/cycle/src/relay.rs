@@ -2109,6 +2109,27 @@ mod tests {
         writes
     }
 
+    /// An issue of the factory's own with the same title and another body is
+    /// another cycle's; with the body asked it is the one that was lost.
+    #[test]
+    fn a_lost_open_is_not_taken_for_one_of_its_title_with_another_body() {
+        use tehas_ports::fake::{BlueprintsOp, Clock, Fault, Op};
+        for (body, is_it) in [("Another text.", false), ("Its text.", true)] {
+            let w = world()
+                .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
+                .blueprint(70, |b| b.title("A new issue").body(body));
+            let mut scope = State::new(3);
+            let mut writes = faulty_handle(
+                &w,
+                Op::Blueprints(BlueprintsOp::Open),
+                Fault::TimeoutMaybe { applied: false },
+            );
+            let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
+            assert_eq!(rc == 0, is_it, "{body}: {err}");
+            assert_eq!(scope.created.contains(&70), is_it, "{body}");
+        }
+    }
+
     #[test]
     fn a_second_open_of_a_title_whose_end_is_not_known_is_refused() {
         let w = world();

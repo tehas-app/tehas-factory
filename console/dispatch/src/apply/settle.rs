@@ -2,8 +2,10 @@
 //! spec): an action a poll intended and did not settle, because it died
 //! between two writes, is read again and settled from what the code host
 //! says now. Never replayed: the poll that settles it decides afresh whether
-//! anything is still owed. A write never attempted made no call, and is
-//! abandoned. A row that does not describe itself is left open with one
+//! anything is still owed. A row with no attempt on record: once its
+//! writer had the length of a call to go on, it is closed as never sent,
+//! by a step of the store that closes no other row, so a writer that is still
+//! alive is refused its attempt and sends nothing. A row that does not describe itself is left open with one
 //! WARN, as is a row of the ports no read can tell of: those rows are read
 //! by their write, through the ports. Where a whole read after the settle time
 //! cannot tell, the row is marked and a person may settle it. A row written by 1.x has no write to
@@ -11,9 +13,9 @@
 //! line, which says so each poll and gates nothing. A write that is not there
 //! was not made only by a read that began after the site's settle time
 //! (tehas-app/tehas-factory#5844): before it the row stays open, said once,
-//! and the write is not sent again. A row of a cycle whose
-//! lock is held is that cycle's own, and is left alone: a poll that
-//! abandoned it would have the cycle's write refused.
+//! and the write is not sent again. So it is with a state or a text that is
+//! there: a person may have set the same by hand. A row that was attempted for
+//! a cycle whose lock is held is that cycle's own, and is left alone.
 
 use super::{looked_key, text, word, Looked, Writer};
 use serde_json::{json, Value};
@@ -258,7 +260,15 @@ impl Writer {
                     continue;
                 }
             };
-            if live_cycle(&self.home, &a) {
+            let intended = intended(&a);
+            // A time further on than now is of a clock that was ahead.
+            let since = a.get("intended_at").and_then(Value::as_i64);
+            let age = since.map(|t| tehas_core::time::now() - t);
+            if intended && age.is_some_and(|s| (0..=rules::CALL_WHOLE).contains(&s)) {
+                continue;
+            }
+            let live = live_cycle(&self.home, &a);
+            if live && !intended {
                 continue;
             }
             let id = row.id.to_string();
@@ -283,8 +293,8 @@ impl Writer {
                 Some("not-made") => Some(false),
                 _ => None,
             };
-            let found = match (intended(&a), write) {
-                (true, _) => Found::Abandoned("it was never attempted"),
+            let found = match (intended, write) {
+                (true, _) => Found::Abandoned("nothing records an attempt"),
                 (false, Some(_)) if said.is_some() => Found::ByHand {
                     made: said == Some(true),
                 },
@@ -340,7 +350,9 @@ impl Writer {
                 _ => None,
             };
             let mut unclosed = write.map(|w| looked_key(n, w));
-            if let (Some((made, person)), Some(write)) = (end, &sent) {
+            // A live cycle keeps its own notes, and none of a write not sent.
+            let kept = sent.as_ref().filter(|_| !live);
+            if let (Some((made, person)), Some(write)) = (end, kept) {
                 let known = Known {
                     row: row.id,
                     made,
@@ -371,6 +383,9 @@ impl Writer {
                     evidence: None,
                     abandoned: false,
                 }),
+                Found::Abandoned(_) if intended => self
+                    .calls
+                    .store(&Verb::JournalNeverSent { action: id.clone() }),
                 Found::Abandoned(_) | Found::Changed | Found::ByHand { made: false } => {
                     self.calls.store(&Verb::JournalSettle {
                         action: id.clone(),
@@ -433,12 +448,24 @@ impl Writer {
                             }
                         }
                     }
-                    log.push(format!("journal: {what} was done"));
+                    log.push(format!("journal: {what}: the code host is as it asks"));
                 }
                 (Found::Changed, Ok(_)) => log.push(format!(
                     "journal: {what} is not there now: the item was changed since, by this write or after it; {}",
                     Lost::of(&kind, false).then()
                 )),
+                // A cycle's comment may have gone with no row.
+                (Found::Abandoned(why), Ok(_)) if intended => {
+                    let lost = Lost::of(&kind, sent.as_ref().is_some_and(is_note));
+                    let page = self.page(n, sent).unwrap_or_else(|| "the code host".into());
+                    let then = match lost {
+                        Lost::Note => String::new(),
+                        _ => format!("; {}", lost.then()),
+                    };
+                    log.push(format!(
+                        "journal: {what} is closed, for {why}: look at {page} to see whether it is there{then}"
+                    ));
+                }
                 (Found::Abandoned(why), Ok(_)) => log.push(format!(
                     "journal: {what} did not happen ({why}); {}",
                     Lost::of(&kind, false).then()
@@ -600,7 +627,7 @@ impl Writer {
         // The clock itself: the poll's own time is older than this read.
         let began = tehas_core::time::now();
         let found = match rules::read(write, h, At::new(attempted as i64), bound) {
-            Some(found) => match settles.told(found, began, again) {
+            Some(found) => match settles.told(write, found, began, again) {
                 Told::Settled(found) => Some(found),
                 Told::Early(found) => {
                     return Found::Early {

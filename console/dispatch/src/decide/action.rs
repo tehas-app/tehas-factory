@@ -3,6 +3,7 @@
 
 use crate::snapshot::{CommentId, Given};
 use serde_json::{json, Map, Value};
+use tehas_core::approval::LastEdit;
 use tehas_core::driver::Driver;
 
 /// A comment's databaseId as GitHub gave it, None when it gave none.
@@ -361,6 +362,8 @@ pub struct CycleStart {
     pub body_sha256: String,
     pub title_sha256: Option<String>,
     pub links: Vec<String>,
+    /// The last edit of that text, which the cycle holds its own read to.
+    pub last_edit: Option<LastEdit>,
     pub extra: StartExtra,
 }
 
@@ -726,6 +729,9 @@ impl From<&CycleStart> for Value {
             debug_assert!(!START_BASE.contains(&k), "{k} is a start's own key");
             a[k] = v;
         };
+        if let Some(e) = &st.last_edit {
+            put(LastEdit::KEY, json!(e));
+        }
         if let Some(d) = x.driver {
             put("driver", json!(d.word()));
         }
@@ -782,6 +788,7 @@ mod tests {
             body_sha256: "b".into(),
             title_sha256: Some("t".into()),
             links: vec![],
+            last_edit: None,
             extra: StartExtra {
                 driver: Some(Driver::Lean),
                 approved_label: Some("tehas:plan".into()),
