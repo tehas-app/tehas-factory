@@ -46,15 +46,6 @@ impl J {
         J::Bool(b)
     }
 
-    /// The text, or null for an empty one.
-    pub fn text_or_null(s: &str) -> J {
-        if s.is_empty() {
-            J::Null
-        } else {
-            J::Str(s.to_string())
-        }
-    }
-
     /// `del(.key)`.
     pub fn remove(&mut self, key: &str) {
         if let J::Obj(o) = self {
@@ -694,13 +685,6 @@ mod tests {
             v.dump(),
             r#"{"a":"abc!","b":["de!",["e!"],1],"c":null,"d":true}"#
         );
-    }
-
-    #[test]
-    fn an_empty_text_is_null() {
-        assert_eq!(J::text_or_null(""), J::Null);
-        assert_eq!(J::text_or_null("x"), J::Str("x".into()));
-        assert!(J::text_or_null("").is_null());
     }
 
     /// A value serde_json read becomes the variant of its own type, so a
