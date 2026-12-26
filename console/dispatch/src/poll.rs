@@ -2477,7 +2477,7 @@ mod tests {
         tehas_core::end_fault::write(&home, &rec).unwrap();
         let settings = Settings::parse(&json!({}));
         let mut w = writer_of(&home);
-        let calls = Calls::idle(
+        let calls = Calls::for_poll(
             Duration::from_secs(1),
             home.join("libexec/store").to_string_lossy().into_owned(),
         );

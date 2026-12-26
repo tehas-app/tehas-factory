@@ -860,7 +860,7 @@ printf 'store %s %s\\n' \"$*\" \"$(cat \"$0.request\")\" >>\"$0.calls\"\nexec {b
     /// The `Calls` of a host: the store program is the wrapper beside its home,
     /// and `TEHAS_HOME` names that home, as the poll's own environment does.
     fn calls_of(h: &Host) -> Calls {
-        let mut calls = Calls::idle(
+        let mut calls = Calls::for_poll(
             Duration::from_secs(20),
             h.store.to_string_lossy().into_owned(),
         );
@@ -1146,7 +1146,7 @@ printf 'store %s %s\\n' \"$*\" \"$(cat \"$0.request\")\" >>\"$0.calls\"\nexec {b
         // bash's `command -v` test answers as `absent`.
         let missing = home.join("no-such-store");
         assert!(!missing.exists());
-        let mut calls = Calls::idle(
+        let mut calls = Calls::for_poll(
             Duration::from_secs(5),
             missing.to_string_lossy().into_owned(),
         );
