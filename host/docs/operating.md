@@ -1577,9 +1577,10 @@ write is not sent that poll. An edit of an issue's text, such as a plan
 written onto its issue or a cycle's note, is found done only when the body
 is the text it wrote: a title the plan kept, or a body that says
 `Replaces #`, does not count. A read of the adapter that failed on a bad
-minute (a 5xx, a bare 403, or its bound) is tried once more after a short
+minute (a 5xx or its bound) is tried once more after a short
 wait, at most six times a poll; `tehasbot status` and `console tidy run` follow the
-same rule for their reads. A read that still failed is a line that names gh's
+same rule for their reads. A bare 403, one that names no limit, is a denial and
+is not tried again: the next poll asks again. A read that still failed is a line that names gh's
 error by words of a fixed list only (`HTTP 502`, `rate limit`, `timed out`),
 the words of a limit before any status, wherever gh printed them. A 5xx, a
 time-out or a reset beats the limit's words, because a write may have been taken.

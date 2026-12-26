@@ -27,8 +27,9 @@ issues lack the label, those whose labels do not hold it or could not be read,
 and gives each of them the label;
 `console tidy run` is the one that logs the read. Each read goes under the same
 60 seconds as the count
-below, and one that failed on a bad minute (a 5xx, a bare 403, or the bound) is
-tried once more, after a second, as the poll's reads are. A read that still
+below, and one that failed on a bad minute (a 5xx or the bound) is
+tried once more, after a second, as the poll's reads are. A bare 403 is a denial
+and is not tried again: the next run asks again. A read that still
 failed is a line `WARN status: <what> was not read: <reason>`, with the tickets
 port's words, and goes on the host's record of failed adapter calls that
 [tehasbot health](#tehasbot-health) counts. The snapshot is still written,
