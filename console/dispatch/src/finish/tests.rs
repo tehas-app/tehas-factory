@@ -1059,7 +1059,7 @@ fn a_reason_counts_by_the_ids_of_its_writer_and_of_its_editor() {
         let log = "WARN: #7: a finish comment of alice is there and does not count: ";
         let heals = match (word(&author) + &word(&editor)).as_str() {
             "no-id" => "it came without a user id; a newer adapter gives the id: run `tehas update`",
-            "other-id" => "it has another user id than the recorded one, so another account may have this login now; find out who it is; only if it is the same person, run `tehas update --accept-id alice`; then ask for the finish again",
+            "other-id" => "it has another user id than the recorded one, so another account may have this login now; find out who has the login now: compare its user id with the one on an old comment that you know is theirs; only if it is the same person, run `tehas update --accept-id alice`; then ask for the finish again",
             _ => "",
         };
         let lines: Vec<_> = f.lines.iter().filter(|l| l.starts_with(log)).collect();

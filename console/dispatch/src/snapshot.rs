@@ -687,11 +687,11 @@ impl Doubt {
             ),
             Doubt::Unrecorded => (
                 format!("no user id is recorded for {login}"),
-                "run `tehas update`, which records it".into(),
+                "compare the login's user id with the one on an old comment that you know is theirs; if it is the same, run `tehas update`, which records it; if it is not, take the login out of `TEHAS_ALLOWED_LABELERS` before the next `tehas update`".into(),
             ),
             Doubt::Other => (
                 "it has another user id than the recorded one, so another account may have this login now".into(),
-                format!("find out who it is; only if it is the same person, run `tehas update --accept-id {login}`"),
+                format!("find out who has the login now: compare its user id with the one on an old comment that you know is theirs; only if it is the same person, run `tehas update --accept-id {login}`"),
             ),
             Doubt::Kind => (
                 "it is not the listed account of that name: one is an app, the other is not".into(),

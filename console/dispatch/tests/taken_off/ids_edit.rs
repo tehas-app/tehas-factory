@@ -238,7 +238,7 @@ fn an_edit_by_a_listed_person_with_no_id_on_record_holds_until_it_is_recorded() 
         &out,
         "bob",
         why,
-        "run `tehas update`, which records it",
+        "compare the login's user id with the one on an old comment that you know is theirs; if it is the same, run `tehas update`, which records it; if it is not, take the login out of `TEHAS_ALLOWED_LABELERS` before the next `tehas update`",
     );
     let ids = Home::new(&w.home).state(Kept::AccountIds);
     let kept = std::fs::read_to_string(&ids).unwrap();

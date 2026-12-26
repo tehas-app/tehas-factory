@@ -475,9 +475,9 @@ to be ignored:
 
 | What it says | What to do |
 |---|---|
-| No user id is recorded for the login, as on a host whose first install could not ask for the ids, or whose `account-ids` was deleted | `tehas update`, which records it and prints each login with the user id it records for the first time. It takes the account that has the login now, so look whether that is the person: `gh api users/<login>` names its id |
+| No user id is recorded for the login, as on a host whose first install could not ask for the ids, or whose `account-ids` was deleted | `tehas update`, which records it and prints each login with the user id it records for the first time. It takes the account that has the login now, so [look first whose account it is](#look-whose-account-it-is). If it is not that person's, take the login out of `TEHAS_ALLOWED_LABELERS` before the next `tehas update` |
 | The comment came without a user id | `tehas update`, which brings an adapter that gives it. On an issue with more than 100 comments an older adapter names an account without its number; the dispatcher then reads the newest comment of each listed account by itself for it |
-| The login has another id than the recorded one | Find out first who has the login now: after it changed hands it is another person. Only if it is the same person, `tehas update --accept-id <login>`, for an app `<slug>[bot]`, as the log writes it |
+| The login has another id than the recorded one | [Look first whose account it is](#look-whose-account-it-is): after the login changed hands it is another person's. Only if it is the same person, `tehas update --accept-id <login>`, for an app `<slug>[bot]`, as the log writes it |
 | Who edited the comment could not be read | Write a new comment |
 | One is an app and the other is not | Nothing, unless the settings mean this account |
 
@@ -505,7 +505,8 @@ as by `tehas plan`, `tehas dev` and a cycle started by hand.
 - A login that does not resolve stops `install.sh` and `tehas update` with 78
   and names it. Take it out of the settings or correct it.
 - A login whose id is not the recorded one stops them with 78 and names both
-  ids: the login may have changed hands. If it is the same person,
+  ids: the login may have changed hands.
+  [Look whose account it is](#look-whose-account-it-is). If it is the same person,
   `tehas update --accept-id <login>` records the new id. If not, take the login
   out of the settings.
 - A file whose lines only end in spaces, tabs or carriage returns is read as
@@ -546,6 +547,26 @@ as by `tehas plan`, `tehas dev` and a cycle started by hand.
   otherwise the app's token, made from its key as `tehasbot adapter-token`
   makes it. A `GH_TOKEN` line in `instance.env` stops every command before
   that. A token that cannot be made stops them with 78.
+
+#### Look whose account it is
+
+Do this before you put a login on `TEHAS_ALLOWED_LABELERS`, before
+`tehas update` records a login that has no id on record, and before
+`--accept-id`. `gh api users/<login> --jq .id` prints the id of the account
+that has the login now. That alone does not say whose account it is. Compare it
+with an id from a time when you knew that the account was that person's:
+
+- The person's pair in `~/tehas/state/account-ids`. An account keeps its id when
+  it is renamed, and the pair of the old login stays in the file, so the new
+  login must have the id of the old one.
+- An old comment of that person on one of your issues:
+  `gh api repos/OWNER/REPO/issues/comments/ID --jq .user.id`, with the number at
+  the end of the comment's link, after `#issuecomment-`, as `ID`.
+
+The same id is the same account. Another id is another account, whatever its
+name: accept it only when the person tells you, by another way than that
+account, that it is theirs. With nothing to compare, ask the person for the id
+in the same way.
 
 ### From the checkout
 

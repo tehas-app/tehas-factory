@@ -147,7 +147,7 @@ fn with_another_id() -> String {
     let by = ("alice", Id::Another);
     let why = "it has another user id than the recorded one";
     let clear =
-        "find out who it is; only if it is the same person, run `tehas update --accept-id alice`";
+        "find out who has the login now: compare its user id with the one on an old comment that you know is theirs; only if it is the same person, run `tehas update --accept-id alice`";
     doubted(Said { by, ..ALICE }, why, clear)
 }
 
@@ -157,7 +157,7 @@ fn with_none_on_record() -> String {
         ..ALICE
     };
     let why = "no user id is recorded for alice";
-    doubted(said, why, "run `tehas update`, which records it")
+    doubted(said, why, "compare the login's user id with the one on an old comment that you know is theirs; if it is the same, run `tehas update`, which records it; if it is not, take the login out of `TEHAS_ALLOWED_LABELERS` before the next `tehas update`")
 }
 
 #[test]

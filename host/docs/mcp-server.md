@@ -439,10 +439,13 @@ than ten minutes before the health file's, or cannot be read: a poll that
 ends before it weighs room, such as a paused one, does not rewrite the report,
 so its reason would be of a poll long gone.
 
-`held` comes from the same file: the ready issues the poll held one by one
-while it had room, such as one whose last cycle parked and whose body has not
-changed since. Each has `issue`, `why` (`parked`), `text` and `clear`, what a
-person does to release it; the two lines are masked and cut as `hold.text` is.
+`held` comes from the same file: the ready issues the poll held one by one,
+such as one whose last cycle parked and whose body has not changed since. A
+poll with no room for a cycle fills it too, with the replies and approval
+comments that do not count for their account. Each has `issue`, `why` (such as
+`parked`, or `account` for a reply, a comment or an edit that does not count
+for its account), `text` and `clear`, what a person does to release it; the two
+lines are masked and cut as `hold.text` is.
 It is left out when the poll held none, or the report is too old for `hold`. A queue view should not show these
 issues as next.
 

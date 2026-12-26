@@ -246,11 +246,16 @@ records and the cycle checks. A note added to the text after the comment
 changes the sum, and the comment then approves nothing. When tehas refuses an
 approval comment, one that was edited, used already, written by an account the
 list does not name, or written under a listed login that does not count for
-its [user id](/tools-update#accounts-by-user-id), it
-replies once on the issue with the line to copy, the issue's number and the
-sum of the title and text as they stand then filled in. The reply does not
-wait for room: a poll that starts nothing because a [limit](#limit-and-drain),
-the running cycles, the pull requests awaiting a merge, the memory or the disk
+its [user id](/tools-update#accounts-by-user-id), it replies once on the issue
+with the line to copy, the issue's number and the sum of the title and text as
+they stand then filled in. The reply to the last of these says that tehas could
+not tell that the account is the one on its list. The dispatcher's log says why,
+and so does `tehas status` while the issue has its label. Once that is settled,
+the same comment starts the issue while `tehas:ready` is on. A new one is needed
+only where the old one was edited, the title or the text has changed since, or
+somebody other than tehas took the label off. The reply does not wait for room:
+a poll that starts nothing because a [limit](#limit-and-drain), the running
+cycles, the pull requests awaiting a merge, the memory or the disk
 leaves no room says it too. That a later [hold comment](#a-hold-comment) ended
 the approval may be said only at a poll with room. A paused or drained factory
 says nothing until it is resumed or its limit is cleared. A person can also
@@ -2851,10 +2856,9 @@ changes. The outcome is read as any cycle's: a refresh that pushed goes back to
 `tehas:awaiting-merge` with the same pull request, one that parks parks the
 issue, and no refresh of it starts again on its own.
 
-**A refresh that conflicts.** pi-rukas up to v0.14.58 cannot finish a refresh
-that has a conflict to resolve. Its develop step verifies a tree it builds by
-putting the worktree's commits back onto the branch's tip, and for a continued
-pull request those are the pull request's own commits and the merge: they
+**A refresh that conflicts.** pi-rukas up to v1.0.0 cannot finish a refresh that
+has a conflict to resolve. Its develop step verifies a tree it builds by putting
+the worktree's commits back onto the branch's tip, and for a continued pull request those are the pull request's own commits and the merge: they
 conflict there as the merge did, however the conflict was resolved, and the
 cycle stops on `consolidated-verify-conflict`. On tehas-tehas from
 2026-10-24 to 2026-11-07, 13 of 16 refreshes stopped on that cap and none of

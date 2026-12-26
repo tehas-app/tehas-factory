@@ -62,8 +62,10 @@ waiting:
 refresh   held: the pi-rukas in the sandbox image tehas/pi-rukas:uid1000 does not take --continue-pr
 ```
 
-For each ready issue the last poll held on its own while it had room, such as
-one whose last cycle parked on the body it still has:
+For each ready issue the last poll held on its own, such as one whose last cycle
+parked on the body it still has. A poll with no room for a cycle has such a line
+too, for a reply or an approval comment that does not count for its
+[user id](/tools-update#accounts-by-user-id), but not for a park:
 
 ```
 held      #21: its last cycle parked on `intent-park` and the body has not changed since; edit the body, or reply to the park comment with the word of one of its retries

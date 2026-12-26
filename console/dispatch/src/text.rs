@@ -542,18 +542,25 @@ mod tests {
         }
     }
 
+    /// A page with every line break and run of spaces as one space, so that
+    /// a phrase is found wherever its lines are wrapped.
+    fn flat(page: &str) -> String {
+        page.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
     /// The manual's way to the sum of an approval comment is the poll's:
     /// the sum it shows for its example is the one the poll works out.
     #[test]
     fn the_manuals_worked_sum_is_the_one_the_poll_reads() {
         let page = include_str!("../../../host/docs/operating.md");
         let sum = plan_sum_of("Ship the gate", "The gate runs on every pull.");
+        let said = flat(page);
         assert!(
-            page.contains("the title `Ship the gate` and the text `The gate runs on every pull.`"),
+            said.contains("the title `Ship the gate` and the text `The gate runs on every pull.`"),
             "the manual shows its example"
         );
         assert!(
-            page.contains(&format!("the sum is `{sum}`")),
+            said.contains(&format!("the sum is `{sum}`")),
             "the manual shows the sum {sum}"
         );
         // The recipe the cases below were run with.
@@ -584,7 +591,7 @@ mod tests {
     /// code or HTML comments are passed over.
     #[test]
     fn the_manual_says_the_comment_is_the_one_line_and_nothing_else() {
-        let page = include_str!("../../../host/docs/operating.md");
+        let page = flat(include_str!("../../../host/docs/operating.md"));
         let either = format!(
             "`{}` or `{}`",
             label_of("Act::Approve"),
@@ -594,6 +601,9 @@ mod tests {
             "The comment's whole text is the one line `Start #<number> on <sum>`",
             &format!("must carry {either}"),
             "replies once on the issue with the line to copy",
+            // The one reply after which no new comment is needed.
+            "could not tell that the account is the one on its list",
+            "the same comment starts the issue",
         ] {
             assert!(page.contains(said), "the manual says {said}");
         }
@@ -602,9 +612,8 @@ mod tests {
         }
         // An indented line is code on GitHub and approves nothing: the
         // manual and both table rows say so.
-        let flat = page.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(flat.contains("The line must not be indented"));
-        assert!(flat.contains("four or more spaces"));
+        assert!(page.contains("The line must not be indented"));
+        assert!(page.contains("four or more spaces"));
         let features = include_str!("../../../host/docs/features.md");
         let tools = include_str!("../../../host/docs/tools.md");
         for (name, doc) in [("features", features), ("tools", tools)] {
