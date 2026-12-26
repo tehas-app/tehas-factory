@@ -130,8 +130,14 @@ fn listing(noun: &str, project: &str, only: &[&str], fields: &str) -> Vec<String
     args.into_iter().map(str::to_string).collect()
 }
 
-/// What takes the published finals alone from the list of releases.
-const FINALS: [&str; 2] = ["--exclude-drafts", "--exclude-pre-releases"];
+/// The published finals of the project whose releases `list` lists by the
+/// arguments and the fields it is given.
+fn finals_by(
+    list: impl Fn(&[&str], &str) -> Result<String, String>,
+) -> Result<Vec<String>, String> {
+    let out = list(&["--exclude-drafts", "--exclude-pre-releases"], "tagName")?;
+    read_finals(&out).ok_or("gh's answer is not a list of releases".to_string())
+}
 
 /// What a call of gh printed, or the first line it said of its failure: the
 /// terminal is the operator's own.
@@ -336,8 +342,7 @@ impl CodeHost for Operator {
     }
 
     fn finals(&self, project: &str) -> Result<Vec<String>, String> {
-        let out = self.list("release", project, &FINALS, "tagName")?;
-        read_finals(&out).ok_or("gh's answer is not a list of releases".to_string())
+        finals_by(|only, fields| self.list("release", project, only, fields))
     }
 }
 
@@ -579,6 +584,13 @@ pub fn branch_head(text: &str, branch: &str) -> Option<String> {
             _ => None,
         }
     })
+}
+
+/// The commit of a tag, from `git show-ref --verify --dereference
+/// refs/tags/<tag>`: a tag with an object of its own has it on a second line.
+fn tag_commit(text: &str) -> Option<String> {
+    let sha = text.lines().last()?.split_whitespace().next()?;
+    Some(sha.to_string())
 }
 
 /// The default branch and its commit, from `git ls-remote --symref <remote>
@@ -1108,9 +1120,11 @@ pub fn run(
                 say!("tag-release: no final of the minor made on {branch} is published, and its newest tag is {latest}: publish the release of one first, the release workflow takes no patch before it; nothing was tagged");
                 return 1;
             };
-            let rev = format!("{last}^{{commit}}");
-            let Some(commit) = ok_out(git().args(["rev-parse", "--verify", "--quiet", &rev]))
-            else {
+            // show-ref takes the full name alone: the tag has to be there by that
+            // very name. The commit is on the last line.
+            let named = format!("refs/tags/{last}");
+            let at = ok_out(git().args(["show-ref", "--verify", "--dereference", &named]));
+            let Some(commit) = at.as_deref().and_then(tag_commit) else {
                 say!("tag-release: {last} is published and there is no tag of it: the release workflow takes no patch that does not hold it; nothing was tagged");
                 return 1;
             };

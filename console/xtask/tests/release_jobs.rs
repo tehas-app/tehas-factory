@@ -63,11 +63,13 @@ const BUILD: &str = r#"    # A clean GitHub-hosted runner, gone after the job: n
     timeout-minutes: 45
     outputs:
       # One sum each, and nothing else for the release job: no name, no list
-      # and no tag. The names of the programs are for the job `try` alone.
+      # and no tag. The names of the programs and of the scripts are for the
+      # job `try` alone.
       tehas: ${{ steps.sums.outputs.tehas }}
       tehas_factory: ${{ steps.sums.outputs.tehas_factory }}
       notes: ${{ steps.sums.outputs.notes }}
       programs: ${{ steps.programs.outputs.programs }}
+      scripts: ${{ steps.programs.outputs.scripts }}
     env:
       TAG: ${{ github.ref_name }}
     steps:
@@ -291,6 +293,7 @@ const TRY: &str = r#"    # The packages, unpacked and started before a person is
       SUM_TEHAS_FACTORY: ${{ needs.build.outputs.tehas_factory }}
       SUM_NOTES: ${{ needs.build.outputs.notes }}
       PROGRAMS: ${{ needs.build.outputs.programs }}
+      SCRIPTS: ${{ needs.build.outputs.scripts }}
     steps:
       # These two are the release job's own steps, word for word.
       - name: the packages and the notes, from the job that made them
@@ -620,7 +623,7 @@ fn a_step_of_the_release_job_is_the_one_that_was_read() {
     let read = [
         (
             "the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository",
-            "842463121ab900d87da4f6b231363da6833db6e7f1f7c738e8982939736bd1be",
+            "5f36d24f567bb4d66713bab9dc447d44beee0dc9b81e2abbcde2f5ea9f92fe31",
         ),
         (
             "the commit is the one the run is of, and its tag a release's",
@@ -644,7 +647,7 @@ fn a_step_of_the_release_job_is_the_one_that_was_read() {
         ),
         (
             "publish the release",
-            "4ae6b9660016230312da22fcbbc143859ef40c00e8ff58ffdb97b10c132c08d6",
+            "9c6d7a5450631cdcb768dc0ef5a8fb45456ed2c0db1fa1bb89e105fa5d181bf7",
         ),
     ];
     let now: Vec<(String, String)> = steps(&job("release"))
@@ -1284,6 +1287,20 @@ impl Machine {
         let said = String::from_utf8_lossy(&out.stdout).to_string()
             + &String::from_utf8_lossy(&out.stderr);
         (out.status.code().unwrap_or(-1), said)
+    }
+
+    /// git in the checkout.
+    fn git(&self, args: &[&str]) -> String {
+        let out = Command::new(GIT_BIN)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(self.dir.join("tree"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+        said.trim().to_string()
     }
 
     fn take(&self) -> (i32, String) {
@@ -2006,6 +2023,65 @@ fn no_command_of_the_tree_comes_before_the_steps_with_the_token() {
     run(&m, &step("build", RELEASES));
     assert!(fs::read_to_string(&seen).unwrap().starts_with("a token\n"));
     assert_eq!(asked, 3);
+}
+
+/// What is no plain `NAME=value` line of a versions.env: the release sources the
+/// file, so a line with a command would run it, and one that sets a variable that
+/// bash, git or the runner reads would reach the programs of the step.
+fn no_plain_line(text: &str) -> Vec<&str> {
+    let value = |c: char| c.is_ascii_alphanumeric() || "._:/@-".contains(c);
+    let ends = [
+        "VERSION",
+        "SHA256",
+        "DIGEST",
+        "REPO",
+        "FOLLOW",
+        "MODEL",
+        "REVISION",
+        "COMMIT",
+        "ONNX",
+        "TOKENIZER",
+    ];
+    let plain = |line: &str| {
+        line.is_empty()
+            || line.starts_with('#')
+            || line.split_once('=').is_some_and(|(name, to)| {
+                let name_is = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+                let end = name
+                    .rsplit_once('_')
+                    .is_some_and(|(_, e)| ends.contains(&e));
+                end && name.chars().all(name_is) && !to.is_empty() && to.chars().all(value)
+            })
+    };
+    text.split('\n').filter(|l| !plain(l)).collect()
+}
+
+/// The versions the release sources are versions and nothing else.
+#[test]
+fn versions_env_holds_values_and_no_command() {
+    let text = fs::read_to_string(root().join("host/versions.env")).unwrap();
+    assert_eq!(no_plain_line(&text), [""; 0]);
+    for line in [
+        "echo A_VERSION=1 >>\"$GITHUB_ENV\"",
+        "A_VERSION=1 env",
+        "A_VERSION=1;env",
+        "A_VERSION=$(env)",
+        "A_VERSION=`env`",
+        "A_VERSION=1&",
+        "A_VERSION=\"1",
+        "A_VERSION=$HOME",
+        "A_VERSION=",
+        "A_VERSION=1\r",
+        "A_VERSION[1]=1",
+        " A_VERSION=1",
+        "export A_VERSION=1",
+        "PATH=/elsewhere",
+        "BASH_ENV=/elsewhere",
+        "env",
+    ] {
+        let with = format!("{text}{line}\n");
+        assert_eq!(no_plain_line(&with), [line], "{line}");
+    }
 }
 
 /// Of pi-rukas the finals count that are published at the time: no draft and no
@@ -2753,23 +2829,18 @@ impl Lines {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let out = Command::new(GIT_BIN)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(args)
-            .current_dir(self.m.dir.join("tree"))
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .output()
-            .unwrap();
-        let said = String::from_utf8(out.stdout).unwrap();
-        assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
-        said.trim().to_string()
+        self.m.git(args)
     }
 
     /// The look at the tag's place, with the checkout at the commit named.
     fn look(&self, tag: &str, at: &str, role: &str) -> (i32, String) {
+        self.look_in("release", tag, at, role)
+    }
+
+    fn look_in(&self, job: &str, tag: &str, at: &str, role: &str) -> (i32, String) {
         self.git(&["checkout", "--quiet", "--detach", &self.at[at]]);
         let env = [("TAG", tag), ("ACTOR", "alice"), ("ROLE", role)];
-        let ends = self.m.run(&script(&step("release", GUARD)), &env);
+        let ends = self.m.run(&script(&step(job, GUARD)), &env);
         self.m.asked();
         ends
     }
@@ -3104,6 +3175,48 @@ exec {GIT_BIN} \"$@\"\n"
     assert_eq!(code, 0, "{said}");
 }
 
+/// The minor's branch, and the tag of the last published final, are there by
+/// their full names, or both looks refuse the tag.
+#[test]
+fn the_branch_and_the_last_final_are_there_by_their_full_names() {
+    let tags = [("v2.3.0", "final"), ("v2.4.0", "next")];
+    let none = "is not on main, nor an alpha, a beta or a patch of an older minor on";
+    let held = "does not hold the last published final of v2.3 (v2.3.4)";
+    let one = &["v2.3.0"][..];
+    for job in ["build", "release"] {
+        for (tag, published, name, at, words) in [
+            ("v2.3.1", one, "refs/remotes/origin/v2.3", "second", none),
+            (
+                "v2.9.0-alpha.1",
+                one,
+                "refs/remotes/origin/v2.9",
+                "second",
+                none,
+            ),
+            (
+                "v2.3.5",
+                &["v2.3.4", "v2.3.0"][..],
+                "refs/tags/v2.3.4",
+                "final",
+                held,
+            ),
+        ] {
+            let l = Lines::new("next", &tags, &[listed(published)]);
+            if l.git(&["for-each-ref", name]).is_empty() {
+                l.git(&["update-ref", name, &l.at["final"]]);
+            }
+            l.git(&["tag", name, &l.at[at]]);
+            let (code, said) = l.look_in(job, tag, "patch", "admin");
+            assert_eq!(code, 0, "{job} {tag}: {said}");
+            l.git(&["update-ref", "-d", name]);
+            l.git(&["rev-parse", "--verify", name]);
+            let (code, said) = l.look_in(job, tag, "patch", "admin");
+            assert_eq!(code, 1, "{job} {tag}: {said}");
+            assert!(said.contains(words), "{job} {tag}: {said}");
+        }
+    }
+}
+
 /// Every road of the table, over a history and tags of its own.
 #[test]
 fn the_look_takes_the_roads_of_two_minors() {
@@ -3221,7 +3334,7 @@ fn the_six_files_are_published_by_name_and_the_notes_as_they_are() {
     let asked = m.asked();
     // The releases and the tag are looked at right before the request that makes
     // the draft, and again after the last upload, right before the one that
-    // publishes.
+    // publishes: the list last, for a final that comes after it is not seen.
     let kinds = [
         ("/releases?per_page=", "list"),
         ("/commits/refs/tags/", "look"),
@@ -3237,7 +3350,7 @@ fn the_six_files_are_published_by_name_and_the_notes_as_they_are() {
     let mut want = vec!["list", "look", "draft"];
     want.extend(["upload"; 6]);
     // The second list has the draft on its first page, so there is another.
-    want.extend(["list", "list", "look", "publish"]);
+    want.extend(["look", "list", "list", "publish"]);
     assert_eq!(order, want);
     let from = asked.find(" -d {").expect("the release's body") + 4;
     let mut body = serde_json::Deserializer::from_str(&asked[from..]).into_iter();
@@ -3377,7 +3490,9 @@ fn the_job_that_starts_the_packages_has_no_right_and_hands_nothing_on() {
     let waits = "    needs: [build, try]\n    if: needs.build.result == 'success' && needs.try.result == 'success'\n";
     assert!(release.contains(waits), "{release}");
     assert_eq!(release.matches("needs.try").count(), 1);
-    assert_eq!(release.matches("outputs.programs").count(), 0);
+    for list in ["outputs.programs", "outputs.scripts"] {
+        assert!(!release.contains(list), "{list}");
+    }
 }
 
 /// The programs a release builds, by the list that builds them, and the two
@@ -3432,7 +3547,19 @@ fn stand_in(name: &str, instead: Option<&str>) -> String {
 /// which is given the folder of each. The build's own step names the programs,
 /// and `more` is what it names besides.
 fn tried(more: &str, change: impl Fn(&Path)) -> (i32, String) {
+    tried_by(&script(&step("try", TRIED)), more, change)
+}
+
+fn tried_by(runs: &str, more: &str, change: impl Fn(&Path)) -> (i32, String) {
     let m = Machine::new();
+    // The tree has two scripts that can be started and one file that cannot.
+    fs::create_dir_all(m.dir.join("tree/bin")).unwrap();
+    fs::copy(root().join("bin/tehas"), m.dir.join("tree/bin/tehas")).unwrap();
+    fs::write(m.dir.join("tree/host/text"), "#!/bin/sh\n").unwrap();
+    write_exe(m.dir.join("tree/host/a.sh"), "#!/bin/sh\n").unwrap();
+    m.git(&["init", "--quiet"]);
+    m.git(&["add", "bin/tehas", "host/a.sh", "host/text"]);
+    m.git(&["commit", "--quiet", "-m", "x"]);
     for name in built() {
         let tool = ["vipune", "oo"].contains(&name.as_str());
         let folder = m.dir.join(if tool { "rt/tools" } else { "rt/programs" });
@@ -3446,8 +3573,10 @@ fn tried(more: &str, change: impl Fn(&Path)) -> (i32, String) {
     );
     assert_eq!(code, 0, "{said}");
     let named = fs::read_to_string(&output).unwrap();
-    assert_eq!(named, format!("programs={}\n", built().join(" ")));
-    let named = named.trim_end().trim_start_matches("programs=").to_string() + more;
+    let programs = built().join(" ");
+    let scripts = "bin/tehas host/a.sh";
+    assert_eq!(named, format!("programs={programs}\nscripts={scripts}\n"));
+    let named = programs + more;
     fs::create_dir(m.dir.join("rt/dist")).unwrap();
     for (word, file) in [("tehas", OLD), ("tehas-factory", NEW)] {
         let top = m.dir.join("packed").join(format!("{word}-{TAG}"));
@@ -3455,6 +3584,7 @@ fn tried(more: &str, change: impl Fn(&Path)) -> (i32, String) {
             fs::create_dir_all(top.join(d)).unwrap();
         }
         fs::copy(root().join("bin/tehas"), top.join("bin/tehas")).unwrap();
+        write_exe(top.join("host/a.sh"), "#!/bin/sh\n").unwrap();
         fs::write(top.join("VERSION"), format!("{TAG}\n")).unwrap();
         fs::write(top.join("COMMIT"), format!("{RUN}\n")).unwrap();
         fs::write(top.join("host/versions.env"), "OO_VERSION=0.10.1\n").unwrap();
@@ -3477,9 +3607,10 @@ fn tried(more: &str, change: impl Fn(&Path)) -> (i32, String) {
         assert!(tar.unwrap().success());
     }
     m.run(
-        &script(&step("try", TRIED)),
+        runs,
         &[
             ("PROGRAMS", &named),
+            ("SCRIPTS", scripts),
             ("GITHUB_SHA", RUN),
             ("TEHAS_CONSOLE", "/elsewhere/console"),
         ],
@@ -3564,6 +3695,17 @@ fn a_release_is_signed_only_after_every_program_of_its_packages_started() {
         "",
         &|t| fs::write(t.join("libexec/more"), "\x7fELF").unwrap(),
     );
+    // Nor a script that the tagged commit does not hold as one, whatever its name.
+    for path in ["host/more", "host/text", "bin/store", "libexec/tehas"] {
+        let words = format!("it holds {path}, which the build did not name");
+        red(&words, "", &|t| {
+            write_exe(t.join(path), "#!/bin/sh\n").unwrap();
+        });
+    }
+    let (code, said) = tried("", |t| {
+        fs::write(t.join("host/more"), "#!/bin/sh\n").unwrap()
+    });
+    assert_eq!(code, 0, "{said}");
     red(
         "no question is known for the program more",
         " more",
@@ -3574,6 +3716,51 @@ fn a_release_is_signed_only_after_every_program_of_its_packages_started() {
     let (code, said) = m.run(&script(&step("try", TRIED)), &[("PROGRAMS", "")]);
     assert_eq!(code, 1, "{said}");
     assert!(said.contains("the build named no program"), "{said}");
+}
+
+/// Where the tagged commit has a script the package has one too: a compiled file
+/// there, whether it can be started or not, is a program the build did not name.
+#[test]
+fn a_compiled_file_in_the_place_of_a_script_stops_the_release() {
+    let mut taken = Vec::new();
+    for path in ["bin/tehas", "host/a.sh"] {
+        for starts in [true, false] {
+            let (code, said) = tried("", |t| {
+                fs::remove_file(t.join(path)).unwrap();
+                if starts {
+                    write_exe(t.join(path), "\x7fELF").unwrap();
+                } else {
+                    fs::write(t.join(path), "\x7fELF").unwrap();
+                }
+            });
+            let words = format!("it holds {path}, which the build did not name; nothing");
+            if code != 1 || !said.contains(&words) {
+                taken.push(format!("{path}, starts: {starts}, exit {code}"));
+            }
+        }
+    }
+    assert_eq!(taken, [""; 0]);
+}
+
+/// A program that hangs is ended, also one that does not listen to the first
+/// signal, and long before the job is. It would answer rightly in the end.
+#[test]
+fn a_program_that_hangs_stops_the_release() {
+    let runs = script(&step("try", TRIED));
+    let limit = " timeout -k 5 60 ";
+    assert_eq!(runs.matches(limit).count(), 1, "{runs}");
+    let runs = runs.replace(limit, " timeout -k 1 1 ");
+    for (deaf, code) in [("", 124), ("trap '' TERM\n", 137)] {
+        let waits = format!("#!/bin/sh\n{deaf}for n in 1 2 3 4 5 6; do sleep 1; done\n");
+        let answers = stand_in("store", None).replace("#!/bin/sh\n", &waits);
+        let (ends, said) = tried_by(&runs, "", |t| {
+            write_exe(t.join("libexec/store"), &answers).unwrap();
+        });
+        assert_eq!(ends, 1, "{said}");
+        let words = format!("store ended with {code} and said: ; right is 64");
+        assert!(said.contains(&words), "{said}");
+        assert!(said.contains("; nothing was published"), "{said}");
+    }
 }
 
 /// A program of this machine that asks for a library no machine has.

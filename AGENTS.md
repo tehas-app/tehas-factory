@@ -224,6 +224,9 @@ fragments in it, and the release moves them into `CHANGELOG.md`.
 
 ## Releases
 
+A patch stands on its minor's branch `vX.Y`, and not on `main`, once `main`
+holds a tag of a later minor, an alpha too.
+
 Before you approve a patch from `vX.Y`: the branch and the `v*` tags are
 protected, and you read `git log <last final>..<commit>`; every commit in it
 came by a pull request you know. The green gate run was started from the branch,

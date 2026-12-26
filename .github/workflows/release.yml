@@ -111,11 +111,13 @@ jobs:
     timeout-minutes: 45
     outputs:
       # One sum each, and nothing else for the release job: no name, no list
-      # and no tag. The names of the programs are for the job `try` alone.
+      # and no tag. The names of the programs and of the scripts are for the
+      # job `try` alone.
       tehas: ${{ steps.sums.outputs.tehas }}
       tehas_factory: ${{ steps.sums.outputs.tehas_factory }}
       notes: ${{ steps.sums.outputs.notes }}
       programs: ${{ steps.programs.outputs.programs }}
+      scripts: ${{ steps.programs.outputs.scripts }}
     env:
       TAG: ${{ github.ref_name }}
     steps:
@@ -140,6 +142,8 @@ jobs:
           # is named vX.Y after the minor; 2.2 alone is made on a branch of
           # another name, v22_riphub. A branch that is not there refuses the
           # tag (prerelease_branch in the tagging command names the same one).
+          # show-ref takes the full name alone: the branch, or the tag, has to be
+          # there by that very name.
           # On main and on a branch alike, the commit of a tag holds no tag
           # of a higher minor than the tag's own.
           line=${TAG%%-*}
@@ -187,12 +191,14 @@ jobs:
             exit 1
           }
           if ! plain merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            plain show-ref --verify --quiet "refs/remotes/origin/$line" || refuse
             plain merge-base --is-ancestor HEAD "refs/remotes/origin/$line" || refuse
             if [ "$stage" != alpha ] && [ "$stage" != beta ]; then
               [ "$patch" != 0 ] && [ -n "$(later refs/remotes/origin/main)" ] || refuse
               all=$(finals) || { echo "cannot read the published releases; nothing was published" >&2; exit 1; }
               last=$(grep -E "^v$major\.$minor\.[0-9]+$" <<<"$all" | grep -vxF -- "$TAG" | sort -V | tail -n 1) || last=
-              [ -n "$last" ] && plain merge-base --is-ancestor "refs/tags/$last^{commit}" HEAD || {
+              [ -n "$last" ] && plain show-ref --verify --quiet "refs/tags/$last" &&
+                plain merge-base --is-ancestor "refs/tags/$last^{commit}" HEAD || {
                 echo "$TAG does not hold the last published final of v$major.$minor (${last:-there is none}): $(git rev-parse HEAD)" >&2
                 [ -z "$last" ] || echo "merge the tag $last into $line, not main, and tag the next version" >&2
                 plain tag --list "v$major.$minor.*" | grep -E "^v$major\.$minor\.[0-9]+$" | grep -vxF -- "$TAG" |
@@ -371,7 +377,10 @@ jobs:
           # What stands in the two folders the pack takes its programs from,
           # so a program the pack leaves out is missed in the package.
           names=$(cd "$RUNNER_TEMP" && find programs tools -type f -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')
-          echo "programs=${names% }" >>"$GITHUB_OUTPUT"
+          # And every file of the tagged commit that can be started, by its
+          # path: any other in a package is one that nobody named.
+          scripts=$(git ls-tree -r HEAD | sed -n 's/^100755 [^\t]*\t//p' | tr '\n' ' ')
+          { echo "programs=${names% }"; echo "scripts=${scripts% }"; } >>"$GITHUB_OUTPUT"
       - name: pack
         run: |
           # A release pins the pi-rukas commit its tag names: the one the
@@ -504,6 +513,8 @@ jobs:
           # is named vX.Y after the minor; 2.2 alone is made on a branch of
           # another name, v22_riphub. A branch that is not there refuses the
           # tag (prerelease_branch in the tagging command names the same one).
+          # show-ref takes the full name alone: the branch, or the tag, has to be
+          # there by that very name.
           # On main and on a branch alike, the commit of a tag holds no tag
           # of a higher minor than the tag's own.
           line=${TAG%%-*}
@@ -551,12 +562,14 @@ jobs:
             exit 1
           }
           if ! plain merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            plain show-ref --verify --quiet "refs/remotes/origin/$line" || refuse
             plain merge-base --is-ancestor HEAD "refs/remotes/origin/$line" || refuse
             if [ "$stage" != alpha ] && [ "$stage" != beta ]; then
               [ "$patch" != 0 ] && [ -n "$(later refs/remotes/origin/main)" ] || refuse
               all=$(finals) || { echo "cannot read the published releases; nothing was published" >&2; exit 1; }
               last=$(grep -E "^v$major\.$minor\.[0-9]+$" <<<"$all" | grep -vxF -- "$TAG" | sort -V | tail -n 1) || last=
-              [ -n "$last" ] && plain merge-base --is-ancestor "refs/tags/$last^{commit}" HEAD || {
+              [ -n "$last" ] && plain show-ref --verify --quiet "refs/tags/$last" &&
+                plain merge-base --is-ancestor "refs/tags/$last^{commit}" HEAD || {
                 echo "$TAG does not hold the last published final of v$major.$minor (${last:-there is none}): $(git rev-parse HEAD)" >&2
                 [ -z "$last" ] || echo "merge the tag $last into $line, not main, and tag the next version" >&2
                 plain tag --list "v$major.$minor.*" | grep -E "^v$major\.$minor\.[0-9]+$" | grep -vxF -- "$TAG" |
@@ -751,8 +764,10 @@ jobs:
               echo "uploaded $f"
             done
           done
-          highest "the draft of $TAG stays unpublished: delete it on the page of releases, then run this job again"
           same "the draft of $TAG stays unpublished: delete it on the page of releases, then run this job again when the tag names that commit, or tag the next version"
+          # The last question before the release is published: a final that comes
+          # after it is not seen, so nothing that can wait stands between.
+          highest "the draft of $TAG stays unpublished: delete it on the page of releases, then run this job again"
           github -f "${json[@]}" -X PATCH "$api/releases/$id" -d "{\"draft\": false, \"make_latest\": \"$latest\"}" |
             jq -r .html_url
   component:
@@ -956,6 +971,7 @@ jobs:
       SUM_TEHAS_FACTORY: ${{ needs.build.outputs.tehas_factory }}
       SUM_NOTES: ${{ needs.build.outputs.notes }}
       PROGRAMS: ${{ needs.build.outputs.programs }}
+      SCRIPTS: ${{ needs.build.outputs.scripts }}
     steps:
       # These two are the release job's own steps, word for word.
       - name: the packages and the notes, from the job that made them
@@ -1013,10 +1029,13 @@ jobs:
             mkdir "$at" "$at/unpacked" "$home"
             tar -xzf "$DIST/$package" -C "$at/unpacked" --no-same-owner
             ln -s "$root" "$home/current"
-            # No program is in the package that the build did not name.
+            # No program is in the package that the build did not name, and
+            # nothing else that can be started but the tree's own scripts.
             while IFS= read -r file; do
-              [ "$(od -An -tx1 -N4 "$file")" != " 7f 45 4c 46" ] || [[ " $PROGRAMS " == *" ${file##*/} "* ]] ||
-                no "it holds ${file#"$root/"}, which the build did not name"
+              path=${file#"$root/"}
+              [[ $path == libexec/* && " $PROGRAMS " == *" ${path##*/} "* ]] ||
+                [[ "$(od -An -tx1 -N4 "$file")" != " 7f 45 4c 46" && (! -x $file || " $SCRIPTS " == *" $path "*) ]] ||
+                no "it holds $path, which the build did not name"
             done < <(find "$root" -type f)
             for name in "${programs[@]}"; do
               # The question of each program, how it ends and what it says: the
@@ -1043,7 +1062,7 @@ jobs:
               [ "${#found[@]}" = 1 ] || no "it holds ${#found[@]} programs $name, not one"
               got=0
               said=$(env -i PATH=/usr/bin:/bin HOME="$home" TEHAS_HOME="$home" \
-                timeout 60 "${file:-${found[0]}}" ${ask:+"$ask"} 2>&1 </dev/null) || got=$?
+                timeout -k 5 60 "${file:-${found[0]}}" ${ask:+"$ask"} 2>&1 </dev/null) || got=$?
               if [ "$got" != "$code" ] || [[ $said != *"$part"* ]] || { [ -n "$whole" ] && [ "$said" != "$whole" ]; }; then
                 no "$name ended with $got and said: $said; right is $code and: $whole$part"
               fi

@@ -1096,6 +1096,14 @@ fn a_patch_holds_the_last_published_final_and_no_stopped_tag_holds_it_up() {
             patch(published, words, &[]);
         }
     }
+    // The tag has to be there by its full name.
+    let other = "refs/tags/v0.1.3";
+    r.git(&["-C", "work", "tag", other, "v0.1.0"]);
+    let gone = "v0.1.3 is published and there is no tag of it";
+    patch(Ok(vec!["v0.1.0", "v0.1.3"]), gone, dry);
+    r.git(&["-C", "work", "tag", "--delete", other]);
+    r.git(&["-C", "work", "branch", "v0.1.3", "v0.1.0"]);
+    patch(Ok(vec!["v0.1.0", "v0.1.3"]), gone, dry);
     assert_eq!(r.tags(), "v0.1.0 v0.2.0-rc.1");
     // v0.1.1 is tagged and its release is stopped: the cure is v0.1.2, whether
     // the branch holds that tag or not, and v0.1.0 is the one it has to hold.
@@ -1183,12 +1191,14 @@ for t in $draft $pre v1.0.{77..1}; do echo $t; done | head -n \"$max\" |
   sed 's/.*/{\"tagName\":\"&\"}/' | paste -sd, | sed 's/.*/[&]/'
 ",
     );
-    let args = listing("release", PROJECT, &FINALS, "tagName");
-    let out = Command::new(r.at("bin/gh")).args(args).output().unwrap();
-    assert!(out.status.success());
+    let finals = finals_by(|only, fields| {
+        let args = listing("release", PROJECT, only, fields);
+        let out = Command::new(r.at("bin/gh")).args(args).output().unwrap();
+        assert!(out.status.success());
+        Ok(String::from_utf8(out.stdout).unwrap())
+    });
     let all: Vec<String> = (1..=77).rev().map(|n| format!("v1.0.{n}")).collect();
-    let said = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(read_finals(&said), Some(all));
+    assert_eq!(finals, Ok(all));
 }
 
 /// Every road of the table, with the names the minors have.
@@ -1875,9 +1885,9 @@ impl Remote {
     }
 
     fn exe(&self, rel: &str, text: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        self.write(rel, text);
-        fs::set_permissions(self.at(rel), fs::Permissions::from_mode(0o755)).unwrap();
+        let p = self.at(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        tehas_core::testing::write_exe(p, text).unwrap();
     }
 
     /// A commit of everything under `up/`, pushed to the remote's main.

@@ -184,7 +184,7 @@ alphas and betas may be tagged from its own branch before that, with
 `--branch`, once the newest final has been merged into it; its release
 candidates and its final are tagged from `main`, so the pull request lands
 before the first candidate. From the first tag of the new minor that `main`
-holds on, patches to the old line are tagged on its own branch.
+holds on, an alpha too, patches to the old line are tagged on its own branch.
 
 `--version vX.Y.Z` names the release instead of raising a part, so a
 release can skip a version: from v1.2.0, `--version v1.4.0` tags v1.4.0,
@@ -386,10 +386,12 @@ with nothing of the build's machine beside it. `tehas --version` says the
 release and the commit, `oo` its own pinned version, and `tehas-forge` says
 "release not known", for only the sandbox image tells it its release. The other
 programs name no version and are asked how they are used. A program that is
-missing, does not start or says something else stops the run before anyone is
-asked to approve it. The job has no secret, no environment and a token with no
-rights, and hands nothing on. It sets nothing up: `tehas setup` with a new
-release stays a trial by hand.
+missing, does not start, says something else or gives no answer in a minute stops
+the run before anyone is asked to approve it, and so does a file that can be
+started and is neither one of the build's programs nor a script of the tagged
+commit. The scripts, and what the kit holds, are not started. The job has no
+secret, no environment and a token with no rights, and hands nothing on. It sets
+nothing up: `tehas setup` with a new release stays a trial by hand.
 
 The release job builds nothing and runs no program of the tree or of the
 build. It checks the tag and who pushed it once more, stops when a release of

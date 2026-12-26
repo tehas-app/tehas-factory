@@ -3191,11 +3191,12 @@ Three things run there:
 it. It looks for a green `release-gate` run whose title names that exact
 commit; a run on another commit does not count. The run must have been
 started from the branch being tagged, `main` for a release candidate or a
-final, its minor's branch for a patch of an older minor, and the
-`release-gate.yml` it ran must be the same file as the commit's: a run with
-another copy of the workflow does not count. When the branch gets another copy
-between the look and the start, `tag-release` says so and ends: run it again,
-and it tags the branch as it is by then. With
+final, its minor's branch for a patch of an older minor once `main` holds a tag
+of a later minor, an alpha too, and the `release-gate.yml` it ran must be the
+same file as the commit's: a run with another copy of the workflow does not
+count. When the branch gets another copy between the look and the start,
+`tag-release` says so and ends: run it again, and it tags the branch as it is
+by then. With
 one, it runs no gate of its own. With none, or only red ones, it starts one
 (`gh workflow run release-gate.yml --ref main -f commit=<sha>`) and waits for
 it; a run already going is waited for. It looks every `TEHAS_GATE_POLL`
