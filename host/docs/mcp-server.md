@@ -282,8 +282,10 @@ through the factory's ports: three reads a poll, the issues, the plans and
 the pull requests, oldest change first, at most two hundred items each, so
 the rest of a long history waits for the next poll. `.cursor.json` in the same
 directory holds each read's own cursor, the time up to which all three have
-surely read, which the ticket tools answer as `readUpTo`, and the time of the
-last whole run. With the server off it reads nothing.
+read, which the ticket tools answer as `readUpTo`, and the time of the last
+whole run. A pull request from a fork whose linked issues GitHub did not give at
+first may be missing though it changed before `readUpTo`: it comes with a later
+read, or is left out. With the server off it reads nothing.
 
 A read that fails keeps what it wrote and holds up itself alone: the other two
 go on. `readUpTo` then stays where the failing read was, and is left out while

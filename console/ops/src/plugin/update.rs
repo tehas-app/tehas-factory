@@ -23,7 +23,7 @@
 //! none is accepted yet.
 
 use super::exec::{Cmd, Exec};
-use super::prepare::{self, prepare_view, Shown};
+use super::prepare::{self, prepare_view, Prepared, Reading, Shown, SoFar, Time, Unread};
 use super::{runs, take, versions};
 use std::fs;
 use std::path::Path;
@@ -37,6 +37,7 @@ use tehas_core::plugin::vetted::{
 };
 use tehas_core::plugin::{self, is_name, needs, Cap, Pin, Pinned};
 use tehas_core::settings::rules::switch;
+use tehas_core::text::coded;
 
 /// What the step said, and whether a plugin was refused.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -66,24 +67,18 @@ impl Said {
     }
 }
 
-/// A plugin as `needs::resolve` reads it: the needs of its manifest at the
-/// pin, when the pin is fetched, and what its grants give.
+/// A plugin as `needs::resolve` reads it: its needs, and what its grants
+/// give.
 fn weighed(
-    x: &mut dyn Exec,
-    home: &Path,
     get: &dyn Fn(&str) -> String,
     pin: &Pin,
     state: needs::State,
+    needs: Vec<needs::Need>,
 ) -> needs::Plugin {
     let grants = plugin::grants(&get(&plugin::grants_setting(&pin.name)))
         .ok()
         .filter(|g| g.commit == pin.commit);
     let caps = grants.map(|g| g.caps).unwrap_or_default();
-    let needs = prepare::read(x, home, &pin.name, &pin.commit)
-        .ok()
-        .and_then(|r| r.manifest)
-        .map(|m| m.v1.needs)
-        .unwrap_or_default();
     needs::Plugin {
         name: pin.name.clone(),
         state,
@@ -111,30 +106,25 @@ fn weighed(
 /// weighing, an off plugin read as missing from the settings and its
 /// dependant was refused with "needs `x`, which is not in TEHAS_PLUGINS";
 /// the plugin is in TEHAS_PLUGINS and turned off, and `resolve` names it by
-/// that state: "needs `x`, which is off".
+/// that state: "needs `x`, which is off". One that is off runs nothing,
+/// whatever it needs, so it is not read.
 fn second_weighing<'a>(
-    x: &mut dyn Exec,
-    home: &Path,
     get: &dyn Fn(&str) -> String,
-    built_states: &[(&Pin, State, Option<Shown>, Vec<Cap>)],
+    built: &[(&Pin, Prepared, Vec<Cap>)],
     kept_off: impl Iterator<Item = &'a Pin>,
-    barred: &dyn Fn(&str) -> bool,
 ) -> Vec<needs::Plugin> {
-    let mut weighing: Vec<needs::Plugin> = built_states
+    let mut weighing: Vec<needs::Plugin> = built
         .iter()
-        .map(|(pin, s, _, _)| {
-            let state = if s.state == Word::Ready {
+        .map(|(pin, made, _)| {
+            let state = if made.state.state == Word::Ready {
                 needs::State::Ready
             } else {
                 needs::State::Refused
             };
-            if barred(&pin.name) {
-                return unread(&pin.name, state);
-            }
-            weighed(x, home, get, pin, state)
+            weighed(get, pin, state, made.needs.clone())
         })
         .collect();
-    weighing.extend(kept_off.map(|pin| weighed(x, home, get, pin, needs::State::Off)));
+    weighing.extend(kept_off.map(|pin| weighed(get, pin, needs::State::Off, Vec::new())));
     weighing
 }
 
@@ -186,12 +176,24 @@ pub fn step(
     fetch: &crate::ListFetch,
     check: &crate::ListCheck,
 ) -> Said {
+    step_in(x, home, instance, get, (fetch, check), Time::of_step())
+}
+
+/// [`step`] with another time.
+fn step_in(
+    x: &mut dyn Exec,
+    home: &Path,
+    instance: &Path,
+    get: &dyn Fn(&str) -> String,
+    (fetch, check): (&crate::ListFetch, &crate::ListCheck),
+    time: Time,
+) -> Said {
     let mut said = Said::default();
     if !tehas_core::features::on_in("plugins", get) {
         menued(home, &[], &mut said);
         return said;
     }
-    plugins(x, home, get, &mut said);
+    plugins(x, home, get, time, &mut said);
     let (uid, gid) = (crate::account::uid(), crate::account::gid());
     let (blessing, finding) = super::vouched::held(instance, &super::named(), uid);
     said.lines.extend(finding);
@@ -201,6 +203,8 @@ pub fn step(
     if let Err(why) = regate(x) {
         said.unapplied(format!("plugins: {why}"));
     }
+    // Lines for a person alone; a refusal can hold text of a plugin.
+    said.lines.iter_mut().for_each(|l| *l = coded(l));
     said
 }
 
@@ -228,6 +232,36 @@ impl Menu {
     fn read(home: &Path) -> Menu {
         let text = fs::read(Home::new(home).live(Live::Plugins)).unwrap_or_default();
         serde_json::from_slice(&text).unwrap_or_default()
+    }
+
+    /// The entry of the plugin `name` that stays as it was, with the views
+    /// that `caps` still grant, at `base`. None is left without a view.
+    fn kept(&self, name: &str, caps: &[Cap], base: &str) -> Menu {
+        let mut plugins = self.plugins.clone();
+        plugins.retain_mut(|p| {
+            if p["name"] != name {
+                return false;
+            }
+            let Some(views) = p.get_mut("views").and_then(|v| v.as_array_mut()) else {
+                return false;
+            };
+            views.retain_mut(|v| {
+                let Some(id) = v["id"].as_str().map(str::to_string) else {
+                    return false;
+                };
+                // v1's one view, which has the id `view`, stands at the base
+                // itself.
+                let of_v1 = id == "view" && v["open"] == "dock" && caps.contains(&Cap::View);
+                v["url"] = if of_v1 {
+                    base.into()
+                } else {
+                    format!("{}/{id}", base.trim_end_matches('/')).into()
+                };
+                of_v1 || (caps.contains(&Cap::Menu) && caps.contains(&Cap::ViewOf(id)))
+            });
+            !views.is_empty()
+        });
+        Menu { plugins }
     }
 }
 
@@ -405,7 +439,13 @@ fn stage(list: &Path, bundle: &Path, list_bytes: &[u8], bundle_bytes: &[u8]) -> 
         .map_err(|e| format!("{e}"))
 }
 
-fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &mut Said) {
+fn plugins(
+    x: &mut dyn Exec,
+    home: &Path,
+    get: &dyn Fn(&str) -> String,
+    time: Time,
+    said: &mut Said,
+) {
     let domain = get("TEHAS_DOMAIN");
     let one_level = switch(&get("TEHAS_EDGE_ONE_LEVEL")) == Some(true);
     let pinned = plugin::pinned_of(get, super::allowed(get)).unwrap_or_default();
@@ -418,16 +458,17 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
     // nothing of it is served. Its off line is no refusal.
     let off = plugin::off_list(&get("TEHAS_PLUGINS_OFF")).unwrap_or_default();
     let is_off = |name: &str| off.iter().any(|n| n == name);
+    let mut was_off = Vec::new();
     for name in pinned.iter().map(|p| &p.entry.name) {
-        let want = if is_off(name) {
-            Enablement::off("named in TEHAS_PLUGINS_OFF")
+        let had = prepare::read_enablement(home, name);
+        if is_off(name) {
+            let off = Enablement::off("named in TEHAS_PLUGINS_OFF");
+            enabled(home, name, &off, said);
+        } else if had.is_some_and(|e| !e.enabled) && pins.iter().any(|p| p.name == *name) {
+            // It comes on when its commit was read, and not before.
+            was_off.push(name.clone());
         } else {
-            Enablement::on()
-        };
-        if prepare::read_enablement(home, name).as_ref() != Some(&want) {
-            if let Err(e) = prepare::write_enablement(home, name, &want) {
-                said.unapplied(format!("plugin {name}: enablement.json: {e}"));
-            }
+            enabled(home, name, &Enablement::on(), said);
         }
         if is_off(name) {
             let reason = super::off_reason(prepare::read_enablement(home, name));
@@ -455,27 +496,40 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
     // plugin the host keeps off weighs as off, from the record, in both
     // weightings, so a plugin that needs it says so instead of running on
     // a disabled dependency.
+    // Each commit is read once, and one that ran out of time not again.
+    let mut reads: Vec<(String, Result<Reading, Unread>)> = Vec::new();
     let mut first: Vec<needs::Plugin> = pins
         .iter()
         .map(|&p| {
             if barred(&p.name) {
                 return unread(&p.name, needs::State::Refused);
             }
-            weighed(
-                x,
-                home,
-                get,
-                p,
-                if is_off(&p.name) {
-                    needs::State::Off
-                } else {
-                    needs::State::Ready
-                },
-            )
+            let state = if is_off(&p.name) {
+                needs::State::Off
+            } else {
+                needs::State::Ready
+            };
+            if is_off(&p.name) {
+                return weighed(get, p, state, Vec::new());
+            }
+            let of = (p.name.as_str(), p.commit.as_str());
+            let read = prepare::read_in(x, home, of, time).map(|r| Reading {
+                // They can be large, and nothing here asks for them.
+                dist_files: Vec::new(),
+                ..r
+            });
+            let manifest = read.as_ref().ok().and_then(|r| r.manifest.as_ref());
+            let needs = manifest.map(|m| m.v1.needs.clone()).unwrap_or_default();
+            // One that did not read is not there yet: the build fetches it.
+            if !matches!(read, Err(Unread::No(_))) {
+                reads.push((p.name.clone(), read));
+            }
+            weighed(get, p, state, needs)
         })
         .collect();
     first.extend(unpinned(&pinned, &is_off));
-    let mut states = Vec::new();
+    let mut states: Vec<(&Pin, Prepared, Vec<Cap>)> = Vec::new();
+    let mut unknown = Vec::new();
     for (name, _) in needs::resolve(&first) {
         let Some(&pin) = pins.iter().find(|p| p.name == name) else {
             continue;
@@ -492,7 +546,27 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
         let grants = plugin::grants(&get(&plugin::grants_setting(&pin.name))).ok();
         let was = prepare::read_state(home, &pin.name).map(|s| s.commit);
         let version = settled.iter().find(|v| v.name == pin.name);
-        let made = prepare_view(x, home, pin, grants.as_ref(), version);
+        let read = reads.iter().position(|(n, _)| *n == pin.name);
+        let made = match read.map(|n| reads.swap_remove(n).1).transpose() {
+            Err(why) => prepare::not_known(home, pin, why),
+            Ok(read) => {
+                let so_far = SoFar {
+                    time,
+                    read,
+                    unknown: &unknown,
+                };
+                prepare_view(x, home, pin, grants.as_ref(), version, so_far)
+            }
+        };
+        let caps = grants.map(|g| g.caps).unwrap_or_default();
+        if made.unknown.is_some() {
+            unknown.push(pin.name.clone());
+            states.push((pin, made, caps));
+            continue;
+        }
+        if was_off.contains(&pin.name) {
+            enabled(home, &pin.name, &Enablement::on(), said);
+        }
         let notes = made.says.iter();
         said.lines
             .extend(notes.map(|n| format!("plugin {}: {n}", pin.name)));
@@ -506,24 +580,37 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
                 .lines
                 .push(format!("plugin {}: its old view: {e}", pin.name)),
         }
-        if let Err(why) = prepare::prune(x, home, pin) {
-            said.lines.push(format!("plugin {}: {why}", pin.name));
-        }
-        let caps = grants.map(|g| g.caps).unwrap_or_default();
-        states.push((pin, made.state, made.view, caps));
+        states.push((pin, made, caps));
     }
-    let mut built = second_weighing(
-        x,
-        home,
-        get,
-        &states,
-        pins.iter().copied().filter(|p| is_off(&p.name)),
-        &barred,
-    );
+    let known = states.iter().filter(|(_, made, _)| made.unknown.is_none());
+    let read: Vec<&Pin> = known.map(|(pin, _, _)| *pin).collect();
+    let kept_off = pins.iter().copied().filter(|p| is_off(&p.name));
+    let mut built = second_weighing(get, &states, kept_off);
     built.extend(unpinned(&pinned, &is_off));
     let whys = needs::resolve(&built);
     let mut menu = Vec::new();
-    for (pin, mut s, shown, caps) in states {
+    let had = Menu::read(home);
+    for (pin, made, caps) in states {
+        let (mut s, shown) = (made.state, made.view);
+        let base = plugin::view_url(&pin.name, &domain, one_level);
+        if let Some(why) = made.unknown {
+            if was_off.contains(&pin.name) {
+                said.refused = true;
+                said.lines.push(format!(
+                    "plugin {}: not known now: {why}. Until then it stays off",
+                    pin.name
+                ));
+                continue;
+            }
+            let (line, came) = not_known(pin, &s, &why);
+            said.refused |= s.state != Word::Ready;
+            said.lines.push(line);
+            said.came.extend(came);
+            if s.state == Word::Ready && !domain.is_empty() {
+                menu.extend(had.kept(&pin.name, &caps, &base).plugins);
+            }
+            continue;
+        }
         let why = whys
             .iter()
             .find(|(n, _)| *n == pin.name)
@@ -539,7 +626,6 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
         // A view docks only for a plugin still ready once its needs are
         // weighed.
         if let (Word::Ready, Some(shown), false) = (s.state, shown, domain.is_empty()) {
-            let base = plugin::view_url(&pin.name, &domain, one_level);
             if let Some(entry) = listed(&pin.name, &shown, &caps, &base) {
                 menu.push(entry);
             }
@@ -566,6 +652,13 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
         said.lines.push(line);
     }
     menued(home, &menu, said);
+    // After every read and fetch, so that it takes no time of theirs.
+    for (n, pin) in read.iter().enumerate() {
+        let limit = time.share(read.len() - n);
+        if let Err(why) = prepare::prune(x, home, pin, limit) {
+            said.lines.push(format!("plugin {}: {why}", pin.name));
+        }
+    }
     let Ok(dirs) = fs::read_dir(prepare::root(home)) else {
         return;
     };
@@ -583,6 +676,45 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
             }
         });
     }
+}
+
+/// The enablement record of a plugin, written where it says something else.
+fn enabled(home: &Path, name: &str, want: &Enablement, said: &mut Said) {
+    if prepare::read_enablement(home, name).as_ref() == Some(want) {
+        return;
+    }
+    if let Err(e) = prepare::write_enablement(home, name, want) {
+        said.unapplied(format!("plugin {name}: enablement.json: {e}"));
+    }
+}
+
+/// What is said of a plugin that is not known for `why`, `s` being
+/// the state it keeps, and how it came out: nothing where it had no state at
+/// its pin.
+fn not_known(pin: &Pin, s: &State, why: &Unread) -> (String, Option<Came>) {
+    let name = &pin.name;
+    let refusal = s.refusal.as_deref().unwrap_or("no reason was kept");
+    let (stays, came) = match s.state {
+        // Of a start hook nothing is known: the gate holds for one.
+        Word::Unbuilt => (
+            format!("it is not built at its pin and left off, and cycle starts may be held for it: tehas plugin disable {name} lets them go on"),
+            false,
+        ),
+        Word::Ready => (format!("it stays as it was, {}", s.told()), true),
+        Word::Refused => (
+            format!("it stays as it was, refused and left off: {refusal}"),
+            true,
+        ),
+    };
+    let came = came.then(|| Came {
+        name: name.clone(),
+        commit: pin.commit.clone(),
+        refusal: (s.state == Word::Refused).then(|| refusal.to_string()),
+    });
+    (
+        format!("plugin {name}: not known now, and what it needs is not checked: {why}. Until then {stays}"),
+        came,
+    )
 }
 
 /// The menu's entry of a ready plugin: its name and label, and each view
@@ -651,12 +783,14 @@ fn menued(home: &Path, menu: &[serde_json::Value], said: &mut Said) {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::exec::fake::{fails, ok, Fake};
+    use super::super::exec::fake::{fails, ok, stopped, Fake};
+    use super::super::exec::Over;
     use super::super::prepare::tests::{commit_files, good, manifest, C, URL};
     use super::*;
     use crate::NoAsset;
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
     use tehas_core::plugin::vetted::AllowedIdentity;
     use tehas_core::testdir::TestDir;
     use tehas_core::testing::SYSTEMCTL_BIN;
@@ -2179,11 +2313,6 @@ pub(super) mod tests {
     #[test]
     fn a_dependant_of_an_off_plugin_is_refused_as_off_not_as_missing() {
         let c2 = "1".repeat(40);
-        let m = manifest(r#""product""#);
-        let gm =
-            r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "github", "label": "Github", "asks": []}"#;
-        let (home, mut x) = good("plugin-update-off-needs", &[("tehas-plugin.json", &m)]);
-        commit_files(&mut x, &c2, &[("tehas-plugin.json", gm)]);
         let gh = Pin {
             name: "github".into(),
             url: URL.into(),
@@ -2196,14 +2325,19 @@ pub(super) mod tests {
         };
         // floorplan as the build loop left it; github kept off by the
         // record, which left it out of `states`, as the loop does.
-        let states = vec![(&fp, State::new(Word::Ready, C), None, Vec::<Cap>::new())];
+        let made = Prepared {
+            state: State::new(Word::Ready, C),
+            unknown: None,
+            needs: vec![],
+            view: None,
+            says: vec![],
+        };
+        let states = vec![(&fp, made, Vec::<Cap>::new())];
         let get = on(&[(
             "TEHAS_PLUGINS",
             format!("github={URL}@{c2} floorplan={URL}@{C}"),
         )]);
-        let built = second_weighing(&mut x, &home, &get, &states, std::iter::once(&gh), &|_| {
-            false
-        });
+        let built = second_weighing(&get, &states, std::iter::once(&gh));
         // The record puts the kept-off plugin in the weighing, weighed off.
         assert_eq!(
             built.iter().find(|p| p.name == "github").map(|p| p.state),
@@ -2241,5 +2375,407 @@ pub(super) mod tests {
                 .is_some_and(|w| w.contains("not in TEHAS_PLUGINS")),
             "{whys:?}"
         );
+    }
+
+    /// floorplan, built and on, with the view `map` in the menu.
+    fn viewed(name: &str) -> (TestDir, Fake, Vec<(&'static str, String)>) {
+        let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
+            "asks": ["menu", "view:map"],
+            "views": [{"id": "map", "entry": "dist/view/map.html", "open": "dock"}]}"#;
+        let files = [
+            ("tehas-plugin.json", m),
+            ("dist/view/map.html", "<!doctype html><p>x</p>\n"),
+        ];
+        let (home, mut x) = good(name, &files);
+        x.on(SYSTEMCTL_BIN, ok(""));
+        x.on("for-each-ref", ok(&format!("refs/tehas/{C}\n")));
+        x.on("gc --prune=now", ok(""));
+        let settings = vec![
+            ("TEHAS_PLUGINS", format!("floorplan={URL}@{C}")),
+            (
+                "TEHAS_PLUGIN_GRANTS_FLOORPLAN",
+                format!("{C} menu view:map"),
+            ),
+            ("TEHAS_DOMAIN", "demo.example.org".to_string()),
+            ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
+        ];
+        let said = step(&mut x, &home, &home, &on(&settings));
+        assert!(!said.refused && menu_file(&home).is_some(), "{said:?}");
+        (home, x, settings)
+    }
+
+    /// A slow host turns nothing off: the state, the record and the menu of a
+    /// plugin whose read ran out of time are the ones before, and the update
+    /// says that it does not know.
+    #[test]
+    fn a_read_that_ran_out_of_time_leaves_a_plugin_on() {
+        for at in ["ls-tree -r", "cat-file blob", "cat-file -s"] {
+            let (home, mut x, settings) = viewed("plugin-update-late");
+            let kept = |home: &Path| {
+                let state = fs::read(prepare::dir(home, "floorplan").join("state.json")).unwrap();
+                (
+                    state,
+                    menu_file(home),
+                    prepare::read_enablement(home, "floorplan"),
+                )
+            };
+            let before = kept(&home);
+            x.on(at, stopped(Over::Late));
+            x.ran.clear();
+            let said = step(&mut x, &home, &home, &on(&settings));
+            let lists = x.ran.iter().filter(|l| l.contains("ls-tree -r"));
+            assert_eq!(lists.count(), 1, "{at}: read once");
+            assert_eq!(kept(&home), before, "{at}");
+            assert!(!said.refused, "{at}: {said:?}");
+            assert_eq!(said.came[0].refusal, None);
+            let line = &said.lines[0];
+            assert!(
+                line.starts_with(
+                    "plugin floorplan: not known now, and what it needs is not checked: "
+                ),
+                "{line}"
+            );
+            assert!(line.contains("it stays as it was"), "{line}");
+        }
+    }
+
+    /// What it keeps is no more than its grants still give.
+    #[test]
+    fn a_view_no_longer_granted_leaves_the_menu_without_a_read() {
+        let (home, mut x, mut settings) = viewed("plugin-update-late-less");
+        x.on("ls-tree -r", stopped(Over::Late));
+        settings[1].1 = format!("{C} menu");
+        step(&mut x, &home, &home, &on(&settings));
+        assert_eq!(menu_file(&home), None);
+    }
+
+    /// A commit that nobody has read yet is not on, and nothing is written
+    /// against it. One refused before stays refused, with its reason.
+    #[test]
+    fn a_read_that_ran_out_of_time_turns_nothing_on() {
+        let (home, mut x, settings) = viewed("plugin-update-late-new");
+        x.on("ls-tree -r", stopped(Over::Late));
+        let old = State::new(Word::Ready, &"f".repeat(40));
+        for (state, came, says) in [
+            (&old, 0, "Until then it is not built at its pin and left off, and cycle starts may be held for it: tehas plugin disable floorplan lets them go on"),
+            (
+                &State::refused(C, "test-why\u{202e}"),
+                1,
+                r"refused and left off: test-why\u{202e}",
+            ),
+        ] {
+            prepare::write_state(&home, "floorplan", state).unwrap();
+            let said = step(&mut x, &home, &home, &on(&settings));
+            assert_eq!(
+                prepare::read_state(&home, "floorplan").as_ref(),
+                Some(state)
+            );
+            assert!(said.refused && said.came.len() == came, "{said:?}");
+            assert!(said.lines[0].ends_with(says), "{:?}", said.lines);
+            assert_eq!(menu_file(&home), None);
+        }
+    }
+
+    /// A plugin that needs one of which nothing is known is neither built as
+    /// if that were there nor refused as if it were not. The reader of this
+    /// line takes no needs, so they are put in by hand.
+    #[test]
+    fn a_plugin_that_needs_one_not_known_is_not_known_either() {
+        let (home, mut x, _) = viewed("plugin-update-late-needs");
+        let state = prepare::dir(&home, "floorplan").join("state.json");
+        let before = fs::read(&state).unwrap();
+        let pin = prepare::tests::pin(C);
+        let grants = plugin::grants(&format!("{C} menu view:map")).unwrap();
+        let mut made = |unknown: &[String]| {
+            let mut read = prepare::read(&mut x, &home, "floorplan", C).unwrap();
+            read.manifest.as_mut().unwrap().v1.needs = vec![needs::Need {
+                name: "github".into(),
+                skills: vec![],
+            }];
+            let so_far = SoFar {
+                time: Time::of_one(),
+                read: Some(read),
+                unknown,
+            };
+            prepare_view(&mut x, &home, &pin, Some(&grants), None, so_far)
+        };
+        // The need goes on to be weighed.
+        assert_eq!(made(&[]).needs[0].name, "github");
+        fs::write(&state, [&before[..], b" "].concat()).unwrap();
+        let got = made(&["github".into()]);
+        assert_eq!(got.unknown, Some(Unread::Needs("github".into())));
+        assert_eq!(fs::read(&state).unwrap(), [&before[..], b" "].concat());
+        let why = Unread::Needs("github".into());
+        let (line, _) = not_known(&pin, &got.state, &why);
+        assert!(
+            line.contains("it needs github, which is not known now either. Until then it stays as it was, on, "),
+            "{line}"
+        );
+    }
+
+    /// git on a host that hangs at each listing of the commits `hang`, held
+    /// to its ends as the host holds it.
+    struct Hangs {
+        git: Fake,
+        hang: Vec<String>,
+        ends: Vec<Instant>,
+    }
+
+    impl Exec for Hangs {
+        fn run(&mut self, cmd: &Cmd) -> super::super::exec::Done {
+            let line = cmd.line();
+            if let Some(w) = cmd.within {
+                self.ends.push(w.until);
+                let hangs = self.hang.iter().any(|c| line.contains(c.as_str()));
+                if hangs && line.contains("ls-tree -r") {
+                    std::thread::sleep(w.until.saturating_duration_since(Instant::now()));
+                    self.git.ran.push(line);
+                    return stopped(Over::Late);
+                }
+                if Instant::now() >= w.until {
+                    return stopped(Over::Late);
+                }
+            }
+            self.git.run(cmd)
+        }
+    }
+
+    /// The files an update keeps of its plugins.
+    fn kept_files(home: &Path, names: &[&str]) -> Vec<Option<Vec<u8>>> {
+        let of = |n: &&str| {
+            let d = prepare::dir(home, n);
+            ["state.json", "enablement.json"].map(|f| fs::read(d.join(f)).ok())
+        };
+        let mut all: Vec<_> = names.iter().flat_map(of).collect();
+        all.push(fs::read(Home::new(home).live(Live::Plugins)).ok());
+        all
+    }
+
+    /// Three plugins hang, and the time of all is over at the third. Each
+    /// stays as it was, and so do the healthy one after them, which nobody
+    /// read, and the one whose new commit was not fetched yet. The one that
+    /// was read before them is built.
+    #[test]
+    fn the_time_of_all_plugins_ends_the_reading_and_turns_nothing_off_or_on() {
+        const NAMES: [&str; 6] = ["moved", "early", "ha", "hb", "hc", "after"];
+        let commit = |n: usize| char::from(b'1' + n as u8).to_string().repeat(40);
+        let (home, mut git) = good("plugin-update-step-time", &[]);
+        git.on(SYSTEMCTL_BIN, ok(""));
+        git.on("for-each-ref", ok(""));
+        git.on("gc --prune=now", ok(""));
+        let mut settings = vec![
+            ("TEHAS_DOMAIN".to_string(), "demo.example.org".to_string()),
+            ("TEHAS_EDGE_ONE_LEVEL".to_string(), "1".to_string()),
+        ];
+        let mut pins = Vec::new();
+        for (n, name) in NAMES.iter().enumerate() {
+            let repo = prepare::dir(&home, name).join("repo.git");
+            fs::create_dir_all(&repo).unwrap();
+            fs::write(repo.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            let c = commit(n);
+            let m = format!(
+                r#"{{"plugin": 2, "spec": "2.0.0-r8", "name": "{name}", "label": "{name}", "asks": ["menu", "view:map"], "views": [{{"id": "map", "entry": "dist/view/map.html", "open": "dock"}}]}}"#
+            );
+            let page = "<!doctype html><p>x</p>\n";
+            let files = [("tehas-plugin.json", &*m), ("dist/view/map.html", page)];
+            commit_files(&mut git, &c, &files);
+            pins.push(format!("{name}={URL}{n}@{c}"));
+            let grants = format!("TEHAS_PLUGIN_GRANTS_{}", name.to_uppercase());
+            settings.push((grants, format!("{c} menu view:map")));
+        }
+        let get = |pins: &[String], settings: &[(String, String)]| {
+            let mut all = settings.to_vec();
+            all.push(("TEHAS_PLUGINS".into(), pins.join(" ")));
+            let all: Vec<_> = all.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            on(&all)
+        };
+        let said = step(&mut git, &home, &home, &get(&pins, &settings));
+        assert!(!said.refused && said.came.len() == 6, "{said:?}");
+        let before = kept_files(&home, &NAMES);
+        // A commit the host has not got: reading it fails at once.
+        let new = "e".repeat(40);
+        git.on(&new, fails("no such commit"));
+        pins[0] = format!("moved={URL}0@{new}");
+        settings[2].1 = format!("{new} menu view:map");
+        git.ran.clear();
+        let mut x = Hangs {
+            git,
+            hang: [2, 3, 4].map(commit).to_vec(),
+            ends: vec![],
+        };
+        let until = Instant::now() + Duration::from_millis(300);
+        let time = Time {
+            read: Duration::from_millis(120),
+            until: Some(until),
+        };
+        let no = |_: &str, _: &str| Err(NoAsset::Failed("nothing is fetched".to_string()));
+        let bad = |_: &[u8], _: &[u8], _: &[AllowedIdentity]| Err("nothing verifies".to_string());
+        let get = get(&pins, &settings);
+        let said = step_in(&mut x, &home, &home, &get, (&no, &bad), time);
+        assert!(
+            x.ends.iter().all(|end| *end <= until),
+            "past the step's end"
+        );
+        for n in [2, 3, 4] {
+            let asked = format!("ls-tree -r -z --name-only {}", commit(n));
+            let times = x.git.ran.iter().filter(|l| l.contains(&asked)).count();
+            assert_eq!(times, 1, "{asked}");
+        }
+        assert!(!x.git.ran_any("fetch --quiet"), "{:?}", x.git.ran);
+        let line = |name: &str| {
+            let front = format!("plugin {name}: ");
+            let mut lines = said.lines.iter().filter_map(|l| l.strip_prefix(&front));
+            lines.next().unwrap_or_default().to_string()
+        };
+        assert!(line("early").starts_with("on, "), "{:?}", said.lines);
+        for (name, why, stays) in [
+            ("ha", Unread::Late, "it stays as it was, on, "),
+            ("hb", Unread::Late, "it stays as it was, on, "),
+            ("hc", Unread::StepLate, "it stays as it was, on, "),
+            ("after", Unread::StepLate, "it stays as it was, on, "),
+            (
+                "moved",
+                Unread::StepLate,
+                "it is not built at its pin and left off",
+            ),
+        ] {
+            let says = format!(
+                "not known now, and what it needs is not checked: {why}. Until then {stays}"
+            );
+            assert!(line(name).starts_with(&says), "{name}: {:?}", said.lines);
+        }
+        // `moved` is out of the menu, as nothing runs at its new pin.
+        let now = kept_files(&home, &NAMES);
+        assert_eq!(now[..12], before[..12]);
+        let named = |m: &Menu| {
+            m.plugins
+                .iter()
+                .map(|p| p["name"].to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(named(&Menu::read(&home)).len(), 5);
+        assert!(said.refused, "one is not built at its pin");
+    }
+
+    #[test]
+    fn a_time_that_ran_out_is_named_by_its_own_seconds() {
+        let own = Unread::Late.to_string();
+        let all = Unread::StepLate.to_string();
+        assert!(own.contains("120 seconds") && !own.contains("300"), "{own}");
+        assert!(all.contains("300 seconds") && !all.contains("120"), "{all}");
+        assert!(own.ends_with("try again") && all.ends_with("try again"));
+    }
+
+    /// A fetch that the end of all plugins' time cut off says nothing of the
+    /// commit; one that failed on its own refuses as before.
+    #[test]
+    fn a_fetch_cut_off_by_the_time_of_all_plugins_refuses_nothing() {
+        let (home, mut x, mut settings) = viewed("plugin-update-late-fetch");
+        let state = prepare::read_state(&home, "floorplan");
+        let new = "e".repeat(40);
+        x.on(&new, fails("no such commit"));
+        let cut = super::super::exec::Done {
+            exit: Some(124),
+            ..Default::default()
+        };
+        x.on("fetch --quiet", cut);
+        for (name, value) in &mut settings {
+            if ["TEHAS_PLUGINS", "TEHAS_PLUGIN_GRANTS_FLOORPLAN"].contains(name) {
+                *value = value.replace(C, &new);
+            }
+        }
+        let said = step(&mut x, &home, &home, &on(&settings));
+        assert!(said.lines[0].contains("300 seconds"), "{said:?}");
+        assert!(
+            said.lines[0].contains("at its pin and left off"),
+            "{said:?}"
+        );
+        assert_eq!(prepare::read_state(&home, "floorplan"), state);
+        let limit = |l: &String| l.split(' ').nth(1).and_then(|n| n.parse::<u32>().ok());
+        let fetch = x.ran.iter().find(|l| l.contains("fetch --quiet"));
+        assert!(fetch.and_then(limit).is_some_and(|n| n <= 300), "{fetch:?}");
+        x.on("fetch --quiet", fails("no such host"));
+        let said = step(&mut x, &home, &home, &on(&settings));
+        let says = "plugin floorplan: refused and left off: the fetch of";
+        assert!(said.lines.iter().any(|l| l.starts_with(says)), "{said:?}");
+    }
+
+    /// The clean-up comes after every read and fetch, in what is left of the
+    /// time, and one that is ended refuses nothing and changes no state.
+    #[test]
+    fn a_clean_up_that_was_ended_is_a_line_and_comes_after_the_reading() {
+        let (home, mut x, mut settings) = viewed("plugin-update-gc");
+        let before = kept_files(&home, &["floorplan"]);
+        let new = "e".repeat(40);
+        let other = prepare::dir(&home, "other").join("repo.git");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        x.on(&new, fails("no such commit"));
+        x.on("fetch --quiet", fails("no such host"));
+        for (name, value) in &mut settings {
+            if *name == "TEHAS_PLUGINS" {
+                *value = format!("{value} other={URL}2@{new}");
+            }
+        }
+        let cut = super::super::exec::Done {
+            exit: Some(124),
+            ..Default::default()
+        };
+        x.on("gc --prune=now", cut);
+        x.ran.clear();
+        let said = step(&mut x, &home, &home, &on(&settings));
+        assert_eq!(kept_files(&home, &["floorplan"]), before);
+        let of = |start: &str| said.lines.iter().find(|l| l.starts_with(start)).cloned();
+        assert_eq!(of("plugin floorplan: "), Some(READY.to_string()));
+        assert_eq!(said.came[0].refusal, None);
+        let line = of("plugin floorplan: its store was not cleaned up: that was ended after ");
+        let says = " seconds. The plugin stays as it is, and the next update tries again";
+        assert!(line.is_some_and(|l| l.ends_with(says)), "{said:?}");
+        let at = |what: &str| x.ran.iter().position(|l| l.contains(what)).unwrap();
+        assert!(at("fetch --quiet") < at("gc --prune=now"), "{:?}", x.ran);
+        let limit = x.ran[at("gc --prune=now")].split(' ').nth(1).unwrap();
+        assert!(
+            limit.parse::<u32>().is_ok_and(|n| n <= 120),
+            "{limit}: its part"
+        );
+    }
+
+    /// With no time left nothing is cleaned up.
+    #[test]
+    fn no_clean_up_begins_once_the_time_is_over() {
+        let (home, mut x, _) = viewed("plugin-update-gc-over");
+        let over = Time {
+            until: Some(Instant::now()),
+            ..Time::of_one()
+        };
+        let whole = Time::of_one();
+        let parts = [1, 2, 3].map(|many| whole.share(many));
+        assert_eq!(parts, [120, 120, 100], "one alone has not all 300 seconds");
+        assert_eq!(over.share(1), 0);
+        x.ran.clear();
+        let pin = prepare::tests::pin(C);
+        let why = prepare::prune(&mut x, &home, &pin, over.share(1)).unwrap_err();
+        assert!(why.contains("the time of the update was over"), "{why}");
+        assert!(!x.ran_any("gc --prune=now"), "{:?}", x.ran);
+    }
+
+    /// One that was off comes on when its commit was read, and not before.
+    #[test]
+    fn a_plugin_that_was_off_comes_on_by_a_read_alone() {
+        let (home, mut x, mut settings) = viewed("plugin-update-late-off");
+        settings.push(("TEHAS_PLUGINS_OFF", "floorplan".to_string()));
+        step(&mut x, &home, &home, &on(&settings));
+        let before = kept_files(&home, &["floorplan"]);
+        settings.pop();
+        x.times("ls-tree -r", stopped(Over::Late), 1);
+        let said = step(&mut x, &home, &home, &on(&settings));
+        assert_eq!(kept_files(&home, &["floorplan"]), before);
+        assert!(said.refused && said.came.is_empty(), "{said:?}");
+        assert!(
+            said.lines[0].ends_with("Until then it stays off"),
+            "{said:?}"
+        );
+        assert!(!step(&mut x, &home, &home, &on(&settings)).refused);
+        assert!(serves(&home, "floorplan"));
     }
 }

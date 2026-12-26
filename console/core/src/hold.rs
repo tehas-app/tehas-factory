@@ -63,6 +63,10 @@ pub const HELD_PARKED: &str = "parked";
 /// from the door (`plugin::gate`).
 pub const HELD_GATE: &str = "gate";
 
+/// `held[].why` of an issue where a comment that would have answered or
+/// released it does not count, since its account is not the one on record.
+pub const HELD_ACCOUNT: &str = "account";
+
 /// What a person does to release a park's hold: the `clear` of a hold of
 /// [`HELD_PARKED`].
 pub const HELD_PARKED_CLEAR: &str =

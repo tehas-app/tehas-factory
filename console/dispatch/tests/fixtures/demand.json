@@ -60,6 +60,9 @@
     "demand_is": {
      "waiting": 1,
      "oldest": "2020-01-01T00:00:00Z"
+    },
+    "action_count": {
+     "approval_said": 0
     }
    }
   },
@@ -626,6 +629,552 @@
     "demand": {
      "waiting": 3
     }
+   }
+  },
+  {
+   "case": "a refused approval comment is answered: no free slot",
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "mallory"
+   },
+   "snapshot": {
+    "issues": {
+     "7": {
+      "approval_said": "",
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "title": "Seven"
+      }
+     }
+    }
+   },
+   "hold": [
+    5
+   ],
+   "expect": {
+    "picked": [],
+    "action_count": {
+     "approval_said": 1,
+     "remove": 0
+    },
+    "demand": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "case": "a refused approval comment is answered: a limit of 0",
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "mallory"
+   },
+   "snapshot": {
+    "limit": {
+     "state": "ok",
+     "cycles": 0,
+     "plan": true
+    },
+    "issues": {
+     "7": {
+      "approval_said": "",
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "title": "Seven"
+      }
+     }
+    }
+   },
+   "expect": {
+    "picked": [],
+    "action_count": {
+     "approval_said": 1,
+     "remove": 0
+    },
+    "demand": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "case": "a refused approval comment is answered: an expired limit",
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "mallory"
+   },
+   "snapshot": {
+    "limit": {
+     "state": "expired",
+     "cycles": 1,
+     "plan": true,
+     "until": "2026-10-30T00:00:00Z"
+    },
+    "issues": {
+     "7": {
+      "approval_said": "",
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "title": "Seven"
+      }
+     }
+    }
+   },
+   "expect": {
+    "picked": [],
+    "action_count": {
+     "approval_said": 1,
+     "remove": 0
+    },
+    "demand": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "case": "a refused approval comment is answered: the pull requests that await a merge",
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on",
+    "TEHAS_MAX_AWAITING": 1
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "mallory"
+   },
+   "snapshot": {
+    "awaiting": [
+     {
+      "number": 5,
+      "labels": [
+       {
+        "name": "tehas:awaiting-merge"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "approval_said": "",
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "title": "Seven"
+      }
+     }
+    }
+   },
+   "expect": {
+    "picked": [],
+    "action_count": {
+     "approval_said": 1,
+     "remove": 0
+    },
+    "demand": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "case": "a refused approval comment is answered: no memory",
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "mallory"
+   },
+   "snapshot": {
+    "issues": {
+     "7": {
+      "approval_said": "",
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "title": "Seven"
+      }
+     }
+    }
+   },
+   "other": 20937965568,
+   "expect": {
+    "picked": [],
+    "action_count": {
+     "approval_said": 1,
+     "remove": 0
+    },
+    "demand": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "case": "a refused approval comment is answered: a full disk",
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "mallory"
+   },
+   "snapshot": {
+    "disk_kb": 1048576,
+    "issues": {
+     "7": {
+      "approval_said": "",
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "title": "Seven"
+      }
+     }
+    }
+   },
+   "expect": {
+    "picked": [],
+    "action_count": {
+     "approval_said": 1,
+     "remove": 0
+    },
+    "demand": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "case": "a refused approval comment is answered: the one slot went to the issue before it",
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "ready_at": {
+    "8": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "8": "mallory"
+   },
+   "ready_n": [
+    7,
+    8
+   ],
+   "expect": {
+    "picked": [
+     7
+    ],
+    "action_count": {
+     "approval_said": 1
+    }
+   },
+   "after": {
+    "issues": {
+     "8": {
+      "approval_said": "",
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "title": "Seven"
+      }
+     }
+    }
+   }
+  },
+  {
+   "case": "a dry run with no room says the answer and gives none",
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "mallory"
+   },
+   "snapshot": {
+    "limit": {
+     "state": "ok",
+     "cycles": 0,
+     "plan": true
+    },
+    "issues": {
+     "7": {
+      "approval_said": "",
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "title": "Seven"
+      }
+     }
+    }
+   },
+   "dry": true,
+   "expect": {
+    "picked": [],
+    "action_count": {
+     "approval_said": 0,
+     "remove": 0
+    },
+    "log": [
+     "would say on #7: Tehas will not start this issue on that approval comment"
+    ]
+   }
+  },
+  {
+   "case": "a refused approval comment is answered once with no room",
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "mallory"
+   },
+   "snapshot": {
+    "limit": {
+     "state": "ok",
+     "cycles": 0,
+     "plan": true
+    },
+    "issues": {
+     "7": {
+      "approval_said": "approval-comment-author",
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "title": "Seven"
+      }
+     }
+    }
+   },
+   "expect": {
+    "picked": [],
+    "action_count": {
+     "approval_said": 0,
+     "remove": 0
+    },
+    "log_lacks": [
+     "approval comment"
+    ]
+   }
+  },
+  {
+   "case": "a refused approval comment is not answered on a paused factory",
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "mallory"
+   },
+   "snapshot": {
+    "pause_flag": {
+     "by": "boss",
+     "at": "2026-10-15T10:00:00Z",
+     "reason": "weekend"
+    },
+    "issues": {
+     "7": {
+      "approval_said": "",
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "title": "Seven"
+      }
+     }
+    }
+   },
+   "expect": {
+    "picked": [],
+    "action_count": {
+     "approval_said": 0,
+     "remove": 0
+    },
+    "log_lacks": [
+     "approval comment"
+    ]
+   }
+  },
+  {
+   "case": "a refused approval comment is not answered on a drained factory",
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "mallory"
+   },
+   "snapshot": {
+    "limit": {
+     "state": "ok",
+     "cycles": 0,
+     "plan": false
+    },
+    "issues": {
+     "7": {
+      "approval_said": "",
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "title": "Seven"
+      }
+     }
+    }
+   },
+   "expect": {
+    "picked": [],
+    "action_count": {
+     "approval_said": 0,
+     "remove": 0
+    },
+    "log_lacks": [
+     "approval comment"
+    ]
+   }
+  },
+  {
+   "case": "a refused approval comment is answered under a limit of 0 without planning that ends",
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "mallory"
+   },
+   "snapshot": {
+    "limit": {
+     "state": "ok",
+     "cycles": 0,
+     "plan": false,
+     "until": "2026-11-30T00:00:00Z"
+    },
+    "issues": {
+     "7": {
+      "approval_said": "",
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "title": "Seven"
+      }
+     }
+    }
+   },
+   "expect": {
+    "picked": [],
+    "action_count": {
+     "approval_said": 1,
+     "remove": 0
+    }
+   }
+  },
+  {
+   "case": "with no room, a refused approval comment outside the start order is not answered",
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "mallory"
+   },
+   "snapshot": {
+    "limit": {
+     "state": "ok",
+     "cycles": 0,
+     "plan": true
+    },
+    "order": {
+     "state": "ok",
+     "issues": [
+      40
+     ],
+     "only": true
+    },
+    "issues": {
+     "7": {
+      "approval_said": "",
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "title": "Seven"
+      }
+     }
+    }
+   },
+   "expect": {
+    "picked": [],
+    "action_count": {
+     "approval_said": 0,
+     "remove": 0
+    },
+    "log_lacks": [
+     "approval comment"
+    ]
    }
   }
  ]

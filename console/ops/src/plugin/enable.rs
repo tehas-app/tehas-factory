@@ -113,7 +113,7 @@ fn name(x: &mut dyn Exec, work: &Path, url: &str, commit: &str) -> Result<String
         commit: commit.to_string(),
     };
     prepare::fetched(x, work, &pin, commit).map_err(failed)?;
-    let read = prepare::read(x, work, UNNAMED, commit).map_err(failed)?;
+    let read = prepare::read(x, work, UNNAMED, commit).map_err(|why| failed(why.into()))?;
     let name = read.raw["name"].as_str().filter(|n| plugin::is_name(n));
     if read.raw.is_null() {
         return Err(no("its tehas-plugin.json is no JSON".to_string()));

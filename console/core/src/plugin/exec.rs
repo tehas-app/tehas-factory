@@ -5,10 +5,12 @@
 //! and the core's answers to a run's `git.*` calls share, so the rules of a
 //! fixed git run are written once.
 
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 use tehas_ports::Secret;
 
 /// How a command's git is given the host's settings.
@@ -82,6 +84,24 @@ pub struct Cmd {
     pub asks: Option<String>,
     /// The account it goes with, for [`Git::Fetch`] and [`Git::Stranger`].
     pub lent: Option<Lent>,
+    /// What it may take, held while it runs.
+    pub within: Option<Within>,
+}
+
+/// The bounds of one command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Within {
+    /// When it has to have ended.
+    pub until: Instant,
+    /// The most bytes of its answer.
+    pub most: usize,
+}
+
+/// The bound of [`Within`] that a command passed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    Late,
+    Long,
 }
 
 impl Cmd {
@@ -92,6 +112,7 @@ impl Cmd {
             git: Git::No,
             asks: None,
             lent: None,
+            within: None,
         }
     }
 
@@ -124,6 +145,8 @@ pub struct Done {
     /// Why it failed, in the host's own words, where the host knows: shown
     /// whole, in place of `err`.
     pub why: Option<String>,
+    /// The bound it was ended at. Nothing of its answer is kept then.
+    pub over: Option<Over>,
 }
 
 impl Done {
@@ -279,18 +302,69 @@ fn end_of(from: &mut dyn Read) -> io::Result<Vec<u8>> {
     }
 }
 
-/// The program run to its end: how it ended, its answer, and the end of what
-/// it said on standard error.
-fn ran(mut c: Command) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
+/// The answer `from` gives, no more of it held than `within` lets.
+fn answer(from: &mut ChildStdout, within: Option<Within>) -> io::Result<Result<Vec<u8>, Over>> {
+    let mut got = Vec::new();
+    let Some(Within { until, most }) = within else {
+        return from.read_to_end(&mut got).map(|_| Ok(got));
+    };
+    let mut buf = vec![0; 64 << 10];
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let left = Timespec::try_from(left).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let mut fds = [PollFd::new(&*from, PollFlags::IN)];
+        let read = match poll(&mut fds, Some(&left)) {
+            Ok(0) => return Ok(Err(Over::Late)),
+            Ok(_) => from.read(&mut buf),
+            Err(e) => Err(e.into()),
+        };
+        match read {
+            Ok(0) => return Ok(Ok(got)),
+            Ok(n) if got.len() + n > most => return Ok(Err(Over::Long)),
+            Ok(n) => got.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Whether `child` ends by `until`.
+fn ends(child: &mut Child, until: Instant) -> io::Result<bool> {
+    // Most end with their answer, and a commit is read by thousands of them.
+    let mut nap = Duration::from_micros(20);
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= until {
+            return Ok(false);
+        }
+        std::thread::sleep(nap);
+        nap = (nap * 2).min(Duration::from_millis(1));
+    }
+    Ok(true)
+}
+
+/// How a program ended, its answer, and the end of what it said on standard
+/// error.
+type Ran = (ExitStatus, Result<Vec<u8>, Over>, Vec<u8>);
+
+/// The program run to its end, or to the bound it passes.
+fn ran(mut c: Command, within: Option<Within>) -> io::Result<Ran> {
     let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let (out, err) = (child.stdout.take(), child.stderr.take());
     // Side by side: a program waits when either pipe is full.
     let (out, err) = std::thread::scope(|s| {
         let err = s.spawn(|| err.map_or(Ok(Vec::new()), |mut e| end_of(&mut e)));
-        let mut got = Vec::new();
-        let read = out.map_or(Ok(0), |mut o| o.read_to_end(&mut got));
+        let mut out = out.map_or(Ok(Ok(Vec::new())), |mut o| answer(&mut o, within));
+        if let Some(Within { until, .. }) = within {
+            // One that closed its answer can run on.
+            if matches!(out, Ok(Ok(_))) && !matches!(ends(&mut child, until), Ok(true)) {
+                out = Ok(Err(Over::Late));
+            }
+            if !matches!(out, Ok(Ok(_))) {
+                let _gone = child.kill();
+            }
+        }
         let broke = |_| Err(io::Error::other("its words could not be read"));
-        (read.map(|_| got), err.join().unwrap_or_else(broke))
+        (out, err.join().unwrap_or_else(broke))
     });
     let status = child.wait()?;
     Ok((status, out?, err?))
@@ -301,22 +375,27 @@ pub struct Host;
 
 impl Exec for Host {
     fn run(&mut self, cmd: &Cmd) -> Done {
-        match ran(command(cmd)) {
-            Ok((status, out, err)) => Done {
+        let stopped = |over: Over| Done {
+            over: Some(over),
+            err: format!("{}: ended at its bound", cmd.program),
+            ..Done::default()
+        };
+        if cmd.within.is_some_and(|w| Instant::now() >= w.until) {
+            return stopped(Over::Late);
+        }
+        match ran(command(cmd), cmd.within) {
+            Ok((_, Err(over), _)) => stopped(over),
+            Ok((status, Ok(out), err)) => Done {
                 ok: status.success(),
                 exit: status.code(),
                 signal: status.signal(),
-                why: None,
                 out,
                 err: last_of(&err),
+                ..Done::default()
             },
             Err(e) => Done {
-                ok: false,
-                exit: None,
-                signal: None,
-                why: None,
-                out: Vec::new(),
                 err: format!("{}: {e}", cmd.program),
+                ..Done::default()
             },
         }
     }
@@ -452,21 +531,23 @@ pub mod fake {
         Done {
             ok: true,
             exit: Some(0),
-            signal: None,
-            why: None,
             out: out.as_bytes().to_vec(),
-            err: String::new(),
+            ..Done::default()
         }
     }
 
     pub fn fails(err: &str) -> Done {
         Done {
-            ok: false,
-            exit: None,
-            signal: None,
-            why: None,
-            out: Vec::new(),
             err: err.to_string(),
+            ..Done::default()
+        }
+    }
+
+    /// A command that was ended at a bound.
+    pub fn stopped(over: Over) -> Done {
+        Done {
+            over: Some(over),
+            ..Done::default()
         }
     }
 
@@ -477,10 +558,9 @@ pub mod fake {
         Done {
             ok: exit == 0,
             exit: Some(exit),
-            signal: None,
-            why: None,
             out: out.as_bytes().to_vec(),
             err: err.to_string(),
+            ..Done::default()
         }
     }
 
@@ -885,5 +965,57 @@ mod tests {
         assert_eq!(failed.exit, Some(1), "its own refusal is its code");
         let gone = Host.run(&Cmd::new("/nonexistent/x", vec![]));
         assert_eq!(gone.exit, None, "a program that never started has no code");
+    }
+
+    fn sh(line: String, within: Within) -> Done {
+        Host.run(&Cmd {
+            within: Some(within),
+            ..Cmd::new("sh", vec!["-c".into(), line])
+        })
+    }
+
+    fn in_time(most: usize) -> Within {
+        Within {
+            until: Instant::now() + Duration::from_secs(60),
+            most,
+        }
+    }
+
+    /// Ended while it writes, not measured once it is held: the program does
+    /// not come to its next word.
+    #[test]
+    fn an_answer_past_its_size_ends_the_program_while_it_writes() {
+        let d = crate::testdir::TestDir::new("exec-long");
+        let after = d.join("after");
+        let line = format!("head -c 5000000 /dev/zero; : >'{}'", after.display());
+        let done = sh(line, in_time(100_000));
+        assert_eq!((done.over, done.ok), (Some(Over::Long), false));
+        assert!(done.out.is_empty() && !after.exists());
+        let whole = sh("head -c 100000 /dev/zero".into(), in_time(100_000));
+        assert_eq!((whole.over, whole.out.len()), (None, 100_000));
+    }
+
+    #[test]
+    fn a_program_ends_at_its_time_also_when_it_has_closed_its_answer() {
+        for line in ["exec sleep 40", "exec sleep 40 >&-"] {
+            let begun = Instant::now();
+            let until = begun + Duration::from_millis(300);
+            let done = sh(line.into(), Within { until, most: 1 });
+            assert_eq!((done.over, done.ok), (Some(Over::Late), false), "{line}");
+            assert!(begun.elapsed() < Duration::from_secs(20), "{line}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_started_once_the_time_is_over() {
+        // Starting it would fail, and say so.
+        let done = Host.run(&Cmd {
+            within: Some(Within {
+                until: Instant::now(),
+                most: 1,
+            }),
+            ..Cmd::new("no-such-program-of-tehas", Vec::new())
+        });
+        assert_eq!((done.over, done.why), (Some(Over::Late), None));
     }
 }

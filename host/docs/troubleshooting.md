@@ -183,6 +183,13 @@ Run `tehas dispatch --dry-run` and read what it prints.
 - `planning #N asks: ...`: a plan with no open points did not start on its own.
   The line says why, and the session asks as it does for any plan. See
   [A plan with no open points](/operating#a-plan-with-no-open-points).
+- `WARN: the plan could not be written onto #N; the next poll tries again`: the
+  code host did not take the plan. It is kept, and each poll tries again.
+- `WARN: the drafted plan of #N was not checked before its write (...)`: the
+  plan kept on the host for the next poll is not what its draft makes of the
+  issue, or the draft is gone. Nothing is written and nothing starts, and
+  each poll says it again. To plan anew, close the issue, wait for a poll,
+  open it again and apply `tehas:plan`.
 - `skip #N: pull request <url> is open and closes it`: the work is in that
   pull request already, whether the adapter links the two or the pull request's own
   description says `Closes #N` into a branch other than the default one. The
@@ -680,6 +687,10 @@ case it is:
   start afresh. The last is what a factory does when the account that posted
   the question is gone: see
   [a GitHub App for a factory](/adapter-app#things-seen-on-the-first-app).
+- `WARN: #N: a reply of LOGIN is there and does not count`: the reply came
+  without the user id on record for the login, or with another. The line says
+  which and what to do, and so does `tehas status`; see
+  [accounts by user id](/tools-update#accounts-by-user-id).
 - `WARN: could not record the park question of #N, a reply to it will not count`
   in the cycle's log: the question was posted while the store did not take
   it. Apply `tehas:ready`.

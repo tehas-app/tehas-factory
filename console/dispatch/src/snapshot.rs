@@ -57,6 +57,9 @@ pub struct Issue {
     /// The edit record: lastEditedAt, the editor's login, the body and the
     /// title. None when the call failed or the answer is no object.
     pub edit: Option<EditRecord>,
+    /// The accounts of its events and edits that do not count as the login
+    /// they give, by the name the rules read.
+    pub doubted: BTreeMap<String, Account>,
     /// `gh api repos/<repo>/issues/<n>`, or None when the call failed.
     pub work: Option<Work>,
     /// The pull requests that close it; None when the call failed or the
@@ -107,6 +110,10 @@ pub struct Issue {
     /// state/approval/<n>.said: the key of the comment-approval reply that
     /// stands told on the issue; None when the poll did not read it.
     pub approval_said: Option<String>,
+    /// The author of an approval comment who names a listed login and does not
+    /// count as it, on an issue that no approval comment approves
+    /// (`read::credit::doubted_authors`).
+    pub approval_by: Option<Account>,
     /// state/plan-start/<n>.json: what lets the bot's tehas:ready start this
     /// one issue.
     pub plan_start: Option<PlanStart>,
@@ -413,6 +420,21 @@ pub(crate) fn shape(row: &Value) -> Value {
     v
 }
 
+/// The account a page names in `$a`, an optional node: an empty one for none.
+macro_rules! account {
+    ($a:expr) => {{
+        let a: Option<&Value> = $a;
+        let text = |k: &str| a.and_then(|a| a.get(k)).and_then(Value::as_str);
+        Account {
+            login: text("login").unwrap_or("").to_string(),
+            id: a.and_then(|a| a.get("databaseId")).and_then(number),
+            app: a.and_then(|a| a.get("app")).and_then(Value::as_bool),
+            claims: text("claims").map(str::to_string),
+            doubt: text("doubt").and_then(Doubt::of),
+        }
+    }};
+}
+
 /// An issue's comment read (GraphQL's .data.repository.issue.comments.nodes).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Comments {
@@ -428,14 +450,7 @@ pub enum Comments {
 impl Comments {
     /// The comments of an answer, the GraphQL nodes or a bare list.
     pub fn parse(v: &Value) -> Comments {
-        let account = |a: Option<&Value>| Account {
-            login: a
-                .and_then(|a| a.get("login"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            id: a.and_then(|a| a.get("databaseId")).and_then(number),
-        };
+        let account = |a: Option<&Value>| account!(a);
         let comment = |x: &Value| {
             let s = |k: &str| x.get(k).and_then(Value::as_str).map(str::to_string);
             let created = x.get("createdAt");
@@ -584,6 +599,114 @@ impl Comment {
 pub struct Account {
     pub login: String,
     pub id: Option<u64>,
+    /// Whether it is an app, said only of an account with the bare name of the
+    /// factory's app or of the millwright, and only where the site says it.
+    pub app: Option<bool>,
+    /// The listed login it names and does not count as; `login` is then a name
+    /// no list holds.
+    pub claims: Option<String>,
+    /// Why it does not count, beside `claims`.
+    pub doubt: Option<Doubt>,
+}
+
+impl Account {
+    /// The login it gives, whether it counts as that one or not: for a reader
+    /// that holds on a doubt, and for the factory's own comments.
+    pub fn claimed(&self) -> &str {
+        self.claims.as_deref().unwrap_or(&self.login)
+    }
+
+    /// Whether it may be the listed account it names, and what is known does
+    /// not say.
+    pub fn unsettled(&self) -> bool {
+        self.doubt.is_some_and(Doubt::unsettled)
+    }
+}
+
+/// Why an account that names a listed login does not count as it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Doubt {
+    /// It came with no user id, or with one that is no number.
+    NoId,
+    /// No id is on record for the login.
+    Unrecorded,
+    /// It came with another id than the one on record.
+    Other,
+    /// It is a person with an app's name, or an app with a person's.
+    Kind,
+    /// The record of the ids cannot be read.
+    Unreadable,
+    /// Who edited a comment is not named: it may be its writer, as it may be
+    /// anybody who can.
+    NoEditor,
+}
+
+impl Doubt {
+    const ALL: [(Doubt, &'static str); 6] = [
+        (Doubt::NoId, "no-id"),
+        (Doubt::Unrecorded, "unrecorded"),
+        (Doubt::Other, "other-id"),
+        (Doubt::Kind, "other-kind"),
+        (Doubt::Unreadable, "unreadable"),
+        (Doubt::NoEditor, "no-editor"),
+    ];
+
+    /// The word a page has for it.
+    pub fn word(self) -> &'static str {
+        Doubt::ALL
+            .iter()
+            .find(|(d, _)| *d == self)
+            .map_or("", |(_, w)| w)
+    }
+
+    /// The doubt a page's word names, None for no such word.
+    pub fn of(word: &str) -> Option<Doubt> {
+        Doubt::ALL.iter().find(|(_, w)| *w == word).map(|(d, _)| *d)
+    }
+
+    /// Whether the account may be the listed one all the same: its number is
+    /// not there to compare, none is on record, or nobody is named. One with another number or
+    /// of another kind is somebody else until a person says otherwise.
+    pub fn unsettled(self) -> bool {
+        !matches!(self, Doubt::Other | Doubt::Kind)
+    }
+
+    /// Why `login` does not count, and what a person does about it. Another id
+    /// may be another person's, so its words ask for a look first. `app` says
+    /// that it is an app, which the record and `--accept-id` know as
+    /// `<slug>[bot]`: the bare name is a person's.
+    pub fn says(self, login: &str, app: bool) -> (String, String) {
+        let login = match app {
+            true => tehas_core::accounts::bot_key(login),
+            false => login.to_string(),
+        };
+        match self {
+            Doubt::NoId => (
+                "it came without a user id".into(),
+                "a newer adapter gives the id: run `tehas update`".into(),
+            ),
+            Doubt::Unrecorded => (
+                format!("no user id is recorded for {login}"),
+                "run `tehas update`, which records it".into(),
+            ),
+            Doubt::Other => (
+                "it has another user id than the recorded one, so another account may have this login now".into(),
+                format!("find out who it is; only if it is the same person, run `tehas update --accept-id {login}`"),
+            ),
+            Doubt::Kind => (
+                "it is not the listed account of that name: one is an app, the other is not".into(),
+                "nothing, unless the settings mean this account".into(),
+            ),
+            Doubt::Unreadable => (
+                format!("{} cannot be read", tehas_core::accounts::FILE),
+                "repair the file and run `tehas update`".into(),
+            ),
+            Doubt::NoEditor => (
+                "who edited it could not be read".into(),
+                "write a new comment".into(),
+            ),
+        }
+    }
 }
 
 /// A comment's databaseId as GitHub gave it.
@@ -1779,6 +1902,20 @@ fn issue(v: &Value) -> Issue {
     };
     Issue {
         events: v.get("events").map(Events::parse).unwrap_or(Events::Failed),
+        doubted: {
+            let list = |at: &str| v.pointer(at).and_then(Value::as_array);
+            let events = list("/events").into_iter().flatten();
+            let edits = list("/edit/userContentEdits/nodes").into_iter().flatten();
+            events
+                .filter_map(|e| e.get("actor"))
+                .chain(edits.filter_map(|e| e.get("editor")))
+                .chain(v.pointer("/edit/editor"))
+                .chain(v.pointer("/edit/author"))
+                .map(|a| account!(Some(a)))
+                .filter(|a| a.doubt.is_some())
+                .map(|a| (a.login.clone(), a))
+                .collect()
+        },
         edit: v
             .get("edit")
             .filter(|e| !failed(e) && e.is_object())
@@ -2017,6 +2154,10 @@ fn issue(v: &Value) -> Issue {
             .get("approval_said")
             .and_then(Value::as_str)
             .map(str::to_string),
+        approval_by: v.get("approval_by").and_then(|page| {
+            let author = |c: &Comment| c.author.clone();
+            Comments::parse(page).nodes_or_bare()?.first().map(author)
+        }),
         plan_start: v.get("plan_start").map(|p| match p {
             Value::Object(o) => PlanStart::Record {
                 by: o

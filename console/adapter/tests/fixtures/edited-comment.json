@@ -1,0 +1,88 @@
+[
+  [
+    "GET /repos/tehas-app/tehas-factory/issues/7",
+    {
+      "number": 7,
+      "id": 107,
+      "node_id": "I_107",
+      "title": "t",
+      "body": "b",
+      "state": "open",
+      "html_url": "https://github.com/tehas-app/tehas-factory/issues/7",
+      "user": {
+        "login": "alice",
+        "id": 4101,
+        "node_id": "U_4101",
+        "type": "User"
+      },
+      "labels": [],
+      "assignees": [],
+      "comments": 1,
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:05:00Z"
+    }
+  ],
+  [
+    "GET /repos/tehas-app/tehas-factory/issues/7/comments",
+    [
+      {
+        "id": 501,
+        "node_id": "IC_501",
+        "url": "https://api.github.com/repos/tehas-app/tehas-factory/issues/comments/501",
+        "body": "n",
+        "html_url": "https://github.com/tehas-app/tehas-factory/issues/7#issuecomment-501",
+        "user": {
+          "login": "alice",
+          "id": 4101,
+          "node_id": "U_4101",
+          "type": "User"
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:05:00Z"
+      }
+    ]
+  ],
+  [
+    "DOCUMENT",
+    {
+      "data": {
+        "repository": {
+          "issueOrPullRequest": {
+            "__typename": "Issue",
+            "comments": {
+              "totalCount": 1,
+              "pageInfo": {
+                "hasNextPage": false,
+                "endCursor": null
+              },
+              "nodes": [
+                {
+                  "databaseId": 501,
+                  "lastEditedAt": "2026-01-01T00:05:00Z",
+                  "editor": "EDITOR",
+                  "userContentEdits": {
+                    "totalCount": 2,
+                    "nodes": [
+                      {
+                        "editedAt": "2026-01-01T00:05:00Z",
+                        "deletedAt": null,
+                        "diff": "n",
+                        "editor": "EDITOR"
+                      },
+                      {
+                        "editedAt": "2026-01-01T00:00:00Z",
+                        "deletedAt": null,
+                        "diff": "m",
+                        "editor": "EDITOR"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+]

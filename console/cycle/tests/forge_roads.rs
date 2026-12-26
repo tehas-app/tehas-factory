@@ -27,7 +27,7 @@ use tehas_forge_supervise::lend::{Lender, Source, Who};
 use tehas_forge_supervise::rules::{Rules, MAX_WRITES};
 use tehas_forge_supervise::start::{self, Running};
 use tehas_forge_supervise::wire::{self, Ask, Reply};
-use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, World};
+use tehas_ports::fake::{BlueprintsOp, Clock, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{self as p, Actor, At, BlueprintWrites, Caller, Secret, Token};
 
 const REPO: &str = "acme/widget";
@@ -51,8 +51,18 @@ impl Lender for Lends {
     }
 }
 
+/// A made-up secret of the environment. The mask reads that once for a process,
+/// so it is set before a road of any case stands.
+const SECRET: &str = "first-half-4417\nsecond-half-9026";
+
+fn with_secret() {
+    static SET: std::sync::Once = std::sync::Once::new();
+    SET.call_once(|| std::env::set_var("MADEUP_SECRET", SECRET));
+}
+
 /// The world of the cycle of issue #3: its own issue, and #99 of another.
 fn world() -> World {
+    with_secret();
     World::new()
         .named(REPO)
         .ticket(3, |t| t.title("the cycle's issue"))
@@ -204,8 +214,12 @@ impl Client {
     }
 
     fn ask(&mut self, method: &str, args: Item) -> Reply {
+        self.ask_of(Port::BlueprintWrites, method, args)
+    }
+
+    fn ask_of(&mut self, port: Port, method: &str, args: Item) -> Reply {
         let ask = Ask {
-            port: Port::BlueprintWrites,
+            port,
             method: method.to_string(),
             args,
         };
@@ -423,6 +437,135 @@ fn an_open_whose_end_is_not_known_on_one_road_is_held_on_the_other() {
         "{err}"
     );
     assert_eq!(opens(&w), 0);
+}
+
+/// The secret in an agent's words: with each line end, and in pasted JSON.
+fn words_with_secret() -> [String; 3] {
+    ["\n", "\r\n", r"\n"].map(|end| format!("login {} refused", SECRET.replace('\n', end)))
+}
+
+/// What `w` was asked to write holds the masked words `times` times and
+/// nothing of the secret.
+fn wrote_masked(w: &World, times: usize) {
+    let wrote = format!("{:?}", w.wrote());
+    for piece in ["first-h", "4417", "second-h", "9026"] {
+        assert!(!wrote.contains(piece), "{piece} is in {wrote}");
+    }
+    let masked = wrote.matches("login *** refused").count();
+    assert_eq!(masked, times, "{wrote}");
+}
+
+/// Each text a cycle's agent sends through the relay.
+#[test]
+fn a_secret_of_two_lines_goes_out_masked_through_the_relay() {
+    for words in words_with_secret() {
+        let w = world();
+        let roads = Roads::on(site(&w), site(&w));
+        let ask = |pid: &str, files: &[(&str, &str)]| {
+            let (out, err, rc) = roads.relay(pid, files);
+            assert_eq!(rc, "0\n", "{out} {err}");
+            out.trim()
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let no = ask("1", &[("op", "open"), ("title", &words), ("body", &words)]);
+        ask(
+            "2",
+            &[
+                ("op", "edit"),
+                ("no", &no),
+                ("title", &words),
+                ("body", &words),
+            ],
+        );
+        ask("3", &[("op", "comment"), ("no", "3"), ("body", &words)]);
+        wrote_masked(&w, 5);
+    }
+}
+
+/// And each text sent through forge.sock, a pull request's among them.
+#[test]
+fn a_secret_of_two_lines_goes_out_masked_through_forge_sock() {
+    for words in words_with_secret() {
+        let w = world().change(4, "old", |c| c).change(5, "work", |c| {
+            c.state(p::ChangeState::Closed { at: p::At::new(5) })
+        });
+        let roads = Roads::on(site(&w), site(&w));
+        let mut c = roads.client();
+        let new = p::NewBlueprint {
+            title: words.clone(),
+            body: p::Body::Text(words.clone()),
+            markers: vec![],
+        };
+        let end = c.ask("open-blueprint", encode(&(new,)).expect("encodes"));
+        let no = p::BlueprintNo::new(opened(&end).expect("opened")).expect("no zero");
+        let (text, none) = (Some(words.clone()), p::MarkerEdit::default());
+        let edit = (
+            no,
+            text.clone(),
+            text.clone(),
+            none.clone(),
+            p::Revision::new("any"),
+        );
+        let said = (no, words.clone(), Vec::<p::Marker>::new());
+        let pull = p::NewChange {
+            head: p::Branch::new("work").expect("a branch"),
+            base: p::Branch::new("main").expect("a branch"),
+            title: words.clone(),
+            body: p::Body::Text(words.clone()),
+            draft: true,
+            closes: vec![],
+        };
+        let four = p::ChangeNo::new(4).expect("no zero");
+        for (port, method, args) in [
+            (Port::BlueprintWrites, "edit", encode(&edit)),
+            (Port::BlueprintWrites, "comment", encode(&said)),
+            (Port::CodeHostWrites, "open-change", encode(&(pull,))),
+            (
+                Port::CodeHostWrites,
+                "edit-change",
+                encode(&(four, text.clone(), text, none)),
+            ),
+            (
+                Port::CodeHostWrites,
+                "comment-change",
+                encode(&(four, words.clone(), Vec::<p::Marker>::new())),
+            ),
+        ] {
+            let end = c.ask_of(port, method, args.expect("encodes"));
+            assert!(matches!(end, Reply::Answer(_)), "{method}: {end:?}");
+        }
+        wrote_masked(&w, 10);
+    }
+}
+
+/// An open with a secret in it whose answer was lost is found again by its
+/// posted title and body, through either road.
+#[test]
+fn a_masked_open_whose_answer_was_lost_is_found() {
+    // The issue is made after the ask, as the host's clock has it.
+    let clock = || Clock::following(|| p::At::new(tehas_core::time::now()));
+    let lost = |w: &World| -> Arc<dyn p::Site> {
+        let fault = Fault::TimeoutMaybe { applied: true };
+        let site = Faulty::new(FakeSite::new(w));
+        Arc::new(site.on(Op::Blueprints(BlueprintsOp::Open), fault).times(1))
+    };
+    for words in words_with_secret() {
+        let w = world().on_clock(clock());
+        let roads = Roads::on(site(&w), lost(&w));
+        let (out, err, rc) =
+            roads.relay("1", &[("op", "open"), ("title", &words), ("body", &words)]);
+        assert_eq!(rc, "0\n", "{out} {err}");
+        assert_eq!(opens(&w), 1);
+
+        let w = world().on_clock(clock());
+        let roads = Roads::on(lost(&w), site(&w));
+        let end = roads.client().open(&words);
+        assert!(opened(&end).is_ok(), "{end:?}");
+        assert_eq!(opens(&w), 1);
+    }
 }
 
 /// An issue one road created the other may edit and comment on.

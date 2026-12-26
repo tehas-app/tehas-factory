@@ -80,10 +80,12 @@ fn approvers(
     let account = |login: &str, key: String| Account {
         login: login.to_string(),
         id: accounts::id_of(&ids, &key).map(|i| i.to_string()),
+        person: false,
     };
     (
         Approvers {
             allowed: accts.listed_ids(),
+            unrecorded: accts.unrecorded(),
             bot: account(bot, accounts::bot_key(bot)),
             millwright: (!millwright.is_empty())
                 .then(|| account(millwright, accounts::bot_key(millwright))),
@@ -821,5 +823,32 @@ mod tests {
             ),
             2
         );
+    }
+
+    /// A hold comment of a listed person whose id is not on record ends the
+    /// approval here as in the poll, though the site gives them no standing.
+    /// One of an account that no list names does not.
+    #[test]
+    fn a_hold_of_a_listed_login_with_no_id_on_record_counts() {
+        for (login, holds) in [("carol", true), ("mallory", false)] {
+            let mut by = PortAccount::new(Realm::CodeHost, Login::new(login), AccountKind::Person);
+            by.id = Some(AccountId::new("777"));
+            let world = labelled(&["alice"]);
+            // After the label, which would give the approval anew.
+            world.set_now(At::new(1_760_000_100));
+            let world = world
+                .blueprint(7, |b| b.comment_as(by, "<!-- industry:hold by=carol -->"))
+                .with_account(login, AccountKind::Person, tehas_ports::Standing::Read);
+            let d = home(Some(&pins_line(READY_ID)));
+            let site = FakeSite::new(&world);
+            let mut t = site
+                .tickets(&Actor::Ours(Scope::Full), Caller::new("label"))
+                .unwrap();
+            let (who, _) = approvers(d.path(), "alice carol", "tehas-bot[bot]", "");
+            let mut credits = judged(&mut *t, d.path(), 7, &[ready()], who, |_| ());
+            let site: Got<Box<dyn Site>> = Ok(Box::new(site));
+            let got = unheld(&mut *t, &site, "plan", 7, 0, &mut credits);
+            assert_eq!(got.is_err(), holds, "{login}: {got:?}");
+        }
     }
 }

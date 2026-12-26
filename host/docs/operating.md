@@ -233,21 +233,28 @@ comment written before the removal or in its second: put on again by the
 factory or by the millwright, the label starts nothing on such a comment, and
 neither does `tehas:blocked`. A removal by any account counts, except one by
 the factory's own. tehas says so once on the issue. To approve it again, an
-account on the list applies `tehas:ready`.
-[A hold comment](#a-hold-comment) ends the approval of older comments in the
-same way. A comment starts nothing while the issue's label history could not
-be read whole.
+account on the list applies `tehas:ready`, or writes a new comment while the
+label is on. [A hold comment](#a-hold-comment) ends the approval of older
+comments in the same way. A comment starts nothing while the issue's label
+history could not be read whole.
 
 The sum is the SHA-256, in lowercase hex, of the title and the text as one
 compact JSON list, `["<title>","<text>"]`, each without its carriage returns
 and the white space at its ends. The text is the text as written, the hidden
 notes tehas keeps in it included, as the adapter gives it: the same text the start
 records and the cycle checks. A note added to the text after the comment
-changes the sum, and the comment then approves nothing. When tehas refuses an approval comment, one
-that was edited, used already or written by an account the list does not
-name, it replies once on the issue with the line to copy, the issue's number
-and the sum of the title and text as they stand then filled in. A person can
-also work it out with `gh` and `python3`:
+changes the sum, and the comment then approves nothing. When tehas refuses an
+approval comment, one that was edited, used already, written by an account the
+list does not name, or written under a listed login that does not count for
+its [user id](/tools-update#accounts-by-user-id), it
+replies once on the issue with the line to copy, the issue's number and the
+sum of the title and text as they stand then filled in. The reply does not
+wait for room: a poll that starts nothing because a [limit](#limit-and-drain),
+the running cycles, the pull requests awaiting a merge, the memory or the disk
+leaves no room says it too. That a later [hold comment](#a-hold-comment) ended
+the approval may be said only at a poll with room. A paused or drained factory
+says nothing until it is resumed or its limit is cleared. A person can also
+work the sum out with `gh` and `python3`:
 
 ```sh
 gh issue view N --repo OWNER/REPO --json title,body | python3 -c '
@@ -1342,6 +1349,12 @@ dispatcher's log says so.
      open, and the bot's comment names the rule the text failed, masked of
      tokens, keys and the host's private addresses as the planner's other
      words are. Reply to change the plan, and the next turn drafts it again.
+     A plan over 40,000 characters is cut there, with a note at its end, and
+     a `pi-spec v1` block the issue holds stays at the top when the plan
+     brings none. A plan that could not be written, for example because the
+     code host was out of reach, is kept, and each poll tries again until it
+     is on the issue. If you change the title or the text before that, your
+     words stay and the bot says that the plan was not written.
    - A `tehas:refine` session also offers **File as a new issue**, which
      files the plan as shown as one new issue that replaces this one. When
      the drafted plan has no "Later parts" section, it offers

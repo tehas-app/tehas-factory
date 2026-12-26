@@ -181,10 +181,10 @@ events `ready`, as its approval record is written and at the time that record
 says `tehas:ready` was accepted (`at`), and `started`, once its cycle came up,
 the first time for each issue. Each call may take 5 seconds.
 One that fails or runs out of time is a line `WARN analytics <subcommand>:
-exit N` in the log and changes nothing in the poll. An event is then
-[written by a later call](/analytics#events-that-wait). A dry run, a host with
-`TEHAS_ANALYTICS=off` and a host where the program is not installed make no
-call.
+exit N` in the log and changes nothing in the poll. A planning turn or an
+event is then [written by a later call](/analytics#what-waits), a sample is
+not. A dry run, a host with `TEHAS_ANALYTICS=off` and a host where the program
+is not installed make no call.
 
 What holds cycles back is one `holding:` line: at every dry run, and in the
 log once when its reason changes, with `released: cycles may start again`
@@ -605,5 +605,8 @@ those updated since the issue was created. Comments that
 cannot be read stop the retry: `ERROR: the comments on the pull request of
 #N could not be read`, exit 1, and the answer stands. So does a list of pull
 requests that cannot be read: `ERROR: the list of the bot's pull requests for
-#N could not be read: <reason>`. Only conversation comments
-are read, not review comments or reviews.
+#N could not be read: <reason>`. Of a pull request the retry reads the
+conversation, the reviews and the notes on files. Each comment it takes whose
+time of edit is not that of its writing has a line in the log: `WARN: #N: the
+retry takes a <kind> of <login> whose time of edit is not that of its writing:
+<link>`.

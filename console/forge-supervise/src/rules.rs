@@ -39,7 +39,7 @@ use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::sockets::Port;
 use tehas_adapter_api::typed::{decode, encode};
 use tehas_core::approval::used_mark_of;
-use tehas_core::text::has_marker;
+use tehas_core::text::{has_marker, posted};
 use tehas_ports as p;
 use tehas_ports::{
     AccountKind, Blueprint, BlueprintHit, BlueprintNo, CommentId, Depth, Got, MarkerEdit,
@@ -152,21 +152,6 @@ impl Why {
             _ => None,
         }
     }
-}
-
-/// A title or a body as it is posted: masked as the console masks a log,
-/// and every mention broken, so a cycle's text notifies nobody.
-pub fn posted(text: &str) -> String {
-    let masked = tehas_core::mask::mask(text);
-    let mut out = String::with_capacity(masked.len());
-    let mut chars = masked.chars().peekable();
-    while let Some(c) = chars.next() {
-        out.push(c);
-        if c == '@' && chars.peek().is_some_and(char::is_ascii_alphanumeric) {
-            out.push('\u{200b}');
-        }
-    }
-    out
 }
 
 /// The checks of a blueprint's posted texts: no marker, then no used

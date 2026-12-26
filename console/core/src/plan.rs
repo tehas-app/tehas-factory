@@ -10,7 +10,7 @@
 //! the plan, as with an open point.
 
 use crate::textcheck::{check_body, check_title, Reason, Refusal};
-use serde_json::{json, map::Map, Value};
+use serde_json::{json, Value};
 
 /// The option of a drafted plan that makes it the issue's text: the planner
 /// offers it, the turn after it reads a choice of it, and `tehas answer
@@ -57,6 +57,24 @@ pub fn clip(s: &str, what: &str) -> String {
         ),
         None => s.to_string(),
     }
+}
+
+/// A planner's text, masked whole. A build without the mask has none of the
+/// writers of a plan: they are the console and the dispatcher, which need it.
+fn masked(text: &str) -> String {
+    #[cfg(feature = "mask")]
+    let text = crate::mask::text(text, usize::MAX);
+    text.to_string()
+}
+
+/// A plan's text as [`clip`] cuts it, masked before: half a secret at the cut
+/// is known to nobody who masks after it. A plan that is not cut is given as it
+/// came: its writers mask it.
+pub fn clip_plan(spec: &str) -> String {
+    if spec.chars().nth(CLIP).is_none() {
+        return spec.to_string();
+    }
+    clip(&masked(spec), "the plan")
 }
 
 /// A value as jq's `(. // "") | tostring` gives it.
@@ -257,38 +275,6 @@ pub fn checked(draft: &Value) -> Result<(), Refused> {
     check_body(&text_of(draft.get("spec"))).map_err(Refused::of)
 }
 
-/// Why the text of `out` would make nothing of the issue, or nothing when it
-/// may be written. `out` is the outcome kept for a poll, whose `update` holds
-/// the title and body the poll would write, both made by [`made`] from
-/// `draft`: the check reads the draft's own title, so a `was` is not wanted
-/// and no title the issue already holds can refuse anything here.
-///
-/// `None` means this function has no answer, which is two different facts the
-/// caller tells apart by what it holds: no `update` object at all (nothing of
-/// the kind was ever asked for), or an `update` whose text the draft does not
-/// hold (a document of a writer whose text this cannot see). The caller reads
-/// `update` for itself; see `refused_by_draft`'s use in the dispatcher.
-pub fn refused_by_draft(out: &Value, draft: &Value) -> Option<Refused> {
-    // No answer for a document whose draft holds neither of its two strings:
-    // its title would be checked against a draft that does not name it.
-    if !draft_holds(out, draft, true) {
-        return None;
-    }
-    checked(draft).err()
-}
-
-/// The two strings a drafted plan can put on the issue: the title and the body
-/// of the `update` of an outcome, each read from the same key of the draft.
-/// One pair for the two questions the dispatcher asks of a kept document, so
-/// they cannot disagree about what a draft says.
-fn strings(draft: &Value, update: &Map<String, Value>) -> (bool, bool) {
-    let holds = |key: &str, from: &str| match (update.get(key), draft.get(from)) {
-        (Some(v), Some(d)) => v.is_string() && !d.is_null() && text_of(Some(d)) == text_of(Some(v)),
-        _ => false,
-    };
-    (holds("title", "title"), holds("body", "spec"))
-}
-
 /// Whether `out` carries an `update` the write could use: an object whose
 /// title and body are both text, whatever draft it came from. A document that
 /// does not hold it holds nothing for a poll to write, so no check of the
@@ -300,22 +286,6 @@ pub fn carries_update(out: &Value) -> bool {
                 && update.get("body").is_some_and(Value::is_string)
         }
         None => false,
-    }
-}
-
-/// Whether the draft holds the text of `out`'s `update`. `all` asks for both
-/// of its strings, which is what the check of #1210 needs to answer for a
-/// document at all; without it one of the two is enough, which says the poll
-/// is looking at the plan a turn kept and not some other document.
-pub fn draft_holds(out: &Value, draft: &Value, all: bool) -> bool {
-    let Some(update) = out.get("update").and_then(Value::as_object) else {
-        return false;
-    };
-    let (title, body) = strings(draft, update);
-    if all {
-        title && body
-    } else {
-        title || body
     }
 }
 
@@ -523,28 +493,20 @@ fn block_text(lines: &[&str]) -> String {
 /// block it puts back.
 const NOTE: &str = "(cut: the plan is longer than a comment holds)";
 
-/// The body tehas writes over an issue: `new`, with the `pi-spec v1` block
-/// `was` holds put back at the top when `new` brings none of its own, so a
+/// The body tehas writes over an issue: `plan`, with the `pi-spec v1` block
+/// `was` holds put back at the top when `plan` brings none of its own, so a
 /// plan whose draft carries no block keeps the spec lean reads. The console's
 /// `update` passes the block pi-rukas assembled as `was` when it kept one.
 ///
-/// This is the writer's own step, not part of [`made`]: the two callers of
-/// `made` each apply it once, at the point where they put text on the issue, so
-/// every check a caller makes of a body it is about to write is a check of the
-/// same text GitHub will hold. The dispatcher's plan write asks the links and
-/// the sum of the body before it calls this, and so approves only what the
-/// person was shown; the console's `update` calls it here and writes the result
-/// straight out.
-///
 /// The block is kept inside the length `clip` holds a body to, not on top of
-/// it: `new` is cut to what is left under the block first, so what is written
+/// it: the plan is cut to what is left under the block first, so what is written
 /// never passes CLIP and the note of the cut keeps its place at the end.
-pub fn keep_spec(new: &str, was: &str) -> String {
+fn keep_spec(plan: &str, was: &str) -> String {
     let Some(block) = spec_block(was) else {
-        return new.to_string();
+        return plan.to_string();
     };
-    if spec_block(new).is_some() {
-        return new.to_string();
+    if spec_block(plan).is_some() {
+        return plan.to_string();
     }
     // What the block, the blank line under it, the line break before a cut's
     // note and the note itself cost, and the room the plan has left. A body
@@ -557,7 +519,12 @@ pub fn keep_spec(new: &str, was: &str) -> String {
     if CLIP <= overhead {
         return block;
     }
-    let new = clip(new.trim_end_matches(['\n', '\r']), "the plan");
+    let new = plan.trim_end_matches(['\n', '\r']);
+    // Masked first where it is cut, as in `clip_plan`.
+    let new = match new.chars().nth(CLIP - overhead) {
+        Some(_) => clip(&masked(new), "the plan"),
+        None => new.to_string(),
+    };
     let new = match new.char_indices().nth(CLIP - overhead) {
         Some((at, _)) => format!(
             "{}\n\n(cut: the plan is longer than a comment holds)",
@@ -569,20 +536,38 @@ pub fn keep_spec(new: &str, was: &str) -> String {
         return block;
     }
     let candidate = format!("{block}\n\n{new}");
-    // A body of two blocks is no body: the plan stands on its own.
+    // A body of two blocks is no body: the plan stands on its own, and is not
+    // cut for a block it does not get.
     if spec_block(&candidate).is_none() {
-        return new;
+        return plan.to_string();
     }
     candidate
 }
 
-/// A plan of no open points the dispatcher can write without another tick:
-/// its draft, the issue as `gh issue view` gives it, and the comment that
-/// ends the session, or why it asks as any other draft does. `checked` is the
-/// only reader of the draft's own text here, so the answer is the one
-/// [`made`] gives for the same draft: the caller writes only when it is `Ok`.
-pub fn clear_plan(draft: &Value, was: &Value, said: &str) -> Result<Made, Refused> {
-    made(draft, was, said)
+/// The title and the text that `draft` puts onto the issue `was`, its {title,
+/// body}: the one function every writer of a plan asks, and the poll that
+/// writes a kept one asks it again to know the document for this draft's.
+/// A draft that names no title keeps the issue's. The `pi-spec v1` block is the
+/// draft's own, or else the issue's. Asked over its own answer it gives the
+/// same text, so a plan that is on the issue already is known too.
+pub fn text_over(draft: &Value, was: &Value) -> (String, String) {
+    let named = text_of(draft.get("title"));
+    let title = if named.is_empty() {
+        text_of(was.get("title"))
+    } else {
+        named
+    };
+    // The planner wrote both, so a marker in either is broken (text::disarm).
+    let plan = clip_plan(&text_of(draft.get("spec")));
+    let plan = crate::text::disarm(&plan);
+    let block = match draft.get("block").and_then(Value::as_str) {
+        Some(block) => block.to_string(),
+        None => text_of(was.get("body")),
+    };
+    (
+        crate::text::disarm(&title).into_owned(),
+        keep_spec(&plan, &block),
+    )
 }
 
 /// `said`, then the text the plan replaces, folded and quoted. `draft` is the
@@ -597,12 +582,7 @@ pub fn made(draft: &Value, was: &Value, said: &str) -> Result<Made, Refused> {
     // One check for every writer, so the dispatcher's pre-check and this write
     // cannot disagree about the same draft.
     checked(draft)?;
-    let named = text_of(draft.get("title"));
-    let title = if named.is_empty() {
-        text_of(was.get("title"))
-    } else {
-        named
-    };
+    let (title, body) = text_over(draft, was);
     let old = format!(
         "# {}\n\n{}",
         text_of(was.get("title")),
@@ -613,16 +593,9 @@ pub fn made(draft: &Value, was: &Value, said: &str) -> Result<Made, Refused> {
         .map(|l| format!("> {l}"))
         .collect::<Vec<_>>()
         .join("\n");
-    // The bot writes both onto the issue, and the planner wrote them, so a
-    // marker in either is broken (text::disarm).
-    let title = crate::text::disarm(&title).into_owned();
     Ok(Made {
         title,
-        // The body as the draft wrote it. Each writer puts a person's spec
-        // block back on top when it is ready to write: the checks a dispatcher
-        // makes of this body are then the checks of the text the draft made,
-        // not of what the issue already held. `keep_spec` clips as it goes.
-        body: crate::text::disarm(&clip(&text_of(draft.get("spec")), "the plan")).into_owned(),
+        body,
         // The old text is the issue's own, quoted, and `said` may carry the
         // runner's words: neither writes a marker.
         text: crate::text::disarm(&format!(
@@ -797,6 +770,58 @@ mod tests {
         assert_eq!(keep_spec("\n\n", &was), block);
     }
 
+    /// Half a secret is not left at the cut of a plan, with or without the
+    /// block over it. A plan that is not cut stays as its draft has it.
+    #[cfg(feature = "mask")]
+    #[test]
+    fn a_plan_is_masked_before_it_is_cut() {
+        const SECRET: &str = "first-half-4417\nsecond-half-9026";
+        // The mask reads the environment once for a process, so the case runs
+        // in one of its own that has the secret.
+        if std::env::var("MADEUP_SECRET").is_err() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "plan::tests::a_plan_is_masked_before_it_is_cut"])
+                .env("MADEUP_SECRET", SECRET)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let was = json!({"title": "search", "body": spec_body("What the person wrote.")});
+        let block = spec_block(was["body"].as_str().unwrap()).unwrap();
+        let under = CLIP - (block.chars().count() + 3 + 2 * NOTE.len());
+        for end in ["\n", "\r\n"] {
+            let secret = SECRET.replace('\n', end);
+            let at = |cut: usize| (cut - 36..cut).step_by(3).map(move |before| (cut, before));
+            for (cut, before) in at(CLIP).chain(at(under)) {
+                let lead = "x ".repeat(before / 2);
+                let draft = json!({"title": "feat: fast", "spec": format!("{lead}{secret}{}", " y".repeat(40))});
+                let made = made(&draft, &was, "Said.").unwrap();
+                let bare = json!({"title": "search", "body": "What the person wrote."});
+                let (_, alone) = text_over(&draft, &bare);
+                // Under a block the cut comes earlier, so only that one cuts it.
+                assert_eq!(alone.ends_with(NOTE), cut == CLIP);
+                let mut cuts = vec![made.body];
+                if cut == CLIP {
+                    cuts.push(alone);
+                }
+                for body in cuts {
+                    assert!(body.ends_with(NOTE), "{cut} {before}");
+                    for piece in ["first-h", "4417", "second-h", "9026"] {
+                        assert!(!body.contains(piece), "{piece} at {before} of {cut}");
+                    }
+                }
+            }
+            let spec = format!("Do it.\n\nlogin {secret} at once.");
+            let whole = json!({"title": "feat: fast", "spec": spec});
+            assert_eq!(
+                made(&whole, &was, "Said.").unwrap().body,
+                format!("{block}\n\n{spec}")
+            );
+        }
+    }
+
     /// What is written never passes the length a comment holds, and a body
     /// that would end up with two blocks keeps neither of the two it did not
     /// choose.
@@ -836,6 +861,36 @@ mod tests {
         // block twice is not a body, so the plan stands as it is.
         let both = "```pi-spec v1\n{\"a\":1}\n```\nx";
         assert_eq!(keep_spec(both, "```pi-spec v1\n{\"b\":2}\n```"), both);
+    }
+
+    /// Over its own answer a draft gives the same text again: a poll that
+    /// finds the plan on the issue knows it for this draft's.
+    #[test]
+    fn a_draft_makes_of_its_own_plan_the_same_plan() {
+        let two = "```pi-spec v1\n{\"a\":1}\n```\n\n```pi-spec v1\n{\"b\":2}\n```\n\n";
+        let block = "```pi-spec v1\n{\"of\":\"the runner\"}\n```";
+        for spec in [
+            "Do it.\n".to_string(),
+            "x ".repeat(CLIP),
+            "x ".repeat(CLIP / 2 - 5),
+            format!("{two}{}", "x ".repeat(CLIP / 2 - 100)),
+            format!("{two}{}", "x ".repeat(CLIP)),
+            format!("{block}\n\n{}", "x ".repeat(CLIP)),
+        ] {
+            for (title, own) in [("feat: fast", None), ("", None), ("", Some(block))] {
+                let mut draft = json!({"title": title, "spec": spec});
+                if let Some(own) = own {
+                    draft["block"] = json!(own);
+                }
+                for was in ["", "What a person wrote.", &spec_body("Theirs.")] {
+                    let was = json!({"title": "search <!-- Tehas:x -->", "body": was});
+                    let (title, body) = text_over(&draft, &was);
+                    let there = json!({"title": title, "body": body});
+                    let again = text_over(&draft, &there);
+                    assert!(again == (title, body), "{draft:.80} over {was:.80}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -959,53 +1014,19 @@ mod tests {
         assert!(checked(&json!({"title": "", "spec": "The console reads the key."})).is_ok());
     }
 
-    /// The dispatcher's pre-check: it answers only for an `update` that holds
-    /// the draft's own two strings, and never for one that does not, so a
-    /// document of another writer is left to its writer.
+    /// Only a document whose `update` holds two texts has something to write.
     #[test]
-    fn the_pre_check_answers_only_for_an_update_that_holds_the_draft() {
-        let refused = json!({"title": "EPIC: EPIC", "spec": "Do it."});
-        let out = json!({"update": {"title": "EPIC: EPIC", "body": "Do it."}});
-        let why = refused_by_draft(&out, &refused).expect("an update of the refused draft");
-        assert_eq!(why.reason, Reason::OnlyPrefix);
-        // An update that is no object, one that holds no text to write, and a
-        // draft that is not the draft the document was made from (it holds
-        // neither of its two strings) each answer nothing.
-        assert!(refused_by_draft(&json!({"update": 42}), &refused).is_none());
-        assert!(
-            refused_by_draft(&json!({"update": {"title": 42, "body": 42}}), &refused).is_none()
-        );
-        assert!(refused_by_draft(
-            &json!({"update": {"title": "other", "body": "another"}}),
-            &refused
-        )
-        .is_none());
-        // A document with no `update` at all asks nothing of a draft, and its
-        // own question is left as its writer made it: this is not a refusal.
-        assert!(!carries_update(
-            &json!({"question": {"question": "Q", "options": [1]}})
-        ));
+    fn an_update_is_a_title_and_a_body_of_text() {
         assert!(carries_update(
             &json!({"update": {"title": "t", "body": "b"}})
         ));
-        assert!(!carries_update(
-            &json!({"update": {"title": 42, "body": "b"}})
-        ));
-        assert!(
-            refused_by_draft(&out, &json!({"title": "faster search", "spec": "Do it."})).is_none()
-        );
-        assert!(refused_by_draft(&json!({"text": "t"}), &refused).is_none());
-        // A non-string title or body is not answered either: it is no text the
-        // write could put on the issue, and the writer that made it is asked.
-        assert!(
-            refused_by_draft(&json!({"update": {"title": 42, "body": 42}}), &refused).is_none()
-        );
-        // A draft that passes is no refusal.
-        assert!(refused_by_draft(
-            &json!({"update": {"title": "t", "body": "Do it."}}),
-            &json!({"title": "t", "spec": "Do it."})
-        )
-        .is_none());
+        for out in [
+            json!({"question": {"question": "Q", "options": [1]}}),
+            json!({"update": 42}),
+            json!({"update": {"title": 42, "body": "b"}}),
+        ] {
+            assert!(!carries_update(&out), "{out}");
+        }
     }
 
     /// The refusal document: the same line for the text and the question, no

@@ -755,3 +755,14 @@ fn a_bad_commit_is_shown_cut() {
     .unwrap_err();
     assert_eq!(super::super::unruly(&why), None);
 }
+
+/// A product's commit of a few kilobytes that names a folder over and over.
+#[test]
+fn a_commit_that_lists_without_end_makes_no_view() {
+    use super::super::prepare::tests::{many_named, Planted};
+    let p = Planted::new("narrow-bomb", many_named);
+    let repo = p.home.join("plugins/floorplan/repo.git");
+    let root = view_root(&p.home, "views");
+    let why = prepare(&repo, &p.commit, &no_rules(), &root).unwrap_err();
+    assert!(why.contains("too many files to list"), "{why}");
+}

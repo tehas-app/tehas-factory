@@ -429,8 +429,15 @@ reader of `/out` and the hook. What a grant means for a plugin is below.
 `tehas plugin review <name>` prints, for each capability a plugin asks for,
 the line of this table. Read it before you write the grant. A `note:` line
 tells of a skill's file that lacks something. One that no chat shows gives
-nothing until its author names its chats. `enable`, `update` and `check` print
-these lines too.
+nothing until its author names its chats. A `warning:` line names a character
+of the manifest or of a skill's file that is not seen or that turns the order of
+a line, with its place and its code, such as `\u{202e}`. A joiner is one, in an
+emoji and in the words of Persian, Hindi and others, and so is U+FE0F at the end
+of many emoji. Of the manifest and of the skills'
+files 100 are listed each, and a last line says so where there are more. It
+refuses nothing, and a chat's model reads a skill's text with it. Every
+line shows such a character by its code; `--json` keeps the text. `enable`,
+`update` and `check` print these lines too.
 
 | Capability | What it lets the plugin do |
 | --- | --- |
@@ -551,6 +558,32 @@ else:
 - A commit with a `.gitattributes` file anywhere is refused: `git archive`
   would apply it, and the files given would not be the files checked.
 - Each skill file must be a regular file in the commit, not a link.
+- A commit is refused whose file names are over 16 MiB together, whose `dist/`
+  has over 10,000 files or 128 MiB, or which holds a file of `dist/` more than
+  once.
+- One read of a commit has 120 seconds, and all plugins of one update have
+  300 together. When they are over, the host may be busy: a review fails and
+  says to try again, also where it is the pin's commit that was not read.
+  Where that goes on, `tehas plugin remove <name>` and then `tehas plugin enable
+  https://<code host>/<owner>/<repository>@<version>` read nothing of the old
+  pin. The plugin is off from `remove` until `enable` has read the new version,
+  which can run out of time too. The grants go, with a lower number of tokens
+  you gave, and so does the plugin's folder with what its last run made. Its
+  runs stay. You answer for the grants anew. `tehas update` says that the
+  plugin is not known now. At the commit it was read at before, it stays as it
+  was, on or off. One whose pin moved is off until it was read, and
+  `tehas update` ends with 1: cycle starts may be held for it, and
+  `tehas plugin disable <name>` lets them go on. It fetches nothing after its
+  300 seconds. A plugin that needs one that is not known is not known either.
+- `tehas plugin enable` and `update` write nothing where their review runs out
+  of time. Where the step after your yes does, the settings are written: they
+  exit 1 and say to run `tehas update`.
+- What a plugin's store holds beside its pin is cleaned up after the reading,
+  in what is left of those 300 seconds, and in 120 at most for each plugin.
+  Where they are too few, a line says so: the plugin stays as it is, and the
+  next update tries again.
+- A plugin with close to 10,000 files may not be read in time on a slow host,
+  and the command then says to try again.
 
 A factory that cannot fetch a plugin itself is handed its code:
 `tehas plugin take <name> <commit>` reads the pinned commit as a git pack

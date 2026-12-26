@@ -3042,6 +3042,21 @@ esac
         assert!(!said.contains("@alice"), "{said}");
     }
 
+    #[test]
+    fn a_secret_is_not_in_the_title_of_an_open_of_unknown_end() {
+        let name = "apply::ports_tests::a_secret_is_not_in_the_title_of_an_open_of_unknown_end";
+        let secret = "first-half-4417\nsecond-half-9026";
+        if !crate::testenv::has_secret(name, secret) {
+            return;
+        }
+        let titles = serde_json::json!([format!("A {}", secret.replace('\n', "\r\n")), "B"]);
+        let facts = serde_json::json!({"issue": 7, "repo": "acme/widget", "home": "/home/tehas",
+            "rc": 10, "started": 1000, "now": 2000, "signalled": false, "start": {"attempt": 1},
+            "files": {"opens-unknown.json": titles.to_string()}});
+        let said = super::opens_unknown(&Facts::from_json(&facts).unwrap()).unwrap();
+        assert!(said.ends_with("\n\n- `A ***`\n- `B`"), "{said}");
+    }
+
     /// The calls that start with one of `of`, cut at the first ` --` or ` <<<`.
     fn order(h: &Host, of: &[&str]) -> Vec<String> {
         h.calls()

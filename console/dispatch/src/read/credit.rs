@@ -17,7 +17,9 @@ use tehas_ports::{
     Tickets, Took, Unread, Whole, Window, ALL_MAX,
 };
 
+use crate::read::who::{Node, Who};
 use crate::settings::Settings;
+use crate::snapshot::Doubt;
 
 /// The issues a poll reads the whole history of, past which the rest wait
 /// for a later poll.
@@ -197,13 +199,36 @@ pub fn approvers(home: &Path, c: &Settings) -> Approvers {
     let account = |login: &str, key: String| Account {
         login: login.to_string(),
         id: accounts::id_of(&ids, &key).map(|i| i.to_string()),
+        person: false,
     };
     Approvers {
         allowed: accts.listed_ids(),
+        unrecorded: accts.unrecorded(),
         bot: account(&c.bot_login, accounts::bot_key(&c.bot_login)),
         millwright: (!c.millwright.is_empty())
             .then(|| account(&c.millwright, accounts::bot_key(&c.millwright))),
     }
+}
+
+/// The author to name of each issue whose approval comments are all of
+/// accounts that may not approve: the newest that gives a listed login and does
+/// not count as it for its id. One of another kind than the listed account is
+/// somebody else, and the bot and the millwright approve nothing whatever their
+/// ids.
+pub fn doubted_authors(home: &Path, c: &Settings, credits: &Credits) -> Vec<(u64, Node)> {
+    let who = Who::of(home, c);
+    let doubted = |a: &&tehas_ports::Account| {
+        let login = a.login.as_str();
+        c.allowed(login)
+            && !c.is_millwright(login)
+            && !accounts::factorys(login, &c.bot_login)
+            && who.doubt(a).is_some_and(|d| d != Doubt::Kind)
+    };
+    let named = |(n, authors): (u64, &[tehas_ports::Account])| {
+        let a = authors.iter().find(doubted)?;
+        Some((n, who.node(&Some(a.clone()))?))
+    };
+    credits.comments_refused().filter_map(named).collect()
 }
 
 /// A history past what its read holds, as a cut history: a port says so by
@@ -447,9 +472,11 @@ mod tests {
     fn approvers() -> Approvers {
         Approvers {
             allowed: ["101".to_string()].into(),
+            unrecorded: Default::default(),
             bot: Account {
                 login: "tehas-bot".to_string(),
                 id: Some("9".to_string()),
+                person: false,
             },
             millwright: None,
         }

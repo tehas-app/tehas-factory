@@ -6,15 +6,26 @@ use serde::Serialize;
 use serde_json::json;
 use std::sync::Once;
 use tehas_core::testdir::TestDir;
-use tehas_cycle::{progress, report::comments_said, runner, Facts};
+use tehas_cycle::{
+    progress,
+    report::{comments_said, Park},
+    runner, Facts,
+};
 
 const TWO_LINES: &str = "first-half-4417\nsecond-half-9026";
 const SIGNS: &str = "Tr0ub4dor!&3x$zz9";
 /// One a step could be named by.
 const NAME: &str = "quiet-harbor-lantern";
-const PIECES: [&str; 7] = [
-    "harbor", "first-h", "4417", "second-h", "9026", "Tr0ub", "zz9",
+const PIECES: [&str; 8] = [
+    "bolt", "harbor", "first-h", "4417", "second-h", "9026", "Tr0ub", "zz9",
 ];
+
+/// One longer than what is read past the bound of a text for its own sake,
+/// with white space, where a text can be cut.
+fn long() -> String {
+    let words: Vec<String> = (100..250).map(|n| format!("bolt{n}")).collect();
+    words.join(" ")
+}
 
 fn secrets() {
     static SET: Once = Once::new();
@@ -23,6 +34,7 @@ fn secrets() {
         std::env::set_var("MADEUP_SECRET", TWO_LINES);
         std::env::set_var("MADEUP_TOKEN", SIGNS);
         std::env::set_var("MADEUP_KEY", NAME);
+        std::env::set_var("MADEUP_PASSWORD", long());
     });
 }
 
@@ -52,6 +64,33 @@ fn a_secret_is_in_no_word_of_the_outcome() {
         let words = [&o.status, &o.failed_step, &o.last_step, &o.park_reason];
         assert_eq!(words, ["withheld"; 4]);
         assert_eq!(o.cap, "step-failed:");
+    }
+}
+
+/// The program knows how long the longest value is, and reads so far past the
+/// bound of a text that one across it is found whole.
+#[test]
+fn a_long_secret_across_the_bound_of_a_word_leaves_no_half() {
+    secrets();
+    let long = long();
+    for before in (0..190).step_by(10) {
+        let step = format!("{0} {0} {0} {1} {0} and more", long, "x".repeat(before));
+        let entry = json!({"failedStep": step});
+        let o = runner::outcome(&result(&entry), 7).unwrap();
+        clean(&o.failed_step);
+    }
+}
+
+#[test]
+fn a_secret_is_not_in_a_handoff_whatever_its_line_ends_are() {
+    secrets();
+    for end in ["\n", "\r\n", r"\n", r"\r\n"] {
+        let shown = TWO_LINES.replace('\n', end);
+        let body = format!("# Work\r\n\n- [ ] login with {shown} refused\n\n```\nx\n```\n");
+        let entry = json!({"handoff": {"body": body}});
+        let got = runner::outcome(&result(&entry), 7).unwrap().handoff_body;
+        let want = "# Work\r\n\n- [ ] login with *** refused\n\n```\nx\n```\n";
+        assert_eq!(got, want, "{end:?}");
     }
 }
 
@@ -91,7 +130,9 @@ fn a_secret_is_not_in_the_summary_of_the_progress() {
             "event": {"role": secret, "step": "develop", "usage": {"turns": 1}, "ms": 5}});
         std::fs::write(&log, format!("{done}\n")).unwrap();
         clean(&progress::summary(&log, Some((&file, 7))));
-        clean(&progress::summary(&log, None));
+        let read = progress::summary(&log, None);
+        clean(&read);
+        assert!(read.contains(r#""role":"withheld""#), "{read}");
     }
 }
 
@@ -112,5 +153,32 @@ fn a_secret_is_not_in_why_the_comments_were_not_read() {
             "{said}"
         );
         clean(&said);
+    }
+}
+
+/// The comment of a park and its question quote what the report says; their
+/// markers stand outside the words and read back.
+#[test]
+fn a_secret_is_not_in_the_comment_of_a_park() {
+    secrets();
+    let marker = "<!-- pi-rukas:handoff issue=7 cap=verify-failed:develop -->";
+    for end in ["\n", "\r\n"] {
+        let words = format!("login {} refused", TWO_LINES.replace('\n', end));
+        let park = Park {
+            text: words.clone(),
+            handoff: words.clone(),
+            usage: format!("```\n{words}"),
+            marker: marker.into(),
+            ..Park::default()
+        };
+        let comment = park.comment(false, true);
+        let (_, question, markers) = park.question_parts(7, false).unwrap();
+        assert_eq!(markers.len(), 1);
+        for said in [comment, question] {
+            clean(&said);
+            assert_eq!(said.matches("login *** refused").count(), 3, "{said}");
+            assert_eq!(said.lines().next(), Some(marker));
+            assert_eq!(said.matches("```").count(), 2, "{said}");
+        }
     }
 }

@@ -120,6 +120,10 @@ pub struct Asked {
     /// Who pressed Hold last in industry's workshop since the question, and
     /// when, empty when that is not text.
     pub held: Option<(String, String)>,
+    /// When the newest reply was written that would decide the question and may
+    /// be a listed person's (`Account::unsettled`), where none that counts is
+    /// newer. No older answer acts then: it may have been taken back.
+    pub in_doubt: Option<String>,
 }
 
 /// What a press of Hold does to the choice made of a question.
@@ -245,11 +249,9 @@ pub fn answer_of(
         Regex::new(r"<!-- tehas:question kind=(?<kind>[a-z]+) issue=(?<issue>[0-9]+) turn=(?<turn>[0-9]+) -->").unwrap()
     });
     let bot = bot.strip_suffix("[bot]").unwrap_or(bot);
-    let listed = |l: &str| allowed.iter().any(|a| a == l);
-    let bots = |a: &Account| match bot_id {
-        Some(i) => a.id == Some(i),
-        None => a.login == bot,
-    };
+    let people = allowed;
+    let listed = |l: &str| on_list(people, l);
+    let bots = |a: &Account| bots(a, bot, bot_id);
     let mut q = None;
     let mut stranger = None;
     for (k, x) in c.iter().enumerate() {
@@ -258,7 +260,7 @@ pub fn answer_of(
                 && x.id.as_ref().and_then(Given::number).map(|d| d.to_string())
                     == Some(id.to_string())
             {
-                stranger = Some(x.author.login.clone());
+                stranger = Some(x.author.claimed().to_string());
             }
             continue;
         }
@@ -305,18 +307,24 @@ pub fn answer_of(
         let e = x.editor_login();
         listed(&x.author.login) && (e.is_empty() || listed(e))
     };
+    // A hold is as strong from an account whose id does not fit: it starts
+    // nothing, and a person who meant to hold the issue is obeyed.
+    let claimed = |x: &Comment| {
+        let e = x.editor.as_ref().map_or("", Account::claimed);
+        listed(x.author.claimed()) && (e.is_empty() || listed(e))
+    };
     let allowed = |x: &Comment| theirs(x) && !pressed(x);
     // A press of Hold ends a choice made before it, too (`Asked::pressed`).
     let held = after
         .iter()
         .rfind(|x| {
-            theirs(x)
+            claimed(x)
                 && x.body_text()
                     .is_some_and(tehas_core::issue_hold::opens_hold)
         })
         .map(|x| {
             let at = x.created_text().unwrap_or("").to_string();
-            (x.author.login.clone(), at)
+            (x.author.claimed().to_string(), at)
         });
     let reply_at = after.iter().rposition(allowed);
     let reply = reply_at.map(|i| &after[i]);
@@ -340,13 +348,14 @@ pub fn answer_of(
             .iter()
             .any(|x| bots(&x.author) && x.body_text().is_some_and(|b| b.contains(&mark)))
     };
+    let named = after
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, x)| allowed(x))
+        .find_map(|(i, r)| Some((i, park_named(r.body_text()?, &labels)?)));
     let chosen = if kind == "park" {
-        after
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, x)| allowed(x))
-            .find_map(|(i, r)| Some((i, park_named(r.body_text()?, &labels)?)))
+        named
             .filter(|(i, _)| !declined(*i))
             .map(|(i, named)| match named {
                 Some(index) => chose(i, index),
@@ -364,6 +373,24 @@ pub fn answer_of(
             choice_of(text, kind, &labels).map(|index| chose(i, index))
         })
     };
+    // The newest word decides, so one that may be a listed person's leaves no
+    // older one to decide in its place.
+    let doubted_at = after.iter().rposition(|x| {
+        let decides = || {
+            x.body_text()
+                .is_some_and(|b| park_named(b, &labels).is_some())
+        };
+        unsettled(x, people) && (kind != "park" || decides())
+    });
+    let counted_at = match kind {
+        "park" => named.as_ref().map(|(i, _)| *i),
+        _ => reply_at,
+    };
+    let in_doubt = doubted_at.filter(|i| counted_at.is_none_or(|c| *i > c));
+    let (chosen, reply) = match in_doubt {
+        None => (chosen, reply),
+        Some(_) => (None, None),
+    };
     let reply = if chosen.is_some() || kind == "park" {
         None
     } else {
@@ -371,22 +398,24 @@ pub fn answer_of(
     };
     let tick = chosen.unwrap_or_else(Tick::none);
     let issue = &m["issue"];
-    let millwright_reply = if millwright.is_empty() {
+    // A person's reply goes before the millwright's, so one in doubt does too.
+    let millwright_reply = if millwright.is_empty() || in_doubt.is_some() {
         None
     } else {
-        let mark = answer_mark(issue);
-        let marked = |b: &str| {
-            let first = b.split('\n').next().unwrap_or("");
-            first.strip_suffix('\r').unwrap_or(first) == mark
-        };
+        // A person may have the app's bare name, so the kind says who it is.
+        let its = |l: &str, a: &Account| l.eq_ignore_ascii_case(millwright) && a.app != Some(false);
+        let mills = |a: &Account| its(&a.login, a);
+        let may_be = |a: &Account| mills(a) || (a.unsettled() && its(a.claimed(), a));
+        // The newest that is its own, or may be: one in doubt leaves no older
+        // one to act.
         after
             .iter()
             .rfind(|x| {
-                let e = x.editor_login();
-                x.author.login == millwright
-                    && (e.is_empty() || e == millwright)
-                    && marked(x.body_text().unwrap_or(""))
+                may_be(&x.author)
+                    && x.editor.as_ref().is_none_or(may_be)
+                    && marked(x.body_text().unwrap_or(""), issue)
             })
+            .filter(|x| mills(&x.author) && x.editor.as_ref().is_none_or(mills))
             .and_then(|f| {
                 let b = f.body_text().unwrap_or("");
                 let text = b.split_once('\n').map_or("", |(_, rest)| rest);
@@ -417,7 +446,86 @@ pub fn answer_of(
         }),
         millwright_reply,
         held,
+        in_doubt: in_doubt.map(|i| after[i].created_text().unwrap_or("").to_string()),
     })))
+}
+
+/// Whether a list of logins holds `login`, in any ASCII case.
+fn on_list(allowed: &[String], login: &str) -> bool {
+    allowed.iter().any(|a| a.eq_ignore_ascii_case(login))
+}
+
+/// Whether a comment is a reply that may be a listed person's: its writer and
+/// its editor each count or may, and one of them is not settled. A press in
+/// the workshop is no reply.
+fn unsettled(x: &Comment, allowed: &[String]) -> bool {
+    let may = |a: &Account| match a.doubt {
+        None => on_list(allowed, &a.login),
+        Some(d) => d.unsettled() && on_list(allowed, a.claimed()),
+    };
+    let press = |b: &str| tehas_core::issue_hold::is_press(x.author.claimed(), b);
+    may(&x.author)
+        && x.editor.as_ref().is_none_or(may)
+        && (x.author.unsettled() || x.editor.as_ref().is_some_and(Account::unsettled))
+        && x.body_text().is_none_or(|b| !press(b))
+}
+
+/// Whether `a` is the bot: by its user id, or, with none on record, by its
+/// login where the site does not say that a person has it.
+fn bots(a: &Account, bot: &str, bot_id: Option<u64>) -> bool {
+    match bot_id {
+        Some(i) => a.id == Some(i),
+        None => a.claimed().eq_ignore_ascii_case(bot) && a.app != Some(false),
+    }
+}
+
+/// Whether `body` starts with the mark of the millwright's answer on `issue`.
+fn marked(body: &str, issue: &str) -> bool {
+    let first = body.split('\n').next().unwrap_or("");
+    first.strip_suffix('\r').unwrap_or(first) == answer_mark(issue)
+}
+
+/// The accounts whose replies to the question of `ans` would have answered it
+/// and do not count, the newest of each once: a doubted writer, or a doubted
+/// editor of a counted writer's reply. Each with whether it is its own doubt
+/// that keeps the older answers from acting; that one stands first.
+pub fn doubted<'c>(
+    c: &'c [Comment],
+    ans: &Asked,
+    bot: &str,
+    bot_id: Option<u64>,
+    allowed: &[String],
+    millwright: &str,
+) -> Vec<(&'c Account, bool)> {
+    let bot = bot.strip_suffix("[bot]").unwrap_or(bot);
+    let after = c.iter().skip_while(|x| x.id != ans.comment).skip(1);
+    let mut out: Vec<(&Account, bool)> = Vec::new();
+    for x in after.filter(|x| !bots(&x.author, bot, bot_id)) {
+        let doubted = [Some(&x.author), x.editor.as_ref()];
+        let Some(who) = doubted.into_iter().flatten().find(|a| a.doubt.is_some()) else {
+            continue;
+        };
+        let body = x.body_text().unwrap_or("");
+        let by = x.author.claimed();
+        let answers = match ans.kind.as_str() {
+            "park" => park_named(body, &ans.labels).is_some(),
+            _ => !tehas_core::issue_hold::is_press(by, body),
+        };
+        let theirs = on_list(allowed, by) && answers;
+        let mills = !millwright.is_empty()
+            && by.eq_ignore_ascii_case(millwright)
+            && marked(body, &ans.issue);
+        if theirs || mills {
+            let holds = ans.in_doubt.is_some()
+                && ans.in_doubt.as_deref() == x.created_text()
+                && unsettled(x, allowed);
+            let held = out.iter().any(|(a, held)| *a == who && *held);
+            out.retain(|(a, _)| *a != who);
+            out.push((who, holds || held));
+        }
+    }
+    out.sort_by_key(|(_, holds)| !holds);
+    out
 }
 
 /// The index of the choice a reply names: a planning option by its number
@@ -495,6 +603,135 @@ mod tests {
 
     fn nodes(list: Value) -> Value {
         json!({"data": {"repository": {"issue": {"comments": {"nodes": list}}}}})
+    }
+
+    /// With no user id of the bot on record its login decides, and a person of
+    /// the app's bare name is still not it: what that person writes is no
+    /// question of the factory's.
+    #[test]
+    fn a_person_named_as_the_bot_asks_no_question_where_no_id_is_recorded() {
+        let text = q_render(Kind::Park, 7, 1, &json!({"text": "Which?"}), "");
+        for (app, asked) in [
+            (json!(true), true),
+            (Value::Null, true),
+            (json!(false), false),
+        ] {
+            let page = nodes(json!([{"databaseId": 5, "body": text,
+                "author": {"login": "tehas-bot", "databaseId": 990001, "app": app}}]));
+            let c = Comments::parse(&page);
+            let c = c.or_none().unwrap();
+            let got = answer_of(c, "tehas-bot[bot]", None, &["alice".into()], "5", "");
+            let got = got.unwrap();
+            assert_eq!(matches!(got, Answer::Asked(_)), asked, "{app}: {got:?}");
+        }
+    }
+
+    /// The millwright's mark counts from its app: not from a person of the
+    /// app's bare name, even one whose own login and id are on record.
+    #[test]
+    fn a_person_named_as_the_millwright_s_app_writes_no_answer_of_the_millwrights() {
+        let text = q_render(Kind::Plan, 7, 1, &json!({"text": "Which?"}), "");
+        let marked = format!("{}\nAdopt all.", answer_mark(7));
+        for (app, counts) in [
+            (json!(true), true),
+            (Value::Null, true),
+            (json!(false), false),
+        ] {
+            let page = nodes(json!([
+                {"databaseId": 5, "body": text, "author": {"login": "tehas-bot", "databaseId": 932}},
+                {"databaseId": 6, "body": marked, "author": {"login": "mill", "app": app}},
+            ]));
+            let c = Comments::parse(&page);
+            let c = c.or_none().unwrap();
+            let got = answer_of(
+                c,
+                "tehas-bot[bot]",
+                Some(932),
+                &["mill".into()],
+                "5",
+                "mill",
+            );
+            let Some(Answer::Asked(asked)) = got else {
+                panic!("{app}: no question");
+            };
+            assert_eq!(asked.millwright_reply.is_some(), counts, "{app}: {asked:?}");
+        }
+    }
+
+    /// The millwright's newest marked reply decides, also one with no user id:
+    /// no older one acts then. A person's reply goes before both, so one that
+    /// may be a listed person's leaves none of the millwright's to act.
+    #[test]
+    fn a_reply_in_doubt_leaves_no_older_one_of_the_millwright_to_act() {
+        let text = q_render(Kind::Plan, 7, 1, &json!({"text": "Which?"}), "");
+        let marked = format!("{}\nAdopt all.", answer_mark(7));
+        let named = |login: &str, doubt: &str| json!({"login": format!("{login}#"), "claims": login, "doubt": doubt});
+        let mill = json!({"login": "mill", "app": true});
+        for (author, body, acts) in [
+            (mill.clone(), &marked, true),
+            (named("mill", "no-id"), &marked, false),
+            (named("mill", "unrecorded"), &marked, false),
+            (named("mill", "other-id"), &marked, true),
+            (named("alice", "no-id"), &"end".to_string(), false),
+            (named("alice", "unreadable"), &"end".to_string(), false),
+            (named("alice", "other-id"), &"end".to_string(), true),
+            (named("mallory", "no-id"), &"end".to_string(), true),
+        ] {
+            let page = nodes(json!([
+                {"databaseId": 5, "body": text, "author": {"login": "tehas-bot", "databaseId": 932}},
+                {"databaseId": 6, "body": marked, "author": mill},
+                {"databaseId": 7, "body": body, "author": author},
+            ]));
+            let c = Comments::parse(&page);
+            let c = c.or_none().unwrap();
+            let got = answer_of(
+                c,
+                "tehas-bot[bot]",
+                Some(932),
+                &["alice".into()],
+                "5",
+                "mill",
+            );
+            let Some(Answer::Asked(asked)) = got else {
+                panic!("{author}: no question");
+            };
+            assert_eq!(
+                asked.millwright_reply.is_some(),
+                acts,
+                "{author}: {asked:?}"
+            );
+        }
+    }
+
+    /// A press of Hold or Release in the workshop is a comment of the person's
+    /// and no reply, so one that may be a listed person's puts no answer in
+    /// doubt. Words of theirs do.
+    #[test]
+    fn a_press_in_the_workshop_is_no_reply_in_doubt() {
+        let text = q_render(Kind::Plan, 7, 1, &json!({"text": "Which?"}), "");
+        let bob = json!({"login": "bob#", "claims": "bob", "doubt": "no-id"});
+        for (body, doubts) in [
+            ("end", true),
+            ("alice released the hold.", true),
+            ("bob released the hold.", false),
+            ("bob moved this to the top of the queue.", false),
+            ("<!-- industry:hold by=bob -->\nHeld by bob.", false),
+        ] {
+            let page = nodes(json!([
+                {"databaseId": 5, "body": text, "author": {"login": "tehas-bot", "databaseId": 932}},
+                {"databaseId": 6, "body": "Adopt all.", "author": {"login": "alice", "databaseId": 1}},
+                {"databaseId": 7, "body": body, "author": bob},
+            ]));
+            let c = Comments::parse(&page);
+            let c = c.or_none().unwrap();
+            let listed = ["alice".to_string(), "bob".to_string()];
+            let got = answer_of(c, "tehas-bot[bot]", Some(932), &listed, "5", "");
+            let Some(Answer::Asked(asked)) = got else {
+                panic!("{body}: no question");
+            };
+            assert_eq!(asked.in_doubt.is_some(), doubts, "{body}: {asked:?}");
+            assert_eq!(asked.reply.is_none(), doubts, "{body}: {asked:?}");
+        }
     }
 
     /// Whatever reply starts a cycle on a park's question asks a retry of

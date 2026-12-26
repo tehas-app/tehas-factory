@@ -49,7 +49,7 @@ fn the_second_install_of_a_fresh_upstream_setup_is_still_the_first() {
     assert_eq!(r.rc, 0, "{}", r.out);
     let deferred = r
         .out
-        .matches("tehas: the ids of the accounts come with the first update")
+        .matches("tehas: the ids of the accounts are asked for again at the end of this install")
         .count();
     assert_eq!(
         deferred, 2,
@@ -57,11 +57,63 @@ fn the_second_install_of_a_fresh_upstream_setup_is_still_the_first() {
         r.out
     );
     lacks(&r.out, "nothing was installed");
+    // No host answers at the end either: each run says what does not count, the
+    // second too, which finds nothing to copy.
+    let (_, second) = r.out.rsplit_once("asked for again at the end").unwrap();
+    has(second, "tehas is up to date");
+    for run in r.out.split("asked for again at the end").skip(1) {
+        has(run, "no user id of an account is recorded");
+    }
     has(&r.out, "no adapter host answers yet");
     assert!(
         !Home::new(&h.home).state(State::FirstInstall).exists(),
         "the first install finished"
     );
+}
+
+/// What install.sh runs at its end where the ids could not be had at its
+/// start: it asks once more, and says whether they are on record now. Where they
+/// were had it asks nothing. Both of its ends run it.
+#[test]
+fn the_end_of_an_install_asks_for_the_ids_it_owes() {
+    let h = Host::new("late-ids");
+    let install = root().join("install.sh");
+    let text = fs::read_to_string(&install).unwrap();
+    let start = text.find("\nlate_ids() {\n").unwrap();
+    let body = &text[start..start + text[start..].find("\n}\n").unwrap() + 3];
+    assert_eq!(text.lines().filter(|l| l.trim() == "late_ids").count(), 2);
+    for (owed, rc, asked, said) in [
+        (
+            75,
+            0,
+            "ids record\n",
+            "first install: the ids of the accounts are recorded",
+        ),
+        (
+            75,
+            78,
+            "ids record\n",
+            "no user id of an account is recorded",
+        ),
+        (0, 0, "", ""),
+    ] {
+        let calls = h.join("ids-calls");
+        fs::write(&calls, "").unwrap();
+        let ask = format!(
+            "#!/bin/sh\necho \"$*\" >>'{}'\nexit {rc}\n",
+            calls.display()
+        );
+        tehas_core::testing::write_exe(h.join("steps"), ask).unwrap();
+        let steps = h.join("steps");
+        let r = h.sh(&format!(
+            "TEHAS_HOME=/h ids_rc={owed} steps_console='{}'\n{body}late_ids",
+            steps.display()
+        ));
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert_eq!(fs::read_to_string(&calls).unwrap(), asked, "{}", r.out);
+        assert!(r.out.contains(said), "{}", r.out);
+        assert_eq!(r.out.trim().is_empty(), said.is_empty(), "{}", r.out);
+    }
 }
 
 /// The one place install.sh looks the default branch up over the
@@ -302,7 +354,10 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
         "install.sh went through in the update's environment: {}",
         r.out
     );
-    has(&r.out, "the ids of the accounts come with the first update");
+    has(
+        &r.out,
+        "the ids of the accounts are asked for again at the end of this install",
+    );
     lacks(&r.out, "the run's own git home is not at");
     let log = fs::read_to_string(h.join("git-calls")).unwrap_or_default();
     let lines: Vec<&str> = log.lines().collect();

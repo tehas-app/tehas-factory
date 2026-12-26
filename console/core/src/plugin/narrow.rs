@@ -9,9 +9,9 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Stdio;
+use std::time::{Duration, Instant};
 
-use super::exec::{command, local_git, Blobs};
+use super::exec::{local_git, Blobs, Cmd, Exec, Host, Over, Within};
 
 /// Left out of every view, matched against each part of a path, so a
 /// directory of the name goes with all under it. A repository may add to
@@ -55,6 +55,50 @@ const TABLE_FILE: &str = "tehas.toml";
 /// The most bytes of that file one read takes.
 const TABLE_MAX: u64 = 64 * 1024;
 
+/// The most bytes and the longest time one listing of the product's tree may
+/// take: room for a million files.
+const LISTED_MAX: usize = 128 << 20;
+const LISTED_TIME: Duration = Duration::from_secs(120);
+
+/// The answer of `git ls-tree` with `args` for the tree of `commit`, in
+/// `clone`. Err: there is no such commit, or it is past its bounds.
+pub fn listed(clone: &Path, args: &[&str], commit: &str) -> Result<Vec<u8>, String> {
+    let within = Within {
+        until: Instant::now() + LISTED_TIME,
+        most: LISTED_MAX,
+    };
+    listed_within(clone, args, commit, within)
+}
+
+fn listed_within(
+    clone: &Path,
+    args: &[&str],
+    commit: &str,
+    within: Within,
+) -> Result<Vec<u8>, String> {
+    let at = format!("{commit}^{{commit}}");
+    let words = [&["ls-tree", "-z", "--full-tree"], args, &[&at]].concat();
+    let done = Host.run(&Cmd {
+        within: Some(within),
+        ..local_git(clone, &words)
+    });
+    let shown = clone.display();
+    match done.over {
+        Some(Over::Late) => Err(format!(
+            "the tree of {commit} in {shown} was not listed in its time: this host may be busy, try again"
+        )),
+        Some(Over::Long) => Err(format!(
+            "the tree of {commit} in {shown} has too many files to list"
+        )),
+        None if done.ok => Ok(done.out),
+        None if done.exit.is_none() => Err(format!(
+            "cannot list the tree of {shown}: {}",
+            super::shown(&done.err, false)
+        )),
+        None => Err(format!("no commit {commit} in {shown}")),
+    }
+}
+
 /// The rules of the run's commit: the defaults and the paths the
 /// repository adds in the `[plugin]` table of its root `tehas.toml`, read
 /// at `commit` from the object store as the view itself is read. Ok with
@@ -66,15 +110,7 @@ pub fn repository_rules(clone: &Path, commit: &str) -> Result<Rules, String> {
     if !crate::grammar::commit_id(commit) {
         return Err(format!("not a commit id: {}", super::shown(commit, false)));
     }
-    let at = format!("{commit}^{{commit}}");
-    let listed = command(&local_git(clone, &["ls-tree", "-z", "--full-tree", &at]))
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot list the root of {}: {e}", clone.display()))?;
-    if !listed.status.success() {
-        return Err(format!("no commit {commit} in {}", clone.display()));
-    }
-    let object = match tracked(&listed.stdout)?
+    let object = match tracked(&listed(clone, &[], commit)?)?
         .into_iter()
         .find(|t| t.path == TABLE_FILE)
     {
@@ -1198,6 +1234,43 @@ mod tests {
         assert!(
             repository_rules(&clone, &head).is_err(),
             "a submodule is not a table"
+        );
+    }
+
+    /// A tree that names one folder many times over is ended at each bound.
+    #[test]
+    fn a_listing_of_the_product_ends_at_its_size_and_at_its_time() {
+        let t = TestDir::new("narrow-listed");
+        let (repo, head) = clone_with_table(&t, "a", None);
+        let mut tree = named_git(&repo, &["rev-parse", "HEAD^{tree}"]);
+        for _ in 0..3 {
+            named_git(&repo, &["read-tree", "--empty"]);
+            for n in 0..10 {
+                let prefix = format!("--prefix=folder-{n}/");
+                named_git(&repo, &["read-tree", &prefix, &tree]);
+            }
+            tree = named_git(&repo, &["write-tree"]);
+        }
+        // 1000 files, each some 90 bytes of the listing.
+        let bomb = named_git(&repo, &["commit-tree", &tree, "-m", "many"]);
+        let within = |most, time| Within {
+            until: Instant::now() + time,
+            most,
+        };
+        let minute = Duration::from_secs(60);
+        let list = |c: &str, w| listed_within(&repo, &["-r"], c, w);
+        assert!(list(&head, within(4096, minute)).is_ok());
+        let long = list(&bomb, within(4096, minute)).unwrap_err();
+        assert!(long.contains("too many files to list"), "{long}");
+        let late = list(&bomb, within(LISTED_MAX, Duration::ZERO)).unwrap_err();
+        assert!(late.contains("try again"), "{late}");
+        assert_eq!(
+            list(&bomb, within(LISTED_MAX, minute))
+                .unwrap()
+                .iter()
+                .filter(|b| **b == 0)
+                .count(),
+            1000
         );
     }
 }

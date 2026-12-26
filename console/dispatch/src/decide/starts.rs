@@ -281,7 +281,7 @@ impl Poll<'_> {
                 continue;
             };
             let by = x.author.login.clone();
-            if x.edited && x.editor_login() != by {
+            if x.author.doubt.is_some() || (x.edited && x.editor_login() != by) {
                 continue;
             }
             let body = x.body_text().unwrap_or("");

@@ -1000,6 +1000,9 @@ fn body(
     // Who credits each approval is judged on the pins as the poll settled
     // them, and the poll says which issues wait on their label history.
     let mut credits = credits(home, settings, &mut src, &pins, &Snapshot::parse(&snap));
+    for (n, by) in crate::read::credit::doubted_authors(home, settings, &credits) {
+        snap["issues"][n.to_string()]["approval_by"] = json!([{"author": by}]);
+    }
     // An issue a read of which fails during the decision is held, and the
     // rest decided again (`decide_held`). Whether a comment holds work is
     // read last, once the decision would begin it.
@@ -1583,12 +1586,14 @@ fn finish_step(home: &Path, root: RootCheck, w: &mut Writer, snap: &Value, d: &c
     if numbers.is_empty() {
         return;
     }
+    let who = crate::read::who::Who::of(home, settings);
     let running: Vec<u64> = snap["running"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|r| r["issue"].as_u64())
         .collect();
+    let typed = Snapshot::parse(snap);
     let mut asks = Vec::new();
     let numbers = numbers.into_iter().filter(|n| !d.unread.contains(n));
     let (persons, others) = numbers.partition(|n| by_person(root.credits, *n));
@@ -1604,6 +1609,7 @@ fn finish_step(home: &Path, root: RootCheck, w: &mut Writer, snap: &Value, d: &c
         // The finish asks judge no comment's edits, so no history is read.
         let words = crate::read::comments::Words {
             marker: &root.src.marker_text,
+            who: &who,
         };
         let comments = crate::read::comments::unjudged(
             root.src.tickets.as_deref_mut(),
@@ -1624,6 +1630,11 @@ fn finish_step(home: &Path, root: RootCheck, w: &mut Writer, snap: &Value, d: &c
             events: Events::parse(&issue["events"]),
             comments: (*comments).clone(),
             edit: issue["edit"].clone(),
+            doubted: typed
+                .issues
+                .get(&n)
+                .map(|i| i.doubted.clone())
+                .unwrap_or_default(),
             approval,
             running: marked || running.contains(&n) || d.picked.contains(&n),
         });

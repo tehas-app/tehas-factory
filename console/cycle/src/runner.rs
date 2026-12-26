@@ -155,6 +155,9 @@ pub fn word(s: &str, keep: fn(char) -> bool, most: usize) -> String {
     tehas_core::mask::word(s, keep, most).unwrap_or_default()
 }
 
+/// The most characters of the handoff that a comment gets.
+const BODY_MOST: usize = 30_000;
+
 /// The most characters of the reason a cycle ended with that its end keeps,
 /// as many as the condensed stream keeps of a text (#718).
 pub const REASON_MOST: usize = 2000;
@@ -322,7 +325,7 @@ fn outcome_of(r: &Node<RunResult>, issue: u64) -> Option<Outcome> {
         failed_step: said(&e.failed_step),
         last_step,
         park_reason: said(&e.park_reason),
-        handoff_body: cut(&tehas_core::mask::mask(handoff.body.str()), 30000),
+        handoff_body: tehas_core::mask::text(handoff.body.str(), BODY_MOST),
         handoff_channel: plain(&handoff.channel),
         pr_state: plain(&e.pr_state),
         branch: plain(&e.branch),

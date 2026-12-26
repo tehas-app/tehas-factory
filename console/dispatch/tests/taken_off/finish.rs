@@ -399,3 +399,20 @@ fn a_closed_epic_is_read_for_no_ask_of_a_person_or_a_stranger() {
     assert_eq!(reads(By::Asked(MILL)), none + 1);
     assert_eq!(reads(By::Poll), none + 1);
 }
+
+/// A reason edited by an account the site cannot name is nobody's word: the ask
+/// waits with its label on, and nothing is told on the issue.
+#[test]
+fn a_reason_edited_by_an_account_that_is_gone_waits_with_the_label_on() {
+    let (w, _served, world) = due(By::Asked("alice"), Since::Nothing, false);
+    let note = super::ids_doubt::newest(&world);
+    let now = tehas_core::time::now();
+    world.set_now(At::new(now - 80));
+    world.edit_comment_as(&note.id, note.raw.as_deref().unwrap(), super::ids::gone());
+    world.set_now(At::new(now));
+    let out = w.poll().out;
+    has(&out, "waits: who edited its comment could not be read");
+    assert_eq!(ran(&w), Vec::<u64>::new(), "{out}");
+    assert!(!w.off(7, Mark::Act(Act::Finish)), "{out}");
+    assert!(told(&w).is_empty(), "{out}");
+}

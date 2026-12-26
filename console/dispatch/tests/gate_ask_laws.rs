@@ -1305,6 +1305,37 @@ fn a_refused_plugin_names_its_refusal_in_the_hold() {
     assert_eq!(door.connects.load(Ordering::SeqCst), 0);
 }
 
+/// The refusal can hold a text of the plugin, and a hold is read by a person.
+#[test]
+fn a_refusal_that_hides_a_character_is_held_by_its_code() {
+    let door = a_door("state-refused-unseen", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let home = TestDir::new("state-refused-unseen");
+    served(home.path(), PLUGIN);
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("state.json"),
+        State::refused(COMMIT, "reach: a\u{1b}[2K\u{202e}b").json(),
+    )
+    .expect("the refused state stands");
+    let starts = vec![start(7)];
+    let step = the_gate_env(starts, home.path(), &door, true, &[], &mut x, &no_elapsed);
+    let text = &step.held[0].text;
+    assert!(
+        text.contains(r"it is refused: reach: a\u{1b}[2K\u{202e}b"),
+        "{text}"
+    );
+    // A manifest that the poll itself refuses.
+    let reach = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "guard", "label": "Guard", "asks": [], "kind": "adapter", "adapter": {"reach": {"roots": [{"origin": "a\u001b[2K\u202eb", "path": "/v9/a", "barred": []}], "exact": [], "persisted": {"origin": "depot", "path": "/v9/ask"}, "search": {"scope": "shed", "plain": ["is"], "dated": ["closed"], "refused": ["org"], "key": "q"}, "answers": {"data": "note", "roots": {"note": "own"}, "identity": {"at": ["at"], "number": "no", "name": "who"}, "references": [], "accounts": [], "account_keys": [], "self_keys": [], "stub_keys": [], "bare_keys": [], "connection": [], "items": "nodes", "linked": []}}}}"#;
+    let mut x = a_fake(reach);
+    let starts = vec![start(7)];
+    let step = the_gate_env(starts, home.path(), &door, true, &[], &mut x, &no_elapsed);
+    let text = &step.held[0].text;
+    assert!(
+        text.contains(r"names no origin: a\u{1b}[2K\u{202e}b"),
+        "{text}"
+    );
+}
+
 /// The refusal of a plugin with a start hook has the command itself: the
 /// hold does not say it twice.
 #[test]
@@ -2335,6 +2366,7 @@ fn a_gate_component_past_a_module_s_cap_is_asked_without_the_entry_in_its_module
             out: big.clone(),
             err: String::new(),
             why: None,
+            over: None,
         },
     );
     x.on(

@@ -143,8 +143,12 @@ fn the_mark_on_the_control_issue_is_carried_to_the_host_flag_once() {
 
 #[test]
 fn an_allowed_account_which_took_the_mark_off_needs_no_carry() {
+    // As `install.sh` runs it: after the ids of everybody listed are taken.
     let mut h = host("lifted");
-    let site = h.serve_site(&control(false, Some("alice")));
+    let ids = Home::new(&h.home).state(State::AccountIds);
+    fs::create_dir_all(ids.parent().unwrap()).unwrap();
+    fs::write(ids, "alice 1001\n").unwrap();
+    let site = h.serve_site(&control(false, Some("alice")).user_ids(|_| 1001));
     let r = carry(&h);
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, "carried");

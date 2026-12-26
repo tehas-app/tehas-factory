@@ -183,7 +183,7 @@ impl Settings {
 
     /// tehas_millwright_is.
     pub fn is_millwright(&self, login: &str) -> bool {
-        !self.millwright.is_empty() && account(login) == self.millwright
+        !self.millwright.is_empty() && account(login).eq_ignore_ascii_case(&self.millwright)
     }
 }
 

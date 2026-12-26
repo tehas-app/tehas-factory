@@ -135,8 +135,44 @@ impl Left {
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{out:?}");
         let db = Connection::open(self.home().state(State::AnalyticsDb)).unwrap();
+        self.kept_file_holds_no_secret(&file, &db);
         holds_no_secret(&db);
         (self.dir, db)
+    }
+
+    /// The same run recorded while another program holds the database: what
+    /// is kept in a file for a later call holds no secret either.
+    fn kept_file_holds_no_secret(&self, facts: &std::path::Path, db: &Connection) {
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_analytics"))
+            .args(["run", "7", "--facts", facts.to_str().unwrap()])
+            .env("TEHAS_HOME", self.dir.path())
+            .envs(SECRETS)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let folder = self.home().state(State::AnalyticsSpool);
+        let kept = || {
+            let mut all = fs::read_dir(&folder).ok()?.flatten().map(|e| e.path());
+            all.find(|p| p.extension().is_some_and(|e| e == "run"))
+        };
+        let mut found = None;
+        for _ in 0..500 {
+            found = kept();
+            if found.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let text = found.map(|p| fs::read_to_string(p).unwrap());
+        let _ = child.kill();
+        let _ = child.wait();
+        db.execute_batch("ROLLBACK").unwrap();
+        let text = text.expect("the run is kept in a file");
+        assert!(text.contains("\"work\""), "{text}");
+        for piece in PIECES {
+            assert!(!text.contains(piece), "the kept file holds {piece}: {text}");
+        }
     }
 }
 
@@ -373,6 +409,15 @@ fn a_secret_is_not_in_a_model_a_provider_a_tier_or_how_a_run_started() {
          FROM runs JOIN run_roles AS r ON r.run_id = id JOIN run_gate_runs AS g ON g.run_id = id",
     );
     assert_eq!(kept, Some("model withheld full withheld".to_string()));
+}
+
+#[test]
+fn a_secret_is_not_in_the_kind_of_a_gate_s_target() {
+    let line = json!({"v": 1, "kind": "verify-completed", "issue": 7,
+        "event": {"command": "./verify", "target.kind": format!("quick {ONE_LINE}"), "ms": 1000}});
+    let (_dir, db) = recorded("target", json!({}), &[format!("{line}\n")]);
+    let kept = one(&db, "SELECT tier FROM run_gate_runs");
+    assert_eq!(kept, Some("quick".to_string()));
 }
 
 #[test]

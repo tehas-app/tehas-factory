@@ -270,9 +270,9 @@ tehas status --json
 | `hold` | `null` when nothing holds |
 | `held` | The ready issues the last poll held one by one while it had room, each with its own reason; empty when none. An issue here starts nothing until a person clears its hold, so do not show it as next |
 | `held.issue` | The issue number |
-| `held.why` | One word for the reason: `parked` when its last cycle parked and its body has not changed since. Treat it as an open list |
+| `held.why` | One word for the reason: `parked` when its last cycle parked and its body has not changed since, `account` when a reply or a comment it waits for is there and does not count for the login it names ([accounts by user id](/tools-update#accounts-by-user-id)). Treat it as an open list |
 | `held.text` | The reason for a person. Do not parse it |
-| `held.clear` | What a person does to release it, such as editing the body or replying `retry` to the park comment |
+| `held.clear` | What a person does to release it, such as editing the body or replying `retry` to the park comment, or the command that makes the login count |
 | `queued` | The issues queued for a cycle, from `live/status.json` as the queue's own file last wrote it: what the dashboard shows as its In line. Left out when the queue's file is not there, cannot be read, or is not valid JSON, as on a host that never polled. A row is left out when it cannot be shown or followed |
 | `queued.number` | The issue number |
 | `queued.title` | The issue's title, as the code host holds it |

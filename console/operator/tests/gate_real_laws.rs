@@ -182,6 +182,7 @@ fn a_fake(entry: &[u8]) -> Fake {
             out: entry.to_vec(),
             err: String::new(),
             why: None,
+            over: None,
         },
     );
     x

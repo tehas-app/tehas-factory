@@ -610,6 +610,15 @@ impl Kind {
     }
 }
 
+/// The kind of an account of a port's answer.
+fn kind_of(a: &tehas_ports::Account) -> Kind {
+    match a.kind {
+        AccountKind::Bot | AccountKind::Ours => Kind::Bot,
+        AccountKind::Person => Kind::Other,
+        _ => Kind::Unknown,
+    }
+}
+
 /// What [`Accounts::of`] says of a list that names no account.
 pub const UNLISTED: &str = "TEHAS_ALLOWED_LABELERS and TEHAS_MILLWRIGHT_LOGIN name no account";
 
@@ -695,6 +704,13 @@ impl Accounts {
             .collect()
     }
 
+    /// The listed logins with no id on record, folded: all of them when the
+    /// file could not be read.
+    pub fn unrecorded(&self) -> std::collections::BTreeSet<String> {
+        let had = |l: &&String| !self.ids.contains_key(*l);
+        self.listed.iter().filter(had).cloned().collect()
+    }
+
     /// Why the recorded ids could not be read, when they could not: then no
     /// listed login counts.
     pub fn unread(&self) -> Option<&str> {
@@ -712,6 +728,15 @@ impl Accounts {
     pub fn doubt_as(&self, login: &str, kind: Kind, id: Option<u64>) -> Option<Doubt> {
         let a = self.actor(login, kind, id);
         grant::doubt(self.is_listed(login), a.recorded, a.carried)
+    }
+
+    /// Whether `a` counts as the listed login it gives: by its number on
+    /// record, and as an account of its kind.
+    pub fn counts(&self, a: &tehas_ports::Account) -> bool {
+        let login = a.login.as_str();
+        let id = a.id.as_ref().and_then(|i| i.as_str().parse().ok());
+        let kind = kind_of(a);
+        self.is_listed(login) && id.is_some() && self.recorded(login, kind) == id
     }
 
     /// Whether a change counts as the factory's own, the ports' form of
@@ -744,12 +769,10 @@ impl Accounts {
             .id
             .as_ref()
             .and_then(|i| i.as_str().parse::<u64>().ok());
-        let kind = match author.kind {
-            AccountKind::Bot => Kind::Bot,
-            AccountKind::Person => Kind::Other,
-            _ => Kind::Unknown,
-        };
-        match (self.recorded(author.login.as_str(), kind), carried) {
+        match (
+            self.recorded(author.login.as_str(), kind_of(author)),
+            carried,
+        ) {
             (Some(recorded), Some(id)) => recorded == id,
             _ => false,
         }

@@ -11,7 +11,7 @@
 use crate::accounts::account;
 use crate::grant::{self, Actor, Change, LabelEvent};
 use serde_json::Value;
-use tehas_ports::{Act, Happened, Mark, TicketEvent};
+use tehas_ports::{Account, Act, Happened, Mark, TicketEvent};
 
 /// The account of an event that names nobody, as a person reads it: the
 /// same word decide's `or_unknown` answers for an empty login. A list may
@@ -22,6 +22,13 @@ pub const UNKNOWN_ACTOR: &str = "unknown";
 /// The login of an event that names nobody, such as an application the pins
 /// refuse. `allowed_in` allows no list to hold it.
 pub const NOBODY: &str = "";
+
+/// The login an account gives, of the name it counts by: `<login>#<id>` names
+/// one that does not count as the login, and no login holds a `#`. For a rule
+/// that holds on a doubt, and for words the site shows, which name no id.
+pub fn claimed(name: &str) -> &str {
+    name.split('#').next().unwrap_or(name)
+}
 
 /// One label event of an issue, as the REST events list gives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -254,7 +261,7 @@ fn ordered<'a>(events: &'a [Event], label: &str) -> Vec<(&'a Event, Change)> {
 /// carry. Of two events in one second, the application is read last.
 pub fn pause_holds_marks(
     events: &[TicketEvent],
-    allowed: &dyn Fn(&str) -> bool,
+    allowed: &dyn Fn(&Account) -> bool,
 ) -> Option<(bool, String)> {
     let pause = Mark::Act(Act::Pause);
     let mut v: Vec<(bool, &TicketEvent)> = events
@@ -267,10 +274,10 @@ pub fn pause_holds_marks(
         .collect();
     v.sort_by_key(|(off, e)| (e.at, !off));
     let (off, e) = v.last()?;
-    let by = e.by.as_ref().map(|a| a.login.as_str()).unwrap_or_default();
-    if *off && allowed(by) {
+    if *off && e.by.as_ref().is_some_and(allowed) {
         return None;
     }
+    let by = e.by.as_ref().map(|a| a.login.as_str()).unwrap_or_default();
     Some((*off, by.to_string()))
 }
 

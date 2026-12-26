@@ -63,7 +63,7 @@
 use crate::loose::{Loose, Many, Node};
 use regex::Regex;
 use rusqlite::{params, Connection};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
@@ -95,7 +95,11 @@ const CAUSE_CHARS: usize = 200;
 /// no driver on record is classic.
 pub(crate) const DRIVERS: [&str; 2] = ["classic", "lean"];
 
-#[derive(Debug, Default, Clone, PartialEq)]
+/// One row of `runs` with the rows under it. Its field names are also the keys
+/// of a file kept for a later call (spool.rs), which a later release reads: a
+/// new field may come, and one that is renamed keeps its old name as an alias.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Run {
     pub id: String,
     pub issue: i64,
@@ -165,7 +169,8 @@ impl Run {
 /// the kind the runner named: the command it asked for, which for a product
 /// with a fast gate is `fast` or `full`. `ms` is that run's own
 /// time and `at` the moment it ended, in Unix seconds.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GateRun {
     pub command: Option<String>,
     pub tier: Option<String>,
@@ -175,7 +180,8 @@ pub struct GateRun {
     pub at: Option<i64>,
 }
 
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Step {
     pub step: String,
     pub round: i64,
@@ -184,7 +190,8 @@ pub struct Step {
     pub seconds: Option<i64>,
 }
 
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Role {
     pub role: String,
     pub model: Option<String>,
@@ -729,10 +736,9 @@ impl Run {
     }
 }
 
-/// Inserts the run with its steps and roles, in one transaction. A run
-/// recorded again replaces what was recorded of it.
-pub fn insert(conn: &Connection, run: &Run) -> rusqlite::Result<()> {
-    let tx = conn.unchecked_transaction()?;
+/// Inserts the run with its steps and roles, in its caller's transaction. A
+/// run recorded again replaces what was recorded of it.
+pub fn insert(tx: &Connection, run: &Run) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM runs WHERE id = ?1", [&run.id])?;
     tx.execute(
         "INSERT INTO runs (id, kind, issue, attempt, how, started, ended, seconds, queue_wait,
@@ -791,7 +797,7 @@ pub fn insert(conn: &Connection, run: &Run) -> rusqlite::Result<()> {
             run.result_driver,
         ],
     )?;
-    crate::db::image_built(&tx, run.image.as_deref(), run.image_built)?;
+    crate::db::image_built(tx, run.image.as_deref(), run.image_built)?;
     for s in &run.steps {
         tx.execute(
             "INSERT OR REPLACE INTO run_steps (run_id, step, round, started, ended, seconds)
@@ -837,7 +843,7 @@ pub fn insert(conn: &Connection, run: &Run) -> rusqlite::Result<()> {
             ],
         )?;
     }
-    tx.commit()
+    Ok(())
 }
 
 /// The lines of the progress stream the run is read from, in one pass: the

@@ -49,6 +49,7 @@ fn ask(by: &str) -> Ask {
         events: labelled(by),
         comments: comments(vec![ask_comment(by)]),
         edit: json!({"body": BODY, "title": "T", "lastEditedAt": null, "editor": null}),
+        doubted: Default::default(),
         approval: Ok(Some(approved())),
         running: false,
     }
@@ -335,6 +336,54 @@ fn the_millwright_asks_on_a_persons_approval() {
     let mut f = Fake::default();
     run(a, &mut f);
     assert_eq!(f.finished.len(), 1, "{:?}", f.lines);
+}
+
+/// An edit or a rename since by another account with the approver's login
+/// refuses the finish. The log has the reason and what heals it, and the issue
+/// is told only that its text was changed.
+#[test]
+fn a_change_by_another_account_of_the_approver_s_login_refuses_and_the_log_says_why() {
+    let by = json!({"login": "alice#990001", "databaseId": 990001, "claims": "alice", "doubt": "other-id"});
+    let at = "2026-10-31T00:00:00Z";
+    let edited = json!({"body": BODY, "rawBody": BODY, "title": "T", "lastEditedAt": at, "editor": by,
+        "userContentEdits": {"totalCount": 1, "nodes": [{"editedAt": at, "editor": by}]}});
+    let renamed = json!([{"event": "renamed", "actor": by, "created_at": at}]);
+    for (edit, events) in [(Some(edited), json!([])), (None, renamed)] {
+        let mut a = filled(ask("acme-millwright"));
+        a.doubted = crate::snapshot::Snapshot::parse(
+            &json!({"issues": {"7": {"edit": edit, "events": events}}}),
+        )
+        .issues[&7]
+            .doubted
+            .clone();
+        assert_eq!(a.doubted.len(), 1);
+        if let Some(edit) = edit {
+            a.edit = edit;
+        }
+        let (Events::Read(all), Events::Read(more)) = (&mut a.events, Events::parse(&events))
+        else {
+            unreachable!()
+        };
+        all.splice(0..0, more);
+        let mut f = Fake::default();
+        run(a, &mut f);
+        assert!(f.finished.is_empty(), "{:?}", f.lines);
+        assert_eq!(f.unlabelled, [7]);
+        let line = "WARN: #7: an edit of alice is there and does not count: it has another user id";
+        assert!(
+            f.lines
+                .iter()
+                .any(|l| l.starts_with(line) && l.contains("--accept-id alice")),
+            "{:?}",
+            f.lines
+        );
+        let said = &f.said[0].1;
+        assert!(said.contains("changed since alice approved it"), "{said}");
+        assert!(
+            !said.contains("990001") && !said.contains("user id"),
+            "{said}"
+        );
+    }
 }
 
 /// H1, the millwright's ask: it runs on the base, so a row of no proof, a
@@ -657,6 +706,10 @@ fn an_edited_reason_whose_editor_is_not_named_waits_with_the_label_on() {
         let mut c = ask_comment("alice");
         c["lastEditedAt"] = json!(at);
         c["editor"] = json!({"login": by});
+        if by == crate::read::comments::UNNAMED {
+            c["editor"]["claims"] = json!("alice");
+            c["editor"]["doubt"] = json!("no-editor");
+        }
         Ask {
             comments: comments(vec![c]),
             ..ask("alice")
@@ -920,4 +973,121 @@ fn the_asks_of_persons_come_first_and_every_ask_gets_its_turn() {
     }
     // With room for all, nothing moves.
     assert_eq!(turns(vec![7], vec![1, 2], 5), [7, 1, 2]);
+}
+
+/// A newer reason that may be the asker's, with no user id on it, leaves no
+/// older one to act in its place: the ask waits. One with another id does not
+/// stop the older one.
+#[test]
+fn a_newer_reason_in_doubt_leaves_no_older_one_to_finish_on() {
+    for (doubt, finishes) in [("no-id", false), ("other-id", true)] {
+        let mut a = ask("alice");
+        let older = ask_comment("alice");
+        let mut newer = older.clone();
+        newer["author"] = json!({"login": "alice#", "claims": "alice", "doubt": doubt});
+        a.comments = comments(vec![older, newer]);
+        let mut f = Fake::default();
+        run(a, &mut f);
+        assert_eq!(!f.finished.is_empty(), finishes, "{doubt}: {:?}", f.lines);
+        assert_eq!(f.unlabelled.is_empty(), !finishes, "{doubt}: {:?}", f.lines);
+    }
+}
+
+/// A finish comment that names the asker and is not its account's gives no
+/// reason: with no user id it may be the asker's own, so the ask waits, and
+/// with another id it is refused. The log names the login and what to do.
+#[test]
+fn a_reason_counts_by_the_ids_of_its_writer_and_of_its_editor() {
+    let doubted = |word: &str| json!({"login": "alice#990001", "claims": "alice", "doubt": word});
+    let own = json!({"login": "alice"});
+    for (author, editor, waits, finishes) in [
+        (own.clone(), Value::Null, false, true),
+        (json!({"login": "Alice"}), Value::Null, false, true),
+        (doubted("no-id"), Value::Null, true, false),
+        (doubted("other-id"), Value::Null, false, false),
+        (own.clone(), doubted("no-id"), true, false),
+        (own.clone(), doubted("other-id"), false, false),
+        (doubted("other-id"), own.clone(), false, false),
+    ] {
+        let mut a = ask("alice");
+        let mut c = ask_comment("alice");
+        c["author"] = author.clone();
+        c["editor"] = editor.clone();
+        if !editor.is_null() {
+            c["lastEditedAt"] = json!("2026-11-01T09:59:00Z");
+        }
+        a.comments = comments(vec![c]);
+        let mut f = Fake::default();
+        run(a, &mut f);
+        let row = format!("{author} edited {editor}: {:?}", f.lines);
+        assert_eq!(!f.finished.is_empty(), finishes, "{row}");
+        // The label stays on only where the ask waits.
+        assert_eq!(f.unlabelled.is_empty(), waits, "{row}");
+        let doubt = author["doubt"].is_string() || editor["doubt"].is_string();
+        // The issue is told what it is told where no comment is there.
+        let mut none = Fake::default();
+        run(
+            Ask {
+                comments: comments(vec![]),
+                ..ask("alice")
+            },
+            &mut none,
+        );
+        if !finishes && !waits {
+            assert!(!f.said.is_empty(), "{row}");
+            assert_eq!(f.said, none.said, "{row}");
+        }
+        // The host's log has the reason and what heals it.
+        let word = |v: &Value| v["doubt"].as_str().unwrap_or("").to_string();
+        let log = "WARN: #7: a finish comment of alice is there and does not count: ";
+        let heals = match (word(&author) + &word(&editor)).as_str() {
+            "no-id" => "it came without a user id; a newer adapter gives the id: run `tehas update`",
+            "other-id" => "it has another user id than the recorded one, so another account may have this login now; find out who it is; only if it is the same person, run `tehas update --accept-id alice`; then ask for the finish again",
+            _ => "",
+        };
+        let lines: Vec<_> = f.lines.iter().filter(|l| l.starts_with(log)).collect();
+        assert_eq!(lines.len(), usize::from(doubt), "{row}");
+        assert!(
+            lines.iter().all(|l| **l == format!("{log}{heals}")),
+            "{row}"
+        );
+    }
+}
+
+/// An edit after the label by the asker's own account, and one by another
+/// login, are told as they always were.
+#[test]
+fn an_ordinary_edit_after_the_label_is_told_in_its_own_words() {
+    for (editor, edited) in [
+        ("alice", "2026-11-01T10:01:00Z"),
+        ("bob", "2026-11-01T09:59:00Z"),
+    ] {
+        let mut a = ask("alice");
+        let mut c = ask_comment("alice");
+        c["editor"] = json!({"login": editor});
+        c["lastEditedAt"] = json!(edited);
+        a.comments = comments(vec![c]);
+        let mut f = Fake::default();
+        run(a, &mut f);
+        let told =
+            "finished nothing: its comment was edited after the label or by another account.";
+        assert!(f.said[0].1.contains(told), "{editor}: {:?}", f.said);
+        let doubts = f.lines.iter().any(|l| l.contains("does not count"));
+        assert!(!doubts, "{:?}", f.lines);
+    }
+}
+
+/// An app is healed under the name the record has for it: its bare name is a
+/// person's, whose number would be taken in its place.
+#[test]
+fn an_app_s_reason_that_does_not_count_is_healed_under_its_own_name() {
+    let mut a = ask("alice");
+    let mut c = ask_comment("acme-millwright");
+    c["author"] = json!({"login": "acme-millwright#9", "claims": "acme-millwright",
+        "doubt": "other-id", "app": true});
+    a.comments = comments(vec![c]);
+    let mut f = Fake::default();
+    run(a, &mut f);
+    let command = "`tehas update --accept-id acme-millwright[bot]`";
+    assert!(f.lines.iter().any(|l| l.contains(command)), "{:?}", f.lines);
 }

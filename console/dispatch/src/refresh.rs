@@ -230,6 +230,7 @@ impl Run {
             &board::Words {
                 repo: &self.repo,
                 mark: &mark,
+                who: &crate::read::who::Who::app(&self.bot),
             },
         );
         if node.get("failed").is_some() {
@@ -488,7 +489,7 @@ mod tests {
 
     fn site(world: &World) -> Arc<dyn Site> {
         Arc::new(TableSite {
-            inner: Arc::new(FakeSite::new(world)),
+            inner: Arc::new(FakeSite::new(&world.clone().apps(&["tehas-bot"]))),
         }) as Arc<dyn Site>
     }
 

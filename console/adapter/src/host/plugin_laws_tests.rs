@@ -935,6 +935,8 @@ struct Laws {
     /// Whether the setting stands on the staged release: the host is then
     /// bound by [`instance_table`], not by the harness's replay table.
     staged: bool,
+    /// Where the answers of a written book are, while it is asked.
+    _written: Option<Temp>,
 }
 
 /// The adapter host serving the plugin's component for one repository,
@@ -1005,6 +1007,7 @@ impl Laws {
             book: Arc::new(Book::open(tests)),
             log: Log::default(),
             staged: false,
+            _written: None,
         }
     }
 
@@ -1026,6 +1029,53 @@ impl Laws {
             book: Arc::new(Book::open(None)),
             log: Log::default(),
             staged: true,
+            _written: None,
+        }
+    }
+
+    /// The same setting on a book written for the page law: the list `named`
+    /// of tests/fixtures/delta/a-change-of-a-fork.json, with no comments.
+    /// Change 2 is of a fork: the list gives fifty of its sixty links and the
+    /// question for the rest has no answer. Asked for by its number, it has
+    /// two links and gives both. Another change is `behind` it, or it is the
+    /// `last` one.
+    fn on_a_written_list(&self, named: &str) -> Laws {
+        const WRITTEN: &str = include_str!("../../tests/fixtures/delta/a-change-of-a-fork.json");
+        let read = |text: &str| -> serde_json::Value { serde_json::from_str(text).expect("json") };
+        let corpus = fs::read_to_string(self.dist.join(operations::OPERATIONS));
+        let corpus = read(&corpus.expect("the operations"));
+        let sums = corpus["operations"].as_array().expect("a list");
+        let dir = temp();
+        let mut exchanges = Vec::new();
+        for x in read(WRITTEN)[named].as_array().expect("a list") {
+            let word = |name: &str| x[name].as_str().expect("a word").to_string();
+            let recording = format!("{}.json", exchanges.len());
+            fs::write(dir.0.join(&recording), x["answer"].to_string()).expect("written");
+            let sum = sums.iter().find(|o| o["name"] == x["operation"]);
+            exchanges.push(Exchange {
+                asked: Asked {
+                    origin: word("origin"),
+                    method: word("method"),
+                    path: word("path"),
+                    query: word("query"),
+                    body: Some(x["body"].clone()).filter(|b| !b.is_null()),
+                    text: sum.and_then(|o| o["sha256"].as_str()).map(str::to_string),
+                },
+                operation: word("operation"),
+                instance: PROJECT.to_string(),
+                arguments: Vec::new(),
+                recording,
+                form: Form::Body,
+            });
+        }
+        let root = Some(dir.0.clone());
+        Laws {
+            wasm: self.wasm.clone(),
+            dist: self.dist.clone(),
+            book: Arc::new(Book { root, exchanges }),
+            log: self.log.clone(),
+            staged: self.staged,
+            _written: Some(dir),
         }
     }
 
@@ -1199,7 +1249,8 @@ enum Why {
     NotServed(&'static str),
     /// A law the recordings of the seeded repository leave not run, under
     /// the plugin's ticket of its row in the plugin's own list of the port
-    /// laws left not run: no static book can make it pass. The law is run,
+    /// laws left not run: no static book can make it pass, or, for
+    /// [`TAG_ORDER`], the component does not keep it yet. The law is run,
     /// and its line stands only where it does not pass.
     LeftNotRun(&'static str),
     /// A law that passes only on a host that leaves an optional argument
@@ -1223,17 +1274,20 @@ const NEW_METHODS: &str = "tehas-app/tehas-factory#5666";
 /// before and after a step, check runs of a second App, a call the host's
 /// gate refuses before any request, a public repository, two writes the
 /// recordings do not hold yet, the post of a cited marker and the text
-/// edit of a body whose unreadable markers stand amid its text, the order
-/// of the recent tags, and the recordings to take again at the next token:
-/// the history reads and change comments captured at two moments, a login
-/// no account holds, the two spellings of one account, and the board's
-/// read of a closed ticket and of a number that names nothing.
+/// edit of a body whose unreadable markers stand amid its text, the recent
+/// tags, which the component does not give in order yet, and the recordings
+/// to take again at the next token: the history reads captured at two moments, a login no account holds, the two spellings of
+/// one account, and the board's read of a closed ticket and of a number that
+/// names nothing.
 const STATIC_BOOK: &str = "tehas-app/tehas-plugin-github#340";
 const TWO_APPS: &str = "tehas-app/tehas-plugin-github#341";
 const HOST_GATE: &str = "tehas-app/tehas-plugin-github#342";
 const PUBLIC_REPO: &str = "tehas-app/tehas-plugin-github#343";
 const CITED_MARKER: &str = "tehas-app/tehas-plugin-github#347";
 const UNREADABLE_EDIT: &str = "tehas-app/tehas-plugin-github#347";
+/// The component takes the first tags of GitHub's page, which is in the order
+/// of the commits. It gives those with no time of their own after the others,
+/// and says `more` only where GitHub's page does, not where it cut the page.
 const TAG_ORDER: &str = "tehas-app/tehas-plugin-github#346";
 const NEXT_CAPTURE: &str = "tehas-app/tehas-plugin-github#347";
 /// The recordings of the ticket reads of the 2.1 line, and those of its
@@ -1258,6 +1312,11 @@ impl Why {
             }
             Why::NotServed(issue) => {
                 return format!("a read the plugin does not serve at rc.5 {issue}")
+            }
+            Why::LeftNotRun(TAG_ORDER) => {
+                return format!(
+                    "the component gives tags with no time of their own last, and says no more follow where it cut the page {TAG_ORDER}"
+                )
             }
             Why::LeftNotRun(issue) => {
                 return format!("no recording can make this law pass {issue}")
@@ -1407,7 +1466,6 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::LeftNotRun(PUBLIC_REPO), &[]),
     ("code_host", L("recent_tags_and_releases_are_newest_first"), Why::LeftNotRun(TAG_ORDER), &[]),
     ("history", L("oldest_first"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
-    ("delta", L("changes_page_on"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("code_host", L("merge_as_at_a_moved_head_is_a_conflict"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("code_host", L("merge_as_into_another_base_is_a_conflict"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("code_host", L("merge_as_after_the_base_changed_is_a_conflict"), Why::LeftNotRun(STATIC_BOOK), &[]),
@@ -1784,6 +1842,9 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
         // as the issue readers do since the plugin v2.0.1
         // (tehas-app/tehas-plugin-github#345).
         ("blueprints", "an_authors_relation_is_given"),
+        // The recordings took the comments of change 21 at two moments, so
+        // this one runs on a written list ([`Laws::on_a_written_list`]).
+        ("delta", "changes_page_on"),
     ];
     for (group, law) in served {
         let row = NOT_RUN
@@ -1853,7 +1914,6 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
             TAG_ORDER,
         ),
         ("history", "oldest_first", NEXT_CAPTURE),
-        ("delta", "changes_page_on", NEXT_CAPTURE),
         (
             "code_host",
             "may_write_never_guesses_a_name_it_does_not_know",
@@ -2816,12 +2876,15 @@ fn code_host_laws() {
     // calls are asked there too.
     score.site = Some(r);
     score.law("recent_tags_and_releases_are_newest_first", || {
-        // The tag v1.1.0, tests/recorded/releases/fixture/tags.json.
+        // The tags in GitHub's order by the date of the commit, where
+        // v1.1.0 is made after v1.2.0:
+        // tests/recorded/rec-widget/releases/g-TagsByTime-after_null.json.
         let mut h = open!("code_host", r.code_host(&full(), C));
         laws::code_host::recent_tags_and_releases_are_newest_first(
             h.as_mut(),
             n32(2),
             b(50),
+            &[tag("v1.2.0"), tag("v1.1.0")],
             &tag("v1.1.0"),
         )
     });
@@ -3604,8 +3667,13 @@ fn delta_laws() {
         laws::delta::blueprints_page_on(h.as_mut(), None, b(1))
     });
     score.law("changes_page_on", || {
-        let mut h = open!("delta", s.code_host(&full(), C));
-        laws::delta::changes_page_on(h.as_mut(), None, b(1))
+        for named in ["behind", "last"] {
+            let written = laws.on_a_written_list(named);
+            let host = written.serve(PROJECT);
+            let mut h = open!("delta", host.site.code_host(&full(), C));
+            laws::delta::changes_page_on(h.as_mut(), None, b(1), &[cn(2)])?;
+        }
+        Ok(())
     });
     score.law("a_changed_ticket_has_its_parts", || {
         let mut t = open!("delta", s.tickets(&full(), C));
@@ -5412,5 +5480,125 @@ fn the_published_component_reads_a_limit_with_its_time() {
             "{status}: {got:?} {refused:?}"
         );
         assert_eq!(sent.len(), 1, "{status}: the call asked once");
+    }
+}
+
+/// The law of an app's name: the pinned component gives a comment of an app
+/// and one of a person whose login is the app's name without `[bot]`. The
+/// login alone does not tell them apart in every read, so the kind of the
+/// account has to come with it, and the id of each its own. The answers are
+/// written by hand in the site's shape; the numbers are made up.
+#[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
+fn the_published_component_tells_an_app_from_a_person_of_its_name() {
+    use super::person_laws::laws::run;
+    const ISSUE: &str = r#"{"number":7,"id":107,"node_id":"I_107","title":"t","body":"b","state":"open","html_url":"https://github.com/tehas-app/tehas-factory/issues/7","user":{"login":"alice","id":4101,"node_id":"U_4101","type":"User"},"labels":[],"assignees":[],"comments":2,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-02T00:00:00Z"}"#;
+    const COMMENTS: &str = include_str!("../../tests/fixtures/app-and-person-comments.json");
+    let mut got = None;
+    let (_, refused, _) = run(
+        &super::pinworld_laws::staged(),
+        &[
+            ("GET /repos/tehas-app/tehas-factory/issues/7", "200", ISSUE),
+            (
+                "GET /repos/tehas-app/tehas-factory/issues/7/comments",
+                "200",
+                COMMENTS,
+            ),
+        ],
+        super::pinworld_laws::tree_reach(),
+        false,
+        |a| {
+            let mut b = Site::blueprints(a, &full(), C).expect("the blueprints open");
+            let no = BlueprintNo::new(7).expect("a number");
+            let whole = b.comments(no, ALL_MAX).map(Whole::into_items);
+            let mut t = Site::tickets(a, &full(), C).expect("the tickets open");
+            let last = t
+                .notes(&k(7), Window::Last(n32(100)))
+                .map(|took| took.items);
+            let all = t
+                .notes(&k(7), Window::Whole(ALL_MAX))
+                .map(|took| took.items);
+            got = Some([
+                ("blueprints.comments", whole),
+                ("tickets.notes last", last),
+                ("tickets.notes whole", all),
+            ]);
+        },
+    );
+    // Every read names them so. The dispatcher's law of the numbers judges the
+    // same accounts (`dispatch/src/read/comments.rs`).
+    const AUTHORS: &str = include_str!("../../tests/fixtures/app-and-person-authors.json");
+    let want: Vec<tehas_ports::Account> = serde_json::from_str(AUTHORS).expect("the authors read");
+    let mut fell = Vec::new();
+    for (read, items) in got.expect("the calls were made") {
+        let items = items.unwrap_or_else(|why| panic!("{read} fell: {why:?}; {refused:?}"));
+        let who: Vec<tehas_ports::Account> = items
+            .into_iter()
+            .map(|c| c.author.expect("an author"))
+            .collect();
+        tehas_core::outln!("ROW {read}: {who:?}");
+        let same = |a: &tehas_ports::Account, b: &tehas_ports::Account| {
+            (&a.login, a.kind, &a.id) == (&b.login, b.kind, &b.id)
+        };
+        if who.len() != want.len() || !who.iter().zip(&want).all(|(a, b)| same(a, b)) {
+            fell.push(format!("{read}: {who:?}, not {want:?}"));
+        }
+    }
+    assert!(fell.is_empty(), "{fell:#?}");
+}
+
+/// The law of an editor that is gone: for an edit whose editor the site does
+/// not name the pinned component gives an account all the same, and it is the
+/// one the readers take for nobody (`Account::names_nobody`). The writer, and
+/// the real account named `ghost`, are themselves. The answers are written by
+/// hand in the site's shape; the numbers are made up.
+#[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
+fn the_published_component_names_nobody_for_an_editor_that_is_gone() {
+    use super::person_laws::laws::{run, DOCUMENT};
+    const ANSWERS: &str = include_str!("../../tests/fixtures/edited-comment.json");
+    for (editor, nobody) in [
+        ("null", true),
+        (
+            r#"{"__typename":"User","login":"alice","databaseId":4101}"#,
+            false,
+        ),
+        (
+            r#"{"__typename":"User","login":"ghost","databaseId":10137}"#,
+            false,
+        ),
+    ] {
+        let answers = ANSWERS.replace(r#""EDITOR""#, editor);
+        let answers: Vec<(String, serde_json::Value)> =
+            serde_json::from_str(&answers).expect("the answers read");
+        let answers: Vec<(&'static str, &'static str, &'static str)> = answers
+            .into_iter()
+            .map(|(call, body)| {
+                let call = if call == "DOCUMENT" {
+                    DOCUMENT
+                } else {
+                    call.leak()
+                };
+                (call, "200", &*body.to_string().leak())
+            })
+            .collect();
+        let mut got = None;
+        let (_, refused, _) = run(
+            &super::pinworld_laws::staged(),
+            &answers,
+            super::pinworld_laws::tree_reach(),
+            false,
+            |a| {
+                let mut b = Site::blueprints(a, &full(), C).expect("the blueprints open");
+                let no = BlueprintNo::new(7).expect("a number");
+                got = Some(b.comments(no, ALL_MAX).map(Whole::into_items));
+            },
+        );
+        let items = got.expect("the call was made");
+        let items = items.unwrap_or_else(|why| panic!("{editor}: {why:?}; {refused:?}"));
+        let by = items[0].editor.as_ref().expect("an editor");
+        tehas_core::outln!("ROW editor {editor}: {by:?} edited {:?}", items[0].edited);
+        assert!(items[0].edited.is_some(), "{editor}");
+        assert_eq!(by.names_nobody(), nobody, "{editor}: {by:?}");
     }
 }

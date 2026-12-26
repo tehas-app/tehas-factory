@@ -699,6 +699,21 @@ mod tests {
         assert!(f.file().contains(C) && !f.file().contains(D));
     }
 
+    /// What changed since the pin is not known then, and `--yes` does not go
+    /// on without it.
+    #[test]
+    fn a_pin_that_was_not_read_in_time_writes_nothing() {
+        use super::super::exec::{fake::stopped, Over};
+        let mut f = factory(r#""product""#);
+        let list = format!("ls-tree -r -z --name-only {A}");
+        f.x.on(&list, stopped(Over::Late));
+        let mut steps = 0;
+        let (got, _) = go(&mut f, (Some("v1.1.0"), Some(C)), &mut unasked, &mut steps);
+        let why = format!("the pin {A}: the commit was not read in its time, 120 seconds: this host may be busy, try again; nothing is written");
+        assert_eq!(got, Err((exit::FAILED, why)));
+        assert_eq!((f.file(), steps), (f.text.clone(), 0));
+    }
+
     #[test]
     fn no_yes_and_a_yes_for_another_commit_write_nothing() {
         let mut f = factory(r#""product", "menu""#);

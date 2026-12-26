@@ -175,9 +175,13 @@ pub fn record(
                 account(key)
             )),
             _ => {
-                if let Some(w) = other {
+                // A first record is said too, so that a person can look whose
+                // account the login is now.
+                let was = other.map(|w| format!(" (it was {w})"));
+                if was.is_some() || cases.is_empty() {
+                    let was = was.unwrap_or_default();
                     said.push(format!(
-                        "accounts: {login} is recorded with the user id {id} (it was {w})"
+                        "accounts: {login} is recorded with the user id {id}{was}"
                     ));
                 }
                 cases.iter().for_each(|l| {
@@ -930,7 +934,62 @@ pub(crate) mod tests {
             accounts::text(&ids, &BTreeMap::new()),
             "code-host alice 1001\ncode-host mill[bot] 3001\n"
         );
-        assert!(said.is_empty());
+        // Each first record names its number, and a second one says nothing.
+        assert_eq!(
+            said,
+            [
+                "accounts: alice is recorded with the user id 1001",
+                "accounts: mill[bot] is recorded with the user id 3001"
+            ]
+        );
+        let both = logins(&["alice", "mill[bot]"]);
+        assert!(record(&both, &ids, &[], &mut github).unwrap().1.is_empty());
+    }
+
+    /// After an update the change of nobody listed is in doubt: the record of a
+    /// home that knew one of them alone holds the bot, the millwright and every
+    /// allowed login, or it stops and names the one it lacks, and then nothing
+    /// is installed.
+    #[test]
+    fn after_a_record_everybody_listed_counts_by_the_id_on_record() {
+        use tehas_ports::{Account, AccountId, AccountKind, Realm};
+        let ids_of = |login: &str| match login {
+            "alice" => Asked::Id(1001),
+            "Bob" => Asked::Id(1002),
+            "carol" => Asked::Id(1003),
+            "fac[bot]" => Asked::Id(2001),
+            "mill[bot]" => Asked::Id(3001),
+            _ => Asked::Missing,
+        };
+        let settings = |allowed: &'static str| {
+            move |k: &str| match k {
+                "TEHAS_ALLOWED_LABELERS" => Some(allowed.to_string()),
+                "TEHAS_BOT_LOGIN" => Some("fac[bot]".to_string()),
+                "TEHAS_MILLWRIGHT_LOGIN" => Some("mill[bot]".to_string()),
+                _ => None,
+            }
+        };
+        let had: BTreeMap<String, u64> = [("alice".to_string(), 1001)].into();
+        let all = logins_of(&settings("alice Bob carol"));
+        let (ids, _) = record(&all, &had, &[], &mut |l| ids_of(l)).unwrap();
+        let known = accounts::Accounts::new(accounts::listed("alice Bob carol", "mill[bot]"), ids);
+        for (login, id, kind) in [
+            ("alice", 1001, AccountKind::Person),
+            ("bob", 1002, AccountKind::Person),
+            ("carol", 1003, AccountKind::Person),
+            ("mill", 3001, AccountKind::Bot),
+        ] {
+            let by = |id: u64| {
+                let mut a = Account::new(Realm::CodeHost, Login::new(login), kind);
+                a.id = Some(AccountId::new(id.to_string()));
+                a
+            };
+            assert!(known.counts(&by(id)), "{login}");
+            assert!(!known.counts(&by(9)), "{login}");
+        }
+        let lacks = logins_of(&settings("alice dave"));
+        let faults = record(&lacks, &had, &[], &mut |l| ids_of(l)).unwrap_err();
+        assert!(faults[0].contains("dave"), "{faults:?}");
     }
 
     fn org_and_bot(login: &str) -> Asked {
@@ -1105,6 +1164,44 @@ pub(crate) mod tests {
             "code-host alice 99\ncode-host bob 7\n"
         );
         assert!(said[0].contains("99") && said[0].contains("it was 5"));
+    }
+
+    /// After a rename the new name on the list is recorded by a plain update, as
+    /// the manual says; the old name's pair stays.
+    #[test]
+    fn a_renamed_account_listed_by_its_new_name_is_recorded_with_nothing_to_accept() {
+        let had = accounts::parse("alice 1001\nbob 1002\n").unwrap();
+        let mut now = |l: &str| match l {
+            "alice" => Asked::Id(1001),
+            "bobby" => Asked::Id(1002),
+            _ => Asked::Missing,
+        };
+        let (ids, _) = record(&logins(&["alice", "bobby"]), &had, &[], &mut now).unwrap();
+        let want = accounts::parse("alice 1001\nbob 1002\nbobby 1002\n").unwrap();
+        assert_eq!(ids, want);
+    }
+
+    /// The command a doubted account is told of heals that account and no other,
+    /// where the app and a person of its bare name are both listed.
+    #[test]
+    fn the_command_that_heals_an_account_takes_its_new_id_and_no_other_s() {
+        use tehas_dispatch::snapshot::Doubt;
+        let both = logins(&["mill", "mill[bot]"]);
+        let had = accounts::parse("mill 1\nmill[bot] 2\n").unwrap();
+        for (app, person_now, app_now) in [(false, 11, 2), (true, 1, 22)] {
+            let (_, clear) = Doubt::Other.says("mill", app);
+            let named = clear.split("--accept-id ").nth(1).unwrap();
+            let accept = logins(&[named.trim_end_matches('`')]);
+            assert_eq!(unlisted(&accept, &both), None, "{clear}");
+            let now = |person: u64, app: u64| {
+                move |l: &str| Asked::Id(if l == "mill" { person } else { app })
+            };
+            let got = record(&both, &had, &accept, &mut now(person_now, app_now));
+            let want = accounts::parse(&format!("mill {person_now}\nmill[bot] {app_now}\n"));
+            assert_eq!(got.unwrap().0, want.unwrap(), "{clear}");
+            // The other one's new id is not taken with it.
+            assert!(record(&both, &had, &accept, &mut now(11, 22)).is_err());
+        }
     }
 
     #[test]
