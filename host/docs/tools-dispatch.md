@@ -181,10 +181,10 @@ events `ready`, as its approval record is written and at the time that record
 says `tehas:ready` was accepted (`at`), and `started`, once its cycle came up,
 the first time for each issue. Each call may take 5 seconds.
 One that fails or runs out of time is a line `WARN analytics <subcommand>:
-exit N` in the log and changes nothing in the poll. An event is then
-[written by a later call](/analytics#events-that-wait). A dry run, a host with
-`TEHAS_ANALYTICS=off` and a host where the program is not installed make no
-call.
+exit N` in the log and changes nothing in the poll. A planning turn or an
+event is then [written by a later call](/analytics#what-waits), a sample is
+not. A dry run, a host with `TEHAS_ANALYTICS=off` and a host where the program
+is not installed make no call.
 
 What holds cycles back is one `holding:` line: at every dry run, and in the
 log once when its reason changes, with `released: cycles may start again`

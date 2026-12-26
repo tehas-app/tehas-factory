@@ -14,12 +14,13 @@
 //!     commit of its label (7 to 40 hex), and how many processes were killed
 //!     for memory and how many forks were refused. A value of another shape
 //!     is a usage error. --image-built is when the image was built, as docker
-//!     prints .Created; one that cannot be read is left out.
+//!     prints .Created; one that cannot be read is left out. The run is kept
+//!     in a file beside the database first, as an event is.
 //!   analytics event <issue> <event> [--at <epoch seconds>] [--keep]
 //!     Records an event of the issue, the first time only. It is kept in a
 //!     file beside the database first (spool.rs), so a run that is stopped or
 //!     cannot write leaves it for the next run, event, plan, sample, prune or
-//!     copy, which write the events left before. With --keep that is all it
+//!     copy, which write what was left before. With --keep that is all it
 //!     does: the database is not opened. The events are
 //!     ready, started, ended, awaiting, merged, closed and stopped. --at is
 //!     when it happened, now when not given: the dispatcher records ready at
@@ -38,12 +39,14 @@
 //!     time are those of the sandbox image as the dispatcher started the
 //!     turn. A turn started before it noted them has the commit of the image
 //!     as the turn ended, and no id. A turn recorded again keeps its first
-//!     row.
+//!     row. The turn is kept in a file beside the database first, as an event
+//!     is.
 //!   analytics sample
 //!     Records one sample of the factory: the issues in line, running,
 //!     awaiting a merge and stopped, the cycles allowed, the pause and the
 //!     hold, from the live files the poll wrote (sample.rs
-//!     lists them). The dispatcher calls it once a poll.
+//!     lists them). The dispatcher calls it once a poll. A sample that cannot
+//!     be written is not kept: the next one follows soon.
 //!   analytics prune
 //!     Deletes what is older than 365 days, then runs PRAGMA optimize. run,
 //!     event and sample prune too, after their write. The events of an
@@ -109,6 +112,7 @@ mod spool;
 #[cfg(test)]
 mod tests;
 
+use spool::{Ended, Fact};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tehas_core::grammar::{count, digits, is_hex, is_image};
@@ -392,44 +396,53 @@ pub fn execute(home: &Path, cmd: &Cmd, now: i64) -> Result<(), (u8, String)> {
     // the way the open waits for its turn; its failure words already carry
     // the front this wrapper adds.
     let write_err = |e: String| (70, format!("the database could not be written: {e}"));
-    // The run is read before the database is touched: nothing to record
-    // leaves the file as it was.
-    let run = match cmd {
-        Cmd::Run(issue, given) => Some(run::read(home, *issue, given).map_err(|e| (65, e))?),
-        Cmd::Plan(issue, given) => Some(plan::read(home, *issue, given, now).map_err(|e| (65, e))?),
-        _ => None,
-    };
     if let Cmd::Copy(to, _) = cmd {
         if to.exists() || to.is_symlink() {
             return Err((73, format!("{} exists already", to.display())));
         }
     }
-    // An --at beyond AT_AHEAD is refused here, before the database is opened.
-    // The event is kept before the database is opened: from then on the
-    // caller may stop this program without losing it.
-    let event = match cmd {
-        Cmd::Event(issue, event, at) | Cmd::Keep(issue, event, at) => Some(spool::Event {
-            issue: *issue,
-            event: event.clone(),
-            at: match at {
-                Some(wanted) => event_at(*wanted, now).map_err(|e| (64, e))?,
-                None => now,
-            },
-        }),
+    // The run is read, and an --at beyond AT_AHEAD refused, before the
+    // database is touched: nothing to record leaves the file as it was.
+    // What there is to record is kept before the database is opened: from then
+    // on the caller may stop this program without losing it.
+    let fact = match cmd {
+        Cmd::Run(issue, given) => {
+            let run = run::read(home, *issue, given).map_err(|e| (65, e))?;
+            Some(Fact::run(Ended::Work(run)))
+        }
+        Cmd::Plan(issue, given) => {
+            let run = plan::read(home, *issue, given, now).map_err(|e| (65, e))?;
+            Some(Fact::run(Ended::Plan(run)))
+        }
+        Cmd::Event(issue, event, at) | Cmd::Keep(issue, event, at) => {
+            Some(Fact::Event(spool::Event {
+                issue: *issue,
+                event: event.clone(),
+                at: match at {
+                    Some(wanted) => event_at(*wanted, now).map_err(|e| (64, e))?,
+                    None => now,
+                },
+            }))
+        }
         _ => None,
     };
-    let kept = event.as_ref().map(|e| spool::keep(home, e));
+    let noun = fact.as_ref().map_or("", Fact::noun);
+    let kept = fact.as_ref().map(|f| spool::keep(home, f));
     if let Cmd::Keep(..) = cmd {
         return kept
             .unwrap_or(Ok(()))
             .map_err(|e| (73, format!("the event is not kept for a later run: {e}")));
     }
     if let Some(Err(e)) = &kept {
-        eprintln!("analytics: WARN the event is lost if it cannot be written now: {e}");
+        eprintln!("analytics: WARN the {noun} is lost if it cannot be written now: {e}");
+    }
+    // Before the open, which may be as far as this program gets.
+    if !matches!(cmd, Cmd::Sessions(..) | Cmd::Outcomes(..)) {
+        spool::expire(home);
     }
     let file = db::path(home);
     let left = |e: String| match &kept {
-        Some(Ok(())) => format!("{e}; the event is kept for a later run"),
+        Some(Ok(())) => format!("{e}; the {noun} is kept for a later run"),
         _ => e,
     };
     let (mut conn, moved) = db::open(home, now).map_err(|e| (70, left(e)))?;
@@ -442,27 +455,15 @@ pub fn execute(home: &Path, cmd: &Cmd, now: i64) -> Result<(), (u8, String)> {
         );
     }
     match cmd {
-        Cmd::Run(..) => {
-            if let Some(run) = &run {
-                db::write(&file, "the run", || run::insert(&conn, run)).map_err(write_err)?;
-            }
-            spool::write_kept(home, &conn).map_err(write_err)?;
-            db::write(&file, "the pruning", || db::prune(&conn, now)).map_err(write_err)
-        }
-        Cmd::Plan(..) => {
-            if let Some(run) = &run {
-                db::write(&file, "the plan", || plan::insert(&conn, run)).map_err(write_err)?;
-            }
-            spool::write_kept(home, &conn).map_err(write_err)?;
-            db::write(&file, "the pruning", || db::prune(&conn, now)).map_err(write_err)
-        }
-        Cmd::Event(..) | Cmd::Keep(..) => {
-            // This event is the last of the kept ones. Written once more it
+        Cmd::Run(..) | Cmd::Plan(..) | Cmd::Event(..) | Cmd::Keep(..) => {
+            // This one is the last of the kept ones. Written once more it
             // changes nothing, and one that could not be kept is written.
             spool::write_kept(home, &conn).map_err(|e| write_err(left(e)))?;
-            if let Some(e) = &event {
-                db::write(&file, "the event", || {
-                    db::event(&conn, e.issue, &e.event, e.at)
+            if let Some(f) = &fact {
+                db::write(&file, &format!("the {noun}"), || {
+                    let tx = conn.unchecked_transaction()?;
+                    f.insert(&tx)?;
+                    tx.commit()
                 })
                 .map_err(write_err)?;
             }
@@ -545,7 +546,7 @@ pub fn execute(home: &Path, cmd: &Cmd, now: i64) -> Result<(), (u8, String)> {
             if let Err(e) = db::briefly(&mut conn, &file, |c, wait| {
                 spool::write_kept_within(home, c, wait)
             }) {
-                eprintln!("analytics: WARN the copy lacks the events kept for a later run: {e}");
+                eprintln!("analytics: WARN the copy lacks what is kept for a later run: {e}");
             }
             db::export(&conn, to).map_err(|e| (73, e))?;
             if *json {
