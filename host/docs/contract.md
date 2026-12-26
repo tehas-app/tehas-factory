@@ -127,12 +127,13 @@ is sent. The token is in no frame and no reply of the container's. Behind an
 upstream it is the same: the call goes there with the person's token, as the
 login check's does, and with no scope word. Its supervisor rides the
 console's socket, the one that serves a person's token, with one connection
-at most and only while a call waits. The methods it is served are those a
-person's token serves ([the adapter host](#adapter)), `merge-as` among them
-where the person may merge, but for an issue's `edit`, which answers
-`refused` of `unsupported` with nothing sent. `propose` and `merge` are not
-served through forge.sock, on a person's token either: both answer
-`forbidden` with nothing sent. What it writes is
+at most and only while a call waits. The methods it is served are those of
+forge.sock's own list, the ones a command of a container has a use for:
+fewer than a person's token serves elsewhere
+([the adapter host](#adapter)). `merge-as` is among them where the person
+may merge, and an issue's `edit`, which answers `refused` of `unsupported`
+with nothing sent. A method off the list, such as `propose`, `merge` and a
+ticket's `file`, answers `forbidden` with nothing sent. What it writes is
 the person's own and is never marked as the factory's. On a
 [read-only](/operating#read-only) instance it writes nothing.
 
@@ -245,11 +246,12 @@ Known limits of forge.sock in 2.3:
   pass and its attachment checker included, is refused unsent until a place
   frees
   ([the cycles' socket](#adapter)).
-- A planning turn's and a dev session's writes through it are not held to
-  the relay's rules, which bind a cycle's writes alone: no count of 50, no
-  mask, and their mentions are not broken. The session's scope still
-  holds them to the writes of changes; it writes no issue. A session on a
-  person's token has no such scope: it writes what the methods it is served
+- A planning turn's and a dev session's writes through it have their texts
+  masked, as a cycle's have. The relay's other rules bind a cycle's writes
+  alone: no count of 50 holds them, and their mentions are not broken. The
+  session's scope still holds them to the writes of changes; it writes no
+  issue. A session on a person's token has no such scope, and its texts are
+  the person's own, sent as they are: it writes what the methods it is served
   and the person's own rights allow, issues too.
 - A method served to a person's token may still be refused whole, with
   nothing sent: the adapter host refuses a person's call whose routes in the

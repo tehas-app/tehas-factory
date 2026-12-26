@@ -30,7 +30,7 @@ use tehas_core::events::{
     edit_history_unjudged_of, edit_history_unread, edit_holds, first_unallowed_rename, label_state,
     EditRecord, Event, Events, LabelState,
 };
-use tehas_core::text::disarm;
+use tehas_core::text::{disarm, masked};
 use tehas_core::time::from_iso;
 use tehas_ports::{BlueprintNo, FinishMarker, FinishResult, Marker};
 
@@ -282,7 +282,7 @@ fn reason_of(a: &Ask, who: &str, at: &str) -> Result<String, String> {
     if reason.is_empty() {
         return Err("its comment gives no reason after the marker".into());
     }
-    Ok(reason.chars().take(REASON_MAX).collect())
+    Ok(masked(reason).chars().take(REASON_MAX).collect())
 }
 
 /// The log's lines of the marked comments that do not count for the login they
@@ -494,8 +494,9 @@ impl Reply {
 /// code (Decided 83, until T2).
 pub const ASK_FORM: &str = "the tehas manual gives its first line under Finishing a stopped cycle, `/operating#finishing-a-stopped-cycle` on the factory's docs server";
 
+/// A text as one short line, masked before it is cut.
 fn one_line(t: &str) -> String {
-    let flat: String = t
+    let flat: String = masked(t)
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();

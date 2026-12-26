@@ -887,6 +887,23 @@ fn a_long_reason_is_one_short_line_in_the_log() {
     assert_eq!(l.chars().count(), LINE_MAX + 3);
 }
 
+/// A secret across a cut, made up, is masked before the cut.
+#[test]
+fn a_secret_across_a_cut_leaves_no_half() {
+    let secret = format!("ghp_{}", "Q".repeat(36));
+    let line = one_line(&format!("{} {secret}", "x".repeat(LINE_MAX - 9)));
+    assert!(line.ends_with(" ghp_***"), "{line}");
+    let words = format!("{} {secret}", "x".repeat(REASON_MAX - 9));
+    let mut a = ask("alice");
+    a.comments = comments(vec![comment(
+        "alice",
+        "2026-11-01T09:58:00Z",
+        &format!("{}\n{words}", marker(7)),
+    )]);
+    let reason = reason_of(&a, "alice", AT).unwrap();
+    assert!(reason.ends_with(" ghp_***"), "{reason}");
+}
+
 /// The finish's marker of issue `n` on an ask, typed.
 fn finish(n: u64, result: FinishResult) -> Marker {
     let mut m = FinishMarker::new(BlueprintNo::new(n).unwrap(), result);

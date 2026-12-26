@@ -1,6 +1,7 @@
 //! The relay's rules (console/cycle/src/relay.rs), held on forge.sock for
 //! a cycle's writes: a session of `Ours(Cycle)`, its merge among them.
-//! A planning turn and a person's session have none.
+//! A planning turn's and an App session's writes have their texts masked
+//! ([`told`]) and no other rule; a person's session has none.
 //!
 //! In the relay's own order, for each write:
 //!
@@ -11,7 +12,8 @@
 //!    then a text that reads as a used approval mark, then the shape of
 //!    the op (an edit names a title or a body). On code-host-writes the
 //!    text is masked and its mentions broken, and no marker is refused:
-//!    pi-rukas v1.0.0 writes its own spec block into a change's body.
+//!    pi-rukas v1.0.0 writes its own spec block into a change's body. A
+//!    merge's subject is masked, its mentions as they came.
 //! 3. The cycle's scope ([`State::permits`]): at most [`MAX_WRITES`]
 //!    writes across every write port, a comment only on the cycle's own
 //!    issue or one it created, an edit only on one it created.
@@ -39,7 +41,7 @@ use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::sockets::Port;
 use tehas_adapter_api::typed::{decode, encode};
 use tehas_core::approval::used_mark_of;
-use tehas_core::text::{has_marker, posted};
+use tehas_core::text::{has_marker, masked, posted};
 use tehas_ports as p;
 use tehas_ports::{
     AccountKind, Blueprint, BlueprintHit, BlueprintNo, CommentId, Depth, Got, MarkerEdit,
@@ -217,48 +219,117 @@ pub fn plan_blueprint(method: &str, call: &crate::args::Call) -> Result<Write, W
     }
 }
 
-/// The arguments of a code host's write of a cycle, its text as posted:
-/// a change's title and body, an edit's, a comment's. No marker is
-/// refused: a cycle's own spec block rides in a change's body.
-pub fn posted_change(method: &str, args: &Item) -> Result<Item, Why> {
+/// The arguments of `method`, a write of a session of the factory's own, with
+/// every text in them as it goes out: each title, body and comment as `say`
+/// gives it, [`posted`] for a cycle and [`masked`] for any other session; the
+/// subject of a merge and the words of a label masked, their mentions as they
+/// came. A label's name that the mask changes is refused: what it leaves is no
+/// name. No marker is refused: a cycle's own spec block rides in a change's
+/// body. A method that is not named here is not sent, so one that
+/// joins the list goes out only once its texts are looked at.
+pub fn told(method: &str, args: &Item, say: fn(&str) -> String) -> Result<Item, Why> {
     fn again<T: serde::Serialize + serde::de::DeserializeOwned>(
         args: &Item,
-        post: impl FnOnce(&mut T),
+        write: impl FnOnce(&mut T) -> Result<(), Why>,
     ) -> Result<Item, Why> {
         let mut typed: T = decode(args).map_err(|_| Why::Unread)?;
-        post(&mut typed);
+        write(&mut typed)?;
         encode(&typed).map_err(|_| Why::Unread)
     }
-    fn change(new: &mut p::NewChange) {
-        new.title = posted(&new.title);
-        if let p::Body::Text(body) = &mut new.body {
-            *body = posted(body);
-        }
-    }
-    let opt = |t: &mut Option<String>| {
+    let whole = |t: &mut String| *t = say(t);
+    let some = |t: &mut Option<String>| {
         if let Some(t) = t.as_mut() {
-            *t = posted(t);
+            *t = say(t);
         }
     };
+    let body = |b: &mut p::Body| {
+        if let p::Body::Text(t) = b {
+            *t = say(t);
+        }
+    };
+    fn name(n: &mut p::MarkName) -> Result<(), Why> {
+        *n = p::MarkName::new(masked(n.as_str())).map_err(|_| Why::Unread)?;
+        Ok(())
+    }
     match method {
-        "open-change" => again(args, |(new,): &mut (p::NewChange,)| change(new)),
+        "open-blueprint" => again(args, |(new,): &mut (NewBlueprint,)| {
+            whole(&mut new.title);
+            body(&mut new.body);
+            Ok(())
+        }),
+        "comment" => again(
+            args,
+            |(_, text, _): &mut (BlueprintNo, String, Vec<p::Marker>)| {
+                whole(text);
+                Ok(())
+            },
+        ),
+        "edit" => again(
+            args,
+            |(_, title, text, _, _): &mut (
+                BlueprintNo,
+                Option<String>,
+                Option<String>,
+                MarkerEdit,
+                Revision,
+            )| {
+                some(title);
+                some(text);
+                Ok(())
+            },
+        ),
+        "open-change" => again(args, |(new,): &mut (p::NewChange,)| {
+            whole(&mut new.title);
+            body(&mut new.body);
+            Ok(())
+        }),
         "edit-change" => again(
             args,
-            |(_, title, body, _): &mut (
+            |(_, title, text, _): &mut (
                 p::ChangeNo,
                 Option<String>,
                 Option<String>,
                 MarkerEdit,
             )| {
-                opt(title);
-                opt(body);
+                some(title);
+                some(text);
+                Ok(())
             },
         ),
         "comment-change" => again(
             args,
-            |(_, body, _): &mut (p::ChangeNo, String, Vec<p::Marker>)| *body = posted(body),
+            |(_, text, _): &mut (p::ChangeNo, String, Vec<p::Marker>)| {
+                whole(text);
+                Ok(())
+            },
         ),
-        _ => Ok(args.clone()),
+        "merge-as" => again(
+            args,
+            |(_, _, _, _, subject, _): &mut (
+                p::ChangeNo,
+                p::CommitId,
+                p::Branch,
+                p::MergeHow,
+                Option<String>,
+                bool,
+            )| {
+                *subject = subject.as_deref().map(masked);
+                Ok(())
+            },
+        ),
+        "ensure-mark" => again(args, |(spec,): &mut (p::MarkSpec,)| {
+            name(&mut spec.name)?;
+            spec.about = spec.about.as_deref().map(masked);
+            Ok(())
+        }),
+        // A label that is not there is made by some sites as it is set.
+        "mark" | "unmark" => again(args, |(_, mark): &mut (p::TicketKey, p::Mark)| match mark {
+            p::Mark::Project(own) => name(own),
+            _ => Ok(()),
+        }),
+        // A number and a yes or no.
+        "set-draft" => Ok(args.clone()),
+        _ => Err(Why::Unread),
     }
 }
 

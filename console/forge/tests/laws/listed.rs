@@ -19,12 +19,14 @@ const UNASKED: [(Port, &str, &str); 3] = [
     (
         Port::Blueprints,
         "untold",
-        "served for the subset's `issue view`; empty on the factory's own account, so not asked",
+        "names what the reads leave out: nothing on the factory's own account, and on a person's \
+         own who last edited a text, which `issue view` does not show",
     ),
     (
         Port::CodeHost,
         "untold",
-        "served for the subset's `pr view`; empty on the factory's own account, so not asked",
+        "names what the reads leave out: nothing on the factory's own account, and on a person's \
+         own who last edited a text and what a change closes, which `pr view` does not show",
     ),
 ];
 
@@ -33,6 +35,37 @@ type Named = (String, String);
 
 fn named(port: Port, method: &str) -> Named {
     (format!("{port:?}"), method.to_string())
+}
+
+/// What stands behind each word `made` of `part`: the arguments of its call,
+/// with or without the type of its answer written out. Any other use of the
+/// word, such as `made` under another name, cannot be read, and fails here.
+fn made_in<'a>(name: &str, part: &'a str) -> Vec<&'a str> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut all = Vec::new();
+    for (at, made) in part.match_indices("made") {
+        let after = &part[at + made.len()..];
+        if part[..at].ends_with(word) || after.starts_with(word) {
+            continue;
+        }
+        let after = after.trim_start();
+        let call = match after.strip_prefix("::") {
+            None => after,
+            Some(typed) => {
+                let mut depth = 0;
+                let end = typed.find(|c| {
+                    depth += i32::from(c == '<') - i32::from(c == '>');
+                    depth == 0
+                });
+                end.map_or("", |end| typed[end + 1..].trim_start())
+            }
+        };
+        let Some(args) = call.strip_prefix('(') else {
+            panic!("{name}: `made` is not called here, so what it asks cannot be read");
+        };
+        all.push(args);
+    }
+    all
 }
 
 /// The calls of `text`, the source of `calls.rs`: each with the function
@@ -47,8 +80,8 @@ fn calls_of(text: &str) -> Vec<(String, Named)> {
     let mut all = Vec::new();
     for part in code.split("\npub fn ").skip(1) {
         let name = part.split(['(', '<']).next().expect("a name");
-        for (at, word) in part.match_indices("made(") {
-            let mut words = part[at + word.len()..].split(',').map(str::trim);
+        for args in made_in(name, part) {
+            let mut words = args.split(',').map(str::trim);
             let port = words.next().and_then(|w| w.strip_prefix("Port::"));
             let method = words
                 .next()
@@ -60,6 +93,21 @@ fn calls_of(text: &str) -> Vec<(String, Named)> {
         }
     }
     all
+}
+
+/// However a call is written it is read, or fails as unreadable.
+#[test]
+fn a_call_with_its_answers_type_written_out_is_read() {
+    let of = |call: &str| calls_of(&format!("\npub fn one() -> Made<X> {{\n    {call}\n}}\n"));
+    let want = vec![("one".to_string(), named(Port::Tickets, "marks"))];
+    for call in ["made", "made::<()>", "made::<Whole<MarkHeld>>"] {
+        let call = format!("{call}(Port::Tickets, \"marks\", None, &())");
+        assert_eq!(of(&call), want, "{call}");
+    }
+    for call in ["let f = made; f(Port::Tickets)", "made::<()>(port, word)"] {
+        let read = std::panic::catch_unwind(|| of(call));
+        assert!(read.is_err(), "{call}");
+    }
 }
 
 /// Every call a command of the program makes.

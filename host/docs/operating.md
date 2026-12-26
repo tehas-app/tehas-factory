@@ -1444,9 +1444,9 @@ them. See [Attachments](#attachments).
 
 What the agent writes in the bot's comments is posted on the issue. On a
 public repository that is public. Secrets and private network addresses are
-masked there, as on the dashboard, and the mask catches accidents only. The
-issues the agent files are written directly and are not masked: they are
-public as written. Do not put anything in the issue that should not be public.
+masked there, as on the dashboard, and the mask catches accidents only. A
+plan filed as a new issue is masked too: the factory files it as its question
+showed it. Do not put anything in the issue that should not be public.
 
 If you answer a planning question and nothing happens, the labels may be
 missing from the repository. The bot finds its questions by `tehas:question`,

@@ -552,8 +552,9 @@ take 20 seconds to fail while the adapter host is down. No other answer and no
 write is asked again, and a socket that cannot be opened fails at once.
 
 A call may post any file its container can read, a token's file too. The
-program holds none back, and what a cycle posts is masked by its supervisor;
-what a session posts is not.
+program holds none back. What a cycle, a planning turn or a session on the
+factory's own account posts is masked by its supervisor. What a session on a
+person's own token posts is not: it goes out as the person's own.
 
 It has two faces, chosen by the name it is run as. Run as anything but `gh` it
 has its own, `tehas-forge <noun> <verb>`. Its statuses are not those of the
