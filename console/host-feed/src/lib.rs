@@ -1,10 +1,10 @@
-//! What the 2.1 `feed:host` keeps of the snapshot of `tehas top`, and the loop
-//! that writes it every five seconds.
+//! What the 2.1 `feed:host` keeps of a snapshot of the host, and the loop that
+//! writes it every five seconds.
 //!
 //! The feed can be on the internet, so what is copied is a list: [`published`]
 //! keeps the keys of [`PUBLISHED`] and nothing else. A key added to the
 //! snapshot later stays out of the feed until someone names it here. What is
-//! inside a listed key is fixed by the code that builds it, in `tehas top`.
+//! inside a listed key is fixed by the program that builds it.
 //!
 //! [`every_mark`] runs one child per 5-second mark, each under a bound: a hung
 //! child is one missed mark. 78 from a child ends the loop, and any other

@@ -451,9 +451,8 @@ impl World {
     }
 
     /// The one instant of the case, read at the end of its reset. It is
-    /// the clock of `tehas status` and `tehas top`, and what a case plants
-    /// for them counts back from it, so the ages they print do not depend on
-    /// how long a command took. `tehasbot` and the poll keep the real clock:
+    /// the clock of `tehas status`, and what a case plants for it counts back
+    /// from it, so the ages it prints do not depend on how long a command took. `tehasbot` and the poll keep the real clock:
     /// what they judge by its age counts back from a fresh read of that.
     pub fn now(&self) -> i64 {
         self.now.get()

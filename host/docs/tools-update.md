@@ -64,7 +64,7 @@ nothing reads it: take it out. The update stops and removes
 `tehas-review.timer` and `tehas-review.service` where an earlier release left
 them.
 
-The host panel left core in 2.0 and returns as a plugin; `tehas top` stays.
+The host panel left core in 2.0 and returns as a plugin.
 A line of `TEHAS_TOP` still loads, with one warning, and nothing reads it:
 take it out. The update stops and removes `tehas-top.service` and the last
 `~/tehas/live/top.json` where an earlier release left them.

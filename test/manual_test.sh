@@ -236,7 +236,7 @@ t_lists_of() { # <tehas|tehasbot> <file>
 t_case "the front's verbs and the lists of the pages are both read"
 t_front_verbs tehas "$T/verbs-tehas"
 t_front_verbs tehasbot "$T/verbs-tehasbot"
-t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 43
+t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 42
 # Fifteen with git-credential, the helper of the host's git. The front routes
 # the old writes word of each program so it can answer with the refusal, and
 # a word that answers is a word the front routes.
@@ -319,6 +319,8 @@ for which in tehas tehasbot; do
       renamed=$(awk -F'\t' -v w="$which $word" \
         '$1 == "command" && ($2 ~ "^"w"([ \t]|$)" || $3 ~ "^"w"([ \t]|$)")' \
         "$T_ROOT/api/renames-1.0.tsv")
+      # So does a frozen command that does nothing until 3.0 takes its name out.
+      [ "$which" = tehas ] && grep -q "^command $word"$'\t' "$T_ROOT/api/frozen-2.x.txt" && continue
       [ -n "$renamed" ] ||
         echo "$hit is no verb of $which"
     fi

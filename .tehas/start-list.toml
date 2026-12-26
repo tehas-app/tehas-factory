@@ -18,7 +18,7 @@
 "console/adapter-api/src/child.rs" = { count = 1, why = "the child host starting itself: the adapter's program as the child of the instance's repository" }
 "console/attach/src/take.rs" = { count = 2, why = "timeout bounds a download and cp carries its bytes into place" }
 "console/core/src/attach_env.rs" = { count = 1, why = "the closed start of the checker's child: the room's environment is cleared and only the standing names ride the run: tehas-app/tehas-factory#5486" }
-"console/core/src/call.rs" = { count = 5, why = "the run roads themselves, and the kill of a call that ran out of its bound" }
+"console/core/src/call.rs" = { count = 4, why = "the run roads themselves, and the kill of a call that ran out of its bound" }
 "console/core/src/depth.rs" = { count = 1, why = "timeout and git read the depth of a checkout" }
 "console/core/src/egress.rs" = { count = 1, why = "timeout bounds the egress probe" }
 "console/core/src/file.rs" = { count = 1, why = "id says who owns a file" }
@@ -87,9 +87,7 @@
 "console/src/queue.rs" = { count = 3, why = "timeout re-runs this program for the board's epics, tickets and health reads, so a stuck read cannot hold the dashboard" }
 "console/src/review.rs" = { count = 2, why = "git and timeout answer a review" }
 "console/src/run.rs" = { count = 3, why = "bash and the refresh program, and the exec of a run into its own" }
-"console/src/snapshot.rs" = { count = 1, why = "a snapshot's command runs on a run road" }
 "console/src/state.rs" = { count = 5, why = "the state's read on a run road, and tar carries a state away" }
-"console/src/top.rs" = { count = 3, why = "the frames are read on run roads" }
 
 [gh]
 "console/ops/src/github.rs" = { count = 2, why = "curl mints the App's token at GitHub's API and openssl signs the JWT it is minted with, the App's direct road: tehas-app/tehas-factory#5658" }

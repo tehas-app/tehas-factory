@@ -406,11 +406,9 @@ Internal:
   `tehas setup` are the commands;
 - the tickets port and the GitHub adapter of [the forge page](/forge): tehas
   2.0 promises no forge interface;
-- `tehas top --json`, a snapshot for the screen;
 - the flags of `tehas plan`, which the dispatcher writes for a planning turn,
   `tehas index --before-cycle`, the dispatcher's, and `tehas disk --publish`,
-  the cleaner's. `api/commands.txt` marks them and `tehas top --json`
-  `internal`;
+  the cleaner's. `api/commands.txt` marks them `internal`;
 - every [feature still being built](#features-still-being-built).
 
 ## Starting work for a person
@@ -2494,7 +2492,7 @@ The rest is library code that nothing in core calls yet:
 | The edge's static serving of an item at `item-<n>.<domain>`, from `~/tehas/items` | `host/edge/router.Caddyfile` | the lab plugin |
 | Fetch, limits, sniff, zip unpack and manifest | `console/attach` | the lab and `given` plugins |
 | The mesh read | `console/mesh-feed` | the `energy` plugin |
-| The cut of `tehas top`'s snapshot | `console/host-feed` | the `hoststats` plugin (`feed:host`) |
+| The cut of a snapshot of the host | `console/host-feed` | the `hoststats` plugin (`feed:host`) |
 
 ### adapter
 
@@ -2999,9 +2997,7 @@ The command loads no settings, so it has no 78.
 
 | Status | When |
 | --- | --- |
-| 0 | Ended by `q` or a signal, or one frame or one snapshot printed |
-| 1 | There is no live directory at all |
-| 64 | An unknown argument, or a `--every` that is not a number from 1 to 64 |
+| 0 | Always, with any words after it: from 2.4 the command shows nothing and says so in one line on standard error. `tehas status` shows the factory, its queue and its cycles, `tehas console <issue>` one cycle, and the system's own `top` the load of the host. The name goes in 3.0 |
 
 ### tehas console
 

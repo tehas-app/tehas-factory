@@ -99,7 +99,6 @@ pub(super) const KEPT: &[&str] = &[
     "TEHAS_MCP_KEYS",
     "TEHAS_MCP_DASHBOARD_KEYS",
     "TEHAS_MCP_CHECKOUT",
-    "TEHAS_PROC_DIR",
     "TEHAS_SETTINGS_CMD",
     // The adapter host's socket directory, which the operator gives each
     // program that takes its ports (adapter-api/src/operator.rs).
@@ -244,7 +243,7 @@ pub(super) const IGNORED: &[(&str, &str, &str)] = &[
     ),
     (
         "TEHAS_TOP",
-        "the host panel left core in 2.0 and returns as a plugin; tehas top stays",
+        "the host panel left core in 2.0 and returns as a plugin",
         REMOVED,
     ),
     ("TEHAS_PROTOLAB_URL", PROTOLAB, REMOVED),
@@ -3973,7 +3972,7 @@ mod tests {
             assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()), "{value}");
             assert_eq!(
                 host.warned,
-                ["TEHAS_TOP is no longer read: the host panel left core in 2.0 and returns as a plugin; tehas top stays; remove it from the instance"]
+                ["TEHAS_TOP is no longer read: the host panel left core in 2.0 and returns as a plugin; remove it from the instance"]
             );
             assert!(!vars.is_set("TEHAS_TOP"), "{value}");
         }

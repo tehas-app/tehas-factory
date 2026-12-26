@@ -899,7 +899,7 @@ T_INSIDE=$TEHAS_INSTANCE_DIR/$HOME
 INSTANCES
 T_ENV=()
 t_instance "${T_MINIMAL[@]}"
-t_eq "$(sha256sum <"$T/loads" | cut -d' ' -f1)" "fa0ee600bb9ae6cd491f38117e042b03e27d81fb4532581949b04594642c3d84"
+t_eq "$(sha256sum <"$T/loads" | cut -d' ' -f1)" "55ea7b09b751c5764c5fc68a56cb721f5897a69486289b1956708a71050dd195"
 t_contains "$(cat "$T/loads")" "rc=78"
 
 t_case "no instance.env keeps the environment as it was, as bash did"
