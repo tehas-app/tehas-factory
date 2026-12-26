@@ -354,14 +354,22 @@ fn the_program_has_the_dependencies_named_here_and_no_other() {
 }
 
 /// The sources that name the repository's word for a merge, each with why it
-/// may. One reads it to decide: the start of a cycle, at the base's commit,
-/// takes away the option that forbids lean to merge. One only writes of it:
-/// the options a cycle's container is given, in their comments.
-const NAME_IT: [&str; 2] = ["core/src/sandbox.rs", "cycle/src/prepare.rs"];
+/// may. One reads it to decide: the start of a cycle, on the branch the cycle
+/// starts from and before a container runs. One reads it to warn: an update,
+/// of an instance that has not allowed what its product asks. Two only write
+/// of it: the options a cycle's container is given, in their comment, and what
+/// `gh` says to a merge refused for want of it.
+const NAME_IT: [&str; 4] = [
+    "core/src/sandbox.rs",
+    "cycle/src/prepare.rs",
+    "forge/src/words.rs",
+    "ops/src/update/findings.rs",
+];
 
-/// The word of `.pi/work.json` by which a repository lets a cycle merge its
-/// own pull request is named by these sources and no other, and each of them
-/// names it. A repository without it is served as any other.
+/// The word of `.pi/work.json` by which a repository asks that a cycle may
+/// merge its own pull request is named by these sources and no other, and each
+/// of them names it. It decides nothing alone: the instance's setting is
+/// needed too (tehas-app/tehas-factory#5945).
 #[test]
 fn no_source_of_the_console_names_the_repositorys_word_for_a_merge() {
     let console = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

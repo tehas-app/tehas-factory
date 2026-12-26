@@ -200,11 +200,21 @@ pub enum Cause {
     /// A merge of a change that has an earlier one whose end is not known:
     /// this one was not sent, and the change may be merged.
     EarlierMerge,
+    /// A cycle's merge that the instance's setting does not allow.
+    MergeSetting,
+    /// A cycle's merge that the repository's file does not ask for.
+    MergeFile,
+    /// A cycle's merge that neither of the two lets through.
+    MergeBoth,
+    /// A cycle's merge into another branch than the one it is allowed for.
+    MergeBase,
+    /// A cycle's merge of a pull request that is not known as its own.
+    MergeOwn,
 }
 
 impl Cause {
     /// Every cause, in order.
-    pub const ALL: [Cause; 9] = [
+    pub const ALL: [Cause; 14] = [
         Cause::Spent,
         Cause::CommentScope,
         Cause::EditScope,
@@ -214,6 +224,11 @@ impl Cause {
         Cause::PersonRetry,
         Cause::NotRecorded,
         Cause::EarlierMerge,
+        Cause::MergeSetting,
+        Cause::MergeFile,
+        Cause::MergeBoth,
+        Cause::MergeBase,
+        Cause::MergeOwn,
     ];
 
     /// The one word of the cause on the wire.
@@ -228,6 +243,11 @@ impl Cause {
             Cause::PersonRetry => "person-retry",
             Cause::NotRecorded => "not-recorded",
             Cause::EarlierMerge => "earlier-merge",
+            Cause::MergeSetting => "merge-setting",
+            Cause::MergeFile => "merge-file",
+            Cause::MergeBoth => "merge-both",
+            Cause::MergeBase => "merge-base",
+            Cause::MergeOwn => "merge-own",
         }
     }
 

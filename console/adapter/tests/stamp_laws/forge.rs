@@ -8,7 +8,7 @@ use tehas_adapter_api::frame::Item;
 use tehas_forge_supervise::edge::{rides, serve_one, Edge, CALL_BOUND};
 use tehas_forge_supervise::lend::{Upstream as Lends, Who};
 use tehas_forge_supervise::merges::{Kept, Merges, Sending};
-use tehas_forge_supervise::rules::Rules;
+use tehas_forge_supervise::rules::{Merging, Rules};
 use tehas_forge_supervise::wire::{self, Ask, Cause as Rule, Reply};
 use tehas_ports::fake::{BlueprintsOp, CodeHostOp, Fault as Ends, Faulty, Op, RunsOp};
 
@@ -89,7 +89,7 @@ fn road_of(answers: &'static [&'static [u8]], requests: usize, end: Option<Ends>
     cfg.upstream = Some(up.clone());
     let world = World::same_item()
         .blueprint(9, |b| b.title("t").body("b").author("alice"))
-        .change(50, "work", |c| c.title("work"))
+        .change(50, "lean/issue-3", |c| c.title("work"))
         .with_account("pat", p::AccountKind::Person, p::Standing::Write)
         .person("pat", "pat");
     world.push("follow-up", "a commit", "alice");
@@ -125,7 +125,7 @@ fn edge(road: &Road, who: Who, read_only: bool, to: Vec<IpAddr>) -> Edge {
         bot: None,
         bound: CALL_BOUND,
         held: Arc::default(),
-        rules: Some(Arc::new(Rules::new(3, false))),
+        rules: Some(Arc::new(Rules::new(3, false).merging(into_main(), [50]))),
         merges: Some(Arc::new(Sends)),
         pin: Ok(None),
         own: Arc::default(),
@@ -205,6 +205,11 @@ fn runs() -> (Port, &'static str, Item) {
     let one = std::num::NonZeroU32::new(1).expect("one");
     let args = tehas_adapter_api::typed::encode(&(p::RunFilter::default(), one)).expect("encodes");
     (Port::Runs, "recent", args)
+}
+
+/// A cycle that may merge into main.
+fn into_main() -> Merging {
+    Merging::Into(p::Branch::new("main").expect("a branch"))
 }
 
 fn merge() -> (Port, &'static str, Item) {
@@ -351,8 +356,16 @@ fn a_cycles_merge_and_its_issue_write_go_once() {
     ] {
         for (ask, word) in [(merge(), "cycle-lend"), (issue(), "cycle-issues")] {
             let road = road(refusal, true);
-            let ends = asked(edge(&road, Who::Cycle, false, here()), vec![ask]);
+            let edge = edge(&road, Who::Cycle, false, here());
+            let rules = edge.rules.clone().expect("rules");
+            let ends = asked(edge, vec![ask]);
             assert!(!matches!(ends[0], Reply::Answer(ref a) if merged(a)));
+            // One the upstream does not know costs no write, and says so.
+            let unknown = refusal[0] == SCOPE_ANSWER;
+            let not_served = Reply::Outcome(p::Outcome::Forbidden, Some(Rule::NotServed));
+            assert_eq!(ends[0] == not_served, unknown, "{ends:?}");
+            let counted = rules.hold().expect("the state").run;
+            assert_eq!(counted, usize::from(!unknown));
             assert_eq!(words(&road), [word]);
         }
         let road = road(refusal, false);

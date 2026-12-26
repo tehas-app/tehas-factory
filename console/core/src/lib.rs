@@ -57,6 +57,7 @@ mod loose;
 #[cfg(feature = "mask")]
 pub mod mask;
 pub mod models;
+pub mod opened_changes;
 pub mod order;
 pub mod out;
 pub mod outcome;

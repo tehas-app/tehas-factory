@@ -111,6 +111,36 @@ pub const ROWS: &[Row] = &[
         "edits only issues this cycle created, never its own or another",
     ),
     row(
+        MERGE,
+        Some(Form::Frame),
+        &["forbidden merge-setting"],
+        "did not merge {it}: this factory does not let its cycles merge. A person merges it, or whoever runs the factory sets TEHAS_CYCLE_MERGE=1",
+    ),
+    row(
+        MERGE,
+        Some(Form::Frame),
+        &["forbidden merge-file"],
+        "did not merge {it}: the project does not ask for it. A person merges it, or the project sets autoMerge to true in .pi/work.json on the branch its cycles start from",
+    ),
+    row(
+        MERGE,
+        Some(Form::Frame),
+        &["forbidden merge-both"],
+        "did not merge {it}: a person merges it. For a cycle to, whoever runs the factory sets TEHAS_CYCLE_MERGE=1, and the project sets autoMerge to true in .pi/work.json on the branch its cycles start from",
+    ),
+    row(
+        MERGE,
+        Some(Form::Frame),
+        &["forbidden merge-base"],
+        "did not merge {it}: a cycle merges into the branch it started from alone. A person merges it",
+    ),
+    row(
+        MERGE,
+        Some(Form::Frame),
+        &["forbidden merge-own"],
+        "did not merge {it}: the factory does not know it as this cycle's own pull request on its issue's branch. A person merges it",
+    ),
+    row(
         On::Writes,
         Some(Form::Frame),
         &["forbidden person-mark"],

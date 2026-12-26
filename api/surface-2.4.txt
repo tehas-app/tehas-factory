@@ -13,3 +13,4 @@
 # which were a building feature's and open until it shipped.
 setting TEHAS_LEAN
 field api.flags.lean
+setting TEHAS_CYCLE_MERGE

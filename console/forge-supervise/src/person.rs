@@ -22,7 +22,7 @@ use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::typed::decode;
 use tehas_core::asks::{of_comment, Asks};
 use tehas_core::label_pins::OURS;
-use tehas_core::{person_log, read_only};
+use tehas_core::{opened_changes, person_log, read_only};
 use tehas_ports::{
     Act, BlueprintNo, Body, ChangeNo, Got, Mark, MarkName, MarkSpec, Marker, NewChange, Outcome,
     Posted, Refusal, Sent, TicketKey,
@@ -191,6 +191,17 @@ impl Own {
         if let Err(why) = read_only::keep_change(home, issue, ours) {
             eprintln!(
                 "tehas work: the pull request of #{issue} is not kept for the status ({why})"
+            );
+        }
+    }
+
+    /// The change `no` a cycle of `issue` opened, kept for its later attempts.
+    /// One that is not kept is a person's to merge after this attempt.
+    pub fn opened(&self, issue: u64, no: u64) {
+        let Some(home) = &self.home else { return };
+        if let Err(why) = opened_changes::add(home, issue, no) {
+            eprintln!(
+                "tehas work: pull request #{no} of #{issue} is not kept as its own, so a later attempt may not merge it ({why})"
             );
         }
     }

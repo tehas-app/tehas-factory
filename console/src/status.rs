@@ -128,6 +128,7 @@ pub fn print(given: &[String]) -> u8 {
     ends.extend(end_lines(&tehas_core::end_fault::all(&home), now));
     ends.extend(owed_lines(&home));
     ends.extend(gh_line(&home));
+    ends.extend(merge_line(env::var("TEHAS_CYCLE_MERGE").ok().as_deref()));
     let rc = answer(
         &file,
         now,
@@ -244,6 +245,14 @@ fn gh_line(home: &Path) -> Option<String> {
     let v: serde_json::Value = serde_json::from_slice(&text).ok()?;
     let (at, line) = (v["at"].as_str()?, v["line"].as_str()?);
     Some(format!("gh        since {at}: {}", oneline(line)))
+}
+
+/// That this factory's cycles may merge, by the loaded setting. They may not
+/// where the line is not there, and a cycle still asks its repository's file.
+fn merge_line(setting: Option<&str>) -> Option<String> {
+    (setting == Some("1")).then(|| {
+        "merge     a cycle may merge its own pull request where the repository asks for it (TEHAS_CYCLE_MERGE=on)".into()
+    })
 }
 
 fn in_time(t: i64, now: i64) -> String {
@@ -1792,6 +1801,15 @@ mod tests {
         std::fs::write(&p, r#"{"at":"2026-12-01T10:00:00Z","line":"the\nkit's"}"#).unwrap();
         let said = "gh        since 2026-12-01T10:00:00Z: the kit's";
         assert_eq!(super::gh_line(d.path()).as_deref(), Some(said));
+    }
+
+    #[test]
+    fn only_a_factory_whose_cycles_may_merge_says_so() {
+        for off in [None, Some(""), Some("0")] {
+            assert_eq!(super::merge_line(off), None, "{off:?}");
+        }
+        let said = super::merge_line(Some("1")).unwrap();
+        assert!(said.starts_with("merge     a cycle may merge"), "{said}");
     }
 
     #[test]

@@ -159,7 +159,7 @@ rm -f "$home/.config/tehas/env"
 
 t_case "the product's session model must be listed too"
 instance
-mkdir -p "$th/repos/widget/.pi"
+mkdir -p "$th/repos/widget/.pi" && echo '{"version": 1, "autoMerge": true}' >"$th/repos/widget/.pi/work.json"
 echo '{"defaultProvider":"test-provider","defaultModel":"missing-model"}' >"$th/repos/widget/.pi/settings.json"
 t_run "$install"
 t_eq "$t_rc" 78
@@ -167,6 +167,7 @@ t_contains "$t_out" "does not list the product's session model test-provider/mis
 echo '{"defaultProvider":"test-provider","defaultModel":"session-model"}' >"$th/repos/widget/.pi/settings.json"
 t_run "$install"
 t_eq "$t_rc" 0
+t_contains "$t_out" "cycles do not merge without TEHAS_CYCLE_MERGE=1 in"
 
 t_case "an instance that asks for database clones installs nothing and exits 78"
 fresh
@@ -192,7 +193,6 @@ t_eq "$t_rc" 78
 t_contains "$t_out" "is writable by everyone"
 chmod o-w "$TEHAS_INSTANCE_DIR/instance.env"
 
-# Checked before it is sourced: refused, not run.
 t_case "instance.env that anyone can write is never sourced"
 instance
 printf '%s\n' "touch $T/sourced-marker" >"$TEHAS_INSTANCE_DIR/instance.env"

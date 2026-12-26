@@ -685,13 +685,29 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
   park with the same fixed words and the same reason as when a label chose
   lean, and nothing starts in lean's place. A red test gap,
   a cap, a red verify or a provider fault parks as above, whoever chose lean.
-- Lean merges only when the product's `.pi/work.json` says
-  `"autoMerge": true` in the base branch's commit that the cycle starts from;
-  what the pull request's own branch says there never counts. The repository
-  decides: without it `tehas work` forbids the merge
-  (`PI_ENSEMBLE_LEAN_MERGE=never`), whatever the instance or the text of
-  `AGENTS.md` says. A green run is then handed back with its pull request
-  `ready`, and it waits for a person's merge in `tehas:awaiting-merge`.
+- Lean merges only where two agree: the product's `.pi/work.json` says
+  `"autoMerge": true` in the base branch's commit that the cycle starts from,
+  and the factory's `instance.env` says `TEHAS_CYCLE_MERGE=on`. What the pull
+  request's own branch says never counts. Without both, `tehas work` forbids
+  the merge (`PI_ENSEMBLE_LEAN_MERGE=never`), whatever the text of `AGENTS.md`
+  says. A green run is then handed back with its pull request `ready`, and it
+  waits for a person's merge in `tehas:awaiting-merge`.
+- Both are read once, when the cycle starts; a change counts from the next
+  start. The host holds the cycle to them as well: a merge asked all
+  the same through the container's `gh`, where that is `tehas-forge`, is refused
+  before it is sent. Where both agree,
+  a cycle merges only its own pull request, from its issue's branch
+  (`lean/issue-<n>` or `feature/issue-<n>`), into the branch it started from.
+  Its own is one that it or an earlier attempt on the issue opened, or the one
+  it continues. A pull request opened before the update to 2.4 is not known as
+  an earlier attempt's: where a retry goes on with one, a person merges it.
+- What this does not hold: a cycle's container has a token for its git pushes,
+  and a program there that uses the token itself does not pass the host's
+  check. A cycle may also put any commits on its own branch, so the review and
+  the checks of the pull request are what judge its content. And where someone
+  changes the pull request's base in the moment between the host's last read
+  and the merge, the merge goes into the new base. A branch protected for
+  people's approval holds in all three.
 - A protected branch can hold a pull request whose listed checks have passed:
   for an approval, or for a required check that has not reported. Lean calls
   that a draft and does not say which it is; tehas puts the issue in

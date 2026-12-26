@@ -23,7 +23,7 @@ use tehas_cycle::forge::{self, Supervisor};
 use tehas_cycle::merges::{journal, By};
 use tehas_forge_supervise::lend::{Lender, Source, Who};
 use tehas_forge_supervise::merges::Kept;
-use tehas_forge_supervise::rules::Rules;
+use tehas_forge_supervise::rules::{Merging, Rules};
 use tehas_forge_supervise::start::SOCKET;
 use tehas_forge_supervise::wire::{self, Ask, Cause, Reply};
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World as Site};
@@ -60,13 +60,16 @@ impl Lender for Lends {
     }
 }
 
+/// The branch of the cycle of issue 7.
+const OWN: &str = "lean/issue-7";
+
 /// The site with change 9 open, and pat, who may merge it.
 fn site() -> Site {
     Site::new()
         .named(REPO)
         .with_account("pat", p::AccountKind::Person, p::Standing::Write)
         .person("pat", "pat")
-        .change(9, "work", |c| c.title("work"))
+        .change(9, OWN, |c| c.title("work"))
 }
 
 fn cycle() -> By {
@@ -189,7 +192,11 @@ impl Stand {
             .create(&at)
             .expect("made");
         let (who, rules) = match &by {
-            By::Cycle { issue, .. } => (Who::Cycle, Some(Arc::new(Rules::new(*issue, false)))),
+            By::Cycle { issue, .. } => {
+                let main = p::Branch::new("main").expect("a branch");
+                let rules = Rules::new(*issue, false).merging(Merging::Into(main), [9]);
+                (Who::Cycle, Some(Arc::new(rules)))
+            }
             By::Person(login) => (Who::Person(p::PersonKey::new(login.clone())), None),
         };
         let merges = journal("test", &w.home, REPO, by);
@@ -232,7 +239,7 @@ fn ask(sock: &Path, method: &str, args: Item) -> Reply {
 }
 
 fn merge_as(site: &Site) -> (&'static str, Item) {
-    let head = site.head("work").expect("a head");
+    let head = site.head(OWN).expect("a head");
     let how = p::MergeHow::Squash;
     let args = encode(&(nine(), head, "main", how, None::<String>, false));
     ("merge-as", args.expect("encodes"))
@@ -363,7 +370,7 @@ fn a_store_that_hangs_before_the_send_sends_nothing_and_ends_in_time() {
         let w = home("merge-hangs");
         store_does(&w, verb, how);
         let world = site();
-        let head = world.head("work").expect("a head");
+        let head = world.head(OWN).expect("a head");
         let how = p::MergeHow::Squash;
         let write = Write::Merge {
             no: nine(),
@@ -464,7 +471,7 @@ fn a_lost_merge_holds_a_merge_as() {
     let world = site();
     let write = Write::Merge {
         no: nine(),
-        head: world.head("work").expect("a head"),
+        head: world.head(OWN).expect("a head"),
         how: p::MergeHow::Squash,
     };
     let rows = journal("test", &w.home, REPO, person()).expect("a journal");

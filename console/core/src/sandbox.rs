@@ -52,8 +52,9 @@ const CYCLE_LEAVES_OUT: [&str; 9] = [
     "PI_ENSEMBLE_LEAN_MERGE",
 ];
 
-/// Lean may not merge. Every cycle starts with it, and only the repository's
-/// `"autoMerge": true` takes it away: without it lean goes on to ask a model
+/// Lean may not merge. Every cycle starts with it, and only the instance's
+/// `TEHAS_CYCLE_MERGE` with the repository's `"autoMerge": true` takes it away:
+/// without it lean goes on to ask a model
 /// whether the prose of AGENTS.md or CLAUDE.md gives leave to merge.
 pub const NO_MERGE: &str = "PI_ENSEMBLE_LEAN_MERGE=never";
 
@@ -654,7 +655,8 @@ pub fn ensemble(kind: Kind) -> Vec<String> {
 /// `deadline` the time after which no step starts, in milliseconds since the
 /// epoch, when there is room for one. Without the direct landing lean leaves
 /// every pull request a draft; with it a certified one is ready. [`NO_MERGE`]
-/// stays until the workspace is there to read the repository's `autoMerge` from.
+/// stays until the workspace is there to read the repository's `autoMerge` from,
+/// and after it where the instance does not allow a merge.
 pub fn cycle_variables(verify: &str, child_seconds: u64, deadline: Option<i64>) -> Vec<String> {
     let mut vars = vec![
         "PI_ENSEMBLE_HANDOFF_CHANNEL=host".to_string(),

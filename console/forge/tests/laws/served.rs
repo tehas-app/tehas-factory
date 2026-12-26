@@ -12,12 +12,17 @@ use tehas_core::testdir::TestDir;
 use tehas_forge_supervise::edge::{Edge, Held};
 use tehas_forge_supervise::lend::{Lender, Source, Who};
 use tehas_forge_supervise::merges::{Kept, Merges, Sending};
-use tehas_forge_supervise::rules::Rules;
+use tehas_forge_supervise::rules::{Merging, Rules};
 use tehas_forge_supervise::start::{self, Running};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{self as p, At, Caller, Mark, MarkName, Secret, Token, Write};
 
 use crate::common::{run_at, run_gh};
+
+/// A cycle that may merge into trunk.
+fn into_trunk() -> Merging {
+    Merging::Into(p::Branch::new("trunk").expect("a branch"))
+}
 
 struct Lends;
 
@@ -66,16 +71,29 @@ impl Forge {
 
     /// The same, the host's own folder reached by the one `front` gives for it.
     pub fn through(world: &World, front: impl Fn(&Path) -> PathBuf) -> Forge {
-        Forge::made(world, false, Who::Cycle, Kept::Asked, front)
+        Forge::made(
+            world,
+            Rules::new(3, false).merging(into_trunk(), [7]),
+            Who::Cycle,
+            Kept::Asked,
+            front,
+        )
     }
 
     fn with(world: &World, read_only: bool, who: Who, kept: Kept) -> Forge {
-        Forge::made(world, read_only, who, kept, Path::to_path_buf)
+        let rules = Rules::new(3, read_only).merging(into_trunk(), [7]);
+        Forge::made(world, rules, who, kept, Path::to_path_buf)
+    }
+
+    /// The same, a cycle that may merge `own` as `merging` says.
+    pub fn allowed(world: &World, merging: Merging, own: &[u64]) -> Forge {
+        let rules = Rules::new(3, false).merging(merging, own.iter().copied());
+        Forge::made(world, rules, Who::Cycle, Kept::Asked, Path::to_path_buf)
     }
 
     fn made(
         world: &World,
-        read_only: bool,
+        rules: Rules,
         who: Who,
         kept: Kept,
         front: impl Fn(&Path) -> PathBuf,
@@ -89,6 +107,7 @@ impl Forge {
             .mode(0o700)
             .create(&at)
             .expect("made");
+        let read_only = rules.read_only();
         let edge = Edge {
             sock_dir: front(served.dir()),
             socket: Serve::Caller(Socket::Cycle),
@@ -98,7 +117,7 @@ impl Forge {
             bot: None,
             bound: Duration::from_secs(30),
             held: Arc::new(Held::default()),
-            rules: Some(Arc::new(Rules::new(3, read_only))),
+            rules: Some(Arc::new(rules)),
             merges: Some(Arc::new(Plays(kept))),
             pin: Ok(None),
             own: Arc::default(),

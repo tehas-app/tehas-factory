@@ -708,6 +708,8 @@ fn the_same_refresh_runs_on_an_image_that_verifies_a_continued_pull_requests_mer
 fn a_refresh_takes_no_leave_to_merge_from_the_pull_requests_own_branch() {
     let w = world("refresh-merge");
     caps_fresh(&w);
+    // The factory allows it, so the file alone decides.
+    w.minimal(&["TEHAS_CYCLE_MERGE=on"]);
     w.caps_continue();
     let u = &w.upstream;
     git_out(u, &["checkout", "-q", "-b", "feature/grant"]);
@@ -860,12 +862,13 @@ const MERGE: &str = "PI_ENSEMBLE_LEAN_MERGE";
 const NO_MERGE: &str = "PI_ENSEMBLE_LEAN_MERGE=never";
 
 /// Without a word from tehas, lean asks a model whether AGENTS.md lets it
-/// merge. Only `true` in the product's commit leaves lean the question.
+/// merge. Only `true` in the product's commit and the instance's setting
+/// together leave lean the question. The host's own file keeps both answers
+/// for the supervisor.
 #[test]
-fn only_the_auto_merge_of_the_products_commit_lets_lean_merge() {
+fn only_the_products_commit_and_the_setting_together_let_lean_merge() {
     let w = world("merge");
     caps_fresh(&w);
-    w.minimal(&["PI_ENSEMBLE_LEAN_MERGE=allowed"]);
     let prose = "Agents may squash-merge a pull request to main once CI is green.";
     fs::write(w.upstream.join("AGENTS.md"), prose).unwrap();
     git_out(&w.upstream, &["add", "-f", "--", "AGENTS.md"]);
@@ -881,8 +884,18 @@ fn only_the_auto_merge_of_the_products_commit_lets_lean_merge() {
         git_out(&w.upstream, &["add", "-f", "--", "Cargo.toml", "AGENTS.md"]);
         commit(&w.upstream, "gate", None);
         checkout_at_main(&w);
-        w.work7();
-        assert_eq!(env_lines(&w, MERGE), given, "{settings}");
+        for (setting, on) in [
+            ("", false),
+            ("TEHAS_CYCLE_MERGE=off", false),
+            ("TEHAS_CYCLE_MERGE=on", true),
+        ] {
+            w.minimal(&["PI_ENSEMBLE_LEAN_MERGE=allowed", setting]);
+            // Each start writes its words into a file of its own.
+            clear_calls_dir(&w);
+            w.work7();
+            let given = if on { given } else { &[NO_MERGE] };
+            assert_eq!(env_lines(&w, MERGE), given, "{setting} {settings}");
+        }
     }
 }
 

@@ -598,6 +598,61 @@ fn a_cycle_opens_edits_and_comments_through_forge_sock_and_its_tokens_stay_in_me
     }
 }
 
+/// A cycle opens its pull request and merges it where the product's commit and
+/// the instance say so; where the instance does not, it opens it alone.
+#[test]
+fn a_cycle_merges_what_it_opened_where_the_factory_and_the_repository_say_so() {
+    for (setting, ends) in [("on", Ok(())), ("off", Err("MergeSetting"))] {
+        let (w, stand, run, sock) = running_on(|w| {
+            let asks = r#"{"version": 1, "autoMerge": true}"#;
+            w.commit_upstream("it asks", Some((".pi/work.json", asks)));
+            w.fetched();
+            w.minimal(&[
+                "TEHAS_WORK_IMAGES=0",
+                &format!("TEHAS_CYCLE_MERGE={setting}"),
+            ]);
+            // A merge's row names the attempt the dispatcher started.
+            w.store_home();
+            w.record_is("alice", TEXT, &[]);
+            w.env_always("TEHAS_CYCLE_ATTEMPT", "1");
+        });
+        let branch = |name: &str| p::Branch::new(name).expect("a branch");
+        stand.world.push("lean/issue-7", "a commit", "alice");
+        let head = stand.world.head("lean/issue-7").expect("a head");
+        let new = p::NewChange {
+            head: branch("lean/issue-7"),
+            base: branch("main"),
+            title: "A change".to_string(),
+            body: p::Body::Text("The change.".to_string()),
+            draft: false,
+            closes: vec![],
+        };
+        let mut c = Client::connect(&sock);
+        let open = encode(&(new,)).expect("encodes");
+        let end = c.ask(Port::CodeHostWrites, "open-change", open);
+        let no = answered::<p::Posted<p::ChangeNo>>(&end).expect("opened").id;
+        let how = p::MergeHow::Squash;
+        let ask = encode(&(no, &head, branch("main"), how, None::<String>, false));
+        let end = c.ask(Port::CodeHostWrites, "merge-as", ask.expect("encodes"));
+        let got = answered::<Option<p::Branch>>(&end);
+        drop(c);
+        finish(&w, run);
+        match ends {
+            Ok(()) => assert!(got.is_ok(), "{got:?}"),
+            Err(why) => assert!(got.as_ref().is_err_and(|e| e.contains(why)), "{got:?}"),
+        }
+        let merges = |w: &&tehas_ports::fake::Wrote| matches!(w.what, p::Write::MergeAs { .. });
+        let wrote = stand.world.wrote();
+        assert_eq!(
+            wrote.iter().filter(merges).count(),
+            usize::from(ends.is_ok())
+        );
+        // Kept for a later attempt on the issue, after the end of this one.
+        let kept = tehas_core::opened_changes::read(&w.home, 7).expect("reads");
+        assert_eq!(kept.into_iter().collect::<Vec<_>>(), [no.get()]);
+    }
+}
+
 /// The instance names an upstream, this host's own name, so nothing asks a
 /// network, and the kept tokens are the upstream's.
 fn behind_an_upstream(w: &World) {

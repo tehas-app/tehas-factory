@@ -344,20 +344,7 @@ fn outcome_of(r: &Node<RunResult>, issue: u64) -> Option<Outcome> {
     })
 }
 
-/// The one grammar for a branch pi-rukas makes for an issue: feature/issue-<n>
-/// with an optional slug of up to 80 characters.
-pub fn branch_of(issue: u64, b: &str) -> bool {
-    let rest = match b.strip_prefix(&format!("feature/issue-{issue}")) {
-        Some(r) => r,
-        None => return false,
-    };
-    rest.is_empty()
-        || rest.strip_prefix('-').is_some_and(|s| {
-            (1..=80).contains(&s.len())
-                && s.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        })
-}
+pub use tehas_forge_supervise::rules::branch_of;
 
 /// The most of a run log tehas reads. Of a longer one it reads its end, which
 /// is where the step a runner died in and the branch of its last push are.

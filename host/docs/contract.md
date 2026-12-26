@@ -107,14 +107,32 @@ A container's frame that names a scope is refused.
 A cycle may ask one merge, `merge-as`, on the direct path and behind an
 upstream alike: of a change of the instance's own project that the factory's
 own account opened, at the exact commit it names and into the base it names.
-That is any such pull request, another cycle's too, not only the one this cycle
-made. The host looks at no checks, no reviews and not at which branch the base
-is: only the protection of that branch at the code host holds a merge back.
+From 2.4 the supervisor lets it through only where the instance says
+`TEHAS_CYCLE_MERGE=on` and the repository's `.pi/work.json` says
+`"autoMerge": true` on the branch the cycle starts from, both read once at its
+start. It then has to be a pull request of the cycle's own: one that it or an
+earlier attempt on its issue opened through forge.sock with `open-change`, or
+the one it continues, with its issue's branch as the head and the branch it
+started from as the base. Any other is `forbidden` with nothing sent, and a
+`rule` of one word:
+
+- `merge-setting`, `merge-file`, `merge-both`: the instance's setting, the
+  repository's file or neither allows it.
+- `merge-base`: it names another base.
+- `merge-own`: the pull request is not known as the cycle's own, or its branch
+  is not. One whose open got no answer, or that was opened with the token
+  itself, is not known, and a person merges it.
+
+Where the read of the branch fails, the merge ends as that read did, unsent.
+One that had no answer does not count against the cycle's 50 writes.
+The host looks at no checks and no reviews: only the protection of the base at
+the code host holds a merge back for those. A program in the container that
+uses the container's own token does not pass this road, and none of it holds
+there. The code host's merge takes no base, so one changed between the last
+read and the merge is not seen.
 The host asks that one call under the merge grant and no other call of the
-cycle. It reads no merge setting of the repository and decides nothing by one:
-a cycle that was told to merge could do so with its own token before too. The
-method `merge`, which names no base, is refused to every container, and
-`merge-as` to a planning turn and to a session on the App's token, and any
+cycle. The method `merge`, which names no base, is refused to every container,
+and `merge-as` to a planning turn and to a session on the App's token, and any
 merge on a read-only instance, before anything is sent.
 
 A dev session on a person's token (`--login`) has it too, served as that
@@ -2559,7 +2577,7 @@ and no `building` mark.
   an agent. `merge-as` needs the merge grant, as `merge` does, which the
   supervisor names for a cycle's `merge-as` and nothing else, and merges
   only a change that the factory's own account opened, another cycle's
-  too; it names the base branch the caller
+  too, where the supervisor's rules above do not hold a cycle to its own; it names the base branch the caller
   checked, and a change that merges into another one is a `conflict` with
   nothing merged; asked to drop the head, the host reads the change first
   and deletes only its own branch, never a branch of another project or

@@ -1158,7 +1158,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         &prepare::Tree {
             issue: n,
             file: prepared.clone(),
-            branch,
+            branch: branch.clone(),
             log: log.clone(),
             push_wait: number("TEHAS_PREFLIGHT_WAIT", 300),
             console: console.clone(),
@@ -1175,6 +1175,8 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     } else {
         gap(home, n, &kept, &record, &log)
     };
+
+    let (merging, own) = prepare::merging(home, n, &prepared, &branch);
 
     // The cycle's image and settings on its record, the notes of an earlier cycle
     // cleared, and the words of its docker run.
@@ -1237,10 +1239,10 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     let state_dir = PathBuf::from(format!("{work_dir}-{n}.state"));
     // The cycle's one state of its write rules: the relay's road and
     // forge.sock's keep one count, one dedupe and one set of issues created.
-    let rules = Arc::new(tehas_forge_supervise::rules::Rules::new(
-        n,
-        tehas_core::read_only::on(),
-    ));
+    let rules = Arc::new(
+        tehas_forge_supervise::rules::Rules::new(n, tehas_core::read_only::on())
+            .merging(merging, own),
+    );
     let relay = start_relay(
         &state_dir.join("relay"),
         &env("TEHAS_REPO"),

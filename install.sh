@@ -529,7 +529,7 @@ export TEHAS_HOME
 # update read. 1b asks again for a home the instance names.
 refuse_home
 # tehas_load below writes the load's warnings again, so a run with no finding
-# shows them once, from there.
+# shows them once, from there; the one of a cycle's merges is not the load's.
 findings=$(instance_findings)
 if [ -n "$(printf '%s\n' "$findings" | grep -v '^tehas: warning: ' || true)" ]; then
   if [ "$check" = 1 ]; then
@@ -544,6 +544,7 @@ if [ -n "$(printf '%s\n' "$findings" | grep -v '^tehas: warning: ' || true)" ]; 
   fi
   exit 78
 fi
+printf '%s\n' "$findings" | grep '^tehas: warning: .*TEHAS_CYCLE_MERGE=1 in ' >&2 || true
 tehas_load
 [ -z "$built_console" ] || unset TEHAS_SETTINGS_CMD
 instance=$TEHAS_INSTANCE_DIR

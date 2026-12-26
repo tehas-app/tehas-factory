@@ -25,6 +25,7 @@
 use crate::start::{self, is_record, record_value};
 use crate::{caps, conflict, host, ran_with};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -42,7 +43,8 @@ use tehas_core::refresh::Request;
 use tehas_core::sandbox::{self, Identity, Kind, Paths, HANDOFF_SECONDS};
 use tehas_core::slice::{self, Load};
 use tehas_core::verb::{End, Verb};
-use tehas_core::{lock, time};
+use tehas_core::{lock, opened_changes, time};
+use tehas_forge_supervise::rules::{Merging, Why};
 
 /// What of the protocol a killed cycle leaves as its evidence.
 const EVIDENCE: [&str; 7] = ["cid", "oom", "forks", "stalled", "timed", "signal", "disk"];
@@ -851,11 +853,33 @@ fn has_gate(tree: &str, branch: &str) -> bool {
         .is_empty()
 }
 
-/// Whether the repository lets lean merge: `"autoMerge": true` in its
+/// The instance's setting that lets its cycles merge.
+pub const CYCLE_MERGE: &str = "TEHAS_CYCLE_MERGE";
+
+/// What the cycle of `issue` prepared in `file` may merge, by what [`tree`]
+/// settled there for the branch it starts from, and the pull requests that are
+/// its own: the one it continues and those its earlier attempts opened. A file
+/// that says nothing of it lets it merge none.
+pub fn merging(home: &Path, issue: u64, file: &Path, branch: &str) -> (Merging, BTreeSet<u64>) {
+    let state = read_state(file).unwrap_or_default();
+    let says = |who: &str| state["merging"][who] == json!(true);
+    let may = match tehas_ports::Branch::new(branch) {
+        Ok(base) => Merging::of(says("setting"), says("file"), base),
+        Err(_) => Merging::No(Why::MergeBoth),
+    };
+    let mut own = opened_changes::read(home, issue).unwrap_or_else(|why| {
+        eprintln!("tehas work: the pull requests of earlier attempts are not known: {why}");
+        BTreeSet::new()
+    });
+    own.extend(state["continues"]["pr"].as_u64());
+    (may, own)
+}
+
+/// Whether the repository asks that lean may merge: `"autoMerge": true` in its
 /// .pi/work.json, at the base's commit the clone was made at. What the branch
 /// of a pull request says there never counts, also when the cycle goes on with
 /// that branch. No file, no key and a file that cannot be read are all a no.
-fn lets_lean_merge(tree: &str, branch: &str) -> bool {
+fn asks_for_merges(tree: &str, branch: &str) -> bool {
     let file = git_out(tree, &["show", &format!("origin/{branch}:.pi/work.json")]);
     serde_json::from_str::<Value>(&file).is_ok_and(|v| v["autoMerge"] == json!(true))
 }
@@ -1402,7 +1426,11 @@ pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
         );
         return 78;
     }
-    if lets_lean_merge(&tree, &t.branch) {
+    // Settled here and kept in the host's own file: nothing a container writes
+    // is read for it, and a change during the run counts from the next start.
+    let (setting, file) = (env(CYCLE_MERGE) == "1", asks_for_merges(&tree, &t.branch));
+    state["merging"] = json!({"setting": setting, "file": file});
+    if setting && file {
         state["env"] = json!(may_merge(list(&state, "env")));
     }
     if let Some(rc) = continued(&state, &tree, &t.branch, depth) {
@@ -2758,5 +2786,51 @@ pub(crate) mod tests {
         let tree = d.join("w");
         assert!(!put_back(tree.to_str().unwrap()));
         assert!(d.join("w/clone").exists());
+    }
+
+    /// What a cycle may merge is what its start settled, never what a file
+    /// that is missing or says something else would have it; and its own are
+    /// the pull request it continues and those its earlier attempts opened.
+    #[test]
+    fn what_a_cycle_may_merge_is_what_its_start_settled() {
+        let d = tehas_core::testdir::TestDir::new("prepare-merging");
+        fs::create_dir_all(Home::new(d.path()).cycles_dir()).unwrap();
+        let file = d.join("prepared");
+        let at = |text: &str| {
+            fs::write(&file, text).unwrap();
+            merging(d.path(), 7, &file, "main")
+        };
+        let into = Merging::Into(tehas_ports::Branch::new("main").unwrap());
+        let both = r#"{"merging": {"setting": true, "file": true}, "continues": {"pr": 40}}"#;
+        assert_eq!(at(both), (into.clone(), BTreeSet::from([40])));
+
+        opened_changes::add(d.path(), 7, 50).unwrap();
+        opened_changes::add(d.path(), 8, 51).unwrap();
+        assert_eq!(at(both), (into, BTreeSet::from([40, 50])));
+        for (text, why) in [
+            (
+                r#"{"merging": {"setting": false, "file": true}}"#,
+                Why::MergeSetting,
+            ),
+            (
+                r#"{"merging": {"setting": true, "file": false}}"#,
+                Why::MergeFile,
+            ),
+            (
+                r#"{"merging": {"setting": "1", "file": "true"}}"#,
+                Why::MergeBoth,
+            ),
+            ("{}", Why::MergeBoth),
+            ("not json", Why::MergeBoth),
+        ] {
+            let got = at(text);
+            assert_eq!(got, (Merging::No(why), BTreeSet::from([50])), "{text}");
+        }
+
+        fs::write(opened_changes::path(d.path(), 7), "[").unwrap();
+        assert_eq!(at(both).1, BTreeSet::from([40]));
+        fs::remove_file(&file).unwrap();
+        let none = merging(d.path(), 7, &file, "main");
+        assert_eq!(none, (Merging::No(Why::MergeBoth), BTreeSet::new()));
     }
 }

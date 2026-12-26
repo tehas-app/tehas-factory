@@ -496,7 +496,7 @@ fn control_setting() -> Option<String> {
 /// The value `name` holds in an instance file, as its shell would: the
 /// last line which sets it, its `export `, its trailing comment and one
 /// pair of quotes off. A value of spaces only is no value.
-fn setting_line(text: &str, name: &str) -> Option<String> {
+pub(super) fn setting_line(text: &str, name: &str) -> Option<String> {
     let mut found: Option<String> = None;
     for line in text.lines() {
         let line = line.trim();

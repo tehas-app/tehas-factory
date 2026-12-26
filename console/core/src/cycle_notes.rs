@@ -4,7 +4,8 @@
 //!
 //! `<issue>.end-failed.json` is not one of them: the report writes or removes
 //! it and the poll finishes it after the cycle has ended (`end_fault`).
-//! `<issue>.owed.json` is none for the same reason (`owed`). The
+//! `<issue>.owed.json` is none for the same reason (`owed`), and
+//! `<issue>.opened-changes.json` is for the next attempt (`opened_changes`). The
 //! cycle's record, `<issue>.json` and `.manifest.json`, is not one either.
 
 /// A note's name, the one place each is spelled. A name here is in no list
@@ -42,6 +43,7 @@ pub enum Note {
     Clock,
     EndFailed,
     Owed,
+    OpenedChanges,
     LeanState,
     Manifest,
     Prepared,
@@ -83,6 +85,7 @@ impl Note {
             Note::Clock => "clock",
             Note::EndFailed => "end-failed.json",
             Note::Owed => "owed.json",
+            Note::OpenedChanges => "opened-changes.json",
             Note::LeanState => "lean-state.json",
             Note::Manifest => "manifest.json",
             Note::Prepared => "prepared",
@@ -233,5 +236,6 @@ mod tests {
     fn what_the_poll_finishes_is_not_a_note() {
         assert!(!is_note("end-failed.json"));
         assert!(!is_note("owed.json"));
+        assert!(!is_note("opened-changes.json"));
     }
 }

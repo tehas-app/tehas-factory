@@ -24,13 +24,13 @@ are on; pi-rukas reads the rest of it.
 
 | File                                                     | Purpose                                                                                                                                                                                                          | Required                                |
 | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| `AGENTS.md`                                              | The rules agents work under: architecture rules, how to verify, commit style, what never to touch. No sentence granting merge rights, unless you want auto-merge                                                 | Yes                                     |
+| `AGENTS.md`                                              | The rules agents work under: architecture rules, how to verify, commit style, what never to touch. No sentence granting merge rights: whether a cycle may merge is `.pi/work.json` and the factory's setting                                                 | Yes                                     |
 | `.pi/verify-cmd`                                         | Fast gate. The first line that is not empty or a comment is run in the cycle's worktree, 30 minute limit by default (`TEHAS_VERIFY_TIMEOUT`). Without it pi-rukas guesses from `package.json` or `Cargo.toml`, and for other stacks verifies nothing. `tehas work` checks the commit the cycle's clone was made at before the cycle starts: with no gate and neither `package.json` nor `Cargo.toml` there the cycle parks and nothing is pushed | Yes                                     |
 | `.pi/verify-cmd-full`                                    | Full gate, same format; stands in for CI                                                                                                                                                                         | Recommended                             |
 | `.pi/verify-cmd-fast`                                    | Optional developer's gate, same format. With it, pi-rukas tells the developer to run this command and not `.pi/verify-cmd`, and runs it ahead of `.pi/verify-cmd` wherever its driver gates |
 | `.pi/smoke-cmd`                                          | Proves the built product starts, same format                                                                                                                                                                     | Recommended                             |
 | `.pi/worktree-setup`                                     | POSIX `sh` script run in each new worktree with no arguments and no environment: install dependencies. Must exit 0. Run as `sh .pi/worktree-setup`, so its first line and its mode are not read: a bash script fails there | If a bare checkout cannot run the gates |
-| `.pi/work.json`                                          | The lean driver's settings: whether lean may merge, its gates, its budgets. Only lean reads it. See [`.pi/work.json`](#the-lean-drivers-settings) | Optional |
+| `.pi/work.json`                                          | The lean driver's settings: whether its cycles ask to merge, its gates, its budgets. Lean reads it, and the host reads `autoMerge`. See [`.pi/work.json`](#the-lean-drivers-settings) | Optional |
 | `.pi/install-cmd`                                        | The install of the product's dependencies, run at the root of the cycle's clone before the cycle, in place of the one tehas finds from the lockfiles (below). Same format as the gate                              | Only when the lockfiles cannot tell it  |
 | `.pi/settings.json`                                      | Provider and model of the session, when they are not the instance's                                                                                                                                              | Optional                                |
 | `.agents/skills/`                                        | Project skills: short instructions plus scripts for things agents get wrong                                                                                                                                      | Optional                                |
@@ -190,9 +190,10 @@ This example sets no `verify.test`, so lean would stop on it as above. Add
 below says.
 
 - `version` must be `1`.
-- `autoMerge`, default `false`, lets lean merge its own pull request. Without
-  it a green run waits in `tehas:awaiting-merge` for a person. The repository
-  decides this, not tehas.
+- `autoMerge`, default `false`, asks that lean may merge its own pull request.
+  The factory has to allow it too, with `TEHAS_CYCLE_MERGE=on` in its
+  `instance.env`. Without either, a green run waits in `tehas:awaiting-merge`
+  for a person.
 - `verify.fast` and `verify.full` are shell commands run from the repository
   root, fast first. With the file there, lean does not read `.pi/verify-cmd`.
   `tehas work` still asks for `.pi/verify-cmd`, `package.json` or `Cargo.toml`

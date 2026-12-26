@@ -38,6 +38,13 @@ pause flag is set it adds one line:
 pause     flag, written 4 min ago: waiting for the gate
 ```
 
+Where the instance lets its cycles merge (`TEHAS_CYCLE_MERGE=on`) it adds one
+line. Without it no cycle of this factory merges:
+
+```
+merge     a cycle may merge its own pull request where the repository asks for it (TEHAS_CYCLE_MERGE=on)
+```
+
 When the last snapshot kept a part from an earlier read, and while calls to the
 adapter failed in the last ten minutes (`checks.adapter`):
 

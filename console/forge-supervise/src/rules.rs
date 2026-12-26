@@ -125,6 +125,60 @@ pub enum Why {
     Held,
     /// The arguments do not read as the method's.
     Unread,
+    /// A merge the instance's setting does not allow.
+    MergeSetting,
+    /// A merge the repository's file does not ask for.
+    MergeFile,
+    /// A merge neither of the two lets through.
+    MergeBoth,
+    /// A merge into another branch than the one it is allowed for.
+    MergeBase,
+    /// A merge of a pull request that is not known as the cycle's own.
+    MergeOwn,
+}
+
+/// The one grammar for a branch pi-rukas makes for an issue: feature/issue-<n>
+/// with an optional slug of up to 80 characters.
+pub fn branch_of(issue: u64, b: &str) -> bool {
+    let rest = match b.strip_prefix(&format!("feature/issue-{issue}")) {
+        Some(r) => r,
+        None => return false,
+    };
+    rest.is_empty()
+        || rest.strip_prefix('-').is_some_and(|s| {
+            (1..=80).contains(&s.len())
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        })
+}
+
+/// The head branches a cycle of `issue` may merge: lean's one name and the
+/// older ones of [`branch_of`], never a name the run reports.
+pub fn branch_of_cycle(issue: u64, b: &str) -> bool {
+    b == format!("lean/issue-{issue}") || branch_of(issue, b)
+}
+
+/// Whether a cycle may merge: settled once, on the host, before its container
+/// runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Merging {
+    /// Its own pull requests, into this branch alone.
+    Into(p::Branch),
+    /// None, and which of the two places said no.
+    No(Why),
+}
+
+impl Merging {
+    /// The instance's setting and the repository's file, both needed, for a
+    /// merge into `base`, the branch the cycle starts from.
+    pub fn of(setting: bool, file: bool, base: p::Branch) -> Merging {
+        match (setting, file) {
+            (true, true) => Merging::Into(base),
+            (false, true) => Merging::No(Why::MergeSetting),
+            (true, false) => Merging::No(Why::MergeFile),
+            (false, false) => Merging::No(Why::MergeBoth),
+        }
+    }
 }
 
 impl Why {
@@ -134,7 +188,14 @@ impl Why {
             Why::Marker | Why::UsedMark | Why::NoText | Why::Unread => {
                 Outcome::Refused(Refusal::Invalid)
             }
-            Why::Spent | Why::CommentScope | Why::EditScope => Outcome::Forbidden,
+            Why::Spent
+            | Why::CommentScope
+            | Why::EditScope
+            | Why::MergeSetting
+            | Why::MergeFile
+            | Why::MergeBoth
+            | Why::MergeBase
+            | Why::MergeOwn => Outcome::Forbidden,
             Why::ReadOnly => Outcome::Refused(Refusal::ReadOnly),
             Why::Late => Outcome::Unavailable {
                 why: p::Passing::Timeout,
@@ -151,6 +212,11 @@ impl Why {
             Why::Spent => Some(Cause::Spent),
             Why::CommentScope => Some(Cause::CommentScope),
             Why::EditScope => Some(Cause::EditScope),
+            Why::MergeSetting => Some(Cause::MergeSetting),
+            Why::MergeFile => Some(Cause::MergeFile),
+            Why::MergeBoth => Some(Cause::MergeBoth),
+            Why::MergeBase => Some(Cause::MergeBase),
+            Why::MergeOwn => Some(Cause::MergeOwn),
             _ => None,
         }
     }
@@ -411,6 +477,9 @@ pub struct State {
     pub own: u64,
     /// The issues it created.
     pub created: HashSet<u64>,
+    /// The pull requests that are its own: those it opened through forge.sock,
+    /// in this attempt or an earlier one, and the one it continues.
+    pub changes: HashSet<u64>,
     /// The writes made so far.
     pub run: usize,
     /// The opens whose end is not known, by their posted title.
@@ -468,16 +537,54 @@ impl State {
 pub struct Rules {
     state: Mutex<State>,
     read_only: bool,
+    merging: Merging,
 }
 
 impl Rules {
-    /// The rules of the cycle of issue `own`. `read_only` is the run's own
-    /// answer, taken once where the supervisor stands up.
+    /// The rules of the cycle of issue `own`, which may merge nothing
+    /// ([`Rules::merging`]). `read_only` is the run's own answer, taken once
+    /// where the supervisor stands up.
     pub fn new(own: u64, read_only: bool) -> Rules {
         Rules {
             state: Mutex::new(State::new(own)),
             read_only,
+            merging: Merging::No(Why::MergeBoth),
         }
+    }
+
+    /// The same rules with what the cycle may merge, `own` the pull requests
+    /// the host knows as its own at the start.
+    pub fn merging(self, merging: Merging, own: impl IntoIterator<Item = u64>) -> Rules {
+        let mut state = self.state;
+        if let Ok(state) = state.get_mut() {
+            state.changes.extend(own);
+        }
+        Rules {
+            state,
+            merging,
+            ..self
+        }
+    }
+
+    /// Whether the cycle may ask the merge `args` of [`crate::lend::MERGE`]:
+    /// whether it may merge at all, then the base it names, then whose the
+    /// pull request is.
+    pub fn may_merge(&self, state: &State, args: &Item) -> Result<(), Why> {
+        let into = match &self.merging {
+            Merging::Into(base) => base,
+            Merging::No(why) => return Err(*why),
+        };
+        let write = crate::merges::write_of(args);
+        let Some(p::Write::MergeAs { no, base, .. }) = write else {
+            return Err(Why::Unread);
+        };
+        if base != *into {
+            return Err(Why::MergeBase);
+        }
+        if !state.changes.contains(&no.get()) {
+            return Err(Why::MergeOwn);
+        }
+        Ok(())
     }
 
     pub fn read_only(&self) -> bool {

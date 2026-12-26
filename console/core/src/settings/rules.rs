@@ -361,6 +361,7 @@ pub const TABLE: &[Setting] = &[
     // On since 2.2, the only driver: the load refuses a line of `off`.
     always("TEHAS_LEAN", SWITCH, "1"),
     always("TEHAS_READ_ONLY", SWITCH, "0"),
+    always("TEHAS_CYCLE_MERGE", SWITCH, "0"),
     // Decided 33 and 132 of the ports spec.
     always("TEHAS_CODE_HOST", ADAPTER, "github"),
     always("TEHAS_ISSUES", ADAPTER, "github"),
@@ -1232,10 +1233,11 @@ mod tests {
             "TEHAS_WORK_ORDERS",
             "TEHAS_REMOTE_RUNNER",
             "TEHAS_ADAPTER_EGRESS",
+            "TEHAS_CYCLE_MERGE",
         ] {
             assert!(switches.contains(&name), "{name}");
         }
-        assert_eq!(switches.len(), 16);
+        assert_eq!(switches.len(), 17);
         for name in switches {
             for v in ["on", "off", "1", "0"] {
                 takes(name, v);
