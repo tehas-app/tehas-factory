@@ -782,7 +782,7 @@ impl Protected {
                 } else {
                     String::new()
                 };
-                format!("The checks that reported passed, but the branch requires checks that have not reported, and GitHub holds it until they have.{named}")
+                format!("The checks that reported passed, but the branch requires checks that have not reported, and GitHub holds it until they have: a person's approval alone does not release it.{named}")
             }
             Self::Unread => "The checks that reported passed, and GitHub holds it. Lean could not read which checks the branch requires, so look on the pull request whether one has not reported or only a person's approval is missing.".into(),
             Self::Rule(rule) => format!(

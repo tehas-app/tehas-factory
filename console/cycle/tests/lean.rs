@@ -338,7 +338,7 @@ fn a_required_check_that_never_reported_is_named() {
             assert!(text.contains(shown), "{shown}: {text}");
         }
         assert!(
-            !comment.contains("such as a person's approval"),
+            comment.contains("a person's approval alone does not release it"),
             "{comment}"
         );
     }
@@ -346,7 +346,7 @@ fn a_required_check_that_never_reported_is_named() {
     // Nothing is left of the name: no empty quotation.
     let (_, comment) = said(&blocked(" (required checks not reported: \u{2713})"));
     assert!(
-        comment.contains("until they have. Lean stopped there"),
+        comment.contains("alone does not release it. Lean stopped there"),
         "{comment}"
     );
 
@@ -401,6 +401,19 @@ fn required_checks_that_could_not_be_read_are_said() {
             r.log
         );
     }
+    // The run whose reads the container's own `gh` refused ends as the one
+    // of a pi-rukas that does not ask for them.
+    let asked = blocked(" (the checks main requires could not be read: the command did not run)");
+    let before = blocked("");
+    let end = |r: &Report| {
+        (
+            r.arm,
+            said(r).0,
+            r.after.parked,
+            r.end.as_ref().map(|e| e.args()),
+        )
+    };
+    assert_eq!(end(&asked), end(&before));
     // GitHub's own word that it is a draft still wins.
     let result = with_message(
         "protected",
@@ -447,7 +460,9 @@ fn a_ready_pull_request_that_lacks_an_approval_waits_for_a_merge() {
     assert_eq!(r.arm, "awaiting-merge");
     let (added, comment) = said(&r);
     assert_eq!(added, [Mark::State(State::AwaitingMerge)]);
-    assert!(!comment.contains("Lean stopped there"), "{comment}");
+    for other in ["Lean stopped there", "not reported", "could not read"] {
+        assert!(!comment.contains(other), "{comment}");
+    }
 }
 
 #[test]
