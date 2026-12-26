@@ -5525,32 +5525,22 @@ fn the_published_component_tells_an_app_from_a_person_of_its_name() {
             ]);
         },
     );
+    // Every read names them so. The dispatcher's law of the numbers judges the
+    // same accounts (`dispatch/src/read/comments.rs`).
+    const AUTHORS: &str = include_str!("../../tests/fixtures/app-and-person-authors.json");
+    let want: Vec<tehas_ports::Account> = serde_json::from_str(AUTHORS).expect("the authors read");
     let mut fell = Vec::new();
     for (read, items) in got.expect("the calls were made") {
         let items = items.unwrap_or_else(|why| panic!("{read} fell: {why:?}; {refused:?}"));
-        let who: Vec<(String, AccountKind, Option<String>)> = items
+        let who: Vec<tehas_ports::Account> = items
             .into_iter()
             .map(|c| c.author.expect("an author"))
-            .map(|a| {
-                let id = a.id.map(|i| i.as_str().to_string());
-                (a.login.as_str().to_string(), a.kind, id)
-            })
             .collect();
         tehas_core::outln!("ROW {read}: {who:?}");
-        // The older reads name an account by its node id, the others by the
-        // user's number.
-        let numbers = read == "blueprints.comments";
-        let ids = if numbers {
-            ["8101", "9202"]
-        } else {
-            ["BOT_8101", "U_9202"]
+        let same = |a: &tehas_ports::Account, b: &tehas_ports::Account| {
+            (&a.login, a.kind, &a.id) == (&b.login, b.kind, &b.id)
         };
-        let want = [
-            ("mill", AccountKind::Bot, ids[0]),
-            ("mill", AccountKind::Person, ids[1]),
-        ]
-        .map(|(login, kind, id)| (login.to_string(), kind, Some(id.to_string())));
-        if who != want {
+        if who.len() != want.len() || !who.iter().zip(&want).all(|(a, b)| same(a, b)) {
             fell.push(format!("{read}: {who:?}, not {want:?}"));
         }
     }

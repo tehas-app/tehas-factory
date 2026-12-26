@@ -704,15 +704,25 @@ mod tests {
 
     /// The same, and whether the millwright's answer counts.
     fn judged(items: &[Comment], millwright: &str) -> (bool, String, bool) {
+        judged_as(items, millwright, nobody(), "alice")
+    }
+
+    /// The same for the listed login `allowed`, its accounts named by `who`.
+    fn judged_as(
+        items: &[Comment],
+        millwright: &str,
+        who: &Who,
+        allowed: &str,
+    ) -> (bool, String, bool) {
         let page: Vec<Value> = (items.iter())
             .map(|c| {
                 json!({"databaseId": c.id.as_str().parse::<u64>().unwrap(),
-                    "author": nobody().node(&c.author), "body": c.raw.clone().unwrap_or_default(),
+                    "author": who.node(&c.author), "body": c.raw.clone().unwrap_or_default(),
                     (CREATED_AT): "2026-10-01T00:00:00Z",
-                    "lastEditedAt": c.edited.map(super::stamp), "editor": nobody().editor(c)})
+                    "lastEditedAt": c.edited.map(super::stamp), "editor": who.editor(c)})
             })
             .collect();
-        let allowed = ["alice".to_string()];
+        let allowed = [allowed.to_string()];
         let got = crate::questions::answer(
             &json!({"data": {"repository": {"issue": {"comments": {"nodes": page}}}}}),
             "acme-factory[bot]",
@@ -937,6 +947,35 @@ mod tests {
                 assert_eq!(node["doubt"].as_str(), doubt, "{i}: {node}");
                 assert_eq!(node["login"] == "alice", doubt.is_none(), "{node}");
             }
+        }
+    }
+
+    /// The pinned component names the writer of a comment in the tail by the
+    /// user's number (`the_published_component_tells_an_app_from_a_person_of_its_name`
+    /// holds it to these accounts). So a listed login with the number on record
+    /// counts there and the same login with another does not, and no comment is
+    /// read alone to tell the two apart.
+    #[test]
+    fn past_a_hundred_comments_the_number_the_component_gives_says_whose_word_it_is() {
+        const AUTHORS: &str =
+            include_str!("../../../adapter/tests/fixtures/app-and-person-authors.json");
+        let told: Vec<Account> = serde_json::from_str(AUTHORS).unwrap();
+        let person = told.iter().find(|a| a.kind == AccountKind::Person).unwrap();
+        for (on_record, doubt) in [("9202", None), ("9203", Some("other-id"))] {
+            let d = tehas_core::testdir::TestDir::new("tail-numbers");
+            let file = d.path().join(tehas_core::accounts::FILE);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, format!("mill {on_record}\n")).unwrap();
+            let who = Who::new(d.path(), &["mill".to_string()], "", "acme-factory[bot]");
+            let mut items = tail(OURS);
+            items[98].author = Some(account(OURS, OURS.2));
+            items[99].author = Some(person.clone());
+            number_askers(&mut items, &who, |_| panic!("the number is there"));
+            let node = json!(who.node(&items[99].author));
+            assert_eq!(node["doubt"].as_str(), doubt, "{on_record}: {node}");
+            let (asked, by, _) = judged_as(&items, "", &who, "mill");
+            assert!(asked, "{on_record}");
+            assert_eq!(by == "mill", doubt.is_none(), "{on_record}: {by}");
         }
     }
 
