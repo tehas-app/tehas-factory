@@ -7,15 +7,15 @@
       "expires": null,
       "entry": {
         "repo": "tehas-app/tehas-plugin-github",
-        "commit": "6bc30f2ab16d5b0af90f91cffa387d94dacb2895",
-        "version": "2.1.0-alpha.5",
-        "dist_sha256": "33a17170c9a9a59f3b5fcb57b0e61db05f536092db57f3587665440caacd1548",
+        "commit": "8057a02c5b038c6a6f9f7f32d9ce418195b969a5",
+        "version": "2.1.0-beta.1",
+        "dist_sha256": "de1092d29035c3b2c3190ae4b81624d8238dc8ed63f6c785a8573e176a8f5e03",
         "manifest_sha256": "999dd846df8a32b505cdcd89b6c9e603729a9c15d3d74145e23c1839fb73102f",
-        "routes_sha256": "adcc100a5ff04e4ba9cfb72b82e943daa6bb4ca445430be8ab29271878072811",
+        "routes_sha256": "0926f02c6b22609fd6f27b0f40ce8f6f438b27f544fadc528c087f363e8fca5d",
         "vendor": {},
         "wasm": {
           "dist/wasm/adapter.wasm": {
-            "sha256": "f3a189af736851f41e2002b8048ffe7590d45b13d06617a540d6e1ff6efd884f",
+            "sha256": "168a6694275130ca01af252384f7a064c9386255f0be7a313738d0db30dfdf2c",
             "rebuilt": true
           }
         },
@@ -1165,7 +1165,7 @@
         "tests": "passed",
         "blessed": true,
         "state": "vetted",
-        "at": "2026-12-25T21:34:50Z",
+        "at": "2026-12-26T02:25:36Z",
         "by": "tehas-app/tehas-factory release",
         "refusal": null
       }

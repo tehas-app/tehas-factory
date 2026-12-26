@@ -154,6 +154,8 @@ pub(crate) struct CommitRec {
     pub message: String,
     pub by: String,
     pub files: Vec<(RepoPath, Vec<u8>)>,
+    /// How many commits the world had made when it made this one: its date.
+    pub made: usize,
 }
 
 /// Where the fake's store keeps a file, under its site.
@@ -290,6 +292,13 @@ pub(crate) struct State {
     pub project_labels: Vec<String>,
     /// What the reads do not tell a handle that is not the factory's own.
     pub untold: Vec<crate::Untold>,
+    /// Where the delta of the changes stops (`World::hold_changes`).
+    pub held_from: Option<u64>,
+    /// The changes that a delta goes on past, each with how many reads do not
+    /// give it (`World::give_change_late`).
+    pub late: Vec<(u64, u32)>,
+    /// The bytes of a delta's cursor (`World::long_cursors`).
+    pub cursor_len: usize,
     /// The same for the factory's own handles: empty on a sound site.
     pub untold_ours: Vec<crate::Untold>,
     pub grant_projects: Vec<ProjectName>,
@@ -599,6 +608,9 @@ impl State {
             part_events_on: true,
             project_labels: Vec::new(),
             untold: Vec::new(),
+            held_from: None,
+            late: Vec::new(),
+            cursor_len: 0,
             untold_ours: Vec::new(),
             grant_projects: Vec::new(),
             wrote: Vec::new(),
@@ -1004,6 +1016,7 @@ impl State {
             message: message.to_string(),
             by: by.to_string(),
             files: tree,
+            made: self.commits.len(),
         });
         id
     }

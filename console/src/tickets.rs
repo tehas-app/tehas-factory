@@ -1092,6 +1092,124 @@ mod tests {
         }
     }
 
+    /// A run at NOW that may ask each list once: a second ask fails.
+    fn run_once(dir: &Path, world: &World) -> Result<usize, String> {
+        let site = tehas_ports::fake::Faulty::new(FakeSite::new(world));
+        let mut site = reads().into_iter().fold(site, |site, (_, op)| {
+            site.on(op, tehas_ports::fake::Fault::TooLarge).after(1)
+        });
+        let ran = run(dir, &mut site, NOW);
+        for (list, op) in reads() {
+            assert_eq!(site.calls(op), 1, "{list}");
+        }
+        ran
+    }
+
+    // The site holds a change back for a later read: it says `more`, gives
+    // none and the cursor it was asked with. The list is asked once a run,
+    // that is no failure, and `since` does not pass the change that waits.
+    #[test]
+    fn a_change_held_back_waits_for_the_next_run() {
+        let d = TestDir::new("tickets-held");
+        let w = one_of_each();
+        run_fake(&d, &w).unwrap();
+        let before = read(&d, ".cursor");
+        w.hold_changes();
+        w.set_now(At::new(2_000_000));
+        let mut w = w.change(9, "fix/b", |c| c.title("Held"));
+        for newer in [false, true] {
+            if newer {
+                w.set_now(At::new(3_000_000));
+                w = w.ticket(6, |t| t.title("Newer"));
+            }
+            for again in [false, true] {
+                let written = run_once(&d, &w).unwrap();
+                assert_eq!(written > 0, newer && !again, "{newer} {again}");
+                let c = read(&d, ".cursor");
+                assert_eq!(c["changes"], before["changes"], "{c}");
+                assert_eq!(c["since"], time::iso(1_000_000), "{c}");
+                assert!(c.get("failing").is_none(), "no failure: {c}");
+                assert!(!d.join("9.json").exists());
+            }
+        }
+        w.give_changes();
+        run_once(&d, &w).unwrap();
+        assert_eq!(read(&d, 9)["title"], "Held");
+        assert_eq!(read(&d, ".cursor")["since"], time::iso(3_000_000));
+    }
+
+    // Some changes are given and a later one is held back: `since` goes to
+    // the newest one given, though the issues bring a newer time.
+    #[test]
+    fn since_stops_before_a_change_held_back_behind_others() {
+        let d = TestDir::new("tickets-held-mixed");
+        let w = one_of_each();
+        run_fake(&d, &w).unwrap();
+        w.set_now(At::new(2_000_000));
+        let w = w.change(9, "fix/b", |c| c.title("Given"));
+        w.hold_changes();
+        w.set_now(At::new(3_000_000));
+        let w = w.change(10, "fix/c", |c| c.title("Held"));
+        w.set_now(At::new(4_000_000));
+        let w = w.ticket(6, |t| t.title("Newer"));
+        for _ in 0..2 {
+            run_once(&d, &w).unwrap();
+            assert_eq!(read(&d, 9)["title"], "Given");
+            assert!(!d.join("10.json").exists());
+            let c = read(&d, ".cursor");
+            assert_eq!(c["since"], time::iso(2_000_000), "{c}");
+            assert!(c.get("failing").is_none(), "no failure: {c}");
+        }
+        w.give_changes();
+        run_once(&d, &w).unwrap();
+        assert_eq!(read(&d, 10)["title"], "Held");
+        assert_eq!(read(&d, ".cursor")["since"], time::iso(4_000_000));
+    }
+
+    // The list goes on past a change: the later one is copied and `since`
+    // goes to it, while the one passed waits. Its file comes with a later
+    // run, one ask of each list a run.
+    #[test]
+    fn a_change_the_list_goes_past_comes_with_a_later_run() {
+        let d = TestDir::new("tickets-late");
+        let w = one_of_each();
+        run_fake(&d, &w).unwrap();
+        w.give_change_late(9, 2);
+        w.set_now(At::new(2_000_000));
+        let w = w.change(9, "fix/b", |c| c.title("Late"));
+        w.set_now(At::new(3_000_000));
+        let w = w.change(10, "fix/c", |c| c.title("Given"));
+        for _ in 0..2 {
+            run_once(&d, &w).unwrap();
+            assert_eq!(read(&d, 10)["title"], "Given");
+            assert!(!d.join("9.json").exists());
+            let c = read(&d, ".cursor");
+            assert_eq!(c["since"], time::iso(3_000_000), "{c}");
+            assert!(c.get("failing").is_none(), "no failure: {c}");
+        }
+        run_once(&d, &w).unwrap();
+        assert_eq!(read(&d, 9)["title"], "Late");
+        assert_eq!(read(&d, ".cursor")["since"], time::iso(3_000_000));
+    }
+
+    // A cursor of 1024 bytes is kept and handed back whole: this world
+    // refuses one that lost a byte.
+    #[test]
+    fn a_long_cursor_goes_to_the_file_and_back_whole() {
+        let d = TestDir::new("tickets-long-cursor");
+        let w = one_of_each();
+        w.long_cursors(1024);
+        run_fake(&d, &w).unwrap();
+        let c = read(&d, ".cursor");
+        for (list, _) in reads() {
+            assert_eq!(c[list].as_str().unwrap().len(), 1024, "{list}");
+        }
+        assert_eq!(run_fake(&d, &w), Ok(0), "each goes on from its place");
+        let w = w.change(9, "fix/b", |c| c.title("Later"));
+        run_fake(&d, &w).unwrap();
+        assert_eq!(read(&d, 9)["title"], "Later");
+    }
+
     // A list the bound cut and another that fails: `since` waits for both.
     #[test]
     fn since_waits_for_a_cut_list_beside_a_failing_one() {

@@ -233,6 +233,33 @@ impl World {
         self.clock.advance(secs);
     }
 
+    /// `CodeHost::delta` holds back what is made from now on: it stops
+    /// before the first such change or comment with `more`, and gives none
+    /// where nothing came before it, until `give_changes`.
+    pub fn hold_changes(&self) {
+        let mut s = self.lock();
+        s.held_from = Some(s.seq + 1);
+    }
+
+    /// `CodeHost::delta` holds nothing back any more.
+    pub fn give_changes(&self) {
+        self.lock().held_from = None;
+    }
+
+    /// `CodeHost::delta` goes on past change `no` where it meets it: that read
+    /// and the next `reads - 1` that get to the end of the list say `more`
+    /// and do not give it, its number stands in the cursor, and the read after
+    /// them gives it.
+    pub fn give_change_late(&self, no: u64, reads: u32) {
+        self.lock().late.push((no, reads));
+    }
+
+    /// The cursors of the deltas are `len` bytes long from now on. One that
+    /// lost a byte on its way names no place: the read is refused.
+    pub fn long_cursors(&self, len: usize) {
+        self.lock().cursor_len = len;
+    }
+
     /// Every write applied so far, oldest first.
     pub fn wrote(&self) -> Vec<Wrote> {
         self.lock().wrote.clone()
@@ -941,12 +968,14 @@ impl World {
         let mut s = self.lock();
         if !s.commits.iter().any(|c| c.id == id) {
             let parent = s.branch_at(&name).into_iter().collect();
+            let made = s.commits.len();
             s.commits.push(CommitRec {
                 id: id.clone(),
                 parents: parent,
                 message: "as the host made it".to_string(),
                 by: FACTORY.to_string(),
                 files: Vec::new(),
+                made,
             });
         }
         s.set_branch(&name, id.clone());
