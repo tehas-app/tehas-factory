@@ -2311,6 +2311,15 @@ pub fn ready_credit(
     (ready, asked)
 }
 
+/// One ready issue, #7 credited to alice: the site of the plain reset().
+pub fn ready_world() -> tehas_ports::fake::World {
+    let site = tehas_ports::fake::World::new();
+    let (ready, asked) = ready_credit(&site);
+    site.ticket(7, |t| {
+        t.title("Seven").text("Words.").mark(ready).seeded(asked)
+    })
+}
+
 /// The id the served fake's board answers for the plan mark, which the
 /// planning laws pin `tehas:plan` to.
 pub const PLAN_PIN: &str = "LA_act_plan";

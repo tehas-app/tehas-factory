@@ -8,7 +8,8 @@ mod common;
 
 use common::{
     bot_by_login, credited_mark, has, lacks, no_pinned_tool_ran, park_body, patched_of, pin_ready,
-    pins_saved, plan_body, plan_mark, ready_mark, said_of, World, GIB, PLAN_PIN, READY_PIN,
+    pins_saved, plan_body, plan_mark, ready_mark, ready_world, said_of, World, GIB, PLAN_PIN,
+    READY_PIN,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -43,22 +44,6 @@ fn found(dir: &Path, start: &str) -> usize {
             }
         })
         .sum()
-}
-
-/// The site of the plain reset(): #7 ready and labelled by alice.
-fn ready_world() -> tehas_ports::fake::World {
-    let site = tehas_ports::fake::World::new();
-    let ready = ready_mark(&site);
-    let asked = credited_mark(
-        &site,
-        ready.clone(),
-        "alice",
-        tehas_core::time::now() - 60,
-        READY_PIN,
-    );
-    site.ticket(7, |t| {
-        t.title("Seven").text("Words.").mark(ready).seeded(asked)
-    })
 }
 
 /// The site of to_plan(): #7 carries the plan mark alice applied, with no
