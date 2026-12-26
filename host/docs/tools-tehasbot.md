@@ -414,8 +414,8 @@ commit and the counts of kills and refused forks it read, then `analytics
 event <issue> ended`. Each call may take 5 seconds. One that fails or runs out
 of time is a line `WARN analytics <subcommand>: exit N` in the log, facts that
 cannot be written are `WARN analytics run: no facts written`, and neither
-changes anything in the report. The event is then
-[written by a later call](/analytics#events-that-wait), the run is not. A stopped cycle is recorded too.
+changes anything in the report. The run and the event are then
+[written by a later call](/analytics#what-waits). A stopped cycle is recorded too.
 `TEHAS_ANALYTICS=off`, or a host where the program is not installed, makes no
 call.
 

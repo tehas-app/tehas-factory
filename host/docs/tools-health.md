@@ -129,7 +129,7 @@ days is recorded. Each call may take 5 seconds, and no call starts after
 three such limits, so the calls take about 21 seconds at most. One that fails
 or runs out of time is a line `WARN analytics event: exit N` on standard error
 and changes nothing in the snapshot. Its event is kept, and a later call
-[writes it](/analytics#events-that-wait). After the first that fails, or after
+[writes it](/analytics#what-waits). After the first that fails, or after
 5 seconds in all, that event and the others are only kept (`event ... --keep`),
 which does not open the database. Those that cannot be kept either may be lost:
 one `WARN` line says how many, and the next run does not try them again. An

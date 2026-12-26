@@ -37,8 +37,8 @@ the factory did no work, not a time the dispatcher was down.
 The commands run `~/tehas/libexec/analytics`, a Rust program with SQLite built
 in, which holds all of the SQL; `install.sh` builds it. Each call from a cycle
 or a poll has a limit of 5 seconds and only warns when it fails: a locked or
-broken database costs a missing run or sample, never a cycle, and an event is
-written later ([Events that wait](#events-that-wait)). Analytics never changes a
+broken database costs a missing sample, never a cycle, and a run, a planning
+turn or an event is written later ([What waits](#what-waits)). Analytics never changes a
 cycle's outcome, label or comment. It adds no mount and no variable to a
 cycle's container: it runs on the host after the container has gone.
 
@@ -110,31 +110,45 @@ version, as any other version is, and a new one is made.
 
 A move is said once on standard error, in the log of the command that met it.
 
-### Events that wait
+### What waits
 
-An issue event is kept in a small file of its own under
-`~/tehas/state/analytics.db.spool/` (mode 700, the files 600) before the
-database is opened, and the file goes once the database has the event. So on a
-slow disk an event whose call ran out of its 5 seconds is not lost: the next
+A run, a planning turn and an issue event are each kept in a small file of
+their own under `~/tehas/state/analytics.db.spool/` (mode 700, the files 600)
+before the database is opened, and the file goes once the database has it. So
+on a slow disk one whose call ran out of its 5 seconds is not lost: the next
 call that writes, or `tehas analytics copy`, writes what was left, in the order
-the events came and each at its own time. An event is never stored twice. The
-`WARN analytics event: exit N` line still says that the call failed.
+it came and each at its own time. Nothing is stored twice. The
+`WARN analytics run: exit N` line, or `plan` or `event`, still says that the
+call failed.
 
-- The folder holds at most 1000 files of at most 64 bytes. At the bound, on a
-  full disk or in a folder that cannot be written, a new event is not kept: it
-  is written at once or lost, and the program says so on standard error.
-- A file that is cut, or holds no event, is removed with a `WARN` line. A file
-  of another name, or a folder, is left alone. The files are not synced to the disk, so a
-  power cut can lose the events of the last seconds.
-- `tehas analytics copy` takes about a second at most to write these events
+- A run's file, `*.run`, is one line of JSON with what its row will hold, as it
+  stood when the run ended: the later call needs none of the cycle's files. Its
+  texts are cut and masked as in the database, and it holds no setting but the
+  models and providers of the roles.
+- A sample is not kept, since the next one follows soon: one that cannot be
+  written in time is a missing row.
+- The folder holds at most 1000 events of at most 64 bytes, and 100 runs and
+  planning turns of at most 512 KiB: such a file is larger, and there are far
+  fewer of them. At the bound, on a full disk or in a folder that cannot be
+  written, a new one is not kept: it is written at once or lost, and the
+  program says so on standard error.
+- A run or a planning turn waits at most 30 days, since it says more about the
+  work than an event does; the next call then removes it with a `WARN` line,
+  also when that call could have written it. An event has no such limit.
+- A file that is cut or not of its kind, or a run the database refuses, is
+  removed with a `WARN` line. A file of another name, or a folder, is left
+  alone. The files are not synced to the disk, so a power cut can lose what
+  was kept in the last seconds.
+- A call that is stopped while it still reads the cycle's files, before it has
+  kept the run, leaves nothing.
+- `tehas analytics copy` takes about a second at most to write what is kept
   first. If another program is writing or the disk is slow, it makes the copy
   without those left, says so in a `WARN` line and leaves them for the next
   call. Before a way back, copy again under a new name until no such line comes.
-- Runs, planning turns and samples do not wait here: one that cannot be
-  written in time is still a missing row.
-- A release before v2.2.3 does not read the folder. After a way back its events
-  wait until a release that does is installed again, and then only fill in what
-  the database lacks.
+- A release before v2.2.3 does not read the folder, and one before v2.3 reads
+  only its events. After a way back the rest waits until a release that reads
+  it is installed again. Events and planning turns then only fill in what the
+  database lacks, and a run has one row as ever; the 30 days go on meanwhile.
 
 The schema is `console/analytics/src/schema.sql` in the source, with a pinned
 copy `schema.pinned` beside it that a test compares it with. A reader may pin
