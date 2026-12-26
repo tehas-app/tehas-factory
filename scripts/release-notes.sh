@@ -22,9 +22,16 @@
 # never prints the whole of Unreleased, which holds every prerelease's changes
 # since the last release.
 #
-# Unreleased also has the lines of the changelog fragments in changelog.d/
-# beside the file, under their headings (scripts/collect-changelog.sh). A
-# tagged release is read from the file alone.
+# The page of a tag is short: at most 12000 bytes. A longer one, of a
+# prerelease or of a release, is its Adopter action, whole and word for word,
+# its known issues when they fit beside it, and a line with the link to
+# CHANGELOG.md at the tag, which says so when the known issues are only there.
+# An action is never cut: one that is longer by itself is printed, and its size
+# said on stderr.
+#
+# Unreleased is printed whole. It also has the lines of the changelog
+# fragments in changelog.d/ beside the file, under their headings
+# (scripts/collect-changelog.sh). A tagged release is read from the file alone.
 #
 # The work is `xtask release-notes` (console/xtask/src/notes.rs), built with
 # cargo from the workspace beside this script, or the build TEHAS_XTASK names.

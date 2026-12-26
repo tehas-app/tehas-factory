@@ -12,12 +12,12 @@
 # "### Adopter action" heading, each with at least one line under it, the
 # lines of its changelog fragments (changelog.d/*.md) counted: an Adopter
 # action of "None." over no changes is a page that describes nothing. The
-# section must also be small enough to publish: the release workflow sends
-# the notes as one argument, which Linux refuses above 131071 bytes, and
-# GitHub takes at most 125000 characters, so a section over 125000 bytes as
-# it is sent is refused before the tag, the dry run included; a prerelease
-# whose page is what is new since the tag before it is not refused for a
-# large Unreleased. Only
+# page that will be published, as scripts/release-notes.sh makes it, must also
+# be small enough: the release workflow sends the notes as one argument, which
+# Linux refuses above 131071 bytes, and GitHub takes at most 125000 characters,
+# so a page over 125000 bytes as it is sent is refused before the tag, the dry
+# run included. A page over 12000 bytes is refused too, unless it is its Adopter
+# action alone, which is never cut: then the size is said, and it goes on. Only
 # the collection of those fragments, the naming of a release's section and
 # the move of the pinned tools below edit CHANGELOG.md.
 #
@@ -36,6 +36,12 @@
 # tag waits for a person to merge it. An open pull request from such a branch
 # holds the tag the same way. The pinned tools move on the next run. A head
 # with fragments and no such script is not tagged.
+#
+# The work of two minors stays apart. While a prerelease of a minor is out and
+# its final is not, no tag of a later minor is made on the default branch: its
+# alphas and betas go on its own branch, with --branch. A head that has the
+# frozen names of a later minor, api/surface-X.Y.txt, gets no tag of an older
+# one, also when that work was squashed in without its tags.
 #
 # The tag is annotated: "Release <tag> - <message>", the message being the
 # subject of the head commit unless --message gives one.
@@ -160,7 +166,8 @@
 #       has no live upstream issue and pull request, a pinned tool could not be
 #       moved, the fragments could not be collected, or the gate failed, or
 #       no green release gate came within the bound, or --pre names a stage
-#       before one already out for that version, or a head that does not
+#       before one already out for that version, or the tag would mix two
+#       minors, or a head that does not
 #       hold the release measures of the RipHub plan for its stage;
 #       2 nothing tagged: a pull request, named on stderr, removes polyfills,
 #       collects the changelog fragments or names the release's section, or

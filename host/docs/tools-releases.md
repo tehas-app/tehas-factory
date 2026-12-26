@@ -144,7 +144,16 @@ it. A vX.Y.0 and its candidates stand on `main` always. No tag stands on a
 commit that holds a tag of a later minor than its own, at whatever stage, on
 `main` or on a branch. The release workflow and the tagging command refuse any
 other. So the work of 2.4 is merged into `main` after v2.3.0 is tagged there:
-until then its alphas and betas stand on `v2.4`.
+until then its alphas and betas stand on `v2.4`. While a prerelease of 2.3 is
+out and v2.3.0 is not, the tagging command makes no tag of 2.4 on `main`, and
+names `v2.4`.
+
+The branch of a minor is merged into `main`, never squashed. A squash brings the
+work without the tags, and `main` no longer says that it holds that minor. The
+tagging command looks at the files too: a commit with `api/surface-2.4.txt`, the
+frozen names of 2.4, gets no tag of 2.3. After a squash, tag the next prerelease
+of 2.4 on `main` once v2.3.0 is out; patches of 2.3 then stand on `v2.3`. A tag
+that is made by hand is not asked these questions.
 
 At least one final of the minor is published before a patch is tagged on its
 branch, and the patch holds the last published one. A tag whose release was
@@ -179,7 +188,8 @@ fragments follow: a patch release collects its own on `main`, and the merge
 carries that to the release branch; the next minor's wait there.
 
 The next minor lands with a last merge of `main` into its branch, one pull
-request of the branch into `main`, and `scripts/tag-release.sh --minor`. Its
+request of the branch into `main`, merged with a merge commit and not squashed,
+and `scripts/tag-release.sh --minor`. Its
 alphas and betas may be tagged from its own branch before that, with
 `--branch`, once the newest final has been merged into it; its release
 candidates and its final are tagged from `main`, so the pull request lands
@@ -258,6 +268,20 @@ read with git, so the tags must be in the checkout; when the tag before has no
 `Unreleased` section the script fails rather than print the whole section. The
 rules are `xtask release-notes` (`console/xtask/src/notes.rs`), which the
 script runs.
+
+The page of a tag is short: at most 12,000 bytes. A longer one, of a prerelease
+or of a release, is its Adopter action, whole and word for word, its known issues
+when they fit beside it, and a line with the link to `CHANGELOG.md` at the tag,
+which has the full notes. When the known issues do not fit, that line says that
+they are there. An action is never cut: one that is longer by itself is on the
+page, and the script says its size on stderr. `Unreleased` is always printed whole.
+Both scripts refuse a section with another heading that has "adopter" in it, such
+as `#### Adopter actions`, and name the line.
+
+`scripts/tag-release.sh` makes the same page before it tags and weighs it, not
+the whole section. It refuses one over 125,000 bytes as it is sent, the most
+that github.com takes. It says the size of one that its Adopter action alone
+takes over 12,000 bytes, and goes on.
 
 A pull request does not edit `CHANGELOG.md`, so two open ones do not conflict
 there. It adds a fragment, `changelog.d/<issue>.md`, with a `### Changes` and
