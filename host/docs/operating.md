@@ -3243,8 +3243,7 @@ Three things run there:
 it. It looks for a green `release-gate` run whose title names that exact
 commit; a run on another commit does not count. The run must have been
 started from the branch being tagged, `main` for a release candidate or a
-final, its minor's branch for a patch of an older minor once `main` holds a tag
-of a later minor, an alpha too, and the `release-gate.yml` it ran must be the
+final, its minor's branch for a patch that is tagged there, and the `release-gate.yml` it ran must be the
 same file as the commit's: a run with another copy of the workflow does not
 count. When the branch gets another copy between the look and the start,
 `tag-release` says so and ends: run it again, and it tags the branch as it is
