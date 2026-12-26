@@ -73,8 +73,17 @@ refused finish has a line of its own beside another one of the issue:
 held      #21: its last cycle parked on `intent-park` and the body has not changed since; edit the body, or reply to the park comment with the word of one of its retries
 ```
 
+An issue that waits for an open blocker or an open sub-issue the factory may
+not see has one as well, in a poll with no room too. It says how many there
+are, not which:
+
+```
+held      #30: it waits for a ticket that this factory cannot see; somebody who can see it closes it or takes the link away
+```
+
 When every issue in line is held that way and no cycle runs, the factory line
-is a `warn` that names them instead of `Idle, taking work.`:
+is a `warn` that names them instead of `Idle, taking work.`. A hold for a ticket
+that this factory cannot see counts there as a park does:
 
 ```
 factory   warn: #21 is held: its last cycle parked on `intent-park` and the body has not changed since. Edit the body, or reply to the park comment with the word of one of its retries. (40 s ago)

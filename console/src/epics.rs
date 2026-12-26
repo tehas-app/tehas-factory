@@ -411,6 +411,19 @@ mod tests {
     }
 
     #[test]
+    fn parts_that_cannot_be_seen_are_counted_one_by_one_and_not_named() {
+        let world = World::new()
+            .named(REPO)
+            .ticket(10, |t| t.title("Issue 10").mark(Mark::Epic).unseen_parts(2));
+        let f = epics(REPO, &read_items(&world), "t");
+        assert_eq!((f.epics[0].total, f.epics[0].completed), (2, 0));
+        assert_eq!(f.epics[0].more, 2);
+        assert!(f.unlinked.is_empty());
+        let printed = serde_json::to_string(&f).unwrap();
+        assert!(!printed.contains("unknown"), "{printed}");
+    }
+
+    #[test]
     fn an_issue_marked_epic_with_no_parts_is_unlinked() {
         let f = epics(REPO, &read_items(&seeded()), "t");
         assert_eq!(f.unlinked, [13]);

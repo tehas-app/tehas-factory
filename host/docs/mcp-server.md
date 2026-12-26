@@ -443,9 +443,10 @@ so its reason would be of a poll long gone.
 such as one whose last cycle parked and whose body has not changed since, and
 the finishes refused for an account that does not count. A poll with no room for
 a cycle fills it too, with what does not count for its account (replies,
-approval and `tehas:blocked` comments, changes, a refused finish), but not with
-the parks. Each has `issue`, `why` (such as `parked`, or `account` for what does
-not count for its account), `text` and `clear`, what a person does to release
+approval and `tehas:blocked` comments, changes, a refused finish) and with what
+waits for a ticket that this factory cannot see, but not with the parks. Each has
+`issue`, `why` (such as `parked`, `account` for what does not count for its
+account, or `unseen-ticket`), `text` and `clear`, what a person does to release
 it; the two lines are masked and cut as `hold.text` is. An issue can stand there
 twice, with another reason each time.
 It is left out when the poll held none, or the report is too old for `hold`. A queue view should not show these

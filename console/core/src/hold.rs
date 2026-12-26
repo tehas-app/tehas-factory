@@ -67,6 +67,25 @@ pub const HELD_GATE: &str = "gate";
 /// released it does not count, since its account is not the one on record.
 pub const HELD_ACCOUNT: &str = "account";
 
+/// `held[].why` of an issue that waits for a ticket this factory cannot see.
+pub const HELD_UNSEEN: &str = "unseen-ticket";
+
+/// The `text` and the `clear` of a hold of [`HELD_UNSEEN`]: how many such
+/// tickets, never which, for nothing more is known of them. None for none.
+pub fn unseen(tickets: u64) -> Option<(String, &'static str)> {
+    match tickets {
+        0 => None,
+        1 => Some((
+            "it waits for a ticket that this factory cannot see".to_string(),
+            "somebody who can see it closes it or takes the link away",
+        )),
+        n => Some((
+            format!("it waits for {n} tickets that this factory cannot see"),
+            "somebody who can see them closes them or takes the links away",
+        )),
+    }
+}
+
 /// What a person does to release a park's hold: the `clear` of a hold of
 /// [`HELD_PARKED`].
 pub const HELD_PARKED_CLEAR: &str =

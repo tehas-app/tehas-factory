@@ -1940,6 +1940,18 @@ mod tests {
     }
 
     #[test]
+    fn an_issue_that_waits_for_a_ticket_nobody_here_can_see_says_so() {
+        let (text, clear) = tehas_core::hold::unseen(1).unwrap();
+        let health = h(&format!(
+            r#"{{"status":"pass","output":"Idle.","time":"2026-10-17T14:00:00Z",
+          "checks":{{"slice":{{"why":"","held":[{{"issue":7,"why":"unseen-ticket","text":"{text}","clear":"{clear}"}}]}}}}}}"#
+        ));
+        let lines = state_lines(&health, NOW, false, "poll      last 1 s");
+        let want = "held      #7: it waits for a ticket that this factory cannot see; somebody who can see it closes it or takes the link away";
+        assert!(lines.iter().any(|l| l == want), "{lines:?}");
+    }
+
+    #[test]
     fn a_reason_is_one_line() {
         assert_eq!(oneline("  a\n\n\tb\u{2028}c  "), "a b c");
     }
