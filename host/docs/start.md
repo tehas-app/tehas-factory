@@ -5,7 +5,7 @@ description: "Tell your coding agent to read this page. It finds what your repos
 
 # Start
 
-This is the text of 2.3, which is a release candidate. The text of the newest release is at its tag, [v2.2.3](https://github.com/tehas-app/tehas-factory/tree/v2.2.3).
+> This is the text of 2.3, which is a release candidate. The text of the newest release is at its tag, [v2.2.3](https://github.com/tehas-app/tehas-factory/blob/v2.2.3/host/docs/start.md).
 
 Tell your coding agent one of these:
 
