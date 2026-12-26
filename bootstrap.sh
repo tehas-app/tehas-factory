@@ -2188,7 +2188,7 @@ install_cbm() {
   # The installer script from the release's tag, verified here; it in turn
   # checks the archive against the release's own checksum list.
   fetch "https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/v$CBM_VERSION/install.sh" "$CBM_INSTALLER_SHA256" "$dl/cbm-install.sh"
-  # --skip-config: pi-rukas registers the server with Pi; nothing else is configured.
+  # --skip-config: install.sh registers the server with Pi (host/pi/mcp.json).
   # The installer downloads the archive, so a break runs the verified script again.
   again "codebase-memory-mcp $CBM_VERSION" \
     env CBM_DOWNLOAD_URL="https://github.com/DeusData/codebase-memory-mcp/releases/download/v$CBM_VERSION" \
