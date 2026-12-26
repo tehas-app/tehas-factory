@@ -494,54 +494,82 @@ another path.
 #### The drop ins of the plugin services
 
 Beside each of the three services `bootstrap.sh` writes a drop in,
-`tehas-ad-<id>.service.d/zzzz-tehas.conf` and the same for `tehas-op-<id>`
-and `tehas-af-<id>`. It says the unit's own `[Service]` lines again, read from
-the unit itself: every one but those that name the program, its account, its
+`tehas-ad-<id>.service.d/zzzz-tehas.conf` and the same for `tehas-op-<id>` and
+`tehas-af-<id>`. It says the unit's own `[Service]` lines again, read from the
+unit itself: every one but those that name the program, its account, its
 settings, its restarts and its time, memory and CPU. So the protections, the
 paths a service may write and the adapter host's two `LoadCredential=` sources
 are in it. An image built with distrobuilder writes a drop in of its own for
-every service at each start of a system container, which sets some of these,
-and in a privileged container more of them; the name of the drop in here sorts
-after the image's, so the unit's lines are the ones systemd takes. On a plain
-host the drop in says what the unit says. A drop in of your own that is to win
-over it needs a name that sorts after `zzzz-tehas.conf`; `MemoryMax=` and
-`CPUQuota=` are not in it, so for those any name does. A run writes a drop in
-that is not there or has other text, and restarts its service if it runs; with
-nothing to change it restarts nothing. The `override.conf` that
-`systemctl edit` writes sorts before it, so for a line both have, the drop in
-here wins.
+every service at each start of a system container, which sets some of these, and
+in a privileged container more of them; the name of the drop in here sorts after
+the image's, so the unit's lines are the ones systemd takes. On a plain host the
+drop in says what the unit says. A drop in of your own that is to win over it
+needs a name that sorts after `zzzz-tehas.conf`; `MemoryMax=` and `CPUQuota=`
+are not in it, so for those any name does. A run writes a drop in that is not
+there or has other text, and restarts its service if it runs. With nothing to
+change it restarts nothing, but for three cases, each until systemd has taken
+the restart: a unit that systemd has not read since its file changed; an adapter
+host or operator whose process is older than its unit or drop in, also where
+only the time of the file is newer; and one whose unit or drop in has a time
+ahead of the clock. The `override.conf` that `systemctl edit` writes sorts
+before it, so for a line both have, the drop in here wins.
 
 What systemd takes is not yet what the process gets: a container may refuse
-systemd the mounts or the network of its own that a line asks for. So at its
-end the run proves the adapter host and the operator on the running process:
+systemd the mounts or the network of its own that a line asks for. So at its end
+the run proves the adapter host and the operator on the running process:
 `NoNewPrivs` in `/proc/<pid>/status` is 1, and the operator's
-`/proc/<pid>/ns/net` is another than process 1's. systemd sets both some
-moments after the process begins, so the run looks again for about 5 seconds,
-at the process that is the main one then. A service that does not hold, or that
-cannot be read, is a line that names it, and the run ends with 1, with
-everything written; `root` does the user part first and says it last. So is one
-that failed, with any status, or whose end systemd does not tell, and that no
-other process follows; for the operator, with plugins off, that is a line only
-and does not end the run with 1. A service that
-only does not run is proven neither way, and the run says so. No release
-carries the operator's program yet: while plugins are off the run says nothing
-of it, and while they are on one line says so, and that the update that brings
-it says when to run this step. The fetch-only run,
-`tehas-af-<id>`, has a process only while it fetches, so its process is not
-read. In a container, with an upstream named, the run starts it once and reads
-whether systemd got its mounts.
+`/proc/<pid>/ns/net` is another than process 1's. systemd sets both some moments
+after the process begins, so the run looks again for about 5 seconds, at the
+process that is the main one then. Then the process has to show that it serves:
+the adapter host's holds the listening socket in `mcp/`, the last it opens, and
+the operator's has taken up the socket systemd gave it. The adapter host
+compiles its component at each start before it listens, about 5 seconds on a
+fast server, so the run waits up to about a minute for that. An adapter host of
+2.1 opens no socket in `mcp/`: one start of it that has held its socket in
+`sock/` for about a minute counts as one that serves, so each run waits that
+minute, and up to one more where it opens the socket late. The same start of the
+same process has to be active still at the look after it. A service that does
+not hold, or that cannot be read, is a line that names it, and the run ends with
+1, with everything written; `root` does the user part first and says it last. So
+is one that does not serve in that time, one that did not start, one that
+failed, with any status, or whose end systemd does not tell, and that no other
+process follows; for the operator, with plugins off, that is a line only and
+does not end the run with 1. Where the adapter host is down, the last line says
+so, and that a factory does no work without it. Where systemd refuses a start,
+the run prints what systemd said. Where it refuses a restart, the process from
+before the change still runs, with the lines of then: that is not proven either,
+for the operator with plugins off too, and the run ends with 1. The next run
+finds an adapter host or an operator whose process is older than its unit or
+drop in and restarts it. It does not find a socket or a timer whose restart was
+refused, as those have no process: only the run that was refused names one, and
+root restarts it by hand with `systemctl restart`. A service that does not run
+though its program is there is started, also after a `systemctl reset-failed` by
+hand, and what an earlier start ended with is not read. One that this run
+started and that has ended is not proven, whatever it ended with. One that a
+person stopped with `systemctl stop` stays stopped, unless the run changes a
+unit or enables one: the run says that it is stopped and how to start it. Its
+socket stays as it is too, but one that failed is started. A service that only
+does not run is proven neither way, and the run says so. No release carries the
+operator's program yet: while plugins are off the run says nothing of it, and
+while they are on one line says so, and that the update that brings it says when
+to run this step. The fetch-only run, `tehas-af-<id>`, has a process only while
+it fetches, so its process is not read. In a container, with an upstream named,
+the run starts it once and reads whether systemd got its mounts.
 
 | Service | Where the host does not give it its protections |
 | --- | --- |
 | `tehas-op-<id>`, the operator, which runs the plugins | It does not run. It looks at itself at each start and again before each job: `NoNewPrivs`, that its network has no interface but `lo` and the fallback tunnels the kernel puts into each new network, up or not, and no address and no route but the loopback's. It ends with 77 then, or when it cannot read that twice in a row, with a line in `journalctl -u tehas-op-<id>`. Its service is not restarted, but its socket starts it for each new ask, until systemd's limit of starts stops the socket too; root's step starts both again |
-| `tehas-ad-<id>`, the adapter host, and `tehas-af-<id>`, its fetch-only run | Neither looks at itself, as a factory does no work without them. Each run writes the whole drop in and tries it, for each of the two by itself. Where a container refuses the mounts of one (status 226), that one gets a drop in with five lines alone, `NoNewPrivileges=`, `LoadCredential=`, `ProtectProc=`, `ProtectKernelTunables=` and `ProtectControlGroups=`, and is started again; the last line of the run names it and the file. Where it does not start with those either, the whole drop in is put back, and the run says that the service is down and ends with 1. A privileged container without nesting is such a one: no factory runs there, nor did one with 2.2.3 |
+| `tehas-ad-<id>`, the adapter host, and `tehas-af-<id>`, its fetch-only run | Neither looks at itself, as a factory does no work without them. Each run writes the whole drop in and tries it, for each of the two by itself. Where a container refuses the mounts of one (status 226), that one gets a drop in with five lines alone, `NoNewPrivileges=`, `LoadCredential=`, `ProtectProc=`, `ProtectKernelTunables=` and `ProtectControlGroups=`, and is started again; the last line of the run names it and the file. Where the service ends with 226 with those too, the whole drop in is put back, and the run says that the service is down and ends with 1. A privileged container without nesting is such a host: no factory runs there, nor did one with 2.2.3. Where the service fails with the five lines for another cause, or does not open its socket in time, the lines stay until the next run, and this one names what it saw and ends with 1 |
 
-In a container that refuses, each run restarts the adapter host to try. Once
-the container takes the mounts, the next run leaves the whole drop in; there is
-no file to take out by hand. The run can try only a program that is there: where
-it came before `install.sh` put the adapter host in place, the adapter host is
-down with 226 in such a container, `tehas adapter check` says so, and this run
-once more starts it.
+In a container that refuses, each run restarts the adapter host to try. Once the
+container takes the mounts, the next run leaves the whole drop in; there is no
+file to take out by hand. The run can try only a program that is there: where it
+came before `install.sh` put the adapter host in place, the adapter host is down
+with 226 in such a container, `tehas adapter check` says so, and this run once
+more starts it. Behind an upstream that check ends with 78 also when all is
+well: its lines on the units hold, its status says nothing there. Read
+`systemctl status 'tehas-*'` and `journalctl -u 'tehas-*'` instead, as the alert
+of `tehasbot health` says there.
 
 There are two ways out: let the container nest (`security.nesting=true` in LXD
 and Incus), start it again and run this again; or run without plugins, with
