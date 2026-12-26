@@ -35,3 +35,4 @@ setting TEHAS_GITHUB_RENEW_EVERY	it said how often the App's token renews; tehas
 command top	it drew one screen of the factory; from 2.4 it shows nothing, says so in one line and ends 0: tehas status, tehas console <issue> and the system's own top show it; the name goes in 3.0
 flag top --every	it said how often the screen was drawn again; from 2.4 it is read with the command and does nothing; the name goes in 3.0
 flag top --once	it drew the screen one time; from 2.4 it is read with the command and does nothing; the name goes in 3.0
+setting TEHAS_DESIGN	it named the look of the site, beesknees26 or pixel; the site has one design from 2.4, the load warns once and drops a line of it; the name goes in 3.0

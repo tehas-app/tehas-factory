@@ -786,7 +786,7 @@ names=(PI_ENSEMBLE_MODEL_ PI_ENSEMBLE_PROVIDER_ PI_ENSEMBLE_SUBAGENT_MODEL PI_EN
   TEHAS_ALLOWED_LABELERS TEHAS_ANALYTICS TEHAS_SITE_ANALYTICS_COOKIE TEHAS_SITE_ANALYTICS_NAME TEHAS_SITE_ANALYTICS_SRC
   TEHAS_BRANCH TEHAS_BRANCH_CHECK TEHAS_BUILD_TIMEOUT TEHAS_CHILD_TIMEOUT TEHAS_CLEAN_AFTER TEHAS_CLEAN_DIRS
   TEHAS_CLEAN_MIN_FREE TEHAS_WORKSTREAMS TEHAS_CYCLE_MIN_FREE
-  TEHAS_CYCLE_RESERVE TEHAS_DESIGN TEHAS_DOMAIN TEHAS_ADAPTER_APP_ID TEHAS_HOME
+  TEHAS_CYCLE_RESERVE TEHAS_DOMAIN TEHAS_ADAPTER_APP_ID TEHAS_HOME
   TEHAS_HOST_ADDR
   TEHAS_SITE_INDEXING TEHAS_INSTANCE_DIR TEHAS_MAX_AWAITING
   TEHAS_MILLWRIGHT_EPICS TEHAS_MILLWRIGHT_MAX_PLAN_ANSWERS
@@ -800,7 +800,7 @@ for name in "${names[@]}"; do
   for value in "${values[@]}"; do printf '%s\0%s\0' "$name" "$value"; done
 done >"$T/pairs"
 TEHAS_HOME=/h/tehas TEHAS_INSTANCE_DIR=/i/ TEHAS_WORK_REPO=/w "$T_CONSOLE" settings valid <"$T/pairs" >"$T/verb"
-t_eq "$(sha256sum <"$T/verb" | cut -d' ' -f1)" "aea5a3cab9559dc600952e60c95c14f9369c9d0d2742d1e803b8a1b0a766bd40"
+t_eq "$(sha256sum <"$T/verb" | cut -d' ' -f1)" "ae7e1664a1d3aba32a90039a7d1f5f99d2e58bd43d4dc22e149486ceb8faa3e1"
 
 t_stub nproc 'echo 8'
 t_case "each kind of instance leaves the environment and the words bash left"
@@ -899,7 +899,7 @@ T_INSIDE=$TEHAS_INSTANCE_DIR/$HOME
 INSTANCES
 T_ENV=()
 t_instance "${T_MINIMAL[@]}"
-t_eq "$(sha256sum <"$T/loads" | cut -d' ' -f1)" "55ea7b09b751c5764c5fc68a56cb721f5897a69486289b1956708a71050dd195"
+t_eq "$(sha256sum <"$T/loads" | cut -d' ' -f1)" "80480c58d7cb77084a9b804451bdc526f3c10f6ab69d786b9f3230098effd604"
 t_contains "$(cat "$T/loads")" "rc=78"
 
 t_case "no instance.env keeps the environment as it was, as bash did"

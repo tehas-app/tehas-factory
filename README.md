@@ -236,9 +236,9 @@ host.
 
 ## Licence
 
-Apache License 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The pixel
-typeface in `host/fun/` is third-party work under its own terms and is credited
-in the footer of every page.
+Apache License 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The
+IBM Plex typefaces in `host/fun/` are third-party work under the SIL Open Font
+License, in [`IBMPlex-OFL.txt`](host/fun/IBMPlex-OFL.txt) beside them.
 
 The files in `api/`, the schemas and samples of what tehas prints and reads,
 are dedicated to the public domain under CC0-1.0: see [`api/LICENSE`](api/LICENSE).

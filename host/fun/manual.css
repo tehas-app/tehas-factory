@@ -1,6 +1,6 @@
 /* The manual and the plain dashboard: the header band and the footer around
    one Bone text block. Colours, typefaces, outlines and shadows are the
-   theme's tokens, from theme-<name>.css, which every page loads before this
+   theme's tokens, from theme-beesknees26.css, which every page loads before this
    file. See DESIGN.md, "Manual Page". */
 
 :root {
@@ -111,7 +111,7 @@ img { display: block; }
   .topbar { padding: 8px 8px 0; gap: 0 8px; }
   .menu { padding: 0 8px; }
   .brand img { width: auto; height: 40px; }
-  .brand span, .brand .wordmark, .brand small { display: none; }
+  .brand .wordmark, .brand small { display: none; }
   /* The logo is 77 columns wide: at 7px a monospace face draws it in about
      323px, inside a 375px phone. */
   .ascii pre { font: 7px/7px var(--font-code); }
@@ -191,7 +191,7 @@ img { display: block; }
 .page li > ul, .page li > ol { margin-top: 0; }
 .page a { text-underline-offset: 4px; }
 .page a:hover { background: var(--accent); }
-/* Emphasis is colour and a rule, as pixel uses one weight and no italic. */
+/* Emphasis is colour and a rule: one weight and no italic. */
 .page strong { font-weight: 400; color: var(--text-warm); }
 .page em { font-style: normal; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 4px; }
 .page code { padding: 0 4px; background: var(--surface-quiet); font: inherit; font-family: var(--font-code); overflow-wrap: anywhere; }

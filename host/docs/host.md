@@ -542,9 +542,7 @@ once and nothing has to be waited out or forced.
 
 Three things keep the name they have and are served `no-cache`, so a browser
 revalidates them on each load and never runs a cached old copy beside a new
-page. The theme stylesheet,
-which a page's template names at the request as
-`/fun/theme-<design>.css`, so no file of the checkout can be hashed for it. Any
+page. The theme stylesheet, `/fun/theme-beesknees26.css`, by its plain name. Any
 file that is not a script or a stylesheet: a font, a logo, a share card. And a
 module that another module imports by a relative address, such as
 `import "./x.js"`: only the module a tag names is hashed, and the files it
@@ -2191,35 +2189,24 @@ reach the site, for an instance whose site is also its demo. A full key of
 `factory_console`; a dashboard key does not. The same `docker compose ... up -d`
 applies after a change.
 
-### Designs
+### The look of the site
 
-The site has two designs, and the instance picks one for all of it with
-`TEHAS_DESIGN`. A page's colours, typefaces, sizes, outlines and shadows come
-from the design's theme file. The front page, `/`, is the plain dashboard in
-both, as `/dashboard` is:
+The site has one design, `beesknees26`: ink and one muted green on a near-white
+ground, white panels with soft shadows, IBM Plex, and no motion. It draws every
+page: `/` and `/dashboard`, which are the plain dashboard, and every manual
+page. A page's colours, typefaces, sizes, outlines and shadows come from the
+theme file, `theme-beesknees26.css`; its logo is `favicon.svg` with
+`tehas-logotype.svg`, its share card `share-logo.png`. The theme has a dark set
+for a page that lets the viewer pick it; no page of tehas does.
 
-| `TEHAS_DESIGN`             | Every page names        | Logo and share card             |
-| -------------------------- | ----------------------- | ------------------------------- |
-| `beesknees26`, the default | `theme-beesknees26.css` | `favicon.svg`, `tehas-logotype.svg`, `share-logo.png` |
-| `pixel`                    | `theme-pixel.css`       | `factory.svg`, `share.png`      |
+`TEHAS_DESIGN` is ignored from 2.4: a line of it loads with one warning,
+whatever its value, and changes nothing. Take it out of `instance.env`. The name
+goes in 3.0.
 
-`beesknees26` is ink and one muted green on a near-white ground, white panels
-with soft shadows, IBM Plex, and no motion. It has a dark set for a page that
-lets the viewer pick it; no page of tehas does. `pixel` is the 16-bit look, in
-a monospace typeface. It is meant for a factory whose site
-is also its demo; a factory that sets nothing is drawn in `beesknees26`
-everywhere, `/` included.
-
-The design draws every page: `/`, `/dashboard`, every manual page.
-The docs server reads `TEHAS_DESIGN` when its container is created, so run its
-`docker compose ... up -d` line again after a change. The edge router is given no setting about looks: it serves the files the pages name.
-
-Any value but `beesknees26` or `pixel` stops every tehas command with 78.
-`TEHAS_THEME` and `TEHAS_LAYOUT` are retired. A line that asks for the default
+`TEHAS_THEME` and `TEHAS_LAYOUT` are retired. A line that asks for this
 design, `TEHAS_THEME=beesknees26`, `TEHAS_LAYOUT=business` or an empty value,
-loads and is dropped. Any other value, `TEHAS_THEME=pixel` and
-`TEHAS_LAYOUT=floor` among them, stops every command with 78 and names the line
-to take out of `instance.env`: set `TEHAS_DESIGN=pixel` instead.
+loads and is dropped. Any other value stops every command with 78 and names the
+line to take out of `instance.env`.
 
 The business page of 1.x at `/business`, a summary over the live files, left
 core in 2.0 and returns in 2.1 as the plugin `business`. `/business` is no
@@ -2234,14 +2221,11 @@ block per sub-issue, filled when it is closed; a row opens to list the
 sub-issues, open or closed, each linked, and a link to the epic. The panel
 shows only where the file is there.
 
-A page asks for its theme by name, `~/tehas/fun/theme-<name>.css`, and the docs
-server and the edge router answer with that file: nothing is rewritten. The
-docs server's pages are templates that read `TEHAS_DESIGN` for the name.
-
-A theme is one file in `host/fun/`, `theme-<name>.css`, that sets every token
-`theme-pixel.css` sets. `test/theme_test.sh` fails when a theme leaves a token
-out, when a page names a colour or a typeface of its own, and when a page names
-a theme other than the instance's design.
+A page asks for its theme by name, `~/tehas/fun/theme-beesknees26.css`, and the
+docs server and the edge router answer with that file: nothing is rewritten.
+`test/theme_test.sh` fails when the pages use a token the theme does not set,
+when a page names a colour or a typeface of its own, and when a page names
+another theme.
 
 How the pages themselves are built, what they may use, how their parts are
 named and how big they may grow is on [The front end](/frontend).

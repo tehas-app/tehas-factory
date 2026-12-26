@@ -1,6 +1,6 @@
 ---
 title: The contract
-description: "What of tehas is public and how it stays compatible in 2.x, as amended for 2.1 and 2.3, what is internal and may change, how a program starts work for a person, what changed in 2.0 and for whom, and the exit statuses of every public command."
+description: "What of tehas is public and how it stays compatible in 2.x, as amended for 2.1, 2.3 and 2.4, what is internal and may change, how a program starts work for a person, what changed in 2.0 and for whom, and the exit statuses of every public command."
 ---
 
 # The contract
@@ -365,6 +365,23 @@ was built before act, and nothing else does. Its `--yes` does not answer for
 those other plugins, nor for an ask that was not granted before. The same marks
 stop it with 78. Adopter action: none.
 
+## Amended for 2.4
+
+Amended 2026-12-26. 2.4 takes the second look of the site out, and the screen
+of `tehas top`. The setting `TEHAS_DESIGN` stays accepted until 3.0 with any
+value: a load warns of the line once and drops it, and nothing reads it
+(`IGNORED` in `console/core/src/settings/load.rs`). Its row has left
+`api/settings-rules.json`, and its name stands in `api/frozen-2.x.txt`.
+
+- **The site has one design.** `TEHAS_DESIGN` chose between two looks,
+  `beesknees26` and `pixel`. The pixel design is gone, with
+  `fun/theme-pixel.css`, `fun/factory.svg` and `fun/share.png`; every page is
+  drawn in `beesknees26`.
+  Adopter action: take `TEHAS_DESIGN` out of `instance.env`.
+- **`tehas top` shows nothing any more.** The command and its flags stay valid
+  until 3.0. Its [exit statuses](#tehas-top) name what shows the same.
+  Adopter action: take `tehas top` out of your scripts.
+
 ## Public and internal
 
 Public:
@@ -536,8 +553,9 @@ the 2.1.0 final, a working upgrade takes the place of the add-only promise.
 - **What 2.x may add.** Within 2.x a field, an enum value or an exit status
   may be added. An existing field, value or exit status keeps its meaning and
   is never removed. A reader treats an enum value it does not know as
-  unknown, not as an error. A frozen name that does nothing any more ends
-  with 0 and says so in one line on standard error.
+  unknown, not as an error. A frozen command that does nothing any more ends
+  with 0 and says so in one line on standard error, unless its own row says
+  that it refuses.
 - **Events.** A new event name, a new gate or a new optional field of a
   payload is added in 2.x. A reader treats an event name it does not know
   as unknown and skips it, as `tehas-ports` reads it as `Unknown`.
@@ -747,7 +765,8 @@ updates to the newest 1.4.x first.
 A ruled setting keeps its name and its meaning through 2.x, and a missing or
 malformed value always stops the command with exit 78 before it calls GitHub,
 Docker or git. A setting is only added in 2.x, save what [Amended for
-2.1](#amended-for-21) changes for 2.1.
+2.1](#amended-for-21) changes for 2.1 and [Amended for 2.4](#amended-for-24) for
+2.4.
 
 A tuning knob is a setting that sizes or times something: seconds, bytes,
 counts, retries, such as `TEHAS_WORK_TIMEOUT` or `TEHAS_MAX_AWAITING`. Its
@@ -1133,7 +1152,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Gone: the page at `/business`, `fun/business.html`, `business-view.js`,
   `business.css` and `mode.js`. The front page `/` is the factory floor in
   both designs, as `/floor` is; `TEHAS_DESIGN=beesknees26` draws it in the
-  beesknees26 theme. `TEHAS_DESIGN` keeps both values. The rules other pages
+  beesknees26 theme. `TEHAS_DESIGN` keeps both values until
+  [2.4](#amended-for-24). The rules other pages
   pick from `business.css` by selector, the base, the top bar, the mark, the
   panels and the foot, are in `fun/pages.css`, the same 17 rules with the same
   text. The page's Planning column went with it: the floor has none. It
