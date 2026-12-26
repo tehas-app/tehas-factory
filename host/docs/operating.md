@@ -233,21 +233,33 @@ comment written before the removal or in its second: put on again by the
 factory or by the millwright, the label starts nothing on such a comment, and
 neither does `tehas:blocked`. A removal by any account counts, except one by
 the factory's own. tehas says so once on the issue. To approve it again, an
-account on the list applies `tehas:ready`.
-[A hold comment](#a-hold-comment) ends the approval of older comments in the
-same way. A comment starts nothing while the issue's label history could not
-be read whole.
+account on the list applies `tehas:ready`, or writes a new comment while the
+label is on. [A hold comment](#a-hold-comment) ends the approval of older
+comments in the same way. A comment starts nothing while the issue's label
+history could not be read whole.
 
 The sum is the SHA-256, in lowercase hex, of the title and the text as one
 compact JSON list, `["<title>","<text>"]`, each without its carriage returns
 and the white space at its ends. The text is the text as written, the hidden
 notes tehas keeps in it included, as the adapter gives it: the same text the start
 records and the cycle checks. A note added to the text after the comment
-changes the sum, and the comment then approves nothing. When tehas refuses an approval comment, one
-that was edited, used already or written by an account the list does not
-name, it replies once on the issue with the line to copy, the issue's number
-and the sum of the title and text as they stand then filled in. A person can
-also work it out with `gh` and `python3`:
+changes the sum, and the comment then approves nothing. When tehas refuses an
+approval comment, one that was edited, used already, written by an account the
+list does not name, or written under a listed login that does not count for
+its [user id](/tools-update#accounts-by-user-id), it replies once on the issue
+with the line to copy, the issue's number and the sum of the title and text as
+they stand then filled in. The reply to the last of these says that tehas could
+not tell that the account is the one on its list. The dispatcher's log says why,
+and so does `tehas status` while the issue has its label. Once that is settled,
+the same comment starts the issue while `tehas:ready` is on. A new one is needed
+only where the old one was edited, the title or the text has changed since, or
+somebody other than tehas took the label off. The reply does not wait for room:
+a poll that starts nothing because a [limit](#limit-and-drain), the running
+cycles, the pull requests awaiting a merge, the memory or the disk
+leaves no room says it too. That a later [hold comment](#a-hold-comment) ended
+the approval may be said only at a poll with room. A paused or drained factory
+says nothing until it is resumed or its limit is cleared. A person can also
+work the sum out with `gh` and `python3`:
 
 ```sh
 gh issue view N --repo OWNER/REPO --json title,body | python3 -c '
@@ -377,7 +389,7 @@ console streaming live, and what is waiting for you.
 
 The dispatcher takes the ready issues of the start order first, in the order given, then [refreshes](#refreshes) of its own pull requests, then the other ready issues, lowest number first. With no order, ready issues start lowest number first. A person sets the order with `tehas order set --issues 12,8`, and it lasts until it is cleared unless `--for` or `--until` gives it an expiry; a program that runs the factory may set it on every poll instead. With `--only`, a ready issue the order does not name waits, and the log says `wait #N: not in the start order (--only)`; refreshes do not wait. An order that expired or cannot be read is no order, and the log says so. The order only sorts: an issue starts only on a `tehas:ready` or `tehas:blocked` from an allowed account, and every hold below applies as without it. [tehas status](/tools-status#tehas-status) prints an `order` line while one is set. See [tehas order](/api#tehas-order). The dispatcher takes issues as many at a time as the host's ceiling and the slice's room allow (see [Limits that hold work back](#limits-that-hold-work-back)). A running cycle is never stopped to make room for one higher in the order. The dashboard lists the queue by issue number, not the order the dispatcher will work it in.
 
-An issue with an open native blocked-by link is not started, whatever label asks for it: add the link under the issue's **Relationships** on GitHub ("Mark as blocked by"). The page each poll reads carries the count of open blockers (`issueDependenciesSummary`), so the hold costs no call of its own, and the log says `wait #N: a blocked-by link holds it: 1 blocker is open`. A link only holds an issue back. It never starts one: once every blocker is closed the issue starts under the usual approval rules, so `tehas:ready` from an allowed labeller, or a `tehas:blocked` whose marked comment counts, is still needed. Apply `tehas:ready` with the link and the issue starts when its last blocker closes. A link and a marked comment both hold: the issue waits while either names an open blocker. A forge that answers no such field holds nothing by links, and the marked comment below is all that names blockers there.
+An issue with an open native blocked-by link is not started, whatever label asks for it: add the link under the issue's **Relationships** on GitHub ("Mark as blocked by"). The page each poll reads lists the blockers, and the factory counts the open ones in that list, so the hold costs no call of its own, and the log says `wait #N: a blocked-by link holds it: 1 blocker is open`. A link only holds an issue back. It never starts one: once every blocker is closed the issue starts under the usual approval rules, so `tehas:ready` from an allowed labeller, or a `tehas:blocked` whose marked comment counts, is still needed. Apply `tehas:ready` with the link and the issue starts when its last blocker closes. A link and a marked comment both hold: the issue waits while either names an open blocker. A forge without such links holds nothing by them, and the marked comment below is all that names blockers there.
 
 To keep two issues that change the same files apart, hold one of them out of the start order: `tehas order set --only --issues 12,15` lets only #12 and #15 start and holds every other ready issue, #14 among them, so a host that runs the factory leaves #14 out until #12's pull request is merged and then names it again.
 
@@ -389,7 +401,7 @@ Blocked by #12 and #34.
 <!-- tehas:blocked by=12,34 -->
 ```
 
-Up to 20 numbers, separated by commas and no spaces. The newest such comment among the last 100 counts; one by anyone else is ignored. Only comments are read: a marker in the issue's body names nothing. When the label counts and no such comment is there, the issue is held by the label alone: it names no blockers and never starts until an allowed labeller or the millwright comments a marker, or a person takes `tehas:blocked` off. The log says so at every poll, and [tehas status](/tools-status#tehas-status) lists such issues on a `blocked` line and in `demand.labelAlone`. The issue also waits, and the log says why, when the newest one does not hold a marker that reads, when it was last edited by another account, or when the adapter does not give the state of a number it names. Once every blocker is closed the issue starts, and the start takes `tehas:blocked` off with `tehas:ready`. The label stays on until that start, so an issue whose blockers have closed while it waits for a slot or another hold still carries `tehas:blocked`: the hold is over, and the label is what asks for the start. When an allowed labeller's `tehas:blocked` clears and the issue does not start in that poll, the dispatcher says so once in a comment that holds `<!-- tehas:hold-cleared -->`. Only the bot's own such comment counts as said. A newer marker comment is a new hold, and its clearing is said again. A blocker that is closed already holds nothing: name one that is still open, or reopen it. To start a blocked issue anyway, swap `tehas:blocked` for `tehas:ready`. To stop it starting, take the label off.
+Up to 20 numbers, separated by commas and no spaces. The newest such comment among the last 100 counts; one by anyone else is ignored. Only comments are read: a marker in the issue's body names nothing. When the label counts and no such comment is there, the issue is held by the label alone: it names no blockers and never starts until an allowed labeller or the millwright comments a marker, or a person takes `tehas:blocked` off. The log says so at every poll, and [tehas status](/tools-status#tehas-status) lists such issues on a `blocked` line and in `demand.labelAlone`. The issue also waits, and the log says why, when the newest one does not hold a marker that reads, when it was last edited by another account, or when the adapter does not give the state of a number it names. Once every blocker is closed the issue starts, and the start takes `tehas:blocked` off with `tehas:ready`. The label stays on until that start, so an issue whose blockers have closed while it waits for a slot or another hold still carries `tehas:blocked`: the hold is over, and the label is what asks for the start. When an allowed labeller's `tehas:blocked` clears and the issue does not start in that poll, the dispatcher says so once in a comment that holds `<!-- tehas:hold-cleared -->`. Only the bot's own such comment counts as said. A newer marker comment is a new hold, and its clearing is said again. A blocker that is closed already holds nothing: name one that is still open, or reopen it. To start a blocked issue anyway, swap `tehas:blocked` for `tehas:ready`. To stop it starting, take the label off, and `tehas:ready` too where the issue carries both: `tehas:blocked` taken off, by any account that may change labels, ends the hold and nothing else, so the issue starts on a `tehas:ready` that still counts.
 
 An epic is never started: an issue with open sub-issues is a plan broken into issues, not a change one cycle can make, and a cycle on it spends a slot and its tokens before it parks as too large. When `tehas:ready` is applied to such an issue, the dispatcher takes the label off, says so in one comment and starts nothing; a retry answered on one starts nothing and the log says why. The count comes from the issue the adapter already answers for, so a code host without sub-issues is unaffected. Read the plan and apply `tehas:ready` to one of its sub-issues instead; a sub-issue with no open sub-issues of its own is started as any other issue. A `tehas:plan` session on an epic is allowed: planning an epic is what it is for. With `TEHAS_MILLWRIGHT_EPICS=on` and a second app as the millwright (`TEHAS_MILLWRIGHT_APP`), your `tehas:ready` on an epic is not lost: it approves the epic's open sub-issues for [the millwright](#the-millwright), with the titles and texts they have at that moment. The millwright applies `tehas:ready` to each one that is ready to build, and the comment says so. It may plan the others, but a sub-issue written, changed or opened again after your approval, a new plan included, waits for a person: apply `tehas:ready` to it, or to the epic again. Close the epic to take that back: an epic that is opened again, by anyone, approves nothing until you apply `tehas:ready` to it again. `needs-human-attention` on the epic holds its sub-issues only while it is on. Tehas's own removal of the label keeps the approval; a removal by anyone else ends it.
 
@@ -762,23 +774,24 @@ stops with 78. There is no way back to the bash report short of installing a
 release that still has it.
 
 The report makes the writes the bash report made, in the same order but for the
-new label, with the same tries: three, and one bounded try after a stop. What
+labels, with the same tries: three, and one bounded try after a stop. What
 it does that the bash did not:
 
 - Every write to the code host goes through the action journal, as a poll's does, and
   each try is a row of its own. The row names the cycle. A poll leaves the open
   rows of a cycle whose lock is held, and settles the rows of one that is gone.
-  When the store answers but cannot say which writes are open, after three
-  tries, no label and no edit goes, for an open write could undo it: the next
-  poll puts the labels right by the end on record, and the note of a develop
-  timeout is not written, which the log says.
-  A store that will not record a write, after three tries, does not stop it:
-  the report logs `WARN: the journal will not record the report of #N` once, and
-  that write and the rest of the report's writes go to the code host with no
-  row. A poll's write in that case is not made, as its next read decides again;
-  nothing decides a report again. That is as it was before the settle time.
-  Such a text goes once: when its answer is lost it is not sent again and no
-  poll looks for it, and the log says so. A merge never goes without a row.
+  The store looks for an open write that this one could undo, or that could undo
+  it, and records the new one, in one step. While there is one, the new write is
+  not recorded and not sent, and the log says until when it waits.
+  A store that will not record a write, after three tries, does not stop the
+  comments: the report logs `WARN: the journal will not record the report of #N`
+  once, and its comments go to the code host with no row, as nothing says them
+  again. Such a text goes once: when its answer is lost it is not sent again and
+  no poll looks for it, and the log says so. A label, an edit of the issue and a
+  merge never go without a row: they are not made. The next poll that the store
+  serves puts the labels right by the end on record, and the note of a develop
+  timeout is not written, which the log says. A poll's write in that case is not
+  made either, as its next read decides again.
 - A write that timed out, that the adapter answered with a 5xx, or whose connection
   broke after it was made (a reset, an EOF) may have reached the code host, so the report reads it back before it tries again: a comment by its
   text, a label by name. Found, it is done. Not found, it may still land
@@ -789,7 +802,11 @@ it does that the bash did not:
   older release waits as that release says. The report waits for that, at most
   two minutes in all, and reads once more. Still not found, it is sent again
   with the tries it has left; a park question gets the plain park comment, as a
-  refused one does. A write that only sets a state, such as a label, is sent again at once. When the time is
+  refused one does. A write that only sets a state, such as a label, is sent
+  again at once. A label that is found there is taken as made, but somebody else
+  may have put it on, and the lost write may still land: its row stays open
+  until a poll reads it after the settle time, and what would undo the label
+  waits until then. When the time is
   too long to wait for, the cycle is stopped, or the read fails, the
   write stays as it is: its row stays open as `unknown`, the report logs
   `WARN: a write on #N may have been made`, a park question is not followed
@@ -806,7 +823,19 @@ it does that the bash did not:
   `owed      #N: a note of its cycle got no answer; ...`.
 - The new label goes on before `tehas:running` comes off, so the issue is never
   without one of the two. When only the take-off fails, `tehas:awaiting-merge`
-  is there and the next poll takes `tehas:running` off.
+  is there and the next poll takes `tehas:running` off. A park takes
+  `tehas:running` off last, after its question and `tehas:question`: while it is
+  on, the next poll finishes what the report could not.
+- What you may see when the journal held a label back or could not record it, and
+  what to do:
+
+  | What you see | What to do |
+  | --- | --- |
+  | A question on the issue, `needs-human-attention` and `tehas:running`, and no `tehas:question` | Nothing: the question is on record, and the next poll puts `tehas:question` on and takes `tehas:running` off |
+  | An issue whose pull request waits for its merge has `needs-human-attention`, after its cycle stopped a refresh on a refused push, with a comment that says to apply `tehas:ready` | Nothing is lost: the pull request stands as it was before the refresh. Merge it when it is finished; `tehas:ready` only starts a cycle again |
+  | The same, after the state store was down for the whole end of the cycle, with a comment that the cycle was lost | Merge the pull request when it is finished |
+  | An issue that is still open though its pull request is merged has `needs-human-attention` and a comment that says to apply `tehas:ready` | Nothing: the work is merged. Close the issue if it is done |
+  | An issue keeps `tehas:running` after its cycle ended, for many polls | Look at the first line of `tehas status`: a damaged state store lets no label change. See [Backups and restore](#backups-and-restore) |
 - Bodies go to gh on standard input, not as an argument.
 - A call to the adapter has a bound of two minutes.
 
@@ -1034,7 +1063,11 @@ a label: reply with the retry the park comment offers once the model endpoint
 answers. A park an earlier
 version recorded as `provider-outage` still owes its one retry: once the model
 endpoint answers, the dispatcher starts the issue again on its own and says so
-on the issue, on the word of whoever started the cycle that parked. `tehas
+on the issue, on the word of whoever started the cycle that parked. The retry
+rests on the approval of that cycle, and so on the text that was approved then.
+If the text is another one now, tehas starts nothing by itself, also where the
+epic of the issue was approved anew: it says so once on the issue, and a listed
+account starts it with `tehas:ready` on the issue itself. `tehas
 stop` on the issue gives up that one retry.
 
 When the bot cannot post the question, it posts a plain comment that gives the
@@ -1375,6 +1408,12 @@ dispatcher's log says so.
      open, and the bot's comment names the rule the text failed, masked of
      tokens, keys and the host's private addresses as the planner's other
      words are. Reply to change the plan, and the next turn drafts it again.
+     A plan over 40,000 characters is cut there, with a note at its end, and
+     a `pi-spec v1` block the issue holds stays at the top when the plan
+     brings none. A plan that could not be written, for example because the
+     code host was out of reach, is kept, and each poll tries again until it
+     is on the issue. If you change the title or the text before that, your
+     words stay and the bot says that the plan was not written.
    - A `tehas:refine` session also offers **File as a new issue**, which
      files the plan as shown as one new issue that replaces this one. When
      the drafted plan has no "Later parts" section, it offers
@@ -1407,7 +1446,10 @@ person. To stop the cycle before it starts, take `tehas:ready` off.
 
 The session asks, as in step 5, when:
 
-- the plan has an open point, or is too long for the issue to hold whole;
+- the plan has an open point, or is too long for the issue to hold whole,
+  which the `pi-spec v1` block that stays at the top of the issue counts
+  towards, or has a title over 256 characters. The question then says that
+  **Update this issue** cuts the end of the text or of the title;
 - the session is a `tehas:refine` one;
 - `tehas:plan` came from the millwright, or the millwright answered in the
   session;
@@ -1464,9 +1506,9 @@ them. See [Attachments](#attachments).
 
 What the agent writes in the bot's comments is posted on the issue. On a
 public repository that is public. Secrets and private network addresses are
-masked there, as on the dashboard, and the mask catches accidents only. The
-issues the agent files are written directly and are not masked: they are
-public as written. Do not put anything in the issue that should not be public.
+masked there, as on the dashboard, and the mask catches accidents only. A
+plan filed as a new issue is masked too: the factory files it as its question
+showed it. Do not put anything in the issue that should not be public.
 
 If you answer a planning question and nothing happens, the labels may be
 missing from the repository. The bot finds its questions by `tehas:question`,
@@ -1541,7 +1583,8 @@ same way before anything is sent again. A write that read does not find may
 still land until the adapter's settle time is over, ten minutes where its
 manifest names no `settle_seconds`: the row stays open, one `journal:` line
 says so once, and a comment, an edit or a merge is not sent again until a
-later poll settles it. A label may be sent again at once, and one that would
+later poll settles it. A label may be sent again at once, and is recorded as done only
+by a read after that time, as somebody else may have put it on. One that would
 undo a lost change waits until that is settled: the poll says once what waits
 and until when, such as a start, and does not count that as a failure. Two
 edits of one item wait for each other too. A plan is written only over the text
@@ -2343,6 +2386,16 @@ days ago, or that has no cycle on record and is that old.
 
 ### Backups and restore
 
+A state store that is damaged or cannot be read is the first line of `tehas
+status`, `store     the state store is damaged or cannot be read (...)`, and its
+exit code is then 3. Until a copy is put back no poll starts anything or changes
+a label, a cycle that ends says its comments and leaves its labels, so its issue
+may keep `tehas:running`. Each poll then ends with exit 78, and
+`~/tehas/logs/dispatch.log` has `WARN: the journal's open actions could not be
+read (corrupt), so this poll writes nothing to the code host` and an `ERROR:`
+line of what the store could not list. The next poll after the restore puts the
+labels right.
+
 A plain copy of `~/tehas/state/tehas.db` is not a backup: the store runs in WAL
 mode, and the newest rows can be in `tehas.db-wal`. The cleaner makes a
 consistent copy once a day with `store backup`, as
@@ -2871,10 +2924,9 @@ changes. The outcome is read as any cycle's: a refresh that pushed goes back to
 `tehas:awaiting-merge` with the same pull request, one that parks parks the
 issue, and no refresh of it starts again on its own.
 
-**A refresh that conflicts.** pi-rukas up to v0.14.58 cannot finish a refresh
-that has a conflict to resolve. Its develop step verifies a tree it builds by
-putting the worktree's commits back onto the branch's tip, and for a continued
-pull request those are the pull request's own commits and the merge: they
+**A refresh that conflicts.** pi-rukas up to v1.0.0 cannot finish a refresh that
+has a conflict to resolve. Its develop step verifies a tree it builds by putting
+the worktree's commits back onto the branch's tip, and for a continued pull request those are the pull request's own commits and the merge: they
 conflict there as the merge did, however the conflict was resolved, and the
 cycle stops on `consolidated-verify-conflict`. On tehas-tehas from
 2026-10-24 to 2026-11-07, 13 of 16 refreshes stopped on that cap and none of

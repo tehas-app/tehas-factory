@@ -1,0 +1,1203 @@
+{
+ "behind": [
+  {
+   "operation": "DeltaPullsOldest",
+   "origin": "api",
+   "method": "POST",
+   "path": "/graphql",
+   "query": "",
+   "body": {
+    "operationName": "DeltaPullsOldest",
+    "variables": {
+     "owner": "acme",
+     "name": "widget",
+     "cursor": null
+    }
+   },
+   "answer": {
+    "data": {
+     "repository": {
+      "databaseId": 1,
+      "pullRequests": {
+       "totalCount": 3,
+       "nodes": [
+        {
+         "number": 1,
+         "title": "Change 1",
+         "url": "https://github.com/acme/widget/pull/1",
+         "state": "OPEN",
+         "isDraft": false,
+         "isCrossRepository": false,
+         "headRefName": "work-1",
+         "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         "baseRefName": "main",
+         "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+         "mergeable": "MERGEABLE",
+         "mergeStateStatus": "CLEAN",
+         "createdAt": "2026-01-01T00:00:00Z",
+         "updatedAt": "2026-01-01T00:01:00Z",
+         "lastEditedAt": null,
+         "mergedAt": null,
+         "closedAt": null,
+         "additions": 3,
+         "deletions": 1,
+         "changedFiles": 1,
+         "author": {
+          "__typename": "User",
+          "login": "octo-person",
+          "databaseId": 101
+         },
+         "authorAssociation": "MEMBER",
+         "editor": null,
+         "mergedBy": null,
+         "mergeCommit": null,
+         "headRepository": {
+          "databaseId": 1
+         },
+         "body": "text",
+         "labels": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "closingIssuesReferences": {
+          "totalCount": 0,
+          "nodes": []
+         }
+        },
+        {
+         "number": 2,
+         "title": "Change 2",
+         "url": "https://github.com/acme/widget/pull/2",
+         "state": "OPEN",
+         "isDraft": false,
+         "isCrossRepository": true,
+         "headRefName": "work-2",
+         "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         "baseRefName": "main",
+         "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+         "mergeable": "MERGEABLE",
+         "mergeStateStatus": "CLEAN",
+         "createdAt": "2026-01-01T00:00:00Z",
+         "updatedAt": "2026-01-01T00:02:00Z",
+         "lastEditedAt": null,
+         "mergedAt": null,
+         "closedAt": null,
+         "additions": 3,
+         "deletions": 1,
+         "changedFiles": 1,
+         "author": {
+          "__typename": "User",
+          "login": "octo-person",
+          "databaseId": 101
+         },
+         "authorAssociation": "MEMBER",
+         "editor": null,
+         "mergedBy": null,
+         "mergeCommit": null,
+         "headRepository": {
+          "databaseId": 1
+         },
+         "body": "text",
+         "labels": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "closingIssuesReferences": {
+          "totalCount": 60,
+          "nodes": [
+           {
+            "number": 100,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 101,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 102,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 103,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 104,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 105,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 106,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 107,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 108,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 109,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 110,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 111,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 112,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 113,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 114,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 115,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 116,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 117,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 118,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 119,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 120,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 121,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 122,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 123,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 124,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 125,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 126,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 127,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 128,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 129,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 130,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 131,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 132,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 133,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 134,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 135,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 136,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 137,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 138,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 139,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 140,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 141,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 142,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 143,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 144,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 145,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 146,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 147,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 148,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 149,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           }
+          ]
+         }
+        },
+        {
+         "number": 3,
+         "title": "Change 3",
+         "url": "https://github.com/acme/widget/pull/3",
+         "state": "OPEN",
+         "isDraft": false,
+         "isCrossRepository": false,
+         "headRefName": "work-3",
+         "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         "baseRefName": "main",
+         "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+         "mergeable": "MERGEABLE",
+         "mergeStateStatus": "CLEAN",
+         "createdAt": "2026-01-01T00:00:00Z",
+         "updatedAt": "2026-01-01T00:03:00Z",
+         "lastEditedAt": null,
+         "mergedAt": null,
+         "closedAt": null,
+         "additions": 3,
+         "deletions": 1,
+         "changedFiles": 1,
+         "author": {
+          "__typename": "User",
+          "login": "octo-person",
+          "databaseId": 101
+         },
+         "authorAssociation": "MEMBER",
+         "editor": null,
+         "mergedBy": null,
+         "mergeCommit": null,
+         "headRepository": {
+          "databaseId": 1
+         },
+         "body": "text",
+         "labels": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "closingIssuesReferences": {
+          "totalCount": 0,
+          "nodes": []
+         }
+        }
+       ],
+       "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": null
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "operation": "ChangeCloses",
+   "origin": "api",
+   "method": "POST",
+   "path": "/graphql",
+   "query": "",
+   "body": {
+    "operationName": "ChangeCloses",
+    "variables": {
+     "owner": "acme",
+     "name": "widget",
+     "number": 2,
+     "after": null
+    }
+   },
+   "answer": {}
+  },
+  {
+   "operation": "PullByNumber",
+   "origin": "api",
+   "method": "POST",
+   "path": "/graphql",
+   "query": "",
+   "body": {
+    "operationName": "PullByNumber",
+    "variables": {
+     "owner": "acme",
+     "name": "widget",
+     "number": 2
+    }
+   },
+   "answer": {
+    "data": {
+     "viewer": {
+      "databaseId": 1
+     },
+     "repository": {
+      "databaseId": 1,
+      "s0": {
+       "number": 2,
+       "title": "Change 2",
+       "url": "https://github.com/acme/widget/pull/2",
+       "state": "OPEN",
+       "isDraft": false,
+       "isCrossRepository": true,
+       "headRefName": "work-2",
+       "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "baseRefName": "main",
+       "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+       "mergeable": "MERGEABLE",
+       "mergeStateStatus": "CLEAN",
+       "createdAt": "2026-01-01T00:00:00Z",
+       "updatedAt": "2026-01-01T00:02:00Z",
+       "lastEditedAt": null,
+       "mergedAt": null,
+       "closedAt": null,
+       "additions": 3,
+       "deletions": 1,
+       "changedFiles": 1,
+       "author": {
+        "__typename": "User",
+        "login": "octo-person",
+        "databaseId": 101
+       },
+       "authorAssociation": "MEMBER",
+       "editor": null,
+       "mergedBy": null,
+       "mergeCommit": null,
+       "headRepository": {
+        "databaseId": 1
+       },
+       "body": "text",
+       "labels": {
+        "totalCount": 0,
+        "nodes": []
+       },
+       "closingIssuesReferences": {
+        "totalCount": 2,
+        "nodes": [
+         {
+          "number": 100,
+          "repository": {
+           "databaseId": 1,
+           "nameWithOwner": "acme/widget"
+          }
+         },
+         {
+          "number": 101,
+          "repository": {
+           "databaseId": 1,
+           "nameWithOwner": "acme/widget"
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "operation": "",
+   "origin": "api",
+   "method": "GET",
+   "path": "/repos/acme/widget/issues/comments",
+   "query": "sort=updated&direction=asc&per_page=100",
+   "body": null,
+   "answer": []
+  }
+ ],
+ "last": [
+  {
+   "operation": "DeltaPullsOldest",
+   "origin": "api",
+   "method": "POST",
+   "path": "/graphql",
+   "query": "",
+   "body": {
+    "operationName": "DeltaPullsOldest",
+    "variables": {
+     "owner": "acme",
+     "name": "widget",
+     "cursor": null
+    }
+   },
+   "answer": {
+    "data": {
+     "repository": {
+      "databaseId": 1,
+      "pullRequests": {
+       "totalCount": 2,
+       "nodes": [
+        {
+         "number": 1,
+         "title": "Change 1",
+         "url": "https://github.com/acme/widget/pull/1",
+         "state": "OPEN",
+         "isDraft": false,
+         "isCrossRepository": false,
+         "headRefName": "work-1",
+         "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         "baseRefName": "main",
+         "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+         "mergeable": "MERGEABLE",
+         "mergeStateStatus": "CLEAN",
+         "createdAt": "2026-01-01T00:00:00Z",
+         "updatedAt": "2026-01-01T00:01:00Z",
+         "lastEditedAt": null,
+         "mergedAt": null,
+         "closedAt": null,
+         "additions": 3,
+         "deletions": 1,
+         "changedFiles": 1,
+         "author": {
+          "__typename": "User",
+          "login": "octo-person",
+          "databaseId": 101
+         },
+         "authorAssociation": "MEMBER",
+         "editor": null,
+         "mergedBy": null,
+         "mergeCommit": null,
+         "headRepository": {
+          "databaseId": 1
+         },
+         "body": "text",
+         "labels": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "closingIssuesReferences": {
+          "totalCount": 0,
+          "nodes": []
+         }
+        },
+        {
+         "number": 2,
+         "title": "Change 2",
+         "url": "https://github.com/acme/widget/pull/2",
+         "state": "OPEN",
+         "isDraft": false,
+         "isCrossRepository": true,
+         "headRefName": "work-2",
+         "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         "baseRefName": "main",
+         "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+         "mergeable": "MERGEABLE",
+         "mergeStateStatus": "CLEAN",
+         "createdAt": "2026-01-01T00:00:00Z",
+         "updatedAt": "2026-01-01T00:02:00Z",
+         "lastEditedAt": null,
+         "mergedAt": null,
+         "closedAt": null,
+         "additions": 3,
+         "deletions": 1,
+         "changedFiles": 1,
+         "author": {
+          "__typename": "User",
+          "login": "octo-person",
+          "databaseId": 101
+         },
+         "authorAssociation": "MEMBER",
+         "editor": null,
+         "mergedBy": null,
+         "mergeCommit": null,
+         "headRepository": {
+          "databaseId": 1
+         },
+         "body": "text",
+         "labels": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "closingIssuesReferences": {
+          "totalCount": 60,
+          "nodes": [
+           {
+            "number": 100,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 101,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 102,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 103,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 104,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 105,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 106,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 107,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 108,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 109,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 110,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 111,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 112,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 113,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 114,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 115,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 116,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 117,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 118,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 119,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 120,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 121,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 122,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 123,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 124,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 125,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 126,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 127,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 128,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 129,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 130,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 131,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 132,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 133,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 134,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 135,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 136,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 137,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 138,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 139,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 140,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 141,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 142,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 143,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 144,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 145,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 146,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 147,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 148,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           },
+           {
+            "number": 149,
+            "repository": {
+             "databaseId": 1,
+             "nameWithOwner": "acme/widget"
+            }
+           }
+          ]
+         }
+        }
+       ],
+       "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": null
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "operation": "ChangeCloses",
+   "origin": "api",
+   "method": "POST",
+   "path": "/graphql",
+   "query": "",
+   "body": {
+    "operationName": "ChangeCloses",
+    "variables": {
+     "owner": "acme",
+     "name": "widget",
+     "number": 2,
+     "after": null
+    }
+   },
+   "answer": {}
+  },
+  {
+   "operation": "PullByNumber",
+   "origin": "api",
+   "method": "POST",
+   "path": "/graphql",
+   "query": "",
+   "body": {
+    "operationName": "PullByNumber",
+    "variables": {
+     "owner": "acme",
+     "name": "widget",
+     "number": 2
+    }
+   },
+   "answer": {
+    "data": {
+     "viewer": {
+      "databaseId": 1
+     },
+     "repository": {
+      "databaseId": 1,
+      "s0": {
+       "number": 2,
+       "title": "Change 2",
+       "url": "https://github.com/acme/widget/pull/2",
+       "state": "OPEN",
+       "isDraft": false,
+       "isCrossRepository": true,
+       "headRefName": "work-2",
+       "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "baseRefName": "main",
+       "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+       "mergeable": "MERGEABLE",
+       "mergeStateStatus": "CLEAN",
+       "createdAt": "2026-01-01T00:00:00Z",
+       "updatedAt": "2026-01-01T00:02:00Z",
+       "lastEditedAt": null,
+       "mergedAt": null,
+       "closedAt": null,
+       "additions": 3,
+       "deletions": 1,
+       "changedFiles": 1,
+       "author": {
+        "__typename": "User",
+        "login": "octo-person",
+        "databaseId": 101
+       },
+       "authorAssociation": "MEMBER",
+       "editor": null,
+       "mergedBy": null,
+       "mergeCommit": null,
+       "headRepository": {
+        "databaseId": 1
+       },
+       "body": "text",
+       "labels": {
+        "totalCount": 0,
+        "nodes": []
+       },
+       "closingIssuesReferences": {
+        "totalCount": 2,
+        "nodes": [
+         {
+          "number": 100,
+          "repository": {
+           "databaseId": 1,
+           "nameWithOwner": "acme/widget"
+          }
+         },
+         {
+          "number": 101,
+          "repository": {
+           "databaseId": 1,
+           "nameWithOwner": "acme/widget"
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "operation": "",
+   "origin": "api",
+   "method": "GET",
+   "path": "/repos/acme/widget/issues/comments",
+   "query": "sort=updated&direction=asc&per_page=100",
+   "body": null,
+   "answer": []
+  }
+ ]
+}

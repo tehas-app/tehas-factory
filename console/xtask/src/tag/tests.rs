@@ -1023,6 +1023,86 @@ fn a_commit_that_holds_a_later_minor_is_not_tagged_as_an_older_one() {
     }
 }
 
+/// No tag of a later minor stands on the default branch while the minor before
+/// it is open: its final would have no place there any more.
+#[test]
+fn a_later_minor_waits_on_its_branch_for_the_final_of_the_open_one() {
+    for open in ["v0.2.0-alpha.1", "v0.2.0-rc.1"] {
+        let r = Remote::new();
+        r.changelog("## Unreleased\n\n### Changes\n\n- z\n\n### Adopter action\n\nNone.\n");
+        let up = |a: &[&str]| r.git(&[&["-C", "up"], a].concat());
+        up(&["tag", open]);
+        up(&["push", "--quiet", "origin", open, "main:refs/heads/v0.3"]);
+        let alpha = ["--version", "v0.3.0", "--pre", "alpha", "--dry-run"];
+        for v in [&alpha[..], &["--version", "v0.3.0"]] {
+            let (code, heard) = r.tag(v);
+            assert_eq!(code, 1, "{v:?}: {heard}");
+            says(
+                &heard,
+                &format!("{open} is out and its final v0.2.0 is not"),
+            );
+            says(
+                &heard,
+                "Until v0.2.0 is tagged, an alpha or a beta of v0.3.0 is tagged on v0.3, with --branch v0.3; nothing was tagged",
+            );
+        }
+        let (code, heard) = r.tag(&[&alpha[..], &["--branch", "v0.3"]].concat());
+        assert_eq!(code, 0, "{heard}");
+        // The open minor goes on, and with its final out the later one starts.
+        let (code, heard) = r.tag(&["--minor", "--pre", "rc", "--dry-run"]);
+        assert_eq!(code, 0, "{heard}");
+        up(&["tag", "v0.2.0"]);
+        up(&["push", "--quiet", "origin", "v0.2.0"]);
+        let (code, heard) = r.tag(&alpha);
+        assert_eq!(code, 0, "{heard}");
+    }
+    assert_eq!(open_minor("v2.10.0-rc.1", Some("v2.9.0"), "v2.10.0"), None);
+    // A patch of a minor whose final is out keeps no later minor waiting.
+    for patch in ["v2.3.1-beta.1", "v2.3.1-rc.1"] {
+        assert_eq!(open_minor(patch, Some("v2.3.0"), "v2.4.0"), None);
+    }
+    assert_eq!(open_minor("v2.3.0-\nv2.3-rc.1", None, "v2.4.0"), None);
+    assert_eq!(
+        open_minor("v2.9.0-rc.1", Some("v2.8.0"), "v2.10.0"),
+        Some("v2.9.0-rc.1")
+    );
+}
+
+/// The branch of a later minor that was squashed into this one brings no tag:
+/// the file of its frozen names tells.
+#[test]
+fn a_commit_with_the_frozen_names_of_a_later_minor_is_not_tagged_as_an_older_one() {
+    let r = Remote::new();
+    r.write("up/api/surface-0.1.txt", "flag a\n");
+    r.commit("the names of this minor");
+    r.changelog(TWO_MINORS);
+    let (code, heard) = r.tag(&["--patch", "--dry-run"]);
+    assert_eq!(code, 0, "{heard}");
+    r.write("up/api/surface-0.2.txt", "flag b\n");
+    r.commit("the next minor, squashed");
+    let up = |a: &[&str]| r.git(&[&["-C", "up"], a].concat());
+    up(&["push", "--quiet", "origin", "main", "main:refs/heads/v0.1"]);
+    for v in [&["--patch"][..], &["--patch", "--pre", "rc"]] {
+        let (code, heard) = r.tag(v);
+        assert_eq!(code, 1, "{v:?}: {heard}");
+        says(
+            &heard,
+            "has api/surface-0.2.txt, the work of a later minor than v0.1.1",
+        );
+        says(&heard, "then a patch of the older one is tagged on v0.1, with --patch --branch v0.1; nothing was tagged");
+    }
+    let (code, heard) = r.tag(&["--patch", "--branch", "v0.1"]);
+    assert_eq!(code, 1, "{heard}");
+    says(&heard, "Make v0.1 again from its last tag");
+    assert_eq!(r.tags(), "v0.1.0");
+    // The minor whose names they are is tagged.
+    let (code, heard) = r.tag(&["--minor", "--pre", "rc", "--dry-run"]);
+    assert_eq!(code, 0, "{heard}");
+    let files = "api/surface-2.10.txt\napi/surface-2.x.txt\napi/surface-9.9.json";
+    assert_eq!(later_surface(files, "v2.9.1"), Some("api/surface-2.10.txt"));
+    assert_eq!(later_surface(files, "v2.10.0"), None);
+}
+
 /// Tags that cannot be read are no answer, the head's or the default branch's.
 #[test]
 fn a_head_whose_tags_cannot_be_read_is_not_tagged() {
@@ -1434,14 +1514,19 @@ fn a_release_without_an_adopter_action_or_a_changelog_is_not_tagged() {
     assert_eq!(r.tags(), "v0.1.0");
 }
 
-/// A section of exactly `len` bytes as release-notes prints it: the one the
-/// release workflow reads from its file, with the two headings the section
-/// checks ask for.
-fn page_section(len: usize) -> String {
-    let page = |text: &str| format!("### Changes\n\n- {text}\n\n### Adopter action\n\nNone.");
-    let section = page(&"a".repeat(len - as_sent(&page(""))));
-    assert_eq!(as_sent(&section), len);
-    section
+/// A section of a change of `change` bytes and an Adopter action of `action`.
+fn section_of(change: usize, action: usize) -> String {
+    let (change, action) = ("a".repeat(change), "b".repeat(action));
+    format!("### Changes\n\n- {change}\n\n### Adopter action\n\n{action}")
+}
+
+/// A section whose page, as the release-notes task makes it for `tag`, has
+/// exactly `len` bytes as it is sent, more than a page has without need.
+fn section_sent(len: usize, tag: &str) -> String {
+    let sent = |action| as_sent(&page(section_of(1, action), tag));
+    let action = PAGE_MAX_BYTES + len - sent(PAGE_MAX_BYTES);
+    assert_eq!(sent(action), len);
+    section_of(1, action)
 }
 
 /// A changelog whose only section, named `name`, is `section`.
@@ -1450,27 +1535,27 @@ fn changelog_with(name: &str, section: &str) -> String {
 }
 
 #[test]
-fn a_section_too_large_to_publish_is_refused_before_it_tags() {
+fn a_page_too_large_to_publish_is_refused_before_it_tags() {
     let r = Remote::new();
     // One byte over the limit: the release workflow sends the notes as one
     // argument, which Linux refuses above 131071 bytes, and GitHub takes at
     // most 125000 characters.
     r.changelog(&changelog_with(
         "Unreleased",
-        &page_section(NOTES_MAX_BYTES + 1),
+        &section_sent(NOTES_MAX_BYTES + 1, "v0.1.1"),
     ));
     let (status, heard) = r.tag(&[]);
     assert_eq!(status, 1, "{heard}");
     says(
         &heard,
         &format!(
-            "the Unreleased section of CHANGELOG.md is {} bytes as a release sends it, where a quote and a line end are two each, over the {NOTES_MAX_BYTES} byte limit",
+            "the page of v0.1.1 is {} bytes as a release sends it, where a quote and a line end are two each, over the {NOTES_MAX_BYTES} byte limit",
             NOTES_MAX_BYTES + 1
         ),
     );
     says(&heard, "131071");
     says(&heard, "125000");
-    // The dry run refuses the same section, and tags nothing either way.
+    // The dry run refuses the same page, and tags nothing either way.
     let (status, heard) = r.tag(&["--dry-run"]);
     assert_eq!(status, 1, "{heard}");
     says(&heard, &format!("is {} bytes", NOTES_MAX_BYTES + 1));
@@ -1479,15 +1564,55 @@ fn a_section_too_large_to_publish_is_refused_before_it_tags() {
 }
 
 #[test]
-fn a_section_exactly_at_the_limit_is_tagged() {
+fn a_page_exactly_at_the_limit_is_tagged_and_its_size_is_told() {
+    let r = Remote::new();
+    let section = section_sent(NOTES_MAX_BYTES, "v0.1.1");
+    r.changelog(&changelog_with("v0.1.1 (2026-11-19)", &section));
+    let len = page(section, "v0.1.1").len();
+    let told = format!(
+        "tag-release: the page of v0.1.1 is {len} bytes, over the {PAGE_MAX_BYTES} of a page: its Adopter action is never cut\n"
+    );
+    for v in [&["--dry-run"][..], &[]] {
+        let (status, heard) = r.tag(v);
+        assert_eq!(status, 0, "{heard}");
+        assert_eq!(heard.matches(&told).count(), 1, "{heard}");
+    }
+    assert_eq!(r.tags(), "v0.1.0 v0.1.1");
+}
+
+/// The page is weighed and not the section: a long list of changes is no part
+/// of the page, and nothing is said of it.
+#[test]
+fn a_section_over_the_limit_whose_page_is_short_is_tagged() {
     let r = Remote::new();
     r.changelog(&changelog_with(
         "v0.1.1 (2026-11-19)",
-        &page_section(NOTES_MAX_BYTES),
+        &section_of(NOTES_MAX_BYTES + 1, 5),
     ));
-    assert_eq!(r.run(&["--dry-run"]), 0);
-    assert_eq!(r.run(&[]), 0);
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 0, "{heard}");
+    assert!(!heard.contains("the page of"), "{heard}");
     assert_eq!(r.tags(), "v0.1.0 v0.1.1");
+}
+
+/// Over the size of a page by the Adopter action alone is told, over it by
+/// anything else is refused.
+#[test]
+fn a_long_page_is_the_adopter_action_alone_or_is_refused() {
+    let long = PAGE_MAX_BYTES + 1;
+    let known = |action: usize| {
+        let action = "b".repeat(action);
+        format!("### Adopter action\n\n{action}\n\n### Known issues\n\n- c")
+    };
+    let made = |full: String| weighed(&page(full, "v0.1.1"));
+    assert_eq!(made(section_of(1, 5)), Ok(None));
+    assert_eq!(made(section_of(long, 5)), Ok(None));
+    assert!(made(section_of(1, long)).unwrap().is_some());
+    assert!(made(known(long)).unwrap().is_some());
+    for full in [section_of(long, 5), section_of(1, long), known(long)] {
+        let why = weighed(&full).unwrap_err();
+        assert!(why.ends_with("not by its Adopter action alone"), "{why}");
+    }
 }
 
 /// What the release job says of these notes, by its own lines: whether it
@@ -1519,7 +1644,7 @@ fn release_takes(notes: &str) -> (bool, String) {
 /// The first byte that is not UTF-8 is said by its line and its place in it.
 #[test]
 fn a_changelog_that_is_not_utf8_is_not_tagged() {
-    let page = changelog_with("Unreleased", &page_section(100));
+    let page = changelog_with("Unreleased", &section_of(100, 5));
     let good = page.as_bytes();
     let line = page.lines().count() + 1;
     for (bad, at) in [(&b"\xc3\xa9 \xff\xfe\n"[..], 4), (b"\xe2\x82", 1)] {
@@ -1547,24 +1672,46 @@ fn the_command_and_the_release_weigh_the_notes_the_same_way() {
     let odd =
         "a \"quote\", a \\ and a\ttab\r\n\u{8}\u{c}\u{1}\u{1f}\u{7f}</p> \u{e9}\u{20ac}\u{1f600}\n";
     assert_eq!(release_takes(odd), (true, as_sent(odd).to_string()));
-    let at = page_section(NOTES_MAX_BYTES);
+    let at = page(section_sent(NOTES_MAX_BYTES, "v0.1.1"), "v0.1.1");
     assert_eq!(release_takes(&at), (true, NOTES_MAX_BYTES.to_string()));
-    let over = page_section(NOTES_MAX_BYTES + 1);
+    let over = section_sent(NOTES_MAX_BYTES + 1, "v0.1.1");
     // Far under the limit as it lies in the file, and over it as it is sent.
-    let quotes = page_section(100).replace("- a", &format!("- {}", "\"".repeat(62_500)));
+    let quotes = section_of(1, 5) + &"\"".repeat(62_500);
     assert!(quotes.len() < 70_000);
-    for page in [over, quotes] {
+    for section in [over, quotes] {
+        let page = page(section.clone(), "v0.1.1");
         let (taken, said) = release_takes(&page);
         let sent = as_sent(&page);
         assert!(!taken, "{said}");
         assert!(said.contains(&format!("{sent} as they are sent")), "{said}");
         let r = Remote::new();
-        r.changelog(&changelog_with("Unreleased", &page));
+        r.changelog(&changelog_with("Unreleased", &section));
         let (status, heard) = r.tag(&[]);
         assert_eq!(status, 1, "{heard}");
         says(&heard, &format!("is {sent} bytes as a release sends it"));
         assert_eq!(r.tags(), "v0.1.0");
     }
+}
+
+/// An action under a heading that is nearly the right one could be left off the
+/// page: nothing is tagged, though the right heading stands there too.
+#[test]
+fn a_section_with_a_heading_nearly_the_adopter_action_is_not_tagged() {
+    let r = Remote::new();
+    let section = section_of(5, 5) + "\n\n#### Adopter actions\n\nDo it.";
+    for (name, v) in [
+        ("Unreleased", &["--pre", "beta"][..]),
+        ("v0.1.1 (2026-11-19)", &[]),
+    ] {
+        r.changelog(&changelog_with(name, &section));
+        for v in [v.to_vec(), [v, &["--dry-run"]].concat()] {
+            let (status, heard) = r.tag(&v);
+            assert_eq!(status, 1, "{heard}");
+            says(&heard, "has the heading \"#### Adopter actions\"");
+            says(&heard, "nothing was tagged");
+        }
+    }
+    assert_eq!(r.tags(), "v0.1.0");
 }
 
 #[test]
@@ -1583,28 +1730,26 @@ fn a_prerelease_is_not_refused_for_a_large_unreleased_it_does_not_publish() {
     let r = Remote::new();
     // Its page is what is new since the tag before it, not Unreleased: the
     // size of Unreleased says nothing about the notes handed over.
-    r.changelog(&changelog_with(
-        "Unreleased",
-        &page_section(NOTES_MAX_BYTES + 5000),
-    ));
+    let large = section_of(5, NOTES_MAX_BYTES + 5000);
+    r.changelog(&changelog_with("Unreleased", &large));
+    r.git(&["-C", "up", "tag", "v0.1.1-alpha.1"]);
+    r.git(&["-C", "up", "push", "--quiet", "origin", "v0.1.1-alpha.1"]);
+    r.changelog(&changelog_with("Unreleased", &format!("{large}\n\nDo it.")));
     assert_eq!(r.run(&["--pre", "beta", "--dry-run"]), 0);
     assert_eq!(r.run(&["--pre", "beta"]), 0);
-    assert_eq!(r.tags(), "v0.1.0 v0.1.1-beta.1");
-    // Its own section, when it has one, is its page and is measured.
-    r.changelog(&changelog_with(
-        "v0.1.1-beta.2 (2026-11-19)",
-        &page_section(NOTES_MAX_BYTES + 1),
-    ));
-    let (status, heard) = r.tag(&["--pre", "beta", "--dry-run"]);
-    assert_eq!(status, 1, "{heard}");
-    says(
-        &heard,
-        &format!(
-            "the v0.1.1-beta.2 section of CHANGELOG.md is {} bytes",
-            NOTES_MAX_BYTES + 1
-        ),
-    );
-    assert_eq!(r.tags(), "v0.1.0 v0.1.1-beta.1");
+    assert_eq!(r.tags(), "v0.1.0 v0.1.1-alpha.1 v0.1.1-beta.1");
+    // What is new is its page and is measured, and so is its own section when
+    // it has one.
+    let new = large.replace('b', "c");
+    let own = section_sent(NOTES_MAX_BYTES + 1, "v0.1.1-beta.2");
+    for (name, section) in [("Unreleased", new), ("v0.1.1-beta.2 (2026-11-19)", own)] {
+        r.changelog(&changelog_with(name, &section));
+        let (status, heard) = r.tag(&["--pre", "beta", "--dry-run"]);
+        assert_eq!(status, 1, "{heard}");
+        says(&heard, "the page of v0.1.1-beta.2 is ");
+        says(&heard, "bytes as a release sends it");
+    }
+    assert_eq!(r.tags(), "v0.1.0 v0.1.1-alpha.1 v0.1.1-beta.1");
 }
 
 #[test]

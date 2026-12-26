@@ -5,8 +5,8 @@
 //! cuts first gives the mask a text it cannot read any more.
 //!
 //! The mask holds a value with the line ends the environment gave it, and the
-//! text may show it with others: with returns, escaped inside a JSON text, or
-//! as spaces. So the text is read in each such form. No form is chosen: each
+//! text may show it with others: with returns, or escaped inside a JSON text up
+//! to twice. So the text is read in each such form. No form is chosen: each
 //! is searched whole, on the text as it came, and what any of them finds is
 //! hidden at its place in the text. One form's find cannot take another's
 //! away.
@@ -25,7 +25,7 @@ use super::{
 };
 use crate::grammar::APPROVAL_HOWS;
 use crate::outcome::STATUSES;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -112,8 +112,42 @@ pub fn one_line(text: &str, most: usize) -> String {
 /// The same for a program with masks of its own: `masks` gives a line as they
 /// all leave it, [`super::mask`] among them.
 pub fn one_line_by(text: &str, most: usize, masks: &dyn Fn(&str) -> String) -> String {
-    line_by(held(), text, most, masks)
+    line_by(held(), text, most, ONE_LINE, masks)
 }
+
+/// The first `most` characters of a text of several lines, masked the same way,
+/// with the line ends it came with.
+///
+/// Of a long run without white space that passes what is read, the start is
+/// shown, as its cut end stands `most` characters or more behind the last one
+/// shown. A part of a value can stand at that end, so this is safe only while no
+/// value, however it is escaped, is longer than `most`. Where the longest value
+/// known is, the run is left out whole.
+pub fn text(text: &str, most: usize) -> String {
+    text_by(held(), text, most)
+}
+
+fn text_by(held: Held, text: &str, most: usize) -> String {
+    let masked = |text| line_by(held, text, most, LINES, &|t| mask_with(held.values, t));
+    let mut out = masked(text);
+    let keep = room(most);
+    let fits = held.longest.saturating_mul(STRETCH) <= most;
+    if fits && text.len() > keep && out.chars().nth(most).is_none() {
+        // The bound fell into a long run without white space, which was left
+        // out whole. Its start is shown when its end, where half a secret may
+        // stand, is as far behind what is shown as that is long.
+        let all = masked(&text[..text.floor_char_boundary(keep)]);
+        if all.chars().nth(most.saturating_mul(2)).is_some() {
+            out = all;
+        }
+    }
+    out.chars().take(most).collect()
+}
+
+/// How a character is shown: as one line has it, or as it came.
+type Show = fn(char) -> char;
+const ONE_LINE: Show = |c| if c.is_control() { ' ' } else { c };
+const LINES: Show = |c| c;
 
 /// A name or another word of a run: masked, filtered by `keep` and cut at
 /// `most` characters. None when it has no character `keep` takes, and
@@ -123,16 +157,24 @@ pub fn word(text: &str, keep: fn(char) -> bool, most: usize) -> Option<String> {
 }
 
 fn masked_by(held: Held, text: &str, most: usize) -> String {
-    line_by(held, text, most, &|line| mask_with(held.values, line))
+    line_by(held, text, most, ONE_LINE, &|line| {
+        mask_with(held.values, line)
+    })
 }
 
-fn line_by(held: Held, text: &str, most: usize, masks: &dyn Fn(&str) -> String) -> String {
+fn line_by(
+    held: Held,
+    text: &str,
+    most: usize,
+    show: Show,
+    masks: &dyn Fn(&str) -> String,
+) -> String {
     let masks = |line: &str| {
         #[cfg(test)]
         tests::passed(line.len());
         masks(line)
     };
-    let (line, hidden) = joined(held, text, most);
+    let (line, hidden) = joined(held, text, most, show);
     match hidden {
         None => masks(&line),
         Some(hidden) => no_more_than(&masks(&hidden), &masks(&line)),
@@ -143,12 +185,28 @@ fn line_by(held: Held, text: &str, most: usize, masks: &dyn Fn(&str) -> String) 
 /// alone or inside another word.
 fn no_more_than(line: &str, other: &str) -> String {
     let in_word = |c: char| c.is_alphanumeric();
+    let words = |s| str::split(s, move |c| !in_word(c)).filter(|w| !w.is_empty());
+    // Only a word that stands in one of these can be shown more often, so the
+    // others are not counted in the whole text.
+    let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+    for w in words(other) {
+        *left.entry(w).or_default() += 1;
+    }
+    let mut new = String::new();
+    for w in words(line) {
+        match left.get_mut(w).filter(|n| **n > 0) {
+            Some(n) => *n -= 1,
+            None => new = new + w + " ",
+        }
+    }
+    if new.is_empty() {
+        return line.to_string();
+    }
     let shown = |s: &str, w: &str| s.matches(w).count();
-    let more: BTreeSet<&str> = line
-        .split(|c| !in_word(c))
-        .filter(|w| !w.is_empty())
+    let more: BTreeSet<&str> = words(line)
         .collect::<BTreeSet<_>>()
         .into_iter()
+        .filter(|w| new.contains(w))
         .filter(|w| shown(line, w) > shown(other, w))
         .collect();
     let mut out = String::with_capacity(line.len());
@@ -190,9 +248,9 @@ fn room(most: usize) -> usize {
 /// line end of two, each escaped twice.
 const STRETCH: usize = 6;
 
-/// The kept part of a text as one line, and the same with its values hidden
+/// The kept part of a text as `show` has it, and the same with its values hidden
 /// when it has any.
-fn joined(held: Held, text: &str, most: usize) -> (String, Option<String>) {
+fn joined(held: Held, text: &str, most: usize, show: Show) -> (String, Option<String>) {
     // A value that starts in the kept part ends in the part that is read, so
     // it is found whole.
     let keep = room(most);
@@ -212,23 +270,19 @@ fn joined(held: Held, text: &str, most: usize) -> (String, Option<String>) {
     if end == 0 && !text.is_empty() {
         return ("***".to_string(), None);
     }
-    let one_line = |part: &str| -> String {
-        part.chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect()
-    };
-    let line = one_line(&text[..end]);
+    let shown = |part: &str| -> String { part.chars().map(show).collect() };
+    let line = shown(&text[..end]);
     if hidden.is_empty() {
         return (line, None);
     }
     let mut out = String::with_capacity(end);
     let mut from = 0;
     for span in hidden.iter().take_while(|s| s.start < end) {
-        out += &one_line(&text[from..span.start]);
+        out += &shown(&text[from..span.start]);
         out += "***";
         from = span.end;
     }
-    out += &one_line(&text[from.min(end)..end]);
+    out += &shown(&text[from.min(end)..end]);
     (line, Some(out))
 }
 
@@ -430,6 +484,12 @@ mod tests {
     const DOCUMENT: &str = "{\n  \"password\": \"inner-1203\",\n  \"account\": \"robot-3345\"\n}";
     const SIGNS: &str = "Tr0ub4dor!&3x$zz9";
 
+    /// One of many short lines, which grows most when its ends are escaped, and
+    /// with white space, where a text can be cut.
+    fn many() -> String {
+        (10..90).map(|n| format!("e{n} f\n")).collect::<String>() + "e90"
+    }
+
     fn values() -> Values {
         let vars = [
             ("A_SECRET", TWO),
@@ -439,6 +499,8 @@ mod tests {
             ("E_SECRET", SIGNS),
             ("F_SECRET", r"dom\table-5521"),
             ("G_SECRET", "wide open door"),
+            ("H_SECRET", "5521\nmore-7733"),
+            ("I_SECRET", &many()),
         ];
         let vars = vars.map(|(k, v)| (k.to_string(), v.to_string()));
         secret_values(vars.into_iter(), &[])
@@ -449,7 +511,7 @@ mod tests {
         run(Held {
             values: &values,
             sums: None,
-            longest: 64,
+            longest: many().len(),
         })
     }
 
@@ -472,6 +534,9 @@ mod tests {
         }
         assert_eq!(line(&format!("a {WRITTEN} b")), "a *** b");
         assert_eq!(line("a wide\topen\ndoor b"), "a *** b");
+        // Characters that nobody sees are not in the value.
+        let unseen = "a first-\u{200b}half-4417\r\nsecond-\u{2060}half-9026 b";
+        assert_eq!(line(unseen), "a *** b");
     }
 
     #[test]
@@ -503,7 +568,10 @@ mod tests {
         // Two values, each whole in a form of its own.
         let text = format!(r"dom\table-5521 and {escaped}");
         assert_eq!(line(&text), "*** and ***");
-        // One that ends inside another's place.
+        // Two that share a part, each whole in a form the other is not in.
+        let text = r"at dom\table-5521\nmore-7733 refused";
+        assert_eq!(line(text), "at *** refused");
+        // One beside another.
         let text = "wide open door-first-half-4417\r\nsecond-half-9026.";
         assert_eq!(line(text), "***-***.");
     }
@@ -572,6 +640,115 @@ mod tests {
         assert_eq!(line("one\nanother\r\nthird"), "one another  third");
     }
 
+    #[test]
+    fn a_text_of_several_lines_keeps_its_ends_and_no_value() {
+        let text = |raw: &str| with(|held| text_by(held, raw, 200));
+        let plain = "# Head\r\n\r\n- [ ] one\n\ttwo\n```\ncode\n```\n";
+        assert_eq!(text(plain), plain);
+        for end in ["\n", "\r\n", r"\n", r"\\n"] {
+            let raw = format!("{plain}{}\nlast\n", TWO.replace('\n', end));
+            assert_eq!(text(&raw), format!("{plain}***\nlast\n"), "{end:?}");
+        }
+    }
+
+    /// A text that takes `bytes` of the room and shows little: a password.
+    fn small(bytes: usize) -> String {
+        let (head, tail) = ("https://robot:", "@host/ ");
+        format!(
+            "{head}{}{tail}",
+            "7".repeat(bytes - head.len() - tail.len())
+        )
+    }
+
+    #[test]
+    fn a_long_run_without_white_space_is_shown_unless_its_cut_end_would_be() {
+        // Its longest value fits in what is shown, escaped too.
+        let vars = [("A_SECRET".to_string(), TWO.to_string())];
+        let values = secret_values(vars.into_iter(), &[]);
+        let held = Held {
+            values: &values,
+            sums: None,
+            longest: TWO.len(),
+        };
+        let text = |raw: &str| text_by(held, raw, 200);
+        let run = "u".repeat(50_000);
+        let want = format!("a line\n{}", &run[..193]);
+        assert_eq!(text(&format!("a line\n{run}")), want);
+        // The bound is in sight, and a secret across it would be shown in part.
+        let url = format!("https://robot:hidden{}@host/", "7".repeat(40));
+        for (secret, piece) in [(TWO, "first"), (&url, "hidden")] {
+            for at in 6..30 {
+                let got = text(&format!("{}{secret}{run}", small(4096 - at)));
+                assert!(got.starts_with("https://robot:***@host/"), "{got}");
+                assert!(!got.contains(piece), "{at}: {got}");
+                // The cut end stands no further behind what is shown than it
+                // is long.
+                let near = "x".repeat(170);
+                let got = text(&format!("{}{near}{secret}{run}", small(3926 - at)));
+                assert!(!got.contains(piece), "{at}: {got}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_run_is_left_out_where_a_value_is_longer_than_what_is_shown() {
+        // The second is longer only by its escapes, as a line end takes six.
+        let tall: Vec<String> = (0..60).map(|n| format!("e{}", n % 10)).collect();
+        let tall = tall.join("\n");
+        for (value, raw) in [
+            (many(), many()),
+            (tall.clone(), tall.replace('\n', r"\\r\\n")),
+        ] {
+            let vars = [("A_SECRET".to_string(), value.clone())];
+            let values = secret_values(vars.into_iter(), &[]);
+            let held = Held {
+                values: &values,
+                sums: None,
+                longest: value.len(),
+            };
+            for at in 1..raw.len() {
+                let raw = format!("{}{raw}{}", small(4096 - at), "u".repeat(50_000));
+                let got = text_by(held, &raw, 200);
+                assert!(got.starts_with("https://robot:***@host/"), "{got}");
+                assert!(!got.contains("e1"), "{at}: {got}");
+            }
+        }
+    }
+
+    /// A comment too costs what its bound allows, whatever an agent wrote.
+    #[test]
+    fn a_comment_of_any_size_takes_a_bounded_number_of_passes() {
+        for unit in ["ask @alice\r\n", r"a\/b\n ", "a", "\r\n", "<!-- - [ ] "] {
+            let text = unit.repeat(5_000_000 / unit.len());
+            for max in [300, 60_000] {
+                PASSED.with(|p| p.set((0, 0)));
+                let said = crate::question::q_clean(&text, max);
+                assert!(said.chars().count() <= max);
+                let (passes, bytes) = PASSED.with(Cell::get);
+                assert!(passes <= 34, "{passes} passes");
+                // A number of its own: a pass over the whole text is 5 MB.
+                assert!(bytes <= 15_000_000, "{bytes} bytes");
+            }
+        }
+    }
+
+    /// The words of a long text are counted in the whole of it only where
+    /// something is new, and what is new is found inside another word too.
+    #[test]
+    fn a_word_is_hidden_where_it_shows_more_often_than_it_did() {
+        for (line, other, want) in [
+            ("a b c", "c b a", "a b c"),
+            ("a b b", "a b", "a *** ***"),
+            ("ab a", "ab", "ab ***"),
+            ("ab a", "ab xa", "ab a"),
+            ("ab", "a b", "***"),
+            ("a ab", "a b", "*** ***"),
+            ("", "a", ""),
+        ] {
+            assert_eq!(no_more_than(line, other), want, "{line:?} {other:?}");
+        }
+    }
+
     /// A text's cost is bounded by what is asked for, not by its size or by
     /// what stands in it: so many passes, and so many bytes.
     #[test]
@@ -580,25 +757,27 @@ mod tests {
         for _ in 0..12 {
             deep = serde_json::to_string(&deep).unwrap();
         }
-        let read = room(200) + 64 * STRETCH + 64;
         for unit in [&deep, r"password=a\/b ", "x\r\n\\n ", "a", "\n", r"\n"] {
             let text = unit.repeat(5_000_000 / unit.len());
             PASSED.with(|p| p.set((0, 0)));
             line(&text);
             let (passes, bytes) = PASSED.with(Cell::get);
             assert!(passes <= 17, "{passes} passes");
-            // A line end written as two characters is the most a form grows.
-            assert!(bytes <= 17 * 2 * read, "{bytes} bytes");
+            // A number of its own, not the code's bound: of five million.
+            assert!(bytes <= 300_000, "{bytes} bytes");
         }
     }
 
     #[test]
     fn the_bound_of_a_text_leaves_no_part_of_a_value_or_a_token() {
-        let keep = room(10);
+        // A number of its own: with another bound this law looks at no place.
+        let keep = 4096;
+        assert_eq!(room(10), keep);
         let escaped = TWO.replace('\n', r"\\n");
         let token = "ghp_abcdefghijklmnopqrstuvwxyz123456";
+        let read = keep + many().len() * STRETCH + 64;
         for value in [TWO, &escaped, token, SIGNS, "wide\topen\tdoor"] {
-            for at in (keep - 90..keep + 4).chain(keep + 380..keep + 460) {
+            for at in (keep - 90..keep + 4).chain(read - 60..read + 20) {
                 let text = format!("{}{value} {}", "- ".repeat(at / 2), "z ".repeat(4000));
                 let got = with(|held| masked_by(held, &text, 10));
                 for part in [
@@ -607,6 +786,19 @@ mod tests {
                 ] {
                     assert!(!got.contains(part), "{at}: {}", &got[got.len() - 60..]);
                 }
+            }
+        }
+        // One that takes the more room the more its ends are escaped.
+        for end in ["\n", "\r\n", r"\\n", r"\\r\\n"] {
+            let value = many().replace('\n', end);
+            for at in (keep - 500..keep).step_by(7) {
+                let text = format!("{}{value} {}", "- ".repeat(at / 2), "z ".repeat(4000));
+                let got = with(|held| masked_by(held, &text, 10));
+                assert!(
+                    !got.contains("e1"),
+                    "{at} {end:?}: {}",
+                    &got[got.len() - 90..]
+                );
             }
         }
         // One run without white space has no place to be cut at.

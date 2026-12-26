@@ -732,6 +732,10 @@ fn approval_record_refuses_an_input_file_it_cannot_take() {
             write_file(&home, "number.json", br#"{"driver":1}"#),
             "holds driver of another type",
         ),
+        (
+            write_file(&home, "edit.json", br#"{"last_edit":"never"}"#),
+            "holds last_edit of another type",
+        ),
     ];
     for (file, says) in cases {
         let (code, line) = record_with(&home, 41, 5, &file).unwrap_err();
@@ -998,6 +1002,7 @@ fn a_view_is_the_record_file_key_for_key_and_in_its_order() {
         "current": {"at": 1792497600, "by": "alice", "how": "approved", "body_sha256": "s",
             "title_sha256": "t", "used_by": 1,
             "input": {"links": ["l"], "comment_links": null, "driver": "lean",
+                "last_edit": {"at": null, "by": null, "id": null},
                 "retry_context": ["r"]}},
         "rests_on": null, "refreshes": 0
     });
@@ -1006,6 +1011,7 @@ fn a_view_is_the_record_file_key_for_key_and_in_its_order() {
         concat!(
             r#"{"at":"2026-10-20T12:00:00Z","by":"alice","how":"approved","body_sha256":"s","#,
             r#""links":["l"],"title_sha256":"t","driver":"lean","#,
+            r#""last_edit":{"at":null,"by":null,"id":null},"#,
             r#""retry_context":["r"]}"#
         )
     );

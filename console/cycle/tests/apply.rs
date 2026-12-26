@@ -508,8 +508,8 @@ fn after_a_stop_a_slow_resolver_takes_no_call_of_the_report() {
     let want = [
         Op::CodeHost(CodeHostOp::Changes),
         Op::Tickets(TicketsOp::Mark),
-        Op::Tickets(TicketsOp::Unmark),
         Op::Tickets(TicketsOp::Note),
+        Op::Tickets(TicketsOp::Unmark),
     ];
     assert_eq!(ops, want, "{said}");
 }

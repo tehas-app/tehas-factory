@@ -494,10 +494,11 @@ fn a_cycle_that_left_a_pull_request_leaves_no_park_on_record_and_an_earlier_one_
 fn a_cycle_that_stops_asks_what_to_do_next_with_boxes() {
     let w = World::new("park-boxes");
     let said = w.report_said();
-    has(&said, "mark State(NeedsPerson)\nunmark State(Running)");
-    // The question's mark is a write of its own, after the park's.
-    has(&said, "unmark State(Running)\nnote: ");
-    has(&said, "\nmark State(Question)");
+    World::parked(&said);
+    // The question's mark is a write of its own, after the question; then the
+    // running mark goes off.
+    has(&said, "mark State(NeedsPerson)\nnote: ");
+    has(&said, "\nmark State(Question)\nunmark State(Running)");
     assert_eq!(count_lines(&said, "mark State(Question)"), 1);
     has(&said, "- retry-text: Retry with the issue text only");
     // The question is a note with its marker beside it, after the park's.
@@ -907,7 +908,7 @@ fn a_lean_start_tehas_work_refused_is_parked_with_what_to_do_and_its_approval_go
     let (r, said) = w.run_on(&plain_world("feature/issue-7-a"));
     assert_eq!(r.rc, 0);
     has(&said, "Tehas started no cycle: this start's driver is `lean`, and the sandbox image cannot run it as this start asks (runner exit 78), and nothing of it ran. The log names what the image lacks. Rebuild the sandbox image on a pi-rukas that supports this, then apply `tehas:ready` again;");
-    has(&said, "mark State(NeedsPerson)\nunmark State(Running)");
+    World::parked(&said);
     assert!(!said.contains("classic"), "{said}");
     // One line names the refusal, and no warning of a missing result.
     has(&r.out, "#7: tehas work refused the start before its runner ran (exit 78): the sandbox image cannot run lean as this start asks");

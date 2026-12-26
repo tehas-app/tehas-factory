@@ -566,4 +566,27 @@ mod tests {
             assert_eq!(got, want, "{git:?}");
         }
     }
+
+    /// A command keeps its bounds through the one that lends the account: on
+    /// its own, and beside others.
+    #[test]
+    fn the_bounds_of_a_command_are_handed_on() {
+        let within = Some(super::super::exec::Within {
+            until: std::time::Instant::now(),
+            most: 7,
+        });
+        let cmds = [URL, "https://h.example/a/b"].map(|url| Cmd {
+            within,
+            ..asks(url)
+        });
+        let mut x = Seen(Vec::new(), ok(""));
+        let reader = |repo: &str| token(repo);
+        let mut with = WithAccount::new(&mut x, Some(ORIGIN.to_string()), &reader);
+        with.run(&cmds[0]);
+        with.run_all(&cmds);
+        assert_eq!(x.0.len(), 3);
+        assert!(x.0.iter().all(|c| c.within == within), "{:?}", x.0);
+    }
+
+    const URL: &str = "https://code.example/a/b";
 }

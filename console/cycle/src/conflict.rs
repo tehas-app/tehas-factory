@@ -22,7 +22,7 @@
 
 use serde_json::{json, Value};
 use std::process::{Command, Stdio};
-use tehas_core::text::disarm;
+use tehas_core::text::{disarm, masked};
 
 /// The feature of the capabilities answer that says the image's pi-rukas
 /// verifies a continued pull request's merge as it stands.
@@ -102,13 +102,13 @@ impl Judged {
     }
 }
 
-/// The first line of what git wrote on stderr, with what the mask of the host
-/// hides replaced. Nothing said it: empty.
+/// The first line of what git wrote on stderr, masked whole before the line is
+/// taken. Nothing said it: empty.
 fn first(err: &[u8]) -> String {
-    String::from_utf8_lossy(err)
+    masked(&String::from_utf8_lossy(err))
         .lines()
         .find(|l| !l.trim().is_empty())
-        .map(tehas_core::mask::mask)
+        .map(str::to_string)
         .unwrap_or_default()
 }
 
@@ -292,10 +292,10 @@ pub fn note(pr: u64, branch: &str, paths: &[String]) -> String {
     .to_string()
 }
 
-/// A path as a park names it: in backticks, with nothing that could close
+/// A path as a park names it: masked before it is cut, in backticks, with nothing that could close
 /// them or start a new line.
 fn quoted(p: &str) -> String {
-    let clean: String = p
+    let clean: String = masked(p)
         .chars()
         .filter(|c| !c.is_control() && *c != '`')
         .take(200)
@@ -731,6 +731,26 @@ mod tests {
     fn a_path_cannot_break_out_of_its_backticks() {
         let said = said(&note(7, "main", &["a`b\nc.rs".to_string()])).unwrap();
         assert!(said.contains("in `abc.rs`."), "{said}");
+    }
+
+    /// A made-up secret of two lines is hidden before the first line is taken.
+    #[test]
+    fn a_secret_of_two_lines_leaves_no_half_in_the_first_line_of_git() {
+        let name = "conflict::tests::a_secret_of_two_lines_leaves_no_half_in_the_first_line_of_git";
+        let secret = "first-half-4417\nsecond-half-9026";
+        if !crate::testenv::has_secret(name, secret) {
+            return;
+        }
+        let said = first(format!("\nfatal: {secret} refused\nmore\n").as_bytes());
+        assert_eq!(said, "fatal: *** refused");
+    }
+
+    /// One across the cut of a path, made up, is masked before the cut.
+    #[test]
+    fn a_secret_across_the_end_of_a_path_leaves_no_half() {
+        let path = format!("{}/ghp_{}", "x".repeat(190), "Q".repeat(36));
+        let said = said(&note(7, "main", &[path])).unwrap();
+        assert!(said.contains("/ghp_***`"), "{said}");
     }
 
     #[test]

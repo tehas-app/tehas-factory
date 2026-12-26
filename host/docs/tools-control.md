@@ -463,6 +463,8 @@ each ask lets it do and whether it is granted, where the model runs (the provide
 `dist/` (below), what changed since the pin and the lines to write. It
 writes nothing but the fetched objects and, of a version, what its tag
 answered, in `~/tehas/plugins/<name>/versions.json`.
+It shows a character that is not seen by its code, and has [a limit on what it
+reads](/plugins#the-fetch).
 Exit 0; 1 the fetch or the read failed; 3 refused, with why; 64; 78.
 
 `check` reads a plugin's folder on this machine as `review` reads a commit:

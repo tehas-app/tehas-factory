@@ -21,6 +21,7 @@
 //! worktree of the head, removed when the task ends.
 
 use crate::changelog::{collect, name_release, order, Refusal};
+use crate::notes::{action_alone, misnamed, misnamed_why, new_since, page, PAGE_MAX_BYTES};
 use crate::pack::{is_exec, logical, Stage};
 use serde_json::Value;
 use std::fs::File;
@@ -444,14 +445,44 @@ pub fn minor_made_on(branch: &str) -> &str {
 /// of `release` stands on its own branch; with one on the commit itself, no tag
 /// of `release` stands there at all, as the release workflow has it.
 pub fn later_minor<'a>(tags: &'a str, release: &str) -> Option<&'a str> {
-    let minor = |t: &str| -> Option<(u64, u64)> {
-        let mut parts = t.strip_prefix('v')?.split('.').map(|p| p.parse().ok());
-        Some((parts.next()??, parts.next()??))
-    };
-    let own = minor(release)?;
+    let own = minor_of(release)?;
     tags.lines().find(|t| {
         let (base, stage) = t.split_once('-').unwrap_or((t, "final"));
-        version::is_release(base) && !stage.is_empty() && minor(base).is_some_and(|m| m > own)
+        version::is_release(base) && !stage.is_empty() && minor_of(base).is_some_and(|m| m > own)
+    })
+}
+
+/// The major and the minor of vX.Y.Z or vX.Y, as numbers.
+fn minor_of(tag: &str) -> Option<(u64, u64)> {
+    let mut parts = tag.strip_prefix('v')?.split('.').map(|p| p.parse().ok());
+    Some((parts.next()??, parts.next()??))
+}
+
+/// A tag among `tags` of a minor that is open: later than the one of `last`,
+/// the newest final (None: none is out), and earlier than the one of `next`.
+/// A tag of `next` on the default branch would leave its final no place there.
+pub fn open_minor<'a>(tags: &'a str, last: Option<&str>, next: &str) -> Option<&'a str> {
+    let next = minor_of(next)?;
+    let last = last.and_then(minor_of);
+    tags.lines().find(|t| {
+        t.split_once('-').is_some_and(|(base, stage)| {
+            version::is_release(base)
+                && !stage.is_empty()
+                && minor_of(base).is_some_and(|m| m < next && last.is_none_or(|l| m > l))
+        })
+    })
+}
+
+/// The first of `files` (paths of a commit) that holds the frozen names of a
+/// later minor than `release`, api/surface-X.Y.txt: the commit has the work of
+/// that minor, whether or not it has a tag of it.
+pub fn later_surface<'a>(files: &'a str, release: &str) -> Option<&'a str> {
+    let own = minor_of(release)?;
+    files.lines().find(|f| {
+        f.strip_prefix("api/surface-")
+            .and_then(|f| f.strip_suffix(".txt"))
+            .and_then(|minor| minor_of(&format!("v{minor}")))
+            .is_some_and(|m| m > own)
     })
 }
 
@@ -459,7 +490,7 @@ pub fn later_minor<'a>(tags: &'a str, release: &str) -> Option<&'a str> {
 /// The release workflow sends them to GitHub as one argument, which Linux
 /// refuses above 131071 bytes, and GitHub takes at most 125000 characters. Its
 /// release job stops above the same number, so tag-release refuses such a
-/// section before it tags.
+/// page before it tags.
 pub const NOTES_MAX_BYTES: usize = 125_000;
 
 /// The bytes of a release's notes as the release workflow weighs and sends
@@ -473,6 +504,26 @@ pub fn as_sent(notes: &str) -> usize {
         c => c.len_utf8(),
     });
     bytes.sum::<usize>() + "\"\"\n".len()
+}
+
+/// What there is to say of the size of a page as `notes::page` made it: nothing
+/// within `PAGE_MAX_BYTES`, a line when its Adopter action alone, which is never
+/// cut, takes it over that, and an error when it is not to be published.
+fn weighed(page: &str) -> Result<Option<String>, String> {
+    let sent = as_sent(page);
+    if sent > NOTES_MAX_BYTES {
+        return Err(format!("is {sent} bytes as a release sends it, where a quote and a line end are two each, over the {NOTES_MAX_BYTES} byte limit for a release's notes: the release workflow sends them as one argument, which Linux refuses above 131071 bytes, and GitHub takes at most 125000 characters"));
+    }
+    let len = page.len();
+    if len <= PAGE_MAX_BYTES {
+        return Ok(None);
+    }
+    let over = format!("is {len} bytes, over the {PAGE_MAX_BYTES} of a page");
+    if action_alone(page) {
+        Ok(Some(format!("{over}: its Adopter action is never cut")))
+    } else {
+        Err(format!("{over}, and not by its Adopter action alone"))
+    }
 }
 
 /// Why no tag is made without a run of the release gate, said after the option
@@ -1191,6 +1242,36 @@ pub fn run(
         say!("tag-release: {branch} at {} holds {over}, of a later minor than {next}: {way}; nothing was tagged", short(&head));
         return 1;
     }
+    // A branch that was squashed into this one left its tags behind: the file
+    // of its frozen names still says that its work is here.
+    let names = ok_out(git().args(["ls-tree", "--name-only", &head, "api/"]));
+    let Some(names) = names else {
+        say!(
+            "tag-release: cannot read the files of api/ at {}; nothing was tagged",
+            short(&head)
+        );
+        return 1;
+    };
+    if let Some(file) = later_surface(&names, &next) {
+        let line = prerelease_branch(&next);
+        let way = if a.branch.is_some() {
+            format!("Make {branch} again from its last tag before that work came in, and bring over the commits that are its own")
+        } else if next.ends_with(".0") {
+            format!("it came into {branch} before the final of this one")
+        } else {
+            format!("tag a prerelease of the later minor on {branch} first, then a patch of the older one is tagged on {line}, with --patch --branch {line}")
+        };
+        say!("tag-release: {branch} at {} has {file}, the work of a later minor than {next}: {way}; nothing was tagged", short(&head));
+        return 1;
+    }
+    if a.branch.is_none() {
+        if let Some(open) = open_minor(&tags, latest.as_deref(), &next) {
+            let first = open.split_once('-').map_or(open, |(base, _)| base);
+            let line = prerelease_branch(&next);
+            say!("tag-release: {open} is out and its final {first} is not: with a tag of {next} on {branch}, {first} could not be tagged there any more. Until {first} is tagged, an alpha or a beta of {next} is tagged on {line}, with --branch {line}; nothing was tagged");
+            return 1;
+        }
+    }
     if patch_on.is_some() {
         let Some((main, at)) = default_head() else {
             return 1;
@@ -1283,6 +1364,11 @@ pub fn run(
             return 1;
         }
     };
+    if let Some(line) = misnamed(&text) {
+        let why = misnamed_why(line);
+        say!("tag-release: the {name} section of CHANGELOG.md has {why}; nothing was tagged");
+        return 1;
+    }
     if !adopter_action(&text) {
         say!("tag-release: the {name} section of CHANGELOG.md needs an \"### Adopter action\" heading with a line under it (\"None.\" will do); nothing was tagged");
         return 1;
@@ -1291,16 +1377,31 @@ pub fn run(
         say!("tag-release: the {name} section of CHANGELOG.md lists no changes: it needs a \"### Changes\" heading with a line under it; nothing was tagged");
         return 1;
     }
-    // The section the task has just read, by the same `section` the
-    // release-notes task runs for the tag, is weighed as the release workflow
-    // weighs it: over NOTES_MAX_BYTES it cannot be published, so it is refused
-    // before the tag and in the dry run as well. A prerelease whose page is
-    // what is new since the tag before it takes its notes another way, so a
-    // large Unreleased does not refuse it here.
-    let sent = as_sent(&text);
-    if (a.pre.is_none() || name == next) && sent > NOTES_MAX_BYTES {
-        say!("tag-release: the {name} section of CHANGELOG.md is {sent} bytes as a release sends it, where a quote and a line end are two each, over the {NOTES_MAX_BYTES} byte limit for a release's notes: the release workflow sends them as one argument, which Linux refuses above 131071 bytes, and GitHub takes at most 125000 characters; nothing was tagged");
-        return 1;
+    // The page that will be published, made by the code of the release-notes
+    // task, is weighed as the release workflow weighs it, before the tag and in
+    // the dry run as well. A release's is its own section: Unreleased is named
+    // for it in the changelog pull request. A prerelease's without a section is
+    // what is new since the tag before it, which needs that tag's Unreleased.
+    let full = if a.pre.is_some() && name == "Unreleased" {
+        match tag_before(root, &head, &next) {
+            Ok(before) => new_since(&text, before.as_ref()),
+            Err(m) => {
+                say!(
+                    "tag-release: the release notes of {next} cannot be made: {m}; nothing was tagged"
+                );
+                return 1;
+            }
+        }
+    } else {
+        text.clone()
+    };
+    match weighed(&page(full, &next)) {
+        Ok(None) => {}
+        Ok(Some(told)) => say!("tag-release: the page of {next} {told}"),
+        Err(why) => {
+            say!("tag-release: the page of {next} {why}; nothing was tagged");
+            return 1;
+        }
     }
     // The release carries its plugin lists inside its tarball, and a chain
     // run of another repository reads the adapter's default entries and the
@@ -1354,18 +1455,7 @@ pub fn run(
         }
         return 1;
     }
-    // A release's notes are its own section: Unreleased is named for it in
-    // the changelog pull request. A prerelease's are what is new since the
-    // tag before it, which needs that tag's Unreleased.
     let rename = a.pre.is_none() && name == "Unreleased";
-    if a.pre.is_some() && name == "Unreleased" {
-        if let Err(m) = tag_before(root, &head, &next) {
-            say!(
-                "tag-release: the release notes of {next} cannot be made: {m}; nothing was tagged"
-            );
-            return 1;
-        }
-    }
 
     let range = match &latest {
         Some(l) => format!("{l}..{head}"),
@@ -2029,8 +2119,8 @@ pub fn head_fragments(root: &Path, commit: &str) -> Option<Vec<(String, String)>
 
 /// The tag before the prerelease `next` among the tags `head` reaches, and
 /// the Unreleased section of its CHANGELOG.md, which the release notes of
-/// `next` are read against: Ok when there is none, or when it can be read.
-fn tag_before(root: &Path, head: &str, next: &str) -> Result<(), String> {
+/// `next` are read against. None when there is no tag before it.
+fn tag_before(root: &Path, head: &str, next: &str) -> Result<Option<(String, String)>, String> {
     let git = || {
         let mut c = Command::new("git");
         c.current_dir(root)
@@ -2047,7 +2137,7 @@ fn tag_before(root: &Path, head: &str, next: &str) -> Result<(), String> {
     let merged = String::from_utf8_lossy(&merged.stdout).into_owned();
     let tags: Vec<&str> = merged.lines().collect();
     let Some(prev) = crate::notes::previous(next, &tags) else {
-        return Ok(());
+        return Ok(None);
     };
     let shown = git()
         .args(["show", &format!("{prev}:CHANGELOG.md")])
@@ -2056,7 +2146,7 @@ fn tag_before(root: &Path, head: &str, next: &str) -> Result<(), String> {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
     match shown.and_then(|t| section(&t, "Unreleased")) {
-        Some(_) => Ok(()),
+        Some(text) => Ok(Some((prev.to_string(), text))),
         None => Err(format!(
             "CHANGELOG.md at {prev}, the tag before it, has no Unreleased section"
         )),

@@ -173,6 +173,7 @@
 //!   store journal-attempt --action N
 //!   store journal-settle --action N (--result <result> | --abandoned)
 //!                [--evidence <json>]
+//!   store journal-settle --action N --never-sent
 //!   store journal-settle --action N (--made | --not-made)
 //!                (a person's own settle: src/by_hand.rs)
 //!   store journal-open

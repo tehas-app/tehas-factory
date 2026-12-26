@@ -16,6 +16,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
+use tehas_core::text::coded;
 use tehas_core::{exit, features, outln};
 
 /// The operator's program, beside this one.
@@ -101,7 +102,7 @@ fn text(a: &Answer) -> Vec<String> {
         }
     }
     out.push(format!("{} passed, {} failed", a.passed, a.failed));
-    out
+    out.iter().map(|l| coded(l)).collect()
 }
 
 /// What the operator's program at `program` made of the tests: its
@@ -136,8 +137,9 @@ fn ask(program: &Path, dir: &str, filter: Option<&str>) -> Result<Answer, u8> {
     let a = match code {
         Some(0 | 1) => read(&out.stdout).map_err(|why| {
             eprintln!(
-                "{WHAT}: {} gave no answer that reads: {why}",
-                program.display()
+                "{WHAT}: {} gave no answer that reads: {}",
+                program.display(),
+                coded(&why)
             );
             exit::FAILED
         })?,
@@ -368,5 +370,38 @@ mod tests {
             std::fs::read_to_string(d.join("args")).unwrap(),
             "test\nnowhere\n"
         );
+    }
+
+    /// What a plugin's test names itself or says is shown by its codes; the
+    /// answer of `--json` keeps it.
+    #[test]
+    fn a_case_that_hides_a_character_is_shown_by_its_code() {
+        let case = |name: &str, why: Option<&str>| Case {
+            name: name.into(),
+            failure: why.map(Into::into),
+        };
+        let a = Answer {
+            api: 1,
+            tests: vec![Test {
+                file: "dist/test/a.wasm".into(),
+                cases: vec![
+                    case("draws\u{1b}[2K", None),
+                    case("b", Some("two\u{202e}\nlines")),
+                ],
+                failure: Some("c\u{200f}".into()),
+            }],
+            passed: 1,
+            failed: 2,
+        };
+        assert_eq!(
+            text(&a)[..3],
+            [
+                r"fail  dist/test/a.wasm: did not run: c\u{200f}",
+                r"pass  dist/test/a.wasm  draws\u{1b}[2K",
+                r"fail  dist/test/a.wasm  b: two\u{202e}\nlines",
+            ]
+        );
+        let json = serde_json::to_string(&a).unwrap();
+        assert!(json.contains("two\u{202e}\\nlines"), "{json}");
     }
 }

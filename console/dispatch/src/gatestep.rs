@@ -236,8 +236,10 @@ fn held_plugin(
     entries: &[gate::HeldEntry],
 ) -> GateStep {
     let off = format!("tehas plugin disable {plugin}");
+    // A refusal can hold a text of the plugin.
+    let why = tehas_core::text::coded(why);
     let why = if why.contains(&off) {
-        why.to_string()
+        why
     } else {
         format!("{why}; to end this hold for every issue, turn the plugin off: {off}")
     };

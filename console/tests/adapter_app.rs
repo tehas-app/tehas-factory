@@ -897,7 +897,7 @@ fn a_user_id_not_read_or_not_accepted_names_the_command_to_type() {
     let r = token(&w, "--release");
     has(
         &r.out,
-        "If tehas-app-bot[bot] is the factory's app, run tehas update\n",
+        "Compare the new id with the one on an old comment that you know this bot wrote. If it is the same, or you made its app anew yourself, run tehas update\n",
     );
     let line = format!(
         "7 tehas-app-bot[bot] {}\n",
@@ -912,7 +912,7 @@ fn a_user_id_not_read_or_not_accepted_names_the_command_to_type() {
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
         &r.out,
-        "has the user id 903, not the recorded 7001, so what the factory does under it counts as another account's. If tehas-app-bot[bot] is the factory's app, run tehas update --accept-id 'tehas-app-bot[bot]'",
+        "has the user id 903, not the recorded 7001, so what the factory does under it counts as another account's. Compare the new id with the one on an old comment that you know this bot wrote. If it is the same, or you made its app anew yourself, run tehas update --accept-id 'tehas-app-bot[bot]'",
     );
 }
 

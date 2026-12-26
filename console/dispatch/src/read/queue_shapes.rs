@@ -76,7 +76,17 @@ pub fn events(node: &Value) -> Value {
             a.iter()
                 .filter_map(|e| {
                     let actor = match e.pointer("/actor/login").and_then(Value::as_str) {
-                        Some(l) => json!({"login": l}),
+                        Some(l) => {
+                            let mut a = json!({"login": l});
+                            // Why it does not count as the login it gives, and
+                            // whether an app gives it.
+                            for k in ["claims", "doubt", "app"] {
+                                if let Some(v) = e["actor"].get(k) {
+                                    a[k] = v.clone();
+                                }
+                            }
+                            a
+                        }
                         None => Value::Null,
                     };
                     let at = e.get(CREATED).cloned().unwrap_or(Value::Null);

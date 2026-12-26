@@ -313,9 +313,11 @@ pub fn of_snapshot(snap: &str, who: &Who, short: &Short) -> Credits {
     let account = |login: &str| Account {
         login: login.to_string(),
         id: (!login.is_empty()).then(|| uid(login)),
+        person: false,
     };
     let approvers = Approvers {
         allowed: who.allowed.iter().map(|l| uid(l)).collect(),
+        unrecorded: Default::default(),
         bot: account(who.bot),
         millwright: (!who.millwright.is_empty()).then(|| account(who.millwright)),
     };

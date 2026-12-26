@@ -706,6 +706,9 @@ fn runner_why(d: &Value) -> String {
 /// known the document holds only the reason, which is no session for the
 /// caller.
 fn give_up(turn: &Turn, sid: &str, what: &str, lost: bool) -> u8 {
+    // It can hold the runner's own words. Masked before the cut below: half a
+    // secret is known to nobody who masks after it.
+    let what = &tehas_core::question::masked(what, WHY_MAX);
     say(&format!(
         "tehas plan: issue={} {what}, see {}",
         turn.issue, turn.log
@@ -1341,6 +1344,50 @@ mod tests {
                 "{{\n  \"session\": \"abc-123\",\n  \"why\": \"the runner exited 40 ({cut}\"\n}}\n"
             )
         );
+    }
+
+    /// Neither the outcome nor the line of the log shows a part of a secret,
+    /// wherever the cut falls.
+    #[test]
+    fn the_why_of_a_failed_turn_is_masked_before_it_is_cut() {
+        const SECRET: &str = "first-half-4417\nsecond-half-9026";
+        let clean = |text: &str| {
+            for piece in ["first-h", "4417", "second-h", "9026"] {
+                assert!(!text.contains(piece), "{piece} is in {text}");
+            }
+        };
+        // The mask reads the environment once for a process, so the case runs
+        // in one of its own that has the secret. What it printed is the log.
+        if std::env::var("MADEUP_SECRET").is_err() {
+            let name = "plan::turn::tests::the_why_of_a_failed_turn_is_masked_before_it_is_cut";
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env("MADEUP_SECRET", SECRET)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            assert!(said.contains("login *** refused), see "), "{said}");
+            clean(&said);
+            return;
+        }
+        for end in ["\n", "\r\n"] {
+            let secret = SECRET.replace('\n', end);
+            for before in (0..40).chain(430..500) {
+                let words = format!("{}login {secret} refused", "x".repeat(before));
+                let doc = json!({"exitCode": 40, "failure": {"reason": words}}).to_string();
+                let (s, code) = ended("why-mask", 40, &doc, "abc-123");
+                assert_eq!(code, 2);
+                let text = s.read("out.json");
+                clean(&text);
+                let said: Value = serde_json::from_str(&text).unwrap();
+                let whole = format!(
+                    "the runner exited 40 ({}login *** refused)",
+                    "x".repeat(before)
+                );
+                assert_eq!(said["why"], json!(tehas_core::jq::first(&whole, WHY_MAX)));
+            }
+        }
     }
 
     #[test]

@@ -1373,6 +1373,7 @@ fn an_edge_rides_the_cycles_socket_and_no_other() {
 
 mod lent;
 mod links;
+mod masked;
 mod merged;
 mod person;
 mod ruled;

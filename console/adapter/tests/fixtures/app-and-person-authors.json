@@ -1,0 +1,14 @@
+[
+  {
+    "realm": "Tickets",
+    "login": "mill",
+    "id": "8101",
+    "kind": "Bot"
+  },
+  {
+    "realm": "Tickets",
+    "login": "mill",
+    "id": "9202",
+    "kind": "Person"
+  }
+]

@@ -226,6 +226,16 @@ pub struct World {
 
 #[allow(dead_code)] // each test file uses a part of this module
 impl World {
+    /// The marks of a park, in what `said` says was written: needs-person goes on
+    /// before the others, and the running mark goes off last.
+    #[track_caller]
+    pub fn parked(said: &str) {
+        let on = |l: &&str| l.starts_with("mark ") || l.starts_with("unmark ");
+        let marks: Vec<&str> = said.lines().filter(on).collect();
+        assert_eq!(marks.first(), Some(&"mark State(NeedsPerson)"), "{said}");
+        assert_eq!(marks.last(), Some(&"unmark State(Running)"), "{said}");
+    }
+
     pub fn new(name: &str) -> World {
         let t = TestDir::new(&format!("cycle-{name}"));
         let home = t.join("home/tehas");

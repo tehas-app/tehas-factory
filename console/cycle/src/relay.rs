@@ -87,7 +87,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tehas_core::approval::used_mark_of;
-use tehas_core::text::has_marker;
+use tehas_core::text::{has_marker, posted};
 use tehas_forge_supervise::rules::{self, Rules, State, Why};
 use tehas_ports::{
     AccountKind, At, BlueprintNo, BlueprintWrites, Body, Depth, Got, Lost, MarkerEdit,
@@ -253,21 +253,6 @@ pub fn plan(f: &Fields, project: &str) -> Result<Ask, String> {
         (_, Some(_), None, None) => Err(no("needs a title or a body for edit")),
         (_, Some(no), title, body) => Ok(Ask::Edit { no, title, body }),
     }
-}
-
-/// A title or body as the host posts it: masked as the console masks a log,
-/// and with every mention broken, so a cycle's text notifies nobody.
-fn posted(text: &str) -> String {
-    let masked = tehas_core::mask::mask(text);
-    let mut out = String::with_capacity(masked.len());
-    let mut chars = masked.chars().peekable();
-    while let Some(c) = chars.next() {
-        out.push(c);
-        if c == '@' && chars.peek().is_some_and(char::is_ascii_alphanumeric) {
-            out.push('\u{200b}');
-        }
-    }
-    out
 }
 
 /// Which issues a cycle's writes may touch, and how many it has run.
@@ -2122,6 +2107,27 @@ mod tests {
         assert!(err.contains("its end is not known"), "{err}");
         assert!(scope.unknown.contains_key("A new issue"));
         writes
+    }
+
+    /// An issue of the factory's own with the same title and another body is
+    /// another cycle's; with the body asked it is the one that was lost.
+    #[test]
+    fn a_lost_open_is_not_taken_for_one_of_its_title_with_another_body() {
+        use tehas_ports::fake::{BlueprintsOp, Clock, Fault, Op};
+        for (body, is_it) in [("Another text.", false), ("Its text.", true)] {
+            let w = world()
+                .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
+                .blueprint(70, |b| b.title("A new issue").body(body));
+            let mut scope = State::new(3);
+            let mut writes = faulty_handle(
+                &w,
+                Op::Blueprints(BlueprintsOp::Open),
+                Fault::TimeoutMaybe { applied: false },
+            );
+            let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
+            assert_eq!(rc == 0, is_it, "{body}: {err}");
+            assert_eq!(scope.created.contains(&70), is_it, "{body}");
+        }
     }
 
     #[test]

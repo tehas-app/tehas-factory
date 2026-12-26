@@ -75,7 +75,7 @@ pub fn scope_of(by: &Actor) -> Option<Scope> {
 
 /// The one call a cycle asks under the merge grant: it names the commit, the
 /// base and the way, and the host merges at that commit or not at all.
-/// `merge`, which names no base, is no cycle's.
+/// `merge`, which names no base, is on no row of the list.
 pub const MERGE: &str = "merge-as";
 
 /// Where a call's token comes from.

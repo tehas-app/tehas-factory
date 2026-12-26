@@ -1356,6 +1356,34 @@
       ]
     },
     {
+      "operation": "IssueText",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
       "operation": "Branch",
       "kind": "graphql",
       "method": "POST",
@@ -7379,7 +7407,8 @@
         "DeltaPullsOldestPage",
         "deltas.comments",
         "pulls.get",
-        "ChangeCloses"
+        "ChangeCloses",
+        "PullByNumber"
       ]
     },
     "tickets.targets": {
@@ -7790,7 +7819,7 @@
       "writes": 0,
       "operations": [
         "issues.get",
-        "BodyEdit",
+        "IssueText",
         "tickets.notes",
         "IssueCommentEdits",
         "IssueCommentEditsPage"
@@ -7910,7 +7939,7 @@
       "writes": 0,
       "operations": [
         "issues.get",
-        "BodyEdit",
+        "IssueText",
         "tickets.notes",
         "IssueCommentEdits",
         "IssueCommentEditsPage"
@@ -7932,7 +7961,7 @@
       "writes": 0,
       "operations": [
         "issues.get",
-        "BodyEdit"
+        "IssueText"
       ]
     },
     "ticket-writes.note": {
@@ -8214,7 +8243,7 @@
       "operations": [
         "issues.get",
         "IssueFirst",
-        "BodyEdit",
+        "IssueText",
         "repos.get",
         "IssueEventsLast",
         "IssuesWithClosers",
@@ -8277,7 +8306,7 @@
         "tickets.find_marked",
         "tickets.find_marked_issue",
         "tickets.find_marked_comments",
-        "BodyEdit",
+        "IssueText",
         "IssueCommentEdits",
         "IssueCommentEditsPage",
         "identity.permission"

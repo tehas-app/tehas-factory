@@ -53,7 +53,11 @@ v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@q | v2.2.0 | q2 | v2.3.0-rc.2 main@q2 | no
 v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@q | v2.2.0 | q2 | v2.3.0-rc.2 v2.3@k | no no
 v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@q | v2.2.0 | q2 | v2.3.0 main@q2 | no no
 v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@q | v2.2.0 | q2 | v2.3.0 v2.3@k | no no
+v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.4.0-alpha.1 main@n | no yes
+v2.2.0@a v2.3.0-alpha.1@x | v2.2.0 | m | v2.4.0-alpha.1 main@m | no yes
+v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.4.0-alpha.1 v2.4@y | yes yes
 v2.3.0@n | v2.3.0 | n2 | v2.4.0-alpha.1 main@n2 | yes yes
+v2.3.0@n v2.3.1-beta.1@n2 | v2.3.0 | n3 | v2.4.0-alpha.1 main@n3 | yes yes
 v2.3.0@n | v2.3.0 | n2 | v2.4.0-alpha.1 v2.4@y | yes yes
 ";
 

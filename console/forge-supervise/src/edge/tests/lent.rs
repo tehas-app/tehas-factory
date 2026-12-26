@@ -50,8 +50,8 @@ fn the_reads_of_checks_and_runs_carry_the_lend_and_an_issue_write_the_apps() {
 }
 
 /// The lend's token could merge, so who asks refuses it: a turn's and a
-/// session's `merge` and `merge-as`, and a cycle's `merge`, with arguments
-/// the host would take, end forbidden and nothing is sent, not even an open.
+/// session's `merge-as`, with arguments the host would take, and `merge` from
+/// any of them end forbidden and nothing is sent, not even an open.
 #[test]
 fn no_merge_but_a_cycles_one_is_sent() {
     let host = Host::start();
@@ -64,7 +64,7 @@ fn no_merge_but_a_cycles_one_is_sent() {
     for who in CONTAINERS {
         for (method, args) in [("merge", &merge), ("merge-as", &merge_as)] {
             let taken = crate::args::retyped(Port::CodeHostWrites, method, args);
-            assert!(taken.is_ok(), "{method}: the host would take these");
+            assert_eq!(taken.is_ok(), method == crate::lend::MERGE, "{method}");
             if who == Who::Cycle && method == crate::lend::MERGE {
                 continue;
             }
@@ -81,6 +81,51 @@ fn no_merge_but_a_cycles_one_is_sent() {
     }
     assert_eq!(asked, 6);
     assert_eq!(host.seen().len(), 0, "the host was sent a frame");
+}
+
+/// No command of a container asks `propose`: it is refused to a cycle, a
+/// planning turn and a session on a person's login, though its arguments are
+/// good ones, and nothing is sent, not even an open.
+#[test]
+fn no_proposal_of_a_container_is_sent() {
+    let host = Host::start();
+    let branch = |name: &str| p::Branch::new(name).expect("a branch");
+    let proposal = p::Proposal {
+        base: p::CommitId::new("0123456789abcdef0123456789abcdef01234567").expect("a commit"),
+        branch: branch("feat"),
+        files: vec![],
+        message: "work".to_string(),
+        change: p::NewChange {
+            head: branch("feat"),
+            base: branch("main"),
+            title: "t".to_string(),
+            body: p::Body::Text("b".to_string()),
+            draft: false,
+            closes: vec![],
+        },
+        takeover: p::Takeover::Never,
+    };
+    let args = encode(&(proposal,)).expect("encodes");
+    let person = Who::Person(p::PersonKey::new("pat"));
+    let mut ends = Vec::new();
+    for who in CONTAINERS.into_iter().chain([person]) {
+        let before = host.seen().len();
+        let mut c = Container::on(edge(host.dir.clone(), who.clone()));
+        c.ask(Port::CodeHostWrites, "propose", args.clone());
+        let end = c.until_end();
+        c.close();
+        let outcome = end
+            .last()
+            .and_then(|b| b.text("outcome").map(str::to_string));
+        ends.push((who, outcome, host.seen().len() - before));
+    }
+    for (who, outcome, frames) in &ends {
+        let refused = outcome.as_deref() == Some("forbidden") && *frames == 0;
+        assert!(
+            refused,
+            "{who:?} was served, or the host was asked: {ends:?}"
+        );
+    }
 }
 
 /// No frame of a container asks a token: the mint and the credential

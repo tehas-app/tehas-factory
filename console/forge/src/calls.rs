@@ -117,8 +117,12 @@ pub fn set_mark(key: &TicketKey, mark: &Mark, on: bool) -> Made<()> {
         TicketKey::Number(n) => Some(n.get()),
         TicketKey::Key(_) => None,
     };
-    let method = if on { "mark" } else { "unmark" };
-    made(Port::TicketWrites, method, no, &(key, mark))
+    let args = (key, mark);
+    if on {
+        made(Port::TicketWrites, "mark", no, &args)
+    } else {
+        made(Port::TicketWrites, "unmark", no, &args)
+    }
 }
 
 /// Makes a mark of the project's own, or gives one that is there the colour

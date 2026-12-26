@@ -142,6 +142,7 @@ fn start(issue: u64) -> Action {
         body_sha256: String::new(),
         title_sha256: None,
         links: Vec::new(),
+        last_edit: None,
         extra: StartExtra::default(),
     }))
 }
@@ -182,6 +183,7 @@ fn a_fake(entry: &[u8]) -> Fake {
             out: entry.to_vec(),
             err: String::new(),
             why: None,
+            over: None,
         },
     );
     x

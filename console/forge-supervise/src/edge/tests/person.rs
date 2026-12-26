@@ -303,7 +303,6 @@ fn is_pat(world: &World, who: Option<&p::Account>) {
 fn a_persons_own_write_is_never_marked_as_the_factorys() {
     let world = world();
     let feat = world.push("feat", "m", "pat");
-    let base = world.head("main").expect("a head");
     let served = served(&world);
     let mut e = edge(served.dir().to_path_buf(), pat());
     e.bot = NonZeroU64::new(7);
@@ -359,19 +358,6 @@ fn a_persons_own_write_is_never_marked_as_the_factorys() {
     let _: p::WebLink = got(c, port, "edit-change", args);
     let () = got(c, port, "set-draft", encode(&(change, true)));
     let () = got(c, port, "set-draft", encode(&(change, false)));
-    let proposal = p::Proposal {
-        base,
-        branch: branch("proposed"),
-        files: vec![],
-        message: text.to_string(),
-        change: new("proposed"),
-        takeover: p::Takeover::Never,
-    };
-    c.ask(port, "propose", encode(&(proposal,)).expect("encodes"));
-    let end = c.until_end();
-    let item = end.last().and_then(|b| b.get("ok")).expect("an answer");
-    let made: Result<p::Proposed, p::Applied<p::ProposalPart>> = decode(&item).expect("reads");
-    assert!(made.is_ok(), "{made:?}");
     // A subject is one line: the marker's.
     let subject = text.lines().last();
     let args = encode(&(change, &feat, "main", p::MergeHow::Squash, subject, false));
@@ -404,7 +390,7 @@ fn a_persons_own_write_is_never_marked_as_the_factorys() {
         let shown = format!("{write:?}");
         assert!(!shown.contains("[HoldCleared]"), "{shown}");
     }
-    assert_eq!(wrote.len(), 12, "{wrote:?}");
+    assert_eq!(wrote.len(), 11, "{wrote:?}");
     assert_eq!(world.sent_by(&p::Actor::Ours(p::Scope::Session)), 0);
 }
 
@@ -657,19 +643,10 @@ fn a_mark_beside_a_new_issue_or_change_is_dropped() {
         body: p::Body::Text("b".to_string()),
         markers: vec![],
     };
-    let proposal = p::Proposal {
-        base: p::CommitId::new("0".repeat(40)).expect("a commit"),
-        branch: branch("feat"),
-        files: vec![],
-        message: "m".to_string(),
-        change: change.clone(),
-        takeover: p::Takeover::Never,
-    };
     let word = "smuggled";
     for (port, method, new) in [
         (Port::BlueprintWrites, "open-blueprint", encode(&blueprint)),
         (Port::CodeHostWrites, "open-change", encode(&change)),
-        (Port::CodeHostWrites, "propose", encode(&proposal)),
     ] {
         let Ok(Item::Map(mut entries)) = new else {
             panic!("a map");
@@ -816,8 +793,8 @@ fn each_write_that_was_sent_leaves_one_line_and_nothing_else_does() {
     }
     ended(&mut c, port, "comment-change", comment("retry"));
     ended(&mut c, Port::CodeHost, "facts", encode(&()));
-    let merge = encode(&(ch(50), &feat, p::MergeHow::Squash));
-    ended(&mut c, port, "merge", merge);
+    let merge = merged::squash(50, &feat, "main");
+    ended(&mut c, port, "merge-as", Ok(merge));
     let mark = p::Mark::Act(p::Act::Finish);
     let args = encode(&(world.key(1), mark));
     ended(&mut c, Port::TicketWrites, "mark", args);
@@ -838,7 +815,7 @@ fn each_write_that_was_sent_leaves_one_line_and_nothing_else_does() {
     assert_eq!(said[2], "pat comment-change #50 maybe-sent");
     // The third never left, and leaves no line.
     assert_eq!(said[3], "pat comment-change #50 ok");
-    assert!(said[4].starts_with("pat merge #50 "), "{said:?}");
+    assert!(said[4].starts_with("pat merge-as #50 "), "{said:?}");
     assert_eq!(said[5], "pat mark #1 ok");
     assert_eq!(said.len(), 6, "{said:?}");
     assert!(lines.iter().all(|l| l[0].ends_with('Z') && l.len() == 5));
@@ -987,11 +964,9 @@ fn every_write_lent_to_a_person_is_judged() {
     }
     let carry_nothing = [
         "open-blueprint",
-        "propose",
         "open-change",
         "edit-change",
         "set-draft",
-        "merge",
         "merge-as",
     ];
     assert_eq!(free, carry_nothing);

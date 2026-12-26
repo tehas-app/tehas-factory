@@ -35,7 +35,7 @@ fn a_cycle_writes_blueprints_and_tickets_on_the_app_token_as_the_cycle() {
     assert_eq!(choose(&who, Port::TicketWrites).from, Some(Source::App));
     for (port, method) in [
         (Port::CodeHost, "change"),
-        (Port::CodeHostWrites, "propose"),
+        (Port::CodeHostWrites, "open-change"),
         (Port::CodeHostWrites, "set-draft"),
         (Port::CodeHostWrites, "change"),
         (Port::Blueprints, "search"),
@@ -52,8 +52,7 @@ fn a_cycle_writes_blueprints_and_tickets_on_the_app_token_as_the_cycle() {
 
 /// Of every call of the list a cycle asks one under the merge grant, the
 /// merge that names its commit and its base, on the lender's token; every
-/// other goes as the cycle. A turn asks none, and neither does a cycle by
-/// `merge`.
+/// other goes as the cycle. A turn asks none, and `merge` nobody.
 #[test]
 fn a_cycles_one_merge_alone_stands_under_the_merge_grant() {
     let grant = Actor::Ours(Scope::CycleMerge);
@@ -76,15 +75,10 @@ fn a_cycles_one_merge_alone_stands_under_the_merge_grant() {
         Some(Source::Lender),
     );
     assert_eq!(under, [one]);
-    for (who, method) in [
-        (Who::Cycle, "merge"),
-        (Who::Turn, "merge"),
-        (Who::Turn, MERGE),
-    ] {
-        assert_eq!(
-            decide(&who, Port::CodeHostWrites, method),
-            Err(Refusal::Grant)
-        );
+    let writes = |who: &Who, method| decide(who, Port::CodeHostWrites, method);
+    assert_eq!(writes(&Who::Turn, MERGE), Err(Refusal::Grant));
+    for who in [Who::Cycle, Who::Turn, person()] {
+        assert_eq!(writes(&who, "merge"), Err(Refusal::Unlisted), "{who:?}");
     }
 }
 
@@ -116,7 +110,6 @@ fn a_planning_turn_asks_on_its_own_token_as_the_session() {
     let by = Actor::Ours(Scope::Session);
     for (port, method) in [
         (Port::CodeHost, "diff"),
-        (Port::CodeHostWrites, "propose"),
         (Port::CodeHostWrites, "open-change"),
         (Port::CodeHostWrites, "set-draft"),
         (Port::Blueprints, "blueprint"),

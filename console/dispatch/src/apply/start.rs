@@ -11,25 +11,30 @@
 
 use super::{text, word, Writer, Wrote};
 use crate::decide::{in_window, iso, window_order};
+use crate::questions::on_list;
+use crate::read::comments::UNNAMED;
 use crate::read::host::held;
 use crate::read::run::{run_grace_env, run_quiet};
+use crate::read::who::{unnamed_edit, Who};
 use crate::settings::account;
+use crate::snapshot::Doubt;
 use serde_json::{json, Map, Value};
 use std::io::Write as _;
 use std::num::NonZeroU64;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tehas_core::accounts::{kind_of, Kind};
+use tehas_core::approval::LastEdit;
 use tehas_core::credit::{Credit, GrantLabel};
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::Home;
-use tehas_core::issue_pull::names_change;
+use tehas_core::issue_pull::is_change_of;
 use tehas_core::time::from_iso;
 use tehas_core::units;
 use tehas_core::verb::Verb;
 use tehas_ports::{
-    At, Author, ChangeFilter, ChangeNo, ChangeStates, Login, Outcome, TicketKey, Window, Write,
-    ALL_MAX,
+    At, Author, ChangeFilter, ChangeNo, ChangeStates, Login, Outcome, TicketKey, Write, ALL_MAX,
 };
 
 /// The name the status reads to know the poll ran it, and the value that means
@@ -267,6 +272,96 @@ pub(crate) fn window(
     Some(out)
 }
 
+/// A comment in the shape `window` reads.
+#[derive(serde::Serialize)]
+struct Said {
+    id: Option<u64>,
+    user: Option<User>,
+    body: String,
+    created_at: String,
+    updated_at: String,
+    html_url: String,
+}
+
+/// Its writer, by the name that counts.
+#[derive(serde::Serialize)]
+struct User {
+    login: String,
+}
+
+/// Who the comments of a retry count for, and the line of each that does not
+/// count for the login it names.
+struct Accounts {
+    who: Who,
+    allowed: Vec<String>,
+    /// The factory's own login, whose comments never count.
+    bot: String,
+    lines: Vec<String>,
+}
+
+impl Accounts {
+    fn new(home: &Path, host: &Host) -> Accounts {
+        Accounts {
+            who: Who::new(home, &host.allowed, "", &host.bot),
+            allowed: host.allowed.clone(),
+            bot: host.bot.clone(),
+            lines: Vec::new(),
+        }
+    }
+
+    /// `a` as `window` reads a user, by the name it counts by.
+    fn user(&mut self, a: Option<&tehas_ports::Account>) -> Option<User> {
+        let a = a?;
+        let login = a.login.as_str();
+        let own = tehas_core::accounts::factorys(login, &self.bot);
+        if let Some(doubt) = self.who.doubt(a).filter(|_| !own) {
+            let app = kind_of(a) == Kind::Bot;
+            self.left_out(login, doubt, app);
+        }
+        Some(User {
+            login: self.who.name(a),
+        })
+    }
+
+    /// The log's line of the words of `login` that `doubt` leaves out, once.
+    fn left_out(&mut self, login: &str, doubt: Doubt, app: bool) {
+        let (why, clear) = doubt.says(login, app);
+        let line = format!(
+            "a comment of {login} is left out of the retry, since it does not count: {why}; {clear}"
+        );
+        if !self.lines.contains(&line) {
+            self.lines.push(line);
+        }
+    }
+
+    /// A comment in the shape `window` reads. One that an account of no list
+    /// edited is not its writer's word any more: it comes as that account's.
+    fn comment(&mut self, c: &tehas_ports::Comment) -> Said {
+        let mut writer = self.user(c.author.as_ref());
+        if unnamed_edit(c.editor.as_ref(), c.edited, c.created) {
+            let by = writer
+                .map(|w| w.login)
+                .filter(|l| on_list(&self.allowed, l));
+            if let Some(login) = by {
+                self.left_out(&login, Doubt::NoEditor, false);
+            }
+            writer = Some(User {
+                login: UNNAMED.into(),
+            });
+        }
+        let editor = self.user(c.editor.as_ref());
+        let foreign = editor.filter(|e| !on_list(&self.allowed, &e.login));
+        Said {
+            id: c.id.as_str().parse().ok(),
+            user: foreign.or(writer),
+            body: c.raw.clone().unwrap_or_else(|| c.body.clone()),
+            created_at: stamp(c.created),
+            updated_at: stamp(c.edited.unwrap_or(c.created)),
+            html_url: c.link.as_str().to_string(),
+        }
+    }
+}
+
 /// The most text of comments a record holds, in bytes of their text: the
 /// store takes an input of 1 MiB, and the blob a cycle is given holds 64 KB.
 const RECORD_TEXT: usize = 512 * 1024;
@@ -363,6 +458,10 @@ fn bounded(items: Vec<Value>) -> (Vec<Value>, usize) {
     let dropped = items.len() - keep;
     (items.into_iter().skip(dropped).collect(), dropped)
 }
+
+/// What the comment of a start adds where nobody asked for it: the one retry
+/// after a provider outage.
+const OUTAGE_AGAIN: &str = " Tehas starts this issue again on its own: its last cycle was parked by a provider outage, and the model endpoint answers again. It does this once. If the new cycle is parked the same way, it waits for a person.";
 
 impl Writer {
     /// start_cycles: a run of start actions. The poll's exit status when it
@@ -526,6 +625,9 @@ impl Writer {
         });
         let refresh_pr = a.get("refresh_pr").and_then(Value::as_u64);
         if let Some(pr) = refresh_pr {
+            if self.still_held(n, log) {
+                return Then::Skipped;
+            }
             let word = "tehas:refreshing";
             let mark = tehas_ports::ChangeNo::new(pr).zip((self.mark_of)(word));
             let wrote = match mark {
@@ -636,7 +738,11 @@ impl Writer {
         let removed = super::strings(a, "remove");
         let owner = self.host.owner.clone();
         let assign = !owner.is_empty() && refresh_pr.is_none();
-        let wrote = self.claim_mark(n, log);
+        let Some(wrote) = self.claim_mark(n, log) else {
+            self.withdraw(n, a, recorded, log);
+            self.park_reask(n, unasked.as_deref(), false, log);
+            return Then::Skipped;
+        };
         match wrote {
             Wrote::Done(_) => {
                 // The claim took the issue: this is the process that
@@ -714,7 +820,12 @@ impl Writer {
                 let names: Vec<String> = left_out.iter().map(|l| format!("`{l}`")).collect();
                 format!(" The comments of {} are left out: their permission on the repository could not be read.", names.join(", "))
             };
-            let said = format!("Tehas cycle started on `{host}` at {when} UTC (authorized by {whose} {how}). This issue is owned by the cycle until `tehas:running` is removed.{left}");
+            // Said with the start, so a start that waits says nothing.
+            let again = match given.as_str() {
+                "outage-retry" => OUTAGE_AGAIN,
+                _ => "",
+            };
+            let said = format!("Tehas cycle started on `{host}` at {when} UTC (authorized by {whose} {how}). This issue is owned by the cycle until `tehas:running` is removed.{again}{left}");
             self.say(n, &said, log);
         }
         if let Some(say) = self.say_now {
@@ -897,6 +1008,9 @@ impl Writer {
                 input.insert(k.into(), v.clone());
             }
         }
+        if let Some(v) = a.get(LastEdit::KEY) {
+            input.insert(LastEdit::KEY.into(), v.clone());
+        }
         // The decision saw the attention label on a list read whole, and
         // this approval answers it: the cycle may take it off (N4).
         if a.get("attention") == Some(&json!(true)) {
@@ -907,7 +1021,8 @@ impl Writer {
         // The tick of the comments retry is its own opt-in: what allowed
         // accounts wrote up to it goes on the record.
         if matches!(given.as_str(), "answer" | "reply") && !alone {
-            let Some(list) = self.comments(n) else {
+            let mut said = Accounts::new(&self.home, &self.host);
+            let Some(list) = self.comments(n, &mut said) else {
                 log.push(format!("ERROR: the comments of #{n} could not be read"));
                 return Err(none());
             };
@@ -917,7 +1032,7 @@ impl Writer {
                 ));
                 none()
             })?;
-            let Some(r) = self.retry_comments(n, &list, mine, &given_at, log) else {
+            let Some(r) = self.retry_comments(n, &list, mine, &given_at, &mut said, log) else {
                 log.push(format!(
                     "ERROR: the comments on the pull request of #{n} could not be read"
                 ));
@@ -1103,48 +1218,26 @@ impl Writer {
         None
     }
 
-    /// The comments of the issue, in the shape `window` reads: the ticket's
-    /// notes, or, where ticket and blueprint are one item and the ticket
-    /// answers no notes, the item's comments as the blueprints give them.
-    /// None when the read failed.
-    fn comments(&mut self, n: u64) -> Option<Value> {
-        let key = super::ticket(n)?;
+    /// The comments of the issue, in the shape `window` reads, as the
+    /// blueprints give them, which name each account by its user id. An issue
+    /// has a number, so it is the code host's own: a split setup's tracker has
+    /// keys, and its tickets never come here. None when the read failed.
+    fn comments(&mut self, n: u64, said: &mut Accounts) -> Option<Value> {
+        let no = super::ticket(n)?.same_item()?;
         let h = self.ports.as_mut()?;
-        let mut items = match h.tickets.notes(&key, Window::Whole(ALL_MAX)) {
-            Ok(t) => t.items,
-            Err(_) => return None,
-        };
-        if items.is_empty() {
-            if let Some(no) = key.same_item() {
-                match h.blueprints.comments(no, ALL_MAX) {
-                    Ok(w) => items = w.into_items(),
-                    Err(_) => return None,
-                }
-            }
-        }
+        let items = h.blueprints.comments(no, ALL_MAX).ok()?.into_items();
         Some(Value::Array(
-            items
-                .iter()
-                .map(|c| {
-                    json!({
-                        "id": c.id.as_str().parse::<u64>().ok(),
-                        "user": c.author.as_ref().map(|a| json!({"login": a.login.as_str()})),
-                        "body": c.raw.clone().unwrap_or_else(|| c.body.clone()),
-                        "created_at": stamp(c.created),
-                        "updated_at": stamp(c.edited.unwrap_or(c.created)),
-                        "html_url": c.link.as_str(),
-                    })
-                })
-                .collect(),
+            items.iter().map(|c| json!(said.comment(c))).collect(),
         ))
     }
 
     /// The bot's pull requests for issue `n`, by number: its own changes whose
-    /// head names the issue, or whose body closes it. They are asked from the
-    /// creation of the issue on: one that nobody touched since names an issue
-    /// that was not there, and holds no comment on it. So the read does not
-    /// walk every pull request a large repository ever had. Err with the
-    /// port's word when a read failed or was cut.
+    /// head names the issue, or whose head names none and whose body closes it.
+    /// What was said on another issue's change was said of that one. They are
+    /// asked from the creation of the issue on: one that nobody touched since
+    /// names an issue that was not there, and holds no comment on it. So the
+    /// read does not walk every pull request a large repository ever had. Err
+    /// with the port's word when a read failed or was cut.
     fn own_changes(&mut self, n: u64) -> Result<Vec<u64>, String> {
         let said = |o: Outcome| o.line().to_string();
         let no_issue = || "the issue was not read".to_string();
@@ -1166,7 +1259,7 @@ impl Writer {
         let mut mine: Vec<u64> = all
             .into_items()
             .iter()
-            .filter(|d| names_change(d.head.as_str(), d.body.as_deref(), n))
+            .filter(|d| is_change_of(d.head.as_str(), d.body.as_deref(), n))
             .map(|d| d.no.get())
             .collect();
         mine.sort_unstable();
@@ -1190,16 +1283,25 @@ impl Writer {
         list: &Value,
         mine: Vec<u64>,
         at: &str,
+        said: &mut Accounts,
         log: &mut Vec<String>,
     ) -> Option<Value> {
         let repo = self.repo.clone();
         let bot = self.host.bot.clone();
         let allowed = self.host.allowed.clone();
-        let who =
-            |l: &str| !tehas_core::accounts::factorys(l, &bot) && allowed.iter().any(|x| x == l);
+        let who = |l: &str| !tehas_core::accounts::factorys(l, &bot) && on_list(&allowed, l);
         let mut items: Vec<Value> = Vec::new();
+        // The notes whose time of edit is not that of their writing.
+        let mut edited = Vec::new();
+        let mut take = |c: &Value, source: &str, pr: Option<u64>| {
+            let i = item(c, source, pr);
+            if c["updated_at"] != c["created_at"] {
+                edited.push((i["source"].clone(), i["id"].clone()));
+            }
+            items.push(i);
+        };
         for c in window(list, "", at, &who)? {
-            items.push(item(&c, "issue-comment", None));
+            take(&c, "issue-comment", None);
         }
         for pr in mine {
             let no = change_no(pr)?;
@@ -1210,24 +1312,12 @@ impl Writer {
                 Value::Array(
                     got.into_items()
                         .iter()
-                        .map(|c| {
-                            json!({
-                                "id": c.id.as_str().parse::<u64>().ok(),
-                                "user": c
-                                    .author
-                                    .as_ref()
-                                    .map(|a| json!({"login": a.login.as_str()})),
-                                "body": c.raw.clone().unwrap_or_else(|| c.body.clone()),
-                                "created_at": stamp(c.created),
-                                "updated_at": stamp(c.edited.unwrap_or(c.created)),
-                                "html_url": c.link.as_str(),
-                            })
-                        })
+                        .map(|c| json!(said.comment(c)))
                         .collect(),
                 )
             };
             for c in window(&talk, "", at, &who)? {
-                items.push(item(&c, "pr-comment", Some(pr)));
+                take(&c, "pr-comment", Some(pr));
             }
             // The review bodies, oldest first, in the shape `window` reads.
             let reviews = {
@@ -1239,10 +1329,7 @@ impl Writer {
                         .map(|r| {
                             json!({
                                 "id": r.id,
-                                "user": r
-                                    .by
-                                    .as_ref()
-                                    .map(|a| json!({"login": a.login.as_str()})),
+                                "user": said.user(r.by.as_ref()),
                                 "body": r.body,
                                 "submitted_at": stamp(r.at),
                                 "html_url": r.link.as_str(),
@@ -1257,9 +1344,12 @@ impl Writer {
                 .filter_map(review_as_comment)
                 .collect();
             for c in window(&Value::Array(reviews), "", at, &who)? {
-                items.push(item(&c, "review", Some(pr)));
+                take(&c, "review", Some(pr));
             }
-            // The notes reviewers left on files.
+            // The notes reviewers left on files. The port names no editor of
+            // one, and its time of edit alone leaves none out here: a site may
+            // move that time when the review is submitted. No recording shows
+            // whether it does.
             let inline = {
                 let h = self.ports.as_mut()?;
                 let got = h.code_host.review_comments(no, ALL_MAX).ok()?;
@@ -1269,10 +1359,7 @@ impl Writer {
                         .map(|c| {
                             json!({
                                 "id": c.id,
-                                "user": c
-                                    .by
-                                    .as_ref()
-                                    .map(|a| json!({"login": a.login.as_str()})),
+                                "user": said.user(c.by.as_ref()),
                                 "body": c.body,
                                 "created_at": stamp(c.at),
                                 "updated_at": stamp(c.edited.unwrap_or(c.at)),
@@ -1285,8 +1372,11 @@ impl Writer {
                 )
             };
             for c in window(&inline, "", at, &who)? {
-                items.push(item(&c, "review-comment", Some(pr)));
+                take(&c, "review-comment", Some(pr));
             }
+        }
+        for line in said.lines.drain(..) {
+            log.push(format!("WARN: #{n}: {line}"));
         }
         // Who may write, asked once per author of this tick.
         let mut authors: Vec<String> = items
@@ -1332,6 +1422,13 @@ impl Writer {
         let (given, dropped) = bounded(given);
         if dropped > 0 {
             log.push(format!("WARN: #{n}: {dropped} older comments are left out of the retry's record, which holds {RECORD_TEXT} bytes of their text"));
+        }
+        for i in &given {
+            if edited.contains(&(i["source"].clone(), i["id"].clone())) {
+                let word = |k: &str| i[k].as_str().unwrap_or("");
+                let (kind, by, url) = (word("source"), word("by"), word("url"));
+                log.push(format!("WARN: #{n}: the retry takes a {kind} of {by} whose time of edit is not that of its writing: {url}"));
+            }
         }
         Some(json!({"context": given, "left_out": left_out}))
     }
@@ -1417,31 +1514,44 @@ impl Writer {
         self.restore(n, recorded, false, log);
     }
 
-    /// The claim's running mark, as a write of the tickets port. A mark the
-    /// site did not answer is read back by its settle rule: one that landed
-    /// is not undone, and its own row is settled: left open, it would hold the
-    /// cycle's own take-off of the mark. Not while the same mark's earlier
-    /// row is open: the read may have seen that one.
-    fn claim_mark(&mut self, n: u64, log: &mut Vec<String>) -> Wrote {
+    /// Whether a cycle of the issue holds its lock, said: it outlived its
+    /// stop, or began since the poll read the locks, and may still write marks
+    /// of its own. A lock that cannot be looked at counts as held.
+    fn still_held(&self, n: u64, log: &mut Vec<String>) -> bool {
+        let holds = held(&Home::new(&self.home).cycle_note(n, Note::Lock));
+        if holds {
+            log.push(format!(
+                "skip #{n}: a cycle still holds its lock, so it is not marked and nothing starts; the next poll looks again"
+            ));
+        }
+        holds
+    }
+
+    /// The claim's running mark, as a write of the tickets port. None, and
+    /// nothing written, while a cycle holds the issue's lock: looked at here,
+    /// right before the mark is recorded. A cycle that takes the lock between
+    /// this look and the site's own making of the mark is not seen. A mark the
+    /// site did not answer is read back by its settle rule: one that is there
+    /// is not undone. Its row stays open for the settle time, as somebody else
+    /// may have put the mark on: until a poll closes it, the take-off of the
+    /// mark waits.
+    fn claim_mark(&mut self, n: u64, log: &mut Vec<String>) -> Option<Wrote> {
         let (Some(key), Some(mark)) = (super::ticket(n), (self.mark_of)("tehas:running")) else {
-            return Wrote::Failed(String::new());
+            return Some(Wrote::Failed(String::new()));
         };
+        if self.still_held(n, log) {
+            return None;
+        }
         let write = Write::Mark { ticket: key, mark };
-        let twice = self.may_go_again(n, &write);
-        match self.send(n, &write) {
-            Wrote::Unknown(_, row) if self.landed(&write) => {
+        Some(match self.send(n, &write) {
+            Wrote::Unknown(..) if self.landed(&write) => {
                 log.push(format!(
-                    "#{n} is marked tehas:running: the mark the adapter did not answer was made"
+                    "#{n} is marked tehas:running: the adapter did not answer, and the mark is there"
                 ));
-                if let Some(row) = row.filter(|_| !twice) {
-                    use tehas_core::journal::{Found, Journal};
-                    let calls = &mut self.calls;
-                    Journal::settle(&mut |a: &[&str]| calls.store_words(a), row, Found::Landed);
-                }
                 Wrote::Done(String::new())
             }
             wrote => wrote,
-        }
+        })
     }
 
     /// The claim after its running mark: each word it takes the place of

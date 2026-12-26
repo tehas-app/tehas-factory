@@ -575,7 +575,7 @@ fn refresh_site(marked: bool) -> tehas_ports::fake::World {
             .seeded(common::taken_event())
             .marked(Mark::State(PState::AwaitingMerge), "alice")
     });
-    world.change(50, "work-50", |c| {
+    let world = world.change(50, "work-50", |c| {
         let c = c
             .closes(7)
             .author("tehas-bot")
@@ -600,7 +600,8 @@ fn refresh_site(marked: bool) -> tehas_ports::fake::World {
         } else {
             c
         }
-    })
+    });
+    world.user_ids(common::uid).apps(&["tehas-bot"])
 }
 
 /// The request that `tehasbot refresh` wrote for #7, asking for pull request

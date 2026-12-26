@@ -27,6 +27,7 @@ use std::process::ExitCode;
 
 use serde_json::json;
 use tehas_core::plugin::fences;
+use tehas_core::text::coded;
 use tehas_core::{exit, outln};
 use tehas_operator::cases::{self, Ran};
 
@@ -137,7 +138,7 @@ fn vet(dir: &str) -> u8 {
     let answer = match tehas_operator::vet::folder(Path::new(dir)) {
         Ok(answer) => answer,
         Err(why) => {
-            eprintln!("tehas-operator: {why}");
+            eprintln!("tehas-operator: {}", coded(&why));
             return exit::SETTINGS;
         }
     };
@@ -155,7 +156,7 @@ fn test(dir: &str, filter: Option<&str>) -> u8 {
     let ran = match cases::folder(Path::new(dir), filter) {
         Ok(ran) => ran,
         Err(why) => {
-            eprintln!("tehas-operator: {why}");
+            eprintln!("tehas-operator: {}", coded(&why));
             return exit::SETTINGS;
         }
     };

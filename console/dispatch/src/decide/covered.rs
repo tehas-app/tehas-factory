@@ -3,7 +3,8 @@
 //! (tehas-app/tehas-factory#5821).
 
 use tehas_core::events::{
-    changed_after, edit_holds_of, first_unallowed_rename, reopened_since, EditRecord, Event, Stamp,
+    changed_after, claimed, edit_holds_of, first_unallowed_rename, reopened_since, EditRecord,
+    Event, Stamp,
 };
 use tehas_core::time::from_iso;
 
@@ -29,11 +30,15 @@ pub(super) fn uncovered(edit: &EditRecord, events: &[Event], since: &str) -> Opt
         return Some("when its text was last changed could not be read".into());
     }
     if let Some(who) = edit_holds_of(edit, since, "", &nobody) {
-        return Some(format!("its text was changed by {who} after that approval"));
+        return Some(format!(
+            "its text was changed by {} after that approval",
+            claimed(&who)
+        ));
     }
     if let Some(who) = first_unallowed_rename(events, since, "", &nobody) {
         return Some(format!(
-            "its title was changed by {who} after that approval"
+            "its title was changed by {} after that approval",
+            claimed(&who)
         ));
     }
     // It was closed at the approval, or since: not one the person approved.
@@ -105,6 +110,32 @@ mod tests {
             let said = why(BEFORE, Stamp::At(at.into()), &[]);
             assert_eq!(said, "its text was changed by alice after that approval");
         }
+    }
+
+    /// The issue is told these words, so they name the login and never the id.
+    #[test]
+    fn another_account_of_a_login_is_named_with_no_id() {
+        let edit = EditRecord {
+            created_at: BEFORE.into(),
+            author: "alice".into(),
+            last_edited: Stamp::At(AFTER.into()),
+            editor: "alice#999".into(),
+            ..EditRecord::default()
+        };
+        let said = uncovered(&edit, &[], SINCE).unwrap();
+        assert_eq!(said, "its text was changed by alice after that approval");
+        let edit = EditRecord {
+            last_edited: Stamp::Never,
+            ..edit
+        };
+        let renamed = Event {
+            event: "renamed".into(),
+            label: String::new(),
+            actor: "alice#999".into(),
+            at: Some(AFTER.into()),
+        };
+        let said = uncovered(&edit, &[renamed], SINCE).unwrap();
+        assert_eq!(said, "its title was changed by alice after that approval");
     }
 
     #[test]

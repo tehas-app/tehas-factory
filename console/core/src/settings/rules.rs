@@ -538,6 +538,14 @@ pub const HOST: &[Setting] = &[
     given_or("TEHAS_UPDATE_LOCK_WAIT", Rule::Seconds(300), "10"),
 ];
 
+/// Whether `name` starts as the settings do. A check of a file shows no other
+/// name, only its line's number.
+pub fn ours(name: &str) -> bool {
+    ["TEHAS_", "PI_ENSEMBLE_", "PI_RUKAS_"]
+        .iter()
+        .any(|front| name.starts_with(front))
+}
+
 /// Whether ~/.config/tehas/env may set `name`: a setting of [`HOST`], or
 /// TEHAS_MANAGER_VERSION and TEHAS_MANAGER_NAME, which the program that
 /// manages the factory writes there.

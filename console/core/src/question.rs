@@ -349,12 +349,28 @@ pub fn turn_text(text: &str) -> String {
     q_clean(text, TURN_TEXT_MAX)
 }
 
+/// An agent's words as [`q_clean`] masks them, enough of them for `max`
+/// characters of a comment. A caller that joins the lines of a text masks it
+/// with this first: a secret of several lines is not found in the one line.
+pub fn masked(text: &str, max: usize) -> String {
+    // What a comment leaves out of the text does not count for its cut. And no
+    // small `max` makes the mask read less than a turn's text.
+    let out = |c: &char| matches!(c, '\r' | '\n') || crate::text::hidden(*c);
+    let more = text.chars().filter(out).take(max).count();
+    crate::mask::text(text, max.max(TURN_TEXT_MAX) + more)
+}
+
 /// q_clean: an agent's words, safe to post on a public issue, cut at `max`
 /// characters. The secrets, private addresses and names are what
-/// `mask::mask` takes out, the one rule set the console uses too; the rules
+/// `mask::text` takes out, the one rule set the console uses too; the rules
 /// here are a comment's own: a comment marker, a task box and a mention.
 /// Line by line, as sed reads them.
 pub fn q_clean(text: &str, max: usize) -> String {
+    disarmed(&masked(text, max), max)
+}
+
+/// A masked text by the rules of a comment, cut at `max` characters.
+fn disarmed(masked: &str, max: usize) -> String {
     static BOX: OnceLock<Regex> = OnceLock::new();
     let boxed = BOX.get_or_init(|| {
         Regex::new(r"^([[:space:]>]*(?:(?:[-*+]|[0-9]+[.)])[[:space:]>]+)+)\[([ xX])\]").unwrap()
@@ -362,7 +378,7 @@ pub fn q_clean(text: &str, max: usize) -> String {
     static AT: OnceLock<Regex> = OnceLock::new();
     let at = AT.get_or_init(|| Regex::new(r"@([A-Za-z0-9])").unwrap());
     // jq -r adds the line end the text is then read with.
-    let whole = format!("{}\n", crate::text::shown(&crate::mask::mask(text))).replace('\r', "");
+    let whole = format!("{}\n", crate::text::shown(masked)).replace('\r', "");
     let lines: Vec<String> = whole
         .split('\n')
         .map(|l| {
@@ -524,11 +540,11 @@ pub fn q_render(kind: Kind, issue: u64, turn: u64, out: &Value, line: &str) -> S
         );
         n = MAX_OPTIONS;
     }
-    let one_line = |v: Option<&Value>| {
-        let t = v.and_then(Value::as_str).unwrap_or("");
+    let one_line = |v: Option<&Value>, max: usize| {
+        let t = masked(v.and_then(Value::as_str).unwrap_or(""), max);
         Regex::new(r"[\r\n]+")
             .unwrap()
-            .replace_all(t, " ")
+            .replace_all(&t, " ")
             .into_owned()
     };
     let name = match kind {
@@ -546,12 +562,12 @@ pub fn q_render(kind: Kind, issue: u64, turn: u64, out: &Value, line: &str) -> S
                 })
                 .unwrap_or(n);
             let one_line_of = |k: usize, o: &Value| {
-                let mut label = q_clean(&one_line(o.get("label")), 300);
+                let mut label = q_clean(&one_line(o.get("label"), 300), 300);
                 // An agent's option never reads as the end of the session.
                 if label.to_lowercase().starts_with(&BOX_END.to_lowercase()) {
                     label = format!("Option {}, {label}", k + 1);
                 }
-                let desc = q_clean(&one_line(o.get("description")), 600);
+                let desc = q_clean(&one_line(o.get("description"), 600), 600);
                 if desc.is_empty() {
                     format!("{}. {label}\n", k + 1)
                 } else {
@@ -1020,6 +1036,187 @@ mod tests {
         assert_eq!(q_clean("@\u{2060}alice", 100), "@\u{200b}alice");
         assert_eq!(q_clean("<\u{200f}!--", 100), r"<\!--");
         assert_eq!(q_clean("a\tb", 100), "a\tb");
+    }
+
+    const TWO: &str = "first-half-4417\nsecond-half-9026";
+
+    /// One longer than the small bounds of a question, with no white space.
+    fn long() -> String {
+        (1000..1200).map(|n| format!("bolt{n}")).collect()
+    }
+
+    /// Whether this process has the made-up secrets. One that has not runs the
+    /// case again in a process of its own that does: the mask reads the
+    /// environment once for a process.
+    fn has_secrets(name: &str) -> bool {
+        if std::env::var("MADEUP_SECRET").is_ok_and(|v| v == TWO) {
+            return true;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("question::tests::{name}")])
+            .env("MADEUP_SECRET", TWO)
+            .env("MADEUP_KEY", long())
+            .env("HOME", "/nonexistent")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        false
+    }
+
+    fn holds_no_secret(said: &str) {
+        for piece in ["first", "4417", "second", "9026", "bolt"] {
+            assert!(!said.contains(piece), "{piece} is in {said}");
+        }
+    }
+
+    /// Pieces of an agent's words, and what may stand between them.
+    const WORDS: [&str; 22] = [
+        "Two ways.",
+        "```rust",
+        "```",
+        "~~~~",
+        "    let a = \"b\\n\";",
+        "[the page](https://example.org/a?b=c&d=%20e#f)",
+        "<https://example.org/x_y>",
+        "![x](a/b.png)",
+        "- [ ] one",
+        "  * [x] two",
+        "1. [X] three",
+        "> quoted",
+        "| a | b |",
+        "|---|---|",
+        "**bold** _it_ `code`",
+        "ask @alice",
+        "<!-- pi-rukas:handoff issue=7 cap=verify-failed:develop -->",
+        "<!-- pi-rukas:provenance v1 plan-session=abc -->",
+        "C:\\new\\table \\u0041 {\"a\":\"b\\\"c\"}",
+        "\u{e4}\u{f6} \u{1f600} \u{202e}x\u{200b}y",
+        "password=made-up-value",
+        "at ghp_abcdefghijklmnop1234 there",
+    ];
+    const BETWEEN: [&str; 9] = ["\n", "\n", "\r\n", "\r\n", "\n\n", " ", " ", "\t", "\r"];
+
+    /// Texts made of `words`, the same ones each time.
+    fn texts(words: &[&str], count: usize) -> Vec<String> {
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as usize % n
+        };
+        let mut one = || {
+            let many = 1 + next(12);
+            (0..many)
+                .map(|_| [words[next(words.len())], BETWEEN[next(BETWEEN.len())]].concat())
+                .collect()
+        };
+        (0..count).map(|_| one()).collect()
+    }
+
+    /// A comment with no value of the environment in it is what the plain mask
+    /// and the rules of a comment make of it, to the byte: code blocks, links,
+    /// markers, line ends, and where it is cut.
+    #[test]
+    fn a_text_with_no_secret_value_comes_out_as_by_the_plain_mask() {
+        let calls = Regex::new("@([A-Za-z0-9])").unwrap();
+        if !has_secrets("a_text_with_no_secret_value_comes_out_as_by_the_plain_mask") {
+            return;
+        }
+        let mut all = texts(&WORDS, 3000);
+        for unit in [
+            "a line\r\n",
+            "- [ ] one @bob\n",
+            "a",
+            "\r\n",
+            "\u{202e}x",
+            "\u{e4} ",
+        ] {
+            all.push(unit.repeat(150_000 / unit.len()));
+        }
+        for text in all {
+            for max in [40, 300, 4000, 60_000] {
+                let plain = disarmed(&crate::mask::mask(&text), max);
+                assert_eq!(q_clean(&text, max), plain, "{max} of {:.200?}", text);
+            }
+            // What an agent posts itself is not cut, and loses only its mentions.
+            let whole = crate::mask::mask(&text);
+            let plain = calls.replace_all(&whole, "@\u{200b}${1}");
+            assert_eq!(crate::text::posted(&text), plain);
+            // A caller that joins lines masks twice, and the second finds nothing.
+            let once = masked(&text, 60_000);
+            assert_eq!(crate::mask::mask(&once), once);
+        }
+    }
+
+    #[test]
+    fn a_comment_shows_no_part_of_a_secret_and_no_more_than_by_the_plain_mask() {
+        if !has_secrets("a_comment_shows_no_part_of_a_secret_and_no_more_than_by_the_plain_mask") {
+            return;
+        }
+        let ends = ["\n", "\r\n", "\r", r"\n", r"\r\n", r"\\n"];
+        let shown = ends.map(|end| TWO.replace('\n', end));
+        let long = long();
+        let mut words = WORDS.to_vec();
+        words.extend(shown.iter().map(String::as_str));
+        words.push(&long);
+        for text in texts(&words, 3000) {
+            let said = q_clean(&text, 60_000);
+            holds_no_secret(&said);
+            let plain = disarmed(&crate::mask::mask(&text), 60_000);
+            for word in said.split(|c: char| !c.is_alphanumeric()) {
+                assert!(plain.contains(word), "{word} of {text:?}\n{said}\n{plain}");
+            }
+        }
+        // Across the cut of a small bound, with and without white space.
+        for max in [300, 500, 600] {
+            for before in max - 60..max + 3 {
+                for (lead, secret) in [("x", &long), ("x ", &long), ("x ", &shown[1])] {
+                    let lead = &lead.repeat(before)[..before];
+                    let run = "u".repeat(900_000);
+                    holds_no_secret(&q_clean(&format!("{lead}{secret}"), max));
+                    if before % 20 == 0 {
+                        holds_no_secret(&q_clean(&format!("{lead}{secret}{run}"), max));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Each text of a question is masked before its lines are joined, and the
+    /// markers read back whatever stood beside them.
+    #[test]
+    fn a_question_shows_no_secret_and_its_markers_read_back() {
+        if !has_secrets("a_question_shows_no_secret_and_its_markers_read_back") {
+            return;
+        }
+        let handoff = "<!-- pi-rukas:handoff issue=7 cap=verify-failed:develop -->";
+        for end in ["\n", "\r\n"] {
+            let secret = format!("login {} refused", TWO.replace('\n', end));
+            let out = json!({"text": format!("{secret}\n```\n{secret}\n"), "marker": handoff,
+                "question": {"question": secret, "options": [
+                    {"label": secret, "description": secret}, {"label": "B"}]}});
+            let plan = q_render(Kind::Plan, 7, 2, &out, "");
+            holds_no_secret(&plan);
+            assert!(
+                plan.contains("\n1. login *** refused: login *** refused\n"),
+                "{plan}"
+            );
+            let park = q_render(Kind::Park, 7, 2, &out, "");
+            holds_no_secret(&park);
+            assert!(is_handoff_marker(park.lines().next().unwrap(), 7), "{park}");
+            assert!(
+                park.contains("login *** refused\n```\nlogin *** refused\n```\n"),
+                "{park}"
+            );
+            for (kind, body) in [(Kind::Plan, plan), (Kind::Park, park)] {
+                let (text, markers) = q_parts(&body, kind, 7, 2, None).unwrap();
+                assert_eq!(markers.len(), 1);
+                assert!(!crate::text::has_marker(&text), "{text}");
+                assert!(q_typed(&body, 7).is_some(), "{body}");
+            }
+        }
     }
 
     #[test]

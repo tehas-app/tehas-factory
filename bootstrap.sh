@@ -413,7 +413,7 @@ clock_units=(chrony chronyd)
 clock_unit_active() { # <unit> -> yes | no | ''
   local rc
   # The status is the whole answer: the quiet probe prints nothing on stdout, and
-  # what systemctl prints on stderr is its own words for the unit, not a status.
+  # what it prints on stderr is its own words for the unit, not a status.
   systemctl is-active --quiet "$1" >/dev/null 2>&1
   rc=$?
   # 126 is the status of the shell that could not run the file it was told to, and
@@ -1365,7 +1365,8 @@ plugin_plan() { # <user>
 # Runs the system manager on units of the instance plug_id, for six asks
 # only: is-enabled --quiet, enable --now, disable --now, reset-failed,
 # try-restart, and start, which it waits 10 seconds for. Each is on one or more
-# of the instance's own units and nothing else.
+# of the instance's own units and nothing else. What systemd said is in
+# plug_words.
 plugin_units_do() {
   local words=1 unit name wait=()
   case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now" | "disable --now") words=2 ;; "reset-failed "?* | "try-restart "?*) ;; "start "?*) wait=(timeout 10) ;; *) return 2 ;; esac
@@ -1378,15 +1379,18 @@ plugin_units_do() {
     done
     return 2
   done
-  "${wait[@]}" systemctl "$@" >/dev/null 2>&1
+  plug_words=$("${wait[@]}" systemctl "$@" 2>&1)
 }
 
 # The proof that a service of <id>, the adapter host (ad) or the operator (op),
-# runs fenced. The service being up proves nothing, nor does what the system
-# manager shows of the unit: a process without the fences starts, opens its
-# sockets and looks right. So the proof reads the running process: NoNewPrivs
+# runs fenced and serves. The service being up proves nothing, nor does what the
+# system manager shows of the unit: a process without the fences starts, opens
+# its sockets and looks right. So the proof reads the running process: NoNewPrivs
 # of its status, and for the operator that its network is not the one of
-# process 1. It fails when one does not hold, or when a running process is
+# process 1. Then it waits for the program's own sign that it serves
+# (plugin_serves), and for the same start to stand at a look after that: one
+# with every fence can still end at a setting it cannot use, or at a call the
+# host refuses it. It fails when one does not hold, or when a running process is
 # there and does not answer. So does a service that failed, with any status, or
 # whose end is not told, as long as no other process of it comes up; of the
 # operator that is only said where plugins are off, as nothing waits for it
@@ -1401,81 +1405,249 @@ plugin_units_do() {
 # the proof goes into plug_down, for the last line of the run. plug_seen is 1 where
 # a process was seen that holds.
 #
+# What an earlier start ended with is no answer: a reset-failed by hand leaves
+# the status standing and the unit inactive. plug_past has the start each
+# service had before this run started it, and an end of that one is not read,
+# nor the end of a unit that is inactive. plug_before has the start of each
+# service this run had started, one that ran already too, and plug_held the one
+# of each that ran as this run restarted it. A service that began anew in this
+# run, or that it restarted, has to run, whatever it ended with; and one still
+# on the start of plug_held was not restarted, and has the fences of then.
+#
 # systemd sets both in the new process some moments after it made it, and
 # a restart is over before that. So the proof looks again, each time at the
 # process that is the main one then, and only fences it read end it well. A
 # process that ended between two looks proves nothing; the next one is asked.
 # 100 looks with 0.05 s between them are 5 s at the least: systemd took about
 # 0.1 s on an idle host, so a busy one has fifty times that, and only a run
-# that is going to fail waits for all of it.
-plug_unproven="" plug_note="" plug_seen=0 plug_down="" plug_fewer="" plug_refused="" plug_on=unsure
+# that is going to fail waits for all of it. The adapter host compiles its
+# component at each start before it listens, about 5 s on one core of a fast
+# server. So where all that is missing is its sign, plug_wait looks more follow,
+# with a second between them: 60 s in all.
+plug_unproven="" plug_note="" plug_seen=0 plug_end="" plug_cut="" plug_down="" plug_fewer="" plug_refused="" plug_on=unsure plug_words="" plug_wait=55
+declare -A plug_past=() plug_before=() plug_held=() plug_said=() plug_stale=()
 plugin_nesting="A container gives them once it allows nesting (security.nesting=true in LXD and Incus) and is started again; then run this again."
+
+# What the system manager says of a service, in one answer: asked one by one,
+# a restart between two asks makes a state that never was.
+plugin_ask() { # <unit>
+  local out line
+  ask_pid="" ask_ended="" ask_result="" ask_state="" ask_start=""
+  out=$(unit_show "$1" -p MainPID -p ExecMainStatus -p Result -p ActiveState -p InvocationID) || return 1
+  while IFS= read -r line; do
+    case $line in
+      MainPID=*) ask_pid=${line#*=} ;;
+      ExecMainStatus=*) ask_ended=${line#*=} ;;
+      Result=*) ask_result=${line#*=} ;;
+      ActiveState=*) ask_state=${line#*=} ;;
+      InvocationID=*) ask_start=${line#*=} ;;
+    esac
+  done <<<"$out"
+}
+
+# Whether the service just asked of was stopped, as `stop` on its unit does: at
+# rest, with no failure, and ended by the signal of a stop (15), which neither
+# program catches. One that ended by itself has another status, and one that
+# never ran, or whose failure was reset by hand, has another too.
+plugin_stopped() { [ "$ask_state:$ask_result:$ask_ended" = inactive:success:15 ]; }
+
+# Whether this run started the service just asked of anew, or restarted it. The
+# system manager gives each start another InvocationID, and none to one that a
+# condition of the unit skips, such as a program that is not there.
+plugin_begun() { # <unit>
+  [ -n "${plug_held[$1]:-}" ] || { [ -n "${plug_before[$1]+x}" ] && [ "${plug_before[$1]}" != "$ask_start" ]; }
+}
+
+# When the process of a stat file of /proc began, in the 1/100 s the kernel
+# counts in. A program gives itself its name, which stands there raw in brackets
+# and may hold a line break or brackets, so the file is read whole and cut at the
+# last bracket: numbers alone follow it.
+plugin_began() { # <stat file>
+  local LC_ALL=C text words
+  text=$(cat -- "$1" 2>/dev/null) && [[ $text == *') '* ]] || return 1
+  read -ra words <<<"${text##*) }"
+  [[ ${words[19]:-} =~ ^[0-9]{1,18}$ ]] && echo "$((10#${words[19]}))"
+}
+
+# Whether a main process began before its unit or its drop in was last written:
+# what a restart that was refused leaves, in this run or an earlier one. The
+# system manager does not tell: after its daemon-reload it shows the new lines
+# and asks for no reload, whatever the process began with. Both ages are of now.
+# The process's is counted against a process that begins here, so neither a
+# clock set anew nor a container's own uptime moves it. A second is given for the
+# parts of one that are cut off. 1 is a process that is not older, or is gone, and
+# 2 one that is there and whose age cannot be told.
+plugin_outlived() { # <ad|op> <id> <pid>
+  local began here at now
+  if began=$(plugin_began "$plugin_proc/$3/stat") && here=$(plugin_began "$plugin_proc/self/stat") &&
+    at=$(find "$(plugin_unit_path "$1.service" "$2")" "$(plugin_unit_dropin_path "$1" "$2")" -printf '%T@\n' 2>/dev/null | sort -n | tail -n 1) &&
+    at=${at%.*} && [[ $at =~ ^[0-9]{1,12}$ ]]; then
+    printf -v now '%(%s)T' -1
+    [ $((here - began)) -gt $(((now - at + 1) * 100)) ] || return 1
+    return 0
+  fi
+  [ -d "$plugin_proc/$3" ] || return 1
+  return 2
+}
+
+# Sets the time of a service's files to now. One ahead of the clock would make
+# each process look older, so it is done before a start or a restart of the
+# service, and again where a restart was refused, so that the process that stays
+# is older than them. A service that runs on untouched keeps the time of its files.
+plugin_files_now() { # <unit>
+  local role=${1#tehas-}
+  role=${role%%-*}
+  touch -c -- "$(plugin_unit_path "$role.service" "$plug_id")" "$(plugin_unit_dropin_path "$role" "$plug_id")" || die "could not set the time of the files of $1"
+}
+
+# The program's own sign that it serves, read from the descriptors of its main
+# process and the kernel's list of sockets; a socket file proves nothing, as it
+# may be left from the process before. The adapter host has read its settings
+# and compiled its component before it listens, and the server's socket in mcp/
+# is the last the unit has it open. The operator is given its listening socket
+# by systemd, so that alone is no sign: it takes a second descriptor of it once
+# its look at its own fences has passed. An adapter host of 2.1 has no socket in
+# mcp/: `old` asks for one in sock/, which alone says less, as the later ones
+# can still fail and end the program.
+plugin_serves() { # <ad|op|old> <id> <pid>
+  local dir=mcp need=1
+  case $1 in op) dir=door need=2 ;; old) dir=sock ;; esac
+  { find "$plugin_proc/$3/fd" -type l -printf '%l\n' 2>/dev/null || true; } |
+    awk -v dir="$plugin_var/$2/$dir/" -v need="$need" '
+      NR == FNR { held[$0]++; next }
+      $4 == "00010000" && index($8, dir) == 1 && held["socket:[" $7 "]"] >= need { ok = 1 }
+      END { exit !ok }' - "$plugin_proc/net/unix" 2>/dev/null
+}
+
 plugin_prove() { # <ad|op> <id>
-  local unit pid line look why="" mend net init ended result down=0
+  local unit line look last why="" mend net init end="" shown="" since="" older
+  local ask_pid ask_ended ask_result ask_state ask_start
   unit="tehas-$1-$2.service"
-  plug_seen=0
+  plug_seen=0 plug_end=""
   mend="check that $(plugin_unit_dropin_path "$1" "$2") is there with the unit's lines and that no drop in after it says otherwise, and restart the unit"
-  for ((look = 0; look < 100; look++)); do
-    [ "$look" = 0 ] || sleep 0.05
-    down=0
-    pid=$(unit_show "$unit" -p MainPID) ||
-      { why="could not ask the system manager for the main process of $unit"; break; }
-    pid=${pid#MainPID=}
-    [[ $pid =~ ^[0-9]+$ ]] || { why="$unit: the system manager gives no MainPID: $(printf %q "$pid")"; break; }
-    if [ "$pid" = 0 ]; then
-      ended=$(unit_show "$unit" -p ExecMainStatus) || ended=""
-      ended=${ended#ExecMainStatus=}
-      case $1:$ended in
-        op:77)
-          if [[ $(unit_show "$unit" -p PrivateNetwork; unit_show "$unit" -p NoNewPrivileges) =~ (PrivateNetwork|NoNewPrivileges)=no ]]; then
-            why="$unit: its program ended at its start, as the fences the unit names do not hold on it; $mend"
-            break
-          fi ;;&
-        op:77 | *:226) return 2 ;;
+  for ((look = 0, last = 100; look < last; look++)); do
+    if [ "$look" -gt 100 ]; then sleep 1; elif [ "$look" -gt 0 ]; then sleep 0.05; fi
+    end=""
+    plugin_ask "$unit" || { why="could not ask the system manager for the main process of $unit"; break; }
+    [[ $ask_pid =~ ^[0-9]+$ ]] || { why="$unit: the system manager gives no MainPID: $(printf %q "$ask_pid")"; break; }
+    if [ "$ask_pid" = 0 ]; then
+      shown=""
+      # A unit that stands failed is not started again by itself.
+      [ "$ask_state" != failed ] || last=100
+      if [ "$ask_state" = inactive ] || [ "${plug_past[$unit]:-none}" = "$ask_start" ]; then
+        case $ask_ended in
+          77 | 226) end=down why="$unit did not start in this run: its last end, with status $ask_ended, is of an earlier start; journalctl -u $unit has the lines"; continue ;;
+        esac
+      else
+        case $1:$ask_ended in
+          op:77)
+            if [[ $(unit_show "$unit" -p PrivateNetwork; unit_show "$unit" -p NoNewPrivileges) =~ (PrivateNetwork|NoNewPrivileges)=no ]]; then
+              why="$unit: its program ended at its start, as the fences the unit names do not hold on it; $mend"
+              break
+            fi ;;&
+          op:77 | *:226) return 2 ;;
+        esac
+      fi
+      case $ask_result in
+        success) ;;
+        ?*)
+          end=down why="$unit: it failed with status $ask_ended ($ask_result) before it was seen to serve with its fences; journalctl -u $unit says why"
+          [ "$ask_ended" != 0 ] || why="$unit: it failed before its program ran ($ask_result); journalctl -u $unit says why"
+          continue ;;
+        *) end=down why="the system manager does not say how $unit ended"; continue ;;
       esac
-      result=$(unit_show "$unit" -p Result) || result=""
-      case $result in
-        Result=success) ;;
-        Result=?*) down=1 why="$unit: it failed with status $ended (${result#Result=}) before its fences were seen on it; journalctl -u $unit says why"; continue ;;
-        *) down=1 why="the system manager does not say how $unit ended"; continue ;;
-      esac
+      if [ "$ask_state" != inactive ]; then
+        end=down why="$unit has no main process, and the system manager calls it ${ask_state:-nothing}; journalctl -u $unit says why"
+        continue
+      fi
+      if [ -n "${plug_said[$unit]:-}" ]; then
+        end=down why="$unit did not start: ${plug_said[$unit]}"
+        continue
+      fi
+      if plugin_begun "$unit"; then
+        end=gone why="$unit: this run started it, and it ended with status $ask_ended before it was seen to serve; journalctl -u $unit says why it ended"
+        continue
+      fi
       if [ -z "$why" ]; then
-        if [ "$1" = ad ] || [ -x "$plug_home/tehas/libexec/tehas-operator" ]; then
+        if plugin_stopped; then
+          echo "bootstrap: $unit is stopped, as by a person, and this run leaves it so: sudo systemctl start $unit starts it"
+        elif [ "$1" = ad ] || [ -x "$plug_home/tehas/libexec/tehas-operator" ]; then
           echo "bootstrap: $unit has no main process, so its fences were not seen: run this again once it runs"
         elif [ "$plug_on" != off ]; then
           echo "bootstrap: this release has no plugin operator yet, so $unit does not run and no plugin does: the update that brings it says when to run this step"
         fi
         return 0
       fi
-      why="$unit: its main process ended before its fences were seen on it, and no other runs; journalctl -u $unit says why it ended"
+      end=gone why="$unit: its main process ended before it was seen to serve with its fences, and no other runs; journalctl -u $unit says why it ended"
       continue
     fi
-    if ! line=$(sed -n 's/^NoNewPrivs:[[:space:]]*//p' -- "$plugin_proc/$pid/status" 2>/dev/null); then
-      why="$unit: cannot read the status of its main process $pid from $plugin_proc/$pid/status"
+    if ! line=$(sed -n 's/^NoNewPrivs:[[:space:]]*//p' -- "$plugin_proc/$ask_pid/status" 2>/dev/null); then
+      why="$unit: cannot read the status of its main process $ask_pid from $plugin_proc/$ask_pid/status"
       continue
     fi
     case $line in
       1) ;;
-      0) why="$unit: its main process $pid runs with NoNewPrivs 0: the fences the unit names do not hold on it; $mend"; continue ;;
-      *) why="$unit: its main process $pid has no NoNewPrivs line in $plugin_proc/$pid/status"; continue ;;
+      0) why="$unit: its main process $ask_pid runs with NoNewPrivs 0: the fences the unit names do not hold on it; $mend"; continue ;;
+      *) why="$unit: its main process $ask_pid has no NoNewPrivs line in $plugin_proc/$ask_pid/status"; continue ;;
     esac
     if [ "$1" = op ]; then
-      net=$(readlink "$plugin_proc/$pid/ns/net") && init=$(readlink "$plugin_proc/1/ns/net") && [ -n "$net" ] && [ -n "$init" ] ||
-        { why="$unit: cannot read the network of its main process $pid beside the one of process 1 from $plugin_proc"; continue; }
+      net=$(readlink "$plugin_proc/$ask_pid/ns/net") && init=$(readlink "$plugin_proc/1/ns/net") && [ -n "$net" ] && [ -n "$init" ] ||
+        { why="$unit: cannot read the network of its main process $ask_pid beside the one of process 1 from $plugin_proc"; continue; }
       [ "$net" != "$init" ] ||
-        { why="$unit: its main process $pid is in the network of process 1: the unit's PrivateNetwork does not hold on it; $mend"; continue; }
+        { why="$unit: its main process $ask_pid is in the network of process 1: the unit's PrivateNetwork does not hold on it; $mend"; continue; }
     fi
-    # Asked again: one that ended meanwhile, whose number another program may
-    # have by then, proves nothing.
-    [ "$(unit_show "$unit" -p MainPID)" != "MainPID=$pid" ] || { plug_seen=1; return 0; }
-    why="$unit: its main process $pid ended while its fences were read"
+    older=0
+    plugin_outlived "$1" "$2" "$ask_pid" || older=$?
+    if [ "${plug_held[$unit]:-none}" = "$ask_start" ] || [ "$older" = 0 ]; then
+      shown="" why="$unit: its main process $ask_pid began before its unit or drop in changed and was not restarted, so it runs with the fences of then; journalctl -u $unit has the lines"
+      continue
+    fi
+    if [ "$older" = 2 ]; then
+      shown="" why="$unit: cannot tell from $plugin_proc/$ask_pid/stat whether its main process $ask_pid began before its unit or drop in changed; restart the unit"
+      continue
+    fi
+    # One that serves is asked for once more: only the same start of the same
+    # process, still active and still with its sign, has not ended meanwhile.
+    # A number alone may be another program's by then.
+    if [ "$ask_state" = active ] && [ -n "$ask_start" ] && plugin_serves "$1" "$2" "$ask_pid"; then
+      [ "$shown" != "$ask_start $ask_pid" ] || { plug_seen=1; return 0; }
+      shown="$ask_start $ask_pid" end=silent why="$unit: its main process $ask_pid served and did not stay; journalctl -u $unit says why"
+      last=$((look + 2 > last && look < 100 + plug_wait ? look + 2 : last))
+      continue
+    fi
+    shown="" end=silent why="$unit: its main process $ask_pid runs with ${plug_cut:-its fences}, but did not open its sockets while this run waited; journalctl -u $unit says what it does"
+    [ "$1" = ad ] || continue
+    # A bind that fails ends the program at once, so one start that has held its
+    # sockets for the whole of plug_wait is a program that opens no more. That is
+    # counted from the first look after the 100 that saw them, which on a slow
+    # host is later: up to a minute more, and no start is counted after that.
+    if [ "$look" -ge 100 ] && [ "$ask_state" = active ] && plugin_serves old "$2" "$ask_pid"; then
+      if [ "${since#* }" != "$ask_start $ask_pid" ]; then
+        since=""
+        [ "$look" -ge $((100 + plug_wait)) ] || since="$look $ask_start $ask_pid"
+      elif [ $((look - ${since%% *})) -ge $((plug_wait - 1)) ]; then
+        plug_seen=1
+        return 0
+      fi
+    else
+      since=""
+    fi
+    last=$((100 + plug_wait))
+    [ -z "$since" ] || last=$((${since%% *} + plug_wait))
   done
-  if [ "$1:$down:$plug_on" = op:1:off ]; then
-    echo "bootstrap: $why; plugins are off, so nothing waits for it"
-    return 0
-  fi
+  case $1:$end:$plug_on in
+    op:down:off | op:silent:off)
+      echo "bootstrap: $why; plugins are off, so nothing waits for it"
+      return 0 ;;
+  esac
   echo "bootstrap: $why" >&2
-  plug_down+="${plug_down:+; }$unit is not proven to run with the fences its unit names, as the line on it above says"
+  plug_end=${end:-runs}
+  case $1:$end in
+    ad:down | ad:gone) end="is down, and a factory does no work without it" ;;
+    *:silent) end="is not proven to serve" ;;
+    *) end="is not proven to run with the fences its unit names" ;;
+  esac
+  plug_down+="${plug_down:+; }$unit $end, as the line on it above says"
   return 1
 }
 
@@ -1502,7 +1674,7 @@ plugin_try_fetch() { # <id>
 # once: 226 there is a fault of its own. What was seen goes into plug_fewer or
 # plug_down, for the last line of the run.
 plugin_fences() { # <ad|af> <id>
-  local unit=tehas-$1-$2.service ask=(plugin_prove ad "$2") start=("tehas-ad-$2.service") rc=0 ended=""
+  local unit=tehas-$1-$2.service ask=(plugin_prove ad "$2") start=("tehas-ad-$2.service") rc=0 ended="" fewer cause="systemd could not set up its fences"
   [ "$1" = ad ] || { ask=(plugin_try_fetch "$2") start=(); }
   "${ask[@]}" || rc=$?
   [ "$rc" = 2 ] || return "$rc"
@@ -1510,23 +1682,48 @@ plugin_fences() { # <ad|af> <id>
     plugin_dropin_put "$1" "$2" less
     plugin_units_start "${start[@]}"
     rc=0
+    plug_cut="part of its fences"
     "${ask[@]}" || rc=$?
-    [ "$rc" != 1 ] || return 1
+    plug_cut=""
+    fewer="$unit runs with part of the fences its unit names, as this container refused the mounts of the others (status 226), and $(plugin_unit_dropin_path "$1" "$2") has the lines it took"
+    if [ "$rc" = 1 ]; then
+      # One that runs, though it is not proven, runs with the fewer lines.
+      [ "$1" != ad ] || [[ $plug_end != @(silent|runs) ]] || plug_fewer+="${plug_fewer:+; }$fewer"
+      return 1
+    fi
     if [ "$rc:$plug_seen" = 0:1 ]; then
-      plug_fewer+="${plug_fewer:+; }$unit runs with part of the fences its unit names, as this container refused the mounts of the others (status 226), and $(plugin_unit_dropin_path "$1" "$2") has the lines it took"
+      plug_fewer+="${plug_fewer:+; }$fewer"
       return 0
     fi
     # The status is not asked again: systemd says 0 while it starts the unit anew.
     ended=", and it did not stay up with fewer of them"
-    [ "$rc" != 2 ] || ended=" and of the few lines it had in 2.2 too, as a privileged container without nesting does"
-    plug_refused=1
+    [ "$rc" != 2 ] || ended=" and of the few lines it had in 2.2 too"
+    if plugin_no_mounts; then
+      plug_refused=1 cause="this host refused the mounts of its fences"
+      [ "$rc" != 2 ] || ! plugin_privileged || ended+=", as a privileged container without nesting does"
+    fi
     plugin_dropin_put "$1" "$2"
     plugin_units_start
   fi
   case $1 in ad) rc="is down, and a factory does no work without it" ;; *) rc="does not run, so it fetches nothing" ;; esac
-  plug_down+="${plug_down:+; }$unit $rc: this host refused the mounts of its fences (status 226)$ended; journalctl -u $unit has the lines"
+  plug_down+="${plug_down:+; }$unit $rc: $cause (status 226)$ended; journalctl -u $unit has the lines"
   return 1
 }
+
+# Whether this container refuses every mount, as one without nesting does: the
+# first mount systemd makes for a service, tried here in a mount namespace that
+# ends with the try, is refused. Anything else that ends a service with 226,
+# such as a path a line names that is not there, has its cause in the journal
+# alone.
+plugin_no_mounts() { ! unshare --mount --propagation slave true 2>/dev/null; }
+
+# Whether root in this container is the host's own root.
+plugin_privileged() {
+  local inside outside count
+  read -r inside outside count 2>/dev/null <"$plugin_proc/self/uid_map" || return 1
+  [ "$inside $outside $count" = "0 0 4294967295" ]
+}
+
 plugin_dropin_put() { # <role> <id> [less]
   local tmp want
   want=$(plugin_unit_dropin_path "$1" "$2")
@@ -1571,10 +1768,61 @@ plugin_last_word() {
 # Has the system manager read the units again, and starts each <unit> enabled. A
 # unit that met its start limit is let start again.
 plugin_units_start() {
+  local unit ask_pid ask_ended ask_result ask_state ask_start
   systemctl daemon-reload || die "the system manager's daemon-reload failed"
   [ "$#" -gt 0 ] || return 0
+  # The start a service had before this one, whose end is of the past.
+  for unit in "$@"; do
+    [[ $unit == *.service ]] || continue
+    plug_past[$unit]=""
+    plugin_ask "$unit" || continue
+    plug_before[$unit]=$ask_start
+    [ "$ask_pid" != 0 ] || plug_past[$unit]=$ask_start
+  done
   plugin_units_do reset-failed "$@" || true
-  plugin_units_do enable --now "$@" || die "could not enable the units of the instance $plug_id"
+  plugin_units_do enable --now "$@" || plugin_units_failed enable "$@"
+}
+
+# Restarts each <unit> that runs, and keeps the start each service has before
+# that. One that is refused leaves the process of then, which looks right.
+plugin_units_restart() {
+  local unit ask_pid ask_ended ask_result ask_state ask_start
+  [ "$#" -gt 0 ] || return 0
+  for unit in "$@"; do
+    [[ $unit == *.service ]] || continue
+    ! plugin_ask "$unit" || [ "$ask_pid" = 0 ] || plug_held[$unit]=$ask_start
+  done
+  plugin_units_do try-restart "$@" && return 0
+  for unit in "$@"; do
+    [[ $unit == tehas-@(ad|op)-*.service ]] && [ -n "${plug_held[$unit]:-}" ] || continue
+    ! plugin_ask "$unit" || [ "$ask_start" != "${plug_held[$unit]}" ] || plugin_files_now "$unit"
+  done
+  plugin_units_failed restart "$@"
+}
+
+# After a start of <unit>... that failed: says what systemd said, and keeps it
+# in plug_said for each unit it names, and in plug_stale that it was a restart,
+# after which a unit that is up is still the one of before. The proof and the
+# end of plugin_apply look at those: one of them down does not end the run
+# before the others are asked. A unit that <enable> left not enabled, or words
+# that name none, end it here.
+plugin_units_failed() { # <enable|restart> <unit>...
+  local verb=$1 unit words named=0
+  shift
+  words=$(grep -vE '^(Created|Removed) ' <<<"$plug_words" | tr -s '[:space:]' ' ' | cut -c1-600) || true
+  words=${words% }
+  [ -n "$words" ] || words="no reason was given"
+  for unit in "$@"; do
+    [ "$verb" = restart ] || plugin_units_do is-enabled --quiet "$unit" || die "could not enable $unit of the instance $plug_id: $words"
+  done
+  for unit in "$@"; do
+    [[ $words == *"$unit"* ]] || continue
+    named=1 plug_said[$unit]=$words
+    [ "$verb" != restart ] || plug_stale[$unit]=1
+  done
+  [ "$named" = 1 ] || die "could not $verb $* of the instance $plug_id: $words"
+  [ "$verb" = restart ] || verb=start
+  echo "bootstrap: a unit of the instance $plug_id did not $verb: $words" >&2
 }
 
 # Makes what plugin_plan worked out. Each step is skipped when its result is
@@ -1686,21 +1934,55 @@ plugin_apply() { # <user>
   fi
   # A unit the system manager has not read since its file changed, as after a
   # daemon-reload that failed, is read again and restarted, as a changed one is.
+  # So is a service whose process is older than its files, which a restart that
+  # was refused leaves.
   for unit in "${units[@]}" "tehas-af-$id.service"; do
-    [ "$(unit_show "$unit" -p NeedDaemonReload)" = NeedDaemonReload=yes ] || continue
+    if [ "$(unit_show "$unit" -p NeedDaemonReload)" != NeedDaemonReload=yes ]; then
+      [[ $unit == tehas-@(ad|op)-*.service ]] || continue
+      role=${unit#tehas-} role=${role%%-*} o=$(unit_show "$unit" -p MainPID)
+      [[ $o =~ ^MainPID=[1-9][0-9]*$ ]] || continue
+      plugin_outlived "$role" "$id" "${o#*=}" || continue
+    fi
     changed=1
     case " ${restart[*]} " in *" $unit "*) ;; *) restart+=("$unit") ;; esac
   done
   for unit in "${units[@]}"; do
     [ "$changed" = 0 ] || break
     plugin_units_do is-enabled --quiet "$unit" || changed=1
-    # One that stands failed is started again, so the proof below asks this
-    # host as it is now and not what an earlier start met.
-    [ "$(unit_show "$unit" -p ActiveState)" != ActiveState=failed ] || changed=1
   done
-  [ "$changed" = 0 ] || plugin_units_start "${units[@]}"
-  [ "${#restart[@]}" = 0 ] || plugin_units_do try-restart "${restart[@]}" ||
-    die "could not restart the changed units ${restart[*]} of the instance $id"
+  # One that stands failed is started again, so the proof below asks this
+  # host as it is now and not what an earlier start met. So is a service that
+  # does not run though its program is there, as after a reset-failed by hand,
+  # but not one a person stopped: that one is left as it is, with its socket,
+  # unless the socket failed, which nobody's stop does.
+  if [ "$changed" = 0 ]; then
+    local stopped=" " start=() ask_pid ask_ended ask_result ask_state ask_start
+    for unit in "${units[@]}"; do
+      case $(unit_show "$unit" -p ActiveState):$unit in
+        ActiveState=failed:*) changed=1 ;;
+        ActiveState=inactive:*.service)
+          o=tehas-operator
+          [[ $unit != tehas-ad-* ]] || o=tehas-adapter
+          if plugin_ask "$unit" && plugin_stopped; then
+            stopped+="$unit "
+            [[ $unit != tehas-op-* ]] || [ "$(unit_show "${unit%.service}.socket" -p ActiveState)" = ActiveState=failed ] || stopped+="${unit%.service}.socket "
+          elif [ -x "$plug_home/tehas/libexec/$o" ]; then
+            changed=1
+          fi ;;
+      esac
+    done
+    for unit in "${units[@]}"; do [[ $stopped == *" $unit "* ]] || start+=("$unit"); done
+    units=(${start[@]+"${start[@]}"})
+  fi
+  if [ "$changed" = 1 ]; then
+    for unit in ${units[@]+"${units[@]}"}; do
+      [[ $unit == *.service ]] || continue
+      [[ " ${restart[*]-} " == *" $unit "* ]] || [ "$(unit_show "$unit" -p MainPID)" = MainPID=0 ] || continue
+      plugin_files_now "$unit"
+    done
+    plugin_units_start ${units[@]+"${units[@]}"}
+  fi
+  plugin_units_restart ${restart[@]+"${restart[@]}"}
   # All are asked before the run fails, so one that fails hides nothing of the
   # others. The caller says the last word: `root` has the user part to do before
   # that. The adapter host is asked before anything of the user's is written,
@@ -1733,6 +2015,23 @@ plugin_apply() { # <user>
   plugin_read_on "$user"
   plugin_prove op "$id" || rc=$?
   [ "$rc" != 1 ] || unproven=1
+  # A unit that did not start and has no proof of its own: the operator's
+  # socket, the fetch-only run and its timer.
+  for unit in "${!plug_said[@]}"; do
+    case $unit in tehas-ad-* | tehas-op-*.service) continue ;; esac
+    if [ "$(unit_show "$unit" -p ActiveState)" = ActiveState=active ]; then
+      [ -n "${plug_stale[$unit]:-}" ] || continue
+      unproven=1
+      plug_down+="${plug_down:+; }$unit is up as it was before its unit changed: it did not restart, as systemd says above"
+      continue
+    fi
+    if [[ $unit == tehas-op-* ]] && [ "$plug_on" = off ]; then
+      echo "bootstrap: $unit did not start; plugins are off, so nothing waits for it"
+      continue
+    fi
+    unproven=1
+    plug_down+="${plug_down:+; }$unit did not start, as systemd says above"
+  done
   if [ "$rc" = 2 ] || [ -n "$plug_fewer" ]; then
     unit=tehas-op-$id.service
     help=$plugin_nesting

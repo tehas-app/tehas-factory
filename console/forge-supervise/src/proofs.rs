@@ -55,12 +55,10 @@ pub(crate) const WORDS: [&str; 44] = [
     "checks",
     "diff",
     "merge-ways",
-    "propose",
     "open-change",
     "edit-change",
     "comment-change",
     "set-draft",
-    "merge",
     "merge-as",
     "runs",
     "run",
@@ -68,6 +66,8 @@ pub(crate) const WORDS: [&str; 44] = [
     "open",
     "drop",
     "edit-comment",
+    "propose",
+    "merge",
     "mark-change",
     "tag",
     "realms",
@@ -301,7 +301,7 @@ mod harnesses {
     //
     // Unwind 42: the longest loop these calls run is a person's search of
     // the 41 of `PERSON_METHODS`, which needs 41 passes and the exit test.
-    // The others are shorter: a search of the 35 rows of `ROWS`, `row_of`'s
+    // The others are shorter: a search of the 33 rows of `ROWS`, `row_of`'s
     // and the ones K3, K4 and K5 make themselves, the 19 ticket write
     // words of `may`, and the byte compares of words of at most 16 bytes
     // (`code-host-writes`). Kani checks the bound (unwinding assertions),

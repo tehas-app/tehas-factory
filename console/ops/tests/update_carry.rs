@@ -8,7 +8,8 @@
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_adapter_api::sockets::Socket;
-use tehas_ops::update::carry::{decide, Why};
+use tehas_core::home::{Home, State};
+use tehas_ops::update::carry::{decide, lifters, Why};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{Act, Actor, At, Caller, Happened, Mark, Site};
 
@@ -37,7 +38,7 @@ fn decided_on(site: impl Site + 'static) -> Option<Why> {
     let mut t = site
         .tickets(&Actor::Operator, Caller::new("update"))
         .unwrap();
-    decide(&mut *t, 7, &|who| who == "alice")
+    decide(&mut *t, 7, &|who| who.login.as_str() == "alice")
 }
 
 #[test]
@@ -123,4 +124,33 @@ fn an_empty_allowed_list_holds_the_host() {
         decide(&mut *t, 7, &|_who| false),
         Some(Why::RemovedBy("mallory".into()))
     );
+}
+
+/// A listed person lifts the pause as before the update, by the id the install
+/// recorded a step earlier. Another account with that login, and one without an
+/// id on record, leaves the host paused.
+#[test]
+fn a_mark_taken_off_by_a_listed_login_lifts_the_pause_by_the_id_on_record() {
+    let home = tehas_core::testdir::TestDir::new("carry-ids");
+    let ids = Home::new(&*home).state(State::AccountIds);
+    std::fs::create_dir_all(ids.parent().unwrap()).unwrap();
+    let w = control(&[(Happened::Unmarked(pause()), Some("alice"))]).user_ids(|_| 1001);
+    let mut t = FakeSite::new(&w)
+        .tickets(&Actor::Operator, Caller::new("update"))
+        .unwrap();
+    let paused = || Some(Why::RemovedBy("alice".into()));
+    for (on_record, want) in [
+        ("code-host alice 1001\n", None),
+        ("alice 1001\n", None),
+        ("code-host alice 1002\n", paused()),
+        ("code-host bob 1001\n", paused()),
+    ] {
+        std::fs::write(&ids, on_record).unwrap();
+        assert_eq!(
+            decide(&mut *t, 7, &lifters(&home, "alice")),
+            want,
+            "{on_record}"
+        );
+    }
+    assert_eq!(decide(&mut *t, 7, &lifters(&home, "carol")), paused());
 }

@@ -123,8 +123,8 @@ call failed.
 
 - A run's file, `*.run`, is one line of JSON with what its row will hold, as it
   stood when the run ended: the later call needs none of the cycle's files. Its
-  failure cause is cut and masked as in the database, and it holds no setting
-  but the models and providers of the roles.
+  texts are cut and masked as in the database, and it holds no setting but the
+  models and providers of the roles.
 - A sample is not kept, since the next one follows soon: one that cannot be
   written in time is a missing row.
 - The folder holds at most 1000 events of at most 64 bytes, and 100 runs and
@@ -145,7 +145,7 @@ call failed.
   first. If another program is writing or the disk is slow, it makes the copy
   without those left, says so in a `WARN` line and leaves them for the next
   call. Before a way back, copy again under a new name until no such line comes.
-- A release before v2.2.3 does not read the folder, and one before v2.4 reads
+- A release before v2.2.3 does not read the folder, and one before v2.3 reads
   only its events. After a way back the rest waits until a release that reads
   it is installed again. Events and planning turns then only fill in what the
   database lacks, and a run has one row as ever; the 30 days go on meanwhile.
@@ -472,12 +472,18 @@ table for them.
 The words of a work run (its status, steps, cap, failure, roles, models and the
 commands of the gate) are masked by the console's rules before they are filtered
 and cut. `tehas-cycle` does so for its line of history and its progress summary,
-and the analytics for what they read themselves. A secret is found by its value
-or its shape, also when its line ends are escaped or written another way; an
-encoded one is not found. A name that is hidden whole is `withheld`, and a second
-role of that name `withheld-2`, so the step, the failure and the usage still
-count. Of a long text only the start is read. Rows written by an earlier release
-stay as they are.
+and the analytics for what they read themselves. A secret is found by its shape,
+or by its value: as it is, with other line ends (returns), or with the escapes
+of a JSON text, also of one inside another. A value of several lines is not
+found when its line ends became spaces, were dropped or indented, or when one
+line of it stands alone. Neither is an encoded value: [what the mask does not
+catch](/host#what-the-mask-reads) is on the host's page. The branch, the pull
+request's address and the ids of the build are filtered to plain characters and
+not masked; of these the database keeps the pull request's number, the build's
+commit, and the build's version, which it masks. A name that is hidden whole is
+`withheld`, and a second role of that name `withheld-2`, so the step, the
+failure and the usage still count. Of a long text only the start is read. Rows
+written by an earlier release stay as they are.
 
 What was agreed with the program that archives the factories' runs (tehas #377):
 

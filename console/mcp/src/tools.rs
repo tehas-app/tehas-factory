@@ -405,7 +405,7 @@ fn status_schema() -> Value {
                     ],
                     "One ready issue the poll held on its own.",
                 ),
-                "The ready issues the last poll held one by one while it had room: none of them starts until a person clears its hold. Left out when none is held.",
+                "The ready issues the last poll held one by one: none of them starts until a person clears its hold. A poll with no room for a cycle fills it too, with what does not count for its account, but not with the parks. Left out when none is held.",
             ),
         ),
     ])

@@ -16,6 +16,25 @@ const REPO: &str = "acme/widget";
 /// file spells a marker.
 const TAG: &str = concat!("te", "has", ":");
 
+/// A made-up secret of the environment, which the mask reads once.
+const SECRET: &str = "first-half-4417\nsecond-half-9026";
+
+/// No text of a planned write reads as a marker or a used approval mark, and
+/// none holds the secret: the checks read what is posted.
+fn holds_nothing(write: &Write) {
+    let texts = match write {
+        Write::Open { title, body } => vec![title, body],
+        Write::Edit { title, body, .. } => title.iter().chain(body).collect(),
+        Write::Comment { body, .. } => vec![body],
+    };
+    for text in texts {
+        assert!(!tehas_core::text::has_marker(text), "{text:?}");
+        let mark = tehas_core::approval::used_mark_of(text.trim_start());
+        assert_eq!(mark, None, "{text:?}");
+        assert!(!text.contains("4417"), "{text:?}");
+    }
+}
+
 /// A small seeded generator: the same sequence on every run.
 struct Seeded(u64);
 
@@ -63,6 +82,11 @@ fn text(seed: &mut Seeded) -> String {
         "GH_TOKEN=abc".into(),
         mark,
         "Note: ".into(),
+        "<!".into(),
+        "--".into(),
+        "Tehas used this approval comment, id ".into(),
+        SECRET.into(),
+        SECRET.replace('\n', "\r\n"),
         "plain words".into(),
         String::new(),
     ];
@@ -197,6 +221,7 @@ fn write(ask: Ask) -> Write {
 
 #[test]
 fn the_rules_plan_as_the_relay_plans_over_seeded_fields() {
+    std::env::set_var("MADEUP_SECRET", SECRET);
     let mut seed = Seeded::new(5);
     let (mut both, mut relay_alone) = (0, 0);
     for _ in 0..20_000 {
@@ -207,7 +232,10 @@ fn the_rules_plan_as_the_relay_plans_over_seeded_fields() {
                 both += 1;
                 let ours = rules::plan_blueprint(method, &call);
                 match (theirs, ours) {
-                    (Ok(ask), Ok(planned)) => assert_eq!(write(ask), planned, "{f:?}"),
+                    (Ok(ask), Ok(planned)) => {
+                        assert_eq!(write(ask), planned, "{f:?}");
+                        holds_nothing(&planned);
+                    }
                     (Err(line), Err(w)) => assert_eq!(why(&line), Some(w), "{f:?}"),
                     (theirs, ours) => panic!("{f:?}: the relay {theirs:?}, the rules {ours:?}"),
                 }

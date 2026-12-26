@@ -238,18 +238,8 @@ fn merge_as(site: &Site) -> (&'static str, Item) {
     ("merge-as", args.expect("encodes"))
 }
 
-fn merge(site: &Site) -> (&'static str, Item) {
-    let head = site.head("work").expect("a head");
-    let args = encode(&(nine(), head, p::MergeHow::Squash));
-    ("merge", args.expect("encodes"))
-}
-
 fn nine() -> p::ChangeNo {
     p::ChangeNo::new(9).expect("no zero")
-}
-
-fn is_person(by: &By) -> bool {
-    matches!(by, By::Person(_))
 }
 
 /// The merges the site took.
@@ -262,7 +252,6 @@ fn made(end: &Reply) -> bool {
     match end {
         Reply::Answer(item) => {
             decode::<p::Got<Option<p::Branch>>>(item).is_ok_and(|got| got.is_ok())
-                || decode::<p::Got<()>>(item).is_ok_and(|got| got.is_ok())
         }
         _ => false,
     }
@@ -319,40 +308,28 @@ fn found(site: &Site, row: &Row) -> Option<Found> {
 #[test]
 fn a_merges_row_stands_before_the_site_is_asked() {
     for (by, says) in [(cycle(), (SEVEN, None)), (person(), (None, Some("pat")))] {
-        for (op, of, kind) in [
-            (
-                CodeHostOp::MergeAs,
-                merge_as as fn(&Site) -> _,
-                "change-merge-as",
-            ),
-            (CodeHostOp::Merge, merge, "change-merge"),
-        ] {
-            // A cycle's merge is the one that names its base.
-            if kind == "change-merge" && !is_person(&by) {
-                continue;
-            }
-            let w = home("merge-row");
-            let world = site();
-            let during = Arc::new(Mutex::new(Vec::new()));
-            let (kept, at) = (during.clone(), w.home.clone());
-            let faulty = Faulty::new(FakeSite::new(&world)).when(Op::CodeHost(op), 1, move |_| {
-                *kept.lock().expect("one lock") = open_at(&at);
-            });
-            let stand = Stand::on(&w, Arc::new(faulty), by.clone());
-            let end = stand.asks(of(&world));
-            assert!(made(&end), "{end:?}");
-            assert_eq!(merges(&world), 1);
-            let rows = during.lock().expect("one lock").clone();
-            assert_eq!(rows.len(), 1, "{kind}: {rows:?}");
-            let row = rows[0].clone();
-            assert_eq!(
-                (row.state.as_str(), row.kind.as_str(), row.issue),
-                ("attempted", kind, Some(9))
-            );
-            assert_eq!(row.args.repo, REPO);
-            assert_eq!((row.args.cycle, row.args.person.as_deref()), says);
-            assert_eq!(open_at(&w.home), [], "closed");
-        }
+        let (op, kind) = (CodeHostOp::MergeAs, "change-merge-as");
+        let w = home("merge-row");
+        let world = site();
+        let during = Arc::new(Mutex::new(Vec::new()));
+        let (kept, at) = (during.clone(), w.home.clone());
+        let faulty = Faulty::new(FakeSite::new(&world)).when(Op::CodeHost(op), 1, move |_| {
+            *kept.lock().expect("one lock") = open_at(&at);
+        });
+        let stand = Stand::on(&w, Arc::new(faulty), by.clone());
+        let end = stand.asks(merge_as(&world));
+        assert!(made(&end), "{end:?}");
+        assert_eq!(merges(&world), 1);
+        let rows = during.lock().expect("one lock").clone();
+        assert_eq!(rows.len(), 1, "{kind}: {rows:?}");
+        let row = rows[0].clone();
+        assert_eq!(
+            (row.state.as_str(), row.kind.as_str(), row.issue),
+            ("attempted", kind, Some(9))
+        );
+        assert_eq!(row.args.repo, REPO);
+        assert_eq!((row.args.cycle, row.args.person.as_deref()), says);
+        assert_eq!(open_at(&w.home), [], "closed");
     }
 }
 
@@ -360,21 +337,13 @@ fn a_merges_row_stands_before_the_site_is_asked() {
 /// container is told so, never that it may be.
 #[test]
 fn a_merge_the_store_does_not_record_is_not_sent() {
-    for verb in [
-        "poll-begin",
-        "journal-open",
-        "journal-record",
-        "journal-attempt",
-    ] {
+    for verb in ["poll-begin", "journal-record", "journal-attempt"] {
         for by in [cycle(), person()] {
-            let (w, person) = (home("merge-unrecorded"), is_person(&by));
+            let w = home("merge-unrecorded");
             store_does(&w, verb, "fails");
             let world = site();
             let stand = Stand::on(&w, Arc::new(FakeSite::new(&world)), by);
             assert_eq!(stand.asks(merge_as(&world)), not_recorded(), "{verb}");
-            if person {
-                assert_eq!(stand.asks(merge(&world)), not_recorded(), "{verb}");
-            }
             assert_eq!(merges(&world), 0, "{verb}");
             // No attempted row is left to hold a merge.
             let attempted = |r: &Row| r.state != "intended";
@@ -388,7 +357,6 @@ fn a_merge_the_store_does_not_record_is_not_sent() {
 #[test]
 fn a_store_that_hangs_before_the_send_sends_nothing_and_ends_in_time() {
     for (verb, how) in [
-        ("journal-open", "hangs"),
         ("journal-record", "hangs"),
         ("journal-attempt", "keeps-and-hangs"),
     ] {
@@ -447,13 +415,13 @@ fn a_settle_that_fails_or_hangs_changes_no_answer_and_leaves_the_row() {
 }
 
 /// A merge whose answer was lost, made or not: maybe, and its row unknown
-/// with the end of its call. No second one goes, in either form, until a
-/// poll has settled that row; then the next asking goes through.
+/// with the end of its call. No second one goes until a poll has
+/// settled that row; then the next asking goes through.
 #[test]
 fn a_merge_after_a_lost_one_waits_until_its_row_is_settled() {
     for by in [cycle(), person()] {
         for applied in [true, false] {
-            let (w, person) = (home("merge-lost"), is_person(&by));
+            let w = home("merge-lost");
             let world = site();
             let asks = Op::CodeHost(CodeHostOp::MergeAs);
             let faulty = Faulty::new(FakeSite::new(&world))
@@ -472,9 +440,6 @@ fn a_merge_after_a_lost_one_waits_until_its_row_is_settled() {
             let had = merges(&world);
             assert_eq!(had, usize::from(applied));
             assert_eq!(stand.asks(merge_as(&world)), earlier());
-            if person {
-                assert_eq!(stand.asks(merge(&world)), earlier());
-            }
             assert_eq!(merges(&world), had, "sent again blind");
             assert_eq!(open_at(&w.home).len(), 1, "a held one leaves no row");
 
@@ -491,24 +456,32 @@ fn a_merge_after_a_lost_one_waits_until_its_row_is_settled() {
     }
 }
 
-/// A lost `merge` holds a `merge-as` as well.
+/// A `merge` on record whose end is not known, which no container asks but a
+/// row may hold, holds a `merge-as` as well.
 #[test]
 fn a_lost_merge_holds_a_merge_as() {
     let w = home("merge-lost-plain");
     let world = site();
-    let faulty = Faulty::new(FakeSite::new(&world))
-        .on(
-            Op::CodeHost(CodeHostOp::Merge),
-            Fault::TimeoutMaybe { applied: true },
-        )
-        .times(1);
-    let stand = Stand::on(&w, Arc::new(faulty), person());
-    let end = stand.asks(merge(&world));
-    assert!(!made(&end), "{end:?}");
-    assert_eq!(stand.asks(merge_as(&world)), earlier());
-    assert_eq!(merges(&world), 1);
+    let write = Write::Merge {
+        no: nine(),
+        head: world.head("work").expect("a head"),
+        how: p::MergeHow::Squash,
+    };
+    let rows = journal("test", &w.home, REPO, person()).expect("a journal");
+    let lost = || {
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe,
+        })
+    };
+    let by = Instant::now() + Duration::from_secs(20);
+    assert_eq!(rows.merge(&write, by, Box::new(lost)), Kept::Asked);
     let open = open_at(&w.home);
-    assert_eq!(found(&world, &open[0]), Some(Found::Landed));
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].kind, "change-merge");
+    let stand = Stand::on(&w, Arc::new(FakeSite::new(&world)), person());
+    assert_eq!(stand.asks(merge_as(&world)), earlier());
+    assert_eq!(merges(&world), 0);
 }
 
 /// Two merges of one change at once, on two connections of one container,

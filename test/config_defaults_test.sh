@@ -899,7 +899,7 @@ T_INSIDE=$TEHAS_INSTANCE_DIR/$HOME
 INSTANCES
 T_ENV=()
 t_instance "${T_MINIMAL[@]}"
-t_eq "$(sha256sum <"$T/loads" | cut -d' ' -f1)" "bcaca376c98fddbb7ea0e59b0ebc0e0cea8111a00103745bf7bd000a861ded0c"
+t_eq "$(sha256sum <"$T/loads" | cut -d' ' -f1)" "418375ea61319d2a9bf7803cb29d2ed144d45e54db3bf14a16368ff2c9e4246e"
 t_contains "$(cat "$T/loads")" "rc=78"
 
 t_case "no instance.env keeps the environment as it was, as bash did"
@@ -938,11 +938,11 @@ t_contains "$t_out" "tehas: TEHAS_CYCLE_MIN_FREE is not valid: expected a size s
 t_contains "$t_out" "rc=78"
 t_instance "${T_MINIMAL[@]}"
 
-t_case "what instance.env prints is not read as settings"
+t_case "what instance.env prints is not read as settings, and not shown"
 t_instance "${T_MINIMAL[@]}" "echo 'export TEHAS_REPO=evil/repo'" "TEHAS_MAX_CYCLES=1"
 t_run "$load; echo rc=\$? \$TEHAS_MAX_CYCLES \$TEHAS_REPO"
 t_contains "$t_out" "rc=0 1 acme/widget"
-t_contains "$t_out" "export TEHAS_REPO=evil/repo"
+t_lacks "$t_out" "evil/repo"
 
 t_case "an exit in instance.env is a refusal, and ends no shell"
 t_instance "${T_MINIMAL[@]}" "exit 0"

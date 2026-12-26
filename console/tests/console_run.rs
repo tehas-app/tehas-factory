@@ -293,6 +293,296 @@ fn with_an_instance_file_that_ends_its_shell(command: &str) {
     h.untouched();
 }
 
+/// A made-up word, in each form a line of a settings file can hold it, with
+/// whether the shell complains of the line.
+const WORD: &str = "Made0Up1Word2";
+const FORMS: [(&str, bool); 9] = [
+    ("Made0Up1Word2=", false),
+    ("Made0Up1Word2==", false),
+    ("Made0Up1Word2+=", false),
+    ("Made0Up1Word2", true),
+    ("=Made0Up1Word2", true),
+    ("9Made0Up1Word2=", true),
+    ("ab+Made0Up1Word2/12=", true),
+    ("Made0Up1Word2(x", true),
+    ("Made0Up1Word2 && Made0Up1Word2", true),
+];
+
+const NOT_SHOWN: &str = "the text is not shown here";
+const NO_NUMBER: &str = "about a line that is not NAME=value";
+
+/// The load of instance.env says the line's number and never the line, and a
+/// setting after the line is loaded as before.
+#[test]
+fn the_words_of_the_shell_about_instance_env_are_not_shown() {
+    let h = Host::new("words-instance");
+    let load = ". \"$T_ROOT/lib/config.sh\"; tehas_load; echo \"rc=$? cycles=$TEHAS_MAX_CYCLES\"";
+    let file = h.t.join("instance/instance.env");
+    let at = MINIMAL.len() + 1;
+    for (form, complains) in FORMS {
+        h.minimal(&[form, "TEHAS_MAX_CYCLES=1"]);
+        let r = h.sh(load);
+        lacks(&r.out, WORD);
+        let said = format!(
+            "tehas: {}: the shell complained at line {at}; {NOT_SHOWN}",
+            file.display()
+        );
+        assert_eq!(r.out.contains(&said), complains, "{form}: {}", r.out);
+        // A line that is no shell at all ends the reading of the file there.
+        if !form.contains('(') {
+            has(&r.out, "rc=0 cycles=1");
+        }
+    }
+    // The way of every command, whose output a unit's log keeps.
+    h.minimal(&[WORD, "TEHAS_MAX_CYCLES=1", WORD]);
+    let r = h.sh(&format!("{} preview", h.bot()));
+    lacks(&r.out, WORD);
+    has(&r.out, &format!("complained at lines {at}, {}; ", at + 2));
+    // Words with no line of the file, and a file that says nothing.
+    h.minimal(&["echo Made0Up1Word2 >&2", "TEHAS_MAX_CYCLES=1"]);
+    let r = h.sh(load);
+    lacks(&r.out, WORD);
+    has(
+        &r.out,
+        &format!("the shell complained {NO_NUMBER}; {NOT_SHOWN}"),
+    );
+    h.minimal(&["TEHAS_MAX_CYCLES=1"]);
+    assert_eq!(h.sh(load).out.trim(), "rc=0 cycles=1");
+}
+
+/// host/env.sh, which a login shell and every unit read, says the same of the
+/// two files it reads itself, at a terminal too, and sets what they set.
+#[test]
+fn the_words_of_the_shell_about_a_file_of_env_sh_are_not_shown() {
+    let h = Host::new("words-env");
+    let config = h.t.join("home/.config/tehas");
+    fs::create_dir_all(&config).unwrap();
+    let env_sh = root().join("host/env.sh");
+    let read = format!(
+        ". '{}'; echo \"rc=$? set=$TEHAS_MODEL_KEY_A,$MORE left=$(compgen -A function _tehas_c)$_tehas_words\"",
+        env_sh.display()
+    );
+    let plain = "TEHAS_MODEL_KEY_A=one\n";
+    for name in ["env", "adapter-sock.env"] {
+        let file = config.join(name);
+        for (form, complains) in FORMS {
+            for shell in ["", "--norc -i "] {
+                for other in ["env", "adapter-sock.env"] {
+                    fs::write(config.join(other), plain).unwrap();
+                }
+                fs::write(&file, format!("{plain}{form}\nMORE=two\n")).unwrap();
+                let r = h.sh(&format!(
+                    "'{}' {shell}-c '{}'",
+                    h.bash,
+                    read.replace('\'', "'\\''")
+                ));
+                lacks(&r.out, WORD);
+                // A shell at a terminal numbers only a line it cannot parse.
+                let at = if shell.is_empty() || form.contains('(') {
+                    "at line 2"
+                } else {
+                    NO_NUMBER
+                };
+                let said = format!(
+                    "tehas: {}: the shell complained {at}; {NOT_SHOWN}",
+                    file.display()
+                );
+                assert_eq!(r.out.contains(&said), complains, "{shell}{form}: {}", r.out);
+                let more = if form.contains('(') { "" } else { "two" };
+                let set = format!("rc=0 set=one,{more} left=");
+                assert!(r.out.lines().any(|l| l == set), "{shell}{form}: {}", r.out);
+            }
+        }
+        fs::write(&file, plain).unwrap();
+    }
+    let r = h.sh(&read);
+    assert_eq!(
+        r.out.trim(),
+        "rc=0 set=one, left=",
+        "good files say nothing"
+    );
+}
+
+/// What instance.env prints itself is on neither output, and what it sets loads.
+#[test]
+fn what_instance_env_prints_itself_is_not_shown() {
+    let h = Host::new("prints-instance");
+    h.set_env(&[("TEHAS_MODEL_KEY_A", WORD)]);
+    h.minimal(&["export", "echo Made0Up1Word2", "TEHAS_MAX_CYCLES=1"]);
+    let r =
+        h.sh(". \"$T_ROOT/lib/config.sh\"; tehas_load; echo \"rc=$? cycles=$TEHAS_MAX_CYCLES\"");
+    assert_eq!(r.out.trim(), "rc=0 cycles=1");
+}
+
+/// The loader's own lines are not traced, whether the file ends well or not.
+#[test]
+fn the_loaders_own_lines_are_not_traced() {
+    let h = Host::new("trace");
+    h.set_env(&[("TEHAS_MODEL_KEY_A", WORD)]);
+    let load = ". \"$T_ROOT/lib/config.sh\"; tehas_load; echo \"rc=$? cycles=$TEHAS_MAX_CYCLES\"";
+    for (last, rc) in [
+        ("TEHAS_MAX_CYCLES=1", "rc=0 cycles=1"),
+        ("false", "rc=78 cycles=1"),
+    ] {
+        for option in ["set -x", "set -v"] {
+            h.minimal(&["TEHAS_MAX_CYCLES=1", option, last]);
+            let r = h.sh(load);
+            let own = |l: &str| l == rc || l.starts_with("tehas: ");
+            assert!(r.out.lines().all(own), "{option} {last}: {}", r.out);
+            has(&r.out, rc);
+        }
+    }
+}
+
+/// host/env.sh sourced by a shell of its own with `options`, its files `env`
+/// and `adapter-sock.env` as given, `before` and `after` around it.
+fn env_sh(h: &Host, files: [&str; 2], options: &str, before: &str, after: &str) -> Run {
+    let config = h.t.join("home/.config/tehas");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("env"), files[0]).unwrap();
+    fs::write(config.join("adapter-sock.env"), files[1]).unwrap();
+    let script = h.t.join("script.sh");
+    let env_sh = root().join("host/env.sh");
+    let text = format!("{before}\n. '{}'\n{after}\n", env_sh.display());
+    fs::write(&script, text).unwrap();
+    h.sh(&format!("'{}' {options} '{}'", h.bash, script.display()))
+}
+
+/// The same of the two files host/env.sh reads itself, and what each sets
+/// reaches the programs the shell starts.
+#[test]
+fn env_sh_shows_nothing_its_files_print_and_exports_what_they_set() {
+    let h = Host::new("prints-env");
+    let child = "bash -c 'echo \"more=$MORE ${TEHAS_MODEL_KEY_A:+set}\"'";
+    for prints in ["", "export\necho Made0Up1Word2\n"] {
+        let text = format!("MORE=two\nTEHAS_MODEL_KEY_A=Made0Up1Word2\n{prints}");
+        for files in [[text.as_str(), ""], ["", text.as_str()]] {
+            let r = env_sh(&h, files, "", "", child);
+            assert_eq!(r.out.trim(), "more=two set", "{files:?}");
+        }
+    }
+}
+
+/// Where the file for the shell's words cannot be taken away, it stays empty.
+#[test]
+fn env_sh_keeps_no_words_in_a_file_that_stays() {
+    let h = Host::new("env-stays");
+    let kept = h.t.join("words");
+    fs::create_dir_all(&kept).unwrap();
+    h.stub("rm", "exit 1");
+    h.set_env(&[("XDG_RUNTIME_DIR", &kept.to_string_lossy())]);
+    let text = format!("{WORD}\nMORE=two\n");
+    let after = "echo \"more=$MORE\"; printf '%s\\n' /proc/self/fd/*";
+    let r = env_sh(&h, [&text, ""], "", "", after);
+    has(&r.out, "more=two");
+    lacks(&r.out, WORD);
+    lacks(&r.out, "/proc/self/fd/10");
+    let mut files = fs::read_dir(&kept).unwrap().map(|e| e.unwrap().path());
+    assert!(files.all(|f| fs::read_to_string(f).unwrap().is_empty()));
+    assert_ne!(fs::read_dir(&kept).unwrap().count(), 0, "a file that stays");
+}
+
+/// A file that ends the shell is named, with the shell's own exit status, and
+/// an exit trap of the caller or of the file is left as it is.
+#[test]
+fn env_sh_names_a_file_that_ends_the_shell() {
+    let h = Host::new("env-ends");
+    let ended = "ended the shell; the text is not shown here";
+    for line in [
+        "exit 3",
+        ": ${Made0Up1Word2:?}",
+        "set -e\nfalse || (exit 5)",
+        "set -u\n: $Made0Up1Word2",
+    ] {
+        let text = format!("{line}\n");
+        for (files, name) in [
+            ([text.as_str(), ""], "env"),
+            (["", text.as_str()], "adapter-sock.env"),
+        ] {
+            let r = env_sh(&h, files, "", "", "echo on");
+            let file = h.t.join("home/.config/tehas").join(name);
+            // What a script that only sources the file ends with: `-c` gives
+            // another number for some of them.
+            let plain = h.t.join("plain.sh");
+            fs::write(&plain, format!(". '{}'\n", file.display())).unwrap();
+            let status = h.sh(&format!("'{}' '{}'", h.bash, plain.display())).rc;
+            assert_ne!(status, 0, "{line}");
+            rc(&r, status);
+            assert_eq!(r.out.trim(), format!("tehas: {} {ended}", file.display()));
+            // The caller's own trap runs, and ours does not.
+            let r = env_sh(&h, files, "", "trap 'echo theirs' EXIT", "echo on");
+            rc(&r, status);
+            assert_eq!(r.out.trim(), "theirs", "{line}");
+        }
+    }
+    let r = env_sh(&h, ["exit 3\n", ""], "--norc -i", "", "echo on");
+    rc(&r, 3);
+    has(&r.out, ended);
+    let trap = "trap 'echo theirs' EXIT";
+    for options in ["", "--norc -i"] {
+        for (file, before) in [("A=1\n", trap), (&*format!("{trap}\n"), "")] {
+            let r = env_sh(&h, [file, "B=2\n"], options, before, "echo on; exit 4");
+            rc(&r, 4);
+            lacks(&r.out, ended);
+            let said: Vec<&str> = r.out.lines().filter(|l| !l.starts_with("bash: ")).collect();
+            assert!(
+                said.ends_with(&["on", "theirs"]),
+                "{options} {file}: {}",
+                r.out
+            );
+        }
+    }
+}
+
+/// host/env.sh leaves the person's shell its options, its functions, its open
+/// files and its variables, but for what the files set and `sock_env`.
+#[test]
+fn env_sh_leaves_nothing_of_its_own_in_the_shell() {
+    let h = Host::new("env-leftovers");
+    let config = h.t.join("home/.config/tehas");
+    fs::create_dir_all(&config).unwrap();
+    // `false ||` keeps the status good under `set -e` and says a word.
+    let text = "TEHAS_MODEL_KEY_A=one\nfalse || echo word >&2\nMORE=two\n";
+    for name in ["env", "adapter-sock.env"] {
+        fs::write(config.join(name), text).unwrap();
+    }
+    let snippet = format!(
+        r#"seen() {{ compgen -A function; set -o; shopt -p || true; printf '%s\n' /proc/self/fd/*; trap -p; }}
+vars=$(compgen -v) a=$(seen) b='' new=''
+. '{}'
+rc=$?
+b=$(seen)
+[ "$a" = "$b" ] || {{ echo CHANGED; diff <(echo "$a") <(echo "$b") || true; }}
+for v in $(compgen -v); do case " $(echo $vars) " in *" $v "*) ;; *) new="$new $v" ;; esac; done
+echo "rc=$rc new=$new""#,
+        root().join("host/env.sh").display()
+    );
+    let script = h.t.join("leftovers.sh");
+    fs::write(&script, snippet).unwrap();
+    for options in ["", "-eu", "-C", "--norc -i"] {
+        let r = h.sh(&format!("'{}' {options} '{}'", h.bash, script.display()));
+        lacks(&r.out, "CHANGED");
+        for name in ["env", "adapter-sock.env"] {
+            has(
+                &r.out,
+                &format!("tehas/{name}: the shell complained {NO_NUMBER}; "),
+            );
+        }
+        let line = r.out.lines().find(|l| l.starts_with("rc=")).unwrap_or("");
+        let (rc, new) = line.split_once(" new=").unwrap_or(("", ""));
+        assert_eq!(rc, "rc=0", "{options}: {}", r.out);
+        let mut new: Vec<&str> = new.split_whitespace().collect();
+        new.retain(|n| !["PIPESTATUS", "vars", "a", "b", "new", "rc", "v"].contains(n));
+        new.sort_unstable();
+        assert_eq!(
+            new,
+            ["MORE", "TEHAS_MODEL_KEY_A", "sock_env"],
+            "{options}: {}",
+            r.out
+        );
+    }
+}
+
 /// What each command cannot run without, and the name it stops on.
 fn with_no_tehas_repo(command: &str) {
     let h = Host::new("no-repo");

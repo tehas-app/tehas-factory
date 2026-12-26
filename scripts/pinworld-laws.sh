@@ -130,6 +130,8 @@ for law in "$agent" "$memory" \
   host::answer_laws::the_published_documents_give_a_foreign_node_as_its_stub_alone \
   host::plugin_laws_tests::the_published_component_lists_a_target_with_a_closer_of_another_repository \
   host::plugin_laws_tests::the_published_component_reads_a_limit_with_its_time \
+  host::plugin_laws_tests::the_published_component_tells_an_app_from_a_person_of_its_name \
+  host::plugin_laws_tests::the_published_component_names_nobody_for_an_editor_that_is_gone \
   host::loaded_tests::the_published_component_starts_the_adapter_host \
   host::loaded_tests::the_published_entry_plans_the_five_credential_calls \
   host::loaded_tests::the_published_table_names_no_credential_call \

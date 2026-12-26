@@ -155,6 +155,9 @@ pub fn word(s: &str, keep: fn(char) -> bool, most: usize) -> String {
     tehas_core::mask::word(s, keep, most).unwrap_or_default()
 }
 
+/// The most characters of the handoff that a comment gets.
+const BODY_MOST: usize = 30_000;
+
 /// The most characters of the reason a cycle ended with that its end keeps,
 /// as many as the condensed stream keeps of a text (#718).
 pub const REASON_MOST: usize = 2000;
@@ -322,7 +325,7 @@ fn outcome_of(r: &Node<RunResult>, issue: u64) -> Option<Outcome> {
         failed_step: said(&e.failed_step),
         last_step,
         park_reason: said(&e.park_reason),
-        handoff_body: cut(&tehas_core::mask::mask(handoff.body.str()), 30000),
+        handoff_body: tehas_core::mask::text(handoff.body.str(), BODY_MOST),
         handoff_channel: plain(&handoff.channel),
         pr_state: plain(&e.pr_state),
         branch: plain(&e.branch),
@@ -624,7 +627,8 @@ impl Progress {
 
 /// The fields tehas-cycle reads of the progress summary, in its order:
 /// reviewHeld, reason, from.failure, failure.kind, failure.role and
-/// failure.cause. Each is empty past the point where jq would stop, and
+/// failure.cause, the words masked as they came ([`word`]) before any filter
+/// or cut. Each is empty past the point where jq would stop, and
 /// reviewHeld is empty too when it is not a boolean.
 pub fn progress_fields(text: Option<&str>) -> [String; 6] {
     let mut f: [String; 6] = Default::default();
@@ -636,7 +640,7 @@ pub fn progress_fields(text: Option<&str>) -> [String; 6] {
         _ => return f,
     };
     let keep = |v: &Loose<String>, set: fn(char) -> bool, most: usize| match v.get() {
-        Some(s) => cut(&kept(s, set), most),
+        Some(s) => word(s, set, most),
         None => String::new(),
     };
     // reviewHeld is `true`, `false`, or empty when the progress does not say:
@@ -644,9 +648,8 @@ pub fn progress_fields(text: Option<&str>) -> [String; 6] {
     if let Some(b) = v.review_held.get() {
         f[0] = b.to_string();
     }
-    let reason = Loose(v.reason.get().map(|s| s.replace('\n', " ")));
     f[1] = cut_reason(&keep(
-        &reason,
+        &v.reason,
         |c| c.is_ascii_alphanumeric() || " _.,:;/()=+-".contains(c),
         usize::MAX,
     ));
@@ -783,7 +786,11 @@ pub fn usage(outcome: Option<&Outcome>, progress: Option<&str>) -> (String, bool
             .role
             .str()
             .map_or_else(|| row.role.json(), str::to_string);
-        let role = kept(&role, |c| c.is_ascii_alphanumeric() || "_.-".contains(c));
+        let role = word(
+            &role,
+            |c| c.is_ascii_alphanumeric() || "_.-".contains(c),
+            usize::MAX,
+        );
         let cells: Vec<String> = row.five().iter().map(|k| num(&count(k))).collect();
         lines.push(format!("| {role} | {} |", cells.join(" | ")));
     }

@@ -225,7 +225,8 @@ fragments in it, and the release moves them into `CHANGELOG.md`.
 ## Releases
 
 A patch stands on its minor's branch `vX.Y`, and not on `main`, once `main`
-holds a tag of a later minor, an alpha too.
+holds a tag of a later minor, an alpha too; the branch of 2.2 is named
+`v22_riphub`.
 
 Before you approve a patch from `vX.Y`: the branch and the `v*` tags are
 protected, and you read `git log <last final>..<commit>`; every commit in it

@@ -81,7 +81,7 @@
     ]
    }
   },
-    {
+  {
   "case": "a park whose question is no longer on record does not hold a new tehas:ready",
   "snapshot": {
    "ready": [
@@ -385,7 +385,7 @@
     ]
    }
   },
-    {
+  {
   "case": "a park a start has spent holds nothing",
   "snapshot": {
    "ready": [
@@ -508,7 +508,7 @@
     ]
    }
   },
-    {
+  {
   "case": "a changed body starts",
   "snapshot": {
    "ready": [
@@ -568,7 +568,7 @@
    ]
   }
  },
-    {
+  {
   "case": "a park of a provider outage holds no fresh label",
   "snapshot": {
    "ready": [
@@ -759,7 +759,7 @@
     "nothing": true
    }
   },
-      {
+  {
   "case": "a retry answered by an allowed account starts a cycle",
   "world": "parked",
   "park_q": [
@@ -885,7 +885,7 @@
     }
    }
   },
-      {
+  {
   "case": "the tick of the issue alone starts a cycle whose record names no comment",
   "world": "parked",
   "park_q": [
@@ -916,7 +916,7 @@
    ]
   }
  },
-      {
+  {
   "case": "a retry tick takes tehas:ready and the escalation label off",
   "world": "parked",
   "park_q": [
@@ -2538,90 +2538,79 @@
     ]
    }
   },
-      {
-  "case": "a park of a provider outage is retried as today, on its own body",
-  "world": "parked",
-  "park_q": [
-   " ",
-   " ",
-   " ",
-   ""
-  ],
-  "body": {
-   "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
-  },
-  "snapshot": {
-   "endpoint": {
-    "end": "main"
-   },
-   "owed": [
-    {
-     "issue": 7,
-     "started_at": 1767232800,
-     "started_by": "alice"
-    }
+  {
+   "case": "a park of a provider outage is retried as today, on its own body",
+   "world": "parked",
+   "park_q": [
+    " ",
+    " ",
+    " ",
+    ""
    ],
-   "issues": {
-    "7": {
-     "view": {
-      "state": "OPEN",
-      "labels": [
-       {
-        "name": "needs-human-attention"
-       },
-       {
-        "name": "tehas:question"
-       }
-      ]
+   "body": {
+    "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
+   },
+   "snapshot": {
+    "endpoint": {
+     "end": "main"
+    },
+    "owed": [
+     {
+      "issue": 7,
+      "started_at": 1767232800,
+      "started_by": "alice"
+     }
+    ],
+    "issues": {
+     "7": {
+      "view": {
+       "state": "OPEN",
+       "labels": [
+        {
+         "name": "needs-human-attention"
+        },
+        {
+         "name": "tehas:question"
+        }
+       ]
+      }
      }
     }
-   }
-  },
-  "parked": {
-   "7": {
-    "reason": "provider-outage",
-    "body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
-   }
-  },
-  "approved": {
-   "7": {
-    "by": "alice",
-    "at": "2026-01-01T01:00:00Z",
-    "body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
-   }
-  },
-  "expect": {
-   "exit": 0,
-   "picked": [
-    7
-   ],
-   "actions": [
-    {
-     "issue": 7,
-     "say": "Tehas starts this issue again on its own: its last cycle was parked by a provider outage, and the model endpoint answers again. It does this once. If the new cycle is parked the same way, it waits for a person."
-    },
-    {
-     "start": 7,
-     "by": "alice",
-     "how": "start of the cycle a provider outage parked",
-     "at": "2026-01-01T02:00:00Z",
-     "given": "outage-retry",
-     "remove": [
-      "tehas:question",
-      "needs-human-attention"
-     ]
+   },
+   "parked": {
+    "7": {
+     "reason": "provider-outage",
+     "body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
     }
-   ],
-   "log_lacks": [
-    "its last cycle parked on"
-   ],
-   "no_actions": [
-    {
-     "park_told": true
-    }
-   ]
-  }
- },
+   },
+   "approved": {"7": {"by": "alice", "at": "2026-01-01T01:00:00Z", "body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"}}, "expect": {
+    "exit": 0,
+    "picked": [
+     7
+    ],
+    "actions": [
+     {
+      "start": 7,
+      "by": "alice",
+      "how": "start of the cycle a provider outage parked",
+      "at": "2026-01-01T02:00:00Z",
+      "given": "outage-retry",
+      "remove": [
+       "tehas:question",
+       "needs-human-attention"
+      ]
+     }
+    ],
+    "log_lacks": [
+     "its last cycle parked on"
+    ],
+    "no_actions": [
+     {
+      "park_told": true
+     }
+    ]
+   }
+  },
   {
    "case": "an outage retry whose park has no time its cycle began is said and spent, and starts nothing",
    "world": "parked",
@@ -3103,6 +3092,155 @@
      "its text was changed by 'mallory' after its last cycle began; apply tehas:ready to approve it",
      "skip #7: its retry after a provider outage is not started; it waits for a person"
     ],
+    "exit": 0,
+    "actions": [
+     {
+      "park_retry": 7,
+      "how": "outage"
+     },
+     {
+      "issue": 7,
+      "say": "Tehas did not start this issue again after the provider outage: its title or text was changed after it was first approved. To start it, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` to this issue itself."
+     }
+    ]
+   }
+  },
+  {
+   "case": "a retry whose text a listed person changed since the approval waits for a person",
+   "world": "parked",
+   "park_q": [
+    " ",
+    " ",
+    " ",
+    ""
+   ],
+   "snapshot": {
+    "endpoint": {
+     "end": "main"
+    },
+    "owed": [
+     {
+      "issue": 7,
+      "started_at": 1767232800,
+      "started_by": "alice"
+     }
+    ],
+    "issues": {
+     "7": {
+      "view": {
+       "state": "OPEN",
+       "labels": [
+        {
+         "name": "needs-human-attention"
+        },
+        {
+         "name": "tehas:question"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": "2026-01-01T03:00:00Z",
+       "editor": {
+        "login": "alice"
+       },
+       "userContentEdits": {
+        "totalCount": 1,
+        "nodes": [
+         {
+          "editedAt": "2026-01-01T03:00:00Z",
+          "editor": {
+           "login": "alice"
+          }
+         }
+        ]
+       },
+       "body": "Other words."
+      }
+     }
+    }
+   },
+   "parked": {
+    "7": {
+     "reason": "provider-outage",
+     "body": "Words."
+    }
+   },
+   "approved": {"7": {"by": "alice", "at": "2026-01-01T01:00:00Z", "body": "Words."}}, "expect": {
+    "picked": [],
+    "log": [
+     "skip #7: its retry after a provider outage is not started: its text is not the text alice first approved; it waits for a person"
+    ],
+    "actions": [
+     {
+      "park_retry": 7,
+      "how": "outage"
+     },
+     {
+      "issue": 7,
+      "say": "Tehas did not start this issue again after the provider outage: its title or text was changed after it was first approved. To start it, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` to this issue itself."
+     }
+    ],
+    "exit": 0
+   }
+  },
+  {
+   "case": "a retry whose raw text could not be read stays owed",
+   "world": "parked",
+   "park_q": [
+    " ",
+    " ",
+    " ",
+    ""
+   ],
+   "snapshot": {
+    "endpoint": {
+     "end": "main"
+    },
+    "owed": [
+     {
+      "issue": 7,
+      "started_at": 1767232800,
+      "started_by": "alice"
+     }
+    ],
+    "issues": {
+     "7": {
+      "view": {
+       "state": "OPEN",
+       "labels": [
+        {
+         "name": "needs-human-attention"
+        },
+        {
+         "name": "tehas:question"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "body": "Words.",
+       "rawBody": null
+      }
+     }
+    }
+   },
+   "parked": {
+    "7": {
+     "reason": "provider-outage",
+     "body": "Words."
+    }
+   },
+   "approved": {"7": {"by": "alice", "at": "2026-01-01T01:00:00Z", "body": "Words."}}, "expect": {
+    "picked": [],
+    "waits": [
+     7
+    ],
+    "no_actions": [
+     {
+      "park_retry": 7
+     }
+    ],
     "exit": 0
    }
   },
@@ -3265,7 +3403,7 @@
       "park_retry": 7
      },
      {
-      "say": "Tehas starts this issue again on its own: its last cycle was parked by a provider outage, and the model endpoint answers again. It does this once. If the new cycle is parked the same way, it waits for a person."
+      "given": "outage-retry"
      }
     ],
     "exit": 0
@@ -3375,7 +3513,7 @@
     ]
    }
   },
-    {
+  {
   "case": "a park of a cycle started by hand names no body and starts as today",
   "snapshot": {
    "ready": [
@@ -3558,7 +3696,7 @@
     ]
    }
   },
-    {
+  {
   "case": "a Retry ticked in the park comment lifts the hold of a relabelled start, with the question label off and an empty step and kind (#1829)",
   "snapshot": {
    "ready": [

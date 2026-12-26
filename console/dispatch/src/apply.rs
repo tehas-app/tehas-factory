@@ -656,12 +656,6 @@ impl Writer {
         matches!(looked, Some(Looked::Done(_)))
     }
 
-    /// Whether the same write of an earlier poll may still land.
-    fn may_go_again(&self, n: u64, write: &Write) -> bool {
-        let looked = write_key(n, write).and_then(|k| self.looked.get(&k));
-        matches!(looked, Some(Looked::Again))
-    }
-
     /// A write of the ports, journaled: one this poll's settle found done is not sent again, one it could not
     /// read is not sent at all (`looked`, by the write as its row keeps it).
     /// `Done` holds the id a comment was given, else nothing.
@@ -756,7 +750,7 @@ impl Writer {
             }
             // Not made, and decided again by a later poll.
             Journaled::Held(hold) => Wrote::Held(hold),
-            Journaled::Unasked | Journaled::Unrecorded => Wrote::Unrecorded,
+            Journaled::Unrecorded => Wrote::Unrecorded,
         };
         // The queue changes here: the poll's end owes a status and a sample.
         // Its calls of gh are counted by the handles' runner.

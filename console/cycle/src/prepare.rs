@@ -969,12 +969,12 @@ fn install(
 pub const PUSH_FAULT: &str = tehas_core::sandbox::PUSH_FAULT;
 
 /// Why the sandbox cannot push, as `git` said it: the first line of its log,
-/// with what the mask of the host hides replaced. An empty log says nothing.
+/// which is masked whole before the line is taken. An empty log says nothing.
 fn fault_line(text: &[u8]) -> String {
-    let text = String::from_utf8_lossy(text);
-    text.lines()
+    tehas_core::text::masked(&String::from_utf8_lossy(text))
+        .lines()
         .find(|l| !l.trim().is_empty())
-        .map(tehas_core::mask::mask)
+        .map(str::to_string)
         .unwrap_or_default()
 }
 
@@ -2583,6 +2583,18 @@ pub(crate) mod tests {
             fault_line(b"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"),
             "ghp_***"
         );
+    }
+
+    /// A made-up secret of two lines is hidden before the first line is taken.
+    #[test]
+    fn a_secret_of_two_lines_leaves_no_half_in_the_fault_line() {
+        let name = "prepare::tests::a_secret_of_two_lines_leaves_no_half_in_the_fault_line";
+        let secret = "first-half-4417\nsecond-half-9026";
+        if !crate::testenv::has_secret(name, secret) {
+            return;
+        }
+        let said = fault_line(format!("\nfatal: {secret} refused\nmore\n").as_bytes());
+        assert_eq!(said, "fatal: *** refused");
     }
 
     /// The two environment names the bot answer reads, held against the

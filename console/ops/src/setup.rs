@@ -112,6 +112,52 @@ fn step_tree(tehas_home: PathBuf, from: &str) -> PathBuf {
     crate::update::release::running_tree(&host)
 }
 
+/// The install.sh a run starts, which puts what setup writes in use: the one
+/// beside the command, as in `~/tehas/current` and in a checkout, else the
+/// one of the tree the host runs, for the installed command has none beside
+/// it. `from` is TEHAS_UPDATE_FROM. Err says where none was found.
+fn install_script(libexec: &Path, tehas_home: &Path, from: &str) -> Result<PathBuf, Fail> {
+    let beside = libexec.parent().unwrap_or(libexec).join("install.sh");
+    if runnable(&beside) {
+        return Ok(beside);
+    }
+    let of_the_host = step_tree(tehas_home.to_path_buf(), from).join("install.sh");
+    if runnable(&of_the_host) {
+        return Ok(of_the_host);
+    }
+    Err(Bad(format!(
+        "no install.sh to run: none beside this command and none at {}. Setup changes nothing without it, since it puts the settings in use; run setup from the release or the checkout this host was installed from: <that folder>/bin/tehas setup",
+        of_the_host.display()
+    )))
+}
+
+/// Whether the instance folder this run takes is the one the factory's units
+/// read. They have no TEHAS_INSTANCE_DIR: `~/.config/tehas/instance-dir` names
+/// theirs, so a shell that still has the variable from before that file
+/// changed would write where no unit looks. A home with neither that file nor
+/// settings of its own has no folder yet to differ from. Paths are compared as
+/// they resolve.
+fn the_units_folder(vars: &Vars) -> Result<(), Fail> {
+    let mut units = vars.clone();
+    units.unset(b"TEHAS_INSTANCE_DIR");
+    let settings_in = |vars: &Vars| settings::instance_dir(vars).file(kept::INSTANCE_ENV);
+    let (ours, theirs) = (settings_in(vars), settings_in(&units));
+    let pointer = Folder::of_home(Path::new(&vars.text("HOME"))).file(kept::INSTANCE_DIR);
+    let folder = |file: &Path| file.parent().unwrap_or(file).to_path_buf();
+    let (ours_dir, theirs_dir) = (folder(&ours), folder(&theirs));
+    let resolved =
+        |dir: &Path| fs::canonicalize(dir).unwrap_or_else(|_| dir.components().collect());
+    if resolved(&ours_dir) == resolved(&theirs_dir) || !(pointer.is_file() || theirs.is_file()) {
+        return Ok(());
+    }
+    Err(Bad(format!(
+        "TEHAS_INSTANCE_DIR of this shell is {}, and the factory's units read {}: nothing was changed. Run setup again in a new login shell, or after unset TEHAS_INSTANCE_DIR. If the first folder is the right one, write its path in {}",
+        ours_dir.display(),
+        theirs_dir.display(),
+        pointer.display()
+    )))
+}
+
 /// For a person reading standard output, which may be gone.
 fn tell(what: &str) {
     let _ = writeln!(io::stdout(), "tehas setup: {what}");
@@ -134,12 +180,12 @@ pub fn main(given: &[String]) -> u8 {
     };
     let mut vars = settings::this_environment();
     let dir = settings::instance_dir(&vars);
-    let done = files(&dir, rest, &Path::new(libexec).join("tehas-adapter"), bash).and_then(
-        |mut written| {
+    let done = the_units_folder(&vars)
+        .and_then(|()| files(&dir, rest, &Path::new(libexec).join("tehas-adapter"), bash))
+        .and_then(|mut written| {
             steps(Path::new(libexec), &shell, &mut vars, &mut written)
                 .map(|()| (written.plugins, written.owes.tehas_home))
-        },
-    );
+        });
     match done {
         Ok((plugins, tehas_home)) => {
             // The root step of the adapter host, the last word of the
@@ -328,6 +374,8 @@ fn used_in(file: &Path, key: &str) -> Result<String, Fail> {
 struct Loader<'a> {
     bash: &'a str,
     given: Vars,
+    /// Where the command stands, beside whose tree its install.sh is.
+    libexec: &'a Path,
 }
 
 /// The app instance.env names, as the load takes it.
@@ -1696,6 +1744,7 @@ fn files(dir: &Folder, args: &[String], adapter: &Path, bash: &str) -> Result<Wr
         &Loader {
             bash,
             given: settings::this_environment(),
+            libexec: adapter.parent().unwrap_or(Path::new("")),
         },
         &|adapter, repo, keys, holder| {
             open_credential_child(
@@ -2117,6 +2166,12 @@ fn files_in(
         None
     };
     conflicts.refuse()?;
+    // Settings no install puts in use would be written for nothing.
+    install_script(
+        loader.libexec,
+        &tehas_home,
+        &value_in(&inst, "TEHAS_UPDATE_FROM"),
+    )?;
 
     // The endpoint, before an app is made for a factory that has no model.
     let ids = model_ids(&g.endpoint, &key);
@@ -2396,31 +2451,8 @@ fn files_in(
             )));
         }
     }
-    let kept_key = value_in(&env_file, &key_name);
-    if !key.is_empty() {
-        set(&env_file, &key_name, &key, false)?;
-    }
-    say_of_the_secrets(
-        &[
-            Rewritten {
-                what: "the app's client secret",
-                drop_the_old: "you delete it on the app's settings page",
-                before: &kept_client_secret,
-                after: &client_secret_in(&config),
-            },
-            Rewritten {
-                what: &key_name,
-                drop_the_old: "it is revoked where the model is served",
-                before: &kept_key,
-                after: &key,
-            },
-        ],
-        mcp_on(&env_file, &inst),
-    );
-    if env_file.exists() {
-        let _ = fs::set_permissions(&env_file, fs::Permissions::from_mode(0o600));
-    }
-
+    // The model list first and the key after it: whoever reads the new key
+    // finds the list that says where it goes.
     let api_key = if key.is_empty() {
         "unused".to_string()
     } else {
@@ -2444,6 +2476,31 @@ fn files_in(
             g.endpoint,
             g.model
         ));
+    }
+
+    let kept_key = value_in(&env_file, &key_name);
+    if !key.is_empty() {
+        set(&env_file, &key_name, &key, false)?;
+    }
+    say_of_the_secrets(
+        &[
+            Rewritten {
+                what: "the app's client secret",
+                drop_the_old: "you delete it on the app's settings page",
+                before: &kept_client_secret,
+                after: &client_secret_in(&config),
+            },
+            Rewritten {
+                what: &key_name,
+                drop_the_old: "it is revoked where the model is served",
+                before: &kept_key,
+                after: &key,
+            },
+        ],
+        mcp_on(&env_file, &inst),
+    );
+    if env_file.exists() {
+        let _ = fs::set_permissions(&env_file, fs::Permissions::from_mode(0o600));
     }
 
     // Whether the root step is owed, decided here from what stands now
@@ -3770,8 +3827,7 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &mut Written) -> 
         return Err(Stop(78));
     }
     let home = vars.text("TEHAS_HOME");
-    let install = libexec.join("../install.sh");
-    let has_install = runnable(&install);
+    let install = install_script(libexec, Path::new(&home), &vars.text("TEHAS_UPDATE_FROM"))?;
     // Whether this is the first install's work, read here, before either
     // run of install.sh below can copy env.sh or take the owed file
     // away, and kept in the environment for both runs: the second must
@@ -3789,8 +3845,8 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &mut Written) -> 
     // once before the clone, and again below, which reads the clone. A
     // home of 2.1 is past its first install and goes on to the update's
     // own refusals (install.sh's running_refusal).
-    if first && has_install {
-        step("install.sh", &mut program(vars, &install))?;
+    if first {
+        run_the_install(vars, &install)?;
     }
     // The assignee's ask is the factory's to make through the adapter's
     // child host, the same child the labels ride: the run starts no gh,
@@ -3807,7 +3863,7 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &mut Written) -> 
     }
     say_the_mint_is_owed(upstream);
     clone_the_product(vars)?;
-    the_install(vars, has_install.then_some(install.as_path()), done)?;
+    the_install(vars, &install, done)?;
     make_the_labels(upstream, vars, &home, &libexec.join("tehas-adapter"))?;
     done_with(&home, "labels");
     if done.build {
@@ -3895,19 +3951,30 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &mut Written) -> 
     )
 }
 
-/// The run of install.sh the steps make after the clone, where there is
-/// one, and then the decision of the root step again: install.sh has
-/// filled TEHAS_HOME's libexec, which the decision reads, and the
+/// The run of install.sh the steps make after the clone, and then the
+/// decision of the root step again: install.sh has filled TEHAS_HOME's
+/// libexec, which the decision reads, and the
 /// dispatcher's gate and the check after it read the folder filled, as
 /// install.sh's own `plugin_units` does. Split from the steps so the law
 /// drives this same call the run makes.
-fn the_install(vars: &Vars, install: Option<&Path>, done: &mut Written) -> Result<(), Fail> {
-    match install {
-        Some(install) => step("install.sh", &mut program(vars, install))?,
-        None => tell("no install.sh beside this command; run the platform's install.sh yourself"),
-    }
+fn the_install(vars: &Vars, install: &Path, done: &mut Written) -> Result<(), Fail> {
+    run_the_install(vars, install)?;
     done.decide();
     Ok(())
+}
+
+/// install.sh, which puts in use what this run wrote. Where it fails the
+/// settings stay written, so the line says that they are not in force and what
+/// puts them in force.
+fn run_the_install(vars: &Vars, install: &Path) -> Result<(), Fail> {
+    let rc = status_of(program(vars, install).status());
+    if rc != 0 {
+        say(&format!(
+            "the settings are written and are not in force yet. Once what install.sh says is fixed, this puts them in force: {}",
+            tehas_core::install::quoted(&install.display().to_string())
+        ));
+    }
+    step_rc("install.sh", rc, false)
 }
 
 /// The git identity of the bot account, from the login and id GitHub
@@ -3956,6 +4023,25 @@ fn check_the_app_token(vars: &Vars, done: &Written, tehasbot: &Path) -> Result<(
     Ok(())
 }
 
+/// What a run says on a factory that an industry runs, by the two lines it
+/// writes in `~/.config/tehas/env`: what setup changed is not there to stay.
+/// None on any other factory.
+fn managed_words(vars: &Vars) -> Option<String> {
+    let env_file = Folder::of_home(Path::new(&vars.text("HOME"))).file(kept::ENV);
+    let line = |name: &str| value_in(&env_file, name);
+    let (name, version) = (line("TEHAS_MANAGER_NAME"), line("TEHAS_MANAGER_VERSION"));
+    if name.is_empty() && version.is_empty() {
+        return None;
+    }
+    let who = match name.as_str() {
+        n if n != "industry" && crate::health::name_shape(n) => format!("the industry {n}"),
+        _ => "an industry".to_string(),
+    };
+    Some(format!(
+        "{who} runs this factory and writes its own model gateway back at its next upgrade: to keep another endpoint, key or model, change it in the industry's settings too"
+    ))
+}
+
 /// The end of the run: the record of the repository's id, then the words
 /// that send the person to the dashboard. Split from the steps so the law
 /// drives this same function the run ends with, and dropping the record
@@ -3977,6 +4063,9 @@ fn the_finish(
         );
     } else {
         record_project_id(vars, Path::new(home), &done.repo_id)?;
+    }
+    if let Some(line) = managed_words(vars) {
+        tell(&line);
     }
     let addr = vars.text("TEHAS_HOST_ADDR");
     let addr = if addr.is_empty() { "127.0.0.1" } else { &addr };
@@ -4593,6 +4682,7 @@ mod tests {
         Loader {
             bash: "bash",
             given,
+            libexec: Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../libexec")),
         }
     }
 
@@ -5743,7 +5833,11 @@ mod tests {
         let rc = match files(
             &Folder::instance(&dir),
             &args,
-            Path::new("/nonexistent/libexec/tehas-adapter"),
+            // No adapter program there, and this checkout's install.sh beside it.
+            Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../libexec/no-adapter"
+            )),
             "bash",
         ) {
             Ok(_) => 0,
@@ -6799,6 +6893,140 @@ mod tests {
     }
 
     #[test]
+    fn the_install_a_run_starts_is_the_command_s_own_else_the_host_s() {
+        let d = scratch("which-install");
+        let home = d.join("tehas");
+        let put = |at: &str| {
+            let to = d.join(at);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            tehas_core::testing::write_exe(&to, "#!/bin/sh\n").unwrap();
+        };
+        let installed = home.join("libexec");
+        fs::create_dir_all(&installed).unwrap();
+        let found = |libexec: &Path, from: &str| install_script(libexec, &home, from);
+        match found(&installed, "") {
+            Err(Bad(m)) => assert!(m.contains("no install.sh to run"), "{m}"),
+            other => panic!("nothing to run is 78: {other:?}"),
+        }
+        fs::create_dir_all(home.join("platform/.git")).unwrap();
+        put("tehas/platform/install.sh");
+        assert_eq!(
+            found(&installed, "").unwrap(),
+            home.join("platform/install.sh")
+        );
+        put("tehas/versions/v9/install.sh");
+        std::os::unix::fs::symlink("versions/v9", home.join("current")).unwrap();
+        let current = home.join("current/install.sh");
+        assert_eq!(found(&installed, "").unwrap(), current);
+        assert_eq!(found(&installed, "release").unwrap(), current);
+        let inst = d.join("instance.env");
+        fs::write(&inst, "TEHAS_UPDATE_FROM=git\n").unwrap();
+        assert_eq!(
+            found(&installed, &value_in(&inst, "TEHAS_UPDATE_FROM")).unwrap(),
+            home.join("platform/install.sh"),
+            "a host that updates from git does not go back to a release"
+        );
+        put("tree/install.sh");
+        let own = d.join("tree/libexec");
+        fs::create_dir_all(&own).unwrap();
+        assert_eq!(found(&own, "").unwrap(), d.join("tree/install.sh"));
+    }
+
+    /// The arguments of a run that names an upstream, and so asks no App, at
+    /// an endpoint of the law's own.
+    fn upstream_run(d: &Path) -> Vec<String> {
+        let (pins, endpoint) = (format!("{PIN_A} {PIN_B}"), models_endpoint());
+        let key = d.join("model-key");
+        fs::write(&key, "made-up-key\n").unwrap();
+        let mut args = vec!["--repo", "a/b", "--labelers", "alice", "--model", "m1"];
+        let key = key.display().to_string();
+        args.extend(["--endpoint", &endpoint, "--model-key-file", &key]);
+        args.extend(upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
+        args.into_iter().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_run_with_no_install_to_start_changes_nothing_and_ends_with_78() {
+        let d = scratch("no-install");
+        let mut loader = loader();
+        let bare = d.join("tehas/libexec");
+        fs::create_dir_all(&bare).unwrap();
+        loader.libexec = &bare;
+        let args = upstream_run(d.path());
+        match files_law_on(d.path(), &args, d.path(), &loader) {
+            Err(Bad(m)) => assert!(m.contains("no install.sh to run"), "{m}"),
+            _ => panic!("the run goes on with no install to start"),
+        }
+        // A host that updates from git has no use for the install.sh of a
+        // release that is still there.
+        let left = d.join("tehas/versions/v9/install.sh");
+        fs::create_dir_all(left.parent().unwrap()).unwrap();
+        tehas_core::testing::write_exe(&left, "#!/bin/sh\n").unwrap();
+        std::os::unix::fs::symlink("versions/v9", d.join("tehas/current")).unwrap();
+        let line = "TEHAS_UPDATE_FROM=git\n";
+        fs::write(d.join("instance.env"), line).unwrap();
+        assert!(matches!(
+            files_law_on(d.path(), &args, d.path(), &loader),
+            Err(Bad(m)) if m.contains("no install.sh to run")
+        ));
+        assert_eq!(fs::read_to_string(d.join("instance.env")).unwrap(), line);
+        fs::remove_file(d.join("instance.env")).unwrap();
+        for file in ["instance.env", "models.json", ".config/tehas/env"] {
+            assert!(!d.join(file).exists(), "{file} was written");
+        }
+    }
+
+    /// The key cannot be written here, so what stands afterwards is what was
+    /// written before it.
+    #[test]
+    fn the_model_list_is_written_before_the_key_it_names() {
+        let d = scratch("list-first");
+        fs::create_dir_all(d.join(".config/tehas/env")).unwrap();
+        let args = upstream_run(d.path());
+        assert!(matches!(
+            files_law(d.path(), &args, d.path()),
+            Err(Die(m)) if m.contains("could not write")
+        ));
+        let list = read_json(&d.join("models.json")).expect("the list was written first");
+        assert_eq!(list["providers"]["main"]["apiKey"], "$TEHAS_MODEL_KEY_MAIN");
+    }
+
+    #[test]
+    fn a_factory_an_industry_runs_is_told_that_its_gateway_comes_back() {
+        let d = scratch("managed");
+        fs::create_dir_all(d.join(".config/tehas")).unwrap();
+        let mut vars = Vars::new([]);
+        vars.set("HOME", d.path().display().to_string());
+        vars.set("TEHAS_REPO", "acme/widget");
+        let done = Written {
+            build: false,
+            bot: Default::default(),
+            repo_id: String::new(),
+            plugins: false,
+            plugins_owed: false,
+            unit_owed: false,
+            owes: Owes::default(),
+        };
+        let said = |env: &str| {
+            fs::write(d.join(".config/tehas/env"), env).unwrap();
+            said_reset();
+            let (mut mint, mut answer) = (|| Err(1), |_: &str| Ok(None));
+            let home = d.path().display().to_string();
+            assert!(the_finish(&vars, &done, &home, false, &mut mint, &mut answer).is_ok());
+            said_lines().join("\n")
+        };
+        for env in [
+            "TEHAS_MANAGER_VERSION=v2.3.0\n",
+            "TEHAS_MANAGER_NAME=industry\nTEHAS_MANAGER_VERSION=v2.3.0\n",
+        ] {
+            let all = said(env);
+            assert!(all.contains("an industry runs this factory"), "{all}");
+            assert!(all.contains("gateway back at its next upgrade"), "{all}");
+        }
+        assert!(!said("TEHAS_MODEL_KEY_MAIN=made-up\n").contains("industry"));
+    }
+
+    #[test]
     fn the_install_step_decides_the_root_step_again_on_the_filled_libexec() {
         // A run of the files with nothing in TEHAS_HOME's libexec yet,
         // then the install step, whose install.sh fills it.
@@ -6856,7 +7084,7 @@ mod tests {
             .unwrap();
             let mut vars = Vars::new([]);
             vars.set("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
-            assert!(the_install(&vars, Some(&install), &mut done).is_ok());
+            assert!(the_install(&vars, &install, &mut done).is_ok());
             assert!(libexec.join("tehas-adapter").is_file(), "install.sh ran");
             (before, done.plugins_owed, done.unit_owed)
         };

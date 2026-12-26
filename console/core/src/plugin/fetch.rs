@@ -73,9 +73,9 @@ pub fn git(repo: &str, args: &[&str]) -> Vec<String> {
     out
 }
 
-/// The fetch of one commit and nothing else, into a ref that keeps it: the
-/// arguments of `timeout`.
-pub fn fetch(repo: &str, url: &str, commit: &str) -> Vec<String> {
+/// The fetch of one commit and nothing else in `limit` seconds, into a ref
+/// that keeps it: the arguments of `timeout`.
+pub fn fetch(repo: &str, url: &str, commit: &str, limit: u32) -> Vec<String> {
     let refspec = format!("+{commit}:{}", keep_ref(commit));
     let args = [
         "fetch",
@@ -86,7 +86,15 @@ pub fn fetch(repo: &str, url: &str, commit: &str) -> Vec<String> {
         url,
         &refspec,
     ];
-    timed(FETCH_LIMIT, git(repo, &args))
+    timed(limit, git(repo, &args))
+}
+
+/// The clean-up of a repository in `limit` seconds: the arguments of
+/// `timeout`, which ends git and what git started by one signal, so that git
+/// takes its unfinished files away itself.
+pub fn gc(repo: &str, limit: u32) -> Vec<String> {
+    let args = [&CACHE[..], &["gc", "--prune=now", "--quiet"]].concat();
+    timed(limit, git(repo, &args))
 }
 
 /// The question which commit the tag of a version names: the arguments of
@@ -122,7 +130,8 @@ mod tests {
 
     #[test]
     fn the_fetch_takes_one_commit_over_https_with_no_hook_or_submodule() {
-        let got = fetch("/h/plugins/floorplan/repo.git", "https://h.example/p", C).join(" ");
+        let repo = "/h/plugins/floorplan/repo.git";
+        let got = fetch(repo, "https://h.example/p", C, FETCH_LIMIT).join(" ");
         assert_eq!(
             got,
             format!(

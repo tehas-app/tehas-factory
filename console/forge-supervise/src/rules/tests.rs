@@ -643,6 +643,32 @@ fn an_open_that_may_have_been_made_and_was_joins_the_scope() {
     assert_eq!(opens(&w), 1);
 }
 
+/// An issue of the factory's own, opened meanwhile with the same title and
+/// another body, is another cycle's: the open that was lost is not taken for
+/// it, at once or when its title is asked again. With the body asked it is.
+#[test]
+fn a_lost_open_is_not_taken_for_one_of_its_title_with_another_body() {
+    for (body, is_it) in [("Another text.", false), ("Its text.", true)] {
+        let w = world()
+            .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
+            .blueprint(70, |b| b.title("A new issue").body(body));
+        let mut state = State::new(3);
+        let mut writes = faulty_handle(
+            &w,
+            FakeOp::Blueprints(BlueprintsOp::Open),
+            Fault::TimeoutMaybe { applied: false },
+        );
+        let got = made(&mut *writes, &open_ask(), &mut state);
+        if is_it {
+            assert_eq!(opened_no(&got), Some(70));
+            continue;
+        }
+        unknown_end(&got, &state);
+        assert_eq!(made(&mut *writes, &open_ask(), &mut state), held());
+        assert!(state.created.is_empty());
+    }
+}
+
 #[test]
 fn an_older_issue_of_ours_with_the_same_text_does_not_join_the_scope() {
     // The fake's clock is long before the host's: what it makes is older
@@ -1018,7 +1044,7 @@ fn a_cycles_change_text_is_posted_masked_and_keeps_a_spec_block() {
         draft: false,
         closes: vec![],
     };
-    let sent = posted_change("open-change", &encode(&(new,)).expect("encodes")).expect("posted");
+    let sent = told("open-change", &encode(&(new,)).expect("encodes"), posted).expect("posted");
     let (got,): (p::NewChange,) = tehas_adapter_api::typed::decode(&sent).expect("reads");
     assert_eq!(got.title, "ghp_*** for @\u{200b}bob");
     let p::Body::Text(body) = got.body else {
@@ -1033,7 +1059,7 @@ fn a_cycles_change_text_is_posted_masked_and_keeps_a_spec_block() {
         MarkerEdit::default(),
     ))
     .expect("encodes");
-    let sent = posted_change("edit-change", &edited).expect("posted");
+    let sent = told("edit-change", &edited, posted).expect("posted");
     let (_, title, body, _): (p::ChangeNo, Option<String>, Option<String>, MarkerEdit) =
         tehas_adapter_api::typed::decode(&sent).expect("reads");
     assert_eq!(title.as_deref(), Some("to @\u{200b}carol"));
@@ -1044,14 +1070,48 @@ fn a_cycles_change_text_is_posted_masked_and_keeps_a_spec_block() {
         Vec::<p::Marker>::new(),
     ))
     .expect("encodes");
-    let sent = posted_change("comment-change", &said).expect("posted");
+    let sent = told("comment-change", &said, posted).expect("posted");
     let (_, body, _): (p::ChangeNo, String, Vec<p::Marker>) =
         tehas_adapter_api::typed::decode(&sent).expect("reads");
     assert_eq!(body, "thanks @\u{200b}dave");
     // A write with no text goes as it came.
     let draft = encode(&(p::ChangeNo::new(4).expect("a number"), true)).expect("encodes");
-    assert_eq!(posted_change("set-draft", &draft), Ok(draft));
-    assert_eq!(posted_change("open-change", &Item::Null), Err(Why::Unread));
+    assert_eq!(told("set-draft", &draft, posted), Ok(draft));
+    assert_eq!(told("open-change", &Item::Null, posted), Err(Why::Unread));
+}
+
+/// The words of a label are masked. A name the mask changes is refused: what
+/// it leaves is no label's name. So is a write that nobody looked at.
+#[test]
+fn a_labels_words_are_masked_and_a_name_with_a_secret_is_refused() {
+    let secret = format!("ghp_{}", "A".repeat(36));
+    let name = |n: &str| p::MarkName::new(n).expect("a name");
+    let ensure = |n: &str| {
+        let spec = p::MarkSpec {
+            name: name(n),
+            colour: None,
+            about: Some(format!("for @alice {secret}")),
+        };
+        told("ensure-mark", &encode(&(spec,)).expect("encodes"), posted)
+    };
+    let sent = ensure("needs a look").expect("told");
+    let (got,): (p::MarkSpec,) = tehas_adapter_api::typed::decode(&sent).expect("reads");
+    assert_eq!(got.name.as_str(), "needs a look");
+    assert_eq!(got.about.as_deref(), Some("for @alice ghp_***"));
+    assert_eq!(ensure(&secret), Err(Why::Unread));
+    let mark = |n: &str| {
+        let key = p::TicketKey::Number(3.try_into().expect("no zero"));
+        encode(&(key, p::Mark::Project(name(n)))).expect("encodes")
+    };
+    for method in ["mark", "unmark"] {
+        let plain = mark("needs a look");
+        assert_eq!(told(method, &plain, masked), Ok(plain));
+        assert_eq!(told(method, &mark(&secret), masked), Err(Why::Unread));
+    }
+    assert_eq!(
+        told("a-new-write", &mark("needs a look"), masked),
+        Err(Why::Unread)
+    );
 }
 
 /// The rules hold a cycle's session and no other; and the three write ports.

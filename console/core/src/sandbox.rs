@@ -1140,12 +1140,6 @@ fn retry_fields(s: &serde_json::Value) -> Option<String> {
             other => other.to_string(),
         })
     };
-    // Pi 1.5 reads it at the top level; settings made for 1.4 nest it under
-    // retry.provider, so a host mid-upgrade has either.
-    let idle: &[&str] = match at(s, &["httpIdleTimeoutMs"]) {
-        Some(Value::Null) => &["retry", "provider", "httpIdleTimeoutMs"],
-        _ => &["httpIdleTimeoutMs"],
-    };
     let fields = [
         ("timeoutMs", v(&["retry", "provider", "timeoutMs"])),
         ("maxRetries", v(&["retry", "provider", "maxRetries"])),
@@ -1153,7 +1147,9 @@ fn retry_fields(s: &serde_json::Value) -> Option<String> {
             "maxRetryDelayMs",
             v(&["retry", "provider", "maxRetryDelayMs"]),
         ),
-        ("httpIdleTimeoutMs", v(idle)),
+        // Pi reads it at the top level alone: one nested under retry.provider,
+        // as settings made for Pi 1.4 have it, is not in force.
+        ("httpIdleTimeoutMs", v(&["httpIdleTimeoutMs"])),
         ("agentMaxRetries", v(&["retry", "maxRetries"])),
         ("agentBaseDelayMs", v(&["retry", "baseDelayMs"])),
         ("agentMaxDelayMs", v(&["retry", "maxAgentDelayMs"])),
@@ -1891,7 +1887,7 @@ mod tests {
     }
 
     #[test]
-    fn the_idle_timeout_is_read_at_the_top_level_and_under_retry_provider() {
+    fn the_idle_timeout_is_the_top_level_s_and_a_nested_one_is_not_in_force() {
         use serde_json::json;
         let idle = |s: serde_json::Value| {
             let line = retry_fields(&s).unwrap();
@@ -1903,7 +1899,7 @@ mod tests {
         assert_eq!(idle(json!({"httpIdleTimeoutMs": 120000})), "120000");
         assert_eq!(
             idle(json!({"retry": {"provider": {"httpIdleTimeoutMs": 90000}}})),
-            "90000"
+            "unset"
         );
         assert_eq!(
             idle(json!({"httpIdleTimeoutMs": 5, "retry": {"provider": {"httpIdleTimeoutMs": 7}}})),

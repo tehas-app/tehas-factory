@@ -1035,31 +1035,36 @@ pub mod code_host {
         Ok(())
     }
 
-    /// `recent_tags` and `recent_releases` hold the newest `first`, with
-    /// `more` exact, each as `tags` and `releases` give it; tags newest
-    /// made first where each has a time. The fixture holds more tags and
-    /// releases than `first`, made at times apart, within `bound`; `newest`
-    /// names the release made last.
-    pub fn recent_tags_and_releases_are_newest_first(
+    /// `recent_tags` holds the newest `first`, with `more` exact, each as
+    /// `tags` gives it, by the date of the commit each names. The fixture
+    /// holds more tags than `first`, within `bound`, on commits of dates
+    /// apart; `tagged` names the first of them in that order, `first` of them.
+    pub fn recent_tags_are_newest_first(
+        h: &mut dyn crate::CodeHost,
+        first: std::num::NonZeroU32,
+        bound: crate::Bound,
+        tagged: &[crate::TagName],
+    ) -> Law {
+        const LAW: &str = "code_host::recent_tags_are_newest_first";
+        let tags = got(LAW, "tags", h.tags(bound))?.into_items();
+        let recent = got(LAW, "recent_tags", h.recent_tags(first))?;
+        a_page_of(LAW, &recent, &tags, first)?;
+        let named: Vec<_> = recent.items.iter().map(|t| &t.name).collect();
+        hold(named == tagged.iter().collect::<Vec<_>>(), LAW, || {
+            format!("the tags {named:?} are not by the dates of their commits, {tagged:?}")
+        })
+    }
+
+    /// `recent_releases` holds the newest `first`, with `more` exact, each as
+    /// `releases` gives it. The fixture holds more releases than `first`,
+    /// within `bound`; `newest` is the one made last.
+    pub fn recent_releases_are_newest_first(
         h: &mut dyn crate::CodeHost,
         first: std::num::NonZeroU32,
         bound: crate::Bound,
         newest: &crate::TagName,
     ) -> Law {
-        const LAW: &str = "code_host::recent_tags_and_releases_are_newest_first";
-        let tags = got(LAW, "tags", h.tags(bound))?.into_items();
-        let recent = got(LAW, "recent_tags", h.recent_tags(first))?;
-        a_page_of(LAW, &recent, &tags, first)?;
-        let times: Vec<_> = recent.items.iter().filter_map(|t| t.at).collect();
-        hold(times.windows(2).all(|w| w[0] >= w[1]), LAW, || {
-            format!("tags not newest first: {times:?}")
-        })?;
-        if let Some(last) = recent.items.last().and_then(|t| t.at) {
-            let newer = tags
-                .iter()
-                .find(|t| !recent.items.contains(t) && t.at.is_some_and(|a| a > last));
-            hold(newer.is_none(), LAW, || format!("{newer:?} is left out"))?;
-        }
+        const LAW: &str = "code_host::recent_releases_are_newest_first";
         let releases = got(LAW, "releases", h.releases(bound))?.into_items();
         let recent = got(LAW, "recent_releases", h.recent_releases(first))?;
         a_page_of(LAW, &recent, &releases, first)?;
@@ -3177,8 +3182,8 @@ pub mod delta {
 
     use super::{got, hold, Law};
     use crate::{
-        Blueprints, Bound, ChangeNo, CodeHost, CodeHostWrites, Cursor, Got, TicketKey, Tickets,
-        ALL_MAX,
+        BlueprintNo, Blueprints, Bound, ChangeNo, CodeHost, CodeHostWrites, Cursor, Got, TicketKey,
+        Tickets, ALL_MAX,
     };
 
     /// A ticket in the delta carries its parts, whole: the `parts` of
@@ -3240,38 +3245,56 @@ pub mod delta {
     /// and whether more wait.
     type Page<A, B> = (Vec<A>, Vec<B>, Cursor, bool);
 
+    /// The pages a walk may take for each change of its fixture, and once more
+    /// for its end. A component may ask three times for a change it holds back,
+    /// each time in a page of none, and the page that gives it is a fourth.
+    const PAGES_A_CHANGE: usize = 4;
+
     /// Read from `from` a page of `page` at a time: every page but the last
-    /// holds at most `page` changes with `more`, never none, the last holds
-    /// the rest without,
-    /// and the pages in order are the whole delta, each list in its order.
-    /// Read on from the last `next`, nothing has changed. Past the bound is
-    /// never `Unread(Cut)`. The fixture holds more changes than a page and
-    /// no more than `ALL_MAX`, and nothing writes while the law reads.
+    /// holds at most `page` changes with `more`, the last holds the rest
+    /// without, and the pages in order are the whole delta, each list in its
+    /// order. A page with `more` may hold none, several in a row too, with a
+    /// `next` that moved or not: the next change is held back, or all that was
+    /// read is passed over. The law reads on, as a caller's next pass does,
+    /// and nothing writes meanwhile, so the walk ends within
+    /// [`PAGES_A_CHANGE`]. `held` names the place among `late` of a change
+    /// that the site holds back and goes on past: the whole delta is without
+    /// it and says `more`, and the pages give each of the `late` once, at any
+    /// place. Read on from the last `next`, nothing has changed. Past the
+    /// bound is never `Unread(Cut)`. The fixture holds more changes than a
+    /// page and no more than `ALL_MAX`.
     fn pages_resume<A: PartialEq + Debug, B: PartialEq + Debug>(
         law: &str,
         mut read: impl FnMut(Option<&Cursor>, Bound) -> Got<Page<A, B>>,
         from: Option<&Cursor>,
         page: Bound,
+        (late, held): (usize, impl Fn(&A) -> Option<usize>),
     ) -> Law {
         let (whole_a, whole_b, _, more) = got(law, "the whole delta", read(from, ALL_MAX))?;
-        hold(!more, law, || "the whole delta says more".into())?;
-        let total = whole_a.len() + whole_b.len();
+        hold(more == (late > 0), law, || {
+            format!("the whole delta says more {more}, {late} are held back")
+        })?;
+        let total = whole_a.len() + whole_b.len() + late;
         let size = page.get() as usize;
         hold(total > size, law, || {
             format!("the fixture holds {total} changes, no more than a page")
         })?;
-        let (mut a, mut b) = (Vec::new(), Vec::new());
+        let (mut a, mut b, mut came) = (Vec::new(), Vec::new(), Vec::new());
         let mut at = from.cloned();
         let mut done = false;
-        for _ in 0..=total {
+        let most = PAGES_A_CHANGE * (total + 1);
+        for _ in 0..most {
             let (pa, pb, next, more) = got(law, "a page", read(at.as_ref(), page))?;
             let n = pa.len() + pb.len();
-            hold(
-                if more { 0 < n && n <= size } else { n <= size },
-                law,
-                || format!("a page of {n} changes with more {more}, the bound {size}"),
-            )?;
-            a.extend(pa);
+            hold(n <= size, law, || {
+                format!("a page of {n} changes with more {more}, the bound {size}")
+            })?;
+            for change in pa {
+                match held(&change) {
+                    Some(place) => came.push(place),
+                    None => a.push(change),
+                }
+            }
             b.extend(pb);
             at = Some(next);
             if !more {
@@ -3279,14 +3302,101 @@ pub mod delta {
                 break;
             }
         }
-        hold(done, law, || "the pages never ended".into())?;
+        hold(done, law, || {
+            format!("{total} changes did not end within {most} pages")
+        })?;
         hold(a == whole_a && b == whole_b, law, || {
             format!("the pages read {a:?} and {b:?}, not {whole_a:?} and {whole_b:?}")
+        })?;
+        came.sort_unstable();
+        hold(came.iter().copied().eq(0..late), law, || {
+            format!("of {late} held back the pages gave {came:?}")
         })?;
         let (ra, rb, _, more) = got(law, "the delta after", read(at.as_ref(), page))?;
         hold(ra.is_empty() && rb.is_empty() && !more, law, || {
             format!("after the last page read {ra:?} and {rb:?}")
         })
+    }
+
+    /// A change touched in the site's last seconds is held back, and comes once
+    /// a minute is over: the first read is without it and says `more`, and
+    /// after `minute` the read from that answer's `next` gives it once and
+    /// says that nothing waits.
+    fn waits_a_minute<A: Debug, B: Debug>(
+        law: &str,
+        mut read: impl FnMut(Option<&Cursor>) -> Got<Page<A, B>>,
+        touched: impl Fn(&A) -> bool,
+        minute: &mut dyn FnMut(),
+    ) -> Law {
+        let (held, _, next, more) = got(law, "the read in the seconds", read(None))?;
+        hold(more && !held.iter().any(&touched), law, || {
+            format!("in the change's own seconds it says more {more} and gives {held:?}")
+        })?;
+        minute();
+        let (given, _, next, more) = got(law, "the read a minute on", read(Some(&next)))?;
+        hold(
+            !more && given.iter().filter(|a| touched(a)).count() == 1,
+            law,
+            || format!("a minute on it says more {more} and gives {given:?}"),
+        )?;
+        let (again, _, _, more) = got(law, "the read after", read(Some(&next)))?;
+        hold(!more && !again.iter().any(&touched), law, || {
+            format!("after that it says more {more} and gives {again:?}")
+        })
+    }
+
+    /// `Tickets::delta` holds the ticket `key` back, touched in the site's
+    /// last seconds, until `minute` let a minute pass.
+    pub fn a_touched_ticket_waits_a_minute(
+        h: &mut dyn Tickets,
+        key: &TicketKey,
+        minute: &mut dyn FnMut(),
+    ) -> Law {
+        waits_a_minute(
+            "delta::a_touched_ticket_waits_a_minute",
+            |f| {
+                h.delta(f, ALL_MAX)
+                    .map(|d| (d.tickets, d.notes, d.next, d.more))
+            },
+            |c| c.digest.key == *key,
+            minute,
+        )
+    }
+
+    /// As [`a_touched_ticket_waits_a_minute`], of `Blueprints::delta` and the
+    /// blueprint `no`.
+    pub fn a_touched_blueprint_waits_a_minute(
+        h: &mut dyn Blueprints,
+        no: BlueprintNo,
+        minute: &mut dyn FnMut(),
+    ) -> Law {
+        waits_a_minute(
+            "delta::a_touched_blueprint_waits_a_minute",
+            |f| {
+                h.delta(f, ALL_MAX)
+                    .map(|d| (d.blueprints, d.comments, d.next, d.more))
+            },
+            |c| c.no == no,
+            minute,
+        )
+    }
+
+    /// As [`a_touched_ticket_waits_a_minute`], of `CodeHost::delta` and the
+    /// change `no`.
+    pub fn a_touched_change_waits_a_minute(
+        h: &mut dyn CodeHost,
+        no: ChangeNo,
+        minute: &mut dyn FnMut(),
+    ) -> Law {
+        waits_a_minute(
+            "delta::a_touched_change_waits_a_minute",
+            |f| {
+                h.delta(f, ALL_MAX)
+                    .map(|d| (d.changes, d.comments, d.next, d.more))
+            },
+            |c| c.no == no,
+            minute,
+        )
     }
 
     /// `Tickets::delta` pages from `from`, `page` changes at a time.
@@ -3296,6 +3406,7 @@ pub mod delta {
             |f, b| h.delta(f, b).map(|d| (d.tickets, d.notes, d.next, d.more)),
             from,
             page,
+            (0, |_| None),
         )
     }
 
@@ -3309,11 +3420,19 @@ pub mod delta {
             },
             from,
             page,
+            (0, |_| None),
         )
     }
 
-    /// `CodeHost::delta` pages from `from`, `page` changes at a time.
-    pub fn changes_page_on(h: &mut dyn CodeHost, from: Option<&Cursor>, page: Bound) -> Law {
+    /// `CodeHost::delta` pages from `from`, `page` changes at a time. The
+    /// site holds the changes `late` back and goes on past them: each comes
+    /// with a later page.
+    pub fn changes_page_on(
+        h: &mut dyn CodeHost,
+        from: Option<&Cursor>,
+        page: Bound,
+        late: &[ChangeNo],
+    ) -> Law {
         pages_resume(
             "delta::changes_page_on",
             |f, b| {
@@ -3322,6 +3441,9 @@ pub mod delta {
             },
             from,
             page,
+            (late.len(), |c: &crate::ChangeDigest| {
+                late.iter().position(|no| *no == c.no)
+            }),
         )
     }
 
@@ -3347,19 +3469,71 @@ pub mod delta {
             }
         }
 
-        #[test]
-        fn a_short_page_with_more_holds() {
-            assert!(pages_resume("short", paged(1), None, Bound::new(2).unwrap()).is_ok());
+        /// The law over pages of two of `read`, which holds nothing back.
+        fn law(read: impl FnMut(Option<&Cursor>, Bound) -> Got<Page<u32, u32>>) -> Law {
+            pages_resume("pages", read, None, Bound::new(2).unwrap(), (0, |_| None))
+        }
+
+        fn breaks(read: impl FnMut(Option<&Cursor>, Bound) -> Got<Page<u32, u32>>, why: &str) {
+            let what = law(read).unwrap_err().what;
+            assert!(what.contains(why), "{what}");
         }
 
         #[test]
-        fn an_empty_page_with_more_breaks_the_law() {
-            assert!(pages_resume("empty", paged(0), None, Bound::new(2).unwrap()).is_err());
+        fn a_short_page_with_more_holds() {
+            assert_eq!(law(paged(1)), Ok(()));
+        }
+
+        #[test]
+        fn empty_pages_that_never_end_break_the_law() {
+            breaks(paged(0), "did not end within 24 pages");
+        }
+
+        /// Pages of two, with `none` pages of none and `more` before each.
+        /// Their cursor is the one they were asked with, or, where `moves`,
+        /// another one of the same place, or it goes on past `lost` changes.
+        fn emptied(
+            none: usize,
+            moves: bool,
+            lost: usize,
+        ) -> impl FnMut(Option<&Cursor>, Bound) -> Got<Page<u32, u32>> {
+            let mut pages = paged(2);
+            let mut left = none;
+            move |from, bound| {
+                let at = from.map_or("0", |c| c.as_str()).trim_end_matches('.');
+                let place = Cursor::new(at);
+                if bound == ALL_MAX || left == 0 || at == "5" {
+                    left = none;
+                    return pages(Some(&place), bound);
+                }
+                left -= 1;
+                let at = at.parse::<usize>().unwrap() + lost;
+                let dots = if moves {
+                    ".".repeat(none - left)
+                } else {
+                    String::new()
+                };
+                Ok((vec![], vec![], Cursor::new(format!("{at}{dots}")), true))
+            }
+        }
+
+        #[test]
+        fn empty_pages_in_a_row_hold_whether_next_moves_or_not() {
+            for none in 1..=3 {
+                for moves in [false, true] {
+                    assert_eq!(law(emptied(none, moves, 0)), Ok(()), "{none} {moves}");
+                }
+            }
+        }
+
+        #[test]
+        fn an_empty_page_that_goes_past_a_change_breaks_the_law() {
+            breaks(emptied(1, true, 1), "the pages read");
         }
 
         #[test]
         fn a_page_past_the_bound_breaks_the_law() {
-            assert!(pages_resume("long", paged(3), None, Bound::new(2).unwrap()).is_err());
+            breaks(paged(3), "a page of 3 changes");
         }
     }
 }

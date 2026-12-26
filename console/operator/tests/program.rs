@@ -62,3 +62,20 @@ fn a_test_that_did_not_run_exits_1_with_the_answer() {
         assert!(text.contains(part), "{part} in {text}");
     }
 }
+
+/// Why a folder is refused can hold a text of its manifest.
+#[test]
+fn a_refusal_shows_what_hides_by_its_code() {
+    let d = tehas_core::testdir::TestDir::new("operator-program-unseen");
+    let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "demo", "label": "Demo", "asks": [], "kind": "adapter", "adapter": {"reach": {"roots": [{"origin": "a\u001b[2K\u202eb", "path": "/v9/a", "barred": []}], "exact": [], "persisted": {"origin": "depot", "path": "/v9/ask"}, "search": {"scope": "shed", "plain": ["is"], "dated": ["closed"], "refused": ["org"], "key": "q"}, "answers": {"data": "note", "roots": {"note": "own"}, "identity": {"at": ["at"], "number": "no", "name": "who"}, "references": [], "accounts": [], "account_keys": [], "self_keys": [], "stub_keys": [], "bare_keys": [], "connection": [], "items": "nodes", "linked": []}}}}"#;
+    std::fs::write(d.join("tehas-plugin.json"), m).unwrap();
+    for verb in ["test", "vet"] {
+        let out = operator(&[verb, &d.to_string_lossy()]);
+        assert_eq!(out.status.code(), Some(78));
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            why.contains(r"names no origin: a\u{1b}[2K\u{202e}b"),
+            "{verb}: {why}"
+        );
+    }
+}

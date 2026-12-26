@@ -877,7 +877,7 @@ mod tests {
         }
     }
 
-    /// The text of a file as v2.4 writes it, with a key of a later release and
+    /// The text of a file as v2.3 writes it, with a key of a later release and
     /// without most of its own. A release that no longer reads it loses the
     /// runs a host kept over its update.
     #[test]

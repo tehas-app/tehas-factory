@@ -591,10 +591,11 @@ A write that is made answers the cycle's `gh` with its link, as gh prints
 one. A write the adapter refuses or that cannot reach it answers with one line in
 tehas's words, never the adapter's own error text.
 
-A title and a body that pass are posted masked as the console masks a log:
-tokens, keys, passwords, private addresses and the host's names are taken
-out. Every `@` mention gets a zero-width space after the `@`, so a cycle's
-text notifies nobody.
+A title and a body that pass are each masked as one whole text before they are
+posted: tokens, keys, passwords, private addresses and the host's names are
+taken out, within [the limits of the mask](/host#what-the-mask-reads). A value
+of several lines is found whatever line ends the text has. Every `@` mention
+gets a zero-width space after the `@`, so a cycle's text notifies nobody.
 
 The host also takes the marker apart where it quotes an agent's text itself, in
 its own comments and in the plan, so a marker an agent wrote cannot come back

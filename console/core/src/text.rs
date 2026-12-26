@@ -10,7 +10,8 @@
 //! foreign part is, before it is wrapped.
 
 use std::borrow::Cow;
-pub use tehas_plugin_manifest::unseen::hidden;
+pub use tehas_plugin_manifest::shown::{coded, unseen_in};
+pub use tehas_plugin_manifest::unseen::{hidden, ignorable};
 
 /// A line from outside, cut for a log as the bash cuts it: the control
 /// characters of anything a container wrote are no part of a log line, and a
@@ -55,6 +56,30 @@ pub fn disarm(text: &str) -> Cow<'_, str> {
     }
     out.push_str(&text[from..]);
     Cow::Owned(out)
+}
+
+/// A text that an agent wrote, as it goes out under the factory's name: masked
+/// whole, before any cut. Its mentions stand as they came.
+#[cfg(feature = "mask")]
+pub fn masked(text: &str) -> String {
+    crate::mask::text(text, usize::MAX)
+}
+
+/// A title or a body that an agent wrote, as the host posts it: [`masked`],
+/// and with every mention broken, so its text notifies nobody. What is looked
+/// for in a posted text, such as a marker, is looked for in what this gives.
+#[cfg(feature = "mask")]
+pub fn posted(text: &str) -> String {
+    let masked = masked(text);
+    let mut out = String::with_capacity(masked.len());
+    let mut chars = masked.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c == '@' && chars.peek().is_some_and(char::is_ascii_alphanumeric) {
+            out.push('\u{200b}');
+        }
+    }
+    out
 }
 
 /// Whether a one-line rendering replaces this character with a space: the

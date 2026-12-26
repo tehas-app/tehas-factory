@@ -670,10 +670,12 @@ pub struct TicketDelta {
     pub tickets: Vec<TicketChange>,
     /// The notes that changed, each with its ticket.
     pub notes: Vec<(TicketKey, Comment)>,
-    /// Where the next delta starts: after the last change it holds.
+    /// Where the next delta starts: after the last change read. It carries a
+    /// change held back that the list went on past.
     pub next: Cursor,
-    /// More changes wait past `next`: the bound cut this delta. A component
-    /// answers false when none wait.
+    /// More is still to be read: the bound cut this delta, one is held back
+    /// for a later read, or the lists were not read to their end. A component
+    /// answers false when nothing is.
     #[serde(default)]
     pub more: bool,
 }
@@ -904,7 +906,18 @@ pub trait Tickets: Reports + Cites {
     /// Past it, a page of the first changes with `more`, and a `next` that
     /// resumes after the last change of either list: never `unread` of `cut`,
     /// so a long history spreads over passes. A page with `more` holds at most
-    /// `bound` changes and never none; it may hold fewer.
+    /// `bound` changes. It may hold fewer, or none: where the next change is
+    /// held back, or where all that was read is passed over. Its `next` may
+    /// then be where the read began or another. A change held back comes with
+    /// a later read, also after newer ones. A change is held back for less
+    /// than a minute after it was last touched, by the site's clock. A caller
+    /// that asks again at once may get the same answer until then; it leaves
+    /// it to its next run. A change that the site does not answer for in full
+    /// waits by reads and not by time. The later ones are given meanwhile
+    /// where they can be, and a page given while it waits says `more`; where
+    /// nothing can be given, the read may fail instead. It may be left out,
+    /// at once or after a few reads. While the sign-in is over or a limit is
+    /// spent it waits as long as that lasts.
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta>;
     /// A link a visitor opens to file a ticket with this text filled in.
     fn new_ticket_link(&self, title: &str, text: &str) -> WebLink;

@@ -1221,11 +1221,13 @@ fn stand_child(faulty: Arc<Faulty<FakeSite>>, refused: PathBuf) -> ChildHost {
                     let site = site.clone();
                     let desk = desk.clone();
                     std::thread::spawn(move || {
-                        tehas_adapter_api::serve::answer(
+                        tehas_adapter_api::serve::answer_child(
                             stream,
                             tehas_adapter_api::sockets::Socket::Console,
                             &*site,
                             &desk,
+                            None,
+                            None,
                         );
                     });
                 }
@@ -1246,11 +1248,13 @@ fn stand_child(faulty: Arc<Faulty<FakeSite>>, refused: PathBuf) -> ChildHost {
                     let desk = desk.clone();
                     std::thread::spawn(move || {
                         SERVING.with(|serving| *serving.borrow_mut() = Some(desk.clone()));
-                        tehas_adapter_api::serve::answer(
+                        tehas_adapter_api::serve::answer_child(
                             stream,
                             tehas_adapter_api::sockets::Socket::Mcp,
                             &*reads,
                             &desk,
+                            None,
+                            None,
                         );
                     });
                 }

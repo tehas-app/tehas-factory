@@ -34,7 +34,7 @@ mod sums;
 mod whole;
 
 pub use read::mask_stream;
-pub use whole::{one_line, one_line_by, word, WITHHELD};
+pub use whole::{one_line, one_line_by, text, word, WITHHELD};
 
 #[cfg(test)]
 mod block_tests;
