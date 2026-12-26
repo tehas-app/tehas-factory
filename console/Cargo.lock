@@ -4217,7 +4217,6 @@ dependencies = [
  "rustix",
  "rustls",
  "seccompiler",
- "serde",
  "serde_json",
  "sha2 0.10.9",
  "tehas-adapter-api",
