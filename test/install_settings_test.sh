@@ -142,7 +142,7 @@ t_contains "$t_out" "renamed it TEHAS_MAX_CYCLES"
 t_contains "$t_out" "nothing was installed"
 t_eq "$(find "$home" -type f ! -path "$th/libexec/tehas-adapter" ! -path '*/.config/tehas/env' | wc -l)" 0
 rm -f "$home/.config/tehas/env"
-instance TEHAS_MAX_CYCLES=3 TEHAS_ASSIGNEE=alice TEHAS_SITE_INDEXING=on
+instance TEHAS_MAX_CYCLES=3 TEHAS_ASSIGNEE=alice TEHAS_SITE_CONSOLE=on
 t_run "$install --check"
 t_lacks "$t_out" "INVALID"
 

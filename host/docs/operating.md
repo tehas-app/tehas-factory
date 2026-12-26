@@ -3034,6 +3034,9 @@ has the rest and a known limit for a factory a program manages. The steps:
 | `TEHAS_REFRESH_MAX` | `TEHAS_REFRESH_MAX_PER_PR` |
 | `TEHAS_OWNER` | `TEHAS_ASSIGNEE` |
 
+The four `TEHAS_SITE_*` names of this table are ignored from 2.4: going there,
+take their lines out instead of renaming them.
+
 In `~/.config/tehas/env`, the program that manages the factory writes
 `TEHAS_MANAGER_VERSION` in place of `TEHAS_INDUSTRY_VERSION`. The old name is
 ignored, not refused.

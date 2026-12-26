@@ -367,17 +367,27 @@ stop it with 78. Adopter action: none.
 
 ## Amended for 2.4
 
-Amended 2026-12-26. 2.4 takes the second look of the site out, and the screen
-of `tehas top`. The setting `TEHAS_DESIGN` stays accepted until 3.0 with any
-value: a load warns of the line once and drops it, and nothing reads it
-(`IGNORED` in `console/core/src/settings/load.rs`). Its row has left
-`api/settings-rules.json`, and its name stands in `api/frozen-2.x.txt`.
+Amended 2026-12-26. 2.4 takes three features of the site out. Their five
+settings, named below, stay accepted until 3.0 with any value: a load warns of
+the line once and drops it, and nothing reads it (`IGNORED` in
+`console/core/src/settings/load.rs`). Their rows have left
+`api/settings-rules.json`, and their names stand in `api/frozen-2.x.txt`.
 
 - **The site has one design.** `TEHAS_DESIGN` chose between two looks,
   `beesknees26` and `pixel`. The pixel design is gone, with
   `fun/theme-pixel.css`, `fun/factory.svg` and `fun/share.png`; every page is
   drawn in `beesknees26`.
   Adopter action: take `TEHAS_DESIGN` out of `instance.env`.
+- **The pages always ask search engines not to list them.**
+  `TEHAS_SITE_INDEXING=on` let them. The answer of a factory that had it off is
+  the only one now: `noindex` on every answer, a `/robots.txt` that disallows
+  everything, and no `/sitemap.xml`.
+  Adopter action: take `TEHAS_SITE_INDEXING` out of `instance.env`.
+- **The site counts no visitors.** `TEHAS_SITE_ANALYTICS_SRC`,
+  `TEHAS_SITE_ANALYTICS_NAME` and `TEHAS_SITE_ANALYTICS_COOKIE` put a script of
+  another site in every page. No page loads one. `tehas analytics`, the
+  factory's own runs, is unchanged.
+  Adopter action: take the three out of `instance.env`.
 - **`tehas top` shows nothing any more.** The command and its flags stay valid
   until 3.0. Its [exit statuses](#tehas-top) name what shows the same.
   Adopter action: take `tehas top` out of your scripts.

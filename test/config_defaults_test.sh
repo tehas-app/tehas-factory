@@ -30,8 +30,8 @@ for pair in 1:on 0:off; do
 done
 
 t_case "every switch takes on and off, and exports the form its readers compare with"
-printf '%s\n' "${T_MINIMAL[@]}" TEHAS_SITE_INDEXING=on TEHAS_READ_ONLY=off TEHAS_SITE_CONSOLE=1 >"$TEHAS_INSTANCE_DIR/instance.env"
-t_run "$load && echo \"[\$TEHAS_SITE_INDEXING][\$TEHAS_READ_ONLY][\$TEHAS_SITE_CONSOLE]\""
+printf '%s\n' "${T_MINIMAL[@]}" TEHAS_WORK_IMAGES=on TEHAS_READ_ONLY=off TEHAS_SITE_CONSOLE=1 >"$TEHAS_INSTANCE_DIR/instance.env"
+t_run "$load && echo \"[\$TEHAS_WORK_IMAGES][\$TEHAS_READ_ONLY][\$TEHAS_SITE_CONSOLE]\""
 t_eq "$t_out" "[1][0][1]"
 
 for bad in TEHAS_ANALYTICS=On TEHAS_ANALYTICS=yes TEHAS_ANALYTICS=2 "TEHAS_ANALYTICS=on off"; do
@@ -42,13 +42,11 @@ for bad in TEHAS_ANALYTICS=On TEHAS_ANALYTICS=yes TEHAS_ANALYTICS=2 "TEHAS_ANALY
   t_contains "$t_out" "tehas: TEHAS_ANALYTICS is not valid: expected on or off"
 done
 
-t_case "the switch of the factory's analytics and the visitor analytics' cookie are checked apart"
-printf '%s\n' "${T_MINIMAL[@]}" TEHAS_ANALYTICS=off TEHAS_SITE_ANALYTICS_COOKIE=1 >"$TEHAS_INSTANCE_DIR/instance.env"
-t_run "$load && echo \"[\$TEHAS_ANALYTICS][\$TEHAS_SITE_ANALYTICS_COOKIE]\""
-t_eq "$t_out" "[off][1]"
-printf '%s\n' "${T_MINIMAL[@]}" TEHAS_SITE_ANALYTICS_COOKIE=maybe >"$TEHAS_INSTANCE_DIR/instance.env"
-t_run "$load; echo rc=\$?"
-t_contains "$t_out" "TEHAS_SITE_ANALYTICS_COOKIE is not valid: expected on or off"
+t_case "a line of the visitor counts, gone, leaves the switch of the factory's analytics as it is"
+printf '%s\n' "${T_MINIMAL[@]}" TEHAS_ANALYTICS=off TEHAS_SITE_ANALYTICS_COOKIE=maybe >"$TEHAS_INSTANCE_DIR/instance.env"
+t_run "$load && echo \"[\$TEHAS_ANALYTICS][\${TEHAS_SITE_ANALYTICS_COOKIE-unset}]\""
+t_eq "$t_out" "tehas: TEHAS_SITE_ANALYTICS_COOKIE is no longer read: the site counts no visitors since 2.4; remove it from the instance
+[off][unset]"
 
 t_case "a command fails closed on a bad TEHAS_ANALYTICS before it calls GitHub"
 printf '%s\n' "${T_MINIMAL[@]}" TEHAS_ANALYTICS=maybe >"$TEHAS_INSTANCE_DIR/instance.env"
@@ -225,7 +223,7 @@ t_stub nproc 'echo 12'
 # awk keeps an empty field in place, where read would close the gap of tabs.
 cp -R "$T_ROOT/instances/tehas-tehas" "$T/worked"
 awk -F'\t' '$1 == "setting" && $3 != "" { print $2, $3 }' "$T_ROOT/api/renames-1.0.tsv" |
-  while read -r old new; do sed -i "s/^$old=/$new=/" "$T/worked/instance.env"; done; sed -i '/^TEHAS_CONTROL_ISSUE=/d' "$T/worked/instance.env"
+  while read -r old new; do sed -i "s/^$old=/$new=/" "$T/worked/instance.env"; done; sed -i -E '/^TEHAS_(CONTROL_ISSUE|SITE_INDEXING|SITE_ANALYTICS_[A-Z]+)=/d' "$T/worked/instance.env"
 TEHAS_INSTANCE_DIR=$T/worked
 mkdir -p "$T/home/.config/tehas"
 echo TEHAS_ADAPTER_APP_ID=1 >"$T/home/.config/tehas/private.env"
@@ -783,12 +781,12 @@ values=('' ' ' 0 1 2 6 16 17 99 100 600 601 1440 1441 123456 999999999 100000000
   commit:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa commit:aaa main 'build / verify (linux)' verify\&x=1 $'tab\tbed'
   $'new\nline' $'word\n' é)
 names=(PI_ENSEMBLE_MODEL_ PI_ENSEMBLE_PROVIDER_ PI_ENSEMBLE_SUBAGENT_MODEL PI_ENSEMBLE_SUBAGENT_PROVIDER PI_RUKAS_FOLLOW
-  TEHAS_ALLOWED_LABELERS TEHAS_ANALYTICS TEHAS_SITE_ANALYTICS_COOKIE TEHAS_SITE_ANALYTICS_NAME TEHAS_SITE_ANALYTICS_SRC
+  TEHAS_ALLOWED_LABELERS TEHAS_ANALYTICS
   TEHAS_BRANCH TEHAS_BRANCH_CHECK TEHAS_BUILD_TIMEOUT TEHAS_CHILD_TIMEOUT TEHAS_CLEAN_AFTER TEHAS_CLEAN_DIRS
   TEHAS_CLEAN_MIN_FREE TEHAS_WORKSTREAMS TEHAS_CYCLE_MIN_FREE
   TEHAS_CYCLE_RESERVE TEHAS_DOMAIN TEHAS_ADAPTER_APP_ID TEHAS_HOME
   TEHAS_HOST_ADDR
-  TEHAS_SITE_INDEXING TEHAS_INSTANCE_DIR TEHAS_MAX_AWAITING
+  TEHAS_INSTANCE_DIR TEHAS_MAX_AWAITING
   TEHAS_MILLWRIGHT_EPICS TEHAS_MILLWRIGHT_MAX_PLAN_ANSWERS
   TEHAS_PLAN_MAX_TURNS TEHAS_PLAN_TIMEOUT TEHAS_POLL_BUDGET TEHAS_PREVIEWS TEHAS_PREVIEW_MAX
   TEHAS_PREVIEW_MIN_FREE TEHAS_READ_ONLY TEHAS_REFRESH_MAX_PER_PR
@@ -800,7 +798,7 @@ for name in "${names[@]}"; do
   for value in "${values[@]}"; do printf '%s\0%s\0' "$name" "$value"; done
 done >"$T/pairs"
 TEHAS_HOME=/h/tehas TEHAS_INSTANCE_DIR=/i/ TEHAS_WORK_REPO=/w "$T_CONSOLE" settings valid <"$T/pairs" >"$T/verb"
-t_eq "$(sha256sum <"$T/verb" | cut -d' ' -f1)" "ae7e1664a1d3aba32a90039a7d1f5f99d2e58bd43d4dc22e149486ceb8faa3e1"
+t_eq "$(sha256sum <"$T/verb" | cut -d' ' -f1)" "b86e6105d55d81b15ac49b4f7be47e29ea8d0d33ecc885f1efe5657ee006a8f2"
 
 t_stub nproc 'echo 8'
 t_case "each kind of instance leaves the environment and the words bash left"
@@ -899,7 +897,7 @@ T_INSIDE=$TEHAS_INSTANCE_DIR/$HOME
 INSTANCES
 T_ENV=()
 t_instance "${T_MINIMAL[@]}"
-t_eq "$(sha256sum <"$T/loads" | cut -d' ' -f1)" "80480c58d7cb77084a9b804451bdc526f3c10f6ab69d786b9f3230098effd604"
+t_eq "$(sha256sum <"$T/loads" | cut -d' ' -f1)" "a000a92691870e0658fde2a447bb649a175203e9894242d4b037ed53d4455e9c"
 t_contains "$(cat "$T/loads")" "rc=78"
 
 t_case "no instance.env keeps the environment as it was, as bash did"

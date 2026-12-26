@@ -583,7 +583,7 @@ mod tests {
         // The file, while the person thinks.
         let mut f = Factory::new("");
         let at = f.d.join("instance/instance.env");
-        let other = format!("{}TEHAS_SITE_INDEXING=1\n", f.text);
+        let other = format!("{}TEHAS_SITE_CONSOLE=1\n", f.text);
         let (got, _) = f.go((Verb::Disable, "a", None), &[], &mut || {
             fs::write(&at, &other).unwrap();
             yes()
