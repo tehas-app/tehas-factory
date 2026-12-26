@@ -7,6 +7,8 @@ factory's suites prove behaviour through a `gh` stub today; this record
 says what each suite says afterwards: assertions on state, on the ports'
 fake provider, served over the real sockets. The text below is the approved one,
 kept whole; its decisions are not rewritten here.
+The lists of section 4 and the script that checked them left the tree
+with 2.3.0-rc.1, as point 2 of section 10 rules; the history keeps them.
 
 Unit F-T0. Waiting on it: F-T1h, F-T2h, F-T3h, F-T5, F-T4b, and behind them the batches F-T1a to
 F-T3c. All paths are in tehas-factory under `console/` unless a longer one is written.
