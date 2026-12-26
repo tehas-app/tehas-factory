@@ -22,9 +22,9 @@
 //! bad argument, which writes nothing; 78 the settings are missing or
 //! malformed, or the store is not installed or cannot be used.
 
+use crate::start::home;
 use crate::store;
 use std::env;
-use std::path::PathBuf;
 use tehas_core::limit::oneline;
 use tehas_core::order::{list, Order, Reading};
 use tehas_core::starts::{self, code, Reason, Record};
@@ -139,14 +139,6 @@ fn now() -> i64 {
         Ok(s) => s.parse().expect("TEHAS_STORE_TEST_NOW is not a Unix time"),
         Err(_) => time::now(),
     }
-}
-
-fn home() -> Option<PathBuf> {
-    let from = |name: &str| match env::var_os(name) {
-        Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
-        _ => None,
-    };
-    from("TEHAS_HOME").or_else(|| from("HOME"))
 }
 
 /// The answer of each verb: the words, or the object with `api` first.

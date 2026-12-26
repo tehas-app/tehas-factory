@@ -22,6 +22,7 @@
 //! bad argument, which writes nothing; 78 `--by` may not authorise work,
 //! which writes nothing.
 
+use crate::start::home;
 use crate::store;
 use serde_json::json;
 use std::env;
@@ -154,14 +155,6 @@ pub fn words(given: &[String]) -> Result<Asked, u8> {
         by,
         json,
     })
-}
-
-fn home() -> Option<PathBuf> {
-    let from = |name: &str| match env::var_os(name) {
-        Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
-        _ => None,
-    };
-    from("TEHAS_HOME").or_else(|| from("HOME"))
 }
 
 /// The reply in words read from `input`: at most `READ_BOUND` bytes of UTF-8

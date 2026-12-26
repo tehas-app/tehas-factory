@@ -85,7 +85,10 @@ pub fn words(given: &[String]) -> Result<Asked, u8> {
     Ok(Asked { issue, clear, json })
 }
 
-fn home() -> Option<PathBuf> {
+/// The home a command works on: `TEHAS_HOME`, else `HOME` itself. `tehas
+/// status` and `tehas preview` look in `tehas` under `HOME`
+/// ([`crate::status`]).
+pub(crate) fn home() -> Option<PathBuf> {
     let from = |name: &str| match env::var_os(name) {
         Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
         _ => None,
