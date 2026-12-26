@@ -2005,8 +2005,8 @@ What follows from it:
   `PI_RUKAS_IMAGE_DIGEST` no longer picks the base. `tehas update --check` says
   whether the commit moved.
 - `./bootstrap.sh user` moves the host's clone in `~/tehas/repos/pi-rukas` to
-  that commit and runs its installer, once a console is there to name the
-  commit: a release's own, or the one `install.sh` puts in `~/tehas/libexec`. That clone is what `tehas dev` and an
+  that commit, builds it there and links it for Pi ([Bootstrap](/bootstrap)),
+  once a console is there to name the commit: a release's own, or the one `install.sh` puts in `~/tehas/libexec`. That clone is what `tehas dev` and an
   interactive Pi session on the host load. Cycles run the pi-rukas inside the
   sandbox image, so on an installed host it then runs `sandbox/build.sh
   --if-moved`, which builds only when the image is not on that commit. A

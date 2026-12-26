@@ -1844,13 +1844,14 @@ found_oo() { version_of oo --version; }
 found_cbm() { version_of codebase-memory-mcp --version; }
 # What git says of the host's pi-rukas clone.
 rukas_git() { git -C "$TEHAS_HOME/repos/pi-rukas" "$@"; }
-# pi-rukas counts as there when Pi finds it, its files are those of the commit
-# the clone is on, and its bundles, which are built last, are newer than them: a
-# run that stopped between the checkout and the end of the build is made again.
+# pi-rukas counts as there when the link Pi finds it by leads to the bundles of
+# the clone, which are newer than its files, and those are the commit's. A run
+# takes that link away before it moves the clone and sets it last, so one that
+# stopped halfway is made again.
 found_rukas() {
   local dir=$TEHAS_HOME/repos/pi-rukas built
   built=$dir/extension/aot/.built
-  [ -e "$HOME/.pi/agent/extensions/pi-rukas" ] && [ -f "$built" ] || return 0
+  [ "$HOME/.pi/agent/extensions/pi-rukas" -ef "$dir/extension/aot" ] && [ -f "$built" ] || return 0
   [ -z "$(cd "$dir" && find extension/src extension/package.json extension/bun.lock \
     agents-base modules manifests agents.json build.sh -type f -newer "$built" -print -quit 2>/dev/null)" ] || return 0
   rukas_git diff --quiet HEAD >/dev/null 2>&1 || return 0
@@ -2196,6 +2197,10 @@ install_cbm() {
 }
 install_rukas() {
   local dir=$TEHAS_HOME/repos/pi-rukas agent=$HOME/.pi/agent log=$TEHAS_HOME/tmp/pi-rukas-install.log why role skill link
+  local loads=$agent/extensions/pi-rukas
+  if [ -e "$loads" ] && [ ! -L "$loads" ]; then
+    die "$loads is no link, and Pi has to load pi-rukas from there: move it away and run ./bootstrap.sh user again"
+  fi
   if [ -d "$dir/.git" ]; then
     # A clone made before the repository changed still points at the old one.
     why=$(git -C "$dir" remote set-url origin "$PI_RUKAS_REPO" 2>&1) ||
@@ -2213,6 +2218,8 @@ install_rukas() {
   # A release's pin may be on no tag or branch upstream any more.
   # It asks upstream only when the clone does not hold the commit already.
   again "pi-rukas $rukas_want" with_why "$(console_of)" rukas fetch "$dir" "$rukas_want" || die "$why"
+  # From here to the last line Pi finds no pi-rukas (found_rukas).
+  why=$(rm -f "$loads" 2>&1) || die "cannot take away the link $loads: $why"
   why=$(git -C "$dir" checkout -q "$rukas_want" 2>&1) ||
     die "git checkout of $rukas_want failed in the pi-rukas clone in $dir: ${why:-git gave no reason}"
   why=$(rukas_git rev-parse HEAD 2>&1) || true
@@ -2230,22 +2237,24 @@ install_rukas() {
     done &&
     cd extension && bun install --frozen-lockfile && bun run build:aot) >"$log" 2>&1 ||
     die "pi-rukas $rukas_want did not build in $dir, see $log"
-  # A link for each skill of this commit, and none to a skill it no longer has:
-  # those go first, and with them the one that pi-rukas's own installer put
-  # inside a folder of the person's own that has a skill's name. Such a folder
-  # stays as it is. Last the one link Pi loads the extension by, its bundles.
+  # A link for each skill of this commit, and none to a skill it no longer has.
+  # A folder of the person's own that has a skill's name stays; the link to that
+  # skill that pi-rukas's own installer put inside it goes. Last the one link Pi
+  # loads the extension by, its bundles.
   why=$(mkdir -p "$agent/extensions" "$agent/skills" 2>&1 &&
-    find "$agent/skills" -maxdepth 2 -lname "$dir/skill/*" -delete 2>&1) ||
+    find "$agent/skills" -maxdepth 2 -xtype l -lname "$dir/skill/*" -delete 2>&1) ||
     die "cannot link pi-rukas into $agent: ${why:-no reason given}"
   for skill in "$dir"/skill/*/; do
-    link=$agent/skills/$(basename "$skill")
+    skill=${skill%/}
+    link=$agent/skills/${skill##*/}
     if [ -d "$link" ] && [ ! -L "$link" ]; then
+      [ "$(readlink "$link/${skill##*/}")" != "$skill" ] || rm -f "$link/${skill##*/}"
       echo "bootstrap: $link is a folder of your own, so pi-rukas's skill of that name is not linked"
       continue
     fi
-    why=$(ln -sfnT "${skill%/}" "$link" 2>&1) || die "cannot link a skill of pi-rukas: $why"
+    why=$(ln -sfnT "$skill" "$link" 2>&1) || die "cannot link a skill of pi-rukas: $why"
   done
-  why=$(ln -sfnT "$dir/extension/aot" "$agent/extensions/pi-rukas" 2>&1) || die "cannot link pi-rukas: $why"
+  why=$(ln -sfnT "$dir/extension/aot" "$loads" 2>&1) || die "cannot link pi-rukas: $why"
 }
 
 # step for a pinned tool: present means the version is right and the tree under

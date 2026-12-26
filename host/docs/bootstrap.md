@@ -782,16 +782,27 @@ tree" after the version it finds on the `PATH`, since `user` would replace it.
 
 The last step puts the pi-rukas clone on the commit followed and builds it
 there: its prompts, the packages of its extension and its bundles, with the log
-in `~/tehas/tmp/pi-rukas-install.log`. Then it links the bundles as
-`~/.pi/agent/extensions/pi-rukas` and each skill into `~/.pi/agent/skills`, and
-takes away links to skills that commit no longer has. A folder of your own there
-with the name of a skill stays, and the run says so. These are the steps the
-sandbox base takes, the same for pi-rukas 2.2.0 and for the later ones, which
-have no `install.sh`. It writes no `mcp.json` and no `settings.json`: those are
-`install.sh`'s. The step stops when the clone is not on that commit or holds
-changed files. `check` calls pi-rukas `MISSING` when its bundles are older than
-the files of the clone, as a run that stopped halfway leaves them, and the next
-`user` builds it again. Do not run `pi install` for pi-rukas on a tehas host: Pi
+in `~/tehas/tmp/pi-rukas-install.log`. Then it links each skill into
+`~/.pi/agent/skills` and, last, the bundles as
+`~/.pi/agent/extensions/pi-rukas`. It takes that last link away before it moves
+the clone, so a `pi` you start by hand on the host in the meantime, or after a
+run that stopped, has no pi-rukas. A folder or a file of your own in the place
+of that link stops the step before the clone is touched.
+
+In `~/.pi/agent/skills` it takes away links to skills of the clone that the
+commit no longer has. A link there with the name of a pi-rukas skill is pointed
+at that skill, also when it is yours, and a file with such a name makes way for
+the link. A folder of your own with such a name stays, and the run says so; only
+the link to that skill which pi-rukas's own installer once put inside it goes.
+Your links under other names, to skills that are still there, stay.
+
+These are the steps the sandbox base takes, the same for pi-rukas 2.2.0 and for
+the later ones, which have no `install.sh`. The step writes no `mcp.json` and no
+`settings.json`: those are `install.sh`'s. It stops when the clone is not on that
+commit or holds changed files. `check` calls pi-rukas `MISSING` when Pi has no
+link to the bundles of the clone, when they are older than its files, or when a
+file of it is changed; the next `user` builds it again. Do not run `pi install`
+for pi-rukas on a tehas host: Pi
 would load it twice. An image `ghcr.io/trail-openers/pi-rukas:latest` that a
 bootstrap of long ago left stays until it is removed by hand.
 

@@ -52,7 +52,7 @@ all_present() {
   # A download tried again waits for nothing here.
   t_stub sleep
   mkdir -p "$T/home/.pi/agent/extensions"
-  ln -sfn "$T" "$T/home/.pi/agent/extensions/pi-rukas"
+  ln -sfn "$T/home/tehas/repos/pi-rukas/extension/aot" "$T/home/.pi/agent/extensions/pi-rukas"
   rukas_clone
   mkdir -p "$T/home/tehas/libexec"
   cp "$T_CONSOLE" "$T/home/tehas/libexec/console"

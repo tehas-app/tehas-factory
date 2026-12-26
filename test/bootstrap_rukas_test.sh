@@ -137,7 +137,7 @@ behind_head
 
 # A host 2.2.0's installer set up, the clone moved on and not built since. The
 # tree is as 2.2.0 has it, with an installer, and as 2.3.0 has it, with none.
-rukas=$T/home/tehas/repos/pi-rukas skills=$T/home/.pi/agent/skills
+rukas=$T/home/tehas/repos/pi-rukas skills=$T/home/.pi/agent/skills loads=$T/home/.pi/agent/extensions/pi-rukas
 for shape in v2.2.0 v2.3.0; do
   t_case "pi-rukas not built from the commit it is on is missing, and user builds it and links it once, on a tree like $shape"
   all_present
@@ -145,14 +145,23 @@ for shape in v2.2.0 v2.3.0; do
   [ "$shape" = v2.3.0 ] || install -m 755 /dev/stdin "$rukas/install.sh" <<<$'#!/bin/sh\n: >"$T/installer-ran"'
   mkdir -p "$skills/own" "$rukas/skill/own" "$rukas/dist/prompts/standard" && : >"$rukas/dist/prompts/standard/gone.md"
   ln -sfn "$rukas/skill/own" "$skills/own/own" && ln -sfn "$rukas/skill/gone" "$skills/gone" && ln -sfn "$T/bin" "$skills/mine"
+  ln -sfn "$rukas/skill/vipune" "$skills/alias" && ln -sfn "$rukas/skill/vipune" "$skills/own/bee"
   touch -d '1 hour ago' "$rukas/extension/aot/.built" && : >"$rukas/extension/src/index.ts"
   t_run "$bootstrap check"
   t_contains "$(grep '^pi-rukas ' <<<"$t_out")" "MISSING"
   t_run "$bootstrap user"
   t_eq "$t_rc:$(ls "$T/installer-ran" 2>/dev/null)" "0:"
-  t_eq "$(cd "$skills" && echo * own/*):$([ -e "$rukas/dist/prompts/standard/gone.md" ] && echo stale)" "mine own vipune own/*:"
-  t_eq "$(readlink "$T/home/.pi/agent/extensions/pi-rukas")" "$rukas/extension/aot"
+  t_eq "$(cd "$skills" && echo * own/*):$([ -e "$rukas/dist/prompts/standard/gone.md" ] && echo stale)" "alias mine own vipune own/bee:"
+  t_eq "$(readlink "$loads")" "$rukas/extension/aot"
 done
+
+t_case "a run that stops before it links the skills leaves pi-rukas missing, and the next one finishes it"
+rm "$skills/vipune" && : >"$rukas/extension/src/index.ts"
+t_stub ln 'exit 1'
+t_run "$bootstrap user" && rm "$T/bin/ln" && t_run "$bootstrap check"
+t_contains "$(grep '^pi-rukas ' <<<"$t_out")" "MISSING"
+t_run "$bootstrap user"
+t_eq "$t_rc:$(readlink "$skills/vipune")" "0:$rukas/skill/vipune"
 
 t_case "a clone without all its prompts, or with files that are not the commit's, stops user each time"
 printf 'exit 0\n' >"$rukas/build.sh"
@@ -161,7 +170,12 @@ t_contains "$t_rc $t_out" "did not build in $rukas"
 t_stub git "case \"\$*\" in *ls-remote*) printf '%s\trefs/tags/v2.3.81\n' $rukas_head ;; *rev-parse*) echo $rukas_head ;; *'diff --quiet HEAD') exit 1 ;; esac"
 for _ in 1 2; do rukas_clone && t_run "$bootstrap user"; done
 t_contains "$t_rc $t_out" "files of the pi-rukas clone in $rukas are not those of $rukas_head"
-rm -rf "$rukas" "$skills"
+
+t_case "a folder in the place of the link Pi loads pi-rukas by stops user each time, before the clone is touched"
+rm -f "$loads" "$T"/calls/* && mkdir "$loads"
+for _ in 1 2; do t_run "$bootstrap user" && t_contains "$t_rc $(grep 'is no link' <<<"$t_out")" "1 bootstrap: $loads is no link"; done
+t_lacks "$(t_calls git)" "-C $rukas"
+rm -rf "$rukas" "$skills" "$loads"
 
 # The clone moved without the image is the case health calls behind: an
 # installed host builds it then, and a first bootstrap, with no build.sh yet,
@@ -171,10 +185,9 @@ all_present
 mkdir -p "$T/home/tehas/sandbox"
 printf '#!/bin/sh\necho "$*" >>"$T/build-calls"; exit "${BUILD_RC:-0}"\n' >"$T/home/tehas/sandbox/build.sh"
 chmod +x "$T/home/tehas/sandbox/build.sh"
-rm -f "$T/build-calls"
+rm -f "$T/build-calls" && cp "$T_ROOT/host/versions.env" "$T/home/tehas/versions.env"
 t_run "$bootstrap user"
-t_eq "$t_rc" 0
-t_eq "$(cat "$T/build-calls")" "--if-moved"
+t_eq "$t_rc:$(cat "$T/build-calls")" "0:--if-moved"
 t_contains "$t_out" "bootstrap: user part done"
 
 t_case "an installed home of another release leaves the build to install.sh"
@@ -188,16 +201,8 @@ t_eq "$(test -e "$T/build-calls" && echo there)" ""
 t_contains "$t_out" "the installed tehas is another release; install.sh builds the sandbox image"
 t_contains "$t_out" "bootstrap: user part done"
 
-t_case "an installed home of this release builds as before"
-rm -f "$T/build-calls"
-cp "$T_ROOT/host/versions.env" "$T/home/tehas/versions.env"
-t_run "$bootstrap user"
-t_eq "$t_rc" 0
-t_eq "$(cat "$T/build-calls")" "--if-moved"
-rm -f "$T/home/tehas/versions.env"
-
-t_case "an image that does not follow stops user and says how to try again"
-rm -f "$T/build-calls"
+t_case "an image that does not follow stops user and says how to try again, on a home with no versions.env"
+rm -f "$T/build-calls" "$T/home/tehas/versions.env"
 T_ENV+=(BUILD_RC=1)
 t_run "$bootstrap user"
 T_ENV=(BOOTSTRAP_OS_RELEASE="$T/os-ubuntu" PATH="$T_PATH")
