@@ -208,6 +208,8 @@ pub struct WorkIssue {
     pub parts: Parts,
     /// issue_dependencies_summary.blocked_by; 0 when missing or no u64.
     pub blocked_by: u64,
+    /// How many of `blocked_by` this factory cannot see.
+    pub blocked_unseen: u64,
     /// Every text of the answer but `body`, in the order its keys sort, for
     /// text::promise_of: the text as the site holds it in its place.
     pub strings: Vec<String>,
@@ -264,11 +266,17 @@ pub enum Parts {
     Listed(Vec<u64>),
 }
 
+/// The key beside the open count of a summary that says how many of those
+/// this factory cannot see; not there when it can see each one.
+pub(crate) const UNSEEN: &str = "unseen";
+
 /// sub_issues_summary's counts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubIssues {
     pub total: Count,
     pub completed: Count,
+    /// How many of the open ones this factory cannot see.
+    pub unseen: u64,
 }
 
 /// A JSON number read both ways: as f64 and as u64.
@@ -1796,7 +1804,7 @@ impl FailedRead {
     pub(crate) fn of(o: &tehas_ports::Outcome) -> FailedRead {
         FailedRead {
             failed: true,
-            line: Some(o.line().to_string()),
+            line: Some(tehas_adapter_api::caller::said_briefly(o).to_string()),
             unread: matches!(o, tehas_ports::Outcome::Unread(_)),
         }
     }
@@ -1974,6 +1982,7 @@ fn issue(v: &Value) -> Issue {
                 sub_issues: o.get("sub_issues_summary").map(|s| SubIssues {
                     total: count(s, "total"),
                     completed: count(s, "completed"),
+                    unseen: s.get(UNSEEN).and_then(Value::as_u64).unwrap_or(0),
                 }),
                 parent: o.get("parent").and_then(Value::as_u64),
                 parts: o
@@ -1983,6 +1992,11 @@ fn issue(v: &Value) -> Issue {
                     .map_or(Parts::Unread, Parts::Listed),
                 blocked_by: w
                     .pointer("/issue_dependencies_summary/blocked_by")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                blocked_unseen: o
+                    .get("issue_dependencies_summary")
+                    .and_then(|s| s.get(UNSEEN))
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
                 strings: strings.into_iter().map(str::to_string).collect(),

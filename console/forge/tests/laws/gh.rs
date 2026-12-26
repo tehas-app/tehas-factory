@@ -384,6 +384,30 @@ fn a_plain_view_has_a_line_for_each_thing() {
     );
 }
 
+/// Those that cannot be seen from here have no name: the line says how many.
+#[test]
+fn a_plain_view_counts_what_it_cannot_name() {
+    fn unseen<T>() -> Ref<T> {
+        Ref::Elsewhere {
+            project: p::ProjectName::new("unknown/unknown"),
+            item: p::ItemName::new("unknown"),
+        }
+    }
+    let mut t = ticket(7);
+    let one = p::Part::new(Ref::Here(key(8)), true);
+    t.parts = vec![one, p::Part::new(unseen(), true)];
+    t.blockers = vec![p::Blocker::new(unseen(), p::BlockerState::Open); 2];
+    let mut answers = plain(blueprint(7), t);
+    answers.push(good(facts()));
+    let (_, status, out, err) = told(&["issue", "view", "7"], answers);
+    assert_eq!(status, 0, "{err}");
+    let want = "sub-issues:\tAcme/widget#8, 1 that cannot be seen here\n\
+                sub-issues-completed:\t0/2\n\
+                blocked-by:\t2 that cannot be seen here\n";
+    assert!(out.contains(want), "{out}");
+    assert!(!out.contains("unknown"), "{out}");
+}
+
 /// What another account wrote moves no terminal, adds no line above the body
 /// and hides nothing; as JSON its value is the same.
 #[test]

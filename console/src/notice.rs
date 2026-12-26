@@ -323,7 +323,7 @@ impl Tell<'_> {
                 };
                 self.say(&format!(
                     "{words} ({}), tried again at the next run",
-                    outcome.line()
+                    tehas_adapter_api::caller::said(&outcome)
                 ));
                 return;
             }

@@ -439,6 +439,36 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   final, and names the branch to use. It makes no tag of an older minor on a
   commit that has the frozen names of a later one. The page on releases says
   that the branch of a minor is merged into `main`, never squashed.
+- An issue that waits for an open ticket in a repository this factory cannot see
+  is no longer started, and `tehas:ready` is taken off an epic whose open
+  sub-issues are all of that kind; 2.2 started both (a known issue of v2.2.3).
+  To go on, somebody closes the other ticket or takes the link away.
+- An issue that waits for an open ticket that this factory cannot see says so in
+  the log and on its `held` line in `tehas status`: "it waits for a ticket that
+  this factory cannot see; somebody who can see it closes it or takes the link
+  away". With more than one, both say how many. The `held` line is there in a
+  poll with no room for a cycle too. When every issue in line is held and no
+  cycle runs, the factory line is a `warn`, and this hold counts there.
+- An epic with an open sub-issue of that kind says it too, in the log and on its
+  `held` line. The comment that takes its label off says it without a number,
+  and that the label can be applied again afterwards.
+- The adapter tells that there is such a ticket and not which, so no line, link
+  or title names one.
+- `held` in `tehas status --json` has the word `unseen-ticket` for it.
+- `gh issue view` in a cycle's container says how many blockers and sub-issues
+  cannot be seen from there.
+- The release runs the GitHub plugin v2.1.0-beta.5, a beta for tehas 2.3. The
+  GitHub App needs no new permission.
+- The release gate reads the pi-rukas it builds the sandbox image on for a `gh` line that `tehas-forge` does not know, and names it with its file and line. Such a line stops a release candidate and a release; for an alpha or a beta it is in the log. `cargo xtask gh-lines` does the same by hand.
+- Behind an industry, `tehas update` asks before it switches whether that industry can serve the new version. If it cannot, the update names both releases, says to update the industry first and stops with 78, with nothing switched. `tehas update --check` says the same. Going back to an older version is not asked about, and an industry that does not say what it knows stops nothing.
+- Behind an industry that does not know a question of the factory's version, the comment on the issue, the poll's log, `tehas status` and the health file say so, and that the industry is updated first. They said that the read was refused or that the adapter could not be reached.
+- A patch can be released from its minor's branch from the day the first final of that minor is published: v2.3.1 on `v2.3`, also while `main` has nothing of 2.4 yet. It holds the last published final of its minor, as before, and a vX.Y.0 and its candidates stand on `main` alone. The tagging command and the release workflow answer every case of a tag's place the same way: the workflow now refuses as well a tag on `main` that lacks the final before it, one of a later minor while the open one has no final, and a commit that has the frozen names of a later minor. After a patch from its branch the tagging command says that `main` needs it too.
+- A patch may have an alpha, a beta or a release candidate on its minor's branch: `scripts/tag-release.sh --patch --pre beta --branch v2.3` numbers it after the last final of 2.3, also when v2.4.0 is out, and none of them becomes the latest release. The handbook says what a patch needs before its final: a large one a run of the whole chain on its signed beta, a small one the release gate and the start of the built programs. No patch needs a release candidate.
+- The first release of a new minor is no longer let through without a look at its public names. The release run compares it with the last published final before it, names every command, flag, setting or other public name that is gone, one taken off a list of names too, and stops when the changelog of the release does not say one of them.
+- `scripts/tag-release.sh` counts the public list of releases, which an installed host reads, with the new page on it. It keeps at least 50,000 bytes of the list free: it refuses a tag that leaves less, or when it cannot read the list. `--over-list "<who allows it, and why>"` lets one tag go on; the command says so and the tag's message keeps it.
+- A release's page and its section of the changelog are read as github.com shows them: a line such as "```sh" inside a code block does not end the block, a line that starts with "## " inside one does not end the section, and a short page has the targets of its links wherever they stand in the section. When the prerelease of another minor stops a tag, the tagging command also says what to do with a minor that is given up.
+- A heading that is nearly "### Adopter action" is refused by name also when a code block above it was left open.
+- When the newest release is not on `main`, the tagging command says to merge its tag, which also helps where its minor's branch does not hold it. The handbook says that a minor needs its .0 published before `main` takes in the next one, who lets a release branch be made again, and how the mark of the latest release is set by hand.
 
 ### Adopter action
 
@@ -504,6 +534,18 @@ Take the printing out. tehas never used it, and it is not shown any more. Do not
 To see that it worked, run the `grep` again, then open a new login shell: no line that starts with `tehas:` names one of the files.
 
 After an endpoint, the name of its key or a model changes in the instance's `models.json`, by hand or by a `git pull` of the instance's folder, run `~/tehas/current/install.sh`, or `~/tehas/platform/install.sh` on a host that updates from git. On a factory that an industry runs, make the change in the industry's settings and run `sudo industry factory create <name>` on the industry's host. Until then the dispatcher stops with 78 where an endpoint that has a key, or the name of its key, changed; any other change is not in use yet.
+
+- Where an issue does not start any more and its `held` line in `tehas status`
+  says that it waits for a ticket this factory cannot see: have somebody who can
+  see that ticket close it, or take the link away. Then apply `tehas:ready`
+  again if tehas took it off.
+
+Behind an industry, stay on v2.3.0-beta.3 until a release of tehas-industry
+names v2.3.0-beta.4. Upgrade the industry first, then the factory. With an
+industry that does not know this version, no cycle starts, and tehas says so on
+the issue or in its log. A factory without an industry is not concerned.
+
+- Behind an industry: update the industry first, then the factories behind it. To go back, take the factories back first, then the industry. The update to this version does not ask yet: the version that a host runs is the one that asks, so the first update that does is the one after this.
 
 ## v2.2.3 (2026-12-25)
 

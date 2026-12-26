@@ -201,7 +201,12 @@ account before it starts a cycle. So does an edit made after the dispatcher read
 the issue for the start, or one of that same second by another account, even
 where the text reads the same.
 
-Behind an industry, when every issue is told `Tehas started no cycle: the issue
+Behind an industry older than this version, an issue is told `Tehas started no
+cycle: the issue could not be read for its text: industry does not know a
+question of this release: update industry first`. Update the industry, then
+apply `tehas:ready` again: see
+[which goes first](/tools-update#behind-an-industry-which-goes-first). Some
+industries can't say so. When every issue is told `Tehas started no cycle: the issue
 could not be read for its text: the call through the industry failed`, the
 industry may be older than this version: upgrade the industry first, then apply
 `tehas:ready` again.

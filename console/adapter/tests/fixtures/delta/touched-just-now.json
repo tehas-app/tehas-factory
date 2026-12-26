@@ -1,13 +1,13 @@
 {
  "touched": [
   {
-   "operation": "DeltaIssues",
+   "operation": "DeltaIssuesCounted",
    "origin": "api",
    "method": "POST",
    "path": "/graphql",
    "query": "",
    "body": {
-    "operationName": "DeltaIssues",
+    "operationName": "DeltaIssuesCounted",
     "variables": {
      "owner": "acme",
      "name": "widget",
@@ -55,6 +55,10 @@
            "endCursor": null
           },
           "nodes": []
+         },
+         "subIssuesSummary": {
+          "total": 0,
+          "completed": 0
          }
         },
         {
@@ -86,6 +90,10 @@
            "endCursor": null
           },
           "nodes": []
+         },
+         "subIssuesSummary": {
+          "total": 0,
+          "completed": 0
          }
         }
        ]
@@ -95,13 +103,13 @@
    }
   },
   {
-   "operation": "DeltaIssues",
+   "operation": "DeltaIssuesCounted",
    "origin": "api",
    "method": "POST",
    "path": "/graphql",
    "query": "",
    "body": {
-    "operationName": "DeltaIssues",
+    "operationName": "DeltaIssuesCounted",
     "variables": {
      "owner": "acme",
      "name": "widget",
@@ -149,6 +157,10 @@
            "endCursor": null
           },
           "nodes": []
+         },
+         "subIssuesSummary": {
+          "total": 0,
+          "completed": 0
          }
         },
         {
@@ -180,6 +192,10 @@
            "endCursor": null
           },
           "nodes": []
+         },
+         "subIssuesSummary": {
+          "total": 0,
+          "completed": 0
          }
         }
        ]
@@ -189,13 +205,13 @@
    }
   },
   {
-   "operation": "DeltaIssues",
+   "operation": "DeltaIssuesCounted",
    "origin": "api",
    "method": "POST",
    "path": "/graphql",
    "query": "",
    "body": {
-    "operationName": "DeltaIssues",
+    "operationName": "DeltaIssuesCounted",
     "variables": {
      "owner": "acme",
      "name": "widget",
@@ -243,6 +259,10 @@
            "endCursor": null
           },
           "nodes": []
+         },
+         "subIssuesSummary": {
+          "total": 0,
+          "completed": 0
          }
         }
        ]

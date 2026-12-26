@@ -134,13 +134,11 @@ pub fn blocks(section: &str) -> Vec<Block> {
         cur.clear();
     };
     for line in section.lines() {
-        if let Some((c, n)) = open {
+        if open.is_some() {
             cur.extend(std::iter::repeat_n("", blanks));
             blanks = 0;
             cur.push(line);
-            if fence(line).is_some_and(|(d, m)| d == c && m >= n) {
-                open = None;
-            }
+            open = block_after(open, line);
             continue;
         }
         if line.starts_with("### ") {
@@ -167,7 +165,7 @@ pub fn blocks(section: &str) -> Vec<Block> {
         }
         blanks = 0;
         cur.push(line);
-        open = fence(line);
+        open = block_after(None, line);
     }
     flush(&mut cur, &mut out);
     out
@@ -217,6 +215,8 @@ pub fn delta(now: &str, before: &str, since: &str) -> String {
         parts.push(ACTION.into());
         parts.push("None.".into());
     }
+    let links = targets(now, &parts.join("\n\n"));
+    parts.extend(links);
     parts.join("\n\n")
 }
 
@@ -242,11 +242,7 @@ fn under(section: &str, heading: &str) -> Option<String> {
         if !inside {
             continue;
         }
-        open = match (open, fence(line)) {
-            (None, opened) => opened,
-            (Some((c, n)), Some((d, m))) if d == c && m >= n => None,
-            (still, _) => still,
-        };
+        open = block_after(open, line);
         found.last_mut().expect("a heading").push(line);
     }
     let mut parts = vec![heading.to_string()];
@@ -271,20 +267,69 @@ fn block_after(open: Option<(char, usize)>, line: &str) -> Option<(char, usize)>
     }
 }
 
+/// Which lines of a section are in a code block, its fences too. A block that
+/// is left open hides nothing. It would run on to the end of the section, or to
+/// the fence of a later block and show that one's lines as headings: so once one
+/// is open at the end, no line is in a block, and a fence with a word after it,
+/// "```sh", begins a block of its own.
+fn in_blocks(section: &str) -> Vec<bool> {
+    let lines: Vec<&str> = section.lines().collect();
+    let mut hidden = vec![false; lines.len()];
+    let mut open: Option<((char, usize), usize)> = None;
+    for (i, line) in lines.iter().enumerate() {
+        let begun = block_after(None, line);
+        open = match open {
+            None => begun.map(|f| (f, i)),
+            Some((f, from)) if block_after(Some(f), line).is_none() => {
+                hidden[from..=i].fill(true);
+                None
+            }
+            Some(((c, n), _)) if begun.is_some_and(|(d, m)| c == d && m >= n) => {
+                begun.map(|f| (f, i))
+            }
+            still => still,
+        };
+    }
+    if open.is_some() {
+        hidden.fill(false);
+    }
+    hidden
+}
+
+/// The name of the target that a line gives, "[name]: where", as it is compared.
+fn target(line: &str) -> Option<String> {
+    let rest = line.trim_start().strip_prefix('[')?;
+    let (name, _) = rest.split_once("]:")?;
+    (!name.is_empty() && !name.contains(['[', ']'])).then(|| name.to_lowercase())
+}
+
+/// The lines of `whole` that give the target of a link in `text` which `text`
+/// itself does not: without them the link is no link there.
+fn targets(whole: &str, text: &str) -> Option<String> {
+    let given: HashSet<String> = text.lines().filter_map(target).collect();
+    let text = text.to_lowercase();
+    let mut seen = HashSet::new();
+    let lines = whole.lines().filter(|line| {
+        target(line).is_some_and(|name| {
+            !given.contains(&name) && text.contains(&format!("[{name}]")) && seen.insert(name)
+        })
+    });
+    let lines: Vec<&str> = lines.map(str::trim).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 /// The first heading of a section that has "adopter" in it, in any case, and is
 /// not exactly "### Adopter action": what stands under it would be left off a
 /// short page. A line that begins with "#" counts whatever its depth, and so
-/// does one that is underlined; a line in a code block does not.
+/// does one that is underlined; a line in a code block does not ([`in_blocks`]).
 pub fn misnamed(section: &str) -> Option<&str> {
-    let mut open = None;
-    let mut lines = section.lines().peekable();
-    while let Some(line) = lines.next() {
-        let inside = open.is_some();
-        open = block_after(open, line);
-        if inside || open.is_some() || line.trim_end() == ACTION {
+    let hidden = in_blocks(section);
+    let mut lines = section.lines().zip(hidden).peekable();
+    while let Some((line, hidden)) = lines.next() {
+        if hidden || line.trim_end() == ACTION {
             continue;
         }
-        let underlined = lines.peek().is_some_and(|next| {
+        let underlined = lines.peek().is_some_and(|(next, _)| {
             let next = next.trim();
             !next.is_empty() && (next.chars().all(|c| c == '=') || next.chars().all(|c| c == '-'))
         });
@@ -303,7 +348,8 @@ pub fn misnamed_why(line: &str) -> String {
 
 /// The page of `tag` whose whole text is `full`: that text, or when it is too
 /// long the Adopter action, never cut, the known issues when the page keeps
-/// within the limit with them, and where the full notes are.
+/// within the limit with them, the targets of their links that stand elsewhere
+/// in the text, and where the full notes are.
 pub fn page(full: String, tag: &str) -> String {
     if full.len() <= PAGE_MAX_BYTES {
         return full;
@@ -315,8 +361,13 @@ pub fn page(full: String, tag: &str) -> String {
             "The full notes of {tag}{says} are in https://github.com/{}/blob/{tag}/CHANGELOG.md",
             tehas_core::release::pinned_repo()
         );
-        let parts = [action.as_deref(), known, Some(&link)];
-        parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n")
+        let kept: Vec<&str> = [action.as_deref(), known].into_iter().flatten().collect();
+        let links = targets(&full, &kept.join("\n\n"));
+        let parts = kept
+            .into_iter()
+            .chain(links.as_deref())
+            .chain([link.as_str()]);
+        parts.collect::<Vec<_>>().join("\n\n")
     };
     let Some(known) = known else {
         return with(None, "");

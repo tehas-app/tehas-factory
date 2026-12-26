@@ -57,6 +57,149 @@ fn tehas_blocked_alone_from_the_millwright_holds_the_issue_but_does_not_start_it
     );
 }
 
+/// #7 ready by alice, as `more` makes it, on a host of two slots.
+fn ready_seven(
+    name: &str,
+    more: impl FnOnce(tehas_ports::fake::TicketSpec) -> tehas_ports::fake::TicketSpec,
+) -> (World, Stand) {
+    let w = World::new(name);
+    let s = w.serve(ready_two().ticket(7, more));
+    let lines = slot_lines(&s.world, &w);
+    let words: Vec<&str> = lines.iter().map(String::as_str).collect();
+    w.slots(2, &words);
+    pin_ready(&w);
+    (w, s)
+}
+
+/// The issues the poll's report holds, each with its word, text and `clear`,
+/// which `tehas status` prints.
+fn held(w: &World) -> Vec<(u64, String, String, String)> {
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(w.dispatch_json()).unwrap()).unwrap();
+    let list = report["held"].as_array().into_iter().flatten();
+    list.map(|h| tehas_core::hold::Held::parse(h).expect("an entry of the report"))
+        .collect()
+}
+
+/// The entry of #7 that waits for `tickets` it cannot see.
+fn waits(tickets: u64) -> Vec<(u64, String, String, String)> {
+    let (text, clear) = tehas_core::hold::unseen(tickets).unwrap();
+    vec![(7, "unseen-ticket".into(), text, clear.into())]
+}
+
+/// The word the port has for a ticket that cannot be seen is no name: no file
+/// of the poll, no line and no comment shows it.
+fn no_made_up_name(w: &World, s: &Stand, out: &str) {
+    let starts = Home::new(&w.home).state(State::Starts);
+    let starts = fs::read_to_string(starts).unwrap();
+    let report = format!("{:?}", held(w));
+    let said = s.notes_on(7).join("\n");
+    for text in [out, starts.as_str(), report.as_str(), said.as_str()] {
+        lacks(text, "unknown/unknown");
+        lacks(text, "#unknown");
+    }
+}
+
+#[test]
+fn an_epic_whose_open_parts_cannot_be_seen_does_not_start() {
+    let (w, s) = ready_seven("queue-unseen-parts", |t| t.unseen_parts(2));
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "8 ", "{}", r.out);
+    has(&r.out, "skip #7: it is an epic with 2 sub-issues open, and an epic is never started; it waits for 2 tickets that this factory cannot see; somebody who can see them closes them or takes the links away");
+    assert_eq!(held(&w), waits(2));
+    // There is no sub-issue the reader could be sent to.
+    let said = s.notes_on(7).join("\n");
+    lacks(&said, "to one of its sub-issues");
+    no_made_up_name(&w, &s, &r.out);
+}
+
+/// The comment on the epic is the same whatever their number, and has no
+/// digit; the log and the report have the number.
+#[test]
+fn the_comment_on_an_epic_does_not_count_the_tickets_it_cannot_see() {
+    let start = format!("Tehas took `{READY_MARK}` off this issue and started nothing. It has open sub-issues, so it is an epic: a plan, not a change. An epic is never started. ");
+    let label = format!("Apply `{READY_MARK}` to one of its sub-issues instead. ");
+    let waits_for = format!("It waits for tickets that this factory cannot see: somebody who can see them closes them or takes the links away, and then `{READY_MARK}` can be applied again.");
+    for (seen, unseen, next) in [(0, 1, ""), (0, 2, ""), (1, 1, label.as_str())] {
+        let nine = tehas_ports::fake::World::new().key(9);
+        let (w, s) = ready_seven(&format!("queue-unseen-said-{seen}-{unseen}"), |t| {
+            let t = t.unseen_parts(unseen);
+            if seen == 1 {
+                t.part(nine)
+            } else {
+                t
+            }
+        });
+        let _ = s.world.clone().ticket(9, |t| t.title("Nine"));
+        let r = w.poll();
+        assert_eq!(s.notes_on(7), [format!("{start}{next}{waits_for}")]);
+        assert!(!s.notes_on(7)[0].contains(|c: char| c.is_ascii_digit()));
+        assert_eq!(held(&w), waits(unseen as u64), "{}", r.out);
+    }
+}
+
+#[test]
+fn an_open_blocker_that_cannot_be_seen_holds_and_each_counts() {
+    let one = "a blocked-by link holds it: 1 blocker is open; it waits for a ticket that this factory cannot see; somebody who can see it closes it or takes the link away";
+    let two = "a blocked-by link holds it: 2 blockers are open; it waits for 2 tickets that this factory cannot see; somebody who can see them closes them or takes the links away";
+    for (n, line) in [(1, one), (2, two)] {
+        let name = format!("queue-unseen-blockers-{n}");
+        let (w, s) = ready_seven(&name, |t| t.unseen_blockers(n));
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert_eq!(w.started(), "8 ", "{}", r.out);
+        has(&r.out, &format!("wait #7: {line}"));
+        assert_eq!(held(&w), waits(n as u64));
+        no_made_up_name(&w, &s, &r.out);
+    }
+}
+
+/// `tehas status` says it on a poll that comes to no issue too.
+#[test]
+fn a_poll_with_no_room_reports_what_waits_for_a_ticket_it_cannot_see() {
+    let (w, s) = ready_seven("queue-unseen-no-room", |t| t.unseen_blockers(1));
+    for n in [20, 21] {
+        w.hold(n);
+    }
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "", "{}", r.out);
+    assert_eq!(held(&w), waits(1), "{}", r.out);
+    no_made_up_name(&w, &s, &r.out);
+}
+
+/// An adapter that names every blocker and part, or tells of no other: the
+/// lines are the ones they were, and the report holds nothing.
+#[test]
+fn a_blocker_and_a_part_with_a_name_are_said_as_ever() {
+    let nine = |s: &tehas_ports::fake::World| s.key(9);
+    let key = nine(&tehas_ports::fake::World::new());
+    let blocked = key.clone();
+    let (w, s) = ready_seven("queue-seen-blocker", |t| {
+        t.blocker(tehas_ports::Item::Ticket(blocked))
+    });
+    let _ = s.world.clone().ticket(9, |t| t.title("Nine"));
+    let r = w.poll();
+    has(
+        &r.out,
+        "wait #7: a blocked-by link holds it: 1 blocker is open\n",
+    );
+    assert_eq!(held(&w), []);
+    let (w, s) = ready_seven("queue-seen-part", |t| t.part(key));
+    let _ = s.world.clone().ticket(9, |t| t.title("Nine"));
+    let r = w.poll();
+    has(
+        &r.out,
+        "skip #7: it is an epic with 1 sub-issue open, and an epic is never started\n",
+    );
+    assert_eq!(held(&w), []);
+    has(
+        &s.notes_on(7).join("\n"),
+        "to one of its sub-issues instead.",
+    );
+}
+
 // The fault of a minute ago is well inside the ten minutes the poll holds
 // on; one of an hour ago is past the wait, and the poll starts a push probe,
 // which belongs to no issue. The record on disk stands until the probe takes it

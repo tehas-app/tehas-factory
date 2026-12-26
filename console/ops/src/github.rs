@@ -2463,7 +2463,7 @@ thread_local! {
 
 /// The resolver a new mint reads: a law's fake where one is set, else
 /// the system's.
-fn law_resolve() -> Option<Resolve> {
+pub(crate) fn law_resolve() -> Option<Resolve> {
     #[cfg(test)]
     {
         LAW_RESOLVE.with(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).clone())

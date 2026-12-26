@@ -44,13 +44,13 @@ fresh() {
   g -C "$T/up" tag v0.1.0
   g -C "$T/up" push --quiet origin v0.1.0
   g clone --quiet "$origin" "$work"
-  mkdir -p "$work/scripts"
+  mkdir -p "$work/scripts" && echo '{"url":"https://github.com/acme/widget"}' >"$T/repo.json" && echo '{"id":1,"tag_name":"v0.1.0","name":"","prerelease":false,"html_url":"https://github.com/acme/widget/releases/tag/v0.1.0","body":"- x","assets":[]}' >"$T/api.json"
   cp "$T_ROOT/scripts/tag-release.sh" "$T_ROOT/scripts/tag-deploy.sh" "$work/scripts/"
-  # The final gate is the release gate on the speed lane: this gh answers a
-  # green run with the proofs on the head of the remote, so a case that
-  # reaches the gate passes it and runs no gate of its own. The cases of
-  # the lane section stub gh over it and answer otherwise.
-  t_stub gh 'case "$1 $2" in
+  # Every gh here says the project and its public list of releases, above. This
+  # one answers a green run of the release gate with the proofs on the head of
+  # the remote, so a case that reaches the gate passes it and runs none of its
+  # own. The cases of the lane section stub gh over it and answer otherwise.
+  t_stub gh '[ ! -e "$T/$1.json" ] || exec cat "$T/$1.json"; case "$1 $2" in
   "run list")
     c=$(git -C "$T/origin.git" rev-parse "main^{commit}")
     printf "[{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"headBranch\":\"main\",\"headSha\":\"%s\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://github.com/acme/widget/actions/runs/1\"}]\n" "$c" "$c" ;;
@@ -246,7 +246,7 @@ lane() {
   commit second
   rm -f "$T/runs.json" "$T/runs.next" "$T/runs.started" "$T/calls/gh" "$T/calls/verify"
   echo '[]' >"$T/runs.json"
-  t_stub gh 'case "$1 $2" in
+  t_stub gh '[ ! -e "$T/$1.json" ] || exec cat "$T/$1.json"; case "$1 $2" in
   "run list")
     cat "$T/runs.json"
     if [ -e "$T/runs.next" ] && [ ! -e "$T/runs.started" ]; then mv "$T/runs.next" "$T/runs.json"; fi ;;
@@ -335,7 +335,7 @@ t_eq "$(tags)" "v0.1.0 "
 
 t_case "a gh that cannot start the release gate tags nothing"
 lane
-t_stub gh '[ "$1 $2" != "workflow run" ] || exit 1; echo "[]"'
+t_stub gh '[ ! -e "$T/$1.json" ] || exec cat "$T/$1.json"; [ "$1 $2" != "workflow run" ] || exit 1; echo "[]"'
 t_run "$work/scripts/tag-release.sh --gate-wait 1"
 t_eq "$t_rc" 1
 t_contains "$t_out" "cannot start release-gate.yml"

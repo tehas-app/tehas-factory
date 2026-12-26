@@ -19,7 +19,7 @@ use tehas_core::sum::sha256_hex;
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{write_exe, DOCKER_BIN, GIT_BIN};
 
-const GUARD: &str = "the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository";
+const GUARD: &str = "the tag is a commit on main, or an alpha, a beta or a patch on its minor's branch, pushed by an admin of the repository";
 const PINNED: &str = "the component is the one the pin names";
 const SUMS: &str = "the sum of each file the release job takes";
 const FILES: &str = "one sum over the files of the component";
@@ -80,7 +80,7 @@ const BUILD: &str = r#"    # A clean GitHub-hosted runner, gone after the job: n
           # next step, and the tag before a prerelease for its notes.
           fetch-depth: 0
       # First, before any step runs code of the tagged tree.
-      - name: the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository
+      - name: the tag is a commit on main, or an alpha, a beta or a patch on its minor's branch, pushed by an admin of the repository
         env:
           ACTOR: ${{ github.actor }}
           GH_TOKEN: ${{ github.token }}
@@ -245,7 +245,7 @@ const RELEASE: &str = r#"    # A clean GitHub-hosted runner of its own, gone aft
           # The whole history, so origin/main is here for the next step.
           fetch-depth: 0
       # The build job's first step, asked again.
-      - name: the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository
+      - name: the tag is a commit on main, or an alpha, a beta or a patch on its minor's branch, pushed by an admin of the repository
         env:
           ACTOR: ${{ github.actor }}
           GH_TOKEN: ${{ github.token }}
@@ -663,8 +663,8 @@ fn few_steps_leave_something_for_the_ones_after_them() {
 fn a_step_of_the_release_job_is_the_one_that_was_read() {
     let read = [
         (
-            "the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository",
-            "e61d9c971bd3e44624ab50b4c5c98c1339a0907e804722b6b41c1558b55babf5",
+            "the tag is a commit on main, or an alpha, a beta or a patch on its minor's branch, pushed by an admin of the repository",
+            "9353a5e07b46ab3db84a0f247699a3c5687c499f419ce356966fd402e1c8ab15",
         ),
         (
             "the commit is the one the run is of, and its tag a release's",
@@ -1802,6 +1802,31 @@ fn the_release_gate_names_what_it_left_out() {
     assert_eq!(run(None), "not known: scripts/verify.sh kept no log\n");
 }
 
+/// The gate reads the `gh` lines of the pi-rukas that the image was built on,
+/// after the build, and one that is not known stops a run with proofs alone.
+#[test]
+fn the_release_gate_holds_the_lines_of_the_pi_rukas_it_built_on() {
+    let gate = fs::read_to_string(root().join(".github/workflows/release-gate.yml")).unwrap();
+    let mut all = jobs(&gate).into_iter();
+    let (_, image) = all.find(|(name, _)| name == "image").unwrap();
+    let all = steps(&image);
+    let at = |has: &str| all.iter().position(|s| s.contains(has)).unwrap();
+    let lines = &all[at("gh-lines")];
+    assert!(at("host/sandbox/build.sh\n") < at("gh-lines"));
+    assert!(lines.contains("UNKNOWN: ${{ inputs.proofs && 'stop' || 'name' }}\n"));
+    let m = Machine::new();
+    let docker = "#!/bin/sh\n[ \"$1 $2\" = 'image inspect' ] && echo c0ffee\n";
+    write_exe(m.dir.join("bin").join(DOCKER_BIN), docker).unwrap();
+    let cargo = "#!/bin/sh\necho \"$*\"\ncase $1 in run) exit 1 ;; esac\n";
+    write_exe(m.dir.join("bin/cargo"), cargo).unwrap();
+    let env = [("UNKNOWN", "stop"), ("CARGO_TARGET_DIR", "/t")];
+    let (code, said) = m.run(&script(lines), &env);
+    assert_eq!(code, 1, "{said}");
+    let home = m.dir.join("home").display().to_string();
+    let want = format!("--source {home}/.cache/tehas-speedlane/repos/pi-rukas --commit c0ffee --face /t/debug/tehas-forge --unknown stop\n");
+    assert!(said.ends_with(&want), "{said}");
+}
+
 /// The gate works on the commit it is asked for, and each of its jobs says so
 /// right after its checkout.
 #[test]
@@ -2810,9 +2835,12 @@ fn a_final_is_the_latest_only_while_none_of_a_higher_version_is_published() {
         assert!(!asked.contains("-X PATCH"), "{then}: {asked}");
     }
     // A prerelease is never the latest, whatever is published.
-    let (code, said, asked) = run("v2.3.1-rc.1", &["<html>".to_string()], false);
-    assert_eq!(code, 0, "{said}");
-    assert!(asked.contains("\"make_latest\": \"false\"}"), "{asked}");
+    for tag in ["v2.3.1-rc.1", "v2.3.1-beta.1", "v2.3.1-alpha.1"] {
+        let (code, said, asked) = run(tag, &["<html>".to_string()], false);
+        assert_eq!(code, 0, "{tag}: {said}");
+        assert!(asked.contains("\"make_latest\": \"false\"}"), "{asked}");
+        assert!(asked.contains("\"prerelease\": true"), "{asked}");
+    }
 }
 
 /// A checkout whose main and v2.3 (and v2.9) part after `start`: `kept` is on
@@ -2893,7 +2921,7 @@ impl Lines {
 #[test]
 fn the_look_goes_by_the_parents_a_commit_was_made_with() {
     let tags = [("v2.3.0", "final"), ("v2.4.0", "next")];
-    let refused = "is not on main, nor an alpha, a beta or a patch of an older minor on";
+    let refused = "is not on main, nor an alpha, a beta or a patch on";
     let held = "does not hold the last published final of v2.3";
     // The tags, the commit that gets another parent and that one, the tag that
     // is looked at and its commit, and the words that refuse it.
@@ -2906,7 +2934,7 @@ fn the_look_goes_by_the_parents_a_commit_was_made_with() {
         &'a str,
     );
     let older = "is of an older minor than v2.4.0, which its commit holds";
-    let cases: [Case; 5] = [
+    let cases: [Case; 4] = [
         // The commit seems not to hold the later minor's final.
         (
             &[("v2.4.0", "final")],
@@ -2916,16 +2944,8 @@ fn the_look_goes_by_the_parents_a_commit_was_made_with() {
             "next",
             older,
         ),
-        // Main seems to hold the tagged commit, or a later minor's final.
-        (&tags[..1], "next", "patch", "v2.3.1", "patch", refused),
-        (
-            &[("v2.3.0", "final"), ("v2.4.0", "second")],
-            "final",
-            "second",
-            "v2.3.1",
-            "kept",
-            refused,
-        ),
+        // Main seems to hold the tagged commit.
+        (&tags[..1], "next", "patch", "v2.3.0", "patch", refused),
         // The branch seems to hold a commit that is on neither.
         (&tags, "second", "aside", "v2.3.1", "aside", refused),
         // The patch seems to hold the final.
@@ -2973,8 +2993,8 @@ fn the_look_goes_by_the_parents_a_commit_was_made_with() {
 }
 
 #[test]
-fn a_patch_of_an_older_minor_stands_on_its_branch_once_main_is_on_a_later_one() {
-    let refused = "is not on main, nor an alpha, a beta or a patch of an older minor on";
+fn a_patch_stands_on_its_branch_whatever_main_holds() {
+    let refused = "is not on main, nor an alpha, a beta or a patch on";
     let held = "does not hold the last published final of";
     let older = "is of an older minor than v2.4.0-rc.1, which its commit holds";
     let three = ("v2.3.0", "final");
@@ -2982,16 +3002,17 @@ fn a_patch_of_an_older_minor_stands_on_its_branch_once_main_is_on_a_later_one() 
     // Where main ends, the tags, the tag that is looked at and its commit, and
     // the words that refuse it.
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str, &'a str);
-    let cases: [Case; 42] = [
+    let cases: [Case; 48] = [
         // Main is on 2.3 still: nothing of a later minor is there, or on a
         // branch alone.
-        ("next", &[three], "v2.3.1", "patch", refused),
+        ("next", &[three], "v2.3.1", "patch", ""),
+        ("next", &[three], "v2.3.1-rc.1", "patch", ""),
         (
             "next",
             &[three, ("v2.4.0-alpha.1", "second")],
             "v2.3.1",
             "patch",
-            refused,
+            "",
         ),
         (
             "next",
@@ -3012,22 +3033,10 @@ fn a_patch_of_an_older_minor_stands_on_its_branch_once_main_is_on_a_later_one() 
             &[three, ("v2.4.0-rc.1", "second")],
             "v2.3.1",
             "patch",
-            refused,
+            "",
         ),
-        (
-            "next",
-            &[three, ("v2.2.9", "next")],
-            "v2.3.1",
-            "patch",
-            refused,
-        ),
-        (
-            "next",
-            &[three, ("v1.9.0", "next")],
-            "v2.3.1",
-            "patch",
-            refused,
-        ),
+        ("next", &[three, ("v2.2.9", "next")], "v2.3.1", "patch", ""),
+        ("next", &[three, ("v1.9.0", "next")], "v2.3.1", "patch", ""),
         // Main is on a later one, as it is from its first tag there.
         (
             "next",
@@ -3090,12 +3099,50 @@ fn a_patch_of_an_older_minor_stands_on_its_branch_once_main_is_on_a_later_one() 
             "patch",
             refused,
         ),
+        // On main below the final, with the higher number.
+        ("next", &[three], "v2.3.1", "start", held),
         // On the branch before the final was merged into it.
         ("next", &[three, ("v2.4.0", "next")], "v2.3.1", "kept", held),
-        // On main as ever, and an alpha on its branch, without the question.
+        // On main any other tag holds the final before it, by its number.
+        (
+            "next",
+            &[three, ("v2.3.9", "patch"), ("v2.3.10", "next")],
+            "v2.3.11",
+            "next",
+            "",
+        ),
+        (
+            "next",
+            &[three, ("v2.3.9", "next"), ("v2.3.10", "patch")],
+            "v2.4.0",
+            "next",
+            "does not hold v2.3.10, the final before it",
+        ),
+        // A minor whose final is not out keeps the later one off main.
+        (
+            "next",
+            &[three, ("v2.9.0-rc.1", "start")],
+            "v2.10.0-alpha.1",
+            "next",
+            "is of a later minor than v2.9.0-rc.1, whose final is not out; tag an alpha or a beta of v2.10 on v2.10 until then",
+        ),
+        (
+            "next",
+            &[three, ("v2.3.1-beta.1", "start")],
+            "v2.4.0-alpha.1",
+            "next",
+            "",
+        ),
+        // On main as ever, and an alpha on its branch.
         ("next", &[three], "v2.3.1", "next", ""),
         ("next", &[three], "v2.4.0", "next", ""),
-        ("next", &[three], "v2.3.1-alpha.1", "kept", ""),
+        (
+            "next",
+            &[three],
+            "v2.3.1-alpha.1",
+            "kept",
+            "does not hold the last published final of v2.3 (v2.3.0)",
+        ),
         // A commit that holds a later minor's tag is no place for one of an
         // older minor: not on main, not on its branch, at no stage.
         ("next", &[("v2.4.0-rc.1", "final")], "v2.3.4", "next", older),
@@ -3141,7 +3188,7 @@ fn a_patch_of_an_older_minor_stands_on_its_branch_once_main_is_on_a_later_one() 
             &[("v2.4.0-beta.1", "final")],
             "v2.3.4",
             "next",
-            "is of an older minor than v2.4.0-beta.1, which its commit holds; tag a patch of v2.3 on a commit of v2.3 that holds no tag of a later minor",
+            "is of an older minor than v2.4.0-beta.1, which its commit holds; tag a patch of v2.3 on a commit of v2.3 that holds no work of a later minor",
         ),
         (
             "next",
@@ -3187,27 +3234,28 @@ fn a_patch_of_an_older_minor_stands_on_its_branch_once_main_is_on_a_later_one() 
         let (code, said) = l.look(tag, at, "write");
         assert_eq!(code, 1, "{tags:?} {tag} {at}: {said}");
     }
-    // Tags that cannot be read are no answer, the commit's or main's.
-    let unread = "cannot read the tags that the commit of v2.3.1 holds; nothing was published";
-    for (rev, at, words) in [
-        ("HEAD", "next", unread),
-        ("HEAD", "patch", unread),
-        ("refs/remotes/origin/main", "patch", refused),
+    // Tags that cannot be read are no answer.
+    let unread =
+        "cannot read the tags and the names that the commit of v2.3.1 holds; nothing was published";
+    for (asked, at) in [
+        ("tag --merged HEAD", "final"),
+        ("tag --merged HEAD", "patch"),
+        ("tag --list", "patch"),
+        ("ls-tree --name-only HEAD api/", "patch"),
     ] {
         let l = Lines::new("next", &[three, ("v2.4.0", "second")], &one);
         l.git(&["tag", "v2.5.0", &l.at["next"]]);
-        let at = if at == "next" { "final" } else { at };
         assert_eq!(l.look("v2.3.1", at, "admin").0, 0);
         let stub = format!(
-            "#!/bin/sh\ncase \"$*\" in *'tag --merged {rev}') exit 128 ;; esac\n\
+            "#!/bin/sh\ncase \"$*\" in *'{asked}') exit 128 ;; esac\n\
              PATH=${{PATH#*:}}
 export PATH
 exec {GIT_BIN} \"$@\"\n"
         );
         write_exe(l.m.dir.join("bin").join(GIT_BIN), stub).unwrap();
         let (code, said) = l.look("v2.3.1", at, "admin");
-        assert_eq!(code, 1, "{rev} {at}: {said}");
-        assert!(said.contains(words), "{rev} {at}: {said}");
+        assert_eq!(code, 1, "{asked} {at}: {said}");
+        assert!(said.contains(unread), "{asked} {at}: {said}");
     }
     // Compared as numbers, not as words.
     let ten = [("v2.9.0", "final"), ("v2.10.0-rc.1", "next")];
@@ -3216,12 +3264,50 @@ exec {GIT_BIN} \"$@\"\n"
     assert_eq!(code, 0, "{said}");
 }
 
+/// The frozen names of a later minor are its work, though no tag tells of it:
+/// on main and on the branch, its commit takes no tag of an older one.
+#[test]
+fn a_commit_with_the_frozen_names_of_a_later_minor_takes_no_tag_of_an_older_one() {
+    let mut l = Lines::new("next", &[("v2.3.0", "final")], &[listed(&["v2.3.0"])]);
+    let blob = l.git(&["hash-object", "-w", "host/release/minisign.pub"]);
+    let over = "is of an older minor than api/surface-2.10.txt, which its commit holds";
+    for (file, tag, words) in [
+        ("surface-2.9.txt", "v2.9.1", ""),
+        ("surface-2.10.json", "v2.9.1", ""),
+        ("surface-2.10.txt", "v2.10.0-beta.1", ""),
+        ("surface-2.10.txt", "v2.9.1", over),
+        ("surface-2.10.txt", "v2.3.1", over),
+    ] {
+        let names = format!("100644,{blob},api/{file}");
+        l.git(&["checkout", "--quiet", "--detach", &l.at["start"]]);
+        l.git(&["update-index", "--add", "--cacheinfo", &names]);
+        let tree = l.git(&["write-tree"]);
+        l.git(&["read-tree", "--empty"]);
+        let made = l.git(&["commit-tree", "-p", &l.at["patch"], "-m", file, &tree]);
+        l.at.insert("names", made);
+        for (here, gone) in [("main", "v2.3"), ("v2.3", "main")] {
+            let to = |b: &str, at: &str| {
+                l.git(&["update-ref", &format!("refs/remotes/origin/{b}"), &l.at[at]]);
+            };
+            to(here, "names");
+            to(gone, "start");
+            if here == "v2.3" && !tag.starts_with("v2.3.") {
+                continue;
+            }
+            let (code, said) = l.look(tag, "names", "admin");
+            let taken = i32::from(!words.is_empty());
+            assert_eq!(code, taken, "{file} {tag} {here}: {said}");
+            assert!(said.contains(words), "{file} {tag} {here}: {said}");
+        }
+    }
+}
+
 /// Main, the minor's branch and the tag of the last published final are there
 /// by their full names, or both looks refuse the tag.
 #[test]
 fn main_the_branch_and_the_last_final_are_there_by_their_full_names() {
-    let tags = [("v2.3.0", "final"), ("v2.4.0", "next")];
-    let none = "is not on main, nor an alpha, a beta or a patch of an older minor on";
+    let tags = [("v2.3.0", "final")];
+    let none = "is not on main, nor an alpha, a beta or a patch on";
     let held = "does not hold the last published final of v2.3 (v2.3.4)";
     let one = &["v2.3.0"][..];
     let main = "the checkout has no branch main of origin by its full name; nothing";
@@ -3263,7 +3349,7 @@ fn main_the_branch_and_the_last_final_are_there_by_their_full_names() {
 /// Every road of the table, over a history and tags of its own.
 #[test]
 fn the_look_takes_the_roads_of_two_minors() {
-    for road in roads::roads(false) {
+    for road in roads::roads() {
         let mut l = Lines::new("start", &[], &[listed(&road.published)]);
         let tree = l.git(&["write-tree"]);
         l.at = roads::history(|a: &[&str]| l.git(a), &tree, None);

@@ -333,7 +333,8 @@ fn tidy(
         say(&line);
         // A read through the ports knows its own class: record it, as
         // the status snapshot does.
-        adapter_fails::note_outcome(home, time::now(), outcome);
+        let unknown = tehas_adapter_api::caller::unknown_query(outcome);
+        adapter_fails::note_read(home, time::now(), outcome, unknown);
     };
     let marks: Vec<Mark> = labels.states.iter().map(|(mark, _)| mark.clone()).collect();
     let found = match closed_carrying(site, &marks) {
@@ -342,7 +343,7 @@ fn tidy(
             failed(
                 format!(
                     "WARN: tidy: the search for closed issues with state labels failed: {}",
-                    outcome.line()
+                    tehas_adapter_api::caller::said_briefly(&outcome)
                 ),
                 &outcome,
             );
@@ -368,7 +369,7 @@ fn tidy(
             failed(
                 format!(
                     "WARN: tidy: the read of what closed these issues failed: {}, {shipped} was not added for {asked} issues",
-                    outcome.line()
+                    tehas_adapter_api::caller::said_briefly(&outcome)
                 ),
                 &outcome,
             );

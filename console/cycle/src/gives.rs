@@ -55,7 +55,7 @@ fn attach(home: &Path) -> Option<PathBuf> {
 fn list_unread(why: &tehas_ports::Outcome) -> String {
     format!(
         "the site's list of the issue's files could not be read: {}; no checker starts",
-        why.line()
+        tehas_adapter_api::caller::said(why)
     )
 }
 

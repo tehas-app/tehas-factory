@@ -17,7 +17,10 @@
 # Linux refuses above 131071 bytes, and GitHub takes at most 125000 characters,
 # so a page over 125000 bytes as it is sent is refused before the tag, the dry
 # run included. A page over 12000 bytes is refused too, unless it is its Adopter
-# action alone, which is never cut: then the size is said, and it goes on. Only
+# action alone, which is never cut: then the size is said, and it goes on.
+# An installed host reads the list of all releases with their pages: at least
+# 50000 bytes of that list are kept free. The tag is refused when it has less
+# with the new page on it, or when the list cannot be read. Only
 # the collection of those fragments, the naming of a release's section and
 # the move of the pinned tools below edit CHANGELOG.md.
 #
@@ -79,8 +82,8 @@
 # The gate before the tag is the release gate on the speed lane
 # (.github/workflows/release-gate.yml, on a [self-hosted, speedlane] runner):
 # a green run of it on the exact commit, started from the branch it tags
-# (main for a release candidate or a final, but for a patch of an older minor,
-# which has its minor's branch), is taken and no gate runs here.
+# (main for a release candidate or a final, or its minor's branch for a patch
+# with --branch), is taken and no gate runs here.
 # A run from another branch or with another release-gate.yml does not count; the
 # release workflow asks the same before it builds. A red run whose failed jobs passed on a rerun is green. With
 # none, or only red ones, it starts one with `gh workflow run` and waits for it,
@@ -107,6 +110,7 @@
 #                               [--rukas-caps <file>] [--no-pins]
 #                               [--gate-wait <minutes>]
 #                               [--pre alpha|beta|rc] [--branch <name>]
+#                               [--over-list <who and why>]
 #   --patch      the default: v0.7.6 becomes v0.7.7
 #   --minor      v0.7.6 becomes v0.8.0
 #   --major      v0.7.6 becomes v1.0.0
@@ -128,11 +132,16 @@
 #   --rukas-caps the --capabilities answer of that pi-rukas, from a file,
 #                instead of asking its image
 #   --no-pins    tag without moving the pinned tools
+#   --over-list  tag although the page leaves less than 50000 bytes free on
+#                the public list of releases: who allows it, and why, in one
+#                line, which is said here and written in the tag
 #   --branch     tag the head of that branch of the remote instead of its
-#                default branch: an alpha, a beta or a patch of an older
-#                minor, and only the branch their minor is made on, the one
+#                default branch: an alpha, a beta or a patch, vX.Y.Z with
+#                Z above 0, and only the branch their minor is made on, the one
 #                the release workflow takes: v2.3 for v2.3.0, and v22_riphub
-#                for v2.2.0 alone. The gate runs there and a changelog pull
+#                for 2.2 alone. A patch needs a published final of its
+#                minor, and its branch holds the last one; its alphas and
+#                betas are numbered after that one too. The gate runs there and a changelog pull
 #                request goes into it. The release workflow holds any other
 #                rc and final to main
 #

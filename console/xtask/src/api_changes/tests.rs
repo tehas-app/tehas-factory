@@ -145,18 +145,177 @@ fn a_major_s_prereleases_keep_each_other_s_names() {
 }
 
 #[test]
-fn the_first_tag_of_a_minor_passes_in_one_line_and_a_tag_not_there_does_not() {
+fn the_first_tag_of_all_passes_in_one_line_and_a_tag_not_there_does_not() {
     let r = Repo::new();
-    r.tag("v2.2.1", SURFACE, SCHEMA);
+    r.tag("v2.2.1-rc.1", SURFACE, SCHEMA);
     r.tag("v2.3.0-alpha.1", "command other\n", SCHEMA);
     let line =
         "v2.3.0-alpha.1 has no older published release of v2.3: no API changes to compare.\n";
     assert_eq!(
-        check(&r.dir, "v2.3.0-alpha.1", Some("v2.2.1\n")),
+        check(&r.dir, "v2.3.0-alpha.1", Some("v2.2.1-rc.1\n")),
         (0, line.into())
     );
     assert_eq!(check(&r.dir, "v2.3.0-alpha.2", None).0, 2);
     assert_eq!(check(&r.dir.join("none"), "v2.3.0-alpha.1", None).0, 2);
+}
+
+/// The names of v2.3.0, its command `top` with a flag among them, and
+/// v2.4.0-alpha.1 as `change` leaves the lists, with `said` in the changelog.
+fn a_new_minor(change: impl Fn(&Path), said: &str) -> (u8, String) {
+    let r = Repo::new();
+    let write = |file: &str, text: &str| fs::write(r.dir.join(file), text).unwrap();
+    write(
+        "api/commands.txt",
+        "status --json\ntop --every --json internal=--json\n",
+    );
+    write(
+        "api/frozen-2.x.txt",
+        "# why\nsetting TEHAS_OLD\tnot read\nlabel a:b\tno more\n",
+    );
+    let names = "command status\ncommand top\nflag top --every\nsetting TEHAS_OLD\nlabel a:b\ntool t answer a.b\n";
+    r.tag("v2.3.0", names, SCHEMA);
+    change(&r.dir);
+    let log = |t: &str| {
+        format!("# Changelog\n\n## Unreleased\n\n### Changes\n\n{t}\n\n## v2.3.0\n\n- `tehas top`, `TEHAS_OLD`, `a:b`\n")
+    };
+    write("CHANGELOG.md", &log(said));
+    r.git(&["add", "."]);
+    r.git(&["commit", "--quiet", "--allow-empty", "-m", "on"]);
+    r.git(&["tag", "v2.4.0-alpha.1"]);
+    // A release that is no final, and one that is later, are not compared with.
+    check(
+        &r.dir,
+        "v2.4.0-alpha.1",
+        Some("v2.3.0\nv2.3.1-rc.1\nv2.5.0\nother\n"),
+    )
+}
+
+fn change(dir: &Path, file: &str, from: &str, to: &str) {
+    let text = fs::read_to_string(dir.join(file)).unwrap();
+    assert!(text.contains(from), "{file}: {text}");
+    fs::write(dir.join(file), text.replace(from, to)).unwrap();
+}
+
+/// `top` goes the way a name goes: off the commands and on the frozen list.
+fn top_goes(dir: &Path) {
+    change(
+        dir,
+        "api/commands.txt",
+        "top --every --json internal=--json\n",
+        "",
+    );
+    let rows = "label a:b\tno more\ncommand top\tshows nothing\nflag top --every\tread\n";
+    change(dir, "api/frozen-2.x.txt", "label a:b\tno more\n", rows);
+}
+
+#[test]
+fn a_name_that_is_gone_at_the_first_tag_of_a_minor_is_named_and_said_or_stops_it() {
+    let (code, text) = a_new_minor(|_| (), "- x");
+    assert_eq!(code, 0, "{text}");
+    assert!(text.ends_with("since v2.3.0\n\nNone.\n"), "{text}");
+    // Not said: another command, a longer name, no code span, an older section.
+    for not in [
+        "- x",
+        "- `tehas top-up` is new",
+        "- tehas top goes",
+        "- `tehas status`",
+        "- `tehas top x`",
+    ] {
+        let (code, text) = a_new_minor(top_goes, not);
+        assert_eq!(code, 1, "{not}: {text}");
+        assert!(text.contains("- `command top`: "), "{text}");
+        let unsaid = "**not said in the Unreleased section of CHANGELOG.md**";
+        assert_eq!(text.matches(unsaid).count(), 2, "{not}: {text}");
+    }
+    // Said, and named all the same; its flag goes with it.
+    for line in [
+        "- `tehas top` shows nothing.",
+        "- x: `tehas top --every` and all of it",
+    ] {
+        let (code, text) = a_new_minor(top_goes, line);
+        assert_eq!(code, 0, "{line}: {text}");
+        for name in ["command top", "flag top --every"] {
+            assert!(
+                text.contains(&format!("- `{name}`: new on the frozen list")),
+                "{text}"
+            );
+        }
+        assert_eq!(text.matches("the changelog says it").count(), 2, "{text}");
+    }
+    // A command that goes without the list is seen in the commands themselves.
+    let quiet = |d: &Path| {
+        change(
+            d,
+            "api/commands.txt",
+            "top --every --json internal=--json\n",
+            "",
+        )
+    };
+    let (code, text) = a_new_minor(quiet, "- x");
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("- `command top`: no public command"),
+        "{text}"
+    );
+    // A flag alone is said with its command.
+    let flag = |d: &Path| change(d, "api/commands.txt", "--every ", "");
+    assert_eq!(a_new_minor(flag, "- `tehas top` is quicker").0, 1);
+    assert_eq!(
+        a_new_minor(flag, "- `tehas top` has no `--every` any more").0,
+        0
+    );
+    assert_eq!(
+        a_new_minor(flag, "- `tehas top --once --every 5` is gone").0,
+        0
+    );
+}
+
+#[test]
+fn a_name_that_is_taken_off_a_list_does_not_vanish_quietly() {
+    let off = |file: &'static str, row: &'static str| move |d: &Path| change(d, file, row, "");
+    let frozen = "api/frozen-2.x.txt";
+    let surface = "api/surface-2.3.txt";
+    for (drop, name, line) in [
+        (
+            off(frozen, "setting TEHAS_OLD\tnot read\n"),
+            "setting TEHAS_OLD",
+            "- `TEHAS_OLD=1` is an error",
+        ),
+        (
+            off(frozen, "label a:b\tno more\n"),
+            "label a:b",
+            "- the label `a:b` is gone",
+        ),
+        (
+            off(surface, "tool t answer a.b\n"),
+            "tool t answer a.b",
+            "- `t` answers no `a.b`",
+        ),
+    ] {
+        let (code, text) = a_new_minor(drop, "- `TEHAS_OLDER`, `a:bc`, `t` and `a.b.c`");
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains(&format!("- `{name}`: ")), "{text}");
+        let (code, text) = a_new_minor(drop, line);
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains(&format!("- `{name}`: ")), "{text}");
+    }
+    // Off one list and on another it is still there, and other words are told.
+    let moved = |d: &Path| {
+        change(d, surface, "tool t answer a.b\n", "");
+        fs::write(d.join("api/surface-2.4.txt"), "tool t answer a.b\n").unwrap();
+        change(d, frozen, "not read", "not read at all");
+    };
+    let (code, text) = a_new_minor(moved, "- x");
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.ends_with("None.\n- `setting TEHAS_OLD` stays on the frozen list with other words\n"),
+        "{text}"
+    );
+    // No changelog to read is no answer.
+    let r = Repo::new();
+    r.tag("v2.3.0", SURFACE, SCHEMA);
+    r.tag("v2.4.0-alpha.1", SURFACE, SCHEMA);
+    assert_eq!(check(&r.dir, "v2.4.0-alpha.1", None).0, 2);
 }
 
 #[test]

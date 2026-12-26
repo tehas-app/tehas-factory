@@ -284,7 +284,10 @@ rate limit was reached`, `the adapter failed with a server error`, `the adapter
 refused the call`, `the adapter did not answer in time`, `the adapter could not
 be reached`, or `the adapter's answer could not be read`. Behind an industry
 older than the factory it can be `industry's gateway does not take a query of
-this release: update industry`, kept once for each poll that met it. A read through the
+this release: update industry`, kept once for each poll that met it, or
+`industry does not know a question of this release: update industry first`. One
+call of that last kind is enough for a warning, since no wait mends it: see
+[which goes first](/tools-update#behind-an-industry-which-goes-first). A read through the
 tickets port, such as status's read of the shipped issues and of the issues in
 work and the tidy's search, names the port's outcome in its log line, and its
 kind here is named from that answer: a spent budget is `the adapter's rate

@@ -237,6 +237,14 @@ fn a_fenced_code_block_is_text_not_headings() {
     );
 }
 
+/// A section goes on after a code block with a line like a heading in it.
+#[test]
+fn a_section_goes_on_after_a_line_like_a_heading_in_a_code_block() {
+    let log = "## Unreleased\n\n### Changes\n\n```\n## x\n```\n- a\n\n### Adopter action\n\nNone.\n\n## v1.0.0\n\nold\n";
+    let out = collect(log, "Unreleased", &[frag("1.md", "### Changes\n\n- b\n")]).unwrap();
+    assert_eq!(out, log.replace("- a\n", "- a\n- b\n"));
+}
+
 #[test]
 fn a_fenced_line_that_reads_as_a_changelog_heading_or_an_open_fence_is_refused() {
     let e = read_fragment("9.md", "### Changes\n\n```\n## no\n```\n").unwrap_err();

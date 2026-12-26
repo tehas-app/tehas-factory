@@ -109,11 +109,14 @@ pub(super) fn file(
         }
         Err(o) if maybe(&o) => Filed::Not(format!(
             "the plan may have been filed ({}); the next try looks for it before it files again",
-            o.line()
+            tehas_adapter_api::caller::said(&o)
         )),
         Err(o) => {
             let _ = fs::remove_file(&record);
-            Filed::Not(format!("the plan was not filed: {}", o.line()))
+            Filed::Not(format!(
+                "the plan was not filed: {}",
+                tehas_adapter_api::caller::said(&o)
+            ))
         }
     }
 }
@@ -214,7 +217,12 @@ fn look(read: &mut dyn Blueprints, title: &str, line: &str) -> Look {
     let first = NonZeroU32::new(LOOKED).expect("20 is no zero");
     let took = match search(read, title, first) {
         Ok(took) => took,
-        Err(o) => return Look::Unknown(format!("the search failed ({})", o.line())),
+        Err(o) => {
+            return Look::Unknown(format!(
+                "the search failed ({})",
+                tehas_adapter_api::caller::said(&o)
+            ))
+        }
     };
     let nos: Vec<_> = took
         .items

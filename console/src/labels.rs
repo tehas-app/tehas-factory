@@ -48,7 +48,12 @@ pub fn words(given: &[String]) -> Result<(), u8> {
 /// that did not answer.
 fn read(tickets: &mut dyn Tickets) -> Option<Vec<MarkHeld>> {
     site::read(tickets)
-        .map_err(|why| eprintln!("tehas labels: the marks could not be read: {}", why.line()))
+        .map_err(|why| {
+            eprintln!(
+                "tehas labels: the marks could not be read: {}",
+                tehas_adapter_api::caller::said(&why)
+            )
+        })
         .ok()
 }
 
@@ -125,9 +130,12 @@ fn failed(name: Option<&str>, why: &Outcome) -> String {
     match name {
         Some(name) => format!(
             "tehas labels: could not make the label {name}: {}",
-            why.line()
+            tehas_adapter_api::caller::said(why)
         ),
-        None => format!("tehas labels: could not make the labels: {}", why.line()),
+        None => format!(
+            "tehas labels: could not make the labels: {}",
+            tehas_adapter_api::caller::said(why)
+        ),
     }
 }
 

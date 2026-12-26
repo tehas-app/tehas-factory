@@ -151,8 +151,8 @@ const METHODS: [(&str, &[&str]); 30] = [
     ("identity.me", &["Viewer"]),
     ("tickets.notes", &["tickets.notes"]),
     ("tickets.history", &["IssueEvents"]),
-    ("tickets.blockers", &["IssueBlockers"]),
-    ("tickets.parts", &["IssueParts"]),
+    ("tickets.blockers", &["IssueBlockersCounted"]),
+    ("tickets.parts", &["IssuePartsCounted"]),
     ("tickets.recent", &["SearchIssues"]),
     ("tickets.search", &["SearchIssues"]),
     ("tickets.closed_since", &["ClosedSince"]),
@@ -166,7 +166,7 @@ const METHODS: [(&str, &[&str]); 30] = [
     ("blueprints.body_edits", &["BodiesHistory"]),
     ("blueprints.body_edits_of", &["BodiesHistory"]),
     ("blueprints.body_edits_together", &["BodiesHistory"]),
-    ("board.open_work", &["OpenWork"]),
+    ("board.open_work", &["OpenWorkCounted"]),
     ("board.as_blockers", &["ItemsWithState"]),
     ("board.open_changes", &["BoardPulls", "BoardPullsFiles"]),
     ("code-host.branch", &["Branch"]),
@@ -4280,6 +4280,106 @@ fn the_replay_answers_every_recorded_exchange() {
     }
 }
 
+/// A recorded answer to a stored question: the question's name, where an
+/// exchange names it, the project it was asked for, its file and its bytes.
+struct Answered {
+    question: Option<String>,
+    project: String,
+    file: String,
+    body: Vec<u8>,
+}
+
+/// Every answer to a stored question that the recordings in `tests` hold:
+/// first those the exchanges list, then each other file under `recorded/`
+/// that holds one, which no list names a question for. Those are taken as
+/// answers to `project`.
+fn recorded_answers(tests: &Path, project: &str) -> Vec<Answered> {
+    let book = Book::open(Some(tests.to_path_buf()));
+    let root = tests.join("recorded");
+    let data = |body: &[u8]| {
+        let answer = serde_json::from_slice::<serde_json::Value>(body);
+        answer.is_ok_and(|v| v["data"].is_object())
+    };
+    let mut out = Vec::new();
+    for x in book.exchanges.iter().filter(|x| x.asked.text.is_some()) {
+        let answer = answer_of(&root.join(&x.recording), x.form);
+        if data(&answer.body) {
+            out.push(Answered {
+                question: Some(x.operation.clone()),
+                project: x.instance.clone(),
+                file: x.recording.clone(),
+                body: answer.body,
+            });
+        }
+    }
+    let mut folders = vec![root.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).expect("a folder of recordings") {
+            let at = entry.expect("an entry").path();
+            if at.is_dir() {
+                folders.push(at);
+                continue;
+            }
+            let file = at.strip_prefix(&root).expect("under the root");
+            let file = file.to_string_lossy().to_string();
+            let body = fs::read(&at).expect("a recording reads");
+            if data(&body) && !book.exchanges.iter().any(|x| x.recording == file) {
+                out.push(Answered {
+                    question: None,
+                    project: project.to_string(),
+                    file,
+                    body,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Every answer the recordings hold to a stored question passes the check
+/// the host makes of it on a running factory, whole or with a foreign node
+/// cut. It takes the recordings of any package of the plugin, and prints how
+/// many answers it read to each question, and none where none is listed. An
+/// answer to a lookup by ids is passed over where no question makes one: the
+/// host holds each of those.
+#[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_RECORDED naming the recordings"]
+fn every_recorded_answer_passes_the_check_of_the_host() {
+    let laws = Laws::start();
+    let tests = named(RECORDED)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("{RECORDED} names no recordings"));
+    let corpus = fs::read_to_string(laws.dist.join(operations::OPERATIONS)).expect("they read");
+    let by_ids = |a: &Answered| {
+        let answer = serde_json::from_slice::<serde_json::Value>(&a.body);
+        answer.is_ok_and(|v| v["data"].get("nodes").is_some())
+    };
+    let mut answers = recorded_answers(&tests, PROJECT);
+    if !corpus.contains("nodes(ids") {
+        answers.retain(|a| a.question.is_some() || !by_ids(a));
+    }
+    assert!(!answers.is_empty(), "the recordings hold no answer");
+    let held: Vec<String> = answers
+        .iter()
+        .filter_map(|a| {
+            let words = super::shipped_answers();
+            match super::checked_persisted_answer(&a.body, Some(&a.project), Some(&words)) {
+                super::Checked::Refused { why } => Some(format!("{}: {why}", a.file)),
+                super::Checked::Pass | super::Checked::Cut { .. } => None,
+            }
+        })
+        .collect();
+    let corpus: serde_json::Value = serde_json::from_str(&corpus).expect("they are JSON");
+    for question in corpus["operations"].as_array().expect("a list") {
+        let name = question["name"].as_str();
+        let listed = answers.iter().filter(|a| a.question.as_deref() == name);
+        eprintln!("check|answers|{}|{}", name.expect("a name"), listed.count());
+    }
+    let loose = answers.iter().filter(|a| a.question.is_none()).count();
+    eprintln!("check|answers|of no listed question|{loose}");
+    assert!(held.is_empty(), "the host holds back:\n{}", held.join("\n"));
+}
+
 /// The replay of one exchange, held as the plugin's recorded transport
 /// and its replay law hold it: the exchange's own request, whole, finds
 /// its own recording; a whole (http) recording is named by that request,
@@ -5255,7 +5355,7 @@ mod large {
             let (sent, refused, _) = run(
                 &dir,
                 &[
-                    ("OpenWorkEventsChanges", "200", queue),
+                    ("OpenWorkEventsChangesCounted", "200", queue),
                     ("ChangeCloses", "200", "{}"),
                 ],
                 tree_reach(),
@@ -5307,7 +5407,7 @@ mod large {
         let (sent, refused, _) = run(
             &staged(),
             &[
-                ("OpenWorkEventsChanges", "200", queue),
+                ("OpenWorkEventsChangesCounted", "200", queue),
                 ("OpenPulls", "200", list),
                 ("PullByNumber", "200", single),
             ],

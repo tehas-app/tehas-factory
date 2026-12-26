@@ -338,6 +338,54 @@ fn a_shorter_fence_closes_no_longer_one_in_an_action() {
     }
 }
 
+/// A fence with a word after it, inside a block, is text of the block.
+#[test]
+fn a_fence_with_a_word_closes_no_block() {
+    let changes = "- a change\n".repeat(2000);
+    let action = "Write this:\n\n```\n```sh\n### not a heading\n```\n\nThen restart.";
+    let full = format!("### Changes\n\n{changes}\n{ACTION}\n\n{action}\n\n### Other\n\n- x");
+    let want = format!("{ACTION}\n\n{action}\n\n{}", link("v1.0.0"));
+    assert_eq!(page(full, "v1.0.0"), want);
+    let item = "- x\n```\n```sh\n\n- not an item\n```";
+    let one = blocks(&format!(
+        "### Changes\n\n{item}\n- y\n- ```z``` is code\n\n- w"
+    ));
+    assert_eq!(one[1].items, [item, "- y", "- ```z``` is code", "- w"]);
+}
+
+/// The target of a link stands anywhere in a section; a page of a part of it
+/// has the ones that its links name, once.
+#[test]
+fn a_page_has_the_targets_of_its_links() {
+    let changes = "- a change\n".repeat(2000);
+    let given = "[The Guide]: https://example.invalid/g\n[other]: https://example.invalid/o";
+    let full = |action: &str| format!("### Changes\n\n{changes}\n{given}\n\n{ACTION}\n\n{action}");
+    for (action, links) in [
+        (
+            "Read [this][the guide].",
+            "[The Guide]: https://example.invalid/g\n\n",
+        ),
+        (
+            "Read [the guide], [other] things.",
+            "[The Guide]: https://example.invalid/g\n[other]: https://example.invalid/o\n\n",
+        ),
+        ("Read [other].\n\n[Other]: https://example.invalid/2", ""),
+        ("Read the guide.", ""),
+    ] {
+        let want = format!("{ACTION}\n\n{action}\n\n{links}{}", link("v1.0.0"));
+        assert_eq!(page(full(action), "v1.0.0"), want);
+        assert!(action_alone(&want));
+    }
+    // What is new since the tag before keeps the target that was there already.
+    let now = format!("### Changes\n\n- see [other]\n- old\n\n{given}");
+    let new = delta(
+        &now,
+        &format!("### Changes\n\n- old\n\n{given}"),
+        "v1.0.0-beta.1",
+    );
+    assert_eq!(new, format!("New since v1.0.0-beta.1.\n\n### Changes\n\n- see [other]\n\n{ACTION}\n\nNone.\n\n[other]: https://example.invalid/o"));
+}
+
 /// An action under a heading that is not the one of an action is refused by the
 /// line, on a long page and on a short one.
 #[test]
@@ -392,6 +440,11 @@ fn a_line_that_is_no_heading_may_name_the_adopter() {
         "```sh\nx\n```\n### Adopter actions",
         "```x``` is code\n### Adopter actions",
         "~~~\n```\n~~~\n### Adopter actions",
+        // Nor does one that is left open, a later block beside it or not.
+        "```sh\nx\n### Adopter actions",
+        "```sh\nx\n### Adopter actions\n```sh\ny\n```",
+        "```\nx\n### Adopter actions\n```\ny\n```",
+        "```\nx\n```\n~~~\n### Adopter actions\n```\ny\n```",
     ] {
         assert_eq!(misnamed(text), Some("### Adopter actions"), "{text}");
     }

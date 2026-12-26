@@ -389,7 +389,7 @@ fn said(e: &Outcome) -> String {
             "no answer within {}s",
             apply::call_bound(ASK_BOUND).as_secs()
         ),
-        _ => e.line().to_string(),
+        _ => tehas_adapter_api::caller::said(e).to_string(),
     }
 }
 

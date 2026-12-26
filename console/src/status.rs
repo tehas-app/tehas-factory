@@ -498,6 +498,10 @@ fn unread_line(h: &J, now: i64, stale: bool, failing: &Failing) -> Option<String
     let read = h.get("time").as_str().and_then(from_iso_jq)?;
     let calls = &failing.calls;
     let (at, last) = calls.last.as_ref()?;
+    let last = match calls.unknown_query {
+        true => tehas_ports::UNKNOWN_QUERY,
+        false => last.as_str(),
+    };
     if *at <= read || now - read < failing.two_polls || !(stale || calls.outage()) {
         return None;
     }
@@ -1940,6 +1944,18 @@ mod tests {
     }
 
     #[test]
+    fn an_issue_that_waits_for_a_ticket_nobody_here_can_see_says_so() {
+        let (text, clear) = tehas_core::hold::unseen(1).unwrap();
+        let health = h(&format!(
+            r#"{{"status":"pass","output":"Idle.","time":"2026-10-17T14:00:00Z",
+          "checks":{{"slice":{{"why":"","held":[{{"issue":7,"why":"unseen-ticket","text":"{text}","clear":"{clear}"}}]}}}}}}"#
+        ));
+        let lines = state_lines(&health, NOW, false, "poll      last 1 s");
+        let want = "held      #7: it waits for a ticket that this factory cannot see; somebody who can see it closes it or takes the link away";
+        assert!(lines.iter().any(|l| l == want), "{lines:?}");
+    }
+
+    #[test]
     fn a_reason_is_one_line() {
         assert_eq!(oneline("  a\n\n\tb\u{2028}c  "), "a b c");
     }
@@ -1968,6 +1984,7 @@ mod tests {
         let line = |stale, count, after, two_polls| {
             let calls = adapter_fails::Recent {
                 count,
+                unknown_query: false,
                 last: Some((NOW + after, "the adapter did not answer in time".into())),
             };
             unread_line(&health, NOW, stale, &Failing { calls, two_polls })
@@ -1994,6 +2011,28 @@ mod tests {
         for (every, two) in [(None, 300), (Some(60), 300), (Some(900), 1800)] {
             assert_eq!(Failing::of(home, NOW, every).two_polls, two);
         }
+    }
+
+    /// One question the industry does not know is enough, and its words stand
+    /// where another call has failed since.
+    #[test]
+    fn a_question_the_industry_does_not_know_is_said_over_a_later_failure() {
+        let health = h(r#"{"status":"pass","output":"Idle.","time":"2026-10-17T13:54:00Z"}"#);
+        let calls = adapter_fails::Recent {
+            count: 2,
+            unknown_query: true,
+            last: Some((NOW, "the adapter did not answer in time".into())),
+        };
+        let failing = Failing {
+            calls,
+            two_polls: 300,
+        };
+        let line = unread_line(&health, NOW, false, &failing).expect("a line");
+        let words = format!(
+            "in the last 10 min: 2, the last: {}. Before",
+            tehas_ports::UNKNOWN_QUERY
+        );
+        assert!(line.contains(&words), "{line}");
     }
 
     #[test]

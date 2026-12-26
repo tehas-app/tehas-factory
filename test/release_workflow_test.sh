@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for .github/workflows/release.yml: its first step, that the tagged
-# commit is on main, or an alpha's, a beta's or an older minor's patch on its minor's branch, and the account that pushed the tag is an admin of the
+# commit is on main, or an alpha's, a beta's or a patch's on its minor's branch, and the account that pushed the tag is an admin of the
 # repository, and the clean hosted runner it runs on, which gets every tool
 # from the job's own steps, the pi-rukas pin its pack step takes from the tag, and the
 # notes its build job writes and its publish step takes. The steps' own scripts run here against
@@ -9,7 +9,7 @@
 . "$(dirname "$0")/lib.sh" || exit 1
 
 workflow=$T_ROOT/.github/workflows/release.yml
-name="the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository"
+name="the tag is a commit on main, or an alpha, a beta or a patch on its minor's branch, pushed by an admin of the repository"
 
 t_case "the check is the first step after the checkout, which fetches all of history"
 steps=$(grep -E '^      - (name|uses):' "$workflow")
@@ -22,7 +22,7 @@ awk -v n="      - name: $name" '$0 == n {s = 1; next}
   s && /^      - (name|uses):/ {exit}
   s == 2 {print substr($0, 11)}
   s && /^        run: \|$/ {s = 2}' "$workflow" >"$T/guard.sh"
-t_contains "$(cat "$T/guard.sh")" 'plain merge-base --is-ancestor HEAD refs/remotes/origin/main'
+t_contains "$(cat "$T/guard.sh")" "plain merge-base --is-ancestor HEAD \"refs/remotes/origin/\$1\""
 
 # origin with main and a side branch, and a clone of it as the checkout makes it.
 git init -q -b main "$T/origin"
@@ -63,7 +63,7 @@ t_case "a commit that is not on main stops the release before the API is asked"
 t_stub curl 'cat >/dev/null; echo "{\"permission\":\"admin\"}"'
 guard "$side" alice
 t_eq "$t_rc" 1
-t_contains "$t_out" "v1.2.3 is not on main, nor an alpha, a beta or a patch of an older minor on v1.2: $side"
+t_contains "$t_out" "v1.2.3 is not on main, nor an alpha, a beta or a patch on v1.2: $side"
 t_eq "$(t_calls curl)" ""
 
 t_case "an alpha or a beta passes on its minor's branch; a final, an rc, a pre-alpha or another branch does not"
@@ -75,7 +75,7 @@ for c in "0 origin/v2.3 v2.3.0-alpha.1" "0 origin/v2.3 v2.3.0-beta.12" "1 origin
   guard "$sha" alice "$tag"
   t_eq "$tag at $sha: $t_rc" "$tag at $sha: $want"
 done
-t_contains "$t_out" "v2.2.0-rc.1 is not on main, nor an alpha, a beta or a patch of an older minor on v22_riphub: $v22"
+t_contains "$t_out" "v2.2.0-rc.1 is not on main, nor an alpha, a beta or a patch on v22_riphub: $v22"
 
 t_case "a tag pushed by a bot stops the release"
 t_stub curl 'cat >/dev/null; echo "{\"permission\":\"admin\"}"'

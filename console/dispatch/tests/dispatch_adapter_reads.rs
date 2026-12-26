@@ -168,6 +168,46 @@ fn status_says_since_when_no_poll_has_read_the_queue() {
     lacks(&factory(), "no poll has read the queue");
 }
 
+/// Behind an industry that does not know the question of the queue, one poll
+/// is enough for `tehas status`: the poll's log and the status name the cause
+/// and the cure, each once, and neither says that the site is down.
+#[test]
+fn a_poll_whose_question_the_industry_does_not_know_says_so_once() {
+    const WORDS: &str = "industry does not know a question of this release: update industry first";
+    let world = tehas_ports::fake::World::new();
+    let site = tehas_adapter_api::serve::not_knowing(
+        Faulty::new(FakeSite::new(&world)),
+        Op::Board(BoardOp::OpenWork),
+    )
+    .after(1);
+    let site = Arc::new(common::CleanIds::new(Arc::new(site))) as Arc<dyn Site>;
+    let served = Served::temp(site).expect("the sockets bind");
+    let w = world_on(served.dir(), PROJECT, |w| w.real_health());
+    assert_eq!(w.poll().rc, 0);
+    let file = Home::new(&w.home).live(tehas_core::home::Live::Health);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut health: serde_json::Value = serde_json::from_str(&text).unwrap();
+    health["time"] = tehas_core::time::iso(tehas_core::time::now() - 360).into();
+    std::fs::write(&file, health.to_string()).unwrap();
+    let record = Home::new(&w.home).state(State::AdapterFailures);
+    let kept = || std::fs::read_to_string(&record).unwrap_or_default();
+    let before = kept();
+    let r = w.poll();
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(
+        &r.out,
+        "of the queue could not be read: industry does not know the question",
+    );
+    assert_eq!(r.out.matches(WORDS).count(), 1, "{}", r.out);
+    lacks(&r.out, "could not be reached");
+    let kept = kept()[before.len()..].to_string();
+    assert_eq!(kept.lines().count(), 1, "{kept}");
+    has(&kept, WORDS);
+    let out = w.sh("\"$T/front/bin/tehas\" status").out;
+    let line = out.lines().find(|l| l.starts_with("factory "));
+    has(line.unwrap_or(&out), WORDS);
+}
+
 /// The times the poll asked this host's token command: one ask serves all.
 fn token_asks(w: &World) -> usize {
     w.calls("tehasbot")

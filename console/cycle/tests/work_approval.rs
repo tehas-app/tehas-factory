@@ -465,6 +465,24 @@ fn with_nothing_given_an_issue_that_cannot_be_read_starts_no_cycle_exit_4_and_it
     );
 }
 
+/// Behind an industry that does not know the question of the read, the issue
+/// is told that and the cure, never that the read was refused.
+#[test]
+fn an_issue_the_industry_cannot_ask_for_is_told_that_industry_is_updated_first() {
+    let w = world();
+    w.images_off();
+    w.record_is("alice", "Words only.", &[]);
+    served_with(&w, issue("Words only.", "NONE", ""), |f| {
+        tehas_adapter_api::serve::not_knowing(f, Op::Blueprints(BlueprintsOp::Blueprint))
+    });
+    let r = w.work7();
+    assert_eq!(r.rc, 4, "{}", r.out);
+    assert_eq!(containers(&w), 0);
+    let why = "the issue could not be read for its text: industry does not know a question of this release: update industry first";
+    has(&r.out, &format!("tehas work: {why}, not starting a cycle"));
+    assert_eq!(told(&w), no_cycle(why));
+}
+
 #[test]
 fn with_nothing_given_and_no_record_the_cycle_starts_and_the_line_says_a_run_by_hand_is_its_own_approval(
 ) {

@@ -26,6 +26,8 @@
 //!   xtask adapter-vet --package <tgz> [--write] [--base <ref>] [--root <dir>]
 //!   xtask vetted-lists --lists <dir> (--last <dir> | --first)
 //!   xtask api-changes <tag> [--published <file>]
+//!   xtask gh-lines --root <dir> --source <clone> --commit <sha> --face <file>
+//!         --unknown stop|name
 //!   xtask gen-text-fixtures --out <fixtures dir>
 //!   xtask engine-check --wit <dir> --listing <file> --engine <file>
 //!   xtask resolver-check [nextest argument...]
@@ -66,7 +68,8 @@
 //! job of the plugins' repository calls it.
 //! api-changes compares the public names of a tag with the release before:
 //! src/api_changes.rs; the release workflow calls it.
-//! gen-text-fixtures renders
+//! gh-lines holds the `gh` lines of a pi-rukas to api/forge/subset.toml:
+//! src/gh_lines.rs; the release gate calls it. gen-text-fixtures renders
 //! the dispatcher's text fixtures from tests/fixtures/text-spec.json:
 //! src/gen.rs. engine-check is the check
 //! .github/workflows/engine.yml runs on the plugin engine it built:
@@ -90,6 +93,7 @@ mod changelog;
 mod deploy;
 mod engine;
 mod gen;
+mod gh_lines;
 mod kani;
 mod lean;
 mod notes;
@@ -136,6 +140,7 @@ fn main() -> ExitCode {
         Some("adapter-vet") => adapter_vet::run(&args[1..]),
         Some("vetted-lists") => vetted_lists::run(&args[1..]),
         Some("api-changes") => api_changes::run(&args[1..]),
+        Some("gh-lines") => gh_lines::run(&args[1..]),
         Some("gen-text-fixtures") => gen::run(&args[1..]),
         Some("engine-check") => engine_check(&args[1..]),
         Some("resolver-check") => resolver::run(&args[1..]),
@@ -169,6 +174,9 @@ fn main() -> ExitCode {
             );
             eprintln!("       xtask vetted-lists --lists <dir> (--last <dir> | --first)");
             eprintln!("       xtask api-changes <tag> [--published <file>]");
+            eprintln!(
+                "       xtask gh-lines --root <dir> --source <clone> --commit <sha> --face <file> --unknown stop|name"
+            );
             eprintln!("       xtask gen-text-fixtures --out <fixtures dir>");
             eprintln!("       xtask engine-check --wit <dir> --listing <file> --engine <file>");
             eprintln!("       xtask resolver-check [nextest argument...]");

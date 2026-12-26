@@ -574,8 +574,14 @@ fn leaves_by(end: At) -> (SystemTime, Instant) {
 /// the credential port already speaks: the not-yet word refuses the
 /// industry by name and is never the word for a site that is down
 /// (tehas-app/tehas-industry#3100).
-fn app_end(reply: AppReply) -> Result<Item, p::Outcome> {
+///
+/// What the industry knows of this release is said to the console alone,
+/// whose update asks it: a cycle and what runs in it are told no more.
+fn app_end(reply: AppReply, socket: Socket) -> Result<Item, p::Outcome> {
     let end = match reply {
+        AppReply::Facts(facts) if socket == Socket::Console => {
+            return Ok(cred::end_app_whole(&facts))
+        }
         AppReply::Facts(facts) => return Ok(cred::end_app(&facts)),
         AppReply::SignedOut => p::Outcome::SignedOut,
         AppReply::Spent(until) => p::Outcome::Spent {
@@ -653,7 +659,7 @@ impl CredentialHost for CredentialDesk {
                     desk.clone().failed(cause);
                     (self.log)(format!("app: {cause}"));
                 }
-                return app_end(reply);
+                return app_end(reply, socket);
             }
         }
         // On an upstream row the mint is the host's own to ask too: the
@@ -1852,6 +1858,10 @@ fn limit_end(answer: &wh::Answer, now: i64) -> Option<At> {
 /// reach names as its cut.
 const CLOSERS: &str = "closers";
 
+/// The one key of a count: the field of a word of the reach's `linked`
+/// that holds how many there are and none of them.
+const COUNTED: &str = "blockedBy";
+
 /// The answer-check words the host hands the walk of a persisted answer,
 /// the interim set of this line: the entry's reach carries the words of
 /// a provider, and this set stands where the answers pass left it until
@@ -1861,7 +1871,10 @@ const CLOSERS: &str = "closers";
 /// walk reads no word the host does not hand it.
 ///
 /// [`CLOSERS`] stands beside it: the reach names one closing position, and
-/// documents ask for that position under a second name too.
+/// documents ask for that position under a second name too. So does
+/// [`COUNTED`]: `linked` names the one field that may hold a count, and the
+/// reach has no list for the key of the count itself. The entry's `linked`
+/// names other fields besides, and none of those may hold one.
 fn shipped_answers() -> tehas_ports::Answers {
     use std::collections::BTreeMap;
     use tehas_ports::{AnswerIdentity, AnswerRoot};
@@ -1913,7 +1926,7 @@ fn shipped_answers() -> tehas_ports::Answers {
         bare_keys: words(&["__typename", "oid"]),
         connection: words(&["totalCount", "pageInfo", "nodes"]),
         items: "nodes".to_string(),
-        linked: Vec::new(),
+        linked: words(&["issueDependenciesSummary"]),
         cut: Some("closedByPullRequestsReferences".to_string()),
     }
 }
@@ -4623,10 +4636,21 @@ mod tests {
     #[test]
     fn the_app_answer_ends_stand_apart_one_row_each() {
         let facts = p::read_app(p::APP_ANSWER.as_bytes(), "acme/web").expect("the sample reads");
-        assert_eq!(
-            app_end(AppReply::Facts(facts.clone())),
-            Ok(cred::end_app(&facts))
-        );
+        let mut facts = facts;
+        facts.knows = Some(p::Knows::new("v2.1.0".into(), "ab12".into()));
+        let told = |socket| super::app_end(AppReply::Facts(facts.clone()), socket);
+        assert_eq!(told(Socket::Console), Ok(cred::end_app_whole(&facts)));
+        for socket in [
+            Socket::Cycle,
+            Socket::Dispatch,
+            Socket::Mcp,
+            Socket::PluginGate,
+        ] {
+            let end = told(socket).expect("the facts");
+            assert_eq!(end, cred::end_app(&facts), "{socket:?}");
+            assert_eq!(cred::of_app(&end).expect("they read").knows, None);
+        }
+        let app_end = |reply| super::app_end(reply, Socket::Console);
         assert_eq!(app_end(AppReply::SignedOut), Err(p::Outcome::SignedOut));
         let at = p::At::new(1_800_000_000);
         let spent = Err(p::Outcome::Spent {

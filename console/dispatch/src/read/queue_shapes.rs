@@ -4,6 +4,7 @@
 //! board's answer already holds.
 
 use super::run::GhFail;
+use crate::snapshot::UNSEEN;
 use serde_json::{json, Map, Value};
 use tehas_core::events::{Events, RAW_BODY};
 
@@ -243,6 +244,12 @@ pub fn issue(o: &Open) -> Map<String, Value> {
         .filter(|b| b.is_u64())
     {
         work["issue_dependencies_summary"] = json!({"blocked_by": b});
+        if let Some(u) = n
+            .pointer("/issueDependenciesSummary")
+            .and_then(|s| s.get(UNSEEN))
+        {
+            work["issue_dependencies_summary"][UNSEEN] = u.clone();
+        }
     }
     let mut m = Map::new();
     m.insert("work".into(), work);

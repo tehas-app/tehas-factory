@@ -162,7 +162,8 @@ fn milestone(target: Option<&TargetName>) -> String {
     target.map(|t| t.title.clone()).unwrap_or_default()
 }
 
-/// The issues beside one, each as `owner/name#number`.
+/// The issues beside one, each as `owner/name#number`; those the program may
+/// not see as how many they are, for they have no name.
 struct Linked {
     parent: String,
     parts: String,
@@ -182,13 +183,19 @@ impl Linked {
             false => String::new(),
         };
         let named = |refs: &[Ref<String>]| -> String {
-            let refs = refs.iter().map(|r| match r {
+            let (unseen, seen): (Vec<_>, Vec<_>) = refs.iter().partition(|r| r.is_unseen());
+            let seen = seen.into_iter().map(|r| match r {
                 Ref::Here(n) => format!("{here}#{n}"),
                 Ref::Elsewhere { project, item } => {
                     format!("{}#{}", project.as_str(), item.as_str())
                 }
             });
-            refs.collect::<Vec<_>>().join(", ")
+            let unseen = match unseen.len() {
+                0 => None,
+                1 => Some("1 that cannot be seen here".to_string()),
+                n => Some(format!("{n} that cannot be seen here")),
+            };
+            seen.chain(unseen).collect::<Vec<_>>().join(", ")
         };
         Ok(Linked {
             parent: named(&parent),

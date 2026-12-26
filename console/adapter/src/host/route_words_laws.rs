@@ -76,7 +76,7 @@ const HELD_SHAPES: [(&str, &str, &str); 1] = [
 const NULLS: [(&str, &str, &str, &str); 20] = [
     (
         "board.work_item",
-        "IssueFirst",
+        "IssueFirstCounted",
         "cursor",
         "the walk's first page asks with no token; later pages carry the component's own cursor word",
     ),
@@ -154,7 +154,7 @@ const NULLS: [(&str, &str, &str, &str); 20] = [
     ),
     (
         "tickets.blockers",
-        "IssueBlockers",
+        "IssueBlockersCounted",
         "cursor",
         "the walk's first page asks with no token; later pages carry the component's own cursor word",
     ),
@@ -178,19 +178,19 @@ const NULLS: [(&str, &str, &str, &str); 20] = [
     ),
     (
         "tickets.ticket",
-        "IssueFirst",
+        "IssueFirstCounted",
         "cursor",
         "the walk's first page asks with no token; later pages carry the component's own cursor word",
     ),
     (
         "tickets.ticket",
-        "IssueFirstLast",
+        "IssueFirstLastCounted",
         "cursor",
         "the walk's first page asks with no token; later pages carry the component's own cursor word",
     ),
     (
         "tickets.ticket",
-        "IssueFirstWhole",
+        "IssueFirstWholeCounted",
         "cursor",
         "the walk's first page asks with no token; later pages carry the component's own cursor word",
     ),
@@ -579,10 +579,10 @@ fn the_queue_open_work_read_ends_on_the_wire() {
     ask.marks_not_read = vec![Mark::State(State::Running)];
     let bound = Bound::new(u32::MAX).expect("u32::MAX is a bound");
     for op in [
-        "OpenWork",
-        "OpenWorkEvents",
-        "OpenWorkChanges",
-        "OpenWorkEventsChanges",
+        "OpenWorkCounted",
+        "OpenWorkEventsCounted",
+        "OpenWorkChangesCounted",
+        "OpenWorkEventsChangesCounted",
     ] {
         let sink = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (_engine, site) = shim(seated("acme/widgets", &sink), Kind::Graphql(op));

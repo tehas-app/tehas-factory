@@ -58,6 +58,10 @@
 // check again, and it is refused whole unless that reading proves every
 // node.
 //
+// A count is no node. One field of a ticket may hold how many tickets it
+// waits for as one whole number (`counts`): such a number passes there,
+// directly under an object the request proved, and nowhere else.
+//
 // A document that asks several tickets by their numbers asks each under
 // an alias of its own (`ASKED`), directly under the repository of the
 // request. The supplier may answer a number whose ticket was moved with
@@ -108,6 +112,23 @@ impl Proof<'_> {
             .cut
             .as_deref()
             .is_some_and(|cut| key == cut || key == CLOSERS)
+    }
+
+    /// Whether `value`, met under `key` in an object the request proved, is
+    /// a count and nothing else: under a field the reach's `linked` names,
+    /// an object of the one key [`COUNTED`], once, that holds a whole number
+    /// of 0 or more. Such a number names no node, so there is none to prove
+    /// and none to cut. Both walks ask here; what is no such count they
+    /// read as they read every other key.
+    fn counts(&self, key: &str, value: &Word) -> bool {
+        let Word::Object(entries) = value else {
+            return false;
+        };
+        let number = matches!(
+            entries.as_slice(),
+            [(k, Word::Number(Number::Zero | Number::Pos(_)))] if k == COUNTED
+        );
+        number && self.a.linked.iter().any(|k| k == key)
     }
 
     /// Whether `name` is the instance's own, apart from ASCII case.
@@ -272,6 +293,9 @@ fn own(entries: &[(String, Word)], here: Option<u64>, p: &Proof) -> usize {
 
 /// The count within one key and value of a proven object.
 fn own_entry(key: &str, value: &Word, here: Option<u64>, p: &Proof) -> usize {
+    if p.counts(key, value) {
+        return 0;
+    }
     if p.a.references.iter().any(|k| k == key) {
         return reference(value, p.closes(key), here, p);
     }
@@ -743,6 +767,9 @@ fn plan_entry(
     p: &Proof,
     marks: &mut Vec<(usize, usize, Vec<u8>)>,
 ) -> Option<()> {
+    if p.counts(key, w) {
+        return Some(());
+    }
     if p.a.references.iter().any(|k| k == key) {
         return plan_reference(p.closes(key), w, s, here, p, marks);
     }
