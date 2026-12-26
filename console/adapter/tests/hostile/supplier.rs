@@ -457,24 +457,6 @@ pub fn fine() -> Act {
     ))
 }
 
-/// A plain answer of `FINE` whose body is `text`.
-pub fn fine_with(body: &[u8]) -> Act {
-    Act::Answer(answer_bytes(
-        FINE,
-        &[("content-type", "application/json")],
-        body,
-    ))
-}
-
-/// The bytes of one gzip member of `bytes`.
-pub fn gzip(bytes: &[u8]) -> Vec<u8> {
-    use flate2::write::GzEncoder;
-    use flate2::Compression;
-    let mut z = GzEncoder::new(Vec::new(), Compression::best());
-    z.write_all(bytes).expect("compressed");
-    z.finish().expect("compressed")
-}
-
 /// The status of a good answer: a status is never written as a number
 /// in a law.
 pub const FINE: u16 = 200;
