@@ -256,7 +256,7 @@ fn in_time(t: i64, now: i64) -> String {
 }
 
 /// The instance's home, as `lib/config.sh` resolves it.
-fn home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     let set = |name| {
         env::var_os(name)
             .filter(|v| !v.is_empty())
