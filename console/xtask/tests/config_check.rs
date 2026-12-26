@@ -434,8 +434,8 @@ fn a_malformed_env_file_fails_and_names_the_line_not_its_text() {
 #[test]
 fn a_name_the_host_env_file_may_not_set_fails() {
     for (name, line) in [
-        ("GH_TOKEN", "GH_TOKEN=ghp-secret\n"),
         ("TEHAS_REPO", "TEHAS_REPO=a/b\n"),
+        ("PI_ENSEMBLE_SECRET", "PI_ENSEMBLE_SECRET=secret\n"),
     ] {
         let (dir, host) = keyed(&format!("env-{name}"), line);
         let r = check_with_env(&dir, &host);
@@ -448,6 +448,40 @@ fn a_name_the_host_env_file_may_not_set_fails() {
             )
         );
         assert!(!r.out.contains("secret"), "{}", r.out);
+    }
+}
+
+#[test]
+fn a_name_that_does_not_start_as_a_setting_is_told_by_its_line() {
+    let unknown = "sets a name that is not a setting of ~/.config/tehas/env";
+    let none = "is not NAME=value";
+    for (n, (line, why)) in [
+        ("Made0Up1Word2=", unknown),
+        ("Made0Up1Word2==", unknown),
+        ("Made0Up1Word2=word", unknown),
+        ("Made0Up1Word2=$x", "holds a $ or a backtick: the file is read, not run as shell, so write the value itself"),
+        ("Made0Up1Word2", none),
+        ("=Made0Up1Word2", none),
+        ("9Made0Up1Word2=", none),
+        ("Made0Up1Word2+/x=", none),
+        ("Made0Up1Word2+=", none),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (dir, host) = keyed(&format!("env-line-{n}"), &format!("TEHAS_MCP=1\n{line}\n"));
+        let r = check_with_env(&dir, &host);
+        assert_eq!(r.rc, 78, "{}{}", r.out, r.err);
+        assert_eq!(
+            lines(&r),
+            [
+                format!("fail env: line 2 {why} (see {})", host.join("env").display()).as_str(),
+                "fail"
+            ]
+        );
+        for said in [&r.out, &r.err] {
+            assert!(!said.contains("Made0Up1Word2"), "{line}: {said}");
+        }
     }
 }
 

@@ -857,6 +857,19 @@ fn the_command_is_read_by_its_exit_and_its_one_line() {
 }
 
 #[test]
+fn a_line_that_is_not_the_commands_own_is_never_quoted() {
+    for err in [
+        "/i/instance.env: line 9: Made0Up1Word2: command not found\n",
+        "tehas-cycle: finish: #7: the rebase conflicts\nMade0Up1Word2\n",
+        "tehas-cycle: finish: #8: Made0Up1Word2\n",
+    ] {
+        let why = outcome(7, &ran(Some(1), "", err), 300).unwrap_err();
+        assert_eq!(why, "tehas-cycle finish ended without a reason of its own");
+        assert!(!refused(7, &why).text.contains("Made0Up1Word2"));
+    }
+}
+
+#[test]
 fn what_the_refusing_command_said_goes_to_the_log_and_not_the_issue() {
     let err = "tehas-cycle: finish: #7: the command said: Rebasing (1/1)\rerror: could not apply 1a2b... @alice <b>\n\
                tehas-cycle: finish: #7: the rebase onto origin/main conflicts\n";

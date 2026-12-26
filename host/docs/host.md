@@ -266,7 +266,7 @@ Rules that hold for every command:
 - `instance.env` is shell, sourced as written, in a shell of its own with the
   environment left after the sweep. What it exports is what the command gets.
   A `cd` in it moves no command, an `exit` in it is a refusal, and what it
-  prints goes to standard error. Keep it writable by the tehas
+  prints is not shown. Keep it writable by the tehas
   user only. `./install.sh --check` reports it if it is not, and reads the
   file no further once it has a finding: the owner and mode of
   `~/.config/tehas/env`, of `~/.config/tehas/instance-dir`, of the instance

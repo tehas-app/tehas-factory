@@ -10,8 +10,8 @@
 //! stops at the first, and an update names them all at once.
 //!
 //! instance.env is shell, so a shell of its own runs it, on the environment
-//! this load leaves after its sweep. The shell's own output goes to standard
-//! error: standard output is what the caller evals. `<euid>` is the shell's
+//! this load leaves after its sweep. What the file prints itself is not shown:
+//! standard output is what the caller evals. `<euid>` is the shell's
 //! EUID, the default image's name; `<bash>` is the shell's BASH, so a load
 //! needs nothing on PATH.
 //!
@@ -53,10 +53,11 @@
 //! program, `console run` their caller, and [`loaded`] both for a command with no
 //! shell before it.
 
+use rustix::fs::{memfd_create, MemfdFlags};
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -74,10 +75,13 @@ use tehas_core::settings::INSTANCE_SETTINGS;
 
 /// fd 3 keeps the pipe from everything the file starts. `set -a` is off for the
 /// list, so its own two names stay out of it. The list is made with builtins:
-/// the file's PATH may hold nothing.
-const SOURCE: &str = r#"exec 3>&1 1>&2
+/// the file's PATH may hold nothing. Standard input is the file that keeps what
+/// the shell says while it reads "$0" ([`complaint`]); it moves to fd 4, and
+/// "$0" gets an empty standard input. What "$0" prints itself is thrown away.
+/// The lines after it are not traced, whatever options "$0" leaves on.
+const SOURCE: &str = r#"exec 3>&1 1>&2 4<&0 0</dev/null
 set -a
-if . "$0" 3>&-; then set +a; __tehas_rc=0; else set +a; __tehas_rc=1; fi
+if . "$0" >/dev/null 3>&- 2>&4 4>&-; then { set +axv; } 2>/dev/null; __tehas_rc=0; else { set +axv; } 2>/dev/null; __tehas_rc=1; fi
 compgen -e | while IFS= read -r __tehas_n; do printf '%s=%s\0' "$__tehas_n" "${!__tehas_n}" >&3; done
 exit "$__tehas_rc"
 "#;
@@ -100,18 +104,32 @@ impl Host for Real {
             .iter()
             .filter(|(name, _)| *name != b"BASH_ENV")
             .map(|(k, v)| (OsStr::from_bytes(k), OsStr::from_bytes(v)));
-        let done = Command::new(&self.bash)
-            .args(["-c", SOURCE, file])
-            .env_clear()
-            .envs(env)
-            .stdin(Stdio::null())
-            .stderr(Stdio::inherit())
-            .output();
+        // In memory, not a pipe: what the file leaves running may hold it open.
+        let done = memfd_create("tehas-said", MemfdFlags::CLOEXEC)
+            .map_err(io::Error::from)
+            .and_then(|fd| {
+                let said = File::from(fd);
+                let done = Command::new(&self.bash)
+                    .args(["-c", SOURCE, file])
+                    .env_clear()
+                    .envs(env)
+                    .stdin(said.try_clone()?)
+                    .stderr(Stdio::inherit())
+                    .output()?;
+                Ok((done, said))
+            });
         match done {
-            Ok(done) => Sourced {
-                vars: pairs(&done.stdout),
-                ok: done.status.success() && !done.stdout.is_empty(),
-            },
+            Ok((done, mut said)) => {
+                let mut words = Vec::new();
+                let read = said.rewind().and_then(|()| said.read_to_end(&mut words));
+                if read.is_err() || !words.is_empty() {
+                    eprintln!("tehas: {}", complaint(file, &words));
+                }
+                Sourced {
+                    vars: pairs(&done.stdout),
+                    ok: done.status.success() && !done.stdout.is_empty(),
+                }
+            }
             Err(_) => Sourced {
                 vars: Vec::new(),
                 ok: false,
@@ -139,6 +157,31 @@ impl Host for Real {
             _ => 1,
         }
     }
+}
+
+/// What is said in place of `words`, the shell's own while it read `file`: the
+/// numbers of the lines they are about and nothing else of them. host/env.sh says
+/// the same of the files it reads itself.
+fn complaint(file: &str, words: &[u8]) -> String {
+    let lead = format!("{file}: ");
+    let mut lines: Vec<u64> = String::from_utf8_lossy(words)
+        .lines()
+        // `<file>: line 2: ...`, the word for "line" in the person's language.
+        .filter_map(|l| l.strip_prefix(&lead)?.split_once(' '))
+        .filter_map(|(_, rest)| {
+            let end = rest.find(|c: char| !c.is_ascii_digit())?;
+            rest[..end].parse().ok()
+        })
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    let lines: Vec<String> = lines.iter().map(u64::to_string).collect();
+    let at = match lines.as_slice() {
+        [] => "about a line that is not NAME=value".to_string(),
+        [one] => format!("at line {one}"),
+        many => format!("at lines {}", many.join(", ")),
+    };
+    format!("{file}: the shell complained {at}; the text is not shown here")
 }
 
 /// NUL-ended NAME=value entries.
@@ -560,7 +603,8 @@ struct HostEnv {
 /// name must be one the host's file may set (rules::in_host_env) and each
 /// value one of its rule. TEHAS_HOME and TEHAS_INSTANCE_DIR are checked and
 /// not given: the check reads nothing of a home and names its directory
-/// itself. Err is the name to report and why, never a value.
+/// itself. Err is the name to report and why, never a value; a name that does
+/// not start as a setting's is reported by its line's number.
 fn host_env(file: &str) -> Result<HostEnv, (String, String)> {
     let refuse = |name: &str, why: String| Err((name.to_string(), format!("{why} (see {file})")));
     let Ok(text) = fs::read_to_string(file) else {
@@ -574,7 +618,13 @@ fn host_env(file: &str) -> Result<HostEnv, (String, String)> {
         values: Vec::new(),
         redacted: Vec::new(),
     };
-    for (name, entry) in entries {
+    for (name, (line, entry)) in entries {
+        if !rules::ours(&name) {
+            return refuse(
+                "env",
+                format!("line {line} sets a name that is not a setting of ~/.config/tehas/env"),
+            );
+        }
         if !rules::in_host_env(&name) {
             return refuse(
                 &name,

@@ -50,11 +50,12 @@ pub fn literal(text: &str, name: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// Every name `text` assigns, each with what its last assignment gives, for
-/// a file that must hold nothing else. Err names the first line that is not
-/// `NAME=value`, by its number, or the name whose value a shell would
-/// expand; never a value.
-pub fn entries(text: &str) -> Result<BTreeMap<String, Entry>, String> {
+/// Every name `text` assigns, each with the number of its last assignment's
+/// line and what that gives, for a file that must hold nothing else. Err names
+/// the first line that is not `NAME=value`, by its number, or the setting whose
+/// value a shell would expand, by its line's number when the name does not start
+/// as a setting's does; never a value.
+pub fn entries(text: &str) -> Result<BTreeMap<String, (usize, Entry)>, String> {
     let mut found = BTreeMap::new();
     for (at, line) in text.lines().enumerate() {
         let Some(line) = statement(line) else {
@@ -72,13 +73,18 @@ pub fn entries(text: &str) -> Result<BTreeMap<String, Entry>, String> {
         } else {
             let (value, single) = parse(rest);
             if !single && value.contains(['$', '`']) {
+                let name = if crate::settings::rules::ours(name) {
+                    name.to_string()
+                } else {
+                    format!("line {}", at + 1)
+                };
                 return Err(format!(
                     "{name} holds a $ or a backtick: the file is read, not run as shell, so write the value itself"
                 ));
             }
             Entry::Value(value)
         };
-        found.insert(name.to_string(), entry);
+        found.insert(name.to_string(), (at + 1, entry));
     }
     Ok(found)
 }
@@ -528,11 +534,11 @@ mod tests {
             "# host\n\nexport TEHAS_MODEL_KEY_A=<redacted>\nTEHAS_MODEL_KEY_B='<redacted>'\n\
                     TEHAS_MCP=on\nTEHAS_MCP=off\nTEHAS_MODEL_KEY_C=\"<redacted>\"\n";
         let got = entries(text).unwrap();
-        assert_eq!(got["TEHAS_MODEL_KEY_A"], Entry::Redacted);
+        assert_eq!(got["TEHAS_MODEL_KEY_A"], (3, Entry::Redacted));
         // Quoted, it is a value a shell would set, so it is checked as one.
-        assert_eq!(got["TEHAS_MODEL_KEY_B"], Entry::Value(REDACTED.into()));
-        assert_eq!(got["TEHAS_MODEL_KEY_C"], Entry::Value(REDACTED.into()));
-        assert_eq!(got["TEHAS_MCP"], Entry::Value("off".into()));
+        assert_eq!(got["TEHAS_MODEL_KEY_B"].1, Entry::Value(REDACTED.into()));
+        assert_eq!(got["TEHAS_MODEL_KEY_C"].1, Entry::Value(REDACTED.into()));
+        assert_eq!(got["TEHAS_MCP"], (6, Entry::Value("off".into())));
         assert_eq!(got.len(), 4);
     }
 
@@ -544,14 +550,18 @@ mod tests {
             ("=secret\n", "line 1 is not NAME=value"),
             ("A B=secret\n", "line 1 is not NAME=value"),
             (
-                "K=$(cat secret)\n",
-                "K holds a $ or a backtick: the file is read, not run as shell, so write the value itself",
+                "TEHAS_K=$(cat secret)\n",
+                "TEHAS_K holds a $ or a backtick: the file is read, not run as shell, so write the value itself",
+            ),
+            (
+                "A=1\nK=$(cat secret)\n",
+                "line 2 holds a $ or a backtick: the file is read, not run as shell, so write the value itself",
             ),
         ] {
             assert_eq!(entries(text).unwrap_err(), why, "{text:?}");
         }
         assert_eq!(
-            entries("K='a$b'\n").unwrap()["K"],
+            entries("K='a$b'\n").unwrap()["K"].1,
             Entry::Value("a$b".into())
         );
     }

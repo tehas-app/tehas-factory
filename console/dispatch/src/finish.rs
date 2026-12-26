@@ -622,7 +622,8 @@ pub fn said(n: u64, ran: &Ran) -> Option<String> {
 }
 
 /// What `tehas-cycle finish` answered: the URL it printed, or its line of why
-/// not, without the command's own prefix.
+/// not, without the command's own prefix. A last line without that prefix is
+/// another program's and is never quoted.
 pub fn outcome(n: u64, ran: &Ran, bound: u64) -> Result<String, String> {
     let last = |t: &str| {
         t.lines()
@@ -645,7 +646,9 @@ pub fn outcome(n: u64, ran: &Ran, bound: u64) -> Result<String, String> {
             let prefix = format!("tehas-cycle: finish: #{n}: ");
             match line.strip_prefix(&prefix) {
                 Some(why) if !why.is_empty() => Err(why.to_string()),
-                _ if !line.is_empty() => Err(one_line(&line)),
+                _ if !line.is_empty() => {
+                    Err("tehas-cycle finish ended without a reason of its own".into())
+                }
                 _ => Err("tehas-cycle finish refused and said nothing".into()),
             }
         }
