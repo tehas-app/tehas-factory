@@ -2314,6 +2314,8 @@ What it does not catch:
   log or two fields, such as a title and a text.
 - A value of several lines whose lines are quoted with `> `, indented, or joined
   by spaces.
+- What an agent commits with git: the files, the messages and the names of the
+  branches go to the code host as the agent wrote them.
 - A value of fewer than 8 characters, as it would hide ordinary words. `tehas
   setup` says so when it is given one.
 - A client secret, or a key in `models.json`, that has white space in it or more

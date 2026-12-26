@@ -416,6 +416,7 @@ under the login as the settings write it, in place of every other case.
 
 For a comment on an issue this goes for its last editor too: one that a listed
 account wrote and another account edited is not the listed account's word. An
+approval comment that anybody edited, its writer too, approves nothing. An
 edited comment whose editor GitHub does not name is nobody's word: it answers
 and starts nothing, a hold in it holds, and the writer says it again in a new
 comment. A retry leaves such a comment out too, on the issue and in a pull
@@ -436,16 +437,27 @@ The millwright answers as its app alone: a person whose login is the app's bare
 name is not it.
 
 It goes for a change of an issue too. A listed person who edits an issue or
-gives it a new title after it was approved leaves the approval as it was. The
-same change by an account with that login and another id, by one that came
-without an id, or by a listed person with no id on record holds the issue: it
-starts nothing until the login counts or a person applies the label again.
-Every edit since the approval is read, not only the last, and in a part of an
-approved epic its author as well. A `tehas:blocked` label and an open pull
-request still hold their issue whatever the id. `tehas update` records the id
-of everybody the settings name, or stops before it installs anything, so
-after it nobody listed is without one. A login you add to
-`TEHAS_ALLOWED_LABELERS` later has none until the next `tehas update`.
+gives it a new title leaves an approval by label as it was. The same change by
+an account with that login and another id, by one that came without an id, or
+by a listed person with no id on record holds the issue: it starts nothing
+until the login counts or a person applies the label again. Where tehas took
+the label off meanwhile, as from a part of an approved epic, only the label
+applied again starts it. An approval comment and `tehas start` hold only for
+the title and text they were given on, whoever changes them. Every edit since
+the approval is read, not only the last, and in a part of an approved epic its
+author as well. A `tehas:blocked` label and an open pull request still hold
+their issue whatever the id. `tehas update` records the id of everybody the
+settings name, or stops before it installs anything, so after it nobody listed
+is without one. A login you add to `TEHAS_ALLOWED_LABELERS` later has none
+until the next `tehas update`.
+
+An [approval comment](/operating#approving-with-a-comment) of a listed login
+that does not count gets a reply: tehas could not tell that the account is the
+one on its list. The reply does not say why, and the issue gets one such
+reply, also when more such comments follow. The log says why at each poll that
+weighs the comment, which a paused or drained factory does not, and
+`tehas status` says it while the issue has its label: once tehas took
+`tehas:ready` off, only the log has it. The table below says what to do.
 
 A reply, a park's choice, a `tehas:blocked` comment, a finish's reason or a
 comment for a retry that does not count, and a change that holds the issue,
@@ -454,13 +466,12 @@ reply decides, at a park the newest that names a choice: while a listed login's
 newest reply has no id, none is recorded for it, or who edited it is not known,
 no older reply acts either, and the issue waits. A reply with another id is
 skipped, and an older one that counts still acts. The dispatcher's log names
-the login, the
-reason and what to do. While the issue waits for a reply, a park's choice or
-a `tehas:blocked` comment, or a change holds it, `tehas status` says the same on the issue's line
-(`held` with `why` `account` in
-[`status --json`](/api#tehas-status---json)). The list of what needs a person
-in the industry does not say it yet, so look here when an answer seems to be
-ignored:
+the login, the reason and what to do. While the issue waits for a reply, a
+park's choice or a `tehas:blocked` comment, or a change holds it,
+`tehas status` says the same on the issue's line (`held` with `why` `account`
+in [`status --json`](/api#tehas-status---json)). The list of what needs a
+person in the industry does not say it yet, so look here when an answer seems
+to be ignored:
 
 | What it says | What to do |
 |---|---|
@@ -472,7 +483,11 @@ ignored:
 
 In each case [`tehas answer`](/api#tehas-answer) on the host answers a waiting
 question at once. The next poll reads the comments again, so a reply that
-counts after the update needs no second one.
+counts after the update needs no second one. An approval comment that counts
+then needs none either: with `tehas:ready` on, the next poll with room starts
+the issue on it. If tehas took the label off, put it on again. Write a new
+comment only where the old one was edited, the title or the text has changed
+since, or somebody other than tehas took the label off.
 
 A bot listed in `TEHAS_ALLOWED_LABELERS` no longer counts in 2.0: only the
 millwright (the factory's own app, or the app `TEHAS_MILLWRIGHT_APP` names) is

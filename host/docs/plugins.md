@@ -564,12 +564,17 @@ else:
 - One read of a commit has 120 seconds, and all plugins of one update have
   300 together. When they are over, the host may be busy: a review fails and
   says to try again, also where it is the pin's commit that was not read.
-  `tehas update` says that the plugin is not known now. At the commit it was
-  read at before, it stays as it was, on or off. One whose pin moved is off
-  until it was read, and `tehas update` ends with 1: cycle starts may be held
-  for it, and `tehas plugin disable <name>` lets them go on. It fetches nothing
-  after its 300 seconds. A plugin that needs one that is not known is not known
-  either.
+  Where that goes on, `tehas plugin remove <name>` and then `tehas plugin enable
+  https://<code host>/<owner>/<repository>@<version>` read nothing of the old
+  pin. The plugin is off from `remove` until `enable` has read the new version,
+  which can run out of time too. The grants go, with a lower number of tokens
+  you gave, and so does the plugin's folder with what its last run made. Its
+  runs stay. You answer for the grants anew. `tehas update` says that the
+  plugin is not known now. At the commit it was read at before, it stays as it
+  was, on or off. One whose pin moved is off until it was read, and
+  `tehas update` ends with 1: cycle starts may be held for it, and
+  `tehas plugin disable <name>` lets them go on. It fetches nothing after its
+  300 seconds. A plugin that needs one that is not known is not known either.
 - `tehas plugin enable` and `update` write nothing where their review runs out
   of time. Where the step after your yes does, the settings are written: they
   exit 1 and say to run `tehas update`.

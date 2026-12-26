@@ -337,8 +337,9 @@ cycle has at most 50 such writes. Labels, assignees, milestones, projects,
 state changes, another repository, any text with `<!-- tehas:` in it and any
 text that reads as the factory's used-approval mark are refused with the
 reason. An edit is made only if the issue's title and body
-did not change while the host read it (see [the relay](/adapter-app#the-relay-is-a-security-channel)).
-What it posts is masked as the console masks a log, and its `@` mentions
+did not change while the host read it (see [the
+relay](/adapter-app#the-relay-is-a-security-channel)). What it posts is
+masked, the title and the body each as one whole text, and its `@` mentions
 notify nobody.
 
 Beside the relay, a cycle's container has a second road: forge.sock, the
