@@ -627,6 +627,9 @@ impl Writer {
         });
         let refresh_pr = a.get("refresh_pr").and_then(Value::as_u64);
         if let Some(pr) = refresh_pr {
+            if self.still_held(n, log) {
+                return Then::Skipped;
+            }
             let word = "tehas:refreshing";
             let mark = tehas_ports::ChangeNo::new(pr).zip((self.mark_of)(word));
             let wrote = match mark {
@@ -737,7 +740,11 @@ impl Writer {
         let removed = super::strings(a, "remove");
         let owner = self.host.owner.clone();
         let assign = !owner.is_empty() && refresh_pr.is_none();
-        let wrote = self.claim_mark(n, log);
+        let Some(wrote) = self.claim_mark(n, log) else {
+            self.withdraw(n, a, recorded, log);
+            self.park_reask(n, unasked.as_deref(), false, log);
+            return Then::Skipped;
+        };
         match wrote {
             Wrote::Done(_) => {
                 // The claim took the issue: this is the process that
@@ -1501,31 +1508,44 @@ impl Writer {
         self.restore(n, recorded, false, log);
     }
 
-    /// The claim's running mark, as a write of the tickets port. A mark the
-    /// site did not answer is read back by its settle rule: one that landed
-    /// is not undone, and its own row is settled: left open, it would hold the
-    /// cycle's own take-off of the mark. Not while the same mark's earlier
-    /// row is open: the read may have seen that one.
-    fn claim_mark(&mut self, n: u64, log: &mut Vec<String>) -> Wrote {
+    /// Whether a cycle of the issue holds its lock, said: it outlived its
+    /// stop, or began since the poll read the locks, and may still write marks
+    /// of its own. A lock that cannot be looked at counts as held.
+    fn still_held(&self, n: u64, log: &mut Vec<String>) -> bool {
+        let holds = held(&Home::new(&self.home).cycle_note(n, Note::Lock));
+        if holds {
+            log.push(format!(
+                "skip #{n}: a cycle still holds its lock, so it is not marked and nothing starts; the next poll looks again"
+            ));
+        }
+        holds
+    }
+
+    /// The claim's running mark, as a write of the tickets port. None, and
+    /// nothing written, while a cycle holds the issue's lock: looked at here,
+    /// right before the mark is recorded. A cycle that takes the lock between
+    /// this look and the site's own making of the mark is not seen. A mark the
+    /// site did not answer is read back by its settle rule: one that is there
+    /// is not undone. Its row stays open for the settle time, as somebody else
+    /// may have put the mark on: until a poll closes it, the take-off of the
+    /// mark waits.
+    fn claim_mark(&mut self, n: u64, log: &mut Vec<String>) -> Option<Wrote> {
         let (Some(key), Some(mark)) = (super::ticket(n), (self.mark_of)("tehas:running")) else {
-            return Wrote::Failed(String::new());
+            return Some(Wrote::Failed(String::new()));
         };
+        if self.still_held(n, log) {
+            return None;
+        }
         let write = Write::Mark { ticket: key, mark };
-        let twice = self.may_go_again(n, &write);
-        match self.send(n, &write) {
-            Wrote::Unknown(_, row) if self.landed(&write) => {
+        Some(match self.send(n, &write) {
+            Wrote::Unknown(..) if self.landed(&write) => {
                 log.push(format!(
-                    "#{n} is marked tehas:running: the mark the adapter did not answer was made"
+                    "#{n} is marked tehas:running: the adapter did not answer, and the mark is there"
                 ));
-                if let Some(row) = row.filter(|_| !twice) {
-                    use tehas_core::journal::{Found, Journal};
-                    let calls = &mut self.calls;
-                    Journal::settle(&mut |a: &[&str]| calls.store_words(a), row, Found::Landed);
-                }
                 Wrote::Done(String::new())
             }
             wrote => wrote,
-        }
+        })
     }
 
     /// The claim after its running mark: each word it takes the place of

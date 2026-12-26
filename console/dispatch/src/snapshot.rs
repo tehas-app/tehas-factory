@@ -38,6 +38,9 @@ pub struct EndLine {
     /// A signal stopped it: the line says so only then.
     #[serde(default)]
     pub signalled: bool,
+    /// It ended as a park: a person has something to decide.
+    #[serde(default)]
+    pub parked: Option<bool>,
 }
 
 /// The end of a cycle that left its issue marked as running, with the park it

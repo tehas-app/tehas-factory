@@ -167,10 +167,6 @@ impl Merges for Rows {
                 ));
                 Kept::Held
             }
-            Journaled::Unasked => {
-                say("the journal's open actions could not be read");
-                Kept::Unrecorded
-            }
             Journaled::Unrecorded => {
                 say("the journal could not record it");
                 Kept::Unrecorded

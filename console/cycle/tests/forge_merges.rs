@@ -337,12 +337,7 @@ fn a_merges_row_stands_before_the_site_is_asked() {
 /// container is told so, never that it may be.
 #[test]
 fn a_merge_the_store_does_not_record_is_not_sent() {
-    for verb in [
-        "poll-begin",
-        "journal-open",
-        "journal-record",
-        "journal-attempt",
-    ] {
+    for verb in ["poll-begin", "journal-record", "journal-attempt"] {
         for by in [cycle(), person()] {
             let w = home("merge-unrecorded");
             store_does(&w, verb, "fails");
@@ -362,7 +357,6 @@ fn a_merge_the_store_does_not_record_is_not_sent() {
 #[test]
 fn a_store_that_hangs_before_the_send_sends_nothing_and_ends_in_time() {
     for (verb, how) in [
-        ("journal-open", "hangs"),
         ("journal-record", "hangs"),
         ("journal-attempt", "keeps-and-hangs"),
     ] {

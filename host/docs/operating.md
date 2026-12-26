@@ -741,23 +741,24 @@ stops with 78. There is no way back to the bash report short of installing a
 release that still has it.
 
 The report makes the writes the bash report made, in the same order but for the
-new label, with the same tries: three, and one bounded try after a stop. What
+labels, with the same tries: three, and one bounded try after a stop. What
 it does that the bash did not:
 
 - Every write to the code host goes through the action journal, as a poll's does, and
   each try is a row of its own. The row names the cycle. A poll leaves the open
   rows of a cycle whose lock is held, and settles the rows of one that is gone.
-  When the store answers but cannot say which writes are open, after three
-  tries, no label and no edit goes, for an open write could undo it: the next
-  poll puts the labels right by the end on record, and the note of a develop
-  timeout is not written, which the log says.
-  A store that will not record a write, after three tries, does not stop it:
-  the report logs `WARN: the journal will not record the report of #N` once, and
-  that write and the rest of the report's writes go to the code host with no
-  row. A poll's write in that case is not made, as its next read decides again;
-  nothing decides a report again. That is as it was before the settle time.
-  Such a text goes once: when its answer is lost it is not sent again and no
-  poll looks for it, and the log says so. A merge never goes without a row.
+  The store looks for an open write that this one could undo, or that could undo
+  it, and records the new one, in one step. While there is one, the new write is
+  not recorded and not sent, and the log says until when it waits.
+  A store that will not record a write, after three tries, does not stop the
+  comments: the report logs `WARN: the journal will not record the report of #N`
+  once, and its comments go to the code host with no row, as nothing says them
+  again. Such a text goes once: when its answer is lost it is not sent again and
+  no poll looks for it, and the log says so. A label, an edit of the issue and a
+  merge never go without a row: they are not made. The next poll that the store
+  serves puts the labels right by the end on record, and the note of a develop
+  timeout is not written, which the log says. A poll's write in that case is not
+  made either, as its next read decides again.
 - A write that timed out, that the adapter answered with a 5xx, or whose connection
   broke after it was made (a reset, an EOF) may have reached the code host, so the report reads it back before it tries again: a comment by its
   text, a label by name. Found, it is done. Not found, it may still land
@@ -768,7 +769,11 @@ it does that the bash did not:
   older release waits as that release says. The report waits for that, at most
   two minutes in all, and reads once more. Still not found, it is sent again
   with the tries it has left; a park question gets the plain park comment, as a
-  refused one does. A write that only sets a state, such as a label, is sent again at once. When the time is
+  refused one does. A write that only sets a state, such as a label, is sent
+  again at once. A label that is found there is taken as made, but somebody else
+  may have put it on, and the lost write may still land: its row stays open
+  until a poll reads it after the settle time, and what would undo the label
+  waits until then. When the time is
   too long to wait for, the cycle is stopped, or the read fails, the
   write stays as it is: its row stays open as `unknown`, the report logs
   `WARN: a write on #N may have been made`, a park question is not followed
@@ -785,7 +790,19 @@ it does that the bash did not:
   `owed      #N: a note of its cycle got no answer; ...`.
 - The new label goes on before `tehas:running` comes off, so the issue is never
   without one of the two. When only the take-off fails, `tehas:awaiting-merge`
-  is there and the next poll takes `tehas:running` off.
+  is there and the next poll takes `tehas:running` off. A park takes
+  `tehas:running` off last, after its question and `tehas:question`: while it is
+  on, the next poll finishes what the report could not.
+- What you may see when the journal held a label back or could not record it, and
+  what to do:
+
+  | What you see | What to do |
+  | --- | --- |
+  | A question on the issue, `needs-human-attention` and `tehas:running`, and no `tehas:question` | Nothing: the question is on record, and the next poll puts `tehas:question` on and takes `tehas:running` off |
+  | An issue whose pull request waits for its merge has `needs-human-attention`, after its cycle stopped a refresh on a refused push, with a comment that says to apply `tehas:ready` | Nothing is lost: the pull request stands as it was before the refresh. Merge it when it is finished; `tehas:ready` only starts a cycle again |
+  | The same, after the state store was down for the whole end of the cycle, with a comment that the cycle was lost | Merge the pull request when it is finished |
+  | An issue that is still open though its pull request is merged has `needs-human-attention` and a comment that says to apply `tehas:ready` | Nothing: the work is merged. Close the issue if it is done |
+  | An issue keeps `tehas:running` after its cycle ended, for many polls | Look at the first line of `tehas status`: a damaged state store lets no label change. See [Backups and restore](#backups-and-restore) |
 - Bodies go to gh on standard input, not as an argument.
 - A call to the adapter has a bound of two minutes.
 
@@ -1526,7 +1543,8 @@ same way before anything is sent again. A write that read does not find may
 still land until the adapter's settle time is over, ten minutes where its
 manifest names no `settle_seconds`: the row stays open, one `journal:` line
 says so once, and a comment, an edit or a merge is not sent again until a
-later poll settles it. A label may be sent again at once, and one that would
+later poll settles it. A label may be sent again at once, and is recorded as done only
+by a read after that time, as somebody else may have put it on. One that would
 undo a lost change waits until that is settled: the poll says once what waits
 and until when, such as a start, and does not count that as a failure. Two
 edits of one item wait for each other too. A plan is written only over the text
@@ -2327,6 +2345,16 @@ days, three a poll: one no cycle holds, whose last cycle on record ended 30
 days ago, or that has no cycle on record and is that old.
 
 ### Backups and restore
+
+A state store that is damaged or cannot be read is the first line of `tehas
+status`, `store     the state store is damaged or cannot be read (...)`, and its
+exit code is then 3. Until a copy is put back no poll starts anything or changes
+a label, a cycle that ends says its comments and leaves its labels, so its issue
+may keep `tehas:running`. Each poll then ends with exit 78, and
+`~/tehas/logs/dispatch.log` has `WARN: the journal's open actions could not be
+read (corrupt), so this poll writes nothing to the code host` and an `ERROR:`
+line of what the store could not list. The next poll after the restore puts the
+labels right.
 
 A plain copy of `~/tehas/state/tehas.db` is not a backup: the store runs in WAL
 mode, and the newest rows can be in `tehas.db-wal`. The cleaner makes a

@@ -302,12 +302,17 @@ pub enum Verb {
     JournalOpen,
     /// `journal-settle --action <n>`: an action's end. `result` and
     /// `evidence` settle an action the poll read done; `abandoned` is the
-    /// settling poll's word for one it never attempted.
+    /// settling poll's word for one its read did not find.
     JournalSettle {
         action: String,
         result: Option<String>,
         evidence: Option<String>,
         abandoned: bool,
+    },
+    /// `journal-settle --action <id> --never-sent`: the row was never
+    /// attempted. The store closes no other.
+    JournalNeverSent {
+        action: String,
     },
     /// `journal-settle --action <id> --for-person`: no read can settle the
     /// action, so the store lets a person do it.
@@ -503,7 +508,9 @@ impl Verb {
             Verb::ParkTold { .. } => "park-told",
             Verb::PlanNote { .. } => "plan-note",
             Verb::JournalOpen => "journal-open",
-            Verb::JournalSettle { .. } | Verb::JournalForPerson { .. } => "journal-settle",
+            Verb::JournalSettle { .. }
+            | Verb::JournalNeverSent { .. }
+            | Verb::JournalForPerson { .. } => "journal-settle",
             Verb::CycleNote { .. } => "cycle-note",
             Verb::CycleStopAsked { .. } => "cycle-stop-asked",
             Verb::PlanBegin { .. } | Verb::PlanBeginUndo { .. } => "plan-begin",
@@ -862,6 +869,10 @@ impl Verb {
                     a.flag("--result", result.as_deref().unwrap_or("ok"));
                     a.maybe("--evidence", evidence.as_ref());
                 }
+            }
+            Verb::JournalNeverSent { action } => {
+                a.flag("--action", action);
+                a.switch("--never-sent", true);
             }
             Verb::JournalForPerson { action } => {
                 a.flag("--action", action);

@@ -1,10 +1,12 @@
 //! A cycle's report applied: the writes of `report`, in its order, with the
 //! tries and bounds the bash report had. Every write to GitHub goes through the
-//! action journal, and each try is a row of its own. Nothing decides a report
-//! again and tehas:running left on an issue parks it for good, so a write the
-//! journal cannot record is made with no row. Then the end on the cycle's
-//! record, 5 tries, and what follows it. Run by `supervise` after tehas work,
-//! with the cycle's lock held; a signal then is a flag nobody reads.
+//! action journal, and each try is a row of its own. A comment the journal
+//! cannot record is made with no row, as nothing says it later; a label or an
+//! edit is not made then, for it could land over what comes after it. The
+//! next poll puts the labels right by the end on record, as long as
+//! tehas:running is on, so a park takes that one off last. Then the end on the
+//! cycle's record, 5 tries, and what follows it. Run by `supervise` after tehas
+//! work, with the cycle's lock held; a signal then is a flag nobody reads.
 
 use crate::after::{self, log};
 use crate::end_failed::Failure;
@@ -25,7 +27,7 @@ use tehas_core::cycle_notes::Note;
 use tehas_core::end_fault;
 use tehas_core::home::Home;
 use tehas_core::journal::settle::{self as rules, Settles, Told};
-use tehas_core::journal::{Found, Journal, Journaled, RowId, HELD};
+use tehas_core::journal::{undoable, Found, Journal, Journaled, RowId, HELD};
 use tehas_core::owed::{self, Owed};
 use tehas_core::question::is_handoff_marker;
 use tehas_core::verb::Verb;
@@ -241,10 +243,6 @@ fn maybe_made(n: u64, why: &str, alone: bool) {
     ));
 }
 
-/// Why a label or an edit is not sent whose journal could not say what is
-/// still open: an earlier write could undo it.
-const UNASKED: &str = ": the journal's open actions could not be read, and one of them may still land and undo it, so it was not made; the next poll puts the labels right";
-
 /// Whether `body` carries the handoff of pi-rukas for `issue`: its first line
 /// is the marker, and the marker of this issue alone. Every body tehas posts
 /// with the marker puts it on the first line (`marker_line`, `q_render`), so a
@@ -404,15 +402,20 @@ pub fn merge_time(ch: &mut dyn tehas_ports::CodeHost, no: ChangeNo) -> Option<te
 enum Sent {
     Done(Receipt),
     Failed(Outcome),
-    /// Not sent: it waits for an open write that sets the same otherwise, or
-    /// nobody could say whether there is one. Why, as the log's line ends.
+    /// Not sent: it waits for an open write that sets the same otherwise.
+    /// Why, as the log's line ends.
     Held(&'static str),
-    /// Not sent: a merge the journal cannot record. Its answer lost, no row
-    /// would hold it, and nothing would settle it.
+    /// Not sent: a merge, a label or an edit the journal cannot record. Its
+    /// answer lost, no row would hold it, and nothing would settle it.
     Unrecorded,
     /// The site may have taken it; its row, unless it went with none, and
     /// when its call ends.
     Unknown(Outcome, Option<RowId>, i64),
+}
+
+/// A read shows the write as made.
+fn there(f: &Found) -> bool {
+    matches!(f, Found::Landed | Found::Closed { .. })
 }
 
 /// The site may have taken a write that did not answer as made.
@@ -469,11 +472,13 @@ struct Writer<'a> {
     before: i64,
     poll_at: i64,
     no_row: bool,
-    /// The journal failed a write. The rest go with no row: a hung store
-    /// must not spend the time a stop leaves.
+    /// The journal failed a write. It is asked no more, as a hung store must
+    /// not spend the time a stop leaves: the comments go with no row, and what
+    /// another write could undo does not go.
     unjournaled: bool,
-    /// How many writes an open row held.
-    held: u32,
+    /// How many writes an open row held, or the journal did not record: a
+    /// poll makes them.
+    owed_marks: u32,
     /// The label stayed: the next comment says so.
     stuck: bool,
     /// A comment that carries the handoff of pi-rukas was posted.
@@ -515,8 +520,10 @@ impl Writer<'_> {
         &mut self.ports
     }
 
-    /// One write of the ports through the journal, or with no row once the
-    /// journal failed: a hung store must not spend the time a stop leaves.
+    /// One write of the ports through the journal. Once the journal failed, a
+    /// comment goes with no row, and nothing else goes: a label or an edit
+    /// whose answer is lost could land over what comes after it, and no row
+    /// would hold that back. The next poll puts the labels right.
     fn send(&mut self, write: &Write) -> Sent {
         let home = self.home;
         let mut store = |a: &[&str]| {
@@ -550,17 +557,15 @@ impl Writer<'_> {
                     return Sent::Unknown(answer, Some(row), ended)
                 }
                 Journaled::Held(_) => return Sent::Held(HELD),
-                // The journal is not off: a note still goes with its row.
-                Journaled::Unasked => return Sent::Held(UNASKED),
                 Journaled::Unrecorded => {}
             }
             self.unjournaled = true;
             log(&format!(
-                "WARN: the journal will not record the report of #{}: its writes go to the code host with no row, each once, and no poll looks for one whose answer is lost",
+                "WARN: the journal will not record the report of #{}: its labels and its edit of the issue are not made, and the next poll puts the labels right; its comments go to the code host with no row, each once, and no poll looks for one whose answer is lost",
                 self.issue
             ));
         }
-        if merges(write) {
+        if merges(write) || undoable(write) {
             return Sent::Unrecorded;
         }
         match Afresh(self.gh, &mut self.ports).send(write, &NoBlobs) {
@@ -585,6 +590,7 @@ impl Writer<'_> {
         ended: i64,
         twice: bool,
         wait: bool,
+        write: &Write,
         mut look: impl FnMut(&mut Self) -> Option<(Found, T)>,
     ) -> Option<(Told, T)> {
         std::thread::sleep(self.gh.retry_wait);
@@ -593,8 +599,9 @@ impl Writer<'_> {
             // Before the read: what lands while it runs may be missing in it.
             let began = self.settling.clock.now();
             let (found, more) = look(self)?;
-            match settles.told(found, began, twice) {
-                Told::Early(_) if wait && self.settling.wait_until(n, settles.from()) => {}
+            match settles.told(write, found, began, twice) {
+                Told::Early(ref f)
+                    if wait && !there(f) && self.settling.wait_until(n, settles.from()) => {}
                 told => return Some((told, more)),
             }
         }
@@ -644,11 +651,12 @@ impl Writer<'_> {
                 // No wait here ends it: the poll settles that row, and until
                 // then the state stays as the site has it.
                 Sent::Held(why) => {
-                    self.held += 1;
+                    self.owed_marks += 1;
                     log(&format!("{warn}{why}"));
                     return (Some(false), None);
                 }
                 Sent::Unrecorded => {
+                    self.owed_marks += 1;
                     log(&format!(
                         "{warn}: the journal could not record it, so it was not made"
                     ));
@@ -680,15 +688,12 @@ impl Writer<'_> {
                     self.last_failed = Some(Failure::Answered(why));
                     let state = write.sets_state();
                     alone = row.is_none();
-                    let told = self.told(n, ended, lost.is_some(), !state && !alone, |w| {
+                    let told = self.told(n, ended, lost.is_some(), !state && !alone, write, |w| {
                         Some((w.read(write, since)?, ()))
                     });
-                    let there = |f: &Found| matches!(f, Found::Landed | Found::Closed { .. });
                     // No poll looks for one with no row, so its text goes once.
                     let told = told.filter(|(told, ())| match told {
-                        Told::Settled(found) | Told::Early(found) => {
-                            !alone || state || there(found)
-                        }
+                        Told::Settled(found) | Told::Early(found) => !alone || there(found),
                     });
                     match told {
                         Some((Told::Settled(found), ())) => {
@@ -700,8 +705,9 @@ impl Writer<'_> {
                             last = "a read shows that it was not made";
                             continue;
                         }
-                        // One of the two is there and the other sets the same:
-                        // both rows stay open until neither can land.
+                        // It is there, by this write, by an earlier one of
+                        // ours or by a person: the rows stay open until none
+                        // of ours can land.
                         Some((Told::Early(found), ())) if there(&found) => {
                             return (Some(true), None)
                         }
@@ -762,11 +768,12 @@ impl Writer<'_> {
     /// The issue's marks, each put on then each taken off, a row each. One
     /// that does not go on stops the rest. The new mark goes on before the
     /// running one comes off: a stop between, a write whose end no read can
-    /// tell, or a take-off an earlier write holds, leaves the issue with both,
-    /// and the poll takes the running one off by the end on record. `tehas
+    /// tell, or a take-off an earlier write holds or the journal does not
+    /// record, leaves the issue with both, and the poll takes the running one
+    /// off by the end on record. `tehas
     /// stop` puts the person's mark on a parked one before it takes the
-    /// running mark off. True too where the take-off is only held: the poll
-    /// owes it.
+    /// running mark off. True too where the take-off is only held or not
+    /// recorded: the poll owes it.
     fn relabel(&mut self, remove: &[Mark], add: &[Mark]) -> bool {
         let warn = format!(
             "WARN: label change on #{} failed: {}",
@@ -784,11 +791,11 @@ impl Writer<'_> {
         });
         let writes: Vec<Write> = on.chain(off).collect();
         for w in writes {
-            let held = self.held;
+            let before = self.owed_marks;
             if self.tried_send(&warn, self.issue, &w).0 == Some(true) {
                 continue;
             }
-            let owed = self.held > held && matches!(w, Write::Unmark { .. });
+            let owed = self.owed_marks > before && matches!(w, Write::Unmark { .. });
             if !(owed && !add.is_empty()) {
                 return false;
             }
@@ -829,13 +836,26 @@ impl Writer<'_> {
         let n = self.issue;
         let running = [Mark::State(State::Running)];
         let attention = [Mark::State(State::NeedsPerson)];
-        if self.relabel(&running, &attention) {
+        // The running mark goes off last, once what a person is asked stands:
+        // until then the poll goes on from any stop between.
+        let marked = self.relabel(&[], &attention);
+        if marked {
             self.stuck = false;
         }
         // On record before the issue is told: a question whose park is not on
         // record would offer boxes that start nothing.
         let on_record = park_on_record(self.home, n, p.call.as_ref());
         self.last_attempt(p, f);
+        if self.tell_park(p, on_record) && marked {
+            self.relabel(&running, &[]);
+        }
+    }
+
+    /// The park told on the issue, as a question where it asks one. False
+    /// where the question stands and its mark is owed: the poll puts it on, by
+    /// the running mark that stays.
+    fn tell_park(&mut self, p: &Park, on_record: bool) -> bool {
+        let n = self.issue;
         // A park with nothing for a person to decide (no retry to offer)
         // says so in a comment, and asks nothing.
         if on_record && p.asks() {
@@ -846,10 +866,7 @@ impl Writer<'_> {
                     .collect::<Vec<_>>()
                     .join(",");
                 match self.post_question(&text, markers, &offers) {
-                    Posted::Id(id) => {
-                        self.asked(&id, &text, &offers);
-                        return;
-                    }
+                    Posted::Id(id) => return self.asked(&id, &text, &offers),
                     // Posted, but the store keeps no question of an id that is
                     // not its number: nothing more is said, and no mark makes
                     // the poll wait on a record that is not there.
@@ -857,17 +874,18 @@ impl Writer<'_> {
                         log(&format!(
                             "WARN: the park question of #{n} got a comment id the store cannot keep, so it is not on record and no reply to it counts"
                         ));
-                        return;
+                        return true;
                     }
                     // The question may be there: a plain comment would say the
                     // park twice.
-                    Posted::Maybe => return,
+                    Posted::Maybe => return true,
                     Posted::No => {}
                 }
             }
         }
         let (said, markers) = p.comment_parts(self.stuck, on_record);
         self.note(&said, markers);
+        true
     }
 
     /// A develop timeout leaves its note on the issue, as a marker beside the
@@ -926,6 +944,10 @@ impl Writer<'_> {
                     why = said;
                     break;
                 }
+                Sent::Unrecorded => {
+                    why = ": the journal could not record it, so it was not made";
+                    break;
+                }
                 _ => break,
             }
         }
@@ -961,7 +983,7 @@ impl Writer<'_> {
             }
             Sent::Unknown(why, row, ended) => {
                 let alone = row.is_none();
-                let told = self.told(n, ended, false, !alone, |w| {
+                let told = self.told(n, ended, false, !alone, &note, |w| {
                     let id = w.landed_note(&note, since)?;
                     let found = match id {
                         Some(_) => Found::Landed,
@@ -1018,8 +1040,9 @@ impl Writer<'_> {
     /// question on record. The poll reads questions only on issues with the
     /// label, so without it the boxes do nothing: say so. Its sum is of
     /// `text`, the question's visible text, without the markers the ports
-    /// write beside it (T4.7).
-    fn asked(&mut self, id: &str, text: &str, offers: &str) {
+    /// write beside it (T4.7). False where the mark waits or has no row:
+    /// the question stays on record, and the poll puts the mark on.
+    fn asked(&mut self, id: &str, text: &str, offers: &str) -> bool {
         let (home, n) = (self.home, self.issue.to_string());
         let sum = tehas_core::question::question_sum(text);
         let asked = Verb::QuestionAsked {
@@ -1035,7 +1058,11 @@ impl Writer<'_> {
                 e.word
             ));
         }
+        let owed = self.owed_marks;
         if !self.relabel(&[], &[Mark::State(State::Question)]) {
+            if self.owed_marks > owed {
+                return false;
+            }
             let withdraw = Verb::QuestionWithdrawn {
                 issue: self.issue,
                 id: id.to_string(),
@@ -1050,6 +1077,7 @@ impl Writer<'_> {
             }
             self.comment(BOXES);
         }
+        true
     }
 
     fn pr_comment(&mut self, pr: &str, body: &str) {
@@ -1350,7 +1378,7 @@ pub fn write(home: &Path, how: &How, r: &mut Report, facts: &Facts, ports: Handl
         poll_at: 0,
         no_row: false,
         unjournaled: false,
-        held: 0,
+        owed_marks: 0,
         stuck: true,
         handed_off: false,
         last_failed: None,
@@ -2077,8 +2105,9 @@ if [ -f "$d/../store-fail" ] && [[ "$*" == $(cat "$d/../store-fail")* ]]; then
 fi
 case $1 in
   poll-begin) echo '{"api":1,"verb":"poll-begin","ok":true,"at":100}' ;;
-  journal-open) cat "$d/../open" 2>/dev/null || echo '{"api":1,"verb":"journal-open","ok":true,"actions":[]}' ;;
-  journal-record) n=$(($(cat "$d/../n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$d/../n"
+  journal-record)
+    while IFS='|' read -r w held; do case "$*" in *"$w"*) echo "$held"; exit ;; esac; done 2>/dev/null <"$d/../holds"
+    n=$(($(cat "$d/../n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$d/../n"
     echo "{\"api\":1,\"verb\":\"journal-record\",\"ok\":true,\"action\":$n}" ;;
   *) echo "{\"api\":1,\"verb\":\"$1\",\"ok\":true}" ;;
 esac
@@ -2191,6 +2220,23 @@ esac
                 .collect()
         }
 
+        /// The store names an open row in place of recording `write`.
+        fn holds(&self, write: &Write) {
+            self.answers(write, r#""held":{"action":3,"ended":100}"#);
+        }
+
+        /// The store gives no row for `write`.
+        fn refuses(&self, write: &Write) {
+            self.answers(write, r#""none":0"#);
+        }
+
+        fn answers(&self, write: &Write, with: &str) {
+            let kept = serde_json::to_string(&tehas_core::journal::kept(write).unwrap()).unwrap();
+            let line =
+                format!("{kept}|{{\"api\":1,\"verb\":\"journal-record\",\"ok\":true,{with}}}\n");
+            fs::write(self.dir.join("holds"), line).unwrap();
+        }
+
         fn settles(&self) -> Vec<String> {
             let mut calls = self.calls();
             calls.retain(|c| c.starts_with("store journal-settle"));
@@ -2249,7 +2295,7 @@ esac
                 poll_at: 0,
                 no_row: false,
                 unjournaled: false,
-                held: 0,
+                owed_marks: 0,
                 stuck: true,
                 handed_off: false,
                 last_failed: None,
@@ -2560,13 +2606,10 @@ esac
     #[test]
     fn a_mark_is_not_taken_off_while_its_putting_on_may_land() {
         let h = Host::new("mark-held");
-        let open = serde_json::json!({"api": 1, "verb": "journal-open", "ok": true, "actions": [{
-            "id": 3, "state": "unknown", "args": {"repo": "a/b", "write": Write::Mark {
-                ticket: TicketKey::Number(std::num::NonZeroU64::new(7).unwrap()),
-                mark: running(),
-            }},
-        }]});
-        fs::write(h.dir.join("open"), open.to_string()).unwrap();
+        h.holds(&Write::Unmark {
+            ticket: TicketKey::Number(std::num::NonZeroU64::new(7).unwrap()),
+            mark: running(),
+        });
         let w = world();
         let mut writer = h.writer(&FakeSite::new(&w));
         assert!(!writer.relabel(&[running()], &[]));
@@ -2580,28 +2623,6 @@ esac
         assert_eq!(h.count("write unmark"), 0);
         let marks = marks_of_7(&w);
         assert!(marks.contains(&merge) && marks.contains(&running()));
-    }
-
-    /// The journal answers, but not what is open: no label goes, for an open
-    /// write could undo it, and the journal is not switched off. A note goes
-    /// with its row.
-    #[test]
-    fn no_label_goes_while_the_open_rows_cannot_be_read() {
-        let h = Host::new("open-unread");
-        fs::write(h.dir.join("store-fail"), "journal-open").unwrap();
-        let w = world();
-        let mut writer = h.writer(&FakeSite::new(&w));
-        let ((), said) = crate::after::holding(|| {
-            assert!(!writer.relabel(&[running()], &[attention()]));
-            writer.comment("Tehas cycle stopped.");
-        });
-        let said = format!("{said:?}");
-        assert!(said.contains("open actions could not be read"), "{said}");
-        assert_eq!((h.count("write mark"), h.count("write unmark")), (0, 0));
-        assert_eq!(h.count("write note"), 1);
-        assert_eq!(h.count("store journal-record"), 1);
-        assert!(!writer.unjournaled);
-        assert_eq!(marks_of_7(&w), vec![running()]);
     }
 
     /// The store down altogether at a cycle's end: each text goes once, its
@@ -2907,6 +2928,39 @@ esac
         assert_eq!(h.count("store journal-settle"), 0);
     }
 
+    /// A journal that says no lets a comment go, and no write that another
+    /// could undo: a mark of the issue, a mark of its pull request, the note
+    /// in the issue's text. The issue keeps its running mark, by which the
+    /// next poll goes on.
+    #[test]
+    fn a_state_or_an_edit_the_journal_cannot_record_is_not_made() {
+        for verb in ["poll-begin", "journal-record", "journal-attempt"] {
+            let h = Host::new(&format!("told-no-{verb}"));
+            fs::write(h.dir.join("store-fail"), verb).unwrap();
+            let w = world();
+            let mut writer = h.writer(&FakeSite::new(&w));
+            assert!(!writer.relabel(&[running()], &[attention()]), "{verb}");
+            writer.refresh_off("9");
+            let edit = Write::EditTicket {
+                ticket: writer.ticket(),
+                title: Some("Another".into()),
+                text: None,
+                markers: tehas_ports::MarkerEdit::default(),
+                since: tehas_ports::Revision::new("1"),
+            };
+            writer.tried_send("edit", 7, &edit);
+            writer.comment("Tehas cycle stopped.");
+            let wrote: Vec<String> = h
+                .calls()
+                .into_iter()
+                .filter(|c| c.starts_with("write"))
+                .collect();
+            assert_eq!(wrote.len(), 1, "{verb}: {wrote:?}");
+            assert!(wrote[0].starts_with("write note"), "{verb}: {wrote:?}");
+            assert_eq!(marks_of_7(&w), vec![running()], "{verb}");
+        }
+    }
+
     #[test]
     fn a_comment_on_the_pull_request_and_its_refreshing_mark_go_to_the_change() {
         let h = Host::new("change");
@@ -2940,9 +2994,11 @@ esac
         let mut writer = h.writer(&site);
         writer.refresh_off("9");
         assert_eq!(h.count("write change-unmark"), 1);
-        assert!(h
-            .calls()
-            .contains(&"store journal-settle --action 1 --result ok".to_string()));
+        // It is off, by this write or by a person: the row stays open, for the
+        // lost one may still land.
+        let settles = h.settles();
+        assert_eq!(settles.len(), 1, "{settles:?}");
+        assert!(settles[0].contains("--result unknown"), "{settles:?}");
     }
 
     #[test]
@@ -3090,11 +3146,11 @@ esac
             ),
             [
                 "write mark State(NeedsPerson)",
-                "write unmark State(Running)",
                 "store park 7",
                 "write note question",
                 "store question-asked 7",
                 "write mark State(Question)",
+                "write unmark State(Running)",
                 "store cycle-end 7",
             ]
         );
@@ -3133,15 +3189,15 @@ esac
             let w = world();
             let mut writer = h.writer(&FakeSite::new(&w));
             let (_, said) = after::holding(|| {
-                assert!(writer.relabel(&[running()], &[attention()]));
+                assert!(!writer.relabel(&[running()], &[attention()]));
                 writer.comment("Tehas cycle stopped.");
             });
             assert!(writer.unjournaled, "{verb}");
             // Said once for the whole report, the word the store and the
-            // manual name: every later write goes with no row in silence.
+            // manual name: every later comment goes with no row in silence.
             assert_eq!(
                 said.matches(
-                    "WARN: the journal will not record the report of #7: its writes go to the code host with no row"
+                    "WARN: the journal will not record the report of #7: its labels and its edit of the issue are not made"
                 )
                 .count(),
                 1,
@@ -3153,8 +3209,8 @@ esac
                 "{verb}: {:#?}",
                 h.calls()
             );
-            assert_eq!(h.count("write"), 3, "{verb}");
-            assert_eq!(marks_of_7(&w), vec![attention()], "{verb}");
+            assert_eq!(h.count("write"), 1, "{verb}");
+            assert_eq!(marks_of_7(&w), vec![running()], "{verb}");
         }
     }
 
@@ -3349,11 +3405,11 @@ esac
         let h = Host::new("park-stuck");
         let w = world();
         let site = Faulty::new(FakeSite::new(&w)).on(
-            Op::Tickets(TicketsOp::Unmark),
+            Op::Tickets(TicketsOp::Mark),
             Fault::Refused(Refusal::Invalid),
         );
         park(&h, &site, 3);
-        assert_eq!(h.count("write unmark"), 3);
+        assert_eq!(h.count("write unmark"), 0);
         let q = h
             .calls()
             .into_iter()
@@ -3399,6 +3455,37 @@ esac
         );
     }
 
+    /// The journal lets the question's mark not go: the question stays on
+    /// record, the issue keeps its running mark by which the poll puts the
+    /// other on, and nothing says that the choices do nothing. So it is where
+    /// an open row holds the mark.
+    #[test]
+    fn a_question_whose_mark_the_journal_holds_back_stays_for_the_poll() {
+        let mark = Mark::State(State::Question);
+        for held in [true, false] {
+            let h = Host::new(&format!("park-question-owed-{held}"));
+            let on = Write::Mark {
+                ticket: TicketKey::Number(std::num::NonZeroU64::new(7).unwrap()),
+                mark: mark.clone(),
+            };
+            match held {
+                true => h.holds(&on),
+                false => h.refuses(&on),
+            }
+            let w = world();
+            park(&h, &FakeSite::new(&w), 3);
+            assert_eq!(
+                order(&h, &["write", "store question"]),
+                [
+                    "write mark State(NeedsPerson)",
+                    "write note question",
+                    "store question-asked 7",
+                ]
+            );
+            assert_eq!(marks_of_7(&w), vec![running(), attention()], "{held}");
+        }
+    }
+
     #[test]
     fn a_park_the_store_will_not_take_asks_no_question() {
         let h = Host::new("park-unrecorded");
@@ -3420,6 +3507,23 @@ esac
         assert!(!said.contains("tehas:park"), "{said}");
     }
 
+    /// The running mark goes off last here too: a report cut off before its
+    /// comment leaves the issue to the poll, which says the end.
+    #[test]
+    fn a_park_that_asks_nothing_takes_the_running_mark_off_after_its_comment() {
+        let h = Host::new("park-plain-order");
+        fs::write(h.dir.join("store-fail"), "park 7").unwrap();
+        park(&h, &FakeSite::new(&world()), 3);
+        assert_eq!(
+            order(&h, &["write"]),
+            [
+                "write mark State(NeedsPerson)",
+                "write note",
+                "write unmark State(Running)",
+            ]
+        );
+    }
+
     #[test]
     fn after_a_stop_each_write_is_one_try() {
         let h = Host::new("park-stop");
@@ -3437,10 +3541,11 @@ esac
         let h = Host::new("stop-no-row");
         fs::write(h.dir.join("store-fail"), "journal-record").unwrap();
         let w = world();
-        let site =
-            Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Unmark), Fault::Timeout);
-        park(&h, &site, 1);
-        assert_eq!(h.count("write unmark"), 1, "{:#?}", h.calls());
+        let site = Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Note), Fault::Timeout);
+        let mut writer = h.writer(&site);
+        writer.gh.tries = 1;
+        writer.comment("Tehas cycle stopped.");
+        assert_eq!(h.count("write note"), 1, "{:#?}", h.calls());
         assert_eq!(h.count("store journal-record"), 1);
         assert_eq!(h.count("store journal-settle"), 0);
     }

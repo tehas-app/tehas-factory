@@ -41,7 +41,9 @@ if [ -f "$d/fail-$name" ]; then
   done <"$d/fail-$name"
 fi
 case "$name $1" in
-  "store journal-record") n=$(($(cat "$d/n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$d/n"
+  "store journal-record")
+    while IFS='|' read -r w held; do case "$*" in *"$w"*) echo "$held"; exit ;; esac; done 2>/dev/null <"$d/holds"
+    n=$(($(cat "$d/n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$d/n"
     echo "{\"api\":1,\"verb\":\"journal-record\",\"ok\":true,\"action\":$n}" ;;
   "store cycle-show") a=0; [ ! -f "$d/started" ] || a=1
     echo "{\"api\":1,\"verb\":\"cycle-show\",\"ok\":true,\"cycle\":{\"attempt\":$a}}" ;;
@@ -1061,20 +1063,13 @@ fn every_write_is_journaled_before_and_settled_after() {
             "store journal-record" => "record",
             "store journal-attempt" => "attempt",
             "store journal-settle" => "settle",
-            "store journal-open" => "open",
             s if s.starts_with("send ") => "send",
             _ => "other",
         })
         .collect();
-    // Each part of the change, then the note: one row each. A mark asks first
-    // whether an open row would undo it.
+    // Each part of the change, then the note: one row each.
     let row = ["record", "attempt", "send", "settle"];
-    let mark = ["open", "record", "attempt", "send", "settle"];
-    assert_eq!(steps, [&mark[..], &mark[..], &row[..]].concat());
-    let c: Vec<String> = c
-        .into_iter()
-        .filter(|l| !l.starts_with("store journal-open"))
-        .collect();
+    assert_eq!(steps, row.repeat(3));
     assert!(
         c[0].contains(r#"--poll 1000 --write {"type":"Mark""#),
         "{}",
@@ -2350,7 +2345,7 @@ fn a_claim_answered_but_not_recorded_starts_the_cycle_it_was_approved_for() {
     );
     // The answer itself settles it: no unknown read-back of the mark.
     assert!(
-        !a.log.iter().any(|l| l.contains("did not answer was made")),
+        !a.log.iter().any(|l| l.contains("did not answer")),
         "{:?}",
         a.log
     );
@@ -2509,7 +2504,8 @@ fn a_mark_answered_unknown_that_landed_starts_the_cycle() {
     assert_eq!(a.exit, None, "{:?}", a.log);
     assert!(
         a.log.contains(
-            &"#7 is marked tehas:running: the mark the adapter did not answer was made".to_string()
+            &"#7 is marked tehas:running: the adapter did not answer, and the mark is there"
+                .to_string()
         ),
         "{:?}",
         a.log
@@ -2520,10 +2516,14 @@ fn a_mark_answered_unknown_that_landed_starts_the_cycle() {
         "{w:?}"
     );
     assert!(t.calls().iter().any(|c| c == "start 7"));
-    // Its row is settled: left open it would hold the cycle's take-off.
+    // Its row stays open: a person may have put the mark on, and the lost
+    // one still land.
     let settles = settled(&t);
     assert!(settles[0].contains("--action 1 --result unknown"));
-    assert_eq!(settles[1], "store journal-settle --action 1 --result ok");
+    assert!(
+        !settles.iter().any(|s| s.contains("--action 1 --result ok")),
+        "{settles:?}"
+    );
 }
 
 /// The mark the read finds may be an earlier poll's: with that row open too,
@@ -3517,8 +3517,17 @@ fn a_lock_held_without_a_start_on_record_is_taken_as_started() {
     let cycles = Home::new(&t.w.home).cycles_dir();
     fs::create_dir_all(&cycles).unwrap();
     let lock = fs::File::create(cycles.join("7.lock")).unwrap();
-    lock.lock().unwrap();
+    // The unit takes its lock once it is asked for, not before.
+    let log = t.dir.join("calls.log");
+    let unit = std::thread::spawn(move || {
+        while !fs::read_to_string(&log).is_ok_and(|c| c.contains("\nstatus ")) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        lock.lock().unwrap();
+        lock
+    });
     let a = t.apply(json!([start_of(7, "approved")]));
+    let _held = unit.join().unwrap();
     assert_eq!(a.exit, None);
     assert!(a.log.contains(
         &"WARN: the cycle for #7 holds its lock but did not say so in 0s; taking it as started"
@@ -5159,7 +5168,7 @@ fn the_settle_raises_the_close_its_read_found_after_a_lost_answer() {
     t.w.settle(1000, &mut log);
     assert_eq!(
         log,
-        vec!["journal: action 3 (close on #7, 10s old) was done"]
+        vec!["journal: action 3 (close on #7, 10s old): the code host is as it asks"]
     );
     assert!(
         t.calls()
@@ -5252,7 +5261,7 @@ fn a_close_answered_but_not_recorded_raises_once_from_the_settle() {
     t.w.settle(1000, &mut log);
     assert_eq!(
         log,
-        vec!["journal: action 3 (close on #7, 10s old) was done"]
+        vec!["journal: action 3 (close on #7, 10s old): the code host is as it asks"]
     );
     let heard = t.heard.lock().unwrap().clone();
     assert_eq!(heard.len(), 1, "{heard:?}");
@@ -8371,7 +8380,41 @@ fn a_planning_turns_refresh_does_not_stand_in_for_a_starts() {
     );
 }
 
+/// The open rows of the store, `actions`: what `journal-open` answers, and
+/// what `journal-record` does beside them. For each row that a mark or an edit
+/// waits for, `holds` has the front of that write as the call has it, and the
+/// answer that names the row.
 fn left_open(t: &World, actions: Value) {
+    let of = |a: &Value| {
+        let mut write = a.pointer("/args/write")?.clone();
+        if a.pointer("/args/repo")?.as_str() != Some(t.w.repo.as_str()) {
+            return None;
+        }
+        let other = match write["type"].as_str()? {
+            "Mark" => "Unmark",
+            "Unmark" => "Mark",
+            "EditTicket" => "EditTicket",
+            _ => return None,
+        };
+        write["type"] = json!(other);
+        // As the call spells it, its members in the type's own order.
+        let mut front = match serde_json::from_value::<Write>(write.clone()) {
+            Ok(write) => serde_json::to_string(&write).unwrap(),
+            Err(_) => return None,
+        };
+        if other == "EditTicket" {
+            front =
+                json!({"type": other, "value": {"ticket": write["value"]["ticket"]}}).to_string();
+            front.truncate(front.len() - 2);
+        }
+        let said = a.pointer("/evidence/ended").and_then(Value::as_i64);
+        let ended = tehas_core::journal::settle::ended_of(a["attempted_at"].as_i64()?, said);
+        let held = json!({"held": {"action": a["id"], "ended": ended}, "api": 1,
+            "verb": "journal-record", "ok": true});
+        Some(format!("{front}|{held}\n"))
+    };
+    let holds: String = actions.as_array().unwrap().iter().filter_map(of).collect();
+    fs::write(t.dir.join("holds"), holds).unwrap();
     fs::write(
         t.dir.join("open"),
         json!({"api": 1, "verb": "journal-open", "ok": true, "actions": actions}).to_string(),
@@ -8416,11 +8459,11 @@ fn a_poll_the_store_would_not_begin_still_settles_the_journal_it_holds() {
     t.w.settle(1000, &mut log);
     assert_eq!(
         log,
-        vec!["journal: action 3 (label-add on #7, 10s old) did not happen (it was never attempted); this poll decides it again"]
+        vec!["journal: action 3 (label-add on #7, 10s old) is closed, for nothing records an attempt: look at https://fake.test/fake/project/t/7 to see whether it is there; this poll decides it again"]
     );
     assert_eq!(
         settled(&t),
-        vec!["store journal-settle --action 3 --abandoned"]
+        vec!["store journal-settle --action 3 --never-sent"]
     );
 }
 
@@ -8761,7 +8804,7 @@ fn a_malformed_open_action_is_left_open_and_reads_nothing() {
         // A kind that is not text names nothing in the line, and a state of
         // 'intended' is still asked for no time, so the row is well formed
         // and abandoned by the read it does not make.
-        "journal: action 8 ( on #7, 10s old) did not happen (it was never attempted); this poll decides it again",
+        "journal: action 8 ( on #7, 10s old) is closed, for nothing records an attempt: look at https://fake.test/fake/project/t/7 to see whether it is there; this poll decides it again",
         // A state that is not text is not 'intended', so the row is malformed
         // without a time: a text 'intended' beside it would have been settled
         // with none.
@@ -8780,7 +8823,7 @@ fn a_malformed_open_action_is_left_open_and_reads_nothing() {
     // it. The only row settled is the intended one whose kind is not text:
     // it is well formed. Those with a number are marked for a person.
     let mark = |id: u64| format!("store journal-settle --action {id} --for-person");
-    let done = "store journal-settle --action 8 --abandoned".to_string();
+    let done = "store journal-settle --action 8 --never-sent".to_string();
     assert_eq!(settled(&t), [mark(4), mark(5), done, mark(10), mark(11)]);
     assert!(
         site.asked().is_empty(),
@@ -8802,14 +8845,33 @@ fn an_intended_action_is_asked_for_no_time() {
     let mut log = Vec::new();
     t.w.settle(1000, &mut log);
     assert_eq!(log, vec![
-        "journal: action 3 (label-add on #7, 10s old) did not happen (it was never attempted); this poll decides it again",
+        "journal: action 3 (label-add on #7, 10s old) is closed, for nothing records an attempt: look at https://fake.test/fake/project/t/7 to see whether it is there; this poll decides it again",
     ]);
-    assert_eq!(settled(&t), ["store journal-settle --action 3 --abandoned"]);
+    assert_eq!(
+        settled(&t),
+        ["store journal-settle --action 3 --never-sent"]
+    );
     assert!(
         site.asked().is_empty(),
         "an intended action was read: {:?}",
         site.asked()
     );
+}
+
+/// A row intended by a clock that was ahead is closed at once: it does not
+/// wait until that time comes. One of this minute waits.
+#[test]
+fn an_intended_row_of_a_clock_that_was_ahead_is_closed() {
+    let now = tehas_core::time::now();
+    for (at, closed) in [(now + 3600, 1), (now, 0)] {
+        let mut t = world();
+        let mut row = open_label_add(3, 7, "intended");
+        row["intended_at"] = json!(at);
+        left_open(&t, json!([row]));
+        t.w.settle(now, &mut Vec::new());
+        let never = "store journal-settle --action 3 --never-sent";
+        assert_eq!(settled(&t), vec![never; closed], "{at}");
+    }
 }
 
 /// T4.4: a row `Journal::send` recorded keeps its write, not argv. Under a
@@ -8852,7 +8914,7 @@ fn a_write_row_of_the_ports_is_never_settled_by_a_1x_read() {
             settled(&t),
             [
                 format!("store journal-settle --action {id} --for-person"),
-                "store journal-settle --action 99 --abandoned".to_string()
+                "store journal-settle --action 99 --never-sent".to_string()
             ],
             "{kind}"
         );
@@ -9011,6 +9073,74 @@ fn a_poll_that_cannot_read_the_open_rows_writes_nothing() {
     assert_eq!(t.w.send(7, &on), Wrote::Unrecorded);
     t.apply(json!([{"issue": 7, "say": "One."}]));
     assert!(site.wrote().is_empty());
+}
+
+/// A row on record and not yet attempted may be of a writer that is slow
+/// between the two: a poll leaves it for the length of a call.
+#[test]
+fn a_row_just_intended_is_not_closed_under_its_writer() {
+    let mut t = world();
+    let now = tehas_core::time::now();
+    let mut row = open_label_add(3, 7, "intended");
+    row["intended_at"] = json!(now - 5);
+    left_open(&t, json!([row]));
+    let mut log = Vec::new();
+    t.w.settle(now, &mut log);
+    assert_eq!(settled(&t), Vec::<String>::new(), "{log:?}");
+}
+
+/// A lost write is not found by its mark alone: a person may have put the
+/// same mark on. Its row stays open for the settle time all the same, or a
+/// later write of ours takes the mark off, and the lost one, still under way,
+/// puts it back for good.
+#[test]
+fn a_persons_own_mark_does_not_settle_a_lost_mark_that_may_still_land() {
+    use tehas_ports::fake::{Fault, Faulty, Op, TicketsOp};
+    let site = tehas_ports::fake::World::new().ticket(7, |t| t);
+    let lost = Faulty::new(tehas_ports::fake::FakeSite::new(&site))
+        .on(
+            Op::Tickets(TicketsOp::Mark),
+            Fault::TimeoutMaybe { applied: false },
+        )
+        .times(1);
+    let mut t = world();
+    t.w.ports = Some(site_handles(&lost));
+    let (ticket, mark) = (ticket_7(), mark(NHA));
+    let on = Write::Mark {
+        ticket: ticket.clone(),
+        mark: mark.clone(),
+    };
+    let off = Write::Unmark { ticket, mark };
+    // The poll's mark gets no answer: the site has not made it yet.
+    assert!(matches!(t.w.send(7, &on), Wrote::Unknown(..)));
+    // A person puts the same mark on by hand.
+    let mut hand = handles(&site).writes;
+    hand.send(&on, &tehas_ports::NoBlobs).unwrap();
+    // The next poll, well inside the settle time of 60 seconds.
+    let now = tehas_core::time::now();
+    let mut row = open_write!(1, "label-add", tehas_core::journal::kept(&on).unwrap());
+    row["args"]["repo"] = json!(t.w.repo.clone());
+    row["attempted_at"] = json!(now - 10);
+    row["evidence"] = json!({ "ended": now - 5 });
+    left_open(&t, json!([row]));
+    let had = settled(&t).len();
+    let mut log = Vec::new();
+    t.w.settle(1000, &mut log);
+    let settles = settled(&t).split_off(had);
+    // As the store has it: a row settled is open no more.
+    if settles.iter().any(|s| s.contains("--action 1 --result ok")) {
+        left_open(&t, json!([]));
+    }
+    t.w.looked.clear();
+    let undo = t.w.send(7, &off);
+    // The lost mark lands now, late.
+    hand.send(&on, &tehas_ports::NoBlobs).unwrap();
+    let one = handles(&site).tickets.several(&[ticket_7()]).pop().unwrap();
+    let back = one.1.unwrap().marks.contains(&self::mark(NHA));
+    assert!(
+        !(matches!(undo, Wrote::Done(_)) && back),
+        "the mark was taken off and the lost write put it back: {settles:?} {log:?}"
+    );
 }
 
 /// A plan goes over the text it was made from and no other: a lost edit is
@@ -9320,16 +9450,42 @@ fn a_held_claim_says_why_once_and_is_no_failure() {
     assert_eq!((a.exit, said(&a.log)), (None, 0), "{:?}", a.log);
 }
 
-/// A held start puts its park's question back on record and tells nobody that
-/// it is asked again; one whose mark failed does.
+/// A start or a refresh of an issue whose cycle holds its lock writes no mark
+/// and starts nothing: its approval is there for the next poll, which has not
+/// failed.
+#[test]
+fn a_start_beside_a_held_lock_marks_nothing_and_waits() {
+    let mut refresh = start_of(7, "refresh");
+    refresh["refresh_pr"] = json!(12);
+    for start in [start_of(7, "approved"), refresh] {
+        let mut t = world();
+        let _held = cycle_lock(&t, 7);
+        let a = t.apply(json!([start]));
+        assert_eq!(a.exit, None, "{:?}", a.log);
+        let said = "skip #7: a cycle still holds its lock";
+        assert!(a.log.iter().any(|l| l.starts_with(said)), "{:?}", a.log);
+        let w = t.calls();
+        for sent in ["journal-record", "start 7"] {
+            assert!(!w.iter().any(|c| c.contains(sent)), "{sent}: {w:?}");
+        }
+        let count = |what: &str| w.iter().filter(|c| c.contains(what)).count();
+        let undone = count("approval-record 7 --undo");
+        assert_eq!(count("store approval-record 7"), 2 * undone, "{w:?}");
+    }
+}
+
+/// A start held by an open row, or stopped by a cycle's lock, puts its park's
+/// question back on record and tells nobody that it is asked again; one whose
+/// mark failed does.
 #[test]
 fn a_held_start_does_not_ask_its_question_again() {
     let off = Write::Unmark {
         ticket: ticket_7(),
         mark: mark(RUNNING),
     };
-    for held in [true, false] {
+    for held in ["row", "lock", ""] {
         let mut t = world();
+        let _lock = (held == "lock").then(|| cycle_lock(&t, 7));
         fs::write(t.dir.join("park"), r#"{"question": 41}"#).unwrap();
         fs::write(
             t.dir.join("asked"),
@@ -9341,12 +9497,12 @@ fn a_held_start_does_not_ask_its_question_again() {
             r#"{"api":1,"verb":"question-list","ok":true,"questions":[{"id":41,"issue":7,"kind":"park","attempt":1,"posted_at":1000,"offers":null,"options":[]}]}"#,
         )
         .unwrap();
-        if held {
+        if held == "row" {
             let mut row = open_write!(3, "label-remove", tehas_core::journal::kept(&off).unwrap());
             row["args"]["repo"] = json!(t.w.repo.clone());
             row["evidence"] = json!({"ended": tehas_core::time::now() - 5});
             left_open(&t, json!([row]));
-        } else {
+        } else if held.is_empty() {
             t.fail("send", MARK7);
         }
         for _ in 0..2 {
@@ -9359,7 +9515,7 @@ fn a_held_start_does_not_ask_its_question_again() {
             .iter()
             .filter(|h| h.contains(r#""kind":"Park""#))
             .count();
-        assert_eq!((backs, told > 0), (2, !held), "{heard:?}");
+        assert_eq!((backs, told > 0), (2, held.is_empty()), "{held}: {heard:?}");
     }
 }
 
@@ -9524,7 +9680,10 @@ fn a_poll_leaves_a_lost_mark_open_and_holds_no_second_one() {
     let (_, settles) = one_settle(&mut t, &on, twice);
     assert_eq!(settles, [""; 0]);
     assert_eq!(t.w.looked.len(), 1, "there already: not sent");
+    // Nor does the one that is there: a person may have put it on.
     let (_, settles) = one_settle(&mut t, &on, ended(30));
+    assert_eq!(settles, [""; 0]);
+    let (_, settles) = one_settle(&mut t, &on, ended(70));
     assert_eq!(settles.len(), 1, "{settles:?}");
 }
 
@@ -9592,7 +9751,7 @@ fn a_merge_of_a_persons_session_is_settled_by_a_read_and_never_sent() {
     // One that is there needs no wait.
     let (log, settles) = poll(1);
     assert!(settles[0].contains("--action 3 --result ok"), "{settles:?}");
-    assert!(log.contains("was done"), "{log}");
+    assert!(log.contains("is as it asks"), "{log}");
     let sent = |c: &String| c.contains("journal-record") || c.starts_with("write");
     assert!(!t.calls().iter().any(sent), "{:?}", t.calls());
     let wrote = site.wrote();
@@ -9660,7 +9819,7 @@ fn a_merge_that_was_not_made_must_be_asked_again_and_the_line_says_so() {
             assert!(line.ends_with(ends) && never(&line), "{line}");
             row["state"] = json!("intended");
             let line = said(row);
-            let ends = "(it was never attempted); it was not made and no poll sends it: the session that wants it must ask again";
+            let ends = "is closed, for nothing records an attempt: look at https://fake.test/fake/project/c/9 to see whether it is there; it was not made and no poll sends it: the session that wants it must ask again";
             assert!(line.ends_with(ends) && never(&line), "{line}");
         }
     }
@@ -9793,7 +9952,7 @@ fn the_factorys_own_comment_found_later_settles_a_marked_row() {
     t.w.settle(1000, &mut log);
     let settles = settled(&t).split_off(had);
     assert!(settles[0].contains("--action 3 --result ok"), "{settles:?}");
-    assert!(log[0].ends_with("was done"), "{log:?}");
+    assert!(log[0].ends_with("is as it asks"), "{log:?}");
 }
 
 /// What the person says settles the row both ways, with no line: made, the
@@ -9985,7 +10144,7 @@ fn a_write_row_of_the_ports_is_settled_by_the_read_its_kind_names() {
     let mut log = Vec::new();
     t.w.settle(1000, &mut log);
     assert_eq!(log, vec![
-        "journal: action 3 (label-add on #7, 10s old) was done",
+        "journal: action 3 (label-add on #7, 10s old): the code host is as it asks",
         "journal: action 4 (label-remove on #7, 10s old) did not happen (it is not there); this poll decides it again",
     ]);
     assert_eq!(
@@ -10060,7 +10219,7 @@ fn an_action_without_its_intended_time_is_not_said_to_be_new() {
     let mut log = Vec::new();
     t.w.settle(1000, &mut log);
     assert_eq!(log, vec![
-        "journal: action 3 (label-add on #7, of unknown age) did not happen (it was never attempted); this poll decides it again",
+        "journal: action 3 (label-add on #7, of unknown age) is closed, for nothing records an attempt: look at https://fake.test/fake/project/t/7 to see whether it is there; this poll decides it again",
     ]);
 }
 
@@ -10075,27 +10234,35 @@ fn cycle_lock(t: &World, n: u64) -> tehas_core::lock::Held {
     tehas_core::lock::Held::try_take(f).unwrap()
 }
 
+/// What a live cycle attempted is its own to settle. A row it left intended
+/// for longer than a call is closed all the same: it would hold other writes
+/// until the cycle ends.
 #[test]
-fn an_open_action_of_a_cycle_whose_lock_is_held_is_left_alone() {
+fn an_attempted_action_of_a_cycle_whose_lock_is_held_is_left_alone() {
     let mut t = world();
     let held = cycle_lock(&t, 7);
+    let cycle = json!({"issue": 7, "attempt": 1});
     let mut intended = open_label_add(3, 7, "intended");
-    intended["args"]["cycle"] = json!({"issue": 7, "attempt": 1});
+    intended["args"]["cycle"] = cycle.clone();
     let mut attempted = open_label_add(4, 7, "attempted");
-    attempted["args"]["cycle"] = json!({"issue": 7, "attempt": 1});
-    left_open(&t, json!([intended, attempted]));
+    attempted["args"]["cycle"] = cycle;
+    left_open(&t, json!([attempted.clone()]));
     let mut log = Vec::new();
     t.w.settle(1000, &mut log);
     assert!(log.is_empty(), "{log:?}");
     assert!(settled(&t).is_empty());
+    left_open(&t, json!([intended, attempted]));
+    t.w.settle(1000, &mut log);
+    assert_eq!(
+        settled(&t),
+        ["store journal-settle --action 3 --never-sent"]
+    );
+    assert_eq!(log.len(), 1, "{log:?}");
     t.denied_nothing();
     // The cycle is gone: its rows are read as any other's.
     drop(held);
     t.w.settle(1000, &mut log);
-    assert_eq!(
-        settled(&t)[0],
-        "store journal-settle --action 3 --abandoned"
-    );
+    assert!(log.last().unwrap().contains("action 4 "), "{log:?}");
 }
 
 #[test]
@@ -10108,7 +10275,7 @@ fn an_open_action_of_a_cycle_that_has_no_lock_is_settled() {
     t.w.settle(1000, &mut log);
     assert_eq!(
         settled(&t),
-        vec!["store journal-settle --action 3 --abandoned"]
+        vec!["store journal-settle --action 3 --never-sent"]
     );
 }
 

@@ -155,9 +155,6 @@ const CHANGES: Op = Op::CodeHost(CodeHostOp::Changes);
 const UNMARK: Op = Op::Tickets(TicketsOp::Unmark);
 const TOLD: Op = Op::Tickets(TicketsOp::Note);
 
-/// The marks a park changes, as `said` says them.
-const PARKED: &str = "mark State(NeedsPerson)\nunmark State(Running)";
-
 /// The runner notes the cycle's pid (its parent) before what it does.
 const PID: &str = r#"echo "$PPID" >"$T/calls/cycle.pid""#;
 
@@ -277,14 +274,14 @@ fn stopped_by(name: &str, signal: &str) -> (World, SiteStand, Run) {
 #[test]
 fn a_stop_is_passed_on_to_the_runner_and_the_cycle_is_still_reported() {
     let (_w, s, _) = stopped_by("st-term", "TERM");
-    has(&s.wrote(), PARKED);
+    World::parked(&s.wrote());
     has(&s.wrote(), "(runner exit 2)");
 }
 
 #[test]
 fn a_hangup_is_a_stop_too_the_cycle_is_still_reported() {
     let (_w, s, _) = stopped_by("st-hup", "HUP");
-    has(&s.wrote(), PARKED);
+    World::parked(&s.wrote());
 }
 
 /// The report after a stop reaches the site on the cycle's socket: its exit,
@@ -294,8 +291,7 @@ fn the_report_after_a_stop_writes_through_the_adapter() {
     let (w, s, _) = stopped_by("st-wiring", "TERM");
     assert!(!w.history0().is_null(), "the end is on record");
     let wrote = s.wrote();
-    let marks: Vec<&str> = wrote.lines().take(2).collect();
-    assert_eq!(marks.join("\n"), PARKED);
+    World::parked(&wrote);
     // Every write was sent as the report, on the adapter's socket.
     for c in s.site.asked().into_iter().filter(|c| c.write.is_some()) {
         assert_eq!(c.caller, tehas_ports::Caller::new("report"), "{c:?}");
@@ -317,7 +313,7 @@ fn a_stop_that_arrives_while_the_report_is_made_does_not_cut_the_report_short() 
     assert_eq!(w.park()["reason"], "unknown");
     assert!(!w.history0().is_null());
     let wrote = s.wrote();
-    has(&wrote, PARKED);
+    World::parked(&wrote);
     has(&wrote, "note: Tehas cycle stopped without a pull request");
     has(&wrote, "Question(kind=Park blueprint=7 turn=1)");
     // The question is kept: its mark went on, or it would be taken off the
@@ -438,7 +434,7 @@ fn a_run_that_ended_as_st_is_not_said_to_wait_for_a_merge_though_a_pull_request_
         assert_eq!(r.rc, 0, "{st}");
         let said = s.wrote();
         lacks(&said, "State(AwaitingMerge)");
-        has(&said, PARKED);
+        World::parked(&said);
         has(
             &said,
             "Its branch has an open pull request: https://fake.test/acme/widget/c/9",
@@ -481,7 +477,7 @@ fn a_stop_at_commit_pr_with_its_draft_pull_request_open_names_it_as_a_draft() {
     assert_eq!(r.rc, 0);
     let said = s.wrote();
     has(&said, "Tehas cycle stopped with pull request #67 open (draft): status `running`, last step `commit-pr`");
-    has(&said, PARKED);
+    World::parked(&said);
     lacks(&said, "without a pull request");
     lacks(&said, "c/65");
     lacks(&said, "c/66");
@@ -592,7 +588,7 @@ fn after_three_refusals_the_cycle_is_parked_as_one_whose_pull_request_could_not_
         "WARN: the pull requests of feature/x could not be read",
     );
     let said = s.wrote();
-    has(&said, PARKED);
+    World::parked(&said);
     has(&said, "its pull request could not be looked up: the adapter did not list the pull requests of the branch `feature/x`");
     lacks(&said, "stopped without a pull request");
     lacks(&said, "State(AwaitingMerge)");
