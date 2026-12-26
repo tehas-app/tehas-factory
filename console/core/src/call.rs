@@ -60,18 +60,8 @@ pub fn run_input(program: &str, args: &[String], input: Option<&str>, bound: Dur
 
 /// run_input for the attachment checker's child: the environment is cleared
 /// and only [`crate::attach_env::NAMES`] passes, so no token or key of the
-/// caller's environment rides the start.
-pub fn run_input_closed(
-    program: &str,
-    args: &[String],
-    input: Option<&str>,
-    bound: Duration,
-) -> Ran {
-    run_input_closed_env(program, args, input, bound, &[])
-}
-
-/// run_input_closed with the pairs of `extra` set after the environment is
-/// closed: the caller's own words for the child, never the parent's.
+/// caller's environment rides the start. The pairs of `extra` are set after
+/// that: the caller's own words for the child, never the parent's.
 pub fn run_input_closed_env(
     program: &str,
     args: &[String],
