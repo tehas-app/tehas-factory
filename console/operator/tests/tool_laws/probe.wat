@@ -2,8 +2,9 @@
 ;; door links, and exports the driver: `run` of
 ;; tehas:plugin/driver@2.0.0 calls `model.chat` once through the
 ;; canonical ABI, and answers the run with the model's own text, so a law
-;; on the door (tests/tool_laws.rs) sees the model's answer ride the
-;; door's frames whole to its asker. The request it sends is fixed: one
+;; on the door sees the model's answer ride the door's frames whole to
+;; its asker, byte for byte, with nothing added and nothing cut. The
+;; request it sends is fixed: one
 ;; system message of the bytes `law` and a token ask of 50, so the law
 ;; can name the frame the channel carried. The chat's answer is read
 ;; from its place, 4096: the case at 4096, the text's place and length
