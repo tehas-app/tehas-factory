@@ -33,8 +33,8 @@ use tehas_core::testdir::TestDir;
 use tehas_core::testing::{copy_exe, write_exe, EMAIL, GIT_BIN, RESOLVER};
 use tehas_ports::fake::{FakeSite, Faulty, World as FakeWorld};
 use tehas_ports::{
-    AccountKind, Actor, At, BlueprintNo, Body, Caller, ChangeNo, Depth, Mark, Relation, Scope,
-    Standing, TicketKey, Write,
+    AccountKind, Actor, At, BlueprintNo, Caller, ChangeNo, Depth, Mark, Relation, Scope, Standing,
+    TicketKey, Write,
 };
 
 /// The name of the systemctl program the tests stub and read the calls of.
@@ -1328,11 +1328,6 @@ impl World {
         self.rm_fx("store-answers.n");
     }
 
-    /// The store answers as itself again.
-    pub fn store_answers_off(&self) {
-        self.rm_fx("store-answers");
-    }
-
     /// How many calls the answer matched.
     pub fn store_answered(&self) -> u64 {
         fs::read_to_string(self.t.join("store-answers.n"))
@@ -1558,22 +1553,6 @@ impl Stand {
             Ok(t) => t.digest.marks,
             Err(_) => vec![],
         }
-    }
-
-    /// The texts posted on `n`, oldest first.
-    pub fn notes_on(&self, n: u64) -> Vec<String> {
-        self.writes_on(n)
-            .into_iter()
-            .filter_map(|w| match w {
-                Write::TicketNote { body, .. }
-                | Write::Comment { body, .. }
-                | Write::CommentChange { body, .. } => Some(match body {
-                    Body::Text(t) => t,
-                    Body::Summed(s) => format!("{s:?}"),
-                }),
-                _ => None,
-            })
-            .collect()
     }
 
     /// How many calls of `op` the site was handed.
