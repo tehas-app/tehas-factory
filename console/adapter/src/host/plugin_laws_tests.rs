@@ -151,8 +151,8 @@ const METHODS: [(&str, &[&str]); 30] = [
     ("identity.me", &["Viewer"]),
     ("tickets.notes", &["tickets.notes"]),
     ("tickets.history", &["IssueEvents"]),
-    ("tickets.blockers", &["IssueBlockers"]),
-    ("tickets.parts", &["IssueParts"]),
+    ("tickets.blockers", &["IssueBlockersCounted"]),
+    ("tickets.parts", &["IssuePartsCounted"]),
     ("tickets.recent", &["SearchIssues"]),
     ("tickets.search", &["SearchIssues"]),
     ("tickets.closed_since", &["ClosedSince"]),
@@ -166,7 +166,7 @@ const METHODS: [(&str, &[&str]); 30] = [
     ("blueprints.body_edits", &["BodiesHistory"]),
     ("blueprints.body_edits_of", &["BodiesHistory"]),
     ("blueprints.body_edits_together", &["BodiesHistory"]),
-    ("board.open_work", &["OpenWork"]),
+    ("board.open_work", &["OpenWorkCounted"]),
     ("board.as_blockers", &["ItemsWithState"]),
     ("board.open_changes", &["BoardPulls", "BoardPullsFiles"]),
     ("code-host.branch", &["Branch"]),
@@ -5355,7 +5355,7 @@ mod large {
             let (sent, refused, _) = run(
                 &dir,
                 &[
-                    ("OpenWorkEventsChanges", "200", queue),
+                    ("OpenWorkEventsChangesCounted", "200", queue),
                     ("ChangeCloses", "200", "{}"),
                 ],
                 tree_reach(),
@@ -5407,7 +5407,7 @@ mod large {
         let (sent, refused, _) = run(
             &staged(),
             &[
-                ("OpenWorkEventsChanges", "200", queue),
+                ("OpenWorkEventsChangesCounted", "200", queue),
                 ("OpenPulls", "200", list),
                 ("PullByNumber", "200", single),
             ],

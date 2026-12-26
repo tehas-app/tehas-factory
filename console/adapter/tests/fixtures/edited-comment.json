@@ -53,6 +53,13 @@
             "closes": {
               "nodes": []
             },
+            "issueDependenciesSummary": {
+              "blockedBy": 0
+            },
+            "subIssuesSummary": {
+              "total": 0,
+              "completed": 0
+            },
             "blockedBy": {
               "totalCount": 0,
               "nodes": []
