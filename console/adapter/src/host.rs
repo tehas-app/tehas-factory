@@ -816,6 +816,7 @@ impl CredentialHost for CredentialDesk {
                     gate_refused,
                     asked,
                     out,
+                    limit: d.limit,
                 },
             );
             // The gateway refused the call's last request for the App
@@ -826,7 +827,7 @@ impl CredentialHost for CredentialDesk {
             );
             let end = match end {
                 Err(_) if denied => Err(p::Outcome::Forbidden),
-                end => end,
+                end => limit_held(end, d.limit, now_secs()),
             };
             if host_read && !asked {
                 // The one line tells the cause where the outcome cannot
@@ -842,11 +843,12 @@ impl CredentialHost for CredentialDesk {
     }
 }
 
-/// What the gate read of one credential call, told in the five words
-/// the end of the call answers to: the answer a row would not take,
-/// the code hosts refusal at its own edge, a request the gate refused
-/// before or after it left, whether the call asked the wire at all,
-/// and whether a request of it left (tehas-app/tehas-factory#5533).
+/// What the gate read of one credential call, told in the words the end
+/// of the call answers to: the answer a row would not take, the code
+/// hosts refusal at its own edge, a request the gate refused before or
+/// after it left, whether the call asked the wire at all, whether a
+/// request of it left (tehas-app/tehas-factory#5533), and the limit its
+/// last answer named.
 #[derive(Clone, Copy)]
 struct GateReads {
     /// An answer the row would not take: fail closed, unread.
@@ -859,6 +861,9 @@ struct GateReads {
     asked: bool,
     /// Whether a request of the call left the gate.
     out: bool,
+    /// When the limit ends that the call's last answer says is used up
+    /// ([`limit_end`]).
+    limit: Option<At>,
 }
 
 /// The end of one credential call, read off the values of the call alone
@@ -905,6 +910,7 @@ fn credential_end_of(
         gate_refused,
         asked,
         out: _,
+        limit,
     } = reads;
     let host_read = matches!(method, Method::Mint | Method::SignedIn | Method::AppMade);
     if host_read && !asked {
@@ -927,6 +933,14 @@ fn credential_end_of(
         // An answer the row would not take stands above every other
         // reading: fail closed, unread.
         return Err(p::Outcome::Unread(p::Unread::Inconsistent));
+    }
+    if let (true, Err(_), Some(until), Some(p::Outcome::Spent { pool, .. })) =
+        (host_read, &got, limit, &own)
+    {
+        // The plugin says a limit is used up, and the answer it ended on
+        // says so to the host too. The time is the answer's own, as the
+        // host reads it, never the plugin's.
+        return Err(p::Outcome::Spent { pool: *pool, until });
     }
     if host_read && gate_refused && got.is_err() {
         if let Some(word) = own {
@@ -1134,6 +1148,10 @@ pub struct Data {
     /// call in flight, read by the shim when it answers a late call
     /// (10.10). Set as the call enters, and since then by its requests.
     asked: bool,
+    /// When the limit ends that the last answer shown to the component
+    /// says is used up, by the host's own reading ([`limit_end`]). None
+    /// where the last request had another answer or none.
+    limit: Option<At>,
     /// The hosts a remote may name: the site's own hosts, and the hosts
     /// of the grant's origins (10.7).
     hosts: Vec<String>,
@@ -1495,6 +1513,7 @@ impl Data {
             instance: instance.to_string(),
             until: None,
             asked: false,
+            limit: None,
             hosts,
             call: no_routes(),
             entered: None,
@@ -1765,6 +1784,7 @@ impl Data {
         }
         self.gate.arm_credential(values);
         self.asked = false;
+        self.limit = None;
         self.carried = None;
         self.pending = None;
         true
@@ -1784,6 +1804,48 @@ fn left_host(decision: &Decision) -> bool {
         },
         Decision::Refused(_) | Decision::Held => false,
     }
+}
+
+/// The longest a limit is told to last, whatever time its answer named: an
+/// hour, as `host/docs/contract.md` has it. The floor of a minute is
+/// [`tehas_core::retry::spent`]'s.
+const LIMIT_CAP: i64 = 3_600;
+
+/// `end` with the time of a used-up limit as the host has it: the time it
+/// read itself (`limit`), and the minute of a limit that named none where it
+/// read no limit. A time the plugin names is told to no one.
+fn limit_held(
+    end: Result<Item, p::Outcome>,
+    limit: Option<At>,
+    now: i64,
+) -> Result<Item, p::Outcome> {
+    match end {
+        Err(p::Outcome::Spent { pool, .. }) => {
+            let until = limit.map(|at| at.secs().min(now.saturating_add(LIMIT_CAP)));
+            Err(tehas_core::retry::spent(pool, now, until))
+        }
+        end => end,
+    }
+}
+
+/// When the limit ends that `answer` says is used up: a 403 or a 429 whose
+/// headers say a limit and name its time. None for every other answer, a
+/// 403 that only denies and a limit with no time among them.
+fn limit_end(answer: &wh::Answer, now: i64) -> Option<At> {
+    if !matches!(answer.status, 403 | 429) {
+        return None;
+    }
+    let header = |name: &str| {
+        let named = |(k, _): &&(String, String)| k.eq_ignore_ascii_case(name);
+        answer.headers.iter().find(named).map(|(_, v)| v.trim())
+    };
+    tehas_core::retry::header_limit(
+        header("x-ratelimit-remaining"),
+        header("x-ratelimit-reset"),
+        header("retry-after"),
+        now,
+    )?
+    .map(At::new)
 }
 
 /// The second name documents give the closing position, the one the
@@ -1858,6 +1920,7 @@ fn shipped_answers() -> tehas_ports::Answers {
 
 impl wh::Host for Data {
     fn request(&mut self, req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
+        self.limit = None;
         // A call begun within its margin has no call in the gate: its
         // requests answer the ports' timeout with nothing sent. One begun
         // in time is held by the gate to the deadline it began with, the
@@ -1893,6 +1956,7 @@ impl wh::Host for Data {
             .as_ref()
             .is_some_and(|t| t.persists(&req.origin, &req.method, &req.path));
         let mut out = wh::Host::request(&mut self.gate, req);
+        self.limit = out.as_ref().ok().and_then(|a| limit_end(a, now_secs()));
         if let Some(req) = keeping {
             self.carried_note(&req, &out);
         }
@@ -1981,6 +2045,7 @@ impl shim::Sinks for Data {
         limit: u64,
         into: &mut dyn std::io::Write,
     ) -> Result<wh::Answer, wh::Error> {
+        self.limit = None;
         if self.late {
             return Err(wh::Error::Timeout(w::Sent::No));
         }

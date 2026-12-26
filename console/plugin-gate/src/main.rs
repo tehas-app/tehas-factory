@@ -46,6 +46,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tehas_adapter_api::credential::AdapterCredentials;
+use tehas_core::kept::{self, Folder, Kept};
 use tehas_core::plugin::{Grants, Pin, Pinned};
 use tehas_core::settings::rules;
 use tehas_plugin::gate::catalog::Installed;
@@ -143,16 +144,16 @@ fn gate_lender(
 /// under a folder of the host's user alone (console/adapter/src/config.rs).
 /// What cannot be read and what is of no client shape are said apart, and
 /// no message names any content.
-fn client_value(home: &std::path::Path, name: &str) -> Result<String, String> {
-    let dir = home.join(".config/tehas");
-    let at = dir.join(name);
+fn client_value(home: &std::path::Path, file: Kept) -> Result<String, String> {
+    let dir = Folder::of_home(home);
+    let at = dir.file(file);
     // A host that comes from 2.1 has the file under the carried old name
     // alone: the family's carry opens it, its notice said once. Where
     // neither name stands the new path is opened, so the message of a
     // missing file names the new name; the new name wins where both
     // stand. What is opened is what every check below is made over.
     let at = tehas_core::carry::readable(&at).unwrap_or(at);
-    let (shown, folder) = (at.display(), dir.display());
+    let (shown, folder) = (at.display(), dir.bare_path().display());
     let tight = |m: &std::fs::Metadata| m.permissions().mode() & 0o077 == 0;
     let cannot = || format!("{shown} cannot be read");
     let not_there = || {
@@ -184,7 +185,9 @@ fn client_value(home: &std::path::Path, name: &str) -> Result<String, String> {
     }
     // The folder too is of the host's user alone, as the adapter's own
     // folder rule asks: its own, mode 700, and this uid.
-    if !std::fs::symlink_metadata(&dir).is_ok_and(|f| f.is_dir() && f.uid() == own && tight(&f)) {
+    if !std::fs::symlink_metadata(dir.bare_path())
+        .is_ok_and(|f| f.is_dir() && f.uid() == own && tight(&f))
+    {
         return Err(format!(
             "{folder} is no folder of the host's user alone: make it mode 700"
         ));
@@ -301,14 +304,11 @@ fn make_exchange(
     let upstream =
         tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::PluginGate, lookup)
             .is_some();
-    let id = client_value(user_home, tehas_core::plugin::CLIENT_ID_FILE)?;
+    let id = client_value(user_home, kept::CLIENT_ID)?;
     let secret = if upstream {
         None
     } else {
-        Some(Secret::new(client_value(
-            user_home,
-            tehas_core::plugin::CLIENT_SECRET_FILE,
-        )?))
+        Some(Secret::new(client_value(user_home, kept::CLIENT_SECRET)?))
     };
     let dir = tehas_adapter_api::operator::sock_dir(lookup).map_err(|down| down.why)?;
     let keys = gate_lender(lookup).unwrap_or_else(|| Arc::new(NoLend));
@@ -500,6 +500,7 @@ mod tests {
     use tehas_adapter_api::sockets::{bind, opened_port, serves, Port, Socket, WORLD_PORTS};
     use tehas_adapter_api::words::Keys;
     use tehas_core::access::{GitHub as _, Permission};
+    use tehas_core::kept::{self, Kept};
     use tehas_core::plugin::{CLIENT_ID_FILE, CLIENT_SECRET_FILE};
     use tehas_plugin::gate::Exchange;
     use tehas_ports::fake::{FakeSite, World};
@@ -1220,7 +1221,7 @@ mod tests {
         let secret = dir.join(tehas_core::plugin::CLIENT_SECRET_FILE);
 
         // A file that is not there stops the sign-in.
-        let Err(why) = client_value(&home, tehas_core::plugin::CLIENT_ID_FILE) else {
+        let Err(why) = client_value(&home, kept::CLIENT_ID) else {
             panic!("no file, and no stop");
         };
         assert!(why.contains("is not there"), "{why}");
@@ -1235,7 +1236,7 @@ mod tests {
         std::fs::write(&id, "Iv1.client\n").expect("the file is put");
         std::fs::set_permissions(&id, std::fs::Permissions::from_mode(0o644))
             .expect("the mode is loosened");
-        let Err(why) = client_value(&home, tehas_core::plugin::CLIENT_ID_FILE) else {
+        let Err(why) = client_value(&home, kept::CLIENT_ID) else {
             panic!("a world-readable client answered");
         };
         assert!(why.contains("mode 600"), "{why}");
@@ -1244,7 +1245,7 @@ mod tests {
         std::fs::set_permissions(&id, std::fs::Permissions::from_mode(0o600))
             .expect("the mode is set");
         std::fs::write(&id, "two\nlines\n").expect("the bytes are no line");
-        let Err(why) = client_value(&home, tehas_core::plugin::CLIENT_ID_FILE) else {
+        let Err(why) = client_value(&home, kept::CLIENT_ID) else {
             panic!("bytes of no client value answered");
         };
         assert!(why.contains("is not one line"), "{why}");
@@ -1252,29 +1253,29 @@ mod tests {
         // One line of the App's client, the host's user alone.
         std::fs::write(&id, "Iv1.client\n").expect("the line is put");
         assert_eq!(
-            client_value(&home, tehas_core::plugin::CLIENT_ID_FILE).as_deref(),
+            client_value(&home, kept::CLIENT_ID).as_deref(),
             Ok("Iv1.client")
         );
         std::fs::write(&secret, "s3cret\n").expect("the secret is put");
         std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600))
             .expect("the mode is set");
         assert_eq!(
-            client_value(&home, tehas_core::plugin::CLIENT_SECRET_FILE).as_deref(),
+            client_value(&home, kept::CLIENT_SECRET).as_deref(),
             Ok("s3cret")
         );
         // Loose folder, unreadable file, planted link: each says its own.
-        let refused = |name: &str, want: &str| match client_value(&home, name) {
-            Ok(_) => panic!("{name} answered as the App's client"),
+        let refused = |file: Kept, want: &str| match client_value(&home, file) {
+            Ok(_) => panic!("{} answered as the App's client", file.name()),
             Err(why) => assert!(why.contains(want), "{why}"),
         };
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("loose");
-        refused(tehas_core::plugin::CLIENT_ID_FILE, "mode 700");
+        refused(kept::CLIENT_ID, "mode 700");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o600)).expect("nosearch");
-        refused(tehas_core::plugin::CLIENT_ID_FILE, "cannot be read");
+        refused(kept::CLIENT_ID, "cannot be read");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("tight");
         std::fs::remove_file(&secret).expect("the secret is taken away");
         std::os::unix::fs::symlink(&id, &secret).expect("a strict-mode link is planted");
-        refused(tehas_core::plugin::CLIENT_SECRET_FILE, "no regular file");
+        refused(kept::CLIENT_SECRET, "no regular file");
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1416,7 +1417,7 @@ mod tests {
     fn the_two_old_client_files_alone_make_the_exchange() {
         // A host that comes from 2.1 has the App's client under the old
         // names alone and nothing renames them: the page promises every
-        // old name is read until tehas 2.3, so the exchange opens.
+        // old name is still read, so the exchange opens.
         let (home, sock) = client_homes("old-client-home");
         let dir = home.join(".config/tehas");
         put_client(&dir, &old_client(CLIENT_ID_FILE), "Iv1.client");
@@ -1457,7 +1458,7 @@ mod tests {
         let (home, _sock) = client_homes("old-refuse-home");
         let dir = home.join(".config/tehas");
         let old_id = dir.join(old_client(CLIENT_ID_FILE));
-        let refused = |want: &str| match client_value(&home, CLIENT_ID_FILE) {
+        let refused = |want: &str| match client_value(&home, kept::CLIENT_ID) {
             Ok(_) => panic!("a refused old file answered as the App's client"),
             Err(why) => assert!(why.contains(want), "{why}"),
         };

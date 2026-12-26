@@ -511,6 +511,10 @@ pub struct Service {
     #[cfg(any(test, feature = "testing"))]
     served: AtomicUsize,
     running: Mutex<BTreeSet<String>>,
+    /// The look this process takes at its own protections before each run.
+    /// It does not come back where they are not in force. The program's door
+    /// has it from [`door_from_env`]; a door of the laws has none.
+    before_run: Box<dyn Fn() + Send + Sync>,
     /// The JavaScript engine, or why there is none. Unset while it is
     /// being compiled.
     script: Arc<OnceLock<Result<Script, String>>>,
@@ -573,6 +577,7 @@ impl Service {
             #[cfg(any(test, feature = "testing"))]
             served: AtomicUsize::new(0),
             running: Mutex::new(BTreeSet::new()),
+            before_run: Box::new(|| {}),
             script: Arc::new(OnceLock::new()),
             component_max,
             compiles,
@@ -642,6 +647,13 @@ impl Service {
     #[cfg(any(test, feature = "testing"))]
     pub fn hold_compiles(&self) -> CompileHold {
         self.compiles.hold()
+    }
+
+    /// The look before each run, for a law: the door of an instance gets it
+    /// from [`door_from_env`].
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_before_run(&mut self, look: Box<dyn Fn() + Send + Sync>) {
+        self.before_run = look;
     }
 
     /// The law's bound on one fresh compile: within it the plugin's
@@ -1018,6 +1030,8 @@ impl Service {
         module::add_wasm(&mut imports, entries.clone()).map_err(failed)?;
         module::add_run(&mut imports, entries).map_err(failed)?;
         let limits = Limits::for_timeout(Duration::from_millis(ask.timeout_ms));
+        // Here and not at the ask: a compile may take minutes.
+        (self.before_run)();
         self.note_started();
         let op = self.op.clone();
         let plugin = ask.plugin.clone();
@@ -1453,8 +1467,11 @@ fn check_operator_dir(dir: &std::path::Path) -> Result<(), String> {
 /// input, the group of that socket's file as the instance's group, and
 /// the login user named to it. Err is the door's settings failing, each
 /// word a reason the person can act on, and the first words are always
-/// standard input's.
-pub fn door_from_env() -> Result<(Service, UnixListener), String> {
+/// standard input's. `before_run` is the look the process takes at itself
+/// before each run.
+pub fn door_from_env(
+    before_run: Box<dyn Fn() + Send + Sync>,
+) -> Result<(Service, UnixListener), String> {
     let listener = listener_from_stdin()?;
     let group_gid = instance_group(&listener)?;
     // The operator's own directory comes from the socket: the door builds
@@ -1507,16 +1524,15 @@ pub fn door_from_env() -> Result<(Service, UnixListener), String> {
         );
     }
     let operator = Operator::new(RUNS).map_err(|e| format!("the operator: {e}"))?;
-    Ok((
-        Service::new_at(
-            operator,
-            Peer::new(login_uid, login_name, group, group_gid),
-            group_text,
-            op,
-            component_max,
-        ),
-        listener,
-    ))
+    let mut service = Service::new_at(
+        operator,
+        Peer::new(login_uid, login_name, group, group_gid),
+        group_text,
+        op,
+        component_max,
+    );
+    service.before_run = before_run;
+    Ok((service, listener))
 }
 
 #[cfg(test)]

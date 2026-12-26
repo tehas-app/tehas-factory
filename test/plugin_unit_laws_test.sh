@@ -24,69 +24,15 @@ unit_keys() { # <file>
 # that no template uses is no harm; a key a template uses that is not on the
 # list is the fault this law hunts. LoadCredential stands here for the
 # upstream lines the renderer can add to the adapter host's unit.
-known_keys='After
-AmbientCapabilities
-Before
-BindReadOnlyPaths
-CapabilityBoundingSet
-ConditionFileIsExecutable
-CPUQuota
-Description
-Environment
-ExecStart
-Group
-InaccessiblePaths
-IPAddressDeny
-LimitCORE
-ListenStream
-LoadCredential
-LockPersonality
-MemoryMax
-MemorySwapMax
-NoNewPrivileges
-OnBootSec
-OnUnitActiveSec
-PrivateDevices
-PrivateNetwork
-PrivateTmp
-ProtectClock
-ProtectControlGroups
-ProtectHome
-ProtectHostname
-ProtectKernelLogs
-ProtectKernelModules
-ProtectKernelTunables
-ProtectProc
-ProtectSystem
-ReadOnlyPaths
-ReadWritePaths
-RemoveOnStop
-Requires
-Restart
-RestartPreventExitStatus
-RestrictAddressFamilies
-RestrictNamespaces
-RestrictRealtime
-RestrictSUIDSGID
-SocketGroup
-SocketMode
-SocketUser
-StandardError
-StandardInput
-StandardOutput
-StartLimitBurst
-StartLimitIntervalSec
-SupplementaryGroups
-SystemCallArchitectures
-TemporaryFileSystem
-TimeoutStartSec
-TimeoutStopSec
-Type
-UMask
-Unit
-UnsetEnvironment
-User
-WantedBy'
+known_keys=$(printf '%s\n' After AmbientCapabilities Before BindReadOnlyPaths CapabilityBoundingSet ConditionFileIsExecutable CPUQuota \
+  Description Environment ExecStart Group InaccessiblePaths IPAddressDeny LimitCORE ListenStream LoadCredential \
+  LockPersonality MemoryMax MemorySwapMax NoNewPrivileges OnBootSec OnUnitActiveSec PrivateDevices \
+  PrivateNetwork PrivateTmp ProtectClock ProtectControlGroups ProtectHome ProtectHostname ProtectKernelLogs \
+  ProtectKernelModules ProtectKernelTunables ProtectProc ProtectSystem ReadOnlyPaths ReadWritePaths RemoveOnStop \
+  Requires Restart RestartPreventExitStatus RestrictAddressFamilies RestrictNamespaces RestrictRealtime \
+  RestrictSUIDSGID SocketGroup SocketMode SocketUser StandardError StandardInput StandardOutput StartLimitBurst \
+  StartLimitIntervalSec SupplementaryGroups SystemCallArchitectures TemporaryFileSystem TimeoutStartSec \
+  TimeoutStopSec Type UMask Unit UnsetEnvironment User WantedBy)
 
 # Rendered together in one directory under a scratch home, as bootstrap.sh
 # installs them in one place, so the timer's Unit= finds its service when

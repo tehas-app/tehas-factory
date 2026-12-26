@@ -257,7 +257,11 @@ fn inner(result: &Entry, state: Option<&WorkState>) -> String {
             _ => {}
         }
     }
-    steps.retain(|(s, _)| s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'));
+    let in_step = |c: char| c.is_ascii_lowercase() || c == '-';
+    steps.retain(|(s, _)| s.chars().all(in_step));
+    for (s, _) in &mut steps {
+        *s = crate::runner::word(s, in_step, crate::runner::MOST);
+    }
     if !steps.is_empty() {
         let s: Vec<String> = steps
             .iter()
@@ -379,6 +383,21 @@ mod tests {
         read(
             json!({"cap": CAP, "failure": {"errorTail": "[pi-rukas] killed after 5400000ms child-bound"}}),
         )
+    }
+
+    #[test]
+    fn a_secret_is_not_in_a_step_of_the_note() {
+        let name = "last_attempt::tests::a_secret_is_not_in_a_step_of_the_note";
+        let secret = "quiet-harbor-lantern";
+        if !crate::testenv::has_secret(name, secret) {
+            return;
+        }
+        let state: WorkState = read(json!({"eventLog": [
+            {"kind": "dispatch-completed", "step": secret, "ms": 60000},
+            {"kind": "dispatch-completed", "step": "develop", "ms": 60000}]}));
+        let said = inner(&timeout(), Some(&state));
+        assert!(said.contains("- Steps: withheld "), "{said}");
+        assert!(!said.contains(secret), "{said}");
     }
 
     fn work_state() -> WorkState {

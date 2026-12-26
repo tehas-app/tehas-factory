@@ -113,21 +113,21 @@ pub fn door_socket(records: &Path, var: &Path, instance: &Path) -> Option<PathBu
 /// bound the other host reads of this kind go by. None when it answers
 /// nothing, fails, or answers no report.
 pub fn unit_status(program: &Path, unit: &str) -> Option<Report> {
+    report_of(&shown(
+        program,
+        unit,
+        &["ActiveState", "Result", "NRestarts", "StartLimitBurst"],
+    )?)
+}
+
+/// The lines `<name>=<value>` systemd shows of `unit` for `names`, asked of
+/// the given reader under the bound. None when it fails or does not answer.
+pub(crate) fn shown(program: &Path, unit: &str, names: &[&str]) -> Option<String> {
     let out = Command::new("timeout")
         .arg(ASK_WAIT)
         .arg(program)
-        .args([
-            "show",
-            unit,
-            "-p",
-            "ActiveState",
-            "-p",
-            "Result",
-            "-p",
-            "NRestarts",
-            "-p",
-            "StartLimitBurst",
-        ])
+        .args(["show", unit])
+        .args(names.iter().flat_map(|name| ["-p", *name]))
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -135,5 +135,5 @@ pub fn unit_status(program: &Path, unit: &str) -> Option<Report> {
     if !out.status.success() {
         return None;
     }
-    report_of(&String::from_utf8_lossy(&out.stdout))
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }

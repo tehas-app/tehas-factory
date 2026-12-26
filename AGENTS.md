@@ -222,6 +222,18 @@ What to do after updating, or leave the section out.
 `scripts/release-notes.sh Unreleased` shows the Unreleased section with the
 fragments in it, and the release moves them into `CHANGELOG.md`.
 
+## Releases
+
+A patch stands on its minor's branch `vX.Y`, and not on `main`, once `main`
+holds a tag of a later minor, an alpha too.
+
+Before you approve a patch from `vX.Y`: the branch and the `v*` tags are
+protected, and you read `git log <last final>..<commit>`; every commit in it
+came by a pull request you know. The green gate run was started from the branch,
+and its `release-gate.yml` is the one of the tagged commit. When a commit in that
+log changes `release-gate.yml`, you read the change: the release compares that
+file and cannot judge it. The run's job `names` says that names were checked.
+
 ## Commits
 
 One logical change per commit. Subject in the imperative or as a short

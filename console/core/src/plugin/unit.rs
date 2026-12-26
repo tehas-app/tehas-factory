@@ -18,6 +18,16 @@ const AD_PREFIX: &str = "tehas-ad-";
 /// The prefix of the operator's unit name, as the same run installs it:
 /// `tehas-op-<id>.service`.
 const OP_PREFIX: &str = "tehas-op-";
+/// The prefix of the unit of the adapter host's fetch-only run, as the same
+/// run installs it: `tehas-af-<id>.service`.
+const AF_PREFIX: &str = "tehas-af-";
+/// The drop in the same run writes beside each of the three services, in
+/// the folder `<unit>.d`.
+const DROP_IN: &str = "zzzz-tehas.conf";
+/// How the second line begins of a drop in that bootstrap.sh wrote with
+/// fewer of the unit's lines, for a container that refused the mounts of the
+/// others (`plugin_less` there).
+const FEWER: &str = "# This container refused the mounts of the unit's other lines";
 
 /// Whether a record's name is an instance id: the eight lower case hex
 /// digits of the sha256 of the instance directory's path, as the
@@ -91,6 +101,40 @@ pub fn records_dir(etc: &Path) -> PathBuf {
 /// Where the unit `unit` of a host's `etc` stands.
 pub fn unit_file(etc: &Path, unit: &str) -> PathBuf {
     etc.join("systemd/system").join(unit)
+}
+
+/// The drop ins that do not stand beside the services of the instance `id`
+/// that do, in the folder `units` of the host's units: a plugins run writes
+/// one beside each. One that cannot be looked at is not told as missing.
+pub fn missing_drop_ins(units: &Path, id: &str) -> Vec<PathBuf> {
+    [AD_PREFIX, OP_PREFIX, AF_PREFIX]
+        .iter()
+        .map(|prefix| units.join(format!("{prefix}{id}.service")))
+        .filter(|unit| unit.is_file())
+        .map(drop_in_of)
+        .filter(|drop_in| matches!(drop_in.try_exists(), Ok(false)))
+        .collect()
+}
+
+fn drop_in_of(unit: PathBuf) -> PathBuf {
+    let mut folder = unit.into_os_string();
+    folder.push(".d");
+    PathBuf::from(folder).join(DROP_IN)
+}
+
+/// The adapter host and its fetch of the instance directory that run with
+/// fewer of their unit's lines, each with its drop in under `units`.
+pub fn fewer_lines(units: &Path, records: &Path, instance: &Path) -> Vec<(String, PathBuf)> {
+    [AD_PREFIX, AF_PREFIX]
+        .iter()
+        .filter_map(|prefix| named_unit(records, instance, prefix))
+        .map(|unit| (drop_in_of(units.join(&unit)), unit))
+        .filter(|(drop_in, _)| {
+            std::fs::read_to_string(drop_in)
+                .is_ok_and(|text| text.lines().nth(1).is_some_and(|l| l.starts_with(FEWER)))
+        })
+        .map(|(drop_in, unit)| (unit, drop_in))
+        .collect()
 }
 
 /// What the instance owes of the adapter host's part beyond the files a
@@ -274,6 +318,21 @@ mod tests {
             Some(format!("tehas-ad-{ID}.service")),
             "the first line of the record is the path, trimmed"
         );
+    }
+
+    /// A drop in whose folder cannot be gone through, here a link to itself,
+    /// may stand: it is not told as missing, and one that is not there is.
+    #[test]
+    fn a_drop_in_that_cannot_be_looked_at_is_not_told_as_missing() {
+        let w = world("unit-drop-in-unseen");
+        let units = w.etc.join("systemd/system");
+        for prefix in [AD_PREFIX, AF_PREFIX] {
+            fs::write(units.join(format!("{prefix}{ID}.service")), "").unwrap();
+        }
+        let folder = units.join(format!("{AD_PREFIX}{ID}.service.d"));
+        std::os::unix::fs::symlink(&folder, &folder).unwrap();
+        let af = units.join(format!("{AF_PREFIX}{ID}.service"));
+        assert_eq!(missing_drop_ins(&units, ID), [drop_in_of(af)]);
     }
 
     #[test]

@@ -332,6 +332,12 @@ that was deleted holds nothing. What does not begin on such an approval:
 A person's own `tehas:ready` on the issue asks for no hold comment. Put on
 after the hold, it lifts the hold for all of these.
 
+A hold comment on an epic, open or closed, holds each sub-issue whose approval
+came from that epic, for the same work but for a `retry` that a person answered,
+which asks the sub-issue alone. Your `tehas:ready` on the epic again,
+or on the sub-issue, lifts it. After the epic's a sub-issue that ran already
+goes on only if it was not changed since.
+
 A hold comment counts by who wrote it and not by the name in it:
 
 - an account of `TEHAS_ALLOWED_LABELERS`;
@@ -348,16 +354,21 @@ it asks for the rights of at most 10 accounts. It takes the issues in the order 
 would start. Once half of either number is spent, the time of the poll says
 which of the other issues come first, so each gets its turn after some polls.
 An issue whose comments were not read whole, or whose author's right was not
-read, waits with its label on. The log says which it is, and that
-`tehas:ready` by an account of the list gets past it: `tehas:ready` on the epic
-again does not. With no room for a start the poll reads none, so an issue that
+read, waits with its label on. An epic counts as one of the 20, read once for all
+its sub-issues, and they wait while it was not read whole. A closed epic counts
+once more, for the labels it carries now, also on a host that no program manages. The log says which
+it is, and that `tehas:ready` by an account of the list on the issue that
+waits gets past it: `tehas:ready` on the epic again does not. With no room for a start the poll reads none, so an issue that
 is held counts as waiting until its turn comes.
 
 The poll reads comments for a hold only on a host that a program manages:
 `TEHAS_ADAPTER_UPSTREAM` names an upstream, or `TEHAS_MANAGER_NAME` or
 `TEHAS_MANAGER_VERSION` is set. On any other host a hold comment counts only
 on an issue whose comments were read for an approval, while
-`TEHAS_COMMENT_APPROVAL` is on, and taking `tehas:ready` off always does.
+`TEHAS_COMMENT_APPROVAL` is on, and taking `tehas:ready` off always does. For
+that such a host reads the label history of a closed epic too, for what tehas
+would begin on it without a person, such as a finish; it does so for no
+`tehas:finish` of a person or of an account that may not ask.
 
 ## 3. What happens next
 
@@ -630,10 +641,10 @@ work](/tools-work#tehas-work)).
   `.pi/lean-state/<issue>.json` in the workspace. Before the cycle's report
   clears what the container wrote, `tehas-cycle report` copies it to
   `~/tehas/state/cycles/<issue>.lean-state.json`, and the analytics program's
-  `run` (`~/tehas/libexec/analytics run`) takes its steps as the run's steps, which the
-  [drivers table](/analytics#drivers) reads for the hand-back by step. A
-  cycle of a host with `TEHAS_ANALYTICS=off` keeps no such file: the note
-  exists only to feed that program. A lean cycle
+  `run` (`~/tehas/libexec/analytics run`) takes its steps as the run's steps, kept in
+  the [`run_steps` table](/analytics#run-steps). A cycle
+  of a host with `TEHAS_ANALYTICS=off` keeps no such file: the note exists only
+  to feed that program. A lean cycle
   whose copy could not be written says so once, and its run keeps the steps of
   its stream. The copy is a plain file of the workspace, no link on the way, of
   no more than 4 MiB. The next cycle of the issue removes the copy as it starts.
@@ -843,8 +854,8 @@ tehas passes that line through without checking it, and pi-rukas honours it only
 when it reads as one of the four severities: a value that is not one of them is
 ignored, not refused with 78. With neither, pi-rukas's default: MEDIUM up to
 v0.14.49, HIGH from v0.14.50. Because the default moved, the
-[drivers table](/analytics#drivers) gives each pi-rukas version its own entry,
-so runs of the two bars are never read as one figure.
+[`runs` table](/analytics#runs) keeps the pi-rukas version of each run,
+so runs of the two bars can be told apart.
 
 Two rounds is the most a review takes from pi-rukas v0.14.49, three before it.
 A CRITICAL finding parks the cycle. A round cap reached with only MEDIUM and
@@ -1129,7 +1140,7 @@ A cycle can finish its change and still stop on something outside it: a flaky
 test in a file the change does not touch, a review lane out of disk, the
 gate's time bound. Its workspace is kept, and the factory can open what it
 holds as a draft pull request with [`tehas-cycle
-finish`](/tools-tehasbot#the-pull-request-of-a-stopped-cycle). To ask for that from the
+finish`](/tools-tehasbot#tehasbot-cycle). To ask for that from the
 issue, with no access to the host:
 
 1. Write a comment whose first line is
@@ -1143,7 +1154,11 @@ Who may ask:
 - An account in `TEHAS_ALLOWED_LABELERS`.
 - [The millwright](#the-millwright), when a person approved a cycle of the
   issue, the body is still the body that person approved, and nobody outside
-  the list changed the title or text since.
+  the list changed the title or text since. That approval must still stand:
+  `tehas:ready` was not taken off the issue since, nor off the epic the
+  approval came from, and no comment holds either. While that could not be
+  read the ask waits with its label on. A finish that a person asks for asks
+  none of this: take the label off and ask yourself, and it runs.
 - Anyone else is ignored: the label stays, nothing runs, and the log says
   `ignore #<n>: tehas:finish was applied by '<who>', not an allowed account`.
   So is an ask whose label the events say was taken off since:
@@ -1152,7 +1167,10 @@ Who may ask:
 The poll's finish step takes no slot and starts no agent and no cycle. It runs
 after the poll's own decisions, at most three asks a poll, and not on a poll
 that is paused, dry or that failed. An ignored label does not count toward
-the three. For each ask it checks the rules above, the
+the three. The asks of persons come first. When there are more than three, the
+time of the poll says which of the others come next, and the last of the three
+places goes round among all that are left, so an ask that waits keeps no other
+from its turn for good. For each ask it checks the rules above, the
 comment (the asker's newest marked one, written in the ten minutes before the
 label and edited by nobody after it), and that no cycle of the issue is
 running. Then it takes `tehas:finish` off and runs `tehas-cycle finish <n>
@@ -1236,6 +1254,21 @@ workspace, with no ask:
   is by an account that no longer may label: the log says `auto-finish #<n>:
   stopped: the approval its cycle rests on has no proof, or is by an account
   that no longer may label`. The issue is told once, as with the other stops.
+- They stop the same way once that approval ended: `tehas:ready` was taken off
+  the issue, or off the epic the approval came from, or a comment holds either.
+  While that could not be read the finish waits, and no try is counted. The log
+  names `tehas:finish` by an allowed account as the way past, the record keeps
+  what it waits for as `waits` until that is over, and the issue is told of it if
+  the hour passes.
+- A cycle that `tehas start` began rests on an approval with the time of this
+  host, while a removal and a comment have the time of the code host. On a host
+  whose clock is ahead, a finish that no person asked for and a refresh pass over
+  a `tehas:ready` taken off, or a hold comment written, in the first seconds after
+  the start, as many as the clock is ahead. Hold the issue again after that:
+  a hold written later counts.
+- Of more than three records that are due, those that waited when a poll last
+  looked come after the others, and the time of the poll says which of them take
+  the last place, so none keeps another from its turn for good.
 - An issue that carries `tehas:finish` is the ask's: the ask runs its finish
   and removes the record, so the finish runs once. A running issue waits, and
   so does one whose own read does not show `needs-human-attention`: a label
@@ -1770,11 +1803,11 @@ With `TEHAS_READ_ONLY=on` in `instance.env` the instance reads its product's iss
 
 One setting decides every write tehas makes. tehas installs no `gh` on the host: a `gh` a person runs there, the one an older `bootstrap.sh` left first on `PATH` in `~/tehas/bin` too, acts with their own login and is not held by the setting. The writes tehas makes itself: the dispatcher's and a cycle's, and those of `tidy`, the status run, `tehas labels`, `tehas stop`, `tehas setup`, a planning turn and the preview's notice. Their writer is read-only, so each one prints `read-only: would send TicketNote`, keeps the line in `state/read-only.log`, records no row in the journal and the command goes on. Where the command needs the answer of the write it says that nothing was made: a plan you choose to file as a new issue is not filed, and the turn says so. `tehas labels` makes no label, and ends with 1 when a label it pins is missing from the repository. `tehas-cycle finish` and `tehas init-product` say what they would have pushed and push nothing.
 
-A cycle's container is told so too (`TEHAS_READ_ONLY=1` in its environment). Its git pushes to `origin` land in the workspace's own repository, so the push check before a cycle and the cycle's own pushes succeed and the branch stays in `~/tehas/work/<name>-<issue>`; a push that names a URL of github.com fails. The `gh` in the container is the one the plugin brings, and it refuses every call that may write, by a rule of its own: what reads is a short list (`issue view`, `pr list`, `api` with no method and no field, a graphql query that names no mutation, with `-X POST` or no method, and a few more), and anything else is a write. An `api` call that is not known to write, and that the guard cannot account for word by word, is not run either: one with a flag the guard does not know, for example, or with a header that carries a login. Nor is a graphql query that holds the word `mutation` in its own text, in a string or the name of a field, unless it is seen to be a mutation, which is refused as any write: give such a name as a field, `-F name=...`; and, when `operationName` is given, a document that holds a mutation and does not begin with it is not run either, while one that begins with it is refused as any write. A call it holds ends with exit 64 and a line that says why, so a script does not take its empty output for the adapter's answer. A `gh pr create` it refuses leaves the title, the branch and the body in `.git/tehas-read-only-pr.md` of the workspace. The token the container is given writes nothing either: its Contents, Pull requests and Issues are read, so a request that passes neither guard, a `curl` to the API or a push to a URL with a user name in it, is refused by the code host. A token kept from before the instance turned read-only is not handed on: the next ask makes a new one. The container of `tehas dev --login` is the exception: it is given the person's own token ([a session that acts as its caller](/tools-dev#a-session-that-acts-as-its-caller)), which tehas does not narrow. Its `gh` and its git are held like a cycle's, and so is every write through its forge.sock, but a request made by other means, such as a `curl` to the API with that token, is not, and writes what the person may write. `tehas update` makes the cycle token and asks it for no push, and says `Cycle token:  OK (read-only: ...)`.
+A cycle's container is told so too (`TEHAS_READ_ONLY=1` in its environment). Its git pushes to `origin` land in the workspace's own repository, so the push check before a cycle and the cycle's own pushes succeed and the branch stays in `~/tehas/work/<name>-<issue>`; a push that names a URL of github.com fails. Where the `gh` in the container is the one the plugin brings, it refuses every call that may write, by a rule of its own: what reads is a short list (`issue view`, `pr list`, `api` with no method and no field, a graphql query that names no mutation, with `-X POST` or no method, and a few more), and anything else is a write. An `api` call that is not known to write, and that the guard cannot account for word by word, is not run either: one with a flag the guard does not know, for example, or with a header that carries a login. Nor is a graphql query that holds the word `mutation` in its own text, in a string or the name of a field, unless it is seen to be a mutation, which is refused as any write: give such a name as a field, `-F name=...`; and, when `operationName` is given, a document that holds a mutation and does not begin with it is not run either, while one that begins with it is refused as any write. A call it holds ends with exit 64 and a line that says why, so a script does not take its empty output for the adapter's answer. A `gh pr create` it refuses leaves the title, the branch and the body in `.git/tehas-read-only-pr.md` of the workspace. Where the container's `gh` is [tehas-forge](/tools-adapter#tehas-forge) the host refuses each write instead, `gh` says `read-only: nothing was written` and ends with 0, and the host keeps the pull request in `~/tehas/state/read-only/<issue>.pr.md`. The status and the dashboard show it from either place. The token the container is given writes nothing either: its Contents, Pull requests and Issues are read, so a request that passes neither guard, a `curl` to the API or a push to a URL with a user name in it, is refused by the code host. A token kept from before the instance turned read-only is not handed on: the next ask makes a new one. The container of `tehas dev --login` is the exception: it is given the person's own token ([a session that acts as its caller](/tools-dev#a-session-that-acts-as-its-caller)), which tehas does not narrow. Its `gh` and its git are held like a cycle's, and so is every write through its forge.sock, but a request made by other means, such as a `curl` to the API with that token, is not, and writes what the person may write. `tehas update` makes the cycle token and asks it for no push, and says `Cycle token:  OK (read-only: ...)`.
 
 Turn the setting on with no session open: stop each cycle, planning turn and `tehas dev` session that is already running, or wait for its end. Each reads the setting when it starts, and may write until it ends. Behind an upstream its calls through `forge.sock` keep the scope word they began with. On the direct path a cycle's issue writes go on as they began, and a token it was given or lent before the change writes until it runs out; one it asks for after the change may already be one that only reads, but do not count on that. A session with `--login` goes on writing as the person on either path.
 
-The labels that hold the queue are never written, so `tehas:ready` stays on an issue after its cycle starts. The dispatcher keeps each start that worked in `state/read-only/<issue>.json` instead, and starts nothing more on an issue that has one, a cycle or a planning session: a dry run says `skip #7: read-only, and this host started it before`. Remove the file to start the issue again. When `state/read-only` is there but cannot be read, the dispatcher's poll ends before any start, and `tehasbot status`, the dashboard's snapshot the poll runs, logs `WARN state/read-only cannot be read` in the dispatcher's log and lists no read-only start in `live/status.json`.
+The labels that hold the queue are never written, so `tehas:ready` stays on an issue after its cycle starts. The dispatcher keeps each start that worked in `state/read-only/<issue>.json` instead, and starts nothing more on an issue that has one, a cycle or a planning session: a dry run says `skip #7: read-only, and this host started it before`. Remove the file to start the issue again. The next start then also drops the pull request kept beside it. When `state/read-only` is there but cannot be read, the dispatcher's poll ends before any start, and `tehasbot status`, the dashboard's snapshot the poll runs, logs `WARN state/read-only cannot be read` in the dispatcher's log and lists no read-only start in `live/status.json`.
 
 `tehas status --json` says `"readOnly": true`, so a program that starts the factory can confirm it first. The [dashboard](/dashboard) shows "read-only" and a list of read-only results: each start, its branch and workspace, and the pull request it would have opened.
 
@@ -2007,8 +2040,9 @@ exits 78.
   is not held: its cycle is stopped and its running mark cleared as any other's.
   Where it is cut too, the issue stays held as above, with the same `skip #N`
   line in the log. So it is with the GitHub adapter while more than ten open
-  pull requests would close the issue: close some, until ten are left, and the
-  next poll reads it. Merging one that closes the issue closes the issue too.
+  pull requests whose branch is in the repository would close the issue: close
+  some, until ten are left, and the next poll reads it. Merging one that closes
+  the issue closes the issue too.
   To end its cycle before that, run [`tehas stop N`](/tools-control#tehas-stop)
   on the host, which removes the cycle's workspace too unless you give
   `--keep-workspace`. When the mark went on is
@@ -2109,7 +2143,7 @@ was about 21, the whole gate ran 26 and 47 minutes, neither run gave a verdict
 on the code, and each of the two cycles spent more than 2 hours to park.
 
 The host records each run of the gate in `~/tehas/state/analytics.db` (see
-[Analytics](/analytics#run_gate_runs)). The longest runs, by the number of
+[Analytics](/analytics#run-gate-runs)). The longest runs, by the number of
 other cycles running when the cycle started:
 
 ```
@@ -2594,6 +2628,12 @@ api`](/api#tehas-api) names it `millwright`.
   put on it does not rest on the epic; one that the millwright or the factory
   labelled for its epic does. `tehas start N` starts that one sub-issue also
   while the label is off its epic: it is the act of the person at the host.
+  When the label `tehas:ready` is deleted in the repository, the parts under
+  such an epic wait until a person puts it on again: the epic no longer carries
+  it. That holds whether or not the epic's history names who took it off. Where
+  it names nobody nothing is dropped, and the log says that `tehas:ready` on
+  the epic or on the sub-issue again starts it.
+
   Where the epic's history could not be read, or the epic that gave the
   approval is not found, the start waits, and a label on the sub-issue frees
   it.
@@ -2618,9 +2658,11 @@ api`](/api#tehas-api) names it `millwright`.
   read, the reply waits. A session that a person's own label on the issue
   opened came from no epic, and one the factory opened for a park came from
   where the approval of the parked cycle did. For one that the millwright's
-  label opened the epic is the one the issue is a part of when the reply is
-  read, also when it was moved there since, and where the issue is a part of
-  none by then, the reply waits for a person. It may
+  label opened the epic is the one the issue was a part of when the session was
+  opened, also when the issue was moved since, or is a part of none by now. The
+  record of a session opened before 2.3 kept that names no epic: there it is the
+  one the issue is a part of when the reply is read, and where it is a part of
+  none, the reply waits for a person. It may
   not end the session, and it may not pick the answer that files a drafted
   plan and closes the issue either: that one runs no turn for it, the poll
   says so in a line, and the session stays open for a person's answer. Its
@@ -3139,9 +3181,13 @@ Three things run there:
   two jobs, `proofs (1)` and `proofs (2)`, each on the runner of its own
   label, side by side, four proofs at a time. The heavy proofs run together
   on the first, which has the memory for it, and all others on the second.
-  Nothing measures a new proof by itself: one that takes more than 6 GB gets
-  a row with its memory in `MEASURED` in `console/xtask/src/kani.rs`, and the
-  test beside it fails until the proof is on the first runner.
+  Each job starts only when Kani lists every proof that the sources name, and
+  no other. `.tehas/kani-proofs.txt` has the name of each, and a test of
+  `scripts/verify.sh` fails for a proof that is deleted, renamed or added
+  without its line there. Nothing measures a new proof by itself: one that takes more than
+  6 GiB gets a row with its memory in `MEASURED` in `console/xtask/src/kani.rs`,
+  and the tests beside it fail until the proof is on the first runner, and when
+  the largest proofs that may run together do not fit a runner.
   The proofs run only here, not in
   `scripts/verify.sh` or on pull requests; the property tests run their
   pull request number of 100 cases there, and their larger number only in
@@ -3181,26 +3227,53 @@ Three things run there:
 it. It looks for a green `release-gate` run whose title names that exact
 commit; a run on another commit does not count. The run must have been
 started from the branch being tagged, `main` for a release candidate or a
-final: a run started from another branch ran that branch's copy of the
-workflow, so it counts only when `TEHAS_GATE_RUN=<run id>` names it. With
+final, its minor's branch for a patch of an older minor once `main` holds a tag
+of a later minor, an alpha too, and the `release-gate.yml` it ran must be the
+same file as the commit's: a run with another copy of the workflow does not
+count. When the branch gets another copy between the look and the start,
+`tag-release` says so and ends: run it again, and it tags the branch as it is
+by then. With
 one, it runs no gate of its own. With none, or only red ones, it starts one
 (`gh workflow run release-gate.yml --ref main -f commit=<sha>`) and waits for
 it; a run already going is waited for. It looks every `TEHAS_GATE_POLL`
 seconds (30) for up to `--gate-wait` minutes (90). A run it waited for that
 fails, or no green run in time, tags nothing and exits 1. The proofs run last
-in the run, so a release that needs them wants a longer bound: 180 covers the
-gate's 90 minutes and the proofs' 60. A red run whose failed jobs were run
+in the run, so a release that needs them wants a longer bound: 240 covers the
+gate's 90 minutes, the proofs' 90 and an hour of waiting for a runner. A red run
+whose failed jobs were run
 again (`gh run rerun <run> --failed`) and passed is green, and the next
 `tag-release` takes it; while the rerun goes, `tag-release` waits for it
 and starts none. `tag-release` still
 pushes the tag itself, so `release.yml` starts as before.
 
-`--local-gate` runs `scripts/verify.sh` on the laptop instead, as before the
-lane: use it when no `speedlane` runner is online. `--no-verify` runs no gate
-at all. std4 §7 tags a release candidate or a final only on a release gate run
-in which every Kani proof passed, and no option skips them: `tag-release`
-refuses both options for a release candidate and a final, and keeps them for
-an alpha and a beta. The gate before a pull request `tag-release` opens (polyfills, changelog
+The release workflow asks for that run once more before it builds, in its job
+`gate`: with the proofs for a release candidate and a final, with or without
+them for an alpha and a beta, started on a branch the tag may stand on, and
+with the `release-gate.yml` of the tagged commit. It
+takes every run that `tag-release` takes. The job looks five times, for the list
+may lag behind. When it says that the answer is not known, run the job again.
+When it says that the commit a run was started on is gone, start a new run of
+the gate on the tagged commit.
+When it names two versions of `release-gate.yml`, start the gate again from a
+branch that holds the file of the commit; with no such branch left, tag the head
+of the branch as the next version.
+The job compares that one file. It does not see three things, and the person who
+approves the release looks at them: a tagged commit that itself changes
+`release-gate.yml`; what an earlier job left on a runner of the project's own,
+which keeps its account and its folders from run to run; and a secret
+`GENERIC_NAMES` that is empty, with which the gate's job `names` is green and
+says that no names were checked.
+A run of the gate that is stuck holds back a new one for the same commit: cancel
+the stuck one first. A green run names on its page the laws its runner could not
+run, each with its reason.
+
+There is no way around the lane. With no `speedlane` runner online there is no
+release of any kind, also no alpha, until one is back. `--local-gate` and
+`TEHAS_GATE_RUN` end `tag-release` without a tag. `--no-verify` is refused for a
+release candidate and a final; for an alpha or a beta it only skips the check
+before a pull request, and no tag is made with it. std4 §7 tags a release
+candidate or a final only on a release gate run in which every Kani proof
+passed. The gate before a pull request `tag-release` opens (polyfills, changelog
 fragments, pins) still runs where `tag-release` runs.
 
 ### Registering a speedlane runner
@@ -3226,8 +3299,8 @@ its pi-rukas clone in `~/.cache/tehas-speedlane/repos/pi-rukas` between runs.
 The release gate has two proofs jobs. They ask for `[self-hosted,
 kani-shard-1]` and `[self-hosted, kani-shard-2]`, so register one runner for
 each, on a machine of its own. The heavy proofs run together on shard 1,
-which has the memory for it: give it 100 GB or more free for the job, and
-shard 2 30 GB or more. Each needs 8 or more cores, network access to
+which has the memory for it: give it 100 GiB or more free for the job, and
+shard 2 30 GiB or more. Each needs 8 or more cores, network access to
 github.com and the Rust toolchain servers, and an account of its own that
 holds nothing else: no tehas settings, no SSH keys, no gh login. The job
 runs the gated commit's code as that account.

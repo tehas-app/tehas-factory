@@ -1054,12 +1054,10 @@ fn a_cycles_change_text_is_posted_masked_and_keeps_a_spec_block() {
     assert_eq!(posted_change("open-change", &Item::Null), Err(Why::Unread));
 }
 
-/// The rules hold a cycle's session, with the merge grant or without,
-/// and no other; and the three write ports.
+/// The rules hold a cycle's session and no other; and the three write ports.
 #[test]
 fn the_rules_hold_a_cycles_writes_alone() {
     assert!(ruled(Some(p::Scope::Cycle)));
-    assert!(ruled(Some(p::Scope::CycleMerge)));
     assert!(!ruled(Some(p::Scope::Session)));
     assert!(!ruled(Some(p::Scope::Full)));
     assert!(!ruled(None));

@@ -37,8 +37,9 @@ Restart=on-failure
 # 78 is the door's stop for a setting it cannot read, first of them the
 # socket it is given on its standard input: a restart would meet the same
 # fault, so the unit stays stopped until the setting is right and a person
-# starts it again.
-RestartPreventExitStatus=78
+# starts it again. 77 is its stop where its own protections below are not in
+# force on it: it looks at itself at each start, before it takes a job.
+RestartPreventExitStatus=77 78
 UMask=0077
 ProtectHome=tmpfs
 @HOMETMPFS@

@@ -20,11 +20,15 @@ use tehas_core::verb::{Plans, Verb};
 /// for its length and passed on to the program, which so knows its own unit's
 /// lock from another turn's; its exit status kept, and a poll asked for at
 /// its end. One that finds the lock taken leaves its command beside it, for
-/// the poll that starts the same turn once the lock is free.
+/// the poll that starts the same turn once the lock is free. So does one
+/// whose program ends 75 (`exit::plan::BUSY`): nothing ran, and no status of
+/// an end is left.
 const TURN: &str = r#"log=$1 rc=$2 again=$3 lock=$4; shift 4
     exec 9>>"$lock" && flock -n 9 || { printf '%s\0' "$@" >"${lock%.lock}.refused"; echo "a planning turn of this issue is already running" >>"$log"; exit 75; }
     rm -f -- "${lock%.lock}.refused"
-    "$@" >>"$log" 2>&1; echo "$?" >"$rc.new" && mv "$rc.new" "$rc"; : >"$again""#;
+    "$@" >>"$log" 2>&1; s=$?
+    if [ "$s" = 75 ]; then printf '%s\0' "$@" >"${lock%.lock}.refused"
+    else echo "$s" >"$rc.new" && mv "$rc.new" "$rc"; fi; : >"$again""#;
 
 /// How a turn's start ended: the poll goes on, or ends with a status.
 pub(super) enum Then {
@@ -222,6 +226,8 @@ impl Writer {
                 label: label.clone(),
                 brief_file: file.to_string_lossy().into_owned(),
                 auto,
+                event_id: (a.get("rests_event").and_then(Value::as_str)).map(str::to_string),
+                epic: (a.get("rests_on").and_then(Value::as_u64)).filter(|on| *on != n),
             }) {
                 let _ = std::fs::remove_file(&file);
                 return self.go(Self::plan_refused(
@@ -318,6 +324,7 @@ impl Writer {
                 by: by.clone(),
                 text_file: f,
                 millwright,
+                at: a.get("answered_at").and_then(Value::as_u64),
             });
             let _ = std::fs::remove_file(&file);
             let answered = match answered {

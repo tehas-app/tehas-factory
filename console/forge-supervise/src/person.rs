@@ -24,8 +24,8 @@ use tehas_core::asks::{of_comment, Asks};
 use tehas_core::label_pins::OURS;
 use tehas_core::{person_log, read_only};
 use tehas_ports::{
-    Act, BlueprintNo, ChangeNo, Got, Mark, MarkName, MarkSpec, Marker, Outcome, Posted, Proposed,
-    Refusal, Sent, TicketKey,
+    Act, BlueprintNo, Body, ChangeNo, Got, Mark, MarkName, MarkSpec, Marker, NewChange, Outcome,
+    Posted, Proposed, Refusal, Sent, TicketKey,
 };
 
 use crate::wire::Cause;
@@ -126,7 +126,8 @@ pub fn may_mark(mark: &Mark) -> Result<bool, &MarkName> {
     }
 }
 
-/// One person's session: the names it was told, and the lines it left.
+/// One session's own on this host: the names a person's was told, and what
+/// it left there.
 #[derive(Debug, Default)]
 pub struct Own {
     /// The home the logs are kept under; none keeps no line.
@@ -174,6 +175,24 @@ impl Own {
         if let (true, Some(home)) = (first, &self.home) {
             let kept = read_only::keep(home, &format!("send {method}"));
             self.kept(kept.map_err(|why| (read_only::log_path(home), why)));
+        }
+    }
+
+    /// The change a read-only cycle of `issue` asked to open, kept for the
+    /// person who reads what the cycle would have done.
+    pub fn would_open(&self, issue: u64, args: &Item) {
+        let (Some(home), Ok((new,))) = (&self.home, decode::<(NewChange,)>(args)) else {
+            return;
+        };
+        let body = match &new.body {
+            Body::Text(body) => body.as_str(),
+            _ => "",
+        };
+        let ours = [new.title.as_str(), new.head.as_str(), body];
+        if let Err(why) = read_only::keep_change(home, issue, ours) {
+            eprintln!(
+                "tehas work: the pull request of #{issue} is not kept for the status ({why})"
+            );
         }
     }
 

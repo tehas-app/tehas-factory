@@ -27,8 +27,12 @@ impl Image {
         // The switch names its two programs in full: here they are the test's.
         let switch = read("host/sandbox/forge-switch");
         let here = image.0.path().display().to_string();
-        assert_eq!(switch.matches(" exec /opt/tehas/").count(), 1);
-        image.put("forge/switch", &switch.replace("/opt/tehas", &here));
+        assert_eq!(switch.matches("=/opt/tehas/").count(), 2);
+        let switch = switch.replace("=/opt/tehas", &format!("={here}"));
+        let switch = switch.replace("-d /run/tehas/relay ", &format!("-d {here}/relay "));
+        assert_eq!(switch.matches(" /proc/1/environ").count(), 1);
+        let switch = switch.replace(" /proc/1/environ", &format!(" {here}/first"));
+        image.put("forge/cli-switch", &switch);
         if let Some(release) = release {
             fs::copy(
                 env!("CARGO_BIN_EXE_tehas-forge"),
@@ -124,7 +128,7 @@ fn an_image_without_the_program_or_without_a_kit_has_no_switch() {
     assert_eq!(image.install(&["place"]), (0, String::new()));
     let said = "sandbox: this image has no tehas-forge\n";
     assert_eq!(image.install(&["check"]), (0, said.into()));
-    assert!(!image.at("forge/switch").exists());
+    assert!(!image.at("forge/cli-switch").exists());
     assert_eq!(
         image.gh(Some("forge"), &["x"]),
         (0, "the kit's gh: x\n".into())
@@ -135,7 +139,7 @@ fn an_image_without_the_program_or_without_a_kit_has_no_switch() {
     let (status, said) = image.install(&["check"]);
     assert_eq!(status, 0);
     assert!(said.contains("there is no gh of a kit"), "{said}");
-    assert!(!image.at("forge/switch").exists() && !image.at("bin/gh").exists());
+    assert!(!image.at("forge/cli-switch").exists() && !image.at("bin/gh").exists());
 }
 
 #[test]
@@ -153,7 +157,10 @@ fn the_check_refuses_another_release_and_a_gh_that_is_the_wrong_one() {
         let image = Image::new("forge-image-wrong", Some(HERE), true);
         assert_eq!(image.install(&["place"]).0, 0);
         let to = image.at(gh).display().to_string();
-        image.put("forge/switch", &format!("#!/bin/sh\nexec {to} \"$@\"\n"));
+        image.put(
+            "forge/cli-switch",
+            &format!("#!/bin/sh\nexec {to} \"$@\"\n"),
+        );
         let (status, all) = image.install(&["check"]);
         assert_eq!(status, 1, "{gh}");
         assert!(all.contains(said), "{all}");
@@ -184,6 +191,206 @@ fn the_image_is_built_with_both_halves_at_the_places_the_host_knows() {
         "/opt/tehas/forge/version.txt"
     );
     let switch = read("host/sandbox/forge-switch");
-    assert!(switch.contains("exec /opt/tehas/forge/bin/gh \"$@\""));
-    assert!(switch.contains("exec /opt/tehas/kit/bin/gh \"$@\""));
+    assert!(switch.contains("\nforge=/opt/tehas/forge/bin/gh\n"));
+    assert!(switch.contains("\nkit=/opt/tehas/kit/bin/gh\n"));
+}
+
+/// The kit's gh as the one line meets it: what it is given, and all it has of
+/// the environment.
+const KIT_TELLS: &str = "#!/bin/sh\necho \"the kit's gh: $*\"\n/usr/bin/env | sort\nexit 7\n";
+
+/// tehas-forge where forge.sock says the project, and what it does with any
+/// other line: `OWNER/NAME` is put in by the test.
+const FORGE: &str = "#!/bin/sh\n[ \"$*\" != 'repo view --json nameWithOwner' ] || { printf '%s\\n' 'ANSWER'; exit 0; }\necho \"tehas-forge: $*\"\nexit 8\n";
+
+/// A container of a cycle, or of a planning turn, whose project is `answer`.
+fn container(name: &str, cycle: bool, answer: &str) -> Image {
+    let image = Image::new(name, Some(HERE), true);
+    assert_eq!(image.install(&["place"]).0, 0);
+    image.put("kit/bin/gh", KIT_TELLS);
+    fs::remove_file(image.at("forge/bin/gh")).unwrap();
+    image.put("forge/bin/gh", &FORGE.replace("ANSWER", answer));
+    if cycle {
+        fs::create_dir_all(image.at("relay")).unwrap();
+    }
+    image
+}
+
+const ACME: &str = r#"{"nameWithOwner":"acme/widget"}"#;
+
+/// `pr ready N` and `pr ready N --undo` of a cycle run the kit's gh on the
+/// cycle's own project, which has nothing of the line but the number and
+/// nothing of the environment.
+#[test]
+fn a_cycles_pr_ready_goes_to_the_kits_gh_and_carries_nothing_else() {
+    let image = container("forge-image-ready", true, ACME);
+    for (words, args) in [
+        (&["pr", "ready", "12"][..], "pr ready 12"),
+        (&["pr", "ready", "12", "--undo"], "pr ready 12 --undo"),
+    ] {
+        let mut command = image.command("/usr/bin/env");
+        command.arg("gh").args(words).env("TEHAS_GH", "forge");
+        for (name, value) in [
+            ("GH_TOKEN", "x"),
+            ("GH_REPO", "evil/widget"),
+            ("GH_HOST", "evil.example.com"),
+            ("GH_CONFIG_DIR", "/evil"),
+            ("TEHAS_GH_BIN", "/evil"),
+            ("HOME", "/evil"),
+        ] {
+            command.env(name, value);
+        }
+        let (status, said) = ended(&command.output().unwrap());
+        assert_eq!(status, 7, "{said}");
+        let mut lines = said.lines();
+        assert_eq!(lines.next(), Some(&*format!("the kit's gh: {args}")));
+        let (mut names, mut home) = (Vec::new(), "");
+        for line in lines {
+            let (name, value) = line.split_once('=').unwrap();
+            match name {
+                "GH_REPO" => assert_eq!(value, "acme/widget"),
+                "PATH" => assert_eq!(value, "/usr/local/bin:/usr/bin:/bin"),
+                "HOME" => home = value,
+                _ => assert!(["PWD", "OLDPWD", "SHLVL", "_"].contains(&name), "{line}"),
+            }
+            names.push(name);
+        }
+        assert!(names.contains(&"GH_REPO") && names.contains(&"PATH"));
+        assert!(home.starts_with("/tmp/pr-ready."), "{home}");
+        assert!(!Path::new(home).exists(), "its home is gone after it");
+    }
+}
+
+/// Where the host limits what a container reaches, both lines have its proxy,
+/// at the factory's own address whatever the caller's variables say. Where it
+/// does not, they have none.
+#[test]
+fn a_cycles_pr_ready_has_the_hosts_proxy_and_never_the_callers() {
+    use tehas_core::egress;
+    let image = container("forge-image-proxy", true, ACME);
+    let given = egress::options();
+    let limited: Vec<&str> = given.iter().map(String::as_str).collect();
+    let ours = format!("HTTPS_PROXY=http://{}:{}", egress::NAME, egress::PORT);
+    assert!(limited.contains(&&*ours), "{limited:?}");
+    let other = ["HTTPS_PROXY=http://other.example.com:3128"];
+    let near = ["X=HTTPS_PROXY=http://tehas-egress:3128/evil"];
+    let cases: [(Option<&[&str]>, Option<&str>); 5] = [
+        (Some(&limited), Some(&ours)),
+        (Some(&["PATH=/bin"]), None),
+        (Some(&other), None),
+        (Some(&near), None),
+        (None, None),
+    ];
+    let evil = "http://evil.example.com:1";
+    for (first, want) in cases {
+        let _ = fs::remove_file(image.at("first"));
+        if let Some(words) = first {
+            fs::write(image.at("first"), words.join("\0") + "\0").unwrap();
+        }
+        for undo in [&[][..], &["--undo"]] {
+            for value in [None, Some(evil), Some(""), Some("*")] {
+                let mut command = image.command("/usr/bin/env");
+                command.args(["gh", "pr", "ready", "12"]).args(undo);
+                command.env("TEHAS_GH", "forge");
+                for name in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"] {
+                    if let Some(value) = value {
+                        command.env(name, value);
+                        command.env(name.to_lowercase(), value);
+                    }
+                }
+                let (status, said) = ended(&command.output().unwrap());
+                assert_eq!(status, 7, "{said}");
+                let has: Vec<&str> = said
+                    .lines()
+                    .filter(|l| l.to_lowercase().contains("proxy"))
+                    .collect();
+                assert_eq!(has, Vec::from_iter(want), "{first:?} {undo:?} {value:?}");
+            }
+        }
+    }
+}
+
+/// Any other form of the line, and any other line, stays with tehas-forge
+/// whatever that says, and so does the line itself in a planning turn.
+#[test]
+fn every_other_line_stays_with_tehas_forge_and_a_refusal_never_falls_through() {
+    let image = container("forge-image-stays", true, ACME);
+    let long = "1".repeat(19);
+    for words in [
+        &["pr", "ready"][..],
+        &["pr", "ready", ""],
+        &["pr", "ready", "0"],
+        &["pr", "ready", "012"],
+        &["pr", "ready", "-1"],
+        &["pr", "ready", "#12"],
+        &["pr", "ready", "12 "],
+        &["pr", "ready", "12\n13"],
+        &["pr", "ready", "work"],
+        &["pr", "ready", "https://github.com/evil/widget/pull/12"],
+        &["pr", "ready", &long],
+        &["pr", "ready", "--undo"],
+        &["pr", "ready", "--undo", "12"],
+        &["pr", "ready", "12", "--undo", "--undo"],
+        &["pr", "ready", "12", "--help"],
+        &["pr", "ready", "12", "--repo"],
+        &["pr", "ready", "12", "--repo=evil/widget"],
+        &["pr", "ready", "12", "-R", "evil/widget"],
+        &["pr", "ready", "-R", "evil/widget", "12"],
+        &["-R", "evil/widget", "pr", "ready", "12"],
+        &["pr", "Ready", "12"],
+        &["pr ready", "12"],
+        &["pr", "merge", "12"],
+        &["api", "user"],
+        &[],
+    ] {
+        let want = format!("tehas-forge: {}\n", words.join(" "));
+        assert_eq!(image.gh(Some("forge"), words), (8, want), "{words:?}");
+    }
+    let turn = container("forge-image-turn", false, ACME);
+    let said = "tehas-forge: pr ready 12\n".to_string();
+    assert_eq!(turn.gh(Some("forge"), &["pr", "ready", "12"]), (8, said));
+}
+
+/// Where the project is not said, or does not read as a name, the kit's gh is
+/// not run.
+#[test]
+fn a_cycles_pr_ready_sends_nothing_where_its_project_is_not_known() {
+    for answer in [
+        "",
+        "{}",
+        "acme/widget",
+        r#"{"nameWithOwner":"acme"}"#,
+        r#"{"nameWithOwner":"/widget"}"#,
+        r#"{"nameWithOwner":"acme/"}"#,
+        r#"{"nameWithOwner":"acme/widget/x"}"#,
+        r#"{"nameWithOwner":"evil.example.com/acme/widget"}"#,
+        r#"{"nameWithOwner":"acme/wid get"}"#,
+        r#"{"nameWithOwner":"acme/widget","x":"y"}"#,
+    ] {
+        let image = container("forge-image-project", true, answer);
+        let (status, said) = image.gh(Some("forge"), &["pr", "ready", "12"]);
+        assert_eq!(status, 1, "{answer}: {said}");
+        assert!(said.ends_with("; nothing was sent\n"), "{answer}: {said}");
+        assert!(!said.contains("the kit's gh"), "{answer}: {said}");
+    }
+    // The program itself, on a machine with no forge.sock.
+    let image = container("forge-image-no-sock", true, ACME);
+    fs::remove_file(image.at("forge/bin/gh")).unwrap();
+    symlink("../tehas-forge", image.at("forge/bin/gh")).unwrap();
+    let (status, said) = image.gh(Some("forge"), &["pr", "ready", "12"]);
+    assert_eq!(status, 1, "{said}");
+    assert!(said.contains("no socket at"), "{said}");
+    assert!(said.ends_with("; nothing was sent\n"), "{said}");
+}
+
+/// On a read-only instance neither program is run for the line, and it ends as
+/// the kit's gh ends it there.
+#[test]
+fn a_cycles_pr_ready_on_a_read_only_instance_runs_nothing() {
+    let image = container("forge-image-read-only", true, "{}");
+    let mut command = image.command("/usr/bin/env");
+    command.env("TEHAS_GH", "forge").env("TEHAS_READ_ONLY", "1");
+    let out = command.args(["gh", "pr", "ready", "12", "--undo"]).output();
+    let said = "read-only: would gh pr ready\n".to_string();
+    assert_eq!(ended(&out.unwrap()), (0, said));
 }

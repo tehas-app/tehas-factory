@@ -13,7 +13,7 @@ impl Lender for Unasked {
     fn token(&self, from: Source) -> Option<Token> {
         panic!("a token of {from:?} was asked")
     }
-    fn stamped(&self, _who: &Who) -> Option<p::Scope> {
+    fn stamped(&self, _by: &p::Actor) -> Option<p::Scope> {
         panic!("a scope word was asked")
     }
     fn person(&self) -> Option<PersonToken> {
@@ -24,9 +24,9 @@ impl Lender for Unasked {
     }
 }
 
-fn sessions() -> [Who; 4] {
+fn sessions() -> [Who; 3] {
     let pat = Who::Person(p::PersonKey::new("pat"));
-    [Who::Cycle, Who::CycleMerge, Who::Turn, pat]
+    [Who::Cycle, Who::Turn, pat]
 }
 
 fn cite(what: p::Cite) -> Item {

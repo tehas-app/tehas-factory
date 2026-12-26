@@ -178,14 +178,19 @@ do_root() {
   plugin_apply "$user"
   if [ "$only" = --root-only ]; then
     echo "bootstrap: root part done. Next, as $user: ./bootstrap.sh user"
+    plugin_last_word
     return 0
   fi
   echo "bootstrap: root part done. Running the user part as $user"
   # A new login session reads the groups again, so the user part has the
   # docker group now. A session of $user that was already open does not.
-  runuser -l "$user" -c "$(printf '%q' "$root/bootstrap.sh") user" ||
-    die "the user part failed; run it again as $user: $root/bootstrap.sh user"
+  runuser -l "$user" -c "$(printf '%q' "$root/bootstrap.sh") user" || {
+    rc=${plug_unproven:-$plug_note}
+    die "the user part failed; run it again as $user: $root/bootstrap.sh user${rc:+. Beside that, $rc}"
+  }
   echo "bootstrap: done. A shell $user already had open gets the docker group at its next login."
+  # The host is set up whole, and what it does not give is the last word.
+  plugin_last_word
 }
 
 # Docker on cgroup v2 with the cgroupfs driver cannot put a container in a
@@ -533,16 +538,16 @@ do_clock() {
 #     reads its socket file's group)
 #   - the units tehas-ad-<id>.service, tehas-af-<id>.service and its timer,
 #     and tehas-op-<id>.service and its socket, from host/plugins, in
-#     /etc/systemd/system, and beside the adapter host's unit the drop in
-#     tehas-ad-<id>.service.d/zzzz-tehas.conf. Images built with distrobuilder
-#     write a drop in of their own for every service at each start of a
-#     system container: an empty LoadCredential=, which clears the unit's
-#     own, and NoNewPrivileges=no, ProtectProc=default,
-#     ProtectKernelTunables=no and ProtectControlGroups=no. The drop in says
-#     those lines again, in a name that sorts after the image's, so the host
-#     keeps its credentials directory and its fences. It is written
-#     everywhere, not only in a container: on a plain host it says what the
-#     unit says
+#     /etc/systemd/system, and beside each of the three services the drop in
+#     <unit>.d/zzzz-tehas.conf. Images built with distrobuilder write a drop
+#     in of their own for every service at each start of a system container,
+#     which sets some of what a unit names: LoadCredential=, PrivateNetwork=,
+#     NoNewPrivileges=, ProtectProc=, ProtectKernelTunables= and
+#     ProtectControlGroups=. This drop in says the unit's own lines of those
+#     again, in a name that sorts after the image's, so each service keeps
+#     its fences and the adapter host its credentials directory. It is
+#     written everywhere, not only in a container: on a plain host it says
+#     what the unit says
 #   - /etc/sudoers.d/tehas-<id>: the login user may start, stop and restart
 #     the adapter host and the operator, and start the fetch-only run, as one
 #     full literal command each, and nothing else
@@ -564,8 +569,8 @@ plugin_units=$plugin_etc/systemd/system
 plugin_sudoers=$plugin_etc/sudoers.d
 plugin_var=${BOOTSTRAP_VAR:-/var/lib}/tehas
 plugin_templates=$root/host/plugins
-# Where a process's status is read for the proof of the adapter host; a test
-# names its own tree.
+# Where a process is read for the proof of the services; a test names its own
+# tree.
 plugin_proc=${BOOTSTRAP_PROC:-/proc}
 plugin_unit_names=(ad.service af.service af.timer op.service op.socket)
 # Where the unit <name> of the instance <id> goes: ad.service is tehas-ad-<id>.service.
@@ -714,7 +719,7 @@ upstream_sources() {
 plugin_unit_upstream() { # <id>
   local f d e lines=() creds=() fix
   f=$(plugin_unit_path ad.service "$1")
-  d=$(plugin_ad_dropin_path "$1")
+  d=$(plugin_unit_dropin_path ad "$1")
   fix="run sudo ./bootstrap.sh plugins <user> with --upstream and the instance's upstream settings, or --upstream direct; nothing was changed"
   for e in "$f" "$d"; do
     [ -e "$e" ] || [ -L "$e" ] || continue
@@ -978,20 +983,29 @@ plugin_unit_text() { # <template> <id> <instance> <login> <home> <login uid> <ow
     -e "s|@COMPONENT_MAX@|${plug_cap:-33554432}|g" -e "$tmpfs" -e "$up" "$1"
 }
 
-# The adapter host's own drop in, written beside its unit wherever the unit
-# goes. A system container image writes a drop in for every service that
-# clears the unit's LoadCredential= and opens four of its fences; the name
-# sorts after it, so these lines win. On a plain host they say what the unit
-# already says. The sources are the ones plugin_unit_text renders, held in
-# the same names, so unit and drop in take them from one reading.
-plugin_ad_dropin_path() { echo "$plugin_units/tehas-ad-$1.service.d/zzzz-tehas.conf"; } # <id>
-plugin_ad_dropin_text() { # <id> <instance>
-  echo "$(plugin_mark "$1")($2). Run it again to change this file: an edit here is lost."
-  printf '%s\n' "[Service]"
-  if [ -n "${plug_up:-}" ]; then
-    printf '%s\n' "LoadCredential=upstream-cert:$plug_up_cert" "LoadCredential=upstream-key:$plug_up_key"
-  fi
-  printf '%s\n' "NoNewPrivileges=yes" "ProtectProc=invisible" "ProtectKernelTunables=yes" "ProtectControlGroups=yes"
+# The drop in of one of the three services, written beside its unit wherever
+# the unit goes. A system container image writes a drop in for every service
+# that sets the unit's LoadCredential= and some of its fences, in a privileged
+# container more of them; the name sorts after it, so these lines win. They are
+# the unit's own [Service] lines, read from the unit just written: all but the
+# ones that say what runs, as whom and how much of the host it may take, so a
+# fence a unit gains is in its drop in with no word here. On a plain host they
+# say what the unit already says.
+#
+# With `less`, for a container that refuses systemd the mounts of the rest: the
+# lines the adapter host's drop in had in 2.2, so no container gives it less
+# than then. The second line says so, for a person and for `tehas adapter
+# check`. No run keeps such a file: each writes the whole one and tries it.
+plugin_services=(ad op af)
+plugin_no_fence='^(Type|User|Group|SupplementaryGroups|ExecStart|Standard(Input|Output|Error)|Environment|Restart|RestartPreventExitStatus|Timeout(Start|Stop)Sec|MemoryMax|CPUQuota)='
+plugin_less="# This container refused the mounts of the unit's other lines: each run of bootstrap.sh plugins tries them all again."
+plugin_unit_dropin_path() { echo "$plugin_units/tehas-$1-$2.service.d/zzzz-tehas.conf"; } # <role> <id>
+plugin_unit_dropin_text() { # <role> <id> <instance> [less]
+  local keep=.
+  echo "$(plugin_mark "$2")($3). Run it again to change this file: an edit here is lost."
+  [ -z "${4:-}" ] || { keep='^(LoadCredential|NoNewPrivileges|ProtectProc|ProtectKernelTunables|ProtectControlGroups)='; echo "$plugin_less"; }
+  echo "[Service]"
+  sed -n '/^\[Service\]$/,/^\[Install\]$/p' -- "$(plugin_unit_path "$1.service" "$2")" | grep -E '^[A-Za-z]+=' | grep -vE "$plugin_no_fence" | grep -E "$keep"
 }
 
 plugin_rule_text() { # <id> <login> <instance>
@@ -1114,7 +1128,7 @@ done
 EOF
   )
   out=$(plugin_as "$user" "$script" "$(plugin_dropin_text "$plug_id" "$plug_path")" "$(plugin_login_text "$plug_id" "$plug_path")" "$mark" "${files[@]}") ||
-    die "could not write the drop ins of $user as $user${out:+: $out is there and was not written by bootstrap.sh, so it was left as it is}"
+    die "could not write the drop ins of $user as $user${out:+: $out is there and was not written by bootstrap.sh, so it was left as it is}${plug_down:+. And $plug_down}"
 }
 
 # Removes, as <user>, a member who left the group of <id>, the drop ins under
@@ -1259,7 +1273,7 @@ plugin_plan() { # <user>
       die "$path is gone, and neither the rule nor the view of the instance $plug_id is $user's, so it is not the instance of $user. If that instance is gone for good, clear it as host/docs/bootstrap.md gives; nothing was changed"
     fi
     [ -n "$o" ] ||
-      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, clear what was made for it, in the order host/docs/bootstrap.md gives: remove the rule $plugin_sudoers/tehas-$plug_id; remove tehas-adapter.conf from ${plugin_callers[*]/%/.d} under ~/.config/systemd/user of the user it was made for, as that user, then a daemon-reload of that user's user manager; stop and remove the units tehas-ad-$plug_id.service, tehas-af-$plug_id.service, tehas-af-$plug_id.timer, tehas-op-$plug_id.socket and tehas-op-$plug_id.service; remove $plugin_var/$plug_id; take every member out of the group tehas-$plug_id (gpasswd -M '' tehas-$plug_id); remove the users tehas-ad-$plug_id and tehas-op-$plug_id; end every program that holds the group, by loginctl terminate-user and the cron and at jobs of each user that was in it, or reboot, and remove each set group ID file of the group; keep the group tehas-$plug_id, with no members, since a freed group id is handed to the next group made; then remove the record $plugin_records/$plug_id. With the group kept, $path is refused as a new instance: to use it again, rename the group, groupmod -n tehas-$plug_id-gone tehas-$plug_id, which keeps its id taken, then run this again; or make the instance at another path. Nothing was changed"
+      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, clear what was made for it, in the order host/docs/bootstrap.md gives: remove the rule $plugin_sudoers/tehas-$plug_id; remove tehas-adapter.conf from ${plugin_callers[*]/%/.d} under ~/.config/systemd/user of the user it was made for, as that user, then a daemon-reload of that user's user manager; stop and remove the units tehas-ad-$plug_id.service, tehas-af-$plug_id.service, tehas-af-$plug_id.timer, tehas-op-$plug_id.socket and tehas-op-$plug_id.service, and the folder <unit>.d of each service; remove $plugin_var/$plug_id; take every member out of the group tehas-$plug_id (gpasswd -M '' tehas-$plug_id); remove the users tehas-ad-$plug_id and tehas-op-$plug_id; end every program that holds the group, by loginctl terminate-user and the cron and at jobs of each user that was in it, or reboot, and remove each set group ID file of the group; keep the group tehas-$plug_id, with no members, since a freed group id is handed to the next group made; then remove the record $plugin_records/$plug_id. With the group kept, $path is refused as a new instance: to use it again, rename the group, groupmod -n tehas-$plug_id-gone tehas-$plug_id, which keeps its id taken, then run this again; or make the instance at another path. Nothing was changed"
   fi
 
   # No two entries of the whole set share a name, the login user's included.
@@ -1298,12 +1312,11 @@ plugin_plan() { # <user>
     die "the adapter host of the instance $plug_id needs the instance's repository, and $plug_repo_why: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, with the TEHAS_REPO of its settings (sudo ./bootstrap.sh root $user takes --repo too); nothing was changed"
   fi
   [ -n "$plug_repo" ] || plug_no_ad=1
-  for f in "${plugin_unit_names[@]}" ad-dropin sudoers; do
-    [ "$f" != ad.service ] || [ "$plug_no_ad" = 0 ] || continue
-    [ "$f" != ad-dropin ] || [ "$plug_no_ad" = 0 ] || continue
+  for f in "${plugin_unit_names[@]}" "${plugin_services[@]/%/.dropin}" sudoers; do
+    [[ $f != ad.* ]] || [ "$plug_no_ad" = 0 ] || continue
     case $f in
       sudoers) f=$plugin_sudoers/tehas-$plug_id ;;
-      ad-dropin) f=$(plugin_ad_dropin_path "$plug_id") ;;
+      *.dropin) f=$(plugin_unit_dropin_path "${f%.dropin}" "$plug_id") ;;
       *) f=$(plugin_unit_path "$f" "$plug_id") ;;
     esac
     [ ! -e "$f" ] && [ ! -L "$f" ] && continue
@@ -1349,12 +1362,13 @@ plugin_plan() { # <user>
   upstream_sources
 }
 
-# Runs the system manager on units of the instance plug_id, for four asks
-# only: is-enabled --quiet, enable --now, disable --now and try-restart,
-# each on one or more of the instance's own units and nothing else.
+# Runs the system manager on units of the instance plug_id, for six asks
+# only: is-enabled --quiet, enable --now, disable --now, reset-failed,
+# try-restart, and start, which it waits 10 seconds for. Each is on one or more
+# of the instance's own units and nothing else.
 plugin_units_do() {
-  local words=1 unit name
-  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now" | "disable --now") words=2 ;; "try-restart "?*) ;; *) return 2 ;; esac
+  local words=1 unit name wait=()
+  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now" | "disable --now") words=2 ;; "reset-failed "?* | "try-restart "?*) ;; "start "?*) wait=(timeout 10) ;; *) return 2 ;; esac
   # The id has the shape every instance id has, so no glob or empty id makes
   # a unit name that matches units of other instances.
   [[ $plug_id =~ ^[0-9a-f]{8}$ ]] && [ "$#" -gt "$words" ] || return 2
@@ -1364,37 +1378,76 @@ plugin_units_do() {
     done
     return 2
   done
-  systemctl "$@" >/dev/null 2>&1
+  "${wait[@]}" systemctl "$@" >/dev/null 2>&1
 }
 
-# The proof that the adapter host of <id> runs fenced. The service being up
-# proves nothing: with a system container image that cleared the unit's
-# fences, a host with the credentials alone restored starts, opens its
-# sockets and looks right while NoNewPrivs is 0. So the proof reads NoNewPrivs
-# of the running process and stops when it is 0, or when a running process is
-# there and its status does not answer. No main process is no proof either
-# way: the unit is skipped until install.sh puts the program in place, and
-# starts at its next start.
+# The proof that a service of <id>, the adapter host (ad) or the operator (op),
+# runs fenced. The service being up proves nothing, nor does what the system
+# manager shows of the unit: a process without the fences starts, opens its
+# sockets and looks right. So the proof reads the running process: NoNewPrivs
+# of its status, and for the operator that its network is not the one of
+# process 1. It fails when one does not hold, or when a running process is
+# there and does not answer. So does a service that failed, with any status, or
+# whose end is not told, as long as no other process of it comes up; of the
+# operator that is only said where plugins are off, as nothing waits for it
+# then and none runs. One that only does not run is no
+# proof either way, and the run says so: the unit is skipped until install.sh
+# puts the program in place, and starts at its next start. No release carries
+# the operator's program yet, so its absence is said only where plugins count
+# as on (plug_on). Two ends of a service are an answer: the
+# operator's 77, as it looks at its own fences at each start and takes no job
+# without them, and systemd's 226, as the host did not take the unit's mounts.
+# That is 2, and the caller says it: no restart mends it. A service that fails
+# the proof goes into plug_down, for the last line of the run. plug_seen is 1 where
+# a process was seen that holds.
 #
-# systemd sets NoNewPrivs in the new process some moments after it made it, and
+# systemd sets both in the new process some moments after it made it, and
 # a restart is over before that. So the proof looks again, each time at the
-# process that is the main one then, and only a 1 it read ends it well. A
+# process that is the main one then, and only fences it read end it well. A
 # process that ended between two looks proves nothing; the next one is asked.
 # 100 looks with 0.05 s between them are 5 s at the least: systemd took about
 # 0.1 s on an idle host, so a busy one has fifty times that, and only a run
 # that is going to fail waits for all of it.
-plugin_ad_prove() { # <id>
-  local unit pid line look why=""
-  unit="tehas-ad-$1.service"
+plug_unproven="" plug_note="" plug_seen=0 plug_down="" plug_fewer="" plug_refused="" plug_on=unsure
+plugin_nesting="A container gives them once it allows nesting (security.nesting=true in LXD and Incus) and is started again; then run this again."
+plugin_prove() { # <ad|op> <id>
+  local unit pid line look why="" mend net init ended result down=0
+  unit="tehas-$1-$2.service"
+  plug_seen=0
+  mend="check that $(plugin_unit_dropin_path "$1" "$2") is there with the unit's lines and that no drop in after it says otherwise, and restart the unit"
   for ((look = 0; look < 100; look++)); do
     [ "$look" = 0 ] || sleep 0.05
+    down=0
     pid=$(unit_show "$unit" -p MainPID) ||
-      die "could not ask the system manager for the main process of $unit"
+      { why="could not ask the system manager for the main process of $unit"; break; }
     pid=${pid#MainPID=}
-    [[ $pid =~ ^[0-9]+$ ]] || die "$unit: the system manager gives no MainPID: $(printf %q "$pid")"
+    [[ $pid =~ ^[0-9]+$ ]] || { why="$unit: the system manager gives no MainPID: $(printf %q "$pid")"; break; }
     if [ "$pid" = 0 ]; then
-      [ -n "$why" ] || return 0
-      why="$unit: its main process ended before NoNewPrivs 1 was seen on it, and no other runs; journalctl -u $unit says why it ended"
+      ended=$(unit_show "$unit" -p ExecMainStatus) || ended=""
+      ended=${ended#ExecMainStatus=}
+      case $1:$ended in
+        op:77)
+          if [[ $(unit_show "$unit" -p PrivateNetwork; unit_show "$unit" -p NoNewPrivileges) =~ (PrivateNetwork|NoNewPrivileges)=no ]]; then
+            why="$unit: its program ended at its start, as the fences the unit names do not hold on it; $mend"
+            break
+          fi ;;&
+        op:77 | *:226) return 2 ;;
+      esac
+      result=$(unit_show "$unit" -p Result) || result=""
+      case $result in
+        Result=success) ;;
+        Result=?*) down=1 why="$unit: it failed with status $ended (${result#Result=}) before its fences were seen on it; journalctl -u $unit says why"; continue ;;
+        *) down=1 why="the system manager does not say how $unit ended"; continue ;;
+      esac
+      if [ -z "$why" ]; then
+        if [ "$1" = ad ] || [ -x "$plug_home/tehas/libexec/tehas-operator" ]; then
+          echo "bootstrap: $unit has no main process, so its fences were not seen: run this again once it runs"
+        elif [ "$plug_on" != off ]; then
+          echo "bootstrap: this release has no plugin operator yet, so $unit does not run and no plugin does: the update that brings it says when to run this step"
+        fi
+        return 0
+      fi
+      why="$unit: its main process ended before its fences were seen on it, and no other runs; journalctl -u $unit says why it ended"
       continue
     fi
     if ! line=$(sed -n 's/^NoNewPrivs:[[:space:]]*//p' -- "$plugin_proc/$pid/status" 2>/dev/null); then
@@ -1402,18 +1455,132 @@ plugin_ad_prove() { # <id>
       continue
     fi
     case $line in
-      1) return 0 ;;
-      0) why="$unit: its main process $pid runs with NoNewPrivs 0: the fences the unit names do not hold on it, so the image's own drop in is beating it; check that $plugin_units/tehas-ad-$1.service.d/zzzz-tehas.conf is there with the unit's lines, and restart the unit" ;;
-      *) why="$unit: its main process $pid has no NoNewPrivs line in $plugin_proc/$pid/status" ;;
+      1) ;;
+      0) why="$unit: its main process $pid runs with NoNewPrivs 0: the fences the unit names do not hold on it; $mend"; continue ;;
+      *) why="$unit: its main process $pid has no NoNewPrivs line in $plugin_proc/$pid/status"; continue ;;
     esac
+    if [ "$1" = op ]; then
+      net=$(readlink "$plugin_proc/$pid/ns/net") && init=$(readlink "$plugin_proc/1/ns/net") && [ -n "$net" ] && [ -n "$init" ] ||
+        { why="$unit: cannot read the network of its main process $pid beside the one of process 1 from $plugin_proc"; continue; }
+      [ "$net" != "$init" ] ||
+        { why="$unit: its main process $pid is in the network of process 1: the unit's PrivateNetwork does not hold on it; $mend"; continue; }
+    fi
+    # Asked again: one that ended meanwhile, whose number another program may
+    # have by then, proves nothing.
+    [ "$(unit_show "$unit" -p MainPID)" != "MainPID=$pid" ] || { plug_seen=1; return 0; }
+    why="$unit: its main process $pid ended while its fences were read"
   done
-  die "$why"
+  if [ "$1:$down:$plug_on" = op:1:off ]; then
+    echo "bootstrap: $why; plugins are off, so nothing waits for it"
+    return 0
+  fi
+  echo "bootstrap: $why" >&2
+  plug_down+="${plug_down:+; }$unit is not proven to run with the fences its unit names, as the line on it above says"
+  return 1
+}
+
+# The same question of the fetch-only run, which has a process only while it
+# fetches: it is started. One that ends, or that still fetches after the wait,
+# took its mounts. One whose end the system manager does not tell is not proven.
+plugin_try_fetch() { # <id>
+  local unit=tehas-af-$1.service ended
+  plug_seen=1
+  ! plugin_units_do start "$unit" || return 0
+  if ! ended=$(unit_show "$unit" -p ExecMainStatus); then
+    echo "bootstrap: could not ask the system manager how $unit ended" >&2
+    plug_down+="${plug_down:+; }$unit is not proven to run with the fences its unit names, as the line on it above says"
+    return 1
+  fi
+  [ "$ended" != ExecMainStatus=226 ] || return 2
+}
+
+# The adapter host serves the code host's own plugin, and a factory does no work
+# without it, so no fence may keep it from starting, nor its fetch-only run.
+# Each is asked by itself with its whole drop in, and where the container
+# refuses the mounts of that, again with the lines it had in 2.2. Where those
+# do not start it either, the whole drop in is put back. A plain host is asked
+# once: 226 there is a fault of its own. What was seen goes into plug_fewer or
+# plug_down, for the last line of the run.
+plugin_fences() { # <ad|af> <id>
+  local unit=tehas-$1-$2.service ask=(plugin_prove ad "$2") start=("tehas-ad-$2.service") rc=0 ended=""
+  [ "$1" = ad ] || { ask=(plugin_try_fetch "$2") start=(); }
+  "${ask[@]}" || rc=$?
+  [ "$rc" = 2 ] || return "$rc"
+  if systemd-detect-virt --container --quiet; then
+    plugin_dropin_put "$1" "$2" less
+    plugin_units_start "${start[@]}"
+    rc=0
+    "${ask[@]}" || rc=$?
+    [ "$rc" != 1 ] || return 1
+    if [ "$rc:$plug_seen" = 0:1 ]; then
+      plug_fewer+="${plug_fewer:+; }$unit runs with part of the fences its unit names, as this container refused the mounts of the others (status 226), and $(plugin_unit_dropin_path "$1" "$2") has the lines it took"
+      return 0
+    fi
+    # The status is not asked again: systemd says 0 while it starts the unit anew.
+    ended=", and it did not stay up with fewer of them"
+    [ "$rc" != 2 ] || ended=" and of the few lines it had in 2.2 too, as a privileged container without nesting does"
+    plug_refused=1
+    plugin_dropin_put "$1" "$2"
+    plugin_units_start
+  fi
+  case $1 in ad) rc="is down, and a factory does no work without it" ;; *) rc="does not run, so it fetches nothing" ;; esac
+  plug_down+="${plug_down:+; }$unit $rc: this host refused the mounts of its fences (status 226)$ended; journalctl -u $unit has the lines"
+  return 1
+}
+plugin_dropin_put() { # <role> <id> [less]
+  local tmp want
+  want=$(plugin_unit_dropin_path "$1" "$2")
+  tmp=$(mktemp)
+  plugin_unit_dropin_text "$1" "$2" "$plug_path" "${3:-}" >"$tmp"
+  install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
+  rm -f "$tmp"
+}
+
+# Whether the instance's settings turn plugins on, into plug_on: on, off, or
+# unsure. The settings load runs instance.env as shell, and takes the switch
+# from no other file. Root reads it as its user and runs none of it: a file of
+# plain lines alone, <NAME>=<value> with no command in it, says for certain
+# what it sets. With any other line, or where it does not read, it is unsure,
+# which counts as on: a run never says plugins are off while they may be on. At
+# most 65000 bytes are read, and a file that has as many is unsure, as there may
+# be more. The dot tells a read that ended well, and keeps the last lines' ends;
+# a NUL, which bash would drop, comes as a byte no plain line has.
+plugin_read_on() { # <user>
+  local LC_ALL=C text last name='[A-Za-z_][A-Za-z0-9_]*' var value
+  plug_on=unsure
+  text=$(plugin_as "$1" "if [ ! -e \"\$1\" ] && [ ! -L \"\$1\" ]; then echo .; else [ -f \"\$1\" ] && { head -c 65000 -- \"\$1\" && echo .; } | tr '\\0' '\\1'; fi" "$plug_path/instance.env") || return 0
+  [[ $text == *. ]] && [ "${#text}" -le 65000 ] || return 0
+  text=${text%.}
+  var="[$][A-Za-z_]|[$][{]${name}[}]"
+  value="([][A-Za-z0-9_./:@%+,=~^-]|$var)*|\"([^\"\\\`$]|$var)*\"|'[^']*'"
+  ! grep -qvE "^[[:blank:]]*(#.*|(export[[:blank:]]+)?$name=($value)([[:blank:]]+#.*)?[[:blank:]]*)?$" <<<"$text" || return 0
+  last=$(sed -nE 's/^[[:blank:]]*(export[[:blank:]]+)?TEHAS_PLUGIN=//p' <<<"$text" | tail -n 1)
+  case ${last%%[[:blank:]]*} in
+    on | 1 | '"on"' | '"1"' | "'on'" | "'1'") plug_on=on ;;
+    "" | off | 0 | '""' | '"off"' | '"0"' | "''" | "'off'" | "'0'") plug_on=off ;;
+  esac
+}
+
+# The last line of a run. What keeps the host from what is turned on, or a
+# service that is down, ends it with 1.
+plugin_last_word() {
+  [ -z "$plug_unproven" ] || die "$plug_unproven"
+  [ -z "$plug_note" ] || echo "bootstrap: $plug_note"
+}
+
+# Has the system manager read the units again, and starts each <unit> enabled. A
+# unit that met its start limit is let start again.
+plugin_units_start() {
+  systemctl daemon-reload || die "the system manager's daemon-reload failed"
+  [ "$#" -gt 0 ] || return 0
+  plugin_units_do reset-failed "$@" || true
+  plugin_units_do enable --now "$@" || die "could not enable the units of the instance $plug_id"
 }
 
 # Makes what plugin_plan worked out. Each step is skipped when its result is
 # in place, so a second run changes nothing.
 plugin_apply() { # <user>
-  local user=$1 id=$plug_id role d owner group mode o uid gid home want tmp unit changed=0 restart=() units members=()
+  local user=$1 id=$plug_id role d owner group mode o uid gid home want tmp unit changed=0 restart=() units members=() stood="" unproven=0 rc=0 help
   if [ -z "$id" ]; then
     [ -z "$plug_path" ] || echo "bootstrap: $user has no instance at $plug_path yet; run this again after install.sh for its plugin users"
     return 0
@@ -1473,6 +1640,7 @@ plugin_apply() { # <user>
   for unit in "${plugin_unit_names[@]}"; do
     [ "$unit" != ad.service ] || [ "$plug_no_ad" = 0 ] || continue
     want=$(plugin_unit_path "$unit" "$id")
+    [ ! -e "$want" ] || stood+=" ${want##*/} "
     # A run that left the adapter host out renders only the fetch and operator
     # units, which carry no repository: the placeholder keeps the check of
     # plugin_unit_text whole for the unit that would.
@@ -1485,23 +1653,20 @@ plugin_apply() { # <user>
     install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
     changed=1
   done
-  # The adapter host's drop in, beside its unit. It changed with the unit
-  # when an upstream came or went: the unit is restarted once either did. A
-  # run that leaves the adapter host out writes no unit, so it writes no
-  # drop in for one either.
-  if [ "$plug_no_ad" = 0 ]; then
-    want=$(plugin_ad_dropin_path "$id")
-    plugin_ad_dropin_text "$id" "$plug_path" >"$tmp"
-    if ! cmp -s "$tmp" "$want"; then
-      # A drop in that was there with other text is one reason to restart the
-      # adapter host: the unit's own name goes in once, from either change.
-      if [ -e "$want" ]; then
-        case " ${restart[*]-} " in *" tehas-ad-$id.service "*) ;; *) restart+=("tehas-ad-$id.service") ;; esac
-      fi
-      install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
-      changed=1
-    fi
-  fi
+  # Each service's drop in, beside its unit. A service whose unit stood before
+  # this run is restarted, if it runs, once its drop in is loaded, a first one
+  # too; its name goes in once, from either change. A run that leaves the
+  # adapter host out writes no unit, so it writes no drop in for one either.
+  for role in "${plugin_services[@]}"; do
+    [ "$role" != ad ] || [ "$plug_no_ad" = 0 ] || continue
+    want=$(plugin_unit_dropin_path "$role" "$id")
+    plugin_unit_dropin_text "$role" "$id" "$plug_path" >"$tmp"
+    cmp -s "$tmp" "$want" && continue
+    unit=tehas-$role-$id.service
+    case " ${restart[*]-} " in *" $unit "*) ;; *) [[ $stood != *" $unit "* ]] || restart+=("$unit") ;; esac
+    install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
+    changed=1
+  done
   plugin_rule_text "$id" "$user" "$plug_path" >"$tmp"
   want=$plugin_sudoers/tehas-$id
   if ! cmp -s "$tmp" "$want"; then
@@ -1521,7 +1686,7 @@ plugin_apply() { # <user>
   fi
   # A unit the system manager has not read since its file changed, as after a
   # daemon-reload that failed, is read again and restarted, as a changed one is.
-  for unit in "${units[@]}"; do
+  for unit in "${units[@]}" "tehas-af-$id.service"; do
     [ "$(unit_show "$unit" -p NeedDaemonReload)" = NeedDaemonReload=yes ] || continue
     changed=1
     case " ${restart[*]} " in *" $unit "*) ;; *) restart+=("$unit") ;; esac
@@ -1529,13 +1694,24 @@ plugin_apply() { # <user>
   for unit in "${units[@]}"; do
     [ "$changed" = 0 ] || break
     plugin_units_do is-enabled --quiet "$unit" || changed=1
+    # One that stands failed is started again, so the proof below asks this
+    # host as it is now and not what an earlier start met.
+    [ "$(unit_show "$unit" -p ActiveState)" != ActiveState=failed ] || changed=1
   done
-  if [ "$changed" = 1 ]; then
-    systemctl daemon-reload || die "the system manager's daemon-reload failed"
-    plugin_units_do enable --now "${units[@]}" || die "could not enable the units of the instance $id"
-  fi
+  [ "$changed" = 0 ] || plugin_units_start "${units[@]}"
   [ "${#restart[@]}" = 0 ] || plugin_units_do try-restart "${restart[@]}" ||
     die "could not restart the changed units ${restart[*]} of the instance $id"
+  # All are asked before the run fails, so one that fails hides nothing of the
+  # others. The caller says the last word: `root` has the user part to do before
+  # that. The adapter host is asked before anything of the user's is written,
+  # which can stop the run: it has tried its whole drop in, and where the
+  # container refuses that it is down until it is asked here. The fetch-only
+  # run is asked where a container may refuse it and an upstream is there to
+  # fetch from.
+  if [ "$plug_no_ad" = 0 ]; then
+    plugin_fences ad "$id" || unproven=1
+    if [ -n "$plug_up" ] && systemd-detect-virt --container --quiet; then plugin_fences af "$id" || unproven=1; fi
+  fi
   # The adapter host stands wherever its unit stands, and its callers reach
   # it through the socket directory: the drop ins and the person's file come
   # with the unit, upstream or none, since 2.2 left the factory no other
@@ -1554,11 +1730,35 @@ plugin_apply() { # <user>
     plugin_units_do disable --now "tehas-af-$id.timer" ||
       die "could not take the fetch-only timer of the instance $id out"
   fi
+  plugin_read_on "$user"
+  plugin_prove op "$id" || rc=$?
+  [ "$rc" != 1 ] || unproven=1
+  if [ "$rc" = 2 ] || [ -n "$plug_fewer" ]; then
+    unit=tehas-op-$id.service
+    help=$plugin_nesting
+    systemd-detect-virt --container --quiet || help="This is no container: journalctl -u $unit says what stands in the way; put that right, then run this again."
+    if [ "$plug_on" != off ]; then
+      unproven=1
+      [ "$rc" != 2 ] || plug_note="no plugin runs on this host, as it does not give $unit the fences its unit names (journalctl -u $unit has the line)${plug_fewer:+; }"
+      plug_note+="$plug_fewer. $help"
+      case $rc:$plug_on in
+        2:on) plug_note+=" The other way is to run without plugins, with TEHAS_PLUGIN off" ;;
+        *:unsure) plug_note+=" Plugins count as on here, as root cannot tell for certain from $plug_path/instance.env" ;;
+      esac
+    else
+      [ "$rc" != 2 ] || plug_note="this host does not give $unit the fences its unit names, so it does not run; plugins are off, so nothing waits for it${plug_fewer:+; }"
+      plug_note+="$plug_fewer. $help"
+    fi
+  fi
+  # The note says the way out already where there is one.
+  [ -z "$plug_refused" ] || [ -n "$plug_note" ] || plug_down+=". $plugin_nesting"
+  if [ "$unproven" = 1 ]; then
+    plug_unproven=$plug_down${plug_down:+${plug_note:+; }}$plug_note
+  fi
   if [ "$plug_no_ad" = 1 ]; then
     echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; no repository was named and none stands on an installed unit, so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches the code host. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, the TEHAS_REPO of the instance's settings"
   else
-    plugin_ad_prove "$id"
-    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
+    [ -n "$plug_unproven" ] || echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
     echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
     echo "bootstrap: after that login, $user starts the dispatcher with systemctl --user enable --now tehas-dispatch.timer tehas-dispatch.path"
   fi
@@ -1589,6 +1789,7 @@ do_plugins() { # <user> [--repo <owner/name>] [--move <id> <path>] [<upstream op
   upstream_sources
   plugin_plan "$user"
   plugin_apply "$user"
+  plugin_last_word
 }
 
 # The adapter host's unit on standard output, as plugin_apply writes it for the

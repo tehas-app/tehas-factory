@@ -334,6 +334,11 @@ pub enum Verb {
         label: String,
         brief_file: String,
         auto: bool,
+        /// The label event the session was opened on, None where none is
+        /// known.
+        event_id: Option<String>,
+        /// The epic that event is on, None for the issue itself.
+        epic: Option<u64>,
     },
     /// `plan-begin <n> --undo`: a session the poll put back.
     PlanBeginUndo {
@@ -347,6 +352,8 @@ pub enum Verb {
         by: String,
         text_file: String,
         millwright: bool,
+        /// When the reply was given, by the site's clock.
+        at: Option<u64>,
     },
     /// `plan-answer <n> --turn <n> --undo`: a turn the poll put back.
     PlanAnswerUndo {
@@ -875,12 +882,16 @@ impl Verb {
                 label,
                 brief_file,
                 auto,
+                event_id,
+                epic,
             } => {
                 a.issue(*issue);
                 a.flag("--by", by);
                 a.flag("--label", label);
                 a.flag("--brief-file", brief_file);
                 a.switch("--auto", *auto);
+                a.maybe("--event-id", event_id.as_ref());
+                a.maybe("--epic", epic.as_ref());
             }
             Verb::PlanBeginUndo { issue } => {
                 a.issue(*issue);
@@ -892,12 +903,14 @@ impl Verb {
                 by,
                 text_file,
                 millwright,
+                at,
             } => {
                 a.issue(*issue);
                 a.flag("--turn", turn);
                 a.flag("--by", by);
                 a.flag("--text-file", text_file);
                 a.switch("--millwright", *millwright);
+                a.maybe("--at", at.as_ref());
             }
             Verb::PlanAnswerUndo { issue, turn } => {
                 a.issue(*issue);

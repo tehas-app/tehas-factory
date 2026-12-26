@@ -68,6 +68,7 @@ use std::time::{Duration, Instant};
 use tehas_core::disk::figure;
 use tehas_core::file::Temp;
 use tehas_core::home::{Home, Live};
+use tehas_core::kept::{self, Folder};
 use tehas_core::time;
 
 pub mod cycles;
@@ -257,24 +258,24 @@ fn usage() -> u8 {
 /// name in `TEHAS_INSTANCE_DIR`, else the one line of `~/.config/tehas/
 /// instance-dir`, else `~/.config/tehas`. An empty name counts as none: the
 /// settings library exports the name whether or not the run was given one.
-pub fn instance_dir() -> Option<PathBuf> {
+pub fn instance_dir() -> Option<Folder> {
     let named = |name: &str| {
         std::env::var_os(name)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
     if let Some(dir) = named("TEHAS_INSTANCE_DIR") {
-        return Some(dir);
+        return Some(Folder::instance(dir));
     }
     let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
-    let pointer = PathBuf::from(&home).join(".config/tehas/instance-dir");
+    let pointer = kept::INSTANCE_DIR.of_home(Path::new(&home));
     if let Ok(one) = fs::read_to_string(&pointer) {
         let line = one.lines().next().unwrap_or("").trim();
         if !line.is_empty() {
-            return Some(PathBuf::from(line));
+            return Some(Folder::instance(line));
         }
     }
-    Some(PathBuf::from(home).join(".config/tehas"))
+    Some(Folder::of_home(Path::new(&home)))
 }
 
 /// The instance of this run, or why it is not one. The file is read and
@@ -312,7 +313,7 @@ impl Instance {
     /// executing what it reads.
     fn of_this_run() -> Result<Instance, String> {
         let dir = instance_dir().ok_or_else(|| "HOME is not set".to_string())?;
-        let file = dir.join("instance.env");
+        let file = dir.file(kept::INSTANCE_ENV);
         let text = fs::read_to_string(&file)
             .map_err(|_| format!("{} could not be read (run tehas setup)", file.display()))?;
         let home = match std::env::var_os("TEHAS_HOME") {

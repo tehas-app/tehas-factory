@@ -57,12 +57,12 @@ use tehas_adapter_api::sockets::{Port, Serve, Socket, MAX_CYCLE};
 use tehas_adapter_api::typed::encode;
 use tehas_adapter_api::words::{self, scope_word};
 use tehas_ports::{
-    Act, At, BlueprintNo, Caller, Facts, Got, Mark, Outcome, Passing, ProjectId, Refusal, Sent,
-    Unread,
+    Act, Actor, At, BlueprintNo, Caller, Facts, Got, Mark, Outcome, Passing, ProjectId, Refusal,
+    Sent, Unread,
 };
 
 use crate::args::{self, Call};
-use crate::lend::{choose, decide, Lender, Lent, Source, Who};
+use crate::lend::{choose, decide, scope_of, Lender, Lent, Source, Who};
 use crate::merges::{self, Kept, Merges};
 use crate::person::{self, Judged, Own};
 use crate::rules::{self, Rules, Writer};
@@ -112,7 +112,7 @@ pub const PLACE_WAIT: Duration = Duration::from_secs(5);
 pub const fn rides(who: &Who) -> Serve {
     Serve::Caller(match who {
         Who::Person(_) => Socket::Console,
-        Who::Cycle | Who::CycleMerge | Who::Turn => Socket::Cycle,
+        Who::Cycle | Who::Turn => Socket::Cycle,
     })
 }
 
@@ -389,7 +389,7 @@ impl Write for Chunks<'_> {
 }
 
 /// The supervisor's connection to the host for one container connection,
-/// and the handles it opened on it, by port.
+/// and the handles it opened on it, by port and by who asks.
 struct Upstream<'e> {
     edge: &'e Edge,
     conn: Option<Live<'e>>,
@@ -397,7 +397,7 @@ struct Upstream<'e> {
     generation: u64,
     /// The connection whose facts gave the id on record.
     confirmed: Option<u64>,
-    handles: Vec<(Port, u64)>,
+    handles: Vec<(Port, Actor, u64)>,
     /// The id of the next token handle lent on this connection.
     lent: Cell<u64>,
     /// The time the calls of a cycle's write in hand end by.
@@ -727,13 +727,17 @@ impl<'e> Upstream<'e> {
         if let Some(live) = self.conn.as_mut() {
             live.last = Instant::now();
         }
-        got.map(|(end, _)| end)
+        got.map(|(end, _)| end).map_err(|why| self.turned_away(why))
     }
 
     /// A cycle's write, held to its rules: planned, then, with the cycle's
     /// state held, admitted, counted and made.
     fn ruled(&mut self, ask: &Ask, call: Call, lent: &Lent, arrived: i64) -> Result<End, Denied> {
         let held = self.edge.rules.clone().ok_or(Outcome::Forbidden)?;
+        // Not even its handle is opened under the grant.
+        if held.read_only() && merges::is_merge(ask.port, &ask.method) {
+            return Err(rules::Why::ReadOnly.into());
+        }
         let until = rules::ends_by(arrived, now_secs());
         let planned = match (ask.port, call) {
             (Port::BlueprintWrites, call) => {
@@ -750,7 +754,14 @@ impl<'e> Upstream<'e> {
         // Opened once the state is held: a wait for it leaves no handle
         // on a host connection gone quiet.
         let handle = self.handle(ask.port, lent)?;
-        state.admit(op, held.read_only(), until, now_secs())?;
+        if let Err(why) = state.admit(op, held.read_only(), until, now_secs()) {
+            if let (rules::Why::ReadOnly, "open-change", Err(item)) =
+                (why, ask.method.as_str(), &planned)
+            {
+                self.edge.own.would_open(state.own, item);
+            }
+            return Err(why.into());
+        }
         self.until = Some(until);
         let mut cause = None;
         let end = match planned {
@@ -849,11 +860,13 @@ impl<'e> Upstream<'e> {
         self.handles.clear();
     }
 
-    /// The handle on `port` this connection opened, opened now where it
-    /// has none: as the lend's actor, with its token.
+    /// The handle on `port` this connection opened as the lend's actor, opened
+    /// now where it has none, with the lend's token: a cycle's merge and its
+    /// other writes share none.
     fn handle(&mut self, port: Port, lent: &Lent) -> Result<u64, Outcome> {
         self.conn()?;
-        if let Some((_, n)) = self.handles.iter().find(|(p, _)| *p == port) {
+        let mut own = self.handles.iter();
+        if let Some((_, _, n)) = own.find(|(p, by, _)| *p == port && *by == lent.by) {
             return Ok(*n);
         }
         let by = encode(&lent.by).map_err(|_| invalid())?;
@@ -867,14 +880,30 @@ impl<'e> Upstream<'e> {
         if let Some(bot) = self.edge.bot.and_then(|b| i64::try_from(b.get()).ok()) {
             args.push(("bot".to_string(), Item::Int(bot)));
         }
-        match self.ride(port, "open", args, lent, None)? {
+        let opened = self.ride(port, "open", args, lent, None);
+        match opened.map_err(|why| self.turned_away(why))? {
             End::Answer(Item::Int(n)) if n >= 0 => {
                 let n = u64::try_from(n).map_err(|_| unread())?;
-                self.handles.push((port, n));
+                self.handles.push((port, lent.by.clone(), n));
                 Ok(n)
             }
             End::Answer(_) => Err(unread()),
             End::Outcome(outcome, _) => Err(outcome),
+        }
+    }
+
+    /// How the first frame of a host connection ended: a connection closed
+    /// before a byte came back is one the host did not take, as one does whose
+    /// places are all taken. That frame asked for a handle or an address, so
+    /// nothing was sent to the code host, and the end says so.
+    fn turned_away(&self, why: Outcome) -> Outcome {
+        let heard = self.conn.as_ref().is_some_and(|live| live.conn.heard());
+        match why {
+            Outcome::Unavailable {
+                why: Passing::Broken,
+                ..
+            } if !heard => unsent(Passing::Unreachable),
+            why => why,
         }
     }
 
@@ -966,8 +995,8 @@ impl<'e> Upstream<'e> {
         let mut stamped = None;
         if from.is_some() {
             members.extend(stamp_args(lender.resolved()));
-            stamped = lender.stamped(&self.edge.who);
-            let scope = stamped.or_else(|| self.edge.who.scope());
+            stamped = lender.stamped(&lent.by);
+            let scope = stamped.or_else(|| scope_of(&lent.by));
             if let Some(word) = scope.and_then(scope_word) {
                 members.push(("scope".to_string(), Item::Text(word.to_string())));
             }
@@ -1048,7 +1077,7 @@ impl<'e> Upstream<'e> {
     fn let_go(&mut self) {
         if let Some(live) = self.conn.as_mut() {
             if live.last.elapsed() < HOLD {
-                for (port, handle) in self.handles.drain(..) {
+                for (port, _, handle) in self.handles.drain(..) {
                     live.conn.let_go(port, handle);
                 }
             }

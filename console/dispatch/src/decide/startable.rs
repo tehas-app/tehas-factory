@@ -8,7 +8,7 @@ use super::clean::iso;
 use super::{has, when, EpicStands, Poll, BLOCKED, READY};
 use crate::snapshot::{HostStart, Listed};
 use crate::text;
-use tehas_core::credit::{Credit, Credited, Proof, Why as Refused};
+use tehas_core::credit::{Credit, Credited, Ended, Proof, Why as Refused};
 use tehas_core::events::{label_state, Events};
 
 /// What asks for the start of an issue.
@@ -129,7 +129,7 @@ impl Poll<'_> {
             Ask::Host(h) => {
                 return match self.host_text(n, h) {
                     HostText::Changed => None,
-                    _ if self.credits.approval_kept(n).is_err() => None,
+                    _ if self.credits.approval_kept(n).is_err() || self.host_held(n) => None,
                     HostText::Same | HostText::Unread => h.at.map(iso),
                 }
             }
@@ -154,16 +154,22 @@ impl Poll<'_> {
         }
     }
 
+    /// Whether a comment is known to hold a host approval of `n`. One that
+    /// this poll did not read leaves it counted: no read is made for a count.
+    fn host_held(&self, n: u64) -> bool {
+        !self.own_ready(n) && matches!(self.credits.unheld(n, 0), Err(Ended::Held(_)))
+    }
+
     /// Whether the millwright's ready on `n` counts as a start to come: not
     /// where a removal of the label or a hold ended the approval of its epic,
     /// or its comment's (`ended`) and no approved epic stands over it.
     pub(super) fn epic_counts(&self, n: u64, ended: bool) -> bool {
         let epic = self.work(n).and_then(|w| w.parent);
         match epic.map(|p| self.epic_stands(p)) {
-            Some(EpicStands::By(_, at)) => self
-                .epic_outlasts(n, &at)
-                .and_then(|()| self.known_hold(n, &at).map_or(Ok(()), Err))
-                .is_ok(),
+            Some(EpicStands::By(_, at)) => {
+                let held = epic.is_some_and(|p| self.epic_known_held(n, p, &at));
+                self.epic_outlasts(n, &at).is_ok() && !held
+            }
             _ => !ended,
         }
     }

@@ -65,9 +65,11 @@ Then, in this order, stopping at the first step that fails:
   2. writes ~/.config/tehas (or the directory instance-dir names):
      instance.env with the required settings, TEHAS_ADAPTER_APP_ID and the
      upstream's lines when one is given or kept, models.json, the app's
-     key in ~/.config/tehas/adapter-app.pem, the
-     client of --app-client-id and --app-secret-file beside it and the
-     model key in env, mode 600, and the app's login in
+     key in the file TEHAS_ADAPTER_APP_KEY names, else in
+     ~/.config/tehas/adapter-app.pem (a home of 2.1 keeps its own names
+     for the lines and the file), the client of --app-client-id and
+     --app-secret-file in ~/.config/tehas and the model key in env there,
+     mode 600, and the app's login in
      ~/tehas/state/github/login. From there the factory's git acts as
      the app through tehasbot git-credential, and tehas puts no gh on
      PATH. With an upstream given or kept it prints, after

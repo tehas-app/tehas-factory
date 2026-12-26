@@ -53,8 +53,8 @@ a mount of its own.
 The key is the boundary, not the dashboard. Its inputs are three directories,
 each given to it read only:
 
-- `~/tehas/live/`, the files the docs server publishes under `/live/` and at
-  `/health`;
+- `~/tehas/live/`, the dashboard's data: the docs server publishes
+  [some of these files](/api#files-under-live) under `/live/`, and `/health`;
 - `~/tehas/mcp/`, the two files `tehasbot status` asks `analytics` to write on
   each poll: the sessions snapshot `sessions.jsonl` and the outcomes counts
   `outcomes.jsonl`, each with a `.stamp` line beside it, and the
@@ -165,6 +165,13 @@ key, and names neither field. The fields are the server's own words, never the
 client's text, so the line the unit writes stays one field per space-separated
 part: do not add a field to it without naming where its bytes come from.
 
+Docker keeps the same lines a second time, in a log of the container that ends
+with it: at most two files of 10 MB, the older one dropped. The bound is made
+of options that Docker's `json-file` and `local` log drivers know. With another
+driver, `journald` for one, Docker refuses them and the server does not start,
+as no cycle's egress proxy does there. The journal's own size is the host's
+setting, `SystemMaxUse=` in `journald.conf`.
+
 ## How it runs
 
 `tehasbot mcp serve`, run by `tehas-mcp.service`, checks the settings and runs
@@ -176,8 +183,9 @@ both lists of keys as environment variables, the host's names to mask as
 arguments
 (names, not secrets), the salted sums of the host's secret values in
 `TEHAS_MCP_MASK` (not the values) and port 8082 on `TEHAS_HOST_ADDR` (the loopback address
-without it), and nothing else: no Docker socket, no SSH key, no token, nothing from
-`~/.config/tehas` but the keys. With `TEHAS_MCP_CHECKOUT` set, it is also
+without it), and nothing else: no Docker socket, no SSH key, no token. From
+`~/.config/tehas` that is the keys of the two lists, and the sums of the secrets
+in [the files the mask reads](/host#what-the-mask-reads). With `TEHAS_MCP_CHECKOUT` set, it is also
 given that directory at `/checkout` and `~/tehas/run/mcp-fetch` at
 `/run/tehas/fetch`, both read only, and `--checkout /checkout
 --checkout-fetch /run/tehas/fetch/fetch.sock`. When the instance's adapter
@@ -273,10 +281,20 @@ a pull request the commit it merged as and the issues it closes. It reads
 through the factory's ports: three reads a poll, the issues, the plans and
 the pull requests, oldest change first, at most two hundred items each, so
 the rest of a long history waits for the next poll. `.cursor.json` in the same
-directory holds each read's own cursor, the time the reads have reached
-together, which the ticket tools answer as `readUpTo`, and the time of the
-last whole run. A read that fails keeps what it wrote. With the server off it
-reads nothing.
+directory holds each read's own cursor, the time up to which all three have
+surely read, which the ticket tools answer as `readUpTo`, and the time of the
+last whole run. With the server off it reads nothing.
+
+A read that fails keeps what it wrote and holds up itself alone: the other two
+go on. `readUpTo` then stays where the failing read was, and is left out while
+one has never come through. When a read fails in two runs in a row
+or more, `tehas status` says that the two tools answer from older copies, and
+names the read, since when and why. Such a read can also make many polls slower.
+
+A pull request the factory was not given has no copy, or keeps its old one: the
+plugin leaves some out and names them in the adapter host's log. Comments on it
+are still written, so `factory_ticket` can show it without title and state, or
+with old ones beside newer comments.
 
 A full key is served `factory_ticket` and `factory_tickets` from those files.
 The server asks the adapter nothing, and the directory is part of `~/tehas/mcp`, so
@@ -356,7 +374,7 @@ one; another number is a tool error that says so.
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `factory_status` | none | `status` (pass, warn, fail), `output`, `time`, `stale` (the answer may be more than ten minutes old, below), `generatedAt`, `repo`, `paused`, `planning`, `limit.state`, `queue` (`inLine`, `building`, `review`, `stopped`, `time`), `cycles` (issue, running, status, step, startedAt, time), `demand` (waiting, oldest, time), `platform` (commit, or release on a release host, newest, behind, upstream, fetchedAt), `harness` (name, version, commit, image, latest, behind, as `versions.harness` of [`tehas status --json`](/api#tehas-status) has them) on a host with a harness, `hostMessages` (`list` of the messages of [`tehas host-message`](/api#tehas-host-message): id, level, text, link, at; `unreadable` when the file cannot be read) as the health file has it, `manager` (version, as [the health file](/tools-health#tehasbot-health) has it) for a factory a program manages, `hold` (`why`, `text`) when something holds, `held` (`issue`, `why`, `text`, `clear`) for each ready issue the last poll held on its own |
+| `factory_status` | none | `status` (pass, warn, fail), `output`, `time`, `stale` (the answer may be more than ten minutes old, below), `generatedAt`, `repo`, `paused`, `planning`, `limit.state`, `queue` (`inLine`, `building`, `review`, `stopped`, `time`), `cycles` (issue, running, status, step, startedAt, time), `demand` (waiting, oldest, time), `platform` (commit, or release on a release host, newest, behind, upstream, fetchedAt), `harness` (name, version, commit, image, latest, behind, as `versions.harness` of [`tehas status --json`](/api#tehas-status---json) has them) on a host with a harness, `hostMessages` (`list` of the messages of [`tehas host-message`](/api#tehas-host-message): id, level, text, link, at; `unreadable` when the file cannot be read) as the health file has it, `manager` (version, as [the health file](/tools-health#tehasbot-health) has it) for a factory a program manages, `hold` (`why`, `text`) when something holds, `held` (`issue`, `why`, `text`, `clear`) for each ready issue the last poll held on its own |
 | `factory_issues` | `stage`, optional: `queued`, `planning`, `running`, `awaiting`, `stopped` or `completed` | Per stage, the issues the dashboard lists: number, title, url, updatedAt, and closedAt when closed. `planning` is a count and issue numbers, without titles |
 | `factory_endings` | none | `endings`, the cycles that ended last (issue, status, step, startedAt, updatedAt), and `failed`, the failed ones among them (issue, status, step, startedAt, time) |
 | `factory_console` | `issue`, and `bytes` from 1 to 65536 | One running cycle's issue, step, status, statusText, startedAt, updatedAt, and the last `bytes` of its console, 64 KB without it, masked as a log is. The lines just before the tail, up to 4 KB, are read and masked with it and then cut, so a secret the cut splits is still masked. Only those bytes are read, however large the console |
@@ -576,12 +594,19 @@ the host of every model endpoint and every git email but the bot's noreply
 address, which is a public address. It also takes out the
 secret values the console hides as text: the settings whose names say they are
 secret (they hold TOKEN, SECRET, PASSWORD, PASSWD, KEY or CREDENTIAL, in any
-case) and the literal keys of `models.json`, wherever they stand, a key
+case), the literal keys of `models.json` and the secrets of
+[the factory's own files](/host#what-the-mask-reads), wherever they stand, a key
 printed alone on a line included. The server is not given these values: the
 host gives it a SHA-256 sum of each, salted afresh on each start, and the
 server hides any run of text whose sum is one of them. It is a net for
-accidents, not a wall: a log can hold a secret in a form the mask does not
-know.
+accidents, not a wall: [what the mask does not
+catch](/host#what-the-mask-reads) is on the host's page. The sums are those of
+the server's start: after a secret has changed, run
+`systemctl --user try-restart tehas-mcp.service`.
+
+A short secret can be guessed back from its sum by whoever reads the server's
+container. A fresh salt does not stop that. Give every secret 20 characters or
+more.
 
 A file that is missing or half written gives a tool error that names it, and
 the server keeps answering.

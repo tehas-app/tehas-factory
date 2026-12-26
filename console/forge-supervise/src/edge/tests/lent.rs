@@ -49,11 +49,11 @@ fn the_reads_of_checks_and_runs_carry_the_lend_and_an_issue_write_the_apps() {
     }
 }
 
-/// The lend's token could merge, so who asks refuses it: a cycle's, a
-/// turn's and a session's `merge` and `merge-as`, with arguments the host
-/// would take, end forbidden and nothing is sent, not even an open.
+/// The lend's token could merge, so who asks refuses it: a turn's and a
+/// session's `merge` and `merge-as`, and a cycle's `merge`, with arguments
+/// the host would take, end forbidden and nothing is sent, not even an open.
 #[test]
-fn no_merge_of_a_container_is_sent() {
+fn no_merge_but_a_cycles_one_is_sent() {
     let host = Host::start();
     let commit = p::CommitId::new("0123456789abcdef0123456789abcdef01234567").expect("a commit");
     let how = p::MergeHow::Squash;
@@ -65,6 +65,9 @@ fn no_merge_of_a_container_is_sent() {
         for (method, args) in [("merge", &merge), ("merge-as", &merge_as)] {
             let taken = crate::args::retyped(Port::CodeHostWrites, method, args);
             assert!(taken.is_ok(), "{method}: the host would take these");
+            if who == Who::Cycle && method == crate::lend::MERGE {
+                continue;
+            }
             for args in [args.clone(), Item::Null] {
                 let mut c = Container::on(edge(host.dir.clone(), who.clone()));
                 c.ask(Port::CodeHostWrites, method, args);
@@ -76,7 +79,7 @@ fn no_merge_of_a_container_is_sent() {
             }
         }
     }
-    assert_eq!(asked, 8);
+    assert_eq!(asked, 6);
     assert_eq!(host.seen().len(), 0, "the host was sent a frame");
 }
 

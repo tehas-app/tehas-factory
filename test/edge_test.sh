@@ -53,6 +53,8 @@ t_case "the Caddyfile is valid, where there is a caddy to ask"
 if command -v caddy >/dev/null 2>&1; then
   t_run "caddy validate --adapter caddyfile --config '$caddyfile'"
   t_eq "$t_rc" 0
+else
+  t_skip "no caddy on this host: the Caddyfile was not checked"
 fi
 
 recipe=$T_ROOT/preview/Dockerfile
@@ -142,20 +144,15 @@ t_case "the dashboard's canonical address is /, the one the sitemap lists, at / 
 t_contains "$(cat "$T_ROOT/host/docs/_layout.html")" '<link rel="canonical" href="{{ $base }}/{{ if not $isFrag }}{{ $path }}{{ end }}">'
 t_contains "$(cat "$T_ROOT/host/docs/_layout.html")" '<meta property="og:url" content="{{ $base }}/{{ if not $isFrag }}{{ $path }}{{ end }}">'
 
-t_case "the live list holds the 16 names the dashboard, the dock, the console and the server read"
-t_eq "$(printf '%s\n' "$table" | wc -l)" 16
-for want in /status.json /running.json /endings.json /epics.json /health.json /health.down \
-  /dispatch.json /demand.json \
-  /disk.json /platform.json /rukas.json /previews.json /plugins.json \
-  /cycles/*.json /console-*.txt /console-*.txt.now; do
-  grep -qxF -- "$want" <<<"$table" || t_bad "the list does not name $want"
-done
+t_case "the live list holds the eight names a page or a guide reads, and no other"
+t_eq "$(printf '%s\n' "$table" | LC_ALL=C sort | tr '\n' ' ')" \
+  "/console-*.txt /endings.json /epics.json /health.json /plugins.json /previews.json /running.json /status.json "
 
 t_case "a new file under live/ is served only once both lists name it"
 # A name in the table but not the matcher, or the other way about, is a name no
 # reader reaches: the case above is the one that fails, and it fails both ways.
-without=$(printf '%s\n' "$unnamed" | grep -vx '/disk.json' | LC_ALL=C sort)
-t_eq "$(comm -23 <(printf '%s\n' "$table" | LC_ALL=C sort) <(printf '%s\n' "$without") | tr '\n' ' ')" "/disk.json "
+without=$(printf '%s\n' "$unnamed" | grep -vx '/plugins.json' | LC_ALL=C sort)
+t_eq "$(comm -23 <(printf '%s\n' "$table" | LC_ALL=C sort) <(printf '%s\n' "$without") | tr '\n' ' ')" "/plugins.json "
 extra=$(printf '%s\n%s\n' "$unnamed" /secret.json | LC_ALL=C sort)
 t_eq "$(comm -13 <(printf '%s\n' "$table" | LC_ALL=C sort) <(printf '%s\n' "$extra") | tr '\n' ' ')" "/secret.json "
 
@@ -195,14 +192,9 @@ for want in 'respond @unfinished 404' 'respond @unnamed 404'; do
     t_bad "no respond of $want or no file_server in the live handler"
   t_eq "$((10#${respond_line%%:*} < 10#${server_line%%:*} ? 1 : 0))" 1
 done
-# The list of the names the handler serves holds health.json and health.down,
-# so the matcher's own line is the one line of the handler that may name
-# health, and no line of it may name the matcher kept for indexing: that one
-# is for the pages, and @unnamed is a matcher of its own.
+# Only the matcher's own line may name health, for health.json, and no line may
+# name the matcher kept for indexing: that one is for the pages.
 t_eq "$(printf '%s\n' "$live" | grep -v 'not path' | grep -v '^[[:space:]]*#' | grep -c 'health\|unlisted')" 0
-# @unlisted is the indexing matcher of line 13, and its name stays its own:
-# this handler answers with a matcher of another name, so the two cannot be
-# read as one rule.
 t_eq "$(awk '/^    @unlisted expression / {n++} END {print n + 0}' "$docs_caddy")" 1
 t_contains "$live" '@unnamed'
 
@@ -391,7 +383,7 @@ live=$(awk '/^        handle_path \/live\/\* \{/,/^        \}/' "$docs_caddy")
 [ -n "$live" ] || t_bad "the live handler was not read from $docs_caddy"
 private=$(printf '%s\n' "$live" | awk '/^[[:space:]]*@console_private \{/ {on = 1} on {print} on && /^[[:space:]]*\}/ {exit}')
 [ -n "$private" ] || t_bad "no @console_private matcher in the live handler"
-t_contains "$private" 'path /console-*.txt /console-*.txt.now'
+t_contains "$private" 'path /console-*.txt'
 # Off unless the value is 1: unset, empty or anything else keeps them out.
 t_contains "$private" 'expression `"{$TEHAS_SITE_CONSOLE:0}" != "1"`'
 respond_line=$(printf '%s\n' "$live" | grep -n -m1 '^[[:space:]]*respond @console_private 404$')
@@ -403,14 +395,18 @@ t_eq "$((10#${respond_line%%:*} < 10#${server_line%%:*} ? 1 : 0))" 1
 t_contains "$(cat "$docs_compose")" 'TEHAS_SITE_CONSOLE: "${TEHAS_SITE_CONSOLE:-0}"'
 t_contains "$(cat "$T_ROOT/instances/example/optional.env")" '#TEHAS_SITE_CONSOLE=off'
 
-t_case "where there is a caddy and a curl, the server keeps the console out until the switch is 1 and serves the plugins menu"
+t_case "where there is a caddy and a curl, the server keeps the console out until the switch is 1 and serves the plugins menu, never a file no page reads, and answers for the health as the marker says"
 if command -v caddy >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
-  mkdir -p "$T/srv/live" "$T/srv/docs" "$T/srv/fun" "$T/xdg"
+  mkdir -p "$T/srv/live/cycles" "$T/srv/docs" "$T/srv/fun" "$T/xdg"
   printf 'line\n' >"$T/srv/live/console-7.txt"
-  printf '{}\n' >"$T/srv/live/status.json"
+  unserved=(disk.json health.down dispatch.json demand.json platform.json rukas.json cycles/7.json console-7.txt.now)
+  (cd "$T/srv/live" && echo '{}' | tee endings.json >status.json && echo 'private words' | tee "${unserved[@]}" >/dev/null && printf '{"status":"x"}' >health.json)
   printf '{"plugins":[]}\n' >"$T/srv/live/plugins.json"
-  serve() { # <TEHAS_SITE_CONSOLE value>: the codes for the console, status.json and plugins.json
-    local try port pid up console status plugins
+  serve() { # <TEHAS_SITE_CONSOLE value>: the codes for the console, status.json, plugins.json and endings.json, each unserved file a stranger reads, the health down and up
+    local try port pid up f out
+    code() { curl -s -o /dev/null -w '%{http_code} ' "http://127.0.0.1:$port/$1"; }
+    health() { for f in health healthz; do curl -s -w ' %{http_code} %{content_type} ' "http://127.0.0.1:$port/$f"; done; }
+    : >"$T/srv/live/health.down"
     # A random port can be taken: caddy then exits on the bind, so try another.
     for try in 1 2 3 4 5; do
       port=$((20000 + RANDOM % 20000))
@@ -433,17 +429,21 @@ if command -v caddy >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
       echo "caddy never answered status.json (try $try): $(tail -n 3 "$T/caddy.log" | tr '\n' ' ')"
       return
     fi
-    console=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/live/console-7.txt")
-    status=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/live/status.json")
-    plugins=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/live/plugins.json")
+    out=$(code live/console-7.txt; code live/status.json; code live/plugins.json; code live/endings.json)
+    for f in "${unserved[@]}"; do case "$(curl -s -w ' %{http_code}' "http://127.0.0.1:$port/live/$f")" in *private*) out+=" $f is read" ;; *' 404') ;; *) out+=" $f is no 404" ;; esac; done
+    out+=" down: $(health)"
+    rm "$T/srv/live/health.down"
+    out+="up: $(health)"
     kill "$pid" 2>/dev/null
     wait "$pid" 2>/dev/null
-    echo "$console $status $plugins"
+    echo "$out"
   }
-  t_eq "$(serve '')" "404 200 200"
-  t_eq "$(serve 0)" "404 200 200"
-  t_eq "$(serve on)" "404 200 200"
-  t_eq "$(serve 1)" "200 200 200"
+  body='{"status":"x"}' type=application/health+json
+  answers="down: $body 503 $type $body 503 $type up: $body 200 $type $body 200 $type "
+  for switch in '' 0 on; do t_eq "$(serve "$switch")" "404 200 200 200  $answers"; done
+  t_eq "$(serve 1)" "200 200 200 200  $answers"
+else
+  t_skip "no caddy or no curl on this host: no server was asked what it serves, nor for the health"
 fi
 
 t_done

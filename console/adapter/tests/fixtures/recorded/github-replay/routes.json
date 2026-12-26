@@ -5137,6 +5137,72 @@
       ]
     },
     {
+      "operation": "OpenPulls",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "after",
+          "ty": "cursor",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "TicketClosers",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "after",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "every",
+          "ty": "bool",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
       "operation": "PullsList",
       "kind": "graphql",
       "method": "POST",
@@ -5355,6 +5421,77 @@
           "name": "direction",
           "ty": "text(32)",
           "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "DeltaIssuesPage",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "since",
+          "ty": "datetime",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "DeltaPullsOldestPage",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "source": "adapter"
         }
       ]
     },
@@ -7230,7 +7367,8 @@
       "credential": "factory",
       "writes": 0,
       "operations": [
-        "DeltaIssues"
+        "DeltaIssues",
+        "DeltaIssuesPage"
       ]
     },
     "code-host.delta": {
@@ -7238,6 +7376,7 @@
       "writes": 0,
       "operations": [
         "DeltaPullsOldest",
+        "DeltaPullsOldestPage",
         "deltas.comments",
         "pulls.get",
         "ChangeCloses"
@@ -7255,6 +7394,7 @@
       "writes": 0,
       "operations": [
         "DeltaIssues",
+        "DeltaIssuesPage",
         "deltas.comments",
         "issues.get"
       ]
@@ -7379,6 +7519,8 @@
       "operations": [
         "ClosedSince",
         "ClosedSinceMarked",
+        "OpenPulls",
+        "TicketClosers",
         "ChangeCloses"
       ]
     },
@@ -7431,6 +7573,8 @@
       "writes": 0,
       "operations": [
         "IssuesWithClosers",
+        "OpenPulls",
+        "TicketClosers",
         "ChangeCloses"
       ]
     },
@@ -7511,6 +7655,8 @@
         "OpenWorkEventsNotesMoved",
         "OpenWorkEventsChangesNotesMoved",
         "IssueEventsLastMoved",
+        "OpenPulls",
+        "PullByNumber",
         "ChangeCloses"
       ]
     },
@@ -7562,6 +7708,9 @@
       "operations": [
         "BoardClosed",
         "BoardClosedClosers",
+        "OpenPulls",
+        "TicketClosers",
+        "PullByNumber",
         "ChangeCloses"
       ]
     },
@@ -7586,6 +7735,9 @@
       "operations": [
         "BoardTarget",
         "BoardTargetClosers",
+        "OpenPulls",
+        "TicketClosers",
+        "PullByNumber",
         "ChangeCloses"
       ]
     },
@@ -8069,6 +8221,9 @@
         "OneTicketClosers",
         "OneTicketNotes",
         "IssueEventsLastMoved",
+        "OpenPulls",
+        "TicketClosers",
+        "PullByNumber",
         "ChangeCloses"
       ]
     },
@@ -8080,6 +8235,9 @@
         "IssueEventsLast",
         "IssueEventsLastMoved",
         "OneTicketNotes",
+        "OpenPulls",
+        "TicketClosers",
+        "PullByNumber",
         "ChangeCloses"
       ]
     },

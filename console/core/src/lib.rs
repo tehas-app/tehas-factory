@@ -47,6 +47,7 @@ pub mod issue_pull;
 #[cfg(feature = "mask")]
 pub mod journal;
 pub mod jq;
+pub mod kept;
 pub mod kinds;
 pub mod label_pins;
 pub mod ledger;
@@ -82,6 +83,8 @@ pub mod rukas;
 pub mod runstream;
 pub mod sandbox;
 pub mod secret;
+#[cfg(feature = "mask")]
+pub mod session_credit;
 pub mod settings;
 #[cfg(feature = "mask")]
 pub mod size;

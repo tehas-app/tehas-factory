@@ -375,7 +375,7 @@ With `--out` the lines go to `<directory>/sessions.jsonl` instead of standard
 output, mode 600 in a directory of mode 700, made from a name of this run and
 moved into place: the modes are the program's, not the caller's umask. This is
 how `tehasbot status` asks for the snapshot (see [The
-host](/host#what-is-in-the-home)).
+host](/host#layout)).
 
 Before reading the runs the command compares the database with a line it leaves
 beside the file, `<directory>/sessions.jsonl.stamp`, mode 600: `runs=<count>;
@@ -468,6 +468,16 @@ The copy holds no token, URL with a host or address: `failure_cause` is masked
 when it is written, a pull request is kept as its number, and no other column
 holds free text. A test opens an export and checks every text column of every
 table for them.
+
+The words of a work run (its status, steps, cap, failure, roles, models and the
+commands of the gate) are masked by the console's rules before they are filtered
+and cut. `tehas-cycle` does so for its line of history and its progress summary,
+and the analytics for what they read themselves. A secret is found by its value
+or its shape, also when its line ends are escaped or written another way; an
+encoded one is not found. A name that is hidden whole is `withheld`, and a second
+role of that name `withheld-2`, so the step, the failure and the usage still
+count. Of a long text only the start is read. Rows written by an earlier release
+stay as they are.
 
 What was agreed with the program that archives the factories' runs (tehas #377):
 

@@ -414,12 +414,12 @@ fn the_carried_token_verb_answers_as_the_new_verb_with_its_notice() {
     has(&new.out, "no instance.env");
     has(
         &old.out,
-        "github-token is deprecated in tehas 2.2: renamed adapter-token",
+        "command `github-token` is deprecated since 2.2: use `adapter-token`.",
     );
     let answered: Vec<&str> = old
         .out
         .lines()
-        .filter(|l| !l.contains("is deprecated in tehas"))
+        .filter(|l| !l.contains("is deprecated since"))
         .collect();
     assert_eq!(
         answered.join("\n"),
@@ -456,12 +456,12 @@ fn the_carried_check_word_answers_as_the_new_check_word_for_word_and_in_exit() {
     assert_eq!(old.rc, new.rc, "one exit for both words");
     has(
         &old.out,
-        "tehas github is deprecated in tehas 2.2: renamed tehas adapter",
+        "command `tehas github` is deprecated since 2.2: use `tehas adapter`.",
     );
     let answered: Vec<&str> = old
         .out
         .lines()
-        .filter(|l| !l.contains("is deprecated in tehas"))
+        .filter(|l| !l.contains("is deprecated since"))
         .collect();
     assert_eq!(
         answered.join("\n"),

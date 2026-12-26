@@ -13,6 +13,7 @@
 //!   xtask pins move --root <dir> [--release vX.Y.Z[-beta.N]]
 //!   xtask test --root <dir> [path...]
 //!   xtask kani-shard <kani-list.json> <index> <count>
+//!   xtask kani-ran <kani-list.json> <index> <count> <output of cargo kani>
 //!   xtask lean-test --root <dir> <file>
 //!   xtask lean-roster --root <dir> --report <file>
 //!   xtask lean-format <file>
@@ -45,8 +46,9 @@
 //! of one releases read and one tags read per named project kept in the
 //! run. test
 //! is scripts/test.sh: src/run.rs. Each check of its pool runs as
-//! `xtask test-task`, a process of this program's own. kani-shard is the
-//! release gate's proofs job: src/kani.rs. lean-test and lean-roster are the
+//! `xtask test-task`, a process of this program's own. kani-shard is
+//! the release gate's proofs job, and kani-ran holds what a run of it wrote to
+//! its list, which the gate does not ask yet: src/kani.rs. lean-test and lean-roster are the
 //! test commands of .pi/work.json: src/lean.rs. plugin-types writes
 //! api/tehas.d.ts from api/wit: src/plugin_types.rs. plugin-shapes writes
 //! api/wit/shapes-2.0.0.txt from api/wit, and adapter-shapes writes
@@ -73,7 +75,8 @@
 //! off the machine: src/resolver.rs.
 //!
 //! Exit: what the task says; 64 a task or an argument it does not know;
-//! kani-shard 65 a list or a shard it refuses.
+//! kani-shard 65 a list or a shard it refuses, kani-ran 65 those and a run that
+//! did not check the shard.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -119,6 +122,7 @@ fn main() -> ExitCode {
         Some("pins") => pins_task(&args[1..]),
         Some("test") => test(&args[1..]),
         Some("kani-shard") => kani_shard(&args[1..]),
+        Some("kani-ran") => kani_ran(&args[1..]),
         Some("lean-test") => lean_test(&args[1..]),
         Some("lean-roster") => lean_roster(&args[1..]),
         Some("config-check") => config_check(&args[1..]),
@@ -147,6 +151,9 @@ fn main() -> ExitCode {
             eprintln!("       xtask pins move --root <dir> [--release vX.Y.Z[-beta.N]]");
             eprintln!("       xtask test --root <dir> [path...]");
             eprintln!("       xtask kani-shard <kani-list.json> <index> <count>");
+            eprintln!(
+                "       xtask kani-ran <kani-list.json> <index> <count> <output of cargo kani>"
+            );
             eprintln!("       xtask lean-test --root <dir> <file>");
             eprintln!("       xtask lean-roster --root <dir> --report <file>");
             eprintln!("       xtask config-check --settings <instance dir> [--env <file>]");
@@ -584,25 +591,57 @@ fn kani_shard(args: &[String]) -> ExitCode {
     let (Ok(index), Ok(count)) = (index.parse(), count.parse()) else {
         return usage();
     };
-    let text = match std::fs::read_to_string(list) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("kani-shard: {list}: {e}");
-            return ExitCode::from(65);
-        }
-    };
-    match kani::shard(&text, index, count) {
+    let names = read(list)
+        .and_then(|list| Ok((list, kani_sources()?)))
+        .and_then(|(list, tree)| kani::shard(&list, &tree, index, count));
+    match names {
         Ok(names) => {
             for n in names {
                 tehas_core::outln!("{n}");
             }
             ExitCode::SUCCESS
         }
-        Err(msg) => {
-            eprintln!("kani-shard: {msg}");
-            ExitCode::from(65)
-        }
+        Err(why) => refused("kani-shard", &why),
     }
+}
+
+fn kani_ran(args: &[String]) -> ExitCode {
+    let usage = || {
+        eprintln!(
+            "xtask: usage: xtask kani-ran <kani-list.json> <index> <count> <output of cargo kani>"
+        );
+        ExitCode::from(64)
+    };
+    let [list, index, count, out] = args else {
+        return usage();
+    };
+    let (Ok(index), Ok(count)) = (index.parse(), count.parse()) else {
+        return usage();
+    };
+    let ran = || kani::ran(&read(list)?, &kani_sources()?, index, count, &read(out)?);
+    match ran() {
+        Ok(n) => {
+            tehas_core::outln!("shard {index} of {count}: {n} proofs ran, each SUCCESSFUL");
+            ExitCode::SUCCESS
+        }
+        Err(why) => refused("kani-ran", &why),
+    }
+}
+
+/// The proofs of the checkout this program was built from.
+fn kani_sources() -> Result<Vec<kani::Proof>, String> {
+    kani::sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+}
+
+fn read(path: &str) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
+}
+
+fn refused(task: &str, why: &str) -> ExitCode {
+    for line in why.lines() {
+        eprintln!("{task}: {line}");
+    }
+    ExitCode::from(65)
 }
 
 fn refuse(f: pack::Fail) -> ExitCode {

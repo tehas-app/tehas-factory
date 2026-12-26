@@ -717,7 +717,7 @@ fn shaped(v: &Value, key: &str, ok: impl Fn(&str) -> bool) -> bool {
 /// it, `rests_on` when the millwright, a refresh or a retry did. A derived
 /// row is no base of its own. None for a kind that is no base, or a derived
 /// row with no root.
-pub(crate) fn root<'a>(row: &'a Value, rests_on: &'a Value) -> Option<&'a Value> {
+pub fn root<'a>(row: &'a Value, rests_on: &'a Value) -> Option<&'a Value> {
     let how = row.get("how").and_then(Value::as_str);
     let derived = matches!(how, Some("millwright" | "refresh" | "outage-retry"));
     let root = if derived { rests_on } else { row };

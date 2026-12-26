@@ -720,6 +720,8 @@ fn while_a_later_turn_runs_the_record_names_no_question() {
     let _ = w.poll();
     drop(served);
     let t = seen(&w, "record.at-turn")["planning"].clone();
+    let answer = &t["answers"][0];
+    assert!(answer["at"].is_i64(), "{t}");
     assert_eq!(
         json!([
             t["session"],
@@ -729,10 +731,20 @@ fn while_a_later_turn_runs_the_record_names_no_question() {
             t["failed"],
             t["running"],
             t["comment_id"],
-            t["answers"]
+            t["answers"].as_array().map(Vec::len),
+            [answer["turn"], answer["by"], answer["millwright"]]
         ]),
-        json!(["abc-123", 1, ["Adopt all", "Change some"], false, false, true, null,
-            [{"turn": 2, "by": "alice", "millwright": false}]])
+        json!([
+            "abc-123",
+            1,
+            ["Adopt all", "Change some"],
+            false,
+            false,
+            true,
+            null,
+            1,
+            [2, "alice", false]
+        ])
     );
     assert!(t["started_at"].is_number(), "{t}");
     // The question answered is answered on record by whoever answered it.
@@ -1130,6 +1142,7 @@ fn waiting_site(road: Road) -> tehas_ports::fake::World {
             t.title("Faster search")
                 .text(PARKED_TEXT)
                 .seeded(common::approved_event())
+                .seeded(common::taken_event())
                 .mark(Mark::State(State::NeedsPerson))
                 .mark(Mark::State(State::Question))
                 .note(
@@ -1292,13 +1305,40 @@ fn a_waiting_turn_does_not_start_under_an_expired_limit() {
     w.limit(3, true, "2020-01-01T00:00:00Z", "");
     let r = w.poll();
     assert_eq!(w.plan_calls(), "", "{}", r.out);
-    has(&r.out, "planning #7 waits: its own turn was refused beside another one, and now the limit holds every start");
+    has(
+        &r.out,
+        "planning #7 waits: its own turn has not run yet, and now the limit holds every start",
+    );
     assert!(beside(&w, ".refused").exists());
     w.limit(3, true, "", "");
     let r = w.poll();
     drop(served);
     has(&w.plan_calls(), "7 --out ");
     assert!(!beside(&w, ".refused").exists(), "{}", r.out);
+}
+
+/// The limit's word on new planning turns holds a session's first turn that
+/// waited, and no later one.
+#[test]
+fn a_waiting_first_turn_does_not_start_while_the_limit_holds_new_ones() {
+    for first in [true, false] {
+        let site = waiting_site(Road::Behind);
+        common::ready_known(&site);
+        let (w, served) = served_turns(&site, "plan-turns", None);
+        pins_saved(&w, &[(common::READY_MARK, common::READY_PIN)]);
+        w.t_plan(7, json!({"turns": i32::from(!first), "running": true}));
+        fs::write(beside(&w, ".refused"), LEFT).unwrap();
+        w.limit(3, false, "", "");
+        let r = w.poll();
+        assert_eq!(w.plan_calls().is_empty(), first, "{}", r.out);
+        if first {
+            has(&r.out, "planning #7 waits: its own turn has not run yet, and now the limit holds new planning turns");
+            w.limit(3, true, "", "");
+            w.poll();
+            has(&w.plan_calls(), "7 --out ");
+        }
+        drop(served);
+    }
 }
 
 /// A turn that waited behind another one runs with no act of a person. Once

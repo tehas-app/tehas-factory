@@ -171,16 +171,24 @@ fn open_door_at(
     group_text: String,
     component_max: usize,
 ) -> (Arc<Service>, PathBuf, door_keeper::Keeper) {
+    open_door_that_looks(operator, peer, group_text, component_max, Box::new(|| {}))
+}
+
+/// The same door with its look before each run.
+fn open_door_that_looks(
+    operator: Operator,
+    peer: Peer,
+    group_text: String,
+    component_max: usize,
+    look: Box<dyn Fn() + Send + Sync>,
+) -> (Arc<Service>, PathBuf, door_keeper::Keeper) {
     let keep = tempfile::tempdir().expect("the instance's place");
     let path = keep.path().join("op.sock");
     let listener = UnixListener::bind(&path).expect("the door's socket");
-    let service = Arc::new(Service::new_at(
-        operator,
-        peer,
-        group_text,
-        op_dir(keep.path()),
-        component_max,
-    ));
+    let op = op_dir(keep.path());
+    let mut service = Service::new_at(operator, peer, group_text, op, component_max);
+    service.set_before_run(look);
+    let service = Arc::new(service);
     let door = service.clone();
     thread::spawn(move || {
         let _ = door.serve(&listener);
@@ -567,16 +575,147 @@ fn the_group_file_admits_only_the_login_user_of_the_one_right_row() {
 
 /// The door's own program, started the way its command is started: on
 /// the given standard input, with the login user named to it, its
-/// answer going to a pipe the law reads.
-fn door_on_stdin(stdin: Stdio) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_tehas-operator"))
-        .arg("service")
+/// answer going to a pipe the law reads. The folder it reads of itself is
+/// the caller's to hold while the door runs.
+fn door_on_stdin(stdin: Stdio) -> (Child, tempfile::TempDir) {
+    let held = tempfile::tempdir().expect("the process's folder");
+    tehas_core::testing::held_process(held.path());
+    (door_as(stdin, Some(held.path())), held)
+}
+
+/// The same with the folder the door reads of itself, or None for the
+/// kernel's own.
+fn door_as(stdin: Stdio, process: Option<&Path>) -> Child {
+    let mut door = Command::new(env!("CARGO_BIN_EXE_tehas-operator"));
+    match process {
+        Some(at) => door.env("TEHAS_TEST_OPERATOR_PROCESS", at),
+        None => door.env_remove("TEHAS_TEST_OPERATOR_PROCESS"),
+    };
+    door.arg("service")
         .stdin(stdin)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .env("TEHAS_OPERATOR_LOGIN_UID", me().0.to_string())
         .spawn()
         .expect("the door's program starts")
+}
+
+/// The door's program takes no job where its own protections are not in
+/// force, or cannot be read: it ends with 77 before it looks at its socket,
+/// and says why and the ways out. With the kernel's own folder too, as the
+/// tests run in the host's network.
+#[test]
+fn a_door_without_its_protections_takes_no_job() {
+    let keep = tempfile::tempdir().expect("the process's folder");
+    let of = |file: &str, text: &str| {
+        let at = keep.path().join(file.replace('/', "-"));
+        tehas_core::testing::held_process(&at);
+        fs::write(at.join(file), text).expect("the file is written");
+        at
+    };
+    let shared = of(
+        "net/fib_trie",
+        "Main:\n  |-- 192.0.2.7\n     /32 host LOCAL\n",
+    );
+    let open = of("status", "Name:\ttehas-operator\nNoNewPrivs:\t0\n");
+    for (process, said) in [
+        (Some(shared.as_path()), "PrivateNetwork is not in force"),
+        (Some(&open), "NoNewPrivileges is not in force"),
+        (Some(&keep.path().join("none")), "cannot be seen"),
+        (None, "in force on this process"),
+    ] {
+        let out = door_as(Stdio::null(), process)
+            .wait_with_output()
+            .expect("the door ended");
+        assert_eq!(out.status.code(), Some(77), "{said}");
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(why.contains(said) && why.contains("takes no job"), "{why}");
+    }
+}
+
+/// The door's program looks at itself before each job, not at its start
+/// alone. A container's network comes up beside it: the door that ran one
+/// job runs no other once an interface is there, with no address yet, and
+/// ends with 77.
+#[test]
+fn a_door_whose_network_changes_takes_no_further_job() {
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let path = keep.path().join("var/sock/op.sock");
+    fs::create_dir_all(path.parent().expect("a sock directory")).expect("the sock directory");
+    op_dir(keep.path());
+    let listener = UnixListener::bind(&path).expect("the door's socket");
+    let process = keep.path().join("process");
+    tehas_core::testing::held_process(&process);
+    let mut door = door_as(Stdio::from(OwnedFd::from(listener)), Some(&process));
+    let job = |key| {
+        let bound = Duration::from_secs(120);
+        ask_the_door(
+            &path,
+            &law_ask("law", key),
+            vec![Script::Say],
+            &Release::new(),
+            bound,
+        )
+        .0
+    };
+    let first = job(1);
+    let dev = process.join("net/dev");
+    let before = fs::read_to_string(&dev).expect("the interfaces");
+    fs::write(&dev, format!("{before}  eth0: 0\n")).expect("the network comes up");
+    let second = job(2);
+    // A door that took the job stands on, and would never end by itself.
+    let ended = door.try_wait().expect("the door is asked").is_some() || second.is_err();
+    if !ended {
+        let _ = door.kill();
+    }
+    let out = door.wait_with_output().expect("the door ended");
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        first.expect("the first job runs"),
+        ALLOW,
+        "the first job: {why}"
+    );
+    assert!(
+        second.is_err(),
+        "a job ran in a network that is not its own"
+    );
+    assert_eq!(out.status.code(), Some(77), "{why}");
+    assert!(why.contains("PrivateNetwork is not in force"), "{why}");
+}
+
+/// The look is taken once the compile is over, which may take minutes, and
+/// not when the ask came: the network of that moment says nothing of the
+/// run's.
+#[test]
+fn the_look_before_a_job_is_taken_after_its_compile() {
+    let looks = Arc::new(AtomicUsize::new(0));
+    let looked = looks.clone();
+    let (service, path, _keep) = open_door_that_looks(
+        Operator::new(1).expect("an operator"),
+        my_peer(),
+        String::new(),
+        door::COMPONENT_MAX,
+        Box::new(move || {
+            looked.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+    let hold = service.hold_compiles();
+    let job = thread::spawn(move || {
+        ask_the_door(
+            &path,
+            &law_ask("law", 1),
+            vec![Script::Say],
+            &Release::new(),
+            Duration::from_secs(120),
+        )
+        .0
+    });
+    wait_until("the compile stands", || service.compiling() == 1);
+    assert_eq!(looks.load(Ordering::SeqCst), 0, "it looked at the ask");
+    drop(hold);
+    let answer = job.join().expect("the job ends").expect("the job runs");
+    assert_eq!(answer, ALLOW);
+    assert_eq!(looks.load(Ordering::SeqCst), 1, "one look for one run");
 }
 
 /// The door's program on a regular file as its standard input: no
@@ -586,9 +725,8 @@ fn a_regular_file_on_standard_input_stops_the_door() {
     let keep = tempfile::tempdir().expect("the instance's place");
     let file = keep.path().join("not-a-socket");
     fs::write(&file, b"no socket here").expect("the file is there");
-    let out = door_on_stdin(Stdio::from(fs::File::open(&file).expect("the file opens")))
-        .wait_with_output()
-        .expect("the door ended");
+    let (door, _held) = door_on_stdin(Stdio::from(fs::File::open(&file).expect("the file opens")));
+    let out = door.wait_with_output().expect("the door ended");
     assert_eq!(out.status.code(), Some(78), "the door started anyway");
     let why = String::from_utf8_lossy(&out.stderr);
     assert!(why.contains("standard input"), "{why}");
@@ -600,9 +738,8 @@ fn a_regular_file_on_standard_input_stops_the_door() {
 #[test]
 fn a_connected_stream_on_standard_input_stops_the_door() {
     let (ours, _theirs) = UnixStream::pair().expect("a connection");
-    let out = door_on_stdin(Stdio::from(OwnedFd::from(ours)))
-        .wait_with_output()
-        .expect("the door ended");
+    let (door, _held) = door_on_stdin(Stdio::from(OwnedFd::from(ours)));
+    let out = door.wait_with_output().expect("the door ended");
     assert_eq!(out.status.code(), Some(78), "the door started anyway");
     let why = String::from_utf8_lossy(&out.stderr);
     assert!(why.contains("standard input"), "{why}");
@@ -627,7 +764,7 @@ fn a_listening_socket_on_standard_input_serves() {
     )
     .expect("the door's own 0700");
     let listener = UnixListener::bind(&path).expect("the door's socket");
-    let mut door = door_on_stdin(Stdio::from(OwnedFd::from(
+    let (mut door, _held) = door_on_stdin(Stdio::from(OwnedFd::from(
         listener.try_clone().expect("the door keeps its own end"),
     )));
     let asked = (|| -> Option<(u64, u32, DoorAnswer)> {

@@ -68,9 +68,14 @@ struct Fake {
     /// The markers beside each text said, in the same order.
     markers: Vec<Vec<Marker>>,
     lines: Vec<String>,
+    /// Why the approval does not let the millwright's finish begin.
+    over: Option<Halt>,
 }
 
 impl Hands for Fake {
+    fn stands(&mut self, _: u64, _: &Base) -> Result<(), Halt> {
+        self.over.clone().map_or(Ok(()), Err)
+    }
     fn unlabel(&mut self, n: u64) -> bool {
         self.unlabelled.push(n);
         !self.unlabel_fails
@@ -861,4 +866,58 @@ fn a_finish_reply_carries_its_marker_beside_a_text_that_holds_none() {
     assert!(!said.text.contains("did not pass"), "{said:?}");
     assert_eq!(said.markers, [finish(5, FinishResult::Opened)]);
     assert!(!tehas_core::text::has_marker(&said.text), "{said:?}");
+}
+
+/// The millwright's finish asks last whether the approval still stands: an end
+/// refuses it, an unread one leaves the label on. A person's asks nothing.
+#[test]
+fn only_the_millwright_s_finish_asks_whether_the_approval_still_stands() {
+    let over = |by, halt| {
+        let mut f = Fake {
+            over: Some(halt),
+            ..Fake::default()
+        };
+        run(ask(by), &mut f);
+        f
+    };
+    let f = over("acme-millwright", Halt::Ended("it ended".into()));
+    assert!(f.finished.is_empty());
+    assert_eq!((f.unlabelled.len(), f.said.len()), (1, 1));
+    assert!(f.said[0]
+        .1
+        .contains("the millwright may not ask it: it ended"));
+    let f = over("acme-millwright", Halt::Unread("nobody knows".into()));
+    assert!(f.finished.is_empty() && f.unlabelled.is_empty() && f.said.is_empty());
+    // The line says what goes past the question.
+    let past = format!("an allowed account's own {LABEL} runs it without that");
+    let line = format!("wait #7: {LABEL} waits: nobody knows; {past}");
+    assert_eq!(f.lines, [line]);
+    let f = over("bob", Halt::Ended("it ended".into()));
+    assert_eq!(f.finished.len(), 1);
+}
+
+/// A person's asks come first, at most three are taken, and none is kept out
+/// for good, whoever's asks wait.
+#[test]
+fn the_asks_of_persons_come_first_and_every_ask_gets_its_turn() {
+    for (persons, others) in [
+        (vec![], vec![1, 2, 3, 4, 5]),
+        (vec![7, 8], vec![1, 2, 3, 4]),
+        (vec![7, 8, 9], vec![1]),
+        (vec![6, 7, 8, 9], vec![]),
+        (vec![6, 7, 8, 9], vec![1, 2]),
+    ] {
+        let mut seen = std::collections::BTreeSet::new();
+        for now in 0..200 {
+            let got = turns(persons.clone(), others.clone(), now);
+            assert_eq!(got.len(), PER_POLL);
+            let first = got.iter().take_while(|n| persons.contains(n)).count();
+            assert!(first >= persons.len().min(PER_POLL - 1), "{got:?}");
+            seen.extend(got);
+        }
+        let all = persons.iter().chain(&others).copied().collect();
+        assert_eq!(seen, all);
+    }
+    // With room for all, nothing moves.
+    assert_eq!(turns(vec![7], vec![1, 2], 5), [7, 1, 2]);
 }

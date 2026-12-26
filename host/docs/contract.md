@@ -64,12 +64,21 @@ read-only. The folder holds one socket, `forge.sock`, bound by `tehas work`
 on the host with mode 0600 in a folder of mode 0700, and no token: on the
 direct path the supervisor keeps its tokens in its own memory and lends each
 call its own.
-No variable is added, and no other mount changes. The relay's mount stays
+No other mount changes. The relay's mount stays
 until the relay goes; its removal joins this entry then.
 
-The sandbox image carries [tehas-forge](/tools-adapter#tehas-forge), and every
-container's `gh` is still the one of the provider's plugin. A dev session keeps
-the plugin's `gh` through 2.3; that changes in 2.4.
+One variable is added, `TEHAS_GH=forge`, for a cycle and a planning turn: with
+it `gh` in the container is [tehas-forge](/tools-adapter#tehas-forge). The start
+leaves it out, and `gh` is the provider's plugin's as before, where tehas-forge
+would serve the container less: the socket is not served, the image has no
+switch for it or a `gh` of its own before it, the upstream does not know the
+scope words below, or the App lacks a permission the calls are lent. The start's
+log and `tehas status` say which. The variable chooses a program and takes no
+right away: the container still holds its token, for git and for `gh pr ready`,
+which tehas-forge does not serve and the plugin's `gh` sends for a cycle. That
+line is not in the journal and is none of the cycle's 50 writes. tehas-forge
+itself holds no token. A dev session keeps the plugin's `gh` through 2.3; that
+changes in 2.4.
 
 A planning turn's and a dev session's containers, which are given what a
 cycle's is given, are given the same folder of their own state, read-only
@@ -85,15 +94,28 @@ console's.
 Where the host names an upstream (`TEHAS_ADAPTER_UPSTREAM`) the socket is
 served the same way, and for these containers no token is made, held or lent.
 Each call carries a scope word, and the adapter host itself writes what the
-upstream may lend that one call, by the word and the port, as one of three
+upstream may lend that one call, by the word and the port, as one of four
 words: a cycle's calls on the ports `blueprint-writes` and `ticket-writes` go
 as `cycle-issues` (Issues write, Metadata read), a read on such a port, as the
 one inside an edit, among them; every other call of a cycle, a turn or a
 session on the App's token goes as `cycle-lend` (the permissions of `tehasbot
 adapter-token --lend`), or as `session` where the upstream refuses that word
-(see the known limits below), and every call of theirs on a read-only instance
-as `read`. A container's frame that names a scope is refused. A merge that one of
-them asks is refused before anything is sent, as on the direct path.
+(see the known limits below), which a cycle's `merge-as` never does; and every
+call of theirs on a read-only instance goes as `read`.
+A container's frame that names a scope is refused.
+
+A cycle may ask one merge, `merge-as`, on the direct path and behind an
+upstream alike: of a change of the instance's own project that the factory's
+own account opened, at the exact commit it names and into the base it names.
+That is any such pull request, another cycle's too, not only the one this cycle
+made. The host looks at no checks, no reviews and not at which branch the base
+is: only the protection of that branch at the code host holds a merge back.
+The host asks that one call under the merge grant and no other call of the
+cycle. It reads no merge setting of the repository and decides nothing by one:
+a cycle that was told to merge could do so with its own token before too. The
+method `merge`, which names no base, is refused to a cycle, and both are refused
+to a planning turn and to a session on the App's token, and on a read-only
+instance, before anything is sent.
 
 A dev session on a person's token (`--login`) has it too, served as that
 person. Each call but the two addresses below is asked with the person's own
@@ -141,8 +163,9 @@ first write on each of its connections to the adapter host asks the
 project's id there, and a project deleted and made again under its name, or
 a record that cannot be read, is written on through neither road.
 
-A merge, `merge` or `merge-as`, of any session goes through the factory's
-journal: its row is on record before the code host is asked. Two ends of a
+A merge that is not refused before, a cycle's or that of a session on a
+person's token, goes through the factory's journal: its row is on record before
+the code host is asked. Two ends of a
 merge are the supervisor's own, with nothing sent, each `unavailable` of
 `timeout` with a `rule` of one word:
 
@@ -184,9 +207,11 @@ Known limits of forge.sock in 2.3:
   missing, and one when `cycle-lend` is taken again. To end it, grant the App
   read on Actions, Checks and Commit statuses and accept the new permissions on
   its installation, or upgrade the industry that does not know the word.
-- The calls of a session with the grant `cycle-merge` never go as `session`,
-  its reads included: there the App needs read on Actions, Checks and Commit
-  statuses, and the upstream has to know `cycle-lend`.
+- A cycle's merge never goes as `session`: there the App needs read on
+  Actions, Checks and Commit statuses, and the upstream has to know
+  `cycle-lend`. Else the merge is answered `forbidden`, with `not-served`
+  where the word is not known. A start that finds either leaves the
+  container the plugin's `gh`, as above.
 - An upstream that does not know the word `cycle-issues` refuses a cycle's
   issue writes. The container is answered `forbidden` with the word
   `not-served`: the upstream does not serve this call yet. The call is not
@@ -411,22 +436,23 @@ the poll takes it off, as it does an outsider's.
 
 A person's approval of an epic covers the sub-issues that were open at that
 moment, with the titles and texts they had. One written, changed or opened
-again after it does not get its first start from it. An epic that is closed
-and opened again after the approval, by anyone, has lost it: no sub-issue gets
-its first start or a planning session from it until a person applies
-`tehas:ready` to the epic again. `tehas:ready` taken off the epic, by any
-account but the factory's own, ends that approval for the sub-issues that ran
-already too: [no retry, refine or refresh begins on them](/operating#the-millwright),
-and no planning turn that waited or answer of the millwright goes on, until a
-person applies the label again, to the epic, as they stand then, or to the
-sub-issue. A finish does not ask for it, nor does a planning session that a
-person's own label on the sub-issue opened. One that the millwright's label
-opened asks the epic its issue is under now, and one the factory opened for a
-park asks what the approval of the parked cycle came from. A known limit in 2.3:
-tehas does not see when an issue was linked to an epic. An issue written
-before the approval, and open and unchanged since, that is linked to the epic
-after it starts once the millwright sets `tehas:ready` on it. Such an issue
-may be one an agent filed as tehas and no person has read.
+again after it does not get its first start from it. An epic that is closed and
+opened again after the approval, by anyone, has lost it: no sub-issue gets its
+first start or a planning session from it until a person applies `tehas:ready`
+to the epic again. `tehas:ready` taken off the epic, by any account but the
+factory's own, ends that approval for the sub-issues that ran already too: [no
+retry, refine or refresh begins on them](/operating#the-millwright), nor a
+finish that no person asked for, and no planning turn that waited or answer of
+the millwright goes on, until a person applies the label again, to the epic, as
+they stand then, or to the sub-issue. A planning session that a person's own
+label on the sub-issue opened does not ask for it. One that the millwright's
+label opened asks the epic its issue was under when it opened; one opened by a
+release that kept no record of that asks the epic its issue is under now. One
+the factory opened for a park asks what the approval of the parked cycle came
+from. A known limit in 2.3: tehas does not see when an issue was linked to an
+epic. An issue written before the approval, and open and unchanged since, that
+is linked to the epic after it starts once the millwright sets `tehas:ready` on
+it. Such an issue may be one an agent filed as tehas and no person has read.
 
 A comment holds an issue when its first line that is not blank, past any `>`,
 begins `<!-- industry:hold` and the name ends there, whatever comes after it;
@@ -2159,12 +2185,10 @@ building, and a shipped feature's word in `features`.
 `"building": true`. `api/commands.txt` marks a command of a building feature
 `building=<feature>` at the end of its row, and a flag of one that a public
 command gains `--flag:building=<feature>`: neither is on the surface until
-the feature ships. The rows marked `building=tehas-forge` are no commands of
-tehas and no feature with a switch: they are `TEHAS_GH`, the variable that says
-which program `gh` is in a container, and the `gh` commands that `tehas-forge`
-is to answer under that name; one that is not built yet is refused. No container
-is given the variable yet. Until one is, none of these names is public, and
-`tehas api --json` does not list them.
+the feature ships. Its last rows are no commands of tehas: they are `TEHAS_GH`,
+the variable that says which program `gh` is in the container of a cycle or a
+planning turn, and the `gh` commands that `tehas-forge` answers under that name.
+They are public from 2.3, and `tehas api --json` does not list them.
 Promoting a feature to shipped only adds. A lab host
 proves a building feature on a build that reads `TEHAS_TEST_FEATURES`, which
 no release does: see [proving a building feature on a lab
@@ -2528,8 +2552,10 @@ and no `building` mark.
   serves the code host's four to a component of 3.1.0, on every socket
   that serves their port: `diff` streams as `download` does, and
   `merge-ways` is a read. `set-draft` is a write of a cycle, a session and
-  an agent. `merge-as` needs the merge grant, as `merge` does, and merges
-  the cycle's own change alone; it names the base branch the caller
+  an agent. `merge-as` needs the merge grant, as `merge` does, which the
+  supervisor names for a cycle's `merge-as` and nothing else, and merges
+  only a change that the factory's own account opened, another cycle's
+  too; it names the base branch the caller
   checked, and a change that merges into another one is a `conflict` with
   nothing merged; asked to drop the head, the host reads the change first
   and deletes only its own branch, never a branch of another project or
@@ -2556,6 +2582,14 @@ and no `building` mark.
   MCP server's and the agent's sockets serve them; the plugin gate's does
   not. Every scope that reads opens them, and so does a person's lent token;
   `files` does not.
+- The GitHub adapter of 2.3 reads the open pull requests that would close an
+  issue past GitHub's first page of them. A
+  read where that page is whole costs no call more. Any other costs up to ten
+  calls for the open pull requests of the repository, and up to ten more for
+  single pull requests, their links and the pages of single issues. A host that
+  shares its GitHub rate limit with other tools plans for those calls. The
+  adapter gives ten open pull requests of an issue at most, those whose branch
+  is in the repository first.
 - `adapter.settle_seconds` in an adapter's manifest says how long, from the
   end of a call whose answer was lost, a write of its site may still land or
   stay out of its reads: 1 to 600, and 600 where it is absent. The factory
@@ -2932,7 +2966,7 @@ off, so that the unit that runs it stays stopped rather than failed. Each comman
 which of these it uses and when. The constants are in
 `console/core/src/exit.rs`. Every command exits 141, with nothing on standard
 error, when its reader goes away, as in `tehas status | head -1`.
-tehas-forge, a container's program that is not public yet, has [statuses of
+tehas-forge, a container's program, has [statuses of
 its own](/tools-adapter#tehas-forge).
 
 ### tehas status
@@ -3241,10 +3275,12 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | Status | When |
 | --- | --- |
 | 0 | The turn ended with something to say or ask, or it filed |
+| 1 | No token came for the turn; nothing ran |
 | 2 | The runner failed, ran out of time, refused the turn, said and asked nothing, or its outcome could not be written down |
 | 4 | An image or file the issue links could not be fetched; nothing ran |
+| 6 | The turn waited for its token, and meanwhile the issue was closed, held or taken back, or the epic its approval came from was; nothing ran, and the dispatcher ends the session with no label for a person and no comment |
 | 64 | A bad argument, no bot token or no git identity; nothing ran |
-| 75 | Another planning turn of the issue is running; nothing ran, and the same command may pass later |
+| 75 | Another planning turn of the issue is running, or the turn waited for its token, and meanwhile the factory was paused or limited, or the issue, its epic or the session's record could not be read; nothing ran, and the same command may pass later. The dispatcher runs its own turn again at a later poll |
 | 78 | The settings are invalid, or the host or the image cannot run a planning turn; nothing ran |
 
 ### tehas dev
@@ -3364,7 +3400,35 @@ The update's plugins step asks each signing repository the release names for the
 | 0 | The check passed |
 | 1 | No token could be had, the app is not installed here on `TEHAS_REPO`, the installation lacks a permission the cycle needs, the store is under the site limit lock, or the adapter cannot run now; and `tehas github writes` and `tehasbot github-writes`, whose command left with the built in GitHub code: they answer exit 1 with the plain reason that the operator adapter makes the writes |
 | 64 | An argument it does not know |
-| 78 | Settings that are missing, malformed or name no app; or the answers all passed while the instance owed the adapter host's unit, which the check named beside them (tehas-app/tehas-factory#5605) |
+| 78 | Settings that are missing, malformed or name no app; or the answers all passed while the instance owed the adapter host's unit, which the check named beside them (tehas-app/tehas-factory#5605). The check also reads the running processes of the adapter host and of the plugin operator, and ends 78 when one is without `NoNewPrivileges`, or the operator without `PrivateNetwork`, which its unit names, or when the operator ended at its start for that while plugins are on, or when the adapter host is down as the host refused the mounts its unit names (status 226); it says root's step where that mends it, and otherwise what the host has to allow. Any other unit with no process is said and changes no status, and so is what a process's mounts do not show of `ProtectProc`, `ProtectKernelTunables` and `ProtectControlGroups`. `tehas setup` goes on past this 78 |
+
+### gh in the container of a cycle or a planning turn
+
+With `TEHAS_GH=forge`, where `gh` is tehas-forge. A cycle's `gh pr ready N` has
+the statuses of the plugin's `gh`, and 1 where nothing was sent.
+
+| Status | When |
+| --- | --- |
+| 0 | Done; also a write that a read-only host did not make |
+| 1 | Every other failure |
+| 4 | The credential is no longer good |
+| 5 | A list that is printed and lacks rows; the line on standard error counts them |
+| 8 | Checks that have not ended |
+| 10 | A line that is not served here: nothing was changed, and asking again does not help |
+| 64 | A line outside the subset |
+| 141 | Standard output closed before all was printed |
+
+### tehasbot adapter-token
+
+| Status | When |
+| --- | --- |
+| 0 | The token is printed, or the check passed |
+| 1 | No token could be had, or the check found the app not installed or short of a permission |
+| 3 | With `--release` alone: the app is not installed on `TEHAS_RELEASE_REPO` |
+| 4 | With `--lend` alone: the code host refused the token, and the app's installation lacks one of its permissions |
+| 5 | With `--session` alone: the upstream is busy, by its answer to this ask or to one less than a minute ago. The same ask may pass a minute later; every other ask ends 1 for it |
+| 64 | An argument it does not know |
+| 78 | The settings are missing or malformed, or name no app |
 
 ### tehas help
 

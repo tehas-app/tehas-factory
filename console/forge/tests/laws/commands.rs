@@ -1,10 +1,10 @@
 //! api/forge/commands.txt is the program's own verb table, and the rows of
 //! api/commands.txt that are a container's are the lines of
-//! api/forge/subset.toml, marked as building until a container is given them.
+//! api/forge/subset.toml, public as a container is given them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use tehas_core::sandbox::{env_options, Identity, Kind};
+use tehas_core::sandbox::{gh_options, Gh, Kind};
 use tehas_forge::native::{help, verbs};
 
 use crate::common::read;
@@ -40,14 +40,10 @@ fn the_list_of_commands_is_the_verb_table() {
 /// The variable that chooses a container's `gh`, host/sandbox/forge-switch.
 const SWITCH: &str = "TEHAS_GH";
 
-/// The mark of a row that is not public yet.
-const MARK: &str = " building=tehas-forge";
-
 /// The two names of the flag that says the project.
 const REPO: [&str; 2] = ["-R", "--repo"];
 
-/// The rows api/commands.txt is to have of api/forge/subset.toml, without
-/// their mark: the switch, then each command with the flags of its lines of
+/// The rows api/commands.txt is to have of api/forge/subset.toml: the switch, then each command with the flags of its lines of
 /// phase 1. A line refused until phase 4 names its command and no flag.
 fn rows(subset: &str) -> Vec<String> {
     let mut commands: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
@@ -88,22 +84,17 @@ fn rows(subset: &str) -> Vec<String> {
 }
 
 /// What is wrong with the container's rows of `commands`, one line each.
-/// `given` is whether a container is given the switch.
-fn wrong(commands: &str, subset: &str, given: bool) -> Vec<String> {
+fn wrong(commands: &str, subset: &str) -> Vec<String> {
     let mut wrong = Vec::new();
     let mut listed = Vec::new();
     for line in commands.lines() {
-        let ours = matches!(line.split(' ').next(), Some("gh" | SWITCH));
-        if line.starts_with('#') || !(ours || line.contains(MARK)) {
+        if !matches!(line.split(' ').next(), Some("gh" | SWITCH)) {
             continue;
         }
-        let row = line.strip_suffix(MARK);
-        match (row, given) {
-            (None, false) => wrong.push(format!("{line}: not marked, and no container has it")),
-            (Some(_), true) => wrong.push(format!("{line}: marked, and a container has it")),
-            _ => {}
+        if line.contains(" building=") {
+            wrong.push(format!("{line}: marked, and a container has it"));
         }
-        listed.push(row.unwrap_or(line).to_string());
+        listed.push(line.split(" building=").next().unwrap().to_string());
     }
     let rows = rows(subset);
     let differ = |a: &[String], b: &[String], why: &str| -> Vec<String> {
@@ -118,31 +109,20 @@ fn wrong(commands: &str, subset: &str, given: bool) -> Vec<String> {
     wrong
 }
 
-/// Whether a container of any kind is given the switch.
-fn a_container_has_the_switch() -> bool {
-    let who = Identity {
-        tree: "/w/widget",
-        name: "tehas",
-        email: "tehas@example.com",
-    };
-    [Kind::Cycle, Kind::Turn, Kind::Session]
-        .iter()
-        .flat_map(|kind| env_options(*kind, &who, &[], &[]).unwrap())
-        .any(|word| word.split('=').next() == Some(SWITCH))
-}
-
 #[test]
-fn the_rows_of_a_container_are_the_subsets_and_marked_until_one_has_them() {
-    let wrong = wrong(
-        &read("api/commands.txt"),
-        &read("api/forge/subset.toml"),
-        a_container_has_the_switch(),
-    );
+fn the_rows_of_a_container_are_the_subsets_and_a_cycle_and_a_turn_have_them() {
+    let wrong = wrong(&read("api/commands.txt"), &read("api/forge/subset.toml"));
     assert!(
         wrong.is_empty(),
         "api/commands.txt, the rows of a container:\n{}",
         wrong.join("\n")
     );
+    for kind in [Kind::Cycle, Kind::Turn] {
+        assert_eq!(
+            gh_options(kind, Gh::Forge),
+            ["-e", &format!("{SWITCH}=forge")]
+        );
+    }
 }
 
 #[test]
@@ -160,38 +140,29 @@ phase = 1
 line = "run view N --log-failed"
 phase = 4
 "#;
-    let good = "TEHAS_GH building=tehas-forge\n\
-                gh pr view --jq --json --repo -R building=tehas-forge\n\
-                gh run view building=tehas-forge\n";
-    let shipped = good.replace(MARK, "");
+    let good = "TEHAS_GH\n\
+                gh pr view --jq --json --repo -R\n\
+                gh run view\n";
     let none: [&str; 0] = [];
-    assert_eq!(wrong(good, subset, false), none);
-    assert_eq!(wrong(&shipped, subset, true), none);
-    assert_eq!(wrong(good, subset, true).len(), 3);
-    assert_eq!(wrong(&shipped, subset, false).len(), 3);
-    let bare = good.replacen(MARK, "", 1);
+    assert_eq!(wrong(good, subset), none);
+    let marked = good.replace("gh run view", "gh run view building=tehas-forge");
     assert_eq!(
-        wrong(&bare, subset, false),
-        ["TEHAS_GH: not marked, and no container has it"]
+        wrong(&marked, subset),
+        ["gh run view building=tehas-forge: marked, and a container has it"]
     );
-    let gone = good.replace("gh run view building=tehas-forge\n", "");
+    let gone = good.replace("gh run view\n", "");
     assert_eq!(
-        wrong(&gone, subset, false),
+        wrong(&gone, subset),
         ["gh run view: not in api/commands.txt"]
     );
-    let more = format!("{good}gh run watch{MARK}\n");
+    let more = format!("{good}gh run watch\n");
     assert_eq!(
-        wrong(&more, subset, false),
+        wrong(&more, subset),
         ["gh run watch: no line of the subset"]
     );
-    let other = format!("{good}status --json{MARK}\n");
+    let twice = format!("{good}gh run view\n");
     assert_eq!(
-        wrong(&other, subset, false),
-        ["status --json: no line of the subset"]
-    );
-    let twice = format!("{good}gh run view{MARK}\n");
-    assert_eq!(
-        wrong(&twice, subset, false),
+        wrong(&twice, subset),
         ["the rows are out of order, or one is there twice"]
     );
 }

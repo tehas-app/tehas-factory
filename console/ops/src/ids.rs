@@ -616,55 +616,71 @@ fn write(
     fs::rename(&tmp, &file)
 }
 
-/// Records the user id of `old` under `new` in `home` when the app's slug
-/// changed (`accounts::carried`), and says so on standard error. Ok(true)
-/// when the file was written, Ok(false) when there was nothing to add; a
-/// file that cannot be read, or a write that failed, is said and is the
-/// error.
-pub fn carry(home: &Path, old: &str, new: &str) -> std::io::Result<bool> {
+/// The home whose state/github `dir` is.
+fn home_of(dir: &Path) -> Option<&Path> {
+    dir.parent()
+        .filter(|s| s.ends_with("state"))
+        .and_then(Path::parent)
+}
+
+/// How the pair of a bot stands beside the id the code host gives it.
+pub enum Beside {
+    /// The id is on record.
+    Stands,
+    /// The bot is recorded with this other id.
+    Differs(u64),
+    /// The bot has no pair, and its bare name, which may be the bot's of
+    /// before, holds this other id.
+    Bare(u64),
+}
+
+/// Records `id`, as the code host gives it, for the bot `login` in the home of
+/// `dir`, the state/github that keeps the app's login, and says so on standard
+/// error. Another id on record stays, under the bot's login or, as [`record`]
+/// has it, under its bare name: that one is another account's only where the
+/// settings list the name and `ask` gives that id for it. A file that cannot
+/// be read, or a write that failed, is said and is the error. A `dir` outside
+/// a home's state is said and records nothing.
+pub fn record_beside(
+    dir: &Path,
+    login: &str,
+    id: u64,
+    ask: &dyn Fn(&str) -> Option<u64>,
+) -> std::io::Result<Beside> {
+    let Some(home) = home_of(dir) else {
+        eprintln!(
+            "tehas: {} is not in a home's state; the user id of {login} is not recorded",
+            dir.display()
+        );
+        return Ok(Beside::Stands);
+    };
+    let file = home.join(accounts::FILE);
     let had = accounts::load(home).map_err(|u| {
-        let line = u.says(&home.join(accounts::FILE).display().to_string());
+        let line = u.says(&file.display().to_string());
         eprintln!("{line}");
         std::io::Error::other(line)
     })?;
-    let Some(ids) = accounts::carried(&had.ids, old, new) else {
-        return Ok(false);
-    };
+    let whole = accounts::bot_key(login);
+    match accounts::id_of(&had.ids, &whole) {
+        Some(was) if was != id => return Ok(Beside::Differs(was)),
+        Some(_) => return Ok(Beside::Stands),
+        None => {}
+    }
+    let bare = account(&whole);
+    if let Some(was) = accounts::id_of(&had.ids, bare).filter(|was| *was != id) {
+        let listed = logins().iter().any(|l| folded(&key(l)) == folded(bare));
+        if !listed || ask(bare) != Some(was) {
+            return Ok(Beside::Bare(was));
+        }
+    }
+    let mut ids = had.ids;
+    ids.insert(whole, id);
     if let Err(e) = write(home, &ids, &had.tickets) {
-        eprintln!(
-            "tehas: could not write {}: {e}",
-            home.join(accounts::FILE).display()
-        );
+        eprintln!("tehas: could not write {}: {e}", file.display());
         return Err(e);
     }
-    eprintln!(
-        "tehas: {} is recorded with the user id of {}",
-        accounts::bot_key(new),
-        accounts::bot_key(old)
-    );
-    Ok(true)
-}
-
-/// `carry` in the home of `dir`, the state/github that keeps the app's
-/// login, before that login is rewritten from `old` to `new`. False only
-/// when the pair could not be written: the old login is then kept, so the
-/// next token sees the rename and tries again. A `dir` outside a home's
-/// state is said and records nothing.
-pub fn carry_beside(dir: &Path, old: &str, new: &str) -> bool {
-    let Some(home) = dir
-        .parent()
-        .filter(|s| s.ends_with("state"))
-        .and_then(Path::parent)
-    else {
-        eprintln!(
-            "tehas: {} is not in a home's state; the user id of {} is not recorded under {}",
-            dir.display(),
-            account(old),
-            account(new)
-        );
-        return true;
-    };
-    carry(home, old, new).is_ok()
+    eprintln!("tehas: {login} is recorded with the user id {id}, as the code host gives it");
+    Ok(Beside::Stands)
 }
 
 /// `console ids record`, for `tehas update`'s gate.
@@ -887,7 +903,6 @@ pub fn main(given: &[String]) -> u8 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use tehas_core::home::{Home, TokenDir};
 
     fn logins(l: &[&str]) -> Vec<String> {
         l.iter().map(|s| s.to_string()).collect()
@@ -1110,66 +1125,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn a_renamed_bot_is_recorded_with_its_old_id_and_the_old_pair_stays() {
-        let home = std::env::temp_dir().join(format!("tehas-ids-carry-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&home);
-        assert!(!carry(&home, "acme-old[bot]", "acme-new[bot]").unwrap());
-        assert!(!home.join(accounts::FILE).exists());
-        let none = BTreeMap::new();
-        write(&home, &accounts::parse("acme-old 4242\n").unwrap(), &none).unwrap();
-        // A bare key is not known to be the bot's.
-        assert!(!carry(&home, "acme-old[bot]", "acme-new[bot]").unwrap());
-        write(
-            &home,
-            &accounts::parse("acme-old[bot] 4242\n").unwrap(),
-            &none,
-        )
-        .unwrap();
-        assert!(carry(&home, "acme-old[bot]", "acme-new[bot]").unwrap());
-        assert_eq!(
-            fs::read_to_string(home.join(accounts::FILE)).unwrap(),
-            "code-host acme-new[bot] 4242\ncode-host acme-old[bot] 4242\n"
-        );
-        assert!(!carry(&home, "acme-old[bot]", "acme-new[bot]").unwrap());
-        fs::remove_dir_all(&home).unwrap();
-    }
-
-    #[test]
-    fn a_carry_beside_the_login_is_false_only_when_it_could_not_be_written() {
-        let home = std::env::temp_dir().join(format!("tehas-ids-beside-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&home);
-        let dir = Home::new(&home).token_dir(TokenDir::App);
-        fs::create_dir_all(&dir).unwrap();
-        write(
-            &home,
-            &accounts::parse("code-host acme-old[bot] 4242\n").unwrap(),
-            &BTreeMap::new(),
-        )
-        .unwrap();
-        assert!(carry_beside(&dir, "acme-old[bot]", "acme-new[bot]"));
-        assert_eq!(
-            fs::read_to_string(home.join(accounts::FILE)).unwrap(),
-            "code-host acme-new[bot] 4242\ncode-host acme-old[bot] 4242\n"
-        );
-        // Nothing to add is no failure.
-        assert!(carry_beside(&dir, "acme-old[bot]", "acme-new[bot]"));
-        // A file that cannot be written is: here a directory stands in the
-        // way of the temporary file's rename.
-        let tmp = home
-            .join(accounts::FILE)
-            .with_extension(format!("tmp{}", std::process::id()));
-        fs::create_dir_all(&tmp).unwrap();
-        assert!(!carry_beside(&dir, "acme-old[bot]", "acme-other[bot]"));
-        fs::remove_dir_all(&tmp).unwrap();
-        // A login kept outside a home's state records nothing and stops nothing.
-        assert!(carry_beside(&home, "acme-old[bot]", "acme-other[bot]"));
-        assert!(!fs::read_to_string(home.join(accounts::FILE))
-            .unwrap()
-            .contains("acme-other"));
-        fs::remove_dir_all(&home).unwrap();
-    }
-
     fn home(name: &str) -> std::path::PathBuf {
         let h = std::env::temp_dir().join(format!("tehas-ids-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&h);
@@ -1324,11 +1279,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_carry_into_a_file_that_cannot_be_read_writes_nothing() {
-        let h = home("carry-unreadable");
+    fn a_token_records_nothing_into_a_file_that_cannot_be_read() {
+        let h = home("beside-unreadable");
         let text = "acme-old 4242\nbob  1\n";
         fs::write(h.join(accounts::FILE), text).unwrap();
-        assert!(carry(&h, "acme-old[bot]", "acme-new[bot]").is_err());
+        let dir = tehas_core::home::Home::new(&h).token_dir(tehas_core::home::TokenDir::App);
+        assert!(record_beside(&dir, "acme-new[bot]", 4242, &|_| None).is_err());
         assert_eq!(fs::read_to_string(h.join(accounts::FILE)).unwrap(), text);
         fs::remove_dir_all(&h).unwrap();
     }

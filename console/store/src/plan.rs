@@ -10,14 +10,24 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
+/// What a session is opened on.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Opening {
+    pub by: String,
+    pub label: &'static str,
+    pub auto: bool,
+    /// The label event, and the epic that one is on where it is not on the
+    /// issue itself.
+    pub event: Option<String>,
+    pub epic: Option<i64>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Call {
     Begin {
         issue: i64,
-        by: String,
-        label: &'static str,
         brief: PathBuf,
-        auto: bool,
+        on: Opening,
     },
     BeginUndo {
         issue: i64,
@@ -28,6 +38,7 @@ pub enum Call {
         by: String,
         millwright: bool,
         text: Option<PathBuf>,
+        at: Option<i64>,
     },
     AnswerUndo {
         issue: i64,
@@ -190,6 +201,8 @@ fn begin_args(rest: &[String]) -> Result<Call, String> {
             ("--label", Kind::Value),
             ("--brief-file", Kind::Value),
             ("--auto", Kind::Switch),
+            ("--event-id", Kind::Value),
+            ("--epic", Kind::Value),
             ("--undo", Kind::Switch),
         ],
         true,
@@ -217,12 +230,21 @@ fn begin_args(rest: &[String]) -> Result<Call, String> {
     if auto && label != "tehas:refine" {
         return Err(a.usage("--auto", "is taken with --label tehas:refine only"));
     }
+    let event = a.strict("--event-id", "a label event's id", crate::approval::node_id)?;
+    let epic = a.strict("--epic", "an issue number", verbs::number)?;
+    if epic.is_some() && event.is_none() {
+        return Err(a.usage("--event-id", "is required with --epic"));
+    }
     Ok(Call::Begin {
         issue,
-        by,
-        label,
         brief,
-        auto,
+        on: Opening {
+            by,
+            label,
+            auto,
+            event,
+            epic,
+        },
     })
 }
 
@@ -235,6 +257,7 @@ fn answer_args(rest: &[String]) -> Result<Call, String> {
             ("--by", Kind::Value),
             ("--millwright", Kind::Switch),
             ("--text-file", Kind::Value),
+            ("--at", Kind::Value),
             ("--undo", Kind::Switch),
         ],
         true,
@@ -251,6 +274,7 @@ fn answer_args(rest: &[String]) -> Result<Call, String> {
         by: a.strict_need("--by", "an account", verbs::account)?,
         millwright: a.has("--millwright"),
         text: a.path("--text-file")?,
+        at: a.strict("--at", "a time in seconds", verbs::number)?,
     })
 }
 
@@ -373,13 +397,7 @@ fn end_args(rest: &[String]) -> Result<Call, String> {
 
 pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
     match call {
-        Call::Begin {
-            issue,
-            by,
-            label,
-            brief,
-            auto,
-        } => begin(home, *issue, by, label, brief, *auto, now),
+        Call::Begin { issue, brief, on } => begin(home, *issue, brief, on, now),
         Call::BeginUndo { issue } => begin_undo(home, *issue),
         Call::Answer {
             issue,
@@ -387,7 +405,11 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
             by,
             millwright,
             text,
-        } => answer(home, *issue, *turn, by, *millwright, text.as_deref(), now),
+            at,
+        } => {
+            let said = (text.as_deref(), *at);
+            answer(home, *issue, *turn, by, *millwright, said, now)
+        }
         Call::AnswerUndo { issue, turn } => answer_undo(home, *issue, *turn),
         Call::End(e) => end(home, e, now),
         Call::Posted { issue } => posted(home, *issue),
@@ -423,13 +445,15 @@ pub fn planning_json(c: &Connection, issue: i64) -> Result<String, Fail> {
         .query_row(
             "SELECT issue, session, turns, pending, pending_outcome, failed, running, started_at,
                comment_id, lost, by_account, label, brief, turn_rc, opened_at, ended_at,
-               options_json, auto
+               options_json, auto, event_id, epic_issue
              FROM planning WHERE issue = ?1",
             [issue],
             |r| {
                 let mut p = row_json(r, &PLAN_NAMES)?;
                 p.push(("ended_at", j(r.get::<_, Option<i64>>(15)?)));
                 p.push(("auto", j(r.get::<_, bool>(17)?)));
+                p.push(("event_id", j(r.get::<_, Option<String>>(18)?)));
+                p.push(("epic_issue", j(r.get::<_, Option<i64>>(19)?)));
                 Ok((p, r.get::<_, Option<String>>(16)?))
             },
         )
@@ -459,11 +483,17 @@ pub fn planning_json(c: &Connection, issue: i64) -> Result<String, Fail> {
     p.insert(3, ("options", options.to_string()));
     let mut q = c
         .prepare(
-            "SELECT turn, by_account, millwright FROM planning_answers WHERE issue = ?1 ORDER BY turn",
+            "SELECT turn, by_account, millwright, at FROM planning_answers WHERE issue = ?1 ORDER BY turn",
         )
         .q()?;
     let answers: Vec<String> = q
-        .query_map([issue], |r| row_json(r, &["turn", "by", "millwright?"]))
+        .query_map([issue], |r| {
+            let mut a = row_json(r, &["turn", "by", "millwright?"])?;
+            if let Some(at) = r.get::<_, Option<i64>>(3)? {
+                a.push(("at", j(at)));
+            }
+            Ok(a)
+        })
         .q()?
         .map(|r| r.map(|p| obj(&p)))
         .collect::<Result<_, _>>()
@@ -585,15 +615,7 @@ fn note(home: &Path, issue: i64, kind: &str, id: i64, now: i64) -> Result<String
     })
 }
 
-fn begin(
-    home: &Path,
-    issue: i64,
-    by: &str,
-    label: &str,
-    brief: &Path,
-    auto: bool,
-    now: i64,
-) -> Result<String, Fail> {
+fn begin(home: &Path, issue: i64, brief: &Path, on: &Opening, now: i64) -> Result<String, Fail> {
     let text = verbs::read_text(brief, BRIEF_BOUND, "1 MiB", issue, "brief", "the brief")?;
     verbs::write(home, |c| {
         stub(c, issue)?;
@@ -620,9 +642,10 @@ fn begin(
         c.execute(
             "INSERT INTO planning (issue, session, turns, options_json, pending, pending_outcome,
                failed, running, started_at, comment_id, lost, by_account, label, brief, turn_rc,
-               opened_at, ended_at, auto)
-             VALUES (?1, NULL, 0, '[]', 0, NULL, 0, 1, ?2, NULL, 0, ?3, ?4, ?5, NULL, ?2, NULL, ?6)",
-            params![issue, now, by, label, text, auto],
+               opened_at, ended_at, auto, event_id, epic_issue)
+             VALUES (?1, NULL, 0, '[]', 0, NULL, 0, 1, ?2, NULL, 0, ?3, ?4, ?5, NULL, ?2, NULL, ?6,
+               ?7, ?8)",
+            params![issue, now, on.by, on.label, text, on.auto, on.event, on.epic],
         )
         .q()?;
         Ok(line(
@@ -653,7 +676,7 @@ fn answer(
     turn: i64,
     by: &str,
     millwright: bool,
-    text: Option<&Path>,
+    (text, at): (Option<&Path>, Option<i64>),
     now: i64,
 ) -> Result<String, Fail> {
     let text = match text {
@@ -680,9 +703,9 @@ fn answer(
             ));
         }
         c.execute(
-            "INSERT INTO planning_answers (issue, turn, by_account, millwright, text)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![issue, turn, by, millwright, text],
+            "INSERT INTO planning_answers (issue, turn, by_account, millwright, text, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![issue, turn, by, millwright, text, at],
         )
         .q()?;
         // The polls the last turn waited on a reading are no debt of the

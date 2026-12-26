@@ -42,6 +42,7 @@ pub fn base() -> Site {
         t.title("Count")
             .text(crate::common::WORDS)
             .seeded(approved_event())
+            .seeded(taken_event())
             .marked(Mark::State(State::AwaitingMerge), "alice")
     })
 }

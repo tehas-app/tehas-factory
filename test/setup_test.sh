@@ -27,11 +27,10 @@ printf '#!/usr/bin/env bash\necho $* >>"$T/calls/steps"\n' >"$T/home/tehas/bin/t
 # The token command of the rig: the asker runs it with a cleared
 # environment, so the record's path is baked in at write time. It answers
 # every row ask with one line of a token; the check says nothing. It looks
-# for itself, as the law of the fresh setup asks: the settings and the key
-# stand on the disk before the labels ask the token, so it answers only
-# where instance.env names the app and the key file stands, and ends 78
-# else (tehas-app/tehas-factory#5240).
-printf '#!/usr/bin/env bash\necho "$*" >>"%s/calls/tehasbot"\ncase "$*" in *--check) exit 0 ;; esac\ngrep -q "^TEHAS_ADAPTER_APP_ID=" "%s/instance.env" 2>/dev/null && [ -e "%s/adapter-app.pem" ] || exit 78\necho ghs_rig_token\n' "$T" "$cfg" "$cfg" >"$T/home/tehas/bin/tehasbot"
+# for itself (tehas-app/tehas-factory#5240): it answers only where
+# instance.env names the app, under its name of 2.1 too, and a key file
+# stands before the labels ask for the token, and ends 78 else.
+printf '#!/usr/bin/env bash\necho "$*" >>"%s/calls/tehasbot"\ncase "$*" in *--check) exit 0 ;; esac\ngrep -q "^TEHAS_[A-Z]*_APP_ID=" "%s/instance.env" 2>/dev/null && ls "%s"/*-app.pem >/dev/null 2>&1 || exit 78\necho ghs_rig_token\n' "$T" "$cfg" "$cfg" >"$T/home/tehas/bin/tehasbot"
 mkdir -p "$(dirname "$build")"
 printf '#!/usr/bin/env bash\necho build $* >>"$T/calls/steps"\n' >"$build"
 # The credential helper install.sh carries: the road asks for it first.
@@ -240,8 +239,7 @@ PI_ENSEMBLE_SUBAGENT_PROVIDER=main
 PI_ENSEMBLE_SUBAGENT_MODEL=m1
 TEHAS_ADAPTER_APP_ID=77'
 t_eq "$(jq -cS . "$cfg/models.json")" '{"providers":{"main":{"api":"openai-completions","apiKey":"unused","baseUrl":"http://gb1:8086/v1","models":[{"id":"m1"}]}}}'
-t_eq "$(cat "$cfg/adapter-app.pem")" "an app key"
-t_eq "$(stat -c %a "$cfg/adapter-app.pem")" 600
+t_eq "$(cat "$cfg/adapter-app.pem") $(stat -c %a "$cfg/adapter-app.pem")" "an app key 600"
 t_eq "$(stat -c %a "$cfg/instance.env")" 600
 t_eq "$([ -e "$cfg/env" ] && echo written)" ""
 t_eq "$(stat -c %a "$cfg")" 700
@@ -275,16 +273,14 @@ t_case "a second run changes nothing and makes no issue"
 before=$(cd "$cfg" && sha256sum instance.env models.json adapter-app.pem; git config -f "$T/home/.gitconfig" -l)
 stub_all
 run_setup "${args[@]}"
-t_eq "$t_rc" 0
-t_eq "$(cd "$cfg" && sha256sum instance.env models.json adapter-app.pem; git config -f "$T/home/.gitconfig" -l)" "$before"
+t_eq "$t_rc $(cd "$cfg" && sha256sum instance.env models.json adapter-app.pem; git config -f "$T/home/.gitconfig" -l)" "0 $before"
 t_lacks "$(t_calls gh)" "issue create"
 t_contains "$(t_calls steps)" "build --if-moved"
 
 t_case "the settings and the app already there fill what the command line leaves out"
 stub_all
 run_setup --endpoint http://gb1:8086/v1
-t_eq "$t_rc" 0
-t_eq "$(cd "$cfg" && sha256sum instance.env models.json adapter-app.pem; git config -f "$T/home/.gitconfig" -l)" "$before"
+t_eq "$t_rc $(cd "$cfg" && sha256sum instance.env models.json adapter-app.pem; git config -f "$T/home/.gitconfig" -l)" "0 $before"
 
 t_case "an assignee with no adapter program standing is 78 before the clone, with no gh of the person's asked"
 stub_all
@@ -315,8 +311,7 @@ t_contains "$t_out" "--force"
 t_eq "$(cd "$cfg" && sha256sum instance.env models.json adapter-app.pem; git config -f "$T/home/.gitconfig" -l)" "$before"
 t_eq "$(t_calls gh)$(t_calls curl)" ""
 run_setup --repo acme/widget --labelers "carol" --endpoint http://gb1:8086/v1 --force --no-build
-t_eq "$t_rc" 0
-t_eq "$(grep '^TEHAS_ALLOWED_LABELERS=' "$cfg/instance.env")" 'TEHAS_ALLOWED_LABELERS="carol"'
+t_eq "$t_rc $(grep '^TEHAS_ALLOWED_LABELERS=' "$cfg/instance.env")" '0 TEHAS_ALLOWED_LABELERS="carol"'
 t_eq "$(grep -c '^TEHAS_ALLOWED_LABELERS=' "$cfg/instance.env")" 1
 
 t_case "options setup no longer takes are unknown, 64, named, before any call"
@@ -368,8 +363,7 @@ t_eq "$t_rc" 78
 t_contains "$t_out" "m1 m2"
 t_eq "$([ -e "$cfg/instance.env" ] && echo written)" ""
 run_setup "${args[@]}" --model m2 --no-build
-t_eq "$t_rc" 0
-t_eq "$(grep '^PI_ENSEMBLE_SUBAGENT_MODEL=' "$cfg/instance.env")" "PI_ENSEMBLE_SUBAGENT_MODEL=m2"
+t_eq "$t_rc $(grep '^PI_ENSEMBLE_SUBAGENT_MODEL=' "$cfg/instance.env")" "0 PI_ENSEMBLE_SUBAGENT_MODEL=m2"
 fresh
 run_setup "${args[@]}" --model m3
 t_eq "$t_rc" 1
@@ -379,8 +373,7 @@ T_ENV=()
 t_case "a model key goes in env, models.json names it, and curl gets it on stdin"
 fresh
 run_setup "${args[@]}" --model-key-file "$T/model-key" --no-build
-t_eq "$t_rc" 0
-t_eq "$(grep '^TEHAS_MODEL_KEY_MAIN=' "$cfg/env")" "TEHAS_MODEL_KEY_MAIN=sk_model_key"
+t_eq "$t_rc $(grep '^TEHAS_MODEL_KEY_MAIN=' "$cfg/env")" "0 TEHAS_MODEL_KEY_MAIN=sk_model_key"
 t_eq "$(jq -r .providers.main.apiKey "$cfg/models.json")" '$TEHAS_MODEL_KEY_MAIN'
 t_contains "$(cat "$T/curl-stdin")" "Authorization: Bearer sk_model_key"
 t_lacks "$(cat "$T"/calls/*)" "sk_model_key"
@@ -412,8 +405,7 @@ fresh
 git config -f "$T/home/.gitconfig" user.name "Someone"
 git config -f "$T/home/.gitconfig" user.email "someone@example.org"
 run_setup "${args[@]}" --no-build
-t_eq "$t_rc" 0
-t_eq "$(git config -f "$T/home/.gitconfig" user.name)" "Someone"
+t_eq "$t_rc $(git config -f "$T/home/.gitconfig" user.name)" "0 Someone"
 t_contains "$t_out" "kept"
 
 # The factory's git carries its helper on the line of the call it starts
@@ -449,8 +441,7 @@ fresh
 printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\nmkdir -p "$T/home/tehas/state"\nprintf "units tehas-dispatch.timer\\nsandbox\\nlabels\\n" >"$T/home/tehas/state/update-pending"\n' >"$plat/install.sh"
 t_stub systemctl '[ "$2" != is-active ] || echo active'
 run_setup "${args[@]}"
-t_eq "$t_rc" 0
-t_eq "$(t_calls steps | tail -n 1)" "build"
+t_eq "$t_rc $(t_calls steps | tail -n 1)" "0 build"
 t_lacks "$(t_calls steps)" "build --if-moved"
 t_contains "$(t_calls systemctl)" "--user restart tehas-dispatch.timer"
 t_eq "$([ -e "$T/home/tehas/state/update-pending" ] && echo there)" ""
@@ -498,8 +489,7 @@ behind_origin
 from=$(git -C "$work" rev-parse HEAD)
 to=$(git -C "$T/src" rev-parse HEAD)
 run_setup "${args[@]}"
-t_eq "$t_rc" 0
-t_eq "$(git -C "$work" rev-parse HEAD)" "$to"
+t_eq "$t_rc $(git -C "$work" rev-parse HEAD)" "0 $to"
 t_contains "$t_out" "tehas setup: fast-forwarded the product checkout $work ${from:0:12} -> ${to:0:12}"
 t_eq "$(grep check-product "$T/calls/steps")" "check-product --sandbox $to $to"
 t_lacks "$(t_calls git)" "clone -q"
@@ -523,8 +513,7 @@ g -C "$work" commit -q --allow-empty -m local
 to=$(git -C "$T/src" rev-parse HEAD)
 mine=$(git -C "$work" rev-parse HEAD)
 run_setup "${args[@]}"
-t_eq "$t_rc" 0
-t_eq "$(git -C "$work" rev-parse HEAD)" "$mine"
+t_eq "$t_rc $(git -C "$work" rev-parse HEAD)" "0 $mine"
 t_contains "$t_out" "tehas setup: no fast-forward of the product checkout $work (it cannot fast-forward to origin/main at ${to:0:12}"
 t_contains "$t_out" "the checkout was left as it is"
 t_contains "$(t_calls steps)" "check-product --sandbox"
@@ -534,8 +523,7 @@ fresh
 behind_origin
 to=$(git -C "$T/src" rev-parse HEAD)
 run_setup "${args[@]}" --no-build
-t_eq "$t_rc" 0
-t_eq "$(git -C "$work" rev-parse HEAD)" "$to"
+t_eq "$t_rc $(git -C "$work" rev-parse HEAD)" "0 $to"
 t_lacks "$(t_calls steps)" "check-product"
 rm -rf "$T/src" "$T/origin"
 rm -f "$plat/bin/tehas"
@@ -565,8 +553,7 @@ fresh
 rm "$T/home/tehas/env.sh"
 printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\n: >"$T/home/tehas/env.sh"\n' >"$plat/install.sh"
 run_setup "${app_args[@]}" --no-build
-t_eq "$t_rc" 0
-t_eq "$(grep -c '^install.sh' "$T/calls/steps")" 2
+t_eq "$t_rc $(grep -c '^install.sh' "$T/calls/steps")" "0 2"
 t_contains "$(t_calls git)" "clone -q https://github.com/acme/widget.git"
 printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\n' >"$plat/install.sh"
 chmod +x "$plat/install.sh"
@@ -574,8 +561,7 @@ chmod +x "$plat/install.sh"
 t_case "a run past the first install runs install.sh once, after the clone, and asks for no shim"
 fresh
 run_setup "${app_args[@]}" --no-build
-t_eq "$t_rc" 0
-t_eq "$(grep -c '^install.sh' "$T/calls/steps")" 1
+t_eq "$t_rc $(grep -c '^install.sh' "$T/calls/steps")" "0 1"
 t_eq "$([ -e "$T/home/tehas/shim" ] && echo shim)" ""
 
 t_case "another app key is refused with 78 until --force, which replaces the key and drops the old token"
@@ -589,9 +575,7 @@ t_contains "$t_out" "adapter-app.pem"
 t_eq "$(cat "$cfg/adapter-app.pem")" "an app key"
 t_eq "$(t_calls gh)$(t_calls curl)" ""
 run_setup "${app_args[@]}" --app-key-file "$T/app2.pem" --no-build --force
-t_eq "$t_rc" 0
-t_eq "$(cat "$cfg/adapter-app.pem")" "another key"
-t_eq "$(stat -c %a "$cfg/adapter-app.pem")" 600
+t_eq "$t_rc $(cat "$cfg/adapter-app.pem") $(stat -c %a "$cfg/adapter-app.pem")" "0 another key 600"
 t_eq "$(ls "$T"/home/tehas/state/github/token "$T"/home/tehas/state/adapter-lend/token "$T"/home/tehas/state/adapter-read/token "$T"/home/tehas/state/adapter-release/token 2>/dev/null)" ""
 
 t_case "another app ID is refused with 78 until --force, which forgets what was kept for the old app"
@@ -602,10 +586,21 @@ run_setup "${app_args[@]}" --app-id 78 --app-key-file "$T/app2.pem" --no-build
 t_eq "$t_rc" 78
 t_contains "$t_out" "TEHAS_ADAPTER_APP_ID"
 run_setup "${app_args[@]}" --app-id 78 --app-key-file "$T/app2.pem" --no-build --force
-t_eq "$t_rc" 0
-t_eq "$(grep '^TEHAS_ADAPTER_APP_ID=' "$cfg/instance.env")" "TEHAS_ADAPTER_APP_ID=78"
+t_eq "$t_rc $(grep '^TEHAS_ADAPTER_APP_ID=' "$cfg/instance.env")" "0 TEHAS_ADAPTER_APP_ID=78"
 t_eq "$(cat "$T/home/tehas/state/github/login")" "tehas-app[bot]"
 t_eq "$(ls "$T"/home/tehas/state/github{,-release}/installation 2>/dev/null)" ""
+
+t_case "a run on a home as 2.1 left it finds the app and its key, and renames nothing"
+sed -i 's/^TEHAS_ADAPTER_APP_ID/TEHAS_GITHUB_APP_ID/' "$cfg/instance.env" && mv "$cfg/adapter-app.pem" "$cfg/github-app.pem" && before=$(sha256sum "$cfg"/*) && run_setup --no-build
+t_eq "$t_rc $(sha256sum "$cfg"/*)" "0 $before"
+
+t_case "a key path with a ~ and a comment is the file the load reads: the advice works as typed, and a key there keeps its mode"
+echo 'TEHAS_GITHUB_APP_KEY=~/named.pem # ours' >>"$cfg/instance.env" && run_setup --no-build
+t_contains "$t_rc $t_out" "its key is not at $T/home/named.pem: give --app-id 78 --app-key-file <key>"
+run_setup --no-build --app-id 78 --app-key-file "$T/app2.pem"
+t_eq "$t_rc $(cat "$T/home/named.pem") $(stat -c %a "$T/home/named.pem")" "0 another key 600"
+chmod 640 "$T/home/named.pem" && before=$(sha256sum "$cfg"/*) && run_setup --no-build
+t_eq "$t_rc $(stat -c %a "$T/home/named.pem") $(grep -c 'TEHAS_GITHUB_APP_KEY' <<<"$t_out") $(sha256sum "$cfg"/*)" "0 640 1 $before"
 
 t_case "an app not installed on the repository stops with 1, names it and the link, and writes nothing"
 fresh
@@ -660,8 +655,7 @@ fresh
 T_ENV=("APP_ANSWER=$manifest_app")
 run_setup_given abc123 "${new_args[@]}"
 T_ENV=()
-t_eq "$t_rc" 0
-t_eq "$(head -n 1 "$cfg/adapter-app.pem")" "-----BEGIN RSA PRIVATE KEY-----"
+t_eq "$t_rc $(head -n 1 "$cfg/adapter-app.pem")" "0 -----BEGIN RSA PRIVATE KEY-----"
 t_eq "$(stat -c %a "$cfg/adapter-app.pem")" 600
 t_eq "$(grep '^TEHAS_ADAPTER_APP_ID=' "$cfg/instance.env")" "TEHAS_ADAPTER_APP_ID=9"
 t_eq "$(grep -c '^TEHAS_ADAPTER_APP_ID=' "$cfg/instance.env")" 1
@@ -713,13 +707,24 @@ t_contains "$t_out" "give --app-id <id> --app-key-file $cfg/adapter-app.pem; --n
 t_eq "$(t_calls curl)" ""
 
 t_case "an app ID whose key is gone refuses --new-app"
-fresh
-mkdir -p "$cfg"
+fresh && mkdir -p "$cfg"
 printf 'TEHAS_ADAPTER_APP_ID=9\n' >"$cfg/instance.env"
 run_setup "${new_args[@]}"
 t_eq "$t_rc" 78
 t_contains "$t_out" "instance.env names the app 9, and its key is not at $cfg/adapter-app.pem"
 t_eq "$(t_calls curl)" ""
+
+t_case "whatever line gives the key's path, a given key lies where the load reads it, and no app is made whose key would lie elsewhere"
+echo "TEHAS_ADAPTER_APP_KEY=$T/home/far.pem" >"$T/home/other.env"
+for line in "export\tTEHAS_ADAPTER_APP_KEY=$T/home/far.pem" "export X=1 TEHAS_ADAPTER_APP_KEY=$T/home/far.pem" "X=1; TEHAS_ADAPTER_APP_KEY=$T/home/far.pem" ". $T/home/other.env"; do
+  fresh && mkdir -p "$cfg" && rm -f "$T/home/far.pem" && echo rig >"$cfg/rig-app.pem"  # the rig's token command wants a key there
+  printf '%b\n' "$line" >"$cfg/instance.env" && run_setup_given abc123 "${new_args[@]}"
+  t_eq "$t_rc $(t_calls cred) $(grep -c "at $T/home/far.pem, and no file is there.*no app was made" <<<"$t_out")" "78  1"
+  run_setup "${args[@]}" --no-build
+  t_eq "$t_rc $(grep -c "the app's key installed at $T/home/far.pem" <<<"$t_out")" "0 1"
+  t_run "eval \"\$('$plat/libexec/console' settings load 1000)\" && cat \"\$TEHAS_ADAPTER_APP_KEY\""
+  t_eq "$t_out" "an app key"
+done
 
 t_case "an address with another state, or none, is refused and no app is made"
 for pasted in "https://github.com/acme?code=abc123&state=0123456789abcdef0123456789abcdef" "https://github.com/acme?code=abc123" "abc 123"; do
@@ -761,8 +766,7 @@ ln -s "$T/elsewhere" "$cfg/new-app.html"
 T_ENV=("APP_ANSWER=$manifest_app")
 run_setup_given abc123 "${new_args[@]}"
 T_ENV=()
-t_eq "$t_rc" 0
-t_eq "$(cat "$T/elsewhere")" kept
+t_eq "$t_rc $(cat "$T/elsewhere")" "0 kept"
 t_contains "$t_out" "could not write $cfg/new-app.html"
 t_lacks "$t_out" "on this host is the same page"
 
@@ -867,8 +871,7 @@ t_stub docker
 t_stub systemctl '[ "$2" != is-active ] || echo inactive'
 T_ENV=(BOOTSTRAP_ETC="$T/etc" BOOTSTRAP_BIN="$T/usr-local-bin" T_IN_TEST=1 CONSOLE_BIN="$T_CONSOLE")
 t_run "$real/libexec/setup $(printf '%q ' "${args[@]}") </dev/null"
-t_eq "$t_rc" 0
-t_eq "$([ -e "$T/home/tehas/state/update-pending" ] && echo there)" ""
+t_eq "$t_rc $([ -e "$T/home/tehas/state/update-pending" ] && echo there)" "0 "
 t_run "$real/install.sh --check"
 t_eq "$t_rc" 0
 t_lacks "$t_out" "Follow-ups"

@@ -17,10 +17,9 @@ use std::fs;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
+use tehas_core::kept;
 use tehas_core::plugin::vetted::Blessing;
 
-/// The file's name in the instance folder.
-const FILE: &str = "vouched.json";
 /// The most bytes read; the blessing source refuses a set over its own
 /// bound, so one byte past it is enough to be refused.
 const READ_MAX: u64 = (1 << 20) + 1;
@@ -29,7 +28,7 @@ const READ_MAX: u64 = (1 << 20) + 1;
 /// the file is refused. `uid` is this account's; with no uid known no
 /// file is ours.
 fn read(instance: &Path, uid: Option<u32>) -> Result<Option<Vec<u8>>, String> {
-    let path = instance.join(FILE);
+    let path = kept::VOUCHED.within(instance);
     let shown = path.display();
     // No link is followed, and a pipe in the file's place does not hold
     // the read open: what is judged is what is read.

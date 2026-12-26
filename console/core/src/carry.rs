@@ -1,14 +1,26 @@
-//! The public names of tehas 2.1 that 2.2 renamed, kept so the old words are
-//! still read for one release: one row per row of the public rename map,
-//! thirteen carried names and four carried texts. A loader that answers an
-//! old word shows [`Row::notice`], and the name goes in 2.3. The rows are
-//! generated with the codemod that renamed the tree; do not edit the table by
-//! hand, change the map and run it again.
+//! The public names of tehas 2.1 that 2.2 renamed: one row per row of the
+//! public rename map, thirteen carried names and four carried texts. A loader
+//! that answers an old word shows [`Row::notice`]. A later release ends the
+//! old words and says so one release ahead. The rows are generated with
+//! the codemod that renamed the tree; do not edit the table by hand, change
+//! the map and run it again.
 
 /// The release that deprecated these names.
 pub const DEPRECATED_IN: &str = "2.2";
-/// The release that takes them out.
-pub const REMOVED_IN: &str = "2.3";
+
+/// The old words of the table that nothing uses any more: the writes log, its
+/// setting and its verb, which refuses, and the five token folders. The update
+/// removes the folders; the first one from 2.1 reads `github-cycle` once
+/// before that, for its record of the ids (console/ops/src/github.rs).
+const UNUSED: [&str; 7] = [
+    "github-writes",
+    "github-cycle",
+    "github-session",
+    "github-access",
+    "github-release",
+    "github-logins",
+    "TEHAS_GITHUB_WRITES_LOG",
+];
 
 /// One carried name: the old word, the new one, the kind of public thing it
 /// names, and the reason the old word still answers.
@@ -21,12 +33,22 @@ pub struct Row {
 }
 
 impl Row {
-    /// The line a loader shows when it reads the old word: what went, what
-    /// replaces it, and when the old one goes.
+    /// The line a loader shows when it meets the old word: what replaces it,
+    /// or that nothing uses it any more. Its promise is given only for a word
+    /// that is truly read.
     pub fn notice(&self) -> String {
+        let kind = match self.kind {
+            "state" => "file",
+            "verb" => "command",
+            kind => kind,
+        };
+        let old = format!("{kind} `{}` is deprecated since {DEPRECATED_IN}", self.old);
+        if UNUSED.contains(&self.old) {
+            return format!("{old} and nothing uses it any more: take it out");
+        }
         format!(
-            "{} is deprecated in tehas {}: renamed {} ({}); it is read with this notice until tehas {}, so rename the line",
-            self.old, DEPRECATED_IN, self.new, self.note, REMOVED_IN
+            "{old}: use `{}`. The old name is still read; a later release ends that and says so one release ahead.",
+            self.new
         )
     }
 }
@@ -218,17 +240,37 @@ mod tests {
     }
 
     #[test]
-    fn the_notice_names_both_words_and_the_two_releases() {
-        let row = carried("github-failures").unwrap();
-        let line = row.notice();
-        assert!(
-            line.starts_with("github-failures is deprecated in tehas 2.2"),
-            "{line}"
-        );
-        assert!(line.contains("renamed adapter-failures"), "{line}");
-        assert!(
-            line.ends_with("until tehas 2.3, so rename the line"),
-            "{line}"
+    fn the_notice_names_both_words_and_no_release_that_ends_the_old_one() {
+        for (old, begins) in [
+            (
+                "github-app.pem",
+                "file `github-app.pem` is deprecated since 2.2: use `adapter-app.pem`.",
+            ),
+            (
+                "tehas github",
+                "command `tehas github` is deprecated since 2.2: use `tehas adapter`.",
+            ),
+            (
+                "TEHAS_GITHUB_APP_ID",
+                "setting `TEHAS_GITHUB_APP_ID` is deprecated since 2.2: use `TEHAS_ADAPTER_APP_ID`.",
+            ),
+        ] {
+            assert_eq!(
+                carried(old).unwrap().notice(),
+                format!("{begins} The old name is still read; a later release ends that and says so one release ahead.")
+            );
+        }
+    }
+
+    #[test]
+    fn a_word_nothing_uses_is_not_said_to_be_read() {
+        for old in UNUSED {
+            let line = carried(old).unwrap().notice();
+            assert!(!line.contains("still read"), "{line}");
+        }
+        assert_eq!(
+            carried("TEHAS_GITHUB_WRITES_LOG").unwrap().notice(),
+            "setting `TEHAS_GITHUB_WRITES_LOG` is deprecated since 2.2 and nothing uses it any more: take it out"
         );
     }
 

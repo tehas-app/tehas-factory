@@ -79,7 +79,8 @@
 //! files, so a cycle's own directory holds its token, its expiry and the
 //! name git sends with it, and nothing else. A new
 //! token asks for the login again and rewrites the file when the app was
-//! renamed (`App::login_now`).
+//! renamed or is another one (`App::login_now`); state/github/login.app names
+//! the app the login was kept for.
 //!
 //! The token is $TEHAS_HOME/state/github/token (mode 600), its expiry
 //! token.expires (epoch seconds) and the name git sends with it, user,
@@ -100,6 +101,7 @@
 //! permission of --lend and its mint was refused; 64 an argument it does
 //! not know; 78 the settings name no GitHub App, or an App-only ask with an upstream named.
 
+use crate::ids::Beside;
 use serde_json::Value;
 use std::env;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -116,9 +118,13 @@ use tehas_adapter_api::operator;
 use tehas_adapter_api::site::Lender;
 use tehas_adapter_api::sockets::Socket;
 use tehas_adapter_api::stamp::Stamped;
+use tehas_core::features;
 use tehas_core::file::base64url as b64url;
 use tehas_core::home::{Home, TokenDir};
+use tehas_core::kept;
 use tehas_core::lock::Held;
+use tehas_core::plugin::fences::{self, Cure, Look, Seen};
+use tehas_core::plugin::unit;
 use tehas_core::{read_only, settings, time};
 use tehas_cycle::renew;
 use tehas_ports::{Outcome, Passing, Secret, Sent, Unread};
@@ -241,6 +247,19 @@ fn curl(bearer: &str, flags: &[&str], url: &str) -> Option<Vec<u8>> {
     curl_why(bearer, flags, url).ok()
 }
 
+/// The user id GitHub gives `login`, a bot's with its `[bot]`, asked with an
+/// installation token. None when GitHub does not answer, or answers for
+/// another login.
+fn account_id(token: &str, login: &str) -> Option<u64> {
+    let name = login.replace('[', "%5B").replace(']', "%5D");
+    let answer = curl(token, &[], &format!("{}/users/{name}", api()))?;
+    let answer: Value = serde_json::from_slice(&answer).ok()?;
+    answer["login"]
+        .as_str()
+        .filter(|l| l.eq_ignore_ascii_case(login))?;
+    answer["id"].as_u64().filter(|id| *id > 0)
+}
+
 /// The app's slug in GitHub's answer for GET /app.
 fn slug_of(answer: &[u8]) -> Option<String> {
     let answer: Value = serde_json::from_slice(answer).ok()?;
@@ -348,8 +367,8 @@ impl App {
             .filter(|k| !k.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                let fresh = PathBuf::from(lookup("HOME").unwrap_or_default())
-                    .join(".config/tehas/adapter-app.pem");
+                let home = lookup("HOME").unwrap_or_default();
+                let fresh = kept::APP_KEY.of_home(Path::new(&home));
                 tehas_core::carry::readable(&fresh).unwrap_or(fresh)
             });
         App {
@@ -528,8 +547,16 @@ impl App {
     /// is not the kept one. An app can be renamed, and a login kept from
     /// before then names no account: a cycle that lists its pull requests by
     /// it finds none. The kept login when GitHub does not answer. Asked when a
-    /// token is made, so about once an hour.
-    pub fn login_now(&self, dir: &Path) -> Option<String> {
+    /// token is made, so about once an hour; `token` is that token.
+    ///
+    /// While `dir/login.app` names this app for the kept login, and GitHub
+    /// still says that login, nothing more is asked. At a new login, another
+    /// app, or one not known, GitHub is asked for the user id of the login
+    /// ([`App::account_afresh`]): a renamed app's bot keeps its id, and an
+    /// old login's pair may be another account's by now, so none is carried.
+    /// The app is kept there only while the id on record is the one GitHub
+    /// gave, so each new token asks and says so again until a person settles it.
+    pub fn login_now(&self, dir: &Path, token: &str) -> Option<String> {
         let kept = fs::read(dir.join("login"))
             .ok()
             .and_then(|t| settings::login_of(&t));
@@ -537,23 +564,86 @@ impl App {
             return kept;
         };
         let login = format!("{slug}[bot]");
-        if kept.as_deref() == Some(login.as_str()) {
+        let app = kept.as_deref().and_then(|kept| app_of_login(dir, kept));
+        let same_app = app.as_deref() == Some(self.id.as_str());
+        let stands = kept.as_deref() == Some(login.as_str());
+        if same_app && stands {
             return Some(login);
         }
-        if let Some(old) = &kept {
-            eprintln!("tehas: the login of the adapter's app is now {login}, not {old}");
-            renamed(old, &login);
-            if !crate::ids::carry_beside(dir, old, &login) {
-                return Some(login);
+        match (&kept, &app) {
+            (Some(old), _) if !stands => {
+                eprintln!("tehas: the login of the adapter's app is now {login}, not {old}");
+                renamed(old, &login);
             }
+            (_, Some(was)) => eprintln!(
+                "tehas: the adapter's app is now {}, not {was}, under the same login {login}",
+                self.id
+            ),
+            _ => {}
         }
-        if !keep_line(dir, "login", &login) {
+        let pair = self.account_afresh(dir, &login, token);
+        // The old login stays where the new one has no id yet: the next token
+        // then finds the change again.
+        if pair == Pair::Unsettled && kept.is_some() {
+            return Some(login);
+        }
+        let app_kept = match pair {
+            Pair::Stands => keep_line(dir, LOGIN_APP, &app_line(&self.id, &login)),
+            _ => gone(&dir.join(LOGIN_APP)),
+        };
+        if !app_kept {
+            eprintln!(
+                "tehas: the app of the login {login} could not be kept in {}",
+                dir.display()
+            );
+        }
+        if !stands && !keep_line(dir, "login", &login) {
             eprintln!(
                 "tehas: the app's login could not be kept in {}",
                 dir.display()
             );
         }
         Some(login)
+    }
+
+    /// Asks GitHub for the user id of `login`, the app's own, and records it
+    /// where none is on record. A recorded id that differs stays, and the line names
+    /// the command with which a person confirms the new one. `dir` may be the
+    /// release token's folder; the token a person makes again is the factory's
+    /// own, in state/github beside it.
+    fn account_afresh(&self, dir: &Path, login: &str, token: &str) -> Pair {
+        let Some(id) = account_id(token, login) else {
+            eprintln!(
+                "tehas: the user id of {login} could not be read, so nothing is recorded: the next new token asks again. To ask now, run rm -f {} && tehasbot adapter-token >/dev/null",
+                dir.with_file_name("github").join("token").display()
+            );
+            return Pair::Unsettled;
+        };
+        let ask = |name: &str| account_id(token, name);
+        match crate::ids::record_beside(dir, login, id, &ask) {
+            Ok(Beside::Stands) => Pair::Stands,
+            Ok(Beside::Bare(was)) => {
+                eprintln!(
+                    "tehas: the bot {login} has the user id {id}; {} keeps {was} under {}, which may be this bot or another account of that name, so nothing is recorded. Run console ids record (tehas update runs it)",
+                    tehas_core::accounts::FILE,
+                    tehas_core::accounts::account(login)
+                );
+                Pair::Differs
+            }
+            Ok(Beside::Differs(was)) => {
+                // Only the factory's own token has put the login in the
+                // settings, which the accept must find it in.
+                let accept = match dir.ends_with("github") {
+                    true => format!(" --accept-id '{login}'"),
+                    false => String::new(),
+                };
+                eprintln!(
+                    "tehas: the login {login} has the user id {id}, not the recorded {was}, so what the factory does under it counts as another account's. If {login} is the factory's app, run tehas update{accept}"
+                );
+                Pair::Differs
+            }
+            Err(_) => Pair::Unsettled,
+        }
     }
 
     /// How many installations the app has, from GET /app/installations, or
@@ -729,6 +819,10 @@ const WIDE_LINE: &str = "tehas: the kept token was minted by the adapter's app i
 /// says its reason once.
 const FAILED_FILE: &str = "mint.failed";
 
+/// Beside [`FAILED_FILE`], the same time once more where that refusal said
+/// the upstream is busy, so an ask held off by its minute hears busy too.
+const BUSY_FILE: &str = "mint.busy";
+
 /// The exit of `token_env` for a mint the process never reached: no
 /// socket directory is known and nothing listens at the one named. Not
 /// a refusal of a listening port, so no `mint.failed` came of it and no
@@ -744,6 +838,9 @@ enum Miss {
     /// The port was reached and refused, or the ask failed on its way
     /// there, or the refusal minute holds the ask off.
     Reached,
+    /// The upstream answered this ask that it is busy
+    /// ([`AskMiss::Busy`]): as `Reached`, told apart for the session's ask.
+    Busy,
     /// The host was never reached: no socket directory known, or
     /// nothing listening at the one named.
     Unreached,
@@ -962,6 +1059,50 @@ fn failure_time(file: &Path) -> Option<i64> {
         .trim()
         .parse::<i64>()
         .ok()
+}
+
+/// Whether the minute of refusals kept in `dir` came of a busy upstream:
+/// [`BUSY_FILE`] names the time of that very refusal, so one left of an
+/// earlier refusal says nothing of a later one.
+fn failed_busy(dir: &Path) -> bool {
+    let at = failure_time(&dir.join(FAILED_FILE));
+    at.is_some() && failure_time(&dir.join(BUSY_FILE)) == at
+}
+
+/// How the user id on record for the app's login stands.
+#[derive(PartialEq)]
+enum Pair {
+    /// It is the app's.
+    Stands,
+    /// GitHub gives another id.
+    Differs,
+    /// The id could not be read or written.
+    Unsettled,
+}
+
+/// The file beside `login` that names the app the login was kept for, one
+/// line, `<app id> <login> <address of the code host's API>`. It answers for
+/// its own login at its own address alone: a login written without it, by an
+/// older version or by a setup, has no known app.
+const LOGIN_APP: &str = "login.app";
+
+fn app_line(app: &str, login: &str) -> String {
+    format!("{app} {login} {}", api())
+}
+
+/// The id of the app that `login` was kept for in `dir`, where it is known.
+fn app_of_login(dir: &Path, login: &str) -> Option<String> {
+    let line = text(&dir.join(LOGIN_APP))?;
+    let (id, _) = line.split_once(' ')?;
+    (digits(id) && line == app_line(id, login)).then(|| id.to_string())
+}
+
+/// Whether `file` is gone, taken away here or not there.
+fn gone(file: &Path) -> bool {
+    match fs::remove_file(file) {
+        Ok(()) => true,
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    }
 }
 
 /// Keeps `login` as the app's login in `dir`, as a lookup would.
@@ -1457,8 +1598,8 @@ fn may_lack_writes(why: &Outcome) -> bool {
 /// The status of a lend's mint that ended with `why`, its reason said:
 /// [`NOT_GRANTED`] only where the code host refused it and the App's
 /// installation, read with the App's own credential, lacks a permission of
-/// the lend; 1 for all else. The adapter host answers a rate limit as it
-/// answers a refusal, so the refusal alone proves nothing: an installation
+/// the lend; 1 for all else. A site can answer a limit as it answers a
+/// refusal, so the refusal alone proves nothing: an installation
 /// that holds all, or that cannot be read, ends 1, and no narrower token
 /// is lent in its place.
 ///
@@ -1598,7 +1739,7 @@ fn held_mint(
             }
             tell(&format!(
                 "tehas: the adapter host gave no token on {repo}: {}",
-                why.line()
+                crate::setup::told(&why)
             ));
             return PortMinted::Failed(1);
         }
@@ -1960,7 +2101,7 @@ fn token_held(
             }
         }
     }
-    if let Some(login) = app.login_now(lookup) {
+    if let Some(login) = app.login_now(lookup, &token) {
         adopt(&login);
     }
     Ok(token)
@@ -2129,7 +2270,9 @@ pub(crate) fn names_upstream_with(lookup: &dyn Fn(&str) -> Option<String>) -> bo
 /// exports from it, and a command that did not start from a login shell
 /// asks it for the name, so the person's commands find the mint port
 /// where the host put it.
-pub(crate) const ADAPTER_SOCK_FILE: &str = ".config/tehas/adapter-sock.env";
+pub(crate) fn adapter_sock_file(home: &Path) -> PathBuf {
+    kept::ADAPTER_SOCK.of_home(home)
+}
 
 /// The name under which the mint reads the adapter host's socket
 /// directory, the one the file exports and the units carry.
@@ -2150,7 +2293,7 @@ pub(crate) const ADAPTER_SOCK_NAME: &str = operator::SOCK_DIR;
 /// file would.
 pub(crate) fn adapter_sock_from_file() -> Option<String> {
     let home = env::var_os("HOME")?;
-    let path = Path::new(&home).join(ADAPTER_SOCK_FILE);
+    let path = adapter_sock_file(Path::new(&home));
     // Open once: the handle says what the file is, and neither a link
     // nor a pipe swapped in before this open can mislead or delay it.
     let file = match File::options()
@@ -2297,6 +2440,8 @@ enum AskMiss {
     /// The host refused, or its answer was dropped: the refusal minute
     /// holds the next ask off.
     Refused,
+    /// As `Refused`, with the host's cause that the upstream is busy.
+    Busy,
     /// The token came, but the state store could not answer the
     /// project's id on record: it is dropped, and no minute is written,
     /// for the store's trouble is no refusal of the mint.
@@ -2439,7 +2584,11 @@ impl UpstreamMint {
             eprintln!(
                 "tehas: the {what} mint failed just now: none is asked again inside its minute"
             );
-            return Err(Miss::Reached);
+            return Err(if failed_busy(dir) {
+                Miss::Busy
+            } else {
+                Miss::Reached
+            });
         }
         // Only what could be handed out wrongly goes before the ask:
         // a token of the other path (no upstream mark beside it), or
@@ -2483,6 +2632,7 @@ impl UpstreamMint {
                     return Err(Miss::Reached);
                 }
                 let _ = fs::remove_file(dir.join(FAILED_FILE));
+                let _ = fs::remove_file(dir.join(BUSY_FILE));
                 Ok(token)
             }
             Err((missed, why)) => {
@@ -2491,6 +2641,14 @@ impl UpstreamMint {
                     AskMiss::Refused => {
                         self.failed(dir);
                         Err(Miss::Reached)
+                    }
+                    AskMiss::Busy => {
+                        self.failed(dir);
+                        // Its minute is one of a busy upstream.
+                        if let Some(at) = failure_time(&dir.join(FAILED_FILE)) {
+                            let _ = keep_line(dir, BUSY_FILE, &at.to_string());
+                        }
+                        Err(Miss::Busy)
                     }
                     AskMiss::Store => Err(Miss::Reached),
                     AskMiss::Unreached => Err(Miss::Unreached),
@@ -2602,8 +2760,13 @@ impl UpstreamMint {
                 if let Some(down) = port.unconnected() {
                     return Err((AskMiss::Unreached, down.to_string()));
                 }
+                let busy = port.cause() == Some(Cause::Busy.to_string().as_str());
                 return Err((
-                    AskMiss::Refused,
+                    if busy {
+                        AskMiss::Busy
+                    } else {
+                        AskMiss::Refused
+                    },
                     port.cause()
                         .map(host_cause)
                         .unwrap_or_else(|| why.line().to_string()),
@@ -2836,7 +2999,8 @@ fn level_rank(level: &str) -> u8 {
 /// check's question with a secret the check has no need of. Beside these
 /// answers the check says the adapter host's unit of the instance when it
 /// is missing, and a check that passed then ends 78: the step of root is
-/// owed, as it is for `tehas setup` (#5605).
+/// owed, as it is for `tehas setup` (#5605). So does a check that finds a
+/// protection of a plugin unit not in force on its running process.
 fn check(app: &App, lookup: &Path, repo: &str) -> u8 {
     let table = tehas_adapter_api::stamp::permissions(tehas_ports::Scope::Session, read_only::on());
     check_of(app, lookup, repo, table)
@@ -2845,20 +3009,140 @@ fn check(app: &App, lookup: &Path, repo: &str) -> u8 {
 /// [`check`], the installation compared against `table`.
 fn check_of(app: &App, lookup: &Path, repo: &str, table: &[(&'static str, &'static str)]) -> u8 {
     let status = installation_check(app, lookup, repo, table);
-    match owed_adapter_unit() {
-        Some(lines) => {
-            for line in lines {
-                say(&line);
-            }
-            if status == 0 {
-                78
-            } else {
-                status
-            }
+    let mut owed = false;
+    if let Some(lines) = owed_adapter_unit() {
+        lines.iter().for_each(|line| say(line));
+        owed = true;
+    }
+    if say_the_fences() {
+        // setup reads this line: said only where the answers passed, so a
+        // settings fault beside it stays one.
+        if status == 0 {
+            say(FENCES_OWED_WORDS);
         }
-        None => status,
+        owed = true;
+    }
+    if owed && status == 0 {
+        78
+    } else {
+        status
     }
 }
+
+/// Says what the running processes of the instance's plugin units have of
+/// their protections, and whether one waits for a cure: see
+/// [`fence_lines`].
+fn say_the_fences() -> bool {
+    say_the_fences_of(Path::new("systemctl"), Path::new(fences::PROC))
+}
+
+/// [`say_the_fences`] with the reader of systemd and the kernel's tree given.
+fn say_the_fences_of(systemd: &Path, proc: &Path) -> bool {
+    let Some(instance) = env::var_os("TEHAS_INSTANCE_DIR").filter(|v| !v.is_empty()) else {
+        return false;
+    };
+    let etc = unit::bootstrap_etc();
+    let looks = fences::looks(
+        &unit::records_dir(&etc),
+        Path::new(&instance),
+        systemd,
+        proc,
+    );
+    let (lines, owed) = fence_lines(&looks, features::on("plugins"), fences::in_container());
+    lines.iter().for_each(|line| say(line));
+    fewer_lines(&etc, Path::new(&instance))
+        .iter()
+        .for_each(|line| say(line));
+    owed
+}
+
+/// A line for each unit that a container's refusal left with fewer of its
+/// protections, with the file that says so. It changes no status: the
+/// service runs with what the container gives.
+fn fewer_lines(etc: &Path, instance: &Path) -> Vec<String> {
+    unit::fewer_lines(&etc.join("systemd/system"), &unit::records_dir(etc), instance)
+        .iter()
+        .map(|(unit, drop_in)| {
+            format!(
+                "{unit}: this container refused the mounts of part of its protections, so {} has fewer of the unit's lines: {}, and root's step tries them all again; this changes no status",
+                drop_in.display(),
+                fences::NESTING
+            )
+        })
+        .collect()
+}
+
+/// The lines for what was seen, and whether one waits for a cure. A unit
+/// that waits for root's step has it under the lines, once; one that the
+/// host does not give what its unit names has the ways out, which on a
+/// `container` is to allow nesting. What was not
+/// seen is a line, which is no fault and no proof either, and so is what
+/// the mounts do not show.
+fn fence_lines(looks: &[Look], plugins: bool, container: bool) -> (Vec<String>, bool) {
+    let mut lines = Vec::new();
+    let mut said = Vec::new();
+    for Look { unit, seen, mounts } in looks {
+        match seen {
+            Seen::Held => {}
+            Seen::Missing { names, named } => {
+                let names = names.join(" and ");
+                lines.push(match named {
+                    false => format!("{unit}: its running process is without {names}, which the unit names"),
+                    true => format!(
+                        "{unit}: its running process is without {names}, though systemd has it for the unit: the process is older than that, or the host does not give it. One restart of {unit} tells which; where it stays so, {}",
+                        fences::ways_out(plugins, container)
+                    ),
+                });
+            }
+            Seen::Stopped { .. } if !plugins => said.push(format!(
+                "{unit}: it ended at its start, as its protections are not in force; plugins are off, so nothing waits for it"
+            )),
+            Seen::Stopped { named: false } => lines.push(format!(
+                "{unit}: it ended at its start, as its protections are not in force, so no plugin runs"
+            )),
+            Seen::Stopped { named: true } => lines.push(format!(
+                "{unit}: it ended at its start, as this host does not give it the protections its unit names, so no plugin runs: {}. journalctl -u {unit} has its own line",
+                fences::ways_out(plugins, container)
+            )),
+            Seen::Refused => lines.push(format!(
+                "{unit}: it is down with status 226, as this host refused the mounts its unit names, and a factory does no work without it. {}",
+                match container {
+                    true => format!("Root's step starts it with the lines a container takes; journalctl -u {unit} says what was refused"),
+                    false => format!("This is no container, so root's step has no other lines for it: journalctl -u {unit} names the path that was refused. Put that right as root, then restart {unit}"),
+                }
+            )),
+            Seen::NotRunning => said.push(format!(
+                "{unit}: its protections were not seen, as it has no process"
+            )),
+            Seen::NoAnswer => said.push(format!(
+                "{unit}: its protections were not seen: systemd or the process gave no answer; run this again"
+            )),
+        }
+        match (seen, mounts) {
+            (Seen::Held | Seen::Missing { .. }, None) => said.push(format!(
+                "{unit}: its mounts did not read, so ProtectProc, ProtectKernelTunables and ProtectControlGroups were not seen; this changes no status"
+            )),
+            (_, Some(names)) if !names.is_empty() => said.push(format!(
+                "{unit}: the mounts of its process do not show {}, which the unit names; this changes no status",
+                names.join(" and ")
+            )),
+            _ => {}
+        }
+    }
+    let cures: Vec<Cure> = looks
+        .iter()
+        .filter_map(|l| l.seen.cure(plugins, container))
+        .collect();
+    if cures.contains(&Cure::RootsStep) {
+        lines.push(format!("Root's step:\n{}", plugins_step()));
+    }
+    lines.extend(said);
+    (lines, !cures.is_empty())
+}
+
+/// The line the check says last where the token's answers all passed and a
+/// protection of a plugin unit is why it ends 78: setup goes on past it.
+pub(crate) const FENCES_OWED_WORDS: &str = "The answers on the app above passed; what is said of the plugin units is why this ends with 78";
 
 /// The words that close the line the check says when the instance owes
 /// the adapter host's unit: setup's step of the check reads its 78 as the
@@ -2874,14 +3158,10 @@ pub(crate) const UNIT_OWED_WORDS: &str = "the unit, the callers' drop ins and th
 /// `BOOTSTRAP_ETC`, as install.sh decides it. The command of root's step
 /// is the one src/update/root.rs words for every line of this kind.
 fn owed_adapter_unit() -> Option<Vec<String>> {
-    use tehas_core::plugin::unit;
     let home = env::var_os("HOME").filter(|v| !v.is_empty())?;
     let instance = env::var_os("TEHAS_INSTANCE_DIR").filter(|v| !v.is_empty())?;
     let home = PathBuf::from(home);
-    let tehas_home = match env::var_os("TEHAS_HOME") {
-        Some(v) if !v.is_empty() => PathBuf::from(v),
-        _ => home.join("tehas"),
-    };
+    let tehas_home = tehas_home();
     let etc = unit::bootstrap_etc();
     let owed = unit::adapter_unit_owed(
         &unit::Bootstrap {
@@ -2900,24 +3180,36 @@ fn owed_adapter_unit() -> Option<Vec<String>> {
             records.display()
         ),
     };
+    Some(vec![
+        format!("{missing}: {UNIT_OWED_WORDS}"),
+        format!("Root's step:\n{}", plugins_step()),
+    ])
+}
+
+/// `TEHAS_HOME`, or `~/tehas` where it is unset or empty.
+fn tehas_home() -> PathBuf {
+    match env::var_os("TEHAS_HOME") {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => PathBuf::from(env::var_os("HOME").unwrap_or_default()).join("tehas"),
+    }
+}
+
+/// The command of root's step, the plugins part, for this account.
+fn plugins_step() -> String {
     // The tree the step is worded for is the one the update takes: the
     // release in TEHAS_HOME's `current`, or the platform checkout of a host
     // that updates from git. TEHAS_HOME itself holds no git, VERSION or
     // COMMIT to name the version by.
     let host = crate::update::Host {
-        home: tehas_home.clone(),
+        home: tehas_home(),
         image: String::new(),
         from: env::var("TEHAS_UPDATE_FROM").unwrap_or_default(),
     };
-    let step = crate::update::root::plugins(
+    crate::update::root::plugins(
         &crate::update::release::running_tree(&host),
         &crate::account::name(),
         &|name| env::var(name).unwrap_or_default(),
-    );
-    Some(vec![
-        format!("{missing}: {UNIT_OWED_WORDS}"),
-        format!("Root's step:\n{step}"),
-    ])
+    )
 }
 
 /// The answers of GitHub to `--check`, beside the unit line of `check`.
@@ -3289,7 +3581,7 @@ pub(crate) fn token_env_with(lookup: &dyn Fn(&str) -> Option<String>) -> Result<
             .token(&dir, lookup, on, "cycle token")
             .map_err(|miss| match miss {
                 Miss::Unreached => MINT_NO_HOST,
-                Miss::Reached => 1,
+                Miss::Reached | Miss::Busy => 1,
                 Miss::Settings => tehas_core::exit::SETTINGS,
             });
     }
@@ -3582,9 +3874,11 @@ impl ReleaseLender {
         match refused {
             Some(tehas_core::token_ask::Refused::NotInstalled(_)) => Ok(None),
             // The release row's command never says a permission of the
-            // lend is lacking: here it is a failure like another.
+            // lend is lacking or the upstream busy: here each is a failure
+            // like another.
             Some(
                 tehas_core::token_ask::Refused::NotGranted(why)
+                | tehas_core::token_ask::Refused::Busy(why)
                 | tehas_core::token_ask::Refused::Failed(why),
             ) => Err(failed(why)),
             None => Err(failed("the token command gave no token".to_string())),
@@ -3648,6 +3942,11 @@ pub fn main(given: &[String]) -> u8 {
         } else {
             ""
         };
+        if ask.check {
+            // The units stand with an upstream too, and this asks the App
+            // nothing.
+            say_the_fences();
+        }
         if !what.is_empty() {
             return no_route(what);
         }
@@ -3683,6 +3982,9 @@ pub fn main(given: &[String]) -> u8 {
                 say(&token);
                 return 0;
             }
+            // Told apart on the session's row alone: a planning turn waits
+            // the minute out and asks once more.
+            Err(Miss::Busy) if ask.session => return tehas_core::token_ask::BUSY,
             Err(_) => return 1,
         }
     }
@@ -4778,6 +5080,20 @@ mod tests {
         url: String,
         hits: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         bodies: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        /// The Authorization of each GET /users/, and the arguments of the
+        /// curls that ran as it was asked.
+        asked: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
+
+    /// The arguments of every curl on this machine, as /proc shows them.
+    fn curls() -> String {
+        fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|p| fs::read(p.path().join("cmdline")).ok())
+            .map(|c| String::from_utf8_lossy(&c).replace('\0', " "))
+            .filter(|c| c.starts_with("curl "))
+            .collect()
     }
 
     fn fake(routes: &[(&str, u16, &str)]) -> Fake {
@@ -4805,6 +5121,8 @@ mod tests {
         let seen = Arc::clone(&hits);
         let bodies = Arc::new(Mutex::new(Vec::new()));
         let sent = Arc::clone(&bodies);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let users = Arc::clone(&asked);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
@@ -4821,6 +5139,15 @@ mod tests {
                     line.next().unwrap_or("")
                 );
                 seen.lock().unwrap().push(route.clone());
+                if route.starts_with("GET /users/") {
+                    let bearer = head.lines().find_map(|l| {
+                        let (name, value) = l.split_once(':')?;
+                        name.eq_ignore_ascii_case("authorization")
+                            .then(|| value.trim().to_string())
+                    });
+                    let ask = (bearer.unwrap_or_default(), curls());
+                    users.lock().unwrap().push(ask);
+                }
                 let length = head
                     .lines()
                     .find_map(|l| {
@@ -4848,7 +5175,12 @@ mod tests {
                 );
             }
         });
-        Fake { url, hits, bodies }
+        Fake {
+            url,
+            hits,
+            bodies,
+            asked,
+        }
     }
 
     impl Fake {
@@ -5769,7 +6101,9 @@ mod tests {
         let app = app_of(&d);
         fs::write(d.join("installation"), "acme 77\n").unwrap();
         fs::write(d.join("login"), "acme-old[bot]\n").unwrap();
-        let f = fake(&[SLUG, MINTED]);
+        let f = fake(&[SLUG, MINTED, BOT]);
+        let line = format!("5 acme-old[bot] {}\n", f.url);
+        fs::write(d.join("login.app"), line).unwrap();
         let _held = API.lock().unwrap_or_else(|e| e.into_inner());
         env::set_var("TEHAS_BOT_LOGIN", "acme-old[bot]");
         env::set_var("TEHAS_MILLWRIGHT_LOGIN", "someone");
@@ -5799,31 +6133,343 @@ mod tests {
         fs::create_dir_all(&lookup).unwrap();
         fs::write(lookup.join("login"), "acme-old[bot]\n").unwrap();
         let ids = d.join(tehas_core::accounts::FILE);
-        fs::write(&ids, "acme-old[bot] 4242\n").unwrap();
+        fs::write(&ids, "acme-old[bot] 903\n").unwrap();
         // A pair that cannot be written leaves the old login kept: here a
         // directory stands where the new file is written first.
         let tmp = ids.with_extension(format!("tmp{}", std::process::id()));
         fs::create_dir_all(&tmp).unwrap();
-        let f = fake(&[SLUG]);
-        let got = against(&f, || app.login_now(&lookup));
+        let f = fake(&[SLUG, BOT]);
+        let line = format!("5 acme-old[bot] {}\n", f.url);
+        fs::write(lookup.join("login.app"), line).unwrap();
+        let got = against(&f, || app.login_now(&lookup, "ghs_new"));
         assert_eq!(got.as_deref(), Some("acme-factory[bot]"));
-        assert_eq!(fs::read_to_string(&ids).unwrap(), "acme-old[bot] 4242\n");
+        assert_eq!(fs::read_to_string(&ids).unwrap(), "acme-old[bot] 903\n");
         assert_eq!(
             fs::read_to_string(lookup.join("login")).unwrap(),
             "acme-old[bot]\n"
         );
         // The next token sees the rename again and records the id first.
         fs::remove_dir_all(&tmp).unwrap();
-        let got = against(&f, || app.login_now(&lookup));
+        let got = against(&f, || app.login_now(&lookup, "ghs_new"));
         assert_eq!(got.as_deref(), Some("acme-factory[bot]"));
         assert_eq!(
             fs::read_to_string(&ids).unwrap(),
-            "code-host acme-factory[bot] 4242\ncode-host acme-old[bot] 4242\n"
+            "code-host acme-factory[bot] 903\ncode-host acme-old[bot] 903\n"
         );
         assert_eq!(
             fs::read_to_string(lookup.join("login")).unwrap(),
             "acme-factory[bot]\n"
         );
+    }
+
+    /// GitHub's answer for the bot of [`SLUG`]'s app.
+    const BOT: (&str, u16, &str) = (
+        "GET /users/acme-factory%5Bbot%5D",
+        200,
+        r#"{"login":"acme-factory[bot]","id":903,"type":"Bot"}"#,
+    );
+    const BOT_DOWN: (&str, u16, &str) = (BOT.0, 502, "");
+    const OLD_PAIR: &str = "code-host acme-old[bot] 7001\n";
+
+    /// A home whose app's login is kept, and app 5 in its settings.
+    struct Kept {
+        d: TestDir,
+        lookup: PathBuf,
+        app: App,
+    }
+
+    impl Kept {
+        /// `login` kept, for `app` where one is given, and the pairs `ids`.
+        fn new(name: &str, login: &str, app: Option<&str>, ids: &str) -> Kept {
+            let d = dir(name);
+            let lookup = Home::new(d.path()).token_dir(TokenDir::App);
+            fs::create_dir_all(&lookup).unwrap();
+            fs::write(lookup.join("login"), format!("{login}\n")).unwrap();
+            if let Some(app) = app {
+                fs::write(lookup.join("login.app"), format!("{app} {login}\n")).unwrap();
+            }
+            fs::write(d.join(tehas_core::accounts::FILE), ids).unwrap();
+            let app = app_of(&d);
+            Kept { d, lookup, app }
+        }
+
+        /// One new token's look at the login: how often GitHub was asked for
+        /// the user id. Each fake has its own address, so the line of the app
+        /// is given the one it is asked at, and has it off again after.
+        fn look(&self, routes: &[(&str, u16, &str)]) -> usize {
+            self.look_as("acme-factory[bot]", routes)
+        }
+
+        fn look_as(&self, login: &str, routes: &[(&str, u16, &str)]) -> usize {
+            let f = fake(routes);
+            let file = self.lookup.join("login.app");
+            let at = format!(" {}\n", f.url);
+            if let Ok(line) = fs::read_to_string(&file) {
+                fs::write(&file, line.replace('\n', &at)).unwrap();
+            }
+            let got = against(&f, || self.app.login_now(&self.lookup, "ghs_new"));
+            assert_eq!(got.as_deref(), Some(login));
+            if let Ok(line) = fs::read_to_string(&file) {
+                assert!(line.ends_with(&at), "{line}");
+                fs::write(&file, line.replace(&at, "\n")).unwrap();
+            }
+            for (bearer, curls) in f.asked.lock().unwrap().iter() {
+                assert_eq!(bearer, "Bearer ghs_new");
+                assert!(curls.contains(&f.url), "the ask is not seen: {curls}");
+                assert!(!curls.contains("ghs_new"), "{curls}");
+            }
+            let asks = f.asked.lock().unwrap().len();
+            asks
+        }
+
+        fn ids(&self) -> String {
+            fs::read_to_string(self.d.join(tehas_core::accounts::FILE)).unwrap()
+        }
+
+        fn line(&self, name: &str) -> String {
+            fs::read_to_string(self.lookup.join(name)).unwrap_or_default()
+        }
+    }
+
+    /// Another app by hand, and one not known, as in a home of before the
+    /// line: each login gets the id GitHub gives it, never the old one's.
+    #[test]
+    fn a_new_login_of_an_app_not_known_as_the_same_gets_its_own_user_id() {
+        for (name, app) in [("other-app", Some("4")), ("no-app-kept", None)] {
+            let k = Kept::new(name, "acme-old[bot]", app, OLD_PAIR);
+            assert_eq!(k.look(&[SLUG, BOT]), 1, "{name}");
+            assert_eq!(
+                k.ids(),
+                format!("code-host acme-factory[bot] 903\n{OLD_PAIR}"),
+                "{name}"
+            );
+            assert_eq!(k.line("login"), "acme-factory[bot]\n", "{name}");
+            assert_eq!(k.line("login.app"), "5 acme-factory[bot]\n", "{name}");
+        }
+    }
+
+    /// The line answers for its own login alone: a version that does not
+    /// write it changed the login since.
+    #[test]
+    fn an_app_kept_for_another_login_is_not_known() {
+        let k = Kept::new("stale-app", "acme-old[bot]", None, OLD_PAIR);
+        fs::write(k.lookup.join("login.app"), "5 acme-older[bot]\n").unwrap();
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        assert!(k.ids().contains("acme-factory[bot] 903\n"), "{}", k.ids());
+    }
+
+    /// A rename asks once, also where the app is known: the pair of the old
+    /// login may be the id of an account that took the freed name since.
+    #[test]
+    fn a_rename_asks_once_and_carries_no_pair_of_the_old_login() {
+        let stranger = "code-host acme-old[bot] 666\n";
+        let k = Kept::new("same-app", "acme-old[bot]", Some("5"), stranger);
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        let now = format!("code-host acme-factory[bot] 903\n{stranger}");
+        assert_eq!(k.ids(), now);
+        assert_eq!(k.line("login.app"), "5 acme-factory[bot]\n");
+        assert_eq!(k.look(&[SLUG, BOT]), 0);
+        assert_eq!(k.ids(), now);
+    }
+
+    #[test]
+    fn a_user_id_not_read_or_not_written_records_nothing_and_the_next_token_asks_again() {
+        let k = Kept::new("id-down", "acme-old[bot]", Some("4"), OLD_PAIR);
+        let foreign = (BOT.0, 200, r#"{"login":"acme-factory","id":904}"#);
+        let zero = (BOT.0, 200, r#"{"login":"acme-factory[bot]","id":0}"#);
+        for answer in [BOT_DOWN, foreign, zero] {
+            assert_eq!(k.look(&[SLUG, answer]), 1);
+            assert_eq!(k.ids(), OLD_PAIR);
+            assert_eq!(k.line("login"), "acme-old[bot]\n");
+            assert_eq!(k.line("login.app"), "4 acme-old[bot]\n");
+        }
+        // Nor does one that cannot be written: a directory stands where the
+        // new file is written first.
+        let ids = k.d.join(tehas_core::accounts::FILE);
+        let tmp = ids.with_extension(format!("tmp{}", std::process::id()));
+        fs::create_dir_all(&tmp).unwrap();
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        assert_eq!(k.ids(), OLD_PAIR);
+        assert_eq!(k.line("login"), "acme-old[bot]\n");
+        fs::remove_dir_all(&tmp).unwrap();
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        assert!(k.ids().contains("acme-factory[bot] 903\n"), "{}", k.ids());
+        assert_eq!(k.line("login"), "acme-factory[bot]\n");
+    }
+
+    /// Two apps swapped back find the pair of before. A pair with another id
+    /// is a person's to replace: the login is kept, so the settings name it
+    /// and the command the line gives records the new id.
+    #[test]
+    fn a_recorded_id_of_the_new_login_stays_until_a_person_accepts_the_new_one() {
+        for (name, id) in [("swapped-back", 903), ("wrong-pair", 7001)] {
+            let had = format!("code-host acme-factory[bot] {id}\n{OLD_PAIR}");
+            let k = Kept::new(name, "acme-old[bot]", Some("4"), &had);
+            assert_eq!(k.look(&[SLUG, BOT]), 1, "{name}");
+            assert_eq!(k.ids(), had, "{name}");
+            let login = k.line("login").trim_end().to_string();
+            assert_eq!(login, "acme-factory[bot]", "{name}");
+            let pairs = tehas_core::accounts::load(k.d.path()).unwrap().ids;
+            let named = [login];
+            let (now, _) =
+                crate::ids::record(&named, &pairs, &named, &mut |_| crate::ids::Asked::Id(903))
+                    .unwrap();
+            assert_eq!(now["acme-factory[bot]"], 903, "{name}");
+        }
+    }
+
+    /// The app renamed once more, and GitHub's answer for its bot.
+    const THIRD: (&str, u16, &str) = ("GET /app", 200, r#"{"slug":"acme-third"}"#);
+    const THIRD_BOT: (&str, u16, &str) = (
+        "GET /users/acme-third%5Bbot%5D",
+        200,
+        r#"{"login":"acme-third[bot]","id":903,"type":"Bot"}"#,
+    );
+
+    /// An id on record that GitHub does not give is asked and said again at
+    /// each token, and never carried on by a rename: after a swap to a login
+    /// with a wrong pair, and for the wrong pair of a login that stands in a
+    /// home of before the line. Once accepted, the app is known.
+    #[test]
+    fn an_id_nobody_accepted_is_asked_again_and_not_carried_by_a_rename() {
+        let had = format!("code-host acme-factory[bot] 7001\n{OLD_PAIR}");
+        for (name, login, app) in [
+            ("swap-rename", "acme-old[bot]", Some("4")),
+            ("standing-wrong", "acme-factory[bot]", None),
+            ("standing-other", "acme-factory[bot]", Some("4")),
+        ] {
+            let k = Kept::new(name, login, app, &had);
+            for _ in 0..2 {
+                assert_eq!(k.look(&[SLUG, BOT]), 1, "{name}");
+                assert_eq!(k.ids(), had, "{name}");
+                assert_eq!(k.line("login"), "acme-factory[bot]\n", "{name}");
+                assert_eq!(k.line("login.app"), "", "{name}");
+            }
+            assert_eq!(
+                k.look_as("acme-third[bot]", &[THIRD, THIRD_BOT]),
+                1,
+                "{name}"
+            );
+            assert!(
+                k.ids().contains("acme-third[bot] 903\n"),
+                "{name}: {}",
+                k.ids()
+            );
+            assert_eq!(k.line("login.app"), "5 acme-third[bot]\n", "{name}");
+
+            let k = Kept::new(&format!("{name}-yes"), login, app, &had);
+            k.look(&[SLUG, BOT]);
+            let ids = k.d.join(tehas_core::accounts::FILE);
+            fs::write(&ids, "code-host acme-factory[bot] 903\n").unwrap();
+            assert_eq!(k.look(&[SLUG, BOT]), 1, "{name}");
+            assert_eq!(k.line("login.app"), "5 acme-factory[bot]\n", "{name}");
+            assert_eq!(k.look(&[SLUG, BOT]), 0, "{name}");
+        }
+    }
+
+    /// A file of before keeps the bot under its bare name. With another id
+    /// there, whose it is stays a person's to say: nothing is written, at a
+    /// login that stands and at a new one, so the readers still stop and the
+    /// record still names both ids. A bare pair that holds the bot's own id is
+    /// the bot's.
+    #[test]
+    fn a_bare_pair_with_another_id_is_left_for_a_person() {
+        let had = "code-host acme-factory 7001\n";
+        for (name, login) in [
+            ("bare-stands", "acme-factory[bot]"),
+            ("bare-new", "acme-old[bot]"),
+        ] {
+            let k = Kept::new(name, login, None, had);
+            for _ in 0..2 {
+                assert_eq!(k.look(&[SLUG, BOT]), 1, "{name}");
+                assert_eq!(k.ids(), had, "{name}");
+                assert_eq!(k.line("login"), "acme-factory[bot]\n", "{name}");
+                assert_eq!(k.line("login.app"), "", "{name}");
+            }
+            assert!(tehas_core::accounts::settled(k.d.path()).is_err(), "{name}");
+            let pairs = tehas_core::accounts::load(k.d.path()).unwrap().ids;
+            let named = ["acme-factory[bot]".to_string()];
+            let said = crate::ids::record(&named, &pairs, &[], &mut |_| crate::ids::Asked::Id(903))
+                .unwrap_err()
+                .join("\n");
+            assert!(said.contains("903") && said.contains("7001"), "{said}");
+        }
+        let k = Kept::new(
+            "bare-same",
+            "acme-factory[bot]",
+            None,
+            "code-host acme-factory 903\n",
+        );
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        assert!(k.ids().contains("acme-factory[bot] 903\n"), "{}", k.ids());
+        assert_eq!(k.line("login.app"), "5 acme-factory[bot]\n");
+    }
+
+    /// The bare pair is an account's of that name, and no bot's, where the
+    /// settings list the name and GitHub gives the account that very id.
+    #[test]
+    fn a_bare_pair_of_a_listed_account_does_not_hold_the_bot_back() {
+        const ORG: &str = "GET /users/acme-factory";
+        let had = "code-host acme-factory 7001\n";
+        for (name, listed, org, written) in [
+            ("listed", "alice Acme-Factory", 7001, true),
+            ("listed-other", "alice acme-factory", 7002, false),
+            ("not-listed", "alice", 7001, false),
+        ] {
+            let k = Kept::new(name, "acme-factory[bot]", None, had);
+            let org = format!(r#"{{"login":"acme-factory","id":{org}}}"#);
+            let f = fake(&[SLUG, BOT, (ORG, 200, &org)]);
+            against(&f, || {
+                env::set_var("TEHAS_ALLOWED_LABELERS", listed);
+                k.app.login_now(&k.lookup, "ghs_new");
+                env::remove_var("TEHAS_ALLOWED_LABELERS");
+            });
+            let now = k.ids();
+            assert!(now.contains(had), "{name}: {now}");
+            assert_eq!(now.contains("[bot] 903\n"), written, "{name}: {now}");
+            assert_eq!(k.line("login.app").is_empty(), !written, "{name}");
+        }
+    }
+
+    /// The first token after an update looks at the id of the login that
+    /// stands and keeps its app; no later one asks. An id not read keeps no
+    /// app, so the next token asks. Another app that took the same login is
+    /// another account.
+    #[test]
+    fn a_standing_login_is_kept_for_its_app_once_its_id_is_seen() {
+        let had = "code-host acme-factory[bot] 903\n";
+        for (name, app) in [("first-run", None), ("same-login", Some("4"))] {
+            let k = Kept::new(name, "acme-factory[bot]", app, had);
+            let line = k.line("login.app");
+            assert_eq!(k.look(&[SLUG, BOT_DOWN]), 1, "{name}");
+            assert_eq!(k.line("login.app"), line, "{name}");
+            for asked in [1, 0] {
+                assert_eq!(k.look(&[SLUG, BOT]), asked, "{name}");
+                assert_eq!(k.line("login.app"), "5 acme-factory[bot]\n", "{name}");
+                assert_eq!(k.ids(), had, "{name}");
+            }
+        }
+    }
+
+    /// A rename to a login that has another id on record does not take it.
+    #[test]
+    fn a_rename_onto_a_recorded_login_keeps_its_id_for_a_person() {
+        let other = format!("code-host acme-factory[bot] 7002\n{OLD_PAIR}");
+        let k = Kept::new("rename-onto", "acme-old[bot]", Some("5"), &other);
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        assert_eq!(k.ids(), other);
+        assert_eq!(k.line("login.app"), "");
+    }
+
+    /// The same number at another code host is another app.
+    #[test]
+    fn an_app_kept_at_another_address_is_not_known() {
+        let k = Kept::new("other-host", "acme-old[bot]", None, OLD_PAIR);
+        let line = "5 acme-old[bot] http://127.0.0.1:1\n";
+        fs::write(k.lookup.join("login.app"), line).unwrap();
+        let f = fake(&[SLUG, BOT]);
+        against(&f, || k.app.login_now(&k.lookup, "ghs_new"));
+        assert!(k.ids().contains("acme-factory[bot] 903\n"), "{}", k.ids());
     }
 
     #[test]
@@ -5833,7 +6479,7 @@ mod tests {
         fs::write(d.join("login"), "acme-factory[bot]\n").unwrap();
         let before = fs::metadata(d.join("login")).unwrap().ino();
         let f = fake(&[SLUG]);
-        let got = against(&f, || app.login_now(d.path()));
+        let got = against(&f, || app.login_now(d.path(), "ghs_new"));
         assert_eq!(got.as_deref(), Some("acme-factory[bot]"));
         assert_eq!(f.count("GET /app"), 1);
         assert_eq!(fs::metadata(d.join("login")).unwrap().ino(), before);
@@ -5845,7 +6491,7 @@ mod tests {
         let app = app_of(&d);
         fs::write(d.join("login"), "acme-old[bot]\n").unwrap();
         let f = fake(&[("GET /app", 502, "")]);
-        let got = against(&f, || app.login_now(d.path()));
+        let got = against(&f, || app.login_now(d.path(), "ghs_new"));
         assert_eq!(got.as_deref(), Some("acme-old[bot]"));
         assert_eq!(
             fs::read_to_string(d.join("login")).unwrap(),
@@ -6901,7 +7547,7 @@ mod tests {
             Outcome::SignedOut,
             Outcome::Spent {
                 pool: tehas_ports::Pool::Calls,
-                until: tehas_ports::At::new(time::now() + 60),
+                until: tehas_ports::At::new(1_797_786_000),
             },
         ];
         for (n, why) in not_a_refusal.into_iter().enumerate() {
@@ -6912,11 +7558,17 @@ mod tests {
             });
             assert_eq!(got, Err(1), "case {n}");
             assert_eq!(port.apps(), 0, "case {n}: the App's permissions were asked");
+            // A used-up limit is told with its time, which its line lacks.
+            let line = match why {
+                Outcome::Spent { .. } => {
+                    "the limit of GitHub on requests is used up until 2026-12-20T17:00:00Z"
+                }
+                _ => why.line(),
+            };
             assert_eq!(
                 take_told(),
                 vec![format!(
-                    "tehas: the adapter host gave no token on acme/widget: {}",
-                    why.line()
+                    "tehas: the adapter host gave no token on acme/widget: {line}"
                 )],
                 "case {n}"
             );
@@ -7759,6 +8411,198 @@ mod tests {
             run(&home.join("tehas")),
             (0, None),
             "a checkout without the program says nothing new"
+        );
+    }
+
+    /// The check reads the running processes of the plugin units: one that
+    /// lacks a protection is a line with root's step under it, and owed; one
+    /// that has no process or gave no answer is said, and owes nothing.
+    #[test]
+    fn the_check_names_a_protection_the_running_process_is_without() {
+        let d = dir("check-fences");
+        let instance = d.join("inst");
+        let etc = d.join("etc");
+        let records = unit::records_dir(&etc);
+        fs::create_dir_all(&records).unwrap();
+        fs::write(
+            records.join("0a1b2c3d"),
+            format!("{}\n", instance.display()),
+        )
+        .unwrap();
+        // The adapter host is process 40 and the operator process 41.
+        let systemd = d.join(tehas_core::testing::SYSTEMCTL_BIN);
+        let running = |ad: &str, op: &str| {
+            tehas_core::testing::write_exe(
+                &systemd,
+                format!("#!/bin/sh\nfor n in {ad}; do case $2 in tehas-ad-*) echo $n ;; esac; done\nfor n in {op}; do case $2 in tehas-op-*) echo $n ;; esac; done\n"),
+            )
+            .unwrap();
+        };
+        let proc = d.join("proc");
+        let first = proc.join("1/net/dev");
+        fs::create_dir_all(first.parent().unwrap()).unwrap();
+        fs::write(&first, "").unwrap();
+        let mounts = "1 0 0:1 / /proc rw - proc proc rw,hidepid=invisible\n\
+                      2 1 0:1 / /proc/sys ro - proc proc rw\n\
+                      3 0 0:2 / /sys/fs/cgroup ro - cgroup2 cgroup2 rw\n";
+        let process = |pid: u32, name: &str, privileges: u8, own: bool, mounts: &str| {
+            let at = proc.join(pid.to_string());
+            let _ = fs::remove_dir_all(&at);
+            fs::create_dir_all(at.join("net")).unwrap();
+            fs::write(
+                at.join("status"),
+                format!("Name:\t{name}\nNoNewPrivs:\t{privileges}\n"),
+            )
+            .unwrap();
+            fs::write(at.join("mountinfo"), mounts).unwrap();
+            match own {
+                true => fs::write(at.join("net/dev"), "").unwrap(),
+                false => fs::hard_link(&first, at.join("net/dev")).unwrap(),
+            }
+        };
+        let run = || {
+            with_vars(
+                &[
+                    ("TEHAS_INSTANCE_DIR", Some(&instance)),
+                    ("BOOTSTRAP_ETC", Some(&etc)),
+                    ("TEHAS_PLUGIN", Some(Path::new("on"))),
+                ],
+                || {
+                    let owed = say_the_fences_of(&systemd, &proc);
+                    let looks = fences::looks(&records, &instance, &systemd, &proc);
+                    let (lines, same) = fence_lines(&looks, true, true);
+                    assert_eq!(owed, same);
+                    (lines, owed)
+                },
+            )
+        };
+        let op = "tehas-op-0a1b2c3d.service";
+        running("MainPID=40", "MainPID=41");
+        process(40, "tehas-adapter", 1, false, mounts);
+        process(41, "tehas-operator", 0, false, mounts);
+        let (lines, owed) = run();
+        assert!(owed, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            format!("{op}: its running process is without NoNewPrivileges and PrivateNetwork, which the unit names")
+        );
+        assert!(
+            lines[1].starts_with("Root's step:\n") && lines[1].contains("plugins"),
+            "{lines:?}"
+        );
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        process(41, "tehas-operator", 1, true, mounts);
+        assert_eq!(run(), (vec![], false), "mended");
+        // The mounts are said and decide nothing.
+        for (text, said) in [
+            (
+                mounts.replace(",hidepid=invisible", ""),
+                "do not show ProtectProc,",
+            ),
+            (String::new(), "did not read"),
+        ] {
+            process(41, "tehas-operator", 1, true, &text);
+            let (lines, owed) = run();
+            assert!(
+                !owed && lines.len() == 1 && lines[0].contains(said),
+                "{lines:?}"
+            );
+        }
+        running("MainPID=40", "MainPID=0");
+        assert_eq!(
+            run(),
+            (
+                vec![format!(
+                    "{op}: its protections were not seen, as it has no process"
+                )],
+                false
+            )
+        );
+        running("MainPID=40", "MainPID=42");
+        let (lines, owed) = run();
+        assert!(!owed && lines[0].contains("gave no answer"), "{lines:?}");
+    }
+
+    /// A drop in that a container's refusal left with fewer lines is named,
+    /// by the words bootstrap.sh writes into it; a whole one is not.
+    #[test]
+    fn the_check_names_the_drop_in_that_has_fewer_lines() {
+        let d = dir("check-fewer");
+        let instance = d.join("inst");
+        let records = unit::records_dir(d.path());
+        fs::create_dir_all(&records).unwrap();
+        fs::write(
+            records.join("0a1b2c3d"),
+            format!("{}\n", instance.display()),
+        )
+        .unwrap();
+        let mark = include_str!("../../../bootstrap.sh")
+            .lines()
+            .find_map(|l| l.strip_prefix("plugin_less=\"")?.strip_suffix('"'))
+            .expect("bootstrap.sh has the words");
+        let drop_in = |role: &str, second: &str| {
+            let at = d.join(format!("systemd/system/tehas-{role}-0a1b2c3d.service.d"));
+            fs::create_dir_all(&at).unwrap();
+            let text = format!("# Written by bootstrap.sh\n{second}\nNoNewPrivileges=yes\n");
+            fs::write(at.join("zzzz-tehas.conf"), text).unwrap();
+        };
+        drop_in("ad", "[Service]");
+        drop_in("af", mark);
+        let lines = fewer_lines(d.path(), &instance);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("tehas-af-0a1b2c3d.service: this container refused")
+                && lines[0].contains("tehas-af-0a1b2c3d.service.d/zzzz-tehas.conf"),
+            "{lines:?}"
+        );
+    }
+
+    /// Where systemd has the protections and the host did not give them, the
+    /// check names the ways out and asks for no step of root's, which would
+    /// change nothing. It ends 78 all the same, and setup's line comes last.
+    #[test]
+    fn a_host_that_gives_no_network_is_named_with_the_ways_out_and_no_step_of_roots() {
+        let look = |seen| Look {
+            unit: "tehas-op-0a1b2c3d.service".to_string(),
+            seen,
+            mounts: None,
+        };
+        let names = vec!["PrivateNetwork"];
+        for seen in [
+            Seen::Missing { names, named: true },
+            Seen::Stopped { named: true },
+        ] {
+            for container in [true, false] {
+                let (lines, owed) = fence_lines(&[look(seen.clone())], true, container);
+                assert!(
+                    owed && lines[0].contains(&fences::ways_out(true, container)),
+                    "{lines:?}"
+                );
+                assert!(!lines.concat().contains("Root's step"), "{lines:?}");
+            }
+        }
+        let (lines, owed) = fence_lines(&[look(Seen::Stopped { named: true })], false, true);
+        assert!(!owed && lines[0].contains("plugins are off"), "{lines:?}");
+        // Nobody is told to switch off what is off.
+        let names = vec!["PrivateNetwork"];
+        let seen = Seen::Missing { names, named: true };
+        let (lines, _) = fence_lines(&[look(seen)], false, true);
+        assert!(lines[0].contains(fences::NESTING), "{lines:?}");
+        assert!(!lines.concat().contains("TEHAS_PLUGIN"), "{lines:?}");
+        let (lines, owed) = fence_lines(&[look(Seen::Stopped { named: false })], true, true);
+        assert!(owed && lines[1].starts_with("Root's step:"), "{lines:?}");
+        // The adapter host is waited for with plugins off too.
+        let (lines, owed) = fence_lines(&[look(Seen::Refused)], false, true);
+        assert!(
+            owed && lines[0].contains("down with status 226"),
+            "{lines:?}"
+        );
+        assert!(lines[1].starts_with("Root's step:"), "{lines:?}");
+        let (lines, owed) = fence_lines(&[look(Seen::Refused)], false, false);
+        assert!(owed && lines.len() == 1, "{lines:?}");
+        assert!(
+            lines[0].contains("names the path that was refused"),
+            "{lines:?}"
         );
     }
 

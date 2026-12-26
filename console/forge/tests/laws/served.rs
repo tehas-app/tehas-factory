@@ -2,7 +2,7 @@
 //! the supervisor of a cycle and an adapter host over the ports' own fake
 //! site. The answers are composed: the world below, not a recording.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -54,14 +54,9 @@ impl Forge {
         Forge::with(world, false, Who::Cycle, Kept::Asked)
     }
 
-    /// The same where the project lets a cycle merge.
-    pub fn merging(world: &World) -> Forge {
-        Forge::merging_by(world, Kept::Asked)
-    }
-
     /// The same, where the journal does with each merge as `kept` says.
     pub fn merging_by(world: &World, kept: Kept) -> Forge {
-        Forge::with(world, false, Who::CycleMerge, kept)
+        Forge::with(world, false, Who::Cycle, kept)
     }
 
     /// The same on an instance that writes nothing.
@@ -69,7 +64,22 @@ impl Forge {
         Forge::with(world, true, Who::Cycle, Kept::Asked)
     }
 
+    /// The same, the host's own folder reached by the one `front` gives for it.
+    pub fn through(world: &World, front: impl Fn(&Path) -> PathBuf) -> Forge {
+        Forge::made(world, false, Who::Cycle, Kept::Asked, front)
+    }
+
     fn with(world: &World, read_only: bool, who: Who, kept: Kept) -> Forge {
+        Forge::made(world, read_only, who, kept, Path::to_path_buf)
+    }
+
+    fn made(
+        world: &World,
+        read_only: bool,
+        who: Who,
+        kept: Kept,
+        front: impl Fn(&Path) -> PathBuf,
+    ) -> Forge {
         use std::os::unix::fs::DirBuilderExt;
         let served = Served::temp(Arc::new(FakeSite::new(world))).expect("served");
         let dir = TestDir::short();
@@ -80,7 +90,7 @@ impl Forge {
             .create(&at)
             .expect("made");
         let edge = Edge {
-            sock_dir: served.dir().to_path_buf(),
+            sock_dir: front(served.dir()),
             socket: Serve::Caller(Socket::Cycle),
             who,
             lender: Arc::new(Lends),

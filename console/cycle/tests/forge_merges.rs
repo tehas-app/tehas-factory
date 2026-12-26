@@ -189,7 +189,7 @@ impl Stand {
             .create(&at)
             .expect("made");
         let (who, rules) = match &by {
-            By::Cycle { issue, .. } => (Who::CycleMerge, Some(Arc::new(Rules::new(*issue, false)))),
+            By::Cycle { issue, .. } => (Who::Cycle, Some(Arc::new(Rules::new(*issue, false)))),
             By::Person(login) => (Who::Person(p::PersonKey::new(login.clone())), None),
         };
         let merges = journal("test", &w.home, REPO, by);
@@ -246,6 +246,10 @@ fn merge(site: &Site) -> (&'static str, Item) {
 
 fn nine() -> p::ChangeNo {
     p::ChangeNo::new(9).expect("no zero")
+}
+
+fn is_person(by: &By) -> bool {
+    matches!(by, By::Person(_))
 }
 
 /// The merges the site took.
@@ -323,6 +327,10 @@ fn a_merges_row_stands_before_the_site_is_asked() {
             ),
             (CodeHostOp::Merge, merge, "change-merge"),
         ] {
+            // A cycle's merge is the one that names its base.
+            if kind == "change-merge" && !is_person(&by) {
+                continue;
+            }
             let w = home("merge-row");
             let world = site();
             let during = Arc::new(Mutex::new(Vec::new()));
@@ -359,12 +367,14 @@ fn a_merge_the_store_does_not_record_is_not_sent() {
         "journal-attempt",
     ] {
         for by in [cycle(), person()] {
-            let w = home("merge-unrecorded");
+            let (w, person) = (home("merge-unrecorded"), is_person(&by));
             store_does(&w, verb, "fails");
             let world = site();
             let stand = Stand::on(&w, Arc::new(FakeSite::new(&world)), by);
             assert_eq!(stand.asks(merge_as(&world)), not_recorded(), "{verb}");
-            assert_eq!(stand.asks(merge(&world)), not_recorded(), "{verb}");
+            if person {
+                assert_eq!(stand.asks(merge(&world)), not_recorded(), "{verb}");
+            }
             assert_eq!(merges(&world), 0, "{verb}");
             // No attempted row is left to hold a merge.
             let attempted = |r: &Row| r.state != "intended";
@@ -443,7 +453,7 @@ fn a_settle_that_fails_or_hangs_changes_no_answer_and_leaves_the_row() {
 fn a_merge_after_a_lost_one_waits_until_its_row_is_settled() {
     for by in [cycle(), person()] {
         for applied in [true, false] {
-            let w = home("merge-lost");
+            let (w, person) = (home("merge-lost"), is_person(&by));
             let world = site();
             let asks = Op::CodeHost(CodeHostOp::MergeAs);
             let faulty = Faulty::new(FakeSite::new(&world))
@@ -462,7 +472,9 @@ fn a_merge_after_a_lost_one_waits_until_its_row_is_settled() {
             let had = merges(&world);
             assert_eq!(had, usize::from(applied));
             assert_eq!(stand.asks(merge_as(&world)), earlier());
-            assert_eq!(stand.asks(merge(&world)), earlier());
+            if person {
+                assert_eq!(stand.asks(merge(&world)), earlier());
+            }
             assert_eq!(merges(&world), had, "sent again blind");
             assert_eq!(open_at(&w.home).len(), 1, "a held one leaves no row");
 

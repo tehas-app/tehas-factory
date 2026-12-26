@@ -22,7 +22,7 @@
 use super::super::{
     clear_law_resolver, credential, env_lookup, host_whole_token, kept_direct, law_resolve, main,
     no_route, refused_line, set_law_resolver, time, token, token_env, Narrowing, UpstreamMint,
-    FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
+    BUSY_FILE, FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
 };
 use super::{app_of, fake, Fake, API, INSTALLED, MINTED_WITH_ID, SLUG};
 use serde_json::Value;
@@ -494,6 +494,60 @@ fn the_session_token_is_minted_through_the_port_too() {
     );
     assert!(kept.join(UPSTREAM_MARK).exists());
     assert!(!kept_dir(&d, TokenDir::Cycle).join("token").exists());
+}
+
+/// A busy upstream has a status of its own on the session's row and on no
+/// other. What is asked stays as it was: one mint for one ask, of the same
+/// scope, none inside the minute, and the next one after it. The session's
+/// ask that the minute of a busy upstream holds off hears busy too, so its
+/// caller waits as the first one does.
+#[test]
+fn a_busy_upstream_is_told_apart_for_the_session_alone_and_asked_no_more_than_before() {
+    let busy = || Reply::No(Fault::Upstream(Sent::Maybe, Cause::Busy));
+    let own = i32::from(tehas_core::token_ask::BUSY);
+    for (ask, rc, dir) in [
+        (&["--session"][..], own, TokenDir::Session),
+        (&["--cycle"][..], 1, TokenDir::Cycle),
+        (&[][..], 1, TokenDir::Cycle),
+    ] {
+        let d = law_dir("busy");
+        let (rig, sock) = rig_with(vec![busy(), yes()]);
+        law(&[], |_| {
+            let _env = Env::upstream(&d, &sock_of(&sock));
+            assert_eq!(i32::from(main(&words(ask))), rc, "{ask:?}");
+            assert_eq!(rig.ask().len(), 1, "{ask:?}: one ask, one mint");
+            let again = i32::from(main(&words(ask)));
+            assert_eq!(again, rc, "{ask:?}: held off by the minute");
+            assert_eq!(rig.ask().len(), 1, "{ask:?}: asked inside the minute");
+            let failed = kept_dir(&d, dir).join(FAILED_FILE);
+            fs::write(&failed, (time::now() - 61).to_string()).unwrap();
+            assert_eq!(main(&words(ask)), 0, "{ask:?}: given after the minute");
+            let asked = rig.ask();
+            assert_eq!(asked.len(), 2, "{ask:?}");
+            for a in asked {
+                assert_eq!(a.scope, Some(tehas_ports::Scope::Session), "{ask:?}");
+            }
+        });
+    }
+    // A refusal of another kind is no busy upstream.
+    for cause in [
+        Cause::Down,
+        Cause::MintFailed,
+        Cause::NotAllowed,
+        Cause::Other,
+    ] {
+        let d = law_dir("not-busy");
+        let (_rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(Sent::Maybe, cause))]);
+        law(&[], |_| {
+            let _env = Env::upstream(&d, &sock_of(&sock));
+            assert_eq!(main(&words(&["--session"])), 1, "{cause}");
+            assert_eq!(main(&words(&["--session"])), 1, "{cause}: in its minute");
+            // Nor does a busy answer of an earlier minute make it one.
+            let kept = kept_dir(&d, TokenDir::Session);
+            fs::write(kept.join(BUSY_FILE), (time::now() - 70).to_string()).unwrap();
+            assert_eq!(main(&words(&["--session"])), 1, "{cause}: an old busy");
+        });
+    }
 }
 
 /// The permissions table a scope answers with, sorted: the one table
@@ -2139,7 +2193,15 @@ struct SetupRun {
     /// then ends the `app` call as a site that failed, as the port ends
     /// an unreachable host.
     app_fail: bool,
+    /// The credential call the child host fails: its method's word, which
+    /// ask of it, counted from one, and with what: `limit`, a used-up limit
+    /// until [`LIMIT_ENDS`], `failed`, a site that failed, `unread` or
+    /// `refused`.
+    failing: Option<(&'static str, u32, &'static str)>,
 }
+
+/// The end of a used-up limit in the setup laws, and its text.
+const LIMIT_ENDS: (i64, &str) = (1_797_786_000, "2026-12-20T17:00:00Z");
 
 impl SetupRun {
     fn new(name: &str) -> SetupRun {
@@ -2407,6 +2469,7 @@ impl SetupRun {
             spent: false,
             sent_no: false,
             app_fail: false,
+            failing: None,
         }
     }
 
@@ -2456,6 +2519,9 @@ impl SetupRun {
             }
             if self.app_fail {
                 run.env("TEHAS_DIRECT_APP_FAIL", "1");
+            }
+            if let Some((method, nth, end)) = self.failing {
+                run.env("TEHAS_CRED_FAILING", format!("{method} {nth} {end}"));
             }
         }
         run.env_remove("TEHAS_HOME")
@@ -2537,6 +2603,8 @@ fn the_setup_run_child() {
             sent_no: std::env::var("TEHAS_NEW_APP_SENT_NO").is_ok(),
             key: std::path::PathBuf::from(std::env::var("TEHAS_SCRIPTED_KEY_FILE").unwrap()),
             app_fail: std::env::var("TEHAS_DIRECT_APP_FAIL").is_ok(),
+            failing: std::env::var("TEHAS_CRED_FAILING").ok(),
+            asks: std::sync::Mutex::new(Vec::new()),
         });
         for n in 1..=8u32 {
             let folder = std::path::Path::new(&dir).join(format!("c{n}")).join(
@@ -2589,6 +2657,9 @@ struct AppFacts {
     sent_no: bool,
     key: std::path::PathBuf,
     app_fail: bool,
+    failing: Option<String>,
+    /// The words of the calls asked so far.
+    asks: std::sync::Mutex<Vec<&'static str>>,
 }
 
 impl tehas_adapter_api::credential::CredentialHost for AppFacts {
@@ -2603,6 +2674,25 @@ impl tehas_adapter_api::credential::CredentialHost for AppFacts {
     ) -> Result<frame::Item, Outcome> {
         use std::io::Write;
         use tehas_adapter_api::credential as cred;
+        let mut asks = self.asks.lock().unwrap();
+        asks.push(method.word());
+        let nth = asks.iter().filter(|w| **w == method.word()).count();
+        drop(asks);
+        let fails = self.failing.as_deref().unwrap_or_default();
+        if let Some(end) = fails.strip_prefix(&format!("{} {nth} ", method.word())) {
+            return Err(match end {
+                "limit" => Outcome::Spent {
+                    pool: tehas_ports::Pool::Calls,
+                    until: At::new(LIMIT_ENDS.0),
+                },
+                "failed" => Outcome::Unavailable {
+                    why: Passing::Server,
+                    sent: Sent::Maybe,
+                },
+                "unread" => Outcome::Unread(tehas_ports::Unread::Inconsistent),
+                _ => Outcome::Refused(tehas_ports::Refusal::ReadOnly),
+            });
+        }
         let (word, item) = match method {
             cred::Method::IsGroup => ("is-group", frame::Item::Bool(true)),
             cred::Method::AppMade => {
@@ -3120,6 +3210,79 @@ fn a_conversion_that_sent_nothing_says_the_code_may_live() {
         !said.contains("it is spent now"),
         "a request that never left is never called spent: {said}"
     );
+}
+
+/// A used-up limit is told as one, with the time it ends, at each question
+/// `--new-app` asks: no word of the clock, none of a spent code, and the
+/// way on after that time.
+#[test]
+fn a_used_up_limit_is_told_with_its_time_at_every_question_of_a_new_app() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    for (method, nth, name, words) in [
+        (
+            "is-group",
+            1,
+            "limit-group",
+            "nothing was written; run tehas setup again after that time",
+        ),
+        (
+            "app-made",
+            1,
+            "limit-made",
+            "run tehas setup --new-app after that time",
+        ),
+        (
+            "app",
+            1,
+            "limit-wait",
+            "run tehas setup again after that time",
+        ),
+        (
+            "app",
+            2,
+            "limit-check",
+            "the app's ID and key are written; run tehas setup again after that time",
+        ),
+    ] {
+        let mut run = SetupRun::new_app(name, false);
+        run.failing = Some((method, nth, "limit"));
+        let (rc, all) = run.new_app_tail();
+        let said = all.join("\n");
+        assert_eq!(rc, 1, "{method}: {said}");
+        let limit = format!("used up until {}", LIMIT_ENDS.1);
+        assert_eq!(said.matches(&limit).count(), 1, "{method}: {said}");
+        assert!(said.contains(words), "{method}: {said}");
+        for wrong in ["clock", "it is spent now", "until later", "fix that"] {
+            assert!(!said.contains(wrong), "{method} says {wrong}: {said}");
+        }
+    }
+}
+
+/// A site that failed, an answer that could not be read and a refusal, which
+/// may have sent nothing: none says that the code is spent, so setup says that
+/// it is not known, and gives the way on for both.
+#[test]
+fn a_conversion_with_no_clear_answer_does_not_call_the_code_spent() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    for (end, name) in [
+        ("failed", "made-failed"),
+        ("unread", "made-unread"),
+        ("refused", "made-refused"),
+    ] {
+        let mut run = SetupRun::new_app(name, false);
+        run.failing = Some(("app-made", 1, end));
+        let (rc, all) = run.new_app_tail();
+        let said = all.join("\n");
+        assert_eq!(rc, 1, "{end}: {said}");
+        for words in [
+            "whether the code is spent is not known",
+            "run tehas setup --new-app again and paste the code itself",
+            "the app may stand",
+        ] {
+            assert!(said.contains(words), "{end}, {words}: {said}");
+        }
+        assert!(!said.contains("it is spent now"), "{end}: {said}");
+    }
 }
 
 /// check_app tells its cause: where the credential port ends the read

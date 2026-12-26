@@ -19,8 +19,8 @@
 //! blueprint or a ticket write, and for every other port the lend's row:
 //! what the container's own mounted token may do, with the reads of
 //! actions, checks and statuses beside it. That token is in no reply and
-//! no folder of a container, and the merges are refused by who asks
-//! before anything is sent. Where the installation does not grant those
+//! no folder of a container. A merge goes by it as `Ours(CycleMerge)`, that
+//! one call alone. Where the installation does not grant those
 //! reads the row of the mounted token is lent, and a line says so. Its writes are held to the
 //! cycle's one state of the relay's rules, shared with the relay, and to
 //! the project pin as the relay's are: the project's id on record under
@@ -152,6 +152,11 @@ pub fn upstream(lookup: &dyn Fn(&str) -> Option<String>) -> Option<Arc<dyn Lende
 pub struct Supervisor(Running);
 
 impl Supervisor {
+    /// Where its socket stands on this host.
+    pub fn sock(&self) -> &Path {
+        self.0.path()
+    }
+
     /// Told to stop: it takes no connection from now on.
     pub fn stop(&self) {
         self.0.stop();
@@ -184,7 +189,7 @@ pub fn serve(
     let dir = state.join(DIR);
     let listener = start::bind(&dir)?;
     let own = match who {
-        Who::Person(_) => Own::new(home.to_path_buf()),
+        Who::Person(_) | Who::Cycle => Own::new(home.to_path_buf()),
         _ => Own::default(),
     };
     let edge = Edge {
@@ -391,8 +396,8 @@ mod tests {
             for from in [Source::App, Source::Lender, Source::Turn, Source::Person] {
                 assert!(l.token(from).is_none(), "{from:?}");
             }
-            assert_eq!(l.stamped(&Who::Cycle), Some(cycle));
-            assert_eq!(l.stamped(&Who::Turn), Some(turn));
+            assert_eq!(l.stamped(&Who::Cycle.actor()), Some(cycle));
+            assert_eq!(l.stamped(&Who::Turn.actor()), Some(turn));
             let got = start(&state, d.path(), rules(), None, l, &lookup).expect("served");
             assert!(state.join(DIR).join(start::SOCKET).exists());
             assert!(got.end(Instant::now() + std::time::Duration::from_secs(5)));

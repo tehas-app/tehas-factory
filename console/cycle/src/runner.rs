@@ -144,9 +144,20 @@ pub fn cut(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
+/// The most characters of a word of the runner's.
+pub const MOST: usize = 200;
+
+/// A text of the runner's as one word: masked as it came, then filtered to the
+/// characters of `keep`, then cut. Every word that a record, a comment or the
+/// analytics gets is made here, before any other filter or cut. The factory's
+/// own words come out as they are.
+pub fn word(s: &str, keep: fn(char) -> bool, most: usize) -> String {
+    tehas_core::mask::word(s, keep, most).unwrap_or_default()
+}
+
 /// The most characters of the reason a cycle ended with that its end keeps,
 /// as many as the condensed stream keeps of a text (#718).
-const REASON_MOST: usize = 2000;
+pub const REASON_MOST: usize = 2000;
 const REASON_CUT: &str = " (cut)";
 
 /// A reason of at most REASON_MOST characters, ending ` (cut)` when it was
@@ -190,10 +201,19 @@ pub fn cap_reason(cap: &str, reason: &str, kills: u64, names: &[String]) -> Stri
     cut_reason(&out)
 }
 
+fn in_plain(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "_.:/-".contains(c)
+}
+
+/// What names a branch, a pull request or a build: read by its own shape by
+/// whoever uses it, so it is filtered only.
 fn plain(v: &Loose<String>) -> String {
-    kept(v.str(), |c| {
-        c.is_ascii_alphanumeric() || "_.:/-".contains(c)
-    })
+    kept(v.str(), in_plain)
+}
+
+/// A word of the runner's that a person or a program reads as it is.
+fn said(v: &Loose<String>) -> String {
+    word(v.str(), in_plain, MOST)
 }
 
 /// `n`: a number of at least 0, else 0.
@@ -266,7 +286,7 @@ impl Usage {
 
 /// The issue's entry of a schema 5 result, its text fields reduced to plain
 /// characters, its exitCode null unless a number. handoffBody is the handoff's
-/// markdown as the runner rendered it, cut at 30000 characters and not
+/// markdown as the runner rendered it, masked, cut at 30000 characters and not
 /// cleaned: it is for a comment, through q_clean. None when there is none.
 pub fn outcome(text: &str, issue: u64) -> Option<Outcome> {
     let r = results(text)?;
@@ -292,17 +312,17 @@ fn outcome_of(r: &Node<RunResult>, issue: u64) -> Option<Outcome> {
         Node::Other => return None,
     };
     let last_step = match e.steps.items().iter().rfind(|s| !s.hides()) {
-        Some(Node::Object(s)) => plain(&s.step),
+        Some(Node::Object(s)) => said(&s.step),
         _ => String::new(),
     };
     let handoff = e.handoff.object().cloned().unwrap_or_default();
     Some(Outcome {
-        status: plain(&e.status),
-        cap: plain(&e.cap),
-        failed_step: plain(&e.failed_step),
+        status: said(&e.status),
+        cap: said(&e.cap),
+        failed_step: said(&e.failed_step),
         last_step,
-        park_reason: plain(&e.park_reason),
-        handoff_body: cut(handoff.body.str(), 30000),
+        park_reason: said(&e.park_reason),
+        handoff_body: cut(&tehas_core::mask::mask(handoff.body.str()), 30000),
         handoff_channel: plain(&handoff.channel),
         pr_state: plain(&e.pr_state),
         branch: plain(&e.branch),
@@ -505,7 +525,10 @@ pub fn run(text: &str, issue: u64) -> Run {
         branch = branch_said_after_push(text, issue);
     }
     Run {
-        step: steps.last().cloned().unwrap_or_default(),
+        step: steps
+            .last()
+            .map(|s| word(s, in_plain, 100))
+            .unwrap_or_default(),
         branch,
         ..Run::default()
     }

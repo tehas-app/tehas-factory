@@ -476,7 +476,7 @@ fn control_setting() -> Option<String> {
         return (!given.is_empty()).then(|| given.to_string());
     }
     let dir = crate::settings::instance_dir(&crate::settings::this_environment());
-    let text = fs::read_to_string(format!("{dir}/instance.env")).ok()?;
+    let text = fs::read_to_string(dir.file(tehas_core::kept::INSTANCE_ENV)).ok()?;
     setting_line(&text, "TEHAS_CONTROL_ISSUE")
 }
 
@@ -740,7 +740,7 @@ mod tests {
         );
         assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()));
         for row in carry::rows().iter().filter(|r| r.kind == "setting") {
-            let said = format!("{} is deprecated in tehas 2.2", row.old);
+            let said = format!("setting `{}` is deprecated since 2.2", row.old);
             assert!(host.warned.iter().any(|w| w.starts_with(&said)), "{said}");
             assert!(!vars.is_set(row.old), "{} stands on", row.old);
         }

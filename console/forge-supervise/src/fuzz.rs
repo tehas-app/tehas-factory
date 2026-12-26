@@ -35,7 +35,7 @@ pub fn forge_frame(bytes: &[u8]) {
     let again = wire::decode(&wire::encode(&ask)).expect("an admitted frame reads again");
     assert_eq!(again, ask, "an admitted frame changed through its encoder");
     let person = Who::Person(PersonKey::new("person"));
-    for who in [Who::Cycle, Who::CycleMerge, Who::Turn, person] {
+    for who in [Who::Cycle, Who::Turn, person] {
         let admitted = decide(&who, ask.port, &ask.method).is_ok();
         let listed = crate::allow::row_of(ask.port, &ask.method).is_some();
         assert!(!admitted || listed, "{who:?} was admitted off the list");

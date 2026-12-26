@@ -52,7 +52,7 @@ mkdir -p "$T/home/tehas/lib"
 printf 'tehas_github_app_env() { TEHAS_OLD_APP_LIB=kept; }\n' >"$T/home/tehas/lib/github-app.sh"
 t_run '. "$T_ROOT/host/env.sh"; echo "lib=${TEHAS_OLD_APP_LIB:-gone}"'
 t_contains "$t_out" "lib=kept"
-t_contains "$t_out" "lib/github-app.sh: 2.2 renamed it lib/adapter-app.sh, and the old name is read with a notice until 2.3"
+t_contains "$t_out" "tehas: file \`lib/github-app.sh\` is deprecated since 2.2: use \`lib/adapter-app.sh\`. The old name is still read; a later release ends that and says so one release ahead."
 
 t_case "an unknown argument is refused with 64, and --help answers"
 reset

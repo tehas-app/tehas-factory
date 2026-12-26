@@ -17,7 +17,7 @@
 //! and gives no entry for the issue.
 
 use crate::loose::{Field, Many, Node};
-use crate::runner::{self, kept, Event, Line, RESULT_SCHEMA};
+use crate::runner::{self, word, Event, Line, MOST, RESULT_SCHEMA};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
@@ -65,7 +65,11 @@ fn role_of(event: &Event) -> String {
         Field::Str(s) => s.clone(),
         other => other.json(),
     };
-    let role = kept(&text, |c| c.is_ascii_alphanumeric() || "_.-".contains(c));
+    let role = word(
+        &text,
+        |c| c.is_ascii_alphanumeric() || "_.-".contains(c),
+        MOST,
+    );
     if role.is_empty() {
         "driver".to_string()
     } else {
@@ -232,9 +236,17 @@ fn is_number(v: &J, n: f64) -> bool {
     matches!(v, J::Num(l) if l.parse::<f64>() == Ok(n))
 }
 
+/// The reason as one masked line. Longer than a reader keeps, so a reader
+/// still sees that it was cut.
+fn reason_line(why: &str) -> String {
+    let line = tehas_core::mask::one_line(why, 2 * runner::REASON_MOST);
+    runner::cut(&line, 2 * runner::REASON_MOST)
+}
+
+/// A word of the runner's, masked before it is filtered.
 fn plain(v: &J) -> J {
     J::Str(match v {
-        J::Str(s) => kept(s, |c| c.is_ascii_alphanumeric() || "_.:-".contains(c)),
+        J::Str(s) => word(s, |c| c.is_ascii_alphanumeric() || "_.:-".contains(c), MOST),
         _ => String::new(),
     })
 }
@@ -329,7 +341,7 @@ pub fn summary(ndjson: &Path, result: Option<(&Path, u64)>) -> String {
     };
     let mut fields = vec![
         ("roles", roles),
-        ("reason", J::Str(why)),
+        ("reason", J::Str(reason_line(&why))),
         ("failure", fail),
         ("reviewHeld", J::Bool(lines.review_held)),
         ("from", from(word)),

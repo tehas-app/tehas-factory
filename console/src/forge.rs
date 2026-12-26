@@ -191,6 +191,13 @@ pub struct Serving {
     supervisor: Option<Supervisor>,
 }
 
+impl Serving {
+    /// Where its socket stands on this host.
+    pub fn sock(&self) -> Option<&Path> {
+        self.supervisor.as_ref().map(Supervisor::sock)
+    }
+}
+
 impl Drop for Serving {
     fn drop(&mut self) {
         if let Some(supervisor) = self.supervisor.take() {

@@ -284,6 +284,18 @@ pub fn changed_after(at: &str, who: &str, since: &str, approver: &str) -> bool {
         || (at == since && (approver.is_empty() || account(who) != account(approver)))
 }
 
+/// Whether an issue of `events` was opened again after `since`, by any
+/// account. One in the second of `since` counts as after it, and so does one
+/// whose time was not read.
+pub fn reopened_since(events: &[Event], since: &str) -> bool {
+    events.iter().any(|e| {
+        e.event == "reopened"
+            && !(e.at.as_deref()).is_some_and(|at| {
+                crate::time::from_iso(at).is_some() && !changed_after(at, "", since, "")
+            })
+    })
+}
+
 /// Whether the edits of an issue's body hold back the approval `approver`
 /// gave at `since`: the login of an editor `allowed` refuses whose edit is
 /// after `since` (as `changed_after` reads it), or "unknown" for one that

@@ -749,8 +749,7 @@ fn an_end_that_is_no_answer_has_its_status() {
 fn a_line_that_no_row_takes_is_refused_and_asks_nothing() {
     let long = format!("issue view 7 --json {ALL},id");
     for line in [
-        "",
-        "--help",
+        "help issue",
         "version",
         "--version x",
         "secret list",
@@ -849,10 +848,137 @@ fn a_line_that_no_row_takes_is_refused_and_asks_nothing() {
         unasked(|sock| {
             let (status, out, err) = run_gh(sock, &args);
             assert_eq!((status, out.as_str()), (64, ""), "{line}");
-            assert_eq!(
-                err,
-                format!("gh: '{line}' is not in tehas-forge's gh subset; this gh is tehas-forge (see: tehas-forge help gh)\n")
-            );
+            let (begins, ends) = refusal(line);
+            assert!(err.starts_with(&begins) && err.ends_with(ends), "{err}");
+            assert_eq!(err.lines().count(), 1, "{err}");
         });
+    }
+}
+
+/// How the refusal of `line` begins and ends, the next step between them.
+fn refusal(line: &str) -> (String, &'static str) {
+    (
+        format!("gh: '{line}' is not in tehas-forge's gh subset, and nothing was asked."),
+        " `gh help` lists the lines it takes\n",
+    )
+}
+
+/// The help is what the program's own face prints for `help gh`, and is
+/// printed where gh prints its own.
+#[test]
+fn gh_prints_its_help_and_asks_nothing() {
+    let native = run(&["tehas-forge", "help", "gh"]);
+    assert_eq!((native.0, native.2.as_str()), (0, ""));
+    for line in [&[][..], &["help"], &["--help"], &["-h"]] {
+        unasked(|sock| {
+            let (status, out, err) = run_gh(sock, line);
+            assert_eq!((status, err.as_str()), (0, ""), "{line:?}");
+            assert_eq!(out, native.1, "{line:?}");
+        });
+    }
+}
+
+/// The `gh` lines that pi-rukas v1.0.0 teaches its roles in modules/ and the
+/// prompts of its drivers and this face refuses, each with what its next step
+/// says. The lines it teaches and this face takes are the rows' own laws.
+const TAUGHT: &[(&str, &str)] = &[
+    // modules/workflows/issue-workflow.md
+    (
+        "issue comment 7 --body text",
+        "`gh issue comment N --body-file FILE`",
+    ),
+    ("issue create --title t --body text", "`gh issue create "),
+    ("issue close 7", "A person does that"),
+    ("issue reopen 7", "A person does that"),
+    ("issue list --limit 15", "`gh issue list --limit 30 --json "),
+    (
+        "issue list --state closed --limit 5",
+        "`gh issue list --limit 30 --json ",
+    ),
+    ("api repos/acme/widget/issues/7", "`gh issue view N --json "),
+    (
+        "api repos/acme/widget/issues -f state=open -f per_page=100",
+        "`gh issue list ",
+    ),
+    // modules/workflows/ci-monitoring.md and modules/core/codemode.md, and the
+    // line pi-rukas's own forge_read builds for the same log
+    ("run view 7 --log-failed", "`gh pr checks N` names"),
+    (
+        "api /repos/acme/widget/actions/runs/7/jobs --paginate",
+        "`gh pr checks N` names",
+    ),
+    ("run list", "`gh run list --branch BRANCH --limit 1 "),
+    ("run watch 7", "`gh run view N --json status,conclusion`"),
+    ("pr checks 7 --watch", "again after a pause"),
+    // modules/workflows/git-workflow.md
+    ("pr review --approve", "A person does that"),
+];
+
+/// Lines beside those, one for each other next step.
+const OTHERS: &[(&str, &str)] = &[
+    ("issue view 7 --comments", "`gh issue view N --json "),
+    ("issue edit 7 --title t", "`gh issue edit N "),
+    ("pr view 7", "`gh pr view N --json "),
+    ("pr list", "`gh pr list --limit 30 "),
+    ("pr create --fill", "`gh pr create "),
+    ("pr comment 7 --body b", "`gh pr comment N "),
+    ("pr edit 7 --title t", "`gh pr edit N "),
+    ("pr merge 7 --squash", "--match-head-commit COMMIT`"),
+    ("pr ready fix/x", "`gh pr ready N --undo`"),
+    ("repo view", "`gh repo view --json "),
+    ("run view 7", "`gh run view N --json "),
+    ("label list", "`gh label list "),
+    ("label delete x", "by a person or its host"),
+    ("search issues words", "`gh issue list --search WORDS "),
+    ("api repos/acme/widget", "`gh repo view --json "),
+    (
+        "api repos/acme/widget/issues/7/comments",
+        "`gh issue view N --json comments`",
+    ),
+    ("api repos/acme/widget/pulls?state=open", "`gh pr list "),
+    ("api repos/acme/widget/pulls/7", "`gh pr view N "),
+    ("api repos/acme/widget/actions/runs/7", "`gh run view N "),
+];
+
+/// A refused line that a role is taught has a next step, and each line that a
+/// next step names is one that this face takes.
+#[test]
+fn a_refused_line_names_a_line_that_is_taken() {
+    let dir = tehas_core::testdir::TestDir::new("forge-gh-next");
+    let file = dir.join("body.md");
+    std::fs::write(&file, "text\n").unwrap();
+    let file = file.to_str().unwrap();
+    let commit = "a".repeat(40);
+    for (line, says) in TAUGHT.iter().chain(OTHERS) {
+        let args: Vec<&str> = line.split(' ').collect();
+        let mut said = String::new();
+        unasked(|sock| {
+            let (status, _, err) = run_gh(sock, &args);
+            assert_eq!(status, 64, "{line}");
+            said = err;
+        });
+        let (begins, ends) = refusal(line);
+        let next = said
+            .strip_prefix(&begins)
+            .and_then(|s| s.strip_suffix(ends));
+        let next = next.unwrap_or_else(|| panic!("{line}: {said}"));
+        assert!(next.contains(says), "{line}: {next}");
+        for (n, named) in next.split('`').enumerate() {
+            if n % 2 == 0 {
+                continue;
+            }
+            let typed = named.strip_prefix("gh ").expect("a line of gh");
+            let typed: Vec<&str> = typed
+                .split(' ')
+                .map(|w| match w {
+                    "N" => "7",
+                    "FILE" => file,
+                    "COMMIT" => &commit,
+                    w => w,
+                })
+                .collect();
+            let (status, _, err) = run_gh(&dir.join("no.sock"), &typed);
+            assert_ne!(status, 64, "{line}: {named}: {err}");
+        }
     }
 }

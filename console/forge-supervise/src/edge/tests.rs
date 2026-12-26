@@ -11,7 +11,7 @@ use tehas_adapter_api::sockets::{
     Port, Serve, Socket, KEEPERS, KEPT_EACH, MAX_CYCLE, MAX_LIVE, MAX_SHARED,
 };
 use tehas_adapter_api::typed::{decode, encode};
-use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::fake::{CodeHostOp, FakeSite, Faulty, Op, World};
 use tehas_ports::{self as p, AccountId, At, PersonToken, Secret, Token};
 
 use super::*;
@@ -594,7 +594,7 @@ fn a_refused_call_asks_the_host_nothing() {
     let host = Host::start();
     let asks: [(Who, Port, &str); 5] = [
         (Who::Cycle, Port::Board, "work-item"),
-        (Who::Cycle, Port::CodeHostWrites, "merge-as"),
+        (Who::Turn, Port::CodeHostWrites, "merge-as"),
         (Who::Cycle, Port::CodeHostWrites, "tag"),
         (Who::Turn, Port::BlueprintWrites, "comment"),
         (
@@ -661,15 +661,19 @@ fn a_person_and_a_turn_lend_their_own() {
 
 /// Through the host's own socket over the ports' fake: an edit is made at
 /// the revision the supervisor read, and the host's own check of the
-/// merge grant still refuses a merge of a change the cycle did not open.
+/// merge grant refuses a merge of a change the cycle did not open. The same
+/// cycle's own change is merged just before, so a supervisor that refused
+/// every merge fails here; and the refusal is the host's: the merge was sent
+/// to it, it read who opened the change, and it ended the call itself, with
+/// no word of the supervisor's rules and before the site was asked to merge.
 #[test]
 fn through_the_host_an_edit_lands_and_the_hosts_own_merge_check_holds() {
     let world = World::new()
         .blueprint(1, |b| b.title("plan").body("old"))
         .change(50, "work", |c| c.title("work"))
         .change(51, "theirs", |c| c.title("theirs").author("alice"));
-    let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
-    let served = Served::temp(site).expect("served");
+    let site = Arc::new(Faulty::new(FakeSite::new(&world)));
+    let served = Served::temp(site.clone()).expect("served");
     // A cycle edits only what it created: #1 stands as one it did.
     let cycle = edge(served.dir().to_path_buf(), Who::Cycle);
     if let Some(rules) = &cycle.rules {
@@ -692,28 +696,47 @@ fn through_the_host_an_edit_lands_and_the_hosts_own_merge_check_holds() {
     assert!(edited.is_ok(), "{edited:?}");
     c.close();
 
-    let mut c = Container::on(edge(served.dir().to_path_buf(), Who::CycleMerge));
+    let book = Book::new(Kept::Asked);
+    let mut c = Container::on(Edge {
+        merges: Some(book.clone()),
+        ..edge(served.dir().to_path_buf(), Who::Cycle)
+    });
+    let grant = p::Actor::Ours(p::Scope::CycleMerge);
+    let asked = |site: &Faulty<FakeSite>| -> Vec<Op> {
+        let calls = site.asked().into_iter();
+        calls.filter(|c| c.by == grant).map(|c| c.op).collect()
+    };
+    let read = Op::CodeHost(CodeHostOp::Change);
+    let sent = Op::CodeHost(CodeHostOp::MergeAs);
+
+    let own = world.head("work").expect("a head");
+    c.ask(
+        Port::CodeHostWrites,
+        "merge-as",
+        merged::squash(50, &own, "main"),
+    );
+    assert_eq!(merged::answer(&c.until_end()), Ok(None));
+    assert_eq!(merged::of(&world), [50]);
+    assert_eq!(asked(&site), [read, sent]);
+
     let head = world.head("theirs").expect("a head");
-    let merge = encode(&(
-        ch(51),
-        &head,
-        "main",
-        p::MergeHow::Squash,
-        None::<String>,
-        false,
-    ))
-    .expect("encodes");
-    c.ask(Port::CodeHostWrites, "merge-as", merge);
+    c.ask(
+        Port::CodeHostWrites,
+        "merge-as",
+        merged::squash(51, &head, "main"),
+    );
     let end = c.until_end();
-    let forbidden = end
-        .last()
-        .and_then(|b| b.text("outcome").map(str::to_string));
-    let answered = end.last().and_then(|b| b.get("ok"));
-    let refused = forbidden.as_deref() == Some("forbidden")
-        || answered
-            .and_then(|a| decode::<p::Did>(&a).ok())
-            .is_some_and(|g| g == Err(p::Outcome::Forbidden));
-    assert!(refused, "{end:?}");
+    assert_eq!(end.len(), 1, "{end:?}");
+    assert_eq!(end[0].text("outcome"), Some("forbidden"), "{end:?}");
+    assert!(!end[0].has("ok"), "the site's answer: {end:?}");
+    assert_eq!(end[0].text(wire::RULE), None);
+    assert_eq!(asked(&site), [read, sent, read]);
+    assert_eq!(merged::of(&world), [50]);
+    let settled = book.seen()[1].1.clone();
+    assert!(
+        matches!(settled, Some(Err(p::Outcome::Forbidden))),
+        "it was sent: {settled:?}"
+    );
     c.close();
 }
 
@@ -724,7 +747,7 @@ fn through_the_host_an_edit_lands_and_the_hosts_own_merge_check_holds() {
 #[test]
 fn a_merge_as_of_other_arguments_is_refused_and_nothing_is_sent() {
     let host = Host::start();
-    let mut c = Container::on(edge(host.dir.clone(), Who::CycleMerge));
+    let mut c = Container::on(edge(host.dir.clone(), Who::Cycle));
     let head = p::CommitId::new("a".repeat(40)).expect("a commit");
     let (no, how, line) = (ch(50), p::MergeHow::Squash, None::<String>);
     let five = encode(&(no, &head, how, &line, true));
@@ -755,7 +778,7 @@ fn a_merge_as_of_other_arguments_is_refused_and_nothing_is_sent() {
 #[test]
 fn an_unread_merge_as_is_sent_once_and_told_as_unread() {
     let host = Host::start();
-    let mut c = Container::on(edge(host.dir.clone(), Who::CycleMerge));
+    let mut c = Container::on(edge(host.dir.clone(), Who::Cycle));
     let head = p::CommitId::new("a".repeat(40)).expect("a commit");
     let args = encode(&(
         ch(50),
@@ -787,7 +810,7 @@ fn the_changes_branch_a_merge_as_names_reaches_the_container() {
     let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
     let served = Served::temp(site).expect("served");
     let head = world.head("work").expect("a head");
-    let mut c = Container::on(edge(served.dir().to_path_buf(), Who::CycleMerge));
+    let mut c = Container::on(edge(served.dir().to_path_buf(), Who::Cycle));
     let mut asked = |base: &str, drop_head: bool| {
         let args = encode(&(
             ch(50),
@@ -1110,6 +1133,56 @@ fn hostile_containers_leave_the_host_room_for_a_direct_caller() {
     for c in containers {
         c.close();
     }
+}
+
+/// On a host whose places for the cycles are all taken, a call of one more
+/// cycle hears that nothing was sent and that the host was not reached, by
+/// which a client may ask a read again. A write that hears so was not counted,
+/// had no row and was lent nothing; and once a place is free both are served.
+#[test]
+fn a_full_host_is_told_as_not_sent_and_a_write_there_is_not_counted() {
+    let world = site_world();
+    let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
+    let served = Served::temp(site).expect("served");
+    let host = Counted::before(served.dir());
+    let holds: Vec<UnixStream> = (0..MAX_CYCLE)
+        .map(|_| UnixStream::connect(host.dir.join(Socket::Cycle.name())).expect("answers"))
+        .collect();
+    host.places.settle(MAX_CYCLE);
+
+    let (rules, book) = (Arc::new(Rules::new(3, false)), Book::new(Kept::Asked));
+    let mut c = Container::on(Edge {
+        rules: Some(rules.clone()),
+        merges: Some(book.clone()),
+        ..edge(host.dir.clone(), Who::Cycle)
+    });
+    let page = encode(&(p::SitePage::Project,)).expect("encodes");
+    let (_, merge, _) = merged::merge_as();
+    let asks = [
+        (Port::CodeHost, "facts", Item::Null),
+        (Port::Site, "read-page", page),
+        (
+            Port::BlueprintWrites,
+            "comment",
+            ruled::comment_args(3, "x"),
+        ),
+        (Port::CodeHostWrites, "merge-as", merge),
+    ];
+    for (port, method, args) in asks {
+        c.ask(port, method, args);
+        let end = c.until_end();
+        assert!(is_unsent(&end), "{method}: {end:?}");
+        assert_eq!(end[0].text("why"), Some("unreachable"), "{method}");
+    }
+    assert_eq!(rules.hold().expect("the state").run, 0);
+    assert_eq!(book.seen().len(), 0);
+    assert_eq!(world.wrote().len(), 0);
+
+    drop(holds);
+    host.places.settle(0);
+    c.ask(Port::CodeHost, "facts", Item::Null);
+    assert!(is_ok(&c.until_end()));
+    c.close();
 }
 
 /// A container connection that says nothing gives its host connection

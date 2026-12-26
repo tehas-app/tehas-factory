@@ -5,8 +5,9 @@
 //!
 //! | session | port | token | asked as |
 //! | --- | --- | --- | --- |
-//! | a cycle, or one with the merge grant | blueprint-writes, ticket-writes | the app's | `Ours(Cycle)` or `Ours(CycleMerge)` |
-//! | a cycle, or one with the merge grant | every other port | the lender's | the same |
+//! | a cycle | blueprint-writes, ticket-writes | the app's | `Ours(Cycle)` |
+//! | a cycle | [`MERGE`] alone | the lender's | `Ours(CycleMerge)` |
+//! | a cycle | every other call | the lender's | `Ours(Cycle)` |
 //! | a planning turn | every port | the turn's own | `Ours(Session)` |
 //! | a dev session on a person's token | the person's methods | the person's own | `Person` |
 //! | any | a row that sends nothing (`allow::Row::sends`) | none | the session's own, as above |
@@ -41,8 +42,6 @@ use crate::allow;
 pub enum Who {
     /// A cycle's container.
     Cycle,
-    /// A cycle's container with the product's merge grant.
-    CycleMerge,
     /// A planning turn's container, on the turn's own token.
     Turn,
     /// A dev session on the person's own token.
@@ -50,11 +49,11 @@ pub enum Who {
 }
 
 impl Who {
-    /// The actor every call of the session is asked as.
+    /// The actor the calls of the session are asked as, a cycle's
+    /// [`MERGE`] aside.
     pub fn actor(&self) -> Actor {
         match self {
             Who::Cycle => Actor::Ours(Scope::Cycle),
-            Who::CycleMerge => Actor::Ours(Scope::CycleMerge),
             Who::Turn => Actor::Ours(Scope::Session),
             Who::Person(key) => Actor::Person(key.clone()),
         }
@@ -62,12 +61,22 @@ impl Who {
 
     /// The scope a call carries, where the session has one.
     pub fn scope(&self) -> Option<Scope> {
-        match self.actor() {
-            Actor::Ours(scope) => Some(scope),
-            _ => None,
-        }
+        scope_of(&self.actor())
     }
 }
+
+/// The scope an actor of the factory's own has.
+pub fn scope_of(by: &Actor) -> Option<Scope> {
+    match by {
+        Actor::Ours(scope) => Some(*scope),
+        _ => None,
+    }
+}
+
+/// The one call a cycle asks under the merge grant: it names the commit, the
+/// base and the way, and the host merges at that commit or not at all.
+/// `merge`, which names no base, is no cycle's.
+pub const MERGE: &str = "merge-as";
 
 /// Where a call's token comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,10 +106,10 @@ pub trait Lender: Send + Sync {
     /// A token of `from` (never [`Source::Person`]) for one call or one
     /// renewal; None when there is none to give.
     fn token(&self, from: Source) -> Option<Token>;
-    /// On the upstream path, the scope word every call of `who` carries in
-    /// place of a token; None on the direct path, and for a person's
-    /// session, whose own token is lent on either.
-    fn stamped(&self, _who: &Who) -> Option<Scope> {
+    /// On the upstream path, the scope word a call asked as `by` carries in
+    /// place of a token; None on the direct path, and for a person, whose
+    /// own token is lent on either.
+    fn stamped(&self, _by: &Actor) -> Option<Scope> {
         None
     }
     /// The person's own token and account, asked at each call and kept past
@@ -130,9 +139,8 @@ impl Lender for Upstream {
         None
     }
 
-    fn stamped(&self, who: &Who) -> Option<Scope> {
-        who.scope()
-            .map(|own| if self.read_only { Scope::Read } else { own })
+    fn stamped(&self, by: &Actor) -> Option<Scope> {
+        scope_of(by).map(|own| if self.read_only { Scope::Read } else { own })
     }
 
     fn resolved(&self) -> Vec<(String, Vec<IpAddr>)> {
@@ -145,8 +153,8 @@ impl Lender for Upstream {
 pub enum Refusal {
     /// No row of the list names it.
     Unlisted,
-    /// A row under the merge grant, and the session is neither the
-    /// grant's nor a person's.
+    /// A row under the merge grant, and it is neither a cycle's [`MERGE`]
+    /// nor a person's.
     Grant,
     /// A person's session, and a method a person's token does not serve.
     Person,
@@ -170,7 +178,7 @@ impl Refusal {
 /// for each session and port.
 pub fn choose(who: &Who, port: Port) -> Lent {
     let from = match who {
-        Who::Cycle | Who::CycleMerge => match port {
+        Who::Cycle => match port {
             Port::BlueprintWrites | Port::TicketWrites => Source::App,
             _ => Source::Lender,
         },
@@ -184,14 +192,15 @@ pub fn choose(who: &Who, port: Port) -> Lent {
 }
 
 /// Whether `who` may ask `method` of `port`, and the lend it is asked
-/// with: a row of the list, the merge grant where the row needs it, a
-/// person's method on a person's session, and the host's scope rule. A row
+/// with: a row of the list, the merge grant for a cycle's [`MERGE`] and no
+/// other call, a person's method on a person's session, and the host's scope rule. A row
 /// that sends nothing is lent nothing, and on its own port is any session's.
 pub fn decide(who: &Who, port: Port, method: &str) -> Result<Lent, Refusal> {
     let row = allow::row_of(port, method).ok_or(Refusal::Unlisted)?;
     // A person's session merges by the person's own token, as a person
-    // may; of the factory's sessions, the merge grant's alone.
-    if row.grant && !matches!(who, Who::CycleMerge | Who::Person(_)) {
+    // may; of the factory's sessions a cycle alone, by the one call.
+    let merges = row.grant && *who == Who::Cycle && row.method == MERGE;
+    if row.grant && !merges && !matches!(who, Who::Person(_)) {
         return Err(Refusal::Grant);
     }
     let own_unsent = !row.sends && row.port == port;
@@ -199,6 +208,9 @@ pub fn decide(who: &Who, port: Port, method: &str) -> Result<Lent, Refusal> {
         return Err(Refusal::Person);
     }
     let mut lent = choose(who, port);
+    if merges {
+        lent.by = Actor::Ours(Scope::CycleMerge);
+    }
     if !row.sends {
         lent.from = None;
     }

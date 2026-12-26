@@ -334,8 +334,7 @@ From a checkout of tehas on another machine, two scripts release and deploy.
 Both fetch the remote's tags with `--force`, so a tag the remote re-points
 follows the remote instead of stopping the script.
 `scripts/tag-release.sh` gates the head of the remote's default branch, with
-a green run of the release gate on that commit on the speed lane, or, for an
-alpha or a beta, with `--local-gate` in a temporary worktree here
+a green run of the release gate on that commit on the speed lane
 ([The speed lane](/operating#the-speed-lane)), tags that commit as the next `vX.Y.Z` with an
 annotated tag, and pushes the tag. It refuses a commit whose `CHANGELOG.md`
 has no "Adopter action" for the release ([Releases](/tools-releases#release-notes-and-the-adopter-action)).
@@ -454,7 +453,7 @@ container runs in the slice and none starts without it. A real run prints a
 `note:` line for the last two, installs everything else and installs no slice,
 which is root's step. The step installs two files beside the slice, the udev
 rule and the unit that reloads systemd when memory comes online, and this line
-compares the slice file only: [`./bootstrap.sh check`](/bootstrap#check) reports
+compares the slice file only: [`./bootstrap.sh check`](/bootstrap#3-check) reports
 those two as well, by file.
 
 `install.sh` validates the settings first and installs nothing if they are
@@ -2152,14 +2151,35 @@ to the tag; a script that then sets a persistent cookie usually needs the
 visitor's consent. The example instance uses this for its public pages. The
 same `docker compose ... up -d` applies after a change.
 
+### Who can see the dashboard
+
+The dashboard has no sign-in. Whoever reaches its address sees all of it, for a
+private repository too. This is open:
+
+- the repository's name, and the numbers, titles and links of its issues, its
+  epics and the pull requests with a preview;
+- each running cycle and the last ones: the issue, the step, and the login of who
+  started it;
+- why nothing starts: the reason given with a pause, a limit or an order;
+- the previews: their branch or pull request, commit and state;
+- on a read-only instance, each start it held back: the whole proposed change,
+  with its title, its branch and its full text;
+- the host's health: its versions, free disk space, failed units and messages.
+
+By default the docs server listens on `127.0.0.1`, or on the private address in
+`TEHAS_HOST_ADDR`, and nowhere else. A person who puts a proxy before it and
+makes that public opens all of the above to everybody. To keep it private, give
+the proxy a sign-in before every path and not the page alone: `/live/`,
+`/health` and the manual's Markdown copies are read on their own.
+
 ### The live console on the site
 
 The live console of a running cycle shows what its agents did, the commands
 they ran and the start of each result. It is masked, but it is still the
 factory's logs, and the docs server has no sign-in. So by default the server
-does not serve it: `/live/console-<n>.txt` and `/live/console-<n>.txt.now`
-answer 404, and the console panel of the dashboard stays empty; the
-dashboard still marks the cycle live or ended. Everything else under `/live/` is served as before.
+does not serve it: `/live/console-<n>.txt` answers 404, and the console panel
+of the dashboard stays empty; the dashboard still marks the cycle live or
+ended. The setting changes nothing else under `/live/`.
 `TEHAS_SITE_CONSOLE=on` in `instance.env` serves the console to anyone who can
 reach the site, for an instance whose site is also its demo. A full key of
 [the MCP server](/mcp-server) reads the console either way, with
@@ -2226,6 +2246,9 @@ named and how big they may grow is on [The front end](/frontend).
 - `~/.config/tehas/adapter-app.pem`: the key of
   [the adapter's app](/adapter-app), mode 600. Never given to a container: it is given
   a token narrowed to the product repository, from `~/tehas/state/adapter-cycle` or `~/tehas/state/adapter-session`, read-only.
+  A `tehas setup` that is killed while it installs a key can leave a file
+  `.tehas-key.<letters and digits>` beside it, mode 600: a copy of the key.
+  Nothing reads it. Delete it when no `tehas setup` is running.
 - `~/.config/tehas/env`: no adapter token. `GH_TOKEN` and `GH_CYCLE_TOKEN`
   in it stop every command with 78, since the factory acts as the adapter's app.
   It holds the model
@@ -2233,8 +2256,12 @@ named and how big they may grow is on [The front end](/frontend).
   [A backup model endpoint](#a-backup-model-endpoint)), mode 600.
 - `~/.config/tehas/deploy_key`: the read-only deploy key the platform checkout
   is pulled with.
+- `~/.config/tehas/adapter-app.client-secret`: the client secret of the adapter's
+  app, for [the plugins' sign-in](/adapter-app#the-client-for-the-plugins-sign-in),
+  mode 600.
 
-Both are outside the repository and the tehas tree.
+All are outside the repository and the tehas tree. The mask hides their values
+in the logs, within [its limits](#what-the-mask-reads).
 
 | Question                               | Answer                                                                                                                                  |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2243,7 +2270,7 @@ Both are outside the repository and the tehas tree.
 | What else starts a cycle               | A reply of one of those accounts that answers `retry` (or `retry-text`) to a parked issue's question, or the same answer through `tehas answer`. It counts once, and only to the question whose comment id the host has on record for that issue. Like the label, the answer approves the text as it was at that moment. A box ticked in a comment of before 2.0 counts for nothing |
 | Who can start or continue planning     | The same accounts. A session starts when one of them applied `tehas:plan`. A turn runs on a reply from one of them to the question the session is waiting on, or on an answer through `tehas answer` |
 | What a planning container is given     | A token narrowed to the product repository, with Contents and Pull requests write and Issues read, from `~/tehas/state/adapter-session` (read-only), renewed every 5 minutes while the turn runs. Otherwise the same mounts and the same approve-everything mode as a work cycle's. The agent is asked to plan and file issues. Nothing in the container holds it to that |
-| What an agent can do as the bot        | With the narrowed token: push the branch, open and edit pull requests, and read issues. Its `gh issue create`, `edit` and `comment` go through the host's relay, which comments only on the cycle's own issue and on issues the cycle created, edits only issues it created during that cycle, never sets labels, assignees or state, refuses any text with `<!-- tehas:` in it, and allows 50 writes a cycle. The relay is a host channel under the rule that a container's mounts and variables are not widened ([the relay](/adapter-app#the-relay-is-a-security-channel)). So a comment is the factory's question only if the host has its id on record in `~/tehas/state`, which no cycle or planning container is given, and an answer counts only by who gave it |
+| What an agent can do as the bot        | With the narrowed token: push the branch, open and edit pull requests, and read issues. Its `gh issue create`, `edit` and `comment` go through the host, by forge.sock or the relay, which comments only on the cycle's own issue and on issues the cycle created, edits only issues it created during that cycle, never sets labels, assignees or state, refuses any text with `<!-- tehas:` in it, and allows 50 writes a cycle. The relay is a host channel under the rule that a container's mounts and variables are not widened ([the relay](/adapter-app#the-relay-is-a-security-channel)). So a comment is the factory's question only if the host has its id on record in `~/tehas/state`, which no cycle or planning container is given, and an answer counts only by who gave it |
 | Where an agent's conversation is kept  | In the container's own sessions directory: `~/tehas/work/<name>-<issue>.state/sessions` for a cycle, `~/tehas/dev/<name>.state/sessions` for a manual session. No other container reads or writes it, and a cycle's goes with its workspace |
 | Does the token enter the cycle         | No container is given a token as a variable. Every agent in a cycle's container, and the push check before it, signs from the two files of the cycle's credential folder: the token and the name git sends with it. The folder is kept fresh in `~/tehas/state/adapter-cycle` and given to the container read-only; the token is a second installation token of the app, for the product repository only, with Contents and Pull requests write, Issues read and Metadata read, narrowed to that (#1814). git runs the helper `/usr/local/bin/tehas-git-credential` with the one origin of the vetted entry, and the helper answers from those two files and nothing else. The cycle acts as the app's `<slug>[bot]`. Without the folder no cycle starts; with a token in it and no name beside it the host completes the folder where it stands: the name, known on the host without an ask, goes in beside the kept token and the cycle starts. Only a token past its time is minted anew. Neither the app's own installation token nor its `~/tehas/state/github` reaches a cycle. Issues are read-only for it, so a cycle cannot label an issue or comment on one with this token. A planning turn and a manual session sign the same way from `~/tehas/state/adapter-session` (read-only). A manual session started with `tehas dev --disposable --login <login>` is given none of these: it acts as that person, with the token its caller keeps in `~/tehas/state/adapter-logins/<login>` (read-only). pi-rukas pushes the branch and opens the pull request from inside, as the app's `<slug>[bot]`. Agent code can do anything the token can. So do the model endpoints' tokens that `models.json` names, as `TEHAS_MODEL_KEY_*`: Pi sends them. Agent code can read them and call the endpoints with them |
 | What else enters the container         | `PI_ENSEMBLE_*` settings, the bot's git name and email, the host aliases. Not the rest of the host environment                          |
@@ -2252,7 +2279,7 @@ Both are outside the repository and the tehas tree.
 | What the host runs from the workspace  | Nothing but the cleaner's one bounded `git rev-parse` of a worktree's gitdir, which reads no config of the tree and takes nothing from it. Every other git the host runs is in the product checkout, which no container has written. It reads three files of the workspace, as data: the product's `.pi/settings.json`, for the retry line of the cycle's log, and the runner's record of the attempt, `.pi/work-state/<issue>.json` or `.pi/lean-state/<issue>.json`. Each only as a plain file with no link on the way, and only up to a size bound. A cycle's outcome is the runner's result, from its standard output |
 | The indexing container                 | `tehas index` runs the indexer, not an agent: a clone of the product read-only, and `~/tehas/state/index` to write, which no other container is given; no network, no token, no capabilities and `no-new-privileges` |
 | The network                            | Not restricted by default: the container reaches the code host, the model endpoint and whatever else the host can route to. With `TEHAS_EGRESS=on`, only the hosts of the egress proxy's list, through the proxy. See [Where a container may connect](#where-a-container-may-connect) |
-| Merging                                | The token could merge where the repository lets it. Nothing does, because `AGENTS.md` forbids it and the dispatcher never merges        |
+| Merging                                | The token can merge where the repository lets it, and a cycle that was told to merge does. By `gh` it may merge any open pull request of the project that the App's account opened, not only the one it made itself. The host looks at no checks, no reviews and not at the branch it goes into: only the protection rule of the branch, below, holds a merge back. The dispatcher never merges |
 
 Two recommendations follow from that table:
 
@@ -2271,6 +2298,53 @@ Two recommendations follow from that table:
 given: the mounts, the variables and every other option of both `docker run`
 calls, the security options of [What a container may not
 do](#what-a-container-may-not-do) among them.
+
+### What the mask reads
+
+The mask hides these values of `~/.config/tehas` in a text that holds them
+character for character, or as JSON writes them in a string, with a name or
+without one. The console goes through it on the host. A cycle's other logs, its
+transcript, result and preflight among them, are kept as they were printed, and
+are masked when the console, `tehas export` or the MCP server shows them:
+
+| File | What is hidden |
+| --- | --- |
+| `adapter-app.client-secret`, and `github-app.client-secret` of 2.1 | The whole value |
+| `env`, `private.env`, `instance.env` | The values whose names hold TOKEN, SECRET, PASSWORD, PASSWD, KEY or CREDENTIAL. The other settings stay readable |
+| `models.json` | The keys written out in it |
+| `adapter-app.pem`, `github-app.pem`, `deploy_key` | A private key by its shape, from its header to its footer |
+
+What it does not catch:
+
+- A value in another form: in base64, with a URL's percent signs, in JSON that
+  escapes more than it must (`\/`, `\u00e9`), or split over two entries of a
+  log.
+- A value of fewer than 8 characters, as it would hide ordinary words. `tehas
+  setup` says so when it is given one.
+- A client secret, or a key in `models.json`, that has white space in it or more
+  than 512 characters.
+- In `env`, `private.env` and `instance.env`, a value the shell would expand
+  (`$NAME` or a backtick outside single quotes) and one over 8 KiB. The three
+  files give 64 values at most, each word of a list and each line of a
+  value of several lines counted. Of more, the longest are kept. A program that
+  leaves some out for their size or their number says how many on standard
+  error, never which.
+- A file that is a link, over 1 MiB, not readable or not UTF-8 is not read, and
+  the mask works on without it.
+- An instance directory elsewhere, one `instance-dir` or `TEHAS_INSTANCE_DIR`
+  names, is not read. Its `models.json` is, as the install copies it to
+  `~/.pi/agent/models.json`.
+- In an input over 4 MiB, a value of several lines that has a `*` in it, or that
+  stands beside a value of some 3.5 KB, makes `console --mask` hide the rest of
+  the input: too much, not too little.
+- A program reads the files once, at its start. The MCP server knows a changed
+  secret after `systemctl --user try-restart tehas-mcp.service`, a running
+  cycle or session only once it has ended and another starts.
+- The mask does not remember a secret that was replaced. Delete the old one at
+  the code host, or where the model is served: it is valid until then, and logs
+  may hold it.
+
+It is a net for accidents, not a wall.
 
 ### A session by hand
 

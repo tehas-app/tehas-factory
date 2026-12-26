@@ -38,6 +38,8 @@ fresh() {
   } >"$T/up/CHANGELOG.md"
   # And the RipHub gate files complete: the tag gate reads them at the head, the pin and its entry naming one final plugin release so the freeze gate lets the head pass, and the head's counter, which the python3 stub below holds.
   mkdir -p "$T/up/api/adapter" "$T/up/.tehas" "$T/up/console" && printf 'tag=v1.0.0\ncommit=0123456789abcdef0123456789abcdef01234567\nasset-sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ncomponent-sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' >"$T/up/api/adapter/component.pin" && printf '{"api":1,"entries":[{"plugin":"review","list_serial":1,"entry":{"repo":"tehas-app/tehas-plugin-review","commit":"0123456789abcdef0123456789abcdef01234567","version":"1.0.0","dist_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","manifest_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","vendor":{},"wasm":{},"grants":[],"policy":"tehas:plugin@2.0.0","tests":"passed","blessed":false,"state":"vetted","at":"2026-01-01T00:00:00Z","by":"vet.yml"}}]}\n' >"$T/up/api/plugins-default" && printf '# one immutable repository id per line\n' >"$T/up/api/plugins-blessed" && printf 'fixture=plain-component\ndigest=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nhost=gate-host\nday=2026-01-01\n' >"$T/up/.tehas/riphub-neutral.proof" && printf 'method\tfirst_served_day\nsite.open\t2026-01-02\n' >"$T/up/.tehas/riphub-live-ledger.tsv" && printf 'method\tfirst_served_day\nsite.configure-instance\t2026-01-02\n' >"$T/up/.tehas/riphub-live-ledger-industry.tsv" && printf '0\n' >"$T/up/.tehas/riphub-count.max" && printf '# nothing red\n' >"$T/up/.tehas/riphub-red.list" && printf '[workspace]\nmembers = ["core", "xtask"]\n' >"$T/up/console/Cargo.toml" && printf '# the counter of the head\n' >"$T/up/scripts/riphub-count.py" && g -C "$T/up" add scripts/verify.sh scripts/riphub-count.py CHANGELOG.md api/plugins-default api/plugins-blessed api/adapter/component.pin .tehas/riphub-neutral.proof .tehas/riphub-live-ledger.tsv .tehas/riphub-live-ledger-industry.tsv .tehas/riphub-count.max .tehas/riphub-red.list console/Cargo.toml
+  # The release gate's own file: a run counts with the blob of the commit.
+  mkdir -p "$T/up/.github/workflows" && echo "name: release-gate" >"$T/up/.github/workflows/release-gate.yml" && g -C "$T/up" add .github/workflows/release-gate.yml
   commit first
   g -C "$T/up" tag v0.1.0
   g -C "$T/up" push --quiet origin v0.1.0
@@ -51,7 +53,7 @@ fresh() {
   t_stub gh 'case "$1 $2" in
   "run list")
     c=$(git -C "$T/origin.git" rev-parse "main^{commit}")
-    printf "[{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"headBranch\":\"main\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://github.com/acme/widget/actions/runs/1\"}]\n" "$c" ;;
+    printf "[{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"headBranch\":\"main\",\"headSha\":\"%s\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://github.com/acme/widget/actions/runs/1\"}]\n" "$c" "$c" ;;
 esac'
   t_stub python3 'cat >/dev/null'
 }
@@ -80,22 +82,11 @@ t_contains "$(t_calls gh)" "run list --workflow release-gate.yml"
 t_eq "$(t_calls verify)" ""
 t_eq "$(git -C "$work" worktree list | wc -l)" 1
 
-t_case "a failed local gate on an alpha makes no tag"
+t_case "--message names the release"
 commit broken
-echo 1 >"$T/verify_rc"
-t_run "$work/scripts/tag-release.sh --pre alpha --local-gate"
-t_eq "$t_rc" 1
-t_contains "$t_out" "the gate failed"
-t_eq "$(tags)" "v0.1.0 v0.1.1 "
-t_eq "$(git -C "$work" worktree list | wc -l)" 1
-
-t_case "--no-verify skips the gate for a beta, --message names the release"
-rm -f "$T/calls/verify" "$T/calls/gh"
-t_run "$work/scripts/tag-release.sh --pre beta --no-verify --message 'by hand' 2>/dev/null"
-rm -f "$T/verify_rc"
+t_run "$work/scripts/tag-release.sh --pre beta --message 'by hand' 2>/dev/null"
 t_eq "$t_out" v0.1.2-beta.1
 t_eq "$(t_calls verify)" ""
-t_eq "$(t_calls gh)" ""
 t_eq "$(git -C "$origin" tag -l --format='%(contents:subject)' v0.1.2-beta.1)" "Release v0.1.2-beta.1 - by hand"
 
 t_case "it tags the remote's head, not the checkout's"
@@ -248,7 +239,7 @@ t_eq "$(git -C "$work" tag --list 'v*' --sort=-v:refname | head -n 1)" v0.1.0
 # looks follow each other at once, and the bound is what --gate-wait says.
 # gate_run <id> <commit> <status> <conclusion> [attempt] [branch, main]: one run, as gh gives it.
 gate_run() {
-  printf '{"databaseId":%s,"attempt":%s,"displayTitle":"release-gate %s with proofs and property tests","headBranch":"%s","status":"%s","conclusion":"%s","url":"https://github.com/acme/widget/actions/runs/%s"}' "$1" "${5:-1}" "$2" "${6:-main}" "$3" "$4" "$1"
+  printf '{"databaseId":%s,"attempt":%s,"displayTitle":"release-gate %s with proofs and property tests","headBranch":"%s","headSha":"%s","status":"%s","conclusion":"%s","url":"https://github.com/acme/widget/actions/runs/%s"}' "$1" "${5:-1}" "$2" "${6:-main}" "$(head_of)" "$3" "$4" "$1"
 }
 lane() {
   fresh
@@ -311,7 +302,7 @@ t_eq "$(tail -n 1 <<<"$t_out")" v0.1.1
 t_contains "$t_out" "the release gate passed on ${c:0:7}, https://github.com/acme/widget/actions/runs/7; no local gate"
 t_eq "$(grep -c 'workflow run' "$T/calls/gh")" 1
 
-t_case "a green gate started from another branch counts only when TEHAS_GATE_RUN names it"
+t_case "a green gate started from another branch does not count, nor by TEHAS_GATE_RUN"
 lane
 c=$(head_of)
 echo "[$(gate_run 5 "$c" completed success 1 feature)]" >"$T/runs.json"
@@ -320,8 +311,9 @@ t_eq "$t_rc" 1
 t_contains "$(t_calls gh)" "workflow run release-gate.yml --ref main -f commit=$c"
 T_ENV=(TEHAS_GATE_POLL=0 TEHAS_GATE_RUN=5)
 t_run "$work/scripts/tag-release.sh --gate-wait 1"
-t_eq "$t_rc" 0
-t_contains "$t_out" "the release gate passed on ${c:0:7}, https://github.com/acme/widget/actions/runs/5; no local gate"
+t_eq "$t_rc" 1
+t_contains "$t_out" "TEHAS_GATE_RUN leads to no tag"
+t_eq "$(tags)" "v0.1.0 "
 
 t_case "a release gate already running is waited for, and none is started"
 lane
@@ -333,12 +325,12 @@ t_eq "$t_rc" 0
 t_eq "$(tail -n 1 <<<"$t_out")" v0.1.1
 t_lacks "$(t_calls gh)" "workflow run"
 
-t_case "no green release gate within the bound tags nothing and names the local fallback"
+t_case "no green release gate within the bound tags nothing and says there is no other way"
 lane
 t_run "$work/scripts/tag-release.sh --gate-wait 0"
 t_eq "$t_rc" 1
 t_contains "$t_out" "within 0 minutes; nothing was tagged"
-t_contains "$t_out" "--local-gate runs the gate here instead"
+t_contains "$t_out" "no release of any kind is tagged without that run"
 t_eq "$(tags)" "v0.1.0 "
 
 t_case "a gh that cannot start the release gate tags nothing"
@@ -349,20 +341,18 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "cannot start release-gate.yml"
 t_eq "$(tags)" "v0.1.0 "
 
-t_case "an alpha and a beta still take --local-gate and --no-verify, and ask no release gate"
+t_case "--local-gate and --no-verify lead to no tag of an alpha or a beta either"
 lane
-t_run "$work/scripts/tag-release.sh --pre alpha --local-gate 2>/dev/null"
-t_eq "$t_out" v0.1.1-alpha.1
-t_eq "$(t_calls verify)" ran
-t_eq "$(t_calls gh)" ""
-commit third
-t_run "$work/scripts/tag-release.sh --pre beta --no-verify 2>/dev/null"
-t_eq "$t_out" v0.1.1-beta.1
-t_eq "$(t_calls verify)" ran
-t_eq "$(t_calls gh)" ""
+t_run "$work/scripts/tag-release.sh --pre alpha --local-gate"
+t_eq "$t_rc" 64
+t_contains "$t_out" "--local-gate leads to no tag"
+t_run "$work/scripts/tag-release.sh --pre beta --no-verify"
+t_eq "$t_rc" 1
+t_contains "$t_out" "--no-verify leads to no tag"
+t_eq "$(tags)" "v0.1.0 "
 T_ENV=()
 
-t_case "a final and a release candidate are refused both options that skip the proofs, touching nothing"
+t_case "a final and a release candidate are refused the option that skips the proofs, touching nothing"
 fresh
 commit second
 # The refusal is in the reading of the options: it ends 64 before any call,
@@ -373,9 +363,7 @@ refused() {
   t_contains "$t_out" "$2 is refused for a release candidate or a final"
   t_contains "$t_out" "std4 §7 tags a release candidate or a final only on a release gate run in which every Kani proof passed, and no option of the tagging tool skips them, the local gate included"
 }
-refused --local-gate --local-gate
 refused --no-verify --no-verify
-refused "--pre rc --local-gate" --local-gate
 refused "--pre rc --no-verify" --no-verify
 t_eq "$(t_calls verify)" ""
 t_eq "$(t_calls gh)" ""

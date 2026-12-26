@@ -223,6 +223,27 @@ fn held_all(
     }
 }
 
+/// [`held_all`] for a plugin that cannot be asked: the hold names the command
+/// that ends it for every issue, unless the why has it already: a lift is of
+/// one alone. Another plugin can hold the starts after it.
+fn held_plugin(
+    starts: &[(usize, u64)],
+    what: &str,
+    plugin: &str,
+    why: &str,
+    skipped: Vec<String>,
+    home: &Path,
+    entries: &[gate::HeldEntry],
+) -> GateStep {
+    let off = format!("tehas plugin disable {plugin}");
+    let why = if why.contains(&off) {
+        why.to_string()
+    } else {
+        format!("{why}; to end this hold for every issue, turn the plugin off: {off}")
+    };
+    held_all(starts, what, plugin, &why, skipped, home, entries)
+}
+
 /// The person's lifts that stand for these starts: the issues the kept
 /// book marks lifted, among the starts of this tick, in the order the
 /// book gives them.
@@ -291,7 +312,7 @@ fn window_or_hold(
             ));
             None
         }
-        Ok(true) => Some(held_all(
+        Ok(true) => Some(held_plugin(
             starts,
             &format!("plugin {}", pin.name),
             &pin.name,
@@ -300,7 +321,7 @@ fn window_or_hold(
             home,
             entries,
         )),
-        Err(probe) => Some(held_all(
+        Err(probe) => Some(held_plugin(
             starts,
             &format!("plugin {}", pin.name),
             &pin.name,
@@ -467,7 +488,7 @@ pub fn poll_the_gate_with(
                 skipped.push(format!("{name}: {why}"));
                 continue;
             }
-            return held_all(
+            return held_plugin(
                 &starts,
                 &format!("plugin {name}"),
                 name,
@@ -488,7 +509,7 @@ pub fn poll_the_gate_with(
                 if shut {
                     // The refusal says more than the read that failed.
                     let why = ready_at_pin(home, get, &pin).err().unwrap_or(why);
-                    return held_all(
+                    return held_plugin(
                         &starts,
                         &format!("plugin {}", pin.name),
                         &pin.name,
@@ -543,7 +564,7 @@ pub fn poll_the_gate_with(
             } else {
                 format!("{entry} names neither a listed module nor JavaScript")
             };
-            return held_all(
+            return held_plugin(
                 &starts,
                 &format!("the gate hook of plugin {}", pin.name),
                 &pin.name,

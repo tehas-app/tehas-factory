@@ -720,15 +720,14 @@ mod tests {
         internal: BTreeSet<String>,
     }
 
-    /// The rows of tehas's own commands: those marked `building=tehas-forge`
-    /// are what a container is to have, held by
-    /// console/forge/tests/laws/commands.rs.
+    /// The rows of tehas's own commands: `gh` and the variable that chooses it
+    /// are a container's, held by console/forge/tests/laws/commands.rs.
     fn pinned() -> Vec<Row> {
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../api/commands.txt");
         let text = fs::read_to_string(file).unwrap();
         let ours: Vec<&str> = text
             .lines()
-            .filter(|l| !l.ends_with(" building=tehas-forge"))
+            .filter(|l| !l.starts_with("gh ") && *l != "TEHAS_GH")
             .collect();
         rows_of(&ours.join("\n"))
     }

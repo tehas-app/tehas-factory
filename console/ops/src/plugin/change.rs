@@ -12,6 +12,7 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 use tehas_core::env_file;
 use tehas_core::exit;
+use tehas_core::kept;
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::{self, Pinned};
 use tehas_core::settings::load::{Host, Vars};
@@ -53,7 +54,7 @@ pub(super) fn managed(
     person: &Path,
     stop: bool,
 ) -> Result<(), String> {
-    let text = match fs::read(person.join(".config/tehas/env")) {
+    let text = match fs::read(kept::ENV.of_home(person)) {
         Ok(text) => String::from_utf8_lossy(&text).into_owned(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => {

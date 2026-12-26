@@ -134,12 +134,19 @@ fn append(log: &Path, text: &str) -> io::Result<()> {
 
 /// The record of a start on `issue`: what started (`cycle`, `plan`, ...) and
 /// when. Written once; a second start of the same issue keeps the first.
+/// The poll writes it once the start is made, so a cycle may have asked for its
+/// change by then: this leaves a cycle's change alone, which the cycle's own
+/// start dropped ([`drop_change`]). A planning turn asks for none, so one that is
+/// there is of an older start, and goes.
 pub fn record(home: &Path, issue: u64, how: &str, at: &str) -> io::Result<()> {
     let dir = records(home);
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{issue}.json"));
     if path.exists() {
         return Ok(());
+    }
+    if [HOW_PLAN, HOW_REFINE].contains(&how) {
+        drop_change(home, issue)?;
     }
     let body = serde_json::json!({"issue": issue, "how": how, "at": at});
     fs::write(path, format!("{body}\n"))
@@ -192,10 +199,44 @@ pub const HOW_PLAN: &str = "plan";
 pub const HOW_REFINE: &str = "refine";
 pub const HOWS: [&str; 4] = [HOW_CYCLE, HOW_REFRESH, HOW_PLAN, HOW_REFINE];
 
+/// The pull request the cycle of `issue` would have opened, beside its record:
+/// kept by the host where the cycle asked it through forge.sock, in the form of
+/// [`PR_FILE`].
+fn asked_change(home: &Path, issue: u64) -> PathBuf {
+    records(home).join(format!("{issue}.pr.md"))
+}
+
+/// Keep the change a read-only cycle asked to open, over one kept before.
+pub fn keep_change(home: &Path, issue: u64, ours: [&str; 3]) -> io::Result<()> {
+    let [title, branch, body] = ours;
+    let body: String = body.chars().take(BODY_MAX).collect();
+    let text = format!(
+        "# {}\n\nBranch: {branch}\n\n{body}\n",
+        title.replace(['\r', '\n'], " ")
+    );
+    fs::create_dir_all(records(home))?;
+    crate::file::write_atomic(
+        &asked_change(home, issue),
+        text.as_bytes(),
+        0o600,
+        &crate::file::Temp::Predictable,
+    )
+}
+
+/// Drop the change that an earlier start on `issue` asked for. The cycle's own
+/// start does so under the issue's lock and before its container runs, so what is
+/// kept after it is its own, whenever the start is put on record.
+pub fn drop_change(home: &Path, issue: u64) -> io::Result<()> {
+    match fs::remove_file(asked_change(home, issue)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// What a read-only start left, for the status: each record, with the name
 /// of the workspace its cycle got, `<name of work_dir>-<issue>`, and with
 /// the title, branch and body of the change its cycle would have opened
-/// when that workspace holds one, under `change`. The branch itself is in
+/// when that workspace or this home holds one, under `change`. The branch itself is in
 /// that workspace. The status names the workspace and does not give out the
 /// host path. Err when the records cannot be listed.
 pub fn results(home: &Path, work_dir: &str) -> io::Result<Vec<serde_json::Value>> {
@@ -210,7 +251,7 @@ pub fn results(home: &Path, work_dir: &str) -> io::Result<Vec<serde_json::Value>
                 let tree = format!("{work_dir}-{n}");
                 let name = tree.rsplit('/').next().unwrap_or(tree.as_str());
                 r["workspace"] = serde_json::json!(name);
-                if let Some(text) = pr_file(Path::new(&tree)) {
+                if let Some(text) = pr_file(Path::new(&tree)).or_else(|| kept_change(home, n)) {
                     let (title, branch, body) = pr_text(&text);
                     r["change"] =
                         serde_json::json!({"title": title, "branch": branch, "body": body});
@@ -233,6 +274,11 @@ fn pr_file(tree: &Path) -> Option<String> {
         return None;
     }
     let (bytes, _) = crate::file::read_regular(&git.join(PR_FILE), PR_FILE_MAX).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn kept_change(home: &Path, issue: u64) -> Option<String> {
+    let (bytes, _) = crate::file::read_regular(&asked_change(home, issue), PR_FILE_MAX).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -352,6 +398,54 @@ mod tests {
         assert_eq!(r[0]["change"]["body"], "The body.\nTwo lines.");
         assert_eq!(r[0]["workspace"], "widget-7");
         assert!(r[1].get("change").is_none());
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    /// The change a cycle asked the host to open is told as the one of the
+    /// kit's gh is, and is no record of a start.
+    #[test]
+    fn a_result_carries_the_pull_request_the_host_was_asked_to_open() {
+        let h = dir("asked");
+        let work = h.join("work/widget");
+        record(&h, 7, "cycle", "2026-11-06T10:00:00Z").unwrap();
+        let long = "x".repeat(BODY_MAX + 10);
+        keep_change(&h, 7, ["first", "b", &long]).unwrap();
+        let ours = ["Fix the\nthing", "feature/issue-7", "The body.\nTwo lines."];
+        keep_change(&h, 7, ours).unwrap();
+        assert_eq!(recorded_checked(&h).unwrap(), vec![7]);
+        let r = results(&h, work.to_str().unwrap()).unwrap();
+        let want = serde_json::json!({
+            "title": "Fix the thing",
+            "branch": "feature/issue-7",
+            "body": "The body.\nTwo lines.",
+        });
+        assert_eq!(r[0]["change"], want);
+        let _ = fs::remove_dir_all(&h);
+    }
+
+    /// The record of a cycle's start is written while the cycle runs: it keeps
+    /// what the cycle asked for. That of a planning turn drops an older one.
+    #[test]
+    fn a_new_record_drops_an_older_pull_request_and_never_the_cycles_own() {
+        let h = dir("again");
+        let work = h.join("work/widget");
+        let title = || {
+            let r = results(&h, work.to_str().unwrap()).unwrap();
+            r[0]["change"]["title"].clone()
+        };
+        drop_change(&h, 7).unwrap();
+        for how in HOWS {
+            keep_change(&h, 7, ["Fix it", "b", ""]).unwrap();
+            record(&h, 7, how, "2026-12-01T10:00:00Z").unwrap();
+            let turn = how == HOW_PLAN || how == HOW_REFINE;
+            let want = if turn { None } else { Some("Fix it") };
+            assert_eq!(title(), serde_json::json!(want), "{how}");
+            // A second start that is on record already changes nothing.
+            keep_change(&h, 7, ["Fix it", "b", ""]).unwrap();
+            record(&h, 7, HOW_PLAN, "2026-12-02T10:00:00Z").unwrap();
+            assert_eq!(title(), "Fix it", "{how}");
+            fs::remove_file(records(&h).join("7.json")).unwrap();
+        }
         let _ = fs::remove_dir_all(&h);
     }
 

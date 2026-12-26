@@ -22,6 +22,8 @@ case " $* " in
   *"-x /usr/local/bin/tehas-git-credential "*)
     [ ! -e "$T/fx/helper.absent" ] || exit 1
     exit 0 ;;
+  # What gh is in the image: the answer in fx/image.gh, no switch without one.
+  *" -c [ -x /opt/tehas/forge/cli-switch "*) exit "$(cat "$T/fx/image.gh" 2>/dev/null || echo 3)" ;;
 esac
 case " $* " in
   *" stop "*) : >"$T/calls/stopped" ;;

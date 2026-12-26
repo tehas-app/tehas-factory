@@ -12,7 +12,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use tehas_core::home::{Live, State};
 use tehas_core::time::{from_iso, iso, now};
-use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op, TicketsOp, World as FakeWorld};
+use tehas_ports::fake::{
+    BoardOp, CodeHostOp, FakeSite, Fault, Faulty, Gate, Op, TicketsOp, World as FakeWorld,
+};
 use tehas_ports::{
     At, ChangeNo, CloseReason, Closer, Mark, MarkName, Refusal, State as Site, TicketKey, Write,
 };
@@ -570,6 +572,74 @@ fn the_tickets_are_written_for_the_mcp_server_only_while_it_is_on() {
         std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&dir).unwrap().permissions()) & 0o777,
         0o700
     );
+}
+
+// The whole road of a pull request the adapter cannot read whole: the status
+// runs write the lists that come through, and `tehas status` names the one
+// that does not from its second failure on, in fixed words.
+#[test]
+fn a_ticket_list_that_fails_twice_is_said_by_the_status() {
+    let w = World::new("tickets-failing");
+    w.fx(
+        "tickets-page.json",
+        include_str!("fixtures/tickets-page.json").trim_end(),
+    );
+    w.sites_from_fixtures();
+    w.site_faults(|f| f.on(Op::CodeHost(CodeHostOp::Delta), Fault::TooLarge));
+    w.env("TEHAS_MCP", "1");
+    let cursor = || fs::read_to_string(w.home.join("mcp/tickets/.cursor.json")).unwrap();
+    // The report as `tehasbot health` makes it with a server that answers:
+    // none stands here, on the one port it has.
+    let report = || {
+        w.sh(r#""$TEHAS_SETTINGS_CMD" health report "$TEHAS_HOME" --mcp '{"on":true,"installed":true,"answers":true}'"#)
+            .out
+    };
+    w.status();
+    assert_eq!(jq(".failing.changes.runs", &cursor()), "1");
+    assert_eq!(jq("has(\"tickets\")", &cursor()), "true");
+    assert!(!report().contains("the pull requests have"));
+    w.status();
+    assert_eq!(jq(".failing.changes.runs", &cursor()), "2");
+    assert!(w.home.join("mcp/tickets/7.json").exists());
+    let said = report();
+    has(&said, "the pull requests have not come through since ");
+    has(&said, "(an item is too large to read whole)");
+    w.site_faults(|f| f);
+    w.status();
+    assert_eq!(jq("has(\"failing\")", &cursor()), "false");
+    assert!(!report().contains("the pull requests have"));
+
+    // Asked while a try runs, after one failure and after two: the failure
+    // alone is not said, and two keep their reason.
+    for failures in 1..=2 {
+        w.site_faults(|f| f.on(Op::CodeHost(CodeHostOp::Delta), Fault::TooLarge));
+        w.status();
+        let gate = Gate::new();
+        w.site_faults(move |f| f.on(Op::CodeHost(CodeHostOp::Delta), Fault::Held(gate)));
+        let there = w.home.join("asked");
+        let _ = fs::remove_file(&there);
+        let told = there.clone();
+        std::thread::spawn(move || {
+            gate.arrived();
+            fs::write(told, "").unwrap();
+        });
+        let said = w
+            .sh(r#"cp -r "$TEHAS_HOME/mcp" "$T/kept"
+"$TEHAS_SETTINGS_CMD" tickets acme/widget "$TEHAS_HOME/mcp/tickets" & run=$!
+for _ in $(seq 200); do [ ! -e "$TEHAS_HOME/asked" ] || break; sleep 0.05; done
+"$TEHAS_SETTINGS_CMD" health report "$TEHAS_HOME" --mcp '{"on":true,"installed":true,"answers":true}'
+kill "$run"; rm -r "$TEHAS_HOME/mcp"; mv "$T/kept" "$TEHAS_HOME/mcp""#)
+            .out;
+        gate.open();
+        assert!(there.exists(), "the try never came");
+        let line = "come through since";
+        assert_eq!(said.contains(line), failures == 2, "{failures}: {said}");
+        assert_eq!(
+            said.contains("too large"),
+            failures == 2,
+            "{failures}: {said}"
+        );
+    }
 }
 
 #[test]

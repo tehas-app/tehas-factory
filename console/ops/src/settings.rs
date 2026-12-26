@@ -58,11 +58,13 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use tehas_core::env_file::{self, Entry};
 use tehas_core::exit;
 use tehas_core::features;
 use tehas_core::jq::{self, J};
+use tehas_core::kept::{self, Folder};
 use tehas_core::rukas::{self, Reach};
 use tehas_core::sandbox;
 use tehas_core::settings::load::{self, Host, Sourced, Vars};
@@ -155,7 +157,7 @@ pub(crate) fn this_environment() -> Vars {
 }
 
 /// tehas_instance_dir.
-pub(crate) fn instance_dir(vars: &Vars) -> String {
+pub(crate) fn instance_dir(vars: &Vars) -> Folder {
     let host = Real {
         bash: String::new(),
         warned: None,
@@ -169,12 +171,12 @@ pub(crate) fn instance_dir(vars: &Vars) -> String {
 /// `bash` is the shell the load ran instance.env through.
 pub(crate) fn refused(
     line: String,
-    dir: &str,
-    config: &str,
+    dir: &Folder,
+    config: &Folder,
     loaded: &Vars,
     bash: &str,
 ) -> Vec<String> {
-    let instance = format!("{dir}/instance.env");
+    let instance = dir.file(kept::INSTANCE_ENV).display().to_string();
     let sourced = sourced_instance(&instance, loaded, bash);
     let mut found = renamed_lines(&instance, config, &sourced);
     for line in building_lines(&instance, config, &sourced) {
@@ -211,6 +213,21 @@ fn sourced_instance(instance: &str, loaded: &Vars, bash: &str) -> Vars {
     Vars::new(host.source(instance, loaded).vars)
 }
 
+/// What `file` leaves set when the load's own shell runs it with `vars` as its
+/// environment, or the load's words for a file no shell can read. For `tehas
+/// setup`, which needs a path of instance.env before any load.
+pub(crate) fn source_of(file: &str, vars: &Vars, bash: &str) -> Result<Vars, String> {
+    let mut host = Real {
+        bash: bash.to_string(),
+        warned: None,
+    };
+    let sourced = host.source(file, vars);
+    if !sourced.ok {
+        return Err(format!("{file} could not be read as shell"));
+    }
+    Ok(Vars::new(sourced.vars))
+}
+
 /// Every row of api/renames-1.0.tsv the instance and the credential file
 /// still set with a value the load would not take quietly, as the load
 /// words each. The instance's rows are decided from the values its sourced
@@ -223,7 +240,7 @@ fn sourced_instance(instance: &str, loaded: &Vars, bash: &str) -> Vars {
 /// no line of it, with an upstream named or not (load.rs `renamed` reads
 /// it with false): every row set there is refused, the bot login row
 /// included.
-fn renamed_lines(instance: &str, config: &str, sourced: &Vars) -> Vec<String> {
+fn renamed_lines(instance: &str, config: &Folder, sourced: &Vars) -> Vec<String> {
     let upstream = load::names_upstream(&sourced.text("TEHAS_ADAPTER_UPSTREAM"));
     let mut found: Vec<String> = renamed::rows()
         .into_iter()
@@ -231,7 +248,7 @@ fn renamed_lines(instance: &str, config: &str, sourced: &Vars) -> Vec<String> {
         .filter(|row| sourced.is_set(row.old) && !renamed::quiet(row.old, &sourced.text(row.old)))
         .map(|row| format!("tehas: {} (see {instance})", row.why()))
         .collect();
-    let creds = format!("{config}/env");
+    let creds = config.file(kept::ENV).display().to_string();
     found.extend(
         renamed::found_in(&fs::read(&creds).unwrap_or_default(), &creds, false)
             .into_iter()
@@ -244,12 +261,12 @@ fn renamed_lines(instance: &str, config: &str, sourced: &Vars) -> Vec<String> {
 /// set, as the load words each: the instance's from the values its sourced
 /// instance.env left (tehas_core::features::found_in_vars), the credential
 /// file from its text, as the load reads that file as text.
-fn building_lines(instance: &str, config: &str, sourced: &Vars) -> Vec<String> {
+fn building_lines(instance: &str, config: &Folder, sourced: &Vars) -> Vec<String> {
     let mut found: Vec<String> = features::found_in_vars(sourced, instance)
         .into_iter()
         .map(|line| format!("tehas: {line}"))
         .collect();
-    let creds = format!("{config}/env");
+    let creds = config.file(kept::ENV).display().to_string();
     found.extend(
         features::found_in(&fs::read(&creds).unwrap_or_default(), &creds)
             .into_iter()
@@ -261,7 +278,7 @@ fn building_lines(instance: &str, config: &str, sourced: &Vars) -> Vec<String> {
 /// [`refused`] for a load that started from `start` and left `loaded`,
 /// the line without its `tehas: `.
 fn refused_from(start: &Vars, loaded: &Vars, line: &str, bash: &str) -> Vec<String> {
-    let config = format!("{}/.config/tehas", start.text("HOME"));
+    let config = Folder::of_home(Path::new(&start.text("HOME")));
     refused(
         format!("tehas: {line}"),
         &instance_dir(start),
@@ -1050,8 +1067,8 @@ mod tests {
         );
         let found = refused(
             "tehas: the stop's own line".to_string(),
-            &d.path().display().to_string(),
-            &d.path().join("config").display().to_string(),
+            &Folder::instance(d.path()),
+            &Folder::instance(d.path().join("config")),
             &vars,
             "/bin/bash",
         );
@@ -1148,8 +1165,8 @@ mod tests {
             .map_or_else(String::new, |why| format!("tehas: {why}"));
         let found = refused(
             line,
-            &d.path().display().to_string(),
-            &d.path().join("config").display().to_string(),
+            &Folder::instance(d.path()),
+            &Folder::instance(d.path().join("config")),
             &vars,
             "/bin/bash",
         );
@@ -1193,8 +1210,8 @@ mod tests {
         let line = "tehas: TEHAS_WORKSTREAMS (2) and TEHAS_MAX_CYCLES (2) are both above 1";
         refused(
             line.to_string(),
-            &dir.display().to_string(),
-            &dir.join("config").display().to_string(),
+            &Folder::instance(dir),
+            &Folder::instance(dir.join("config")),
             &vars,
             "/bin/bash",
         )

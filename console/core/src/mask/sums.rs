@@ -181,6 +181,11 @@ pub fn parse(line: &str) -> Result<Sums, String> {
 }
 
 impl Sums {
+    /// The bytes of the longest value.
+    pub fn longest(&self) -> usize {
+        self.lengths.iter().map(|l| l.bytes).max().unwrap_or(0)
+    }
+
     /// The byte windows of the text whose sums it was given: every window
     /// whose sums match, of every length, the longer values' windows first,
     /// so the text rebuilt from them hides a value that holds another

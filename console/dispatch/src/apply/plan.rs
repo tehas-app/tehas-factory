@@ -600,7 +600,7 @@ impl Writer {
             self.status_due = true;
             self.ended = Some(0);
             log.push(format!(
-                "planning #{n}: a turn run by hand came first; its own turn runs now as tehas-plan-{n}.service"
+                "planning #{n}: its own turn waited and runs now as tehas-plan-{n}.service"
             ));
             return;
         }
@@ -623,12 +623,36 @@ impl Writer {
         let Some(show) = self.plan_show(n, log).map(|(show, _)| show) else {
             return;
         };
+        if rc == tehas_core::exit::plan::WITHDRAWN.to_string() {
+            self.plan_withdrawn(n, log);
+            return;
+        }
         let turns = show
             .pointer("/planning/turns")
             .and_then(Value::as_u64)
             .unwrap_or(0);
         let sid = s(&show, "/planning/session").to_string();
         self.plan_finish(n, &rc, turns, &sid, log);
+    }
+
+    /// The end of a turn that a person took back while it waited for its
+    /// token: its session is over and its mark comes off. Nothing failed, so
+    /// nobody is asked for and nothing is said on the issue. What cannot be
+    /// written now is tried again by the next poll, which finds the status.
+    fn plan_withdrawn(&mut self, n: u64, log: &mut Vec<String>) {
+        let word = crate::read::queue_shapes::PLANNING;
+        if !self.edit_labels(n, &[("--remove-label", word)], log) {
+            log.push(format!(
+                "WARN: could not take {word} off #{n}, so its session is not ended yet"
+            ));
+            return;
+        }
+        if self.plan_close(n, log) {
+            self.plans_ended.push(n);
+            log.push(format!(
+                "planning #{n} ended: it was taken back while its turn waited for a token, so the turn does not run"
+            ));
+        }
     }
 
     fn plan_recover(&mut self, n: u64, log: &mut Vec<String>) {

@@ -8,6 +8,11 @@
 //! for a release candidate and a final, and the two cases that name the
 //! skips say so.
 
+#[path = "../../tests/graph/mod.rs"]
+mod graph;
+#[path = "../../tests/roads/mod.rs"]
+mod roads;
+
 use super::*;
 use std::fs;
 use tehas_core::testdir::TestDir;
@@ -54,10 +59,9 @@ fn the_arguments_are_read_in_order() {
         parse(&s(&["--pre"]), Path::new("/")),
         Err("--pre needs alpha, beta or rc".into())
     );
-    let a = args(&["--pre", "alpha", "--local-gate", "--gate-wait", "5"]);
-    assert!(a.local_gate && a.verify);
+    let a = args(&["--pre", "alpha", "--gate-wait", "5"]);
+    assert!(a.verify);
     assert_eq!(a.gate_wait, 5);
-    assert!(!Args::default().local_gate);
     assert_eq!(
         parse(&s(&["--gate-wait", "soon"]), Path::new("/")),
         Err("--gate-wait needs a number of minutes".into())
@@ -107,7 +111,7 @@ fn rukas_caps_needs_a_file_and_is_made_absolute() {
 }
 
 #[test]
-fn a_branch_is_named_for_an_alpha_or_a_beta_only() {
+fn a_branch_is_named_for_an_alpha_a_beta_or_a_patch_only() {
     let a = args(&["--pre", "alpha", "--branch", "v22_riphub"]);
     assert_eq!(a.branch.as_deref(), Some("v22_riphub"));
     assert_eq!(
@@ -117,18 +121,17 @@ fn a_branch_is_named_for_an_alpha_or_a_beta_only() {
         Some("v22_riphub")
     );
     assert_eq!(args(&[]).branch, None);
-    let refused = Err("--branch is for an alpha or a beta: a release candidate and a final are tagged on the default branch".into());
-    assert_eq!(
-        parse(
-            &s(&["--pre", "rc", "--branch", "v22_riphub"]),
-            Path::new("/")
-        ),
-        refused
-    );
-    assert_eq!(
-        parse(&s(&["--branch", "v22_riphub"]), Path::new("/")),
-        refused
-    );
+    let refused = Err("--branch is for an alpha, a beta or a patch of an older minor: any other release candidate or final is tagged on the default branch".into());
+    for pre in [&[][..], &["--pre", "rc"]] {
+        for kind in [&["--minor"][..], &["--major"], &["--version", "v2.3.0"]] {
+            let v = [&["--branch", "v2.3"], pre, kind].concat();
+            assert_eq!(parse(&s(&v), Path::new("/")), refused, "{v:?}");
+        }
+        for kind in [&[][..], &["--patch"], &["--version", "v2.3.10"]] {
+            let v = [&["--branch", "v2.3"], pre, kind].concat();
+            assert_eq!(args(&v).branch.as_deref(), Some("v2.3"), "{v:?}");
+        }
+    }
     for bad in [
         &["--branch"][..],
         &["--pre", "alpha", "--branch", "--dry-run"][..],
@@ -439,6 +442,9 @@ struct Remote {
     /// The world the pins move reads through: the pins module's own rig
     /// when a law planted a moving head, a mute world otherwise.
     pins: std::cell::RefCell<Option<crate::pins::tests::Fake>>,
+    /// The published finals of its releases, and of pi-rukas.
+    published: std::cell::RefCell<Result<Vec<String>, String>>,
+    rukas_published: std::cell::RefCell<Result<Vec<String>, String>>,
 }
 
 /// The code host of a fixture: the ports' fake answering every question.
@@ -450,6 +456,9 @@ struct Asks {
     up: World,
     views: std::cell::RefCell<Vec<String>>,
     view: Option<String>,
+    /// What it answers for the published finals, and for those of pi-rukas.
+    published: Result<Vec<String>, String>,
+    rukas_published: Result<Vec<String>, String>,
 }
 
 impl Asks {
@@ -460,6 +469,8 @@ impl Asks {
             up,
             views: std::cell::RefCell::new(Vec::new()),
             view: Some(PROJECT.to_string()),
+            published: Ok(Vec::new()),
+            rukas_published: Ok(Vec::new()),
         }
     }
 
@@ -529,12 +540,23 @@ impl CodeHost for Asks {
             .map(|posted| posted.link)
             .map_err(|o| o.line().to_string())
     }
+
+    fn finals(&self, project: &str) -> Result<Vec<String>, String> {
+        match project {
+            PROJECT => self.published.clone(),
+            UP => self.rukas_published.clone(),
+            other => panic!("the releases of {other}"),
+        }
+    }
 }
 
 /// The project a fixture's remote names.
 const PROJECT: &str = "acme/widget";
 /// The upstream of the polyfills.
 const UP: &str = "up-owner/pi-rukas";
+
+/// The release gate's workflow, in the clone that pushes.
+const GATE_FILE: &str = "up/.github/workflows/release-gate.yml";
 
 impl Remote {
     fn new() -> Remote {
@@ -543,6 +565,10 @@ impl Remote {
             code: World::new().named(PROJECT),
             up_world: std::cell::RefCell::new(World::new().named(UP)),
             pins: std::cell::RefCell::new(None),
+            published: std::cell::RefCell::new(Ok(vec!["v0.1.0".to_string()])),
+            rukas_published: std::cell::RefCell::new(Ok(["v0.14.0", "v0.14.1"]
+                .map(str::to_string)
+                .to_vec())),
         };
         r.git(&["init", "--quiet", "--bare", "-b", "main", "origin.git"]);
         r.git(&["init", "--quiet", "-b", "main", "up"]);
@@ -567,6 +593,8 @@ impl Remote {
         r.write("up/.tehas/riphub-red.list", "# nothing red\n");
         r.write("up/console/Cargo.toml", WORKSPACE_OK);
         r.write("up/scripts/riphub-count.py", COUNTER_TEXT);
+        // The release gate's own file: a run counts with the head's blob of it.
+        r.write(GATE_FILE, "name: release-gate\n");
         r.commit("the plugin lists");
         r.changelog("## Unreleased\n\n### Adopter action\n\nNone.\n");
         r.git(&["-C", "up", "tag", "v0.1.0"]);
@@ -587,7 +615,7 @@ impl Remote {
         r.exe(
             "bin/gh",
             &format!(
-                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/gh\"\ncase \"$1 $2\" in\n  \"run list\")\n    [ ! -f \"{d}/verify_hook\" ] || . \"{d}/verify_hook\"\n    mapfile -t heads < <(git -C \"{d}/origin.git\" for-each-ref --format='%(refname:short)' refs/heads)\n    printf '['\n    first=1\n    while read -r c; do\n      for b in \"${{heads[@]}}\"; do\n        [ \"$first\" = 1 ] || printf ','\n        first=0\n        printf '{{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"headBranch\":\"%s\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://fake.test/acme/widget/actions/runs/1\"}}' \"$c\" \"$b\"\n      done\n    done < <(git -C \"{d}/origin.git\" rev-list --all)\n    printf ']\\n' ;;\nesac\n"
+                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/gh\"\ncase \"$1 $2\" in\n  \"run list\")\n    [ ! -f \"{d}/verify_hook\" ] || . \"{d}/verify_hook\"\n    mapfile -t heads < <(git -C \"{d}/origin.git\" for-each-ref --format='%(refname:short)' refs/heads)\n    printf '['\n    first=1\n    while read -r c; do\n      for b in \"${{heads[@]}}\"; do\n        [ \"$first\" = 1 ] || printf ','\n        first=0\n        printf '{{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"headBranch\":\"%s\",\"headSha\":\"%s\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://fake.test/acme/widget/actions/runs/1\"}}' \"$c\" \"$b\" \"$(git -C \"{d}/origin.git\" rev-parse \"$b\")\"\n      done\n    done < <(git -C \"{d}/origin.git\" rev-list --all)\n    printf ']\\n' ;;\nesac\n"
             ),
         );
         // The python3 the counter of the head runs under: it keeps what it
@@ -608,6 +636,10 @@ impl Remote {
 
     /// A new commit on the remote's main with this CHANGELOG.md.
     fn changelog(&self, text: &str) {
+        self.changelog_bytes(text.as_bytes());
+    }
+
+    fn changelog_bytes(&self, text: &[u8]) {
         fs::write(self.dir.join("up/CHANGELOG.md"), text).unwrap();
         self.git(&["-C", "up", "add", "CHANGELOG.md"]);
         self.git(&["-C", "up", "commit", "--quiet", "-m", "changelog"]);
@@ -631,7 +663,11 @@ impl Remote {
     }
 
     fn asks(&self) -> Asks {
-        Asks::plain(self.code.clone(), self.up_world.borrow().clone())
+        Asks {
+            published: self.published.borrow().clone(),
+            rukas_published: self.rukas_published.borrow().clone(),
+            ..Asks::plain(self.code.clone(), self.up_world.borrow().clone())
+        }
     }
 
     /// What the task runs, as the operator's environment would name it: no
@@ -866,6 +902,484 @@ fn a_prerelease_on_a_branch_is_tagged_on_its_own_minors_alone() {
     assert_eq!(r.tags(), "v0.1.0 v0.2.0-alpha.1");
 }
 
+/// The runs of the stand-in were started on the head of their branch. One that
+/// is newer than the commit counts while the gate's file is the same, and the
+/// command fetches it to see.
+#[test]
+fn a_run_on_a_head_with_another_gate_file_makes_no_tag() {
+    for (moved, want) in [("on", 0), ("another", 1)] {
+        let r = Remote::new();
+        r.changelog(
+            "## Unreleased\n\n## v0.1.1\n\n### Changes\n\n- y\n\n### Adopter action\n\nNone.\n",
+        );
+        // The branch moves on when the runs are asked for.
+        if moved == "another" {
+            r.write(GATE_FILE, "name: another\n");
+        } else {
+            r.write("up/more", "more\n");
+        }
+        r.git(&["-C", "up", "add", "-A"]);
+        r.git(&["-C", "up", "commit", "--quiet", "-m", "on"]);
+        let d = r.dir.display();
+        let push = format!(
+            "{} -C '{d}/up' push --quiet origin main\n",
+            tehas_core::testing::GIT_BIN
+        );
+        r.write("verify_hook", &push);
+        let (code, heard) = r.tag(&["--patch", "--gate-wait", "0"]);
+        assert_eq!(code, want, "{heard}");
+        assert_eq!(r.tags().contains("v0.1.1"), want == 0, "{}", r.tags());
+        if want == 1 {
+            says(&heard, "ran another release-gate.yml than the commit's");
+        }
+    }
+    // A commit without the file has no gate to run.
+    let r = Remote::new();
+    r.changelog(
+        "## Unreleased\n\n## v0.1.1\n\n### Changes\n\n- y\n\n### Adopter action\n\nNone.\n",
+    );
+    r.drop_file(".github/workflows/release-gate.yml");
+    let (code, heard) = r.tag(&["--patch"]);
+    assert_eq!(code, 1, "{heard}");
+    says(&heard, "has no .github/workflows/release-gate.yml");
+}
+
+#[test]
+fn a_later_minor_is_any_tag_of_a_higher_number() {
+    for (tags, later) in [
+        ("", false),
+        ("v2.3.0 v2.3.9 v2.2.0 v1.9.0", false),
+        ("v2.4.0-alpha.0.1", true),
+        ("v2.4.0-alpha.1", true),
+        ("v2.4.0-beta.2", true),
+        ("v2.3.0-alpha.1 v2.2.9-beta.2 v2.3.9-rc.1", false),
+        ("v2.4.0-rc.1", true),
+        ("v2.3.0 v2.4.0", true),
+        ("v2.10.0", true),
+        ("v10.0.0", true),
+        ("another-2.4.0 v2.4 v2.4.0- v2.4-rc.1 v2.4.x", false),
+    ] {
+        let lines = tags.replace(' ', "\n");
+        assert_eq!(later_minor(&lines, "v2.3.1").is_some(), later, "{tags}");
+    }
+    assert_eq!(later_minor("v2.10.0", "v2.9.1"), Some("v2.10.0"));
+    assert_eq!(later_minor("v2.9.0", "v2.10.1"), None);
+    assert_eq!(later_minor("v9.9.9", "v10.0.0"), None);
+    // The branch and its minor name each other.
+    for minor in ["v2.1", "v2.2", "v2.3", "v3.0"] {
+        assert_eq!(
+            minor_made_on(prerelease_branch(&format!("{minor}.4"))),
+            minor
+        );
+    }
+}
+
+/// A commit that holds a tag of a later minor, at whatever stage, gets no tag of
+/// an older one, on the default branch or on the older one's own; the words name
+/// the way through.
+#[test]
+fn a_commit_that_holds_a_later_minor_is_not_tagged_as_an_older_one() {
+    for over in [
+        "v0.2.0-alpha.0.1",
+        "v0.2.0-alpha.1",
+        "v0.2.0-beta.1",
+        "v0.2.0-rc.1",
+    ] {
+        let r = Remote::new();
+        r.changelog(TWO_MINORS);
+        let up = |a: &[&str]| r.git(&[&["-C", "up"], a].concat());
+        up(&["tag", over]);
+        up(&["push", "--quiet", "origin", over, "main:refs/heads/v0.1"]);
+        for v in [
+            &["--patch"][..],
+            &["--patch", "--pre", "rc"],
+            &["--patch", "--pre", "alpha"],
+            &["--patch", "--branch", "v0.1"],
+            &["--patch", "--branch", "v0.1", "--pre", "beta"],
+        ] {
+            let (code, heard) = r.tag(v);
+            assert_eq!(code, 1, "{v:?}: {heard}");
+            says(
+                &heard,
+                &format!("holds {over}, of a later minor than v0.1.1"),
+            );
+            let way = if v.contains(&"--branch") {
+                "Make v0.1 again from the last tag before that merge"
+            } else {
+                "is tagged on v0.1, with --patch --branch v0.1; nothing was tagged"
+            };
+            says(&heard, way);
+        }
+        assert_eq!(r.tags(), format!("v0.1.0 {over}"));
+        // The later minor itself goes on.
+        let (code, heard) = r.tag(&["--minor", "--pre", "rc", "--dry-run"]);
+        assert_eq!(code, 0, "{heard}");
+        // The final of a minor has no branch of its own to go to.
+        up(&["tag", "v0.3.0-alpha.1"]);
+        up(&["push", "--quiet", "origin", "v0.3.0-alpha.1"]);
+        let (code, heard) = r.tag(&["--minor"]);
+        assert_eq!(code, 1, "{heard}");
+        says(&heard, "was merged into main before the final of this one");
+    }
+}
+
+/// Tags that cannot be read are no answer, the head's or the default branch's.
+#[test]
+fn a_head_whose_tags_cannot_be_read_is_not_tagged() {
+    for (unread, words) in [
+        ("v0.1", "cannot read the tags that"),
+        ("main", "main holds no tag of a later minor"),
+    ] {
+        let r = Remote::new();
+        r.changelog(TWO_MINORS);
+        let up = |a: &[&str]| r.git(&[&["-C", "up"], a].concat());
+        up(&["push", "--quiet", "origin", "main:refs/heads/v0.1"]);
+        up(&["commit", "--quiet", "--allow-empty", "-m", "on"]);
+        up(&["tag", "v0.2.0-rc.1"]);
+        up(&["push", "--quiet", "origin", "main", "v0.2.0-rc.1"]);
+        let v = ["--patch", "--branch", "v0.1", "--dry-run"];
+        let (code, heard) = r.tag(&v);
+        assert_eq!(code, 0, "{heard}");
+        let at = r.origin(&["rev-parse", unread]);
+        r.exe(
+            "bin/git",
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in *'tag --merged {at}') exit 128 ;; esac\n\
+                 PATH=${{PATH#*:}}\nexport PATH\nexec git \"$@\"\n"
+            ),
+        );
+        let (code, heard) = r.tag(&v);
+        assert_eq!(code, 1, "{unread}: {heard}");
+        says(&heard, words);
+    }
+}
+
+/// What the tagging command answers goes by the published finals too: a patch on
+/// a branch holds the last of them, and is numbered after the newest tag.
+#[test]
+fn a_patch_holds_the_last_published_final_and_no_stopped_tag_holds_it_up() {
+    let r = Remote::new();
+    let section = "\n## v0.1.2\n\n### Changes\n\n- y\n\n### Adopter action\n\nNone.\n";
+    r.changelog(&format!("{TWO_MINORS}{section}"));
+    let up = |a: &[&str]| r.git(&[&["-C", "up"], a].concat());
+    let on = |m: &str| up(&["commit", "--quiet", "--allow-empty", "-m", m]);
+    up(&["push", "--quiet", "origin", "main:refs/heads/v0.1"]);
+    on("on");
+    up(&["tag", "v0.2.0-rc.1"]);
+    up(&["push", "--quiet", "origin", "main", "v0.2.0-rc.1"]);
+    let not = "no final of the minor made on v0.1 is published, and its newest tag is v0.1.0: publish the release of one first";
+    let patch = |published: Result<Vec<&str>, &str>, words: &str, more: &[&str]| {
+        let list = published.map(|p| p.iter().map(|t| t.to_string()).collect());
+        *r.published.borrow_mut() = list.map_err(str::to_string);
+        let (code, heard) = r.tag(&[&["--patch", "--branch", "v0.1"], more].concat());
+        assert_eq!(code, u8::from(!words.is_empty()), "{words}: {heard}");
+        says(&heard, words);
+        heard
+    };
+    let dry = &["--dry-run"][..];
+    for (published, words) in [
+        (Ok(vec!["v0.1.0"]), ""),
+        (Ok(vec!["v0.2.0", "v0.1.0"]), ""),
+        (Ok(vec![]), not),
+        (Ok(vec!["v0.2.0", "v0.1.1-rc.1", "v0.10.1"]), not),
+        (
+            Ok(vec!["v0.1.0", "v0.1.3"]),
+            "v0.1.3 is published and there is no tag of it",
+        ),
+        (
+            Err("later"),
+            "cannot list the published releases: later; nothing was tagged",
+        ),
+    ] {
+        patch(published.clone(), words, dry);
+        if !words.is_empty() {
+            patch(published, words, &[]);
+        }
+    }
+    // The tag has to be there by its full name.
+    let other = "refs/tags/v0.1.3";
+    r.git(&["-C", "work", "tag", other, "v0.1.0"]);
+    let gone = "v0.1.3 is published and there is no tag of it";
+    patch(Ok(vec!["v0.1.0", "v0.1.3"]), gone, dry);
+    r.git(&["-C", "work", "tag", "--delete", other]);
+    r.git(&["-C", "work", "branch", "v0.1.3", "v0.1.0"]);
+    patch(Ok(vec!["v0.1.0", "v0.1.3"]), gone, dry);
+    assert_eq!(r.tags(), "v0.1.0 v0.2.0-rc.1");
+    // v0.1.1 is tagged and its release is stopped: the cure is v0.1.2, whether
+    // the branch holds that tag or not, and v0.1.0 is the one it has to hold.
+    patch(Ok(vec!["v0.1.0"]), "", &[]);
+    up(&["fetch", "--quiet", "--tags", "origin"]);
+    up(&["switch", "--quiet", "-c", "v0.1", "v0.1.1"]);
+    on("the cure");
+    up(&["push", "--quiet", "origin", "v0.1"]);
+    patch(Ok(vec!["v0.1.0"]), "", dry);
+    up(&["reset", "--quiet", "--hard", "v0.1.0"]);
+    r.write("up/CHANGELOG.md", &format!("{TWO_MINORS}{section}"));
+    up(&["commit", "--quiet", "-a", "-m", "the cure beside it"]);
+    up(&["push", "--quiet", "--force", "origin", "v0.1"]);
+    patch(
+        Ok(vec!["v0.1.0"]),
+        "",
+        &["--version", "v0.1.2", "--dry-run"],
+    );
+    // Published, it is the last one, compared as numbers, in whatever order.
+    let held = "v0.1.1 is not on v0.1: merge the tag v0.1.1 into v0.1 first, not main";
+    patch(Ok(vec!["v0.1.1", "v0.1.0"]), held, &[]);
+    patch(Ok(vec!["v0.1.0", "v0.1.1"]), held, &[]);
+    patch(Ok(vec!["v0.1.0"]), "", &[]);
+    assert_eq!(r.tags(), "v0.1.0 v0.1.1 v0.1.2 v0.2.0-rc.1");
+}
+
+/// The first patch of a minor: its .0 was tagged on main, so the branch gets that
+/// tag, and not main, which is on the later minor by then.
+#[test]
+fn the_first_patch_of_a_minor_needs_the_tag_of_its_final_on_the_branch() {
+    for (merged, words) in [
+        ("v0.1.0", ""),
+        (
+            "main",
+            "Make v0.1 again from the last tag before that merge",
+        ),
+    ] {
+        let r = Remote::new();
+        r.changelog(TWO_MINORS);
+        let up = |a: &[&str]| r.git(&[&["-C", "up"], a].concat());
+        up(&["tag", "v0.2.0-beta.1"]);
+        up(&["push", "--quiet", "origin", "v0.2.0-beta.1"]);
+        up(&["switch", "--quiet", "-c", "v0.1", "v0.1.0~1"]);
+        r.write("up/own", "x\n");
+        up(&["add", "own"]);
+        up(&["commit", "--quiet", "-m", "a fix"]);
+        up(&["push", "--quiet", "origin", "v0.1"]);
+        let v = ["--patch", "--branch", "v0.1"];
+        let (code, heard) = r.tag(&v);
+        assert_eq!(code, 1, "{heard}");
+        says(
+            &heard,
+            "v0.1.0 is not on v0.1: merge the tag v0.1.0 into v0.1 first, not main",
+        );
+        up(&["merge", "--quiet", "--no-edit", merged]);
+        if words.is_empty() {
+            r.write("up/CHANGELOG.md", TWO_MINORS);
+            up(&["commit", "--quiet", "-a", "-m", "its own section"]);
+        }
+        up(&["push", "--quiet", "origin", "v0.1"]);
+        let (code, heard) = r.tag(&v);
+        assert_eq!(code, u8::from(!words.is_empty()), "{merged}: {heard}");
+        says(&heard, words);
+    }
+}
+
+/// The question the operator's gh is asked for the published finals, put to a gh
+/// that answers as the real one: every release is there, and one that is no
+/// draft and no prerelease only when that is asked, thirty of them at most.
+#[test]
+fn the_published_finals_are_asked_for_without_drafts_and_all_of_them() {
+    let r = Remote::new();
+    r.exe(
+        "bin/gh",
+        "#!/usr/bin/env bash
+[ \"$1 $2\" = 'release list' ] || exit 2
+max=30 draft=v1.0.98 pre=v1.0.99-rc.1
+for a; do
+  [ \"$was\" != --limit ] || max=$a
+  [ \"$was\" != --repo ] || [ \"$a\" = acme/widget ] || exit 1
+  case $a in --exclude-drafts) draft= ;; --exclude-pre-releases) pre= ;; esac
+  was=$a
+done
+for t in $draft $pre v1.0.{77..1}; do echo $t; done | head -n \"$max\" |
+  sed 's/.*/{\"tagName\":\"&\"}/' | paste -sd, | sed 's/.*/[&]/'
+",
+    );
+    let finals = finals_by(|only, fields| {
+        let args = listing("release", PROJECT, only, fields);
+        let out = Command::new(r.at("bin/gh")).args(args).output().unwrap();
+        assert!(out.status.success());
+        Ok(String::from_utf8(out.stdout).unwrap())
+    });
+    let all: Vec<String> = (1..=77).rev().map(|n| format!("v1.0.{n}")).collect();
+    assert_eq!(finals, Ok(all));
+}
+
+/// Every road of the table, with the names the minors have.
+#[test]
+fn the_command_takes_the_roads_that_the_release_workflow_takes() {
+    let r = Remote::new();
+    r.changelog(TWO_MINORS);
+    let origin = |a: &[&str]| r.git(&[&["-C", "work"], a].concat());
+    origin(&["fetch", "--quiet", "origin"]);
+    let base = origin(&["rev-parse", "origin/main"]);
+    let at = roads::history(origin, &format!("{base}^{{tree}}"), Some(&base));
+    for road in roads::roads(true) {
+        for place in ["work", "origin.git"] {
+            let old = r.git(&["-C", place, "tag", "--list", "v2*"]);
+            if !old.is_empty() {
+                let old: Vec<&str> = old.lines().collect();
+                r.git(&[&["-C", place, "tag", "--delete"], &old[..]].concat());
+            }
+        }
+        let (on, end) = road.on;
+        let mut push = vec!["push", "--quiet", "--force", "origin"];
+        let mut refs = vec![format!("{}:refs/heads/main", at[road.main])];
+        refs.push(format!("{}:refs/heads/{on}", at[end]));
+        if on == "main" {
+            refs.pop();
+        }
+        for (tag, commit) in &road.tags {
+            refs.push(format!("{}:refs/tags/{tag}", at[commit]));
+        }
+        push.extend(refs.iter().map(String::as_str));
+        origin(&push);
+        let list = road.published.iter().map(|t| t.to_string()).collect();
+        *r.published.borrow_mut() = Ok(list);
+        let (base, stage) = road.tag.split_once('-').unwrap_or((road.tag, ""));
+        let mut v = vec!["--dry-run", "--version", base];
+        if let Some((stage, _)) = stage.split_once('.') {
+            v.extend(["--pre", stage]);
+        }
+        if on != "main" {
+            v.extend(["--branch", on]);
+        }
+        // The arguments alone can refuse a branch.
+        let (code, heard) = match parse(&s(&v), Path::new("/")) {
+            Ok(_) => r.tag(&v),
+            Err(why) => (64, why),
+        };
+        assert_eq!(code == 0, road.taken, "{road:?}: {heard}");
+        if road.taken {
+            says(&heard, &format!("would tag {on} at"));
+            says(&heard, &format!(" as {} (", road.tag));
+        }
+    }
+}
+
+#[test]
+fn the_published_finals_are_read_from_their_json() {
+    let one = r#"[{"tagName":"v1.0.1"},{"tagName":"v1.0.0"}]"#;
+    let tags = ["v1.0.1", "v1.0.0"].map(str::to_string).to_vec();
+    assert_eq!(read_finals(one), Some(tags));
+    assert_eq!(read_finals("[]"), Some(vec![]));
+    for bad in ["", "{}", "[7]", r#"[{"name":"v1.0.1"}]"#] {
+        assert_eq!(read_finals(bad), None, "{bad}");
+    }
+}
+
+/// A changelog with a section for a patch and for the minor after it.
+const TWO_MINORS: &str = "## Unreleased\n\n### Changes\n\n- z\n\n### Adopter action\n\nNone.\n\n\
+    ## v0.2.0\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n\n\
+    ## v0.1.1\n\n### Changes\n\n- y\n\n### Adopter action\n\nNone.\n";
+
+#[test]
+fn a_patch_of_an_older_minor_is_tagged_on_its_branch_once_main_is_on_a_later_one() {
+    let r = Remote::new();
+    // The branch v0.1 holds v0.1.0 and a commit that main does not.
+    r.changelog(TWO_MINORS);
+    r.git(&["-C", "up", "switch", "--quiet", "-c", "v0.1"]);
+    let own = ["commit", "--quiet", "--allow-empty", "-m", "a fix"];
+    r.git(&[&["-C", "up"], &own[..]].concat());
+    let push = ["-C", "up", "push", "--quiet", "origin"];
+    r.git(&[&push[..], &["v0.1", "v0.1:refs/heads/v0.3"]].concat());
+    r.git(&["-C", "up", "switch", "--quiet", "main"]);
+    let on = ["-C", "up", "commit", "--quiet", "--allow-empty", "-m", "on"];
+    r.git(&on);
+    r.git(&[&push[..], &["main"]].concat());
+    let patch = |more: &[&str]| r.tag(&[&["--patch", "--branch", "v0.1"], more].concat());
+    let (code, heard) = patch(&[]);
+    assert_eq!(code, 1, "{heard}");
+    says(
+        &heard,
+        "main holds no tag of a later minor: v0.1.1 is tagged on main, not on v0.1",
+    );
+    r.git(&["-C", "up", "tag", "v0.2.0-beta.1"]);
+    r.git(&[&push[..], &["v0.2.0-beta.1"]].concat());
+    assert_eq!(patch(&["--dry-run"]).0, 0);
+    r.git(&["-C", "up", "tag", "v0.2.0"]);
+    r.git(&[&push[..], &["v0.2.0"]].concat());
+    // A minor with no final, and a version of another minor, are not its own.
+    let (code, heard) = r.tag(&["--branch", "v0.3"]);
+    assert_eq!(code, 1, "{heard}");
+    says(&heard, "no final of a minor made on v0.3 is out");
+    let (code, heard) = patch(&["--version", "v0.2.1"]);
+    assert_eq!(code, 1, "{heard}");
+    says(&heard, "a patch of v0.2.1 is tagged on v0.2");
+    // A patch has no alpha and no beta: the words do not lead v0.2.0 here.
+    for stage in ["alpha", "beta"] {
+        let (code, heard) = patch(&["--pre", stage]);
+        assert_eq!(code, 1, "{heard}");
+        says(&heard, "a patch of an older minor has no alpha and no beta, tag its release candidate or its final with --patch --branch v0.1");
+        assert!(!heard.contains("merge"), "{heard}");
+    }
+    let (code, heard) = patch(&["--pre", "rc"]);
+    assert_eq!(code, 0, "{heard}");
+    let (code, heard) = patch(&[]);
+    assert_eq!(code, 0, "{heard}");
+    let at = |rev: &str| r.git(&["-C", "origin.git", "rev-parse", rev]);
+    assert_eq!(at("v0.1.1^{commit}"), at("v0.1"));
+    assert_eq!(at("v0.1.1-rc.1^{commit}"), at("v0.1"));
+    r.published
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .push("v0.1.1".into());
+    // The next one holds the last: v0.1.1 is published, and not in a branch set back.
+    r.git(&[&push[..], &["--force", "v0.1~1:refs/heads/v0.1"]].concat());
+    let (code, heard) = patch(&[]);
+    assert_eq!(code, 1, "{heard}");
+    says(&heard, "v0.1.1 is not on v0.1");
+}
+
+/// The checkout may hold another parent for a commit, as a replaced object, as
+/// a graft or in the commit graph: the command goes by the ones it was made with.
+#[test]
+fn a_commit_that_was_given_another_parent_moves_no_tag() {
+    for by in graph::WAYS {
+        let r = Remote::new();
+        r.changelog(
+            "## Unreleased\n\n## v0.1.1\n\n### Changes\n\n- y\n\n### Adopter action\n\nNone.\n",
+        );
+        let aside = [
+            "-C",
+            "up",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "aside",
+        ];
+        r.git(&["-C", "up", "switch", "--quiet", "-c", "v0.1"]);
+        r.git(&aside);
+        r.git(&["-C", "up", "switch", "--quiet", "-c", "beside"]);
+        r.git(&aside);
+        r.git(&["-C", "up", "tag", "v0.2.0-rc.1"]);
+        r.git(&[
+            "-C",
+            "up",
+            "push",
+            "--quiet",
+            "origin",
+            "v0.1",
+            "v0.2.0-rc.1",
+        ]);
+        r.git(&["-C", "work", "fetch", "--quiet", "--tags", "origin"]);
+        let at = |rev: &str| r.git(&["-C", "work", "rev-parse", rev]);
+        let (main, parent) = (at("origin/main"), at("v0.2.0-rc.1^{commit}"));
+        // Main moves on by two commits, and the first of them seems to have the
+        // candidate for its parent: git reads the last from its own object.
+        let child = main;
+        let tree = r.git(&["-C", "work", "rev-parse", &format!("{child}^{{tree}}")]);
+        let main = r.git(&["-C", "work", "commit-tree", "-p", &child, "-m", "on", &tree]);
+        let top = r.git(&["-C", "work", "commit-tree", "-p", &main, "-m", "top", &tree]);
+        let to = format!("{top}:refs/heads/main");
+        r.git(&["-C", "work", "push", "--quiet", "origin", &to]);
+        graph::other_parent(&r.at("work"), by, &main, &parent);
+        let merged = r.git(&["-C", "work", "tag", "--merged", &top]);
+        assert!(merged.contains("v0.2.0-rc.1"), "{merged}");
+        let (code, heard) = r.tag(&["--patch", "--branch", "v0.1", "--dry-run"]);
+        assert_eq!(code, 1, "{by}: {heard}");
+        says(&heard, "main holds no tag of a later minor");
+    }
+}
+
 #[test]
 fn a_prerelease_is_tagged_on_a_head_that_carries_the_newest_release() {
     let r = Remote::new();
@@ -921,13 +1435,13 @@ fn a_release_without_an_adopter_action_or_a_changelog_is_not_tagged() {
 }
 
 /// A section of exactly `len` bytes as release-notes prints it: the one the
-/// release workflow hands to jq as an argument, with the two headings the
-/// section checks ask for.
+/// release workflow reads from its file, with the two headings the section
+/// checks ask for.
 fn page_section(len: usize) -> String {
-    let head = "### Changes\n\n- ";
-    let tail = "\n\n### Adopter action\n\nNone.";
-    assert!(len > head.len() + tail.len(), "the section does not fit");
-    format!("{head}{}{tail}", "a".repeat(len - head.len() - tail.len()))
+    let page = |text: &str| format!("### Changes\n\n- {text}\n\n### Adopter action\n\nNone.");
+    let section = page(&"a".repeat(len - as_sent(&page(""))));
+    assert_eq!(as_sent(&section), len);
+    section
 }
 
 /// A changelog whose only section, named `name`, is `section`.
@@ -938,9 +1452,9 @@ fn changelog_with(name: &str, section: &str) -> String {
 #[test]
 fn a_section_too_large_to_publish_is_refused_before_it_tags() {
     let r = Remote::new();
-    // One byte over the limit: the release workflow hands the notes to jq
-    // as one argument, which Linux refuses above 131071 bytes, and GitHub
-    // takes at most 125000 characters.
+    // One byte over the limit: the release workflow sends the notes as one
+    // argument, which Linux refuses above 131071 bytes, and GitHub takes at
+    // most 125000 characters.
     r.changelog(&changelog_with(
         "Unreleased",
         &page_section(NOTES_MAX_BYTES + 1),
@@ -950,7 +1464,7 @@ fn a_section_too_large_to_publish_is_refused_before_it_tags() {
     says(
         &heard,
         &format!(
-            "the Unreleased section of CHANGELOG.md is {} bytes, at or over the {NOTES_MAX_BYTES} byte limit",
+            "the Unreleased section of CHANGELOG.md is {} bytes as a release sends it, where a quote and a line end are two each, over the {NOTES_MAX_BYTES} byte limit",
             NOTES_MAX_BYTES + 1
         ),
     );
@@ -965,31 +1479,92 @@ fn a_section_too_large_to_publish_is_refused_before_it_tags() {
 }
 
 #[test]
-fn a_section_exactly_at_the_limit_is_refused_and_one_byte_under_is_tagged() {
+fn a_section_exactly_at_the_limit_is_tagged() {
     let r = Remote::new();
     r.changelog(&changelog_with(
-        "Unreleased",
-        &page_section(NOTES_MAX_BYTES),
-    ));
-    let (status, heard) = r.tag(&["--dry-run"]);
-    assert_eq!(status, 1, "{heard}");
-    says(
-        &heard,
-        &format!(
-            "the Unreleased section of CHANGELOG.md is {NOTES_MAX_BYTES} bytes, at or over the {NOTES_MAX_BYTES} byte limit"
-        ),
-    );
-    let (status, _) = r.tag(&[]);
-    assert_eq!(status, 1);
-    assert_eq!(r.tags(), "v0.1.0");
-    // One byte under, a release of its own publishes.
-    r.changelog(&changelog_with(
         "v0.1.1 (2026-11-19)",
-        &page_section(NOTES_MAX_BYTES - 1),
+        &page_section(NOTES_MAX_BYTES),
     ));
     assert_eq!(r.run(&["--dry-run"]), 0);
     assert_eq!(r.run(&[]), 0);
     assert_eq!(r.tags(), "v0.1.0 v0.1.1");
+}
+
+/// What the release job says of these notes, by its own lines: whether it
+/// takes them, and its words.
+fn release_takes(notes: &str) -> (bool, String) {
+    let yml = include_str!("../../../../.github/workflows/release.yml");
+    let start = yml
+        .find("          size=$(stat -c %s \"$notes\")\n")
+        .unwrap();
+    let lines = &yml[start..];
+    let end = "nothing was published\" >&2; exit 1; }\n";
+    let lines = &lines[..lines.find(end).unwrap() + end.len()];
+    let limit = format!("[ \"$sent\" -le {NOTES_MAX_BYTES} ] ||\n");
+    assert!(lines.contains(&limit), "another limit than the command's");
+    let dir = TestDir::new("notes-weighed");
+    let file = dir.join("release-notes.md");
+    fs::write(&file, notes).unwrap();
+    let out = std::process::Command::new("bash")
+        .args(["-eo", "pipefail", "-c", &format!("{lines}\necho \"$sent\"")])
+        .env("notes", &file)
+        .env("TAG", "v0.1.1")
+        .output()
+        .unwrap();
+    let said = [out.stdout, out.stderr].concat();
+    let said = String::from_utf8(said).unwrap().trim().to_string();
+    (out.status.success(), said)
+}
+
+/// The first byte that is not UTF-8 is said by its line and its place in it.
+#[test]
+fn a_changelog_that_is_not_utf8_is_not_tagged() {
+    let page = changelog_with("Unreleased", &page_section(100));
+    let good = page.as_bytes();
+    let line = page.lines().count() + 1;
+    for (bad, at) in [(&b"\xc3\xa9 \xff\xfe\n"[..], 4), (b"\xe2\x82", 1)] {
+        let r = Remote::new();
+        r.changelog_bytes(&[good, bad].concat());
+        for args in [&[][..], &["--dry-run"]] {
+            let (status, heard) = r.tag(args);
+            assert_eq!(status, 1, "{heard}");
+            says(
+                &heard,
+                &format!("CHANGELOG.md is not UTF-8 at line {line}, byte {at}; nothing was tagged"),
+            );
+        }
+        assert_eq!(r.tags(), "v0.1.0");
+    }
+    let r = Remote::new();
+    r.changelog_bytes(&[good, "\u{e9}\u{20ac}\n".as_bytes()].concat());
+    assert_eq!(r.tag(&["--dry-run"]).0, 0);
+}
+
+/// The command and the release weigh one page the same way, against one
+/// number: what the command tags, the release can publish.
+#[test]
+fn the_command_and_the_release_weigh_the_notes_the_same_way() {
+    let odd =
+        "a \"quote\", a \\ and a\ttab\r\n\u{8}\u{c}\u{1}\u{1f}\u{7f}</p> \u{e9}\u{20ac}\u{1f600}\n";
+    assert_eq!(release_takes(odd), (true, as_sent(odd).to_string()));
+    let at = page_section(NOTES_MAX_BYTES);
+    assert_eq!(release_takes(&at), (true, NOTES_MAX_BYTES.to_string()));
+    let over = page_section(NOTES_MAX_BYTES + 1);
+    // Far under the limit as it lies in the file, and over it as it is sent.
+    let quotes = page_section(100).replace("- a", &format!("- {}", "\"".repeat(62_500)));
+    assert!(quotes.len() < 70_000);
+    for page in [over, quotes] {
+        let (taken, said) = release_takes(&page);
+        let sent = as_sent(&page);
+        assert!(!taken, "{said}");
+        assert!(said.contains(&format!("{sent} as they are sent")), "{said}");
+        let r = Remote::new();
+        r.changelog(&changelog_with("Unreleased", &page));
+        let (status, heard) = r.tag(&[]);
+        assert_eq!(status, 1, "{heard}");
+        says(&heard, &format!("is {sent} bytes as a release sends it"));
+        assert_eq!(r.tags(), "v0.1.0");
+    }
 }
 
 #[test]
@@ -1075,7 +1650,9 @@ fn a_newest_tag_off_the_branch_stops_it() {
     r.git(&["-C", "up", "push", "--quiet", "origin", "v0.9.0"]);
     r.git(&["-C", "up", "checkout", "--quiet", "main"]);
     r.changelog("## Unreleased\n\n### Changes\n\n- y\n\n### Adopter action\n\nNone again.\n");
-    assert_eq!(r.run(&[]), 1);
+    let (code, heard) = r.tag(&[]);
+    assert_eq!(code, 1, "{heard}");
+    says(&heard, "v0.9.0 is not on main: merge v0.9 into main first");
     assert_eq!(r.tags(), "v0.1.0 v0.9.0");
 }
 
@@ -1147,6 +1724,21 @@ fn the_fragments_adopter_action_counts_and_a_bad_fragment_stops_it() {
 }
 
 #[test]
+fn a_fragment_that_is_not_utf_8_is_refused_by_its_name() {
+    let r = Remote::new();
+    fs::create_dir_all(r.at("up/changelog.d")).unwrap();
+    r.write("up/changelog.d/3.md", "### Changes\n\n- three\n");
+    fs::write(r.at("up/changelog.d/7.md"), b"### Changes\n\n- sev\xffen\n").unwrap();
+    r.commit("fragments");
+    r.git(&["-C", "up", "push", "--quiet", "origin", "main"]);
+    let (status, heard) = r.tag(&["--pre", "alpha"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "changelog.d/7.md is not UTF-8");
+    says(&heard, "nothing was tagged");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
 fn the_pull_request_that_collects_names_the_fragments() {
     assert_eq!(
         fragments_body(
@@ -1179,6 +1771,10 @@ fn a_tag_pins_the_pi_rukas_the_gate_built_against() {
     assert_eq!(
         settle(at('a', "release v0.14.94"), at('a', "release v0.14.94")),
         Ok(Some(("a".repeat(40), "release v0.14.94".to_string())))
+    );
+    assert_eq!(
+        settle(at('a', "the head of main"), at('a', "the head of main")),
+        Err("host/versions.env follows pi-rukas at aaaaaaa (the head of main), and the release workflow takes only a release of pi-rukas".to_string())
     );
     assert_eq!(
         settle(at('a', "release v0.14.94"), at('b', "release v0.14.95")),
@@ -1227,54 +1823,48 @@ fn only_an_alpha_or_a_beta_skips_the_proofs() {
 }
 
 #[test]
-fn a_release_candidate_and_a_final_refuse_the_options_that_skip_the_proofs() {
-    for base in [&[][..], &["--pre", "rc"][..]] {
-        for opt in ["--no-verify", "--local-gate"] {
-            let mut v = s(base);
-            v.push(opt.into());
-            assert_eq!(
-                parse(&v, Path::new("/")),
-                Err(skip_refused(opt)),
-                "{v:?}: the refusal names the option and says why",
-            );
-        }
+fn no_option_leads_to_a_tag_without_the_release_gate() {
+    for base in [&[][..], &["--pre", "rc"][..], &["--dry-run"][..]] {
+        let mut v = s(base);
+        v.push("--no-verify".into());
+        assert_eq!(
+            parse(&v, Path::new("/")),
+            Err(skip_refused("--no-verify")),
+            "{v:?}"
+        );
     }
-    // The refusal is in the reading of the options, so it comes with a dry
-    // run too: no option of the tagging tool skips them, nothing tagged.
-    assert_eq!(
-        parse(&s(&["--dry-run", "--local-gate"]), Path::new("/")),
-        Err(skip_refused("--local-gate"))
-    );
-}
-
-#[test]
-fn an_alpha_and_a_beta_still_take_the_options_that_skip_the_proofs() {
-    for (stage, pre) in [("alpha", Pre::Alpha), ("beta", Pre::Beta)] {
-        let a = args(&["--pre", stage, "--no-verify", "--local-gate"]);
-        assert!(!a.verify && a.local_gate && a.pre == Some(pre), "{stage}");
+    for base in [
+        &[][..],
+        &["--pre", "rc"][..],
+        &["--pre", "beta"][..],
+        &["--pre", "alpha", "--dry-run"][..],
+    ] {
+        let mut v = s(base);
+        v.push("--local-gate".into());
+        assert_eq!(
+            parse(&v, Path::new("/")),
+            Err(format!("--local-gate {GATE_WHY}")),
+            "{v:?}"
+        );
     }
-}
-
-#[test]
-fn an_alpha_tags_with_its_local_gate_and_asks_no_release_gate() {
-    let r = Remote::new();
-    r.released();
-    let (status, heard) = r.tag(&["--pre", "alpha", "--local-gate"]);
-    assert_eq!(status, 0, "{heard}");
-    assert!(r.tags().contains("v0.1.1-alpha.1"), "{}", r.tags());
-    assert_eq!(r.calls("verify"), "ran\n", "the gate ran here");
-    assert_eq!(r.calls("gh"), "", "no release gate was asked");
-}
-
-#[test]
-fn a_beta_with_no_verify_runs_no_gate_and_asks_none() {
-    let r = Remote::new();
-    r.released();
-    let (status, heard) = r.tag(&["--pre", "beta", "--no-verify"]);
-    assert_eq!(status, 0, "{heard}");
-    assert!(r.tags().contains("v0.1.1-beta.1"), "{}", r.tags());
-    assert_eq!(r.calls("verify"), "");
-    assert_eq!(r.calls("gh"), "");
+    // An alpha and a beta keep --no-verify for what makes no tag.
+    for stage in ["alpha", "beta"] {
+        let r = Remote::new();
+        r.released();
+        let before = r.tags();
+        let (status, heard) = r.tag(&["--pre", stage, "--no-verify", "--dry-run"]);
+        assert_eq!(status, 0, "{heard}");
+        assert_eq!(r.calls("gh"), "");
+        let (status, heard) = r.tag(&["--pre", stage, "--no-verify"]);
+        assert_eq!(status, 1, "{heard}");
+        assert!(
+            heard.contains(&format!("--no-verify {GATE_WHY}; nothing was tagged")),
+            "{heard}"
+        );
+        assert_eq!(r.tags(), before);
+        assert_eq!(r.calls("verify"), "");
+        assert_eq!(r.calls("gh"), "", "the release gate is not asked");
+    }
 }
 
 // --- The polyfills, on the ports' fake (from test/tag_release_test.sh) -------
@@ -1295,9 +1885,9 @@ impl Remote {
     }
 
     fn exe(&self, rel: &str, text: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        self.write(rel, text);
-        fs::set_permissions(self.at(rel), fs::Permissions::from_mode(0o755)).unwrap();
+        let p = self.at(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        tehas_core::testing::write_exe(p, text).unwrap();
     }
 
     /// A commit of everything under `up/`, pushed to the remote's main.
@@ -1541,6 +2131,37 @@ fn a_pi_rukas_release_made_while_the_gate_runs_tags_nothing() {
         "(release v0.14.1) while the gate ran; run again to gate it; nothing was tagged",
     );
     assert_eq!(r.tags(), "v0.1.0");
+}
+
+/// The console names a release of pi-rukas by its tag. The release workflow
+/// takes a published one, so the command asks for that before the gate starts.
+#[test]
+fn a_pi_rukas_that_is_tagged_and_not_published_tags_nothing() {
+    let r = Remote::new();
+    r.polyfilled();
+    let not = "pi-rukas v0.14.0 is tagged and its release is not published";
+    for (published, words) in [
+        (Ok(vec![]), not),
+        (Ok(vec!["v0.13.9", "v0.14.00", "v0.14"]), not),
+        (
+            Err("later"),
+            "cannot list the published releases of pi-rukas: later",
+        ),
+    ] {
+        let list = published.map(|p| p.iter().map(|t| t.to_string()).collect());
+        *r.rukas_published.borrow_mut() = list.map_err(str::to_string);
+        let (status, heard) = r.tag(&["--rukas-caps", &r.caps()]);
+        assert_eq!(status, 1, "{heard}");
+        says(&heard, words);
+        if words == not {
+            says(&heard, "publish the release of pi-rukas v0.14.0, or wait until it is there, and run this again; nothing was tagged");
+        }
+        assert!(!r.at("calls/gh").exists(), "no gate is asked for it");
+        assert_eq!(r.tags(), "v0.1.0");
+    }
+    *r.rukas_published.borrow_mut() = Ok(vec!["v0.14.0".to_string()]);
+    let (status, heard) = r.tag(&["--rukas-caps", &r.caps()]);
+    assert_eq!(status, 0, "{heard}");
 }
 
 #[test]
@@ -2805,9 +3426,9 @@ fn the_live_ledger_is_refused_while_a_row_lacks_its_day() {
 
 const LEDGER_PATH: &str = ".tehas/riphub-live-ledger.tsv";
 const LEDGER_INDUSTRY_PATH: &str = ".tehas/riphub-live-ledger-industry.tsv";
-/// The 121 methods the live ledger holds today, sorted: the two ledger
+/// The 122 methods the live ledger holds today, sorted: the two ledger
 /// files together are exactly these, by name, none twice.
-const LEDGER_NAMES: &str = "blueprint-writes.comment blueprint-writes.edit blueprint-writes.edit-comment blueprint-writes.open blueprint-writes.open-blueprint blueprint-writes.take-reports blueprints.attachments blueprints.attachments-in blueprints.blueprint blueprints.body-edits-together blueprints.comments blueprints.comments-by-id blueprints.delta blueprints.fetch blueprints.open blueprints.search blueprints.several blueprints.take-reports board.as-blockers board.closed-work board.open board.open-changes board.open-work board.take-reports board.target-work board.work-item code-host-writes.close-change code-host-writes.comment-change code-host-writes.edit-change code-host-writes.mark-change code-host-writes.merge code-host-writes.open code-host-writes.open-change code-host-writes.propose code-host-writes.tag code-host-writes.take-reports code-host-writes.unmark-change code-host.activity code-host.branch code-host.branch-checks code-host.change code-host.changed-files code-host.changes code-host.checks code-host.cite code-host.conversation code-host.delta code-host.diff code-host.download code-host.facts code-host.file code-host.latest-release code-host.link code-host.may-write code-host.merge-ways code-host.open code-host.recent-releases code-host.recent-tags code-host.release code-host.releases code-host.remote code-host.resolve-tag code-host.review-comments code-host.reviews code-host.tags code-host.take-reports identity.account-by-login identity.assignable identity.me identity.open identity.standing identity.take-reports runs.recent runs.run site.configure-instance site.mark-name site.names-in site.page site.realms ticket-writes.add-part ticket-writes.apply ticket-writes.assign ticket-writes.close ticket-writes.close-at ticket-writes.edit ticket-writes.edit-target ticket-writes.ensure-mark ticket-writes.file ticket-writes.mark ticket-writes.new-target ticket-writes.note ticket-writes.open ticket-writes.prepare ticket-writes.prepare-one ticket-writes.set-kind ticket-writes.set-target ticket-writes.take-reports ticket-writes.unmark tickets.closed-since tickets.count tickets.delta tickets.find-marked tickets.history tickets.kinds tickets.label-names tickets.link tickets.list tickets.marks tickets.note-edits tickets.notes tickets.open tickets.parts tickets.recent tickets.search tickets.several tickets.several-with-closers tickets.take-reports tickets.targets tickets.ticket tickets.what-are tickets.what-is";
+const LEDGER_NAMES: &str = "blueprint-writes.comment blueprint-writes.edit blueprint-writes.edit-comment blueprint-writes.open blueprint-writes.open-blueprint blueprint-writes.take-reports blueprints.attachments blueprints.attachments-in blueprints.blueprint blueprints.body-edits-together blueprints.comments blueprints.comments-by-id blueprints.delta blueprints.fetch blueprints.open blueprints.search blueprints.several blueprints.take-reports board.as-blockers board.closed-work board.open board.open-changes board.open-work board.take-reports board.target-work board.work-item code-host-writes.close-change code-host-writes.comment-change code-host-writes.edit-change code-host-writes.mark-change code-host-writes.merge code-host-writes.merge-as code-host-writes.open code-host-writes.open-change code-host-writes.propose code-host-writes.tag code-host-writes.take-reports code-host-writes.unmark-change code-host.activity code-host.branch code-host.branch-checks code-host.change code-host.changed-files code-host.changes code-host.checks code-host.cite code-host.conversation code-host.delta code-host.diff code-host.download code-host.facts code-host.file code-host.latest-release code-host.link code-host.may-write code-host.merge-ways code-host.open code-host.recent-releases code-host.recent-tags code-host.release code-host.releases code-host.remote code-host.resolve-tag code-host.review-comments code-host.reviews code-host.tags code-host.take-reports identity.account-by-login identity.assignable identity.me identity.open identity.standing identity.take-reports runs.recent runs.run site.configure-instance site.mark-name site.names-in site.page site.realms ticket-writes.add-part ticket-writes.apply ticket-writes.assign ticket-writes.close ticket-writes.close-at ticket-writes.edit ticket-writes.edit-target ticket-writes.ensure-mark ticket-writes.file ticket-writes.mark ticket-writes.new-target ticket-writes.note ticket-writes.open ticket-writes.prepare ticket-writes.prepare-one ticket-writes.set-kind ticket-writes.set-target ticket-writes.take-reports ticket-writes.unmark tickets.closed-since tickets.count tickets.delta tickets.find-marked tickets.history tickets.kinds tickets.label-names tickets.link tickets.list tickets.marks tickets.note-edits tickets.notes tickets.open tickets.parts tickets.recent tickets.search tickets.several tickets.several-with-closers tickets.take-reports tickets.targets tickets.ticket tickets.what-are tickets.what-is";
 
 /// The method names of one live ledger file of the repository, after its header.
 fn ledger_rows(path: &str) -> Vec<String> {
@@ -2824,26 +3445,17 @@ fn ledger_rows(path: &str) -> Vec<String> {
 fn no_ledger_row_stands_in_both_ledger_files() {
     let factory = ledger_rows(LEDGER_PATH);
     let industry = ledger_rows(LEDGER_INDUSTRY_PATH);
-    assert_eq!((factory.len(), industry.len()), (85, 36));
+    assert_eq!((factory.len(), industry.len()), (86, 36));
     assert!(factory.iter().all(|m| !industry.contains(m)));
 }
 
 #[test]
-fn the_two_ledger_files_together_hold_the_121_methods_of_today() {
+fn the_two_ledger_files_together_hold_the_122_methods_of_today() {
     let mut all = ledger_rows(LEDGER_PATH);
     all.extend(ledger_rows(LEDGER_INDUSTRY_PATH));
     all.sort();
     assert_eq!(all.join(" "), LEDGER_NAMES);
 }
-
-/// The one call that `tehas-forge` can bring to an end in no session. A
-/// cycle's merge needs the merge grant, which no core gives a session: the
-/// core that does writes these words, and the row is due. In a person's session
-/// the merge first reads the pull request, which the plugin refuses a person's
-/// token: the row is due too once a plugin serves that read. The method itself
-/// is served to a person's session, as `merge` is; no program of ours asks it
-/// without that read.
-const HELD: (&str, &str) = ("code-host-writes.merge-as", "Who::CycleMerge");
 
 /// The crates whose calls are not the factory's: they hold the ports, carry
 /// a call between processes, or check the tree.
@@ -2949,12 +3561,10 @@ fn a_method_that_a_core_calls_has_its_row_in_a_live_ledger() {
     }
     let mut rows = ledger_rows(LEDGER_PATH);
     rows.extend(ledger_rows(LEDGER_INDUSTRY_PATH));
-    let held = !texts.iter().any(|(_, text)| text.contains(HELD.1));
     for method in methods.iter().filter(|m| !rows.contains(m)) {
         for (path, text) in &texts {
-            let forge = held && method == HELD.0 && path.starts_with(console.join("forge"));
             assert!(
-                forge || !asks(text, method),
+                !asks(text, method),
                 "{} asks {method}: add its row to {LEDGER_PATH}, with no day",
                 path.display()
             );
@@ -3037,15 +3647,15 @@ const RUN_BY_NOBODY: [(&str, &str); 4] = [
         "writes the committed proof: by hand, when the bytes change",
     ),
     (
-        "the_release_read_of_a_setups_child_reaches_its_host",
+        "setup::tests::the_release_read_of_a_setups_child_reaches_its_host",
         "reaches the network from an optimized release: by hand",
     ),
     (
-        "the_component_beside_the_program_is_the_pinned_one",
+        "setup::tests::the_component_beside_the_program_is_the_pinned_one",
         "reads an optimized release: by hand, beside the two that do",
     ),
     (
-        "the_made_up_code_leaves_the_setups_own_opener_and_comes_back_forbidden",
+        "setup::tests::the_made_up_code_leaves_the_setups_own_opener_and_comes_back_forbidden",
         "reaches the network from an optimized release: by hand",
     ),
 ];
@@ -3062,43 +3672,83 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The names that the lists of `script` hold, with the module that a
+/// `name=` line gives a word like `$name`.
+fn listed(script: &str) -> Vec<String> {
+    let lines: Vec<&str> = script.lines().filter(|l| !l.starts_with('#')).collect();
+    let mut text = lines.join("\n");
+    for (name, module) in lines.iter().filter_map(|l| l.split_once('=')) {
+        if module.contains("::") && !module.contains(['$', ' ', '"']) {
+            text = text.replace(&format!("${name}::"), &format!("{module}::"));
+        }
+    }
+    text.split(|c: char| !c.is_alphanumeric() && !"_:".contains(c))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The ignored tests of the file at `at` under console/, as nextest names
+/// them with their modules, and the line that marks each. rustfmt sets a
+/// module's closing brace at the module's own indent.
+fn ignored(at: &str, text: &str) -> Vec<(String, String)> {
+    let file = at.split_once("src/").map_or("", |(_, f)| f);
+    let file = file.trim_end_matches(".rs").trim_end_matches("/mod");
+    let mut of: Vec<(usize, &str)> = file
+        .split('/')
+        .filter(|m| !["", "lib", "main"].contains(m))
+        .map(|m| (usize::MAX, m))
+        .collect();
+    let (mut out, mut mark) = (Vec::new(), None);
+    for line in text.lines() {
+        let code = line.trim_start();
+        let depth = line.len() - code.len();
+        let module = code.strip_suffix(" {").and_then(|c| c.split_once("mod "));
+        if code == "}" && of.last().is_some_and(|(d, _)| *d == depth) {
+            of.pop();
+        } else if code.starts_with("#[ignore")
+            || (code.starts_with("#[cfg_attr(") && code.contains(" ignore"))
+        {
+            mark = Some(code);
+        } else if let Some(("" | "pub " | "pub(super) " | "pub(crate) ", name)) = module {
+            of.push((depth, name));
+        } else if let (Some(by), Some((_, rest))) = (mark, code.split_once("fn ")) {
+            let mut name: Vec<&str> = of.iter().map(|(_, m)| *m).collect();
+            name.push(rest.split('(').next().unwrap());
+            out.push((name.join("::"), by.to_string()));
+            mark = None;
+        }
+    }
+    assert!(mark.is_none(), "{at}: a mark over no test");
+    out
+}
+
 /// An ignored test is green in no whole run and red in none, so each has a
-/// script that runs it, by the setting its reason names, or a row above.
+/// script that names it with its module, by the setting its reason names, or
+/// a row above.
 #[test]
 fn an_ignored_test_is_run_by_a_script_or_says_why_nobody_runs_it() {
     let console = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let script = fs::read_to_string(console.join("../scripts/pinworld-laws.sh")).unwrap();
-    let staged: Vec<&str> = script
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .flat_map(|l| l.split(|c: char| !c.is_alphanumeric() && c != '_'))
-        .collect();
+    let names = |script: &str| {
+        listed(&fs::read_to_string(console.join("../scripts").join(script)).unwrap())
+    };
+    let (staged, plugin) = (names("pinworld-laws.sh"), names("plugin-laws.sh"));
     let mut files = Vec::new();
     sources(&console, &mut files);
     let (mut lost, mut by_hand) = (Vec::new(), Vec::new());
     for file in files {
-        let text = fs::read_to_string(&file).unwrap();
-        let mut lines = text.lines().map(str::trim_start);
-        while let Some(line) = lines.next() {
-            if !line.starts_with("#[ignore") {
-                continue;
-            }
-            let of = lines.find_map(|l| l.split_once("fn ")?.1.split_once('('));
-            let name = of.expect("a test under its mark").0.to_string();
-            let run = if line.contains("TEHAS_PINWORLD_DIR") {
-                staged.contains(&name.as_str())
-            } else if line.contains("TEHAS_PLUGIN_ADAPTER_") {
-                // scripts/plugin-laws.sh asks for this module but these names.
-                file.ends_with("host/plugin_laws_tests.rs")
-                    && !["the_published_", "the_staged_"]
-                        .iter()
-                        .any(|n| name.contains(n))
+        let at = file.strip_prefix(&console).unwrap().to_str().unwrap();
+        for (name, mark) in ignored(at, &fs::read_to_string(&file).unwrap()) {
+            let (run, place) = if mark.contains("TEHAS_PINWORLD_DIR") {
+                (staged.contains(&name), "scripts/pinworld-laws.sh")
+            } else if mark.contains("TEHAS_PLUGIN_ADAPTER_") {
+                (plugin.contains(&name), "scripts/plugin-laws.sh")
             } else {
                 by_hand.push(name.clone());
-                RUN_BY_NOBODY.iter().any(|(n, _)| *n == name)
+                let row = RUN_BY_NOBODY.iter().any(|(n, _)| *n == name);
+                (row, "RUN_BY_NOBODY, with the reason")
             };
             if !run {
-                lost.push(format!("{}: {name}", file.display()));
+                lost.push(format!("{name}: name it in {place}"));
             }
         }
     }

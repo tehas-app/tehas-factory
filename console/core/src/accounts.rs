@@ -343,22 +343,6 @@ pub fn text(ids: &BTreeMap<String, u64>, tickets: &BTreeMap<String, u64>) -> Str
     lines(CODE_HOST, ids) + &lines(TICKETS, tickets)
 }
 
-/// The pairs with `new` given the user id of `old`, for an account whose
-/// login changed: a GitHub App's slug renamed its bot. The pair of `old`
-/// stays. Both are bots, keyed whole. None when nothing is to be added: `old` has no recorded id, or
-/// `new` already has one, the same or another, which only `tehas update
-/// --accept-id` changes.
-pub fn carried(ids: &BTreeMap<String, u64>, old: &str, new: &str) -> Option<BTreeMap<String, u64>> {
-    let (old, new) = (bot_key(old), bot_key(new));
-    let id = *ids.get(&old)?;
-    if account(&new).is_empty() || ids.contains_key(&new) {
-        return None;
-    }
-    let mut out = ids.clone();
-    out.insert(new, id);
-    Some(out)
-}
-
 /// The factory's account is its App's bot account: `bot_login` as the
 /// factory keeps it (`<slug>[bot]`, a trailing newline trimmed) and
 /// the id is what `state/account-ids` records for it, the bot account's and not the
@@ -1365,31 +1349,6 @@ mod tests {
         std::fs::write(h.join(FILE), "alice 1001 \r\n").unwrap();
         assert_eq!(read_checked(&h).unwrap().get("alice"), Some(&1001));
         std::fs::remove_dir_all(&h).unwrap();
-    }
-
-    #[test]
-    fn a_renamed_bot_keeps_its_id_under_the_new_login() {
-        let had = parse("alice 1001\nacme-old[bot] 4242\n").unwrap();
-        let ids = carried(&had, "acme-old[bot]", "acme-new[bot]").unwrap();
-        assert_eq!(
-            text(&ids, &BTreeMap::new()),
-            "code-host acme-new[bot] 4242\ncode-host acme-old[bot] 4242\ncode-host alice 1001\n"
-        );
-        let bot = |ids| Accounts::new(listed("alice", "acme-new[bot]"), ids);
-        let mut v = json!({"author": {"login": "acme-new", "databaseId": 4242}});
-        bot(had.clone()).vouch(&mut v);
-        assert_eq!(v["author"]["login"], "acme-new#4242");
-        let mut v = json!({"author": {"login": "acme-new", "databaseId": 4242}});
-        bot(ids.clone()).vouch(&mut v);
-        assert_eq!(v["author"]["login"], "acme-new");
-        // Nothing to carry, or a pair already there, adds nothing.
-        assert_eq!(carried(&had, "gone[bot]", "acme-new[bot]"), None);
-        assert_eq!(carried(&ids, "acme-old", "acme-new"), None);
-        let other = parse("acme-old[bot] 4242\nacme-new[bot] 7\n").unwrap();
-        assert_eq!(carried(&other, "acme-old", "acme-new"), None);
-        // A bare key is not known to be the bot's: nothing is carried.
-        let old = parse("acme-old 4242\n").unwrap();
-        assert_eq!(carried(&old, "acme-old[bot]", "acme-new[bot]"), None);
     }
 
     /// An organisation and the bot of an app with its name are two accounts:

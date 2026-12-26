@@ -380,7 +380,15 @@ pub enum Kind {
     /// yet gets the same recording export written for it: extra exports
     /// are the one thing a component may always carry.
     Names,
+    /// The kind that says a limit is used up: `credential.mint` asks the
+    /// `GET` row of the path template named here, reads nothing of the
+    /// answer, and ends `spent` until [`SPENT_UNTIL`].
+    Spent(String),
 }
+
+/// The second [`Kind::Spent`] says its limit ends at, whatever the answer
+/// said.
+pub const SPENT_UNTIL: i64 = 7;
 
 /// The words the naming's world adds, as `api/adapter/adapter.wit` holds
 /// them once the site gained the naming: each stands in its file once,
@@ -757,10 +765,17 @@ fn naming_export(site_name: &str, params: &str) -> String {
     )
 }
 
-/// The credential interface `world` exports, each function a trap: these
+/// The credential interface `world` exports, each function a trap: most
 /// laws ask no component for a credential, but a component of the world
-/// carries the interface whole. Nothing where the world does not name it.
-fn credential_traps(resolve: &Resolve, world: WorldId) -> String {
+/// carries the interface whole. The mint of [`Kind::Spent`] alone answers;
+/// `http` is that kind's, as [`http_request`] gives it. Nothing where the
+/// world does not name it.
+fn credential_exports(
+    resolve: &Resolve,
+    sizes: &SizeAlign,
+    world: WorldId,
+    http: Option<(usize, usize, &str)>,
+) -> String {
     let mut funcs = String::new();
     for item in resolve.worlds[world].exports.values() {
         let WorldItem::Interface { id, .. } = item else {
@@ -778,6 +793,15 @@ fn credential_traps(resolve: &Resolve, world: WorldId) -> String {
                 "{} takes nothing and answers by one address",
                 f.name
             );
+            if let Some(http) = http.filter(|_| f.name == "mint") {
+                let body = spent_mint(resolve, sizes, f, http);
+                writeln!(
+                    funcs,
+                    "(func (export \"{name}#mint\") (result i32)\n{body})"
+                )
+                .unwrap();
+                continue;
+            }
             writeln!(
                 funcs,
                 "(func (export \"{name}#{}\") (result i32) unreachable)",
@@ -787,6 +811,52 @@ fn credential_traps(resolve: &Resolve, world: WorldId) -> String {
         }
     }
     funcs
+}
+
+/// The mint of [`Kind::Spent`]: it asks its row, then answers the error
+/// `spent` until [`SPENT_UNTIL`], the pool the first of its cases.
+fn spent_mint(
+    resolve: &Resolve,
+    sizes: &SizeAlign,
+    f: &wit_parser::Function,
+    (params, anssize, path): (usize, usize, &str),
+) -> String {
+    let ty = f.result.as_ref().expect("an answer");
+    let size = sizes.size(ty).size_wasm32();
+    let Type::Id(id) = ty else {
+        panic!("a result");
+    };
+    let TypeDefKind::Result(r) = &resolve.types[*id].kind else {
+        panic!("a result");
+    };
+    let err = r.err.expect("an err");
+    let word = sizes
+        .payload_offset(wit_parser::Int::U8, [r.ok.as_ref(), Some(&err)])
+        .size_wasm32();
+    let (spent, cases) = case(resolve, &err, "spent");
+    let of = sizes
+        .payload_offset(wit_parser::Int::U8, cases.iter().map(Option::as_ref))
+        .size_wasm32();
+    let (until, _) = field(
+        resolve,
+        sizes,
+        &cases[spent].expect("spent names its end"),
+        "until",
+    );
+    let (stores, args) = rest_args(params, "GET", path, &[]);
+    format!(
+        "\x20 (local $a i32) (local $r i32)\n\
+         {stores}\
+         \x20 (local.set $a (call $alloc (i32.const {anssize})))\n\
+         \x20 (call $http {args})\n\
+         \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+         \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
+         \x20 (i32.store8 (local.get $r) (i32.const 1))\n\
+         \x20 (i32.store8 offset={word} (local.get $r) (i32.const {spent}))\n\
+         \x20 (i64.store offset={} (local.get $r) (i64.const {SPENT_UNTIL}))\n\
+         \x20 (local.get $r)",
+        word + of + until
+    )
 }
 
 /// The core module of the fixture: one export per function the site
@@ -820,6 +890,7 @@ fn module(resolve: &Resolve, world: WorldId, kind: &Kind) -> String {
             | Kind::Persisted(_)
             | Kind::Graphql(_)
             | Kind::Rest { .. }
+            | Kind::Spent(_)
     )
     .then(|| http_request(resolve, &sizes))
     .map(|(name, params, anssize)| {
@@ -837,6 +908,7 @@ fn module(resolve: &Resolve, world: WorldId, kind: &Kind) -> String {
                 let args: String = args.iter().map(|(k, v)| format!("{k}{v}")).collect();
                 wat_quote(&format!("api{method}{path}{args}"))
             }
+            Kind::Spent(path) => wat_quote(&format!("apiGET{path}")),
             _ => {
                 let (origin, method, path) = ASKED;
                 format!("\"{origin}{method}{path}\"")
@@ -1333,7 +1405,11 @@ fn module(resolve: &Resolve, world: WorldId, kind: &Kind) -> String {
         // the one thing a component may always carry.
         writeln!(funcs, "{}", naming_export(site_name, "i32 i32 i32 i32")).unwrap();
     }
-    funcs.push_str(&credential_traps(resolve, world));
+    let spent = match (kind, http) {
+        (Kind::Spent(path), Some((params, anssize))) => Some((params, anssize, path.as_str())),
+        _ => None,
+    };
+    funcs.push_str(&credential_exports(resolve, &sizes, world, spent));
     format!(
         "(module\n\
          {imports}\n\

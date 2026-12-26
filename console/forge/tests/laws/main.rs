@@ -8,6 +8,7 @@ mod containment;
 mod docs;
 mod exits;
 mod faces;
+mod full;
 mod gh;
 mod gh_change;
 mod gh_change_writes;

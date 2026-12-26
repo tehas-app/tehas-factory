@@ -235,6 +235,10 @@ fn run_args(run: &Run) -> Vec<String> {
         "256m",
         "--pids-limit",
         "64",
+        "--log-opt",
+        "max-size=10m",
+        "--log-opt",
+        "max-file=2",
         "-p",
         &format!("{}:{PORT}:{PORT}", run.addr),
         "-v",
@@ -647,6 +651,31 @@ mod tests {
         // The sums go by name, never in an argument.
         assert!(args.iter().any(|a| a == "TEHAS_MCP_MASK"));
         assert!(!args.iter().any(|a| a.contains("abcd")));
+    }
+
+    /// Docker keeps what the server prints in a file of its own on the host,
+    /// bounded as the egress proxy's is.
+    #[test]
+    fn the_log_docker_keeps_of_the_server_is_bounded() {
+        let args = run_args(&Run {
+            home: "/h".to_string(),
+            addr: "127.0.0.1".to_string(),
+            user: "1:2".to_string(),
+            digest: "sha256:x".to_string(),
+            version: "v1".to_string(),
+            private: vec![],
+            sums: String::new(),
+            checkout: None,
+            adapter: None,
+        });
+        // After the image a word is the server's, not Docker's.
+        let image = args.iter().position(|a| a == "caddy@sha256:x").unwrap();
+        let bounds: Vec<&str> = args[..image]
+            .windows(2)
+            .filter(|pair| pair[0] == "--log-opt")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        assert_eq!(bounds, ["max-size=10m", "max-file=2"]);
     }
 
     // The container's arguments with the shared checkout, against

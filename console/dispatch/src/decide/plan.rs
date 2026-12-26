@@ -37,20 +37,21 @@ fn millwright_answer_why(c: &Settings, view: &Value) -> String {
     millwright_why(c, crate::snapshot::plan_view(view).as_ref())
 }
 use super::{
-    ended_words, has, issue_unread, of_epic, on_epic, or_unknown, refusal_words, Action, End,
-    LabelChange, NoteKind, Over, Poll, Room, Spend, Step, Turn, READY,
+    ended_words, has, held_one, issue_unread, of_epic, on_epic, or_unknown, over_words,
+    refusal_words, Action, End, LabelChange, NoteKind, Poll, Room, Spend, Step, Turn, READY,
 };
 use crate::questions::Asked;
 use crate::settings::Settings;
 #[cfg(test)]
 use crate::snapshot::shape;
-use crate::snapshot::{Given, Opened, PlanList, PlanRow, PlanView, Raw, View};
+use crate::snapshot::{Given, PlanList, PlanRow, PlanView, Raw, Session, View};
 use crate::text;
 #[cfg(test)]
 use serde_json::json;
 #[cfg(test)]
 use serde_json::Value;
-use tehas_core::credit::{Ended, EndedOn, Why as Refused};
+use tehas_core::credit::{Credit, Ended, EndedOn};
+use tehas_core::session_credit::{self, Opened};
 
 /// The largest issue number and the latest cycle start (epoch seconds) a
 /// park owed a refine is read with.
@@ -65,6 +66,11 @@ fn digits(v: Option<&Given>) -> Option<String> {
     };
     (!s.is_empty() && s.len() <= 16 && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()))
         .then_some(s)
+}
+
+/// The time of a reply as the site gave it.
+fn when_of(at: Option<&Given>) -> Option<String> {
+    at.and_then(Given::text).map(str::to_string)
 }
 
 /// Whether a list of the record holds the id, a number as jq's index finds
@@ -132,9 +138,11 @@ impl Poll<'_> {
                     self.log(waits_behind(n, &since));
                 }
             } else if s.refused && !s.rc {
-                if let Some(why) = self.waited_turn_held(room) {
-                    self.log(format!("planning #{n} waits: its own turn was refused beside another one, and now {why}"));
-                } else if self.waited_turn_goes(n, s.started, &s.opened) {
+                if let Some(why) = self.waited_turn_held(room, s.first) {
+                    self.log(format!(
+                        "planning #{n} waits: its own turn has not run yet, and now {why}"
+                    ));
+                } else if self.waited_turn_goes(&s) {
                     if self.dry {
                         self.log(format!("would run the planning turn of #{n} that waited"));
                     } else {
@@ -167,13 +175,16 @@ impl Poll<'_> {
         fresh
     }
 
-    /// What holds the start of a turn that waited, as it holds an answer's.
-    fn waited_turn_held(&self, room: &Room) -> Option<String> {
+    /// What holds the start of a turn that waited: what holds an answer's, and
+    /// for the `first` turn of a session the limit's word on new ones.
+    fn waited_turn_held(&self, room: &Room, first: bool) -> Option<String> {
         if let Some(busy) = self.plan_busy {
             return Some(format!("the turn of #{busy} is still running"));
         }
         let held = if !room.limit_ok {
             "the limit holds every start"
+        } else if first && !room.limit_plan_ok {
+            "the limit holds new planning turns"
         } else if !room.slice_ok {
             "the slice holds every start"
         } else if !self.s.endpoint_hold.is_empty() {
@@ -184,20 +195,24 @@ impl Poll<'_> {
         Some(held.to_string())
     }
 
-    /// Whether the turn that waited may still run, begun on record at
-    /// `started`. No person acts when it goes on: a removal of the ready label
+    /// Whether the turn that waited may still run: a person's reply is asked
+    /// from the moment on that it was given. No person acts when it goes on: a removal of the ready label
     /// or a hold since ends its session, and it waits while that was not read.
-    fn waited_turn_goes(&mut self, n: u64, started: Option<i64>, on: &Opened) -> bool {
-        let why = match self.session_goes(n, on, started) {
+    fn waited_turn_goes(&mut self, s: &Session) -> bool {
+        let n = s.issue;
+        let why = match self.session_goes(n, &s.opened, s.started, s.replied) {
             Ok(()) => return true,
             Err((on, Ended::TakenOff(label, who))) => {
                 let (label, who, on) = (label.name(), or_unknown(&who), of_epic(n, on));
                 format!("{label} was taken off{on} by '{who}'")
             }
-            Err((_, Ended::Held(who))) => format!("a comment by '{}' holds it", or_unknown(&who)),
+            Err((on, Ended::Held(who))) => {
+                let (who, it) = (or_unknown(&who), held_one(n, on, "it"));
+                format!("a comment by '{who}' holds {it}")
+            }
             Err((on, Ended::Unread(why))) => {
                 let (why, on) = (refusal_words(why), on_epic(n, on));
-                self.log(format!("planning #{n} waits: its own turn was refused beside another one, and whether its approval still stands could not be read{on}: {why}"));
+                self.log(format!("planning #{n} waits: its own turn has not run yet, and whether its approval still stands could not be read{on}: {why}"));
                 return false;
             }
         };
@@ -222,12 +237,33 @@ impl Poll<'_> {
     }
 
     /// Whether the session of `n`, opened on `on`, may go on with no act of a
-    /// person: no removal ended its approval since `since`, and no comment
-    /// holds the issue.
-    fn session_goes(&mut self, n: u64, on: &Opened, since: Option<i64>) -> Result<(), EndedOn> {
-        let since = since.ok_or((n, Ended::Unread(Refused::Unordered)))?;
-        self.session_outlasts(n, on, since)?;
-        self.unheld(n, since).map_err(|e| (n, e))
+    /// person: what it rests on still stands
+    /// ([`tehas_core::credit::Credits::session_stands`]), and no comment holds
+    /// the issue.
+    fn session_goes(
+        &mut self,
+        n: u64,
+        on: &Opened,
+        kept: Option<i64>,
+        replied: Option<i64>,
+    ) -> Result<(), EndedOn> {
+        let rests = self.s.issues.get(&n).and_then(|i| i.approval.as_ref());
+        let root = match rests {
+            Some(Ok(record)) => Ok(record.as_ref().and_then(|r| r.root())),
+            _ => Err(()),
+        };
+        let session = session_credit::Session {
+            issue: n,
+            opened: on,
+            parent: self.parent(n),
+            root: match &root {
+                Ok(root) => Ok(root.as_ref()),
+                Err(()) => Err(()),
+            },
+            read_only: self.c.read_only,
+        };
+        let (epic, since) = self.credits.session_stands(&session, kept, replied)?;
+        self.unheld_from(n, epic, since).map(drop)
     }
 
     /// The one road to a turn of issue `n`, and the poll ends there; `would`
@@ -293,11 +329,11 @@ impl Poll<'_> {
     fn millwright_answer_ok(&mut self, n: u64, view: &PlanView, ans: &Asked) -> bool {
         let mut why = millwright_why(self.c, Some(view));
         if why.is_empty() {
-            match self.session_goes(n, &view.opened, view.opened.at) {
+            match self.session_goes(n, &view.opened, view.opened.at, None) {
                 Ok(()) => return true,
-                Err((_, Ended::Held(who))) => {
-                    let who = or_unknown(&who);
-                    why = format!("a comment by '{who}' holds it since this session was opened");
+                Err((on, Ended::Held(who))) => {
+                    let (who, it) = (or_unknown(&who), held_one(n, on, "it"));
+                    why = format!("a comment by '{who}' holds {it} since this session was opened");
                 }
                 Err((on, Ended::TakenOff(_, who))) => {
                     let (who, on) = (or_unknown(&who), of_epic(n, on));
@@ -352,11 +388,13 @@ impl Poll<'_> {
             .trim_end_matches('\n')
             .to_string();
         let mut reply_id = String::new();
+        let mut said_at = Some(ans.tick.at.clone());
         let mut millwright_said = "";
         if !reply.is_empty() {
             let r = ans.reply.as_ref();
             by = r.map(|r| r.by.clone()).unwrap_or_default();
             reply_id = digits(r.and_then(|r| r.id.as_ref())).unwrap_or_default();
+            said_at = when_of(r.and_then(|r| r.at.as_ref()));
         } else if tick == "one" {
         } else if ans.millwright_reply.is_some() {
             millwright_said = "reply";
@@ -401,6 +439,7 @@ impl Poll<'_> {
                     .trim_end_matches('\n')
                     .to_string();
                 reply_id = digits(f.and_then(|f| f.id.as_ref())).unwrap_or_default();
+                said_at = when_of(f.and_then(|f| f.at.as_ref()));
             }
         }
         let boxes = ans.boxes as u64;
@@ -475,6 +514,7 @@ impl Poll<'_> {
         let turn = Turn::Next {
             answer: text,
             by,
+            at: said_at.and_then(|at| tehas_core::time::from_iso(&at)),
             log: format!("planning #{n} continues (answer from {from})"),
             reply: (!reply_id.is_empty()).then_some(reply_id),
         };
@@ -542,7 +582,7 @@ impl Poll<'_> {
         // unique_by(.number): sorted, the first of each number kept.
         entries.sort_by_key(|(n, _)| *n);
         entries.dedup_by_key(|(n, _)| *n);
-        self.d.hold_order.extend(entries.iter().map(|(n, _)| *n));
+        self.hold_order(entries.iter().map(|(n, _)| *n));
         for (n, label) in entries {
             if let Some(busy) = self.plan_busy {
                 self.log(format!(
@@ -595,7 +635,7 @@ impl Poll<'_> {
                         Some((g, said)) => {
                             on_epic = said;
                             epic = Some(g.epic);
-                            epic_at = Some((g.at, refused));
+                            epic_at = Some((g.epic, g.at, refused));
                             g.by
                         }
                         None => continue,
@@ -627,14 +667,19 @@ impl Poll<'_> {
                 self.text_waits(n, None);
                 continue;
             };
+            let rests = match (epic, self.standing(n, label)) {
+                (Some(p), _) => self.credit_ref(n, false, epic).map(|c| (c.event_id, p)),
+                (None, Credit::Credited(c)) => Some((c.event_id().to_string(), n)),
+                (None, Credit::Not(_)) => None,
+            };
             // Asked last: the comments are read for work that begins now.
-            if let Some((at, millwright)) = epic_at {
-                if let Err(ended) = self.unheld_at(n, &at) {
+            if let Some((p, at, millwright)) = epic_at {
+                if let Err(ended) = self.epic_unheld(n, p, &at) {
                     self.log(format!(
                         "skip #{n}: {label} from the millwright starts nothing: {}",
-                        ended_words(&ended)
+                        ended_words(n, &ended)
                     ));
-                    if let Ended::Held(_) = ended {
+                    if let (_, Ended::Held(_)) = ended {
                         self.clear_unauthorised(n, label, &millwright);
                     }
                     continue;
@@ -650,6 +695,7 @@ impl Poll<'_> {
                 body: Some(body),
                 brief_extra: refine.then(|| self.refine_path()),
                 epic,
+                rests,
                 auto: None,
                 at,
             };
@@ -702,6 +748,14 @@ impl Poll<'_> {
             }
             super::EpicPart::Unread(p) => {
                 self.epic_waits(n, label, p);
+                Ok(None)
+            }
+            super::EpicPart::Off(p) => {
+                self.epic_off(n, label, p);
+                Ok(None)
+            }
+            super::EpicPart::Waits(why) => {
+                self.part_waits(n, label, &why);
                 Ok(None)
             }
             super::EpicPart::Unjudged => Ok(None),
@@ -929,38 +983,22 @@ impl Poll<'_> {
                     }
                 }
             }
+            let rests = root.as_ref().and_then(|r| {
+                let event = r.event.clone()?;
+                let on = self.given_on(n, Some(&event))?;
+                Some((event, on))
+            });
             if let Some(root) = root.filter(|_| why.is_empty()) {
-                match self.root_outlasts(n, &root) {
-                    Ok(()) => {}
-                    // `root_outlasts` reads the labels alone.
-                    Err(Over::Ended(_, Ended::Held(_))) => {}
-                    Err(Over::Ended(on, Ended::TakenOff(label, who))) => {
-                        let (label, who, on) = (label.name(), or_unknown(&who), of_epic(n, on));
-                        why = format!("{label} was taken off{on} by '{who}' after the approval its cycle rests on");
-                    }
-                    Err(Over::Changed(epic, what)) => {
-                        why = format!("its epic #{epic} was approved again, but {what}");
-                    }
-                    Err(Over::Ended(on, Ended::Unread(unread))) => {
-                        let (unread, on) = (refusal_words(unread), on_epic(n, on));
-                        self.log(format!("skip #{n}: its refine waits: whether its approval still stands could not be read{on}: {unread}; {READY} by an allowed account starts it"));
-                        continue;
-                    }
+                let mut stands = self.root_outlasts(n, &root);
+                if stands.is_ok() && self.s.refine_brief {
+                    stands = self.root_unheld(n, &root);
                 }
-            }
-            if why.is_empty() && self.s.refine_brief {
-                match self.unheld_at(n, &root_at) {
+                match stands.map_err(|over| over_words(n, &over)) {
                     Ok(()) => {}
-                    Err(Ended::Unread(unread)) => {
-                        let unread = refusal_words(unread);
+                    Err(Ok(ended)) => why = ended,
+                    Err(Err(unread)) => {
                         self.log(format!("skip #{n}: its refine waits: {unread}; {READY} by an allowed account starts it"));
                         continue;
-                    }
-                    Err(Ended::Held(who) | Ended::TakenOff(_, who)) => {
-                        let who = or_unknown(&who);
-                        why = format!(
-                            "a comment by '{who}' holds it since the approval its cycle rests on"
-                        );
                     }
                 }
             }
@@ -1003,6 +1041,7 @@ impl Poll<'_> {
                 log: format!("start {line}"),
                 brief_extra: Some(self.refine_path()),
                 epic: None,
+                rests,
                 auto: Some(reason),
                 // The poll's own refine: no label event stands behind it, so
                 // the turn records no act of a person.

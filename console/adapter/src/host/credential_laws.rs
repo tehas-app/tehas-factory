@@ -34,7 +34,8 @@ use crate::egress::config::tests::{
 use crate::egress::Way;
 
 use super::pinworld_laws::{
-    held_over, rig, rig_at, staged, tree_reach, Script, BOT, CODE, ORG, REPO as RIG_REPO,
+    held_over, rig, rig_at, serve_holder, staged, tree_reach, Script, BOT, CODE, ORG,
+    REPO as RIG_REPO,
 };
 
 use super::live_calls_lock::{self, Reading};
@@ -460,6 +461,217 @@ fn a_component_that_asks_by_a_credentials_word_begins_no_route() {
         seen.all().is_empty(),
         "a credentials word sends nothing to the wire"
     );
+}
+
+/// The headers of an answer that says a limit is used up until `reset`,
+/// or that `left` questions are still to be asked.
+fn limit_headers(left: &str, reset: i64) -> Vec<(String, String)> {
+    vec![
+        ("X-RateLimit-Remaining".to_string(), left.to_string()),
+        ("X-RateLimit-Reset".to_string(), reset.to_string()),
+    ]
+}
+
+/// The laws' provider and rows, reading the headers the shipped entry
+/// reads.
+fn limited_reach() -> tehas_ports::Reach {
+    let mut reach = five_reach(true);
+    reach.headers = tree_reach().headers;
+    reach
+}
+
+/// A mint by a component that asks the installation row, whatever comes
+/// back, and says a limit is used up until the second 7. The wire answers
+/// `status` under `headers`.
+fn mint_told_spent(status: u16, headers: Vec<(String, String)>) -> Result<Item, Outcome> {
+    use super::sent_tests::common::SPENT_UNTIL;
+    use tehas_adapter_api::http::wire::{Fault, Incoming, Outgoing, Wire};
+    struct One(u16, Vec<(String, String)>, Arc<AtomicU32>);
+    impl Wire for One {
+        fn send(&mut self, _: &Outgoing<'_>) -> Result<Incoming, Fault> {
+            self.2.fetch_add(1, Ordering::SeqCst);
+            Ok(Incoming {
+                status: self.0,
+                headers: self.1.clone(),
+                body: br#"{"message":"made up"}"#.to_vec(),
+                peer: None,
+            })
+        }
+        fn upstream(&self) -> bool {
+            false
+        }
+    }
+    assert_eq!(SPENT_UNTIL, 7);
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    let rows = five_rows(true);
+    let row = rows
+        .iter()
+        .find(|r| r.method == "GET" && r.methods.iter().any(|m| m == "credentials.mint"))
+        .expect("the mint's first row");
+    fs::write(&wasm, component(Kind::Spent(row.path.clone()))).expect("the component is written");
+    let mut rt = Runtime::open_plain(&wasm, "i", &[], Some(REPO)).expect("the engine starts");
+    let table = rest_table(&[rest("things.read", "GET", comments(), &[])]);
+    rt.table = Some(Arc::new(
+        load(&table, None, &limited_reach(), Some(REPO)).expect("the table loads"),
+    ));
+    let sent = Arc::new(AtomicU32::new(0));
+    let count = sent.clone();
+    let d = CredentialDesk::new_with_wire(Arc::new(rt), false, move || {
+        Box::new(One(status, headers.clone(), count.clone()))
+    });
+    let desk = Desk::new(limits().renew);
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("the line is paired");
+    desk.attach(ours);
+    desk.open(1, None, None, None, Stamp::default(), None);
+    let caller = std::thread::spawn(|| serve_holder(theirs, "law-assertion", "id", "secret"));
+    let args = Args {
+        scope: Some(Scope::Files),
+        name: None,
+        code: None,
+        back: None,
+    };
+    let end = d.credential(Socket::Cycle, Method::Mint, &args, None, None, &desk);
+    assert_eq!(
+        sent.load(Ordering::SeqCst),
+        1,
+        "the row was asked: {}",
+        d.witness()
+    );
+    drop(d);
+    drop(desk);
+    let _ = caller.join();
+    end
+}
+
+/// A used-up limit reaches the caller of a mint as one, with the time the
+/// site gave: the component says the limit, the host reads it in the answer
+/// too, and the time is the answer's, not the component's.
+#[test]
+fn a_mint_that_meets_a_used_up_limit_ends_with_the_time_the_site_gave() {
+    let reset = super::now_secs() + 900;
+    for status in [403, 429] {
+        let end = mint_told_spent(status, limit_headers("0", reset));
+        let Err(Outcome::Spent { until, .. }) = end else {
+            panic!("{status} ends as the limit it is: {end:?}");
+        };
+        assert_eq!(until, At::new(reset), "{status}");
+    }
+}
+
+/// The time a site gives is held to an hour, and one that is past to a
+/// minute, at the end of the call itself.
+#[test]
+fn a_mint_that_meets_a_limit_with_a_wild_time_ends_with_a_near_one() {
+    for (reset, after) in [(i64::MAX, 3_600), (-1, 60)] {
+        let from = super::now_secs();
+        let end = mint_told_spent(403, limit_headers("0", reset));
+        let to = super::now_secs();
+        let Err(Outcome::Spent { until, .. }) = end else {
+            panic!("{reset} ends as the limit it is: {end:?}");
+        };
+        assert!(
+            (from + after..=to + after).contains(&until.secs()),
+            "{reset}: {until:?} between {from} and {to}"
+        );
+    }
+}
+
+/// A component that says "limit" of an answer that is none gains nothing by
+/// it: the call ends as the disagreement it is, on a success, on a refused
+/// credential, on a plain denial with questions left, and on a denial that
+/// says nothing of a limit or of its time.
+#[test]
+fn a_component_that_makes_up_a_limit_gains_nothing_by_it() {
+    let used_up = || limit_headers("0", 1_797_786_000);
+    for (status, headers) in [
+        (200, used_up()),
+        (401, used_up()),
+        (404, used_up()),
+        (500, used_up()),
+        (403, limit_headers("41", 1_797_786_000)),
+        (403, Vec::new()),
+        (429, Vec::new()),
+        (429, limit_headers("0", 0)[..1].to_vec()),
+    ] {
+        assert_eq!(
+            mint_told_spent(status, headers.clone()),
+            Err(Outcome::Unread(tehas_ports::Unread::Inconsistent)),
+            "{status} {headers:?}"
+        );
+    }
+}
+
+/// The host's reading of a limit is of the last answer alone: a limit that
+/// an earlier request met is gone with the next request, answered or
+/// refused.
+#[test]
+fn a_limit_is_read_of_the_last_answer_alone() {
+    use super::{limit_end, wh};
+    let answer = |status, headers: &[(&str, &str)]| wh::Answer {
+        status,
+        headers: headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        body: Vec::new(),
+    };
+    let left = ("x-ratelimit-remaining", "0");
+    let reset = ("x-ratelimit-reset", "900");
+    for (status, headers, want) in [
+        (403, vec![left, reset], Some(900)),
+        (429, vec![left, reset], Some(900)),
+        (403, vec![("Retry-After", " 30 ")], Some(130)),
+        (
+            403,
+            vec![("x-ratelimit-remaining", "9"), reset, ("retry-after", "30")],
+            Some(130),
+        ),
+        (403, vec![("retry-after", "soon")], None),
+        (403, vec![reset], None),
+        (200, vec![left, reset], None),
+        (401, vec![left, reset], None),
+    ] {
+        assert_eq!(
+            limit_end(&answer(status, &headers), 100),
+            want.map(At::new),
+            "{status} {headers:?}"
+        );
+    }
+    // Asked of the host itself, over a wire that answers 200: a limit of the
+    // request before is gone with an answer, with a request the gate refuses,
+    // and with one that comes too late to be asked at all, a file's too.
+    let table = rest_table(&[rest("things.read", "GET", comments(), &[])]);
+    let things = comments();
+    let asked = |path: &str| wh::Outbound {
+        origin: "api".to_string(),
+        method: "GET".to_string(),
+        path: path.to_string(),
+        args: Vec::new(),
+        query: Vec::new(),
+        headers: Vec::new(),
+        body: None,
+    };
+    for (path, late, sent) in [(things, false, 1), ("/x", false, 0), (things, true, 0)] {
+        let seen = super::loaded_tests::Seen::default();
+        let table = load(&table, None, &five_reach(true), Some(REPO)).expect("the table loads");
+        let mut d = super::loaded_tests::data(Some(table), &seen);
+        let args = given(&[]);
+        d.enter(
+            Some(("tickets.things_read", &args)),
+            At::new(super::now_secs() + 30),
+        );
+        d.late = late;
+        d.limit = Some(At::new(900));
+        let got = wh::Host::request(&mut d, asked(path));
+        assert_eq!(got.is_ok(), sent == 1, "{path} late {late}: {got:?}");
+        assert_eq!(seen.all().len(), sent, "{path} late {late}");
+        assert_eq!(d.limit, None, "{path} late {late}");
+        d.limit = Some(At::new(900));
+        let file = super::shim::Sinks::request_sink(&mut d, asked(path), 1, &mut Vec::new());
+        assert!(file.is_err(), "no row of a file: {file:?}");
+        assert_eq!(d.limit, None, "a file, {path} late {late}");
+    }
 }
 
 /// The host's own wall of the five, held through the host and not the
@@ -1429,6 +1641,7 @@ fn each_word_of_a_refused_sign_in_has_its_end() {
             gate_refused: false,
             asked: true,
             out: true,
+            limit: None,
         },
     );
     assert_eq!(direct, Err(Outcome::Forbidden));

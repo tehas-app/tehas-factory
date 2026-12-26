@@ -113,6 +113,19 @@ impl Line {
         read(&self.given(said.strip_prefix(self.words)?)?)
     }
 
+    /// How the line `said` of this row is named in what this program says of it.
+    /// A merge is named without its flags: the drivers look in a failed merge
+    /// for the flag of its pin, and take one that has it for a moved head.
+    pub(super) fn said(&self, said: &[&str]) -> String {
+        let given = said.strip_prefix(self.words).and_then(|w| self.given(w));
+        match given {
+            Some(given) if self.words == super::pr_writes::MERGE => {
+                format!("{} {}", self.words.join(" "), given.about)
+            }
+            _ => said.join(" "),
+        }
+    }
+
     /// The words `rest`, or None where one is not of this row. A flag with a
     /// value takes the next word whatever it is, as gh does.
     fn given<'a>(&self, rest: &[&'a str]) -> Option<Given<'a>> {

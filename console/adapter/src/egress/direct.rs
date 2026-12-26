@@ -489,7 +489,7 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
     use std::time::Instant;
 
-    use tehas_adapter_api::bindings::tehas::adapter::http::{Host, Outbound};
+    use tehas_adapter_api::bindings::tehas::adapter::http::{Error, Host, Outbound, Sent as Told};
     use tehas_adapter_api::http::grant::{
         Body, Call, Credential, Grant, Limits, Origin as Granted, Route, Type, Var,
     };
@@ -1568,6 +1568,176 @@ mod tests {
             Some(Decision::Failed(Fault::Unavailable(Sent::No))),
             "nothing went out: the stamp brings no address, so nothing is dialled"
         );
+    }
+
+    /// The addresses the wire would dial for one hop, or its refusal.
+    type Hop = Result<Vec<IpAddr>, Fault>;
+
+    /// A supplier that answers its first request with a redirect, before
+    /// the real wire's own locks: every hop is put before [`packed`], the
+    /// one road to a socket, and what it gives is kept. A hop it lets
+    /// through is answered here, so the law opens no socket; a hop it
+    /// refuses goes on to the real wire, whose own answer stands.
+    struct Redirecting {
+        to: String,
+        hops: Vec<Hop>,
+        wire: Direct,
+    }
+
+    impl Wire for Redirecting {
+        fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+            let dialled = packed(&self.wire, out, false).map(|(_, _, addresses)| addresses);
+            let first = self.hops.is_empty();
+            let refused = dialled.is_err();
+            self.hops.push(dialled);
+            if refused {
+                return self.wire.send(out);
+            }
+            let (status, headers) = match first {
+                true => (302, vec![("location".to_string(), self.to.clone())]),
+                false => (200, Vec::new()),
+            };
+            Ok(Incoming {
+                status,
+                headers,
+                body: Vec::new(),
+                peer: None,
+            })
+        }
+        fn upstream(&self) -> bool {
+            false
+        }
+    }
+
+    /// The two granted hosts of the redirect law, the second one at `at`:
+    /// what the wire made of each hop, and what the caller was told.
+    fn redirected_to(at: &[IpAddr]) -> (Vec<Hop>, Result<u16, Error>) {
+        let route = |origin: &str| Route {
+            origin: origin.to_string(),
+            method: "GET".to_string(),
+            path: "/items".to_string(),
+            vars: Vec::new(),
+            query: Vec::new(),
+            body: None,
+            write: false,
+            idempotent: true,
+            persisted: None,
+        };
+        let granted = |id: &str| {
+            Granted::new(
+                id,
+                &format!("https://{id}.example"),
+                false,
+                &["GET"],
+                Body::None,
+            )
+            .expect("a granted origin")
+        };
+        let mut gate = Gate::new(
+            "adapter",
+            "tehas-tehas",
+            None,
+            Grant::new(vec![granted("api"), granted("files")], &[], &[]).expect("the grant"),
+            Limits::default(),
+            Redirecting {
+                to: "https://files.example/items".to_string(),
+                hops: Vec::new(),
+                wire: Direct::new(&[
+                    origin("api", "api.example", false),
+                    origin("files", "files.example", false),
+                ])
+                .expect("two hosts"),
+            },
+            Resolved(vec![
+                ("api.example".to_string(), dialed_at().to_vec()),
+                ("files.example".to_string(), at.to_vec()),
+            ]),
+        );
+        gate.begin(
+            Call {
+                method: "tickets.list".to_string(),
+                credential: Credential::None,
+                routes: vec![route("api"), route("files")],
+                writes: 0,
+            },
+            Instant::now() + std::time::Duration::from_secs(30),
+            None,
+        )
+        .expect("the call begins");
+        let got = gate.request(Outbound {
+            origin: "api".to_string(),
+            method: "GET".to_string(),
+            path: "/items".to_string(),
+            args: Vec::new(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: None,
+        });
+        let hops = std::mem::take(&mut gate.wire_mut().hops);
+        (hops, got.map(|answer| answer.status))
+    }
+
+    /// The keys of the redirect law: no credential, and the addresses
+    /// core resolved for the call.
+    struct Resolved(Vec<(String, Vec<IpAddr>)>);
+
+    impl Keys for Resolved {
+        fn factory(&mut self, _call: &str, _by: Instant) -> Option<Token> {
+            None
+        }
+        fn secret_in(&self, _bytes: &[u8]) -> bool {
+            false
+        }
+        fn longest_secret(&self) -> usize {
+            0
+        }
+        fn stamp(&self) -> Stamp {
+            Stamp {
+                request: None,
+                port: None,
+                scope: None,
+                resolved: self.0.clone(),
+            }
+        }
+        fn failed(&mut self, _cause: Cause) {}
+    }
+
+    /// A redirect onto a granted host and a route of the call is no way
+    /// round the refused ranges: the gate follows it, and the wire holds
+    /// the second hop to the same lock as the first, so a host whose
+    /// address is internal is refused before a socket opens, with nothing
+    /// sent on that hop. The same redirect to a public address passes the
+    /// lock, so it is the address that is refused and not the redirect.
+    #[test]
+    fn a_redirect_onto_a_granted_host_at_an_internal_address_sends_nothing() {
+        let first = || Ok(dialed_at().to_vec());
+        assert_eq!(
+            redirected_to(&[at("140.82.112.3")]),
+            (vec![first(), Ok(vec![at("140.82.112.3")])], Ok(200)),
+            "a public address passes the lock on the second hop"
+        );
+        for internal in [
+            v4(127, 0, 0, 1),
+            v4(10, 1, 2, 3),
+            v4(172, 16, 0, 9),
+            v4(192, 168, 1, 1),
+            v4(100, 64, 0, 1),
+            v4(169, 254, 169, 254),
+            v6([0, 0, 0, 0, 0, 0, 0, 1]),
+            v6([0xfd00, 0, 0, 0, 0, 0, 0, 1]),
+            v6([0, 0, 0, 0, 0, 0xffff, 0x0a01, 0x0203]),
+        ] {
+            assert_eq!(
+                redirected_to(&[internal]),
+                (
+                    vec![first(), Err(Fault::Unavailable(Sent::No))],
+                    // The first hop went out, so the caller is told so of
+                    // the request as a whole.
+                    Err(Error::Unavailable(Told::Maybe))
+                ),
+                "{internal}: the second hop is refused with nothing sent"
+            );
+        }
     }
 
     /// The wire the entry cannot give is no wire: no origin, more than

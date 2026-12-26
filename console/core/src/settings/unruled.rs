@@ -50,7 +50,7 @@ pub const UNRULED: &[(&str, &str)] = &[
     ),
     (
         "TEHAS_GH",
-        "which program gh is in a container (host/sandbox/forge-switch): given to none yet",
+        "which program gh is in a container (host/sandbox/forge-switch): the start of a cycle or a planning turn sets it, no setting does",
     ),
     (
         "TEHAS_DISPATCH_LOCK_WAIT",
@@ -421,7 +421,7 @@ mod tests {
 
     #[test]
     fn every_name_the_load_keeps_is_ruled_or_internal() {
-        // A carry row is a third home: kept and read under the old name until 2.3.
+        // A carry row is a third home: kept and still read under the old name.
         let internal = |n: &str| {
             UNRULED.iter().any(|(u, _)| *u == n)
                 || FAMILIES.iter().any(|(f, _)| n.starts_with(f))

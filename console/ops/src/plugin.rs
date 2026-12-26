@@ -1465,7 +1465,7 @@ pub fn main(given: &[String], by: &Caller) -> u8 {
                 &|name| store_runs(&home, name),
                 &|name| prepare::read_enablement(&home, name),
                 delivered(
-                    Path::new(&instance),
+                    instance.bare_path(),
                     crate::account::uid(),
                     crate::account::gid(),
                 ),
@@ -1607,7 +1607,7 @@ fn step_now(
     };
     let get = |name: &str| vars.text(name);
     let instance = crate::settings::instance_dir(&vars);
-    update::step(x, home, Path::new(&instance), &get, fetch, check)
+    update::step(x, home, instance.bare_path(), &get, fetch, check)
 }
 
 /// The most characters a text a reason copies prints as between its

@@ -2684,7 +2684,7 @@ fn the_release_publishes_the_packages_their_sums_and_their_signatures_alone() {
     let old = "$DIST/tehas-$TAG-linux-x86_64.tar.gz";
     let new = "$DIST/tehas-factory-$TAG-linux-x86_64.tar.gz";
     let notes = "$DIST/release-notes.md";
-    let named: [(&str, &[&str]); 7] = [
+    let named: [(&str, &[&str]); 8] = [
         ("the runner builds for linux x86_64", &[]),
         ("pack", &[]),
         ("the notes of the release", &[notes]),
@@ -2701,6 +2701,7 @@ fn the_release_publishes_the_packages_their_sums_and_their_signatures_alone() {
             &["$DIST/$f", "$DIST/$f.minisig"],
         ),
         ("publish the release", &["$DIST/$f"]),
+        ("every program of both packages starts", &["$DIST/$package"]),
     ];
     for (name, step) in release_steps(&release) {
         if step.contains("$DIST") {

@@ -109,7 +109,7 @@ fn with_an_upstream_named_the_socket_is_bound_and_no_token_is_lent() {
     for from in [Source::App, Source::Lender, Source::Turn, Source::Person] {
         assert!(l.token(from).is_none(), "{from:?}");
     }
-    assert_eq!(l.stamped(&Who::Turn), Some(Scope::Session));
+    assert_eq!(l.stamped(&Who::Turn.actor()), Some(Scope::Session));
     let got = start("tehas dev", &state, d.path(), &lookup, || l);
     assert!(got.is_some());
     assert_eq!(entries(&state.join(forge::DIR)), 1);
@@ -119,7 +119,7 @@ fn with_an_upstream_named_the_socket_is_bound_and_no_token_is_lent() {
         _ => lookup(name),
     };
     let l = lender("tehas plan", &reads);
-    assert_eq!(l.stamped(&Who::Turn), Some(Scope::Read));
+    assert_eq!(l.stamped(&Who::Turn.actor()), Some(Scope::Read));
 }
 
 /// No adapter host the console finds, or a drop-in that names it and

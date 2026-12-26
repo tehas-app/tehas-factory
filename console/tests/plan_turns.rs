@@ -24,6 +24,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 use tehas_core::home::TokenDir;
+use tehas_ports::fake::{FakeSite, Faulty};
 
 #[path = "../cycle/tests/docker_args/mod.rs"]
 mod docker_args;
@@ -1676,7 +1677,16 @@ impl Plan {
 
     /// The same, served by `world`.
     fn served_turn_of(&self, world: tehas_ports::fake::World) -> (common::Stand, [String; 2]) {
-        let stand = self.w.serve(world);
+        self.served_turn_with(world, |f| f)
+    }
+
+    /// The same, with the faults `faults` arms on the site.
+    fn served_turn_with(
+        &self,
+        world: tehas_ports::fake::World,
+        faults: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>,
+    ) -> (common::Stand, [String; 2]) {
+        let stand = self.w.serve_with(world, faults);
         let secrets = forge::rows_answered(&self.w);
         self.w.fx(
             "fx/live",
@@ -1765,6 +1775,44 @@ fn a_planning_turn_is_answered_on_forge_sock_as_the_session() {
             assert!(!text.contains(secret), "the token in {what}");
         }
     }
+}
+
+/// A turn's `gh` is tehas-forge where its image has the switch, and the kit's
+/// where it has not, which one line of the turn's says.
+#[test]
+fn a_turns_gh_is_tehas_forge_where_the_image_has_the_switch() {
+    for (image, given, warns) in [("0", 1, 0), ("3", 0, 1)] {
+        let p = Plan::short();
+        p.w.fx("fx/image.gh", image);
+        let (_stand, _) = p.served_turn_behind();
+        write(p.t().join("fx/letgo"), "go\n");
+        p.turn_ended();
+        let turn = plan_world::turn_args(&p.w);
+        let of_gh = turn.iter().filter(|w| w.contains("TEHAS_GH"));
+        assert_eq!(of_gh.filter(|w| *w == "TEHAS_GH=forge").count(), given);
+        let out = read(p.t().join("calls/plan.out"));
+        let said = out.matches("tehas plan: WARN: gh in the container is the one");
+        assert_eq!(said.count(), warns, "{out}");
+    }
+}
+
+/// A turn merges nothing, so its start does not ask for a merge: a component that
+/// would not say how leaves the turn tehas-forge.
+#[test]
+fn a_turns_start_asks_nothing_of_a_merge() {
+    let p = Plan::short();
+    p.w.fx("fx/image.gh", "0");
+    let ways = tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::MergeWays);
+    let old = tehas_ports::fake::Fault::Refused(tehas_ports::Refusal::Unsupported);
+    let (stand, _) = p.served_turn_with(forge::world(), |f| f.on(ways, old));
+    write(p.t().join("fx/letgo"), "go\n");
+    p.turn_ended();
+    let asked = forge::forge_calls(&stand.site);
+    assert!(asked.iter().all(|c| c.op != ways), "{asked:?}");
+    let turn = plan_world::turn_args(&p.w);
+    assert!(turn.iter().any(|w| w == "TEHAS_GH=forge"), "{turn:?}");
+    let out = read(p.t().join("calls/plan.out"));
+    lacks("no reason", &out, "gh in the container");
 }
 
 /// A second turn of the issue is refused in one line with 75 and touches
@@ -1935,4 +1983,28 @@ fn a_turn_with_no_adapter_host_is_served_no_forge_sock() {
     eq("folder", &read(p.t().join("calls/forge.mode")), "700\n");
     eq("entries", &read(p.t().join("calls/forge.entries")), "");
     lacks("no host", &r.out, "forge.sock");
+}
+
+/// With no forge.sock a turn's container keeps the kit's `gh`, though its image
+/// has the switch and the App lends what a container's calls need: the image is
+/// not asked, and the turn says no line of it. The status keeps one.
+#[test]
+fn a_turn_with_no_forge_sock_keeps_the_kits_gh() {
+    let p = Plan::short();
+    p.w.fx("fx/image.gh", "0");
+    fs::create_dir_all(p.w.home.join("bin")).unwrap();
+    forge::rows_answered(&p.w);
+    let words = p.first_words();
+    let r = p.plan(&words);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let turn = plan_world::turn_args(&p.w);
+    assert!(!turn.is_empty(), "no container ran");
+    assert!(!turn.iter().any(|w| w.contains("TEHAS_GH")), "{turn:?}");
+    lacks("no reason", &r.out, "gh in the container");
+    let kept = p.w.at().state(tehas_core::home::State::ContainerGh);
+    has("the status", &read(kept), "forge.sock was not served");
+    let calls = fs::read_dir(p.t().join("calls")).unwrap().flatten();
+    for call in calls.filter(|e| e.file_name().to_string_lossy().contains(".args.")) {
+        lacks("the image is not asked", &read(call.path()), "cli-switch");
+    }
 }

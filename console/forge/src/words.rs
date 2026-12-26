@@ -136,6 +136,13 @@ pub const ROWS: &[Row] = &[
         &["forbidden not-served"],
         "the upstream does not serve this call yet; nothing was sent to the code host",
     ),
+    // The rights are named whole: no answer says which of them is missing.
+    row(
+        MERGE,
+        None,
+        &["forbidden"],
+        "did not merge {it}: a cycle alone may ask it on the App's token, of a pull request that the App opened, and the App needs Contents and Pull requests write, and behind an upstream also Actions, Checks and Commit statuses read. A rule of the branch may refuse it too",
+    ),
     row(
         On::Any,
         Some(Form::Frame),

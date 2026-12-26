@@ -27,7 +27,8 @@
 //! one table `NOT_RUN`, only where the call that reason names is refused;
 //! and the requests the component asked) and fails if any law it ran
 //! failed. The replay's check of the recordings themselves prints one
-//! `check|replay|` line per exchange, apart from the score. The table
+//! `check|replay|` line per exchange, apart from the score. A group ends
+//! with one `lines|` line, the count of its score lines. The table
 //! holds the plugin's refusals, the host's missing words (the routes whose
 //! variables the host does not fill yet, each call refused by the gate
 //! with nothing sent) and the reads the plugin does not serve (each under
@@ -1401,7 +1402,6 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("tickets", L("part_takes_the_parts_of_it"), Why::LeftNotRun(HOST_GATE), &[]),
     ("tickets", L("mention_takes_the_tickets_that_mention_it"), Why::LeftNotRun(HOST_GATE), &[]),
     ("tickets", L("every_digest_answers_parent_or_refuses"), Why::Unrecorded, &[P::ClosedSince]),
-    ("blueprints", L("several_edits_are_each_ones"), Why::LeftNotRun(HOST_GATE), &[]),
     ("code_host", L("carrying_takes_changes_with_every_mark"), Why::LeftNotRun(HOST_GATE), &[]),
     ("identity", L("an_accounts_spellings_fold_to_one_login"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::LeftNotRun(PUBLIC_REPO), &[]),
@@ -1537,6 +1537,8 @@ struct Score<'a> {
     /// project's, or the host of the law's own fixture where it names
     /// another.
     site: Option<&'a dyn Site>,
+    /// The lines written, which the last line of the group counts.
+    lines: usize,
     failed: Vec<String>,
 }
 
@@ -1547,6 +1549,7 @@ impl<'a> Score<'a> {
             group,
             log: &laws.log,
             site,
+            lines: 0,
             failed: Vec::new(),
         }
     }
@@ -1561,6 +1564,7 @@ impl<'a> Score<'a> {
         // A fresh line: under `--nocapture` the harness may hold an open
         // status line here, and a score must start on a line of its own.
         eprintln!("\n{line}");
+        self.lines += 1;
         if verdict == "fail" {
             self.failed.push(format!("{name}: {what}"));
         }
@@ -1640,7 +1644,10 @@ impl<'a> Score<'a> {
         self.line(name, "not run", why, from);
     }
 
+    /// The group's last line counts its score lines, so that
+    /// scripts/plugin-laws.sh sees one that is lost.
     fn end(self) {
+        eprintln!("\nlines|{}|{}", self.group, self.lines);
         assert!(
             self.failed.is_empty(),
             "{}: {} failed:\n{}",
@@ -1654,18 +1661,27 @@ impl<'a> Score<'a> {
 /// The verdict and the words of the line of a law the recordings leave
 /// not run, from what the law gave when it was run: not run, under its
 /// reason and ticket, where it does not pass; where it passes, a fail
-/// that says its row stands over a law that passes. So is one whose call the
-/// host's own gate refused, but for the rows that wait for that gate: no
-/// recording can answer a request that never leaves.
+/// that says its row stands over a law that passes. A row of the host's gate
+/// stands only where that gate refused a request and none missed its
+/// recording, any other only where each request reached the recordings: a
+/// recording cannot answer a request that never leaves, and the gate is no
+/// reason for a recording that is missing.
 fn left_line(why: Why, ran: Law, asked: &[String]) -> (&'static str, String) {
-    let gate = asked.iter().find(|a| a.starts_with("refused Rule::"));
+    let is = |a: &String, words: &[&str]| words.iter().any(|w| a.starts_with(w));
+    let gate = "refused Rule::";
+    let (stands, may) = if matches!(why, Why::LeftNotRun(HOST_GATE)) {
+        (asked.iter().any(|a| is(a, &[gate])), ["hit ", gate])
+    } else {
+        (!asked.is_empty(), ["hit ", "miss "])
+    };
+    let other = asked.iter().find(|a| !is(a, &may));
     match ran {
-        Err(_) if gate.is_some() && !matches!(why, Why::LeftNotRun(HOST_GATE)) => {
-            let what = format!("listed not run ({why:?}) but the host refused it: {gate:?}");
-            ("fail", what)
-        }
         Ok(()) => ("fail", format!("listed not run ({why:?}) but it passes")),
-        Err(_) => ("not run", why.line()),
+        Err(_) if stands && other.is_none() => ("not run", why.line()),
+        Err(broken) => {
+            let what = format!("listed not run ({why:?}) but it asked {other:?}: {broken:?}");
+            ("fail", what.replace('\n', " "))
+        }
     }
 }
 
@@ -1822,7 +1838,6 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
             "carrying_takes_changes_with_every_mark",
             HOST_GATE,
         ),
-        ("blueprints", "several_edits_are_each_ones", HOST_GATE),
         (
             "anonymous",
             "reads_public_releases_and_writes_nothing",
@@ -2056,8 +2071,8 @@ fn a_first_page_line_stands_only_over_its_exact_answer_and_one_send() {
 /// exactly one request, a miss of the very request its probe names: a
 /// send, a hit, a second request, a miss of another request or of a
 /// later time, a request refused or held, none asked, or any other
-/// answer runs the law. Its law rows are the two closed since laws
-/// alone, each asking the tickets closed since the epoch.
+/// answer runs the law. Its law rows are the two closed since laws, each
+/// asking the tickets closed since the epoch.
 #[test]
 fn an_unrecorded_law_line_stands_only_over_its_one_miss_and_nothing_sent() {
     let unsent: Got<()> = Err(Outcome::Unavailable {
@@ -2095,16 +2110,23 @@ fn an_unrecorded_law_line_stands_only_over_its_one_miss_and_nothing_sent() {
     }
     assert!(P::Remote.unrecorded().is_none());
     assert!(P::ChangesWithBodies.unrecorded().is_none());
+    let of = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dispatch/src/read/build.rs");
+    let asks = fs::read_to_string(&of).expect("the dispatcher's read");
+    let bound = format!("const EDITS_MAX: u32 = {EDITS};");
+    assert!(
+        asks.contains(&bound),
+        "the dispatcher asks no {EDITS} versions"
+    );
     let rows: Vec<&str> = NOT_RUN
         .iter()
         .filter(|(_, named, why, _)| *why == Why::Unrecorded && matches!(named, Named::Law(_)))
-        .map(|(of, named, _, probes)| {
-            assert_eq!(*of, "tickets");
-            assert!(matches!(probes, [P::ClosedSince]), "{named:?}");
-            match named {
-                Named::Law(l) => *l,
-                _ => unreachable!(),
+        .map(|(of, named, _, probes)| match named {
+            Named::Law(l) => {
+                let own = *of == "tickets" && matches!(probes, [P::ClosedSince]);
+                assert!(own, "{of}: {named:?}");
+                *l
             }
+            _ => unreachable!(),
         })
         .collect();
     assert_eq!(
@@ -2154,8 +2176,9 @@ fn a_line_not_run_for_a_refusal_stands_only_over_a_call_that_sent_nothing() {
 /// that does not pass, under its plugin ticket: a law of such a row that
 /// passes fails, and says its row stands over a law that passes. A law
 /// that passes only on a host that leaves an argument with no value out
-/// is judged so too, under the host's ticket. A law whose call the host's
-/// gate refused is left not run by the rows of that gate alone. Only the
+/// is judged so too, under the host's ticket. A row of the host's gate
+/// stands only over a request the gate refused, with no recording missed;
+/// any other only over requests that reached the recordings. Only the
 /// laws of these rows are run in place of a call; their rows ask none.
 #[test]
 fn a_line_left_not_run_stands_only_over_a_law_that_does_not_pass() {
@@ -2191,13 +2214,26 @@ fn a_line_left_not_run_stands_only_over_a_law_that_does_not_pass() {
     let (verdict, what) = left_line(Why::NullArgument, Ok(()), &missed);
     assert_eq!(verdict, "fail");
     assert_eq!(what, "listed not run (NullArgument) but it passes");
-    // A request the host's gate refused is no request a recording lacks.
-    let refused = ["refused Rule::Route GET api /repos/acme/widget/actions/runs".to_string()];
-    let (verdict, what) = left_line(why, Err(broken.clone()), &refused);
-    assert_eq!(verdict, "fail");
-    assert!(what.contains(&refused[0]), "{what}");
-    let (verdict, _) = left_line(Why::LeftNotRun(HOST_GATE), Err(broken), &refused);
-    assert_eq!(verdict, "not run");
+    // What each kind of row stands over, and what it does not.
+    let gate = Why::LeftNotRun(HOST_GATE);
+    let line = |a: &str| format!("{a} GET api /repos/acme/widget/actions/runs");
+    let asks = |of: &[&str]| of.iter().map(|a| line(a)).collect::<Vec<_>>();
+    for (asked, in_recordings, at_the_gate) in [
+        (asks(&["miss"]), "not run", "fail"),
+        (asks(&["hit"]), "not run", "fail"),
+        (asks(&["hit", "refused Rule::Route"]), "fail", "not run"),
+        (asks(&["refused Rule::Body"]), "fail", "not run"),
+        (asks(&["miss", "refused Rule::Route"]), "fail", "fail"),
+        (asks(&["refused after send Rule::Route"]), "fail", "fail"),
+        (asks(&["held"]), "fail", "fail"),
+        (asks(&["unsent"]), "fail", "fail"),
+        (asks(&[]), "fail", "fail"),
+    ] {
+        for (row, want) in [(why, in_recordings), (gate, at_the_gate)] {
+            let (verdict, what) = left_line(row, Err(broken.clone()), &asked);
+            assert_eq!(verdict, want, "{row:?} over {asked:?}: {what}");
+        }
+    }
     for (of, named, why, probes) in NOT_RUN {
         if let Why::LeftNotRun(ticket) = why {
             assert!(matches!(named, Named::Law(_)), "{of}: {named:?}");
@@ -2283,7 +2319,10 @@ fn an_unrecorded_sample_line_stands_only_over_its_own_misses() {
 /// run under the host's wiring (`NO_WIRING`, `NO_LEDGER`).
 /// Two public functions of the module are no law of their own and have
 /// no line, each for its reason. A law added to the ports with no line
-/// fails here, with no component.
+/// fails here, with no component. Each law is printed as
+/// `law|group|name|pass` or `law|group|name|not run`, as this module lists
+/// it, and then their number, `laws|N`: scripts/plugin-laws.sh holds the
+/// score lines against them.
 #[test]
 fn every_law_of_the_ports_has_a_line() {
     const NO_LINE: &[(&str, &str, &str)] = &[
@@ -2331,7 +2370,7 @@ fn every_law_of_the_ports_has_a_line() {
     for group in ["items", "labels", "parts", "runs", "untold"] {
         assert!(every.iter().any(|(g, ..)| *g == group), "{group}: not read");
     }
-    let mut lines = Vec::new();
+    let (mut lines, mut listed) = (Vec::new(), 0);
     for (group, name, law) in &every {
         let excepted = NO_LINE.iter().any(|(g, n, _)| g == group && n == name);
         assert!(*law || excepted, "{group}::{name}: no law and no reason");
@@ -2351,7 +2390,16 @@ fn every_law_of_the_ports_has_a_line() {
         if !(asked || row || excepted) {
             lines.push(format!("{group}::{name}"));
         }
+        if !excepted {
+            let left = row
+                || body.contains(&format!("score.not_run(\"{name}\""))
+                || body.contains("score.not_run(name, ");
+            let verdict = if left { "not run" } else { "pass" };
+            eprintln!("\nlaw|{group}|{name}|{verdict}");
+            listed += 1;
+        }
     }
+    eprintln!("\nlaws|{listed}");
     assert!(lines.is_empty(), "laws with no line: {lines:?}");
     for (group, name, _) in NO_LINE {
         assert!(
@@ -2371,6 +2419,54 @@ fn every_law_of_the_ports_has_a_line() {
 
 fn full() -> Actor {
     Actor::Ours(Scope::Full)
+}
+
+/// Blueprint 7, edited, 8, never edited, and 9999, which the site does not
+/// hold: tests/recorded/edits/several, one answer for all and one for each.
+fn edited() -> [BlueprintNo; 4] {
+    [7, 8, 9999, 7].map(bp)
+}
+
+/// The versions of a text that the dispatcher asks, its `EDITS_MAX`. The
+/// host's gate lets no page by that is over 100.
+const EDITS: u32 = 99;
+
+/// When blueprint 7 was edited, in the seconds after 2026-12-24T21:09:29Z,
+/// oldest first; the last one is 21:12:03. Written out by hand from
+/// tests/recorded/edits/several/7.json, which holds them newest first.
+const EDITED_AT: [i64; 20] = [
+    0, 15, 22, 30, 38, 46, 53, 61, 69, 77, 84, 92, 100, 107, 115, 123, 131, 138, 146, 154,
+];
+
+/// Blueprint 7's edits are the recorded ones: every version, oldest first,
+/// each with its own time and text and the one account that edited. The law
+/// of several edits compares two reads of one reader, so what that reader
+/// gets wrong in both is seen here alone.
+fn edits_as_recorded(got: Got<Whole<Edit>>) -> Law {
+    let broken = |what: String| laws::Broken {
+        law: "the recorded edits of blueprint 7".to_string(),
+        what,
+    };
+    let edits = got.map_err(|e| broken(format!("{e:?}")))?.into_items();
+    if edits.len() != EDITED_AT.len() {
+        let of = EDITED_AT.len();
+        return Err(broken(format!("{} versions of {of}", edits.len())));
+    }
+    for (n, (edit, after)) in (1..).zip(edits.iter().zip(EDITED_AT)) {
+        // 2026-12-24T21:09:29Z.
+        let at = edit.at == At::new(1_798_146_569 + after);
+        let text = edit.after == format!("The text of blueprint 7, version {n}.\n");
+        let by = edit.by.as_ref().is_some_and(|a| {
+            a.login.as_str() == "octo-dev"
+                && a.id.as_ref().is_some_and(|id| id.as_str() == "5001")
+                && a.kind == AccountKind::Person
+        });
+        if !(at && text && by && edit.markers.is_empty()) {
+            let what = format!("version {n}: time {at}, text {text}, editor {by}: {edit:?}");
+            return Err(broken(what));
+        }
+    }
+    Ok(())
 }
 
 fn b(n: u32) -> Bound {
@@ -3326,15 +3422,8 @@ fn blueprints_laws() {
     });
     score.law("several_edits_are_each_ones", || {
         let mut h = open!("blueprints", bl());
-        // Blueprints 7 and 8, tests/recorded/issue-7/issue.json and
-        // tests/recorded/issue-8/issue.json. Blueprint 9999, which no
-        // recording holds: absent on purpose, the law asks for what is
-        // not there.
-        laws::blueprints::several_edits_are_each_ones(
-            h.as_mut(),
-            &[bp(7), bp(8), bp(9999), bp(7)],
-            ALL_MAX,
-        )
+        laws::blueprints::several_edits_are_each_ones(h.as_mut(), &edited(), b(EDITS))?;
+        edits_as_recorded(h.body_edits(bp(7), b(EDITS)))
     });
     score.law("an_attachment_has_a_link_and_a_pasted_one_no_name", || {
         let mut h = open!("blueprints", bl());
@@ -5001,6 +5090,58 @@ mod large {
             let nos: Vec<u64> = item.changes.items.iter().map(|d| d.no.get()).collect();
             assert_eq!((nos, item.changes.more), (want, false), "{given}");
         }
+    }
+
+    /// Ticket 7 with eleven open changes, one more than the queue gives
+    /// beside it: change 21 of the repository and nine of forks stand there,
+    /// change 23 of the repository does not. The list of the open changes
+    /// names it, and it is asked for by its number. The ticket reads with ten:
+    /// both of the repository first, then those of forks.
+    #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
+    fn the_published_component_reads_a_ticket_past_the_first_page_of_its_changes() {
+        use serde_json::Value;
+        const CHANGES: &str = include_str!("../../tests/fixtures/queue/eleven-changes.json");
+        let read = |text: &str| -> Value { serde_json::from_str(text).expect("the fixture reads") };
+        let mut changes = read(CHANGES);
+        let mut queue = read(super::super::answer_tests::QUEUE);
+        let ticket = &mut queue["data"]["repository"]["issues"]["nodes"][1];
+        assert_eq!(ticket["number"], 7);
+        ticket["closedByPullRequestsReferences"] = changes["beside"].take();
+        let answer = |v: Value| -> &'static str { v.to_string().leak() };
+        let [list, single] = ["OpenPulls", "PullByNumber"].map(|name| answer(changes[name].take()));
+        let queue = answer(queue);
+        let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+        ask.history_by_kind = vec![
+            (HappenedKind::Marked, Window::Whole(ALL_MAX)),
+            (HappenedKind::Unmarked, Window::Whole(ALL_MAX)),
+        ];
+        ask.changes = Some((ChangeStates::Open, Window::Last(n32(20))));
+        let mut got = None;
+        let (sent, refused, _) = run(
+            &staged(),
+            &[
+                ("OpenWorkEventsChanges", "200", queue),
+                ("OpenPulls", "200", list),
+                ("PullByNumber", "200", single),
+            ],
+            tree_reach(),
+            false,
+            |a| {
+                let mut h = Site::board(a, &full(), C).expect("the board opens");
+                got = Some(h.open_work(&ask, b(50)));
+            },
+        );
+        let work = got
+            .expect("the call was made")
+            .unwrap_or_else(|why| panic!("the queue fell: {why:?}; {refused:?}"));
+        let items = work.items.into_items();
+        let (_, item) = items.into_iter().find(|(key, _)| *key == k(7)).unwrap();
+        let item = item.unwrap_or_else(|why| panic!("ticket 7 fell: {why:?}; {refused:?}"));
+        let nos: Vec<u64> = item.changes.items.iter().map(|d| d.no.get()).collect();
+        let want: Vec<u64> = [21, 23].into_iter().chain(101..109).collect();
+        assert_eq!((nos, item.changes.more), (want, false));
+        assert_eq!((sent.len(), refused.len()), (3, 0), "{refused:?}");
     }
 
     /// Behind a gateway older than the release the smaller pages are not
