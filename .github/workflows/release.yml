@@ -142,8 +142,8 @@ jobs:
           # is named vX.Y after the minor; 2.2 alone is made on a branch of
           # another name, v22_riphub. A branch that is not there refuses the
           # tag (prerelease_branch in the tagging command names the same one).
-          # show-ref takes the full name alone: the branch, or the tag, has to be
-          # there by that very name.
+          # show-ref takes the full name alone: main, the minor's branch and the
+          # tag each have to be there by that very name.
           # On main and on a branch alike, the commit of a tag holds no tag
           # of a higher minor than the tag's own.
           line=${TAG%%-*}
@@ -185,6 +185,8 @@ jobs:
           n='(0|[1-9][0-9]{0,8})'
           [[ $TAG =~ ^v$n\.$n\.$n(-(alpha|beta|rc)\.[0-9]+)?$ ]] || refuse
           major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]} stage=${BASH_REMATCH[5]}
+          plain show-ref --verify --quiet refs/remotes/origin/main ||
+            { echo "the checkout has no branch main of origin by its full name; nothing was published" >&2; exit 1; }
           over=$(later HEAD) || { echo "cannot read the tags that the commit of $TAG holds; nothing was published" >&2; exit 1; }
           [ -z "$over" ] || {
             echo "$TAG is of an older minor than $over, which its commit holds; tag a patch of v$major.$minor on a commit of $line that holds no tag of a later minor: $(git rev-parse HEAD)" >&2
@@ -377,9 +379,14 @@ jobs:
           # What stands in the two folders the pack takes its programs from,
           # so a program the pack leaves out is missed in the package.
           names=$(cd "$RUNNER_TEMP" && find programs tools -type f -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')
-          # And every file of the tagged commit that can be started, by its
-          # path: any other in a package is one that nobody named.
-          scripts=$(git ls-tree -r HEAD | sed -n 's/^100755 [^\t]*\t//p' | tr '\n' ' ')
+          # And every file of the tagged commit that can be started, as the
+          # sum of its text and its path: any other in a package is one that
+          # nobody named.
+          scripts=$(git --no-replace-objects ls-tree -r HEAD | sed -n 's/^100755 blob \([0-9a-f]*\)\t/\1 /p' |
+            while read -r blob path; do
+              sum=$(git --no-replace-objects cat-file blob "$blob" | sha256sum)
+              printf '%s:%s ' "${sum%% *}" "$path"
+            done)
           { echo "programs=${names% }"; echo "scripts=${scripts% }"; } >>"$GITHUB_OUTPUT"
       - name: pack
         run: |
@@ -484,6 +491,13 @@ jobs:
     if: needs.build.result == 'success' && needs.try.result == 'success'
     runs-on: ubuntu-24.04
     environment: release
+    # One release at a time, whatever its tag, so each one reads which finals
+    # are published after the one before it is through. The others wait, run
+    # one after the other, and none is cancelled for another.
+    concurrency:
+      group: publish-release
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
     timeout-minutes: 30
@@ -513,8 +527,8 @@ jobs:
           # is named vX.Y after the minor; 2.2 alone is made on a branch of
           # another name, v22_riphub. A branch that is not there refuses the
           # tag (prerelease_branch in the tagging command names the same one).
-          # show-ref takes the full name alone: the branch, or the tag, has to be
-          # there by that very name.
+          # show-ref takes the full name alone: main, the minor's branch and the
+          # tag each have to be there by that very name.
           # On main and on a branch alike, the commit of a tag holds no tag
           # of a higher minor than the tag's own.
           line=${TAG%%-*}
@@ -556,6 +570,8 @@ jobs:
           n='(0|[1-9][0-9]{0,8})'
           [[ $TAG =~ ^v$n\.$n\.$n(-(alpha|beta|rc)\.[0-9]+)?$ ]] || refuse
           major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]} stage=${BASH_REMATCH[5]}
+          plain show-ref --verify --quiet refs/remotes/origin/main ||
+            { echo "the checkout has no branch main of origin by its full name; nothing was published" >&2; exit 1; }
           over=$(later HEAD) || { echo "cannot read the tags that the commit of $TAG holds; nothing was published" >&2; exit 1; }
           [ -z "$over" ] || {
             echo "$TAG is of an older minor than $over, which its commit holds; tag a patch of v$major.$minor on a commit of $line that holds no tag of a later minor: $(git rev-parse HEAD)" >&2
@@ -1028,14 +1044,24 @@ jobs:
             root=$at/unpacked/$word-$TAG home=$at/home
             mkdir "$at" "$at/unpacked" "$home"
             tar -xzf "$DIST/$package" -C "$at/unpacked" --no-same-owner
+            # Files and folders alone, each file one of its own, with a name of
+            # plain letters, and all of them in the package's one folder.
+            odd=$(cd "$at/unpacked" && find . -mindepth 1 \( ! -type f ! -type d -o -type f -links +1 -o \
+              -name '*[!A-Za-z0-9._@+-]*' -o ! -path "./$word-$TAG" ! -path "./$word-$TAG/*" \) -print -quit)
+            [ -z "$odd" ] || no "it holds $(printf %q "${odd#./}"), which is a link, no plain file or folder, oddly named or outside its folder"
             ln -s "$root" "$home/current"
             # No program is in the package that the build did not name, and
-            # nothing else that can be started but the tree's own scripts.
+            # nothing else that can be started but the tree's own scripts, each
+            # with the text it has in the tagged commit.
             while IFS= read -r file; do
               path=${file#"$root/"}
               [[ $path == libexec/* && " $PROGRAMS " == *" ${path##*/} "* ]] ||
-                [[ "$(od -An -tx1 -N4 "$file")" != " 7f 45 4c 46" && (! -x $file || " $SCRIPTS " == *" $path "*) ]] ||
+                [[ "$(od -An -tx1 -N4 "$file")" != " 7f 45 4c 46" && (! -x $file || "$SCRIPTS " == *":$path "*) ]] ||
                 no "it holds $path, which the build did not name"
+              [[ "$SCRIPTS " == *":$path "* ]] || continue
+              sum=$(sha256sum <"$file")
+              [[ " $SCRIPTS " == *" ${sum%% *}:$path "* ]] ||
+                no "it holds $path with another text than the tagged commit"
             done < <(find "$root" -type f)
             for name in "${programs[@]}"; do
               # The question of each program, how it ends and what it says: the

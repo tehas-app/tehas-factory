@@ -389,7 +389,9 @@ programs name no version and are asked how they are used. A program that is
 missing, does not start, says something else or gives no answer in a minute stops
 the run before anyone is asked to approve it, and so does a file that can be
 started and is neither one of the build's programs nor a script of the tagged
-commit. The scripts, and what the kit holds, are not started. The job has no
+commit. Each program script in the packages has the text of the tagged commit, or
+the run stops. A package holds files and folders alone, with plain names: a link
+or an odd name stops the run too. The scripts, and what the kit holds, are not started. The job has no
 secret, no environment and a token with no rights, and hands nothing on. It sets
 nothing up: `tehas setup` with a new release stays a trial by hand.
 
@@ -478,9 +480,14 @@ higher version: v2.3.1 after v2.4.0 is published and v2.4.0 stays the latest,
 the one `host/release/get` fetches. The run looks before it makes the draft and
 again before it publishes it. When the published releases cannot be read, it
 stops, and the second time it says what to do with the draft: its own draft is
-on that list, so an empty one is no answer. Two finals that are published within
-the same seconds are not held apart, and the older one can be marked as the
-latest: approve one release after the other is published, and look at the mark.
+on that list, so an empty one is no answer. The release jobs of all tags run one
+after the other, and none is cancelled for another, so two finals that come close
+together each see the one before. A release job that waits for a person may hold
+the next one back: approve or reject it. A tag runs the `release.yml` of its own
+commit, so this holds for the tags whose commit has it. For a patch of an older
+minor without it, approve one release after the other is published, and look at
+the mark. A run keeps its built packages for 7 days, the wait behind another
+release included; after that the whole run is needed again.
 
 The signing key is the secret `MINISIGN_SECRET_KEY` of the repository's
 environment `release`, the whole secret key file, and its password, if it has
