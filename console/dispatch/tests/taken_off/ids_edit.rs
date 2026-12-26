@@ -9,7 +9,7 @@ use super::*;
 use tehas_ports::AccountKind;
 
 /// Issue 7 changed `ago` seconds back.
-fn edited(world: &Fake, by: tehas_ports::Account, ago: i64, text: &str) {
+pub(super) fn edited(world: &Fake, by: tehas_ports::Account, ago: i64, text: &str) {
     let now = tehas_core::time::now();
     world.set_now(At::new(now - ago));
     world.edit_as(&world.key(7), text, by);
@@ -17,7 +17,7 @@ fn edited(world: &Fake, by: tehas_ports::Account, ago: i64, text: &str) {
 }
 
 /// Its title changed.
-fn renamed(world: &Fake, by: tehas_ports::Account, ago: i64) {
+pub(super) fn renamed(world: &Fake, by: tehas_ports::Account, ago: i64) {
     let mut e = tehas_ports::TicketEvent::new(Happened::Retitled {
         from: "Six".into(),
         to: "Seven".into(),
@@ -91,7 +91,10 @@ const OTHER: (&str, &str) = (
     "it has another user id than the recorded one",
     "run `tehas update --accept-id alice`",
 );
-const NONE: (&str, &str) = ("it came without a user id", "run `tehas update`");
+const NONE: (&str, &str) = (
+    "it came without a user id",
+    "unless `tehas update` brings a newer adapter",
+);
 
 #[test]
 fn an_edit_by_another_account_with_a_listed_login_holds_the_issue() {

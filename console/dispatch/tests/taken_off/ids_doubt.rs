@@ -125,7 +125,7 @@ pub(super) fn held_for_accounts(w: &World) -> Vec<(String, String)> {
 fn a_reply_that_does_not_count_is_said_with_its_reason_and_what_heals_it() {
     for (id, on_record, why, clear) in [
         (Id::Another, true, "it has another user id than the recorded one", "find out who has the login now: compare its user id with the one on an old comment that you know is theirs; only if it is the same person, run `tehas update --accept-id alice`"),
-        (Id::Missing, true, "it came without a user id", "run `tehas update`"),
+        (Id::Missing, true, "it came without a user id", "unless `tehas update` brings a newer adapter"),
         (Id::Recorded, false, "no user id is recorded for alice", "compare the login's user id with the one on an old comment that you know is theirs; if it is the same, run `tehas update`, which records it; if it is not, take the login out of `TEHAS_ALLOWED_LABELERS` before the next `tehas update`"),
     ] {
         let (w, _served, world) = asking_in("mallory", &[], |world| {

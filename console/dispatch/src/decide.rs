@@ -235,6 +235,20 @@ fn ended_words(n: u64, (on, ended): &EndedOn) -> String {
     }
 }
 
+/// What else helps where a comment does not count for its account.
+const ANEW: &str = "; or a listed person writes a new one";
+
+/// The same for a change of a part of an epic: the person's own label approves
+/// the part as it is.
+fn on_part() -> String {
+    format!("; or a listed person applies `{READY}` to this issue")
+}
+
+/// The log's line of a comment or a change that does not count.
+pub(crate) fn uncounted_line(h: &Held) -> String {
+    format!("WARN: #{}: {}; {}", h.issue, h.text, h.clear)
+}
+
 /// What a refusal that is not about the account says.
 pub(crate) fn refusal_words(why: Refused) -> &'static str {
     match why {
@@ -740,8 +754,6 @@ struct Poll<'a> {
     text_unread: Vec<u64>,
     /// The refused approval comments this poll answers.
     comment_answers: Vec<CommentAnswer>,
-    /// The issues whose approval comment does not count for its account.
-    comment_doubts: Vec<(u64, Waits)>,
     /// The comments that do not count for their account, and whether the issue
     /// waits for what one would have given.
     uncounted: Vec<(Held, Waits)>,
@@ -826,7 +838,6 @@ impl<'a> Poll<'a> {
             room_hold: String::new(),
             text_unread: Vec::new(),
             comment_answers: Vec::new(),
-            comment_doubts: Vec::new(),
             uncounted: Vec::new(),
         }
     }
@@ -1231,7 +1242,7 @@ impl<'a> Poll<'a> {
         self.plan_new(&room)?;
         self.plan_refine(&room)?;
         self.start_work(room)?;
-        self.comments_answered();
+        self.said_without_room();
         self.hold_cleared();
         Ok(())
     }
@@ -2207,7 +2218,9 @@ impl<'a> Poll<'a> {
         let Some(label) = read.iter().copied().find(|l| on(l)) else {
             for l in read {
                 if let Some(who) = self.taken_off(n, l) {
-                    self.uncounted_change(n, &format!("a removal of {l}"), &who, "");
+                    let again =
+                        format!("; or a listed person puts `{l}` on and takes it off again");
+                    self.uncounted_change(n, &format!("a removal of {l}"), &who, &again);
                     return Ok(stranger(claimed(&who).to_string(), true, l));
                 }
             }
@@ -2548,8 +2561,8 @@ impl<'a> Poll<'a> {
     /// is nor what heals it.
     fn comment_said(&mut self, n: u64, why: Refused, waits: Waits) {
         let doubted = why == Refused::CommentAuthor && self.approval_by(n).is_some();
-        if doubted {
-            self.comment_doubted(n, waits);
+        if let Some(who) = self.approval_by(n).filter(|_| doubted) {
+            self.uncounted(n, "an approval comment", who, waits, ANEW);
         }
         let (key, ask) = match why {
             Refused::CommentAuthor if doubted => (
@@ -2558,15 +2571,15 @@ impl<'a> Poll<'a> {
             ),
             Refused::CommentEdited => (
                 "edited",
-                "An edited approval comment approves nothing, and tehas will not start this issue on one. The sum in the line at the end is of the issue's title and text as they stand now. To approve with a comment, write a new comment that holds only this line and nothing else: {line}",
+                "An edited approval comment approves nothing, and tehas will not start this issue on one. The sum in the line at the end is of the issue's title and text as they stand now. A comment starts nothing while `{ready}` is off: put the label on again if tehas took it off. To approve with a comment, write a new comment that holds only this line and nothing else: {line}",
             ),
             Refused::CommentUsed => (
                 "used",
-                "Tehas started a cycle on this issue's approval comment already, and a used comment approves nothing again. The sum in the line at the end is of the issue's title and text as they stand now. To start the issue again with a comment, write a new comment that holds only this line and nothing else: {line}",
+                "Tehas started a cycle on this issue's approval comment already, and a used comment approves nothing again. The sum in the line at the end is of the issue's title and text as they stand now. A comment starts nothing while `{ready}` is off: put the label on again if tehas took it off. To start the issue again with a comment, write a new comment that holds only this line and nothing else: {line}",
             ),
             Refused::CommentAuthor => (
                 "author",
-                "Tehas will not start this issue on that approval comment: the account that wrote it may not approve. Only an account on the list of accounts that may approve can, and never the factory's bot or millwright. The sum in the line at the end is of the issue's title and text as they stand now. To approve with a comment, an account on the list writes a new comment that holds only this line and nothing else: {line}",
+                "Tehas will not start this issue on that approval comment: the account that wrote it may not approve. Only an account on the list of accounts that may approve can, and never the factory's bot or millwright. The sum in the line at the end is of the issue's title and text as they stand now. A comment starts nothing while `{ready}` is off: put the label on again if tehas took it off. To approve with a comment, an account on the list writes a new comment that holds only this line and nothing else: {line}",
             ),
             Refused::CommentTakenOff => (
                 "taken-off",
@@ -2623,13 +2636,6 @@ impl<'a> Poll<'a> {
         self.s.issues.get(&n).and_then(|i| i.approval_by.as_ref())
     }
 
-    fn comment_doubted(&mut self, n: u64, waits: Waits) {
-        if let Some(who) = self.approval_by(n) {
-            self.uncounted(n, "an approval comment", who, waits, "");
-            self.comment_doubts.push((n, waits));
-        }
-    }
-
     fn comment_tell(&mut self, n: u64, key: String, say: String) {
         if self.dry {
             self.log(format!("would say on #{n}: {say}"));
@@ -2638,13 +2644,14 @@ impl<'a> Poll<'a> {
         }
     }
 
-    /// The reply to a refused approval comment needs no room for a cycle: the
-    /// issues the poll had no room to come to are asked for theirs aside, by
-    /// the same checks in the same order, and the ones a start would answer
-    /// are answered. Nothing starts by it and nothing more is read. A drained
-    /// factory says nothing here, as it takes off no label then.
-    fn comments_answered(&mut self) {
-        if !self.c.comment_approval || self.drained() || !self.d.needs.is_empty() {
+    /// What needs no room for a cycle: the issues the poll had no room to come
+    /// to are asked aside, by the same checks in the same order. The refused
+    /// approval comments a start would answer are answered, and a comment or a
+    /// change that does not count for its account is said in the log and the
+    /// report. Nothing starts by it and nothing more is read. A drained factory
+    /// says nothing here, as it takes off no label then.
+    fn said_without_room(&mut self) {
+        if self.drained() || !self.d.needs.is_empty() {
             return;
         }
         let Some(ready) = self.asking() else {
@@ -2658,15 +2665,14 @@ impl<'a> Poll<'a> {
                 || self.d.picked.contains(&n)
                 || (only && !ranked.contains(&n))
                 || self.unread(n)
-                || !matches!(self.by_comment(n), ByComment::No(Some(_)))
             {
                 continue;
             }
-            // Only its answer is kept. A read that failed gives none.
+            // Only what it says is kept. A read that failed gives none.
             let _ = aside.start_of(n, &i.labels);
         }
-        for (n, waits) in aside.comment_doubts {
-            self.comment_doubted(n, waits);
+        for (held, waits) in aside.uncounted {
+            self.uncounted_held(held, waits);
         }
         for a in aside.comment_answers {
             if a.why != Refused::CommentAuthor || self.approval_by(a.issue).is_none() {
@@ -2915,7 +2921,7 @@ impl<'a> Poll<'a> {
             let who = [Some(&x.author), x.editor.as_ref()];
             if let Some(who) = who.into_iter().flatten().find(|a| a.doubt.is_some()) {
                 let what = format!("a `{}` comment", GrantLabel::Blocked.name());
-                self.uncounted(n, &what, who, Waits::Yes, "");
+                self.uncounted(n, &what, who, Waits::Yes, ANEW);
             }
         }
         if why.is_empty() {
@@ -3458,7 +3464,7 @@ impl<'a> Poll<'a> {
         };
         let author = t.author.clone();
         if !ours(&author) {
-            if self.uncounted_change(n, "the text", &author, "") {
+            if self.uncounted_change(n, "the text", &author, &on_part()) {
                 return refuse(NOT_SETTLED.into());
             }
             return refuse(format!(
@@ -3468,7 +3474,7 @@ impl<'a> Poll<'a> {
         }
         let editor = t.editor.clone();
         if edited && !ours(&editor) {
-            if self.uncounted_change(n, "an edit", &editor, "") {
+            if self.uncounted_change(n, "an edit", &editor, &on_part()) {
                 return refuse(NOT_SETTLED.into());
             }
             return refuse(format!(
@@ -3486,13 +3492,13 @@ impl<'a> Poll<'a> {
                 self.unjudged(n, "since it was written", out);
                 return Ok(EpicPart::Unjudged);
             }
-            if self.uncounted_change(n, "an edit", &who, "") {
+            if self.uncounted_change(n, "an edit", &who, &on_part()) {
                 return refuse(NOT_SETTLED.into());
             }
             return refuse(format!("its text was changed by {who}"));
         }
         if let Some(who) = first_unallowed_rename(&ev, "", "", &ours) {
-            if self.uncounted_change(n, "an edit", &who, "") {
+            if self.uncounted_change(n, "an edit", &who, &on_part()) {
                 return refuse(NOT_SETTLED.into());
             }
             return refuse(format!("its title was changed by {who}"));
@@ -3906,18 +3912,23 @@ impl<'a> Poll<'a> {
             Doubt::Kind => Waits::No,
             _ => waits,
         };
-        let same = |h: &Held| h.issue == n && h.text == text;
-        if let Some((_, w)) = self.uncounted.iter_mut().find(|(h, _)| same(h)) {
-            *w = waits.max(*w);
-            return;
-        }
-        self.log(format!("WARN: #{n}: {text}; {clear}"));
         let held = Held {
             issue: n,
             why: HELD_ACCOUNT,
             text,
             clear,
         };
+        self.uncounted_held(held, waits);
+    }
+
+    /// Logs `held` and keeps it for the report, once a poll.
+    fn uncounted_held(&mut self, held: Held, waits: Waits) {
+        let same = |h: &Held| h.issue == held.issue && h.text == held.text;
+        if let Some((_, w)) = self.uncounted.iter_mut().find(|(h, _)| same(h)) {
+            *w = waits.max(*w);
+            return;
+        }
+        self.log(uncounted_line(&held));
         self.uncounted.push((held, waits));
     }
 
@@ -3966,8 +3977,14 @@ impl<'a> Poll<'a> {
 
     /// The comments that do not count go into the poll's report, one for each
     /// issue, in the place of what its park says: the one that holds it goes
-    /// before any other.
+    /// before any other. A refused finish of the issue comes beside it.
     fn report_uncounted(&mut self) {
+        // A finish refused for its account is said until it is asked for again,
+        // after what else does not count on the issue.
+        let refused: Vec<Held> = (self.s.finish_doubts.iter())
+            .filter(|h| !self.running(h.issue) && !self.d.picked.contains(&h.issue))
+            .cloned()
+            .collect();
         let Some(r) = self.d.report.as_mut() else {
             return;
         };
@@ -3980,6 +3997,11 @@ impl<'a> Poll<'a> {
                 text: h.text.chars().take(HELD_TEXT_MAX).collect(),
                 ..h
             });
+        }
+        for h in refused {
+            r.held
+                .retain(|x| x.issue != h.issue || x.why == HELD_ACCOUNT);
+            r.held.push(h);
         }
     }
 
@@ -4171,8 +4193,9 @@ impl<'a> Poll<'a> {
 
     /// The start of `n`, which carries `labels`, or None with the line of the
     /// first check that refuses it: every check of rules 6 and 7 but the
-    /// room. `candidates` starts issues on it, and `judged` asks it of an issue
-    /// a poll with no room did not come to.
+    /// room. `candidates` starts issues on it, and `judged` and
+    /// `said_without_room` ask it of an issue a poll with no room did not come
+    /// to.
     fn start_of(&mut self, n: u64, labels: &[String]) -> Step<Option<Start>> {
         if self.plan_open(n) || has(labels, "tehas:planning") {
             self.log(format!(

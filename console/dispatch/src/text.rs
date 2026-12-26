@@ -85,6 +85,17 @@ pub fn plan_sum_of(title: &str, body: &str) -> String {
     tehas_core::sum::sha256_hex(json!([part(title), part(body)]).to_string().as_bytes())
 }
 
+/// Whether the text of `t` is the one an approval recorded as `sum`, None when
+/// its raw text could not be read. An approval taken before the site held its
+/// own text records the rendered text, so it holds on that while the body was
+/// never edited since; a body changed since, by tehas's own marker included,
+/// needs one fresh approval.
+pub(crate) fn is_approved(t: &tehas_core::events::EditRecord, sum: &str) -> Option<bool> {
+    let raw = t.raw.text().map(body_sum)?;
+    let edited = matches!(t.last_edited, tehas_core::events::Stamp::At(_));
+    Some(raw == sum || (!edited && body_sum(t.body_text()) == sum))
+}
+
 /// The sum an approval comment must name: [`plan_sum_of`] the title and
 /// the text as written, markers and all. It is the text the start records
 /// and the cycle holds the start to, so a marker added after the comment

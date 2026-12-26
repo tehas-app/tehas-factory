@@ -416,3 +416,99 @@ fn a_reason_edited_by_an_account_that_is_gone_waits_with_the_label_on() {
     assert!(!w.off(7, Mark::Act(Act::Finish)), "{out}");
     assert!(told(&w).is_empty(), "{out}");
 }
+
+/// alice asks for the finish of issue 7 herself, after all that is there.
+fn asked_by_alice(world: &Fake) {
+    let now = tehas_core::time::now().max(world.clock().now().secs()) + 2;
+    world.clock().set(At::new(now));
+    let finish = Mark::Act(Act::Finish);
+    let ask = common::words::marker("Millwright", &[("issue", "7"), ("action", "finish")]);
+    let on = credited_mark(world, finish.clone(), "alice", now, FINISH_PIN);
+    let _ = world.clone().ticket(7, |t| {
+        let note = format!("{ask}\nIt is her own change.");
+        let t = t.note(4300, "alice", At::new(now - 1), &note);
+        t.mark(finish.clone()).seeded(on)
+    });
+}
+
+/// A finish refused for a change that does not count is in the report from the
+/// poll that refused it on, though its label came off then: until it is asked
+/// for again or the issue is closed.
+#[test]
+fn a_finish_refused_for_an_account_is_in_the_report_until_it_is_asked_for_again() {
+    use super::ids::{author, Id};
+    for closed in [false, true] {
+        let (w, _served, world) = due(By::Asked(MILL), Since::Nothing, false);
+        let by = author(&world, "alice", Id::Another);
+        super::ids_edit::edited(&world, by, 300, "Other words.");
+        let line = "WARN: #7: an edit of alice is there and does not count";
+        for poll in 0..3 {
+            let out = w.poll().out;
+            assert_eq!(w.calls("fake-finish"), "", "{poll}: {out}");
+            assert!(w.off(7, Mark::Act(Act::Finish)), "{poll}: {out}");
+            assert_eq!(out.contains(line), poll == 0, "{poll}: {out}");
+            let held = super::ids_doubt::held_for_accounts(&w);
+            assert_eq!(held.len(), 1, "{poll}: {held:?} {out}");
+            has(&held[0].0, "an edit of alice is there and does not count");
+            has(&held[0].1, "once that is done, ask for the finish again");
+        }
+        if closed {
+            let _ = world
+                .clone()
+                .ticket(7, |t| t.closed(tehas_ports::CloseReason::Done));
+        } else {
+            asked_by_alice(&world);
+        }
+        let out = w.poll().out;
+        assert_eq!(w.calls("fake-finish").is_empty(), closed, "{out}");
+        let held = super::ids_doubt::held_for_accounts(&w);
+        assert_eq!(held, Vec::new(), "{closed}: {out}");
+    }
+}
+
+/// Issue 7 with a finish of the millwright's that was refused for an edit that
+/// does not count.
+fn refused_for_an_edit() -> (World, Served, Fake) {
+    use super::ids::{author, Id};
+    let (w, served, world) = due(By::Asked(MILL), Since::Nothing, false);
+    let by = author(&world, "alice", Id::Another);
+    super::ids_edit::edited(&world, by, 300, "Other words.");
+    w.poll();
+    assert_eq!(super::ids_doubt::held_for_accounts(&w).len(), 1);
+    (w, served, world)
+}
+
+/// What else does not count on the issue stands before the refused finish in
+/// the report, and does not take its place.
+#[test]
+fn a_refused_finish_stays_in_the_report_beside_another_doubt_of_the_issue() {
+    use super::ids::{author, Id};
+    let (w, _served, world) = refused_for_an_edit();
+    let ready = Mark::Act(Act::Approve);
+    let now = tehas_core::time::now();
+    let on = credited_mark(&world, ready.clone(), "alice", now - 20, READY_PIN);
+    let _ = world.clone().ticket(7, |t| t.mark(ready).seeded(on));
+    let by = author(&world, "alice", Id::Another);
+    super::ids_edit::edited(&world, by, 10, "More words.");
+    for poll in 0..2 {
+        let out = w.poll().out;
+        assert_eq!(w.started(), "", "{poll}: {out}");
+        let held = super::ids_doubt::held_for_accounts(&w);
+        assert_eq!(held.len(), 2, "{poll}: {held:?} {out}");
+        has(&held[0].1, "apply the label again");
+        has(&held[1].1, "once that is done, ask for the finish again");
+    }
+}
+
+/// A cycle that runs on the issue ends what the report says of a refused
+/// finish.
+#[test]
+fn a_refused_finish_leaves_the_report_once_a_cycle_runs() {
+    let (w, _served, world) = refused_for_an_edit();
+    let _ = world
+        .clone()
+        .ticket(7, |t| t.mark(Mark::State(State::Running)));
+    let out = w.poll().out;
+    let held = super::ids_doubt::held_for_accounts(&w);
+    assert_eq!(held, Vec::new(), "{out}");
+}

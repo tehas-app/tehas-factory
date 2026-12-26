@@ -22,6 +22,10 @@ mod ids_doubt;
 mod ids_edit;
 #[path = "taken_off/ids_newer.rs"]
 mod ids_newer;
+#[path = "taken_off/ids_no_room.rs"]
+mod ids_no_room;
+#[path = "taken_off/outage_text.rs"]
+mod outage_text;
 #[path = "taken_off/refused.rs"]
 mod refused;
 #[path = "taken_off/refused_ids.rs"]

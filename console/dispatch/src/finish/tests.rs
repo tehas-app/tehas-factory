@@ -69,6 +69,8 @@ struct Fake {
     /// The markers beside each text said, in the same order.
     markers: Vec<Vec<Marker>>,
     lines: Vec<String>,
+    /// What the report is given.
+    held: Vec<Held>,
     /// Why the approval does not let the millwright's finish begin.
     over: Option<Halt>,
 }
@@ -96,6 +98,9 @@ impl Hands for Fake {
     }
     fn log(&mut self, line: String) {
         self.lines.push(line);
+    }
+    fn held(&mut self, held: Held) {
+        self.held.push(held);
     }
 }
 
@@ -1071,12 +1076,21 @@ fn a_reason_counts_by_the_ids_of_its_writer_and_of_its_editor() {
         let word = |v: &Value| v["doubt"].as_str().unwrap_or("").to_string();
         let log = "WARN: #7: a finish comment of alice is there and does not count: ";
         let heals = match (word(&author) + &word(&editor)).as_str() {
-            "no-id" => "it came without a user id; a newer adapter gives the id: run `tehas update`",
-            "other-id" => "it has another user id than the recorded one, so another account may have this login now; find out who has the login now: compare its user id with the one on an old comment that you know is theirs; only if it is the same person, run `tehas update --accept-id alice`; then ask for the finish again",
+            "no-id" => "it came without a user id; nothing on this host gives it one, unless `tehas update` brings a newer adapter; or a person takes the label off, writes the reason in a new comment and asks again",
+            "other-id" => "it has another user id than the recorded one, so another account may have this login now; find out who has the login now: compare its user id with the one on an old comment that you know is theirs; only if it is the same person, run `tehas update --accept-id alice`; once that is done, ask for the finish again",
             _ => "",
         };
         let lines: Vec<_> = f.lines.iter().filter(|l| l.starts_with(log)).collect();
         assert_eq!(lines.len(), usize::from(doubt), "{row}");
+        // The report has the same where the ask came to nothing for it.
+        let held = f.held.iter().map(crate::decide::uncounted_line);
+        let held: Vec<_> = held.collect();
+        let want: Vec<_> = lines.iter().filter(|_| !finishes).collect();
+        assert_eq!(
+            held.iter().collect::<Vec<_>>(),
+            want.into_iter().copied().collect::<Vec<_>>(),
+            "{row}"
+        );
         assert!(
             lines.iter().all(|l| **l == format!("{log}{heals}")),
             "{row}"

@@ -3,12 +3,14 @@
 //! as the bash asks it, with a lock taken and let go at once.
 
 use super::run::run;
+use crate::snapshot::accounts_held;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tehas_core::cycle_notes::Note;
 use tehas_core::file::{read_regular, ReadError, READ_BOUND};
+use tehas_core::hold::{Held, KEY_HELD};
 use tehas_core::home::{Home, Live, State};
 
 /// Whether a lock file is held by someone, or cannot be told apart from one
@@ -238,15 +240,33 @@ pub fn plan_start(home: &Path, n: u64) -> Option<Value> {
 /// as the store publishes it, a regular file under the shared bound, so a link
 /// or a file that grew past it counts as no report.
 pub fn last_why(home: &Path) -> String {
-    read_regular(&Home::new(home).live(Live::Dispatch), READ_BOUND)
-        .ok()
-        .and_then(|(bytes, _)| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|v| {
-            v.get(tehas_core::hold::KEY_WHY)
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .unwrap_or_default()
+    last_report(home).0
+}
+
+/// The why of that report and its entries that name an account that does not
+/// count.
+fn last_report(home: &Path) -> (String, Vec<Held>) {
+    let read = read_regular(&Home::new(home).live(Live::Dispatch), READ_BOUND).ok();
+    let report: Value = read
+        .and_then(|(bytes, _)| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let why = report
+        .get(tehas_core::hold::KEY_WHY)
+        .and_then(Value::as_str);
+    let held = report.get(KEY_HELD).and_then(Value::as_array);
+    (
+        why.unwrap_or_default().to_string(),
+        accounts_held(held.into_iter().flatten().filter_map(Held::parse)),
+    )
+}
+
+/// The entries of the last live/dispatch.json that tell of a finish refused for
+/// an account that does not count. Its label came off with the refusal, so no
+/// later poll finds it out again.
+pub fn finish_doubts(home: &Path) -> Vec<Held> {
+    let mut held = last_report(home).1;
+    held.retain(crate::finish::is_refusal);
+    held
 }
 
 /// This host's name.

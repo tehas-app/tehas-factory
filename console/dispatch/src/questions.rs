@@ -451,7 +451,7 @@ pub fn answer_of(
 }
 
 /// Whether a list of logins holds `login`, in any ASCII case.
-fn on_list(allowed: &[String], login: &str) -> bool {
+pub(crate) fn on_list(allowed: &[String], login: &str) -> bool {
     allowed.iter().any(|a| a.eq_ignore_ascii_case(login))
 }
 

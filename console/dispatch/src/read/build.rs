@@ -645,6 +645,17 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         s[key] = listed(startable.iter().copied(), label);
     }
     s["asking"] = listed(&q.open, "tehas:question");
+    // The ones still open that nobody asked for again and nothing runs.
+    let waits = |n: u64| {
+        let o = q.open.iter().find(|o| o.number == n);
+        o.is_some_and(|o| {
+            !has(&o.labels, crate::finish::LABEL) && !has(&o.labels, queue_shapes::RUNNING)
+        })
+    };
+    let doubts = host::finish_doubts(home);
+    s["finish_doubts"] = (doubts.iter().filter(|h| waits(h.issue)))
+        .map(|h| json!(h))
+        .collect();
     s["awaiting"] = Value::Array(
         q.open
             .iter()

@@ -11,6 +11,7 @@
 
 use super::{text, word, Writer, Wrote};
 use crate::decide::{in_window, iso, window_order};
+use crate::questions::on_list;
 use crate::read::comments::UNNAMED;
 use crate::read::host::held;
 use crate::read::run::{run_grace_env, run_quiet};
@@ -23,11 +24,12 @@ use std::num::NonZeroU64;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tehas_core::accounts::{kind_of, Kind};
 use tehas_core::approval::LastEdit;
 use tehas_core::credit::{Credit, GrantLabel};
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::Home;
-use tehas_core::issue_pull::names_change;
+use tehas_core::issue_pull::is_change_of;
 use tehas_core::time::from_iso;
 use tehas_core::units;
 use tehas_core::verb::Verb;
@@ -270,11 +272,6 @@ pub(crate) fn window(
     Some(out)
 }
 
-/// Whether a list of logins holds `login`, in any ASCII case.
-fn on_list(allowed: &[String], login: &str) -> bool {
-    allowed.iter().any(|a| a.eq_ignore_ascii_case(login))
-}
-
 /// A comment in the shape `window` reads.
 #[derive(serde::Serialize)]
 struct Said {
@@ -318,10 +315,7 @@ impl Accounts {
         let login = a.login.as_str();
         let own = tehas_core::accounts::factorys(login, &self.bot);
         if let Some(doubt) = self.who.doubt(a).filter(|_| !own) {
-            let app = matches!(
-                a.kind,
-                tehas_ports::AccountKind::Bot | tehas_ports::AccountKind::Ours
-            );
+            let app = kind_of(a) == Kind::Bot;
             self.left_out(login, doubt, app);
         }
         Some(User {
@@ -464,6 +458,10 @@ fn bounded(items: Vec<Value>) -> (Vec<Value>, usize) {
     let dropped = items.len() - keep;
     (items.into_iter().skip(dropped).collect(), dropped)
 }
+
+/// What the comment of a start adds where nobody asked for it: the one retry
+/// after a provider outage.
+const OUTAGE_AGAIN: &str = " Tehas starts this issue again on its own: its last cycle was parked by a provider outage, and the model endpoint answers again. It does this once. If the new cycle is parked the same way, it waits for a person.";
 
 impl Writer {
     /// start_cycles: a run of start actions. The poll's exit status when it
@@ -822,7 +820,12 @@ impl Writer {
                 let names: Vec<String> = left_out.iter().map(|l| format!("`{l}`")).collect();
                 format!(" The comments of {} are left out: their permission on the repository could not be read.", names.join(", "))
             };
-            let said = format!("Tehas cycle started on `{host}` at {when} UTC (authorized by {whose} {how}). This issue is owned by the cycle until `tehas:running` is removed.{left}");
+            // Said with the start, so a start that waits says nothing.
+            let again = match given.as_str() {
+                "outage-retry" => OUTAGE_AGAIN,
+                _ => "",
+            };
+            let said = format!("Tehas cycle started on `{host}` at {when} UTC (authorized by {whose} {how}). This issue is owned by the cycle until `tehas:running` is removed.{again}{left}");
             self.say(n, &said, log);
         }
         if let Some(say) = self.say_now {
@@ -1227,11 +1230,12 @@ impl Writer {
     }
 
     /// The bot's pull requests for issue `n`, by number: its own changes whose
-    /// head names the issue, or whose body closes it. They are asked from the
-    /// creation of the issue on: one that nobody touched since names an issue
-    /// that was not there, and holds no comment on it. So the read does not
-    /// walk every pull request a large repository ever had. Err with the
-    /// port's word when a read failed or was cut.
+    /// head names the issue, or whose head names none and whose body closes it.
+    /// What was said on another issue's change was said of that one. They are
+    /// asked from the creation of the issue on: one that nobody touched since
+    /// names an issue that was not there, and holds no comment on it. So the
+    /// read does not walk every pull request a large repository ever had. Err
+    /// with the port's word when a read failed or was cut.
     fn own_changes(&mut self, n: u64) -> Result<Vec<u64>, String> {
         let said = |o: Outcome| o.line().to_string();
         let no_issue = || "the issue was not read".to_string();
@@ -1253,7 +1257,7 @@ impl Writer {
         let mut mine: Vec<u64> = all
             .into_items()
             .iter()
-            .filter(|d| names_change(d.head.as_str(), d.body.as_deref(), n))
+            .filter(|d| is_change_of(d.head.as_str(), d.body.as_deref(), n))
             .map(|d| d.no.get())
             .collect();
         mine.sort_unstable();

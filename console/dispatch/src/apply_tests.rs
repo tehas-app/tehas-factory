@@ -2999,6 +2999,38 @@ fn a_comments_retry_asks_the_pull_requests_touched_since_the_issue_was_made() {
     assert_eq!(asked, [41, 42]);
 }
 
+/// What a listed person says on the pull request of another issue is of that
+/// one, though its body closes this one too.
+#[test]
+fn a_comments_retry_reads_no_pull_request_of_another_issue() {
+    let mut t = world();
+    let at = fake_at("2026-10-26T09:30:00Z");
+    let w = open_issues()
+        .change(30, "feature/issue-9-x", |c| {
+            c.body("Fixes #9 and closes #7")
+                .talk(3, "alice", at, "of nine")
+        })
+        .change(31, "feature/issue-7-x", |c| {
+            c.talk(4, "alice", at, "of seven")
+        })
+        .change(32, "by-hand", |c| {
+            c.body("Fixes #7").talk(5, "alice", at, "of seven too")
+        })
+        .with_account(
+            "alice",
+            tehas_ports::AccountKind::Person,
+            tehas_ports::Standing::Write,
+        );
+    let w = on_record(&t, w, &["alice"]);
+    reads_from(&mut t, &w);
+    t.apply(json!([comments_retry()]));
+    let ctx = input_of(&t)["retry_context"].clone();
+    let pulls: Vec<u64> = (ctx.as_array().unwrap().iter())
+        .filter_map(|c| c["pr"].as_u64())
+        .collect();
+    assert_eq!(pulls, [31, 32], "{ctx}");
+}
+
 #[test]
 fn a_comments_retry_names_no_link_of_its_pull_request() {
     let mut t = world();

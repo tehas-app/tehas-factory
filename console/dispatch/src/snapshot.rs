@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use tehas_core::driver::Driver;
 use tehas_core::events::{EditRecord, Events, RAW_BODY};
 use tehas_core::grammar::MILLWRIGHT;
+use tehas_core::hold::{Held, HELD_ACCOUNT};
 use tehas_core::session_credit::{Opened, Record, Root};
 
 /// A list GitHub gave, or a call that failed.
@@ -686,7 +687,7 @@ impl Doubt {
         match self {
             Doubt::NoId => (
                 "it came without a user id".into(),
-                "a newer adapter gives the id: run `tehas update`".into(),
+                "nothing on this host gives it one, unless `tehas update` brings a newer adapter".into(),
             ),
             Doubt::Unrecorded => (
                 format!("no user id is recorded for {login}"),
@@ -1575,6 +1576,20 @@ pub enum PlanList {
     Unreadable,
 }
 
+/// The entries of a report's `held` that name an account that does not count.
+pub(crate) fn accounts_held(
+    held: impl Iterator<Item = (u64, String, String, String)>,
+) -> Vec<Held> {
+    held.filter(|(_, why, _, _)| why == HELD_ACCOUNT)
+        .map(|(issue, _, text, clear)| Held {
+            issue,
+            why: HELD_ACCOUNT,
+            text,
+            clear,
+        })
+        .collect()
+}
+
 /// The issues marked tehas:running, as gh issue list answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Marked {
@@ -1688,6 +1703,9 @@ pub struct Snapshot {
     pub push_fault: Option<PushFault>,
     /// The why of the last live/dispatch.json.
     pub last_why: String,
+    /// What that report says of a finish refused for an account that does not
+    /// count, on the issues where it still stands.
+    pub finish_doubts: Vec<Held>,
     /// The issues with a refresh request (state/refresh/<n>.json), lowest
     /// first.
     pub refresh_requests: Vec<u64>,
@@ -2474,6 +2492,11 @@ impl Snapshot {
                 }),
             },
             last_why: s("last_why"),
+            finish_doubts: v
+                .get("finish_doubts")
+                .and_then(Value::as_array)
+                .map(|a| accounts_held(a.iter().filter_map(Held::parse)))
+                .unwrap_or_default(),
             refresh_requests: v
                 .get("refresh_requests")
                 .and_then(Value::as_array)

@@ -611,7 +611,7 @@ impl Kind {
 }
 
 /// The kind of an account of a port's answer.
-fn kind_of(a: &tehas_ports::Account) -> Kind {
+pub fn kind_of(a: &tehas_ports::Account) -> Kind {
     match a.kind {
         AccountKind::Bot | AccountKind::Ours => Kind::Bot,
         AccountKind::Person => Kind::Other,

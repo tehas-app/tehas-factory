@@ -421,6 +421,9 @@
   {
    "case": "a cycle a provider outage parked starts again on a wide issue",
    "world": "parked",
+   "body": {
+    "7": "Wide issue, one cycle.\nChange `lib/aa1.sh`.\nChange `lib/aa2.sh`.\nChange `lib/aa3.sh`.\nChange `lib/aa4.sh`.\nChange `lib/aa5.sh`.\nChange `lib/aa6.sh`.\n"
+   },
    "park_q": [
     " ",
     " ",
@@ -489,7 +492,7 @@
     "7": {
      "by": "alice",
      "at": "2026-01-01T01:00:00Z",
-     "body": "Words."
+     "body": "Wide issue, one cycle.\nChange `lib/aa1.sh`.\nChange `lib/aa2.sh`.\nChange `lib/aa3.sh`.\nChange `lib/aa4.sh`.\nChange `lib/aa5.sh`.\nChange `lib/aa6.sh`.\n"
     }
    }
   },

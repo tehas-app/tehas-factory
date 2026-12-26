@@ -12,7 +12,7 @@ use crate::snapshot::Doubt;
 use crate::Settings;
 use serde::Serialize;
 use std::path::Path;
-use tehas_core::accounts::{self, account, bot_key, folded, key, Accounts, Kind};
+use tehas_core::accounts::{self, account, bot_key, folded, key, kind_of, Accounts, Kind};
 use tehas_ports::{Account, AccountKind, At, Comment};
 
 /// The listed logins, their ids on record, and the bare names that are apps'.
@@ -101,11 +101,7 @@ impl Who {
     /// or names none.
     pub fn doubt(&self, a: &Account) -> Option<Doubt> {
         let login = a.login.as_str();
-        let kind = match a.kind {
-            AccountKind::Bot | AccountKind::Ours => Kind::Bot,
-            AccountKind::Person => Kind::Other,
-            _ => Kind::Unknown,
-        };
+        let kind = kind_of(a);
         let doubt = self.accounts.doubt_as(login, kind, number(a))?;
         if self.accounts.unread().is_some() {
             return Some(Doubt::Unreadable);
@@ -136,10 +132,10 @@ impl Who {
             Ok(n) => Id::Number(n),
             Err(_) => Id::Word(id.as_str().to_string()),
         });
-        let app = match a.kind {
-            AccountKind::Bot | AccountKind::Ours => Some(true),
-            AccountKind::Person => Some(false),
-            _ => None,
+        let app = match kind_of(a) {
+            Kind::Bot => Some(true),
+            Kind::Other => Some(false),
+            Kind::Unknown => None,
         };
         let doubt = self.doubt(a);
         Some(Node {

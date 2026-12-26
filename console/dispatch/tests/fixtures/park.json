@@ -2587,10 +2587,6 @@
     ],
     "actions": [
      {
-      "issue": 7,
-      "say": "Tehas starts this issue again on its own: its last cycle was parked by a provider outage, and the model endpoint answers again. It does this once. If the new cycle is parked the same way, it waits for a person."
-     },
-     {
       "start": 7,
       "by": "alice",
       "how": "start of the cycle a provider outage parked",
@@ -3092,6 +3088,155 @@
      "its text was changed by 'mallory' after its last cycle began; apply tehas:ready to approve it",
      "skip #7: its retry after a provider outage is not started; it waits for a person"
     ],
+    "exit": 0,
+    "actions": [
+     {
+      "park_retry": 7,
+      "how": "outage"
+     },
+     {
+      "issue": 7,
+      "say": "Tehas did not start this issue again after the provider outage: its title or text was changed after it was first approved. To start it, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` to this issue itself."
+     }
+    ]
+   }
+  },
+  {
+   "case": "a retry whose text a listed person changed since the approval waits for a person",
+   "world": "parked",
+   "park_q": [
+    " ",
+    " ",
+    " ",
+    ""
+   ],
+   "snapshot": {
+    "endpoint": {
+     "end": "main"
+    },
+    "owed": [
+     {
+      "issue": 7,
+      "started_at": 1767232800,
+      "started_by": "alice"
+     }
+    ],
+    "issues": {
+     "7": {
+      "view": {
+       "state": "OPEN",
+       "labels": [
+        {
+         "name": "needs-human-attention"
+        },
+        {
+         "name": "tehas:question"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": "2026-01-01T03:00:00Z",
+       "editor": {
+        "login": "alice"
+       },
+       "userContentEdits": {
+        "totalCount": 1,
+        "nodes": [
+         {
+          "editedAt": "2026-01-01T03:00:00Z",
+          "editor": {
+           "login": "alice"
+          }
+         }
+        ]
+       },
+       "body": "Other words."
+      }
+     }
+    }
+   },
+   "parked": {
+    "7": {
+     "reason": "provider-outage",
+     "body": "Words."
+    }
+   },
+   "approved": {"7": {"by": "alice", "at": "2026-01-01T01:00:00Z", "body": "Words."}}, "expect": {
+    "picked": [],
+    "log": [
+     "skip #7: its retry after a provider outage is not started: its text is not the text alice first approved; it waits for a person"
+    ],
+    "actions": [
+     {
+      "park_retry": 7,
+      "how": "outage"
+     },
+     {
+      "issue": 7,
+      "say": "Tehas did not start this issue again after the provider outage: its title or text was changed after it was first approved. To start it, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` to this issue itself."
+     }
+    ],
+    "exit": 0
+   }
+  },
+  {
+   "case": "a retry whose raw text could not be read stays owed",
+   "world": "parked",
+   "park_q": [
+    " ",
+    " ",
+    " ",
+    ""
+   ],
+   "snapshot": {
+    "endpoint": {
+     "end": "main"
+    },
+    "owed": [
+     {
+      "issue": 7,
+      "started_at": 1767232800,
+      "started_by": "alice"
+     }
+    ],
+    "issues": {
+     "7": {
+      "view": {
+       "state": "OPEN",
+       "labels": [
+        {
+         "name": "needs-human-attention"
+        },
+        {
+         "name": "tehas:question"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "body": "Words.",
+       "rawBody": null
+      }
+     }
+    }
+   },
+   "parked": {
+    "7": {
+     "reason": "provider-outage",
+     "body": "Words."
+    }
+   },
+   "approved": {"7": {"by": "alice", "at": "2026-01-01T01:00:00Z", "body": "Words."}}, "expect": {
+    "picked": [],
+    "waits": [
+     7
+    ],
+    "no_actions": [
+     {
+      "park_retry": 7
+     }
+    ],
     "exit": 0
    }
   },
@@ -3254,7 +3399,7 @@
       "park_retry": 7
      },
      {
-      "say": "Tehas starts this issue again on its own: its last cycle was parked by a provider outage, and the model endpoint answers again. It does this once. If the new cycle is parked the same way, it waits for a person."
+      "given": "outage-retry"
      }
     ],
     "exit": 0

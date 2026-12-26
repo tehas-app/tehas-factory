@@ -140,7 +140,8 @@ fn doubted(said: Said, why: &str, clear: &str) -> String {
 fn with_no_id() -> String {
     let by = ("alice", Id::Missing);
     let why = "it came without a user id";
-    doubted(Said { by, ..ALICE }, why, "run `tehas update`")
+    let clear = "unless `tehas update` brings a newer adapter; or a listed person writes a new one";
+    doubted(Said { by, ..ALICE }, why, clear)
 }
 
 fn with_another_id() -> String {
@@ -463,4 +464,47 @@ fn the_line_of_the_reply_starts_nothing_once_the_text_has_changed_after_it() {
     turned(&world, "carol", true);
     let out = w.poll().out + &w.poll().out;
     assert_eq!(w.started(), "7 ", "{out}");
+}
+
+/// What the replies to a refused approval comment tell a person to do starts
+/// the issue: the new comment, and the label where tehas took it off.
+#[test]
+fn doing_what_the_reply_to_a_refused_approval_comment_says_starts_the_issue() {
+    let stranger = ("mallory", Id::Recorded);
+    for what in ["edited", "used", "author"] {
+        for who in ["carol", MILL] {
+            let case = format!("{what} {who}");
+            let world = site(From::Comment, &[], &[(who, 700, true)]);
+            let by = if what == "author" { stranger } else { ALICE.by };
+            says(&world, by, 600, &line_for("Words."));
+            let id = newest(&world).id;
+            if what == "edited" {
+                let by = author(&world, "alice", Id::Recorded);
+                world.edit_comment_as(&id, &line_for("Words."), by);
+            }
+            if what == "used" {
+                let mark = tehas_core::approval::used_mark_text(num_id(&id).as_str());
+                let mut ours = author(&world, FACTORY, Id::Recorded);
+                let id = tehas_ports::fake::FACTORY_ID.to_string();
+                ours.id = Some(tehas_ports::AccountId::new(id));
+                let _ = world.clone().blueprint(7, |b| b.comment_as(ours, &mark));
+            }
+            let (w, _served) = host(&world, From::Comment);
+            // The host knows its own account, as after an update.
+            std::fs::write(Home::new(&w.home).state(Kept::AccountIds), healed()).unwrap();
+            w.poll();
+            let said = said_of(&world, 7).concat();
+            has(
+                &said,
+                &format!("while `{READY}` is off: put the label on again if tehas took it off."),
+            );
+            has(&said, &format!("Tehas took `{READY}` off this issue."));
+            approved_anew(&world, &line_for("Words."));
+            let out = w.poll().out;
+            assert_eq!(w.started(), "", "{case}: {out}");
+            turned(&world, who, true);
+            let out = w.poll().out;
+            assert_eq!(w.started(), "7 ", "{case}: {out}");
+        }
+    }
 }

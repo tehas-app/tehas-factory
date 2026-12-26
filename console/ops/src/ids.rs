@@ -81,6 +81,10 @@ const USAGE: &str = "usage: console ids record [--accept-id <login>]...";
 /// home.
 pub const NO_ADAPTER: &str = "no adapter program stands beside this console or in the home's libexec, and the record asks no gh: install the adapter host, which a release install puts in libexec/tehas-adapter (tehas update from a release with the adapter on), then run it again; no user id was recorded";
 
+/// What to compare before a bot's id is accepted, and when to accept it. An app
+/// made anew under the same name is another account, with another id.
+pub(crate) const SAME_BOT: &str = "Compare the new id with the one on an old comment that you know this bot wrote. If it is the same, or you made its app anew yourself,";
+
 /// What GitHub said of a login.
 #[derive(Debug, PartialEq)]
 pub enum Asked {
@@ -166,11 +170,17 @@ pub fn record(
             })
             .flatten();
         match (other, shared) {
-            (Some(was), _) if !accepted => faults.push(format!(
-                "tehas: the login {login} now has the user id {id}, not the recorded {was}: the login may have changed hands. If it is the same person, run tehas update --accept-id {login}"
-            )),
+            (Some(was), _) if !accepted => {
+                let look = match key.ends_with("[bot]") {
+                    true => SAME_BOT,
+                    false => "Compare the new id with the one on an old comment that you know is theirs. If it is the same person,",
+                };
+                faults.push(format!(
+                    "tehas: the login {login} now has the user id {id}, not the recorded {was}: the login may have changed hands. {look} run tehas update --accept-id {login}"
+                ));
+            }
             (None, Some(was)) if !accepted => faults.push(format!(
-                "tehas: the bot {login} has the user id {id}; {} keeps {was} under {}, which may be this bot or another account of that name. If it was this bot, run tehas update --accept-id {login}",
+                "tehas: the bot {login} has the user id {id}; {} keeps {was} under {}, which may be this bot or another account of that name. {SAME_BOT} run tehas update --accept-id {login}",
                 accounts::FILE,
                 account(key)
             )),
@@ -1054,6 +1064,7 @@ pub(crate) mod tests {
         let faults = record(&bot, &had, &[], &mut org_and_bot).unwrap_err();
         assert!(faults[0].contains("347290281") && faults[0].contains("keeps 5 under tehas-app"));
         assert!(faults[0].contains("tehas update --accept-id tehas-app[bot]"));
+        assert!(faults[0].contains(SAME_BOT), "{faults:?}");
         // Accepted, the bot is recorded and the bare pair, which may be an
         // account of that name, stays.
         let (ids, _) = record(&bot, &had, &bot, &mut org_and_bot).unwrap();
@@ -1101,6 +1112,8 @@ pub(crate) mod tests {
         let faults = record(&logins(&["alice"]), &had, &[], &mut github).unwrap_err();
         assert!(faults[0].contains("1001") && faults[0].contains("999"));
         assert!(faults[0].contains("tehas update --accept-id alice"));
+        let look = "with the one on an old comment that you know is theirs";
+        assert!(faults[0].contains(look), "{faults:?}");
         let (ids, said) =
             record(&logins(&["alice"]), &had, &logins(&["alice"]), &mut github).unwrap();
         assert_eq!(ids.get("alice"), Some(&1001));

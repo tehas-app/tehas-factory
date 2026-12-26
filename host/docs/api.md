@@ -268,7 +268,7 @@ tehas status --json
 | `hold.why` | One word for what holds new cycles back: `pause`, `slice`, `unreadable`, `resources`, `disk`, `limit`, `red`, `unknown-gate`, `count`, `awaiting`, `room`, `pressure`, `full` or `lane`. Treat it as an open list: later releases add words |
 | `hold.text` | The same for a person. Do not parse it |
 | `hold` | `null` when nothing holds |
-| `held` | The ready issues the last poll held one by one, each with its own reason; empty when none. A poll with no room for a cycle fills it too, with the replies and approval comments that do not count for their account, but not with the parks. An issue here starts nothing until a person clears its hold, so do not show it as next |
+| `held` | The ready issues the last poll held one by one, each with its own reason, and the finishes refused for an account that does not count; empty when none. A poll with no room for a cycle fills it too, with what does not count for its account (replies, approval and `tehas:blocked` comments, changes, a refused finish), but not with the parks. An issue can stand here twice, with another reason each time. It starts nothing until a person clears its hold, so do not show it as next; a refused finish alone holds no start |
 | `held.issue` | The issue number |
 | `held.why` | One word for the reason: `parked` when its last cycle parked and its body has not changed since, `account` when a reply or a comment it waits for is there and does not count for the login it names, or when a change of the issue, such as an edit of its text, does not ([accounts by user id](/tools-update#accounts-by-user-id)). Treat it as an open list |
 | `held.text` | The reason for a person. Do not parse it |
