@@ -42,7 +42,7 @@
 #                                     run in, its unit and the udev rule that
 #                                     reloads systemd when memory is added
 #   ./bootstrap.sh user               the rest, as the tehas user, under that
-#                                     user's home; ends with pi-rukas's installer
+#                                     user's home; ends with pi-rukas
 #                                     once a console is there to name its commit:
 #                                     a release's, or the one install.sh puts in
 #                                     ~/tehas/libexec, so a checkout runs it again
@@ -1842,9 +1842,17 @@ found_rust() {
 found_vipune() { version_of vipune version; }
 found_oo() { version_of oo --version; }
 found_cbm() { version_of codebase-memory-mcp --version; }
+# pi-rukas counts as there when Pi finds it, its files are those of the commit
+# the clone is on, and its bundles, which are built last, are newer than them: a
+# run that stopped between the checkout and the end of the build is made again.
 found_rukas() {
-  [ -e "$HOME/.pi/agent/extensions/pi-rukas" ] || return 0
-  git -C "$TEHAS_HOME/repos/pi-rukas" rev-parse HEAD 2>/dev/null || true
+  local dir=$TEHAS_HOME/repos/pi-rukas built
+  built=$dir/extension/aot/.built
+  [ -e "$HOME/.pi/agent/extensions/pi-rukas" ] && [ -f "$built" ] || return 0
+  [ -z "$(cd "$dir" && find extension/src extension/package.json extension/bun.lock \
+    agents-base modules manifests agents.json build.sh -type f -newer "$built" -print -quit 2>/dev/null)" ] || return 0
+  git -C "$dir" diff --quiet HEAD 2>/dev/null || return 0
+  git -C "$dir" rev-parse HEAD 2>/dev/null || true
 }
 # The instance's PI_RUKAS_FOLLOW and PI_RUKAS_REPO win over versions.env's, as
 # in sandbox/build.sh, so the clone follows the pi-rukas the image does. The
@@ -2185,7 +2193,7 @@ install_cbm() {
     bash "$dl/cbm-install.sh" --skip-config >/dev/null
 }
 install_rukas() {
-  local dir=$TEHAS_HOME/repos/pi-rukas why
+  local dir=$TEHAS_HOME/repos/pi-rukas agent=$HOME/.pi/agent log=$TEHAS_HOME/tmp/pi-rukas-install.log why role skill
   if [ -d "$dir/.git" ]; then
     # A clone made before the repository changed still points at the old one.
     why=$(git -C "$dir" remote set-url origin "$PI_RUKAS_REPO" 2>&1) ||
@@ -2205,12 +2213,29 @@ install_rukas() {
   again "pi-rukas $rukas_want" with_why "$(console_of)" rukas fetch "$dir" "$rukas_want" || die "$why"
   why=$(git -C "$dir" checkout -q "$rukas_want" 2>&1) ||
     die "git checkout of $rukas_want failed in the pi-rukas clone in $dir: ${why:-git gave no reason}"
-  # A login shell exports PI_ENSEMBLE_IMAGE as the tehas sandbox image. The
-  # installer would pull that name, fail, and build upstream's image over it.
-  # Its image step runs only when Docker's daemon answers: with none at
-  # DOCKER_HOST it pulls no floating :latest of its own, which tehas never runs.
-  (cd "$dir" && env -u PI_ENSEMBLE_IMAGE DOCKER_HOST=unix:///dev/null ./install.sh >"$TEHAS_HOME/tmp/pi-rukas-install.log" 2>&1) ||
-    die "pi-rukas's installer failed, see $TEHAS_HOME/tmp/pi-rukas-install.log"
+  why=$(git -C "$dir" rev-parse HEAD 2>&1) || true
+  [ "$why" = "$rukas_want" ] || die "the pi-rukas clone in $dir is on ${why:-no commit}, not on $rukas_want"
+  git -C "$dir" diff --quiet HEAD ||
+    die "files of the pi-rukas clone in $dir are not those of $rukas_want: move the clone away and run ./bootstrap.sh user again"
+  # The steps the base image takes (host/sandbox/base.Dockerfile), the same for
+  # 2.2.0, the last pi-rukas with an installer of its own, and for a later one.
+  # That installer could also move the clone to another release; nothing here
+  # does, and step asks for the commit once more at the end.
+  (cd "$dir" && rm -rf dist/prompts &&
+    PI_ENSEMBLE_BASE=$dir PROMPTS_DIR=$dir/dist/prompts bash build.sh standard &&
+    for role in developer explore code-review-specialist; do
+      [ -s "dist/prompts/standard/$role.md" ] || { echo "build.sh did not write dist/prompts/standard/$role.md"; exit 1; }
+    done &&
+    cd extension && bun install --frozen-lockfile && bun run build:aot) >"$log" 2>&1 ||
+    die "pi-rukas $rukas_want did not build in $dir, see $log"
+  # One link for the extension, which Pi loads from its bundles, and one for
+  # each skill of this commit: links to a skill it no longer has go.
+  why=$(mkdir -p "$agent/extensions" "$agent/skills" 2>&1 &&
+    ln -sfnT "$dir/extension/aot" "$agent/extensions/pi-rukas" 2>&1 &&
+    find "$agent/skills" -maxdepth 1 -lname "$dir/skill/*" -delete 2>&1 &&
+    for skill in "$dir"/skill/*/; do
+      ln -sfnT "${skill%/}" "$agent/skills/$(basename "$skill")" 2>&1 || exit 1
+    done) || die "cannot link pi-rukas into $agent: ${why:-ln gave no reason}"
 }
 
 # step for a pinned tool: present means the version is right and the tree under

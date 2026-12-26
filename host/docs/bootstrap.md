@@ -749,7 +749,7 @@ group. What a member can and cannot do is on [The host](/host).
 | Pi, `ctx7`, `parallel-cli`        | `~/tehas/tools/npm/<name>`, commands linked into `~/.local/bin` | npm tree, pinned by lockfile  |
 | Rust, then `vipune` and `oo`      | `~/.rustup`, `~/.cargo`                | rustup, then `cargo install`  |
 | `codebase-memory-mcp`             | `~/.local/bin`                         | Its installer, pinned release |
-| pi-rukas                          | `~/tehas/repos/pi-rukas`, the commit `PI_RUKAS_FOLLOW` names (the instance's in `instance.env`; else from a checkout the newest tag of the line in `versions.env`, from a release the commit it pinned) | Its repository, then its `install.sh` |
+| pi-rukas                          | `~/tehas/repos/pi-rukas`, the commit `PI_RUKAS_FOLLOW` names (the instance's in `instance.env`; else from a checkout the newest tag of the line in `versions.env`, from a release the commit it pinned) | Its repository, then the steps below |
 
 It installs no `gh`. The update leaves the `~/tehas/bin/gh` an older `user` put
 there, for a version before 2.2 that the update goes back to runs it, and
@@ -780,14 +780,19 @@ reinstalls it from `host/npm` on the next `./bootstrap.sh user` and drops the
 global copy. `check` reports such a tool as `DIFFERS`, with "not the pinned
 tree" after the version it finds on the `PATH`, since `user` would replace it.
 
-The last step runs pi-rukas's own installer, which links its
-extension and skills into `~/.pi/agent/`. It is run without
-`PI_ENSEMBLE_IMAGE`, so it never touches the tehas sandbox image, and with
-`DOCKER_HOST` naming no daemon, so it skips its own image step: it neither
-pulls upstream's `ghcr.io/trail-openers/pi-rukas:latest`, which tehas never
-runs, nor builds it when the pull fails. Its log says Docker's daemon is not
-running; that line is about this step only. An image of that name an earlier
-bootstrap left stays until it is removed by hand.
+The last step puts the pi-rukas clone on the commit followed and builds it
+there: its prompts, the packages of its extension and its bundles, with the log
+in `~/tehas/tmp/pi-rukas-install.log`. Then it links the bundles as
+`~/.pi/agent/extensions/pi-rukas` and each skill into `~/.pi/agent/skills`, and
+takes away links to skills that commit no longer has. These are the steps the
+sandbox base takes, the same for pi-rukas 2.2.0 and for the later ones, which
+have no `install.sh`. It writes no `mcp.json` and no `settings.json`: those are
+`install.sh`'s. The step stops when the clone is not on that commit or holds
+changed files. `check` calls pi-rukas `MISSING` when its bundles are older than
+the files of the clone, as a run that stopped halfway leaves them, and the next
+`user` builds it again. Do not run `pi install` for pi-rukas on a tehas host: Pi
+would load it twice. An image `ghcr.io/trail-openers/pi-rukas:latest` that a
+bootstrap of long ago left stays until it is removed by hand.
 
 The commit it installs is named by the console, the one reading of
 `PI_RUKAS_FOLLOW` the sandbox build uses too. A release carries its console in

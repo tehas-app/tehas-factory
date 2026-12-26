@@ -71,8 +71,7 @@ pub struct Lines {
 }
 
 /// The lines of this release. Its one driver is lean, which starts at
-/// [`LEAN_FLOOR`]: 2.2 is the first whose installer takes a tree with no git
-/// in it, as the base image has, and whose result calls a ready pull request
+/// [`LEAN_FLOOR`]: 2.2 is the first whose result calls a ready pull request
 /// ready (host/docs/contract.md, the pi-rukas row of the update contract).
 pub const LINES: Lines = Lines {
     floor: (2, 2),
@@ -320,7 +319,7 @@ mod tests {
             ("release:1", Reach::Below),
             ("release:1.9", Reach::Below),
             ("release:2", Reach::Taken),
-            // The installer of 2.0 and 2.1 has no --in-place.
+            // Older than the first line lean runs on.
             ("release:2.0", Reach::Below),
             ("release:2.1", Reach::Below),
             ("release:2.2", Reach::Taken),

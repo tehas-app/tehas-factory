@@ -1394,9 +1394,13 @@ ran quietly, so the run ended after
 `bootstrap: installing pi-rukas <sha> (replacing <sha>)` and
 `install.sh --check` went on saying `Dependencies: NOT OK`. Run
 `./bootstrap.sh user` again; it now takes a release tag upstream re-pointed.
-The one case that still needs a hand is `~/.pi/agent`: pi-rukas's installer
-rewrites the two files it puts there, and `install.sh` is what puts them back.
-Run `./install.sh` after it, then `./install.sh --check`.
+
+`files of the pi-rukas clone in <dir> are not those of <sha>`: somebody changed a
+file in the clone. Move the clone away, or undo the change, and run
+`./bootstrap.sh user` again; without a clone it makes a new one.
+
+`pi-rukas <sha> did not build in <dir>`: the log the line names has the reason.
+The run after it builds again, also when the clone is on the commit already.
 
 ## `install.sh` printed a `later:` line
 

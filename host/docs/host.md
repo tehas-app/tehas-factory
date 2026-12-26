@@ -1882,7 +1882,11 @@ the sandbox layer installs again at pinned versions: glab, wigolo, Rust stable
 (rustup only, the layer installs `RUST_VERSION`), codebase-memory-mcp from
 upstream's main, huggingface_hub and its model download, and `docker.io`: a
 cycle is never given a Docker socket, so the client had nothing to talk to.
-pi-rukas's `install.sh` failing fails the build. vipune and oo are
+It takes the steps of that recipe that make pi-rukas run by hand: the packages
+of its extension (`bun install --frozen-lockfile`), its prompts (`build.sh
+standard`), its bundles (`bun run build:aot`), then the links to the bundles and
+to its skills in pi's agent dir. A step that fails fails the build. It does not
+run `pi install`, with which pi would load pi-rukas twice. vipune and oo are
 built in a stage of their own at `VIPUNE_VERSION` and `OO_VERSION`, on
 `ubuntu:24.04` too: vipune's embeddings link the onnxruntime that ort-sys
 downloads, which needs glibc 2.38 or newer and did not link on Debian bookworm.
@@ -1921,14 +1925,12 @@ Playwright brings only its headless shell, since a container has no display.
 
 Every pi a cycle starts as a child loads pi-rukas twice over: from the
 `--extension` paths it is given, and from pi's own discovery, which scans its
-agent dir where pi-rukas's install.sh registered the TypeScript folder. From
-TypeScript each child compiles it first, 15 s with the fresh `TMPDIR` a child
-gets. pi-rukas's install.sh also builds it into bundles, and
+agent dir. From TypeScript each child compiles it first, 15 s with the fresh
+`TMPDIR` a child gets. pi-rukas's `build:aot` makes bundles of it, and
 `PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot` points the given paths at them. The
-base sets that and points the registration at the bundles too, so a
-discovered pi-rukas loads JavaScript as well; it fails its build when
-install.sh left no bundle, as pi-rukas would then compile from source with
-only a warning. An instance can set the same name in its settings to `warm`
+base sets that and links the bundles into the agent dir, so a discovered
+pi-rukas loads JavaScript as well; it fails its build when there is no
+bundle, as pi-rukas would then compile from source with only a warning. An instance can set the same name in its settings to `warm`
 or `source` instead. The switch needs a pi-rukas with it
 (trail-openers/pi-rukas#2826); an older one ignores it. Measured in the base
 on pi 1.5.2 with 4 CPUs and a fresh `TMPDIR` per run: 14.7 to 15.6 s per
@@ -1973,8 +1975,9 @@ From 2.4 the sandbox image runs the lean driver, which needs pi-rukas 2.2.0 or
 later: `release:2` and a `release:2.<minor>` from `release:2.2` on are taken.
 An older line, a later one and `release` are refused with 78 and the line to
 set. `branch:` and `commit:` pass: the sandbox build asks their base what it
-supports. 2.2.0 is the first whose installer takes a tree with no git in it
-(`--in-place`), which is what the base is built from. `tehas update` refuses
+supports. 2.2.0 is the first whose result calls a ready pull request ready. The base and
+`bootstrap.sh user` build pi-rukas with steps of their own, so a version with
+no `install.sh`, as every one after 2.2.0, is taken as well. `tehas update` refuses
 before it downloads, and the updater of an older version when it asks the
 release for its settings check, before it switches. `install.sh`,
 `tehas setup` and `sandbox/build.sh` refuse too. A poll or a cycle does not

@@ -105,9 +105,7 @@ done
 # often as $T/left-id says; the clone holds the commit once $T/held is there.
 rukas_breaks() { # <breaks of the tags> <breaks by id> <held: yes|no>
   all_present
-  rm -rf "$T"/calls/* "$T/held" "$T/checked-out" "$T/home/tehas/repos"
-  mkdir -p "$T/home/tehas/repos/pi-rukas/.git"
-  printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh" && chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
+  rm -rf "$T"/calls/* "$T/held" "$T/checked-out"
   echo "$1" >"$T/left-tags" && echo "$2" >"$T/left-id"
   [ "$3" = no ] || : >"$T/held"
   t_stub git "case \"\$*\" in

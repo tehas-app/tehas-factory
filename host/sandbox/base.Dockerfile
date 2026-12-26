@@ -32,8 +32,8 @@
 #     at the bundles as well.
 # Kept: git, node, bun, pi, ctx7, parallel-cli, vipune, oo, rg, fd,
 # tini, the build tools, the pi-rukas checkout with its extension's
-# packages, install.sh and the entrypoint, and the everyday tools the
-# devcontainer base brought.
+# packages, its prompts and bundles and the entrypoint, and the everyday
+# tools the devcontainer base brought.
 #
 # pi is PI_VERSION, which may not be older than the version pi-rukas's own
 # recipe pins: that file in the checkout is upstream's floor. vipune and oo are
@@ -255,28 +255,39 @@ RUN set -e; if printf '%s' "$GITHUB_SHA" | grep -Eq '^[0-9a-f]{40}$'; then \
 USER vscode
 ENV PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/vscode
 RUN cd ${PI_ENSEMBLE_DIR}/extension && bun install --frozen-lockfile && rm -rf /home/vscode/.bun/install/cache
-# --in-place: the build is handed the tree of the commit followed, with no git
-# in it. Without the flag the installer moves a clone to the newest release.
-RUN cd ${PI_ENSEMBLE_DIR} && ./install.sh --in-place
+# The steps of pi-rukas's own recipe that a cycle needs, taken by hand:
+# pi-rukas has no installer of its own after 2.2.0, and these work on 2.2.0
+# too. bootstrap.sh takes the same steps on the host. Not `pi install`: it
+# registers the checkout as a package, and pi would load the extension twice,
+# from there and from the link below. No mcp.json and no settings.json: a
+# container is given the host's, read-only.
+RUN cd ${PI_ENSEMBLE_DIR} && bash build.sh standard
 # The prompts lean starts its seats with.
 RUN for role in developer explore code-review-specialist; do \
       test -s "${PI_ENSEMBLE_DIR}/dist/prompts/standard/$role.md" \
-      || { echo "base: ${PI_ENSEMBLE_DIR}/dist/prompts/standard/$role.md is missing or empty: lean starts its $role with it, and install.sh did not build it" >&2; exit 1; }; \
+      || { echo "base: ${PI_ENSEMBLE_DIR}/dist/prompts/standard/$role.md is missing or empty: lean starts its $role with it, and pi-rukas's build.sh did not write it" >&2; exit 1; }; \
     done
-# install.sh builds the bundles a child loads in aot mode, and goes on without
-# them if that fails; aot then falls back to compiling the TypeScript, 15 s
-# per child, so a missing bundle fails the build here instead. build:aot
-# touches .built only after its last bun build, so the marker is what proves
-# every bundle is there: a build that died halfway leaves none.
+# The bundles a child loads in aot mode. Without them aot falls back to
+# compiling the TypeScript, 15 s per child, so a missing bundle fails the build
+# here instead. build:aot touches .built only after its last bun build, so the
+# marker is what proves every bundle is there: a build that died halfway leaves
+# none.
+RUN cd ${PI_ENSEMBLE_DIR}/extension && bun run build:aot
 RUN test -f ${PI_ENSEMBLE_DIR}/extension/aot/.built \
- || { echo "base: no aot bundles: the pi-rukas followed is too old to build them (v0.16.11 or later), or its install.sh build failed" >&2; exit 1; }
+ || { echo "base: no aot bundles: the pi-rukas followed is too old to build them (v0.16.11 or later)" >&2; exit 1; }
 # Pi discovers extensions by scanning its agent dir, and that load happens
 # whatever --extension says; with a fresh TMPDIR per child it recompiles the
-# whole extension, 15 s again. install.sh registers the TypeScript folder;
-# point the registration at the bundles too, so a discovered pi-rukas loads
-# JavaScript as well. Explicit source paths still compile: that is development.
-RUN ln -sfn ${PI_ENSEMBLE_DIR}/extension/aot "$HOME/.pi/agent/extensions/pi-rukas" \
+# whole extension, 15 s again. The registration points at the bundles, so a
+# discovered pi-rukas loads JavaScript as well. Explicit source paths still
+# compile: that is development.
+RUN mkdir -p "$HOME/.pi/agent/extensions" \
+ && ln -sfn ${PI_ENSEMBLE_DIR}/extension/aot "$HOME/.pi/agent/extensions/pi-rukas" \
  && test "$(readlink -f "$HOME/.pi/agent/extensions/pi-rukas")" = ${PI_ENSEMBLE_DIR}/extension/aot
+# The skills, where pi finds them. The review passes of 2.2.0 read theirs here;
+# a later pi-rukas reads them from its own checkout.
+RUN mkdir -p "$HOME/.pi/agent/skills" \
+ && for skill in ${PI_ENSEMBLE_DIR}/skill/*/; do ln -s "${skill%/}" "$HOME/.pi/agent/skills/" || exit 1; done \
+ && test -s "$HOME/.pi/agent/skills/code-review-security/SKILL.md"
 RUN test ! -e "$HOME/.pi/agent/npm/node_modules/pi-mcp-adapter" \
  && test ! -e "$HOME/.pi/agent/extensions/pi-mcp-adapter"
 
@@ -309,7 +320,7 @@ RUN for try in 1 2; do \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /workspace
 ENV PI_ENSEMBLE_SANDBOX_MODE=1
-# A child pi loads pi-rukas from the bundles install.sh built, not from its
+# A child pi loads pi-rukas from the bundles built above, not from its
 # TypeScript. An instance setting of the same name wins.
 ENV PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot
 ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/usr/local/bin/pi-rukas-entrypoint"]
