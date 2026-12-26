@@ -150,7 +150,7 @@ for shape in v2.2.0 v2.3.0; do
   t_contains "$(grep '^pi-rukas ' <<<"$t_out")" "MISSING"
   t_run "$bootstrap user"
   t_eq "$t_rc:$(ls "$T/installer-ran" 2>/dev/null)" "0:"
-  t_eq "$(ls "$skills" "$rukas/dist/prompts/standard" | grep -c gone):$(ls "$skills" | xargs):$(ls "$skills/own")" "0:mine own vipune:"
+  t_eq "$(cd "$skills" && echo * own/*):$([ -e "$rukas/dist/prompts/standard/gone.md" ] && echo stale)" "mine own vipune own/*:"
   t_eq "$(readlink "$T/home/.pi/agent/extensions/pi-rukas")" "$rukas/extension/aot"
 done
 
