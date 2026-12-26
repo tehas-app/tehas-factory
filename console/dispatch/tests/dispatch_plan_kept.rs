@@ -476,3 +476,80 @@ fn a_kept_plan_that_was_masked_already_is_written() {
         h.holds_the_plan(&case, &log);
     }
 }
+
+/// A secret of two lines, known to the dispatcher by its value alone.
+const TWO_LINES: &str = "first-half-4417\nsecond-half-9026";
+
+/// The plans that hold `secret`, whole and with the cut inside it, over an
+/// issue with a block and over one with none.
+fn with_secret(secret: &str) -> Vec<Case> {
+    let blocked = format!("{BLOCK}\n\nMake it fast.");
+    let room = MOST - (BLOCK.len() + 3 + 2 * NOTE.len());
+    let mut all = Vec::new();
+    for (was, top, most) in [
+        ("Make it fast.", String::new(), MOST),
+        (&blocked, format!("{BLOCK}\n\n"), room),
+    ] {
+        let case = |name, road, spec: String, then: String| Case {
+            name,
+            road,
+            title: TITLE,
+            was: was.into(),
+            spec,
+            then: format!("{top}{then}"),
+        };
+        for road in [Road::Tick, Road::Clear] {
+            let whole = |s: &str| format!("{PLAN}\n\nThe login {s} is refused.");
+            all.push(case("whole", road, whole(secret), whole("***")));
+        }
+        let lead = "x ".repeat(most / 2 - 8);
+        let over = |s: &str| format!("{lead}{s}{}", " y".repeat(60));
+        let then = format!("{}\n\n{NOTE}", &over("***")[..most]);
+        all.push(case("cut", Road::Tick, over(secret), then));
+    }
+    all
+}
+
+/// The mask is over the whole text on both sides of the check, before any
+/// cut: a kept plan with a secret over a line break is its draft's, is written
+/// by the next poll, once, and holds nothing of the secret.
+#[test]
+fn a_kept_plan_with_a_secret_of_two_lines_is_written_once() {
+    for end in ["\n", "\r\n"] {
+        for case in with_secret(&TWO_LINES.replace('\n', end)) {
+            let h = Host::new(&case, Fault::Unreachable);
+            h.w.env_always("MADEUP_SECRET", TWO_LINES);
+            let mut log = h.poll();
+            assert_eq!(h.wrote().len(), 0, "{log}");
+            for _ in 0..2 {
+                log += &h.poll();
+                h.holds_the_plan(&case, &log);
+            }
+            assert!(!log.contains("was not checked before its write"), "{log}");
+            for piece in ["first-h", "4417", "second-h", "9026"] {
+                assert!(!h.wrote()[0].1.contains(piece), "{piece}: {}", case.name);
+                assert!(!log.contains(piece), "{piece}: {log}");
+            }
+        }
+    }
+}
+
+/// A secret the host knows only since the turn is in nothing that is written:
+/// a whole plan is masked and written, and one that was cut without the mask,
+/// perhaps in the middle of the secret, stays unwritten and is said.
+#[test]
+fn a_secret_known_only_after_the_turn_is_in_no_plan_that_is_written() {
+    for case in with_secret(TWO_LINES) {
+        let h = Host::new(&case, Fault::Unreachable);
+        h.poll();
+        h.w.env_always("MADEUP_SECRET", TWO_LINES);
+        let log = h.poll();
+        if case.name == "whole" {
+            h.holds_the_plan(&case, &log);
+            continue;
+        }
+        assert_eq!(h.wrote().len(), 0, "{log}");
+        assert!(h.doc().exists(), "{log}");
+        has(&log, "the kept draft does not make its text");
+    }
+}

@@ -1000,6 +1000,9 @@ fn body(
     // Who credits each approval is judged on the pins as the poll settled
     // them, and the poll says which issues wait on their label history.
     let mut credits = credits(home, settings, &mut src, &pins, &Snapshot::parse(&snap));
+    for (n, by) in crate::read::credit::doubted_authors(home, settings, &credits) {
+        snap["issues"][n.to_string()]["approval_by"] = json!([{"author": by}]);
+    }
     // An issue a read of which fails during the decision is held, and the
     // rest decided again (`decide_held`). Whether a comment holds work is
     // read last, once the decision would begin it.

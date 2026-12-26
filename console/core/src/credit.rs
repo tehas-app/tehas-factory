@@ -292,6 +292,9 @@ struct CommentNote {
     id: String,
     by: Option<Account>,
     at: i64,
+    /// Where no author of a comment that names the sum may approve: all of
+    /// them as the site gives them, the newest comment's first.
+    authors: Vec<tehas_ports::Account>,
 }
 
 /// Who wrote a comment or made an event, in credit's terms.
@@ -366,8 +369,16 @@ fn approval_of(a: &Approves, number: u64, approvers: &Approvers) -> Approval {
         id: c.id.as_str().to_string(),
         by: c.author.as_ref().map(account_of),
         at: c.created.secs(),
+        authors: Vec::new(),
     };
     if !may_approve(note.by.as_ref(), approvers) {
+        let mut named = naming.clone();
+        named.sort_by_key(|c| std::cmp::Reverse((c.created.secs(), c.id.as_str().to_string())));
+        let authors = named.into_iter().filter_map(|c| c.author.clone());
+        let note = CommentNote {
+            authors: authors.collect(),
+            ..note
+        };
         return Approval::Failed(note, Why::CommentAuthor);
     }
     if c.edited.is_some() {
@@ -1781,6 +1792,15 @@ impl Credits {
             Err(_) => return,
         };
         self.standings.insert(id.to_string(), counts);
+    }
+
+    /// Each issue whose approval comments are all of accounts that may not
+    /// approve, with those accounts, the newest comment's first.
+    pub fn comments_refused(&self) -> impl Iterator<Item = (u64, &[tehas_ports::Account])> {
+        self.issues.iter().filter_map(|(n, j)| match &j.approve {
+            Some(Approval::Failed(note, Why::CommentAuthor)) => Some((*n, note.authors.as_slice())),
+            _ => None,
+        })
     }
 
     /// When the comment was given that would start `issue`, were it known
@@ -3559,6 +3579,7 @@ mod tests {
                     id: "C1".to_string(),
                     by: who("ann"),
                     at: 200,
+                    authors: Vec::new(),
                 }));
                 let c = judged(i).start_credit(7);
                 assert_eq!(why(c), want, "{carried:?} {at}");

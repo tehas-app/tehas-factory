@@ -739,6 +739,8 @@ struct Poll<'a> {
     text_unread: Vec<u64>,
     /// The refused approval comments this poll answers.
     comment_answers: Vec<CommentAnswer>,
+    /// The issues whose approval comment does not count for its account.
+    comment_doubts: Vec<(u64, Waits)>,
     /// The comments that do not count for their account, and whether the issue
     /// waits for what one would have given.
     uncounted: Vec<(Held, Waits)>,
@@ -823,6 +825,7 @@ impl<'a> Poll<'a> {
             room_hold: String::new(),
             text_unread: Vec::new(),
             comment_answers: Vec::new(),
+            comment_doubts: Vec::new(),
             uncounted: Vec::new(),
         }
     }
@@ -2503,7 +2506,7 @@ impl<'a> Poll<'a> {
                         );
                     }
                 }
-                self.comment_said(n, why);
+                self.comment_said(n, why, Waits::Yes);
                 CommentStart::Wait
             }
             ByComment::No(Some(why)) => {
@@ -2513,7 +2516,8 @@ impl<'a> Poll<'a> {
                     && self.millwright_applied(n, READY)
                     && self.epic_counts(n, true);
                 if why != Refused::CommentTakenOff || !epic {
-                    self.comment_said(n, why);
+                    // What starts on the epic waits for no comment.
+                    self.comment_said(n, why, if epic { Waits::No } else { Waits::Yes });
                 } else if matches!(
                     self.s.issues.get(&n).map(|i| &i.approval),
                     Some(Some(Ok(Some(_))))
@@ -2536,8 +2540,21 @@ impl<'a> Poll<'a> {
     /// <sum>` with the issue's own sum filled in: the author's account is
     /// what gates the start, not the sum. A dry run says the reply in its
     /// log and posts nothing.
-    fn comment_said(&mut self, n: u64, why: Refused) {
+    ///
+    /// A comment that does not count for the listed account it names is said in
+    /// the log and the report as any other (`uncounted`). Its reply is public
+    /// and one for every such reason, under one key: it says neither which it
+    /// is nor what heals it.
+    fn comment_said(&mut self, n: u64, why: Refused, waits: Waits) {
+        let doubted = why == Refused::CommentAuthor && self.approval_by(n).is_some();
+        if doubted {
+            self.comment_doubted(n, waits);
+        }
         let (key, ask) = match why {
+            Refused::CommentAuthor if doubted => (
+                "account",
+                "Tehas will not start this issue on that approval comment: tehas could not tell that the account that wrote it is the one on its list. The person who runs this tehas sees why in `tehas status` or in the dispatcher's log. After that is settled, tehas takes this comment by itself while `{ready}` is on; put the label on again if tehas took it off. Write a new comment only if the title or the text has changed since, or if somebody else took the label off. It holds only the line at the end and nothing else. That line is for the title and the text as they were when tehas wrote this: if they have changed after it, work out its sum anew, as the manual says under \"Approving with a comment\". {line}",
+            ),
             Refused::CommentEdited => (
                 "edited",
                 "An edited approval comment approves nothing, and tehas will not start this issue on one. The sum in the line at the end is of the issue's title and text as they stand now. To approve with a comment, write a new comment that holds only this line and nothing else: {line}",
@@ -2569,7 +2586,9 @@ impl<'a> Poll<'a> {
             }
             _ => return,
         };
-        self.log(format!("skip #{n}: {}", refusal_words(why)));
+        if !doubted {
+            self.log(format!("skip #{n}: {}", refusal_words(why)));
+        }
         // The sum of the text as written: with none read, there is no line
         // to give, and no reply.
         let Some(sum) = text::approval_sum(&self.text(n)) else {
@@ -2595,6 +2614,19 @@ impl<'a> Poll<'a> {
             key,
             say,
         });
+    }
+
+    /// The author of `n`'s approval comment who names a listed login and does
+    /// not count as it.
+    fn approval_by(&self, n: u64) -> Option<&'a Account> {
+        self.s.issues.get(&n).and_then(|i| i.approval_by.as_ref())
+    }
+
+    fn comment_doubted(&mut self, n: u64, waits: Waits) {
+        if let Some(who) = self.approval_by(n) {
+            self.uncounted(n, "an approval comment", who, waits, "");
+            self.comment_doubts.push((n, waits));
+        }
     }
 
     fn comment_tell(&mut self, n: u64, key: String, say: String) {
@@ -2632,8 +2664,13 @@ impl<'a> Poll<'a> {
             // Only its answer is kept. A read that failed gives none.
             let _ = aside.start_of(n, &i.labels);
         }
+        for (n, waits) in aside.comment_doubts {
+            self.comment_doubted(n, waits);
+        }
         for a in aside.comment_answers {
-            self.log(format!("skip #{}: {}", a.issue, refusal_words(a.why)));
+            if a.why != Refused::CommentAuthor || self.approval_by(a.issue).is_none() {
+                self.log(format!("skip #{}: {}", a.issue, refusal_words(a.why)));
+            }
             self.comment_tell(a.issue, a.key, a.say);
         }
     }

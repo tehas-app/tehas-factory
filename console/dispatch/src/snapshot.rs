@@ -110,6 +110,10 @@ pub struct Issue {
     /// state/approval/<n>.said: the key of the comment-approval reply that
     /// stands told on the issue; None when the poll did not read it.
     pub approval_said: Option<String>,
+    /// The author of an approval comment who names a listed login and does not
+    /// count as it, on an issue that no approval comment approves
+    /// (`read::credit::doubted_authors`).
+    pub approval_by: Option<Account>,
     /// state/plan-start/<n>.json: what lets the bot's tehas:ready start this
     /// one issue.
     pub plan_start: Option<PlanStart>,
@@ -2150,6 +2154,10 @@ fn issue(v: &Value) -> Issue {
             .get("approval_said")
             .and_then(Value::as_str)
             .map(str::to_string),
+        approval_by: v.get("approval_by").and_then(|page| {
+            let author = |c: &Comment| c.author.clone();
+            Comments::parse(page).nodes_or_bare()?.first().map(author)
+        }),
         plan_start: v.get("plan_start").map(|p| match p {
             Value::Object(o) => PlanStart::Record {
                 by: o

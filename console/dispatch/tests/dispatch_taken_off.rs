@@ -24,6 +24,8 @@ mod ids_edit;
 mod ids_newer;
 #[path = "taken_off/refused.rs"]
 mod refused;
+#[path = "taken_off/refused_ids.rs"]
+mod refused_ids;
 #[path = "taken_off/split_tracker.rs"]
 mod split_tracker;
 
