@@ -23,6 +23,7 @@ use std::num::NonZeroU64;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tehas_core::approval::LastEdit;
 use tehas_core::credit::{Credit, GrantLabel};
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::Home;
@@ -994,6 +995,9 @@ impl Writer {
         input.insert("links".into(), a.get("links").cloned().unwrap_or(json!([])));
         if let Some(v) = a.get("driver") {
             input.insert("driver".into(), v.clone());
+        }
+        if let Some(v) = a.get(LastEdit::KEY) {
+            input.insert(LastEdit::KEY.into(), v.clone());
         }
         // The decision saw the attention label on a list read whole, and
         // this approval answers it: the cycle may take it off (N4).

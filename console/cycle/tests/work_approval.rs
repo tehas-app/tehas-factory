@@ -316,6 +316,30 @@ fn an_account_ids_file_that_cannot_be_read_stops_a_start_at_78_before_github_is_
     );
 }
 
+// --- The last edit of the issue ----------------------------------------------
+
+#[test]
+fn an_edit_made_after_the_one_judged_starts_no_cycle_though_the_text_reads_the_same() {
+    const EDITED: &str = "the issue's text was edited after it was read for this start";
+    for (judged, rc) in [(0, 2), (-1, 4)] {
+        let w = world();
+        w.images_off();
+        let site = issue("Words only.", "NONE", "");
+        let key = TicketKey::Number(std::num::NonZeroU64::new(7).unwrap());
+        let at = tehas_core::time::iso(site.now().secs() + judged);
+        site.edit_elsewhere(&key, "Words only.", "alice");
+        served(&w, site);
+        w.record_is("alice", "Words only.", &[]);
+        w.record_edit(|v| v["last_edit"] = json!({"at": at, "by": "alice", "id": null}));
+        let r = w.work7();
+        assert_eq!(r.rc, rc, "{}", r.out);
+        if rc == 4 {
+            assert_eq!(containers(&w), 0);
+            assert_eq!(told(&w), no_cycle(EDITED));
+        }
+    }
+}
+
 // --- The title of the issue --------------------------------------------------
 
 #[test]

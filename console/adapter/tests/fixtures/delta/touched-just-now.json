@@ -1,0 +1,381 @@
+{
+ "touched": [
+  {
+   "operation": "DeltaIssues",
+   "origin": "api",
+   "method": "POST",
+   "path": "/graphql",
+   "query": "",
+   "body": {
+    "operationName": "DeltaIssues",
+    "variables": {
+     "owner": "acme",
+     "name": "widget",
+     "cursor": null,
+     "since": null
+    }
+   },
+   "answer": {
+    "data": {
+     "repository": {
+      "databaseId": 1,
+      "issues": {
+       "totalCount": 2,
+       "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": null
+       },
+       "nodes": [
+        {
+         "number": 1,
+         "title": "Ticket 1",
+         "body": "text",
+         "state": "OPEN",
+         "stateReason": null,
+         "url": "https://github.com/acme/widget/issues/1",
+         "createdAt": "2026-01-01T09:00:00Z",
+         "updatedAt": "2026-01-01T10:00:00Z",
+         "closedAt": null,
+         "author": {
+          "__typename": "User",
+          "login": "octo-person",
+          "databaseId": 101
+         },
+         "issueType": null,
+         "milestone": null,
+         "labels": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "parent": null,
+         "subIssues": {
+          "totalCount": 0,
+          "pageInfo": {
+           "hasNextPage": false,
+           "endCursor": null
+          },
+          "nodes": []
+         }
+        },
+        {
+         "number": 2,
+         "title": "Ticket 2",
+         "body": "text",
+         "state": "OPEN",
+         "stateReason": null,
+         "url": "https://github.com/acme/widget/issues/2",
+         "createdAt": "2026-01-01T09:00:00Z",
+         "updatedAt": "2026-01-01T10:09:57Z",
+         "closedAt": null,
+         "author": {
+          "__typename": "User",
+          "login": "octo-person",
+          "databaseId": 101
+         },
+         "issueType": null,
+         "milestone": null,
+         "labels": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "parent": null,
+         "subIssues": {
+          "totalCount": 0,
+          "pageInfo": {
+           "hasNextPage": false,
+           "endCursor": null
+          },
+          "nodes": []
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "operation": "DeltaIssues",
+   "origin": "api",
+   "method": "POST",
+   "path": "/graphql",
+   "query": "",
+   "body": {
+    "operationName": "DeltaIssues",
+    "variables": {
+     "owner": "acme",
+     "name": "widget",
+     "cursor": null,
+     "since": "2026-01-01T10:00:00Z"
+    }
+   },
+   "answer": {
+    "data": {
+     "repository": {
+      "databaseId": 1,
+      "issues": {
+       "totalCount": 2,
+       "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": null
+       },
+       "nodes": [
+        {
+         "number": 1,
+         "title": "Ticket 1",
+         "body": "text",
+         "state": "OPEN",
+         "stateReason": null,
+         "url": "https://github.com/acme/widget/issues/1",
+         "createdAt": "2026-01-01T09:00:00Z",
+         "updatedAt": "2026-01-01T10:00:00Z",
+         "closedAt": null,
+         "author": {
+          "__typename": "User",
+          "login": "octo-person",
+          "databaseId": 101
+         },
+         "issueType": null,
+         "milestone": null,
+         "labels": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "parent": null,
+         "subIssues": {
+          "totalCount": 0,
+          "pageInfo": {
+           "hasNextPage": false,
+           "endCursor": null
+          },
+          "nodes": []
+         }
+        },
+        {
+         "number": 2,
+         "title": "Ticket 2",
+         "body": "text",
+         "state": "OPEN",
+         "stateReason": null,
+         "url": "https://github.com/acme/widget/issues/2",
+         "createdAt": "2026-01-01T09:00:00Z",
+         "updatedAt": "2026-01-01T10:09:57Z",
+         "closedAt": null,
+         "author": {
+          "__typename": "User",
+          "login": "octo-person",
+          "databaseId": 101
+         },
+         "issueType": null,
+         "milestone": null,
+         "labels": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "parent": null,
+         "subIssues": {
+          "totalCount": 0,
+          "pageInfo": {
+           "hasNextPage": false,
+           "endCursor": null
+          },
+          "nodes": []
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "operation": "DeltaIssues",
+   "origin": "api",
+   "method": "POST",
+   "path": "/graphql",
+   "query": "",
+   "body": {
+    "operationName": "DeltaIssues",
+    "variables": {
+     "owner": "acme",
+     "name": "widget",
+     "cursor": null,
+     "since": "2026-01-01T10:09:57Z"
+    }
+   },
+   "answer": {
+    "data": {
+     "repository": {
+      "databaseId": 1,
+      "issues": {
+       "totalCount": 1,
+       "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": null
+       },
+       "nodes": [
+        {
+         "number": 2,
+         "title": "Ticket 2",
+         "body": "text",
+         "state": "OPEN",
+         "stateReason": null,
+         "url": "https://github.com/acme/widget/issues/2",
+         "createdAt": "2026-01-01T09:00:00Z",
+         "updatedAt": "2026-01-01T10:09:57Z",
+         "closedAt": null,
+         "author": {
+          "__typename": "User",
+          "login": "octo-person",
+          "databaseId": 101
+         },
+         "issueType": null,
+         "milestone": null,
+         "labels": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "parent": null,
+         "subIssues": {
+          "totalCount": 0,
+          "pageInfo": {
+           "hasNextPage": false,
+           "endCursor": null
+          },
+          "nodes": []
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "operation": "DeltaPullsOldest",
+   "origin": "api",
+   "method": "POST",
+   "path": "/graphql",
+   "query": "",
+   "body": {
+    "operationName": "DeltaPullsOldest",
+    "variables": {
+     "owner": "acme",
+     "name": "widget",
+     "cursor": null
+    }
+   },
+   "answer": {
+    "data": {
+     "repository": {
+      "databaseId": 1,
+      "pullRequests": {
+       "totalCount": 2,
+       "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": null
+       },
+       "nodes": [
+        {
+         "number": 1,
+         "title": "Change 1",
+         "url": "https://github.com/acme/widget/pull/1",
+         "state": "OPEN",
+         "isDraft": false,
+         "isCrossRepository": false,
+         "headRefName": "work-1",
+         "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         "baseRefName": "main",
+         "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+         "mergeable": "MERGEABLE",
+         "mergeStateStatus": "CLEAN",
+         "createdAt": "2026-01-01T00:00:00Z",
+         "updatedAt": "2026-01-01T10:00:00Z",
+         "lastEditedAt": null,
+         "mergedAt": null,
+         "closedAt": null,
+         "additions": 3,
+         "deletions": 1,
+         "changedFiles": 1,
+         "author": {
+          "__typename": "User",
+          "login": "octo-person",
+          "databaseId": 101
+         },
+         "authorAssociation": "MEMBER",
+         "editor": null,
+         "mergedBy": null,
+         "mergeCommit": null,
+         "headRepository": {
+          "databaseId": 1
+         },
+         "body": "text",
+         "labels": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "closingIssuesReferences": {
+          "totalCount": 0,
+          "nodes": []
+         }
+        },
+        {
+         "number": 2,
+         "title": "Change 2",
+         "url": "https://github.com/acme/widget/pull/2",
+         "state": "OPEN",
+         "isDraft": false,
+         "isCrossRepository": false,
+         "headRefName": "work-2",
+         "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         "baseRefName": "main",
+         "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+         "mergeable": "MERGEABLE",
+         "mergeStateStatus": "CLEAN",
+         "createdAt": "2026-01-01T00:00:00Z",
+         "updatedAt": "2026-01-01T10:09:59Z",
+         "lastEditedAt": null,
+         "mergedAt": null,
+         "closedAt": null,
+         "additions": 3,
+         "deletions": 1,
+         "changedFiles": 1,
+         "author": {
+          "__typename": "User",
+          "login": "octo-person",
+          "databaseId": 101
+         },
+         "authorAssociation": "MEMBER",
+         "editor": null,
+         "mergedBy": null,
+         "mergeCommit": null,
+         "headRepository": {
+          "databaseId": 1
+         },
+         "body": "text",
+         "labels": {
+          "totalCount": 0,
+          "nodes": []
+         },
+         "closingIssuesReferences": {
+          "totalCount": 0,
+          "nodes": []
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "operation": "",
+   "origin": "api",
+   "method": "GET",
+   "path": "/repos/acme/widget/issues/comments",
+   "query": "sort=updated&direction=asc&per_page=100",
+   "body": null,
+   "answer": []
+  }
+ ]
+}

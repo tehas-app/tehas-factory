@@ -19,6 +19,7 @@
 
 use crate::apply::{call_bound, Handles, HandlesOf};
 use crate::host;
+use serde::Deserialize;
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -26,14 +27,17 @@ use std::num::NonZeroU64;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tehas_core::approval::{self, Refusal};
+use tehas_core::approval::{self, LastEdit, Refusal};
 use tehas_core::driver::Driver;
+use tehas_core::settings::load::names_upstream;
 use tehas_core::text::disarm;
 use tehas_core::verb::Verb;
-use tehas_ports::{Blueprint, BlueprintNo, Depth, Item, Outcome, Passing, Relation};
+use tehas_ports::{Blueprint, BlueprintNo, Depth, Item, Outcome, Passing, Relation, Sent};
 
 /// What a start that could not read its issue says, before why.
 const UNREAD: &str = "the issue could not be read for its text";
+/// Why, where the call failed behind an industry.
+const INDUSTRY: &str = "the call through the industry failed; if every issue ends like this, the industry may not know this version yet: upgrade the industry first";
 
 /// `[1-9][0-9]{0,8}`: an attempt as the store gives it.
 pub fn attempt_shaped(a: &str) -> bool {
@@ -222,7 +226,6 @@ pub struct Text {
 /// refused read. A failed read's outcome, in the ports' words, is kept beside
 /// the cycle's log. Past that number, only a refusal is said as one.
 fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
-    let words = UNREAD;
     let refused = refused();
     let no = BlueprintNo::new(t.issue).ok_or_else(|| refused.clone())?;
     let e = match h.blueprints.blueprint(no, Depth::Cut { notes: 0 }) {
@@ -235,13 +238,27 @@ fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
             Some(Ok(Item::Change(_))) => not_open(t),
             _ => refused,
         },
+        e => unread(t, &e),
+    })
+}
+
+/// Why the read itself failed. Behind an upstream, a call that left and got no
+/// answer of the site may be one that the upstream does not take.
+fn unread(t: &Text, e: &Outcome) -> String {
+    match e {
         Outcome::Unavailable {
             why: Passing::Timeout,
             ..
         } => late(t),
-        Outcome::Refused(_) | Outcome::Forbidden => refused,
-        _ => words.to_string(),
-    })
+        Outcome::Refused(_) | Outcome::Forbidden => refused(),
+        Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::Maybe,
+        } if names_upstream(&std::env::var("TEHAS_ADAPTER_UPSTREAM").unwrap_or_default()) => {
+            format!("{UNREAD}: {INDUSTRY}")
+        }
+        _ => UNREAD.to_string(),
+    }
 }
 
 fn refused() -> String {
@@ -330,13 +347,20 @@ fn side(file: &Path, end: &str) -> PathBuf {
 
 /// What a start stops for, in the issue read: one that is not open is
 /// refused before its text is hashed. The text is held as the site holds it,
-/// our markers in it, as the approval summed it.
+/// our markers in it, as the approval summed it, and its last edit to the one
+/// that was judged with it.
 fn held(t: &Text, b: &Blueprint) -> Result<(), (String, bool)> {
     if !b.open {
         return Err((not_open(t), false));
     }
     let record = record_value(Path::new(&t.record));
+    let kept = record.as_ref().and_then(|r| r.get(LastEdit::KEY));
     approval::hold(record.as_ref(), b.raw.as_deref(), Some(&b.title))
+        .and_then(|()| match kept.map(LastEdit::deserialize) {
+            Some(Ok(kept)) => kept.hold(b.edited, b.editor.as_ref()),
+            Some(Err(_)) => Err(Refusal::Record),
+            None => Ok(()),
+        })
         .map_err(|r| (r.why().to_string(), r == Refusal::Record))
 }
 
@@ -500,6 +524,34 @@ mod tests {
         );
     }
 
+    /// The store takes any object as the last edit, so the start is the one
+    /// that says whether it reads.
+    #[test]
+    fn a_kept_last_edit_of_another_shape_is_a_record_that_does_not_read() {
+        use serde_json::json;
+        use tehas_ports::fake::{FakeSite, World};
+        let h = home("last-edit-shape");
+        let site = FakeSite::new(&World::new().ticket(7, |t| t.title("T").text("Words.")));
+        let t = text_in(&h, "Words.", "T");
+        let b = read_issue(&t, &mut handles(&site)).unwrap();
+        let mut record = record_value(Path::new(&t.record)).unwrap();
+        let mut with = |kept: Value| {
+            record[LastEdit::KEY] = kept;
+            fs::write(&t.record, record.to_string()).unwrap();
+            held(&t, &b)
+        };
+        assert_eq!(with(json!({"at": null, "by": null, "id": null})), Ok(()));
+        let unread = Err((Refusal::Record.why().to_string(), true));
+        for kept in [
+            json!({"at": 7, "by": null, "id": null}),
+            json!({"at": null, "by": ["alice"], "id": null}),
+            json!({"at": null, "by": null, "id": 7}),
+            json!("never"),
+        ] {
+            assert_eq!(with(kept.clone()), unread, "{kept}");
+        }
+    }
+
     #[test]
     fn a_closed_issue_and_a_pull_request_are_refused_as_not_open() {
         use tehas_ports::fake::{FakeSite, World};
@@ -572,6 +624,33 @@ mod tests {
         let kept = fs::read_to_string(side(&t.log, ".err")).unwrap();
         assert!(kept.contains("timed out before sending"), "{kept}");
         assert!(kept.contains("the answer does not read"), "{kept}");
+    }
+
+    /// The setting is read as the other programs read it: `direct` names none.
+    #[test]
+    fn a_call_that_failed_behind_an_industry_says_what_it_can_be() {
+        const NAME: &str = "TEHAS_ADAPTER_UPSTREAM";
+        let _held = crate::testenv::hold();
+        let t = text_in(&home("industry"), "Words.", "");
+        let gone = |sent| Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent,
+        };
+        let plain = "the issue could not be read for its text";
+        let refused = "the issue could not be read for its text: the adapter refused the read";
+        let industry = "the issue could not be read for its text: the call through the industry failed; if every issue ends like this, the industry may not know this version yet: upgrade the industry first";
+        for (upstream, outcome, words) in [
+            ("https://adapter.example.org", gone(Sent::Maybe), industry),
+            ("https://adapter.example.org", gone(Sent::No), plain),
+            ("https://adapter.example.org", Outcome::Forbidden, refused),
+            ("direct", gone(Sent::Maybe), plain),
+            ("", gone(Sent::Maybe), plain),
+        ] {
+            std::env::set_var(NAME, upstream);
+            assert_eq!(unread(&t, &outcome), words, "{upstream} {outcome:?}");
+        }
+        std::env::remove_var(NAME);
+        assert_eq!(unread(&t, &gone(Sent::Maybe)), plain);
     }
 
     /// The wiring's handles, refusing before any read is made.

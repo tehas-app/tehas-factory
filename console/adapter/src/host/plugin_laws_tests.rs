@@ -281,6 +281,26 @@ struct Exchange {
 struct Book {
     root: Option<PathBuf>,
     exchanges: Vec<Exchange>,
+    /// The recordings that the plugin composed of others, by its own word.
+    composed: Vec<String>,
+}
+
+/// What a score line says behind a request that such an answer answered: the
+/// site never gave it, so a law that stands on it proves nothing there.
+const COMPOSED: &str = "(composed, not recorded)";
+
+/// The recordings under `root` that its PROVENANCE calls composed, in rows of
+/// `<name> = <file>: composed, not recorded: <why>`.
+fn composed_in(root: &Path) -> Vec<String> {
+    let said = fs::read_to_string(root.join("PROVENANCE")).unwrap_or_default();
+    said.lines()
+        .filter_map(|l| {
+            l.split_once(" = ")?
+                .1
+                .split_once(": composed, not recorded")
+        })
+        .map(|(file, _)| file.to_string())
+        .collect()
 }
 
 impl Book {
@@ -323,9 +343,20 @@ impl Book {
                 });
             }
         }
+        let root = tests.map(|t| t.join("recorded"));
+        let composed = root.as_deref().map(composed_in).unwrap_or_default();
         Book {
-            root: tests.map(|t| t.join("recorded")),
+            root,
             exchanges,
+            composed,
+        }
+    }
+
+    /// The words behind a request that a composed answer at `at` answered.
+    fn words(&self, at: &Path) -> String {
+        match self.composed.iter().any(|file| at.ends_with(file)) {
+            true => format!(" {COMPOSED}"),
+            false => String::new(),
         }
     }
 
@@ -426,6 +457,24 @@ fn a_recorded_text_is_read_by_its_number() {
     let other = serde_json::json!({"exchanges": [row("IssueList")]});
     fs::write(tests.join("replay/exchanges.json"), other.to_string()).expect("book");
     assert_eq!(recorded_text(&Book::open(Some(tests)), PROJECT, 5), None);
+}
+
+/// An answer that the plugin's PROVENANCE calls composed is named so where a
+/// score line shows its request, and a recorded one is not.
+#[test]
+fn a_composed_answer_is_named_so() {
+    let dir = temp();
+    let tests = dir.0.join("tests");
+    fs::create_dir_all(tests.join("replay")).expect("replay");
+    fs::create_dir_all(tests.join("recorded")).expect("recorded");
+    fs::write(tests.join("replay/exchanges.json"), r#"{"exchanges": []}"#).expect("book");
+    let said = "a.source = b\nrecorded.text = r/text.json: composed, not recorded: of two\n\
+                recorded.list = r/list.json: recorded once\n";
+    fs::write(tests.join("recorded/PROVENANCE"), said).expect("provenance");
+    let book = Book::open(Some(tests));
+    let words = |file: &str| book.words(&dir.0.join("tests/recorded").join(file));
+    assert_eq!(words("r/text.json"), format!(" {COMPOSED}"));
+    assert_eq!(words("r/list.json"), "");
 }
 
 /// A review's id and time are read from the book's answer, by its route,
@@ -546,10 +595,18 @@ impl Log {
     }
 }
 
+/// The site's clock, as the `date` of an answer whose recording names none.
+type SiteClock = Arc<Mutex<&'static str>>;
+
+/// A day after the recordings of the seeded repository, so that it has come
+/// to rest: the deltas hold back what was touched less than a minute ago.
+const AT_REST: &str = "Thu, 24 Dec 2026 00:00:00 GMT";
+
 /// The gate's wire: a request the recordings hold is answered with the
 /// recording, any other unavailable with nothing sent.
 struct Recorded {
     book: Arc<Book>,
+    sent: SiteClock,
     log: Log,
 }
 
@@ -558,8 +615,14 @@ impl Wire for Recorded {
         let asked = Asked::of(out);
         match self.book.find(&asked) {
             Some((at, form)) => {
-                self.log.push(format!("hit {}", asked.shown(false)));
-                Ok(answer_of(&at, form))
+                let words = self.book.words(&at);
+                self.log.push(format!("hit {}{words}", asked.shown(false)));
+                let mut answer = answer_of(&at, form);
+                if !answer.headers.iter().any(|(name, _)| name == "date") {
+                    let sent = *self.sent.lock().unwrap_or_else(|p| p.into_inner());
+                    answer.headers.push(("date".to_string(), sent.to_string()));
+                }
+                Ok(answer)
             }
             None => {
                 self.log.push(format!("miss {}", asked.shown(true)));
@@ -935,6 +998,8 @@ struct Laws {
     /// Whether the setting stands on the staged release: the host is then
     /// bound by [`instance_table`], not by the harness's replay table.
     staged: bool,
+    /// The site's clock over the book.
+    sent: SiteClock,
     /// Where the answers of a written book are, while it is asked.
     _written: Option<Temp>,
 }
@@ -1007,6 +1072,7 @@ impl Laws {
             book: Arc::new(Book::open(tests)),
             log: Log::default(),
             staged: false,
+            sent: Arc::new(Mutex::new(AT_REST)),
             _written: None,
         }
     }
@@ -1029,6 +1095,7 @@ impl Laws {
             book: Arc::new(Book::open(None)),
             log: Log::default(),
             staged: true,
+            sent: Arc::new(Mutex::new(AT_REST)),
             _written: None,
         }
     }
@@ -1040,14 +1107,34 @@ impl Laws {
     /// two links and gives both. Another change is `behind` it, or it is the
     /// `last` one.
     fn on_a_written_list(&self, named: &str) -> Laws {
-        const WRITTEN: &str = include_str!("../../tests/fixtures/delta/a-change-of-a-fork.json");
+        let written = include_str!("../../tests/fixtures/delta/a-change-of-a-fork.json");
+        self.on_a_written_book(written, named)
+    }
+
+    /// The same setting on tests/fixtures/delta/touched-just-now.json, at
+    /// ten past ten by the site's clock. Issue 2 was touched three seconds
+    /// before it and change 2 one second, the others ten minutes.
+    fn on_a_list_just_touched(&self) -> Laws {
+        let written = include_str!("../../tests/fixtures/delta/touched-just-now.json");
+        let laws = self.on_a_written_book(written, "touched");
+        *laws.sent.lock().unwrap() = "Thu, 01 Jan 2026 10:10:00 GMT";
+        laws
+    }
+
+    /// A minute after issue 2 was last touched.
+    fn a_minute_on(&self) {
+        *self.sent.lock().unwrap() = "Thu, 01 Jan 2026 10:10:57 GMT";
+    }
+
+    /// The same setting on the exchanges `named` of the fixture `written`.
+    fn on_a_written_book(&self, written: &str, named: &str) -> Laws {
         let read = |text: &str| -> serde_json::Value { serde_json::from_str(text).expect("json") };
         let corpus = fs::read_to_string(self.dist.join(operations::OPERATIONS));
         let corpus = read(&corpus.expect("the operations"));
         let sums = corpus["operations"].as_array().expect("a list");
         let dir = temp();
         let mut exchanges = Vec::new();
-        for x in read(WRITTEN)[named].as_array().expect("a list") {
+        for x in read(written)[named].as_array().expect("a list") {
             let word = |name: &str| x[name].as_str().expect("a word").to_string();
             let recording = format!("{}.json", exchanges.len());
             fs::write(dir.0.join(&recording), x["answer"].to_string()).expect("written");
@@ -1072,9 +1159,14 @@ impl Laws {
         Laws {
             wasm: self.wasm.clone(),
             dist: self.dist.clone(),
-            book: Arc::new(Book { root, exchanges }),
+            book: Arc::new(Book {
+                root,
+                exchanges,
+                composed: Vec::new(),
+            }),
             log: self.log.clone(),
             staged: self.staged,
+            sent: Arc::new(Mutex::new(AT_REST)),
             _written: Some(dir),
         }
     }
@@ -1115,11 +1207,13 @@ impl Laws {
             agent: None,
         };
         let (book, log) = (self.book.clone(), self.log.clone());
+        let sent = self.sent.clone();
         let repo = repository.to_string();
         let share = live_calls_lock::reading();
         let _threads = super::bind_and_serve_with(&cfg, move |desk: &Desk| {
             let wire = Recorded {
                 book: book.clone(),
+                sent: sent.clone(),
                 log: log.clone(),
             };
             let data = Data::with_wire(
@@ -1249,8 +1343,7 @@ enum Why {
     NotServed(&'static str),
     /// A law the recordings of the seeded repository leave not run, under
     /// the plugin's ticket of its row in the plugin's own list of the port
-    /// laws left not run: no static book can make it pass, or, for
-    /// [`TAG_ORDER`], the component does not keep it yet. The law is run,
+    /// laws left not run: no static book can make it pass. The law is run,
     /// and its line stands only where it does not pass.
     LeftNotRun(&'static str),
     /// A law that passes only on a host that leaves an optional argument
@@ -1274,9 +1367,8 @@ const NEW_METHODS: &str = "tehas-app/tehas-factory#5666";
 /// before and after a step, check runs of a second App, a call the host's
 /// gate refuses before any request, a public repository, two writes the
 /// recordings do not hold yet, the post of a cited marker and the text
-/// edit of a body whose unreadable markers stand amid its text, the recent
-/// tags, which the component does not give in order yet, and the recordings
-/// to take again at the next token: the history reads captured at two moments, a login no account holds, the two spellings of
+/// edit of a body whose unreadable markers stand amid its text, and the recordings
+/// to take again at the next token: the page of the recent releases, the history reads captured at two moments, a login no account holds, the two spellings of
 /// one account, and the board's read of a closed ticket and of a number that
 /// names nothing.
 const STATIC_BOOK: &str = "tehas-app/tehas-plugin-github#340";
@@ -1285,10 +1377,6 @@ const HOST_GATE: &str = "tehas-app/tehas-plugin-github#342";
 const PUBLIC_REPO: &str = "tehas-app/tehas-plugin-github#343";
 const CITED_MARKER: &str = "tehas-app/tehas-plugin-github#347";
 const UNREADABLE_EDIT: &str = "tehas-app/tehas-plugin-github#347";
-/// The component takes the first tags of GitHub's page, which is in the order
-/// of the commits. It gives those with no time of their own after the others,
-/// and says `more` only where GitHub's page does, not where it cut the page.
-const TAG_ORDER: &str = "tehas-app/tehas-plugin-github#346";
 const NEXT_CAPTURE: &str = "tehas-app/tehas-plugin-github#347";
 /// The recordings of the ticket reads of the 2.1 line, and those of its
 /// runs, which wait for the site to be asked.
@@ -1312,11 +1400,6 @@ impl Why {
             }
             Why::NotServed(issue) => {
                 return format!("a read the plugin does not serve at rc.5 {issue}")
-            }
-            Why::LeftNotRun(TAG_ORDER) => {
-                return format!(
-                    "the component gives tags with no time of their own last, and says no more follow where it cut the page {TAG_ORDER}"
-                )
             }
             Why::LeftNotRun(issue) => {
                 return format!("no recording can make this law pass {issue}")
@@ -1464,7 +1547,7 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("code_host", L("carrying_takes_changes_with_every_mark"), Why::LeftNotRun(HOST_GATE), &[]),
     ("identity", L("an_accounts_spellings_fold_to_one_login"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::LeftNotRun(PUBLIC_REPO), &[]),
-    ("code_host", L("recent_tags_and_releases_are_newest_first"), Why::LeftNotRun(TAG_ORDER), &[]),
+    ("code_host", L("recent_releases_are_newest_first"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("history", L("oldest_first"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("code_host", L("merge_as_at_a_moved_head_is_a_conflict"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("code_host", L("merge_as_into_another_base_is_a_conflict"), Why::LeftNotRun(STATIC_BOOK), &[]),
@@ -1815,7 +1898,6 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
         (Why::LeftNotRun(PUBLIC_REPO), plugin(343)),
         (Why::LeftNotRun(CITED_MARKER), plugin(347)),
         (Why::LeftNotRun(UNREADABLE_EDIT), plugin(347)),
-        (Why::LeftNotRun(TAG_ORDER), plugin(346)),
         (Why::LeftNotRun(NEXT_CAPTURE), plugin(347)),
         (Why::LeftNotRun(NOT_YET_ASKED), plugin(372)),
         (Why::LeftNotRun(NO_RUNS_YET), plugin(373)),
@@ -1845,6 +1927,9 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
         // The recordings took the comments of change 21 at two moments, so
         // this one runs on a written list ([`Laws::on_a_written_list`]).
         ("delta", "changes_page_on"),
+        // Since the plugin v2.1.0-beta.3 the tags keep the site's order
+        // (tehas-app/tehas-plugin-github#346).
+        ("code_host", "recent_tags_are_newest_first"),
     ];
     for (group, law) in served {
         let row = NOT_RUN
@@ -1910,8 +1995,8 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
         ("markers", "an_unreadable_marker_is_kept", UNREADABLE_EDIT),
         (
             "code_host",
-            "recent_tags_and_releases_are_newest_first",
-            TAG_ORDER,
+            "recent_releases_are_newest_first",
+            NEXT_CAPTURE,
         ),
         ("history", "oldest_first", NEXT_CAPTURE),
         (
@@ -2875,16 +2960,25 @@ fn code_host_laws() {
     // The release laws read the recorded releases host, so their rows'
     // calls are asked there too.
     score.site = Some(r);
-    score.law("recent_tags_and_releases_are_newest_first", || {
+    score.law("recent_tags_are_newest_first", || {
         // The tags in GitHub's order by the date of the commit, where
         // v1.1.0 is made after v1.2.0:
         // tests/recorded/rec-widget/releases/g-TagsByTime-after_null.json.
         let mut h = open!("code_host", r.code_host(&full(), C));
-        laws::code_host::recent_tags_and_releases_are_newest_first(
+        laws::code_host::recent_tags_are_newest_first(
             h.as_mut(),
             n32(2),
             b(50),
             &[tag("v1.2.0"), tag("v1.1.0")],
+        )
+    });
+    score.law("recent_releases_are_newest_first", || {
+        // The recordings hold the whole list and no page of two.
+        let mut h = open!("code_host", r.code_host(&full(), C));
+        laws::code_host::recent_releases_are_newest_first(
+            h.as_mut(),
+            n32(2),
+            b(100),
             &tag("v1.1.0"),
         )
     });
@@ -3674,6 +3768,30 @@ fn delta_laws() {
             laws::delta::changes_page_on(h.as_mut(), None, b(1), &[cn(2)])?;
         }
         Ok(())
+    });
+    score.law("a_touched_ticket_waits_a_minute", || {
+        let written = laws.on_a_list_just_touched();
+        let host = written.serve(PROJECT);
+        let mut h = open!("delta", host.site.tickets(&full(), C));
+        laws::delta::a_touched_ticket_waits_a_minute(h.as_mut(), &k(2), &mut || {
+            written.a_minute_on()
+        })
+    });
+    score.law("a_touched_blueprint_waits_a_minute", || {
+        let written = laws.on_a_list_just_touched();
+        let host = written.serve(PROJECT);
+        let mut h = open!("delta", host.site.blueprints(&full(), C));
+        laws::delta::a_touched_blueprint_waits_a_minute(h.as_mut(), bp(2), &mut || {
+            written.a_minute_on()
+        })
+    });
+    score.law("a_touched_change_waits_a_minute", || {
+        let written = laws.on_a_list_just_touched();
+        let host = written.serve(PROJECT);
+        let mut h = open!("delta", host.site.code_host(&full(), C));
+        laws::delta::a_touched_change_waits_a_minute(h.as_mut(), cn(2), &mut || {
+            written.a_minute_on()
+        })
     });
     score.law("a_changed_ticket_has_its_parts", || {
         let mut t = open!("delta", s.tickets(&full(), C));
@@ -5582,7 +5700,7 @@ fn the_published_component_names_nobody_for_an_editor_that_is_gone() {
                 (call, "200", &*body.to_string().leak())
             })
             .collect();
-        let mut got = None;
+        let (mut got, mut noted) = (None, None);
         let (_, refused, _) = run(
             &super::pinworld_laws::staged(),
             &answers,
@@ -5592,6 +5710,9 @@ fn the_published_component_names_nobody_for_an_editor_that_is_gone() {
                 let mut b = Site::blueprints(a, &full(), C).expect("the blueprints open");
                 let no = BlueprintNo::new(7).expect("a number");
                 got = Some(b.comments(no, ALL_MAX).map(Whole::into_items));
+                let mut b = Site::board(a, &full(), C).expect("the board opens");
+                let ask = BoardAsk::new(Depth::Cut { notes: 1 });
+                noted = Some(b.work_item(&TicketKey::Number(NonZeroU64::new(7).unwrap()), &ask));
             },
         );
         let items = got.expect("the call was made");
@@ -5600,5 +5721,14 @@ fn the_published_component_names_nobody_for_an_editor_that_is_gone() {
         tehas_core::outln!("ROW editor {editor}: {by:?} edited {:?}", items[0].edited);
         assert!(items[0].edited.is_some(), "{editor}");
         assert_eq!(by.names_nobody(), nobody, "{editor}: {by:?}");
+        // On the board the ticket's text and its note, which was edited in
+        // the second it was written, name the same one.
+        let item = noted.expect("the call was made");
+        let item = item.unwrap_or_else(|why| panic!("{editor}: {why:?}; {refused:?}"));
+        let note = &item.ticket_comments().items[0];
+        for on in [&item.blueprints[0].editor, &note.editor] {
+            let on = on.as_ref().expect("an editor on the board");
+            assert_eq!(on.names_nobody(), nobody, "{editor}: {on:?}");
+        }
     }
 }

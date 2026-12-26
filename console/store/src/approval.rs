@@ -76,6 +76,9 @@ pub const MILLWRIGHT: &str = tehas_core::grammar::MILLWRIGHT;
 const INPUT_LISTS: [&str; 2] = ["links", "retry_context"];
 const INPUT_BOUND: u64 = tehas_core::file::READ_BOUND;
 const DRIVER: &str = "lean";
+/// The last edit of the text the start was decided on, an object: the cycle
+/// holds the one it reads to it.
+const LAST_EDIT: &str = tehas_core::approval::LastEdit::KEY;
 /// The key that says the start's decision saw the attention label on a
 /// label list read whole, and this approval answers it. Only true is
 /// written: a start without it may not take the label off.
@@ -342,6 +345,8 @@ fn read_input(path: &Path, issue: i64) -> Result<String, Fail> {
             value.is_object() || value.is_null()
         } else if key == "driver" {
             value == DRIVER
+        } else if key == LAST_EDIT {
+            value.is_object()
         } else if key == ATTENTION {
             value == &Value::Bool(true)
         } else {
@@ -1136,6 +1141,9 @@ pub fn view_of(answer: &Value, want: Option<i64>) -> Result<String, Fail> {
     }
     if !at_input("driver").is_null() {
         p.push(("driver", at_input("driver").to_string()));
+    }
+    if !at_input(LAST_EDIT).is_null() {
+        p.push((LAST_EDIT, at_input(LAST_EDIT).to_string()));
     }
     if !holds_nothing(at_input("retry_context"))? {
         p.push(("retry_context", at_input("retry_context").to_string()));

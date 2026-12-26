@@ -12,6 +12,7 @@ use crate::snapshot::{
 use crate::text;
 use serde_json::{json, Map, Value};
 use startable::{Ask, ByComment, HostText};
+use tehas_core::approval::LastEdit;
 use tehas_core::credit::{Credit, Credited, Credits, Ended, EndedOn, GrantLabel, Why as Refused};
 use tehas_core::driver::Driver;
 use tehas_core::events::{
@@ -4473,6 +4474,7 @@ impl<'a> Poll<'a> {
             body_sha256: text::body_sum(body),
             title_sha256: text::title_sum(t.title.as_deref()),
             links: text::link_list(body),
+            last_edit: LastEdit::of(&t),
             extra: st.extra,
         })));
     }
@@ -4625,6 +4627,7 @@ mod apply_tests {
             body_sha256: String::new(),
             title_sha256: None,
             links: Vec::new(),
+            last_edit: None,
             extra: StartExtra::default(),
         };
         let aged = match known::read(9, "open") {

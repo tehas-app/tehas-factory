@@ -142,6 +142,7 @@ fn start(issue: u64) -> Action {
         body_sha256: String::new(),
         title_sha256: None,
         links: Vec::new(),
+        last_edit: None,
         extra: StartExtra::default(),
     }))
 }
