@@ -140,13 +140,14 @@ t_case "pi-rukas not built from the commit it is on is missing, and user builds 
 all_present
 rukas=$T/home/tehas/repos/pi-rukas skills=$T/home/.pi/agent/skills
 mkdir -p "$skills" "$rukas/dist/prompts/standard" && : >"$rukas/dist/prompts/standard/gone.md"
+mkdir -p "$skills/own" "$rukas/skill/own" && ln -s "$rukas/skill/own" "$skills/own/own"
 ln -sfn "$rukas/skill/gone" "$skills/gone" && ln -sfn "$T/bin" "$skills/mine"
 touch -d '1 hour ago' "$rukas/extension/aot/.built" && : >"$rukas/extension/src/index.ts"
 t_run "$bootstrap check"
 t_contains "$(grep '^pi-rukas ' <<<"$t_out")" "MISSING"
 t_run "$bootstrap user"
 t_eq "$t_rc" 0
-t_eq "$(ls -x "$skills" "$rukas/dist/prompts/standard" | grep -c gone):$(ls "$skills" | xargs)" "0:mine vipune"
+t_eq "$(ls "$skills" "$rukas/dist/prompts/standard" | grep -c gone):$(ls "$skills" | xargs):$(ls "$skills/own")" "0:mine own vipune:"
 t_eq "$(readlink "$T/home/.pi/agent/extensions/pi-rukas")" "$rukas/extension/aot"
 
 t_case "a clone without all its prompts, or with files that are not the commit's, stops user each time"

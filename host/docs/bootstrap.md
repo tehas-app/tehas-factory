@@ -784,7 +784,8 @@ The last step puts the pi-rukas clone on the commit followed and builds it
 there: its prompts, the packages of its extension and its bundles, with the log
 in `~/tehas/tmp/pi-rukas-install.log`. Then it links the bundles as
 `~/.pi/agent/extensions/pi-rukas` and each skill into `~/.pi/agent/skills`, and
-takes away links to skills that commit no longer has. These are the steps the
+takes away links to skills that commit no longer has. A folder of your own there
+with the name of a skill stays, and the run says so. These are the steps the
 sandbox base takes, the same for pi-rukas 2.2.0 and for the later ones, which
 have no `install.sh`. It writes no `mcp.json` and no `settings.json`: those are
 `install.sh`'s. The step stops when the clone is not on that commit or holds
