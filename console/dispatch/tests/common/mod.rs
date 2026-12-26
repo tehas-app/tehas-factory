@@ -2295,6 +2295,22 @@ pub fn ready_mark(world: &tehas_ports::fake::World) -> tehas_ports::Mark {
     m
 }
 
+/// The ready mark of the site and alice's label event for it, which the
+/// credit judge reads: the board answers the mark by the id the pins spell.
+pub fn ready_credit(
+    site: &tehas_ports::fake::World,
+) -> (tehas_ports::Mark, tehas_ports::TicketEvent) {
+    let ready = ready_mark(site);
+    let asked = credited_mark(
+        site,
+        ready.clone(),
+        "alice",
+        tehas_core::time::now() - 60,
+        READY_PIN,
+    );
+    (ready, asked)
+}
+
 /// The id the served fake's board answers for the plan mark, which the
 /// planning laws pin `tehas:plan` to.
 pub const PLAN_PIN: &str = "LA_act_plan";
