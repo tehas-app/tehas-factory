@@ -152,6 +152,71 @@ fn an_edit_under_a_listed_person_s_later_one_holds_too() {
     holds("history", &w, &world, &out, "alice", OTHER.0, OTHER.1);
 }
 
+/// A listed login as the site gives an account that is neither a person nor
+/// an app: with no id, of a kind it does not say.
+fn without_kind(world: &Fake) -> tehas_ports::Account {
+    let mut a = author(world, "alice", Id::Missing);
+    a.kind = AccountKind::Unknown;
+    a
+}
+
+/// Such an account is nobody of the list, as the last to change the issue, by
+/// its text or its title, and under a listed person's later change.
+#[test]
+fn a_change_by_a_listed_login_with_no_id_and_no_kind_holds_the_issue() {
+    type Change = fn(&Fake);
+    let changes: [(&str, Change); 5] = [
+        ("edit", |w| edited(w, without_kind(w), 300, "Other words.")),
+        ("title", |w| renamed(w, without_kind(w), 300)),
+        ("edit, then title", |w| {
+            edited(w, without_kind(w), 300, "Other words.");
+            renamed(w, without_kind(w), 200);
+        }),
+        ("edit under a later one", |w| {
+            edited(w, without_kind(w), 300, "Other words.");
+            edited(w, author(w, "alice", Id::Recorded), 200, "Other words!");
+        }),
+        ("title under a later one", |w| {
+            renamed(w, without_kind(w), 300);
+            renamed(w, author(w, "alice", Id::Recorded), 200);
+        }),
+    ];
+    for (case, change) in changes {
+        let world = approved();
+        change(&world);
+        let (w, _served) = host(&world, From::Comment);
+        let out = w.poll().out;
+        tehas_core::outln!("ROW {case} | started {:?}", w.started());
+        holds(case, &w, &world, &out, "alice", NONE.0, NONE.1);
+    }
+}
+
+/// The same account as the author of a part of an approved epic, and as the
+/// one who changed it.
+#[test]
+fn a_part_by_a_listed_login_with_no_id_and_no_kind_starts_nothing() {
+    type Change = fn(&Fake);
+    let changes: [(&str, Change); 3] = [
+        ("author", |w| w.written_by(&w.key(7), without_kind(w))),
+        ("edit", |w| edited(w, without_kind(w), 800, "Words.")),
+        ("title", |w| renamed(w, without_kind(w), 800)),
+    ];
+    for (case, change) in changes {
+        let world = site(From::Epic, &[600], &[(MILL, 100, true)]);
+        change(&world);
+        let (w, _served) = host(&world, From::Epic);
+        let out = w.poll().out;
+        let held = held_for_accounts(&w);
+        tehas_core::outln!("ROW part, {case} | started {:?} | {held:?}", w.started());
+        assert_eq!(w.started(), "", "{case}: {out}");
+        let line = format!("alice is there and does not count: {}", NONE.0);
+        assert_eq!(out.matches(&line).count(), 1, "{case}: {out}");
+        assert_eq!(held.len(), 1, "{case}: {held:?}");
+        assert!(held[0].0.contains(NONE.0), "{case}: {held:?}");
+        assert!(held[0].1.contains(NONE.1), "{case}: {held:?}");
+    }
+}
+
 /// A second listed person with no id on record: the update records it, and the
 /// next poll starts the issue.
 #[test]
