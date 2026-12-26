@@ -1918,13 +1918,6 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
         func.call(&mut *store, &words, &mut []).is_ok()
     }
 
-    /// The pass's data, read from outside the store: the adapter host
-    /// reads its own data's gate state through this.
-    pub fn with_data<R>(&self, f: impl FnOnce(&T) -> R) -> R {
-        let pass = lock(&self.pass);
-        f(pass.store.data())
-    }
-
     /// The pass's data, written from outside the store: the adapter host
     /// arms its own data for a credential call through this.
     pub fn with_data_mut<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
