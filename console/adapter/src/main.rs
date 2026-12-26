@@ -393,7 +393,7 @@ fn child_accept(
         let site = make(&desk);
         // The child answers the credential port from its own desk: the
         // caller signs, the child holds no key (DS4 3.2).
-        serve::answer_credentials(
+        serve::answer_child(
             stream,
             socket,
             site.as_ref(),

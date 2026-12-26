@@ -501,3 +501,113 @@ fn a_refused_token_ends_the_read_without_a_try_as_nobody() {
         }
     }
 }
+
+/// The lines of an instance behind an industry.
+const INDUSTRY: &[&str] = &[
+    "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
+    "TEHAS_ADAPTER_UPSTREAM_SPKI=\"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100\"",
+    "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt",
+    "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/adapter.key",
+];
+
+/// The three ways to ask an update for the newest release.
+const ASKED: [&[&str]; 3] = [&["--check"], &["--to", "v2.2.1"], &[]];
+
+/// A project's releases with their texts grow with its age: a list of more
+/// than 3 MiB is read whole over the child's socket, whether the update only
+/// looks, takes the newest or is told a version, and by a look behind an
+/// industry.
+#[test]
+fn a_list_of_releases_of_three_megabytes_is_read_whole() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    const OLD: usize = 495;
+    let text = "x".repeat(6_400);
+    assert!(OLD * text.len() > 3 << 20);
+    // Behind an industry the update first has a token made for the ids, and no
+    // industry stands here; all three ways then read by the one call.
+    let straight = ("straight", &[][..], &ASKED[..]);
+    for (road, extra, asked) in [straight, ("industry", INDUSTRY, &ASKED[..1])] {
+        for (n, args) in asked.iter().enumerate() {
+            let mut h = host_at(&format!("long-list-{road}-{n}"), "v2.2.0");
+            instance_from_release(&mut h, extra);
+            // What is installed is checked by its own install.sh.
+            release_tree(&h.home.join("versions/v2.2.0"), "v2.2.0");
+            h.stand_token_command(ReleaseToken::NotInstalled);
+            let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
+            let world = published(world_of_many(OLD, &text), "v2.2.1", &tarball, &bytes);
+            let _site = serve_releases(&mut h, &world);
+            let r = h.update(args);
+            // A look that finds a newer release ends with 3.
+            let ends = if *args == ["--check"] { 3 } else { 0 };
+            assert_eq!(r.rc, ends, "{road} {args:?}: {}", r.out);
+            has(&r.out, "release: installed v2.2.0, newest v2.2.1");
+            if *args == ["--check"] {
+                has(&r.out, "release: would switch to v2.2.1");
+            } else {
+                assert_eq!(current_of(&h), "versions/v2.2.1", "{road} {args:?}");
+            }
+        }
+    }
+}
+
+/// All three ways to ask end without the list: the update says `why`,
+/// that nothing was changed and what to do next, and nothing was.
+fn ends_unread(h: &Host, name: &str, why: &str) {
+    for args in ASKED {
+        let r = h.update(args);
+        assert_eq!(r.rc, 1, "{name} {args:?}: {}", r.out);
+        has(
+            &r.out,
+            &format!("release: {why}; nothing was changed, and the factory goes on as it is. Try again later; if it stays so, report it at https://github.com/tehas-app/tehas-factory/issues"),
+        );
+        assert_eq!(current_of(h), "versions/v2.2.0", "{name} {args:?}");
+        assert_eq!(h.calls("install"), "", "{name} {args:?}");
+    }
+}
+
+/// `count` older releases beside the installed one, each with `text`.
+fn world_of_many(count: usize, text: &str) -> World {
+    (0..count).fold(world_with_installed("v2.2.0"), |world, n| {
+        let tag = format!("v1.{n}.0");
+        world.release(&tag, &[]).release_notes(&tag, text)
+    })
+}
+
+/// Texts that are too long all the same, for the answer or for the adapter:
+/// the update names them.
+#[test]
+fn a_list_of_releases_with_too_long_texts_says_so_and_changes_nothing() {
+    const WHY: &str =
+        "the list of all releases of acme/releases with their texts is too long to be read whole";
+    let mut h = host_at("list-long", "v2.2.0");
+    h.stand_token_command(ReleaseToken::NotInstalled);
+    let long = world_of_many(500, &"x".repeat(36_000));
+    let site = serve_releases(&mut h, &long);
+    ends_unread(&h, "long", WHY);
+    drop(site);
+
+    let mut h = host_at("list-too-large", "v2.2.0");
+    h.stand_token_command(ReleaseToken::NotInstalled);
+    let site = h.serve_site_faulted(&world_with_installed("v2.2.0"), |f| {
+        f.on(Op::CodeHost(CodeHostOp::Releases), Fault::TooLarge)
+    });
+    site.answer_for(RELEASES);
+    ends_unread(&h, "too-large", WHY);
+}
+
+/// More releases than are read at once: the update names their number, and
+/// does not blame the texts.
+#[test]
+fn more_than_a_thousand_releases_say_so_and_change_nothing() {
+    let mut h = host_at("list-many", "v2.2.0");
+    h.stand_token_command(ReleaseToken::NotInstalled);
+    let _site = serve_releases(&mut h, &world_of_many(1000, "short"));
+    ends_unread(
+        &h,
+        "many",
+        "acme/releases has more than 1000 releases, the most that are read at once",
+    );
+}

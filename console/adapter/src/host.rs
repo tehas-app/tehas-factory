@@ -2963,19 +2963,16 @@ impl Counts {
     /// other socket does beside its own bound. No socket takes the kept
     /// place of another.
     fn of(&self, socket: sockets::Serve) -> Places {
-        let kept = match socket {
-            sockets::Serve::Caller(caller) => sockets::KEEPERS
-                .iter()
-                .position(|keeper| *keeper == caller)
-                .map(|at| [self.kept[at].clone(), self.live.clone()]),
-            sockets::Serve::Agent => None,
-        };
+        let kept = sockets::KEEPERS
+            .iter()
+            .position(|keeper| socket.caller() == Some(*keeper))
+            .map(|at| [self.kept[at].clone(), self.live.clone()]);
         let mut past = Vec::with_capacity(3);
-        match socket {
-            sockets::Serve::Agent => past.push(self.agent.clone()),
-            sockets::Serve::Caller(sockets::Socket::Cycle) => past.push(self.cycle.clone()),
-            sockets::Serve::Caller(sockets::Socket::PluginGate) => past.push(self.gate.clone()),
-            sockets::Serve::Caller(_) => {}
+        match socket.caller() {
+            None => past.push(self.agent.clone()),
+            Some(sockets::Socket::Cycle) => past.push(self.cycle.clone()),
+            Some(sockets::Socket::PluginGate) => past.push(self.gate.clone()),
+            Some(_) => {}
         }
         past.push(self.shared.clone());
         past.push(self.live.clone());
@@ -3228,8 +3225,8 @@ fn accept<F>(
         let _slots = slots;
         let desk = Desk::new(limits().renew);
         let site = make(&desk);
-        match socket {
-            sockets::Serve::Caller(caller) => serve::answer_credentials(
+        match socket.caller() {
+            Some(caller) => serve::answer_credentials(
                 stream,
                 caller,
                 site.as_ref(),
@@ -3237,7 +3234,7 @@ fn accept<F>(
                 Some(answers.mint.as_ref()),
                 answers.cred.as_deref(),
             ),
-            sockets::Serve::Agent => serve::answer_agent(stream, site.as_ref(), &desk),
+            None => serve::answer_agent(stream, site.as_ref(), &desk),
         }
     });
 }
