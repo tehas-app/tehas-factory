@@ -682,11 +682,6 @@ fn on(path: &Path, end: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// The log of the push check, beside the cycle's own log.
-pub fn preflight_of(log: &Path) -> PathBuf {
-    on(log, ".preflight")
-}
-
 /// Replaces what a stopped cycle left beside the workspace with what is in it.
 /// Only a directory this command made is ever moved or removed.
 fn aside(tree: &str) -> bool {
