@@ -461,7 +461,7 @@ fn the_pull_requests_say_what_they_do_and_what_waits() {
 /// A bare remote with one commit tagged v0.1.0 and a clone the task runs in.
 /// Its code host is the ports' fake: `code` is the project the remote names,
 /// `up` the upstream project of a polyfill, `up-owner/pi-rukas`.
-struct Remote {
+pub(super) struct Remote {
     dir: TestDir,
     code: World,
     up_world: std::cell::RefCell<World>,
@@ -594,7 +594,7 @@ const UP: &str = "up-owner/pi-rukas";
 const GATE_FILE: &str = "up/.github/workflows/release-gate.yml";
 
 impl Remote {
-    fn new() -> Remote {
+    pub(super) fn new() -> Remote {
         let r = Remote {
             dir: TestDir::new("xtask-tag"),
             code: World::new().named(PROJECT),
@@ -1760,76 +1760,6 @@ fn a_page_that_leaves_too_little_of_the_list_of_releases_is_not_tagged() {
     }
 }
 
-/// The list is read from every page of it, the drafts left out, and one line that
-/// is no release is no answer. The bytes are those of the answer a host gets.
-#[test]
-fn the_list_of_releases_is_every_published_page_and_is_weighed_as_it_is_sent() {
-    let r = Remote::new();
-    let release = |tag: &str, draft: bool, body: &str| {
-        format!(
-            r#"{{"id":7,"tag_name":"{tag}","name":null,"draft":{draft},"prerelease":true,"html_url":"https://github.com/a/b/releases/tag/{tag}","body":{body},"assets":[{{"name":"f.gz","size":70000,"url":"u"}}]}}"#
-        )
-    };
-    r.write(
-        "p1",
-        &format!(
-            "[{},{}]",
-            release("v2", false, r#""a\nb""#),
-            release("v3", true, "null")
-        ),
-    );
-    r.write("p2", &format!("[{}]", release("v1", false, "null")));
-    r.exe(
-        "bin/gh",
-        "#!/bin/sh\n[ \"$1 $2 $3\" = 'api --paginate --'jq ] || exit 2\n[ \"$5\" = 'repos/a/b/releases?per_page=100' ] || exit 3\ncd \"$(dirname \"$0\")/..\" && jq -r \"$4\" p1 p2\n",
-    );
-    let out = Command::new(r.at("bin/gh"))
-        .args(pages::asked("a/b"))
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let out = String::from_utf8(out.stdout).unwrap();
-    let list = pages::read(&out).unwrap();
-    let tags: Vec<&str> = list.iter().map(|r| r.tag.as_str()).collect();
-    assert_eq!(tags, ["v2", "v1"]);
-    assert_eq!((list[0].notes.as_str(), list[0].files.len()), ("a\nb", 1));
-    // By hand: the names of the nine fields and the values of each, with the
-    // head of every text, number and list.
-    let fields: usize = [
-        "id",
-        "tag",
-        "title",
-        "draft",
-        "prerelease",
-        "published",
-        "notes",
-        "files",
-        "link",
-    ]
-    .map(|f| f.len() + 1)
-    .iter()
-    .sum();
-    let link = 2 + "https://github.com/a/b/releases/tag/v1".len();
-    let file = 1 + (1 + 4) + (1 + 4) + (1 + 4) + 5;
-    let one = 1 + fields + (1 + 1) + (1 + 2) + 1 + 1 + 1 + 5 + 1 + (1 + file) + link;
-    assert_eq!(pages::size(&list).unwrap(), 64 + 1 + 2 * one + 3);
-    // The page that a tag adds is weighed beside them, each byte of it.
-    let free = |n| pages::free(list.clone(), "a/b", "v3.0.0", &"x".repeat(n)).unwrap();
-    let left = (pages::LIST_MAX - pages::size(&list).unwrap()) as i64;
-    assert_eq!(left - free(300), 792);
-    assert_eq!(free(1000) - free(11_000), 10_000);
-    for bad in [
-        "{}",
-        "[7]",
-        "<html>",
-        "",
-        &out.replace("\"body\"", "\"text\""),
-    ] {
-        assert_eq!(pages::read(&format!("{bad}\n")), None, "{bad}");
-    }
-    assert_eq!(pages::read(""), Some(vec![]));
-}
-
 #[test]
 fn a_changelog_that_is_not_utf8_is_not_tagged() {
     let page = changelog_with("Unreleased", &section_of(100, 5));
@@ -2210,17 +2140,17 @@ const RUKAS: &str = "1234567890abcdef1234567890abcdef12345678";
 const RUKAS_NEXT: &str = "abcdef1234567890abcdef1234567890abcdef12";
 
 impl Remote {
-    fn at(&self, rel: &str) -> PathBuf {
+    pub(super) fn at(&self, rel: &str) -> PathBuf {
         self.dir.join(rel)
     }
 
-    fn write(&self, rel: &str, text: &str) {
+    pub(super) fn write(&self, rel: &str, text: &str) {
         let p = self.at(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(&p, text).unwrap();
     }
 
-    fn exe(&self, rel: &str, text: &str) {
+    pub(super) fn exe(&self, rel: &str, text: &str) {
         let p = self.at(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         tehas_core::testing::write_exe(p, text).unwrap();

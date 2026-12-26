@@ -100,3 +100,6 @@ pub fn free(list: Vec<Release>, project: &str, tag: &str, notes: &str) -> Result
     let size = size(&[list, vec![coming]].concat())?;
     Ok(LIST_MAX as i64 - size as i64)
 }
+
+#[cfg(test)]
+mod tests;
