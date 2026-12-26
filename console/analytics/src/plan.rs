@@ -173,12 +173,14 @@ fn outcome(code: Option<i64>, rc: &str, lost: bool, session: bool) -> &'static s
 }
 
 /// Inserts the turn. A turn recorded again keeps what was recorded first:
-/// plan_finish runs again for a turn whose end it could not post.
+/// plan_finish runs again for a turn whose end it could not post. Only a turn
+/// that is there is passed over: one the schema refuses is an error.
 pub fn insert(conn: &Connection, run: &Run) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT OR IGNORE INTO runs (id, kind, issue, how, started, ended, seconds, outcome,
+        "INSERT INTO runs (id, kind, issue, how, started, ended, seconds, outcome,
            status, exit_code, turns, tehas_version, tehas_commit, rukas_commit, image)
-         VALUES (?1, 'plan', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+         VALUES (?1, 'plan', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         ON CONFLICT (id) DO NOTHING",
         params![
             run.id,
             run.issue,
