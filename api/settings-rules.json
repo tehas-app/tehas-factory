@@ -15,19 +15,6 @@
   ],
   "settings": [
     {
-      "name": "TEHAS_SITE_INDEXING",
-      "rule": "one-of",
-      "when": "always",
-      "default": "0",
-      "words": [
-        "on",
-        "off",
-        "1",
-        "0"
-      ],
-      "reason": "expected on or off"
-    },
-    {
       "name": "TEHAS_SITE_CONSOLE",
       "rule": "one-of",
       "when": "always",
@@ -58,19 +45,6 @@
       "rule": "one-of",
       "when": "always",
       "default": "on",
-      "words": [
-        "on",
-        "off",
-        "1",
-        "0"
-      ],
-      "reason": "expected on or off"
-    },
-    {
-      "name": "TEHAS_SITE_ANALYTICS_COOKIE",
-      "rule": "one-of",
-      "when": "always",
-      "default": "0",
       "words": [
         "on",
         "off",
@@ -686,20 +660,6 @@
       "when": "given",
       "default": null,
       "reason": "expected an absolute path"
-    },
-    {
-      "name": "TEHAS_SITE_ANALYTICS_SRC",
-      "rule": "script-address",
-      "when": "given",
-      "default": "",
-      "reason": "expected the https address of a script"
-    },
-    {
-      "name": "TEHAS_SITE_ANALYTICS_NAME",
-      "rule": "site-name",
-      "when": "given",
-      "default": "",
-      "reason": "expected one word of letters, digits, dots and dashes"
     },
     {
       "name": "TEHAS_ADAPTER_APP_ID",

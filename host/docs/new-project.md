@@ -532,24 +532,18 @@ TEHAS_ALLOWED_LABELERS="janit"
 
 PI_ENSEMBLE_SUBAGENT_MODEL=qwen3.8-flash-next
 PI_ENSEMBLE_SUBAGENT_PROVIDER=fleet
-TEHAS_SITE_INDEXING=on
 
 # from ~/.config/tehas/private.env on the host
 PI_ENSEMBLE_HOST_ALIASES=gb1:<the model host's private address>
 TEHAS_HOST_ADDR=<this host's private address>
-
-TEHAS_SITE_ANALYTICS_SRC=https://ea.trippi.app/ea.js
-TEHAS_SITE_ANALYTICS_NAME=tehas
-TEHAS_SITE_ANALYTICS_COOKIE=on
 ```
 
 - The two addresses are not in the repository: the `instance.env` reads them
   from `~/.config/tehas/private.env` on the host, a file of the same
   `KEY=value` lines. Your own instance directory can simply hold them.
-- `TEHAS_SITE_INDEXING=on` and the three analytics lines are there because this
-  instance's dashboard is published on the internet, at <https://tehas.app>: it
-  lets search engines in and counts visits. Leave them out for an instance that
-  is not public.
+- This instance's dashboard is published on the internet, at
+  <https://tehas.app>. Its pages ask search engines not to list them, as every
+  factory's do.
 - Its endpoint is a [viiwork](https://github.com/janit/viiwork) mesh, a meshed
   inference platform for home and enterprise hardware, reached as `gb1` on the
   private network. That is not required: any OpenAI-compatible endpoint that

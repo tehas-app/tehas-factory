@@ -298,7 +298,15 @@ pub(super) const IGNORED: &[(&str, &str, &str)] = &[
         "from 2.4 a comment approves no start: an account named in TEHAS_ALLOWED_LABELERS applies tehas:ready",
         REMOVED_AFTER,
     ),
+    ("TEHAS_SITE_INDEXING", UNLISTED, REMOVED),
+    ("TEHAS_SITE_ANALYTICS_SRC", UNCOUNTED, REMOVED),
+    ("TEHAS_SITE_ANALYTICS_NAME", UNCOUNTED, REMOVED),
+    ("TEHAS_SITE_ANALYTICS_COOKIE", UNCOUNTED, REMOVED),
 ];
+
+const UNLISTED: &str = "since 2.4 the pages always ask search engines not to list them";
+
+const UNCOUNTED: &str = "the site counts no visitors since 2.4";
 
 const GIVEN: &str = "this kind of attachment left core in 2.0 and returns as the given plugin";
 
@@ -1239,11 +1247,6 @@ fn together(vars: &Vars, file: &str) -> Result<(), String> {
             "TEHAS_ADAPTER_APP_ID is not set: run tehas setup --new-app, or give --app-id and --app-key-file (see {file})"
         ));
     }
-    if some("TEHAS_SITE_ANALYTICS_SRC") && !some("TEHAS_SITE_ANALYTICS_NAME") {
-        return Err(format!(
-            "TEHAS_SITE_ANALYTICS_NAME is not set and TEHAS_SITE_ANALYTICS_SRC is (see {file})"
-        ));
-    }
     let (cert, key) = (
         "TEHAS_ADAPTER_UPSTREAM_CERT",
         "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
@@ -1789,11 +1792,11 @@ mod tests {
         let vars = loads(&[
             "TEHAS_PLAN_TIMEOUT=",
             "TEHAS_CHILD_TIMEOUT=",
-            "TEHAS_SITE_INDEXING=",
+            "TEHAS_SITE_CONSOLE=",
         ]);
         assert_eq!(vars.text("TEHAS_PLAN_TIMEOUT"), "7200");
         assert_eq!(vars.text("TEHAS_CHILD_TIMEOUT"), "7200");
-        assert_eq!(vars.text("TEHAS_SITE_INDEXING"), "0");
+        assert_eq!(vars.text("TEHAS_SITE_CONSOLE"), "0");
     }
 
     /// Each case ends with the same setting loaded and never with a refusal.
@@ -2656,11 +2659,11 @@ mod tests {
     #[test]
     fn a_switch_is_exported_in_the_form_its_readers_know() {
         let vars = loads(&[
-            "TEHAS_SITE_INDEXING=on",
+            "TEHAS_WORK_IMAGES=on",
             "TEHAS_PREVIEWS=off",
             "TEHAS_ANALYTICS=0",
         ]);
-        assert_eq!(vars.text("TEHAS_SITE_INDEXING"), "1");
+        assert_eq!(vars.text("TEHAS_WORK_IMAGES"), "1");
         // The docs server serves the consoles only for a 1.
         assert_eq!(loads(&[]).text("TEHAS_SITE_CONSOLE"), "0");
         assert_eq!(
@@ -2781,6 +2784,57 @@ mod tests {
         assert!(!loads(&[]).is_set("TEHAS_DESIGN"));
     }
 
+    /// Any value, one that 2.3 refused too, and the script's address without
+    /// the site's name beside it.
+    #[test]
+    fn a_line_of_the_visitor_counts_or_the_listing_loads_warns_once_and_is_not_read() {
+        let listing = "since 2.4 the pages always ask search engines not to list them";
+        let counts = "the site counts no visitors since 2.4";
+        for (name, why, values) in [
+            (
+                "TEHAS_SITE_INDEXING",
+                listing,
+                ["on", "1", "off", "yes", ""],
+            ),
+            (
+                "TEHAS_SITE_ANALYTICS_SRC",
+                counts,
+                [
+                    "https://a.example/x.js",
+                    "http://a.example/x.js",
+                    "x\" onload=\"y",
+                    "two words",
+                    "",
+                ],
+            ),
+            (
+                "TEHAS_SITE_ANALYTICS_NAME",
+                counts,
+                ["widget", "two words", "a<b", "1", ""],
+            ),
+            (
+                "TEHAS_SITE_ANALYTICS_COOKIE",
+                counts,
+                ["on", "0", "yes", "maybe", ""],
+            ),
+        ] {
+            for value in values {
+                let mut vars = start(&[]);
+                let mut host = Fake::with(&[&format!("{name}={value}")]);
+                assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()), "{name}={value}");
+                assert_eq!(
+                    host.warned,
+                    [format!(
+                        "{name} is no longer read: {why}; remove it from the instance"
+                    )],
+                    "{name}={value}"
+                );
+                assert!(!vars.is_set(name), "{name}={value}");
+            }
+            assert!(!loads(&[]).is_set(name), "{name}");
+        }
+    }
+
     #[test]
     fn the_driver_default_is_lean_and_a_line_of_classic_is_refused() {
         // Lean is the release's one driver: an unset value, an empty one,
@@ -2889,7 +2943,7 @@ mod tests {
     fn the_environment_gives_only_the_kept_names() {
         let mut vars = start(&[
             ("TEHAS_REPO", "other/thing"),
-            ("TEHAS_SITE_INDEXING", "1"),
+            ("TEHAS_SITE_CONSOLE", "1"),
             ("PI_ENSEMBLE_DEBUG", "1"),
             ("TEHAS_WORK_CMD", "fake-work"),
             ("TEHAS_MODEL_KEY_FLEET", "t0"),
@@ -2900,7 +2954,7 @@ mod tests {
         let before = vars.clone();
         assert_eq!(load(&mut vars, &mut Fake::with(&[]), "1"), Ok(()));
         assert_eq!(vars.text("TEHAS_REPO"), "acme/widget");
-        assert_eq!(vars.text("TEHAS_SITE_INDEXING"), "0");
+        assert_eq!(vars.text("TEHAS_SITE_CONSOLE"), "0");
         assert!(!vars.is_set("PI_ENSEMBLE_DEBUG"));
         assert_eq!(vars.text("TEHAS_WORK_CMD"), "fake-work");
         assert_eq!(vars.text("TEHAS_MODEL_KEY_FLEET"), "t0");
@@ -3059,7 +3113,7 @@ mod tests {
             "/i/instance.env could not be read as shell"
         );
         assert_eq!(vars.text("TEHAS_REPO"), "acme/widget");
-        assert!(!vars.is_set("TEHAS_SITE_INDEXING"));
+        assert!(!vars.is_set("TEHAS_SITE_CONSOLE"));
     }
 
     #[test]
@@ -3219,8 +3273,8 @@ mod tests {
 
     #[test]
     fn the_first_setting_of_the_table_is_the_one_told() {
-        assert!(refused(&["TEHAS_SITE_INDEXING=2", "TEHAS_READ_ONLY=9"])
-            .starts_with("TEHAS_SITE_INDEXING"));
+        assert!(refused(&["TEHAS_SITE_CONSOLE=2", "TEHAS_READ_ONLY=9"])
+            .starts_with("TEHAS_SITE_CONSOLE"));
         assert!(refused(&["TEHAS_READ_ONLY=9", "TEHAS_BRANCH=a b"]).starts_with("TEHAS_READ_ONLY"));
     }
 
@@ -3258,10 +3312,6 @@ mod tests {
             (
                 &["TEHAS_RUKAS_WORKAROUNDS=TEHAS_RUKAS_WORKAROUNDS@1.2"][..],
                 "TEHAS_RUKAS_WORKAROUNDS names TEHAS_RUKAS_WORKAROUNDS, which is not set",
-            ),
-            (
-                &["TEHAS_SITE_ANALYTICS_SRC=https://a.example/x.js"][..],
-                "TEHAS_SITE_ANALYTICS_NAME is not set and TEHAS_SITE_ANALYTICS_SRC is",
             ),
             (
                 &["TEHAS_WORKSTREAMS=2", "TEHAS_MAX_CYCLES=3"][..],
@@ -3379,10 +3429,13 @@ mod tests {
             assert!(!KEPT.contains(&row.old), "{} is in KEPT", row.old);
             assert!(!RETIRED.contains(&row.old), "{} is in RETIRED", row.old);
             if !row.new.is_empty() {
-                let read = TABLE.iter().any(|s| s.name == row.new) || KEPT.contains(&row.new);
+                // Read, or said by its own notice where 2.4 ignores it.
+                let known = TABLE.iter().any(|s| s.name == row.new)
+                    || KEPT.contains(&row.new)
+                    || IGNORED.iter().any(|(name, ..)| *name == row.new);
                 assert!(
-                    read,
-                    "{} renames to {}, which nothing reads",
+                    known,
+                    "{} renames to {}, which the load does not know",
                     row.old, row.new
                 );
             }
@@ -3811,7 +3864,7 @@ mod tests {
         ]));
         assert!(got.is_err());
         assert_eq!(vars.text("TEHAS_ADAPTER_APP_ID"), "7");
-        assert_eq!(vars.text("TEHAS_SITE_INDEXING"), "0");
+        assert_eq!(vars.text("TEHAS_SITE_CONSOLE"), "0");
         assert!(!vars.is_set("TEHAS_CYCLE_MIN_FREE_MB"));
     }
 
