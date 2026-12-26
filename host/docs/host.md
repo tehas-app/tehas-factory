@@ -1329,7 +1329,8 @@ count as `oom_kills`.
 that writes nothing, and `TEHAS_CHILD_TIMEOUT` one child of a cycle: pi-rukas
 ends a child that runs past it, the backstop for a child nothing else stopped.
 It is given to the container as `PI_ENSEMBLE_SPAWN_TIMEOUT_MS`, in milliseconds,
-and is tehas' to set; pi-rukas alone allows two hours. It may be at most
+and is tehas' to set; pi-rukas 2.2 and later have no such bound of their own.
+It may be at most
 `TEHAS_WORK_TIMEOUT`, so no child outlives the cycle that spawned it: a longer
 one is refused with 78, because tehas would only see such a child when the
 cycle itself ended. Before the limit comes the cycle's deadline,
@@ -1347,7 +1348,20 @@ Either way the cycle is `timeout` and goes on record with the cap
 [`tehas freeze`](/api#tehas-freeze-and-tehas-thaw) holds still is not
 checked against the stall or the time limit while its container is paused,
 and its time limit is moved forward by the time it was frozen; the runner's
-deadline is not, so a long freeze can bring the cycle to it sooner. The steps around it are bounded too, so
+deadline is not, so a long freeze can bring the cycle to it sooner.
+
+One ticket runs two sessions under lean with pi-rukas 2.3, one that writes the
+change and one that finishes it, and `TEHAS_CHILD_TIMEOUT` bounds each. Our
+advice, which is not measured: who lowers `TEHAS_WORK_TIMEOUT` lowers
+`TEHAS_CHILD_TIMEOUT` too, to about half of what is left of the limit after two
+hours, so that the gates, the checks and the handoff keep their time. With a
+limit of 4 hours, `TEHAS_WORK_TIMEOUT=14400`, that is
+`TEHAS_CHILD_TIMEOUT=3600`. Do not go below 1800, and never to 0: with a limit
+under 3 hours the rule gives too little for a session, so there keep 1800 and
+expect that some tickets do not end in time. The defaults follow the same rule
+and need no change.
+
+The steps around it are bounded too, so
 a dockerd that stops answering or a network that swallows packets does not
 hold a slot for ever:
 

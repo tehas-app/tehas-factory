@@ -34,6 +34,12 @@ fn rcaps() -> String {
     read(fixture("headless-2.2.0").join("capabilities.json"))
 }
 
+/// The --capabilities answer of the v2.3.0 release (5d3a9eb), as its
+/// bin/pi-rukas-headless prints it, laid out as the one of v2.2.0 is.
+fn rcaps_2_3() -> String {
+    read(fixture("headless-2.3.0").join("capabilities.json"))
+}
+
 /// `caps unsupported <flags> <names> <features>` of an answer.
 fn unsupported(answer: &str, flags: &str, names: &str, features: &str) -> Out {
     exec(
@@ -84,6 +90,31 @@ fn the_runner_of_v205_supports_what_the_build_asks_of_a_lean_turn() {
     let given = format!("{GIVEN} PI_ENSEMBLE_EXTRA_IMAGE_DIRS");
     let flags = "--timeout 360 --json".to_string();
     assert_eq!(unsupported(&rcaps(), &flags, &given, "").out, "");
+}
+
+/// What a cycle gives a runner of 2.2 one of 2.3 takes too. Two settings that
+/// 2.2 had are gone there, and an instance that still sets one is refused with
+/// its name.
+#[test]
+fn the_runner_of_v230_takes_a_cycle_and_names_the_settings_it_dropped() {
+    let given = format!(
+        "{GIVEN} PI_ENSEMBLE_EXTRA_IMAGE_DIRS PI_ENSEMBLE_HANDOFF_CHANNEL PI_ENSEMBLE_HANDOFF_TIMEOUT_MS PI_ENSEMBLE_CYCLE_DEADLINE
+  PI_ENSEMBLE_VERIFY_CONCURRENCY PI_ENSEMBLE_SPAWN_TIMEOUT_MS PI_ENSEMBLE_LEAN_DIRECT_LAND PI_ENSEMBLE_LEAN_MERGE"
+    );
+    let flags = "--timeout 360 --json --continue-pr";
+    let features = "leanHandoffHost leanDeadline";
+    let dropped = "PI_ENSEMBLE_LEAN_DIRECT_COMPLETE_FIX PI_ENSEMBLE_LEAN_DIRECT_LENGTH_REBUY";
+    let (old, new) = (rcaps(), rcaps_2_3());
+    for answer in [&old, &new] {
+        assert_eq!(unsupported(answer, flags, &given, features).out, "");
+        assert_eq!(reads_images(answer), "1");
+    }
+    assert_eq!(unsupported(&old, flags, dropped, "").out, "");
+    assert_eq!(
+        unsupported(&new, flags, dropped, "").out,
+        "the input PI_ENSEMBLE_LEAN_DIRECT_COMPLETE_FIX
+the input PI_ENSEMBLE_LEAN_DIRECT_LENGTH_REBUY"
+    );
 }
 
 #[test]

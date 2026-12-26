@@ -276,6 +276,195 @@ fn a_lean_pull_request_that_lacks_only_an_approval_waits_for_a_merge() {
     }
 }
 
+/// The report of a protected branch whose reason goes on with `more`.
+fn blocked(more: &str) -> Report {
+    let message = format!("mergeStateStatus is BLOCKED{more}");
+    let result = with_message("protected", &message);
+    read("blocked", &result, 10, pr("OPEN", false), "lean")
+}
+
+/// Without a bracket the comment is the one it was.
+#[test]
+fn a_protected_branch_with_no_more_said_keeps_its_comment() {
+    let r = blocked("");
+    let (_, comment) = said(&r);
+    assert!(
+        comment.ends_with(&format!(
+            "Pull request waiting for a human: {PR} The checks that reported passed, and GitHub holds it until it has what the branch's protection asks for, such as a person's approval or a required check that has not reported. Lean stopped there, before its last run of the full gate."
+        )),
+        "{comment}"
+    );
+    assert!(r.log.is_empty(), "{:?}", r.log);
+}
+
+/// pi-rukas 2.3 looks for the checks the branch requires and says in a
+/// bracket which never reported: the comment and the log name them.
+#[test]
+fn a_required_check_that_never_reported_is_named() {
+    // A name shortened to 80 characters, its bracket lost with its end.
+    let short = format!("a (b), y ({}…", "z ".repeat(38));
+    // A message shortened to 500 characters, in the middle of a name.
+    let cut = format!("{}build (ub", "build (ubuntu, 20), ".repeat(22));
+    for (names, end, shown) in [
+        ("lint", ")", "`lint`."),
+        (
+            "lint, build (ubuntu, 20)",
+            ")",
+            "`lint, build (ubuntu, 20)`.",
+        ),
+        (
+            short.as_str(),
+            ")",
+            "y (z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z z`.",
+        ),
+        (
+            cut.as_str(),
+            "",
+            "build (ubuntu, 20), build (ub`, where the list was cut.",
+        ),
+        // The reason keeps plain characters only: nobody is called, and no
+        // name ends the quotation.
+        ("a \\| b, @alice `x`", ")", "`a  b, alice x`."),
+    ] {
+        let r = blocked(&format!(" (required checks not reported: {names}{end}"));
+        assert_eq!(r.arm, "awaiting-merge", "{names}");
+        let (added, comment) = said(&r);
+        assert_eq!(added, [Mark::State(State::AwaitingMerge)], "{names}");
+        for text in [&comment, &r.log.join("\n")] {
+            assert!(
+                text.contains("the branch requires checks that have not reported"),
+                "{text}"
+            );
+            assert!(text.contains(shown), "{shown}: {text}");
+        }
+        assert!(
+            comment.contains("a person's approval alone does not release it"),
+            "{comment}"
+        );
+    }
+
+    // Nothing is left of the name: no empty quotation.
+    let (_, comment) = said(&blocked(" (required checks not reported: \u{2713})"));
+    assert!(
+        comment.contains("alone does not release it. Lean stopped there"),
+        "{comment}"
+    );
+
+    // A name is masked as any other word of pi-rukas's.
+    let secret = format!("ghp_{}", "a1B2".repeat(9));
+    let r = blocked(&format!(" (required checks not reported: {secret})"));
+    assert_eq!(r.arm, "awaiting-merge");
+    let (_, comment) = said(&r);
+    assert!(!comment.contains(&secret), "{comment}");
+    assert!(!r.log.join("\n").contains(&secret), "{:?}", r.log);
+}
+
+#[test]
+fn required_checks_that_could_not_be_read_are_said() {
+    for (inside, words) in [
+        (
+            "the checks main requires could not be read",
+            "could not read which checks",
+        ),
+        (
+            "the checks main requires could not be read: the command did not run",
+            "could not read which checks",
+        ),
+        (
+            "the checks rel(1 requires could not be read: the reply was not JSON",
+            "could not read which checks",
+        ),
+        (
+            "the forge named no target branch, so its required checks are not known",
+            "could not read which checks",
+        ),
+        (
+            "the rule code_scanning may want a verdict no row shows",
+            "has the rule `code_scanning`",
+        ),
+        // Words a later pi-rukas may write are not guessed at.
+        ("something new", "such as a person's approval"),
+    ] {
+        let r = blocked(&format!(" ({inside})"));
+        assert_eq!(r.arm, "awaiting-merge", "{inside}");
+        let (added, comment) = said(&r);
+        assert_eq!(added, [Mark::State(State::AwaitingMerge)], "{inside}");
+        assert!(comment.contains(words), "{comment}");
+        assert!(
+            comment.contains("before its last run of the full gate"),
+            "{comment}"
+        );
+        assert_eq!(
+            r.log.join("\n").contains(words),
+            inside != "something new",
+            "{:?}",
+            r.log
+        );
+    }
+    // The run whose reads the container's own `gh` refused ends as the one
+    // of a pi-rukas that does not ask for them.
+    let asked = blocked(" (the checks main requires could not be read: the command did not run)");
+    let before = blocked("");
+    let end = |r: &Report| {
+        (
+            r.arm,
+            said(r).0,
+            r.after.parked,
+            r.end.as_ref().map(|e| e.args()),
+        )
+    };
+    assert_eq!(end(&asked), end(&before));
+    // GitHub's own word that it is a draft still wins.
+    let result = with_message(
+        "protected",
+        "mergeStateStatus is BLOCKED (required checks not reported: lint)",
+    );
+    let r = read("blocked-draft", &result, 10, pr("OPEN", true), "lean");
+    assert_eq!(r.arm, "handoff-parked");
+}
+
+#[test]
+fn a_reason_that_only_looks_like_a_protected_branch_parks() {
+    for more in [
+        " by a rule",
+        "(required checks not reported: lint)",
+        " (something new",
+        " (the checks main requires could not be read",
+        " (the checks main requires could not be read) and more",
+        " (required checks not reported: lint) and more",
+        " (required checks not reported: lint) (and more)",
+        " because (required checks not reported: lint)",
+    ] {
+        assert_eq!(blocked(more).arm, "handoff-parked", "{more}");
+    }
+    for reason in [
+        "a check is BLOCKED (required checks not reported: lint)",
+        "mergeStateStatus is DIRTY (required checks not reported: lint)",
+    ] {
+        let result = with_message("protected", reason);
+        let r = read("other-bracket", &result, 10, pr("OPEN", false), "lean");
+        assert_eq!(r.arm, "handoff-parked", "{reason}");
+    }
+}
+
+/// pi-rukas 2.3 finds every required check among those that passed, so only
+/// something like an approval is missing: it runs its last gate, leaves the
+/// merge to a person and calls the pull request ready.
+#[test]
+fn a_ready_pull_request_that_lacks_an_approval_waits_for_a_merge() {
+    let result = with_message(
+        "green",
+        "land refused: every check of PR #41 passed, and the forge still asks for something before a merge, such as an approval (mergeStateStatus is BLOCKED); merge permission: nothing states that this run may merge",
+    );
+    let r = read("approval", &result, 10, pr("OPEN", false), "lean");
+    assert_eq!(r.arm, "awaiting-merge");
+    let (added, comment) = said(&r);
+    assert_eq!(added, [Mark::State(State::AwaitingMerge)]);
+    for other in ["Lean stopped there", "not reported", "could not read"] {
+        assert!(!comment.contains(other), "{comment}");
+    }
+}
+
 #[test]
 fn a_ready_claim_over_a_draft_state_is_not_taken() {
     let claim = doc("green").replace("\"prState\": \"ready\"", "\"prState\": \"draft\"");

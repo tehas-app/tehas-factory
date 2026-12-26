@@ -843,6 +843,9 @@ fn a_line_that_no_row_takes_is_refused_and_asks_nothing() {
         "api graphql -f query=x",
         "api /repos/acme/widget/actions/runs/7",
         "api /repos/acme/widget/actions/runs/7/jobs --paginate",
+        // What lean of pi-rukas 2.3 asks for the checks a branch requires.
+        "api repos/{owner}/{repo}/branches/release%2F2.x",
+        "api repos/{owner}/{repo}/rules/branches/release%2F2.x?per_page=100",
     ] {
         let args: Vec<&str> = line.split_whitespace().collect();
         unasked(|sock| {
