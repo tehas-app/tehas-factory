@@ -684,7 +684,10 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
   for an approval, or for a required check that has not reported. Lean calls
   that a draft and does not say which it is; tehas puts the issue in
   `tehas:awaiting-merge` too, and the comment names both and says that lean
-  stopped before its last run of the full gate.
+  stopped before its last run of the full gate. From pi-rukas 2.3 on lean looks
+  for the checks the branch requires, and the comment names those that have not
+  reported or says that they could not be read; when only an approval is
+  missing, lean runs its last gate and calls the pull request `ready`.
 - A check that goes red while lean watches the pull request hands the run back
   to a person. A pull request that conflicts
   or falls behind after the run is tehas's, not lean's: the dispatcher starts
