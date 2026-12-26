@@ -113,9 +113,9 @@ is: only the protection of that branch at the code host holds a merge back.
 The host asks that one call under the merge grant and no other call of the
 cycle. It reads no merge setting of the repository and decides nothing by one:
 a cycle that was told to merge could do so with its own token before too. The
-method `merge`, which names no base, is refused to a cycle, and both are refused
-to a planning turn and to a session on the App's token, and on a read-only
-instance, before anything is sent.
+method `merge`, which names no base, is refused to every container, and
+`merge-as` to a planning turn and to a session on the App's token, and any
+merge on a read-only instance, before anything is sent.
 
 A dev session on a person's token (`--login`) has it too, served as that
 person. Each call but the two addresses below is asked with the person's own
@@ -130,7 +130,9 @@ console's socket, the one that serves a person's token, with one connection
 at most and only while a call waits. The methods it is served are those a
 person's token serves ([the adapter host](#adapter)), `merge-as` among them
 where the person may merge, but for an issue's `edit`, which answers
-`refused` of `unsupported` with nothing sent. What it writes is
+`refused` of `unsupported` with nothing sent. `propose` and `merge` are not
+served through forge.sock, on a person's token either: both answer
+`forbidden` with nothing sent. What it writes is
 the person's own and is never marked as the factory's. On a
 [read-only](/operating#read-only) instance it writes nothing.
 

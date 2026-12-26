@@ -4,11 +4,13 @@
 //! names is refused before anything is asked of the host, one added to a
 //! port later too, until a row names it.
 //!
-//! Of the code host's writes the list holds what a cycle proposes, opens,
-//! edits, comments and drafts; the two merges stand under the merge grant
-//! alone. The board, the mint and the credential port are on no row, and
-//! nor are a handle's `open` and `drop`, which the supervisor makes itself,
-//! or a comment's edit.
+//! Of the code host's writes the list holds a change's open, edit, comment
+//! and draft; the one merge, which names its commit and its base, stands
+//! under the merge grant alone. A row is here for a command of the
+//! container's program (console/forge) that asks it: that crate's laws hold
+//! the two to each other and name the few rows not asked yet. The board, the
+//! mint and the credential port are on no row, and nor are a handle's `open`
+//! and `drop`, which the supervisor makes itself, or a comment's edit.
 //!
 //! Four rows send nothing to the code host: the address of an item of the
 //! project, the site's own reading of the project's page, and what the reads
@@ -62,7 +64,7 @@ const fn granted(port: Port, method: &'static str) -> Row {
 }
 
 /// The rows, port by port.
-pub const ROWS: [Row; 35] = [
+pub const ROWS: [Row; 33] = [
     // issue view, issue view --json comments, issue list --search
     row(Port::Blueprints, "blueprint"),
     row(Port::Blueprints, "comments"),
@@ -94,13 +96,11 @@ pub const ROWS: [Row; 35] = [
     row(Port::CodeHost, "diff"),
     row(Port::CodeHost, "merge-ways"),
     unsent(Port::CodeHost, "untold"),
-    // a cycle's push, pr create, pr edit, pr comment, pr ready, pr merge
-    row(Port::CodeHostWrites, "propose"),
+    // pr create, pr edit, pr comment, pr ready, pr merge
     row(Port::CodeHostWrites, "open-change"),
     row(Port::CodeHostWrites, "edit-change"),
     row(Port::CodeHostWrites, "comment-change"),
     row(Port::CodeHostWrites, "set-draft"),
-    granted(Port::CodeHostWrites, "merge"),
     granted(Port::CodeHostWrites, "merge-as"),
     // run list, run view
     row(Port::Runs, "recent"),

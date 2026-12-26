@@ -25,7 +25,7 @@ use tehas_core::label_pins::OURS;
 use tehas_core::{person_log, read_only};
 use tehas_ports::{
     Act, BlueprintNo, Body, ChangeNo, Got, Mark, MarkName, MarkSpec, Marker, NewChange, Outcome,
-    Posted, Proposed, Refusal, Sent, TicketKey,
+    Posted, Refusal, Sent, TicketKey,
 };
 
 use crate::wire::Cause;
@@ -68,8 +68,7 @@ pub fn judged(method: &str, args: &Item) -> Option<Judged> {
             let (_, text, _): (ChangeNo, String, Vec<Marker>) = decode(args).ok()?;
             Judged::Comment(text)
         }
-        "open-blueprint" | "propose" | "open-change" | "edit-change" | "set-draft" | "merge"
-        | "merge-as" => Judged::Free,
+        "open-blueprint" | "open-change" | "edit-change" | "set-draft" | "merge-as" => Judged::Free,
         _ => return None,
     })
 }
@@ -295,10 +294,6 @@ fn number(method: &str, args: &Item, end: &Result<End, Outcome>) -> String {
         "open-change" => made(answer.and_then(|a| {
             let posted: Got<Posted<ChangeNo>> = decode(a).ok()?;
             posted.ok().map(|p| p.id.get())
-        })),
-        "propose" => made(answer.and_then(|a| {
-            let made: Proposed = decode(a.get("Ok")?).ok()?;
-            Some(made.change.id.get())
         })),
         "mark" | "unmark" => {
             let read: Option<(TicketKey, Mark)> = decode(args).ok();

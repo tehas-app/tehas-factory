@@ -637,7 +637,7 @@ impl<'e> Upstream<'e> {
         until: i64,
     ) -> (Result<End, Outcome>, Option<Cause>) {
         self.rode = false;
-        let Some(write) = merges::write_of(&ask.method, &args) else {
+        let Some(write) = merges::write_of(&args) else {
             return (Err(invalid()), None);
         };
         let by = merges::record_by(until, now_secs());
@@ -656,7 +656,7 @@ impl<'e> Upstream<'e> {
                     // From here a failure is the call's own, never "not
                     // recorded".
                     let got = self.send_merge(ask, args, lent);
-                    let told = merges::receipt(&ask.method, &got, self.rode);
+                    let told = merges::receipt(&got, self.rode);
                     answered = Some(got);
                     told
                 }),

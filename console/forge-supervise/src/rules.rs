@@ -241,9 +241,6 @@ pub fn posted_change(method: &str, args: &Item) -> Result<Item, Why> {
         }
     };
     match method {
-        "propose" => again(args, |(proposal,): &mut (p::Proposal,)| {
-            change(&mut proposal.change)
-        }),
         "open-change" => again(args, |(new,): &mut (p::NewChange,)| change(new)),
         "edit-change" => again(
             args,

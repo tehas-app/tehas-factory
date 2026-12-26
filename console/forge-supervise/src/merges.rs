@@ -1,7 +1,7 @@
-//! A merge a container asks for, `merge` or `merge-as`, with a row of the
-//! factory's journal around it. This crate holds no store: the journal
-//! stands behind [`Merges`], which the program that runs the supervisor
-//! fills, and an edge given none sends no merge.
+//! A merge a container asks for, [`MERGE`], with a row of the factory's
+//! journal around it. This crate holds no store: the journal stands behind
+//! [`Merges`], which the program that runs the supervisor fills, and an edge
+//! given none sends no merge.
 //!
 //! The line between a merge not sent and one that may be made is drawn here
 //! and nowhere else ([`Sending`]). Until the journal calls the send it was
@@ -20,6 +20,7 @@ use tehas_ports::{
     Branch, ChangeNo, CommitId, Got, MergeHow, Outcome, Passing, Receipt, Sent, Unread, Write,
 };
 
+use crate::lend::MERGE;
 use crate::rules::{ANSWER_BY, LEAST};
 use crate::wire::Cause;
 
@@ -85,15 +86,11 @@ impl Kept {
 
 /// Whether `method` of `port` merges a change.
 pub fn is_merge(port: Port, method: &str) -> bool {
-    port == Port::CodeHostWrites && matches!(method, "merge" | "merge-as")
+    port == Port::CodeHostWrites && method == MERGE
 }
 
-/// The merge `method` asks with `args`, as its row keeps it.
-pub fn write_of(method: &str, args: &Item) -> Option<Write> {
-    if method == "merge" {
-        let (no, head, how) = decode(args).ok()?;
-        return Some(Write::Merge { no, head, how });
-    }
+/// The merge that `args` ask, as its row keeps it.
+pub fn write_of(args: &Item) -> Option<Write> {
     let (no, head, base, how, subject, drop_head): (
         ChangeNo,
         CommitId,
@@ -114,7 +111,7 @@ pub fn write_of(method: &str, args: &Item) -> Option<Write> {
 
 /// What the row settles by: the call's end `got`, or, where no frame of the
 /// merge was written (`rode`), that it was not sent.
-pub fn receipt(method: &str, got: &Result<End, Outcome>, rode: bool) -> Got<Receipt> {
+pub fn receipt(got: &Result<End, Outcome>, rode: bool) -> Got<Receipt> {
     if !rode {
         return Err(Outcome::Unavailable {
             why: Passing::Broken,
@@ -123,9 +120,6 @@ pub fn receipt(method: &str, got: &Result<End, Outcome>, rode: bool) -> Got<Rece
     }
     let malformed = |_| Outcome::Unread(Unread::Malformed);
     match got {
-        Ok(End::Answer(item)) if method == "merge" => decode::<Got<()>>(item)
-            .map_err(malformed)?
-            .map(|()| Receipt::Done),
         Ok(End::Answer(item)) => decode::<Got<Option<Branch>>>(item)
             .map_err(malformed)?
             .map(Receipt::Merged),

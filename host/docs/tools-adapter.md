@@ -767,8 +767,8 @@ of the program's own face and of `gh`.
 | any | frame | `forbidden` | this container may not ask this, or this actor may not do it | 9 | 1 |
 | a write | either | `refused read-only` | read-only: nothing was written | 9 | 0 |
 | a write | frame | `refused invalid` | refused: an input is not valid, for example a tehas marker, a used approval mark, or an edit with no title or body | 1 | 1 |
-| `code-host-writes.merge`, `code-host-writes.merge-as` | frame | `unavailable not-sent timeout not-recorded` | not merged: the factory could not first keep a record of this merge, so nothing was sent. Ask again | 6 | 1 |
-| `code-host-writes.merge`, `code-host-writes.merge-as` | frame | `unavailable maybe-sent timeout earlier-merge` | an earlier merge of this pull request may have been made, and its end is not known, so this one was not sent. Read {it} before you ask again | 7 | 1 |
+| `code-host-writes.merge-as` | frame | `unavailable not-sent timeout not-recorded` | not merged: the factory could not first keep a record of this merge, so nothing was sent. Ask again | 6 | 1 |
+| `code-host-writes.merge-as` | frame | `unavailable maybe-sent timeout earlier-merge` | an earlier merge of this pull request may have been made, and its end is not known, so this one was not sent. Read {it} before you ask again | 7 | 1 |
 | a write | frame | `unavailable not-sent timeout` | did not run this: its time went while it waited. Nothing was written; ask again | 6 | 1 |
 | a read | frame | `unavailable not-sent timeout` | no answer came in time. A read changes nothing: ask again | 6 | 1 |
 | any | frame | `unavailable not-sent unreachable` | not sent: the adapter host or the site could not be reached, or the host's places are all taken. Ask again | 6 | 1 |

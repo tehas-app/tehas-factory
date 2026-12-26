@@ -119,19 +119,17 @@ fn a_merge_that_was_held_back_says_why() {
     };
     let none = unavailable(Sent::No, Cause::NotRecorded);
     let held = unavailable(Sent::Maybe, Cause::EarlierMerge);
-    for method in ["merge", "merge-as"] {
-        let call = call(Port::CodeHostWrites, method);
-        assert_eq!(
-            words(&call, &none),
-            "not merged: the factory could not first keep a record of this merge, so nothing was sent. Ask again"
-        );
-        assert_eq!(
-            words(&call, &held),
-            "an earlier merge of this pull request may have been made, and its end is not known, so this one was not sent. Read #7 before you ask again"
-        );
-        assert_eq!(exit::native(&none, call.kind()), 6);
-        assert_eq!(exit::native(&held, call.kind()), 7);
-    }
+    let call = call(Port::CodeHostWrites, "merge-as");
+    assert_eq!(
+        words(&call, &none),
+        "not merged: the factory could not first keep a record of this merge, so nothing was sent. Ask again"
+    );
+    assert_eq!(
+        words(&call, &held),
+        "an earlier merge of this pull request may have been made, and its end is not known, so this one was not sent. Read #7 before you ask again"
+    );
+    assert_eq!(exit::native(&none, call.kind()), 6);
+    assert_eq!(exit::native(&held, call.kind()), 7);
     // A cause beside an outcome that is not its own names nothing.
     let wrong = unavailable(Sent::Maybe, Cause::NotRecorded);
     assert_eq!(name(&wrong), "unavailable maybe-sent timeout");

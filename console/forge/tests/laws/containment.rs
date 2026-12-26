@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 
 /// The program's source, its tests left out.
-fn source() -> Vec<(String, String)> {
+pub fn source() -> Vec<(String, String)> {
     let mut all = Vec::new();
     let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
     while let Some(dir) = dirs.pop() {
