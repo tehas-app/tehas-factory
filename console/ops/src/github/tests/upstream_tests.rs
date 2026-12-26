@@ -2359,6 +2359,8 @@ impl SetupRun {
             d.join("lib/adapter-app.sh"),
         )
         .unwrap();
+        // The install the run makes, which does nothing here.
+        tehas_core::testing::write_exe(d.join("install.sh"), "#!/bin/sh\nexit 0\n").unwrap();
         let stubs = d.join("stubs");
         fs::create_dir_all(&stubs).unwrap();
         // The run's git and systemctl: the pin is what the law drives, not

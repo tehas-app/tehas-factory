@@ -466,7 +466,8 @@ a copied unit file is not in effect until systemd has reloaded it, and that relo
 belongs to the step that restarts the units. A file edited directly on the host
 shows up as drift in `--check`.
 
-A run that copies a changed `versions.env` also prints
+A run that copies a `versions.env` in which a pin changed, not a comment alone,
+also prints
 `later: <checkout>/bootstrap.sh user   (versions.env changed; until it runs, --check says Dependencies: NOT OK)`.
 `tehas update` rebuilds the sandbox image for that change but does not run
 `bootstrap.sh user`: it fetches from the network and replaces the tools under
@@ -953,6 +954,16 @@ models, and a token for each:
   set. `./install.sh --check` reports both. It reads the tokens from
   `~/.config/tehas/env` itself, so a first install, or an update from a
   version that did not know them, finds them there.
+- `install.sh` copies the list to `~/.pi/agent/models.json`, which the
+  dispatcher and the containers use. While that copy gives a token to an
+  endpoint that the instance's `models.json` does not give it to, they stop
+  with exit 78, and the line names the command that puts the list in use. The
+  url of a provider, of its backup and of a single model count, and a token in
+  a header counts as a key does. An endpoint without a token is not compared.
+  After the instance's list changes, by hand or by a pull of its folder, run
+  `~/tehas/current/install.sh`, or `~/tehas/platform/install.sh` on a host that
+  updates from git, also where only a model changed; `tehas setup --force` does
+  so itself.
 - The dispatcher and each cycle read `~/.config/tehas/env` afresh. A running
   service keeps the tokens it started with, and an update that changes
   `env.sh` restarts the running units itself.
@@ -1003,7 +1014,8 @@ The generic one sets:
 
 Pi 1.5 reads `httpIdleTimeoutMs` at the top level only. An instance's
 `settings.json` written for Pi 1.4 nests it under `retry.provider`; `install.sh`
-moves it to the top level, and the log line below reads either place.
+moves it to the top level. The log line below gives the value in force, so one
+that a product's `.pi/settings.json` nests is not in it.
 
 The `retry.provider` keys retry one HTTP request. The other three are Pi's
 second layer: when a turn still ends in a retryable error, such as `429 no

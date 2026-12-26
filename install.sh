@@ -877,7 +877,7 @@ owed=$("$loaded_console" update sandbox "$TEHAS_HOME/versions.env" "$host/versio
   "$instance/sandbox.Dockerfile" "$sandbox_at_file" \
   "$TEHAS_HOME/libexec/adapter/kit/kit.json" "$root/libexec/adapter/kit/kit.json") ||
   { echo "tehas: the console at $loaded_console could not tell whether the sandbox build is owed; nothing was installed" >&2; exit 1; }
-read -r versions_owed sandbox_changed sandbox_unread <<<"$owed"
+read -r versions_owed sandbox_changed sandbox_unread pins_moved <<<"$owed"
 if [ "$sandbox_unread" = 1 ] && [ "$check" != 1 ]; then
   echo "tehas: $instance/sandbox.Dockerfile cannot be read (check its permissions)" >&2
   echo "tehas: nothing was installed" >&2
@@ -1173,10 +1173,6 @@ if [ "$check" != 1 ]; then
   done
 fi
 
-# A host has its tools from bootstrap.sh before its first install, so only a
-# versions.env that replaces another one asks for it again.
-had_versions=0
-[ -f "$TEHAS_HOME/versions.env" ] && had_versions=1
 # The home's own directories are made here, before the first copy: the servers
 # mount live/ and items/, which Docker would otherwise make as root, preview/ is
 # where `tehasbot preview` keeps each pull request, and an empty home has none
@@ -1712,9 +1708,10 @@ if [ "$sandbox_changed" = 1 ]; then
 fi
 printf '%s\n' "$seen_steps"
 
-# The pins moved, and the tools on the host follow them only when bootstrap.sh
-# user runs. Not a step: it fetches from the network and may take long.
-if [ "$had_versions" = 1 ] && [[ " ${changed[*]} " == *" versions.env "* ]]; then
+# A pin has another value than in the versions.env this run replaced, and the
+# tools on the host follow it only when bootstrap.sh user runs. Not a step: it
+# fetches from the network and may take long.
+if [ "$pins_moved" = 1 ]; then
   echo "later: $root/bootstrap.sh user   (versions.env changed; until it runs, --check says Dependencies: NOT OK)"
 fi
 

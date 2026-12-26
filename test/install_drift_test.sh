@@ -157,7 +157,7 @@ t_contains "$(cat "$th/libexec/setup.prev")" "# edited on the host"
 
 t_case "a changed versions.env asks for bootstrap.sh user on a later line"
 cp "$th/versions.env" "$T/versions.env.kept"
-echo "# an older pin" >>"$th/versions.env"
+echo "OLDER_VERSION=1" >>"$th/versions.env"
 t_run "$install"
 t_eq "$t_rc" 0
 t_contains "$t_out" "later: $fixture/bootstrap.sh user   (versions.env changed"
