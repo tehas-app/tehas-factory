@@ -1851,7 +1851,7 @@ found_rukas() {
   [ -e "$HOME/.pi/agent/extensions/pi-rukas" ] && [ -f "$built" ] || return 0
   [ -z "$(cd "$dir" && find extension/src extension/package.json extension/bun.lock \
     agents-base modules manifests agents.json build.sh -type f -newer "$built" -print -quit 2>/dev/null)" ] || return 0
-  git -C "$dir" diff --quiet HEAD 2>/dev/null || return 0
+  git -C "$dir" diff --quiet HEAD >/dev/null 2>&1 || return 0
   git -C "$dir" rev-parse HEAD 2>/dev/null || true
 }
 # The instance's PI_RUKAS_FOLLOW and PI_RUKAS_REPO win over versions.env's, as
