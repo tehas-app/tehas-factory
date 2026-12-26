@@ -1781,7 +1781,7 @@ fn the_list_of_releases_is_every_published_page_and_is_weighed_as_it_is_sent() {
     r.write("p2", &format!("[{}]", release("v1", false, "null")));
     r.exe(
         "bin/gh",
-        "#!/bin/sh\n[ \"$1 $2 $3\" = 'api --paginate --jq' ] || exit 2\n[ \"$5\" = 'repos/a/b/releases?per_page=100' ] || exit 3\ncd \"$(dirname \"$0\")/..\" && jq -r \"$4\" p1 p2\n",
+        "#!/bin/sh\n[ \"$1 $2 $3\" = 'api --paginate --'jq ] || exit 2\n[ \"$5\" = 'repos/a/b/releases?per_page=100' ] || exit 3\ncd \"$(dirname \"$0\")/..\" && jq -r \"$4\" p1 p2\n",
     );
     let out = Command::new(r.at("bin/gh"))
         .args(pages::asked("a/b"))
