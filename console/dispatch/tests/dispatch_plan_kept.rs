@@ -26,6 +26,14 @@ const BLOCK: &str = "```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
 const MOST: usize = 40_000;
 const NOTE: &str = "(cut: the plan is longer than a comment holds)";
 
+/// The most characters of a title the site holds.
+const TITLE_MOST: usize = 256;
+
+/// A title the site cannot hold whole.
+fn long_title() -> &'static str {
+    format!("feat: search is fast {}", "and stays so ".repeat(20)).leak()
+}
+
 /// How the plan came to its write.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Road {
@@ -65,7 +73,7 @@ fn cases() -> Vec<Case> {
     let blocked = format!("{BLOCK}\n\nMake it fast.");
     // What the block leaves of the length, as `keep_spec` counts it.
     let room = MOST - (BLOCK.len() + 3 + 2 * NOTE.len());
-    let (cut, under) = (long(MOST + 9_000), long(MOST - 10));
+    let cut = long(MOST + 9_000);
     let case = |name, road, was: &str, spec: &str, then: String| Case {
         name,
         road,
@@ -83,14 +91,31 @@ fn cases() -> Vec<Case> {
         case("block", Tick, &blocked, PLAN, block_there.clone()),
         case("cut-block", Tick, &blocked, &cut, under_there(&cut)),
         case("block", Clear, &blocked, PLAN, block_there),
-        // As long a plan as goes on with no tick, cut for the block alone.
-        case("cut-block", Clear, &blocked, &under, under_there(&under)),
+        Case {
+            title: long_title(),
+            ..case("cut-title", Tick, "Make it fast.", PLAN, PLAN.into())
+        },
         // The title of a draft that names none is the issue's own.
         Case {
             title: "",
             ..case("no-title", Tick, "Make it fast.", PLAN, PLAN.into())
         },
     ]
+}
+
+/// A plan with no open points that is short enough by itself, and cut for the
+/// block of its issue.
+fn cut_for_the_block() -> Case {
+    let room = MOST - (BLOCK.len() + 3 + 2 * NOTE.len());
+    let spec = long(MOST - 10);
+    Case {
+        name: "cut-block",
+        road: Road::Clear,
+        title: TITLE,
+        was: format!("{BLOCK}\n\nMake it fast."),
+        then: format!("{BLOCK}\n\n{}\n\n{NOTE}", &spec[..room]),
+        spec,
+    }
 }
 
 /// The cases of one change to the draft each: the block or the cut alone.
@@ -258,7 +283,7 @@ impl Host {
     fn holds_the_plan(&self, case: &Case, log: &str) {
         let title = match case.title {
             "" => "Faster search",
-            named => named,
+            named => &named[..named.len().min(TITLE_MOST)],
         };
         let wrote = self.wrote();
         assert_eq!(wrote.len(), 1, "{} {:?}: {log}", case.name, case.road);
@@ -551,5 +576,194 @@ fn a_secret_known_only_after_the_turn_is_in_no_plan_that_is_written() {
         assert_eq!(h.wrote().len(), 0, "{log}");
         assert!(h.doc().exists(), "{log}");
         has(&log, "the kept draft does not make its text");
+    }
+}
+
+/// A plan with no open points that would lose a part on its way to the issue
+/// is not written and starts nothing: it is shown, and its question waits.
+#[test]
+fn a_plan_that_would_be_cut_asks_before_work_starts() {
+    let cases = [
+        cut_for_the_block(),
+        // The block leaves no room for a plan at all.
+        Case {
+            name: "no room",
+            was: format!("```pi-spec v1\n[{}1]\n```", "1,".repeat(MOST / 2)),
+            spec: PLAN.into(),
+            ..cut_for_the_block()
+        },
+        Case {
+            name: "title",
+            title: long_title(),
+            was: "Make it fast.".into(),
+            spec: PLAN.into(),
+            ..cut_for_the_block()
+        },
+    ];
+    for case in cases {
+        let h = Host::new(&case, Fault::Unreachable);
+        let _served = re_serve(&h.w, &h.site);
+        let log = h.poll();
+        assert!(
+            log.contains("planning #7 asks: the issue cannot hold the whole plan"),
+            "{}: {log}",
+            case.name
+        );
+        let log = log + &h.poll();
+        assert_eq!(h.wrote().len(), 0, "{}: {log}", case.name);
+        assert!(!h.approved(), "{}: {log}", case.name);
+        assert!(!Home::new(&h.w.home).plan_start(7).exists(), "{log}");
+        let asking = Mark::State(State::Question);
+        let on = |w: &Write| matches!(w, Write::Mark { mark, .. } if *mark == asking);
+        assert!(h.site.wrote().iter().any(|w| on(&w.what)), "{log}");
+        // The question says what the answer it offers would cost.
+        let said = said_of(&h.site, 7).join("\n");
+        let cut = "This issue cannot hold the whole plan: with **Update this issue**";
+        assert_eq!(said.matches(cut).count(), 1, "{}: {said:.900}", case.name);
+        no_pinned_tool_ran(&h.w);
+    }
+}
+
+/// A plan with open points says the same in its question, and one that the
+/// issue holds whole does not.
+#[test]
+fn a_question_says_that_its_plan_would_be_cut() {
+    let whole = Case {
+        spec: PLAN.into(),
+        ..cut_for_the_block()
+    };
+    for (case, cut) in [(cut_for_the_block(), 1), (whole, 0)] {
+        let h = Host::new(&case, Fault::Unreachable);
+        let asks = json!({"session": "abc-123", "text": "Drafted.",
+            "question": {"question": "Tick.", "options": [{"label": "Update this issue"}]}});
+        h.w.fx_json("plan-result.json", &asks);
+        let log = h.poll();
+        let said = said_of(&h.site, 7);
+        let tick = said.iter().filter(|b| b.contains("Tick."));
+        let tick: Vec<_> = tick.collect();
+        assert_eq!(tick.len(), 1, "{log}");
+        let words = "the end of its text or of its title is cut.";
+        assert_eq!(tick[0].matches(words).count(), cut, "{}: {log}", tick[0]);
+    }
+}
+
+/// A cut plan that an earlier release kept to be written and started is
+/// written, and a person is asked to read it: nothing starts on it.
+#[test]
+fn a_cut_plan_kept_to_start_is_written_and_starts_nothing() {
+    let case = cut_for_the_block();
+    let plain = Case {
+        spec: PLAN.into(),
+        ..cut_for_the_block()
+    };
+    let h = Host::new(&plain, Fault::Unreachable);
+    h.poll();
+    let mut doc = h.kept();
+    assert_eq!(doc["start"]["by"], "alice", "{doc}");
+    doc["update"]["body"] = json!(case.then);
+    fs::write(h.doc(), doc.to_string()).unwrap();
+    let draft = json!({"title": case.title, "spec": case.spec});
+    fs::write(h.keep().join("draft.json"), draft.to_string()).unwrap();
+    let log = h.poll();
+    h.holds_the_plan(&case, &log);
+    let log = log + &h.poll();
+    assert!(!h.approved(), "{log}");
+    assert!(!Home::new(&h.w.home).plan_start(7).exists(), "{log}");
+    let said = said_of(&h.site, 7).join("\n");
+    has(
+        &said,
+        "to build it. The plan was longer than the issue can hold",
+    );
+    has(&said, "> Make it fast.");
+    assert!(!said.contains("A cycle starts on"), "{said}");
+}
+
+/// The same for a title that is cut, with the text whole.
+#[test]
+fn a_plan_with_a_cut_title_kept_to_start_is_written_and_starts_nothing() {
+    let case = Case {
+        name: "cut-title",
+        road: Road::Clear,
+        title: long_title(),
+        was: "Make it fast.".into(),
+        spec: PLAN.into(),
+        then: PLAN.into(),
+    };
+    let plain = Case {
+        title: TITLE,
+        spec: PLAN.into(),
+        was: case.was.clone(),
+        then: PLAN.into(),
+        ..case
+    };
+    let h = Host::new(&plain, Fault::Unreachable);
+    h.poll();
+    let mut doc = h.kept();
+    assert_eq!(doc["start"]["by"], "alice", "{doc}");
+    doc["update"]["title"] = json!(case.title);
+    fs::write(h.doc(), doc.to_string()).unwrap();
+    let draft = json!({"title": case.title, "spec": case.spec});
+    fs::write(h.keep().join("draft.json"), draft.to_string()).unwrap();
+    let log = h.poll();
+    h.holds_the_plan(&case, &log);
+    let log = log + &h.poll();
+    assert!(!h.approved(), "{log}");
+    assert!(!Home::new(&h.w.home).plan_start(7).exists(), "{log}");
+    let said = said_of(&h.site, 7).join("\n");
+    has(&said, "The plan was longer than the issue can hold");
+}
+
+/// Nothing of these is lost on the way to the issue: they start as any plan
+/// with no open points, and no question is asked.
+#[test]
+fn a_plan_that_is_whole_on_its_issue_starts() {
+    let block = format!("{BLOCK}\n\nMake it fast.");
+    let room = MOST - (BLOCK.len() + 3 + 2 * NOTE.len());
+    // Over the room as it is drafted, and in it with its secret masked.
+    let secret = |masked: &str| format!("{} {masked}", long(room - " ghp_***".len()));
+    let title: &str = format!("{TITLE} {}", "x".repeat(TITLE_MOST - TITLE.len() - 1)).leak();
+    let case = |name, title, was: &str, spec: String, then: String| Case {
+        name,
+        road: Road::Clear,
+        title,
+        was: was.into(),
+        spec,
+        then,
+    };
+    let ended = format!("{PLAN}\n");
+    let spaced: &str = format!("{title} ").leak();
+    for case in [
+        case("line end", TITLE, "Make it fast.", ended.clone(), ended),
+        case(
+            "secret",
+            TITLE,
+            &block,
+            secret("ghp_abcdefghijklmnop1234"),
+            format!("{BLOCK}\n\n{}", secret("ghp_***")),
+        ),
+        case("title", spaced, "Make it fast.", PLAN.into(), PLAN.into()),
+    ] {
+        let h = Host::new(&case, Fault::Unreachable);
+        let _served = re_serve(&h.w, &h.site);
+        let log = h.poll();
+        assert!(!log.contains("planning #7 asks"), "{}: {log}", case.name);
+        h.holds_the_plan(&case, &log);
+        let log = log + &h.poll();
+        assert!(h.approved(), "{}: {log}", case.name);
+    }
+}
+
+/// A space at an end of the issue's title is no other title: the plan of a
+/// draft that names none is written.
+#[test]
+fn a_space_at_the_end_of_the_title_keeps_no_plan_off_its_issue() {
+    let case = cases().into_iter().find(|c| c.name == "no-title").unwrap();
+    for title in ["Faster search ", " Faster search"] {
+        let mut h = Host::new(&case, Fault::Unreachable);
+        h.poll();
+        h.site = site(title, &case.was, Mark::State(State::Planning));
+        let _served = re_serve(&h.w, &h.site);
+        let log = h.poll();
+        h.holds_the_plan(&case, &log);
     }
 }

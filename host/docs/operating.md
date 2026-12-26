@@ -1409,7 +1409,10 @@ person. To stop the cycle before it starts, take `tehas:ready` off.
 
 The session asks, as in step 5, when:
 
-- the plan has an open point, or is too long for the issue to hold whole;
+- the plan has an open point, or is too long for the issue to hold whole,
+  which the `pi-spec v1` block that stays at the top of the issue counts
+  towards, or has a title over 256 characters. The question then says that
+  **Update this issue** cuts the end of the text or of the title;
 - the session is a `tehas:refine` one;
 - `tehas:plan` came from the millwright, or the millwright answered in the
   session;

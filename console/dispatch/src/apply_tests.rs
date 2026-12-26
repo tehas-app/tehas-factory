@@ -5640,34 +5640,41 @@ fn a_plan_that_could_not_be_written_is_written_by_the_next_poll_on_the_same_term
     assert!(the_record(&t).exists());
 }
 
-/// The retry reads the kept outcome against the kept draft, so the mask and
-/// the cut of the write must not make the two differ.
+/// The retry reads the kept outcome against the kept draft, so the mask of the
+/// write must not make the two differ.
 #[test]
-fn a_masked_or_cut_plan_that_could_not_be_written_is_written_by_the_next_poll() {
-    let long = format!("feat: {}", "x".repeat(300));
-    for (title, spec) in [
-        (
-            PLAN_TITLE.to_string(),
-            format!("{PLAN_BODY}\n\nUse {PLAN_SECRET}."),
-        ),
-        (long, PLAN_BODY.to_string()),
-    ] {
-        let mut t = world();
-        clear_draft(
-            &mut t,
-            alices_session(),
-            &json!({"title": title, "spec": spec}),
-        );
-        t.fail("send", "EditTicket");
-        let a = t.apply(json!([{"plan_collect": 7}]));
-        assert!(a.log.iter().any(|l| l.contains("could not be written")));
-        fs::remove_file(t.dir.join("fail-send")).unwrap();
-        let a = t.apply(json!([{"plan_post": 7}]));
-        assert!(changed(&t.writes(), 7, LABEL_OFF), "{title}: {:?}", a.log);
-        let all = fs::read_to_string(t.dir.join("calls.log")).unwrap();
-        assert!(!all.contains(PLAN_SECRET), "{all}");
-        assert!(the_record(&t).exists());
-    }
+fn a_masked_plan_that_could_not_be_written_is_written_by_the_next_poll() {
+    let mut t = world();
+    let spec = format!("{PLAN_BODY}\n\nUse {PLAN_SECRET}.");
+    clear_draft(
+        &mut t,
+        alices_session(),
+        &json!({"title": PLAN_TITLE, "spec": spec}),
+    );
+    t.fail("send", "EditTicket");
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert!(a.log.iter().any(|l| l.contains("could not be written")));
+    fs::remove_file(t.dir.join("fail-send")).unwrap();
+    let a = t.apply(json!([{"plan_post": 7}]));
+    assert!(changed(&t.writes(), 7, LABEL_OFF), "{:?}", a.log);
+    let all = fs::read_to_string(t.dir.join("calls.log")).unwrap();
+    assert!(!all.contains(PLAN_SECRET), "{all}");
+    assert!(the_record(&t).exists());
+}
+
+/// A title longer than the site holds would be cut: the plan asks.
+#[test]
+fn a_plan_whose_title_would_be_cut_asks() {
+    let mut t = world();
+    let title = format!("feat: {}", "x".repeat(300));
+    clear_draft(
+        &mut t,
+        alices_session(),
+        &json!({"title": title, "spec": PLAN_BODY}),
+    );
+    t.apply(json!([{"plan_collect": 7}]));
+    asks(&t);
+    assert!(!edited(&t.writes(), 7));
 }
 
 #[test]

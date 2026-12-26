@@ -28,8 +28,8 @@ use serde_json::{json, Value};
 use std::io::Read;
 use std::path::Path;
 use tehas_core::plan::{
-    checked, clip_plan, later_parts, made, refusal_document, text_of, APPLY_READY, CLIP,
-    FILE_AND_CLOSE, SPEC_INFO,
+    checked, clip_plan, holds_whole, later_parts, made, refusal_document, text_of, APPLY_READY,
+    CLIP, FILE_AND_CLOSE, SPEC_INFO,
 };
 use tehas_core::question;
 
@@ -129,8 +129,9 @@ fn document(session: &str, text: &str, question: &Value, filed: &[String], more:
 }
 
 /// A drafted plan needs no tick only when the planner lists no open points in
-/// so many words and the issue can hold the plan whole. No list is not an
-/// empty list, and an entry that is no question is still left open.
+/// so many words and the plan is no longer than an issue holds. No list is not
+/// an empty list, and an entry that is no question is still left open. What the
+/// issue leaves of that length is the dispatcher's to see (`Made::whole`).
 ///
 /// The caller joins this with [`tehas_core::plan::checked`] in this order: the
 /// two answer different questions (whether the issue can hold the plan whole,
@@ -143,7 +144,7 @@ fn clear(d: &Value, spec: &str) -> bool {
         .and_then(Value::as_array)
         .is_some_and(Vec::is_empty)
         && !spec.trim().is_empty()
-        && spec.chars().count() <= CLIP
+        && holds_whole(&clip_plan(spec), spec)
 }
 
 /// The document of a turn's end. With `close` the plan was filed on the
@@ -669,6 +670,11 @@ mod tests {
         );
         let big = json!({"title": "Big", "spec": "x".repeat(40_001), "questions": []});
         not(&big.to_string(), false);
+        // One that is short enough once its secret is masked is held whole.
+        let spec = format!("{} ghp_abcdefghijklmnop1234", "x".repeat(39_980));
+        let masked = json!({"title": "Big", "spec": spec, "questions": []});
+        let doc = outcome(12, "abc", &k, &masked.to_string(), false, false).unwrap();
+        assert_eq!(parsed(&doc)["clear"], true);
     }
 
     #[test]
