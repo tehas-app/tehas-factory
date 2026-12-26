@@ -1098,15 +1098,6 @@ impl World {
         self.row(&["park-show", "7"])["park"].clone()
     }
 
-    /// The question of #7's current park, "none" without one.
-    pub fn park_q(&self) -> String {
-        match &self.park()["question"] {
-            Value::Null => "none".into(),
-            Value::String(s) => s.clone(),
-            v => v.to_string(),
-        }
-    }
-
     /// The first row of #7's history.
     pub fn history0(&self) -> Value {
         self.row(&["history-show", "7"])["rows"][0].clone()
@@ -1536,19 +1527,6 @@ pub fn through<S: tehas_ports::Site>(
     let t = w.report_through(&world, &wrap(tehas_ports::fake::FakeSite::new(&world)));
     w.record_end(&t);
     (w, said(&t.applied), said(&t.sent))
-}
-
-/// [`twin`], and the world the report ran on in process, for what it left on
-/// record: its park's question, the questions known.
-#[allow(dead_code)] // each test file uses a part of this module
-pub fn twins(name: &str, setup: impl Fn(&mut World)) -> (World, Run, World, String) {
-    let mut w = World::new(name);
-    setup(&mut w);
-    let r = w.run7();
-    let mut twin = World::new(&format!("{name}-writes"));
-    setup(&mut twin);
-    let said = twin.report_said();
-    (w, r, twin, said)
 }
 
 /// The site the in-process reports read their addresses back on: the fake

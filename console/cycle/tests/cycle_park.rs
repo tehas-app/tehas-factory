@@ -294,8 +294,8 @@ fn lean_refused(w: &mut World) {
     from_unit(w, "approved", NEW_YEAR, &["--input-file", &input]);
 }
 
-/// The question of #7's current park, "none" without one. The id is a
-/// number, which `World::park_q` reads as none.
+/// The question of #7's current park, "none" without one: a comment's id,
+/// which is a number.
 fn park_q(w: &World) -> String {
     match &w.park()["question"] {
         Value::Null => "none".into(),

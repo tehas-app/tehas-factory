@@ -868,11 +868,6 @@ impl World {
         write_exe(path, text).unwrap();
     }
 
-    /// A stub taken off the PATH: a run finds the deny stub or the host's own.
-    pub fn unstub(&self, name: &str) {
-        let _ = fs::remove_file(self.t.join("bin").join(name));
-    }
-
     /// The stub curl: it hands out what `net` wrote. A served law that
     /// fetches the files an issue links stands its own fetch on this stub;
     /// the code host itself is answered by the fake, never by a stub.
@@ -1083,13 +1078,6 @@ impl World {
         let mut all: Vec<&str> = MINIMAL.to_vec();
         all.extend_from_slice(more);
         self.instance(&all);
-    }
-
-    /// No instance directory: a run has none named (t_no_instance).
-    pub fn no_instance(&self) {
-        assert!(self.instance_on.get(), "no instance to remove");
-        self.instance_on.set(false);
-        let _ = fs::remove_dir_all(self.t.join("instance"));
     }
 
     /// The factory as the GitHub App `<slug>[bot]`, with its tokens.
@@ -1703,11 +1691,6 @@ impl World {
     /// A verb of the real store against this home.
     pub fn store(&self, args: &[&str]) -> Run {
         self.store_cmd(args, None, None)
-    }
-
-    /// The same at this time (TEHAS_STORE_TEST_NOW).
-    pub fn store_at(&self, epoch: i64, args: &[&str]) -> Run {
-        self.store_cmd(args, Some(epoch), None)
     }
 
     /// A verb of the real store; its answer, or a panic.
