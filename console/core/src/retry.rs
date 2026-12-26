@@ -5,11 +5,6 @@
 //! call decide nothing here: the sites' answers come to these rules typed,
 //! as the ports give them.
 
-/// How many times one call is made: itself and the one retry it is owed. A
-/// caller that must state the bound it hit reads this rather than its own
-/// copy.
-pub const ATTEMPTS_PER_CALL: u32 = 2;
-
 /// How many retries one `Budget` holds: the seventh ask is refused rather
 /// than made, and the budget stops it rather than the adapter.
 pub const RETRIES_PER_CALLS: u32 = 6;
@@ -106,8 +101,7 @@ pub fn again_in_time<T>(mut ask: impl FnMut() -> tehas_ports::Got<T>) -> tehas_p
 pub enum Stopped {
     /// The answer the rule kept: nothing more was owed the call.
     Answered,
-    /// A retry was asked for and the call had already made its
-    /// `ATTEMPTS_PER_CALL` attempts.
+    /// A retry was asked for and the call had already made all its attempts.
     AtCap,
     /// A retry was asked for and no clock could measure the wait for it.
     NoClock,
