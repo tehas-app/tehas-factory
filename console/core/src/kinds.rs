@@ -76,11 +76,6 @@ pub fn type_of(value: &str, kind: Kind) -> Option<String> {
         .map(|(_, t)| t)
 }
 
-/// [`type_of`] as the environment holds the setting.
-pub fn type_from_env(kind: Kind) -> Option<String> {
-    type_of(&std::env::var(SETTING).unwrap_or_default(), kind)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
