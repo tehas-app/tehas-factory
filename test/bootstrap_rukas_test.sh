@@ -19,6 +19,7 @@ behind_head() {
 esac"
 }
 rukas_stub_behind=$(printf '0%.0s' {1..40})
+rukas=$T/home/tehas/repos/pi-rukas skills=$T/home/.pi/agent/skills loads=$T/home/.pi/agent/extensions/pi-rukas
 
 t_case "an existing pi-rukas clone is fetched from the repository in versions.env"
 all_present
@@ -27,8 +28,12 @@ rm -f "$T"/calls/*
 t_run "$bootstrap user"
 t_contains "$(t_calls git)" "remote set-url origin $PI_RUKAS_REPO"
 
-t_case "pi-rukas behind its newest release is moved to it"
+t_case "pi-rukas behind its newest release is moved to it, and a clone that stays behind stops user, with nothing built or linked after it"
 t_contains "$(t_calls git)" "checkout -q $rukas_head"
+t_eq "$t_rc:$(tail -n 1 <<<"$t_out")" "1:bootstrap: the pi-rukas clone in $rukas is on $rukas_stub_behind, not on $rukas_head"
+t_eq "$(t_calls bun | grep build:aot):$(ls -d "$rukas/dist" "$skills"/* "$loads" 2>/dev/null)" ":"
+t_run "$bootstrap check"
+t_contains "$(grep '^pi-rukas ' <<<"$t_out")" "MISSING"
 
 # The clone is only a copy of upstream, so its fetch takes the tags by force,
 # which is what lets a release tag upstream re-points be taken at all: without
@@ -41,7 +46,6 @@ t_contains "$(t_calls git)" "fetch --tags --force origin"
 # that used to leave nothing behind after the line naming the commit it wanted.
 t_case "a pi-rukas fetch that fails names the step and git's reason"
 all_present
-behind_head
 t_stub git "case \"\$*\" in
   *fetch*) echo 'fatal: the remote did not answer' >&2; exit 128 ;;
   *ls-remote*) printf '%s\trefs/tags/v2.3.81\n' $rukas_head ;;
@@ -53,7 +57,6 @@ t_run "$bootstrap user"
 t_eq "$t_rc" 1
 t_contains "$t_out" "git fetch --tags --force failed for the pi-rukas clone"
 t_contains "$t_out" "the remote did not answer"
-behind_head
 
 # A release pins a commit, and upstream may re-point the tag it came from: then
 # no tag or branch holds it and the fetch of the tags does not bring it. The
@@ -88,7 +91,6 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "bootstrap: the pi-rukas clone in $T/home/tehas/repos/pi-rukas does not hold $rukas_head, and a fetch of its tags and of the commit by id did not bring it: fatal: not our ref"
 t_lacks "$(t_calls git)" "checkout"
 rm -rf "$T/home/tehas/repos" "$T/fetched-by-id" "$T/checked-out"
-behind_head
 
 t_case "check reports a pi-rukas behind its newest release"
 all_present
@@ -105,7 +107,6 @@ t_run "$bootstrap user"
 t_eq "$t_rc" 1
 t_contains "$t_out" "no pi-rukas commit for PI_RUKAS_FOLLOW=$PI_RUKAS_FOLLOW in $PI_RUKAS_REPO"
 t_lacks "$(t_calls git)" "fetch"
-behind_head
 
 t_case "with no console yet the user part leaves pi-rukas for after install.sh"
 all_present
@@ -137,7 +138,6 @@ behind_head
 
 # A host 2.2.0's installer set up, the clone moved on and not built since. The
 # tree is as 2.2.0 has it, with an installer, and as 2.3.0 has it, with none.
-rukas=$T/home/tehas/repos/pi-rukas skills=$T/home/.pi/agent/skills loads=$T/home/.pi/agent/extensions/pi-rukas
 for shape in v2.2.0 v2.3.0; do
   t_case "pi-rukas not built from the commit it is on is missing, and user builds it and links it once, on a tree like $shape"
   all_present
