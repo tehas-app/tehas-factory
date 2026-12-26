@@ -1,5 +1,7 @@
 # Tehas Factory
 
+This is the text of 2.3, which is a release candidate. The text of the newest release is at its tag, [v2.2.3](https://github.com/tehas-app/tehas-factory/tree/v2.2.3).
+
 Tehas is [The Lean Software Factory](host/docs/lean-software-factory.md),
 powered by the [Pi coding agent](https://pi.dev).
 You write an issue and label it. Agents on your own model server work on
