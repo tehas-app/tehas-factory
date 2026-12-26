@@ -44,13 +44,14 @@ use crate::questions::Asked;
 use crate::settings::Settings;
 #[cfg(test)]
 use crate::snapshot::shape;
-use crate::snapshot::{Given, Opened, PlanList, PlanRow, PlanView, Raw, Session, View};
+use crate::snapshot::{Given, PlanList, PlanRow, PlanView, Raw, Session, View};
 use crate::text;
 #[cfg(test)]
 use serde_json::json;
 #[cfg(test)]
 use serde_json::Value;
-use tehas_core::credit::{Credit, Ended, EndedOn, Why as Refused};
+use tehas_core::credit::{Credit, Ended, EndedOn};
+use tehas_core::session_credit::{self, Opened};
 
 /// The largest issue number and the latest cycle start (epoch seconds) a
 /// park owed a refine is read with.
@@ -137,8 +138,10 @@ impl Poll<'_> {
                     self.log(waits_behind(n, &since));
                 }
             } else if s.refused && !s.rc {
-                if let Some(why) = self.waited_turn_held(room) {
-                    self.log(format!("planning #{n} waits: its own turn was refused beside another one, and now {why}"));
+                if let Some(why) = self.waited_turn_held(room, s.first) {
+                    self.log(format!(
+                        "planning #{n} waits: its own turn has not run yet, and now {why}"
+                    ));
                 } else if self.waited_turn_goes(&s) {
                     if self.dry {
                         self.log(format!("would run the planning turn of #{n} that waited"));
@@ -172,13 +175,16 @@ impl Poll<'_> {
         fresh
     }
 
-    /// What holds the start of a turn that waited, as it holds an answer's.
-    fn waited_turn_held(&self, room: &Room) -> Option<String> {
+    /// What holds the start of a turn that waited: what holds an answer's, and
+    /// for the `first` turn of a session the limit's word on new ones.
+    fn waited_turn_held(&self, room: &Room, first: bool) -> Option<String> {
         if let Some(busy) = self.plan_busy {
             return Some(format!("the turn of #{busy} is still running"));
         }
         let held = if !room.limit_ok {
             "the limit holds every start"
+        } else if first && !room.limit_plan_ok {
+            "the limit holds new planning turns"
         } else if !room.slice_ok {
             "the slice holds every start"
         } else if !self.s.endpoint_hold.is_empty() {
@@ -206,7 +212,7 @@ impl Poll<'_> {
             }
             Err((on, Ended::Unread(why))) => {
                 let (why, on) = (refusal_words(why), on_epic(n, on));
-                self.log(format!("planning #{n} waits: its own turn was refused beside another one, and whether its approval still stands could not be read{on}: {why}"));
+                self.log(format!("planning #{n} waits: its own turn has not run yet, and whether its approval still stands could not be read{on}: {why}"));
                 return false;
             }
         };
@@ -231,14 +237,9 @@ impl Poll<'_> {
     }
 
     /// Whether the session of `n`, opened on `on`, may go on with no act of a
-    /// person: no removal ended its approval since it was given, and no comment
-    /// holds the issue. A person's reply was given at `replied`, and what a
-    /// record names the label event of when the site says of that. One opened
-    /// for a park whose cycle began on no label goes by when that approval was
-    /// given: a comment by the site's time, and `tehas start` by the host's
-    /// own, which no other clock knows of. For any other record that names no
-    /// event, of before 2.3's store or of a session opened by hand, the host's
-    /// time `kept` stands in.
+    /// person: what it rests on still stands
+    /// ([`tehas_core::credit::Credits::session_stands`]), and no comment holds
+    /// the issue.
     fn session_goes(
         &mut self,
         n: u64,
@@ -246,19 +247,22 @@ impl Poll<'_> {
         kept: Option<i64>,
         replied: Option<i64>,
     ) -> Result<(), EndedOn> {
-        let from = self.session_from(n, on)?;
-        let since = match (replied, &on.event) {
-            (Some(at), _) => at,
-            (None, Some(event)) => {
-                let given = from.unwrap_or(n);
-                let since = self.credits.begun_since(given, event);
-                since.map_err(|e| (given, e))?
-            }
-            (None, None) => (self.unlabelled_at(n, on).or(kept))
-                .ok_or((n, Ended::Unread(Refused::Unordered)))?,
+        let rests = self.s.issues.get(&n).and_then(|i| i.approval.as_ref());
+        let root = match rests {
+            Some(Ok(record)) => Ok(record.as_ref().and_then(|r| r.root())),
+            _ => Err(()),
         };
-        self.outlasts_from(n, from, since)?;
-        let epic = from.filter(|p| *p != n);
+        let session = session_credit::Session {
+            issue: n,
+            opened: on,
+            parent: self.parent(n),
+            root: match &root {
+                Ok(root) => Ok(root.as_ref()),
+                Err(()) => Err(()),
+            },
+            read_only: self.c.read_only,
+        };
+        let (epic, since) = self.credits.session_stands(&session, kept, replied)?;
         self.unheld_from(n, epic, since).map(drop)
     }
 

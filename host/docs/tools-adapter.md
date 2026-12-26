@@ -222,7 +222,9 @@ found the app not installed here or named a permission it lacks, or the store
 is under the site limit lock; 3 with `--release` alone, the app is not
 installed on `TEHAS_RELEASE_REPO`; 4 with `--lend` alone, the code host
 refused the token and the app's installation lacks one of its permissions,
-which the line names; 64 an argument it does not know, or a flag that
+which the line names; 5 with `--session` alone, the upstream is busy, by its
+answer to this ask or to one less than a minute ago: it mints once a minute, so
+the same ask may pass a minute later (every other ask ends 1 for it); 64 an argument it does not know, or a flag that
 goes out (`--access` names `--read`, and `--login` says `--check` prints the
 account); 78 settings that are missing, malformed or name
 no app, or a `TEHAS_RELEASE_REPO` that is not owner/name.

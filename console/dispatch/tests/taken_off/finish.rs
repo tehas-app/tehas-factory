@@ -20,7 +20,7 @@ enum By {
     Asked(&'static str),
 }
 
-/// What came after the approval of epic 5, 600 seconds back.
+/// What came after the approval, 600 seconds back.
 #[derive(Clone, Copy, Debug)]
 enum Since {
     Nothing,
@@ -38,16 +38,24 @@ enum Since {
     Unread,
     /// The epic does not carry the label that its history has on.
     Bare,
+    /// alice took the label off issue 7 this many seconds back.
+    PartAt(i64),
+    /// Her hold on it, this many seconds back.
+    HoldAt(i64),
 }
 
 impl Since {
     fn world(self, w: Fake) -> Fake {
         match self {
-            Since::Nothing | Since::Part(_) => w,
+            Since::Nothing | Since::Part(_) | Since::PartAt(_) => w,
             Since::Epic(who) => on_epic(w, &[(who, 300, false)]),
             Since::Anew => on_epic(w, &[("alice", 300, false), ("alice", 200, true)]),
             Since::Hold(n) => {
                 said_by(&w, n, credited(&w, "alice"), 300, &[HOLD]);
+                w
+            }
+            Since::HoldAt(ago) => {
+                said_by(&w, 7, credited(&w, "alice"), ago, &[HOLD]);
                 w
             }
             Since::Comments(n) => {
@@ -63,7 +71,13 @@ impl Since {
 
 /// Issue 7 parked on the approval of epic 5, a finish of it due `by` that one:
 /// the host before its poll, and its site.
-fn due(by: By, since: Since, closed: bool) -> (World, tehas_adapter_api::serve::Served, Fake) {
+fn due(by: By, since: Since, closed: bool) -> (World, Served, Fake) {
+    due_on(READY, by, since, closed)
+}
+
+/// The same with the approval that `root` names: the epic's label, or the
+/// host's own.
+fn due_on(root: &str, by: By, since: Since, closed: bool) -> (World, Served, Fake) {
     let now = tehas_core::time::now();
     let finish = Mark::Act(Act::Finish);
     let more = |w: Fake| {
@@ -83,9 +97,10 @@ fn due(by: By, since: Since, closed: bool) -> (World, tehas_adapter_api::serve::
     };
     let off = match since {
         Since::Part(who) => vec![(who, 300, false)],
+        Since::PartAt(ago) => vec![("alice", ago, false)],
         _ => vec![],
     };
-    let root = (READY, None);
+    let root = (root, None);
     let (w, served, world) = parked_in(From::Epic, root, &[], STOPPED, &off, 0, more);
     manage(&w);
     pins_saved(
@@ -233,6 +248,34 @@ fn a_finish_no_person_asked_for_begins_only_while_its_approval_stands() {
                 let _ = w.poll();
                 assert_eq!(told(&w).len(), 1, "{case}");
                 assert_eq!(w.calls("fake-finish").lines().count(), ran, "{case}");
+            }
+        }
+    }
+}
+
+/// The approval of `tehas start` has the host's own time, and a removal or a
+/// hold has the site's: one after that time stops the finish, and one that the
+/// site has before it does not, as on a host whose clock is that far ahead.
+/// The epic is not asked.
+#[test]
+fn a_finish_of_a_cycle_the_host_approved_goes_by_the_host_s_time() {
+    for (since, stopped) in [
+        (Since::PartAt(590), Some("was taken off by 'alice'")),
+        (
+            Since::HoldAt(590),
+            Some("a comment by 'alice' holds it since"),
+        ),
+        (Since::PartAt(660), None),
+        (Since::HoldAt(660), None),
+        (Since::Epic("alice"), None),
+    ] {
+        for by in [By::Poll, By::Asked(MILL)] {
+            let (w, _served, _) = due_on(HOST, by, since, false);
+            let out = w.poll().out;
+            let case = format!("{by:?} {since:?}: {out}");
+            assert_eq!(ran(&w).is_empty(), stopped.is_some(), "{case}");
+            if let Some(line) = stopped {
+                has(&out, line);
             }
         }
     }

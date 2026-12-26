@@ -102,7 +102,7 @@ t_case "the real workspace: an MCP change selects the crates that read its tools
 real_pick '^(cargo|crate )' console/mcp/src/tools.rs && t_eq "$picked" "$(printf 'crate %s\n' analytics console store tehas-cycle tehas-dispatch tehas-mcp tehas-operator tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
 
 t_case "the real workspace: a store change selects the crates that run the store"
-real_pick '^(cargo|crate )' console/store/src/db.rs && t_eq "$picked" "$(printf 'crate %s\n' console store tehas-cycle tehas-dispatch tehas-operator tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
+real_pick '^(cargo|crate )' console/store/src/db.rs && t_eq "$picked" "$(printf 'crate %s\n' analytics console store tehas-cycle tehas-dispatch tehas-operator tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
 
 t_case "the real workspace: a core change selects the whole workspace"
 real_pick '^(cargo|crate )' console/core/src/lib.rs && t_eq "$picked" "cargo"
@@ -200,7 +200,7 @@ t_contains "$(grep -A3 current_exe "$own_dev")" 'tokens_cmd_from'
 t_contains "$(grep -A4 'fn tokens_cmd_from' "$own_dev")" 'dev::tests::the_child_walks_the_dev_session_road'
 own_plan=$T_ROOT/console/src/plan/start.rs
 t_contains "$(grep -A3 current_exe "$own_plan")" 'tokens_cmd_from'
-t_contains "$(grep -A4 'fn tokens_cmd_from' "$own_plan")" 'plan::start::tests::the_child_walks_the_plan_session_road'
+t_contains "$(grep -A1 'fn tokens_cmd_from' "$own_plan")" 'child_cmd(exe, "the_child_walks_the_plan_session_road"'; t_contains "$(grep -A5 'fn child_cmd' "$own_plan")" '"plan::start::tests::{child}"'
 own_entry=$T_ROOT/console/ops/src/update/entry.rs
 t_contains "$(grep -A3 current_exe "$own_entry")" 'update::entry::tests::the_entry_child'
 own_ids=$T_ROOT/console/ops/src/ids.rs
@@ -216,14 +216,14 @@ t_contains "$(grep 'const CHILD' "$own_agent")" '"TEHAS_ADAPTER_LAW_AGENT_ENV"'
 own_record=$T_ROOT/console/adapter/src/child_tests.rs
 t_contains "$(grep -A3 current_exe "$own_record")" '.arg(LAW)'
 t_contains "$(grep 'const LAW' "$own_record")" '"child_tests::a_fenced_child_writes_its_served_call_to_the_record"'
-own_way=$T_ROOT/console/ops/src/update/way.rs
-t_contains "$(grep -A4 current_exe "$own_way")" 'update::way::tests::the_plain_child'
+own_cause=$T_ROOT/console/analytics/src/tests.rs; t_contains "$(grep -B1 -A1 current_exe "$own_cause")" '"tests::a_cause_shows_nothing_that_the_mask_of_its_line_hides"' # itself again, with secrets of its own
+own_way=$T_ROOT/console/ops/src/update/way.rs; t_contains "$(grep -A4 current_exe "$own_way")" 'update::way::tests::the_plain_child'
 own_engine=$T_ROOT/console/operator/src/main.rs
 t_contains "$(grep -A1 current_exe "$own_engine")" 'with_file_name("engine").join("engine.wasm")'
 own_units=$T_ROOT/console/operator/tests/user_units/mod.rs
 t_eq "$(grep -A1 current_exe "$own_units" | tr -s ' ')" $' let mut law = Command::new(std::env::current_exe().expect("this test program"));\n law.args(["--exact", "with_no_program_installed_nothing_listens"])'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
-  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_sums" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" -e "$own_engine" -e "$own_units" | while read -r f; do
+  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_sums" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" -e "$own_cause" -e "$own_engine" -e "$own_units" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}
   name=$(awk -F'\t' -v d="${rel%%/*}" '$1 == d { print $2 }' <<<"$dirs")
   echo "${name:-console}"

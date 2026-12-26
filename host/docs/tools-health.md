@@ -49,8 +49,8 @@ is kept the way a failed read is, with a WARN line naming the cut, and the
 lists never quietly hold a newest-first two hundred of them. Past that bound
 the lists of work stay stale and every poll adds a line to the record of
 failed adapter calls, until the watched set falls under the bound again. A closed read
-that was cut (more than a thousand closed, or an issue with more than twenty
-closing pull requests) asks one read more, narrowed at the site to the
+that was cut (more than a thousand closed, or an issue whose closing pull
+requests the adapter could not all read) asks one read more, narrowed at the site to the
 watched marks: the marks are few, so that read fits its bound when the whole
 window does not; it names the closed events, and the shipped go on their own
 read. When that read is cut or refused too, the run says so in a WARN line,
@@ -113,7 +113,7 @@ each, for the MCP server's [ticket tools](/mcp-server#tickets) (`console
 tickets`, `console/src/tickets.rs`): three reads a poll through the
 factory's ports, the issues, the plans and the pull requests, at most two
 hundred items each, the rest kept for the next poll. A read that fails keeps
-what it wrote.
+what it wrote, and the other two go on.
 
 `tehasbot status` also records issue events in the factory's analytics,
 `~/tehas/state/analytics.db`, by comparing the snapshot it writes with the one
@@ -264,7 +264,7 @@ minutes old, which is what a failed read leaves, and then it warns of nothing.
 | `status` | Meaning                                                                                  | HTTP |
 | -------- | ---------------------------------------------------------------------------------------- | ---- |
 | `pass`   | Taking work, idle or in a cycle                                                          | 200  |
-| `warn`   | The queue snapshot is more than ten minutes old: the adapter did not answer the last polls, or the site refused the last read, and `output` says how old and, for a refusal, why (`checks.queue.staleWhy`). Or the adapter failed three calls or more in the last ten minutes (`checks.adapter`; `output` counts them and quotes the last). Or paused (the pause flag on this host), or the dispatcher holds everything because the slice is missing or cannot be read, or there are no resources (the model endpoint does not answer or does not offer the model), or too low on disk to build previews, or the free space could not be read, or the platform checkout has been behind origin's default branch for more than a day (`output` says how many commits; run `tehas update`), or the state store has no daily backup or the newest is more than two days old, or an idle poll cost more than its budget (`TEHAS_POLL_BUDGET`, `checks.poll_cost`), or systemd gave up on a tehas unit (`checks.units`, null when that read did not answer), or no cycle runs and the last poll held every issue in line on its own (`checks.slice.held`: issue, why, text, clear), as one whose last cycle parked on the body it still has, or an open issue labelled `epic` has no sub-issues (`checks.epics`; `output` names up to five and says to link their parts as sub-issues), or the MCP server is on and does not answer (`checks.mcp`), or the sandbox image is behind the pi-rukas the host follows (`checks.harness.behind`; run `tehas update`), or the image was built from another instance layer than the instance's `sandbox.Dockerfile` is now (`checks.harness.detail.layerMoved`; run `tehas update`), or `TEHAS_TEST_FEATURES` is set or this is a lab build (`checks.testFeatures`) | 200  |
+| `warn`   | The queue snapshot is more than ten minutes old: the adapter did not answer the last polls, or the site refused the last read, and `output` says how old and, for a refusal, why (`checks.queue.staleWhy`). Or the adapter failed three calls or more in the last ten minutes (`checks.adapter`; `output` counts them and quotes the last). Or paused (the pause flag on this host), or the dispatcher holds everything because the slice is missing or cannot be read, or there are no resources (the model endpoint does not answer or does not offer the model), or too low on disk to build previews, or the free space could not be read, or the platform checkout has been behind origin's default branch for more than a day (`output` says how many commits; run `tehas update`), or the state store has no daily backup or the newest is more than two days old, or an idle poll cost more than its budget (`TEHAS_POLL_BUDGET`, `checks.poll_cost`), or systemd gave up on a tehas unit (`checks.units`, null when that read did not answer), or no cycle runs and the last poll held every issue in line on its own (`checks.slice.held`: issue, why, text, clear), as one whose last cycle parked on the body it still has, or an open issue labelled `epic` has no sub-issues (`checks.epics`; `output` names up to five and says to link their parts as sub-issues), or the MCP server is on and does not answer (`checks.mcp`), or a read of its tickets has failed in two runs in a row or more (`output` names it), or the sandbox image is behind the pi-rukas the host follows (`checks.harness.behind`; run `tehas update`), or the image was built from another instance layer than the instance's `sandbox.Dockerfile` is now (`checks.harness.detail.layerMoved`; run `tehas update`), or `TEHAS_TEST_FEATURES` is set or this is a lab build (`checks.testFeatures`) | 200  |
 | `fail`   | The last cycle ended as anything but `merged` or `handoff` and no cycle has started since (a running cycle with no `startedAt` counts as started since), or there is no queue snapshot, or the sandbox cannot push (`checks.pushFault`) and the factory is not paused | 503  |
 
 `output` says the same in a sentence. `checks.queue` has the time its lists
@@ -429,6 +429,17 @@ is not empty, `output` says what tripped it, in the units of the budget:
 `An idle poll is over its budget on cpu (TEHAS_POLL_BUDGET=cpu=5,wall=30,writes=0):
 of the last hour's 12 idle polls, cpu had a median of 7.25 s against 5 s and 9
 over it.`
+
+While the MCP server is on, `output` also names each read of its
+[tickets](/mcp-server#tickets) that has failed in two runs of
+`console tickets` in a row or more:
+`factory_ticket and factory_tickets of the MCP server answer from older copies:
+the pull requests have not come through since 2026-10-17T13:20:00Z (an item is
+too large to read whole).` Where an item can be
+the cause it adds that the adapter host's log may name it. Any
+line above on a factory that does not start or merge comes before it, and it
+comes before the one on the budget, for such a read can make many polls slower.
+A single failure is not said.
 
 `checks.units` names the tehas units systemd has failed
 (`systemctl --user --failed 'tehas-*'`), and is empty when there are none. It is

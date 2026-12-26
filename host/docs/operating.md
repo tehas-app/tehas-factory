@@ -1227,6 +1227,12 @@ workspace, with no ask:
   names `tehas:finish` by an allowed account as the way past, the record keeps
   what it waits for as `waits` until that is over, and the issue is told of it if
   the hour passes.
+- A cycle that `tehas start` began rests on an approval with the time of this
+  host, while a removal and a comment have the time of the code host. On a host
+  whose clock is ahead, a finish that no person asked for and a refresh pass over
+  a `tehas:ready` taken off, or a hold comment written, in the first seconds after
+  the start, as many as the clock is ahead. Hold the issue again after that:
+  a hold written later counts.
 - Of more than three records that are due, those that waited when a poll last
   looked come after the others, and the time of the poll says which of them take
   the last place, so none keeps another from its turn for good.
@@ -2001,8 +2007,9 @@ exits 78.
   is not held: its cycle is stopped and its running mark cleared as any other's.
   Where it is cut too, the issue stays held as above, with the same `skip #N`
   line in the log. So it is with the GitHub adapter while more than ten open
-  pull requests would close the issue: close some, until ten are left, and the
-  next poll reads it. Merging one that closes the issue closes the issue too.
+  pull requests whose branch is in the repository would close the issue: close
+  some, until ten are left, and the next poll reads it. Merging one that closes
+  the issue closes the issue too.
   To end its cycle before that, run [`tehas stop N`](/tools-control#tehas-stop)
   on the host, which removes the cycle's workspace too unless you give
   `--keep-workspace`. When the mark went on is

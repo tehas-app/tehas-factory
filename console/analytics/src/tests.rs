@@ -1126,6 +1126,156 @@ fn a_raw_cause_loses_its_hosts_addresses_and_keys() {
     }
 }
 
+/// The made-up secrets of the law below.
+const LAW_SECRETS: [(&str, &str); 5] = [
+    ("MADEUP_SECRET", "first-half-4417\nsecond-half-9026"),
+    ("MADEUP_TOKEN", r"left-part-5508\nright-part-6619"),
+    ("MADEUP_PASSWORD", "wide open doorway"),
+    ("MADEUP_KEY", r"dom\table-5521"),
+    ("MADEUP_PASSWD", "eightlet"),
+];
+
+/// The texts of the law: some by hand, then joined at random from the pieces
+/// that a mask may hide and what may stand between them.
+fn law_texts() -> Vec<String> {
+    let body = "MIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu";
+    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl.moreparts.lastpart99";
+    let escaped = r"first-half-4417\nsecond-half-9026";
+    let addresses = |n: u8| (1..=n).map(|i| ip([10, 1, 0, i]) + " ").collect::<String>();
+    let mut out: Vec<String> = [
+        "password:\n  hunter2value",
+        "\"apiKey\":\n    \"abcd1234efgh\"",
+        "password =\n hunter2value",
+        "Authorization: Bearer\nabcdefghijklmnop1234",
+        "wide\nopen doorway",
+        "wide\topen\rdoorway",
+        "password:\u{b}hunter2value",
+        jwt,
+        "dom\\table-5521 left-part-5508\nright-part-6619",
+        "https://user:pa55word\n@host.example/x",
+    ]
+    .map(String::from)
+    .to_vec();
+    for header in [
+        "-----BEGIN RSA PRIVATE KEY-----",
+        "-----BEGIN RSA PRIVATE KEY-----***",
+    ] {
+        out.push(format!(
+            "{header}\n{body}\n-----END RSA PRIVATE KEY----- after"
+        ));
+        out.push(format!("{header}\n{body}\nafter"));
+    }
+    for n in 0..8 {
+        out.push(format!("x \"{escaped}\" {}eightlet", addresses(n)));
+        out.push(format!(
+            "first-half-4417\r\nsecond-half-9026 {}",
+            addresses(n)
+        ));
+    }
+    let pieces = [
+        "first-half-4417",
+        "second-half-9026",
+        "left-part-5508",
+        "right-part-6619",
+        escaped,
+        "wide",
+        "open",
+        "doorway",
+        r"dom\table-5521",
+        "eightlet",
+        "password",
+        "token",
+        "DB_PASSWORD",
+        "Bearer",
+        "hunter2value",
+        "abcdefghijklmnop1234",
+        "-----BEGIN RSA PRIVATE KEY-----",
+        "-----END RSA PRIVATE KEY-----",
+        "-----BEGIN PRIVATE KEY-----***",
+        body,
+        jwt,
+        "eyJhbGciOiJI",
+        "sk-abc123def456ghi789jkl0",
+        "sk-short1",
+        "ghp_abcdefghijklmnopqrstuvwxyz123456",
+        "https://",
+        "models.example",
+        "build.log",
+        "2001:db8::7",
+        "refused",
+    ];
+    let between = [
+        " ", " ", "\n", "\r\n", "\t", "\u{b}", r"\n", r"\r\n", "", ":", "=", ": ", "\"", "@", ".",
+        "/", "\u{200b}", "\\",
+    ];
+    // A fixed sequence, so a text that breaks the law is the same each time.
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as usize % n
+    };
+    for _ in 0..20_000 {
+        let mut text = String::new();
+        for _ in 0..2 + next(5) {
+            text += pieces[next(pieces.len())];
+            text += between[next(between.len())];
+        }
+        out.push(text);
+    }
+    out
+}
+
+/// A cause shows nothing that masking its joined line alone hides: the masks
+/// that read the text as it came only add to that one.
+#[test]
+fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
+    // The mask reads the environment once for a process: this law has one of
+    // its own, with the secrets in it.
+    if std::env::var_os("MADEUP_SECRET").is_none() {
+        let name = "tests::a_cause_shows_nothing_that_the_mask_of_its_line_hides";
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .envs(LAW_SECRETS)
+            .env("HOME", "/nonexistent")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}{err}");
+        assert!(said.contains("1 passed"), "{said}");
+        return;
+    }
+    // The words of a text, but for those the masks write.
+    let words = |s: &str| -> std::collections::BTreeSet<String> {
+        s.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| w.len() > 2)
+            .filter(|w| !["private", "address", "host", "key", "jwt"].contains(w))
+            .map(str::to_string)
+            .collect()
+    };
+    let mut broken = Vec::new();
+    for text in law_texts() {
+        let line: String = text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let (new, old) = (run::cause(&text), run::in_one_line(&line));
+        // Each word stands in the old line as often, alone or inside another.
+        let more = |w: &&String| new.matches(w.as_str()).count() > old.matches(w.as_str()).count();
+        if let Some(w) = words(&new).iter().find(more) {
+            broken.push(format!("{w} of {text:?}\n  new {new:?}\n  old {old:?}"));
+        }
+    }
+    assert!(
+        broken.is_empty(),
+        "{} texts, the first:\n{}",
+        broken.len(),
+        broken[..broken.len().min(8)].join("\n")
+    );
+}
+
 #[test]
 fn a_backup_endpoint_is_read_from_the_preflight_log() {
     let home = scratch("backup");

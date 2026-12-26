@@ -24,7 +24,8 @@
 # over the staged documents and over the staged component, and the law of a
 # limit, which a call answers with its time, and the law of a list the site
 # refuses, which the component asks again in smaller pages, and the law of a
-# ticket beside a change whose tickets are not all given. A law absent by
+# ticket beside a change whose tickets are not all given, and the law of a
+# ticket with more changes than its first page gives. A law absent by
 # name is named on the error stream and falls the step
 # (tehas-app/tehas-factory#5533, tehas-app/tehas-factory#5243,
 # tehas-app/tehas-industry#3100). The laws of the agent's road are ignored
@@ -122,6 +123,8 @@ for law in "$agent" "$memory" \
   host::pinworld_laws::the_sign_in_ends_with_the_person_behind_their_token \
   host::pinworld_laws::the_made_app_ends_with_its_key_and_its_client \
   host::pinworld_laws::the_standing_call_goes_whole_under_the_factory_token \
+  host::pinworld_laws::a_used_up_limit_ends_every_credential_call_with_its_time \
+  host::pinworld_laws::a_used_up_limit_at_the_exchange_never_calls_the_code_unspent \
   host::credential_laws::the_direct_path_still_answers_the_app_from_the_component \
   host::credential_laws::the_typed_client_walks_the_upstream_row_end_to_end \
   host::answer_laws::the_published_documents_give_a_foreign_node_as_its_stub_alone \
@@ -148,6 +151,7 @@ for law in "$agent" "$memory" \
   host::plugin_laws_tests::large::the_published_component_asks_a_refused_list_in_smaller_pages \
   host::plugin_laws_tests::large::the_published_component_behind_an_older_gateway_keeps_the_first_answer \
   host::plugin_laws_tests::large::the_published_component_reads_a_ticket_beside_a_change_whose_tickets_are_not_all_given \
+  host::plugin_laws_tests::large::the_published_component_reads_a_ticket_past_the_first_page_of_its_changes \
   "$person::the_added_part_goes_whole_under_the_person" \
   "$person::the_code_host_facts_go_whole_under_the_person" \
   "$person::the_filed_ticket_goes_whole_under_the_person" \

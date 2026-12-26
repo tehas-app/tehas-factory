@@ -54,8 +54,12 @@ pub mod plan {
     pub const FAILED: u8 = 2;
     /// An image or file the issue links could not be fetched; nothing ran.
     pub const NOT_FETCHED: u8 = 4;
-    /// Another planning turn of the issue is running; nothing ran, and the
-    /// same command may pass later.
+    /// The issue was closed or held, or its approval taken back, while the
+    /// turn waited for its token; nothing ran.
+    pub const WITHDRAWN: u8 = 6;
+    /// Another planning turn of the issue is running, or the factory was
+    /// held or the issue unread once the turn had waited for its token;
+    /// nothing ran, and the same command may pass later.
     pub const BUSY: u8 = 75;
 }
 

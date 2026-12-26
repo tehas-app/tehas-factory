@@ -26,13 +26,14 @@ use std::env;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use tehas_core::sandbox;
+use tehas_core::token_ask::Refused;
 
 /// The session's token, had from the command through the one asker of the
 /// token command: the console's `tehasbot adapter-token` asked with the
 /// session's row, its standard input closed and the ask bounded. Err is
 /// the command's own line, which the caller says with the refusal.
-fn app_token(program: &tehas_core::token_ask::Program) -> Result<String, String> {
-    tehas_core::token_ask::token_of_the_command(program, tehas_core::token_ask::Row::Session, None)
+fn app_token(program: &tehas_core::token_ask::Program) -> Result<String, Refused> {
+    tehas_core::token_ask::token_or_refused(program, tehas_core::token_ask::Row::Session, None)
         .map(|secret| secret.expose().to_string())
 }
 
@@ -66,6 +67,21 @@ fn no_session_token(who: &str, from: &str) -> String {
 /// the lines said on standard error; `Err` is the status whose reason was
 /// said there.
 pub fn tokens(who: &'static str) -> Result<(), u8> {
+    tokens_of(who, None)
+}
+
+/// [`tokens`] for a start that no person watches: where the command says
+/// that the upstream is busy, and there alone, `wait` is run and the token
+/// asked for once more. An `Err` of `wait` ends the start with its status,
+/// the reason said by it.
+pub fn tokens_after(who: &'static str, wait: &mut dyn FnMut() -> Result<(), u8>) -> Result<(), u8> {
+    tokens_of(who, Some(wait))
+}
+
+fn tokens_of(
+    who: &'static str,
+    wait: Option<&mut dyn FnMut() -> Result<(), u8>>,
+) -> Result<(), u8> {
     // Before any thread: the process is still single-threaded.
     env::remove_var(sandbox::CYCLE_TOKEN);
     env::remove_var("GH_TOKEN");
@@ -88,10 +104,19 @@ pub fn tokens(who: &'static str) -> Result<(), u8> {
         );
         return Err(78);
     }
-    match app_token(&program) {
+    let mut got = app_token(&program);
+    let waits = wait.is_some();
+    if let (Err(Refused::Busy(_)), Some(wait)) = (&got, wait) {
+        wait()?;
+        got = app_token(&program);
+    }
+    match got {
         Ok(token) => env::set_var(sandbox::CYCLE_TOKEN, token),
-        Err(said) => {
-            eprintln!("{}\n{said}", no_session_token(who, mint_path()));
+        Err(why) => {
+            eprintln!("{}\n{}", no_session_token(who, mint_path()), why.line());
+            if !waits && matches!(why, Refused::Busy(_)) {
+                eprintln!("{who}: run it again in a minute");
+            }
             return Err(1);
         }
     }

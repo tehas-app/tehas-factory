@@ -819,6 +819,10 @@ const WIDE_LINE: &str = "tehas: the kept token was minted by the adapter's app i
 /// says its reason once.
 const FAILED_FILE: &str = "mint.failed";
 
+/// Beside [`FAILED_FILE`], the same time once more where that refusal said
+/// the upstream is busy, so an ask held off by its minute hears busy too.
+const BUSY_FILE: &str = "mint.busy";
+
 /// The exit of `token_env` for a mint the process never reached: no
 /// socket directory is known and nothing listens at the one named. Not
 /// a refusal of a listening port, so no `mint.failed` came of it and no
@@ -834,6 +838,9 @@ enum Miss {
     /// The port was reached and refused, or the ask failed on its way
     /// there, or the refusal minute holds the ask off.
     Reached,
+    /// The upstream answered this ask that it is busy
+    /// ([`AskMiss::Busy`]): as `Reached`, told apart for the session's ask.
+    Busy,
     /// The host was never reached: no socket directory known, or
     /// nothing listening at the one named.
     Unreached,
@@ -1052,6 +1059,14 @@ fn failure_time(file: &Path) -> Option<i64> {
         .trim()
         .parse::<i64>()
         .ok()
+}
+
+/// Whether the minute of refusals kept in `dir` came of a busy upstream:
+/// [`BUSY_FILE`] names the time of that very refusal, so one left of an
+/// earlier refusal says nothing of a later one.
+fn failed_busy(dir: &Path) -> bool {
+    let at = failure_time(&dir.join(FAILED_FILE));
+    at.is_some() && failure_time(&dir.join(BUSY_FILE)) == at
 }
 
 /// How the user id on record for the app's login stands.
@@ -1583,8 +1598,8 @@ fn may_lack_writes(why: &Outcome) -> bool {
 /// The status of a lend's mint that ended with `why`, its reason said:
 /// [`NOT_GRANTED`] only where the code host refused it and the App's
 /// installation, read with the App's own credential, lacks a permission of
-/// the lend; 1 for all else. The adapter host answers a rate limit as it
-/// answers a refusal, so the refusal alone proves nothing: an installation
+/// the lend; 1 for all else. A site can answer a limit as it answers a
+/// refusal, so the refusal alone proves nothing: an installation
 /// that holds all, or that cannot be read, ends 1, and no narrower token
 /// is lent in its place.
 ///
@@ -1724,7 +1739,7 @@ fn held_mint(
             }
             tell(&format!(
                 "tehas: the adapter host gave no token on {repo}: {}",
-                why.line()
+                crate::setup::told(&why)
             ));
             return PortMinted::Failed(1);
         }
@@ -2425,6 +2440,8 @@ enum AskMiss {
     /// The host refused, or its answer was dropped: the refusal minute
     /// holds the next ask off.
     Refused,
+    /// As `Refused`, with the host's cause that the upstream is busy.
+    Busy,
     /// The token came, but the state store could not answer the
     /// project's id on record: it is dropped, and no minute is written,
     /// for the store's trouble is no refusal of the mint.
@@ -2567,7 +2584,11 @@ impl UpstreamMint {
             eprintln!(
                 "tehas: the {what} mint failed just now: none is asked again inside its minute"
             );
-            return Err(Miss::Reached);
+            return Err(if failed_busy(dir) {
+                Miss::Busy
+            } else {
+                Miss::Reached
+            });
         }
         // Only what could be handed out wrongly goes before the ask:
         // a token of the other path (no upstream mark beside it), or
@@ -2611,6 +2632,7 @@ impl UpstreamMint {
                     return Err(Miss::Reached);
                 }
                 let _ = fs::remove_file(dir.join(FAILED_FILE));
+                let _ = fs::remove_file(dir.join(BUSY_FILE));
                 Ok(token)
             }
             Err((missed, why)) => {
@@ -2619,6 +2641,14 @@ impl UpstreamMint {
                     AskMiss::Refused => {
                         self.failed(dir);
                         Err(Miss::Reached)
+                    }
+                    AskMiss::Busy => {
+                        self.failed(dir);
+                        // Its minute is one of a busy upstream.
+                        if let Some(at) = failure_time(&dir.join(FAILED_FILE)) {
+                            let _ = keep_line(dir, BUSY_FILE, &at.to_string());
+                        }
+                        Err(Miss::Busy)
                     }
                     AskMiss::Store => Err(Miss::Reached),
                     AskMiss::Unreached => Err(Miss::Unreached),
@@ -2730,8 +2760,13 @@ impl UpstreamMint {
                 if let Some(down) = port.unconnected() {
                     return Err((AskMiss::Unreached, down.to_string()));
                 }
+                let busy = port.cause() == Some(Cause::Busy.to_string().as_str());
                 return Err((
-                    AskMiss::Refused,
+                    if busy {
+                        AskMiss::Busy
+                    } else {
+                        AskMiss::Refused
+                    },
                     port.cause()
                         .map(host_cause)
                         .unwrap_or_else(|| why.line().to_string()),
@@ -3546,7 +3581,7 @@ pub(crate) fn token_env_with(lookup: &dyn Fn(&str) -> Option<String>) -> Result<
             .token(&dir, lookup, on, "cycle token")
             .map_err(|miss| match miss {
                 Miss::Unreached => MINT_NO_HOST,
-                Miss::Reached => 1,
+                Miss::Reached | Miss::Busy => 1,
                 Miss::Settings => tehas_core::exit::SETTINGS,
             });
     }
@@ -3839,9 +3874,11 @@ impl ReleaseLender {
         match refused {
             Some(tehas_core::token_ask::Refused::NotInstalled(_)) => Ok(None),
             // The release row's command never says a permission of the
-            // lend is lacking: here it is a failure like another.
+            // lend is lacking or the upstream busy: here each is a failure
+            // like another.
             Some(
                 tehas_core::token_ask::Refused::NotGranted(why)
+                | tehas_core::token_ask::Refused::Busy(why)
                 | tehas_core::token_ask::Refused::Failed(why),
             ) => Err(failed(why)),
             None => Err(failed("the token command gave no token".to_string())),
@@ -3945,6 +3982,9 @@ pub fn main(given: &[String]) -> u8 {
                 say(&token);
                 return 0;
             }
+            // Told apart on the session's row alone: a planning turn waits
+            // the minute out and asks once more.
+            Err(Miss::Busy) if ask.session => return tehas_core::token_ask::BUSY,
             Err(_) => return 1,
         }
     }
@@ -7507,7 +7547,7 @@ mod tests {
             Outcome::SignedOut,
             Outcome::Spent {
                 pool: tehas_ports::Pool::Calls,
-                until: tehas_ports::At::new(time::now() + 60),
+                until: tehas_ports::At::new(1_797_786_000),
             },
         ];
         for (n, why) in not_a_refusal.into_iter().enumerate() {
@@ -7518,11 +7558,17 @@ mod tests {
             });
             assert_eq!(got, Err(1), "case {n}");
             assert_eq!(port.apps(), 0, "case {n}: the App's permissions were asked");
+            // A used-up limit is told with its time, which its line lacks.
+            let line = match why {
+                Outcome::Spent { .. } => {
+                    "the limit of GitHub on requests is used up until 2026-12-20T17:00:00Z"
+                }
+                _ => why.line(),
+            };
             assert_eq!(
                 take_told(),
                 vec![format!(
-                    "tehas: the adapter host gave no token on acme/widget: {}",
-                    why.line()
+                    "tehas: the adapter host gave no token on acme/widget: {line}"
                 )],
                 "case {n}"
             );

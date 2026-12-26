@@ -202,7 +202,7 @@ of a manifest changes the table in the same commit.
 | attach | tehas-adapter-api, tehas-core, tehas-ports | tehas-core |
 | tehas-forge-supervise | tehas-adapter-api, tehas-core, tehas-ports | |
 | tehas-plugin-api | tehas-core, tehas-ports | tehas-core |
-| analytics | tehas-core | tehas-core, tehas-mcp |
+| analytics | tehas-core | tehas-core, tehas-cycle, tehas-mcp |
 | store | tehas-core, tehas-ports | |
 | tehas-front | tehas-core | |
 | tehas-host-feed | tehas-core | tehas-core |

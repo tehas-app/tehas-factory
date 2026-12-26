@@ -157,9 +157,11 @@ pub fn comments_said(f: &Facts) -> String {
         .reason
         .get()
         .map(|r| {
-            kept(&first_bytes(r, 200), |ch| {
-                ch.is_ascii_alphanumeric() || " _.,:-".contains(ch)
-            })
+            runner::word(
+                r,
+                |ch| ch.is_ascii_alphanumeric() || " _.,:-".contains(ch),
+                200,
+            )
         })
         .filter(|r| !r.is_empty())
         .unwrap_or_else(|| "no reason given".to_string());

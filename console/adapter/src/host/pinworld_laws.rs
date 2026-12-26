@@ -100,12 +100,20 @@ type Handed = Vec<(String, String, Vec<u8>)>;
 /// secret the gate sent, and the credential class it was under.
 type TokenLog = Arc<Mutex<Vec<(String, Option<String>, Credential)>>>;
 
+/// Headers of one answer, by their names.
+type Named = Vec<(&'static str, String)>;
+
+/// Headers of the answers of the wire, by the shape of the request.
+type Headers = BTreeMap<String, Named>;
+
 /// The code host of the laws: it answers as the code host answers, from
 /// the script the law wrote, and keeps what it was handed.
 struct Github {
     /// The answers by the request's whole shape: method and path, as
     /// the concrete words the rows render them.
     answers: BTreeMap<String, (u16, String)>,
+    /// The headers of an answer beside its content type, by the same shape.
+    headers: Headers,
     /// What the calls sent, in order.
     seen: Arc<Mutex<Handed>>,
     /// The token and the hop class the gate attached to each request,
@@ -118,6 +126,7 @@ impl Github {
     fn new(answers: BTreeMap<String, (u16, String)>, seen: Arc<Mutex<Handed>>) -> Self {
         Github {
             answers,
+            headers: Headers::new(),
             seen,
             tokens: Arc::new(Mutex::new(Vec::new())),
         }
@@ -132,6 +141,7 @@ impl Github {
     ) -> Self {
         Github {
             answers,
+            headers: Headers::new(),
             seen,
             tokens,
         }
@@ -177,9 +187,18 @@ impl Wire for Github {
                 peer: None,
             });
         }
+        let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
+        let plain = path.replace("%5B", "[").replace("%5D", "]");
+        let named = self.headers.get(&format!("{} {plain}", out.method));
+        headers.extend(
+            named
+                .into_iter()
+                .flatten()
+                .map(|(k, v)| (k.to_string(), v.clone())),
+        );
         Ok(Incoming {
             status: answer.0,
-            headers: vec![("content-type".to_string(), "application/json".to_string())],
+            headers,
             body: answer.1.clone().into_bytes(),
             peer: None,
         })
@@ -193,7 +212,12 @@ impl Wire for Github {
 /// answering the two questions the desk may ask of it and nothing
 /// else. Each answer rides the call its question was asked under, and
 /// the caller goes when the desk's end closes.
-fn serve_holder(theirs: UnixStream, assertion: &str, client_id: &str, client_secret: &str) {
+pub(super) fn serve_holder(
+    theirs: UnixStream,
+    assertion: &str,
+    client_id: &str,
+    client_secret: &str,
+) {
     let mut theirs = theirs;
     let mut seq = 0u64;
     loop {
@@ -267,6 +291,9 @@ pub(super) struct Script {
     /// follows the location and refuses it, so the row of that shape
     /// never answers and no word of it is taken.
     pub(super) redirect: Vec<(String, String)>,
+    /// The shapes the code host refuses: the status of the answer and its
+    /// headers beside the content type.
+    pub(super) refused: Vec<(String, u16, Named)>,
 }
 
 /// The words the concrete paths hold: the instance's repository, the
@@ -335,6 +362,7 @@ impl Script {
                 r#"{{"role_name":"admin","user":{{"id":{STANDING_ID},"login":"{ASKED_LOGIN}"}}}}"#
             )),
             redirect: Vec::new(),
+            refused: Vec::new(),
         }
     }
 
@@ -394,6 +422,10 @@ impl Script {
         for (shape, where_to) in &self.redirect {
             out.insert(shape.clone(), (302, where_to.clone()));
         }
+        for (shape, status, _) in &self.refused {
+            let body = r#"{"message":"You may not ask now."}"#.to_string();
+            out.insert(shape.clone(), (*status, body));
+        }
         out
     }
 }
@@ -435,6 +467,8 @@ pub(super) fn rig_at(
     assert!(rt.table.is_some(), "the rig's table loaded");
     let seen: Arc<Mutex<Handed>> = Arc::new(Mutex::new(Vec::new()));
     let answers = script.table_at(repo);
+    let refused = script.refused.iter();
+    let headers: Headers = refused.map(|(s, _, h)| (s.clone(), h.clone())).collect();
     let seen_of_wire = seen.clone();
     let desk = Desk::new(limits().renew);
     // The rig pairs its own line and opens its call with the very
@@ -448,7 +482,9 @@ pub(super) fn rig_at(
         serve_holder(theirs, "rig-assertion-jwt", "Iv1.abc123", "s3cr3t-v4lu3")
     });
     let d = CredentialDesk::new_with_wire(Arc::new(rt), false, move || {
-        Box::new(Github::new(answers.clone(), seen_of_wire.clone()))
+        let mut github = Github::new(answers.clone(), seen_of_wire.clone());
+        github.headers = headers.clone();
+        Box::new(github)
     });
     Rig {
         d,
@@ -549,6 +585,114 @@ fn the_app_ends_on_the_component_s_facts_and_the_host_s_account() {
     drop(rig.d);
     drop(rig.desk);
     let _ = rig.caller.join();
+}
+
+/// The end of one credential call whose request of `shape` the code host
+/// refuses with `status` under `headers`, and the witness of the rig.
+fn ended_refused(
+    dir: &std::path::Path,
+    method: Method,
+    shape: &str,
+    status: u16,
+    headers: &[(&'static str, String)],
+) -> (Result<Item, Outcome>, String) {
+    let mut script = Script::whole();
+    script.refused = vec![(shape.to_string(), status, headers.to_vec())];
+    let rig = rig(dir, script);
+    let coded = matches!(method, Method::SignedIn | Method::AppMade);
+    let got = rig.call(
+        method,
+        (method == Method::Mint).then_some(p::Scope::Files),
+        (method == Method::IsGroup).then(|| ORG.to_string()),
+        coded.then(|| Secret::new(CODE.to_string())),
+        (method == Method::SignedIn).then(|| "https://tehas.app/back".to_string()),
+    );
+    let last = rig.handed().pop().map(|(m, u, _)| format!("{m} {u}"));
+    let told = format!("last asked {last:?}; {}", rig.witness());
+    drop(rig.d);
+    drop(rig.desk);
+    let _ = rig.caller.join();
+    (got, told)
+}
+
+/// The headers of a used-up limit that ends at `reset`, as GitHub gives them.
+fn used_up(reset: i64) -> [(&'static str, String); 2] {
+    [
+        ("x-ratelimit-remaining", "0".to_string()),
+        ("x-ratelimit-reset", reset.to_string()),
+    ]
+}
+
+/// A used-up limit that a question of a credential call meets ends the call
+/// as that limit, with the time GitHub gave: the component says the limit and
+/// the host reads its time, at the mint and at each question of the setup of a
+/// new app. Every question is asked before the law speaks, and it names each
+/// that ends in another way. The sign-in has a law of its own below.
+#[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
+fn a_used_up_limit_ends_every_credential_call_with_its_time() {
+    let dir = staged();
+    // The shapes the rig itself scripts, each by the end of its path.
+    let table = Script::whole().table_at(REPO);
+    let shape = |end: &str| {
+        let named = table.keys().find(|k| k.ends_with(end));
+        named.expect("the rig scripts it").as_str()
+    };
+    let here = shape("/installation");
+    let reset = now_secs() + 1_800;
+    let mut wrong = Vec::new();
+    for (method, shape) in [
+        (Method::Mint, here),
+        (Method::Mint, shape("/access_tokens")),
+        (Method::IsGroup, &format!("GET /users/{ORG}")),
+        (Method::AppMade, shape("/conversions")),
+        (Method::App, "GET /app"),
+        (Method::App, &format!("GET /users/{BOT}")),
+        (Method::App, "GET /app/installations"),
+        (Method::App, here),
+    ] {
+        for status in [403, 429] {
+            let (got, told) = ended_refused(&dir, method, shape, status, &used_up(reset));
+            if !matches!(&got, Err(Outcome::Spent { until, .. }) if until.secs() == reset) {
+                wrong.push(format!(
+                    "{} at {shape}, {status}: {got:?}; {told}",
+                    method.word()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A sign-in asks for the exchange of its code and then who the person is. A
+/// limit that either meets is not told as one, and no end says that nothing
+/// was sent: the code may be spent. The plugin says so; the host, whose row
+/// took nothing of the answer, ends the call unread.
+#[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
+fn a_used_up_limit_at_the_exchange_never_calls_the_code_unspent() {
+    let dir = staged();
+    for shape in ["POST /login/oauth/access_token", "GET /user"] {
+        let (verb, path) = shape.split_once(' ').expect("a verb and a path");
+        for status in [403, 429] {
+            let limit = used_up(now_secs() + 1_800);
+            let (got, told) = ended_refused(&dir, Method::SignedIn, shape, status, &limit);
+            assert!(
+                told.starts_with(&format!("last asked Some(\"{verb} https://"))
+                    && told.contains(&format!("{path}\"); the gate")),
+                "{status}: {shape} was not the last question: {got:?}; {told}"
+            );
+            let may_be_spent = matches!(
+                got,
+                Err(Outcome::Unread(_)
+                    | Outcome::Unavailable {
+                        sent: p::Sent::Maybe,
+                        ..
+                    })
+            );
+            assert!(may_be_spent, "{shape}, {status}: {got:?}; {told}");
+        }
+    }
 }
 
 /// The installed list of the App, answered as GitHub answers it: a

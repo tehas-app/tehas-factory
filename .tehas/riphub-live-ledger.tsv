@@ -23,7 +23,7 @@ tickets.closed-since	2026-12-20
 tickets.kinds	2026-12-20
 tickets.marks	2026-12-20
 tickets.delta	2026-12-20
-tickets.label-names	
+tickets.label-names	2026-12-25
 ticket-writes.open	2026-12-20
 ticket-writes.prepare	2026-12-20
 ticket-writes.ensure-mark	2026-12-20
@@ -38,7 +38,7 @@ blueprints.open	2026-12-20
 blueprints.blueprint	2026-12-20
 blueprints.several	2026-12-20
 blueprints.comments	2026-12-20
-blueprints.comments-by-id	
+blueprints.comments-by-id	2026-12-25
 blueprints.body-edits-together	2026-12-20
 blueprints.search	2026-12-20
 blueprints.attachments	2026-12-20
@@ -69,19 +69,19 @@ code-host.latest-release	2026-12-20
 code-host.download	2026-12-20
 code-host.delta	2026-12-20
 code-host.remote	2026-12-20
-code-host.diff	
-code-host.merge-ways	
+code-host.diff	2026-12-25
+code-host.merge-ways	2026-12-25
 code-host-writes.open	2026-12-20
 code-host-writes.open-change	2026-12-20
 code-host-writes.edit-change	2026-12-20
 code-host-writes.mark-change	2026-12-20
 code-host-writes.unmark-change	2026-12-20
 code-host-writes.comment-change	2026-12-20
-code-host-writes.merge-as	
+code-host-writes.merge-as	2026-12-25
 board.open	2026-12-20
 board.open-work	2026-12-20
 board.work-item	2026-12-20
 board.open-changes	2026-12-20
 board.as-blockers	2026-12-20
-runs.recent	
-runs.run	
+runs.recent	2026-12-25
+runs.run	2026-12-25

@@ -448,6 +448,16 @@ when it is written, a pull request is kept as its number, and no other column
 holds free text. A test opens an export and checks every text column of every
 table for them.
 
+The words of a work run (its status, steps, cap, failure, roles, models and the
+commands of the gate) are masked by the console's rules before they are filtered
+and cut. `tehas-cycle` does so for its line of history and its progress summary,
+and the analytics for what they read themselves. A secret is found by its value
+or its shape, also when its line ends are escaped or written another way; an
+encoded one is not found. A name that is hidden whole is `withheld`, and a second
+role of that name `withheld-2`, so the step, the failure and the usage still
+count. Of a long text only the start is read. Rows written by an earlier release
+stay as they are.
+
 What was agreed with the program that archives the factories' runs (tehas #377):
 
 - Its `archive` job fetches the copy daily per factory, beside

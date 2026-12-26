@@ -8,6 +8,8 @@
 use super::file::{self, Filed};
 use super::turn::{self, Turn};
 use super::{descriptor, update};
+use crate::label::{Over, Rests, Waited};
+use crate::store;
 use crate::{account, attach, label, review};
 use std::env;
 use std::fs;
@@ -19,8 +21,10 @@ use std::time::Duration;
 use tehas_core::home::{Home, State};
 use tehas_core::models;
 use tehas_core::sandbox::{self, Identity, Kind, Misshaped, Paths};
+use tehas_core::session_credit::{Record, Root};
 use tehas_core::text::disarm;
-use tehas_core::{settings, slice, time};
+use tehas_core::verb::{Plans, Verb};
+use tehas_core::{approval, settings, slice, time};
 use tehas_cycle::{container_gh, lock};
 
 const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";
@@ -642,7 +646,10 @@ pub fn table() -> String {
 
 /// `tehas plan`, once the settings are loaded and required.
 pub fn start(libexec: &str, given: &[String]) -> u8 {
-    match words(given).and_then(|w| turn_of(libexec, &w)) {
+    let lookup = tehas_core::features::env_lookup;
+    let branch = Branch::of_the_host(&lookup);
+    let pause = &mut std::thread::sleep;
+    match words(given).and_then(|w| turn_of(libexec, &w, &branch, pause)) {
         Ok(rc) | Err(rc) => rc,
     }
 }
@@ -704,7 +711,208 @@ fn turn_lock(home: &str, issue: &str, cgroups: &str) -> Result<Option<fs::File>,
     Ok(mine)
 }
 
-fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
+/// How long a turn waits that hears the upstream is busy, from the end of
+/// its ask. The upstream mints once a minute for a scope, and the token
+/// command keeps a refusal for a minute from its answer on, in whole
+/// seconds: this is past both.
+const BUSY_WAIT: Duration = Duration::from_secs(62);
+
+/// What on this host holds the start of a planning turn, of a session's
+/// first one where `first`: the pause flag, or the limit.
+fn host_hold(home: &Path, first: bool) -> Option<&'static str> {
+    let at = Home::new(home);
+    if tehas_core::pause::read(&at.state(State::Pause)).state != "none" {
+        return Some("the factory was paused");
+    }
+    let limit = tehas_core::limit::read(&at.state(State::Limit), time::now());
+    let no_plan = || {
+        limit
+            .fields
+            .iter()
+            .any(|(k, v)| k == "plan" && v == "false")
+    };
+    match limit.state {
+        "none" => None,
+        "ok" if !(first && no_plan()) => None,
+        _ => Some("the limit came to hold planning turns"),
+    }
+}
+
+/// A planning turn that waits for the upstream, before it has its token.
+struct Waiting<'a> {
+    issue: &'a str,
+    /// The first turn of its session.
+    first: bool,
+    /// The dispatcher started it, for a session it has on record.
+    ours: bool,
+    /// And it put `tehas:planning` on the issue.
+    marked: bool,
+    /// A program manages this host.
+    managed: bool,
+    home: &'a Path,
+    /// When the turn began: what was taken back since ends it.
+    since: i64,
+    /// Whether the host held planning turns as it began: a turn run by hand
+    /// goes on past that, as ever.
+    held: bool,
+}
+
+/// Why a turn that waited does not start, in the words of its line.
+#[derive(Debug, PartialEq)]
+enum NoStart {
+    /// A person took it back: it is not wanted any more.
+    TakenBack(String),
+    /// Something holds it, or could not be read: the same turn may run later.
+    NotNow(String),
+}
+
+impl Waiting<'_> {
+    /// The wait, by `pause`, and a second look: a poll starts nothing of an
+    /// issue whose turn runs, so what a person took back meanwhile is seen
+    /// here or nowhere. No signal is caught yet, so a stop ends the wait
+    /// with the program, and the lock with it. Err is the status of a turn
+    /// that does not start, its line said.
+    fn out(&self, branch: &Branch<'_>, pause: &mut dyn FnMut(Duration)) -> Result<(), u8> {
+        eprintln!(
+            "tehas plan: the upstream is busy, so the token of #{} is asked for once more in {} seconds",
+            self.issue,
+            BUSY_WAIT.as_secs()
+        );
+        pause(BUSY_WAIT);
+        self.goes(branch).map_err(|no| {
+            let (why, rc) = match no {
+                NoStart::TakenBack(why) => (why, tehas_core::exit::plan::WITHDRAWN),
+                NoStart::NotNow(why) => (why, tehas_core::exit::plan::BUSY),
+            };
+            eprintln!(
+                "tehas plan: {why} while the turn of #{} waited for its token, not starting a turn",
+                self.issue
+            );
+            rc
+        })
+    }
+
+    /// Whether the turn may still start: the host holds no more than when it
+    /// began, the issue is open and marked, and what the turn rests on still
+    /// stands, on the issue or on the epic it came from
+    /// (`label::turn_stands`). The room on the host is not asked for again.
+    fn goes(&self, branch: &Branch<'_>) -> Result<(), NoStart> {
+        use tehas_core::credit::Ended;
+        use tehas_ports::{Actor, Caller, Mark, Scope, TicketKey, TicketState};
+        if let Some(why) = host_hold(self.home, self.first).filter(|_| !self.held) {
+            return Err(NoStart::NotNow(why.to_string()));
+        }
+        let unread = |why: &str| NoStart::NotNow(format!("the issue could not be read ({why})"));
+        let back = |why: &str| NoStart::TakenBack(why.to_string());
+        let site = match crate::wiring::settle(
+            branch.lookup,
+            branch.home.as_deref(),
+            branch.pin.clone(),
+            branch.settle,
+        ) {
+            crate::wiring::Settled::Site(site) => site,
+            crate::wiring::Settled::Refused(why) => return Err(unread(&why)),
+            crate::wiring::Settled::Direct => return Err(unread(NO_SITE_READS)),
+        };
+        let no: std::num::NonZeroU64 =
+            (self.issue.parse()).map_err(|_| unread("the issue is no number"))?;
+        let now = site
+            .tickets(&Actor::Ours(Scope::Full), Caller::new("plan"))
+            .and_then(|mut t| match t.several(&[TicketKey::Number(no)]).pop() {
+                Some((_, got)) => got,
+                None => Err(tehas_ports::Outcome::NotFound),
+            })
+            .map_err(|o| unread(o.line()))?;
+        if let TicketState::Closed(_) = now.state {
+            return Err(back("the issue was closed"));
+        }
+        let planning = Mark::State(tehas_ports::State::Planning);
+        if self.marked && !now.marks.contains(&planning) {
+            return Err(back("the planning label was taken off"));
+        }
+        let rests = match self.ours {
+            false => Rests::Since(self.since),
+            true => {
+                let home = self.home;
+                let record = record_of(home, no.get()).map_err(|why| unread(&why))?;
+                let Some(record) = record.filter(|r| r.running) else {
+                    return Err(back("its planning session was ended"));
+                };
+                let root = match record.opened.auto {
+                    true => root_of(home, no.get()),
+                    false => Ok(None),
+                };
+                Rests::Session(record, root)
+            }
+        };
+        let on = Waited {
+            number: no.get(),
+            now: &now,
+            managed: self.managed,
+        };
+        label::turn_stands(site, self.home, &on, &rests).map_err(|over| {
+            let of = |on: u64| match on == no.get() {
+                true => (String::new(), "the issue".to_string()),
+                false => (format!(" its epic #{on}"), format!("its epic #{on}")),
+            };
+            match over {
+                Over::Ended((on, Ended::TakenOff(label, who))) => back(&format!(
+                    "{} was taken off{} by '{who}'",
+                    label.name(),
+                    of(on).0
+                )),
+                Over::Ended((on, Ended::Held(who))) => {
+                    back(&format!("a comment by '{who}' came to hold {}", of(on).1))
+                }
+                Over::EpicClosed(e) => back(&format!("its epic #{e} was closed")),
+                Over::EpicReopened(e) => {
+                    back(&format!("its epic #{e} was closed and opened again"))
+                }
+                Over::Ended((on, Ended::Unread(_))) => unread(&format!(
+                    "whether the approval of {} was taken off, or a comment holds it, is not known",
+                    of(on).1
+                )),
+            }
+        })
+    }
+}
+
+/// The planning session of issue `n` on record, None where there is none.
+fn record_of(home: &Path, n: u64) -> Result<Option<Record>, String> {
+    let show = Verb::PlanShow(Plans::Issue(n));
+    let said = store::call(home, &show).map_err(|no| no.line)?;
+    let row = said.get("planning").filter(|p| !p.is_null());
+    let record = row.map(Record::of).transpose();
+    record.map_err(|e| format!("its planning session on record: {e}"))
+}
+
+/// The approval the cycle of issue `n` rests on, for a session the factory
+/// opened for its park. An error where the store did not say.
+fn root_of(home: &Path, n: u64) -> Result<Option<Root>, ()> {
+    let said = store::call(home, &Verb::ApprovalCurrent { issue: n }).map_err(drop)?;
+    let row = said.get("current").ok_or(())?;
+    let none = serde_json::Value::Null;
+    let rests_on = said.get("rests_on").unwrap_or(&none);
+    let Some(root) = tehas_cycle::gives::root(row, rests_on) else {
+        return Ok(None);
+    };
+    let text = |k: &str| root.get(k).and_then(serde_json::Value::as_str);
+    let proof = text("proof");
+    Ok(approval::base_proven(proof, true).then(|| Root {
+        at: root.get("at").and_then(serde_json::Value::as_i64),
+        event: (text("event_id").map(str::to_string))
+            .filter(|_| proof == Some(approval::PROOF_EVENT)),
+    }))
+}
+
+/// The turn, with what its wait for a token takes: the `host` its second
+/// look reads by, and the `pause` it waits with.
+fn turn_of(
+    libexec: &str,
+    w: &Words,
+    host: &Branch<'_>,
+    pause: &mut dyn FnMut(Duration),
+) -> Result<u8, u8> {
     // The probe below waits by the setting, so one it cannot read is
     // refused before any call.
     let caps_wait = caps_wait_or_refuse()?;
@@ -743,7 +951,7 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     // Before the token, the keep directory and the workspace: a turn beside
     // another one of the issue touches nothing.
     let cgroups = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-    let _lock = turn_lock(&home, issue, &cgroups)?;
+    let lock = turn_lock(&home, issue, &cgroups)?;
 
     // The session's token for the turn's container, had from the token
     // command: it stays in the kept folder on the host, which the
@@ -751,7 +959,18 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     // to the container by name, by argument or by environment, and no
     // token of the App's own and none of the load stands in the
     // environment any child inherits.
-    crate::session::tokens("tehas plan")?;
+    let waiting = Waiting {
+        issue,
+        first: !w.brief.is_empty(),
+        // The lock was held already: the dispatcher's own turn.
+        ours: lock.is_none(),
+        marked: lock.is_none() && !tehas_core::read_only::on(),
+        managed: settings::managed(var),
+        home: Path::new(&home),
+        since: time::now(),
+        held: host_hold(Path::new(&home), !w.brief.is_empty()).is_some(),
+    };
+    crate::session::tokens_after("tehas plan", &mut || waiting.out(host, pause))?;
     let _ = fs::create_dir_all(format!("{home}/logs"));
 
     if w.brief.is_empty() && chose_file(&w.keep, &w.answer) {
@@ -1275,13 +1494,20 @@ mod tests {
     /// law can stand a copy of the test binary in the place of the console
     /// beside itself, as an installed host has it.
     fn tokens_cmd_from(exe: &Path, home: &Path) -> std::process::Command {
+        let mut cmd = child_cmd(exe, "the_child_walks_the_plan_session_road", home);
+        cmd.env("TEHAS_PLAN_TOKEN_CHILD", "1");
+        cmd
+    }
+
+    /// The test `child` of this file, run alone by the program `exe` with the
+    /// law's home and token command.
+    fn child_cmd(exe: &Path, child: &str, home: &Path) -> std::process::Command {
         let mut cmd = std::process::Command::new(exe);
         cmd.args([
             "--exact",
-            "plan::start::tests::the_child_walks_the_plan_session_road",
+            &format!("plan::start::tests::{child}"),
             "--nocapture",
         ])
-        .env("TEHAS_PLAN_TOKEN_CHILD", "1")
         .env("TEHAS_PLAN_TOKEN_SAY", home.join("said"))
         .env("TEHAS_HOME", home)
         .env("TEHAS_REPO", "acme/widget")
@@ -1312,7 +1538,33 @@ mod tests {
         if std::env::var("TEHAS_PLAN_TOKEN_CHILD").is_err() {
             return;
         }
-        let line = match crate::session::tokens("tehas plan") {
+        let home = env::var("TEHAS_HOME").unwrap_or_default();
+        let lookup = fixed(&[]);
+        let mut waits = Vec::new();
+        let got = match env::var("TEHAS_PLAN_TOKEN_WAITS")
+            .unwrap_or_default()
+            .as_str()
+        {
+            "none" => crate::session::tokens("tehas dev"),
+            how => {
+                LAW_WORLD.with(|w| *w.borrow_mut() = Some(planning_world(|t| t)));
+                let waiting = waiting_at(Path::new(&home));
+                crate::session::tokens_after("tehas plan", &mut || {
+                    waiting.out(&branch_over(&lookup, None), &mut |long| {
+                        waits.push(long.as_secs());
+                        match how {
+                            "real" => std::thread::sleep(long),
+                            "unmarked" => LAW_WORLD.with(|w| *w.borrow_mut() = Some(bare())),
+                            _ => {}
+                        }
+                    })
+                })
+            }
+        };
+        if !waits.is_empty() {
+            fs::write(Path::new(&home).join("waits"), format!("{waits:?}")).unwrap();
+        }
+        let line = match got {
             Ok(()) => {
                 let gh = env::var("GH_TOKEN").unwrap_or_else(|_| "(none)".to_string());
                 let cycle = env::var(sandbox::CYCLE_TOKEN).unwrap_or_else(|_| "(none)".to_string());
@@ -1379,6 +1631,612 @@ mod tests {
         );
     }
 
+    /// A command that answers each ask by its number, `$n`, and a home whose
+    /// ready label is pinned.
+    fn law_busy(name: &str, answer: &str) -> tehas_core::testdir::TestDir {
+        let d = pinned_home(name);
+        let head =
+            "#!/bin/sh\necho \"$*\" >>\"$TEHAS_HOME/asked\"\nn=$(wc -l <\"$TEHAS_HOME/asked\")\n";
+        law_console(d.path(), &format!("{head}{answer}\n"));
+        d
+    }
+
+    fn waited(home: &Path) -> String {
+        fs::read_to_string(home.join("waits")).unwrap_or_default()
+    }
+
+    const BUSY_LINE: &str = "echo 'tehas: the ask was not answered: upstream busy' >&2";
+    const TOLD: &str = "asked for once more in 62 seconds";
+
+    #[test]
+    fn a_turn_that_hears_busy_waits_the_minute_out_and_starts_with_its_second_ask() {
+        let d = busy_once("plan-busy-given");
+        let (rc, out, err) = ran(&mut tokens_cmd(d.path()));
+        assert_eq!(rc, 0, "{out}{err}");
+        let want = format!("rc=ok gh=(none) cycle={LAW_SESSION}");
+        assert_eq!(said(d.path()), want, "{out}{err}");
+        assert_eq!(waited(d.path()), "[62]");
+        assert_eq!(asked(d.path()).lines().count(), 2);
+        assert_eq!(err.matches(TOLD).count(), 1, "one line of the wait: {err}");
+        assert!(!err.contains("upstream busy"), "{err}");
+    }
+
+    #[test]
+    fn a_turn_that_hears_busy_twice_ends_with_the_words_of_every_refusal() {
+        let d = law_busy("plan-busy-twice", &format!("{BUSY_LINE}; exit 5"));
+        let (rc, out, err) = ran(&mut tokens_cmd(d.path()));
+        assert_eq!(rc, 0, "{out}{err}");
+        assert_eq!(said(d.path()), "rc=1", "{out}{err}");
+        assert_eq!(waited(d.path()), "[62]", "one wait");
+        assert_eq!(asked(d.path()).lines().count(), 2, "one second ask");
+        let words = "tehas plan: no session token from the app, not starting\ntehas: the ask was not answered: upstream busy\n";
+        assert!(err.contains(words), "{err}");
+        assert!(!err.contains("again in a minute"), "{err}");
+    }
+
+    /// The status decides, not the text: a command of another release that
+    /// says busy and ends 1, or with a status nobody knows, waits for nothing.
+    #[test]
+    fn a_refusal_of_another_kind_is_not_waited_for() {
+        for rc in [1, 2, 3, 4, 6, 75, 78] {
+            let d = law_busy("plan-busy-other", &format!("{BUSY_LINE}; exit {rc}"));
+            let (_, out, err) = ran(&mut tokens_cmd(d.path()));
+            assert_eq!(said(d.path()), "rc=1", "{rc}: {out}{err}");
+            assert_eq!(waited(d.path()), "", "{rc}");
+            assert_eq!(asked(d.path()).lines().count(), 1, "{rc}");
+            assert!(!err.contains(TOLD), "{rc}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_dev_session_does_not_wait_and_is_told_to_ask_again() {
+        let d = law_busy("dev-busy", &format!("{BUSY_LINE}; exit 5"));
+        let (_, out, err) = ran(tokens_cmd(d.path()).env("TEHAS_PLAN_TOKEN_WAITS", "none"));
+        assert_eq!(said(d.path()), "rc=1", "{out}{err}");
+        assert_eq!(asked(d.path()).lines().count(), 1);
+        assert!(err.contains("tehas dev: run it again in a minute"), "{err}");
+    }
+
+    /// The real wait, stopped as systemd stops a unit: the program ends at
+    /// the signal, and what it holds with it.
+    #[test]
+    fn a_stop_ends_the_wait_at_once() {
+        use std::io::BufRead;
+        use std::os::unix::process::ExitStatusExt;
+        let d = law_busy("plan-busy-stop", &format!("{BUSY_LINE}; exit 5"));
+        let mut child = tokens_cmd(d.path())
+            .env("TEHAS_PLAN_TOKEN_WAITS", "real")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
+        assert!(
+            lines.any(|l| l.is_ok_and(|l| l.contains(TOLD))),
+            "it never waited"
+        );
+        let began = std::time::Instant::now();
+        // SAFETY: a signal to the child this test started and still holds.
+        assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGTERM));
+        assert!(began.elapsed() < Duration::from_secs(20));
+        assert_eq!(asked(d.path()).lines().count(), 1, "no second ask");
+    }
+
+    /// When the turn of the laws below began.
+    const BEGAN: i64 = 1_760_000_000;
+
+    /// A home with the ready label pinned, as the fake site names it.
+    fn pinned_home(name: &str) -> tehas_core::testdir::TestDir {
+        let d = tehas_core::testdir::TestDir::new(name);
+        let pins = d.join(tehas_core::label_pins::FILE);
+        fs::create_dir_all(pins.parent().unwrap()).unwrap();
+        let ready = tehas_core::credit::GrantLabel::Ready.name();
+        let plan = tehas_core::credit::GrantLabel::Plan.name();
+        let both = format!("{ready}\tLA_act:approve\n{plan}\tLA_act:plan\n");
+        fs::write(pins, both).unwrap();
+        fs::write(d.join(tehas_core::accounts::FILE), "alice 510\n").unwrap();
+        d
+    }
+
+    /// Issue 7, taken for planning, and what `with` puts on it.
+    fn planning_world(
+        with: impl Fn(tehas_ports::fake::TicketSpec) -> tehas_ports::fake::TicketSpec,
+    ) -> tehas_ports::fake::World {
+        let planning = tehas_ports::Mark::State(tehas_ports::State::Planning);
+        tehas_ports::fake::World::new()
+            .with_account(
+                "alice",
+                tehas_ports::AccountKind::Person,
+                tehas_ports::Standing::Write,
+            )
+            // The repository has the ready label, on another issue.
+            .ticket(8, |t| t.mark(ready()))
+            .ticket(7, |t| with(t.mark(planning.clone())))
+    }
+
+    /// Issue 7 with no mark on it.
+    fn bare() -> tehas_ports::fake::World {
+        let world = tehas_ports::fake::World::new().ticket(8, |t| t.mark(ready()));
+        world.ticket(7, |t| t)
+    }
+
+    fn ready() -> tehas_ports::Mark {
+        tehas_ports::Mark::Act(tehas_ports::Act::Approve)
+    }
+
+    fn waiting_at(home: &Path) -> Waiting<'_> {
+        Waiting {
+            issue: LAW_ISSUE,
+            first: true,
+            ours: false,
+            marked: true,
+            managed: false,
+            home,
+            since: BEGAN,
+            held: false,
+        }
+    }
+
+    /// Whether the waited turn goes in `world`, or how it ends: `back` for
+    /// one taken back, `later` for one that may run later, and the words.
+    fn goes(waiting: &Waiting<'_>, world: tehas_ports::fake::World) -> String {
+        LAW_WORLD.with(|w| *w.borrow_mut() = Some(world));
+        let lookup = fixed(&[]);
+        match waiting.goes(&branch_over(&lookup, None)) {
+            Ok(()) => "goes".to_string(),
+            Err(NoStart::TakenBack(why)) => format!("back: {why}"),
+            Err(NoStart::NotNow(why)) => format!("later: {why}"),
+        }
+    }
+
+    #[test]
+    fn a_waited_turn_looks_at_its_issue_again() {
+        use tehas_ports::{At, CloseReason, Happened};
+        let d = pinned_home("plan-waited-issue");
+        let turn = waiting_at(d.path());
+        let off = |at| {
+            planning_world(move |t| {
+                t.event(
+                    Happened::Unmarked(ready()),
+                    Some("alice"),
+                    Some(At::new(at)),
+                )
+            })
+        };
+        let hold =
+            |at| planning_world(move |t| t.note(1, "alice", At::new(at), "<!-- industry:hold -->"));
+        assert_eq!(goes(&turn, planning_world(|t| t)), "goes");
+        assert_eq!(goes(&turn, off(BEGAN - 9)), "goes");
+        assert_eq!(goes(&turn, hold(BEGAN - 9)), "goes");
+        assert_eq!(
+            goes(&turn, off(BEGAN + 9)),
+            format!(
+                "back: {} was taken off by 'alice'",
+                tehas_core::credit::GrantLabel::Ready.name()
+            )
+        );
+        assert_eq!(
+            goes(&turn, hold(BEGAN + 9)),
+            "back: a comment by 'alice' came to hold the issue"
+        );
+        let closed = planning_world(|t| t.closed(CloseReason::Done));
+        assert_eq!(goes(&turn, closed), "back: the issue was closed");
+        assert_eq!(
+            goes(&turn, bare()),
+            "back: the planning label was taken off"
+        );
+        // By hand, or on a read-only host, nobody put that mark on.
+        let by_hand = Waiting {
+            marked: false,
+            ..waiting_at(d.path())
+        };
+        assert_eq!(goes(&by_hand, bare()), "goes");
+        // An issue that cannot be read starts nothing.
+        let unread = "later: the issue could not be read";
+        let gone = goes(&turn, tehas_ports::fake::World::new());
+        assert!(gone.starts_with(unread), "{gone}");
+        LAW_WORLD.with(|w| *w.borrow_mut() = None);
+        let lookup = fixed(&[]);
+        let no_site = turn.goes(&branch_over(&lookup, None));
+        assert!(matches!(no_site, Err(NoStart::NotNow(_))), "{no_site:?}");
+        // Nor does one whose history, or whose comments, cannot be read.
+        use tehas_ports::fake::{BlueprintsOp, Op, TicketsOp};
+        for op in [
+            Op::Tickets(TicketsOp::Several),
+            Op::Tickets(TicketsOp::History),
+            Op::Blueprints(BlueprintsOp::Comments),
+        ] {
+            LAW_FAULT.with(|f| f.set(Some(op)));
+            let got = goes(&turn, planning_world(|t| t));
+            LAW_FAULT.with(|f| f.set(None));
+            assert!(got.starts_with(unread), "{op:?}: {got}");
+        }
+    }
+
+    #[test]
+    fn a_waited_turn_looks_at_the_holds_of_the_host_again() {
+        let limit = |plan| format!(r#"{{"v":1,"cycles":2,"plan":{plan},"until":null}}"#);
+        let paused = r#"{"at":"2026-01-01T00:00:00Z","reason":"x"}"#.to_string();
+        let kept = "later: the limit came to hold planning turns";
+        let stopped = "later: the factory was paused";
+        for (file, text, first, want) in [
+            (State::Pause, paused.clone(), true, stopped),
+            (State::Pause, paused, false, stopped),
+            (State::Limit, limit(false), true, kept),
+            // The limit's word on planning holds new sessions alone.
+            (State::Limit, limit(false), false, "goes"),
+            (State::Limit, limit(true), true, "goes"),
+            (State::Limit, "?".into(), false, kept),
+        ] {
+            let d = pinned_home("plan-waited-host");
+            let at = Home::new(d.path()).state(file);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(&at, &text).unwrap();
+            let turn = Waiting {
+                first,
+                ..waiting_at(d.path())
+            };
+            assert_eq!(goes(&turn, planning_world(|t| t)), want, "{text} {first}");
+            // Held before the turn began: begun by hand past it.
+            let turn = Waiting { held: true, ..turn };
+            assert_eq!(goes(&turn, planning_world(|t| t)), "goes", "{text}");
+        }
+    }
+
+    /// The token command gives one from its second ask on.
+    fn busy_once(name: &str) -> tehas_core::testdir::TestDir {
+        law_busy(
+            name,
+            &format!("[ $n -gt 1 ] && echo {LAW_SESSION} && exit 0\n{BUSY_LINE}; exit 5"),
+        )
+    }
+
+    /// The second look comes after the wait and before the second ask, which
+    /// would have been given a token.
+    #[test]
+    fn an_issue_taken_back_during_the_wait_is_not_asked_for_again() {
+        let d = busy_once("plan-waited-order");
+        let (rc, out, err) = ran(tokens_cmd(d.path()).env("TEHAS_PLAN_TOKEN_WAITS", "unmarked"));
+        assert_eq!(rc, 0, "{out}{err}");
+        assert_eq!(said(d.path()), "rc=6", "{out}{err}");
+        assert_eq!(waited(d.path()), "[62]");
+        assert_eq!(asked(d.path()).lines().count(), 1, "{err}");
+        assert!(err.contains("the planning label was taken off"), "{err}");
+    }
+
+    /// What `turn_of` needs before it asks for its token: a checkout, Pi's
+    /// settings and the limits of a container. Past the token it ends 64, as
+    /// this host has no git identity.
+    fn turn_cmd(home: &Path, case: &str) -> std::process::Command {
+        let user = home.join("user");
+        let agent = user.join(".pi/agent");
+        fs::create_dir_all(&agent).unwrap();
+        for f in ["settings.json", "models.json"] {
+            fs::write(agent.join(f), "{}").unwrap();
+        }
+        let work = home.join("work");
+        fs::create_dir_all(work.join(".git")).unwrap();
+        fs::write(
+            work.join(".git/config"),
+            "[remote \"origin\"]\n\turl = https://github.com/acme/widget\n",
+        )
+        .unwrap();
+        fs::create_dir_all(work.join(".git/objects")).unwrap();
+        fs::create_dir_all(work.join(".git/refs")).unwrap();
+        fs::write(work.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let limits = "--cgroup-parent tehas.slice a b c d e f g h i j --cpu-shares 2";
+        let security = "--cap-drop ALL --cap-add CHOWN --cap-add FOWNER --security-opt no-new-privileges:true --tmpfs /tmp:rw,exec,nosuid,nodev,size=9m,mode=1777";
+        tehas_core::testing::write_exe(
+            home.join("tehas-cycle"),
+            format!("#!/bin/sh\nprintf '%s\\0' {limits} {security}\n"),
+        )
+        .unwrap();
+        let mut cmd = child_cmd(
+            &std::env::current_exe().unwrap(),
+            "the_child_runs_a_turn_through_its_wait",
+            home,
+        );
+        cmd.env("TEHAS_PLAN_TURN_CHILD", case)
+            .env("HOME", user)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("TEHAS_WORK_REPO", work)
+            .env("TEHAS_WORK_DIR", home.join("in"))
+            .env("TEHAS_BRANCH", "main")
+            .env(tehas_core::depth::SETTING, "50")
+            .env("TEHAS_ALLOWED_LABELERS", "alice")
+            .env("TEHAS_BOT_LOGIN", "tehas-bot")
+            // A program manages this host, so an epic's hold counts.
+            .env("TEHAS_MANAGER_NAME", "acme-manager")
+            .env("TEHAS_PLAN_TIMEOUT", "60");
+        for name in [
+            "GIT_CONFIG_GLOBAL",
+            "XDG_CONFIG_HOME",
+            "TEHAS_CAPS_WAIT",
+            "TEHAS_COMMENT_APPROVAL",
+            "TEHAS_MILLWRIGHT_LOGIN",
+            "TEHAS_READ_ONLY",
+        ] {
+            cmd.env_remove(name);
+        }
+        if case.ends_with(READ_ONLY) {
+            cmd.env("TEHAS_READ_ONLY", "1");
+        }
+        cmd
+    }
+
+    /// How the name of a case ends that is of a host that only reads.
+    const READ_ONLY: &str = ", read-only";
+
+    /// Issue 7 of a session that alice's `tehas:plan` opened ten minutes back,
+    /// that label on still, and what came of `case` in the wait.
+    fn plan_label_world(case: &str) -> tehas_ports::fake::World {
+        use tehas_ports::{Act, At, CloseReason, Happened, Mark, MarkId, State};
+        let plan = Mark::Act(Act::Plan);
+        let given = |id, ago| {
+            let mut e = ready_event(id, ago);
+            e.what = Happened::Marked(plan.clone());
+            e.mark_id = Some(MarkId::new("LA_act:plan"));
+            e
+        };
+        let now = || Some(At::new(time::now()));
+        // The repository has the label, on another issue.
+        let world = planning_world(|t| t).ticket(8, |t| t.mark(ready()).mark(plan.clone()));
+        world.ticket(7, |t| {
+            let t = t.mark(Mark::State(State::Planning));
+            let t = t.seeded(given("P7", 600));
+            let off = Happened::Unmarked(plan.clone());
+            match case {
+                "plan label gone" => t,
+                "plan label taken off" => t.event(off, Some("alice"), now()),
+                "plan label off and on again" => {
+                    let t = t.event(off, Some("alice"), now());
+                    t.seeded(given("P7b", -2)).mark(plan.clone())
+                }
+                "plan label, closed" => t.mark(plan.clone()).closed(CloseReason::Done),
+                "plan label, held" => {
+                    let at = At::new(time::now());
+                    t.mark(plan.clone())
+                        .note(1, "alice", at, "<!-- industry:hold -->")
+                }
+                "plan label, ready taken off" => {
+                    let off = Happened::Unmarked(ready());
+                    t.mark(plan.clone()).event(off, Some("alice"), now())
+                }
+                _ => t.mark(plan.clone()),
+            }
+        })
+    }
+
+    /// The label event `id` of alice's ready, `ago` seconds back.
+    fn ready_event(id: &str, ago: i64) -> tehas_ports::TicketEvent {
+        use tehas_ports::{Account, AccountId, AccountKind, At, EventId, Login, MarkId, Realm};
+        let mut by = Account::new(Realm::CodeHost, Login::new("alice"), AccountKind::Person);
+        by.id = Some(AccountId::new("510"));
+        let mut e = tehas_ports::TicketEvent::new(tehas_ports::Happened::Marked(ready()));
+        e.by = Some(by);
+        e.at = Some(At::new(time::now() - ago));
+        e.event_id = Some(EventId::new(id));
+        e.mark_id = Some(MarkId::new("LA_act:approve"));
+        e
+    }
+
+    /// Whether the session of `case` came from the epic, by its label or for a
+    /// park.
+    fn of_epic(case: &str) -> bool {
+        case.starts_with("epic ") || case.starts_with("for a park,")
+    }
+
+    /// Issue 7 as [`planning_world`] has it, a part of epic 5, and what came of
+    /// `case` in the wait. alice's ready of ten minutes back is on the epic, and
+    /// on the issue where the session did not come from the epic.
+    fn epic_world(case: &str) -> tehas_ports::fake::World {
+        use tehas_ports::{fake::TicketSpec, At, CloseReason, Happened, State};
+        let now = || Some(At::new(time::now()));
+        let off = |t: TicketSpec| t.event(Happened::Unmarked(ready()), Some("alice"), now());
+        let own = planning_world(|t| t.seeded(ready_event("E7", 600)));
+        let world = match case {
+            // Approved with the epic alone.
+            _ if of_epic(case) => planning_world(|t| t),
+            "taken off" => own.ticket(7, |t| {
+                off(t).mark(tehas_ports::Mark::State(State::Planning))
+            }),
+            _ => own.ticket(7, |t| t.mark(ready())),
+        };
+        let part = world.key(7);
+        let before = At::new(time::now() - 300);
+        world.set_now(match case {
+            "epic closed before" => before,
+            _ => At::new(time::now()),
+        });
+        world.ticket(5, |t| {
+            let t = t.part(part).seeded(ready_event("E5", 600));
+            match case {
+                "epic taken off"
+                | "own label, epic taken off"
+                | "for a park, epic taken off"
+                | "for a park of its own label, epic taken off" => off(t),
+                "epic taken off and on again" => {
+                    off(t).seeded(ready_event("E5b", -2)).mark(ready())
+                }
+                "epic held" => {
+                    let at = At::new(time::now());
+                    t.mark(ready())
+                        .note(1, "alice", at, "<!-- industry:hold -->")
+                }
+                "epic closed" | "epic closed before" => t.mark(ready()).closed(CloseReason::Done),
+                "epic closed and opened again" => {
+                    t.mark(ready())
+                        .event(Happened::Reopened, Some("alice"), now())
+                }
+                "epic opened again before" => {
+                    t.mark(ready())
+                        .event(Happened::Reopened, Some("alice"), Some(before))
+                }
+                _ => t.mark(ready()),
+            }
+        })
+    }
+
+    /// The records of the session that the dispatcher's turn of `case` runs.
+    fn on_record(home: &Path, case: &str) {
+        let park = case.starts_with("for a park");
+        let (event, epic) = match (park, of_epic(case)) {
+            _ if case.starts_with("plan label") => (Some("P7"), None),
+            (true, _) => (None, None),
+            (_, true) => (Some("E5"), Some(5)),
+            _ => (Some("E7"), None),
+        };
+        let now = time::now();
+        let session = serde_json::json!({"api": 1, "verb": "plan-show", "ok": true, "planning": {
+            "issue": 7, "turns": 0, "running": case != "session ended", "started_at": now,
+            "opened_at": now, "label": "", "auto": park, "event_id": event, "epic_issue": epic,
+            "answers": []}});
+        let approval = serde_json::json!({"api": 1, "verb": "approval-current", "ok": true,
+            "current": {"how": "refresh"}, "rests_on": {"how": "approved", "by": "alice",
+            "at": now - 600, "proof": approval::PROOF_EVENT,
+            "event_id": if of_epic(case) { "E5" } else { "E7" }}});
+        let rc = if case == "record unread" { 78 } else { 0 };
+        let file = home.join("answers");
+        fs::write(
+            &file,
+            format!("plan-show 7|{rc}|{session}\napproval-current 7|0|{approval}\n"),
+        )
+        .unwrap();
+        fs::create_dir_all(home.join("libexec")).unwrap();
+        tehas_core::testing::write_exe(store::program(home), "#!/bin/sh\nexit 1\n").unwrap();
+        store::testing::plant(home, &file);
+    }
+
+    #[test]
+    fn the_child_runs_a_turn_through_its_wait() {
+        // Only the law below runs it with a case; alone it is nothing.
+        let Ok(case) = std::env::var("TEHAS_PLAN_TURN_CHILD") else {
+            return;
+        };
+        let case = case.trim_end_matches(READ_ONLY).to_string();
+        let home = std::path::PathBuf::from(env::var("TEHAS_HOME").unwrap());
+        let flag = Home::new(&home).state(State::Pause);
+        fs::create_dir_all(flag.parent().unwrap()).unwrap();
+        let paused = || fs::write(&flag, r#"{"at":"2026-01-01T00:00:00Z","reason":"x"}"#).unwrap();
+        let world = |w| LAW_WORLD.with(|at| *at.borrow_mut() = Some(w));
+        world(epic_world(if of_epic(&case) {
+            "epic as it was"
+        } else {
+            ""
+        }));
+        on_record(&home, &case);
+        if case == "paused before" {
+            paused();
+        }
+        // The dispatcher's unit hands its turn the lock.
+        let lock = Home::new(&home).plan_file(7, ".lock");
+        let _unit = (!case.starts_with("by hand"))
+            .then(|| tehas_core::lock::try_lock(&lock).unwrap().unwrap());
+        let words = Words {
+            issue: LAW_ISSUE.to_string(),
+            brief: "brief.md".to_string(),
+            ..Words::default()
+        };
+        let lookup = fixed(&[]);
+        let mut waits = Vec::new();
+        let got = turn_of(
+            home.to_str().unwrap(),
+            &words,
+            &branch_over(&lookup, None),
+            &mut |long| {
+                waits.push(long.as_secs());
+                match case.as_str() {
+                    "unmarked" | "by hand, unmarked" => world(bare()),
+                    "paused" => paused(),
+                    "unread" => world(tehas_ports::fake::World::new()),
+                    // Its number still stands on the session's record.
+                    "epic unread" => world(planning_world(|t| t)),
+                    case if case.starts_with("plan label") => world(plan_label_world(case)),
+                    case => world(epic_world(case)),
+                }
+            },
+        );
+        let token = env::var(sandbox::CYCLE_TOKEN).is_ok();
+        fs::write(
+            env::var("TEHAS_PLAN_TOKEN_SAY").unwrap(),
+            format!("{got:?} token={token} waits={waits:?}\n"),
+        )
+        .unwrap();
+    }
+
+    /// The turn itself, from its settings to its token: it waits, and what
+    /// came during the wait ends it before it asks again.
+    #[test]
+    fn a_turn_waits_for_its_token_and_looks_again_before_it_asks_again() {
+        let goes = "Err(64) token=true waits=[62]";
+        let back = "Err(6) token=false waits=[62]";
+        let later = "Err(75) token=false waits=[62]";
+        for (case, want, asks) in [
+            ("nothing", goes, 2),
+            ("unmarked", back, 1),
+            ("taken off", back, 1),
+            ("paused", later, 1),
+            ("unread", later, 1),
+            // Held before the turn began, or marked by nobody.
+            ("paused before", goes, 2),
+            ("by hand, unmarked", goes, 2),
+            ("session ended", back, 1),
+            ("record unread", later, 1),
+            // The approval came from the epic.
+            ("epic as it was", goes, 2),
+            ("epic taken off", back, 1),
+            ("epic taken off and on again", goes, 2),
+            ("epic held", back, 1),
+            ("epic closed", back, 1),
+            ("epic closed and opened again", back, 1),
+            // Neither is news to the dispatcher that began the turn.
+            ("epic closed before", goes, 2),
+            ("epic opened again before", goes, 2),
+            ("epic unread", later, 1),
+            ("for a park, epic taken off", back, 1),
+            // A person's own label on the issue is past its epic.
+            ("own label, epic taken off", goes, 2),
+            ("for a park of its own label, epic taken off", goes, 2),
+        ] {
+            waits_and(case, want, asks);
+        }
+    }
+
+    /// The turn of `case` ends as `want` after `asks` asks for a token.
+    #[track_caller]
+    fn waits_and(case: &str, want: &str, asks: usize) {
+        let d = busy_once("plan-turn-wait");
+        let (rc, out, err) = ran(&mut turn_cmd(d.path(), case));
+        assert_eq!(rc, 0, "{case}: {out}{err}");
+        assert_eq!(said(d.path()), want, "{case}: {out}{err}");
+        assert_eq!(asked(d.path()).lines().count(), asks, "{case}: {err}");
+    }
+
+    /// A host that only reads never takes the label off that opened a session,
+    /// so its turn counts from that label while it is on. What a person took
+    /// back ends or holds the turn there too, and on any other host a label
+    /// that nobody took up is a doubt.
+    #[test]
+    fn a_turn_on_a_host_that_only_reads_counts_from_the_label_it_leaves_on() {
+        let goes = "Err(64) token=true waits=[62]";
+        let back = "Err(6) token=false waits=[62]";
+        let later = "Err(75) token=false waits=[62]";
+        for (case, want, asks) in [
+            ("plan label, read-only", goes, 2),
+            ("plan label", later, 1),
+            ("plan label gone, read-only", later, 1),
+            ("plan label taken off, read-only", later, 1),
+            ("plan label off and on again, read-only", later, 1),
+            ("plan label, closed, read-only", back, 1),
+            ("plan label, held, read-only", back, 1),
+            ("plan label, ready taken off, read-only", back, 1),
+            ("epic taken off, read-only", back, 1),
+        ] {
+            waits_and(case, want, asks);
+        }
+    }
+
     /// On an installed host `bin/tehas` sets the console without exporting
     /// it, so neither name reaches the program: the road finds the console
     /// beside itself, as dev finds itself, and never stops at 78 for a
@@ -1412,6 +2270,9 @@ mod tests {
         /// The world the law's fake site answers from.
         static LAW_WORLD: std::cell::RefCell<Option<tehas_ports::fake::World>> =
             const { std::cell::RefCell::new(None) };
+        /// The read the law's fake site does not answer.
+        static LAW_FAULT: std::cell::Cell<Option<tehas_ports::fake::Op>> =
+            const { std::cell::Cell::new(None) };
     }
 
     fn reset_law_counters() {
@@ -1429,7 +2290,14 @@ mod tests {
         SETTLES.with(|n| n.set(n.get() + 1));
         let world = LAW_WORLD.with(|w| w.borrow().clone());
         Ok(world.map(|world| {
-            Box::new(tehas_ports::fake::FakeSite::new(&world)) as Box<dyn tehas_ports::Site>
+            let site = tehas_ports::fake::FakeSite::new(&world);
+            match LAW_FAULT.with(std::cell::Cell::get) {
+                None => Box::new(site) as Box<dyn tehas_ports::Site>,
+                Some(op) => Box::new(
+                    tehas_ports::fake::Faulty::new(site)
+                        .on(op, tehas_ports::fake::Fault::Unreachable),
+                ),
+            }
         }))
     }
 

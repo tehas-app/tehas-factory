@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use tehas_core::driver::Driver;
 use tehas_core::events::{EditRecord, Events, RAW_BODY};
 use tehas_core::grammar::MILLWRIGHT;
+use tehas_core::session_credit::{Opened, Record, Root};
 
 /// A list GitHub gave, or a call that failed.
 #[derive(Clone, Debug, Default)]
@@ -337,20 +338,6 @@ pub struct PlanView {
     pub opened: Opened,
 }
 
-/// What a planning session was opened on, as its record says.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Opened {
-    pub at: Option<i64>,
-    /// The label, empty when the record names none.
-    pub label: String,
-    /// The factory opened it itself, for the park of a cycle.
-    pub auto: bool,
-    /// The label event it was opened on, None on a record of before 2.3's
-    /// store and of a session opened by hand, and the epic that one is on.
-    pub event: Option<String>,
-    pub epic: Option<u64>,
-}
-
 /// How much of the hold of refreshes on record a poll reads: a longer one
 /// would be said anew at each poll.
 pub(crate) const HELD_MAX: usize = 300;
@@ -379,17 +366,7 @@ pub(crate) fn plan_view(view: &Value) -> Option<PlanView> {
         },
         refused: ids("millwright_refused"),
         held: ids("held"),
-        opened: Opened {
-            at: view.get("opened_at").and_then(Value::as_i64),
-            label: view
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            auto: view.get("auto") == Some(&Value::Bool(true)),
-            event: (view.get("event_id").and_then(Value::as_str)).map(str::to_string),
-            epic: view.get("epic_issue").and_then(Value::as_u64),
-        },
+        opened: Record::of(view).unwrap_or_default().opened,
     })
 }
 
@@ -842,9 +819,11 @@ pub struct Session {
     pub running: bool,
     pub pending: bool,
     pub in_flight: bool,
-    /// The session's own turn was refused its lock and waits: a turn in
-    /// flight is another one, run by hand.
+    /// The session's own turn did not run yet and waits: a turn in flight is
+    /// another one, run by hand.
     pub refused: bool,
+    /// No turn of it has ended yet.
+    pub first: bool,
     pub rc: bool,
     /// When its last turn began on record.
     pub started: Option<i64>,
@@ -1209,6 +1188,15 @@ impl Approval {
             blocked_start: r.blocked_start,
             event: label_event(&r.proof, &r.event_id),
             ..b
+        })
+    }
+
+    /// [`Approval::base`] for a planning session that rests on it: a comment
+    /// that a cycle began on gave its approval, whatever the setting is now.
+    pub(crate) fn root(&self) -> Option<Root> {
+        self.base(true).map(|b| Root {
+            at: tehas_core::time::from_iso(&b.at),
+            event: b.event,
         })
     }
 
@@ -2184,23 +2172,19 @@ impl Snapshot {
                     a.iter()
                         .filter_map(|x| {
                             let b = |k: &str| x.get(k).and_then(Value::as_bool) == Some(true);
-                            let replied = || {
-                                let turn = x.get("turns").and_then(Value::as_i64)? + 1;
-                                let mut answers = x.get("answers")?.as_array()?.iter();
-                                let answer = answers.find(|a| a["turn"] == turn)?;
-                                let person = answer["millwright"] == false;
-                                answer["at"].as_i64().filter(|_| person)
-                            };
+                            // One that cannot be read says nothing, and its session waits.
+                            let record = Record::of(x).unwrap_or_default();
                             Some(Session {
                                 issue: number(x).or_else(|| x.get("issue").and_then(number))?,
                                 running: b("running"),
                                 pending: b("pending"),
                                 in_flight: b("in_flight"),
                                 refused: b("refused"),
+                                first: x.get("turns").and_then(Value::as_u64) == Some(0),
                                 rc: b("rc"),
-                                started: x.get("started_at").and_then(Value::as_i64),
-                                replied: replied(),
-                                opened: plan_view(x).map(|v| v.opened).unwrap_or_default(),
+                                started: record.started,
+                                replied: record.replied,
+                                opened: record.opened,
                             })
                         })
                         .collect()

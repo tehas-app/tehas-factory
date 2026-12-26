@@ -471,6 +471,10 @@ pub(super) struct With {
     pub comments: bool,
     /// Epic 5 does not carry the label that its history has on.
     pub bare: bool,
+    /// The host only reads.
+    pub read_only: bool,
+    /// Issue 7 carries the planning label still.
+    pub plan_on: bool,
 }
 
 /// [`session`] of a host and a site as `with` says.
@@ -487,7 +491,9 @@ pub(super) fn session_in(
         Road::Reply => vec![State::NeedsPerson, State::Question],
         Road::Turn => vec![State::Planning],
     };
-    let marks: Vec<_> = marks.into_iter().map(Mark::State).collect();
+    let marks = marks.into_iter().map(Mark::State);
+    let plan_on = with.plan_on.then_some(Mark::Act(Act::Plan));
+    let marks: Vec<_> = marks.chain(plan_on).collect();
     let world = match part && !with.moved {
         true => site_with(&marks, From::Epic, &[700], turns),
         false => site_with(&marks, From::Comment, &[], turns),
@@ -573,6 +579,13 @@ pub(super) fn session_in(
     let (w, _served) = host_of(&world, from);
     if with.hold.is_some() {
         super::held::manage(&w);
+    }
+    if with.read_only {
+        // The load takes it from the instance alone.
+        let file = w.t().join("instance/instance.env");
+        let mut set = std::fs::read_to_string(&file).unwrap();
+        set.push_str("TEHAS_READ_ONLY=on\n");
+        std::fs::write(&file, set).unwrap();
     }
     bot_by_login(&w);
     let refine = tehas_core::label_pins::GRANTING[2];
@@ -907,6 +920,41 @@ fn a_turn_that_waited_goes_by_the_time_of_the_reply() {
     }
 }
 
+/// A host that only reads never takes the label off that opened a session: its
+/// waited turn runs while that label is on, and not once it is gone, or ready
+/// was taken off or a comment holds the issue since. On any other host a label
+/// that nobody took up is a doubt, and the turn waits.
+#[test]
+fn a_turn_that_waited_on_a_host_that_only_reads_goes_by_the_label_it_leaves_on() {
+    let on = On::Taken("alice", NO_TIME);
+    for (read_only, plan_on, turns, hold, goes) in [
+        (true, true, &[][..], None, true),
+        (false, true, &[], None, false),
+        (true, false, &[], None, false),
+        (true, true, &[OFF], None, false),
+        (true, true, &[], Some((7, 300)), false),
+    ] {
+        let with = With {
+            named: true,
+            read_only,
+            plan_on,
+            hold,
+            ..With::default()
+        };
+        let (ran, out) = session_in(Road::Turn, on, &[], turns, true, with);
+        let case = format!("{read_only} {plan_on} {turns:?} {hold:?}: {out}");
+        assert_eq!(ran, goes, "{case}");
+    }
+    // The label taken off the epic ends the session that came from it.
+    let with = With {
+        named: true,
+        read_only: true,
+        ..With::default()
+    };
+    let (ran, out) = session_in(Road::Turn, On::Label(MILL), &[OFF], &[], true, with);
+    assert!(!ran, "{out}");
+}
+
 /// Only a person's reply moves that time: the label taken off before the
 /// millwright's reply was given ends the session as before.
 #[test]
@@ -957,6 +1005,40 @@ fn a_session_of_a_park_goes_by_the_time_of_the_comment_its_cycle_began_on() {
                     .collect();
                 let (ran, out) = session_in(road, On::ParkOfComment, &[], &turns, false, with);
                 assert_eq!(ran, goes, "{road:?} {comments} {off:?}: {out}");
+            }
+        }
+    }
+}
+
+/// Such a session of an epic's part rests on the comment on the part and not on
+/// the epic, whether or not the host takes an approval by comment still: what
+/// ends or holds the epic ends nothing of it, and the label put on the epic
+/// again brings nothing back that was ended or held on the part.
+#[test]
+fn a_session_of_a_comment_on_a_part_does_not_follow_the_epic() {
+    let again = [("alice", 200, true)];
+    // The labels of the epic and of the part, the hold, and whether it goes on.
+    type Case<'a> = (&'a [Turn], &'a [Turn], Option<(u64, i64)>, bool);
+    let went: [Case<'_>; 6] = [
+        (&again, &[], Some((7, 300)), false),
+        (&[], &[], None, true),
+        (&[OFF], &[], None, true),
+        (&[], &[], Some((5, 300)), true),
+        (&again, &[OFF], None, false),
+        (&[], &again, Some((7, 300)), true),
+    ];
+    for road in ROADS {
+        for comments in [true, false] {
+            for (epic, turns, hold, goes) in went {
+                let with = With {
+                    hold,
+                    comments,
+                    ..With::default()
+                };
+                let (ran, out) = session_in(road, On::ParkOfComment, epic, turns, true, with);
+                let case = format!("{road:?} {comments} {epic:?} {turns:?} {hold:?}: {out}");
+                assert_eq!(ran, goes, "{case}");
+                lacks(&out, "epic #5");
             }
         }
     }
