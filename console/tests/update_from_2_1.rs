@@ -413,12 +413,12 @@ fn the_check_2_1_asks_refuses_a_pi_rukas_the_release_has_no_image_for() {
     let old = lines(&old().join("instance.env"));
     for (follow, rc) in [
         ("release", 78),
-        ("release:3", 78),
+        ("release:4", 78),
         ("release:1", 78),
         ("release:1.0", 78),
         ("release:2", 0),
         ("release:2.1", 78),
-        ("release:2.2", 0),
+        ("release:3.0", 0),
         ("branch:main", 0),
         (commit.as_str(), 0),
     ] {
@@ -437,7 +437,7 @@ fn the_check_2_1_asks_refuses_a_pi_rukas_the_release_has_no_image_for() {
             let set = if follow.starts_with("release:1") || follow == "release:2.1" {
                 "release:2.2"
             } else {
-                "release:2.3"
+                "release:3.0"
             };
             has(&holds.out, &format!("set PI_RUKAS_FOLLOW={set},"));
         }

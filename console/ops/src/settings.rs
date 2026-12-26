@@ -807,16 +807,16 @@ mod tests {
         );
         assert!(line.contains("set PI_RUKAS_FOLLOW=release:2.2,"), "{line}");
         assert!(line.ends_with("(see /srv/inst/instance.env)"), "{line}");
-        for past in ["release", "release:3", "release:3.1"] {
+        for past in ["release", "release:4", "release:4.1"] {
             assert_eq!(
                 follow_refusal(&vars(past)).unwrap(),
-                format!("tehas: PI_RUKAS_FOLLOW={past} follows pi-rukas releases this version cannot build its sandbox image on; set PI_RUKAS_FOLLOW=release:2.3, or drop the line to follow the pin this release carries (see /srv/inst/instance.env)")
+                format!("tehas: PI_RUKAS_FOLLOW={past} follows pi-rukas releases this version cannot build its sandbox image on; set PI_RUKAS_FOLLOW=release:3.0, or drop the line to follow the pin this release carries (see /srv/inst/instance.env)")
             );
         }
         for stands in [
             "release:2",
             "release:2.2",
-            "release:2.3",
+            "release:3.0",
             "branch:x",
             "commit:abc",
         ] {

@@ -519,7 +519,7 @@ mod tests {
     fn a_pi_rukas_this_release_cannot_build_on_is_the_one_finding() {
         for (follow, stops) in [
             ("release", true),
-            ("release:3", true),
+            ("release:4", true),
             ("release:1", true),
             ("release:1.0", true),
             ("release:2", false),
