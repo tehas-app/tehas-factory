@@ -1641,9 +1641,6 @@ fn taken(slice: Usable, load: &Load, who: &str, what: &str) -> Result<Taken, Str
 mod tests {
     use super::*;
 
-    /// The fault's record: the time as the ISO of the second given, the login as
-    /// given, and git's line with the host's secrets replaced.
-    #[cfg(feature = "mask")]
     #[test]
     fn the_run_that_resolves_a_conflict_writes_its_files_alone() {
         let one = |w: &str| vec![w.to_string()];
@@ -1678,6 +1675,9 @@ mod tests {
         );
     }
 
+    /// The fault's record: the time as the ISO of the second given, the login as
+    /// given, and git's line with the host's secrets replaced.
+    #[cfg(feature = "mask")]
     #[test]
     fn the_push_fault_record_names_its_time_its_login_and_a_masked_line() {
         let doc = push_fault_record(
