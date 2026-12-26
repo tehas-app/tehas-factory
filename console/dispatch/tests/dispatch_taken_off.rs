@@ -14,6 +14,8 @@ mod gone;
 mod held;
 #[path = "taken_off/held_epic.rs"]
 mod held_epic;
+#[path = "taken_off/refused.rs"]
+mod refused;
 
 use common::*;
 use tehas_core::home::{Home, State as Kept};

@@ -3159,7 +3159,7 @@ const NUM_BASE: u64 = 9_000;
 
 /// The site's `comment-N` as the number a host would answer, as this pair
 /// of wrappers name it on both sides.
-fn num_id(id: &tehas_ports::CommentId) -> tehas_ports::CommentId {
+pub fn num_id(id: &tehas_ports::CommentId) -> tehas_ports::CommentId {
     match id
         .as_str()
         .strip_prefix("comment-")

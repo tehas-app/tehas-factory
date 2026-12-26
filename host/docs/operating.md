@@ -246,8 +246,13 @@ records and the cycle checks. A note added to the text after the comment
 changes the sum, and the comment then approves nothing. When tehas refuses an approval comment, one
 that was edited, used already or written by an account the list does not
 name, it replies once on the issue with the line to copy, the issue's number
-and the sum of the title and text as they stand then filled in. A person can
-also work it out with `gh` and `python3`:
+and the sum of the title and text as they stand then filled in. The reply does
+not wait for room: a poll that starts nothing because a
+[limit](#limit-and-drain), the running cycles, the pull requests awaiting a
+merge, the memory or the disk leaves no room says it too. That a later
+[hold comment](#a-hold-comment) ended the approval may be said only at a poll
+with room. A paused or drained factory says nothing until it is resumed or its
+limit is cleared. A person can also work the sum out with `gh` and `python3`:
 
 ```sh
 gh issue view N --repo OWNER/REPO --json title,body | python3 -c '

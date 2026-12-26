@@ -731,6 +731,17 @@ struct Poll<'a> {
     room_hold: String,
     /// The issues whose text could not be read, said once a poll.
     text_unread: Vec<u64>,
+    /// The refused approval comments this poll answers.
+    comment_answers: Vec<CommentAnswer>,
+}
+
+/// The reply to an approval comment that approves nothing: the refusal, the
+/// key state/approval/<n>.said keeps of it, and the words.
+struct CommentAnswer {
+    issue: u64,
+    why: Refused,
+    key: String,
+    say: String,
 }
 
 /// The decisions of one poll, a dry run when `dry`.
@@ -791,6 +802,7 @@ impl<'a> Poll<'a> {
             no_room: false,
             room_hold: String::new(),
             text_unread: Vec::new(),
+            comment_answers: Vec::new(),
         }
     }
 
@@ -1194,6 +1206,7 @@ impl<'a> Poll<'a> {
         self.plan_new(&room)?;
         self.plan_refine(&room)?;
         self.start_work(room)?;
+        self.comments_answered();
         self.hold_cleared();
         Ok(())
     }
@@ -1708,8 +1721,7 @@ impl<'a> Poll<'a> {
             // stays until a person clears it, so the line names the command
             // that frees the factory. Another limit under its own ceiling is
             // no drain and keeps its words.
-            let drained =
-                limit_cycles == 0 && count == 0 && limit_plan_off && s.limit.until == Until::Unset;
+            let drained = count == 0 && self.drained();
             hold = format!(
                 "holding: the limit allows {limit_words} at once and {count} {} running{}{}",
                 if count == 1 { "is" } else { "are" },
@@ -2551,11 +2563,61 @@ impl<'a> Poll<'a> {
         if told == key {
             return;
         }
+        self.comment_tell(n, key.clone(), say.clone());
+        self.comment_answers.push(CommentAnswer {
+            issue: n,
+            why,
+            key,
+            say,
+        });
+    }
+
+    fn comment_tell(&mut self, n: u64, key: String, say: String) {
         if self.dry {
             self.log(format!("would say on #{n}: {say}"));
+        } else {
+            self.act(Action::ApprovalSaid { issue: n, key, say });
+        }
+    }
+
+    /// The reply to a refused approval comment needs no room for a cycle: the
+    /// issues the poll had no room to come to are asked for theirs aside, by
+    /// the same checks in the same order, and the ones a start would answer
+    /// are answered. Nothing starts by it and nothing more is read. A drained
+    /// factory says nothing here, as it takes off no label then.
+    fn comments_answered(&mut self) {
+        if !self.c.comment_approval || self.drained() || !self.d.needs.is_empty() {
             return;
         }
-        self.act(Action::ApprovalSaid { issue: n, key, say });
+        let Some(ready) = self.asking() else {
+            return;
+        };
+        let mut aside = self.aside();
+        let (ranked, only) = aside.ranked(&ready);
+        for i in &ready {
+            let Some(n) = i.number else { continue };
+            if self.cand_seen.contains(&n)
+                || self.d.picked.contains(&n)
+                || (only && !ranked.contains(&n))
+                || self.unread(n)
+                || !matches!(self.by_comment(n), ByComment::No(Some(_)))
+            {
+                continue;
+            }
+            // Only its answer is kept. A read that failed gives none.
+            let _ = aside.start_of(n, &i.labels);
+        }
+        for a in aside.comment_answers {
+            self.log(format!("skip #{}: {}", a.issue, refusal_words(a.why)));
+            self.comment_tell(a.issue, a.key, a.say);
+        }
+    }
+
+    /// The limit `tehas drain` sets: no cycle, no planning, and no end but
+    /// the one a person gives it.
+    fn drained(&self) -> bool {
+        let l = &self.s.limit;
+        l.state == LimitState::Ok && l.cycles == 0 && l.plan_off && l.until == Until::Unset
     }
 
     /// approval: who applied the label, and whether it approves the issue.
