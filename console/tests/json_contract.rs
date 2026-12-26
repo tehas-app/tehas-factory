@@ -1755,7 +1755,7 @@ fn history_run(w: &World, name: &str) -> String {
 /// The live tree the console samples are readings of: one running row of
 /// issue 7 naming its file, the last row of the ended 9 naming its file, and
 /// the two files. One world answers both samples: the command reads the row
-/// of the issue it is given, as src/snapshot.rs reads it for the screen.
+/// of the issue it is given, as src/snapshot.rs reads it.
 fn console_world(w: &World) {
     fs::create_dir_all(&w.live).unwrap();
     fs::write(

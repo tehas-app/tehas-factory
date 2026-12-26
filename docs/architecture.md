@@ -828,10 +828,10 @@ the adapter. End: T4's remaining lane, planned for 2.1 (#3774).
 
 #### tests-stub-gh
 
-The floors above were 82 at alpha.1 and are 74 now: T8's shell tests,
+The floors above were 82 at alpha.1 and are 73 now: T8's shell tests,
 79 at alpha.1 and 71 now (83 at the freeze; `tag_release_test.sh` was 2
 of its 6 by alpha.1, `github_app_test.sh` is 21 of its 22 since #3580,
-and `init_product_test.sh`'s 7 left with #3762), the /proc fixture of `console/tests/top_snapshot.rs` (1) and the
+and `init_product_test.sh`'s 7 left with #3762) and the
 pinned tool's tests in `console/ops/src/pins/tests.rs` (2). The rest at
 alpha.1, 131:
 
@@ -905,7 +905,7 @@ the v3 move of 2026-12-05; what stays open is here.
 
 Empty since #2890. A T15 pull request that raises a count narrows the check in the same pull request: a test file whose every match is the check's data or tehas's own words goes in the check's `allowed`, by name and with what it covers, or a list copied in many tests gets one owner. A real finding goes to the step that fixes it in the plan.
 
-#2890 cleared the rows of #2859, #2860, #2866 and #2879 that way. Allowed by name: console/tests/store_paths.rs for label-words and home-layout (the store lint's patterns and sample lines), console/tests/host_bridge.rs for raw-statuses (the docs server's 404), and console/cycle/tests/headless_caps.rs, drain.rs, host_message.rs, limit.rs, export.rs, history.rs and api.rs for github-rest (the runner's --json and that of tehas drain, host-message, limit, export, history and api, tehas's running.json). The list of tools every test stubs to fail has one owner, console/core/src/testing.rs, allowed in gh-argv, in place of eight copies of the deny list and three lists of tools stubbed to fail; that took out 10 in gh-argv and tests-stub-gh, 5 of them older than T15. Its findings moved: two github-rest lines to T4's Done, one untyped-signatures line to T7's, and the /proc fixture to the floor above. Counts at #2890: github-rest 819, gh-argv 386, tests-stub-gh 401, home-layout 491, label-words 1855, raw-statuses 259.
+#2890 cleared the rows of #2859, #2860, #2866 and #2879 that way. Allowed by name: console/tests/store_paths.rs for label-words and home-layout (the store lint's patterns and sample lines), console/tests/host_bridge.rs for raw-statuses (the docs server's 404), and console/cycle/tests/headless_caps.rs, drain.rs, host_message.rs, limit.rs, export.rs, history.rs and api.rs for github-rest (the runner's --json and that of tehas drain, host-message, limit, export, history and api). The list of tools every test stubs to fail has one owner, console/core/src/testing.rs, allowed in gh-argv, in place of eight copies of the deny list and three lists of tools stubbed to fail; that took out 10 in gh-argv and tests-stub-gh, 5 of them older than T15. Its findings moved: two github-rest lines to T4's Done, one untyped-signatures line to T7's, and a /proc fixture to the floor above, which left with `tehas top` in 2.4. Counts at #2890: github-rest 819, gh-argv 386, tests-stub-gh 401, home-layout 491, label-words 1855, raw-statuses 259.
 
 ### Fork values
 
