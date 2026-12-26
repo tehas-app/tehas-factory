@@ -119,6 +119,8 @@ enum Why {
 #[serde(rename_all = "kebab-case")]
 enum Here {
     NotWritten,
+    /// The site was not asked: the industry does not know the question.
+    UnknownQuery,
 }
 
 /// A read that did not come through: what the run says, and why.
@@ -129,9 +131,13 @@ struct Failed {
 
 impl From<Outcome> for Failed {
     fn from(outcome: Outcome) -> Failed {
+        use tehas_adapter_api::caller::{said, unknown_query};
         Failed {
-            said: outcome.line().to_string(),
-            why: Why::Site(outcome),
+            said: said(&outcome).to_string(),
+            why: match unknown_query(&outcome) {
+                true => Why::Here(Here::UnknownQuery),
+                false => Why::Site(outcome),
+            },
         }
     }
 }

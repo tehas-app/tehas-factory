@@ -16,6 +16,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::path::Path;
+use tehas_adapter_api::caller::{met_unknown, said_after, said_briefly, unknown_query};
 use tehas_core::events::Events;
 use tehas_core::home::{Home, State};
 use tehas_core::lock::Probe;
@@ -159,11 +160,14 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     };
     let faults = &mut src.faults;
     let mut fail = |what: &str, o: Outcome| {
-        faults.push(tehas_core::adapter_fails::line_of(&o));
+        faults.push(match unknown_query(&o) {
+            true => tehas_ports::UNKNOWN_QUERY,
+            false => tehas_core::adapter_fails::line_of(&o),
+        });
         GhFail {
             line: format!(
                 "ERROR: the {what} of the queue could not be read: {}",
-                o.line()
+                said_briefly(&o)
             ),
         }
     };
@@ -184,7 +188,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     // rather than its events. The page answers it without, and the board
     // reads nothing apart for it.
     ask.marks_not_read = vec![tehas_ports::Mark::State(tehas_ports::State::Running)];
-    let work = {
+    let (work, met) = {
         let board = src.board.as_mut().ok_or_else(|| GhFail {
             line: "ERROR: the poll has no board handle to read the queue by".to_string(),
         })?;
@@ -195,9 +199,10 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
                 line: failed.line + &more,
             }
         })?;
+        let met = met_unknown();
         let work = from_labels(board.as_mut(), work, ask.changes, &mut src.said);
-        board_met(board.as_mut(), &mut src.said);
-        work
+        board_met(board.as_mut(), met, &mut src.said);
+        (work, met)
     };
     let mark_name = src.mark_name;
     let (closed_running, labels, marks) = {
@@ -259,6 +264,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         None => (None, None),
         Some(h) => match own_open(h.as_mut(), c, &words, bound) {
             Ok(own) => (Some(own), None),
+            Err(f) if unknown_query(&f.why) => (None, Some(said_briefly(&f.why).to_string())),
             Err(f) if matches!(f.why, Outcome::Unread(_)) => (None, Some(f.line())),
             Err(f) if timed_out(&f.why) => (None, Some("the call timed out".to_string())),
             Err(f) => return Err(fail("open pull requests", f.why)),
@@ -291,7 +297,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         .unread
         .iter()
         .filter_map(|(k, o)| match k {
-            TicketKey::Number(n) => Some((n.get(), o.line().to_string())),
+            TicketKey::Number(n) => Some((n.get(), said_after(o, met).to_string())),
             TicketKey::Key(_) => None,
         })
         .collect();
@@ -391,14 +397,14 @@ pub(super) fn from_labels(
 
 /// What the board's handle met under an open work it answered, for the poll
 /// to say: each kind once, and a take that failed as that.
-fn board_met(board: &mut dyn Board, said: &mut Vec<String>) {
+fn board_met(board: &mut dyn Board, met: bool, said: &mut Vec<String>) {
     let lines = match board.take_reports() {
         Ok(reports) => reports
             .iter()
             .map(|r| {
                 format!(
                     "the read of the open work met a failure: {}",
-                    r.outcome.line()
+                    said_after(&r.outcome, met)
                 )
             })
             .collect(),

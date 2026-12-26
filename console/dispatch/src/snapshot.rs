@@ -1804,7 +1804,7 @@ impl FailedRead {
     pub(crate) fn of(o: &tehas_ports::Outcome) -> FailedRead {
         FailedRead {
             failed: true,
-            line: Some(o.line().to_string()),
+            line: Some(tehas_adapter_api::caller::said_briefly(o).to_string()),
             unread: matches!(o, tehas_ports::Outcome::Unread(_)),
         }
     }

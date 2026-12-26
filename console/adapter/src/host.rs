@@ -574,8 +574,14 @@ fn leaves_by(end: At) -> (SystemTime, Instant) {
 /// the credential port already speaks: the not-yet word refuses the
 /// industry by name and is never the word for a site that is down
 /// (tehas-app/tehas-industry#3100).
-fn app_end(reply: AppReply) -> Result<Item, p::Outcome> {
+///
+/// What the industry knows of this release is said to the console alone,
+/// whose update asks it: a cycle and what runs in it are told no more.
+fn app_end(reply: AppReply, socket: Socket) -> Result<Item, p::Outcome> {
     let end = match reply {
+        AppReply::Facts(facts) if socket == Socket::Console => {
+            return Ok(cred::end_app_whole(&facts))
+        }
         AppReply::Facts(facts) => return Ok(cred::end_app(&facts)),
         AppReply::SignedOut => p::Outcome::SignedOut,
         AppReply::Spent(until) => p::Outcome::Spent {
@@ -653,7 +659,7 @@ impl CredentialHost for CredentialDesk {
                     desk.clone().failed(cause);
                     (self.log)(format!("app: {cause}"));
                 }
-                return app_end(reply);
+                return app_end(reply, socket);
             }
         }
         // On an upstream row the mint is the host's own to ask too: the
@@ -4630,10 +4636,21 @@ mod tests {
     #[test]
     fn the_app_answer_ends_stand_apart_one_row_each() {
         let facts = p::read_app(p::APP_ANSWER.as_bytes(), "acme/web").expect("the sample reads");
-        assert_eq!(
-            app_end(AppReply::Facts(facts.clone())),
-            Ok(cred::end_app(&facts))
-        );
+        let mut facts = facts;
+        facts.knows = Some(p::Knows::new("v2.1.0".into(), "ab12".into()));
+        let told = |socket| super::app_end(AppReply::Facts(facts.clone()), socket);
+        assert_eq!(told(Socket::Console), Ok(cred::end_app_whole(&facts)));
+        for socket in [
+            Socket::Cycle,
+            Socket::Dispatch,
+            Socket::Mcp,
+            Socket::PluginGate,
+        ] {
+            let end = told(socket).expect("the facts");
+            assert_eq!(end, cred::end_app(&facts), "{socket:?}");
+            assert_eq!(cred::of_app(&end).expect("they read").knows, None);
+        }
+        let app_end = |reply| super::app_end(reply, Socket::Console);
         assert_eq!(app_end(AppReply::SignedOut), Err(p::Outcome::SignedOut));
         let at = p::At::new(1_800_000_000);
         let spent = Err(p::Outcome::Spent {

@@ -510,7 +510,9 @@ impl Writer {
         // One REST read of the issue: the plan is written over what is there.
         let since = match h.tickets.several(std::slice::from_ref(&key)).pop() {
             Some((_, Ok(d))) => d.revision,
-            Some((_, Err(o))) => return Wrote::Failed(format!(": {}", o.line())),
+            Some((_, Err(o))) => {
+                return Wrote::Failed(format!(": {}", tehas_adapter_api::caller::said_briefly(&o)))
+            }
             None => return Wrote::Failed(String::new()),
         };
         self.send(

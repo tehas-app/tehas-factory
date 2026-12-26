@@ -68,6 +68,15 @@ pub fn note_outcome(home: &Path, now: i64, outcome: &tehas_ports::Outcome) {
     append(home, now, line_of(outcome));
 }
 
+/// [`note_outcome`], or the one line of a question the industry does not know
+/// where the caller says that `outcome` was `unknown`.
+pub fn note_read(home: &Path, now: i64, outcome: &tehas_ports::Outcome, unknown: bool) {
+    match unknown {
+        true => append(home, now, tehas_ports::UNKNOWN_QUERY),
+        false => note_outcome(home, now, outcome),
+    }
+}
+
 fn append(home: &Path, now: i64, label: &str) {
     let file = path(home);
     let entry = format!("{now}\t{label}\n");
@@ -100,14 +109,18 @@ fn lines(file: &Path) -> Vec<(i64, String)> {
 #[derive(Debug, Default, PartialEq)]
 pub struct Recent {
     pub count: usize,
+    /// One of them was a question the industry does not know: no outage, and
+    /// no wait mends it.
+    pub unknown_query: bool,
     /// The newest one: its second and its line.
     pub last: Option<(i64, String)>,
 }
 
 impl Recent {
-    /// Whether there are enough of them to warn of.
+    /// Whether there are enough of them to warn of: one alone, where the
+    /// industry has to be updated.
     pub fn outage(&self) -> bool {
-        self.count >= THRESHOLD
+        self.unknown_query || self.count >= THRESHOLD
     }
 }
 
@@ -122,6 +135,7 @@ pub fn recent(home: &Path, now: i64) -> Recent {
             continue;
         }
         r.count += 1;
+        r.unknown_query |= line == tehas_ports::UNKNOWN_QUERY;
         if r.last.as_ref().is_none_or(|(t, _)| at >= *t) {
             r.last = Some((at, line));
         }

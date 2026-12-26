@@ -29,6 +29,37 @@ stops with 78 and names the setting. `--to` on a host that updates from its
 checkout is refused with 64. Any other word is refused with 78 and
 `TEHAS_UPDATE_FROM is not valid: expected git or release`.
 
+### Behind an industry: which goes first
+
+An industry passes on the questions of the factory release it was made with,
+and of every release before that. It refuses one it does not know, so a factory
+that is newer than its industry can read no issue.
+
+- To move forward, update the industry first, then the factories behind it.
+- To go back, take the factories back first, then the industry.
+
+`tehas update` holds to the first of these. With the new version on the host
+and before anything is switched, it asks the industry which release it knows.
+It goes on when the new version asks the same questions as that release, or
+when that release is the new version or a later one. Otherwise it names both
+releases, says `update industry first` and stops with 78. The host goes on
+with the version it ran.
+
+`tehas update --check` asks the same and changes nothing. It downloads nothing
+either, so of a version that is not on the host yet it compares the releases
+alone, and says that the update stops unless both ask the same questions.
+
+The update does not ask when it goes back to an older version, or on a host
+that updates from its checkout. An industry that does not answer, or that is
+too old to say which release it knows, stops nothing. A host that runs a build
+of your own, whose `VERSION` is no release's tag, is asked about whichever way
+it goes: its update can be stopped on the way back too, and no flag passes it.
+
+When a factory is ahead of its industry all the same, the comment on the issue,
+the poll's log, `tehas status` and the health file say `industry does not know
+a question of this release: update industry first`. Update the industry, then
+apply `tehas:ready` again to an issue that was told so.
+
 ### Settings tehas 1.0 renamed or removed
 
 `api/renames-1.0.tsv` lists every public name tehas 1.0 renamed or removed. A
@@ -276,7 +307,10 @@ version to move to.
 4. unpack it into `~/tehas/versions/<version>`, refusing a tarball that holds
    anything but files and directories under the one folder of its name,
    `tehas-factory-<version>/` or `tehas-<version>/`;
-5. check the instance against that version's own console. A setting it
+5. behind an industry, ask it whether it can serve that version, and stop with
+   78 and nothing switched when it cannot: see
+   [which goes first](#behind-an-industry-which-goes-first);
+6. check the instance against that version's own console. A setting it
    requires and the instance lacks is named with the value of the release's
    `instances/example/instance.env`, and the update stops with 78 with nothing
    switched. The check runs under a limit of 120 seconds and reads at most
@@ -287,7 +321,7 @@ version to move to.
    set and nothing switched. A `TEHAS_` key in `instance.env` that the
    version never names is warned about, and a key the version's tree could not
    be searched for is named in a warning of its own;
-6. ask that version's own `libexec/store` whether it reads this host's store,
+7. ask that version's own `libexec/store` whether it reads this host's store,
    with the dry run `install.sh` asks again before its first copy. A version
    that brings the store to a newer schema says so in one line, and that there
    is no way back on the same data. A version that cannot read the store, as
@@ -295,7 +329,7 @@ version to move to.
    and nothing switched, and names the copy in `state/backup/` to go back on:
    see [Backups and restore](/operating#backups-and-restore). A store that gives
    no answer stops it with 1, nothing switched;
-7. point `~/tehas/current` at the version, and run `install.sh` and its
+8. point `~/tehas/current` at the version, and run `install.sh` and its
    follow-ups from there, as an update from the checkout does. The commands and
    units are the copies `install.sh` makes from that tree. When `install.sh`
    stops before it installs anything and says `nothing was installed`, for

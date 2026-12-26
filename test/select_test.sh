@@ -169,7 +169,8 @@ done < <(real_crates | jq -r '.workspace_root as $r | .packages[] |
 # builds the asker; the operator site's session laws, which hold the site and
 # read the environment; the entry's package laws, which hold the staged package
 # and stub the host's reads; the laws of the judged store, which move the
-# version; the update way's law, which updates a plain host; and the law of the
+# version; the update way's law, which updates a plain host, and the one of the
+# industry before it, which updates one behind an industry; and the law of the
 # plugin operator's user units, which reads its setting. That last file is held
 # to its one call, word for word: a second one there is red.
 t_case "the real workspace: the list of programs names every crate that calls current_exe"
@@ -218,12 +219,13 @@ t_contains "$(grep -A3 current_exe "$own_record")" '.arg(LAW)'
 t_contains "$(grep 'const LAW' "$own_record")" '"child_tests::a_fenced_child_writes_its_served_call_to_the_record"'
 own_cause=$T_ROOT/console/analytics/src/tests.rs; t_contains "$(grep -B1 -A1 current_exe "$own_cause")" '"tests::a_cause_shows_nothing_that_the_mask_of_its_line_hides"' # itself again, with secrets of its own
 own_way=$T_ROOT/console/ops/src/update/way.rs; t_contains "$(grep -A4 current_exe "$own_way")" 'update::way::tests::the_plain_child'
+own_ahead=$T_ROOT/console/ops/src/update/ahead.rs; t_contains "$(grep -A4 current_exe "$own_ahead")" 'update::ahead::tests::the_child_that_updates'
 own_engine=$T_ROOT/console/operator/src/main.rs
 t_contains "$(grep -A1 current_exe "$own_engine")" 'with_file_name("engine").join("engine.wasm")'
 own_units=$T_ROOT/console/operator/tests/user_units/mod.rs
 t_eq "$(grep -A1 current_exe "$own_units" | tr -s ' ')" $' let mut law = Command::new(std::env::current_exe().expect("this test program"));\n law.args(["--exact", "with_no_program_installed_nothing_listens"])'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
-  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_sums" -e "$own_ask" -e "$own_cut" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" -e "$own_cause" -e "$own_engine" -e "$own_units" | while read -r f; do
+  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_sums" -e "$own_ask" -e "$own_cut" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" -e "$own_ahead" -e "$own_cause" -e "$own_engine" -e "$own_units" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}
   name=$(awk -F'\t' -v d="${rel%%/*}" '$1 == d { print $2 }' <<<"$dirs")
   echo "${name:-console}"

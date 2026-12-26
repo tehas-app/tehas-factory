@@ -1237,7 +1237,7 @@ impl Writer {
     /// read does not walk every pull request a large repository ever had. Err
     /// with the port's word when a read failed or was cut.
     fn own_changes(&mut self, n: u64) -> Result<Vec<u64>, String> {
-        let said = |o: Outcome| o.line().to_string();
+        let said = |o: Outcome| tehas_adapter_api::caller::said_briefly(&o).to_string();
         let no_issue = || "the issue was not read".to_string();
         let key = super::ticket(n).ok_or_else(no_issue)?;
         let h = self.ports.as_mut().ok_or_else(no_issue)?;

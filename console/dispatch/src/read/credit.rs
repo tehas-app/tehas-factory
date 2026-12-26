@@ -326,7 +326,7 @@ pub fn judge<R: Reads + ?Sized>(
             if let Err(o) = &got {
                 lines.push(format!(
                     "tehas: #{n} waits: its label history could not be read: {}",
-                    o.line()
+                    tehas_adapter_api::caller::said_briefly(o)
                 ));
             }
             cut_said(got)
@@ -345,7 +345,7 @@ pub fn judge<R: Reads + ?Sized>(
             if let Err(o) = &got {
                 lines.push(format!(
                     "tehas: #{n} waits: its label history could not be read: {}",
-                    o.line()
+                    tehas_adapter_api::caller::said_briefly(o)
                 ));
             }
             cut_said(got)

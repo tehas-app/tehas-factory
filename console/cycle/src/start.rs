@@ -27,6 +27,7 @@ use std::num::NonZeroU64;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tehas_adapter_api::caller::{said, unknown_query};
 use tehas_core::approval::{self, LastEdit, Refusal};
 use tehas_core::driver::Driver;
 use tehas_core::settings::load::names_upstream;
@@ -246,6 +247,7 @@ fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
 /// answer of the site may be one that the upstream does not take.
 fn unread(t: &Text, e: &Outcome) -> String {
     match e {
+        e if unknown_query(e) => format!("{UNREAD}: {}", said(e)),
         Outcome::Unavailable {
             why: Passing::Timeout,
             ..
@@ -305,7 +307,7 @@ fn keep_outcome(t: &Text, e: &Outcome) {
         .create(true)
         .append(true)
         .open(&to)
-        .and_then(|mut f| writeln!(f, "tehas work: the read of the issue: {}", e.line()));
+        .and_then(|mut f| writeln!(f, "tehas work: the read of the issue: {}", said(e)));
     if let Err(err) = kept {
         eprintln!(
             "tehas work: could not write to {} ({err}), how the read of the issue failed is not kept",

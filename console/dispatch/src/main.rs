@@ -472,7 +472,7 @@ fn assignee_of(login: &str) -> Option<Result<tehas_ports::AccountId, String>> {
         Ok(account) => account
             .id
             .ok_or_else(|| "the site gives the account no id".to_string()),
-        Err(o) => Err(o.line().to_string()),
+        Err(o) => Err(tehas_adapter_api::caller::said_briefly(&o).to_string()),
     })
 }
 

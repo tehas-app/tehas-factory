@@ -122,7 +122,7 @@ pub fn read_asking(
                 }
                 TicketState::Closed(_) => Answer::Closed,
             },
-            Err(o) => Answer::Unread(o.line().to_string()),
+            Err(o) => Answer::Unread(tehas_adapter_api::caller::said_briefly(&o).to_string()),
         };
         out.insert(n.get(), a);
     }
@@ -180,7 +180,7 @@ pub fn question_off(
 pub fn marks_unread(n: u64, o: &tehas_ports::Outcome) -> String {
     format!(
         "the history of marks of #{n} could not be read, so its planning session stays open: {}",
-        o.line()
+        tehas_adapter_api::caller::said_briefly(o)
     )
 }
 

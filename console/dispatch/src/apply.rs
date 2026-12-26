@@ -726,7 +726,7 @@ impl Writer {
                         | Outcome::NotFound
                         | Outcome::Conflict(_)
                 );
-                Wrote::Failed(format!(": {}", o.line()))
+                Wrote::Failed(format!(": {}", tehas_adapter_api::caller::said_briefly(&o)))
             }
             // The site answered, but the store did not take the settle. A
             // close's seconds are the fact the raiser of `ticket.closed`
@@ -745,9 +745,10 @@ impl Writer {
                 Wrote::Done(posted.id.as_str().to_string())
             }
             Journaled::AnsweredUnrecorded(_) => Wrote::Done(String::new()),
-            Journaled::Unknown { answer, row, .. } => {
-                Wrote::Unknown(format!(": {}", answer.line()), Some(row))
-            }
+            Journaled::Unknown { answer, row, .. } => Wrote::Unknown(
+                format!(": {}", tehas_adapter_api::caller::said_briefly(&answer)),
+                Some(row),
+            ),
             // Not made, and decided again by a later poll.
             Journaled::Held(hold) => Wrote::Held(hold),
             Journaled::Unrecorded => Wrote::Unrecorded,
