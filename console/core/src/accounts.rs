@@ -682,19 +682,6 @@ impl Accounts {
         })
     }
 
-    /// [`Accounts::of`] the settings this process was given:
-    /// TEHAS_ALLOWED_LABELERS, TEHAS_MILLWRIGHT_LOGIN and the file under
-    /// TEHAS_HOME.
-    pub fn from_env_checked() -> Result<Accounts, &'static str> {
-        let var = |k: &str| std::env::var(k).unwrap_or_default();
-        let listed = listed(
-            &var("TEHAS_ALLOWED_LABELERS"),
-            &var("TEHAS_MILLWRIGHT_LOGIN"),
-        );
-        let home = var("TEHAS_HOME");
-        Accounts::of(listed, (!home.is_empty()).then(|| Path::new(&home)))
-    }
-
     /// The ids recorded for the listed logins, as text: none when the file
     /// could not be read.
     pub fn listed_ids(&self) -> std::collections::BTreeSet<String> {
