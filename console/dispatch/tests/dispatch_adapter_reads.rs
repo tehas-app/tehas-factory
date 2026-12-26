@@ -463,23 +463,29 @@ fn the_record_counts_the_port_calls_of_the_poll() {
 /// and the project's facts. Each of two settings adds one call, and so does
 /// the console's own tidy at the poll's end, where a stand-in asks nothing.
 /// `host/docs/contract.md` tells adopters these numbers: a call more here is
-/// a call more of every host at every poll. The count is the poll's own
-/// record. The fake's is no measure of it: it answers the check of the branch
+/// a call more of every host at every poll. Open issues that ask for nothing
+/// add none, past the 25 that the GitHub plugin asks for at a time too: its
+/// pages are requests inside one call. The count is the poll's own record. The fake's is no measure of it: it answers the check of the branch
 /// in two steps, the head and then its runs.
 #[test]
 fn an_idle_poll_makes_five_calls_and_its_tidy_one() {
     let check = "TEHAS_BRANCH_CHECK=verify";
     let types = "TEHAS_ISSUE_TYPES=improvement=Task";
-    let cases: [(&str, &[&str], bool, u64); 6] = [
-        ("idle-bare", &[], false, 5),
-        ("idle-check", &[check], false, 6),
-        ("idle-types", &[types], false, 6),
-        ("idle-both", &[check, types], false, 7),
-        ("idle-tidy", &[], true, 6),
-        ("idle-all", &[check, types], true, 8),
+    let cases: [(&str, u64, &[&str], bool, u64); 8] = [
+        ("idle-bare", 0, &[], false, 5),
+        ("idle-check", 0, &[check], false, 6),
+        ("idle-types", 0, &[types], false, 6),
+        ("idle-both", 0, &[check, types], false, 7),
+        ("idle-tidy", 0, &[], true, 6),
+        ("idle-all", 0, &[check, types], true, 8),
+        ("idle-25-open", 25, &[], false, 5),
+        ("idle-26-open", 26, &[], false, 5),
     ];
-    for (name, more, own_tidy, calls) in cases {
-        let site = tehas_ports::fake::World::new().kind(tehas_ports::Kind::Task);
+    for (name, open, more, own_tidy, calls) in cases {
+        let site = (1..=open).fold(
+            tehas_ports::fake::World::new().kind(tehas_ports::Kind::Task),
+            |w, n| w.ticket(n, |t| t.title("Asks for nothing").text("Words.")),
+        );
         let (served, _) = served(site, name);
         let w = world_on(served.dir(), PROJECT, |_| {});
         let work = format!("TEHAS_WORK_REPO={}", w.checkout().display());
