@@ -1603,6 +1603,55 @@ fn the_request_is_byte_exact_in_each_class() {
     }
 }
 
+/// 10.4: a rest write body goes out through the production wire: a
+/// DELETE carrying a body at the 512 KiB rest write cap leaves with its
+/// `Content-Length` named once and byte equal to the body, and its body
+/// byte equal; the request bound still admits the cap. The rest write
+/// laws of `host` send on a test wire that keeps the body alone; this
+/// one sends on the wire the host builds.
+#[test]
+fn a_delete_body_at_the_write_cap_goes_out_byte_equal() {
+    // The cap of the host's rest write bodies, as this law writes it:
+    // the largest body a rest write can carry to the wire.
+    const WRITE_CAP: usize = 512 << 10;
+    let body: Vec<u8> = (0..WRITE_CAP).map(|i| (i % 251) as u8).collect();
+    assert!(
+        REQUEST_MAX > body.len(),
+        "the request bound admits the write cap: {REQUEST_MAX} for {WRITE_CAP}"
+    );
+    // The request goes out through the wire the host builds: the same
+    // `send` the host's calls take, to the fake upstream on loopback.
+    let f = fake(A, vec![fine()]);
+    let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    let s = Spec {
+        method: "DELETE",
+        body: Some(body.clone()),
+        ..spec()
+    };
+    send(&mut up, &s).expect("a DELETE body at the write cap is sent");
+    let saw = f.plain();
+    let head = saw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("a request head")
+        + 4;
+    let text = String::from_utf8_lossy(&saw[..head]).to_ascii_lowercase();
+    assert!(
+        text.starts_with("delete /v1/none/api.example.com/items http/1.1\r\n"),
+        "the DELETE leaves on the upstream's route: {text}"
+    );
+    assert_eq!(
+        text.matches("content-length: ").count(),
+        1,
+        "the length is named once: {text}"
+    );
+    assert!(
+        text.contains(&format!("content-length: {WRITE_CAP}\r\n")),
+        "the length is the body's, byte equal"
+    );
+    assert_eq!(&saw[head..], &body[..], "the body leaves byte equal");
+}
+
 /// 10.4: a deadline that floors to a second already gone is told as a
 /// timeout, nothing sent and no connection opened: the upstream would
 /// refuse it.
