@@ -1347,7 +1347,18 @@ Either way the cycle is `timeout` and goes on record with the cap
 [`tehas freeze`](/api#tehas-freeze-and-tehas-thaw) holds still is not
 checked against the stall or the time limit while its container is paused,
 and its time limit is moved forward by the time it was frozen; the runner's
-deadline is not, so a long freeze can bring the cycle to it sooner. The steps around it are bounded too, so
+deadline is not, so a long freeze can bring the cycle to it sooner.
+
+One ticket runs two sessions under lean with pi-rukas 2.3, one that writes the
+change and one that finishes it, and `TEHAS_CHILD_TIMEOUT` bounds each. Our
+advice, which is not measured: who lowers `TEHAS_WORK_TIMEOUT` lowers
+`TEHAS_CHILD_TIMEOUT` too, to about half of what is left of the limit after two
+hours, so that the gates, the checks and the handoff keep their time. With a
+limit of 4 hours, `TEHAS_WORK_TIMEOUT=14400`, that is
+`TEHAS_CHILD_TIMEOUT=3600`. The defaults follow the same rule and need no
+change.
+
+The steps around it are bounded too, so
 a dockerd that stops answering or a network that swallows packets does not
 hold a slot for ever:
 
