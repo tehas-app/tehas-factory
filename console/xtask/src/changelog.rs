@@ -80,8 +80,9 @@ pub fn fragment_name(branch: &str) -> Option<String> {
     (!bad).then(|| format!("{name}.md"))
 }
 
-/// The lines of a text as awk reads its records.
-fn records(text: &str) -> Vec<&str> {
+/// The lines of a text as awk reads its records: a last newline ends a line
+/// and starts none.
+pub(crate) fn records(text: &str) -> Vec<&str> {
     let mut v: Vec<&str> = text.split('\n').collect();
     if text.ends_with('\n') || text.is_empty() {
         v.pop();

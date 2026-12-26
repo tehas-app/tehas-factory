@@ -20,7 +20,7 @@
 //! them after its `cd`; the gate and the commits of a pull request run in a
 //! worktree of the head, removed when the task ends.
 
-use crate::changelog::{collect, name_release, order, sections, Refusal};
+use crate::changelog::{collect, name_release, order, records, sections, Refusal};
 use crate::notes::{action_alone, misnamed, misnamed_why, new_since, page, PAGE_MAX_BYTES};
 use crate::pack::{is_exec, logical, Stage};
 use serde_json::Value;
@@ -800,16 +800,6 @@ pub fn chosen_version(
         Some(l) if key(v) <= key(l) => Err(format!("{v} does not come after {l}")),
         _ => Ok(v.to_string()),
     }
-}
-
-/// The lines of a text as awk reads its records: a last newline ends a line
-/// and starts none.
-fn records(text: &str) -> Vec<&str> {
-    let mut v: Vec<&str> = text.split('\n').collect();
-    if text.ends_with('\n') || text.is_empty() {
-        v.pop();
-    }
-    v
 }
 
 /// The section of a changelog for one release, as scripts/release-notes.sh
