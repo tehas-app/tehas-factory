@@ -2088,19 +2088,24 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: adopters, the end-to-end suite.
   Adopter action: if the log says there are no label pins, or that a
   label has no pin, run `tehas labels`.
-- **An idle poll makes 5 GitHub calls by default.** #3449, #3821.
+- **An idle poll makes 6 GitHub calls by default.** #3449, #3821.
+  Corrected in 2.3: this row said 5, and left out the search that
+  `console tidy run` makes at the end of each poll. No call was added; it was
+  so in v2.2.3 already.
   The poll reads the issue queue through the ports, as smaller reads in
-  place of one large page. An idle poll makes 5 GitHub calls by default,
-  6 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 7 with both,
-  where 1.x made 1. The credit judge asks the repository's labels again
+  place of one large page. An idle poll makes 5 GitHub calls and its tidy 1,
+  so 6 by default, 7 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 8
+  with both, where 1.x made 1. A repository with more than 25 open issues
+  costs one call more for each further 25, which the row did not say either. The credit judge asks the repository's labels again
   only when it read an issue's history, so an idle poll asks them once.
   `TEHAS_POLL_BUDGET` counts time and writes, not
   reads.
   Readers: adopters (the GitHub budget), the consumer that runs many
   factories.
   Adopter action: a host that shares its GitHub rate limit with other
-  tools plans for 5 calls for each idle poll by default, 6 with
-  `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 7 with both.
+  tools plans for 6 calls for each idle poll by default, 7 with
+  `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 8 with both, and for one
+  more for each 25 open issues past the first 25.
   `TEHAS_POLL_BUDGET` needs no change.
 - **A failed write that names a rate limit is read before it is sent
   again.** #3583.
@@ -2161,7 +2166,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   before, the poll decided nothing. A call that fails is as before, but one
   for the open pull requests that times out counts as one that cannot be
   read. An idle poll makes one GitHub call more for each ten open pull
-  requests of the factory's own, beside the 5 to 7 named above. Pull requests
+  requests of the factory's own, beside the 6 to 8 named above. Pull requests
   that close more than 50 issues each cost some calls more, at most five for
   each read that gives them.
   Readers: adopters (the GitHub budget), the consumer that runs many
