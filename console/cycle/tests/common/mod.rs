@@ -1672,3 +1672,23 @@ impl tehas_cycle::apply::Clock for Skips {
         self.0.set(self.0.get() + d.as_secs());
     }
 }
+
+/// The cycles that run: launched with the served fake answering their calls,
+/// the recorder of a denial standing where the gh on the PATH would be.
+#[allow(dead_code)] // each test file uses a part of this module
+pub fn serve(w: &mut World, world: &tehas_ports::fake::World) -> tehas_adapter_api::serve::Served {
+    let site = Arc::new(tehas_ports::fake::Faulty::new(
+        tehas_ports::fake::FakeSite::new(world),
+    ));
+    let served = tehas_adapter_api::serve::Served::temp(site).expect("the sockets bind");
+    let (name, dir) = served.env();
+    w.env(name, &dir.to_string_lossy());
+    w.env(tehas_core::features::GH_STUB_VAR, "");
+    w.env(tehas_core::features::TEST_VAR, "adapter");
+    fs::create_dir_all(w.home.join("libexec")).unwrap();
+    fs::write(w.home.join("libexec/tehas-adapter"), "").unwrap();
+    let recorder =
+        "#!/bin/sh\necho \"$*\" >>\"$T/denied\"\necho 'no stub stands in for it' >&2\nexit 97\n";
+    tehas_core::testing::write_exe(w.t().join("bin/gh"), recorder).unwrap();
+    served
+}
