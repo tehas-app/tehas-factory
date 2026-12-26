@@ -312,8 +312,9 @@ fn usage(why: &str) -> u8 {
     64
 }
 
-/// The instance's home, as `lib/config.sh` resolves it.
-fn home() -> Option<PathBuf> {
+/// The home a command works on: `TEHAS_HOME`, else `HOME` itself. It is not
+/// the default of `lib/config.sh`, which is `tehas` under `HOME`.
+pub(crate) fn home() -> Option<PathBuf> {
     let from = |name: &str| match env::var_os(name) {
         Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
         _ => None,

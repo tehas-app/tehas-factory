@@ -6,11 +6,11 @@
 //! into place. Reading makes no network call.
 
 use crate::edge;
+use crate::holds::home;
 use serde_json::Value;
-use std::env;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 use tehas_core::home::{Home, State};
 use tehas_core::outside::{id_ok, url_host};
@@ -222,14 +222,6 @@ fn say(messages: &[Message], json_out: bool) {
             tehas_core::outln!("{}\t{}\t{}\t{}\t{}", m.id, m.level, m.at, m.text, link);
         }
     }
-}
-
-fn home() -> Option<PathBuf> {
-    let from = |name: &str| match env::var_os(name) {
-        Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
-        _ => None,
-    };
-    from("TEHAS_HOME").or_else(|| from("HOME"))
 }
 
 pub fn main(given: &[String]) -> u8 {
