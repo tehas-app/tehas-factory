@@ -1347,6 +1347,12 @@ dispatcher's log says so.
      open, and the bot's comment names the rule the text failed, masked of
      tokens, keys and the host's private addresses as the planner's other
      words are. Reply to change the plan, and the next turn drafts it again.
+     A plan over 40,000 characters is cut there, with a note at its end, and
+     a `pi-spec v1` block the issue holds stays at the top when the plan
+     brings none. A plan that could not be written, for example because the
+     code host was out of reach, is kept, and each poll tries again until it
+     is on the issue. If you change the title or the text before that, your
+     words stay and the bot says that the plan was not written.
    - A `tehas:refine` session also offers **File as a new issue**, which
      files the plan as shown as one new issue that replaces this one. When
      the drafted plan has no "Later parts" section, it offers

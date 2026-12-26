@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use std::io::Read;
 use std::path::Path;
 use tehas_core::plan::{
-    checked, clip_plan, keep_spec, later_parts, made, refusal_document, text_of, APPLY_READY, CLIP,
+    checked, clip_plan, later_parts, made, refusal_document, text_of, APPLY_READY, CLIP,
     FILE_AND_CLOSE, SPEC_INFO,
 };
 use tehas_core::question;
@@ -494,21 +494,9 @@ pub fn update(session: &str, keep: &Path, was: &str) -> Result<String, String> {
             return Ok(refused_document_of(session, &why).to_string());
         }
     };
-    // The block pi-rukas assembled, kept at exit 12, is the one the issue
-    // holds. A draft from a runner that placed none keeps the person's.
-    let kept_from = match draft.get("block").and_then(Value::as_str) {
-        Some(block) => block.to_string(),
-        None => text_of(was.get("body")),
-    };
     let more = format!(
         ",\"update\":{}",
-        json!({
-            "title": plan.title,
-            // The runner's block, or else the person's, goes on top here and
-            // nowhere earlier: the document the tick writes holds it, and
-            // nothing else reads this body.
-            "body": keep_spec(&plan.body, &kept_from)
-        })
+        json!({"title": plan.title, "body": plan.body})
     );
     Ok(document(session, &plan.text, &Value::Null, &[], &more))
 }
@@ -1221,7 +1209,7 @@ mod tests {
 
     /// A person's `pi-spec v1` block survives the write of a plan: the lean
     /// driver reads only that block, and the draft of a plan holds none of its
-    /// own, so the issue's block goes back on top of the text (`keep_spec`).
+    /// own, so the issue's block goes back on top of the text.
     #[test]
     fn an_update_keeps_the_issue_spec_block_at_the_top() {
         let k = keep();

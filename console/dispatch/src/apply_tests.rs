@@ -5285,10 +5285,8 @@ fn a_plan_with_no_open_points_goes_on_masked_and_its_sum_binds_the_masked_text()
     // matches it.
     let record: Value = serde_json::from_str(&fs::read_to_string(the_record(&t)).unwrap()).unwrap();
     let was = json!({"title": "search", "body": "make it fast"});
-    let plan = tehas_core::plan::clear_plan(&json!({"title": title, "spec": body}), &was, "")
-        .unwrap_or_else(|_| panic!("refused"));
-    let body = tehas_core::plan::keep_spec(&plan.body, "make it fast");
-    let (title, body) = super::plan::update_text(&plan.title, &body);
+    let (title, body) = tehas_core::plan::text_over(&json!({"title": title, "spec": body}), &was);
+    let (title, body) = super::plan::update_text(&title, &body);
     assert!(!body.contains(PLAN_SECRET), "{body}");
     assert_eq!(
         record["sum"],

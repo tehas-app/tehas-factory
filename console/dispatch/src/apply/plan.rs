@@ -12,9 +12,9 @@
 //! this file makes (`plan_clear` of the draft, and `draft_refused` of the
 //! outcome kept for a poll) are pre-checks of it, not the gate. A poll may
 //! still read `state/plan-<n>.json.out` and `<keep>/draft.json` for an
-//! `update` outcome; when the draft cannot be read, or holds neither of the
-//! two strings the outcome would write, the pre-check has no answer and the
-//! `update` is not written.
+//! `update` outcome; when the draft cannot be read, or does not make the text
+//! of the outcome out of the issue (`text_over`), the pre-check has no answer
+//! and the `update` is not written.
 
 use super::{text, word, Writer, Wrote};
 use crate::decide::{iso, shape};
@@ -26,8 +26,8 @@ use tehas_core::credit::{Credit, Credited, GrantLabel};
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
 use tehas_core::plan::{
-    after_end, carries_update, clear_plan, draft_holds, is_refusal, keep_spec, refusal_document,
-    refused_by_draft, says_refusal, text_of, Refused, WHY_MAX,
+    after_end, carries_update, checked, is_refusal, made, refusal_document, says_refusal, text_of,
+    text_over, Refused, WHY_MAX,
 };
 use tehas_core::question::{self, Kind, MAX_OPTIONS};
 use tehas_core::verb::{Plans, Verb};
@@ -232,12 +232,13 @@ enum DraftCheck {
     /// holds on disk, as `plan_clear` leaves the outcome for a clear draft it
     /// refused, so the plan is there to tick again after the reply.
     Refused(Refused),
-    /// No answer: the kept draft is gone, is no document, or holds neither of
-    /// the strings this outcome would write, so its text is not what the write
-    /// would put on the issue. The document came from a writer this poll
-    /// cannot see the text of, so the `update` goes and the question of the
-    /// turn asks; the reason is for the log, not the issue.
+    /// No answer: the kept draft is gone, is no document, or makes another
+    /// text of the issue than this outcome would write. The document came from
+    /// a writer this poll cannot see the text of, so the `update` goes and the
+    /// question of the turn asks; the reason is for the log, not the issue.
     Unknown(String),
+    /// The issue the plan goes onto could not be read: the next poll asks.
+    Unread,
 }
 
 /// The words of the ask that travel together through a posted turn: the
@@ -407,6 +408,34 @@ impl Writer {
         h.tickets.ticket(&key, depth, None).ok()
     }
 
+    /// Whether a write of the plan whose sum is `plan` would go over `now`:
+    /// what the record of its text says then, or how the write ends unsent.
+    fn plan_goes(&self, n: u64, now: &tehas_ports::Ticket, plan: &str) -> Result<String, Planned> {
+        if text_sum(&now.digest.title, &now.text) == plan {
+            return Err(Planned::There);
+        }
+        // The brief holds the text as the site has it, our markers in it.
+        let raw = now.raw.as_deref().unwrap_or(&now.text);
+        let kept = match std::fs::read_to_string(self.st(n, ".over")) {
+            Ok(kept) => kept,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Planned::Unknown),
+            Err(_) => return Err(Planned::Not),
+        };
+        // A second line says that a write of the plan was begun, and no answer
+        // took the line off again.
+        let over = kept.lines().next().unwrap_or_default();
+        if over == plan {
+            return Err(Planned::There);
+        }
+        if over != text_sum(&now.digest.title, raw) {
+            return Err(match kept.lines().count() {
+                2 => Planned::Maybe,
+                _ => Planned::Changed,
+            });
+        }
+        Ok(kept)
+    }
+
     /// The plan made the issue's text, over the text it was made from alone:
     /// one a person changed since is never written over
     /// (tehas-app/tehas-factory#5844).
@@ -421,28 +450,12 @@ impl Writer {
             let _ = std::fs::write(w.st(n, ".over"), &plan);
             Planned::There
         };
-        if text_sum(&now.digest.title, &now.text) == plan {
-            return landed(self);
-        }
-        // The brief holds the text as the site has it, our markers in it.
-        let raw = now.raw.as_deref().unwrap_or(&now.text);
-        let kept = match std::fs::read_to_string(self.st(n, ".over")) {
+        let kept = match self.plan_goes(n, &now, &plan) {
             Ok(kept) => kept,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Planned::Unknown,
-            Err(_) => return Planned::Not,
+            Err(Planned::There) => return landed(self),
+            Err(unsent) => return unsent,
         };
-        // A second line says that a write of the plan was begun, and no answer
-        // took the line off again.
         let over = kept.lines().next().unwrap_or_default();
-        if over == plan {
-            return Planned::There;
-        }
-        if over != text_sum(&now.digest.title, raw) {
-            return match kept.lines().count() {
-                2 => Planned::Maybe,
-                _ => Planned::Changed,
-            };
-        }
         if std::fs::write(self.st(n, ".over"), format!("{over}\nsent")).is_err() {
             return Planned::Not;
         }
@@ -1235,6 +1248,12 @@ impl Writer {
                     out = Value::Null;
                     None
                 }
+                DraftCheck::Unread => {
+                    log.push(format!(
+                        "WARN: #{n} could not be read before its plan was written; the next poll tries again"
+                    ));
+                    return false;
+                }
             }
         } else {
             None
@@ -1242,7 +1261,7 @@ impl Writer {
         let mut refusal_kept = false;
         if comment.is_empty() && out.get("clear") == Some(&json!(true)) {
             // A clear draft whose text the check refuses is read again by
-            // `plan_clear` through `clear_plan`, which holds its own refusal
+            // `plan_clear` through `made`, which holds its own refusal
             // and does not let the poll read it as anything but its reason, so
             // that is the one whose line is said: the pre-check asked the same
             // function of the same draft, and the rule is said once either way
@@ -1483,7 +1502,13 @@ impl Writer {
     /// gate: `made` still refuses the same draft at the write. `plan_clear`
     /// asks `made` of the same draft earlier in the same poll, and when it
     /// refuses, the outcome this reads holds no `update` at all.
-    fn draft_refused(&self, n: u64, out: &Value) -> DraftCheck {
+    ///
+    /// The document is the draft's when the draft makes the same text of the
+    /// issue, as the site is given it: whole or cut, with the issue's block or
+    /// without. Where no write would go over the issue, as the plan is there or
+    /// somebody changed the text, the title and the block are the document's
+    /// own, and `plan_write` says how it ends.
+    fn draft_refused(&mut self, n: u64, out: &Value) -> DraftCheck {
         // A draft this poll cannot read is no answer: the write would go
         // unchecked, so the `update` does not happen.
         let Some(draft) = std::fs::read_to_string(self.keep(n).join("draft.json"))
@@ -1492,21 +1517,22 @@ impl Writer {
         else {
             return DraftCheck::Unknown("no drafted plan is kept for it".to_string());
         };
-        // The draft must hold one of the two strings the poll would write, or
-        // what it says is no answer for this document: it came from a writer
-        // this poll cannot see the text of.
-        if !draft_holds(out, &draft, false) {
-            return DraftCheck::Unknown("no kept draft holds its text".to_string());
+        let Some(now) = self.plan_ticket(n) else {
+            return DraftCheck::Unread;
+        };
+        let kept = json!({"title": s(out, "/update/title"), "body": s(out, "/update/body")});
+        let (title, body) = update_text(s(&kept, "/title"), s(&kept, "/body"));
+        let was = match self.plan_goes(n, &now, &text_sum(&title, &body)) {
+            Ok(_) => json!({"title": now.digest.title, "body": now.text}),
+            Err(_) => kept,
+        };
+        let (its_title, its_body) = text_over(&draft, &was);
+        if update_text(&its_title, &its_body) != (title, body) {
+            return DraftCheck::Unknown("the kept draft does not make its text".to_string());
         }
-        // The check itself answers only for a document whose draft holds both
-        // of its strings; a document that fails that came from a writer whose
-        // text this poll cannot read, so its write does not happen.
-        if !draft_holds(out, &draft, true) {
-            return DraftCheck::Unknown("no kept draft holds all of its text".to_string());
-        }
-        match refused_by_draft(out, &draft) {
-            Some(refused) => DraftCheck::Refused(refused),
-            None => DraftCheck::Write,
+        match checked(&draft) {
+            Err(refused) => DraftCheck::Refused(refused),
+            Ok(()) => DraftCheck::Write,
         }
     }
 
@@ -1562,7 +1588,7 @@ impl Writer {
         // `made` reads, so a draft that says nothing of the issue is refused
         // here too, before the start is kept or a cycle credited: it asks,
         // with the rule the draft failed in the comment a person reads.
-        let plan = clear_plan(
+        let plan = made(
             &draft,
             &was,
             &format!("This issue now holds the plan, which has no open points. A cycle starts on @{by}'s `tehas:plan` when there is room. Take `tehas:ready` off to stop it."),
@@ -1570,13 +1596,11 @@ impl Writer {
         // The reason a person reads, so the line the poll logs and the line
         // the poll posts say which rule the draft failed.
         .map_err(|refused| refused.line())?;
-        // The body the issue is about to hold, with the person's spec block
-        // back on top of it. The two checks below ask this text, the one GitHub
-        // will hold: `tehas:plan` approves the links it names and the sum the
-        // bot's `tehas:ready` is later matched against is the sum of it, so a
-        // person who approved a plan with no open points approves exactly what
-        // they were shown and nothing the issue kept on its own.
-        let body = keep_spec(&plan.body, &text_of(was.get("body")));
+        // The body the issue is about to hold, the person's spec block on top
+        // of it. The two checks below ask this text, the one GitHub will hold:
+        // `tehas:plan` approves the links it names, and the bot's `tehas:ready`
+        // is later matched against the sum of it.
+        let body = plan.body;
         // tehas:plan approved the brief's links; the planner cannot add one.
         let approved = link_list(text(p, "brief"));
         if link_list(&body).iter().any(|l| !approved.contains(l)) {
@@ -1584,7 +1608,7 @@ impl Writer {
         }
         // The outcome keeps the draft's own text, so a retry checks it against
         // the draft as this poll did; `plan_update` masks it at the write, and
-        // the start binds the text that write puts on the issue.
+        // binds the start to the text that write puts on the issue.
         let (title, masked) = update_text(&plan.title, &body);
         let sum = plan_sum(&json!({"title": title, "body": masked}));
         let update = json!({"title": plan.title, "body": body});
@@ -1671,6 +1695,14 @@ impl Writer {
         log: &mut Vec<String>,
     ) -> bool {
         let (title, body) = update_text(title, body);
+        // The record binds the text this write puts there, not the sum an
+        // earlier poll kept beside it.
+        let start = start.map(|x| {
+            let mut x = x.clone();
+            x["sum"] = json!(plan_sum(&json!({"title": title, "body": body})));
+            x
+        });
+        let start = start.as_ref();
         if start.is_some_and(|x| !self.plan_start_keep(n, x)) {
             log.push(format!(
                 "WARN: the start of the plan of #{n} could not be kept; the next poll tries again"

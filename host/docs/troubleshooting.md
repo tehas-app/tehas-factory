@@ -183,6 +183,13 @@ Run `tehas dispatch --dry-run` and read what it prints.
 - `planning #N asks: ...`: a plan with no open points did not start on its own.
   The line says why, and the session asks as it does for any plan. See
   [A plan with no open points](/operating#a-plan-with-no-open-points).
+- `WARN: the plan could not be written onto #N; the next poll tries again`: the
+  code host did not take the plan. It is kept, and each poll tries again.
+- `WARN: the drafted plan of #N was not checked before its write (...)`: the
+  plan kept on the host for the next poll is not what its draft makes of the
+  issue, or the draft is gone. Nothing is written and nothing starts, and
+  each poll says it again. To plan anew, close the issue, wait for a poll,
+  open it again and apply `tehas:plan`.
 - `skip #N: pull request <url> is open and closes it`: the work is in that
   pull request already, whether the adapter links the two or the pull request's own
   description says `Closes #N` into a branch other than the default one. The
