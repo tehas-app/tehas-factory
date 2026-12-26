@@ -1852,6 +1852,10 @@ fn limit_end(answer: &wh::Answer, now: i64) -> Option<At> {
 /// reach names as its cut.
 const CLOSERS: &str = "closers";
 
+/// The one key of a count: the field of a word of the reach's `linked`
+/// that holds how many there are and none of them.
+const COUNTED: &str = "blockedBy";
+
 /// The answer-check words the host hands the walk of a persisted answer,
 /// the interim set of this line: the entry's reach carries the words of
 /// a provider, and this set stands where the answers pass left it until
@@ -1861,7 +1865,10 @@ const CLOSERS: &str = "closers";
 /// walk reads no word the host does not hand it.
 ///
 /// [`CLOSERS`] stands beside it: the reach names one closing position, and
-/// documents ask for that position under a second name too.
+/// documents ask for that position under a second name too. So does
+/// [`COUNTED`]: `linked` names the one field that may hold a count, and the
+/// reach has no list for the key of the count itself. The entry's `linked`
+/// names other fields besides, and none of those may hold one.
 fn shipped_answers() -> tehas_ports::Answers {
     use std::collections::BTreeMap;
     use tehas_ports::{AnswerIdentity, AnswerRoot};
@@ -1913,7 +1920,7 @@ fn shipped_answers() -> tehas_ports::Answers {
         bare_keys: words(&["__typename", "oid"]),
         connection: words(&["totalCount", "pageInfo", "nodes"]),
         items: "nodes".to_string(),
-        linked: Vec::new(),
+        linked: words(&["issueDependenciesSummary"]),
         cut: Some("closedByPullRequestsReferences".to_string()),
     }
 }
