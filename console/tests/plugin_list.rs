@@ -686,7 +686,9 @@ fn enable_and_update_show_what_a_refusal_hides_by_its_code() {
     fs::write(made.join("tehas-plugin.json"), manifest).unwrap();
     git(&made, &["init", "--quiet"]);
     git(&made, &["add", "--all"]);
-    git(&made, &["commit", "--quiet", "-m", "x"]);
+    // The name is given here: an account of a machine need not have one.
+    let named = ["-c", "user.name=t", "commit", "--quiet", "-m", "x"];
+    git(&made, &named);
     let commit = git(&made, &["rev-parse", "HEAD"]);
     let url = "https://127.0.0.1:1/acme/demo";
     let pin = format!("TEHAS_PLUGINS=demo={url}@{commit}");
