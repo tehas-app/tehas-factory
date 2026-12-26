@@ -790,14 +790,9 @@ pub fn capabilities(image: &str) -> Vec<String> {
     ])
 }
 
-/// The words that ask an image whether it carries the credential helper of
-/// a container's git: `test -x` at the helper's installed place, no mounts
-/// and no variables, one file answering for itself.
-pub fn helper_present(image: &str) -> Vec<String> {
-    program_present(image, CREDENTIAL_HELPER)
-}
-
-/// The same words for the program at `path` in the image.
+/// The words that ask an image whether it carries the program at `path`:
+/// `test -x` there, no mounts and no variables, one file answering for
+/// itself.
 fn program_present(image: &str, path: &str) -> Vec<String> {
     asks_image(image, "test", ["-x", path])
 }
