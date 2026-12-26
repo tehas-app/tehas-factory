@@ -1802,6 +1802,31 @@ fn the_release_gate_names_what_it_left_out() {
     assert_eq!(run(None), "not known: scripts/verify.sh kept no log\n");
 }
 
+/// The gate reads the `gh` lines of the pi-rukas that the image was built on,
+/// after the build, and one that is not known stops a run with proofs alone.
+#[test]
+fn the_release_gate_holds_the_lines_of_the_pi_rukas_it_built_on() {
+    let gate = fs::read_to_string(root().join(".github/workflows/release-gate.yml")).unwrap();
+    let mut all = jobs(&gate).into_iter();
+    let (_, image) = all.find(|(name, _)| name == "image").unwrap();
+    let all = steps(&image);
+    let at = |has: &str| all.iter().position(|s| s.contains(has)).unwrap();
+    let lines = &all[at("gh-lines")];
+    assert!(at("host/sandbox/build.sh\n") < at("gh-lines"));
+    assert!(lines.contains("UNKNOWN: ${{ inputs.proofs && 'stop' || 'name' }}\n"));
+    let m = Machine::new();
+    let docker = "#!/bin/sh\n[ \"$1 $2\" = 'image inspect' ] && echo c0ffee\n";
+    write_exe(m.dir.join("bin").join(DOCKER_BIN), docker).unwrap();
+    let cargo = "#!/bin/sh\necho \"$*\"\ncase $1 in run) exit 1 ;; esac\n";
+    write_exe(m.dir.join("bin/cargo"), cargo).unwrap();
+    let env = [("UNKNOWN", "stop"), ("CARGO_TARGET_DIR", "/t")];
+    let (code, said) = m.run(&script(lines), &env);
+    assert_eq!(code, 1, "{said}");
+    let home = m.dir.join("home").display().to_string();
+    let want = format!("--source {home}/.cache/tehas-speedlane/repos/pi-rukas --commit c0ffee --face /t/debug/tehas-forge --unknown stop\n");
+    assert!(said.ends_with(&want), "{said}");
+}
+
 /// The gate works on the commit it is asked for, and each of its jobs says so
 /// right after its checkout.
 #[test]

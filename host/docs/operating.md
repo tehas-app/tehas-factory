@@ -3176,7 +3176,9 @@ Three things run there:
   and `scripts/pinworld-laws.sh` runs the laws of the rig on that
   component. `image` builds the sandbox base image and the sandbox image with
   `host/sandbox/build.sh`, as a host builds them, and runs vipune, jq and
-  codebase-memory-mcp in the image offline. A red job is run again alone:
+  codebase-memory-mcp in the image offline. It also holds the `gh` lines of the
+  pi-rukas in that image to what `tehas-forge` serves
+  ([below](#the-gh-lines-of-a-new-pi-rukas)). A red job is run again alone:
   `gh run rerun <run> --failed` runs the red jobs and the `proofs` jobs
   that waited for them, and not a job that passed, so a red `image` does
   not run `scripts/verify.sh` again. The rerun is the same run, with the
@@ -3290,6 +3292,38 @@ before a pull request, and no tag is made with it. std4 §7 tags a release
 candidate or a final only on a release gate run in which every Kani proof
 passed. The gate before a pull request `tag-release` opens (polyfills, changelog
 fragments, pins) still runs where `tag-release` runs.
+
+### The gh lines of a new pi-rukas
+
+In a cycle's container `gh` is `tehas-forge`, which refuses a line that is not in
+`api/forge/subset.toml`. The gate's job `image` reads the pi-rukas it built the
+image on and names each `gh` line that is not in the table, with its file and
+line. For a release candidate and a final such a line fails the job; for an alpha
+and a beta it is in the log alone, so read the log of that step after a beta. The
+same command by hand, on any commit of a pi-rukas clone:
+
+```
+cargo build --manifest-path console/Cargo.toml -p tehas-forge
+cargo run --manifest-path console/Cargo.toml -p tehas-xtask -- gh-lines --root . \
+  --source <pi-rukas clone> --commit <full commit id> \
+  --face console/target/debug/tehas-forge --unknown stop
+```
+
+For a line it names, do one of three things in a pull request:
+
+- a container runs it: serve it in `tehas-forge` and add its row to the table;
+- a container runs it and can do without the answer: add its row as one that is
+  refused, with phase 4;
+- no container runs it, as with a line that is told to a person: add it to
+  `LEFT_OUT` in `console/xtask/src/gh_lines.rs`, with why.
+
+The log also names the rows that no place has any more, which stop nothing, and
+what is read in part or not at all. Look there at a release of pi-rukas that
+changes much: a flag that a line gets from another function, and a line that is
+taught in one of its Markdown files, are not compared. A call whose program is no
+literal `gh` is neither compared nor named. When the source is not
+there, a file cannot be read or no line is found, the step fails for a beta too
+and says that nothing was measured.
 
 ### Registering a speedlane runner
 

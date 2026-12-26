@@ -326,6 +326,20 @@ jobs:
           TEHAS_HOME=$home TEHAS_INSTANCE_DIR=$RUNNER_TEMP/instance \
             TEHAS_CONSOLE=$CARGO_TARGET_DIR/debug/console TEHAS_CYCLE_BIN=$CARGO_TARGET_DIR/debug/tehas-cycle \
             host/sandbox/build.sh
+      - name: tehas-forge knows every gh line of the image's pi-rukas
+        env:
+          # A run without proofs gates only an alpha or a beta: there a line
+          # that is not known is named in the log and stops nothing.
+          UNKNOWN: ${{ inputs.proofs && 'stop' || 'name' }}
+        run: |
+          # The commit is the one the image was built on, read in the clone
+          # that build.sh fetched it into. What cannot be measured fails every
+          # run (console/xtask/src/gh_lines.rs).
+          rukas=$(docker image inspect --format '{{index .Config.Labels "tehas.rukas"}}' "tehas/pi-rukas:uid$(id -u)")
+          cargo build --quiet --locked --manifest-path console/Cargo.toml -p tehas-forge
+          cargo run --quiet --locked --manifest-path console/Cargo.toml -p tehas-xtask -- \
+            gh-lines --root . --source "$HOME/.cache/tehas-speedlane/repos/pi-rukas" --commit "$rukas" \
+            --face "$CARGO_TARGET_DIR/debug/tehas-forge" --unknown "$UNKNOWN"
       - name: a smoke run of the tools in the image
         run: |
           image=tehas/pi-rukas:uid$(id -u)
