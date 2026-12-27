@@ -8,7 +8,23 @@
 //! own counts. Each target runs on its own: cargo prints which target runs on
 //! stderr and the results on stdout, so one run per target is what ties a
 //! result to its target.
+//!
+//! A shared file, such as a `common/mod.rs`, has no run of its own. Lean hands
+//! one over all the same: every `*.rs` in a folder of `verify.testDirs` is a
+//! test to it, and when a run edits one, lean puts the older version back and
+//! reads any status but 0 as an older test that now fails. So `lean-test` runs
+//! the targets that read the file. One that fails shows that the code does not
+//! do what the older file checked. One that does not build shows only that the
+//! newer tests need the newer file, as they do after any helper is added, so it
+//! does not count. What this does not see: a run that makes a shared file
+//! weaker and gives it something new that every target reading it needs.
+//!
+//! A file that no target reads as a module ends with 64, which lean reads as a
+//! failure, and a person looks. That is right for the one there is, the source
+//! of `console/operator/tests/wasi_laws/wasidemo.wasm`: the tests read the
+//! built file beside it, so no run of theirs says anything of the source.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -23,11 +39,57 @@ pub struct Target {
 }
 
 /// The target whose file is `file`. A module of another target's file is not
-/// one: lean's test there would not run on its own.
+/// one: [`readers`] has the targets of such a file.
 pub fn target<'a>(all: &'a [Target], file: &str) -> Result<&'a Target, String> {
     all.iter()
         .find(|t| t.file == file)
         .ok_or_else(|| format!("{file}: not a test target of the workspace"))
+}
+
+/// The targets that read `file` as a module, at any depth.
+pub fn readers<'a>(root: &Path, all: &'a [Target], file: &str) -> Vec<&'a Target> {
+    let Ok(file) = root.join(file).canonicalize() else {
+        return Vec::new();
+    };
+    all.iter()
+        .filter(|t| module_files(&root.join(&t.file)).contains(&file))
+        .collect()
+}
+
+/// The files of the modules that the target file `main` declares, and of
+/// theirs.
+fn module_files(main: &Path) -> BTreeSet<PathBuf> {
+    let mut seen = BTreeSet::new();
+    // Each file with the folder that its modules are in.
+    let mut todo = vec![(main.to_path_buf(), folder(main))];
+    while let Some((file, dir)) = todo.pop() {
+        let Ok(src) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        for m in modules(&src) {
+            let Some(at) = m.file(&folder(&file), &dir) else {
+                continue;
+            };
+            let Ok(path) = at.canonicalize() else {
+                continue;
+            };
+            // `x/mod.rs` and a file named by a path have their modules beside
+            // them, `x.rs` has them in `x/`.
+            let beside = m.path.is_some() || at.ends_with("mod.rs");
+            let inner = match beside {
+                true => folder(&at),
+                false => at.with_extension(""),
+            };
+            if seen.insert(path) {
+                todo.push((at, inner));
+            }
+        }
+    }
+    seen
+}
+
+fn folder(file: &Path) -> PathBuf {
+    file.parent().unwrap_or(Path::new("")).to_path_buf()
 }
 
 /// A `mod x;` line, with the `#[path]` above it.
@@ -228,8 +290,12 @@ pub fn run_test(root: &Path, all: &[Target], file: &str) -> u8 {
     let t = match target(all, file) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("lean-test: {e}");
-            return 64;
+            let readers = readers(root, all, file);
+            if readers.is_empty() {
+                eprintln!("lean-test: {e}, and none reads it");
+                return 64;
+            }
+            return run_readers(root, &readers, file);
         }
     };
     let path = root.join(file);
@@ -252,6 +318,56 @@ pub fn run_test(root: &Path, all: &[Target], file: &str) -> u8 {
             1
         }
     }
+}
+
+/// What the run of a target that reads a shared file says of that file.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Reader {
+    Passed,
+    Failed,
+    /// It did not compile with this version of the file: no word on the tests.
+    NotBuilt,
+}
+
+/// [`Reader`] of a finished `cargo test`. Only a compile error is
+/// [`Reader::NotBuilt`]: cargo that could not start its work is a failure.
+pub fn reader(ok: bool, stdout: &str, stderr: &str) -> Reader {
+    if ok {
+        Reader::Passed
+    } else if !built(stdout) && stderr.contains("error: could not compile ") {
+        Reader::NotBuilt
+    } else {
+        Reader::Failed
+    }
+}
+
+/// `lean-test` of a shared file: run each target that reads it. 0 when none of
+/// them failed, 1 when one did.
+fn run_readers(root: &Path, readers: &[&Target], file: &str) -> u8 {
+    let mut status = 0;
+    for t in readers {
+        let out = match cargo_test(root, t).output() {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("lean-test: cargo: {e}");
+                return 1;
+            }
+        };
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let name = format!("{}::{}", t.package, t.target);
+        match reader(out.status.success(), &stdout, &stderr) {
+            Reader::Passed => eprintln!("lean-test: {name} passes with {file}"),
+            Reader::NotBuilt => {
+                eprintln!("lean-test: {name} does not build with {file}, so it does not count");
+            }
+            Reader::Failed => {
+                eprintln!("lean-test: {name} fails with {file}\n{stdout}\n{stderr}");
+                status = 1;
+            }
+        }
+    }
+    status
 }
 
 /// `lean-roster`: run every target and write the report. 0 when every test
@@ -558,6 +674,106 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
         let at = dir.join(file);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, text).unwrap();
+    }
+
+    #[test]
+    fn a_shared_file_is_read_by_the_targets_that_reach_it() {
+        let d = TestDir::new("lean-readers");
+        for (file, text) in [
+            ("a/tests/one.rs", "mod common;\n"),
+            ("a/tests/two.rs", "mod side;\n"),
+            ("a/tests/common/mod.rs", "pub mod words;\n"),
+            ("a/tests/common/words.rs", ""),
+            ("a/tests/side.rs", "mod deep;\n"),
+            ("a/tests/side/deep.rs", ""),
+            ("a/tests/fixtures/none.rs", ""),
+            (
+                "b/tests/three.rs",
+                "#[path = \"../../a/tests/common/mod.rs\"]\nmod common;\n",
+            ),
+        ] {
+            write(&d, file, text);
+        }
+        let all = [
+            t("a", "one", "a/tests/one.rs"),
+            t("a", "two", "a/tests/two.rs"),
+            t("b", "three", "b/tests/three.rs"),
+        ];
+        let of = |file: &str| -> Vec<&str> {
+            readers(&d, &all, file).iter().map(|t| &*t.target).collect()
+        };
+        assert_eq!(of("a/tests/common/mod.rs"), ["one", "three"]);
+        assert_eq!(of("a/tests/common/words.rs"), ["one", "three"]);
+        assert_eq!(of("a/tests/side.rs"), ["two"]);
+        assert_eq!(of("a/tests/side/deep.rs"), ["two"]);
+        assert!(of("a/tests/fixtures/none.rs").is_empty());
+        assert!(of("a/tests/gone.rs").is_empty());
+    }
+
+    #[test]
+    fn a_reader_that_does_not_compile_is_no_failure_and_any_other_red_is_one() {
+        let compile = "error[E0425]: cannot find function `x`\n\
+            error: could not compile `tehas-dispatch` (test \"poll\") due to 1 previous error\n";
+        assert_eq!(reader(true, OUT, ""), Reader::Passed);
+        assert_eq!(reader(false, "", compile), Reader::NotBuilt);
+        assert_eq!(reader(false, OUT, ""), Reader::Failed);
+        for none in ["", "error: no matching package named `serde` found\n"] {
+            assert_eq!(reader(false, "", none), Reader::Failed, "{none}");
+        }
+    }
+
+    /// `verify.testDirs` of `.pi/work.json` against the `tests/` folders of the
+    /// crates in `root`: those it does not name, and those it names that are
+    /// not there.
+    fn apart(root: &Path) -> (Vec<String>, Vec<String>) {
+        let text = std::fs::read_to_string(root.join(".pi/work.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let named: BTreeSet<String> = v["verify"]["testDirs"]
+            .as_array()
+            .expect("verify.testDirs is a list")
+            .iter()
+            .map(|d| d.as_str().unwrap().to_string())
+            .collect();
+        let crates = std::fs::read_dir(root.join("console")).unwrap();
+        let crates = crates.map(|e| format!("console/{}", e.unwrap().file_name().display()));
+        let there: BTreeSet<String> = crates
+            .chain(["console".to_string()])
+            .filter(|c| root.join(c).join("Cargo.toml").is_file())
+            .map(|c| format!("{c}/tests"))
+            .filter(|t| root.join(t).is_dir())
+            .collect();
+        let less = |a: &BTreeSet<String>, b| a.difference(b).cloned().collect();
+        (less(&there, &named), less(&named, &there))
+    }
+
+    #[test]
+    fn the_lean_settings_name_every_tests_folder_of_a_crate() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (unnamed, gone) = apart(&root);
+        assert!(
+            unnamed.is_empty() && gone.is_empty(),
+            "verify.testDirs of .pi/work.json does not name {unnamed:?}, and names {gone:?}, \
+             which is not there. A person changes that file: say it in the pull request"
+        );
+    }
+
+    #[test]
+    fn a_crate_that_gets_a_tests_folder_is_seen() {
+        let d = TestDir::new("lean-dirs");
+        write(&d, "console/Cargo.toml", "");
+        write(&d, "console/tests/x.rs", "");
+        write(&d, "console/a/Cargo.toml", "");
+        write(&d, "console/target/tests/x.rs", "");
+        write(
+            &d,
+            ".pi/work.json",
+            r#"{"verify":{"testDirs":["console/tests"]}}"#,
+        );
+        assert_eq!(apart(&d), (vec![], vec![]));
+        write(&d, "console/a/tests/x.rs", "");
+        assert_eq!(apart(&d), (vec!["console/a/tests".to_string()], vec![]));
+        std::fs::remove_dir_all(d.join("console/tests")).unwrap();
+        assert_eq!(apart(&d).1, ["console/tests"]);
     }
 
     #[test]
