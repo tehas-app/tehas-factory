@@ -650,7 +650,7 @@ fn begun_home(name: &str) -> World {
     )
     .expect("written");
     let given = u64::try_from(ago(GIVEN).secs()).expect("after 1970");
-    let ids = |id| ["--event-id", id, "--label-id", "LA_act:approve"];
+    let ids = |id| ["--event-id", id, "--label-id", "LA_ready"];
     w.approve("alice", "approved", given - 600, &ids("LE_one"));
     w.store_locked(&["cycle-start", "7"]);
     w.store_locked(&["cycle-end", "7", "--attempt", "1", "--status", "failed"]);

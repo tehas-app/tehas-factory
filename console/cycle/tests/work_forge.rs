@@ -659,8 +659,6 @@ fn a_cycle_merges_what_it_opened_where_the_factory_and_the_repository_say_so() {
             w.env_always("TEHAS_CYCLE_ATTEMPT", "1");
             approved_on_site(w, stand);
         });
-        let left = !w.after("-e").iter().any(|e| e == NO_MERGE);
-        assert_eq!(left, setting == "on", "{setting}");
         let branch = |name: &str| p::Branch::new(name).expect("a branch");
         stand.world.push("lean/issue-7", "a commit", "alice");
         let head = stand.world.head("lean/issue-7").expect("a head");
@@ -686,6 +684,8 @@ fn a_cycle_merges_what_it_opened_where_the_factory_and_the_repository_say_so() {
         let got = answered::<Option<p::Branch>>(&end);
         drop(c);
         finish(&w, run);
+        let left = !w.after("-e").iter().any(|e| e == NO_MERGE);
+        assert_eq!(left, setting == "on", "{setting}");
         match ends {
             Ok(()) => assert!(got.is_ok(), "{got:?}"),
             Err(why) => assert!(got.as_ref().is_err_and(|e| e.contains(why)), "{got:?}"),
