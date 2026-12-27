@@ -551,7 +551,15 @@ jobs:
           cargo kani --version
       - name: the proofs
         working-directory: console
+        env:
+          # Kani asks for large memory pages for its solver unless this is set.
+          # On a host whose free memory is in small pieces the kernel then looks
+          # for large ones without end: on 2026-12-27 the solvers spent nine
+          # tenths of their time in it, and with this setting a twentieth. It
+          # changes how memory is handed out, not what is proved.
+          GLIBC_TUNABLES: glibc.malloc.hugetlb=0
         run: |
+          echo "memory of the solver: $GLIBC_TUNABLES"
           # cargo kani takes no --locked; the build still reads Cargo.lock.
           # --all-features: modules such as tehas-core's retry build only with
           # a feature, and a harness not built is a harness not run.
