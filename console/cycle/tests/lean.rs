@@ -19,6 +19,8 @@ fn retry_line() -> String {
 mod templates;
 
 const PR: &str = "https://fake.test/acme/widget/c/41";
+/// GitHub's name for the answer that lean quotes when a merge is held.
+const MERGE_STATE: &str = "mergeStateStatus";
 
 /// The bot's pull request on lean's branch, as GitHub lists it. The cycle of
 /// these cases starts at 1000, so `createdAt` is after it: the report takes
@@ -278,7 +280,7 @@ fn a_lean_pull_request_that_lacks_only_an_approval_waits_for_a_merge() {
 
 /// The report of a protected branch whose reason goes on with `more`.
 fn blocked(more: &str) -> Report {
-    let message = format!("mergeStateStatus is BLOCKED{more}");
+    let message = format!("{MERGE_STATE} is BLOCKED{more}");
     let result = with_message("protected", &message);
     read("blocked", &result, 10, pr("OPEN", false), "lean")
 }
@@ -417,7 +419,7 @@ fn required_checks_that_could_not_be_read_are_said() {
     // GitHub's own word that it is a draft still wins.
     let result = with_message(
         "protected",
-        "mergeStateStatus is BLOCKED (required checks not reported: lint)",
+        &format!("{MERGE_STATE} is BLOCKED (required checks not reported: lint)"),
     );
     let r = read("blocked-draft", &result, 10, pr("OPEN", true), "lean");
     assert_eq!(r.arm, "handoff-parked");
@@ -438,10 +440,10 @@ fn a_reason_that_only_looks_like_a_protected_branch_parks() {
         assert_eq!(blocked(more).arm, "handoff-parked", "{more}");
     }
     for reason in [
-        "a check is BLOCKED (required checks not reported: lint)",
-        "mergeStateStatus is DIRTY (required checks not reported: lint)",
+        "a check is BLOCKED (required checks not reported: lint)".to_string(),
+        format!("{MERGE_STATE} is DIRTY (required checks not reported: lint)"),
     ] {
-        let result = with_message("protected", reason);
+        let result = with_message("protected", &reason);
         let r = read("other-bracket", &result, 10, pr("OPEN", false), "lean");
         assert_eq!(r.arm, "handoff-parked", "{reason}");
     }
@@ -454,7 +456,7 @@ fn a_reason_that_only_looks_like_a_protected_branch_parks() {
 fn a_ready_pull_request_that_lacks_an_approval_waits_for_a_merge() {
     let result = with_message(
         "green",
-        "land refused: every check of PR #41 passed, and the forge still asks for something before a merge, such as an approval (mergeStateStatus is BLOCKED); merge permission: nothing states that this run may merge",
+        &format!("land refused: every check of PR #41 passed, and the forge still asks for something before a merge, such as an approval ({MERGE_STATE} is BLOCKED); merge permission: nothing states that this run may merge"),
     );
     let r = read("approval", &result, 10, pr("OPEN", false), "lean");
     assert_eq!(r.arm, "awaiting-merge");
