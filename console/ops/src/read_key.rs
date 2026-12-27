@@ -148,7 +148,7 @@ fn days_of(text: &str) -> Option<i64> {
 
 /// A line of the kept log: a key as it was made, and again with `removed` when
 /// it was taken out. A key that is not known whole has what can be said of it.
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct Line {
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
@@ -644,7 +644,7 @@ mod tests {
         fs::read_to_string(f.path(ReadFile::Keys)).unwrap()
     }
 
-    fn lines(f: &ReadFolder) -> Vec<serde_json::Map<String, serde_json::Value>> {
+    fn lines(f: &ReadFolder) -> Vec<Line> {
         let text = f.read_log(LOG).unwrap();
         text.lines()
             .map(|l| serde_json::from_str(l).unwrap())
@@ -743,15 +743,15 @@ mod tests {
         let log = lines(&f);
         assert_eq!(log.len(), 3, "{log:?}");
         for line in &log {
-            assert_eq!(line["name"], "north");
-            assert_eq!(line["rights"], serde_json::json!(words_of(ALL)));
-            assert_eq!(line["made"], iso(T));
+            assert_eq!(line.name.as_deref(), Some("north"));
+            assert_eq!(line.rights, words_of(ALL));
+            assert_eq!(line.made, Some(iso(T)));
         }
-        assert_eq!(log[0]["id"], *one.id);
-        assert_eq!(log[2]["id"], *one.id);
-        assert_eq!(log[2]["ends"], *one.ends);
-        assert_eq!(log[2]["removed"], iso(T + 60));
-        assert!(!log[0].contains_key("removed"));
+        assert_eq!(log[0].id.as_ref(), Some(&one.id));
+        assert_eq!(log[2].id.as_ref(), Some(&one.id));
+        assert_eq!(log[2].ends.as_ref(), Some(&one.ends));
+        assert_eq!(log[2].removed, Some(iso(T + 60)));
+        assert_eq!(log[0].removed, None);
     }
 
     #[test]
@@ -807,7 +807,7 @@ mod tests {
         assert_eq!(gone.removed.len(), 1);
         assert_eq!(gone.removed[0].id.as_deref(), Some(&*three.id));
         assert_eq!(ask(&f, &three, T), Err(Refusal::NoKey));
-        assert_eq!(lines(&f).last().unwrap()["removed"], iso(T));
+        assert_eq!(lines(&f).last().unwrap().removed, Some(iso(T)));
     }
 
     fn load_all(f: &ReadFolder) -> Vec<Item> {
@@ -917,10 +917,7 @@ mod tests {
         assert_eq!(load_all(&f).len(), MOST);
         assert_eq!(full(T + 31 * DAY + 1), Ok(0));
         assert_eq!(load_all(&f).len(), 1);
-        let removed = lines(&f)
-            .iter()
-            .filter(|l| l.contains_key("removed"))
-            .count();
+        let removed = lines(&f).iter().filter(|l| l.removed.is_some()).count();
         assert_eq!(removed, MOST);
     }
 

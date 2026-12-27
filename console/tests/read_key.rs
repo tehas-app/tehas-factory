@@ -5,7 +5,7 @@
 mod common;
 
 use common::schema_errors;
-use serde_json::Value;
+use serde::Deserialize;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -59,9 +59,28 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-/// The one line of standard output as JSON, which fits its schema.
+/// The parts of the three answers that these tests read.
+#[derive(Deserialize)]
+struct Answer {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    keys: Vec<Named>,
+    #[serde(default)]
+    removed: Vec<Named>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct Named {
+    id: String,
+    state: Option<String>,
+}
+
+/// The one line of standard output, which fits its schema.
 #[track_caller]
-fn json(out: &Output, schema: &str) -> Value {
+fn json(out: &Output, schema: &str) -> Answer {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let line = text(&out.stdout);
     assert_eq!(schema_errors(schema, &line), "", "{schema}");
@@ -81,22 +100,18 @@ fn the_commands_work_with_the_interface_off_and_never_there() {
     ] {
         let h = Host::new("read-key-off");
         let none = h.tehas(env, &["read-key", "list", "--json"]);
-        assert_eq!(json(&none, "read-key-list")["keys"], serde_json::json!([]));
+        assert_eq!(json(&none, "read-key-list").keys, []);
         assert!(!h.home.join("read").exists(), "list makes nothing");
         let made = h.tehas(env, &[&MAKE[..], &["--json"]].concat());
         let made = json(&made, "read-key-make");
         let listed = h.tehas(env, &["read-key", "list", "--json"]);
         let listed = json(&listed, "read-key-list");
-        assert_eq!(listed["keys"][0]["id"], made["id"]);
-        assert_eq!(listed["keys"][0]["state"], "good");
-        let id = made["id"].as_str().unwrap();
-        let gone = h.tehas(env, &["read-key", "remove", id, "--json"]);
-        assert_eq!(json(&gone, "read-key-remove")["removed"][0]["id"], *id);
+        assert_eq!(listed.keys[0].id, made.id);
+        assert_eq!(listed.keys[0].state.as_deref(), Some("good"));
+        let gone = h.tehas(env, &["read-key", "remove", &made.id, "--json"]);
+        assert_eq!(json(&gone, "read-key-remove").removed[0].id, made.id);
         let all = h.tehas(env, &["read-key", "remove", "--all", "--json"]);
-        assert_eq!(
-            json(&all, "read-key-remove")["removed"],
-            serde_json::json!([])
-        );
+        assert_eq!(json(&all, "read-key-remove").removed, []);
     }
     let h = Host::new("read-key-nohome");
     let out = h.tehas(&[("TEHAS_HOME", "")], &["read-key", "list"]);
@@ -184,10 +199,7 @@ fn the_folders_and_their_files_are_the_owners_alone_from_the_first_byte() {
 fn no_key_and_no_hash_is_in_any_other_output_or_log() {
     let h = Host::new("read-key-leak");
     let made = h.tehas(&[], &[&MAKE[..], &["--json"]].concat());
-    let key = json(&made, "read-key-make")["key"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let key = json(&made, "read-key-make").key;
     let secret = &key[key.len() - 43..];
     let store = h.home.join("read/keys.json");
     let kept = fs::read_to_string(&store).unwrap();
