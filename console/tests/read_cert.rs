@@ -19,7 +19,9 @@ use tehas_core::file::write_atomic;
 use tehas_core::file::Temp;
 
 fn host(name: &str) -> World {
-    World::new(&format!("read-cert-{name}"))
+    let w = World::new(&format!("read-cert-{name}"));
+    w.stub("timedatectl", "echo yes");
+    w
 }
 
 fn read_cert(w: &World, words: &[&str]) -> Run {
@@ -32,6 +34,7 @@ fn read_cert(w: &World, words: &[&str]) -> Run {
 struct Answer {
     api: Option<u8>,
     now: Option<String>,
+    state: Option<State>,
     current: Option<Box<Answer>>,
     next: Option<Box<Answer>>,
     pin: Option<String>,
@@ -41,6 +44,14 @@ struct Answer {
     r#as: Option<String>,
     new: Option<bool>,
     switched: Option<bool>,
+}
+
+/// Whether the server would open its port.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct State {
+    word: String,
+    written: Option<String>,
 }
 
 impl Answer {
@@ -63,6 +74,9 @@ impl Answer {
             &mut self.certificate,
         ] {
             *text = text.take().map(|_| "text".into());
+        }
+        if let Some(state) = &mut self.state {
+            state.written = state.written.take().map(|_| "text".into());
         }
         for cert in [&mut self.current, &mut self.next] {
             *cert = cert.take().map(|c| Box::new(c.shape()));
@@ -296,8 +310,19 @@ fn the_samples_are_objects_the_commands_print() {
     let next: Answer = serde_json::from_str(&made).unwrap();
     let switched = printed(&w, &["switch", "--to", next.pin()]);
     let served = printed(&w, &["switch", "--to", next.pin()]);
+    // The machine was off for two hours, or its state is an old one.
+    let ago = tehas_core::time::now() - 7200;
+    let alive = folder(&w).join("alive");
+    fs::write(&alive, tehas_core::read_folder::alive_text(ago)).unwrap();
+    let old = show();
+    assert_eq!(
+        fs::read_to_string(&alive).unwrap(),
+        tehas_core::read_folder::alive_text(ago),
+        "show wrote the time"
+    );
     for (sample, now) in [
         ("read-cert-show.none", none),
+        ("read-cert-show.old", old),
         ("read-cert-show.current", current),
         ("read-cert-show.sample", both),
         ("read-cert-make.first", first),

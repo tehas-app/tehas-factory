@@ -1516,6 +1516,9 @@ time is UTC in whole seconds, like `2026-12-27T22:30:00Z`.
 | Field | Meaning |
 | --- | --- |
 | `now` | From `show`: the factory's time |
+| `state` | From `show`: whether the server would open its port, judged at this call. It does not say that the server runs |
+| `word` | In `state`: `good`; `new`, nothing was made yet; `old`, the last written time is more than an hour ago; `ahead`, it is more than five minutes in the future; `missing`, there are keys or a certificate and no time that can be read; `clock`, the system does not say that its clock is synchronised. All but `good` and `new` keep the port shut, and so does a word that a reader does not know |
+| `written` | In `state`: the time that was written last, left out when there is none or it cannot be read |
 | `current` | From `show`: the certificate that is served, left out when none was made yet |
 | `next` | From `show`: the certificate that waits for `switch`, left out when there is none |
 | `pin` | The SHA-256 of the certificate's public key (its SubjectPublicKeyInfo), 64 lower-case hexadecimal digits |

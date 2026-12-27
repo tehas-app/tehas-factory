@@ -16,6 +16,7 @@ use std::fs;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
+use tehas_core::read_folder;
 use tehas_core::sum::sha256_hex;
 use tehas_core::testdir::TestDir;
 
@@ -33,7 +34,7 @@ fn say<T: DeserializeOwned>(f: &ReadFolder, now: i64, words: &[&str]) -> Result<
     let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
     let ask = parse(&words).unwrap();
     assert!(ask.json, "{words:?}");
-    run(f, &ask, now).map(|text| serde_json::from_str(&text).unwrap())
+    run(f, &ask, now, || true).map(|text| serde_json::from_str(&text).unwrap())
 }
 
 #[derive(Debug, Deserialize)]
@@ -48,6 +49,17 @@ struct Of {
 struct Shown {
     current: Option<Of>,
     next: Option<Of>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Stands {
+    state: Word,
+}
+
+#[derive(Debug, Deserialize)]
+struct Word {
+    word: String,
+    written: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -318,6 +330,55 @@ fn each_command_is_safe_to_run_again() {
         assert_eq!(switch_to(&f, NOW, other).unwrap_err().0, 1);
     }
     assert_eq!(file(&f, ReadFile::Current), bytes);
+}
+
+/// `show` in the words for a person, with a clock that is trusted or not.
+fn told(f: &ReadFolder, now: i64, synchronised: fn() -> bool) -> String {
+    let ask = parse(&["show".to_string()]).unwrap();
+    run(f, &ask, now, synchronised).unwrap()
+}
+
+fn state(f: &ReadFolder, now: i64) -> (String, Option<String>) {
+    let shown: Stands = say(f, now, &["show", "--json"]).unwrap();
+    (shown.state.word, shown.state.written)
+}
+
+/// The harm: a restored machine looks well, or `show` itself writes the fresh
+/// time that opens the port on old keys.
+#[test]
+fn show_says_when_an_old_state_keeps_the_port_shut_and_writes_nothing() {
+    let d = TestDir::new("read-cert-state");
+    let f = folder(&d);
+    let word = |now| state(&f, now).0;
+    assert_eq!(state(&f, NOW), ("new".into(), None));
+    assert!(!told(&f, NOW, || true).contains("port"));
+    assert!(!f.dir().exists() && !f.log_dir().exists());
+
+    made(&f, NOW);
+    let written = Some(time::iso(NOW));
+    assert_eq!(state(&f, NOW + 3600), ("good".into(), written.clone()));
+    assert!(!told(&f, NOW + 3600, || true).contains("port"));
+    let old = NOW + 3601;
+    assert_eq!(state(&f, old), ("old".into(), written.clone()));
+    let said = told(&f, old, || true);
+    let line = said.lines().find(|l| l.starts_with("port")).unwrap();
+    assert!(line.contains(&time::iso(NOW)), "{line}");
+    assert!(line.contains("tehas read confirm"), "{line}");
+    assert_eq!(state(&f, NOW - 301), ("ahead".into(), written));
+    assert!(told(&f, NOW, || false).contains("clock is synchronised"));
+    // It wrote no time, however often it was asked.
+    assert_eq!(
+        file(&f, ReadFile::Alive),
+        read_folder::alive_text(NOW).as_bytes()
+    );
+    assert_eq!(word(old), "old");
+
+    put(&f, ReadFile::Alive, b"soon");
+    assert_eq!(state(&f, NOW), ("missing".into(), None));
+    fs::remove_file(f.path(ReadFile::Alive)).unwrap();
+    assert_eq!(state(&f, NOW), ("missing".into(), None));
+    assert!(told(&f, NOW, || true).contains("no written time"));
+    assert!(!f.path(ReadFile::Alive).exists());
 }
 
 /// The harm: every try to renew gives one that readers refuse.

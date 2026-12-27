@@ -26,10 +26,13 @@ pub use cert::Cert;
 
 use serde::Serialize;
 use std::path::Path;
+use tehas_core::clock;
 use tehas_core::exit;
 use tehas_core::file::ReadError;
 use tehas_core::home::Home;
-use tehas_core::read_folder::{LockError, Locked, ReadFile, ReadFolder, LOCK_WAIT};
+use tehas_core::read_folder::{
+    LockError, Locked, ReadFile, ReadFolder, Standing, Written, LOCK_WAIT,
+};
 use tehas_core::time;
 
 const USAGE: &str =
@@ -114,11 +117,16 @@ pub fn main(given: &[String]) -> u8 {
         Ok(ask) => ask,
         Err(rc) => return rc,
     };
-    let Some(home) = home() else {
+    let Some(home) = Home::of_host() else {
         eprintln!("tehas read-cert: neither TEHAS_HOME nor HOME is set");
         return exit::SETTINGS;
     };
-    match run(&ReadFolder::of(&home), &ask, time::now()) {
+    match run(
+        &ReadFolder::of(&home),
+        &ask,
+        time::now(),
+        clock::synchronised,
+    ) {
         Ok(text) => {
             tehas_core::outln!("{text}");
             exit::OK
@@ -130,27 +138,31 @@ pub fn main(given: &[String]) -> u8 {
     }
 }
 
-/// The home, as `tehas status` finds it: no settings are loaded, so what they
-/// hold cannot keep a person from changing a lost certificate.
-fn home() -> Option<Home> {
-    let user = || std::env::var_os("HOME").filter(|h| !h.is_empty());
-    Home::from_env().or_else(|| user().map(|h| Home::new(Path::new(&h).join("tehas"))))
-}
-
-/// What the command prints.
-fn run(folder: &ReadFolder, ask: &Ask, now: i64) -> Result<String, Fail> {
+/// What the command prints. `synchronised` says whether the system trusts its
+/// clock, and `show` alone asks it.
+fn run(
+    folder: &ReadFolder,
+    ask: &Ask,
+    now: i64,
+    synchronised: fn() -> bool,
+) -> Result<String, Fail> {
     Ok(match &ask.verb {
         Verb::Show => {
             let held = served(folder)?;
+            let state = State {
+                standing: folder.standing(now, synchronised()),
+                written: folder.written(),
+            };
             if ask.json {
                 line(&ShowObject {
                     api: 1,
                     now: time::iso(now),
+                    state: StateObject::of(&state),
                     current: held.current.cert().map(CertObject::of),
                     next: held.next.cert().map(CertObject::of),
                 })?
             } else {
-                person(&held, now)
+                person(&held, &state, now)
             }
         }
         Verb::Make { days, replace } => {
@@ -271,6 +283,41 @@ fn served(folder: &ReadFolder) -> Result<Files, Fail> {
     Ok(held)
 }
 
+/// Whether the server would open its port on this folder, judged by the rule
+/// of its start. Nothing is written: a fresh time would hide an old state.
+struct State {
+    standing: Standing,
+    written: Written,
+}
+
+impl State {
+    fn at(&self) -> Option<i64> {
+        match self.written {
+            Written::At(t) => Some(t),
+            Written::Never | Written::Unreadable => None,
+        }
+    }
+
+    /// Why the port would stay shut and what a person does about it.
+    fn shut(&self) -> Option<String> {
+        let at = self.at().map(time::iso).unwrap_or_default();
+        let why =
+            match self.standing {
+                Standing::Good | Standing::New => return None,
+                Standing::Clock => return Some(
+                    "stays shut until the system says that its clock is synchronised (timedatectl)"
+                        .to_string(),
+                ),
+                Standing::Old => format!("the last written time is {at}, more than an hour ago"),
+                Standing::Ahead => format!("the last written time is {at}, which is still to come"),
+                Standing::Missing => "there is no written time that can be read".to_string(),
+            };
+        Some(format!(
+            "stays shut: {why}. A person who knows that this machine was only stopped says so: tehas read confirm. After a restore or a copy the steps in tehas help read-cert come first"
+        ))
+    }
+}
+
 /// What `make` gives.
 struct Made {
     cert: Cert,
@@ -363,11 +410,28 @@ impl<'a> CertObject<'a> {
     }
 }
 
+#[derive(Serialize)]
+struct StateObject {
+    word: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    written: Option<String>,
+}
+
+impl StateObject {
+    fn of(state: &State) -> StateObject {
+        StateObject {
+            word: state.standing.word(),
+            written: state.at().map(time::iso),
+        }
+    }
+}
+
 /// api/read-cert-show.schema.json.
 #[derive(Serialize)]
 struct ShowObject<'a> {
     api: u8,
     now: String,
+    state: StateObject,
     #[serde(skip_serializing_if = "Option::is_none")]
     current: Option<CertObject<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -397,8 +461,11 @@ fn line(object: &impl Serialize) -> Result<String, Fail> {
 }
 
 /// `show` for a person.
-fn person(held: &Files, now: i64) -> String {
+fn person(held: &Files, state: &State, now: i64) -> String {
     let mut out = format!("now      {}", time::iso(now));
+    if let Some(why) = state.shut() {
+        out.push_str(&format!("\nport     {why}"));
+    }
     for (name, slot) in [("current", &held.current), ("next", &held.next)] {
         let said = match slot {
             Slot::Holds(c) => format!(
