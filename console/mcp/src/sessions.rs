@@ -4,7 +4,7 @@
 //! which the analytics writer reads too. A log's file name is never returned.
 
 use crate::args::{Arg, Args};
-use crate::error::{self, Absent, Fault, ReadError, SourceFile};
+use crate::error::{self, Absent, BadSource, Fault, ReadError, SourceFile};
 use crate::snapshot::{Fact, Loose, Many, Scalar, Session, Snapshot};
 use crate::spec::Spec;
 use crate::tools::{self, word, Dirs, Links};
@@ -408,14 +408,13 @@ pub fn find(snap: &Snapshot, id: &str) -> Result<Session, ReadError> {
     if !ID.is_match(id) {
         return Err(error::session_id());
     }
-    snap.sessions()
-        .find(|s| s.text("id") == Some(id))
-        .ok_or_else(|| {
-            ReadError::Absent(Absent::Run {
-                id: id.to_string(),
-                days: snap.days,
-            })
+    let mut runs = snap.sessions();
+    runs.find(|s| s.text("id") == Some(id)).ok_or_else(|| {
+        runs.lacks(Absent::Run {
+            id: id.to_string(),
+            days: snap.days,
         })
+    })
 }
 
 /// `live/status.json`, read for the server: the repository whose items an
@@ -482,6 +481,13 @@ pub(crate) struct Planned {
     pub issue: Fact,
 }
 
+/// A published file as `live` read it.
+pub(crate) struct Published<T> {
+    pub read: T,
+    /// Why `read` is empty when the file did not say so itself.
+    pub unread: Option<BadSource>,
+}
+
 /// A published file, read and typed: a file the host has not written reads as
 /// the empty reading, and a field of another type than the one named reads as
 /// nothing - what indexing a document gave for any shape this file is not. A
@@ -490,16 +496,25 @@ pub(crate) struct Planned {
 pub(crate) fn live<T: serde::de::DeserializeOwned + Default>(
     dirs: &Dirs,
     file: &'static str,
-) -> Result<T, ReadError> {
+) -> Result<Published<T>, ReadError> {
     match std::fs::metadata(dirs.live.join(file)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
-        _ => tools::read(&dirs.live, file).map(|v| serde_json::from_value(v).unwrap_or_default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Published {
+            read: T::default(),
+            unread: Some(BadSource {
+                file: SourceFile::Live(file),
+                fault: Fault::Missing,
+            }),
+        }),
+        _ => tools::read(&dirs.live, file).map(|v| Published {
+            unread: tools::not_object(file, &v),
+            read: serde_json::from_value(v).unwrap_or_default(),
+        }),
     }
 }
 
 /// The links of the repository the published status names.
 fn linker(dirs: &Dirs) -> Result<Linker, ReadError> {
-    let status = live::<Status>(dirs, "status.json")?;
+    let status = live::<Status>(dirs, "status.json")?.read;
     Ok(Linker::of(
         dirs.links,
         status.repo.get().map(String::as_str),
@@ -658,7 +673,8 @@ pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ReadErro
     let mut passed = before.is_none();
     let mut found: Vec<Value> = Vec::new();
     let mut left_out = 0u64;
-    for s in snap.sessions() {
+    let mut runs = snap.sessions();
+    for s in runs.by_ref() {
         if !passed {
             passed = s.text("id") == before;
             continue;
@@ -691,7 +707,7 @@ pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ReadErro
         }
     }
     if !passed {
-        return Err(ReadError::Absent(Absent::Before { days: snap.days }));
+        return Err(runs.lacks(Absent::Before { days: snap.days }));
     }
     let more = found.len() > limit;
     found.truncate(limit);
@@ -1108,7 +1124,10 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ReadE
     // The snapshot first: its header is the one file this tool must read, and
     // a host without it has nothing to answer with.
     let snap = open(dirs)?;
-    let status = live::<Status>(dirs, "status.json")?;
+    let Published {
+        read: status,
+        unread,
+    } = live::<Status>(dirs, "status.json")?;
     let links = Linker::of(dirs.links, status.repo.get().map(String::as_str));
 
     // The first list that holds the number, as the dashboard shows it. The
@@ -1129,7 +1148,11 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ReadE
             break;
         }
     }
-    let running = live::<Running>(dirs, "running.json")?;
+    let Published {
+        read: running,
+        unread: no_running,
+    } = live::<Running>(dirs, "running.json")?;
+    let mut unread = unread.or(no_running);
     let running_cycle = running
         .cycles
         .list()
@@ -1137,7 +1160,8 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ReadE
         .find(|c| c.issue.count() == Some(issue));
     if stage.is_none() && running_cycle.is_none() {
         let health = live::<Health>(dirs, "health.json")?;
-        let planning = health.checks.into_inner().is_some_and(|c| {
+        unread = unread.or(health.unread);
+        let planning = health.read.checks.into_inner().is_some_and(|c| {
             c.plans
                 .list()
                 .iter()
@@ -1158,8 +1182,9 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ReadE
     // the two the answer writes: `prUrl`, whose link the snapshot does not
     // hold, is named here too so one of a hand-written line is no more served
     // than `pick` once served it, until the link replaces it.
-    let mut attempts: Vec<AttemptAnswer> = snap
-        .sessions()
+    let mut runs = snap.sessions();
+    let mut attempts: Vec<AttemptAnswer> = runs
+        .by_ref()
         .filter(|s| s.count("issue") == Some(issue))
         .map(|s| {
             let f = |k: &str| s.field(k).cloned();
@@ -1186,7 +1211,7 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ReadE
     if stage.is_none() && attempts.is_empty() {
         // The dashboard lists it nowhere and it has not run in the window.
         let days = snap.days;
-        return Err(ReadError::Absent(Absent::Story { issue, days }));
+        return Err(runs.lacks(Absent::Story { issue, days }).unless(unread));
     }
     // The named fields copied as they are: an attempt holds only scalars, so
     // the field is the value or nothing, which is all `pick` with `true` made.

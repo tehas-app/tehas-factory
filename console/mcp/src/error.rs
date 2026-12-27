@@ -12,8 +12,11 @@ use std::fmt;
 pub enum ReadError {
     /// The caller asked in a way the read does not take.
     Argument(BadArgument),
-    /// What was asked for is not there.
+    /// What was asked for is not there. Every file that would hold it was read.
     Absent(Absent),
+    /// What was asked for was not found, and `source`, which could hold it,
+    /// was not read to its end. MCP says the sentence of `Absent` alone.
+    Unsure { absent: Absent, source: BadSource },
     /// The offset is past the end of the masked log, which has `size` bytes.
     PastEnd { size: u64 },
     /// Every place to send a log is taken.
@@ -87,6 +90,8 @@ pub enum SourceFile {
     Log(String),
     /// A log of one run, by its word.
     RunLog(&'static str),
+    /// The folder of the logs.
+    LogDir,
 }
 
 /// Why a file gives no answer.
@@ -187,6 +192,30 @@ pub(crate) fn session_id_text() -> ReadError {
     value("id", "is a string like work-12-1792485967")
 }
 
+impl Absent {
+    /// The refusal: a plain absence, unless a file that could hold it was
+    /// not read.
+    pub(crate) fn unless(self, unread: Option<BadSource>) -> ReadError {
+        match unread {
+            None => ReadError::Absent(self),
+            Some(source) => ReadError::Unsure {
+                absent: self,
+                source,
+            },
+        }
+    }
+}
+
+impl ReadError {
+    /// The same refusal after one more file was looked at.
+    pub(crate) fn unless(self, unread: Option<BadSource>) -> ReadError {
+        match self {
+            ReadError::Absent(what) => what.unless(unread),
+            other => other,
+        }
+    }
+}
+
 impl SourceFile {
     pub(crate) fn bad(self, fault: Fault) -> ReadError {
         ReadError::Source(BadSource { file: self, fault })
@@ -214,12 +243,12 @@ impl Fault {
 impl BadSource {
     /// What MCP says after the file's name.
     pub fn why(&self) -> String {
-        use SourceFile::{Counts, Live, Log, RunLog, Runs};
+        use SourceFile::{Counts, Live, Log, LogDir, RunLog, Runs};
         match (&self.fault, &self.file) {
             (Fault::Missing, Live(_)) => "not published",
             (Fault::Missing, Runs | Counts) => "not written",
             (Fault::Missing, Log(_)) => "is not written yet",
-            (Fault::Missing, RunLog(_)) => "is gone",
+            (Fault::Missing, RunLog(_) | LogDir) => "is gone",
             (Fault::Unreadable | Fault::LongHeader | Fault::Shrunk, _) => "could not be read",
             (Fault::NotPlain | Fault::Replaced, _) => "is not a plain file",
             (Fault::TooLarge, _) => "is over 16 MiB and is not served",
@@ -265,6 +294,7 @@ impl fmt::Display for SourceFile {
             SourceFile::Counts => crate::outcomes::FILE,
             SourceFile::Log(name) => name,
             SourceFile::RunLog(word) => word,
+            SourceFile::LogDir => "logs",
         })
     }
 }
@@ -301,7 +331,7 @@ impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ReadError::Argument(bad) => f.write_str(&bad.says),
-            ReadError::Absent(absent) => absent.fmt(f),
+            ReadError::Absent(absent) | ReadError::Unsure { absent, .. } => absent.fmt(f),
             ReadError::PastEnd { size } => {
                 write!(f, "offset is past the end; the size is {size}")
             }
@@ -358,9 +388,127 @@ mod tests {
         path
     }
 
+    fn live(dirs: &Dirs, file: &str, v: Value) {
+        std::fs::write(dirs.live.join(file), v.to_string()).unwrap();
+    }
+
     fn log(dirs: &Dirs, args: Value) -> ReadError {
         let args = logs::LogArgs::read(&Args::from(args)).unwrap();
         logs::call(dirs, &args).map(|_| ()).unwrap_err()
+    }
+
+    fn missing(file: &'static str) -> BadSource {
+        BadSource {
+            file: SourceFile::Live(file),
+            fault: Fault::Missing,
+        }
+    }
+
+    // Harm: a reader is told a run is gone for good when the file that keeps
+    // the runs could not be read.
+    #[test]
+    fn a_run_of_a_file_that_broke_is_not_said_to_be_gone() {
+        let (_root, dirs) = world("broke");
+        let path = runs(&dirs, &[]);
+        let snap = Snapshot::open(&dirs.sessions, now()).unwrap();
+        let find = || sessions::find(&snap, "work-1-1234567890").map(|_| ());
+        let absent = Absent::Run {
+            id: "work-1-1234567890".into(),
+            days: 30,
+        };
+        assert_eq!(find(), Err(ReadError::Absent(absent.clone())));
+        let unsure = |fault| {
+            Err(ReadError::Unsure {
+                absent: absent.clone(),
+                source: BadSource {
+                    file: SourceFile::Runs,
+                    fault,
+                },
+            })
+        };
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(find(), unsure(Fault::Missing));
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(find(), unsure(Fault::Unreadable));
+        assert_eq!(
+            find().unwrap_err().to_string(),
+            ReadError::Absent(absent.clone()).to_string()
+        );
+    }
+
+    // Harm: a cycle that runs is said not to run, because the file that lists
+    // the cycles is not there or holds something else.
+    #[test]
+    fn a_cycle_is_absent_only_when_the_list_was_read() {
+        let (_root, dirs) = world("cycle");
+        runs(&dirs, &[]);
+        let by_issue = json!({"issue": 7, "file": "err"});
+        let by_id = json!({"id": "work-7-1792485967", "file": "err"});
+        let cycle = Absent::Cycle { issue: 7 };
+        let run = Absent::Run {
+            id: "work-7-1792485967".into(),
+            days: 30,
+        };
+        let odd = BadSource {
+            fault: Fault::NotObject,
+            ..missing("running.json")
+        };
+        let both = |unread: Option<BadSource>| {
+            assert_eq!(
+                log(&dirs, by_issue.clone()),
+                cycle.clone().unless(unread.clone())
+            );
+            assert_eq!(log(&dirs, by_id.clone()), run.clone().unless(unread));
+        };
+        both(Some(missing("running.json")));
+        live(&dirs, "running.json", json!([]));
+        both(Some(odd));
+        live(&dirs, "running.json", json!({"cycles": []}));
+        both(None);
+
+        // A running cycle whose folder of logs does not open has no known
+        // logs, and that is not the same as having none.
+        let t = now() - 60;
+        live(
+            &dirs,
+            "running.json",
+            json!({"cycles": [{"issue": 7, "running": true, "startedAt": t}]}),
+        );
+        let none = Absent::Log {
+            word: "err",
+            logs: vec![],
+        };
+        assert_eq!(
+            log(&dirs, by_issue.clone()),
+            ReadError::Absent(none.clone())
+        );
+        std::fs::remove_dir(&dirs.logs).unwrap();
+        assert_eq!(
+            log(&dirs, by_issue.clone()),
+            none.unless(Some(BadSource {
+                file: SourceFile::LogDir,
+                fault: Fault::Missing,
+            }))
+        );
+    }
+
+    #[test]
+    fn a_story_is_absent_only_when_every_list_was_read() {
+        let (_root, dirs) = world("story");
+        runs(&dirs, &[]);
+        let args = sessions::IssueArgs::read(&Args::from(json!({"issue": 7}))).unwrap();
+        let story = Absent::Story { issue: 7, days: 30 };
+        for file in ["status.json", "running.json", "health.json"] {
+            assert_eq!(
+                sessions::issue(&dirs, &args).map(|_| ()).unwrap_err(),
+                story.clone().unless(Some(missing(file)))
+            );
+            live(&dirs, file, json!({}));
+        }
+        assert_eq!(
+            sessions::issue(&dirs, &args).map(|_| ()).unwrap_err(),
+            ReadError::Absent(story)
+        );
     }
 
     #[test]

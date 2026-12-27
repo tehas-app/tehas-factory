@@ -339,7 +339,8 @@ pub(crate) fn call(dirs: &Dirs, asked: &ParkArgs) -> Result<ParkAnswer, ReadErro
     let mut latest = true;
     let mut newest: Option<String> = None;
     let mut stop = None;
-    for s in snap.sessions() {
+    let mut runs = snap.sessions();
+    for s in runs.by_ref() {
         if s.whole("issue") != Some(issue) || s.text("kind") != Some("work") {
             continue;
         }
@@ -356,7 +357,7 @@ pub(crate) fn call(dirs: &Dirs, asked: &ParkArgs) -> Result<ParkAnswer, ReadErro
         latest = false;
     }
     let days = snap.days;
-    let s = stop.ok_or(ReadError::Absent(Absent::Stop { issue, days }))?;
+    let s = stop.ok_or_else(|| runs.lacks(Absent::Stop { issue, days }))?;
 
     let word = |k: &str| s.text(k).unwrap_or("");
     let step = match word("lastStep") {

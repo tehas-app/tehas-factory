@@ -9,7 +9,7 @@
 //! name.
 
 use crate::args::{Arg, Args, Shape};
-use crate::error::{self, Absent, Fault, ReadError, SourceFile};
+use crate::error::{self, Absent, BadSource, Fault, ReadError, SourceFile};
 use crate::sessions;
 use crate::snapshot::{LogRow, SearchResume, Session, Snapshot};
 use crate::tools::{self, Dirs, Output};
@@ -411,16 +411,25 @@ fn asked(args: &Args) -> Result<Asked, ReadError> {
     }
 }
 
+/// The session a call names, and why its logs could not be looked for.
+type Named = (Session, Option<BadSource>);
+
 /// The running cycle of `issue` as `live/running.json` has it, started at
 /// `started` when that is given, as a record of the snapshot's shape. Its logs
 /// are found by the stamps of their names. Its id is built from the store's
 /// start and names the running cycle only: the session the run becomes when
-/// it ends has an id built from the supervisor's start, which is later. None
-/// when no cycle of the issue is running; a cycle the store marked lost is
-/// not.
-fn running(dirs: &Dirs, issue: u64, started: Option<i64>) -> Result<Option<Session>, ReadError> {
+/// it ends has an id built from the supervisor's start, which is later. The
+/// inner error is that no cycle of the issue is running, with why the file
+/// could not say so itself; a cycle the store marked lost is not running.
+/// Beside the session stands why its logs could not be looked for.
+fn running(
+    dirs: &Dirs,
+    issue: u64,
+    started: Option<i64>,
+) -> Result<Result<Named, Option<BadSource>>, ReadError> {
     let file = sessions::live::<sessions::Running>(dirs, "running.json")?;
     let Some(t) = file
+        .read
         .cycles
         .list()
         .iter()
@@ -428,7 +437,7 @@ fn running(dirs: &Dirs, issue: u64, started: Option<i64>) -> Result<Option<Sessi
         .filter_map(|c| c.started_at.count())
         .find(|t| started.is_none_or(|s| s == *t))
     else {
-        return Ok(None);
+        return Ok(Err(file.unread));
     };
     let names = log_names(&dirs.logs);
     let found = running_log_files(&dirs.logs, &names, "work", issue as i64, t, tools::now());
@@ -436,23 +445,28 @@ fn running(dirs: &Dirs, issue: u64, started: Option<i64>) -> Result<Option<Sessi
         .into_iter()
         .map(|(word, name, bytes)| LogRow::found(word, name, bytes))
         .collect();
-    Ok(Some(Session::running_cycle(issue, t, logs)))
+    // A folder that does not open gives no names, as an empty one does.
+    let unread = std::fs::read_dir(&dirs.logs).err().map(|e| BadSource {
+        file: SourceFile::LogDir,
+        fault: Fault::opening(e),
+    });
+    Ok(Ok((Session::running_cycle(issue, t, logs), unread)))
 }
 
 /// The session a call names: by id the snapshot's, else a running cycle that
 /// has that id; by issue its running cycle. A snapshot that is not written or
 /// cannot be read does not hide a running cycle: its error is the answer only
 /// when no running cycle has the id.
-fn session_of(dirs: &Dirs, asked: &Asked) -> Result<Session, ReadError> {
+fn session_of(dirs: &Dirs, asked: &Asked) -> Result<Named, ReadError> {
     match asked {
         &Asked::Issue(n) => {
-            running(dirs, n, None)?.ok_or(ReadError::Absent(Absent::Cycle { issue: n }))
+            running(dirs, n, None)?.map_err(|unread| Absent::Cycle { issue: n }.unless(unread))
         }
         Asked::Id(id) => {
             let found = Snapshot::open(&dirs.sessions, tools::now())
                 .and_then(|snap| sessions::find(&snap, id));
             let missing = match found {
-                Ok(s) => return Ok(s),
+                Ok(s) => return Ok((s, None)),
                 Err(e) => e,
             };
             let mut parts = id.split('-');
@@ -462,7 +476,9 @@ fn session_of(dirs: &Dirs, asked: &Asked) -> Result<Session, ReadError> {
                 issue.and_then(|n| n.parse().ok()),
                 t.and_then(|t| t.parse().ok()),
             ) {
-                (Some("work"), Some(n), Some(t)) => running(dirs, n, Some(t))?.ok_or(missing),
+                (Some("work"), Some(n), Some(t)) => {
+                    running(dirs, n, Some(t))?.map_err(|unread| missing.unless(unread))
+                }
                 _ => Err(missing),
             }
         }
@@ -536,7 +552,7 @@ pub(crate) fn call(dirs: &Dirs, args: &LogArgs) -> Result<(Output, LogGuard), Re
     } = *args;
 
     let place = acquire().ok_or(ReadError::Busy)?;
-    let s = session_of(dirs, asked)?;
+    let (s, logs_unread) = session_of(dirs, asked)?;
     let id = s.text("id").unwrap_or("");
     let kind = s.text("kind").unwrap_or("");
     let issue = s.whole("issue").filter(|n| *n > 0);
@@ -557,7 +573,7 @@ pub(crate) fn call(dirs: &Dirs, args: &LogArgs) -> Result<(Output, LogGuard), Re
             .copied()
             .filter(|w| listed.iter().any(|l| l.word() == Some(*w)))
             .collect();
-        return Err(ReadError::Absent(Absent::Log { word, logs }));
+        return Err(Absent::Log { word, logs }.unless(logs_unread));
     };
     let name = entry.name().unwrap_or("");
     if !name_ok(kind, issue, word, name) {
@@ -746,7 +762,8 @@ pub(crate) fn search_call(dirs: &Dirs, args: &SearchArgs) -> Result<(Output, Log
         (_, Some(list)) => {
             let mut left: Vec<&str> = list.clone();
             let mut found: Vec<Session> = Vec::with_capacity(list.len());
-            for s in snap.sessions() {
+            let mut runs = snap.sessions();
+            for s in runs.by_ref() {
                 // One session answers for its id however often the caller names
                 // it, so every name of it is taken out of the list at once: what
                 // is left at the end is a name of no session.
@@ -764,7 +781,7 @@ pub(crate) fn search_call(dirs: &Dirs, args: &SearchArgs) -> Result<(Output, Log
             }
             if let Some(id) = left.first() {
                 // The first id of no session, in the order the caller gave them.
-                return Err(ReadError::Absent(Absent::Run {
+                return Err(runs.lacks(Absent::Run {
                     id: id.to_string(),
                     days: snap.days,
                 }));
