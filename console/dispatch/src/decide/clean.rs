@@ -15,7 +15,6 @@ use regex::Regex;
 use serde_json::json;
 use tehas_core::accounts::account;
 use tehas_core::events::{label_actor, label_state, Events, LabelState};
-use tehas_core::outcome::waits_only_for_a_merge;
 use tehas_core::units;
 
 pub(super) const RUNNING: &str = "tehas:running";
@@ -418,12 +417,7 @@ impl Poll<'_> {
     /// word: the work is done.
     fn waits_for_merge(&self, n: u64, labels: &[String]) -> Option<LabelChange> {
         let end = self.s.issues.get(&n)?.ended.clone()?.ok()??;
-        let waits = end.line.status == "handoff"
-            && end.park.is_none()
-            && end.line.parked != Some(true)
-            && matches!(end.line.rc, Some(10 | 11))
-            && end.line.cap.as_deref().is_some_and(waits_only_for_a_merge)
-            && !has(labels, ATTENTION);
+        let waits = end.line.waits_for_merge() && end.park.is_none() && !has(labels, ATTENTION);
         // Without the new mark the running one has to be of that very cycle.
         let there = has(labels, AWAITING);
         let since = self.running_since(n);

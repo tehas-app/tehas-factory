@@ -13,6 +13,7 @@ use tehas_core::driver::{Driver, BY_DEFAULT};
 use tehas_core::events::{EditRecord, Events, RAW_BODY};
 use tehas_core::grammar::MILLWRIGHT;
 use tehas_core::hold::{Held, HELD_ACCOUNT};
+use tehas_core::outcome::waits_only_for_a_merge;
 use tehas_core::session_credit::{Opened, Record, Root};
 
 /// A list GitHub gave, or a call that failed.
@@ -42,6 +43,33 @@ pub struct EndLine {
     /// It ended as a park: a person has something to decide.
     #[serde(default)]
     pub parked: Option<bool>,
+    /// How its start was given.
+    #[serde(default)]
+    pub how: Option<String>,
+    #[serde(default)]
+    pub failure_kind: Option<String>,
+}
+
+impl EndLine {
+    /// Its pull request waits only for a merge, as the cycle's report said: by
+    /// its cap, or by one of the two ends of lean that have none. A refresh
+    /// that merged the branch in ends with 0, and a pull request that a
+    /// protected branch holds ends with 10 and the kind `verify`. Both are said
+    /// to be no park.
+    pub fn waits_for_merge(&self) -> bool {
+        self.status == "handoff"
+            && self.parked != Some(true)
+            && match (self.rc, self.cap.as_deref()) {
+                (Some(10 | 11), Some(cap)) => waits_only_for_a_merge(cap),
+                (Some(0), None) => {
+                    self.parked == Some(false) && self.how.as_deref() == Some("refresh")
+                }
+                (Some(10), None) => {
+                    self.parked == Some(false) && self.failure_kind.as_deref() == Some("verify")
+                }
+                _ => false,
+            }
+    }
 }
 
 /// The end of a cycle that left its issue marked as running, with the park it

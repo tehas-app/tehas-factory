@@ -295,6 +295,45 @@ fn a_pull_request_that_waits_for_its_merge_is_never_parked_for_its_marks() {
     }
 }
 
+/// The two ends of the lean driver that wait for a merge and have no cap: a
+/// refresh that merged the branch in, and a pull request that a protected
+/// branch holds. The same ends as a park, or of a start that is no refresh,
+/// are a person's.
+#[test]
+fn a_lean_end_with_no_cap_that_waits_for_its_merge_is_never_parked_for_its_marks() {
+    let refresh: &[&str] = &["--rc", "0"];
+    let held: &[&str] = &["--rc", "10", "--failure-kind", "verify"];
+    let cases: [(&str, &str, &[&str], bool, Mark); 6] = [
+        ("refreshed", "refresh", refresh, false, AWAITING),
+        ("protected", "approved", held, false, AWAITING),
+        ("refreshed-parked", "refresh", refresh, true, ATTENTION),
+        ("protected-parked", "approved", held, true, ATTENTION),
+        ("no-refresh", "approved", refresh, false, ATTENTION),
+        ("other-kind", "approved", &["--rc", "10"], false, ATTENTION),
+    ];
+    for (name, how, end, parked, mark) in cases {
+        let w = World::new(&format!("ended-lean-{name}"));
+        let mut args = vec!["--status", "handoff", "--step", "land"];
+        args.extend(end);
+        args.extend(parked.then_some("--parked"));
+        if how == "refresh" {
+            let head = "a".repeat(40);
+            let of = ["--refresh-pr", "80", "--refresh-head", &head];
+            w.t_approve(8, "alice", how, 1_700_000_000, &of);
+            w.t_started(8, None, &[]);
+            let end = [&["cycle-end", "8", "--attempt", "1"], &args[..]].concat();
+            w.store_must(&end, None, Some("8"));
+        } else {
+            w.t_ended(8, "alice", how, &args);
+        }
+        let s = w.serve(site(600));
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{name}: {}", r.out);
+        assert_eq!(s.marks_of(8), std::slice::from_ref(&mark), "{name}: {}", r.out);
+        assert_eq!(r.out.contains("park #8"), mark == ATTENTION, "{name}");
+    }
+}
+
 /// From the lost claim to the poll after the settle time: the open rows hold
 /// the take-off, which is said and parks nothing, and the poll that settles
 /// them takes the mark off.

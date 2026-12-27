@@ -1341,7 +1341,7 @@ impl World {
         self.store_ok(args)
     }
 
-    fn store_must(&self, args: &[&str], now: Option<i64>, lock: Option<&str>) {
+    pub fn store_must(&self, args: &[&str], now: Option<i64>, lock: Option<&str>) {
         let r = self.store_cmd(args, now, lock);
         assert_eq!(r.rc, 0, "the store refused {args:?}: {}", r.out);
     }
