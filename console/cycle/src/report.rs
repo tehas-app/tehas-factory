@@ -2988,6 +2988,12 @@ mod tests {
         );
     }
 
+    /// The open pull request of a cycle of #7, as the ports' answer is kept.
+    fn open_pr(draft: bool) -> Value {
+        json!({"url": "https://fake.test/acme/widget/c/9", "number": 9, "state": "OPEN", "isDraft": draft,
+               "body": "Fixes #7", "title": "x", "headRefName": "feature/x"})
+    }
+
     /// A cycle that handed off at `commit` with a draft pull request open,
     /// its runner exit 30, after its container refused `forks` starts.
     fn refused(forks: &str, cap: Option<&str>) -> Report {
@@ -2996,8 +3002,6 @@ mod tests {
             entry["cap"] = json!(c);
         }
         let result = json!({"schemaVersion": runner::RESULT_SCHEMA, "issues": [entry]});
-        let pr = json!({"url": "https://fake.test/acme/widget/c/9", "number": 9, "state": "OPEN", "isDraft": true,
-                        "body": "Fixes #7", "title": "x", "headRefName": "feature/x"});
         let facts = json!({
             "issue": 7,
             "repo": "acme/widget",
@@ -3014,7 +3018,7 @@ mod tests {
                 "forks": forks,
             },
             "record": { "cycle": { "attempt": 1 } },
-            "github": { "prs": [pr], "attention": false },
+            "github": { "prs": [open_pr(true)], "attention": false },
         });
         let mut f = Facts::from_json(&facts).expect("the facts read");
         f.site = test_site();
@@ -3036,8 +3040,6 @@ mod tests {
         let result = json!({"schemaVersion": runner::RESULT_SCHEMA, "issues": [
             {"issue": 7, "status": "handoff", "branch": "feature/x", "cap": cap,
              "handoff": {"body": "<!-- pi-rukas:handoff issue=7 -->\nCI failed 2 times in a row."}}]});
-        let pr = json!({"url": "https://fake.test/acme/widget/c/9", "number": 9, "state": "OPEN", "isDraft": false,
-                        "body": "Fixes #7", "title": "x", "headRefName": "feature/x"});
         let mut files = json!({"result.json": result.to_string(), "runner_exit": "10\n"});
         if let Some(p) = progress {
             files["progress.json"] = json!(p);
@@ -3053,7 +3055,7 @@ mod tests {
             "start": { "attempt": 1 },
             "files": files,
             "record": { "cycle": { "attempt": 1 } },
-            "github": { "prs": [pr], "attention": false, "checks": checks },
+            "github": { "prs": [open_pr(false)], "attention": false, "checks": checks },
         });
         let mut f = Facts::from_json(&facts).expect("the facts read");
         f.site = test_site();
