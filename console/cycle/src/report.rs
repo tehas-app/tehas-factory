@@ -708,6 +708,91 @@ fn checks_said(checks: Option<Overall>) -> String {
     }
 }
 
+/// What a protected branch still asks for, as far as lean's reason tells it.
+#[derive(Clone, Debug, PartialEq)]
+enum Protected {
+    /// GitHub holds the pull request, and no more is said.
+    Held,
+    /// Required checks that never reported, as pi-rukas lists them: at most
+    /// ten names, joined with a comma, which a name can hold too. `cut` when
+    /// the list lost its end.
+    Missing { names: String, cut: bool },
+    /// The checks the branch requires could not be read.
+    Unread,
+    /// A rule of the branch that no listed check answers for.
+    Rule(String),
+}
+
+impl Protected {
+    /// `<word> is BLOCKED`, or that and one bracket which ends the reason.
+    /// The word is GitHub's own name for the answer, which is not the
+    /// report's to know. A name in the bracket can hold brackets, and one
+    /// that was shortened can lack its closing one, so only a bracket that
+    /// closes too early ends the reading. pi-rukas shortens a long message
+    /// and does not say so: a list of names alone gets that long, so it alone
+    /// may lack its end.
+    fn of(reason: &str) -> Option<Self> {
+        let (_, said) = reason.split_once(' ')?;
+        let rest = said.strip_prefix("is BLOCKED")?;
+        if rest.is_empty() {
+            return Some(Self::Held);
+        }
+        let inside = rest.strip_prefix(" (")?;
+        let closed = inside.strip_suffix(')');
+        let text = closed.unwrap_or(inside);
+        let mut open = 1;
+        for c in text.chars() {
+            open += match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            if open == 0 {
+                return None;
+            }
+        }
+        if let Some(names) = text.strip_prefix("required checks not reported: ") {
+            return Some(Self::Missing {
+                names: names.trim().to_string(),
+                cut: closed.is_none(),
+            });
+        }
+        closed?;
+        if (text.starts_with("the checks ") && text.contains(" requires could not be read"))
+            || text.starts_with("the forge named no target branch")
+        {
+            return Some(Self::Unread);
+        }
+        let rule = text
+            .strip_prefix("the rule ")
+            .and_then(|t| t.strip_suffix(" may want a verdict no row shows"));
+        Some(rule.map_or(Self::Held, |r| Self::Rule(r.to_string())))
+    }
+
+    /// What holds the pull request, in tehas's words.
+    fn said(&self) -> String {
+        match self {
+            Self::Held => "The checks that reported passed, and GitHub holds it until it has what the branch's protection asks for, such as a person's approval or a required check that has not reported.".into(),
+            Self::Missing { names, cut } => {
+                // The reason keeps plain characters only, so a name can be
+                // lost whole.
+                let named = if names.contains(|c: char| c.is_ascii_alphanumeric()) {
+                    let end = if *cut { ", where the list was cut" } else { "" };
+                    format!(" Lean names at most ten of them: `{names}`{end}.")
+                } else {
+                    String::new()
+                };
+                format!("The checks that reported passed, but the branch requires checks that have not reported, and GitHub holds it until they have: a person's approval alone does not release it.{named}")
+            }
+            Self::Unread => "The checks that reported passed, and GitHub holds it. Lean could not read which checks the branch requires, so look on the pull request whether one has not reported or only a person's approval is missing.".into(),
+            Self::Rule(rule) => format!(
+                "The checks that reported passed, and GitHub holds it. The branch has the rule `{}`, and no check that lean sees says whether it is met, so look on the pull request.",
+                rule.trim()
+            ),
+        }
+    }
+}
+
 /// A lean end whose reason pi-rukas gives in `failure.kind` and
 /// `failure.message` only, with no handoff body that says it. The park says
 /// it in fixed words per kind and never quotes the message.
@@ -1638,14 +1723,15 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     // Lean calls a pull request a draft when GitHub answers BLOCKED, which is
     // what a protected branch answers until a person approves. It gives this
     // reason only once every check GitHub lists has ended and none has failed;
-    // a required check that never reported is not in the list. The word before
-    // it is GitHub's own name for the answer, which is not the report's to know.
-    let protected = lean
+    // a required check that never reported is not in the list. pi-rukas 2.3 looks
+    // for such a check and says in a bracket what it found.
+    let protected = (lean
         && rc == 10
         && cap.is_empty()
         && failure_from == "result"
-        && failure_kind == "verify"
-        && matches!(reason.split_once(' '), Some((_, "is BLOCKED")));
+        && failure_kind == "verify")
+        .then(|| Protected::of(&reason))
+        .flatten();
     // The word the end of a start that never ran carries. The park's reason and
     // the summary keep the status below, unless tehas has its own word for the
     // refusal, which wins: lean-refused, or plugin-files-changed for an exit 4.
@@ -1781,10 +1867,10 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     } else if (continued
         || ((rc == 10 || rc == 11)
             && status == "handoff"
-            && (tehas_core::outcome::waits_only_for_a_merge(&cap) || protected)
+            && (tehas_core::outcome::waits_only_for_a_merge(&cap) || protected.is_some())
             && review_held == "false"))
         && !pr.is_empty()
-        && !(lean && (pr_draft || (pr_state != "ready" && !protected)))
+        && !(lean && (pr_draft || (pr_state != "ready" && protected.is_none())))
         && {
             r.asked.push("attention".into());
             match ask.attention() {
@@ -1799,11 +1885,17 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         r.arm = "awaiting-merge";
         r.actions.push(to(State::AwaitingMerge));
         let again = if continued {
-            " Lean merged the branch into it and ran its checks; it did not review it again."
-        } else if protected {
-            " The checks that reported passed, and GitHub holds it until it has what the branch's protection asks for, such as a person's approval or a required check that has not reported. Lean stopped there, before its last run of the full gate."
+            " Lean merged the branch into it and ran its checks; it did not review it again.".into()
+        } else if let Some(p) = &protected {
+            if *p != Protected::Held {
+                r.log.push(format!("#{issue}: {}", p.said()));
+            }
+            format!(
+                " {} Lean stopped there, before its last run of the full gate.",
+                p.said()
+            )
         } else {
-            ""
+            String::new()
         };
         r.actions.push(comment(&|s| {
             format!("Tehas cycle finished: {summary}. Pull request waiting for a human: {pr}{again}{killed}{s}")

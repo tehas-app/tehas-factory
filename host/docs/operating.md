@@ -712,7 +712,12 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
   for an approval, or for a required check that has not reported. Lean calls
   that a draft and does not say which it is; tehas puts the issue in
   `tehas:awaiting-merge` too, and the comment names both and says that lean
-  stopped before its last run of the full gate.
+  stopped before its last run of the full gate. From pi-rukas 2.3 on lean asks
+  GitHub which checks the branch requires. The `gh` of a cycle does not answer
+  that yet, so the comment says that lean could not read them, also when only an
+  approval is missing. Look on the pull request: approve it if every required
+  check has passed, and see to a required check that has not reported. Where
+  lean can read them, the comment names the missing checks.
 - A check that goes red while lean watches the pull request hands the run back
   to a person. A pull request that conflicts
   or falls behind after the run is tehas's, not lean's: the dispatcher starts
