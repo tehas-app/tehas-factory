@@ -1,0 +1,12 @@
+tehas read-cert: the certificate of the read interface.
+
+Still being built in this release: every subcommand of this one exits 78.
+
+Usage: tehas read-cert show [--json]
+       tehas read-cert make [--days N] [--replace] [--json]
+       tehas read-cert switch --to <pin> [--json]
+       tehas read-cert -h|--help    print this text and exit 0
+
+show gives the certificate that is served, the one that waits and the
+factory's time. make makes the one that waits, and switch puts it in the place
+of the one that is served.

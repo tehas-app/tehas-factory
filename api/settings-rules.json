@@ -886,6 +886,20 @@
       "reason": "expected the absolute path of a clone such as /srv/checkout/product"
     },
     {
+      "name": "TEHAS_READ_SERVER",
+      "rule": "one-of",
+      "when": "given",
+      "default": null,
+      "words": [
+        "on",
+        "off",
+        "1",
+        "0"
+      ],
+      "reason": "expected on or off",
+      "building": true
+    },
+    {
       "name": "TEHAS_UPDATE_LOCK_WAIT",
       "rule": "seconds",
       "when": "given",

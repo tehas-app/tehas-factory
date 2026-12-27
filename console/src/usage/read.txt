@@ -1,0 +1,10 @@
+tehas read: say that this machine was only switched off.
+
+Still being built in this release: tehas read confirm exits 78.
+
+Usage: tehas read confirm
+       tehas read -h|--help    print this text and exit 0
+
+The read interface stays shut when the time it wrote last is old, as after a
+restore. confirm writes the time anew. After a restore, a copy or a return
+from an older release the keys and the certificate are made anew first.

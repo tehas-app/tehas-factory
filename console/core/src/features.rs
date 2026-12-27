@@ -486,6 +486,21 @@ pub const FEATURES: &[Feature] = &[
         programs: &[],
         units: &[],
     },
+    // The read interface of 2.4: plain JSON over HTTPS for programs that
+    // read a factory (docs/specs/2026-12-24-read-interface.md). Its switch
+    // is a host setting, as TEHAS_MCP is. Its program and its unit join the
+    // row with the server. The commands for its keys work without the switch,
+    // so that the keys can be made first.
+    Feature {
+        name: "read-interface",
+        stage: Stage::Building,
+        setting: "TEHAS_READ_SERVER",
+        shape: Shape::Switch,
+        settings: &[],
+        since: "v2.4.0-alpha.1",
+        programs: &[],
+        units: &[],
+    },
 ];
 
 /// The internal variable that lets a test turn building features on: their
@@ -1269,6 +1284,12 @@ mod tests {
         }
     }
 
+    /// The row of a setting: of an instance, or of the host.
+    fn row_of(name: &str) -> Option<&'static crate::settings::rules::Setting> {
+        use crate::settings::rules::{HOST, TABLE};
+        TABLE.iter().chain(HOST).find(|s| s.name == name)
+    }
+
     #[test]
     fn every_feature_has_a_lower_case_word_and_a_tehas_switch() {
         let mut names: Vec<&str> = FEATURES.iter().map(|f| f.name).collect();
@@ -1278,10 +1299,8 @@ mod tests {
             assert!(f.setting.starts_with("TEHAS_"), "{}", f.setting);
             assert!(crate::version::is_tag(f.since), "{}", f.since);
             assert!(
-                crate::settings::rules::TABLE
-                    .iter()
-                    .any(|s| s.name == f.setting),
-                "{} has no row in the settings table",
+                row_of(f.setting).is_some(),
+                "{} has no row in a settings table",
                 f.setting
             );
         }
@@ -1931,8 +1950,6 @@ mod tests {
             egress.settings,
             ["TEHAS_ADAPTER_EGRESS_DENY", "TEHAS_PLUGIN_ORIGINS_<NAME>"]
         );
-        // Registered last, so the keys of flags only grow at the end.
-        assert_eq!(FEATURES.last().map(|f| f.name), Some(name));
         // It installs nothing beside what is installed without it.
         let switched = vars(&[on, (TEST_VAR, name)]);
         assert_eq!(installs_in(&switched), installs_in(&vars(&[])));
@@ -2363,14 +2380,36 @@ mod tests {
     }
 
     #[test]
+    fn read_interface_is_building_and_its_switch_is_the_hosts() {
+        let name = "read-interface";
+        assert_eq!(find(name).map(|f| f.stage), Some(Stage::Building));
+        // Registered last, so the keys of flags only grow at the end.
+        assert_eq!(FEATURES.last().map(|f| f.name), Some(name));
+        assert!(crate::settings::rules::in_host_env("TEHAS_READ_SERVER"));
+        assert_eq!(
+            refuse_building(&vars(&[("TEHAS_READ_SERVER", "on")])),
+            Err("TEHAS_READ_SERVER is on and read-interface is still being built in this release: set it to off or take the line out".to_string())
+        );
+        for off in ["", "off", "0"] {
+            assert_eq!(
+                refuse_building(&vars(&[("TEHAS_READ_SERVER", off)])),
+                Ok(())
+            );
+        }
+        let tested = vars(&[("TEHAS_READ_SERVER", "on"), (TEST_VAR, name)]);
+        assert!(on_in(name, &tested));
+    }
+
+    #[test]
     fn a_building_features_switch_defaults_to_off_and_a_selector_to_nothing() {
         use crate::settings::rules::When;
         for f in building() {
-            let row = crate::settings::rules::TABLE
-                .iter()
-                .find(|s| s.name == f.setting)
-                .unwrap();
+            let row = row_of(f.setting).unwrap();
             match f.shape {
+                // A setting of the host has no default: unset is off.
+                Shape::Switch if crate::settings::rules::in_host_env(f.setting) => {
+                    assert_eq!(row.default, None, "{}", f.setting);
+                }
                 Shape::Switch => {
                     assert_eq!(row.default.and_then(switch), Some(false), "{}", f.setting);
                 }

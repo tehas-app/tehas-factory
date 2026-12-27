@@ -2017,6 +2017,27 @@ pub fn schema_value_errors(schema: &str, value: &str) -> String {
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
+/// api/openapi.yaml as JSON, by the YAML reader of scripts/api_changes.py,
+/// which the release reads the document with.
+pub fn openapi() -> serde_json::Value {
+    let code = "import importlib.util as u, json, sys\n\
+                s = u.spec_from_file_location('api_changes', sys.argv[1])\n\
+                m = u.module_from_spec(s)\n\
+                sys.modules['api_changes'] = m\n\
+                s.loader.exec_module(m)\n\
+                print(json.dumps(m.Yaml(open(sys.argv[2], encoding='utf-8').read()).read()))\n";
+    let out = std::process::Command::new("python3")
+        .args(["-I", "-B", "-c", code])
+        .arg(root().join("scripts/api_changes.py"))
+        .arg(root().join("api/openapi.yaml"))
+        .output()
+        .expect("python3");
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "api/openapi.yaml: {why}");
+    serde_json::from_slice(&out.stdout).expect("api/openapi.yaml")
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
 /// jq -c `filter` of `input`, its output without the last newline.
 pub fn jq(filter: &str, input: &str) -> String {
     jq_checked(&["-c", filter], input)
