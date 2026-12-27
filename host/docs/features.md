@@ -298,7 +298,7 @@ repository's contract files were on a work branch when the instance was set up.
   base is green again. Read the run log; when the base was not
   red, reply to the park comment with the word of one of its retries.
 - Nothing deletes a branch a cycle pushed (tehas#1791). Each
-  `feature/issue-<n>` and `finish/issue-<n>` stays on the code host after its issue
+  `lean/issue-<n>`, `feature/issue-<n>` and `finish/issue-<n>` stays on the code host after its issue
   closes, and every product checkout fetches it. Turn on "Automatically delete
   head branches" in the repository's settings, and delete the branches of
   closed issues by hand.

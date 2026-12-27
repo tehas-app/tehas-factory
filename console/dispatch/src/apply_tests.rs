@@ -3022,6 +3022,13 @@ fn a_comments_retry_reads_no_pull_request_of_another_issue() {
         .change(32, "by-hand", |c| {
             c.body("Fixes #7").talk(5, "alice", at, "of seven too")
         })
+        .change(33, "lean/issue-9", |c| {
+            c.body("Closes #9 and closes #7")
+                .talk(6, "alice", at, "of nine, by lean")
+        })
+        .change(34, "lean/issue-7", |c| {
+            c.body("").talk(7, "alice", at, "of seven, by lean")
+        })
         .with_account(
             "alice",
             tehas_ports::AccountKind::Person,
@@ -3034,7 +3041,7 @@ fn a_comments_retry_reads_no_pull_request_of_another_issue() {
     let pulls: Vec<u64> = (ctx.as_array().unwrap().iter())
         .filter_map(|c| c["pr"].as_u64())
         .collect();
-    assert_eq!(pulls, [31, 32], "{ctx}");
+    assert_eq!(pulls, [31, 32, 34], "{ctx}");
 }
 
 #[test]

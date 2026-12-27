@@ -30,7 +30,7 @@ use super::plan::{body, branch_shaped, title, Finished, Plan};
 use super::Ports;
 use std::path::{Path, PathBuf};
 use tehas_core::accounts::folded;
-use tehas_core::issue_pull::names_change;
+use tehas_core::issue_pull::{is_branch_of, names_change};
 use tehas_core::own_changes::{in_parts, Failed};
 use tehas_ports::{
     Access, BlueprintNo, Body, Bound, Branch, ChangeFilter, ChangeStates, NewChange, Outcome, Sent,
@@ -250,18 +250,16 @@ fn copy_exclude(workspace: &Path, repo: &Path) {
     }
 }
 
-/// The kept workspace's branch: `feature/issue-<n>`, with the optional slug
-/// pi-rukas gives it, as the grammar of src/finish/plan.rs reads it. The first
-/// name of a `for-each-ref` answer that is the issue's. A name that is no branch
-/// name is not the issue's branch, so a `feature/issue-7-` or a name of another
-/// issue's number is not taken for it.
+/// The kept workspace's branch: lean's `lean/issue-<n>`, or `feature/issue-<n>`
+/// with the optional slug an older cycle gave it, as the grammar of
+/// src/finish/plan.rs reads it. The first name of a `for-each-ref` answer that
+/// is the issue's. A name that is no branch name is not the issue's branch, so a
+/// `feature/issue-7-` or a name of another issue's number is not taken for it.
 pub fn issue_branch_of(names: &str, n: u64) -> Option<String> {
-    let want = format!("feature/issue-{n}");
-    let slug = format!("{want}-");
     names
         .lines()
         .map(str::trim_end)
-        .find(|l| *l == want || (l.starts_with(&slug) && branch_shaped(l)))
+        .find(|l| is_branch_of(l, n) && branch_shaped(l))
         .map(str::to_string)
 }
 

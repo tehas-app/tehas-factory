@@ -761,12 +761,18 @@ fn a_branch_of_another_issue_is_not_this_issue_s_branch() {
 
 #[test]
 fn a_branch_named_without_a_slug_is_still_the_issue_s() {
-    let w = World::new("no-slug");
-    w.kept("feature/issue-7", &[("a.txt", "x\n")]);
-    let mut h = w.host();
-    let got = finish(&w.plan(), &mut h, &mut w.ports());
-    assert_eq!(got.why, "", "{}", got.why);
-    assert!(w.remote_has("finish/issue-7"));
+    // The one name lean gives a branch, and the older one with no slug.
+    for (case, branch) in [
+        ("lean-branch", "lean/issue-7"),
+        ("no-slug", "feature/issue-7"),
+    ] {
+        let w = World::new(case);
+        w.kept(branch, &[("a.txt", "x\n")]);
+        let mut h = w.host();
+        let got = finish(&w.plan(), &mut h, &mut w.ports());
+        assert_eq!(got.why, "", "{branch}: {}", got.why);
+        assert!(w.remote_has("finish/issue-7"), "{branch}");
+    }
 }
 
 #[test]
@@ -1503,6 +1509,11 @@ fn the_issue_s_branch_among_the_names_git_answers() {
         Some("feature/issue-7-default")
     );
     assert_eq!(issue_branch_of("main\nnext\n", 7), None);
+    assert_eq!(
+        issue_branch_of("lean/issue-70\nlean/issue-7\nmain\n", 7).as_deref(),
+        Some("lean/issue-7")
+    );
+    assert_eq!(issue_branch_of("lean/issue-70\nlean/issue-7-x\n", 7), None);
     assert_eq!(
         issue_branch_of("feature/issue-7\n", 7).as_deref(),
         Some("feature/issue-7")

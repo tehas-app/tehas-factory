@@ -1663,12 +1663,10 @@ pub struct BotPr {
 }
 
 impl BotPr {
-    /// A pull request of issue `n`'s own branch, `feature/issue-<n>` or
-    /// `feature/issue-<n>-*`. Its body does not count: any cycle can write
-    /// `Fixes #<n>` in a pull request of its own.
+    /// A pull request of issue `n`'s own branch. Its body does not count: any
+    /// cycle can write `Fixes #<n>` in a pull request of its own.
     pub fn own_branch(&self, n: u64) -> bool {
-        let branch = format!("feature/issue-{n}");
-        self.head == branch || self.head.starts_with(&format!("{branch}-"))
+        tehas_core::issue_pull::is_branch_of(&self.head, n)
     }
 }
 

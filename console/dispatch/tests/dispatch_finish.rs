@@ -70,7 +70,7 @@ fn bot_pr(
     at: &str,
 ) -> tehas_ports::fake::World {
     world.set_now(At::new(epoch(at)));
-    world.change(no, "feature/issue-9-x", |c| {
+    world.change(no, "lean/issue-9", |c| {
         c.title("Work")
             .body("Fixes #9")
             .author("factory")

@@ -672,6 +672,9 @@ mod tests {
         let pr = |head: &str, body: &str| json!({"headRefName": head, "body": body});
         assert!(own_branch(&pr("feature/issue-9", ""), 9));
         assert!(own_branch(&pr("feature/issue-9-x", ""), 9));
+        assert!(own_branch(&pr("lean/issue-9", ""), 9));
+        assert!(!own_branch(&pr("lean/issue-91", ""), 9));
+        assert!(!own_branch(&pr("lean/issue-8", "Fixes #9"), 9));
         assert!(!own_branch(&pr("feature/issue-91", ""), 9));
         assert!(!own_branch(&pr("x/feature/issue-9", ""), 9));
         // A body that closes the issue, from another branch, is not its own.

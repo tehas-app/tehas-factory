@@ -107,7 +107,8 @@ stopped cycle left and opens it as a draft pull request, so the factory does
 the push and nobody outside the host needs write access to the code. It finds
 the kept workspace `$TEHAS_WORK_DIR-<issue>`, which is
 `~/tehas/work/<name>-<issue>` for a host that keeps its settings in `~/tehas`,
-and the branch `feature/issue-<issue>-*` in it.
+and the branch `lean/issue-<issue>` in it, or `feature/issue-<issue>-*` of an
+older cycle.
 It makes a repository of its own beside the workspace, fetches the
 workspace's branches into it with `git fetch <workspace>`, rebases the
 branch's commits onto the remote's `<branch>` there, pushes them to a new
@@ -318,7 +319,8 @@ the retry choices: to try again, apply `tehas:ready`.
 What the result says is checked against the adapter. A pull request counts as the
 cycle's only when the bot opened it on the branch the result names and it
 names the issue: its head is
-`feature/issue-<n>-...`, as pi-rukas names a branch, or its body closes `#<n>`
+`lean/issue-<n>`, as pi-rukas names a branch, or the older
+`feature/issue-<n>-...`, or its body closes `#<n>`
 (`Fixes #<n>`, `Closes #<n>`, `Resolved #<n>`; a body that denies it, `does
 not fix #<n>`, closes nothing). Finish and the dispatcher read a pull request
 by the same rule. A pull request on that branch that names
