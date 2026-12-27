@@ -1,5 +1,5 @@
 //! The layout of a tehas home, `$TEHAS_HOME`: what is under `state/`,
-//! `live/` and `run/`. This is the one place that writes it. Home only hands
+//! `live/` and `run/`, and the two folders of the read interface. This is the one place that writes it. Home only hands
 //! out paths: it reads no file, makes none and locks none.
 
 use std::ffi::OsString;
@@ -495,6 +495,18 @@ impl Home {
         self.root.join(s.relative())
     }
 
+    /// `read/`, the keys and the certificate of the read interface. Its
+    /// files are `crate::read_folder`'s.
+    pub fn read_dir(&self) -> PathBuf {
+        self.root.join("read")
+    }
+
+    /// `read-log/`, the kept log of the read interface, which no container
+    /// is given.
+    pub fn read_log_dir(&self) -> PathBuf {
+        self.root.join("read-log")
+    }
+
     /// `run/`, where the cycles' copies of the code are made today, as
     /// `<kind>-<issue>-<pid>`.
     pub fn code_copies(&self) -> PathBuf {
@@ -524,6 +536,8 @@ mod tests {
         assert_eq!(at(h().state_dir()), "/h/state");
         assert_eq!(at(Home::new("").state_dir()), "state");
         assert_eq!(at(h().live_dir()), "/h/live");
+        assert_eq!(at(h().read_dir()), "/h/read");
+        assert_eq!(at(h().read_log_dir()), "/h/read-log");
     }
 
     #[test]
