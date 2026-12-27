@@ -147,7 +147,7 @@ def head(kind, key, ident, length):
 
 
 def ask_frame(plugin, grants, timeout, ctx, roots, code, modules, key=7, ident=9,
-              plugin_len=None, ctx_len=None, module_count=None):
+              plugin_len=None, ctx_len=None, module_count=None, repo=None):
     body = b""
     pb = plugin.encode("utf-8")
     body += u16(len(pb) if plugin_len is None else plugin_len) + pb
@@ -159,6 +159,9 @@ def ask_frame(plugin, grants, timeout, ctx, roots, code, modules, key=7, ident=9
         body += opt_path(root)
     body += code
     body += modules_body(modules, module_count)
+    if repo is not None:
+        # The empty tail of the records, and the repository behind it.
+        body += b"\x00" + text16(repo)
     return head(KIND_ASK, key, ident, len(body)) + body
 
 
@@ -227,6 +230,10 @@ DOOR_ACCEPTED = [
         "n" * NAME_MAX, [], 1, "",
         ("/" + "p" * (PATH_MAX - 1), None, None, "/" + "g" * (PATH_MAX - 1)),
         code_component(MIN_COMPONENT), [])),
+    ("ask-repo.bin", lambda: ask_frame(
+        "keeps", [("keep",)], 30_000, '{"trigger":"clock"}',
+        (None, None, None, None), code_component(MIN_COMPONENT), [],
+        repo="https://github.com/acme/keeps")),
     ("ask-component-empty.bin", lambda: ask_frame(
         "empty-parts", [], 0, "", (None, None, None, None),
         code_component(b""), [])),

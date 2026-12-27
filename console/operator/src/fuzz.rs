@@ -1051,6 +1051,10 @@ mod corpora {
             accepted.iter().any(|ask| !ask.modules.is_empty()),
             "no accepted seed carries a module: the ask's modules field would read nowhere",
         );
+        assert!(
+            accepted.iter().any(|ask| ask.repo.is_some()),
+            "no accepted seed names its plugin's repository",
+        );
         let over = files
             .iter()
             .find(|file| {

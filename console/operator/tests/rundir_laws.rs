@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tehas_core::plugin::channel::{read_frame, Answer, Frame, Reply};
-use tehas_core::plugin::door::{Ended as DoorEnded, Grant as DoorGrant};
+use tehas_core::plugin::door::{self, Ended as DoorEnded, Forget, Grant as DoorGrant};
 use tehas_operator::rundirs::RunDirs;
 use tehas_operator::service::{self, Ask, Peer, Service, Stopped};
 use tehas_operator::{Cause, Ended, Files, Imports, Limits, Operator};
@@ -43,6 +43,13 @@ const PROBE: &str = r#"(component
     (func (export "spin") (canon lift (core func $i "spin"))))"#;
 
 /// The operator's own var directory, standing in a temp folder.
+/// Where the operator keeps the files of its plugins.
+const KEPT: &str = "state";
+/// The repository of the laws' plugins.
+const REPO: &str = "https://github.com/acme/law";
+/// Another one, whose plugin may have the same name.
+const OTHER_REPO: &str = "https://github.com/else/law";
+
 fn var() -> (tempfile::TempDir, PathBuf) {
     let keep = tempfile::tempdir().expect("a place for the operator's var");
     let op = keep.path().join("var");
@@ -540,12 +547,17 @@ fn my_peer() -> Peer {
 /// A door serving its own socket in a thread of its own, building its
 /// runs under `op`. The keeper holds the socket.
 fn open_door(op: &Path) -> (PathBuf, tempfile::TempDir) {
+    open_door_for(op, my_peer())
+}
+
+/// The same door for another peer.
+fn open_door_for(op: &Path, peer: Peer) -> (PathBuf, tempfile::TempDir) {
     let keep = tempfile::tempdir().expect("the door's place");
     let path = keep.path().join("op.sock");
     let listener = UnixListener::bind(&path).expect("the door's socket");
     let service = Arc::new(Service::new(
         Operator::new(4).expect("an operator"),
-        my_peer(),
+        peer,
         String::new(),
         op.to_path_buf(),
     ));
@@ -570,6 +582,7 @@ fn door_ask(plugin: &str, key: u64, wat_text: &str, timeout_ms: u64) -> Ask {
     );
     a.key = key;
     a.id = 1;
+    a.repo = Some(REPO.to_string());
     a
 }
 
@@ -711,7 +724,7 @@ fn an_asked_run_gets_new_out_and_work_and_finds_nothing_of_an_earlier_run() {
         run_names(&op)
     );
     // The first run found no kept file: it left the first mark.
-    let kept = RunDirs::plugin_state(&op, "law").expect("the kept directory opens");
+    let kept = RunDirs::plugin_state(&op, "law", REPO).expect("the kept directory opens");
     assert_eq!(
         fs::read(kept.join("kept.txt")).expect("the kept file reads"),
         b"first".to_vec(),
@@ -946,8 +959,8 @@ fn the_door_keeps_one_plugin_files_from_another() {
             "the run of {plugin} did not answer: {answer:?}"
         );
     }
-    let law = RunDirs::plugin_state(&op, "law").expect("the kept directory opens");
-    let other = RunDirs::plugin_state(&op, "other").expect("the kept directory opens");
+    let law = RunDirs::plugin_state(&op, "law", REPO).expect("the kept directory opens");
+    let other = RunDirs::plugin_state(&op, "other", REPO).expect("the kept directory opens");
     assert_ne!(law, other, "two plugins share one kept directory");
     // The second run of `law` found the first one's mark and wrote its
     // own; `other` found nothing and left the first mark of its own.
@@ -1039,10 +1052,10 @@ fn the_door_cleaning_never_follows_a_link_out() {
 #[test]
 fn the_kept_directory_belongs_to_the_plugin_and_outlives_the_runs() {
     let (_keep, op) = var();
-    let kept = RunDirs::plugin_state(&op, "law").expect("the kept directory opens");
+    let kept = RunDirs::plugin_state(&op, "law", REPO).expect("the kept directory opens");
     assert!(
-        kept.starts_with(&op) && kept.file_name() == Some(std::ffi::OsStr::new("law")),
-        "the kept directory does not stand under the operator's own place, named for the plugin: {kept:?}"
+        kept.parent() == Some(&op.join(KEPT)) && state_named("law", &kept),
+        "the kept directory does not stand under the operator's own place, named for the plugin and a digest: {kept:?}"
     );
     assert_eq!(
         fs::metadata(&kept)
@@ -1054,7 +1067,7 @@ fn the_kept_directory_belongs_to_the_plugin_and_outlives_the_runs() {
         "the kept directory is not the door's own 0700"
     );
     // Standing again changes nothing.
-    RunDirs::plugin_state(&op, "law").expect("the kept directory opens again");
+    RunDirs::plugin_state(&op, "law", REPO).expect("the kept directory opens again");
     // A run of the same name comes and goes: the kept file stands.
     fs::write(kept.join("kept.txt"), b"keep").expect("the kept file writes");
     let dirs = RunDirs::fresh(&op, "law", 9, false).expect("a run places");
@@ -1064,11 +1077,11 @@ fn the_kept_directory_belongs_to_the_plugin_and_outlives_the_runs() {
         "the cleaning of a run reached the kept files"
     );
     // Another plugin keeps elsewhere.
-    let other = RunDirs::plugin_state(&op, "other").expect("the other kept directory opens");
+    let other = RunDirs::plugin_state(&op, "other", REPO).expect("the other kept directory opens");
     assert_ne!(kept, other, "two plugins share one kept directory");
     // A name that is no plugin opens none.
     assert!(
-        RunDirs::plugin_state(&op, "../escape").is_err(),
+        RunDirs::plugin_state(&op, "../escape", REPO).is_err(),
         "a kept directory opened for a name that is no plugin"
     );
     // Nothing stands where a refused name would have put it: no entry
@@ -1089,4 +1102,232 @@ fn the_kept_directory_belongs_to_the_plugin_and_outlives_the_runs() {
         !found,
         "a refused name still made a kept directory under the operator's place"
     );
+}
+
+/// Whether the folder at `kept` is named for `plugin` and a sha256.
+fn state_named(plugin: &str, kept: &Path) -> bool {
+    let name = kept.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let digest = name.strip_prefix(plugin).and_then(|n| n.strip_prefix('_'));
+    digest.is_some_and(|d| {
+        d.len() == 64
+            && d.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// What an ask to forget `plugin` of `repo` at the door comes back with.
+fn forget(path: &Path, plugin: &str, repo: &str) -> Result<(), Stopped> {
+    let mut stream = UnixStream::connect(path).expect("the door's socket");
+    let f = Forget {
+        key: 77,
+        id: 1,
+        plugin: plugin.to_string(),
+        repo: repo.to_string(),
+    };
+    door::forget(&mut stream, &f, Duration::from_secs(30))
+}
+
+/// A run of the door probe: whether it found a file of an earlier one.
+fn found_kept(path: &Path, op: &Path, key: u64, repo: Option<&str>) -> bool {
+    let mut a = door_ask("law", key, PROBE_ALLOW, 30_000);
+    a.repo = repo.map(str::to_string);
+    let answer = ask_the_door(
+        path,
+        &a,
+        vec![Script::Say],
+        &Release::new(),
+        Arc::new(Mutex::new(Vec::new())),
+        Duration::from_secs(30),
+    );
+    assert!(allowed(&answer), "the run did not answer: {answer:?}");
+    repo.is_some_and(|repo| {
+        let kept = RunDirs::plugin_state(op, "law", repo).expect("the kept directory opens");
+        kept.join("saw.txt").exists()
+    })
+}
+
+/// The folder is the plugin's and its repository's: a plugin of the same name
+/// from another one finds nothing. The address is never a path, and another
+/// spelling of one address is the same folder.
+#[test]
+fn the_door_keeps_one_repository_files_from_another() {
+    let (_keep, op) = var();
+    let (path, _door) = open_door(&op);
+    assert!(!found_kept(&path, &op, 1, Some(REPO)));
+    assert!(!found_kept(&path, &op, 2, Some(OTHER_REPO)));
+    assert!(found_kept(
+        &path,
+        &op,
+        3,
+        Some("https://GitHub.com/acme/law/")
+    ));
+    let at = |repo: &str| RunDirs::plugin_state(&op, "law", repo).expect("it opens");
+    assert_ne!(at(REPO), at("https://github.com/Acme/law"));
+    assert!(state_named("law", &at("https://h/a/b/c/d/e")));
+    for bad in ["", "/etc", "../law", "https://h/a/../../b"] {
+        assert!(RunDirs::plugin_state(&op, "law", bad).is_err(), "{bad:?}");
+    }
+}
+
+/// A folder named by the plugin alone, as builds before this one made it, is
+/// not read, not moved and not deleted.
+#[test]
+fn a_folder_of_the_old_name_is_left_alone() {
+    let (_keep, op) = var();
+    let old = op.join(KEPT).join("law");
+    fs::create_dir_all(&old).expect("the old folder");
+    fs::write(old.join("kept.txt"), b"old").expect("an old file");
+    let (path, _door) = open_door(&op);
+    assert!(!found_kept(&path, &op, 1, Some(REPO)));
+    forget(&path, "law", REPO).expect("it is gone");
+    assert_eq!(fs::read(old.join("kept.txt")).expect("it stands"), b"old");
+    assert!(!old.join("saw.txt").exists());
+}
+
+/// A run whose ask names no repository, as a gate's does not, has no
+/// `/state`, and makes no folder there.
+#[test]
+fn a_run_of_no_named_repository_keeps_nothing() {
+    let (_keep, op) = var();
+    let (path, _door) = open_door(&op);
+    let mut a = door_ask("law", 1, PROBE_ALLOW, 30_000);
+    a.repo = None;
+    let answer = ask_the_door(
+        &path,
+        &a,
+        vec![Script::Say],
+        &Release::new(),
+        Arc::new(Mutex::new(Vec::new())),
+        Duration::from_secs(30),
+    );
+    // The probe passes over the write that is refused it, and answers.
+    assert!(allowed(&answer), "the run did not answer: {answer:?}");
+    assert!(!op.join(KEPT).exists(), "a folder of nobody's was made");
+}
+
+/// To forget deletes that one folder and nothing beside it. Where there is
+/// none the answer is the same, so it can be asked again.
+#[test]
+fn the_door_forgets_one_plugin_and_nothing_else() {
+    let (_keep, op) = var();
+    let (path, _door) = open_door(&op);
+    let mine = RunDirs::plugin_state(&op, "law", REPO).expect("it opens");
+    fs::create_dir_all(mine.join("deep/er")).expect("a tree");
+    fs::write(mine.join("deep/er/kept.txt"), b"mine").expect("a file");
+    let others = [
+        RunDirs::plugin_state(&op, "law", OTHER_REPO).expect("it opens"),
+        RunDirs::plugin_state(&op, "other", REPO).expect("it opens"),
+    ];
+    for other in &others {
+        fs::write(other.join("kept.txt"), b"theirs").expect("a file");
+    }
+    for _ in 0..2 {
+        forget(&path, "law", REPO).expect("the operator says it is gone");
+        assert!(!mine.exists());
+        let left = fs::read_dir(op.join("forgotten")).expect("it reads");
+        assert_eq!(left.count(), 0, "something is left aside");
+    }
+    for other in &others {
+        assert_eq!(
+            fs::read(other.join("kept.txt")).expect("it stands"),
+            b"theirs"
+        );
+    }
+    assert!(matches!(
+        forget(&path, "../law", REPO),
+        Err(Stopped::Ended(_))
+    ));
+}
+
+/// A link in the folder's place goes as the link it is, and what it leads to
+/// stays. A run does not start on one.
+#[test]
+fn a_link_in_the_place_of_the_kept_files_is_not_followed() {
+    let (_keep, op) = var();
+    let outside = op.parent().expect("the keeper's place").join("outside");
+    fs::create_dir_all(&outside).expect("the outside stands");
+    fs::write(outside.join("keep.txt"), OUTSIDE).expect("a file outside");
+    let (path, _door) = open_door(&op);
+    let mine = RunDirs::plugin_state(&op, "law", REPO).expect("it opens");
+    fs::remove_dir(&mine).expect("it was empty");
+    unix_fs::symlink(&outside, &mine).expect("a link in its place");
+    assert!(RunDirs::plugin_state(&op, "law", REPO).is_err());
+    forget(&path, "law", REPO).expect("the link is gone");
+    assert!(fs::symlink_metadata(&mine).is_err(), "the link stands");
+    assert_eq!(
+        fs::read(outside.join("keep.txt")).expect("it stands"),
+        OUTSIDE
+    );
+}
+
+/// While a run of the plugin goes on nothing of it is deleted, and the answer
+/// says that it is busy. After the run it goes.
+#[test]
+fn a_plugin_that_runs_is_not_forgotten_under_its_run() {
+    let (_keep, op) = var();
+    let (path, _door) = open_door(&op);
+    let mine = RunDirs::plugin_state(&op, "law", REPO).expect("it opens");
+    fs::write(mine.join("mark"), b"mine").expect("a file");
+    let release = Release::new();
+    let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    let held = {
+        let (path, release, seen) = (path.clone(), release.clone(), seen.clone());
+        thread::spawn(move || {
+            ask_the_door(
+                &path,
+                &door_ask("law", 1, PROBE_ALLOW, 30_000),
+                vec![Script::Hold],
+                &release,
+                seen,
+                Duration::from_secs(30),
+            )
+        })
+    };
+    wait_until("the held run's head call", || {
+        !seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    });
+    let busy = forget(&path, "law", REPO);
+    assert!(
+        matches!(busy, Err(Stopped::Ended(DoorEnded::Full))),
+        "{busy:?}"
+    );
+    assert!(mine.join("mark").exists());
+    release.go();
+    assert!(allowed(&held.join().expect("the asker ends")));
+    // The place is given back just after the answer.
+    wait_until("the run's place is free", || {
+        forget(&path, "law", REPO).is_ok()
+    });
+    assert!(!mine.exists());
+}
+
+/// What a stop halfway left is no run's to read, does not stand in the way of
+/// the next files, and goes with the next ask.
+#[test]
+fn a_forget_that_stopped_halfway_is_finished_by_the_next() {
+    let (_keep, op) = var();
+    let (path, _door) = open_door(&op);
+    let mine = RunDirs::plugin_state(&op, "law", REPO).expect("it opens");
+    fs::write(mine.join("kept.txt"), b"half").expect("a file");
+    let aside = op.join("forgotten");
+    fs::create_dir(&aside).expect("the place aside");
+    let aside = aside.join(mine.file_name().expect("its name"));
+    fs::rename(&mine, &aside).expect("the first step was done");
+    assert!(!found_kept(&path, &op, 1, Some(REPO)));
+    forget(&path, "law", REPO).expect("the operator says it is gone");
+    assert!(!mine.exists() && !aside.exists());
+}
+
+/// A peer that is not the instance's is refused before its ask is read.
+#[test]
+fn only_the_instances_own_user_may_ask_to_forget() {
+    let (_keep, op) = var();
+    let mine = RunDirs::plugin_state(&op, "law", REPO).expect("it opens");
+    let not_me = Peer::new(u32::MAX - 7, "law".to_string(), "law".to_string(), 0);
+    let (path, _door) = open_door_for(&op, not_me);
+    assert!(matches!(forget(&path, "law", REPO), Err(Stopped::Peer(_))));
+    assert!(mine.exists());
 }

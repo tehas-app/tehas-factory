@@ -24,6 +24,8 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{self as rfs, AtFlags, Dir, FileType, Mode, OFlags};
 
+use tehas_core::plugin::repo_spelling;
+use tehas_core::sum::sha256_hex;
 use tehas_plugin_api::grant::Grants;
 
 use crate::deadline;
@@ -33,8 +35,12 @@ use crate::{mount_of, stays_on_root};
 /// The directory of run directories, under the operator's var directory.
 const RUNS: &str = "runs";
 /// The directory of the plugins' kept files, under the operator's var
-/// directory: one directory per plugin, standing between its runs.
+/// directory: one directory per plugin of one repository, standing between
+/// its runs, its name [`state_name`].
 const STATE: &str = "state";
+/// Where kept files go while [`RunDirs::forget_state`] deletes them. No run
+/// is given a folder of it, so files half deleted are never read again.
+pub(crate) const FORGOTTEN: &str = "forgotten";
 /// The run's own writable directory (`/out`).
 const OUT: &str = "out";
 /// The run's scratch (`/work`).
@@ -94,6 +100,34 @@ fn name_ok(plugin: &str) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// The name of the folder that the plugin `plugin` of the repository `repo`
+/// keeps its files in: the plugin's name, `_`, and the sha256 of the
+/// address's one spelling ([`repo_spelling`]) in lowercase hex.
+///
+/// Nothing of the address itself is in the name, so no `/`, no `..` and no
+/// letter case of it can lead elsewhere. A plugin's name holds no `_` and
+/// the digest has one length, so two pairs never make one name.
+fn state_name(plugin: &str, repo: &str) -> io::Result<String> {
+    name_ok(plugin)?;
+    let repo = repo_spelling(repo).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the plugin's repository has no address the settings take",
+        )
+    })?;
+    Ok(format!("{plugin}_{}", sha256_hex(repo.as_bytes())))
+}
+
+/// The directory `name` of the open `dir`, made at 0700 when it is not
+/// there. A link in its place is an error.
+fn made_dir<Fd: AsFd>(dir: &Fd, name: &str) -> io::Result<OwnedFd> {
+    match rfs::mkdirat(dir, name, Mode::from_bits_retain(0o700)) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(rfs::openat(dir, name, DIR_FLAGS, Mode::empty())?)
 }
 
 impl RunDirs {
@@ -169,25 +203,54 @@ impl RunDirs {
         Ok(RunDirs { base, roots })
     }
 
-    /// The place one plugin's runs keep files between them:
-    /// `<op>/state/<plugin>`, made at 0700 at its first use and never
-    /// taken by a run's cleaning. The cap gives one plugin one run at a
-    /// time, so its runs take turns at this directory.
-    pub fn plugin_state(op: &Path, plugin: &str) -> io::Result<PathBuf> {
-        name_ok(plugin)?;
+    /// The place the runs of one plugin of one repository keep files
+    /// between them: `<op>/state/`[`state_name`], made at 0700 at its first
+    /// use and never taken by a run's cleaning. The cap gives one plugin
+    /// one run at a time, so its runs take turns at this directory. A link
+    /// in its place is an error, and the run does not start.
+    ///
+    /// Operators of builds before this one named the folder by the plugin
+    /// alone. No release carried one. Such a folder is not read, moved or
+    /// deleted: whose it was is not written anywhere.
+    pub fn plugin_state(op: &Path, plugin: &str, repo: &str) -> io::Result<PathBuf> {
+        let name = state_name(plugin, repo)?;
         let op_dir = rfs::openat(rfs::CWD, op, DIR_FLAGS, Mode::empty())?;
-        match rfs::mkdirat(&op_dir, STATE, Mode::from_bits_retain(0o700)) {
-            Ok(()) => {}
-            Err(rustix::io::Errno::EXIST) => {}
+        made_dir(&made_dir(&op_dir, STATE)?, &name)?;
+        Ok(op.join(STATE).join(name))
+    }
+
+    /// Deletes what the plugin `plugin` of the repository `repo` kept, and
+    /// nothing else. Ok: nothing of it is left, also where there was
+    /// nothing. The caller sees to it that no run of the plugin is going.
+    ///
+    /// The folder is first moved to [`FORGOTTEN`] in one step, so a stop
+    /// halfway leaves no run a part of the files. What an earlier stop left
+    /// there goes too: with this call, or at the operator's next start. A
+    /// link in the folder's place goes as the link it is.
+    pub fn forget_state(op: &Path, plugin: &str, repo: &str) -> io::Result<()> {
+        let name = state_name(plugin, repo)?;
+        let op_dir = rfs::openat(rfs::CWD, op, DIR_FLAGS, Mode::empty())?;
+        let state = match rfs::openat(&op_dir, STATE, DIR_FLAGS, Mode::empty()) {
+            Ok(state) => Some(state),
+            Err(rustix::io::Errno::NOENT) => None,
             Err(e) => return Err(e.into()),
+        };
+        let forgotten = made_dir(&op_dir, FORGOTTEN)?;
+        let at = op.join(FORGOTTEN).join(&name);
+        // The name is free before the folder moves onto it.
+        take(&forgotten, &at, &name)?;
+        if let Some(state) = state {
+            match rfs::renameat(&state, name.as_str(), &forgotten, name.as_str()) {
+                Ok(()) => {}
+                Err(rustix::io::Errno::NOENT) => return Ok(()),
+                Err(e) => return Err(e.into()),
+            }
+            // "It is gone" has to hold after a power cut as well.
+            rfs::fsync(&state)?;
+            take(&forgotten, &at, &name)?;
+            rfs::fsync(&forgotten)?;
         }
-        let state = rfs::openat(&op_dir, STATE, DIR_FLAGS, Mode::empty())?;
-        match rfs::mkdirat(&state, plugin, Mode::from_bits_retain(0o700)) {
-            Ok(()) => {}
-            Err(rustix::io::Errno::EXIST) => {}
-            Err(e) => return Err(e.into()),
-        }
-        Ok(op.join(STATE).join(plugin))
+        Ok(())
     }
 
     /// The roots of this set, for the run's `fs` port.
@@ -245,18 +308,14 @@ pub fn sweep_stale_sets(runs: &Path, report: &mut dyn FnMut(String)) -> usize {
         // nothing to sweep or to say.
         Err(rustix::io::Errno::NOENT) => return 0,
         Err(e) => {
-            report(format!(
-                "the operator's sweep could not open the runs directory: {e}"
-            ));
+            report(format!("the operator's sweep could not open {runs:?}: {e}"));
             return 0;
         }
     };
     let read = match Dir::read_from(&dir) {
         Ok(read) => read,
         Err(e) => {
-            report(format!(
-                "the operator's sweep could not read the runs directory: {e}"
-            ));
+            report(format!("the operator's sweep could not read {runs:?}: {e}"));
             return 0;
         }
     };
@@ -283,6 +342,17 @@ pub fn sweep_stale_sets(runs: &Path, report: &mut dyn FnMut(String)) -> usize {
         }
     }
     taken
+}
+
+/// Takes `name` out of the open directory `dir`, `at` being its path: a
+/// directory with all it holds, anything else as the entry it is.
+fn take<Fd: AsFd>(dir: &Fd, at: &Path, name: &str) -> io::Result<()> {
+    match rfs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Directory => clean(at),
+        Ok(_) => Ok(rfs::unlinkat(dir, name, AtFlags::empty())?),
+        Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Takes the set at `base` away: every entry of the run's directory and

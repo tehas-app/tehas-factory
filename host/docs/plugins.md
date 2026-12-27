@@ -276,15 +276,34 @@ question and writes nothing.
 `tehas plugin disable <name>` turns a plugin off at once. It shows the line it
 writes to `TEHAS_PLUGINS_OFF`, asks for one yes, takes the plugin's views off
 the menu and restarts the gate, so everyone signed in to a plugin's view signs
-in again. The pin, the grants, the folder and the runs stay. For a name that
+in again. The pin, the grants, the folder, the data the plugin keeps for itself
+(the grant `keep`) and the runs stay. For a name that
 is on the list already it writes nothing and asks nothing, and turns the
 plugin off if the host still serves it. To turn a plugin on again, run `tehas
 plugin enable` with its address: it comes back at the version it is pinned at,
 from the host's own copy, so its repository need not answer.
 
 `tehas plugin remove <name>` takes the pin, the grants and the folder away,
-of a plugin that is on or off. The runs stay in the state store, and
-`TEHAS_PLUGIN=on` stays for the other plugins.
+of a plugin that is on or off. The data the plugin keeps for itself on this
+host goes too, and no copy is made: the command says so before you answer.
+The runs stay in the state store, and `TEHAS_PLUGIN=on` stays for the other
+plugins.
+
+Only the plugins' operator can open that data, so `remove` asks it to delete
+it. Where the operator does not answer, is of another version or still runs
+the plugin, the plugin is removed all the same. The command then says that the
+data is not deleted yet, and each `tehas update` asks again until it is. If you
+add the plugin from the same address before that, it finds its data again and
+keeps it. A line in `~/tehas/state/plugin-forget` stands for each plugin that
+waits for this.
+
+The data belongs to the plugin's name and its repository's address together. A
+plugin of the same name from another repository never reads it, and neither
+does the same plugin when its address is written another way, but for the case
+of the host's name, `:443` and a slash at the end. Another version from the
+same repository reads it. A plugin that you take out of `TEHAS_PLUGINS` by hand
+leaves its data on the host. A gate's run has no such data yet: its ask does
+not name the repository.
 
 Neither asks a repository, so a slow network does not hold them up. A plugin
 that needs the one you turn off is weighed again at the next `tehas update`.
@@ -568,8 +587,9 @@ else:
   https://<code host>/<owner>/<repository>@<version>` read nothing of the old
   pin. The plugin is off from `remove` until `enable` has read the new version,
   which can run out of time too. The grants go, with a lower number of tokens
-  you gave, and so does the plugin's folder with what its last run made. Its
-  runs stay. You answer for the grants anew. `tehas update` says that the
+  you gave, and so do the plugin's folder with what its last run made and the
+  data it keeps for itself. Its runs stay. You answer for the grants anew.
+  `tehas update` says that the
   plugin is not known now. At the commit it was read at before, it stays as it
   was, on or off. One whose pin moved is off until it was read, and
   `tehas update` ends with 1: cycle starts may be held for it, and

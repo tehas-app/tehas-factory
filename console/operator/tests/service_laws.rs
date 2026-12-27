@@ -52,6 +52,9 @@ const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 /// The run's ctx, a gate's own.
 const CTX: &str = r#"{"trigger":"gate"}"#;
 
+/// The repository of a plugin that keeps files.
+const REPO: &str = "https://github.com/acme/law";
+
 // The peer, as the kernel of this process holds it.
 
 /// Our uid and gid, read as the door reads a peer's: the kernel's record
@@ -1153,6 +1156,7 @@ fn the_door_narrows_a_viewer_run() {
         );
         a.key = key;
         a.id = 1;
+        a.repo = Some(REPO.to_string());
         let (answer, seen) = ask_the_door(
             &path,
             &a,
@@ -1161,7 +1165,8 @@ fn the_door_narrows_a_viewer_run() {
             Duration::from_secs(30),
         );
         assert_eq!(answer.expect("the run answered"), ALLOW, "{plugin}");
-        let state = RunDirs::plugin_state(&op_dir(keep.path()), plugin).expect("its kept files");
+        let state =
+            RunDirs::plugin_state(&op_dir(keep.path()), plugin, REPO).expect("its kept files");
         let calls: Vec<Call> = seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

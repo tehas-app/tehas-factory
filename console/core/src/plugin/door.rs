@@ -32,6 +32,9 @@ const VERSION: u8 = 2;
 /// The two frames of the door: the ask in, the answer out.
 pub const KIND_ASK: u8 = 1;
 pub const KIND_ANSWER: u8 = 2;
+/// The ask that a plugin's kept files go for good ([`Forget`]). An operator
+/// from before it answers that this is no ask the door carries.
+pub const KIND_FORGET: u8 = 3;
 
 /// The fixed head of a door frame: version, kind, key, call id and body
 /// length, eighteen bytes, the numbers little endian.
@@ -401,6 +404,12 @@ pub struct Ask {
     /// older decoder refuses. The door's decoder sets it from the wire:
     /// the tail says it, and a body ending at the modules does not.
     pub takes_reports: bool,
+    /// The address of the plugin's repository, as the settings pin it: with
+    /// the plugin's name it names the folder of `/state`. Core sets it from
+    /// its own settings and never from what the plugin says. A run of an ask
+    /// with none has no `/state`: the operator does not guess whose folder
+    /// it would be.
+    pub repo: Option<String>,
 }
 
 /// One core module the ask carries: the name the manifest gives it, and
@@ -599,6 +608,7 @@ impl Ask {
             // An ask built by this codec reads the door's record
             // reports and says so on the wire.
             takes_reports: true,
+            repo: None,
         }
     }
 
@@ -679,6 +689,16 @@ impl Ask {
             bounded(&mut body, &entry.sha256, SHA256_HEX)?;
         } else if self.takes_reports {
             body.push(0);
+        }
+        // The address rides last, behind the records' tail. An ask with
+        // none ends where it always did, byte for byte, and an operator
+        // from before it refuses an ask that has one: it would open the
+        // folder of another repository's plugin.
+        if let Some(repo) = &self.repo {
+            if self.cache.is_empty() && !self.takes_reports {
+                return Err(DOOR_REFUSALS[0]);
+            }
+            bounded(&mut body, repo, PATH_MAX)?;
         }
         // The body's own bound is the door's reading bound: the code and
         // the modules, each held to the cap, always fit it, so a frame
@@ -769,6 +789,7 @@ impl Ask {
                 _ => return Err(DOOR_REFUSALS[0]),
             }
         };
+        let repo = if r.at_end() { None } else { Some(r.address()?) };
         if !r.at_end() {
             return Err(DOOR_REFUSALS[0]);
         }
@@ -787,7 +808,84 @@ impl Ask {
             modules,
             cache,
             takes_reports,
+            repo,
         })
+    }
+}
+
+/// The ask that the operator deletes what one plugin of one repository kept
+/// in `/state`. It names no folder: the operator makes the folder's name from
+/// these two, as it does for a run, so nothing else can be asked away.
+///
+/// The answer is [`Answer::Returned`] with no bytes once nothing is left,
+/// also where there was nothing; [`Answer::Full`] while a run of the plugin
+/// goes on; and [`Answer::Failed`] when something is left, with why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Forget {
+    pub key: u64,
+    pub id: u32,
+    pub plugin: String,
+    /// The address of the plugin's repository, as the settings pin it.
+    pub repo: String,
+}
+
+/// The largest body of a [`Forget`].
+pub const FORGET_BODY_MAX: usize = 2 + NAME_MAX + 2 + PATH_MAX;
+
+impl Forget {
+    pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
+        let mut body = Vec::new();
+        bounded(&mut body, &self.plugin, NAME_MAX)?;
+        bounded(&mut body, &self.repo, PATH_MAX)?;
+        Ok(frame(KIND_FORGET, self.key, self.id, &body))
+    }
+
+    /// The ask of one frame's body, its key and id those of the head.
+    pub fn decode(key: u64, id: u32, body: &[u8]) -> Result<Forget, &'static str> {
+        let mut r = Reader::new(body);
+        let plugin = r.text(NAME_MAX)?;
+        let repo = r.address()?;
+        if !r.at_end() {
+            return Err(DOOR_REFUSALS[0]);
+        }
+        Ok(Forget {
+            key,
+            id,
+            plugin,
+            repo,
+        })
+    }
+}
+
+/// Asks the door that a plugin's kept files go. Ok: the operator says that
+/// nothing of them is left. Every other end, silence past `limit` among
+/// them, is Err: they may still be there.
+pub fn forget(stream: &mut UnixStream, f: &Forget, limit: Duration) -> Result<(), Stopped> {
+    let deadline = Instant::now() + limit;
+    let bytes = f.encode().map_err(Stopped::Refused)?;
+    let sent = stream
+        .set_write_timeout(Some(limit))
+        .and_then(|()| write_frame(stream, &bytes));
+    if let Err(e) = sent {
+        return Err(refusal_left(stream, &e, deadline).unwrap_or(Stopped::Crashed));
+    }
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Stopped::Late);
+        }
+        if stream.set_read_timeout(Some(left)).is_err() {
+            return Err(Stopped::Crashed);
+        }
+        let answer = match read_answer(stream)? {
+            (key, id, answer) if (key, id) == (f.key, f.id) => answer,
+            (0, 0, answer @ (Answer::Peer(_) | Answer::Refused(_))) => answer,
+            _ => continue,
+        };
+        return match mapped(answer)? {
+            r if r.bytes.is_empty() && r.entry.is_none() => Ok(()),
+            _ => Err(Stopped::Crashed),
+        };
     }
 }
 
@@ -1165,6 +1263,15 @@ impl<'a> Reader<'a> {
             return Err(DOOR_REFUSALS[0]);
         }
         String::from_utf8(self.take(len)?.to_vec()).map_err(|_| DOOR_REFUSALS[0])
+    }
+
+    /// The address of a repository, as a pin of the settings may write it.
+    fn address(&mut self) -> Result<String, &'static str> {
+        let text = self.text(PATH_MAX)?;
+        match super::repo_spelling(&text) {
+            Some(_) => Ok(text),
+            None => Err(DOOR_REFUSALS[0]),
+        }
     }
 
     fn path(&mut self) -> Result<Option<PathBuf>, &'static str> {
@@ -1562,9 +1669,10 @@ mod tests {
     use super::{
         ask, ask_receipt_at, ask_report_at, component_max_of, connect, door_sock_path, entry_shape,
         gate_of, read_answer, read_answer_at, read_head, send_whole, sha_shape, write_ask, Answer,
-        Ask, Bad, CacheEntry, Cause, Code, Ended, ModuleBytes, Stopped, ANSWER_BODY_MAX, BODY_MAX,
-        COMPONENT_MAX, COMPONENT_MAX_MIN, DOOR_REFUSALS, DOOR_SOCKET, ENTRY_NAMES_MAX, HEAD_LEN,
-        KIND_ANSWER, KIND_ASK, MODULES_MAX, MODULE_BYTES_MAX, REFUSALS, VERSION,
+        Ask, Bad, CacheEntry, Cause, Code, Ended, Forget, ModuleBytes, Stopped, ANSWER_BODY_MAX,
+        BODY_MAX, COMPONENT_MAX, COMPONENT_MAX_MIN, DOOR_REFUSALS, DOOR_SOCKET, ENTRY_NAMES_MAX,
+        FORGET_BODY_MAX, HEAD_LEN, KIND_ANSWER, KIND_ASK, KIND_FORGET, MODULES_MAX,
+        MODULE_BYTES_MAX, NAME_MAX, PATH_MAX, REFUSALS, VERSION,
     };
     use crate::plugin::gate::{Gated, NoAnswer};
     use std::io::{Read, Write};
@@ -1615,6 +1723,76 @@ mod tests {
         let (key, id, answer) = read_answer(&mut asker).expect("the answer reads");
         assert_eq!((key, id), (42, 1), "the answer does not echo its ask");
         assert_eq!(answer, Answer::Returned(b"answer".to_vec()));
+    }
+
+    /// A gate's ask, which names no repository, and its answer keep their
+    /// bytes: written out here, so a change of either is seen.
+    #[test]
+    fn a_gate_ask_and_its_answer_are_the_bytes_they_were() {
+        let mut want: Vec<u8> = vec![2, 1, 42, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 60, 0, 0, 0];
+        want.extend(b"\x03\x00law\x00\x00\x30\x75\x00\x00\x00\x00\x00\x00");
+        want.extend(b"\x12\x00\x00\x00{\"trigger\":\"gate\"}");
+        want.extend(b"\x00\x00\x00\x00\x00\x0b\x00\x00\x00(component)\x00\x00\x00");
+        assert_eq!(law_ask(42).encode().expect("a frame"), want);
+        let answer = Answer::Returned(b"yes".to_vec()).encode(42, 1);
+        assert_eq!(
+            answer.expect("a frame"),
+            b"\x02\x02\x2a\0\0\0\0\0\0\0\x01\0\0\0\x08\0\0\0\0\x03\0\0\0yes"
+        );
+    }
+
+    /// An ask carries the address of the plugin's repository last, and reads
+    /// back with it. A text that is no address of the settings is no ask, and
+    /// neither is an address where the records' tail is missing.
+    #[test]
+    fn an_ask_carries_the_repository_of_its_plugin() {
+        let url = "https://github.com/acme/map".to_string();
+        let mut a = law_ask(5);
+        assert_eq!(
+            Ask::decode(&a.encode().unwrap()[HEAD_LEN..]).unwrap().repo,
+            None
+        );
+        a.repo = Some(url.clone());
+        let frame = a.encode().expect("a frame");
+        let back = Ask::decode(&frame[HEAD_LEN..]).expect("it reads back");
+        assert_eq!(back.repo, Some(url));
+        assert_eq!(back.takes_reports, a.takes_reports);
+        for bad in ["", "map", "https://github.com", "https://github.com/a/../b"] {
+            a.repo = Some(bad.to_string());
+            let frame = a.encode().expect("a frame");
+            assert!(Ask::decode(&frame[HEAD_LEN..]).is_err(), "{bad:?}");
+        }
+        a.repo = Some("https://github.com/acme/map".to_string());
+        a.takes_reports = false;
+        assert!(a.encode().is_err());
+    }
+
+    /// The ask to forget rides whole within its own bound, and nothing but a
+    /// name and an address is one.
+    #[test]
+    fn a_forget_rides_whole_and_names_no_folder() {
+        let path = "p".repeat(PATH_MAX - "https://h/".len());
+        let f = Forget {
+            key: 9,
+            id: 3,
+            plugin: "n".repeat(NAME_MAX),
+            repo: format!("https://h/{path}"),
+        };
+        let frame = f.encode().expect("a frame");
+        assert_eq!(frame[1], KIND_FORGET);
+        assert_eq!(frame.len() - HEAD_LEN, FORGET_BODY_MAX);
+        let body = &frame[HEAD_LEN..];
+        assert_eq!(Forget::decode(9, 3, body), Ok(f.clone()));
+        assert!(Forget::decode(9, 3, &body[..body.len() - 1]).is_err());
+        assert!(Forget::decode(9, 3, &[body, b"x"].concat()).is_err());
+        for bad in ["", "../state", "/var/lib/x", "https://h/a/../b"] {
+            let f = Forget {
+                repo: bad.to_string(),
+                ..f.clone()
+            };
+            let frame = f.encode().expect("a frame");
+            assert!(Forget::decode(9, 3, &frame[HEAD_LEN..]).is_err(), "{bad:?}");
+        }
     }
 
     /// The modules of an ask ride whole (part 1.1, #3298): the operator
