@@ -20,6 +20,7 @@ pub mod operator;
 pub mod plugin;
 pub mod poll_timer;
 pub mod read_cert;
+pub mod read_key;
 pub mod rukas;
 pub mod sandbox;
 pub mod settings;

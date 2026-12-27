@@ -710,6 +710,78 @@ lists the view `view` in `live/plugins.json` with the manifest's
 ([The plugins menu](/plugins#the-plugins-menu)). A plugin that goes or is
 refused leaves the menu, and so does every plugin while the feature is off.
 
+## tehas read-key
+
+```
+tehas read-key make --name <name> --rights <right,...> [--days N] [--json]
+tehas read-key list [--json]
+tehas read-key remove <id> [--json]
+tehas read-key remove --all [--json]
+```
+
+The keys of the read interface, which will answer programs that read this
+factory with plain JSON. It is still being built
+([what it leaves visible](/contract#read-interface)): keys can be made and
+taken out, and nothing answers them yet. The two lists of keys of
+[the MCP server](/mcp-server) are other keys and are not touched.
+
+A key names what its reader may read and stops working on its end date, so a
+lost key is worth little and not for long. The command needs no settings, and
+it does not ask whether the interface is on.
+
+- **`make`** prints the key once. Only the SHA-256 of its secret is kept.
+  `--rights` is one or more of `status`, `events`, `runs` and `logs`, with
+  commas between. None includes another. `logs` is the free text of the models
+  and their tools: give it to a reader that needs it. `--days` is 1 to 365, 90
+  when left out.
+- **A name belongs to one reader.** It is 1 to 64 lower-case letters, digits,
+  dots, dashes and underscores. The reader may have two keys of its name while
+  it changes over, and `make` says how many the name had already.
+- **`list`** never shows a key or its hash. A key is `good`, `ended` or
+  `unknown`: one with a field or a right that this release does not know, which
+  is refused and never read as if the field were not there.
+- **`remove <id>`** takes a key out. It is refused at the next request. An id
+  that is not there is no error.
+- **`remove --all`** takes out every key, also an unknown one, and works on a
+  list that cannot be read. Use it after a restore of the home or the machine,
+  on a copy of a machine, and when a list cannot be trusted.
+
+Never give a key as an argument: others on the host can see the arguments of a
+program. The commands take an id, which is no secret.
+
+There can be 64 keys. `make` takes out those that ended more than 30 days ago.
+A key that a command or the health run finds ended is written down as ended and
+stays so when the clock is set back, but only while the system says that its
+clock is synchronised and the time in `~/tehas/read/alive` fits it, so a clock
+that is far ahead ends no key for good.
+
+| File | What it holds |
+| --- | --- |
+| `~/tehas/read/keys.json` | The id, the name, the rights, the dates and the hash of each key. A folder of mode 0700 and a file of 0600; the command refuses the folder when others can open it |
+| `~/tehas/read/alive` | The time, written with the first key |
+| `~/tehas/read-log/keys.log` | A line of JSON for each key made, and one more when it was taken out: id, name, rights, `made`, `ends`, `removed`. So a loss that is noticed late can still be traced. Nothing deletes a line yet |
+
+With `--json` each prints one object: `api/read-key-make.schema.json` has
+`id`, `name`, `rights`, `made`, `ends`, `key` and `sameName`, the number of keys
+the name had already; `api/read-key-list.schema.json` has `keys`, each with its
+`state`; and `api/read-key-remove.schema.json` has `removed`, and `unreadable`
+when `--all` met a list that it could not read. A person's words go to standard
+error. The exit statuses are in
+[the contract](/contract#tehas-read-and-tehas-read-cert-and-tehas-read-key).
+
+## tehas read-cert
+
+```
+tehas read-cert show [--json]
+tehas read-cert make [--days N] [--replace] [--json]
+tehas read-cert switch --to <pin> [--json]
+tehas read confirm
+```
+
+The certificate of the read interface, and the word that a machine was only
+switched off. Both are still being built
+([what it leaves visible](/contract#read-interface)) and exit 78.
+
 ## tehas remote
 
 ```

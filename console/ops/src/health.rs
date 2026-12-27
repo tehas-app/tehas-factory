@@ -548,6 +548,7 @@ fn run_with(
         return not_installed();
     }
     supervise::from_env(home, systemd, records, time::now());
+    crate::read_key::settle_here(&tehas_core::home::Home::new(home));
     let given = match checks(home, &budget, systemd, settings) {
         Ok(gathered) => gathered,
         Err(rc) => return rc,

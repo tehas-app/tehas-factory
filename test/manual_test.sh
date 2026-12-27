@@ -236,7 +236,7 @@ t_lists_of() { # <tehas|tehasbot> <file>
 t_case "the front's verbs and the lists of the pages are both read"
 t_front_verbs tehas "$T/verbs-tehas"
 t_front_verbs tehasbot "$T/verbs-tehasbot"
-t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 43
+t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 46
 # Fifteen with git-credential, the helper of the host's git. The front routes
 # the old writes word of each program so it can answer with the refusal, and
 # a word that answers is a word the front routes.

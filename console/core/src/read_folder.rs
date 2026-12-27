@@ -19,7 +19,7 @@
 //! `tehas read-key remove` waiting for as long as it runs.
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -35,6 +35,13 @@ pub const FILE_MODE: u32 = 0o600;
 
 /// How long a command waits for the folder's lock before it gives up.
 pub const LOCK_WAIT: Duration = Duration::from_secs(10);
+/// The oldest that the time in `alive` may be, in seconds.
+pub const ALIVE_OLDEST: i64 = 3600;
+/// How far ahead of the clock it may be, in seconds.
+pub const ALIVE_AHEAD: i64 = 300;
+
+/// The bound of a file of `read-log/` that is read whole.
+const LOG_BOUND: u64 = 64 << 20;
 /// How long apart the lock is tried.
 const LOCK_APART: Duration = Duration::from_millis(50);
 
@@ -66,6 +73,81 @@ impl ReadFile {
             ReadFile::Next => "next.pem",
             ReadFile::Alive => "alive",
         }
+    }
+}
+
+/// The time in `alive`, as it was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Written {
+    /// There is none.
+    Never,
+    /// Something stands in its place that is no time.
+    Unreadable,
+    /// In seconds since 1970.
+    At(i64),
+}
+
+/// Whether the state of `read/` is this machine's own of a moment ago, or may
+/// be an old one: a restored backup, a copy, or a return from a release that
+/// could not take out a key ("An old state is noticed" in the specification).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// The time that was written last fits the clock.
+    Good,
+    /// Nothing was written yet, and there is nothing that could be old.
+    New,
+    /// The time is more than an hour ago.
+    Old,
+    /// The time is more than five minutes in the future.
+    Ahead,
+    /// There are keys or a certificate and no time that can be read.
+    Missing,
+    /// The system does not say that its clock is synchronised, so nothing was
+    /// compared.
+    Clock,
+}
+
+impl Standing {
+    pub const ALL: [Standing; 6] = [
+        Standing::Good,
+        Standing::New,
+        Standing::Old,
+        Standing::Ahead,
+        Standing::Missing,
+        Standing::Clock,
+    ];
+
+    /// Its word in `tehas read-cert show --json`.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Standing::Good => "good",
+            Standing::New => "new",
+            Standing::Old => "old",
+            Standing::Ahead => "ahead",
+            Standing::Missing => "missing",
+            Standing::Clock => "clock",
+        }
+    }
+
+    /// Whether the port may open, and a key be put down as ended for good.
+    pub const fn is_open(self) -> bool {
+        matches!(self, Standing::Good | Standing::New)
+    }
+}
+
+/// The one rule of the old state: the time `written` last against the clock
+/// that says `now`. `is_used` is whether the folder has keys or a certificate,
+/// and `synchronised` whether the system says that of its clock.
+pub fn standing(written: Written, now: i64, is_used: bool, synchronised: bool) -> Standing {
+    if !synchronised {
+        return Standing::Clock;
+    }
+    match written {
+        Written::Never if !is_used => Standing::New,
+        Written::Never | Written::Unreadable => Standing::Missing,
+        Written::At(t) if t < now.saturating_sub(ALIVE_OLDEST) => Standing::Old,
+        Written::At(t) if t > now.saturating_add(ALIVE_AHEAD) => Standing::Ahead,
+        Written::At(_) => Standing::Good,
     }
 }
 
@@ -114,6 +196,43 @@ impl ReadFolder {
         match read_regular(&self.path(file), bound) {
             Ok((bytes, _)) => Ok(Some(bytes)),
             Err(ReadError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The time that was written last.
+    pub fn written(&self) -> Written {
+        match self.read(ReadFile::Alive, 64) {
+            Ok(None) => Written::Never,
+            Err(_) => Written::Unreadable,
+            Ok(Some(bytes)) => std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|t| crate::time::from_iso(t.trim_end()))
+                .map_or(Written::Unreadable, Written::At),
+        }
+    }
+
+    /// [`standing`] of this folder at `now`. A name that cannot be looked at
+    /// counts as a file that is there, and so does a keys file with no key: a
+    /// doubt keeps the port shut.
+    pub fn standing(&self, now: i64, synchronised: bool) -> Standing {
+        let is_there = |file| {
+            !matches!(
+                fs::symlink_metadata(self.path(file)),
+                Err(e) if e.kind() == ErrorKind::NotFound
+            )
+        };
+        let is_used = [ReadFile::Keys, ReadFile::Current, ReadFile::Next]
+            .into_iter()
+            .any(is_there);
+        standing(self.written(), now, is_used, synchronised)
+    }
+
+    /// The text of a file of `read-log/`, empty when there is none.
+    pub fn read_log(&self, name: &str) -> Result<String, ReadError> {
+        match read_regular(&self.log.join(name), LOG_BOUND) {
+            Ok((bytes, _)) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(ReadError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
             Err(e) => Err(e),
         }
     }
@@ -204,6 +323,41 @@ impl Locked<'_> {
         }
         self.write(ReadFile::Alive, alive_text(now).as_bytes())?;
         Ok(true)
+    }
+
+    /// Add `lines` to a file of `read-log/`, on the disk before it returns.
+    /// What a cut left of a line at its end stays a line of its own.
+    pub fn append_log(&self, name: &str, lines: &[String]) -> io::Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let nofollow = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .mode(FILE_MODE)
+            .custom_flags(nofollow.bits() as i32)
+            .open(self.folder.log.join(name))?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "not a plain file"));
+        }
+        let mut text = String::new();
+        if file.metadata()?.len() > 0 {
+            let mut last = [0u8];
+            file.seek(SeekFrom::End(-1))?;
+            file.read_exact(&mut last)?;
+            if last != *b"\n" {
+                text.push('\n');
+            }
+        }
+        for line in lines {
+            text.push_str(line);
+            text.push('\n');
+        }
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        File::open(&self.folder.log)?.sync_all()
     }
 
     fn sync(&self) -> io::Result<()> {
@@ -412,6 +566,99 @@ mod tests {
         f.lock(LOCK_WAIT).unwrap();
         // The container is given `read/` alone, so it cannot hold the lock.
         assert!(names(f.dir()).is_empty());
+    }
+
+    /// The rule at its bounds, whatever is in the folder.
+    #[test]
+    fn the_time_fits_a_clock_within_an_hour_behind_and_five_minutes_ahead() {
+        let t = 1_800_000_000;
+        for is_used in [true, false] {
+            for (now, want) in [
+                (t, Standing::Good),
+                (t + 3600, Standing::Good),
+                (t + 3601, Standing::Old),
+                (t + 730 * 86_400, Standing::Old),
+                (t - 300, Standing::Good),
+                (t - 301, Standing::Ahead),
+                (0, Standing::Ahead),
+                (i64::MAX, Standing::Old),
+                (i64::MIN, Standing::Ahead),
+            ] {
+                let at = Written::At(t);
+                assert_eq!(standing(at, now, is_used, true), want, "{now}");
+                assert_eq!(standing(at, now, is_used, false), Standing::Clock);
+            }
+            let missing = standing(Written::Unreadable, t, is_used, true);
+            assert_eq!(missing, Standing::Missing);
+        }
+        assert_eq!(standing(Written::Never, t, false, true), Standing::New);
+        assert_eq!(standing(Written::Never, t, true, true), Standing::Missing);
+        assert_eq!(standing(Written::Never, t, false, false), Standing::Clock);
+        let open = Standing::ALL.into_iter().filter(|s| s.is_open());
+        assert_eq!(
+            open.map(Standing::word).collect::<Vec<_>>(),
+            ["good", "new"]
+        );
+    }
+
+    /// The words are those of the schema, in its order.
+    #[test]
+    fn the_words_of_the_standing_are_those_of_the_schema() {
+        #[derive(serde::Deserialize)]
+        struct Schema {
+            #[serde(default)]
+            properties: std::collections::BTreeMap<String, Schema>,
+            #[serde(rename = "enum", default)]
+            words: Vec<String>,
+        }
+        let text = include_str!("../../../api/read-cert-show.schema.json");
+        let schema: Schema = serde_json::from_str(text).unwrap();
+        let words = &schema.properties["state"].properties["word"].words;
+        assert_eq!(*words, Standing::ALL.map(Standing::word));
+    }
+
+    /// A restored folder without its time is not taken for a new one, whichever
+    /// of the other files came back.
+    #[test]
+    fn a_folder_is_new_only_when_none_of_its_files_is_there() {
+        let t = 1_800_000_000;
+        let d = TestDir::new("read-new");
+        let f = folder(&d);
+        assert_eq!(f.standing(t, true), Standing::New, "no folder at all");
+        let locked = f.lock(Duration::ZERO).unwrap();
+        assert_eq!(f.standing(t, true), Standing::New);
+        assert!(locked.first_alive(t).unwrap());
+        assert_eq!(f.written(), Written::At(t));
+        assert_eq!(f.standing(t + 3601, true), Standing::Old);
+        locked.write(ReadFile::Alive, b"soon\n").unwrap();
+        assert_eq!(f.written(), Written::Unreadable);
+        assert_eq!(f.standing(t, true), Standing::Missing);
+        for file in [ReadFile::Keys, ReadFile::Current, ReadFile::Next] {
+            let d = TestDir::new("read-back");
+            let f = folder(&d);
+            f.lock(Duration::ZERO).unwrap().write(file, b"").unwrap();
+            assert_eq!(f.standing(t, true), Standing::Missing, "{file:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_is_added_to_the_log_and_a_cut_one_stays_apart() {
+        let d = TestDir::new("read-append");
+        let f = folder(&d);
+        assert_eq!(f.read_log("keys.log").unwrap(), "");
+        let locked = f.lock(Duration::ZERO).unwrap();
+        locked.append_log("keys.log", &["one".into()]).unwrap();
+        let path = f.log_dir().join("keys.log");
+        assert_eq!(mode(&path), 0o600);
+        fs::write(&path, "one\nha").unwrap();
+        locked
+            .append_log("keys.log", &["two".into(), "three".into()])
+            .unwrap();
+        assert_eq!(f.read_log("keys.log").unwrap(), "one\nha\ntwo\nthree\n");
+        fs::remove_file(&path).unwrap();
+        symlink(d.join("other"), &path).unwrap();
+        assert!(locked.append_log("keys.log", &["x".into()]).is_err());
+        assert!(!d.join("other").exists());
     }
 
     #[test]
