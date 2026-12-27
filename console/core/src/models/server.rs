@@ -1,0 +1,105 @@
+//! The adapter of the ports' [`ModelServer`]: the one place that knows the
+//! server's paths, its documents and how curl says that it failed.
+
+use super::{auth, NoAnswer};
+use serde_json::{json, Value};
+use std::time::Duration;
+use tehas_ports::{ModelEndpoint, ModelServer, NoModels};
+
+/// A png of one pixel, the picture a model is asked to read.
+const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+/// A model server asked through curl. Each program that asks runs curl its
+/// own way, so it hands in the run: the arguments, the text on standard
+/// input, and how long curl may take before the caller may end it.
+pub struct CurlModels<F>(pub F);
+
+impl<F> ModelServer for CurlModels<F>
+where
+    F: Fn(&[String], &str, Duration) -> Result<String, NoAnswer>,
+{
+    fn offered(&self, at: &ModelEndpoint) -> Result<Vec<String>, NoModels> {
+        let args = ["-fsS", "-K", "-", "-m", "10", &format!("{}/models", at.url)].map(String::from);
+        let out = (self.0)(&args, &auth(&at.key), Duration::from_secs(15)).map_err(|e| why(&e))?;
+        let list: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+        match list.get("data").and_then(Value::as_array) {
+            Some(data) if !data.is_empty() => Ok(data
+                .iter()
+                .filter_map(|x| x.get("id")?.as_str().map(String::from))
+                .collect()),
+            _ => Err(NoModels::Empty),
+        }
+    }
+
+    fn reads_image(&self, at: &ModelEndpoint, model: &str) -> bool {
+        let body = json!({"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "."},
+            {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{PIXEL}")}}]}]});
+        let config = format!(
+            "{}data = {}\n",
+            auth(&at.key),
+            serde_json::to_string(&body.to_string()).unwrap_or_default()
+        );
+        let args = [
+            "-fsS",
+            "-K",
+            "-",
+            "-m",
+            "30",
+            "-H",
+            "Content-Type: application/json",
+            &format!("{}/chat/completions", at.url),
+        ]
+        .map(String::from);
+        (self.0)(&args, &config, Duration::from_secs(35)).is_ok()
+    }
+}
+
+/// A failed run of curl in the port's words. Under `-f` an HTTP error is
+/// curl's exit 22, and only the code is taken from what curl said.
+fn why(e: &NoAnswer) -> NoModels {
+    match e {
+        NoAnswer::NotRun => NoModels::NotAsked,
+        NoAnswer::Failed(Some(22), err) => {
+            let code: String = err
+                .split_once("returned error: ")
+                .map(|(_, rest)| rest.chars().take_while(char::is_ascii_digit).collect())
+                .unwrap_or_default();
+            NoModels::Refused(code.parse().ok().filter(|_| code.len() == 3))
+        }
+        NoAnswer::Failed(..) => NoModels::Silent,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn a_list_is_asked_for_with_the_key_on_standard_input() {
+        let seen = RefCell::new(Vec::new());
+        let server = CurlModels(|args: &[String], input: &str, limit| {
+            seen.borrow_mut()
+                .push((args.join(" "), input.to_string(), limit));
+            Ok(r#"{"data":[{"id":"a"},{"name":"x"},{"id":"b"}]}"#.to_string())
+        });
+        let at = ModelEndpoint::new("http://m/v1", "k");
+        assert_eq!(server.offered(&at).unwrap(), ["a", "b"]);
+        let (args, input, limit) = seen.take().remove(0);
+        assert_eq!(args, "-fsS -K - -m 10 http://m/v1/models");
+        assert_eq!(input, auth("k"));
+        assert_eq!(limit, Duration::from_secs(15));
+    }
+
+    #[test]
+    fn a_failed_run_is_told_by_its_exit_and_the_code_in_its_words() {
+        let failed = |status, err: &str| why(&NoAnswer::Failed(status, err.into()));
+        let said = "curl: (22) The requested URL returned error: 401\n";
+        assert!(matches!(failed(Some(22), said), NoModels::Refused(Some(_))));
+        assert_eq!(failed(Some(22), ""), NoModels::Refused(None));
+        assert_eq!(failed(Some(28), "curl: (28) timed out"), NoModels::Silent);
+        assert_eq!(failed(None, ""), NoModels::Silent);
+        assert_eq!(why(&NoAnswer::NotRun), NoModels::NotAsked);
+    }
+}

@@ -1,0 +1,27 @@
+-fsS
+-K
+-
+-m
+10
+http://mesh.test/v1/models
+header = "Authorization: Bearer main-key"
+--
+-fsS
+-K
+-
+-m
+10
+http://backup.test/v1/models
+header = "Authorization: Bearer backup-key"
+--
+-fsS
+-K
+-
+-m
+30
+-H
+Content-Type: application/json
+http://backup.test/v1/chat/completions
+header = "Authorization: Bearer backup-key"
+data = "{\"max_tokens\":1,\"messages\":[{\"content\":[{\"text\":\".\",\"type\":\"text\"},{\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"},\"type\":\"image_url\"}],\"role\":\"user\"}],\"model\":\"test-model\"}"
+--
