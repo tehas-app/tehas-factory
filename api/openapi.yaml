@@ -30,6 +30,7 @@ paths:
       x-right: status
       security:
         - readKey: []
+      description: "Without the factory's health file or its queue snapshot there is no answer: it is 503 no-source, and no time or state is made up."
       responses:
         "200":
           description: "The state of the factory, its cycles and its queue counts."

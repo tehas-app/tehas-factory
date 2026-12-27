@@ -337,7 +337,7 @@
       "type": "string"
     },
     "stale": {
-      "description": "True when time, queue.time or generatedAt is more than ten minutes old, or one of them is missing or cannot be read: the counts and the cycles can be that old.",
+      "description": "True when time, queue.time or generatedAt is more than ten minutes old, or queue.time or generatedAt is missing or cannot be read: the counts and the cycles can be that old.",
       "type": "boolean"
     },
     "status": {
