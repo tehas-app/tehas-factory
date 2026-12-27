@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tehas_core::clock;
 use tehas_core::exit;
 use tehas_core::home::Home;
-use tehas_core::read_folder::{LockError, Locked, ReadFolder, LOCK_WAIT};
+use tehas_core::read_folder::{LockError, Locked, ReadFolder, Standing, LOCK_WAIT};
 use tehas_core::read_keys::{self, is_id, is_name, Item, Key, Label, Right, Unreadable, MOST};
 use tehas_core::time::{self, iso};
 
@@ -66,7 +66,7 @@ impl Clock<'_> {
     /// Whether a key may be put down as ended for good by this clock: the
     /// system trusts it, and it fits the time that was written last.
     fn is_sound(&self, folder: &ReadFolder) -> bool {
-        folder.alive_fits(self.now) && (self.synchronised)()
+        folder.standing(self.now, true) == Standing::Good && (self.synchronised)()
     }
 }
 
@@ -584,8 +584,8 @@ pub fn main(given: &[String]) -> u8 {
             return exit::USAGE;
         }
     };
-    let Some(home) = Home::from_env() else {
-        eprintln!("tehas read-key: TEHAS_HOME is not set");
+    let Some(home) = Home::of_host() else {
+        eprintln!("tehas read-key: neither TEHAS_HOME nor HOME is set");
         return exit::SETTINGS;
     };
     let clock = Clock {
@@ -606,7 +606,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::Duration;
-    use tehas_core::read_folder::{alive_text, ReadFile};
+    use tehas_core::read_folder::{alive_text, ReadFile, Written};
     use tehas_core::read_keys::{check, Refusal, PREFIX};
     use tehas_core::testdir::TestDir;
 
@@ -926,7 +926,7 @@ mod tests {
         let d = TestDir::new("key-alive");
         let f = folder(&d);
         made(&f, T, "north", 1);
-        assert!(f.alive_fits(T));
+        assert_eq!(f.written(), Written::At(T));
         fs::remove_file(f.path(ReadFile::Alive)).unwrap();
         made(&f, T, "north", 1);
         assert!(!f.path(ReadFile::Alive).exists());

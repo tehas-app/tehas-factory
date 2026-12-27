@@ -114,8 +114,9 @@ fn the_commands_work_with_the_interface_off_and_never_there() {
         assert_eq!(json(&all, "read-key-remove").removed, []);
     }
     let h = Host::new("read-key-nohome");
-    let out = h.tehas(&[("TEHAS_HOME", "")], &["read-key", "list"]);
-    assert_eq!(out.status.code(), Some(78));
+    let code = |env| h.tehas(env, &["read-key", "list"]).status.code();
+    assert_eq!(code(&[("TEHAS_HOME", "")]), Some(0));
+    assert_eq!(code(&[("TEHAS_HOME", ""), ("HOME", "")]), Some(78));
 }
 
 /// The key that is printed is the key that opens, with its one right.

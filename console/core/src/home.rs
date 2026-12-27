@@ -388,6 +388,13 @@ impl Home {
         from_var(std::env::var_os("TEHAS_HOME"))
     }
 
+    /// The home of a command that loads no settings: TEHAS_HOME, else `tehas`
+    /// under HOME, as a login that never sourced the host's environment has
+    /// it. None when neither is set.
+    pub fn of_host() -> Option<Home> {
+        of_vars(std::env::var_os("TEHAS_HOME"), std::env::var_os("HOME"))
+    }
+
     /// The home itself, for what is not part of this layout.
     pub fn root(&self) -> &Path {
         &self.root
@@ -514,6 +521,10 @@ impl Home {
     }
 }
 
+fn of_vars(tehas: Option<OsString>, user: Option<OsString>) -> Option<Home> {
+    from_var(tehas).or_else(|| from_var(user).map(|h| Home::new(h.root().join("tehas"))))
+}
+
 fn from_var(v: Option<OsString>) -> Option<Home> {
     v.filter(|v| !v.is_empty()).map(Home::new)
 }
@@ -563,6 +574,17 @@ mod tests {
         assert_eq!(from_var(None), None);
         assert_eq!(from_var(Some(OsString::new())), None);
         assert_eq!(from_var(Some("/h".into())), Some(h()));
+    }
+
+    #[test]
+    fn a_host_with_no_tehas_home_has_it_under_the_users() {
+        let some = |v: &str| Some(OsString::from(v));
+        assert_eq!(of_vars(some("/h"), some("/u")), Some(h()));
+        for unset in [None, some("")] {
+            let of = of_vars(unset.clone(), some("/u"));
+            assert_eq!(of, Some(Home::new("/u/tehas")));
+            assert_eq!(of_vars(unset, some("")), None);
+        }
     }
 
     #[test]

@@ -76,6 +76,81 @@ impl ReadFile {
     }
 }
 
+/// The time in `alive`, as it was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Written {
+    /// There is none.
+    Never,
+    /// Something stands in its place that is no time.
+    Unreadable,
+    /// In seconds since 1970.
+    At(i64),
+}
+
+/// Whether the state of `read/` is this machine's own of a moment ago, or may
+/// be an old one: a restored backup, a copy, or a return from a release that
+/// could not take out a key ("An old state is noticed" in the specification).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// The time that was written last fits the clock.
+    Good,
+    /// Nothing was written yet, and there is nothing that could be old.
+    New,
+    /// The time is more than an hour ago.
+    Old,
+    /// The time is more than five minutes in the future.
+    Ahead,
+    /// There are keys or a certificate and no time that can be read.
+    Missing,
+    /// The system does not say that its clock is synchronised, so nothing was
+    /// compared.
+    Clock,
+}
+
+impl Standing {
+    pub const ALL: [Standing; 6] = [
+        Standing::Good,
+        Standing::New,
+        Standing::Old,
+        Standing::Ahead,
+        Standing::Missing,
+        Standing::Clock,
+    ];
+
+    /// Its word in `tehas read-cert show --json`.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Standing::Good => "good",
+            Standing::New => "new",
+            Standing::Old => "old",
+            Standing::Ahead => "ahead",
+            Standing::Missing => "missing",
+            Standing::Clock => "clock",
+        }
+    }
+
+    /// Whether the port may open, and a key be put down as ended for good.
+    pub const fn is_open(self) -> bool {
+        matches!(self, Standing::Good | Standing::New)
+    }
+}
+
+/// The one rule of the old state: the time `written` last against the clock
+/// that says `now`. `is_used` is whether the folder has keys or a certificate,
+/// and `synchronised` whether the system says that of its clock.
+pub fn standing(written: Written, now: i64, is_used: bool, synchronised: bool) -> Standing {
+    if !synchronised {
+        return Standing::Clock;
+    }
+    match written {
+        Written::Never if !is_used => Standing::New,
+        Written::Never | Written::Unreadable => Standing::Missing,
+        Written::At(t) if t < now.saturating_sub(ALIVE_OLDEST) => Standing::Old,
+        Written::At(t) if t > now.saturating_add(ALIVE_AHEAD) => Standing::Ahead,
+        Written::At(_) => Standing::Good,
+    }
+}
+
 /// Why the lock was not taken.
 #[derive(Debug)]
 pub enum LockError {
@@ -125,17 +200,32 @@ impl ReadFolder {
         }
     }
 
-    /// Whether the time in `alive` fits the clock that says `now`: at most an
-    /// hour old and at most five minutes ahead. A missing one, and one that
-    /// cannot be read, does not. It says nothing of whether the clock is right.
-    pub fn alive_fits(&self, now: i64) -> bool {
-        let Ok(Some(bytes)) = self.read(ReadFile::Alive, 64) else {
-            return false;
+    /// The time that was written last.
+    pub fn written(&self) -> Written {
+        match self.read(ReadFile::Alive, 64) {
+            Ok(None) => Written::Never,
+            Err(_) => Written::Unreadable,
+            Ok(Some(bytes)) => std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|t| crate::time::from_iso(t.trim_end()))
+                .map_or(Written::Unreadable, Written::At),
+        }
+    }
+
+    /// [`standing`] of this folder at `now`. A name that cannot be looked at
+    /// counts as a file that is there, and so does a keys file with no key: a
+    /// doubt keeps the port shut.
+    pub fn standing(&self, now: i64, synchronised: bool) -> Standing {
+        let is_there = |file| {
+            !matches!(
+                fs::symlink_metadata(self.path(file)),
+                Err(e) if e.kind() == ErrorKind::NotFound
+            )
         };
-        std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(|t| crate::time::from_iso(t.trim_end()))
-            .is_some_and(|t| t >= now - ALIVE_OLDEST && t <= now + ALIVE_AHEAD)
+        let is_used = [ReadFile::Keys, ReadFile::Current, ReadFile::Next]
+            .into_iter()
+            .any(is_there);
+        standing(self.written(), now, is_used, synchronised)
     }
 
     /// The text of a file of `read-log/`, empty when there is none.
@@ -478,27 +568,77 @@ mod tests {
         assert!(names(f.dir()).is_empty());
     }
 
+    /// The rule at its bounds, whatever is in the folder.
     #[test]
     fn the_time_fits_a_clock_within_an_hour_behind_and_five_minutes_ahead() {
-        let d = TestDir::new("read-fits");
-        let f = folder(&d);
         let t = 1_800_000_000;
-        assert!(!f.alive_fits(t), "a missing time");
-        let locked = f.lock(Duration::ZERO).unwrap();
-        locked
-            .write(ReadFile::Alive, alive_text(t).as_bytes())
-            .unwrap();
-        for (now, fits) in [
-            (t, true),
-            (t + 3600, true),
-            (t + 3601, false),
-            (t - 300, true),
-            (t - 301, false),
-        ] {
-            assert_eq!(f.alive_fits(now), fits, "{}", now - t);
+        for is_used in [true, false] {
+            for (now, want) in [
+                (t, Standing::Good),
+                (t + 3600, Standing::Good),
+                (t + 3601, Standing::Old),
+                (t + 730 * 86_400, Standing::Old),
+                (t - 300, Standing::Good),
+                (t - 301, Standing::Ahead),
+                (0, Standing::Ahead),
+                (i64::MAX, Standing::Old),
+                (i64::MIN, Standing::Ahead),
+            ] {
+                let at = Written::At(t);
+                assert_eq!(standing(at, now, is_used, true), want, "{now}");
+                assert_eq!(standing(at, now, is_used, false), Standing::Clock);
+            }
+            let missing = standing(Written::Unreadable, t, is_used, true);
+            assert_eq!(missing, Standing::Missing);
         }
+        assert_eq!(standing(Written::Never, t, false, true), Standing::New);
+        assert_eq!(standing(Written::Never, t, true, true), Standing::Missing);
+        assert_eq!(standing(Written::Never, t, false, false), Standing::Clock);
+        let open = Standing::ALL.into_iter().filter(|s| s.is_open());
+        assert_eq!(
+            open.map(Standing::word).collect::<Vec<_>>(),
+            ["good", "new"]
+        );
+    }
+
+    /// The words are those of the schema, in its order.
+    #[test]
+    fn the_words_of_the_standing_are_those_of_the_schema() {
+        #[derive(serde::Deserialize)]
+        struct Schema {
+            #[serde(default)]
+            properties: std::collections::BTreeMap<String, Schema>,
+            #[serde(rename = "enum", default)]
+            words: Vec<String>,
+        }
+        let text = include_str!("../../../api/read-cert-show.schema.json");
+        let schema: Schema = serde_json::from_str(text).unwrap();
+        let words = &schema.properties["state"].properties["word"].words;
+        assert_eq!(*words, Standing::ALL.map(Standing::word));
+    }
+
+    /// A restored folder without its time is not taken for a new one, whichever
+    /// of the other files came back.
+    #[test]
+    fn a_folder_is_new_only_when_none_of_its_files_is_there() {
+        let t = 1_800_000_000;
+        let d = TestDir::new("read-new");
+        let f = folder(&d);
+        assert_eq!(f.standing(t, true), Standing::New, "no folder at all");
+        let locked = f.lock(Duration::ZERO).unwrap();
+        assert_eq!(f.standing(t, true), Standing::New);
+        assert!(locked.first_alive(t).unwrap());
+        assert_eq!(f.written(), Written::At(t));
+        assert_eq!(f.standing(t + 3601, true), Standing::Old);
         locked.write(ReadFile::Alive, b"soon\n").unwrap();
-        assert!(!f.alive_fits(t));
+        assert_eq!(f.written(), Written::Unreadable);
+        assert_eq!(f.standing(t, true), Standing::Missing);
+        for file in [ReadFile::Keys, ReadFile::Current, ReadFile::Next] {
+            let d = TestDir::new("read-back");
+            let f = folder(&d);
+            f.lock(Duration::ZERO).unwrap().write(file, b"").unwrap();
+            assert_eq!(f.standing(t, true), Standing::Missing, "{file:?}");
+        }
     }
 
     #[test]
