@@ -626,8 +626,11 @@ off first.
 ## The certificate
 
 **What it is.** A certificate the factory signs itself, with an ECDSA P-256 key.
-It is made on the host with `openssl`, which every factory has
-(`bootstrap.sh:96`). Its name is always `tehas-read`. It lasts 90 days when not
+It is made on the host by the command itself, with the libraries `ring` and
+`x509-cert`, which stand in the lock file already. No `openssl` program is run: so
+the private key never leaves the program that makes it but for its own file, no
+temporary file holds it for another program, there is no second program to trust, and
+no new library comes. Its name is always `tehas-read`. It lasts 90 days when not
 given, at least 14 and at most 365.
 
 The server speaks TLS 1.3 only, with HTTP/1.1, no session tickets and no early
@@ -635,7 +638,7 @@ data. All readers are new, so nothing older is needed.
 
 **Where the private key is.** In `~/tehas/read/`, in the same file as its
 certificate. The folder has mode 0700 and the file 0600 from its first byte on. The
-private key never stands in an argument of `openssl`. The server sees the folder
+private key never stands in an argument of a program. The server sees the folder
 read only. It cannot write there, so it makes no key and no certificate. The
 commands on the host do.
 
@@ -1127,8 +1130,8 @@ questions of the security reading. It adds no rule.
   is the same as MCP's.
 - **The part on the host**, which copies every connection. It sees no more than anyone on the
   way, because TLS stays closed in it.
-- **Docker's walls around the container, `openssl` on the host and the TLS library**
-  in the program.
+- **Docker's walls around the container, the TLS library** in the program, **and the two
+  libraries that make the certificate** on the host.
 - **The two clocks**, for the end of keys and certificates.
 - **Each reader**, to keep its key secret and to check the pin before it sends it.
 
