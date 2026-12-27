@@ -21,12 +21,12 @@
 use crate::attended::{Attended, End};
 use crate::resolve::{self, Sides, MARK};
 use crate::spelled::Secrets;
-use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
+use tehas_core::models::{KeyOf, ModelFile};
 use tehas_core::sandbox::{self, ResolveRun};
 
 /// The seconds of the agent's run: the longest of the thirty measured took under
@@ -534,50 +534,17 @@ impl Served<'_> {
     /// Why the agent could read a key, or why its model would need one it is not
     /// given. None when neither is so.
     fn readable_key(&self) -> Option<&'static str> {
-        let file: Option<Value> = fs::read(self.models)
-            .ok()
-            .and_then(|t| serde_json::from_slice(&t).ok());
-        let Some(providers) = file.as_ref().and_then(|f| f.get("providers")?.as_object()) else {
-            return Some("the model list of the run cannot be read");
-        };
-        for (name, provider) in providers {
-            let chosen = self.model.0.is_empty() || self.model.0 == *name;
-            if chosen && needs_key(provider) {
-                return Some("the model's endpoint needs a key, and nothing can keep it from what the agent reads yet");
-            }
-            if writes_key(provider) {
-                return Some(
-                    "the model list of the run has a key written in it, which the agent could read",
-                );
-            }
+        match ModelFile::read(self.models).key_for(&self.model.0) {
+            KeyOf::None => None,
+            KeyOf::Unread => Some("the model list of the run cannot be read"),
+            KeyOf::Needed => Some(
+                "the model's endpoint needs a key, and nothing can keep it from what the agent reads yet",
+            ),
+            KeyOf::Written => Some(
+                "the model list of the run has a key written in it, which the agent could read",
+            ),
         }
-        None
     }
-}
-
-/// Whether a value of a provider is taken from a variable or a command.
-fn needs_key(of: &Value) -> bool {
-    match of {
-        Value::String(s) => s.starts_with('!') || s.contains('$'),
-        Value::Array(list) => list.iter().any(needs_key),
-        Value::Object(map) => map.values().any(needs_key),
-        _ => false,
-    }
-}
-
-/// Whether a provider has a key in words: one as long as the mask takes for one,
-/// which "unused" is not, a header that carries one, or a url with an account.
-fn writes_key(of: &Value) -> bool {
-    let Value::Object(map) = of else {
-        return matches!(of, Value::Array(list) if list.iter().any(writes_key));
-    };
-    map.iter().any(|(name, value)| match value.as_str() {
-        Some(v) if v.starts_with('!') || v.contains('$') => false,
-        Some(v) if name.eq_ignore_ascii_case("authorization") => !v.is_empty(),
-        Some(v) if name.to_ascii_lowercase().ends_with("url") => v.contains('@'),
-        Some(v) => tehas_core::secret::secret_name(name) && v.len() >= crate::spelled::SHORTEST,
-        None => writes_key(value),
-    })
 }
 
 /// The secrets the files are searched for: every variable of this program that
@@ -971,32 +938,6 @@ mod tests {
                 _ => panic!("{key} started a run"),
             }
             assert!(!r.dir.path().join("calls").exists(), "{key}");
-        }
-        let key = |p: Value, name: &str| {
-            let d = TestDir::new("served");
-            let models = d.join("m").to_string_lossy().into_owned();
-            fs::write(&models, serde_json::json!({ "providers": p }).to_string()).unwrap();
-            let model = (name.to_string(), "m".to_string());
-            Served {
-                models: &models,
-                model,
-            }
-            .readable_key()
-            .is_some()
-        };
-        let two = serde_json::json!({
-            "keyed": {"apiKey": "$TEHAS_MODEL_KEY_MAIN"},
-            "open": {"baseUrl": "http://m/v1", "apiKey": "unused", "models": [{"id": "m"}]},
-        });
-        assert!(!key(two.clone(), "open"));
-        assert!(key(two.clone(), "keyed"));
-        assert!(key(two, ""));
-        for one in [
-            serde_json::json!({"p": {"headers": {"X-Key": "k $TEHAS_MODEL_KEY_MAIN"}}}),
-            serde_json::json!({"p": {"models": [{"headers": {"Authorization": "x"}}]}}),
-            serde_json::json!({"p": {"baseUrl": "http://a:b@m/v1"}}),
-        ] {
-            assert!(key(one.clone(), "p"), "{one}");
         }
         // Nor does a run start with other limits than a cycle's.
         let mut r = ordinary();

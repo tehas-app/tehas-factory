@@ -429,7 +429,50 @@ pub fn write_for_container(out: &Path, endpoints: &Path) -> Option<()> {
     fs::write(endpoints, lines).ok()
 }
 
+/// What a container that is given a model list and no variable has of a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyOf {
+    /// No key is in the file, and the provider asks for none.
+    None,
+    /// The provider's key is a variable or a command, which the container lacks.
+    Needed,
+    /// A key stands in the file in words, of any provider.
+    Written,
+    /// The file has no list of providers.
+    Unread,
+}
+
+/// The fewest letters of a word that is taken for a key: "unused" is none.
+const KEY_IN_WORDS: usize = 8;
+
 impl ModelFile {
+    /// What a container that is given this file and no variable has of a key, for
+    /// `provider`, or for any of them when it is empty. A value at any depth
+    /// counts, a model's header as well as the provider's own key.
+    pub fn key_for(&self, provider: &str) -> KeyOf {
+        let Some(providers) = self.json.get("providers").and_then(Value::as_object) else {
+            return KeyOf::Unread;
+        };
+        let mut found = KeyOf::None;
+        for (name, entry) in providers {
+            let mut left = vec![("", entry)];
+            while let Some((under, value)) = left.pop() {
+                match value {
+                    Value::Object(map) => left.extend(map.iter().map(|(k, v)| (k.as_str(), v))),
+                    Value::Array(list) => left.extend(list.iter().map(|v| (under, v))),
+                    Value::String(word) if word.starts_with('!') || word.contains('$') => {
+                        if provider.is_empty() || provider == name {
+                            found = KeyOf::Needed;
+                        }
+                    }
+                    Value::String(word) if key_in_words(under, word) => return KeyOf::Written,
+                    _ => {}
+                }
+            }
+        }
+        found
+    }
+
     pub fn read(path: &str) -> ModelFile {
         let json = std::fs::read_to_string(path)
             .ok()
@@ -536,6 +579,17 @@ impl ModelFile {
     }
 }
 
+/// Whether `word`, the value named `under`, is a key in words: the value of a
+/// name that says so, a header that carries one, or a url with an account.
+fn key_in_words(under: &str, word: &str) -> bool {
+    let under = under.to_ascii_lowercase();
+    if under.ends_with("url") {
+        return word.contains('@');
+    }
+    let header = matches!(under.as_str(), "authorization" | "cookie") && !word.is_empty();
+    header || (crate::secret::secret_name(&under) && word.chars().count() >= KEY_IN_WORDS)
+}
+
 /// curl's config line for a key named by a variable, empty for a plain word
 /// or a variable that is not set. It goes to curl on standard input with
 /// `-K -`, never on a command line.
@@ -579,6 +633,42 @@ mod tests {
 
     fn down() -> Result<String, NoAnswer> {
         failed(Some(7), "curl: (7) Failed to connect to u port 80")
+    }
+
+    #[test]
+    fn a_key_that_a_container_could_read_or_lacks_is_seen() {
+        let key = |providers: &str, of: &str| {
+            let text = format!("{{\"providers\": {providers}}}");
+            super::ModelFile {
+                json: serde_json::from_str(&text).unwrap(),
+            }
+            .key_for(of)
+        };
+        let two = r#"{"keyed": {"apiKey": "$TEHAS_MODEL_KEY_MAIN"},
+            "open": {"baseUrl": "http://m/v1", "apiKey": "unused", "models": [{"id": "m"}]}}"#;
+        assert_eq!(key(two, "open"), KeyOf::None);
+        assert_eq!(key(two, "keyed"), KeyOf::Needed);
+        assert_eq!(key(two, ""), KeyOf::Needed);
+        for (entry, want) in [
+            (r#"{"apiKey": "!cat /a/key"}"#, KeyOf::Needed),
+            (
+                r#"{"headers": {"X-A": "k $TEHAS_MODEL_KEY_MAIN"}}"#,
+                KeyOf::Needed,
+            ),
+            (r#"{"apiKey": "a-key-in-words"}"#, KeyOf::Written),
+            (
+                r#"{"models": [{"headers": {"Authorization": "x"}}]}"#,
+                KeyOf::Written,
+            ),
+            (r#"{"baseUrl": "http://a:b@m/v1"}"#, KeyOf::Written),
+        ] {
+            assert_eq!(key(&format!("{{\"p\": {entry}}}"), "p"), want, "{entry}");
+            // Another provider's key in words can be read as well.
+            let beside = key(&format!("{{\"p\": {entry}, \"o\": {{}}}}"), "o");
+            assert_eq!(beside == KeyOf::Written, want == KeyOf::Written, "{entry}");
+        }
+        let gone = ModelFile { json: Value::Null };
+        assert_eq!(gone.key_for("p"), KeyOf::Unread);
     }
 
     #[test]
