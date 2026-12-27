@@ -17,6 +17,7 @@ mod schema;
 pub mod shapes;
 pub mod shown;
 pub mod unseen;
+pub mod uses;
 pub mod words;
 
 pub use caps::*;
