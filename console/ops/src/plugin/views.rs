@@ -3,7 +3,7 @@
 //! (api/plugin-views.schema.json). It runs nothing and writes nothing.
 
 use super::exec::Exec;
-use super::ready::{ready, Ready};
+use super::ready::{declared, Ready};
 use std::path::Path;
 use tehas_core::jq::{obj, J};
 use tehas_core::plugin::manifest::{Area, Group, View};
@@ -55,7 +55,7 @@ pub fn list(
     let mut out = Listing::default();
     for p in pinned.iter().filter(|p| !off.contains(&p.entry.name)) {
         let name = &p.entry.name;
-        match ready(x, home, get, name) {
+        match declared(x, home, get, name) {
             Ok(r) => {
                 let views = granted(&r, p.version());
                 if !views.is_empty() {
@@ -298,13 +298,14 @@ mod tests {
             listing.unwrap()
         }
 
-        fn json(&mut self) -> Value {
-            serde_json::from_str(&self.list().json().dump()).unwrap()
+        /// What `--json` prints.
+        fn json(&mut self) -> String {
+            self.list().json().dump()
         }
     }
 
     /// A manifest of number 2 with two views, the second in the group.
-    fn manifest(name: &str) -> Value {
+    fn manifest(name: &str) -> String {
         json!({
             "plugin": 2, "spec": "2.0.0-r8", "name": name, "label": "Host",
             "timeout": 60, "driver": "dist/driver/main.js",
@@ -316,6 +317,7 @@ mod tests {
                  "area": "top", "group": "machines", "order": 10}],
             "groups": [{"id": "machines", "title": "Machines", "area": "top", "order": 1}],
         })
+        .to_string()
     }
 
     const GRANTS: &str = "view:wide view:host action:refresh action:clear";
@@ -324,11 +326,12 @@ mod tests {
     fn ready_world(name: &str) -> World {
         let mut w = World::new(name);
         w.pin("hoststats", HOST, HOST, GRANTS);
-        w.stands("hoststats", HOST, &manifest("hoststats").to_string());
+        w.stands("hoststats", HOST, &manifest("hoststats"));
         w
     }
 
-    fn ids(v: &Value) -> Vec<String> {
+    fn ids(text: &str) -> Vec<String> {
+        let v: Value = read(text);
         let views = v["views"].as_array().unwrap();
         let id = |v: &Value| {
             let (plugin, id) = (v["plugin"].as_str().unwrap(), v["id"].as_str().unwrap());
@@ -337,7 +340,7 @@ mod tests {
         views.iter().map(id).collect()
     }
 
-    fn sample(text: &str) -> Value {
+    fn read<T: serde::de::DeserializeOwned>(text: &str) -> T {
         serde_json::from_str(text).unwrap()
     }
 
@@ -346,20 +349,21 @@ mod tests {
         let mut w = World::new("whole");
         let grants = "view:host menu action:refresh";
         w.pin("hoststats", "v1.2.0", HOST, grants);
-        w.stands("hoststats", HOST, &manifest("hoststats").to_string());
+        w.stands("hoststats", HOST, &manifest("hoststats"));
         w.pin("example", OTHER, OTHER, "view:map");
-        let want = sample(include_str!("../../../../api/plugin-views.sample.json"));
-        assert_eq!(w.json(), want);
+        let want: Value = read(include_str!("../../../../api/plugin-views.sample.json"));
+        assert_eq!(read::<Value>(&w.json()), want);
         let mut none = World::new("empty");
-        let want = sample(include_str!("../../../../api/plugin-views.empty.json"));
-        assert_eq!(none.json(), want);
+        let want: Value = read(include_str!("../../../../api/plugin-views.empty.json"));
+        assert_eq!(read::<Value>(&none.json()), want);
     }
 
     #[test]
     fn only_granted_views_are_listed() {
         let mut w = ready_world("granted");
-        let got = w.json();
-        assert_eq!(ids(&got), ["hoststats/wide", "hoststats/host"]);
+        let text = w.json();
+        let got: Value = read(&text);
+        assert_eq!(ids(&text), ["hoststats/wide", "hoststats/host"]);
         // Served, and in no menu.
         assert_eq!(got["views"][0]["menu"], false);
         assert_eq!(got["views"][0]["open"], "full");
@@ -371,16 +375,17 @@ mod tests {
             "TEHAS_PLUGIN_GRANTS_HOSTSTATS",
             &format!("{HOST} view:wide menu"),
         );
-        let got = w.json();
-        assert_eq!(ids(&got), ["hoststats/wide"]);
+        let text = w.json();
+        let got: Value = read(&text);
+        assert_eq!(ids(&text), ["hoststats/wide"]);
         assert_eq!(got["views"][0]["menu"], true);
         assert_eq!(got["views"][0]["acts"], json!([]));
         // No view of its own is granted: no menu needs its group.
         for grants in ["menu", "view menu", ""] {
             let line = format!("{HOST} {grants}");
             w.set("TEHAS_PLUGIN_GRANTS_HOSTSTATS", line.trim_end());
-            let want = sample(include_str!("../../../../api/plugin-views.empty.json"));
-            assert_eq!(w.json(), want, "{grants}");
+            let want: Value = read(include_str!("../../../../api/plugin-views.empty.json"));
+            assert_eq!(read::<Value>(&w.json()), want, "{grants}");
         }
     }
 
@@ -448,7 +453,7 @@ mod tests {
             (
                 "a manifest with a long list of faults",
                 |w| {
-                    let mut m = manifest("example");
+                    let mut m: Value = read(&manifest("example"));
                     m["label"] = json!("");
                     for i in 0..40 {
                         m[format!("a-field-that-no-manifest-has-{i}")] = json!(1);
@@ -471,13 +476,18 @@ mod tests {
         for (name, fault, why) in faults {
             let mut w = World::new("fault");
             w.pin("example", OTHER, OTHER, GRANTS);
-            w.stands("example", OTHER, &manifest("example").to_string());
+            w.stands("example", OTHER, &manifest("example"));
             w.pin("hoststats", HOST, HOST, GRANTS);
-            w.stands("hoststats", HOST, &manifest("hoststats").to_string());
-            assert_eq!(w.json()["left_out"], json!([]), "{name}: before");
+            w.stands("hoststats", HOST, &manifest("hoststats"));
+            assert_eq!(
+                read::<Value>(&w.json())["left_out"],
+                json!([]),
+                "{name}: before"
+            );
             fault(&mut w);
-            let got = w.json();
-            assert_eq!(ids(&got), ["hoststats/wide", "hoststats/host"], "{name}");
+            let text = w.json();
+            let got: Value = read(&text);
+            assert_eq!(ids(&text), ["hoststats/wide", "hoststats/host"], "{name}");
             let left = got["left_out"].as_array().unwrap();
             assert_eq!(left.len(), 1, "{name}: {got}");
             assert_eq!(left[0]["plugin"], "example", "{name}");
@@ -510,13 +520,13 @@ mod tests {
     #[test]
     fn a_label_shows_what_it_holds() {
         let label = |given: &str| {
-            let mut m = manifest("hoststats");
+            let mut m: Value = read(&manifest("hoststats"));
             m["label"] = json!(given);
             m["actions"]["refresh"]["label"] = json!(given);
             m["groups"][0]["title"] = json!(given);
             let mut w = ready_world("label");
             w.stands("hoststats", HOST, &m.to_string());
-            let v = w.json();
+            let v: Value = read(&w.json());
             let act = |id: &str| {
                 let acts = v["views"][0]["acts"].as_array().unwrap();
                 let found = acts.iter().find(|a| a["name"] == id);
@@ -542,12 +552,13 @@ mod tests {
     fn the_order_is_the_settings_and_the_manifests() {
         let mut w = World::new("order");
         w.pin("zeta", OTHER, OTHER, GRANTS);
-        w.stands("zeta", OTHER, &manifest("zeta").to_string());
+        w.stands("zeta", OTHER, &manifest("zeta"));
         w.pin("alpha", HOST, HOST, GRANTS);
-        w.stands("alpha", HOST, &manifest("alpha").to_string());
-        let got = w.json();
+        w.stands("alpha", HOST, &manifest("alpha"));
+        let text = w.json();
+        let got: Value = read(&text);
         let want = ["zeta/wide", "zeta/host", "alpha/wide", "alpha/host"];
-        assert_eq!(ids(&got), want);
+        assert_eq!(ids(&text), want);
         let groups = got["groups"].as_array().unwrap();
         let of: Vec<&Value> = groups.iter().map(|g| &g["plugin"]).collect();
         assert_eq!(of, ["zeta", "alpha"]);
@@ -555,15 +566,28 @@ mod tests {
         assert_eq!(w.list().json().dump(), first);
     }
 
+    /// `tehas update` read the whole commit; a list that a page asks for
+    /// often reads the manifest alone, and holds it to the sha256 of then.
+    #[test]
+    fn the_list_reads_no_file_but_the_manifest() {
+        let mut w = ready_world("alone");
+        assert_eq!(w.list().entries.len(), 2);
+        let ran = &w.x.ran;
+        assert!(ran.iter().any(|l| l.contains("tehas-plugin.json")));
+        let other = |l: &&String| !l.contains("tehas-plugin.json");
+        assert_eq!(ran.iter().filter(other).collect::<Vec<_>>(), [""; 0]);
+    }
+
     /// A number a manifest may hold is given as it is.
     #[test]
     fn the_largest_order_is_whole() {
-        let mut m = manifest("hoststats");
+        let mut m: Value = read(&manifest("hoststats"));
         m["views"][1]["order"] = json!(u64::MAX);
         m["groups"][0]["order"] = json!(u64::MAX);
         let mut w = ready_world("largest");
         w.stands("hoststats", HOST, &m.to_string());
-        let got = w.json();
+        let text = w.json();
+        let got: Value = read(&text);
         assert_eq!(got["views"][1]["order"], json!(u64::MAX));
         assert_eq!(got["groups"][0]["order"], json!(u64::MAX));
     }
@@ -581,7 +605,7 @@ mod tests {
             HOST,
             "view:wide view:host menu action:refresh",
         );
-        w.stands("hoststats", HOST, &manifest("hoststats").to_string());
+        w.stands("hoststats", HOST, &manifest("hoststats"));
         w.pin("example", OTHER, OTHER, "view:map");
         assert_eq!(
             w.list().text(),

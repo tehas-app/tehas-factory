@@ -3,7 +3,7 @@
 //! manifest read again from the commit and still the one update read.
 
 use super::exec::Exec;
-use super::prepare;
+use super::prepare::{self, Reading, Unread};
 use std::path::Path;
 use tehas_core::plugin::manifest::Manifest;
 use tehas_core::plugin::state::Word;
@@ -16,8 +16,33 @@ pub(crate) struct Ready {
     pub manifest: Manifest,
 }
 
+/// How the manifest is read again from the commit.
+type Read = fn(&mut dyn Exec, &Path, &str, &str) -> Result<Reading, Unread>;
+
 /// The plugin `name`, ready, or why not.
 pub(crate) fn ready(
+    x: &mut dyn Exec,
+    home: &Path,
+    get: &dyn Fn(&str) -> String,
+    name: &str,
+) -> Result<Ready, String> {
+    ready_by(prepare::read, x, home, get, name)
+}
+
+/// [`ready`] by the manifest alone, for a caller that takes nothing else of
+/// the commit: that the rest keeps the rules stands on the read of `tehas
+/// update`, whose sha256 of the manifest is held here too.
+pub(crate) fn declared(
+    x: &mut dyn Exec,
+    home: &Path,
+    get: &dyn Fn(&str) -> String,
+    name: &str,
+) -> Result<Ready, String> {
+    ready_by(prepare::read_manifest, x, home, get, name)
+}
+
+fn ready_by(
+    read: Read,
     x: &mut dyn Exec,
     home: &Path,
     get: &dyn Fn(&str) -> String,
@@ -51,7 +76,7 @@ pub(crate) fn ready(
             None => format!("it is {word}"),
         });
     }
-    let r = prepare::read(x, home, name, &pin.commit)?;
+    let r = read(x, home, name, &pin.commit)?;
     if r.manifest_sha256_differs(state.manifest_sha256.as_deref()) {
         return Err("the manifest is not the one tehas update read: run tehas update".into());
     }
