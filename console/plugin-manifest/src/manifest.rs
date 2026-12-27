@@ -202,6 +202,13 @@ pub struct View {
     pub order: Option<u64>,
 }
 
+impl View {
+    /// How the view is drawn, which a manifest of number 2 does not say.
+    pub fn method(&self) -> &'static str {
+        "component"
+    }
+}
+
 /// One group of `groups` (#4145): a menu of the plugin's own, which holds
 /// its views and at most one more level of groups.
 #[derive(Clone, Debug, PartialEq, Eq)]

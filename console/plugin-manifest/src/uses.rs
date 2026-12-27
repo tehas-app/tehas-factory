@@ -6,6 +6,7 @@ use crate::manifest::{Action, Manifest};
 
 /// Who answers a read or takes an act.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Source {
     Industry,
     Factory,
@@ -26,6 +27,7 @@ impl Source {
 
 /// One entry of a view's `reads` or `acts`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Use {
     pub name: String,
     pub from: Source,
@@ -33,6 +35,7 @@ pub struct Use {
 
 /// One act, with the words the plugin gives its button.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Act {
     pub of: Use,
     pub label: String,
@@ -40,6 +43,7 @@ pub struct Act {
 
 /// What a view uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Uses {
     /// None: the manifest does not say, as number 2 cannot.
     pub reads: Option<Vec<Use>>,

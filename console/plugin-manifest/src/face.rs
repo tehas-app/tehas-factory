@@ -17,6 +17,7 @@ use crate::manifest::{self, Manifest};
 use crate::review::{self, does, Said};
 use crate::shapes::git_host;
 use crate::shown::{printed, shown};
+use crate::uses::{uses, Act, Use, Uses};
 use crate::{ask_v2, grants, held, is_action_id, is_name, Cap, Grants};
 
 /// One ask of a manifest.
@@ -79,6 +80,18 @@ pub struct Origin {
     pub body: Body,
 }
 
+/// One view that a manifest declares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct View {
+    pub id: String,
+    /// How it is drawn, and how it opens, by the manifest's words.
+    pub method: &'static str,
+    pub open: &'static str,
+    /// What it reads and does once each ask is granted.
+    pub uses: Uses,
+}
+
 /// What a manifest asks and is, to show a person before a yes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -92,6 +105,8 @@ pub struct Face {
     pub kind: Kind,
     /// Each origin that it declares, asked for or not.
     pub origins: Vec<Origin>,
+    /// Each view that it declares, asked for or not, in its order.
+    pub views: Vec<View>,
 }
 
 /// What changed from one manifest to the next.
@@ -242,6 +257,32 @@ fn face(m: &Manifest) -> Face {
                 },
             })
             .collect(),
+        views: m.views.iter().map(|v| view(m, v)).collect(),
+    }
+}
+
+/// A view with what it uses at every ask, each text safe to print.
+fn view(m: &Manifest, v: &manifest::View) -> View {
+    let used = |u: Use| Use {
+        name: plain(&u.name),
+        ..u
+    };
+    let of = uses(m, &m.asks);
+    View {
+        id: plain(&v.id),
+        method: v.method(),
+        open: v.open.word(),
+        uses: Uses {
+            reads: of.reads.map(|r| r.into_iter().map(used).collect()),
+            acts: of
+                .acts
+                .into_iter()
+                .map(|a| Act {
+                    of: used(a.of),
+                    label: plain(&a.label),
+                })
+                .collect(),
+        },
     }
 }
 
