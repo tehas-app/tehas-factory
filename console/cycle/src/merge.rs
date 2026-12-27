@@ -78,12 +78,18 @@ fn git(repo: &Path, index: Option<&Path>, args: &[&str]) -> Result<(i32, Vec<u8>
     if rc != 0 {
         // Git's words go to the log of the cycle; the caller's reason does not
         // quote them, since they name the request's own files.
-        let said = String::from_utf8_lossy(&out.stderr);
-        for line in said.lines().take(5) {
-            eprintln!("tehas work: git {verb}: {}", tehas_core::mask::mask(line));
+        for line in first(&out.stderr) {
+            eprintln!("tehas work: git {verb}: {line}");
         }
     }
     Ok((rc, out.stdout))
+}
+
+/// The first lines of what git wrote on stderr, masked whole before they are
+/// taken.
+fn first(err: &[u8]) -> Vec<String> {
+    let said = tehas_core::text::masked(&String::from_utf8_lossy(err));
+    said.lines().take(5).map(str::to_string).collect()
 }
 
 /// What git printed, when it ended well.
@@ -439,6 +445,18 @@ mod tests {
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {out:?}");
         String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn a_secret_of_two_lines_is_masked_in_what_git_said() {
+        let secret = "first-half-of-it\nsecond-half-of-it";
+        let name = "merge::tests::a_secret_of_two_lines_is_masked_in_what_git_said";
+        if !crate::testenv::has_secret(name, secret) {
+            return;
+        }
+        let said = first(format!("fatal: {secret} is no branch\n").as_bytes()).join("\n");
+        assert!(said.starts_with("fatal: "), "{said}");
+        assert!(!said.contains("half-of-it"), "{said}");
     }
 
     /// A repository with a base, and a commit of each side over it.
