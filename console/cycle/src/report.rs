@@ -3080,10 +3080,28 @@ mod tests {
         );
     }
 
-    /// The open pull request of a cycle of #7, as the ports' answer is kept.
-    fn open_pr(draft: bool) -> Value {
-        json!({"url": "https://fake.test/acme/widget/c/9", "number": 9, "state": "OPEN", "isDraft": draft,
-               "body": "Fixes #7", "title": "x", "headRefName": "feature/x"})
+    /// The report of a cycle of #7 that left these files, with
+    /// its pull request open and what the checks of it add up to.
+    fn with_open_pr(draft: bool, files: &[(&str, &str)], checks: &str) -> Report {
+        let facts = json!({
+            "issue": 7,
+            "repo": "acme/widget",
+            "signalled": false,
+            "home": "/home/tehas",
+            "rc": 10,
+            "started": 1000,
+            "now": 2620,
+            "start": { "attempt": 1 },
+            "files": files.iter().copied().collect::<std::collections::BTreeMap<_, _>>(),
+            "record": { "cycle": { "attempt": 1 } },
+            "github": { "prs": [{
+                "url": "https://fake.test/acme/widget/c/9", "number": 9, "state": "OPEN", "isDraft": draft,
+                "body": "Fixes #7", "title": "x", "headRefName": "feature/x"
+            }], "attention": false, "checks": checks },
+        });
+        let mut f = Facts::from_json(&facts).expect("the facts read");
+        f.site = test_site();
+        report(&f, &mut Given(facts["github"].clone()))
     }
 
     /// A cycle that handed off at `commit` with a draft pull request open,
@@ -3094,27 +3112,16 @@ mod tests {
             entry["cap"] = json!(c);
         }
         let result = json!({"schemaVersion": runner::RESULT_SCHEMA, "issues": [entry]});
-        let facts = json!({
-            "issue": 7,
-            "repo": "acme/widget",
-            "signalled": false,
-            "home": "/home/tehas",
-            "rc": 10,
-            "started": 1000,
-            "now": 2620,
-            "start": { "attempt": 1 },
-            "files": {
-                "result.json": result.to_string(),
-                "progress.json": "{\"roles\":[],\"reason\":\"\",\"reviewHeld\":false}\n",
-                "runner_exit": "30\n",
-                "forks": forks,
-            },
-            "record": { "cycle": { "attempt": 1 } },
-            "github": { "prs": [open_pr(true)], "attention": false },
-        });
-        let mut f = Facts::from_json(&facts).expect("the facts read");
-        f.site = test_site();
-        report(&f, &mut Given(facts["github"].clone()))
+        let files = [
+            ("result.json", &*result.to_string()),
+            (
+                "progress.json",
+                "{\"roles\":[],\"reason\":\"\",\"reviewHeld\":false}\n",
+            ),
+            ("runner_exit", "30\n"),
+            ("forks", forks),
+        ];
+        with_open_pr(true, &files, "")
     }
 
     /// A cycle that handed off at the cap `awaiting-human-merge` with a
@@ -3132,26 +3139,10 @@ mod tests {
         let result = json!({"schemaVersion": runner::RESULT_SCHEMA, "issues": [
             {"issue": 7, "status": "handoff", "branch": "feature/x", "cap": cap,
              "handoff": {"body": "<!-- pi-rukas:handoff issue=7 -->\nCI failed 2 times in a row."}}]});
-        let mut files = json!({"result.json": result.to_string(), "runner_exit": "10\n"});
-        if let Some(p) = progress {
-            files["progress.json"] = json!(p);
-        }
-        let facts = json!({
-            "issue": 7,
-            "repo": "acme/widget",
-            "signalled": false,
-            "home": "/home/tehas",
-            "rc": 10,
-            "started": 1000,
-            "now": 2620,
-            "start": { "attempt": 1 },
-            "files": files,
-            "record": { "cycle": { "attempt": 1 } },
-            "github": { "prs": [open_pr(false)], "attention": false, "checks": checks },
-        });
-        let mut f = Facts::from_json(&facts).expect("the facts read");
-        f.site = test_site();
-        report(&f, &mut Given(facts["github"].clone()))
+        let result = result.to_string();
+        let mut files = vec![("result.json", &*result), ("runner_exit", "10\n")];
+        files.extend(progress.map(|p| ("progress.json", p)));
+        with_open_pr(false, &files, checks)
     }
 
     /// A cycle of #7 that handed off at `awaiting-human-merge`, its branch
