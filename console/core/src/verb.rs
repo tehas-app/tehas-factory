@@ -4,8 +4,8 @@
 //! tests (console/store/src/verb_tests.rs) hold every variant to its grammar.
 
 use crate::order::Order;
-use crate::plugin::run::{Kind, Trigger};
 use crate::question::Choice;
+use crate::run_word::{Kind, Trigger};
 
 /// How `cycle-end` ends a cycle's record.
 #[derive(Clone, Debug, PartialEq, Eq)]

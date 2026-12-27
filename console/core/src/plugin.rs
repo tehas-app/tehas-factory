@@ -31,7 +31,6 @@ pub mod narrow;
 #[cfg(feature = "parsers")]
 pub mod page;
 pub mod requires;
-pub mod run;
 #[cfg(test)]
 mod schema;
 pub mod skill;
@@ -42,6 +41,7 @@ pub mod verdict;
 pub mod version_pin;
 pub mod vetted;
 
+pub use crate::run_word as run;
 use std::sync::OnceLock;
 pub use tehas_plugin_manifest::caps::*;
 #[cfg(test)]
