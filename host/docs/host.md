@@ -2222,7 +2222,7 @@ loads and is dropped. Any other value, `TEHAS_THEME=pixel` and
 to take out of `instance.env`: set `TEHAS_DESIGN=pixel` instead.
 
 The business page of 1.x at `/business`, a summary over the live files, left
-core in 2.0 and is to return as the plugin `business`. No release runs it yet. `/business` is no
+core in 2.0 and returns in 2.1 as the plugin `business`. `/business` is no
 longer served.
 
 The factory floor of 1.x, the 16-bit game view with its breakroom game
