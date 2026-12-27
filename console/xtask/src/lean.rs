@@ -10,7 +10,7 @@
 //! result to its target.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// A test target: `cargo test -p <package> --test <target>` runs `file`.
@@ -28,6 +28,61 @@ pub fn target<'a>(all: &'a [Target], file: &str) -> Result<&'a Target, String> {
     all.iter()
         .find(|t| t.file == file)
         .ok_or_else(|| format!("{file}: not a test target of the workspace"))
+}
+
+/// A `mod x;` line, with the `#[path]` above it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Module {
+    pub name: String,
+    pub path: Option<String>,
+}
+
+impl Module {
+    /// Its file, where there is one: its path from `beside`, the folder of the
+    /// file that declares it, or `x.rs` or `x/mod.rs` in `dir`.
+    fn file(&self, beside: &Path, dir: &Path) -> Option<PathBuf> {
+        let at = match &self.path {
+            Some(p) => vec![beside.join(p)],
+            None => vec![
+                dir.join(format!("{}.rs", self.name)),
+                dir.join(&self.name).join("mod.rs"),
+            ],
+        };
+        at.into_iter().find(|f| f.is_file())
+    }
+}
+
+/// The modules `src` declares in files of their own.
+pub fn modules(src: &str) -> Vec<Module> {
+    let mut out = Vec::new();
+    let mut path = None;
+    for l in src.lines().map(str::trim) {
+        if let Some(p) = l.strip_prefix("#[path = \"") {
+            path = p.split('"').next().map(str::to_string);
+            continue;
+        }
+        // Another attribute or a comment may stand between the two.
+        if l.is_empty() || l.starts_with("#[") || l.starts_with("//") {
+            continue;
+        }
+        let path = path.take();
+        let l = match l.strip_prefix("pub") {
+            Some(p) if p.starts_with('(') => p.split_once(") ").map_or(l, |(_, m)| m),
+            Some(p) => p.trim_start(),
+            None => l,
+        };
+        // A comment may follow on the line.
+        let name = l.strip_prefix("mod ").and_then(|m| m.split_once(';'));
+        let Some((name, _)) = name else { continue };
+        let name = name.trim();
+        if !name.is_empty() && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()) {
+            out.push(Module {
+                name: name.to_string(),
+                path,
+            });
+        }
+    }
+    out
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -127,7 +182,7 @@ pub fn built(stdout: &str) -> bool {
 /// The target directory of the checkout whose `.git` this tree shares, so
 /// that lean's run at the base, in a fresh worktree, builds on the head's
 /// build. None when `CARGO_TARGET_DIR` is set or git cannot say.
-fn shared_target(root: &Path) -> Option<std::path::PathBuf> {
+fn shared_target(root: &Path) -> Option<PathBuf> {
     if std::env::var_os("CARGO_TARGET_DIR").is_some() {
         return None;
     }
@@ -139,7 +194,7 @@ fn shared_target(root: &Path) -> Option<std::path::PathBuf> {
     if !out.status.success() {
         return None;
     }
-    let common = std::path::PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
+    let common = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
     Some(common.parent()?.join("console/target"))
 }
 
@@ -252,17 +307,12 @@ pub fn run_roster(root: &Path, all: &[Target], report_to: &Path) -> u8 {
     status
 }
 
-/// The `mod x;` lines of `src` whose `x.rs` or `x/mod.rs` is not in `dir`.
+/// The modules that `src`, a file in `dir`, declares and that have no file.
 pub fn missing_modules(src: &str, dir: &Path) -> Vec<String> {
-    src.lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            let l = l.strip_prefix("pub ").unwrap_or(l);
-            let name = l.strip_prefix("mod ")?.strip_suffix(';')?.trim();
-            (!name.is_empty() && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()))
-                .then(|| name.to_string())
-        })
-        .filter(|m| !dir.join(format!("{m}.rs")).is_file() && !dir.join(m).join("mod.rs").is_file())
+    modules(src)
+        .into_iter()
+        .filter(|m| m.file(dir, dir).is_none())
+        .map(|m| m.name)
         .collect()
 }
 
@@ -331,6 +381,7 @@ pub fn run_format(file: &Path) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tehas_core::testdir::TestDir;
 
     fn t(package: &str, target: &str, file: &str) -> Target {
         Target {
@@ -447,6 +498,66 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
             "mod common;\npub mod helper;\nmod setup_dry;\nmod inline {}\n// mod commented;\n";
         assert_eq!(missing_modules(src, &dir), ["setup_dry"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn m(name: &str, path: Option<&str>) -> Module {
+        Module {
+            name: name.into(),
+            path: path.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_module_is_read_with_its_path_and_whoever_may_see_it() {
+        let src = "#[path = \"plan/mod.rs\"]\n// Why.\n#[allow(dead_code)]\nmod plan;\n\
+            pub(crate) mod seen; // so\npub mod open;\nmod inline {\n}\n\
+            #[path = \"x.rs\"]\nfn f() {}\nmod after;\n";
+        assert_eq!(
+            modules(src),
+            [
+                m("plan", Some("plan/mod.rs")),
+                m("seen", None),
+                m("open", None),
+                m("after", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_module_with_a_path_is_looked_for_at_it() {
+        let d = TestDir::new("lean-path");
+        write(&d, "taken/epic.rs", "");
+        let src = "#[path = \"taken/epic.rs\"]\nmod epic;\n#[path = \"taken/no.rs\"]\nmod no;\n";
+        assert_eq!(missing_modules(src, &d), ["no"]);
+    }
+
+    /// Every test target of this workspace, so that a new way to name a module
+    /// shows itself here and not in a lean run.
+    #[test]
+    fn no_test_target_of_the_workspace_is_refused_for_its_modules() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let json = crate::select::cargo_metadata(&root).expect("cargo metadata answers");
+        let all = crate::select::test_targets(&json).expect("the test targets are read");
+        assert!(all.len() > 200, "{} targets", all.len());
+        let mut with_path = 0;
+        let mut refused = Vec::new();
+        for (_, _, file) in &all {
+            let at = root.join(file);
+            let src = std::fs::read_to_string(&at).unwrap();
+            with_path += usize::from(src.contains("\n#[path = "));
+            let missing = missing_modules(&src, at.parent().unwrap());
+            if !missing.is_empty() {
+                refused.push(format!("{file}: {}", missing.join(", ")));
+            }
+        }
+        assert!(with_path > 0, "no target names a module by its path");
+        assert!(refused.is_empty(), "{}", refused.join("\n"));
+    }
+
+    fn write(dir: &Path, file: &str, text: &str) {
+        let at = dir.join(file);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
     }
 
     #[test]
