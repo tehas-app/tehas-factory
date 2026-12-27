@@ -170,7 +170,7 @@ pub fn start_person(
     let who = Who::Person(PersonKey::new(login));
     // Its merges have rows as a cycle's have, which name the person.
     let repo = lookup("TEHAS_REPO").unwrap_or_default();
-    let merges = merges::journal(by, home, &repo, merges::By::Person(login.to_string()));
+    let merges = merges::journal(by, home, &repo, merges::By::Person(login.to_string()), None);
     let lender = Arc::new(PersonLender { own, names });
     match forge::serve(state, sock_dir, home, who, None, merges, lender) {
         Ok(supervisor) => Some(Serving {

@@ -481,10 +481,8 @@ pub fn approval_shape(v: &Value) -> Option<Value> {
     // When the start took place that used `p`, where a person gave it with
     // their own `tehas:blocked`.
     let blocked_start = |p: &Value| {
-        let is = |k: &str, v: &str| p.get(k).and_then(Value::as_str) == Some(v);
-        let own = is("proof", tehas_core::approval::PROOF_EVENT)
-            && is("how", tehas_core::grammar::APPROVED)
-            && is("label", tehas_core::credit::GrantLabel::Blocked.name());
+        let word = |k: &str| p.get(k).and_then(Value::as_str);
+        let own = tehas_core::approval::by_blocked(word("proof"), word("how"), word("label"));
         p.get("used_at").and_then(Value::as_u64).filter(|_| own)
     };
     let person = |p: &Value| -> Option<Value> {

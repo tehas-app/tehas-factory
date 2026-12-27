@@ -22,6 +22,7 @@ use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::serve::Served;
 use tehas_adapter_api::sockets::{Port, Socket};
 use tehas_adapter_api::typed::{decode, encode};
+use tehas_core::credit::GrantLabel;
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::read_only;
 use tehas_core::testdir::TestDir;
@@ -598,12 +599,53 @@ fn a_cycle_opens_edits_and_comments_through_forge_sock_and_its_tokens_stay_in_me
     }
 }
 
+const NO_MERGE: &str = tehas_core::sandbox::NO_MERGE;
+
+/// The approval `record_is` puts on record, as the site has it: alice's label
+/// on issue 7, which the factory took off as it began.
+fn approved_on_site(w: &World, stand: &Stand) {
+    let ready = p::Mark::Act(p::Act::Approve);
+    let given = work::epoch("2026-10-14T00:00:00Z");
+    let event = |what: p::Happened, login: &str, kind: p::AccountKind, at: i64, id: &str| {
+        let mut e = p::TicketEvent::new(what);
+        let mut by = p::Account::new(p::Realm::CodeHost, p::Login::new(login), kind);
+        by.id = Some(p::AccountId::new(work::uid(login).to_string()));
+        e.by = Some(by);
+        e.at = Some(p::At::new(at));
+        e.mark_id = Some(p::MarkId::new("LA_act:approve"));
+        e.event_id = Some(p::EventId::new(id));
+        e
+    };
+    let (person, ours) = (p::AccountKind::Person, p::AccountKind::Ours);
+    let on = p::Happened::Marked(ready.clone());
+    let on = event(on, "alice", person, given, "LE_1");
+    let off = p::Happened::Unmarked(ready.clone());
+    let off = event(off, "tehas-bot", ours, given + 5, "LE_2");
+    let world = stand.world.clone();
+    let world = world.ticket(7, |t| t.seeded(on).seeded(off));
+    // The site knows a label by an item that carries it.
+    let _ = world.ticket(900, |t| t.title("Old").mark(ready));
+    let pins = Home::new(&w.home).state(State::LabelPins);
+    std::fs::write(
+        pins,
+        format!("{}\tLA_act:approve\n", GrantLabel::Ready.name()),
+    )
+    .expect("written");
+}
+
 /// A cycle opens its pull request and merges it where the product's commit and
-/// the instance say so; where the instance does not, it opens it alone.
+/// the instance say so; where the instance does not, or a hold stands on the
+/// issue by then, it opens it alone. Only with the instance's word is lean left
+/// the merge.
 #[test]
 fn a_cycle_merges_what_it_opened_where_the_factory_and_the_repository_say_so() {
-    for (setting, ends) in [("on", Ok(())), ("off", Err("MergeSetting"))] {
-        let (w, stand, run, sock) = running_on(|w| {
+    for (setting, hold, ends) in [
+        ("on", false, Ok(())),
+        ("on", true, Err("MergeHeld")),
+        ("off", false, Err("MergeSetting")),
+    ] {
+        let (w, stand, run, sock) = running_beside(|w, stand| {
+            serves_tehas_forge(w);
             let asks = r#"{"version": 1, "autoMerge": true}"#;
             w.commit_upstream("it asks", Some((".pi/work.json", asks)));
             w.fetched();
@@ -615,7 +657,10 @@ fn a_cycle_merges_what_it_opened_where_the_factory_and_the_repository_say_so() {
             w.store_home();
             w.record_is("alice", TEXT, &[]);
             w.env_always("TEHAS_CYCLE_ATTEMPT", "1");
+            approved_on_site(w, stand);
         });
+        let left = !w.after("-e").iter().any(|e| e == NO_MERGE);
+        assert_eq!(left, setting == "on", "{setting}");
         let branch = |name: &str| p::Branch::new(name).expect("a branch");
         stand.world.push("lean/issue-7", "a commit", "alice");
         let head = stand.world.head("lean/issue-7").expect("a head");
@@ -631,6 +676,10 @@ fn a_cycle_merges_what_it_opened_where_the_factory_and_the_repository_say_so() {
         let open = encode(&(new,)).expect("encodes");
         let end = c.ask(Port::CodeHostWrites, "open-change", open);
         let no = answered::<p::Posted<p::ChangeNo>>(&end).expect("opened").id;
+        if hold {
+            let attention = p::Mark::State(p::State::NeedsPerson);
+            let _ = stand.world.clone().ticket(7, |t| t.mark(attention));
+        }
         let how = p::MergeHow::Squash;
         let ask = encode(&(no, &head, branch("main"), how, None::<String>, false));
         let end = c.ask(Port::CodeHostWrites, "merge-as", ask.expect("encodes"));

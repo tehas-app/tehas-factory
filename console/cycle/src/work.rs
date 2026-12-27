@@ -333,6 +333,7 @@
 use crate::container_gh;
 use crate::forge;
 use crate::gives::{self, Gap, NoAnswer};
+use crate::merge_hold;
 use crate::merges;
 use crate::prepare::{self, Stop, STOPPED};
 use crate::relay;
@@ -368,6 +369,8 @@ pub struct Given {
     pub writes: relay::WritesOf,
     /// The handles the start reads its issue through.
     pub handles: crate::apply::HandlesOf,
+    /// The operator's site, asked anew right before a merge of the cycle.
+    pub site: merge_hold::SiteOf,
     /// The operator's adapter serves the ports (src/main.rs).
     pub served: bool,
 }
@@ -1240,6 +1243,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     let state_dir = PathBuf::from(format!("{work_dir}-{n}.state"));
     // The cycle's one state of its write rules: the relay's road and
     // forge.sock's keep one count, one dedupe and one set of issues created.
+    let may_merge = matches!(merging, tehas_forge_supervise::rules::Merging::Into(_));
     let rules = Arc::new(
         tehas_forge_supervise::rules::Rules::new(n, tehas_core::read_only::on())
             .merging(merging, own),
@@ -1262,20 +1266,35 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         // attempt that is no number names none, and no merge is sent.
         let merges = attempt.parse().ok().and_then(|attempt| {
             let by = merges::By::Cycle { issue: n, attempt };
-            merges::journal("tehas work", home, &env("TEHAS_REPO"), by)
+            let look = merge_hold::look(merge_hold::Work {
+                issue: n,
+                attempt,
+                home: home.to_path_buf(),
+                site: Arc::new(g.site),
+                who: merge_hold::Who::of_env(home),
+            });
+            merges::journal("tehas work", home, &env("TEHAS_REPO"), by, Some(look))
         });
         forge::start(&state_dir, home, rules.clone(), merges, lender, &lookup)
     });
     // Only beside a socket that stands: tehas-forge has no other road.
+    let mut by_forge = false;
     if let Some(Some(forge)) = &forge {
         let lookup = tehas_core::features::env_lookup;
         let image = env("PI_ENSEMBLE_IMAGE");
         let sock = forge.sock();
         let gh = container_gh::options("tehas work", Kind::Cycle, &image, home, sock, &lookup);
+        by_forge = !gh.is_empty();
         // After `docker run`.
         docker.splice(2..2, gh);
     } else {
         container_gh::unserved(home);
+    }
+    // A merge is the host's to look at and to make. Another `gh` would make it
+    // with the container's own token, so lean is told to leave it.
+    if may_merge && !by_forge {
+        eprintln!("tehas work: #{n}: this cycle merges nothing, as its gh is not tehas-forge: its pull request waits for a person");
+        docker.splice(2..2, ["-e", sandbox::NO_MERGE].map(str::to_string));
     }
     let given = watch::Given {
         issue: n,

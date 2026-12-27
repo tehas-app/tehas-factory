@@ -141,6 +141,12 @@ pub const ROWS: &[Row] = &[
         "did not merge {it}: the factory does not know it as this cycle's own pull request on its issue's branch. A person merges it",
     ),
     row(
+        MERGE,
+        Some(Form::Frame),
+        &["forbidden merge-held"],
+        "did not merge {it}: a hold stands on the issue, on its epic or on the pull request, or whether one does could not be read. The pull request stays open for a person",
+    ),
+    row(
         On::Writes,
         Some(Form::Frame),
         &["forbidden person-mark"],

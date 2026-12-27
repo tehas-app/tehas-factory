@@ -765,6 +765,7 @@ of the program's own face and of `gh`.
 | `code-host-writes.merge-as` | frame | `forbidden merge-both` | did not merge {it}: a person merges it. For a cycle to, whoever runs the factory sets TEHAS_CYCLE_MERGE=1, and the project sets autoMerge to true in .pi/work.json on the branch its cycles start from | 9 | 1 |
 | `code-host-writes.merge-as` | frame | `forbidden merge-base` | did not merge {it}: a cycle merges into the branch it started from alone. A person merges it | 9 | 1 |
 | `code-host-writes.merge-as` | frame | `forbidden merge-own` | did not merge {it}: the factory does not know it as this cycle's own pull request on its issue's branch. A person merges it | 9 | 1 |
+| `code-host-writes.merge-as` | frame | `forbidden merge-held` | did not merge {it}: a hold stands on the issue, on its epic or on the pull request, or whether one does could not be read. The pull request stays open for a person | 9 | 1 |
 | a write | frame | `forbidden person-mark` | nothing was changed: this label steers what tehas builds, so a person sets it or takes it off, in the browser | 9 | 1 |
 | a write | frame | `forbidden person-start` | not posted: this comment could approve or start work, so a person writes it, in the browser | 9 | 1 |
 | a write | frame | `forbidden person-retry` | not posted: a comment that says this and nothing more would start a new cycle, which a person does. Reply so in the browser | 9 | 1 |

@@ -96,11 +96,11 @@ pub fn number(read: &Got<Blueprint>, item: impl FnOnce() -> Got<Item>) -> Number
 }
 
 /// The label a handoff leaves for a person.
-const ATTENTION: &str = "needs-human-attention";
+pub(crate) const ATTENTION: &str = "needs-human-attention";
 
 /// An issue a handoff left with needs-human-attention starts again only on a
 /// person's answer: the cycle takes the label off before the runner starts.
-fn wants_restart(marks: &[Mark]) -> bool {
+pub(crate) fn wants_restart(marks: &[Mark]) -> bool {
     marks.contains(&Mark::State(State::NeedsPerson))
 }
 

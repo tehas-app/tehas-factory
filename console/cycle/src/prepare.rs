@@ -2406,6 +2406,7 @@ pub(crate) mod tests {
             console: String::new(),
             writes: |_, _, _| Err(tehas_ports::Outcome::NotFound),
             handles: crate::apply::world::handles,
+            site: || Err(tehas_ports::Outcome::NotFound),
             served: true,
         };
         std::env::remove_var("TEHAS_CYCLE_ATTEMPT");

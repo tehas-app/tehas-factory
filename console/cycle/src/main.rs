@@ -830,6 +830,7 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         console: String::new(),
         writes,
         handles: start_handles,
+        site: ports_site,
         served: false,
     };
     let mut it = rest.iter();

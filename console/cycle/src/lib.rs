@@ -45,6 +45,7 @@ pub mod last_attempt;
 pub mod lock;
 pub mod loose;
 pub mod merge;
+pub mod merge_hold;
 pub mod merges;
 pub mod pin;
 pub mod prepare;

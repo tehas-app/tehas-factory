@@ -863,8 +863,9 @@ const NO_MERGE: &str = "PI_ENSEMBLE_LEAN_MERGE=never";
 
 /// Without a word from tehas, lean asks a model whether AGENTS.md lets it
 /// merge. Only `true` in the product's commit and the instance's setting
-/// together leave lean the question. The host's own file keeps both answers
-/// for the supervisor.
+/// together let the cycle merge, and then only through the host: here no
+/// forge.sock stands, so lean is told to leave the merge all the same, and the
+/// start says why. `work_forge.rs` has the cycle whose socket stands.
 #[test]
 fn only_the_products_commit_and_the_setting_together_let_lean_merge() {
     let w = world("merge");
@@ -872,12 +873,12 @@ fn only_the_products_commit_and_the_setting_together_let_lean_merge() {
     let prose = "Agents may squash-merge a pull request to main once CI is green.";
     fs::write(w.upstream.join("AGENTS.md"), prose).unwrap();
     git_out(&w.upstream, &["add", "-f", "--", "AGENTS.md"]);
-    for (settings, given) in [
-        (r#"{"version": 1}"#, &[NO_MERGE][..]),
-        (r#"{"version": 1, "autoMerge": false}"#, &[NO_MERGE]),
-        (r#"{"version": 1, "autoMerge": "true"}"#, &[NO_MERGE]),
-        (r#"{"version": 1, "autoMerge": true"#, &[NO_MERGE]),
-        (r#"{"version": 1, "autoMerge": true}"#, &[]),
+    for (settings, asks) in [
+        (r#"{"version": 1}"#, false),
+        (r#"{"version": 1, "autoMerge": false}"#, false),
+        (r#"{"version": 1, "autoMerge": "true"}"#, false),
+        (r#"{"version": 1, "autoMerge": true"#, false),
+        (r#"{"version": 1, "autoMerge": true}"#, true),
     ] {
         product_commit(&w, ".pi/work.json", &[settings]);
         fs::write(w.upstream.join("Cargo.toml"), "[workspace]\n").unwrap();
@@ -892,9 +893,12 @@ fn only_the_products_commit_and_the_setting_together_let_lean_merge() {
             w.minimal(&["PI_ENSEMBLE_LEAN_MERGE=allowed", setting]);
             // Each start writes its words into a file of its own.
             clear_calls_dir(&w);
-            w.work7();
-            let given = if on { given } else { &[NO_MERGE] };
-            assert_eq!(env_lines(&w, MERGE), given, "{setting} {settings}");
+            let r = w.work7();
+            assert_eq!(env_lines(&w, MERGE), [NO_MERGE], "{setting} {settings}");
+            let says = r
+                .out
+                .contains("this cycle merges nothing, as its gh is not tehas-forge");
+            assert_eq!(says, on && asks, "{setting} {settings}: {}", r.out);
         }
     }
 }

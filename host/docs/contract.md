@@ -122,6 +122,10 @@ started from as the base. Any other is `forbidden` with nothing sent, and a
 - `merge-own`: the pull request is not known as the cycle's own, or its branch
   is not. One whose open got no answer, or that was opened with the token
   itself, is not known, and a person merges it.
+- `merge-held`: right before the merge the host reads anew whether a hold, a
+  label or a comment that would refuse a start, stands on the issue, on its
+  epic or on the pull request, and where one does, or that cannot be read, the
+  pull request stays open for a person.
 
 Where the read of the branch fails, the merge ends as that read did, unsent.
 One that had no answer does not count against the cycle's 50 writes.

@@ -200,6 +200,14 @@ pub fn base_proven(proof: Option<&str>, comment_approval: bool) -> bool {
     proven(proof) && (proof != Some(PROOF_COMMENT) || comment_approval)
 }
 
+/// Whether an approval with this proof, of this kind and by this label is one
+/// a person gave with their own label for blocked work.
+pub fn by_blocked(proof: Option<&str>, how: Option<&str>, label: Option<&str>) -> bool {
+    proof == Some(PROOF_EVENT)
+        && how == Some(crate::grammar::APPROVED)
+        && label == Some(crate::credit::GrantLabel::Blocked.name())
+}
+
 /// Whether a comment names the approval of an issue: its whole text is
 /// the one line `Start #<number> on <sum>`, a period after it or none,
 /// the two words in any case and only spaces or tabs between the words.

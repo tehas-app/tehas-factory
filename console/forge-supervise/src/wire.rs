@@ -210,11 +210,13 @@ pub enum Cause {
     MergeBase,
     /// A cycle's merge of a pull request that is not known as its own.
     MergeOwn,
+    /// A cycle's merge while a hold stands, or where that could not be read.
+    MergeHeld,
 }
 
 impl Cause {
     /// Every cause, in order.
-    pub const ALL: [Cause; 14] = [
+    pub const ALL: [Cause; 15] = [
         Cause::Spent,
         Cause::CommentScope,
         Cause::EditScope,
@@ -229,6 +231,7 @@ impl Cause {
         Cause::MergeBoth,
         Cause::MergeBase,
         Cause::MergeOwn,
+        Cause::MergeHeld,
     ];
 
     /// The one word of the cause on the wire.
@@ -248,6 +251,7 @@ impl Cause {
             Cause::MergeBoth => "merge-both",
             Cause::MergeBase => "merge-base",
             Cause::MergeOwn => "merge-own",
+            Cause::MergeHeld => "merge-held",
         }
     }
 

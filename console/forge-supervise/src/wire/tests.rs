@@ -307,6 +307,7 @@ fn a_forbidden_reply_names_its_rule_in_one_word_of_a_closed_set() {
         "merge-both",
         "merge-base",
         "merge-own",
+        "merge-held",
     ];
     assert_eq!(words, want);
     for cause in Cause::ALL {

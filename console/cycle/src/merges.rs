@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use tehas_core::call::{store_failed, store_try};
 use tehas_core::journal::{Journal, Journaled};
 use tehas_forge_supervise::merges::{Kept, Merges, Sending, ATTEMPT, SETTLE};
-use tehas_ports::{Blobs, Got, NoBlobs, Outcome, Passing, Receipt, Sent, Write, Writes};
+use tehas_ports::{Blobs, ChangeNo, Got, NoBlobs, Outcome, Passing, Receipt, Sent, Write, Writes};
 
 use crate::host::{store_value, STORE_BOUND, STORE_GRACE};
 
@@ -28,20 +28,37 @@ pub enum By {
     Person(String),
 }
 
+/// The look right before a cycle's merge: Ok where nothing holds its work, else
+/// why the merge is not made, in plain words. It ends by the time it is given.
+pub type Look = Arc<dyn Fn(ChangeNo, Instant) -> Result<(), String> + Send + Sync>;
+
+/// How long a look stands: a merge the journal brings to its send later than
+/// this after it is not made. The journal's attempt fits in it.
+const STANDS: Duration = Duration::from_secs(ATTEMPT as u64 + 2);
+
 /// The journal of the host at `home` for the merges of one session.
 struct Rows {
     said: &'static str,
     home: PathBuf,
     repo: String,
     by: By,
+    look: Option<Look>,
     /// The poll's row the session's rows name, and whether it had none.
     poll: Mutex<(i64, bool)>,
 }
 
 /// The journal of `home` for the merges `by` asks on `repo`, its lines said
 /// as the program `said`. None where the project is not named: its rows
-/// would be nobody's, and no merge is sent.
-pub fn journal(said: &'static str, home: &Path, repo: &str, by: By) -> Option<Arc<dyn Merges>> {
+/// would be nobody's, and no merge is sent. A cycle's merge is sent only after
+/// `look` found no hold, so a cycle given none merges nothing; a person's is
+/// that person's own act.
+pub fn journal(
+    said: &'static str,
+    home: &Path,
+    repo: &str,
+    by: By,
+    look: Option<Look>,
+) -> Option<Arc<dyn Merges>> {
     if repo.is_empty() {
         return None;
     }
@@ -50,6 +67,7 @@ pub fn journal(said: &'static str, home: &Path, repo: &str, by: By) -> Option<Ar
         home: home.to_path_buf(),
         repo: repo.to_string(),
         by,
+        look,
         poll: Mutex::new((0, false)),
     }))
 }
@@ -81,11 +99,14 @@ fn after(seconds: i64) -> Instant {
 struct Once<'a> {
     send: Option<Sending<'a>>,
     clock: &'a Clock,
+    /// When the look before it ended, for a cycle's merge.
+    looked: Option<Instant>,
 }
 
 impl Writes for Once<'_> {
     fn send(&mut self, _: &Write, _: &dyn Blobs) -> Got<Receipt> {
-        let Some(send) = self.send.take() else {
+        let stale = self.looked.is_some_and(|at| at.elapsed() > STANDS);
+        let Some(send) = self.send.take().filter(|_| !stale) else {
             return Err(Outcome::Unavailable {
                 why: Passing::Broken,
                 sent: Sent::No,
@@ -114,6 +135,22 @@ impl Merges for Rows {
         let Ok(mut poll) = self.poll.try_lock() else {
             say("another merge of this session is under way");
             return Kept::Unrecorded;
+        };
+        // The last thing before the row and the send, on the host: every merge
+        // a cycle's container can ask of it comes through here.
+        let looked = match &self.by {
+            By::Person(_) => None,
+            By::Cycle { .. } => {
+                let held = match (&self.look, change_of(write)) {
+                    (Some(look), Some(no)) => look(no, by),
+                    _ => Err("whether a hold stands could not be read".to_string()),
+                };
+                if let Err(why) = held {
+                    say(&format!("{why}; the pull request stays open for a person"));
+                    return Kept::OnHold;
+                }
+                Some(Instant::now())
+            }
         };
         let (poll_at, row_not_begun) = &mut *poll;
         let clock = Clock {
@@ -149,6 +186,7 @@ impl Merges for Rows {
         let mut once = Once {
             send: Some(send),
             clock: &clock,
+            looked,
         };
         match journal.send(&mut store, write, &mut once, &NoBlobs) {
             Journaled::Answered(_) | Journaled::Unknown { .. } => Kept::Asked,
@@ -175,12 +213,18 @@ impl Merges for Rows {
     }
 }
 
+/// The change a merge is of.
+fn change_of(write: &Write) -> Option<ChangeNo> {
+    match write {
+        Write::Merge { no, .. } | Write::MergeAs { no, .. } => Some(*no),
+        _ => None,
+    }
+}
+
 /// The merge as a line names it.
 fn named(write: &Write) -> String {
-    match write {
-        Write::Merge { no, .. } | Write::MergeAs { no, .. } => {
-            format!("a container's merge of #{}", no.get())
-        }
-        other => format!("a container's {:?}", other.kind()),
+    match change_of(write) {
+        Some(no) => format!("a container's merge of #{}", no.get()),
+        None => format!("a container's {:?}", write.kind()),
     }
 }
