@@ -1097,7 +1097,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   `tehas-review.timer`, the key `review` of `flags` in `tehas api --json`,
   and the review's sandbox kind with its argument list, so a container can
   be started in one way fewer. `TEHAS_REVIEW` and `TEHAS_REVIEW_REPO` are
-  dropped with a warning. It returns as a plugin in 2.1.
+  dropped with a warning. It is to return as a plugin. No release runs it yet.
   Readers: adopters, the consumer that runs many factories (`flags`), the
   end-to-end suite, plugins.
   Adopter action: `tehas update` removes the units. Take the two settings
@@ -1108,8 +1108,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   `wiki` of tehasbot, the `/wiki` page and the dashboard's link,
   `live/wiki.json`, `tehas-wiki.service`, `tehas-wiki.timer`, `tehas-wiki.path`, `tehas-wiki-status.service` and
   `tehas-wiki-status.timer`, the sandbox kind `wiki` and the key `wiki` of
-  `flags`. `TEHAS_WIKI` is dropped with a warning. It returns as a plugin in
-  2.1.
+  `flags`. `TEHAS_WIKI` is dropped with a warning. It is to return as a plugin.
+  No release runs it yet.
   Readers: adopters, the consumer that runs many factories (`flags`), the
   end-to-end suite, plugins.
   Adopter action: `tehas update` removes the units. Take `TEHAS_WIKI` out of
@@ -1121,7 +1121,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   live strip, `energy` in `tehas top` and `live/top.json`, and the `energy`
   object of the MCP tool `factory_stats`. `TEHAS_ENERGY`,
   `TEHAS_ENERGY_URL` and `TEHAS_ENERGY_SOURCE_URL` are dropped with a
-  warning. It returns in 2.1 as a plugin fed by the host's mesh feed.
+  warning. It is to return as a plugin fed by the host's mesh feed. No release runs it yet.
   Readers: adopters, the consumer that runs many factories, MCP clients,
   plugins.
   Adopter action: `tehas update` removes the unit and `live/energy.json`.
@@ -1138,7 +1138,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   pick from `business.css` by selector, the base, the top bar, the mark, the
   panels and the foot, are in `fun/pages.css`, the same 17 rules with the same
   text. The page's Planning column went with it: the floor has none. It
-  returns in 2.1 as the plugin `business` over `live:`.
+  is to return as the plugin `business` over `live:`. No release runs it yet.
   Readers: adopters, visitors with a link to `/business`, Obeya and
   industry's workshop (they take `pages.css` in place of `business.css`),
   plugins.
@@ -1344,7 +1344,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   and with them the Host section, menu link and head chip of the factory
   floor and the host section of the plain dashboard. `tehas top` in a
   terminal stays as it was. `TEHAS_TOP` is dropped with a warning. It
-  returns in 2.1 as the `hoststats` plugin, fed by the host's host feed.
+  is to return as the `hoststats` plugin, fed by the host's host feed. No release runs it yet.
   Readers: adopters, people on the factory's pages, the consumer that runs
   many factories, which provisions `tehas-top.service`.
   Adopter action: run `tehas update`, which stops and removes
@@ -1358,7 +1358,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   and `panels.css` are `host/fun/dock.js` and `dock.css`, the page's
   global `TEHAS_PANELS` is `TEHAS_DOCK`, and the classes `panel-*` are
   `dock-*`. A plugin granted only v1's `view` is listed in the plugins
-  menu in place of a panel `p-<name>`. Outside pages return in 2.1 as the plugin `panels`.
+  menu in place of a panel `p-<name>`. Outside pages are to return as the plugin `panels`. No release runs it yet.
   The label prefix `tehas:p-` is the plugins' too
   ([the rules for 2.x](#the-rules-for-2x)).
   Readers: the consumer that runs many factories, Obeya (it vendors
@@ -1366,7 +1366,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   plugins.
   Adopter action: `tehas update` removes the last `live/panels.json`.
   Leave `~/tehas/state/panels.json` in place: 2.0 no longer reads it, and
-  the 2.1 `panels` plugin migrates its pages into its grant.
+  the `panels` plugin is to migrate its pages into its grant.
 - **The state store is at schema 35.**
   #2794, #2830, #2843, #2867, #2889, #2886, #2911, #2926, #3164, #3767.
   The steps 24 to 35 are listed under [Upgrading to 2.0](#upgrading-to-20).
