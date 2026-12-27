@@ -14,8 +14,6 @@ name = "tehas_core"
 path = "src/lib.rs"
 
 [features]
-# The old name of `parsers`, until each crate asks for what it uses.
-mask = ["parsers"]
 # The readers of a plugin's page, sheets and code, and the parsers they are
 # made of: `plugin::dist` and `plugin::page` alone.
 parsers = [

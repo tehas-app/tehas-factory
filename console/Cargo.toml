@@ -47,7 +47,7 @@ sha2 = "0.10"
 signal-hook = "0.3"
 # The state store, called in this process (ops/src/store.rs).
 store = { path = "store" }
-tehas-core = { path = "core", features = ["mask"] }
+tehas-core = { path = "core" }
 tehas-cycle = { path = "cycle" }
 # forge.sock of a planning turn and of a dev session, served in this
 # process while the container runs (src/forge.rs).

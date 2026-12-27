@@ -19,10 +19,7 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-# The `mask` feature is what carries `tehas_core::call`, which attach calls:
-# attach always needs the feature and is not one of the crates that build
-# without mask.
-tehas-core = { path = "../core", features = ["mask"] }
+tehas-core = { path = "../core" }
 # The tickets port: the served issue read asks it. Its fake answers the
 # served cases of this crate (#4880).
 tehas-ports = { path = "../ports" }

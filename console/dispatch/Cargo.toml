@@ -27,7 +27,7 @@ sha2 = "0.10"
 # serve::Served answers the caller from the ports' fake in the tests, over
 # the dispatcher's own caller socket.
 tehas-adapter-api = { path = "../adapter-api" }
-tehas-core = { path = "../core", features = ["mask"] }
+tehas-core = { path = "../core", features = ["parsers"] }
 # The dispatcher of the events a poll raises (src/events.rs).
 tehas-ports = { path = "../ports" }
 
