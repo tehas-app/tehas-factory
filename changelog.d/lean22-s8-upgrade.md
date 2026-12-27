@@ -1,8 +1,8 @@
 ### Changes
 
-- **Every host switches to lean.** In 2.1 the classic driver was still the
-  default and lean was a building feature behind `TEHAS_LEAN`; in 2.2 lean
-  ships, is on, and is the only driver a factory runs. `tehas update` brings
+- **Every host switches to lean.** Up to 2.3 a host ran the classic
+  driver and lean was still being built; in 2.4 lean ships, is on, and is the
+  only driver a factory runs. `tehas update` brings
   the switch; no setting of the old default needs replacing, because there is
   no longer a default to choose.
 - **The cycle image runs the lean work.** An image that cannot run
@@ -18,10 +18,13 @@
 
 ### Adopter action
 
+Before the update, read "Before updating to 2.4: classic goes" on the manual's
+page of `tehas update`: it lists what to do first, and the way back to 2.3.
+
 A start runs lean on a spec: a start with no driver label runs
 `pi-rukas-headless work-lean` when the issue's text holds a `pi-spec v1`
 block; with none the poll starts nothing, takes `tehas:ready` off and says
-why once. An issue that 2.1's classic started without a spec needs one now:
+why once. An issue that classic started without a spec needs one now:
 write the block into the issue, or let a plan written over it hold the block
 pi-rukas assembled for it. The `tehas:lean` label from an allowlisted
 account still binds the driver in the record, and a record that names none

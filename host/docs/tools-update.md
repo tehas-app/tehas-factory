@@ -100,6 +100,42 @@ A line of `TEHAS_TOP` still loads, with one warning, and nothing reads it:
 take it out. The update stops and removes `tehas-top.service` and the last
 `~/tehas/live/top.json` where an earlier release left them.
 
+### Before updating to 2.4: classic goes
+
+2.4 takes the classic driver away. Every start runs lean, on every host, and
+no setting, label or flag brings classic back. Up to 2.3 a host ran classic,
+so do this on the old version, before `tehas update`:
+
+1. **Take the driver lines out of `instance.env`.** A leftover
+   `TEHAS_LEAN=off` or `TEHAS_DRIVER=classic` stops every command of 2.4 with
+   78. The update checks the instance before it switches anything, so it stops
+   there too and the host stays on the version it runs.
+2. **Give each issue you want worked on its spec block.** Lean plans from a
+   `pi-spec v1` block in the issue's text and starts nothing without one; the
+   issue then says what is missing. `/plan` of pi-rukas writes the block, and
+   so does a plan written over the issue. [Choosing the
+   driver](/operating#choosing-the-driver) says what it looks like.
+3. **Look at the approvals that stand.** An approval given on the old version
+   names no driver. When something goes on from it after the update, a retry
+   somebody answers, the retry after a provider outage or a refresh of its pull
+   request, it runs lean and needs the block as a new start does. Where you add
+   the block to an issue that is approved already, its text has changed: an
+   account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` again.
+4. **Take the label `tehas:classic` off.** An issue that carries it starts
+   nothing on 2.4, and the issue says so, until an account named in
+   `TEHAS_ALLOWED_LABELERS` takes the label off.
+
+A host that follows a pi-rukas line of its own also needs a newer one: step 1
+of [From a release](#from-a-release) says which.
+
+**The way back to 2.3.** `tehas update --to` the 2.3 release you came from
+goes back, and the host runs classic again. Take the lean lines out of
+`instance.env` first: on 2.3 a leftover `TEHAS_LEAN=on` or `TEHAS_DRIVER=lean`
+stops every command with 78, because lean was still being built there. Take
+`tehas:lean` off the issues that carry it. An approval given on 2.4 names lean,
+which 2.3 does not start: apply `tehas:ready` to such an issue again after you
+are back.
+
 ### Before updating to 2.0: check the settings
 
 2.0 rewrites no setting. Each line of `instance.env` is either kept, dropped
@@ -272,16 +308,8 @@ that would be undone. Then it runs `install.sh --check` of the version
 installed. It downloads nothing, changes nothing, and exits 3 when there is a
 version to move to.
 
-A host that moves from 2.1 to 2.2 switches to the lean driver, the only
-driver since 2.2: every start runs lean. A standing approval that names
-driver classic starts nothing and is refused with the line that the lean
-driver has been the only driver since 2.2: an account named in
-`TEHAS_ALLOWED_LABELERS` raises the approval again, and the start then runs
-lean. A `TEHAS_DRIVER=classic` line stops every command with 78 and says to
-take the line out or set it to `lean`, and an issue that carries
-`tehas:classic` starts nothing and says why until such an account takes the
-label off. The release's `Adopter action`, which `--check` prints, says the
-same.
+A host that moves from 2.3 or older to 2.4 changes its driver: see [Before
+updating to 2.4](#before-updating-to-24-classic-goes) first.
 
 `tehas update` and `tehas update --to vX.Y.Z` then:
 

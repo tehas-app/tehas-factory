@@ -684,14 +684,9 @@ A host on 0.30.x edits its renamed and removed settings and drains before it
 updates to 1.0: see
 [Updating from 0.30.x to 1.0](/operating#updating-from-030x-to-10).
 
-A host that moves from 2.1 to 2.2 switches to the lean driver, the only
-driver since 2.2: every start runs lean. A standing approval that names
-driver classic is refused and must be raised again by an account named in
-`TEHAS_ALLOWED_LABELERS`, and the start then runs lean. A `TEHAS_DRIVER=classic`
-line stops every command with 78 and a standing `tehas:classic` label starts
-nothing: each says the lean driver has been the only driver since 2.2 and
-what to do instead. See [From a release](/tools-update#from-a-release) and
-[Choosing the driver](/operating#choosing-the-driver).
+From 2.4 on lean is the only driver, and classic is gone. Read [Before updating
+to 2.4](/tools-update#before-updating-to-24-classic-goes) before you go there
+from 2.3 or older: it says what to do first, and the way back.
 
 An update does not wait for the running cycles; the one from 2.1 to 2.2 is
 refused while one runs, and asks for a drain first. Each cycle and planning turn
