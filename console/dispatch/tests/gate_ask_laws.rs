@@ -2777,6 +2777,10 @@ fn the_gate_ask_carries_the_host_grants_and_not_the_manifests_asks() {
         vec![Grant::Product, Grant::Model { tokens: 5000 }],
         "the words that ride are the host's grants for the pin"
     );
+    assert_eq!(
+        asks[0].repo, None,
+        "it keeps nothing, so it names no folder"
+    );
 }
 
 /// A plugin the host keeps off is skipped, and the skip says its line:

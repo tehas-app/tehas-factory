@@ -147,7 +147,7 @@ def head(kind, key, ident, length):
 
 
 def ask_frame(plugin, grants, timeout, ctx, roots, code, modules, key=7, ident=9,
-              plugin_len=None, ctx_len=None, module_count=None):
+              plugin_len=None, ctx_len=None, module_count=None, tail=b""):
     body = b""
     pb = plugin.encode("utf-8")
     body += u16(len(pb) if plugin_len is None else plugin_len) + pb
@@ -158,7 +158,7 @@ def ask_frame(plugin, grants, timeout, ctx, roots, code, modules, key=7, ident=9
     for root in roots:
         body += opt_path(root)
     body += code
-    body += modules_body(modules, module_count)
+    body += modules_body(modules, module_count) + tail
     return head(KIND_ASK, key, ident, len(body)) + body
 
 
@@ -227,6 +227,11 @@ DOOR_ACCEPTED = [
         "n" * NAME_MAX, [], 1, "",
         ("/" + "p" * (PATH_MAX - 1), None, None, "/" + "g" * (PATH_MAX - 1)),
         code_component(MIN_COMPONENT), [])),
+    # No record of a compile, then the address of the plugin's repository.
+    ("ask-repo.bin", lambda: ask_frame(
+        "keeps", [("keep",)], 30_000, '{"trigger":"clock"}',
+        (None, None, None, None), code_component(MIN_COMPONENT), [],
+        tail=b"\x00\x01" + text16("https://github.com/acme/keeps"))),
     ("ask-component-empty.bin", lambda: ask_frame(
         "empty-parts", [], 0, "", (None, None, None, None),
         code_component(b""), [])),

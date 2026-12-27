@@ -248,8 +248,12 @@ fn the_run_leaves_nothing_standing_after_its_answer() {
     // The plugin's own directory stands between its runs by the
     // operator's design, named by the operator itself; what must not
     // stand in it are the leavings of a run that ended.
-    let state = tehas_operator::rundirs::RunDirs::plugin_state(&op, "tool-law")
-        .expect("the plugin's own directory opens");
+    let state = tehas_operator::rundirs::RunDirs::plugin_state(
+        &op,
+        "tool-law",
+        "https://github.com/acme/law",
+    )
+    .expect("the plugin's own directory opens");
     assert_eq!(
         fs::read_dir(&state)
             .expect("the plugin's state directory reads")

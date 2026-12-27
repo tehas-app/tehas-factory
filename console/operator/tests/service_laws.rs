@@ -21,10 +21,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use tehas_core::plugin::channel::{read_frame, Answer, Call, Frame, Reply};
+use tehas_core::plugin::channel::{read_frame, Answer, Call, ChatAnswer, Frame, Reply};
 use tehas_core::plugin::door::{self, write_frame, Ended, Grant};
 use tehas_core::plugin::gate::{Gated, NoAnswer};
 use tehas_operator::ask::{ask, connect, gate_of};
+use tehas_operator::rundirs::RunDirs;
 use tehas_operator::service::{
     self, accepts, Answer as DoorAnswer, Ask, Code, CompileHold, Cred, Peer, Service, Stopped,
     DOOR_REFUSALS, REFUSALS,
@@ -50,6 +51,9 @@ const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// The run's ctx, a gate's own.
 const CTX: &str = r#"{"trigger":"gate"}"#;
+
+/// The repository of a plugin that keeps files.
+const REPO: &str = "https://github.com/acme/law";
 
 // The peer, as the kernel of this process holds it.
 
@@ -119,8 +123,8 @@ impl Release {
 }
 
 /// The core's end of a run's channel: it answers every call with the
-/// head sha, holds each scripted `Hold` until the release, and records
-/// every frame it was sent.
+/// head sha and a chat with a short text, holds each scripted `Hold`
+/// until the release, and records every frame it was sent.
 fn core_side(
     scripts: Vec<Script>,
     release: Release,
@@ -136,7 +140,14 @@ fn core_side(
             if matches!(scripts.pop_front(), Some(Script::Hold)) {
                 release.hold();
             }
-            let body = Reply::Answer(Answer::Text(SHA.to_string()))
+            let said = match frame.call {
+                Call::Chat => Answer::Chat(ChatAnswer {
+                    text: "ok".to_string(),
+                    tokens: 1,
+                }),
+                _ => Answer::Text(SHA.to_string()),
+            };
+            let body = Reply::Answer(said)
                 .encode(frame.call)
                 .expect("the script's reply");
             let answer = Frame {
@@ -1115,6 +1126,69 @@ fn the_right_peer_gets_the_drivers_answer() {
     assert_eq!(frames[0].call, Call::Head);
     assert_eq!(service.started(), 1, "the run did not start once");
     wait_until("the door holds no finished run", || service.running() == 0);
+}
+
+/// Law: a run that holds a login keeps nothing and asks no model, whatever
+/// its ask grants (floating 6.2). The door reads the ctx itself and narrows
+/// the grants by it; the same ask of a press with no viewer keeps its file
+/// and reaches the model.
+#[test]
+fn the_door_narrows_a_viewer_run() {
+    let probe = wat::parse_str(include_str!("service_laws/viewer_probe.wat"))
+        .expect("the probe is a component");
+    let (_service, path, keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let run = |plugin: &str, key: u64, ctx: &str| {
+        let mut a = Ask::new(
+            plugin.to_string(),
+            vec![
+                Grant::Product,
+                Grant::History,
+                Grant::Keep,
+                Grant::Model { tokens: 100 },
+            ],
+            30_000,
+            ctx.to_string(),
+            probe.clone(),
+        );
+        a.key = key;
+        a.id = 1;
+        a.repo = Some(REPO.to_string());
+        let (answer, seen) = ask_the_door(
+            &path,
+            &a,
+            vec![Script::Say],
+            &Release::new(),
+            Duration::from_secs(30),
+        );
+        assert_eq!(answer.expect("the run answered"), ALLOW, "{plugin}");
+        let state =
+            RunDirs::plugin_state(&op_dir(keep.path()), plugin, REPO).expect("its kept files");
+        let calls: Vec<Call> = seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|f| f.call)
+            .collect();
+        (fs::read(state.join("kept.txt")).ok(), calls)
+    };
+    assert_eq!(
+        run("press", 1, r#"{"trigger":"press"}"#),
+        (Some(b"first".to_vec()), vec![Call::Chat]),
+        "a press with no viewer has what its ask grants"
+    );
+    assert_eq!(
+        run(
+            "viewer",
+            2,
+            r#"{"trigger":"press","viewer":{"login":"octocat"}}"#
+        ),
+        (None, vec![]),
+        "a run with a login kept a file or reached the model"
+    );
 }
 
 #[test]

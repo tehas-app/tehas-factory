@@ -203,6 +203,25 @@ fn plain_url(url: &str) -> Option<Option<String>> {
     Some((!parts.is_empty()).then(|| format!("https://{host}/{}", parts.join("/"))))
 }
 
+/// The one spelling of the address of a repository, for what is kept under
+/// it. None: no address that [`entries_of`] takes.
+///
+/// Two spellings are one address only where that is sure whatever the host:
+/// the case of the host's name, https's own port and one slash at the end.
+/// All else is another address, the case of the path and an ending `.git`
+/// among it. A host may read those as one, and then a plugin whose pin is
+/// written the other way starts with nothing kept. The other way round, one
+/// repository's plugin would read what another's left.
+pub fn repo_spelling(url: &str) -> Option<String> {
+    if !is_url(url) || plain_url(url).is_some() {
+        return None;
+    }
+    let (host, path) = url.strip_prefix("https://")?.split_once('/')?;
+    let host = host.strip_suffix(":443").unwrap_or(host);
+    let path = path.strip_suffix('/').unwrap_or(path);
+    (!path.is_empty()).then(|| format!("https://{}/{path}", host.to_ascii_lowercase()))
+}
+
 /// TEHAS_PLUGINS: `<name>=<url>@<commit>` entries one space apart, or with a
 /// version's tag in place of the commit, `v<major>.<minor>.<patch>` and an
 /// optional pre-release part (tehas-app/tehas-factory#5803). At `max` of
@@ -408,6 +427,42 @@ mod tests {
 
     fn pins(value: &str) -> Result<Vec<Pin>, String> {
         pins_of(value, MAX_DEFAULT)
+    }
+
+    /// Two spellings are one address only where no host can tell them apart.
+    #[test]
+    fn an_address_has_one_spelling() {
+        let one = "https://github.com/Acme/map";
+        for same in [
+            one,
+            "https://GitHub.com/Acme/map",
+            "https://github.com:443/Acme/map",
+            "https://github.com/Acme/map/",
+        ] {
+            assert_eq!(repo_spelling(same).as_deref(), Some(one), "{same}");
+        }
+        for other in [
+            "https://github.com/acme/map",
+            "https://github.com/Acme/map.git",
+            "https://github.com:8443/Acme/map",
+            "https://www.github.com/Acme/map",
+        ] {
+            let read = repo_spelling(other);
+            assert!(read.is_some() && read.as_deref() != Some(one), "{other}");
+        }
+        for none in [
+            "",
+            "map",
+            "http://github.com/Acme/map",
+            "https://github.com",
+            "https://github.com/",
+            "https://github.com/Acme/../map",
+            "https://github.com/Acme//map",
+            "https://github.com/Acme/map?x",
+            "https://github.com/Acme/map\n",
+        ] {
+            assert_eq!(repo_spelling(none), None, "{none}");
+        }
     }
 
     #[test]

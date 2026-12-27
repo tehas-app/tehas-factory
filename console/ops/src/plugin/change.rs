@@ -4,6 +4,7 @@
 //! for the repositories of the others.
 
 use super::exec::Exec;
+use super::forget::{self, Forgot};
 use super::{prepare, update};
 use crate::instance_file::{self, Change, Edit, Refused};
 use crate::update::lock::Held;
@@ -91,6 +92,8 @@ struct Plan {
     changes: Vec<Change>,
     /// The commit that runs, which `--yes` names.
     commit: Option<String>,
+    /// The address of its repository.
+    url: String,
     tells: Vec<String>,
 }
 
@@ -118,7 +121,7 @@ fn plan(get: &dyn Fn(&str) -> String, verb: Verb, name: &str) -> Result<Plan, St
                 vec![(OFF.to_string(), Some(all.join(" ")))],
                 vec![
                     format!("Off: this host serves nothing of {name}: no view, no skill, no hook."),
-                    format!("Stays: its pin, its grants, {folder} and its runs. To turn it on again: tehas plugin enable {}", of.entry.url),
+                    format!("Stays: its pin, its grants, {folder}, the data it keeps for itself and its runs. To turn it on again: tehas plugin enable {}", of.entry.url),
                 ],
             )
         }
@@ -139,6 +142,7 @@ fn plan(get: &dyn Fn(&str) -> String, verb: Verb, name: &str) -> Result<Plan, St
                 changes,
                 vec![
                     format!("Goes: its pin, its grants and {folder}, with its code and what its last run made."),
+                    "Goes for good: the data it keeps for itself on this host. No copy is made.".to_string(),
                     "Stays: its runs in the state store.".to_string(),
                 ],
             )
@@ -147,6 +151,7 @@ fn plan(get: &dyn Fn(&str) -> String, verb: Verb, name: &str) -> Result<Plan, St
     Ok(Plan {
         changes,
         commit: of.pin.as_ref().map(|p| p.commit.clone()),
+        url: of.entry.url.clone(),
         tells,
     })
 }
@@ -285,6 +290,8 @@ pub struct Given<'a> {
     pub start: &'a Vars,
     pub uid: &'a str,
     pub bash: &'a str,
+    /// The ask that the operator deletes what a removed plugin kept.
+    pub forget: forget::Ask<'a>,
 }
 
 /// The verb, run. Ok is what is said at the end.
@@ -326,12 +333,39 @@ fn run(
     agreed(runs, yes, ask)?;
     // Taken once the answer is there: an update does not wait for a person.
     let _held = hold(g.home)?;
-    edit.write().map_err(unwritten)?;
+    if verb == Verb::Disable {
+        edit.write().map_err(unwritten)?;
+        apply(x, g.home, verb, name).map_err(undone)?;
+        return Ok(format!("{name} is off"));
+    }
+    // Before the settings are: once they no longer name the plugin, nothing
+    // else on the host says that its data has to go.
+    forget::owe(g.home, name, &plan.url)
+        .map_err(|e| Refused(exit::FAILED, format!("{e}; nothing is written")))?;
+    if let Err(refused) = edit.write() {
+        // The plugin stays, and so does its data. The refusal is what counts.
+        let _ = forget::settled(g.home, name, &plan.url);
+        return Err(unwritten(refused));
+    }
     apply(x, g.home, verb, name).map_err(undone)?;
-    Ok(match verb {
-        Verb::Disable => format!("{name} is off"),
-        Verb::Remove => format!("{name} is removed"),
-    })
+    Ok(removed(g, name, &plan.url))
+}
+
+/// What is said of a plugin that is removed, its data asked away. It says
+/// that the data is gone only when the operator has.
+fn removed(g: &Given, name: &str, url: &str) -> String {
+    let why = match (g.forget)(name, url) {
+        Forgot::Gone => {
+            // A line that stays is asked once more, of nothing.
+            let _ = forget::settled(g.home, name, url);
+            return format!("{name} is removed, and the data it kept");
+        }
+        // Without a record of an operator no plugin has run here.
+        Forgot::NoOperator => return format!("{name} is removed"),
+        Forgot::Down => "the plugins' operator does not answer".to_string(),
+        Forgot::Kept(why) => why,
+    };
+    format!("{name} is removed. The data it kept, if any, is not deleted yet: {why}. Each tehas update asks for it again")
 }
 
 /// `tehas plugin disable` and `tehas plugin remove`.
@@ -371,6 +405,10 @@ mod tests {
         pub d: TestDir,
         pub text: String,
         pub x: Fake,
+        /// What the operator answers the ask to forget.
+        pub forgot: Forgot,
+        /// The asks it was sent, and the settings as they were then.
+        pub asked: std::cell::RefCell<Vec<(String, String, String)>>,
     }
 
     impl Factory {
@@ -389,7 +427,13 @@ mod tests {
             fs::write(live, r#"{"api":1,"plugins":[{"name":"a"},{"name":"b"}]}"#).unwrap();
             let mut x = Fake::default();
             x.on(SYSTEMCTL_BIN, ok(""));
-            Factory { d, text, x }
+            Factory {
+                d,
+                text,
+                x,
+                forgot: Forgot::Gone,
+                asked: Default::default(),
+            }
         }
 
         pub fn home(&self) -> std::path::PathBuf {
@@ -424,6 +468,7 @@ mod tests {
         ) -> (Result<String, (u8, String)>, String) {
             let home = self.home();
             let start = self.start();
+            let start_dir = self.d.join("instance");
             let text = self.text.clone();
             let get = |n: &str| {
                 let mark = marks.iter().find(|(m, _)| *m == n);
@@ -436,6 +481,13 @@ mod tests {
                 start: &start,
                 uid: "1000",
                 bash: "bash",
+                forget: &|name, url| {
+                    let now = fs::read_to_string(start_dir.join("instance.env")).unwrap();
+                    self.asked
+                        .borrow_mut()
+                        .push((name.to_string(), url.to_string(), now));
+                    self.forgot.clone()
+                },
             };
             let mut host = crate::settings::quiet_host("bash");
             let mut told = String::new();
@@ -476,7 +528,7 @@ mod tests {
     fn a_removed_plugin_leaves_no_line_and_no_folder() {
         let mut f = Factory::new("TEHAS_PLUGINS_OFF='a b'\n");
         let (got, _) = f.go((Verb::Remove, "a", None), &[], &mut yes);
-        assert_eq!(got, Ok("a is removed".to_string()));
+        assert_eq!(got, Ok("a is removed, and the data it kept".to_string()));
         let want = format!("TEHAS_REPO=acme/widget\nTEHAS_ADAPTER_APP_ID=1\nTEHAS_PLUGIN=on\nTEHAS_PLUGINS=b=https://github.com/acme/b@{B}\nTEHAS_PLUGINS_OFF=b\n");
         assert_eq!(f.file(), want);
         assert!(!prepare::dir(&f.home(), "a").exists());
@@ -484,12 +536,95 @@ mod tests {
         // The last one takes its lines with it.
         f.text = want;
         let (got, _) = f.go((Verb::Remove, "b", None), &[], &mut yes);
-        assert_eq!(got, Ok("b is removed".to_string()));
+        assert_eq!(got, Ok("b is removed, and the data it kept".to_string()));
         assert_eq!(
             f.file(),
             "TEHAS_REPO=acme/widget\nTEHAS_ADAPTER_APP_ID=1\nTEHAS_PLUGIN=on\n"
         );
         assert_eq!(f.menu(), "");
+    }
+
+    fn owed(f: &Factory) -> String {
+        fs::read_to_string(Home::new(f.home()).state(State::PluginForget)).unwrap_or_default()
+    }
+
+    /// `remove` says before the yes that the data goes, and asks the operator
+    /// for the pin's own name and address, once the settings are written.
+    /// `disable` says that it stays and asks nothing.
+    #[test]
+    fn a_removed_plugins_data_goes_and_a_disabled_ones_stays() {
+        let mut f = Factory::new("");
+        let (_, told) = f.go((Verb::Disable, "a", None), &[], &mut yes);
+        assert!(told.contains("the data it keeps for itself"), "{told}");
+        assert!(told.contains("Stays: its pin"), "{told}");
+        assert!(f.asked.borrow().is_empty() && owed(&f).is_empty());
+        let mut f = Factory::new("");
+        let (got, told) = f.go((Verb::Remove, "a", None), &[], &mut || {
+            Some("n".to_string())
+        });
+        assert!(got.is_err() && f.asked.borrow().is_empty() && owed(&f).is_empty());
+        assert!(
+            told.contains("Goes for good: the data it keeps for itself on this host."),
+            "{told}"
+        );
+        let (got, _) = f.go((Verb::Remove, "a", Some(A)), &[], &mut unasked);
+        assert_eq!(got, Ok("a is removed, and the data it kept".to_string()));
+        let asked = f.asked.borrow();
+        assert_eq!(asked.len(), 1);
+        let (name, url, now) = &asked[0];
+        assert_eq!(
+            (name.as_str(), url.as_str()),
+            ("a", "https://github.com/acme/a")
+        );
+        assert!(!now.contains("acme/a@"), "asked before the write: {now}");
+        assert_eq!(owed(&f), "");
+    }
+
+    /// An operator that is not there, is busy or is of another version holds
+    /// no remove up, and nobody is told that the data is gone: the ask stands
+    /// for the next update.
+    #[test]
+    fn data_that_is_not_gone_is_said_and_owed() {
+        let busy = Forgot::Kept("a run of it is not over".to_string());
+        let cases = [
+            (Forgot::Down, "the plugins' operator does not answer"),
+            (busy, "a run of it is not over"),
+        ];
+        for (forgot, says) in cases {
+            let mut f = Factory::new("");
+            f.forgot = forgot;
+            let (got, _) = f.go((Verb::Remove, "a", Some(A)), &[], &mut unasked);
+            let said = got.unwrap();
+            assert!(
+                said.contains("is not deleted yet") && said.contains(says),
+                "{said}"
+            );
+            assert!(!f.file().contains("acme/a@"));
+            assert_eq!(owed(&f), "a https://github.com/acme/a\n");
+        }
+        // Where no operator was ever set up, nothing is claimed of data.
+        let mut f = Factory::new("");
+        f.forgot = Forgot::NoOperator;
+        let (got, _) = f.go((Verb::Remove, "a", Some(A)), &[], &mut unasked);
+        assert_eq!(got, Ok("a is removed".to_string()));
+    }
+
+    /// A remove that stops after its write leaves the ask on the host, and
+    /// one that cannot leave it there writes nothing.
+    #[test]
+    fn the_ask_is_written_down_before_the_settings_are() {
+        let mut f = Factory::new("");
+        f.x = Fake::default();
+        f.x.on(SYSTEMCTL_BIN, fails("unit failed"));
+        let (got, _) = f.go((Verb::Remove, "a", Some(A)), &[], &mut unasked);
+        assert_eq!(got.unwrap_err().0, 1);
+        assert_eq!(owed(&f), "a https://github.com/acme/a\n");
+        let mut f = Factory::new("");
+        fs::create_dir_all(Home::new(f.home()).state(State::PluginForget)).unwrap();
+        let (got, _) = f.go((Verb::Remove, "a", Some(A)), &[], &mut unasked);
+        let (rc, why) = got.unwrap_err();
+        assert!(rc == 1 && why.contains("nothing is written"), "{why}");
+        assert_eq!(f.file(), f.text);
     }
 
     #[test]

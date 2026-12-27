@@ -189,6 +189,21 @@ fn step_in(
     time: Time,
 ) -> Said {
     let mut said = Said::default();
+    // Whatever the feature says now. Settings that do not read say nothing of
+    // what is there, so nothing is deleted by them.
+    if let Ok(pinned) = plugin::pinned_of(get, super::allowed(get)) {
+        let there = |name: &str, url: &str| {
+            let same = |p: &plugin::Pinned| {
+                p.entry.name == name
+                    && plugin::repo_spelling(&p.entry.url) == plugin::repo_spelling(url)
+            };
+            pinned.iter().any(same)
+        };
+        let again = super::forget::again(home, &there, &|name, url| {
+            super::forget::at_door(instance, name, url)
+        });
+        said.lines.extend(again.iter().map(|l| coded(l)));
+    }
     if !tehas_core::features::on_in("plugins", get) {
         menued(home, &[], &mut said);
         return said;
@@ -1431,6 +1446,54 @@ pub(super) mod tests {
             "{:?}",
             got.lines
         );
+    }
+
+    /// The step asks again for the data of the plugins that were removed, also
+    /// with the feature off: a line that names nothing goes, and one that no
+    /// operator answered stays.
+    #[test]
+    fn the_step_asks_again_for_what_is_to_be_forgotten() {
+        let home = TestDir::new("plugin-update-forget");
+        let owed = Home::new(home.path()).state(HomeState::PluginForget);
+        fs::create_dir_all(owed.parent().unwrap()).unwrap();
+        let line = format!("floorplan {URL}\n");
+        fs::write(&owed, format!("../x {URL}\n{line}")).unwrap();
+        let said = step(&mut Fake::new(), &home, &home, &vars(&[]));
+        assert_eq!(said.lines, Vec::<String>::new());
+        assert_eq!(fs::read_to_string(&owed).unwrap(), line);
+    }
+
+    /// One that is added again from the same address may have written since
+    /// it was removed. Settings that do not read delete nothing either.
+    #[test]
+    fn the_step_forgets_no_plugin_that_is_there_again() {
+        let home = TestDir::new("plugin-update-forget-there");
+        let owed = Home::new(home.path()).state(HomeState::PluginForget);
+        fs::create_dir_all(owed.parent().unwrap()).unwrap();
+        let line = format!("floorplan {URL}\n");
+        fs::write(&owed, &line).unwrap();
+        let with = |list: String| {
+            step(
+                &mut Fake::new(),
+                &home,
+                &home,
+                &vars(&[("TEHAS_PLUGINS", list)]),
+            )
+        };
+        assert_eq!(
+            with("floorplan=no-address".to_string()).lines,
+            Vec::<String>::new()
+        );
+        with("floorplan=https://github.com/other/floorplan@v1.0.0".to_string());
+        assert_eq!(fs::read_to_string(&owed).unwrap(), line);
+        let said = with(format!(
+            "floorplan={}/@v1.0.0",
+            URL.replace("github", "GitHub")
+        ));
+        let want =
+            "plugin floorplan: it is in the settings again, so what it kept on this host stays";
+        assert_eq!(said.lines, [want]);
+        assert!(!owed.exists());
     }
 
     /// A refused vouched set is a finding of the step, with its reason,

@@ -32,7 +32,7 @@
 //! the life of the process, and a restart is what lets a changed
 //! account file in.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -40,7 +40,7 @@ use std::path::Path;
 #[cfg(any(test, feature = "testing"))]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -48,7 +48,7 @@ use std::time::Duration;
 pub use crate::compile::CompileHold;
 use crate::compile::{Cache, Compile};
 use tehas_core::plugin::dist::link;
-use tehas_core::plugin::door::{self, KIND_ASK};
+use tehas_core::plugin::door::{self, KIND_ASK, KIND_FORGET};
 use tehas_plugin_api::bindings::tehas::plugin::model::ChatRequest;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
@@ -67,7 +67,7 @@ use crate::limits::Limits;
 use crate::lines::Lines;
 use crate::module::{self, Entries};
 use crate::run::{Exports, Operator, RUNS};
-use crate::rundirs::RunDirs;
+use crate::rundirs::{RunDirs, FORGOTTEN};
 
 /// The door's wire — its ask and answer, frame readers and writer,
 /// refusals and endings — stands in `tehas_core::plugin::door`; the
@@ -233,17 +233,33 @@ fn group_of(group_text: &str, gid: u32) -> Option<String> {
 /// The whole ask of the next connection, head and body, at the default
 /// component cap. Err says why there is none: the peer closed, went
 /// quiet, or wrote no ask of the door. The fuzz surface reads asks this
-/// way; the door itself reads them at its own cap through `read_ask_at`.
+/// way; the door itself reads them at its own cap through `read_asked`.
 #[cfg(any(feature = "fuzzing", test))]
 pub(crate) fn read_ask(stream: &mut UnixStream) -> Result<Ask, Bad> {
-    read_ask_at(stream, COMPONENT_MAX)
+    match read_asked(stream, COMPONENT_MAX)? {
+        Asked::Run(ask) => Ok(*ask),
+        Asked::Forget(_) => Err(Bad::Shape),
+    }
 }
 
-/// [`read_ask`] at the door's component cap: the head's length is read
-/// against the body bound of the cap, and every length of the body
-/// against the cap, before a byte of it is taken.
-fn read_ask_at(stream: &mut UnixStream, component_max: usize) -> Result<Ask, Bad> {
+/// What a connection asks: a run, or that a plugin's kept files go.
+enum Asked {
+    Run(Box<Ask>),
+    Forget(door::Forget),
+}
+
+/// The ask of the next connection at the door's component cap: the head's
+/// length is read against the body bound of the cap, and every length of
+/// the body against the cap, before a byte of it is taken.
+fn read_asked(stream: &mut UnixStream, component_max: usize) -> Result<Asked, Bad> {
     let (kind, key, id, len) = door::read_head_at(stream, door::body_max(component_max))?;
+    if kind == KIND_FORGET && len <= door::FORGET_BODY_MAX {
+        let mut body = vec![0u8; len];
+        door::read_exact(stream, &mut body)?;
+        return door::Forget::decode(key, id, &body)
+            .map(Asked::Forget)
+            .map_err(|_| Bad::Shape);
+    }
     if kind != KIND_ASK {
         return Err(Bad::Shape);
     }
@@ -261,11 +277,11 @@ fn read_ask_at(stream: &mut UnixStream, component_max: usize) -> Result<Ask, Bad
     let mut ask = Ask::decode_at(&body, component_max).map_err(|_| Bad::Shape)?;
     ask.key = key;
     ask.id = id;
-    Ok(ask)
+    Ok(Asked::Run(Box::new(ask)))
 }
 
 /// The most bytes of a claimed body taken at a time: see
-/// [`read_ask_at`].
+/// [`read_asked`].
 const READ_CHUNK: usize = 64 << 10;
 
 /// The channel an ask gifted: the descriptor that rode with the byte.
@@ -356,6 +372,9 @@ struct Bundle {
     // the cleaning is this handle's own drop once every clone of the
     // bundle has ended, and nothing else ends the set.
     _dirs: Arc<RunDirs>,
+    // Held as long as a call of the run may still write to `/state`: see
+    // [`Service::kept_by`].
+    _kept: Arc<()>,
 }
 
 impl Fs for Bundle {
@@ -511,6 +530,8 @@ pub struct Service {
     #[cfg(any(test, feature = "testing"))]
     served: AtomicUsize,
     running: Mutex<BTreeSet<String>>,
+    /// The plugins whose ports to their kept files still stand, by name.
+    kept: Mutex<BTreeMap<String, Weak<()>>>,
     /// The look this process takes at its own protections before each run.
     /// It does not come back where they are not in force. The program's door
     /// has it from [`door_from_env`]; a door of the laws has none.
@@ -577,6 +598,7 @@ impl Service {
             #[cfg(any(test, feature = "testing"))]
             served: AtomicUsize::new(0),
             running: Mutex::new(BTreeSet::new()),
+            kept: Mutex::new(BTreeMap::new()),
             before_run: Box::new(|| {}),
             script: Arc::new(OnceLock::new()),
             component_max,
@@ -817,6 +839,41 @@ impl Service {
         })
     }
 
+    /// A hold on the kept files of `plugin`, which its run's ports carry. A
+    /// host call that passed its deadline goes on after its run has ended
+    /// and given its place back, and could write a file of a plugin that was
+    /// just forgotten.
+    fn kept_by(&self, plugin: &str) -> Arc<()> {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.retain(|_, held| held.strong_count() > 0);
+        if let Some(held) = kept.get(plugin).and_then(Weak::upgrade) {
+            return held;
+        }
+        let held = Arc::new(());
+        kept.insert(plugin.to_string(), Arc::downgrade(&held));
+        held
+    }
+
+    /// The answer to an ask that a plugin's kept files go. It has the
+    /// plugin's place at the door meanwhile, so no run of it starts, and it
+    /// does not wait for one that goes on.
+    fn forget(&self, f: &door::Forget) -> Answer {
+        let Some(_place) = self.take_plugin(&f.plugin) else {
+            return Answer::Full;
+        };
+        let held = {
+            let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.get(&f.plugin).is_some_and(|k| k.strong_count() > 0)
+        };
+        if held {
+            return Answer::Full;
+        }
+        match RunDirs::forget_state(&self.op, &f.plugin, &f.repo) {
+            Ok(()) => Answer::Returned(Vec::new()),
+            Err(e) => Answer::Failed(e.to_string()),
+        }
+    }
+
     /// One plugin run, from this ask to the body's answer: the plugin's
     /// one place, the component compiled, the four ports linked once and
     /// the module engine's rows with them, and the run through the operator's
@@ -849,11 +906,19 @@ impl Service {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(Stopped::Refused)?,
         );
-        let _ctx = Ctx::read(&ask.ctx).map_err(|why| {
+        let ctx = Ctx::read(&ask.ctx).map_err(|why| {
             failed(wasmtime::Error::msg(format!(
                 "the ctx is no ctx of this api: {why}"
             )))
         })?;
+        // What the ask grants is not all a run may have: one that holds a
+        // login has no `keep` and no `model`.
+        let grants = grants.for_ctx(&ctx);
+        if grants.keeps() && ask.repo.is_none() {
+            return Err(failed(wasmtime::Error::msg(
+                "the ask grants keep and does not name the plugin's repository, so its files have no folder",
+            )));
+        }
         let compiled;
         let mut stored = None;
         let mut wasi = None;
@@ -1039,6 +1104,7 @@ impl Service {
         let product = ask.product.clone();
         let live = ask.live.clone();
         let given = ask.given.clone();
+        let repo = ask.repo.clone();
         let made = &self.made;
         self.operator
             .run_made(
@@ -1055,15 +1121,16 @@ impl Service {
                     roots.product = product;
                     roots.live = live;
                     roots.given = given;
-                    roots.state = Some(
-                        RunDirs::plugin_state(&op, &plugin)
-                            .map_err(|e| crate::run::Ended::Failed(e.into()))?,
-                    );
+                    roots.state = repo
+                        .map(|repo| RunDirs::plugin_state(&op, &plugin, &repo))
+                        .transpose()
+                        .map_err(|e| crate::run::Ended::Failed(e.into()))?;
                     let bundle = Bundle {
                         files: Files::new(roots, budget.clone()),
                         chan: CoreChannel::new(channel),
                         lines: Lines::new(),
                         _dirs: Arc::new(dirs),
+                        _kept: self.kept_by(&plugin),
                     };
                     Ok(Host::with_budget(grants.clone(), bundle, budget.clone()))
                 },
@@ -1120,8 +1187,12 @@ impl Service {
             let _ = write_answer(stream, 0, 0, &Answer::Peer(why));
             return;
         }
-        let ask = match read_ask_at(stream, self.component_max) {
-            Ok(ask) => ask,
+        let ask = match read_asked(stream, self.component_max) {
+            Ok(Asked::Run(ask)) => *ask,
+            Ok(Asked::Forget(f)) => {
+                let _ = write_answer(stream, f.key, f.id, &self.forget(&f));
+                return;
+            }
             Err(Bad::Shape) => {
                 let _ = write_answer(stream, 0, 0, &Answer::Refused(DOOR_REFUSALS[0]));
                 return;
@@ -1515,6 +1586,9 @@ pub fn door_from_env(
     // either way.
     let mut reports = Vec::new();
     let swept = crate::rundirs::sweep_stale_sets(&op.join("runs"), &mut |why| reports.push(why));
+    // So does what a stop left of a plugin that was forgotten.
+    let forgotten =
+        crate::rundirs::sweep_stale_sets(&op.join(FORGOTTEN), &mut |why| reports.push(why));
     for why in reports {
         eprintln!("tehas-operator: {why}");
     }
@@ -1522,6 +1596,9 @@ pub fn door_from_env(
         eprintln!(
             "tehas-operator: the sweep took {swept} stale run sets from the operator's runs directory"
         );
+    }
+    if forgotten > 0 {
+        eprintln!("tehas-operator: the sweep deleted what {forgotten} forgotten plugins had kept");
     }
     let operator = Operator::new(RUNS).map_err(|e| format!("the operator: {e}"))?;
     let mut service = Service::new_at(
