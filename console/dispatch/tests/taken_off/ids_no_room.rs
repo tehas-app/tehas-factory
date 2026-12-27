@@ -3,7 +3,7 @@
 
 use super::ids::{author, says, Id};
 use super::ids_doubt::held_for_accounts;
-use super::ids_edit::{edited, renamed};
+use super::ids_edit::{approved, edited, renamed};
 use super::*;
 
 const NO_COUNT: &str = "is there and does not count: it has another user id";
@@ -72,6 +72,33 @@ fn a_blocked_comment_that_does_not_count_is_said_with_no_room() {
     pins_saved(&w, &[(READY, READY_PIN), (word, BLOCKED_PIN)]);
     w.limit(0, true, "", "industry: nothing waiting");
     said("blocked", &w, &world, &format!("a `{word}` comment"));
+}
+
+/// A person's choice of the driver, taken off by another account with their
+/// login.
+#[test]
+fn a_driver_label_whose_removal_does_not_count_is_said_with_no_room() {
+    const LEAN_PIN: &str = "LA_choice_lean";
+    let word = tehas_core::credit::GrantLabel::Lean.name();
+    let world = approved();
+    let lean = Mark::Choice(tehas_ports::Choice::Lean);
+    let now = tehas_core::time::now();
+    let on = credited_mark(&world, lean.clone(), "alice", now - 700, LEAN_PIN);
+    let mut off = credited_mark(&world, lean.clone(), "alice", now - 650, LEAN_PIN);
+    off.what = Happened::Unmarked(lean.clone());
+    off.by = Some(author(&world, "alice", Id::Another));
+    // A closed issue carries it, so the poll reads the label's id.
+    let world = world
+        .ticket(7, |t| t.seeded(on).seeded(off))
+        .ticket(901, |t| {
+            t.title("Old")
+                .mark(lean)
+                .closed(tehas_ports::CloseReason::Done)
+        });
+    let (w, _served) = host(&world, From::Comment);
+    pins_saved(&w, &[(READY, READY_PIN), (word, LEAN_PIN)]);
+    w.limit(0, true, "", "industry: nothing waiting");
+    said("driver", &w, &world, &format!("a removal of {word}"));
 }
 
 /// A change by the account on record is no doubt, and a drained factory says

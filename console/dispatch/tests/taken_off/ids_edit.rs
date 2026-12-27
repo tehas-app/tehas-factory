@@ -29,7 +29,7 @@ pub(super) fn renamed(world: &Fake, by: tehas_ports::Account, ago: i64) {
 }
 
 /// Issue 7 under alice's own label, put on 600 seconds back.
-fn approved() -> Fake {
+pub(super) fn approved() -> Fake {
     site(From::Comment, &[], &[("alice", 600, true)])
 }
 
