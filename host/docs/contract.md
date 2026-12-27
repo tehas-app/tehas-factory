@@ -1163,8 +1163,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   with a warning. The approval record no longer carries `comment_links`:
   the state store refuses the key on a new approval, and an approval stored
   before 2.0 that holds it loads with the key ignored; the step to schema 28
-  removes it from stored approvals. `tehas dev --issue` needs `TEHAS_WORK_IMAGES=on`. The four return in 2.1 as
-  the `given` plugin.
+  removes it from stored approvals. `tehas dev --issue` needs `TEHAS_WORK_IMAGES=on`. The four are to return as
+  the `given` plugin. No release runs it yet.
   Readers: adopters, plugins, readers of the approval record, among them
   the consumer that runs many factories.
   Adopter action: take the four settings out of the instance. A program
