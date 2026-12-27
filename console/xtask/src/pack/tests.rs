@@ -842,6 +842,7 @@ fn two_written_packages_that_disagree_are_refused_by_the_read_back() {
 /// each with why. Every other program is in each list below.
 const NOT_INSTALLED: &[(&str, &str)] = &[
     ("tehas-xtask", "the development tasks of scripts/"),
+    ("tehas-lean", "the test commands scripts/lean-*.sh run"),
     (
         "tehas-operator",
         "the plugins' operator, still being built: tehas plugin test finds it beside the console of a build of the workspace",

@@ -7,7 +7,18 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 const PASSES: &str = "#[test]\nfn passes() {}\n";
+const RED: &str = "#[test]\nfn fails() { panic!() }\n#[test]\nfn passes() {}\n";
 const BROKEN: &str = "#[test]\nfn never() { no_such_name }\n";
+
+const CARGO: &str = r#"#!/bin/sh
+cd 'TREE' || exit 1
+echo "$*" >>calls
+case $1 in
+  fetch) [ ! -e no-network ] || { echo "error: failed to download" >&2; exit 101; }; : >fetched ;;
+  test) [ -e fetched ] || { echo "error: --offline was specified" >&2; exit 101; } ;;
+esac
+exec 'REAL' "$@"
+"#;
 
 /// A checkout with two packages, `a` and `b`, and the test files it is given.
 struct Tree(PathBuf);
@@ -60,53 +71,20 @@ impl Tree {
         c.args([command, "--root"])
             .arg(&self.0)
             .env("CARGO_TARGET_DIR", self.0.join("target"))
-            .env("PATH", self.path())
-            .env("LEAN_TEST_CALLS", self.0.join("calls"))
-            .env("CARGO_NET_RETRY", "0");
+            .env("PATH", self.path());
         c
     }
 
-    /// Gives `a` a dependency that cargo has to fetch: a git repository
-    /// beside the workspace, named in the lock. An empty `CARGO_HOME` is then
-    /// in `home`.
-    fn depend(&self) {
-        let far = self.0.join("far");
-        self.write(
-            "far/Cargo.toml",
-            "[package]\nname = \"far\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-        );
-        self.write("far/src/lib.rs", "");
-        for args in [
-            &["init", "-q", "-b", "main"][..],
-            &["add", "."],
-            &["commit", "-q", "-m", "far"],
-        ] {
-            let mut git = Command::new("git");
-            git.args(["-c", "user.name=t", "-c", "user.email=t@example.com"]);
-            assert_eq!(ran(git.args(args).current_dir(&far)).0, Some(0));
-        }
-        let manifest = self.0.join("console/a/Cargo.toml");
-        let text = fs::read_to_string(&manifest).unwrap();
-        let far = far.display();
-        let text = format!("{text}\n[dependencies]\nfar = {{ git = \"file://{far}\" }}\n");
-        fs::write(&manifest, text).unwrap();
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let mut lock = Command::new(cargo);
-        lock.args(["generate-lockfile", "--manifest-path"])
-            .arg(self.0.join("console/Cargo.toml"))
-            .env("CARGO_HOME", self.0.join("other-home"));
-        assert_eq!(ran(&mut lock).0, Some(0));
-        fs::create_dir(self.0.join("home")).unwrap();
-    }
-
-    /// A cargo that notes its arguments and runs the real one, first in PATH.
+    /// The real cargo, first in PATH, as a cycle's container has it: with an
+    /// empty registry, so nothing builds offline before a fetch, and with no
+    /// network where the tree holds `no-network`. It notes its arguments.
     fn path(&self) -> String {
         use std::os::unix::fs::PermissionsExt as _;
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        self.write(
-            "bin/cargo",
-            &format!("#!/bin/sh\necho \"$*\" >>\"$LEAN_TEST_CALLS\"\nexec '{cargo}' \"$@\"\n"),
-        );
+        let stub = CARGO
+            .replace("TREE", &self.0.display().to_string())
+            .replace("REAL", &cargo);
+        self.write("bin/cargo", &stub);
         let stub = self.0.join("bin/cargo");
         fs::set_permissions(stub, fs::Permissions::from_mode(0o755)).unwrap();
         format!(
@@ -210,10 +188,7 @@ fn a_program_that_does_not_build_is_red_by_name_and_hides_no_other() {
             ("a/tests/ok.rs", PASSES),
             ("a/tests/twin.rs", BROKEN),
             ("b/tests/twin.rs", PASSES),
-            (
-                "b/tests/red.rs",
-                "#[test]\nfn fails() { panic!() }\n#[test]\nfn passes() {}\n",
-            ),
+            ("b/tests/red.rs", RED),
         ],
     );
     let (code, tests) = t.roster(&[]);
@@ -314,24 +289,17 @@ fn a_program_that_hangs_is_ended_and_its_unfinished_tests_are_red() {
     assert_eq!(code, Some(1));
 }
 
-/// A cycle's container starts with an empty registry.
 #[test]
-fn an_empty_cargo_home_is_filled_first() {
-    let t = Tree::new("fetch", &[("a/tests/ok.rs", PASSES)]);
-    t.depend();
-    let home = t.0.join("home");
-    let mut one = t.lean("lean-test");
-    let (code, _) = ran(one.arg("console/a/tests/ok.rs").env("CARGO_HOME", &home));
+fn one_file_runs_from_an_empty_registry() {
+    let t = Tree::new("one", &[("a/tests/ok.rs", PASSES), ("b/tests/red.rs", RED)]);
+    let (code, _) = ran(t.lean("lean-test").arg("console/a/tests/ok.rs"));
     assert_eq!(code, Some(0));
-    fs::remove_dir_all(&home).unwrap();
-    let report = t.0.join("report.xml");
-    let mut all = t.lean("lean-roster");
-    let (code, _) = ran(all.arg("--report").arg(&report).env("CARGO_HOME", &home));
-    assert_eq!(
-        named(&fs::read_to_string(&report).unwrap()),
-        ["a::ok (build) true", "a::ok passes true"]
+    let (code, said) = ran(t.lean("lean-test").arg("console/b/tests/red.rs"));
+    assert_eq!(code, Some(101));
+    assert!(
+        said.contains("red.rs"),
+        "lean reads the file's name: {said}"
     );
-    assert_eq!(code, Some(0));
 }
 
 /// Lean reads a run that names the test's file as red, and a roster with no
@@ -339,21 +307,15 @@ fn an_empty_cargo_home_is_filled_first() {
 #[test]
 fn a_fetch_that_fails_is_no_red_test() {
     let t = Tree::new("unfetched", &[("a/tests/ok.rs", PASSES)]);
-    t.depend();
-    fs::remove_dir_all(t.0.join("far")).unwrap();
-    let home = t.0.join("home");
+    t.write("no-network", "");
     for file in ["console/a/tests/ok.rs", ".lean-runner-probe.test"] {
-        let mut one = t.lean("lean-test");
-        let (code, said) = ran(one.arg(file).env("CARGO_HOME", &home));
+        let (code, said) = ran(t.lean("lean-test").arg(file));
         assert_eq!(code, Some(2), "{file}");
         assert!(!said.contains("ok.rs") && !said.contains("probe"), "{said}");
         assert!(said.contains("could not run"), "{said}");
     }
     t.write("report.xml", "of a run before");
-    let report = t.0.join("report.xml");
-    let mut all = t.lean("lean-roster");
-    let (code, said) = ran(all.arg("--report").arg(&report).env("CARGO_HOME", &home));
-    assert_eq!(code, Some(2));
-    assert!(said.contains("could not run"), "{said}");
-    assert!(!report.exists(), "no report, so no verdict");
+    let (code, tests) = t.roster(&[]);
+    assert_eq!((code, tests), (Some(2), vec![]));
+    assert!(!t.0.join("report.xml").exists(), "no report, so no verdict");
 }
