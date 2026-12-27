@@ -17,6 +17,7 @@ mod schema;
 pub mod shapes;
 pub mod shown;
 pub mod unseen;
+pub mod words;
 
 pub use caps::*;
 use shown::{is_ask_shape, is_key, json_shown, quoted, shown, Keep};
