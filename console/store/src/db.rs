@@ -1755,21 +1755,28 @@ pub fn backup_name_at(dir: &Path, from: i64, now: i64, n: u32) -> PathBuf {
 /// that locks and copies asks for the lock and gives it back before it asks for
 /// the copy. Nothing else is writing while it does, because a verb of the store
 /// that changes rows takes the same lock in its own transaction and the busy
-/// timeout is what another waits.
-pub fn backup(conn: &Connection, state: &Path, from: i64, now: i64) -> Result<PathBuf, DbError> {
-    // A name held by anything, a dangling link included, is skipped; the lock
-    // the caller holds keeps another verb from taking the one chosen.
-    let copy = (0..BACKUP_NAMES)
-        .map(|n| backup_name_at(state, from, now, n))
-        .find(|c| c.symlink_metadata().is_err())
-        .ok_or_else(|| {
-            DbError::Unreadable(format!(
-                "cannot make the backup {}: its {BACKUP_NAMES} names are taken",
-                backup_name(state, from, now).display()
-            ))
-        })?;
-    backup_to(conn, &copy)?;
-    Ok(copy)
+/// timeout is what another waits. Another migrate may still run between the
+/// lock and the copy, so the answer says what the copy holds.
+pub fn backup(
+    conn: &Connection,
+    state: &Path,
+    from: i64,
+    now: i64,
+) -> Result<(PathBuf, Copied), DbError> {
+    // A name held by anything, a dangling link included, is skipped. Making
+    // the file is what takes the name, so two verbs never hold the same one.
+    for copy in (0..BACKUP_NAMES).map(|n| backup_name_at(state, from, now, n)) {
+        match take_name(&copy) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            taken => taken.map_err(|e| not_made("backup", &copy, &e))?,
+        }
+        let copied = fill_copy(conn, &copy, "backup")?;
+        return Ok((copy, copied));
+    }
+    Err(DbError::Unreadable(format!(
+        "cannot make the backup {}: its {BACKUP_NAMES} names are taken",
+        backup_name(state, from, now).display()
+    )))
 }
 
 /// `backup` to a name the caller chose, with the same guarantees.
@@ -1792,22 +1799,33 @@ pub fn copy_to(conn: &Connection, copy: &Path) -> Result<Copied, DbError> {
 }
 
 fn make_copy(conn: &Connection, copy: &Path, what: &str) -> Result<Copied, DbError> {
-    let name = copy.to_str().ok_or_else(|| {
-        DbError::Unreadable(format!("the {what} path {} is not UTF-8", copy.display()))
-    })?;
-    // Made here, with its mode, because SQLite's VACUUM INTO wants a file that
-    // is there and empty, and takes the mode of one it makes itself from the
-    // umask. `create_new` is what makes a name that exists an error rather than
-    // an overwrite.
+    take_name(copy).map_err(|e| not_made(what, copy, &e))?;
+    fill_copy(conn, copy, what)
+}
+
+/// The empty file of a copy, made with its mode because SQLite's VACUUM INTO
+/// wants a file that is there and empty, and takes the mode of one it makes
+/// itself from the umask. `create_new` is what makes a name that exists an
+/// error rather than an overwrite.
+fn take_name(copy: &Path) -> std::io::Result<()> {
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(copy)
         .map(|_| ())
-        .map_err(|e| {
-            DbError::Unreadable(format!("cannot make the {what} {}: {e}", copy.display()))
-        })?;
+}
+
+fn not_made(what: &str, copy: &Path, e: &std::io::Error) -> DbError {
+    DbError::Unreadable(format!("cannot make the {what} {}: {e}", copy.display()))
+}
+
+/// The copy itself, into the empty file [`take_name`] made.
+fn fill_copy(conn: &Connection, copy: &Path, what: &str) -> Result<Copied, DbError> {
+    let name = copy.to_str().ok_or_else(|| {
+        let _ = fs::remove_file(copy);
+        DbError::Unreadable(format!("the {what} path {} is not UTF-8", copy.display()))
+    })?;
     conn.execute("VACUUM INTO ?1", [name]).map_err(|e| {
         // SQLite may have filled part of the file before it gave up, and a
         // reader cannot tell that copy from a good one. The name is taken away
