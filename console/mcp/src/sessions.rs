@@ -4,9 +4,10 @@
 //! which the analytics writer reads too. A log's file name is never returned.
 
 use crate::args::{Arg, Args};
+use crate::error::{self, Absent, Fault, ReadError, SourceFile};
 use crate::snapshot::{Fact, Loose, Many, Scalar, Session, Snapshot};
 use crate::spec::Spec;
-use crate::tools::{self, word, Dirs, Links, ToolError};
+use crate::tools::{self, word, Dirs, Links};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -401,19 +402,20 @@ impl Linker {
     }
 }
 
-fn bad(why: &str) -> ToolError {
-    ToolError::BadArgs(why.to_string())
-}
-
 /// The session `id` as the snapshot has it, inside the window. The id is
 /// checked before anything is opened.
-pub fn find(snap: &Snapshot, id: &str) -> Result<Session, ToolError> {
+pub fn find(snap: &Snapshot, id: &str) -> Result<Session, ReadError> {
     if !ID.is_match(id) {
-        return Err(bad("id is like work-12-1792485967"));
+        return Err(error::session_id());
     }
     snap.sessions()
         .find(|s| s.text("id") == Some(id))
-        .ok_or_else(|| bad(&format!("no session {id} in the last {} days", snap.days)))
+        .ok_or_else(|| {
+            ReadError::Absent(Absent::Run {
+                id: id.to_string(),
+                days: snap.days,
+            })
+        })
 }
 
 /// `live/status.json`, read for the server: the repository whose items an
@@ -487,8 +489,8 @@ pub(crate) struct Planned {
 /// could not look" is never answered as "it is not listed".
 pub(crate) fn live<T: serde::de::DeserializeOwned + Default>(
     dirs: &Dirs,
-    file: &str,
-) -> Result<T, ToolError> {
+    file: &'static str,
+) -> Result<T, ReadError> {
     match std::fs::metadata(dirs.live.join(file)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         _ => tools::read(&dirs.live, file).map(|v| serde_json::from_value(v).unwrap_or_default()),
@@ -496,7 +498,7 @@ pub(crate) fn live<T: serde::de::DeserializeOwned + Default>(
 }
 
 /// The links of the repository the published status names.
-fn linker(dirs: &Dirs) -> Result<Linker, ToolError> {
+fn linker(dirs: &Dirs) -> Result<Linker, ReadError> {
     let status = live::<Status>(dirs, "status.json")?;
     Ok(Linker::of(
         dirs.links,
@@ -511,15 +513,15 @@ fn session_links(links: &Linker, s: &Session) -> (Option<String>, Option<String>
     }
 }
 
-fn one_of(args: &Args, key: &str, allowed: &[&str]) -> Result<Option<String>, ToolError> {
+fn one_of(args: &Args, key: &'static str, allowed: &[&str]) -> Result<Option<String>, ReadError> {
     match args.get(key) {
         Arg::Absent => Ok(None),
         Arg::Text(s) if allowed.contains(&s) => Ok(Some(s.to_string())),
-        _ => Err(bad(&format!("{key} is one of {}", allowed.join(", ")))),
+        _ => Err(error::one_of(key, allowed)),
     }
 }
 
-fn open(dirs: &Dirs) -> Result<Snapshot, ToolError> {
+fn open(dirs: &Dirs) -> Result<Snapshot, ReadError> {
     Snapshot::open(&dirs.sessions, tools::now())
 }
 
@@ -541,7 +543,7 @@ pub struct ListArgs {
 }
 
 impl ListArgs {
-    pub(crate) fn read(args: &Args) -> Result<Self, ToolError> {
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
         let outcome = one_of(args, "outcome", &OUTCOMES)?;
         let kind = one_of(args, "kind", &KINDS)?;
         let how = one_of(args, "how", &HOWS)?;
@@ -554,26 +556,27 @@ impl ListArgs {
                 Some(s.strip_prefix("sha256:").unwrap_or(s).to_string())
             }
             _ => {
-                return Err(bad(
-                    "image is an image id sha256:<hex>, or 12 to 64 of its hex",
+                return Err(error::value(
+                    "image",
+                    "is an image id sha256:<hex>, or 12 to 64 of its hex",
                 ))
             }
         };
         let issue = match args.get("issue") {
             Arg::Absent => None,
-            v => Some(i64::from(tools::issue_arg(&v)?)),
+            v => Some(i64::from(tools::issue_arg("issue", &v)?)),
         };
         let limit = match args.get("limit") {
             Arg::Absent => DEFAULT_LIMIT,
             v => v
                 .whole()
                 .filter(|n| (1..=MAX_LIMIT).contains(n))
-                .ok_or_else(|| bad(&format!("limit is from 1 to {MAX_LIMIT}")))?,
+                .ok_or_else(|| error::range("limit", MAX_LIMIT))?,
         } as usize;
         let before = match args.get("before") {
             Arg::Absent => None,
             Arg::Text(s) if ID.is_match(s) => Some(s.to_string()),
-            _ => return Err(bad("before is a session id")),
+            _ => return Err(error::value("before", "is a session id")),
         };
         Ok(ListArgs {
             outcome,
@@ -614,7 +617,7 @@ impl From<ListAnswer> for Map<String, Value> {
     }
 }
 
-pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ToolError> {
+pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ReadError> {
     let ListArgs {
         outcome,
         kind,
@@ -688,10 +691,7 @@ pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ToolErro
         }
     }
     if !passed {
-        return Err(bad(&format!(
-            "before is not a session of the last {} days",
-            snap.days
-        )));
+        return Err(ReadError::Absent(Absent::Before { days: snap.days }));
     }
     let more = found.len() > limit;
     found.truncate(limit);
@@ -715,13 +715,10 @@ pub struct OneArgs {
 }
 
 impl OneArgs {
-    pub(crate) fn read(args: &Args) -> Result<Self, ToolError> {
-        let id = args
-            .get("id")
-            .text()
-            .ok_or_else(|| bad("id is a string like work-12-1792485967"))?;
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
+        let id = args.get("id").text().ok_or_else(error::session_id_text)?;
         if !ID.is_match(id) {
-            return Err(bad("id is like work-12-1792485967"));
+            return Err(error::session_id());
         }
         Ok(OneArgs { id: id.to_string() })
     }
@@ -746,7 +743,7 @@ impl From<SessionAnswer> for Map<String, Value> {
     }
 }
 
-pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ToolError> {
+pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ReadError> {
     let json_of = |f: &Scalar| serde_json::to_value(f).expect("a scalar serialises");
     let id = asked.id.as_str();
     let snap = open(dirs)?;
@@ -797,9 +794,11 @@ pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ToolErr
         s.insert("prUrl".into(), json!(v));
     }
     let s = Value::Object(s);
-    crate::conform::check(&s, &session_schema()).map_err(|why| ToolError::File {
-        file: crate::snapshot::FILE.into(),
-        why: format!("has session {id} that does not match the schema: {why}"),
+    crate::conform::check(&s, &session_schema()).map_err(|why| {
+        SourceFile::Runs.bad(Fault::RunShape {
+            id: id.to_string(),
+            why,
+        })
     })?;
     Ok(SessionAnswer {
         stale: snap.stale,
@@ -832,7 +831,7 @@ pub struct FailuresArgs {
 }
 
 impl FailuresArgs {
-    pub(crate) fn read(args: &Args) -> Result<Self, ToolError> {
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
         let by_image = one_of(args, "by", &GROUPS)?.as_deref() == Some("image");
         let only = word(args, "rukasVersion")?;
         Ok(FailuresArgs { by_image, only })
@@ -888,7 +887,7 @@ impl From<FailuresAnswer> for Map<String, Value> {
     }
 }
 
-pub(crate) fn failures(dirs: &Dirs, asked: &FailuresArgs) -> Result<FailuresAnswer, ToolError> {
+pub(crate) fn failures(dirs: &Dirs, asked: &FailuresArgs) -> Result<FailuresAnswer, ReadError> {
     let (by_image, only) = (asked.by_image, &asked.only);
     let snap = open(dirs)?;
     let links = linker(dirs)?;
@@ -1021,8 +1020,8 @@ pub struct IssueArgs {
 }
 
 impl IssueArgs {
-    pub(crate) fn read(args: &Args) -> Result<Self, ToolError> {
-        let issue = i64::from(tools::issue_arg(&args.get("issue"))?);
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
+        let issue = i64::from(tools::issue_arg("issue", &args.get("issue"))?);
         Ok(IssueArgs { issue })
     }
 }
@@ -1104,7 +1103,7 @@ impl From<IssueAnswer> for Map<String, Value> {
     }
 }
 
-pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ToolError> {
+pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ReadError> {
     let issue = asked.issue;
     // The snapshot first: its header is the one file this tool must read, and
     // a host without it has nothing to answer with.
@@ -1137,15 +1136,13 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ToolE
         .iter()
         .find(|c| c.issue.count() == Some(issue));
     if stage.is_none() && running_cycle.is_none() {
-        let planning = live::<Health>(dirs, "health.json")?
-            .checks
-            .into_inner()
-            .is_some_and(|c| {
-                c.plans
-                    .list()
-                    .iter()
-                    .any(|p| p.issue.count() == Some(issue))
-            });
+        let health = live::<Health>(dirs, "health.json")?;
+        let planning = health.checks.into_inner().is_some_and(|c| {
+            c.plans
+                .list()
+                .iter()
+                .any(|p| p.issue.count() == Some(issue))
+        });
         if planning {
             stage = Some("planning");
         }
@@ -1188,10 +1185,8 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ToolE
     attempts.reverse();
     if stage.is_none() && attempts.is_empty() {
         // The dashboard lists it nowhere and it has not run in the window.
-        return Err(bad(&format!(
-            "no cycle of the last {} days and no stage for issue {issue}",
-            snap.days
-        )));
+        let days = snap.days;
+        return Err(ReadError::Absent(Absent::Story { issue, days }));
     }
     // The named fields copied as they are: an attempt holds only scalars, so
     // the field is the value or nothing, which is all `pick` with `true` made.

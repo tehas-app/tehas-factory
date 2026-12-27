@@ -5,9 +5,10 @@
 //! ran the command with `--publish` and says when it was written; it is
 //! nothing's job to keep it fresh, and an old answer is served with `stale`.
 
+use crate::error::{Fault, ReadError, SourceFile};
 use crate::snapshot::Scalar;
 use crate::spec::Spec;
-use crate::tools::{self, Dirs, ToolError};
+use crate::tools::{self, Dirs};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use tehas_core::mask::mask;
@@ -72,21 +73,18 @@ pub fn tool() -> Value {
 /// names, so no field of the host's own reaches the answer. A file that is
 /// not there is the tool error the read says, which is the shape of a host
 /// where nobody has asked yet.
-pub(crate) fn call(dirs: &Dirs) -> Result<DiskOut, ToolError> {
+pub(crate) fn call(dirs: &Dirs) -> Result<DiskOut, ReadError> {
     call_at(dirs, tools::now())
 }
 
-fn call_at(dirs: &Dirs, now: i64) -> Result<DiskOut, ToolError> {
+fn call_at(dirs: &Dirs, now: i64) -> Result<DiskOut, ReadError> {
     let answer = tools::read(&dirs.live, FILE)?;
-    let refuse = |why: &str| ToolError::File {
-        file: FILE.to_string(),
-        why: why.to_string(),
-    };
+    let refuse = |fault| Err(SourceFile::Live(FILE).bad(fault));
     if !answer.is_object() {
-        return Err(refuse("is not one object"));
+        return refuse(Fault::NotObject);
     }
     if answer["api"] != 1 {
-        return Err(refuse("is of another api"));
+        return refuse(Fault::OtherApi);
     }
     // The writer names at least the instance's home, so a reading without a
     // file system is half a write, not a host with nothing on it.
@@ -94,7 +92,7 @@ fn call_at(dirs: &Dirs, now: i64) -> Result<DiskOut, ToolError> {
         .as_array()
         .is_none_or(|a| a.is_empty())
     {
-        return Err(refuse("names no file system"));
+        return refuse(Fault::NoFileSystem);
     }
     let home = answer["filesystems"][0]["paths"][0].as_str().unwrap_or("");
     let docker = answer["dockerRoot"].as_str().unwrap_or("/var/lib/docker");
@@ -215,15 +213,12 @@ fn call_at(dirs: &Dirs, now: i64) -> Result<DiskOut, ToolError> {
 /// that cannot serialise today, so this step cannot fail as they stand, and
 /// were a field ever to make it fail the call answers a refusal.
 impl TryFrom<DiskOut> for Map<String, Value> {
-    type Error = ToolError;
+    type Error = ReadError;
 
     fn try_from(answer: DiskOut) -> Result<Self, Self::Error> {
         match serde_json::to_value(answer) {
             Ok(Value::Object(m)) => Ok(m),
-            _ => Err(ToolError::File {
-                file: FILE.to_string(),
-                why: "could not be served".to_string(),
-            }),
+            _ => Err(SourceFile::Live(FILE).bad(Fault::Unserved)),
         }
     }
 }
@@ -320,6 +315,7 @@ pub(crate) fn spec() -> Spec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::ToolError;
     use std::fs;
     use std::path::Path;
     use tehas_core::testdir::TestDir;
@@ -468,7 +464,7 @@ mod tests {
     #[test]
     fn no_published_file_is_the_error_that_says_so() {
         let dir = TestDir::new("mcp-disk-none");
-        let why = match call(&dirs(&dir)) {
+        let why = match call(&dirs(&dir)).map_err(ToolError::from) {
             Err(ToolError::File { why, .. }) => why,
             other => panic!("a file that is not there is an error, not an answer: {other:?}"),
         };
@@ -482,7 +478,7 @@ mod tests {
     fn a_file_that_is_not_one_object_is_refused() {
         for text in ["[]", "\"a word\"", "7", ""] {
             let dir = published(text);
-            let said = match call(&dirs(&dir)) {
+            let said = match call(&dirs(&dir)).map_err(ToolError::from) {
                 Err(ToolError::File { why, .. }) => why,
                 other => panic!("{text:?} is no answer: {other:?}"),
             };
@@ -513,7 +509,7 @@ mod tests {
             (format!(r#"{{{fs}}}"#), "is of another api"),
         ] {
             let dir = published(&text);
-            match call(&dirs(&dir)) {
+            match call(&dirs(&dir)).map_err(ToolError::from) {
                 Err(ToolError::File { why, .. }) => assert_eq!(why, want, "{text}"),
                 other => panic!("{text} is no answer: {other:?}"),
             }

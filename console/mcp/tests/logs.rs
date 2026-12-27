@@ -249,7 +249,7 @@ impl Search {
             .iter()
             .filter_map(|r| mcp::snapshot::Session::from_line(r.to_string().as_bytes()))
             .collect();
-        match search(&self.dirs, &rows, text, files, limit, byte_cap) {
+        match search(&self.dirs, &rows, text, files, limit, byte_cap).map_err(ToolError::from) {
             Ok((found, next)) => {
                 let found: Vec<Value> = found
                     .iter()

@@ -7,6 +7,7 @@
 use crate::args::{Arg, Args};
 use crate::decisions;
 use crate::disk;
+use crate::error::{self, Absent, Fault, ReadError, SourceFile};
 use crate::events;
 use crate::git;
 use crate::logs::{self, LogGuard};
@@ -87,6 +88,19 @@ pub enum ToolError {
     Unknown(String),
     BadArgs(String),
     File { file: String, why: String },
+}
+
+/// The refusal in MCP's words, which is all a client of it is given.
+impl From<ReadError> for ToolError {
+    fn from(e: ReadError) -> Self {
+        match e {
+            ReadError::Source(bad) => ToolError::File {
+                file: bad.file.to_string(),
+                why: bad.why(),
+            },
+            other => ToolError::BadArgs(other.to_string()),
+        }
+    }
 }
 
 /// The stages `factory_issues` takes: the issue lists of `live/status.json`,
@@ -1070,10 +1084,12 @@ pub(crate) fn call_held(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogG
     let live = dirs.live.as_path();
     let mut out: Map<String, Value> = match call {
         Call::Log(asked) => {
-            return logs::call(dirs, asked).map(|(out, place)| (out, Some(place)));
+            let (out, place) = logs::call(dirs, asked)?;
+            return Ok((out, Some(place)));
         }
         Call::Search(asked) => {
-            return logs::search_call(dirs, asked).map(|(out, place)| (out, Some(place)));
+            let (out, place) = logs::search_call(dirs, asked)?;
+            return Ok((out, Some(place)));
         }
         Call::Status => status(live)?.into(),
         Call::Issues(asked) => issues(live, asked)?.into(),
@@ -1103,27 +1119,16 @@ pub(crate) fn call_held(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogG
             .find(|t| t["name"] == name)
             .map(|t| &t["outputSchema"])
             .unwrap_or(&Value::Null);
-        crate::conform::check(&out, schema).map_err(|why| ToolError::File {
-            file: crate::snapshot::FILE.into(),
-            why: format!("gives an answer that does not match the schema of {name}: {why}"),
-        })?;
+        crate::conform::check(&out, schema)
+            .map_err(|why| SourceFile::Runs.bad(Fault::AnswerShape { tool: name, why }))?;
     }
     Ok((Output::Json(out), None))
 }
 
-pub(crate) fn read(live: &Path, file: &str) -> Result<Value, ToolError> {
-    let err = |why: &str| ToolError::File {
-        file: file.to_string(),
-        why: why.to_string(),
-    };
-    let bytes = std::fs::read(live.join(file)).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            err("not published")
-        } else {
-            err("could not be read")
-        }
-    })?;
-    serde_json::from_slice(&bytes).map_err(|_| err("is not complete JSON"))
+pub(crate) fn read(live: &Path, file: &'static str) -> Result<Value, ReadError> {
+    let err = |fault| SourceFile::Live(file).bad(fault);
+    let bytes = std::fs::read(live.join(file)).map_err(|e| err(Fault::opening(e)))?;
+    serde_json::from_slice(&bytes).map_err(|_| err(Fault::NotJson))
 }
 
 /// The tool's own allowlist: the spec its answer is copied with, by the name
@@ -1353,7 +1358,7 @@ fn scalar_of(key: &str, src: &Value) -> Option<Value> {
         .and_then(|mut m| m.remove(key))
 }
 
-fn status(live: &Path) -> Result<StatusAnswer, ToolError> {
+fn status(live: &Path) -> Result<StatusAnswer, ReadError> {
     let health = read(live, "health.json")?;
     let st = read(live, "status.json")?;
     let checks = &health["checks"];
@@ -1491,16 +1496,11 @@ pub struct IssuesArgs {
 }
 
 impl IssuesArgs {
-    fn read(args: &Args) -> Result<Self, ToolError> {
+    fn read(args: &Args) -> Result<Self, ReadError> {
         let stage = match args.get("stage") {
             Arg::Absent => None,
             Arg::Text(s) if STAGES.contains(&s) => Some(s.to_string()),
-            _ => {
-                return Err(ToolError::BadArgs(format!(
-                    "stage is one of {}",
-                    STAGES.join(", ")
-                )))
-            }
+            _ => return Err(error::one_of("stage", &STAGES)),
         };
         Ok(IssuesArgs { stage })
     }
@@ -1538,7 +1538,7 @@ impl From<IssuesAnswer> for Map<String, Value> {
     }
 }
 
-fn issues(live: &Path, asked: &IssuesArgs) -> Result<IssuesAnswer, ToolError> {
+fn issues(live: &Path, asked: &IssuesArgs) -> Result<IssuesAnswer, ReadError> {
     let want = asked.stage.as_deref();
     let st = read(live, "status.json")?;
     let spec = spec_of("factory_issues").expect("a known tool");
@@ -1594,7 +1594,7 @@ impl From<EndingsAnswer> for Map<String, Value> {
     }
 }
 
-fn endings(live: &Path) -> Result<EndingsAnswer, ToolError> {
+fn endings(live: &Path) -> Result<EndingsAnswer, ReadError> {
     let ends = read(live, "endings.json")?;
     let health = read(live, "health.json")?;
     let spec = spec_of("factory_endings").expect("a known tool");
@@ -1617,14 +1617,14 @@ pub struct ConsoleArgs {
 }
 
 impl ConsoleArgs {
-    fn read(args: &Args) -> Result<Self, ToolError> {
-        let issue = u64::from(issue_arg(&args.get("issue"))?);
+    fn read(args: &Args) -> Result<Self, ReadError> {
+        let issue = u64::from(issue_arg("issue", &args.get("issue"))?);
         let bytes = match args.get("bytes") {
             Arg::Absent => CONSOLE_MAX,
             v => v
                 .whole()
                 .filter(|n| (1..=CONSOLE_MAX).contains(n))
-                .ok_or_else(|| ToolError::BadArgs(format!("bytes is from 1 to {CONSOLE_MAX}")))?,
+                .ok_or_else(|| error::range("bytes", CONSOLE_MAX))?,
         };
         Ok(ConsoleArgs { issue, bytes })
     }
@@ -1660,7 +1660,7 @@ impl From<ConsoleAnswer> for Map<String, Value> {
     }
 }
 
-fn console(live: &Path, asked: &ConsoleArgs) -> Result<ConsoleAnswer, ToolError> {
+fn console(live: &Path, asked: &ConsoleArgs) -> Result<ConsoleAnswer, ReadError> {
     let ConsoleArgs { issue, bytes } = *asked;
     let running = read(live, "running.json")?;
     let cycle = running["cycles"]
@@ -1668,7 +1668,7 @@ fn console(live: &Path, asked: &ConsoleArgs) -> Result<ConsoleAnswer, ToolError>
         .into_iter()
         .flatten()
         .find(|c| c["issue"].as_u64() == Some(issue))
-        .ok_or_else(|| ToolError::BadArgs(format!("no running cycle for issue {issue}")))?;
+        .ok_or(ReadError::Absent(Absent::Cycle { issue }))?;
     // "console" is not in the spec: it comes from the file below.
     let mut answer = ConsoleAnswer {
         issue: scalar_of("issue", cycle),
@@ -1715,22 +1715,17 @@ fn masked_tail(path: &Path, n: u64) -> Option<String> {
 
 pub(crate) use tehas_core::time::now;
 
-/// An argument of another shape: the tool says which, and what it should have
-/// been. The one way the private tools refuse an argument.
-pub(crate) fn bad(why: &str) -> ToolError {
-    ToolError::BadArgs(why.to_string())
-}
-
 /// The widest issue number the platform publishes: nine digits.
 pub(crate) const ISSUE_MAX: u32 = 999_999_999;
 
-/// An issue argument, the one reader of every tool that takes one. It fits a
-/// u32, so the caller widens it to u64 or i64 without a cast.
-pub(crate) fn issue_arg(v: &Arg) -> Result<u32, ToolError> {
+/// An issue argument, named `name` by its tool: the one reader of every tool
+/// that takes one. It fits a u32, so the caller widens it to u64 or i64
+/// without a cast.
+pub(crate) fn issue_arg(name: &'static str, v: &Arg) -> Result<u32, ReadError> {
     v.whole()
         .filter(|n| (1..=u64::from(ISSUE_MAX)).contains(n))
         .and_then(|n| u32::try_from(n).ok())
-        .ok_or_else(|| bad(&format!("issue is an integer from 1 to {ISSUE_MAX}")))
+        .ok_or_else(|| error::value(name, &format!("is an integer from 1 to {ISSUE_MAX}")))
 }
 
 /// The shape a version, a failure kind or a park reason may be: one word of
@@ -1743,11 +1738,11 @@ pub static WORD: LazyLock<Regex> =
 
 /// One word argument of a call: None when it was not given, and an error that
 /// names the key and the shape when it is not a word.
-pub(crate) fn word(args: &Args, key: &str) -> Result<Option<String>, ToolError> {
+pub(crate) fn word(args: &Args, key: &'static str) -> Result<Option<String>, ReadError> {
     match args.get(key) {
         Arg::Absent => Ok(None),
         Arg::Text(s) if WORD.is_match(s) => Ok(Some(s.to_string())),
-        _ => Err(bad(&format!("{key} is 1 to 64 of A-Za-z0-9._+-"))),
+        _ => Err(error::value(key, "is 1 to 64 of A-Za-z0-9._+-")),
     }
 }
 

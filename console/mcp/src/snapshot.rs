@@ -9,7 +9,8 @@
 //! schema names for that key, because the answer check is what refuses such a
 //! row and a reader must not answer as if the key were not there.
 
-use crate::tools::{ToolError, STALE_SECS};
+use crate::error::{Fault, ReadError, SourceFile};
+use crate::tools::STALE_SECS;
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -398,48 +399,39 @@ pub struct Snapshot {
     now: i64,
 }
 
-fn bad(why: &str) -> ToolError {
-    ToolError::File {
-        file: FILE.into(),
-        why: why.into(),
-    }
+fn bad(fault: Fault) -> ReadError {
+    SourceFile::Runs.bad(fault)
 }
 
 impl Snapshot {
     /// Reads and checks the header only.
-    pub fn open(dir: &Path, now: i64) -> Result<Snapshot, ToolError> {
+    pub fn open(dir: &Path, now: i64) -> Result<Snapshot, ReadError> {
         let path = dir.join(FILE);
-        let f = File::open(&path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                bad("not written")
-            } else {
-                bad("could not be read")
-            }
-        })?;
+        let f = File::open(&path).map_err(|e| bad(Fault::opening(e)))?;
         let mut first = String::new();
         // The header is read under the crate's bound: a first line of more
         // than it is refused, never buffered, and the answer is the fixed one
         // that names no path and no content.
         BufReader::new(f.take(READ_BOUND + 1))
             .read_line(&mut first)
-            .map_err(|_| bad("could not be read"))?;
+            .map_err(|_| bad(Fault::Unreadable))?;
         if first.len() as u64 > READ_BOUND {
-            return Err(bad("could not be read"));
+            return Err(bad(Fault::LongHeader));
         }
-        let head: Value = serde_json::from_str(&first).map_err(|_| bad("has no header"))?;
+        let head: Value = serde_json::from_str(&first).map_err(|_| bad(Fault::NoHeader))?;
         if head["api"] != API {
-            return Err(bad("has a header of another api"));
+            return Err(bad(Fault::OtherApi));
         }
         // The shape number says which release wrote the lines: 1.4.x named
         // the pull request `pr` and 2.x `change`, so a stale file of the old
         // shape is refused by name instead of answered without its links.
         if head["sessions"] != SESSIONS_SHAPE {
-            return Err(bad("has a header of another shape: run tehas update, or analytics sessions, to rewrite it"));
+            return Err(bad(Fault::OtherShape));
         }
         let days = head["days"]
             .as_i64()
             .filter(|d| *d >= 1)
-            .ok_or_else(|| bad("has a header without days"))?;
+            .ok_or_else(|| bad(Fault::NoDays))?;
         let generated_at = head["generatedAt"].as_str().unwrap_or("").to_string();
         let stale = from_iso(&generated_at).is_none_or(|t| now - t > STALE_SECS);
         Ok(Snapshot {

@@ -4,9 +4,10 @@
 //! result log, masked and cut.
 
 use crate::args::{Args, Shape};
-use crate::logs::{self, Unopened};
+use crate::error::{self, Absent, Fault, ReadError};
+use crate::logs;
 use crate::snapshot::{Loose, Many, Scalar, Session, Snapshot};
-use crate::tools::{self, Dirs, ToolError};
+use crate::tools::{self, Dirs};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -76,10 +77,6 @@ pub fn tool() -> Value {
     })
 }
 
-fn bad(why: &str) -> ToolError {
-    ToolError::BadArgs(why.to_string())
-}
-
 /// What `factory_park` takes: the issue's number, and nothing else.
 #[derive(Debug)]
 pub struct ParkArgs {
@@ -87,19 +84,19 @@ pub struct ParkArgs {
 }
 
 impl ParkArgs {
-    pub(crate) fn read(args: &Args) -> Result<Self, ToolError> {
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
         issue_arg(args).map(|issue| ParkArgs { issue })
     }
 }
 
-fn issue_arg(args: &Args) -> Result<u64, ToolError> {
+fn issue_arg(args: &Args) -> Result<u64, ReadError> {
     if args.shape() != Shape::Object {
-        return Err(bad("arguments are an object with issue"));
+        return Err(error::not_object("arguments are an object with issue"));
     }
     if let Some(k) = args.keys().find(|k| *k != "issue") {
-        return Err(bad(&format!("{k} is not an argument: issue is")));
+        return Err(error::unknown(k, ": issue is"));
     }
-    tools::issue_arg(&args.get("issue")).map(u64::from)
+    tools::issue_arg("issue", &args.get("issue")).map(u64::from)
 }
 
 /// Masked first, then one line, then cut: a cut never leaves part of a
@@ -173,7 +170,7 @@ fn entry(dirs: &Dirs, s: &Session, issue: u64) -> Result<(ResultEntry, RunnerErr
         return Err("unreadable");
     }
     let (f, _) = logs::open_plain(&dirs.logs.join(name), RESULT_MAX).map_err(|u| match u {
-        Unopened::Gone => "gone",
+        Fault::Missing => "gone",
         _ => "unreadable",
     })?;
     let mut bytes = Vec::new();
@@ -336,7 +333,7 @@ fn held_word(s: &Session, key: &str) -> Option<Scalar> {
     }
 }
 
-pub(crate) fn call(dirs: &Dirs, asked: &ParkArgs) -> Result<ParkAnswer, ToolError> {
+pub(crate) fn call(dirs: &Dirs, asked: &ParkArgs) -> Result<ParkAnswer, ReadError> {
     let issue = asked.issue;
     let snap = Snapshot::open(&dirs.sessions, tools::now())?;
     let mut latest = true;
@@ -358,12 +355,8 @@ pub(crate) fn call(dirs: &Dirs, asked: &ParkArgs) -> Result<ParkAnswer, ToolErro
         }
         latest = false;
     }
-    let s = stop.ok_or_else(|| {
-        bad(&format!(
-            "issue {issue} has no stopped work run in the last {} days",
-            snap.days
-        ))
-    })?;
+    let days = snap.days;
+    let s = stop.ok_or(ReadError::Absent(Absent::Stop { issue, days }))?;
 
     let word = |k: &str| s.text(k).unwrap_or("");
     let step = match word("lastStep") {

@@ -1201,7 +1201,7 @@ fn snapshot_missing_or_bad_is_a_tool_error() {
         other_api.path(),
         not_object.path(),
     ] {
-        match Snapshot::open(dir, t) {
+        match Snapshot::open(dir, t).map_err(ToolError::from) {
             Err(ToolError::File { file, why }) => {
                 assert_eq!(file, "sessions.jsonl", "{dir:?}");
                 assert!(!why.is_empty());
