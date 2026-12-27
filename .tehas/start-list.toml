@@ -19,6 +19,7 @@
 "console/attach/src/take.rs" = { count = 2, why = "timeout bounds a download and cp carries its bytes into place" }
 "console/core/src/attach_env.rs" = { count = 1, why = "the closed start of the checker's child: the room's environment is cleared and only the standing names ride the run: tehas-app/tehas-factory#5486" }
 "console/core/src/call.rs" = { count = 5, why = "the run roads themselves, and the kill of a call that ran out of its bound" }
+"console/core/src/clock.rs" = { count = 1, why = "timedatectl says whether the clock is synchronised, bounded at 5 seconds and with fixed words" }
 "console/core/src/depth.rs" = { count = 1, why = "timeout and git read the depth of a checkout" }
 "console/core/src/egress.rs" = { count = 1, why = "timeout bounds the egress probe" }
 "console/core/src/file.rs" = { count = 1, why = "id says who owns a file" }
