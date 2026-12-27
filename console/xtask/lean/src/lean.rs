@@ -238,11 +238,53 @@ fn esc(v: &str) -> String {
 /// is then a test that newly fails, which the builder can fix.
 pub const BUILD: &str = "(build)";
 
-/// Whether a target's run reached its tests: libtest's `running <n> tests`.
+/// How many tests a target's program names, the ignored ones too: libtest's
+/// `running <n> tests`. None when it did not come to its tests.
+fn named(stdout: &str) -> Option<usize> {
+    stdout.lines().find_map(|l| {
+        let n = l.trim_start().strip_prefix("running ")?;
+        n.split(' ').next()?.parse().ok()
+    })
+}
+
+/// Whether a target's run reached its tests.
 pub fn built(stdout: &str) -> bool {
-    stdout
-        .lines()
-        .any(|l| l.trim_start().starts_with("running "))
+    named(stdout).is_some()
+}
+
+/// The name of the test that stands for a target having tests, in every
+/// checkout alike, as [`BUILD`]. A program that names none is red: a file that
+/// a missing feature empties would pass unseen. One whose tests are all
+/// ignored passes, as its source gives each of them that mark.
+pub const TESTS: &str = "(tests)";
+
+/// The programs that may name no test, as `<package>::<target>`, each with why.
+/// One that is gone or names tests again is red until it leaves the list.
+const NO_TESTS: &[(&str, &str)] = &[];
+
+/// [`TESTS`] of a program that names `named` tests, and stands in the list of
+/// those that may name none or not.
+fn has_tests(named: usize, listed: bool) -> Case {
+    Case {
+        name: TESTS.to_string(),
+        outcome: match (named == 0) == listed {
+            true => Outcome::Passed,
+            false => Outcome::Failed,
+        },
+    }
+}
+
+/// The entries of `list` that are no target of `all`.
+fn gone(list: &[(&str, &str)], all: &[Target]) -> Vec<Target> {
+    list.iter()
+        .filter_map(|(program, _)| program.split_once("::"))
+        .filter(|(p, t)| !all.iter().any(|a| a.package == *p && a.target == *t))
+        .map(|(package, target)| Target {
+            package: package.into(),
+            target: target.into(),
+            file: String::new(),
+        })
+        .collect()
 }
 
 /// Builds in the checkout's own folder, whatever `CARGO_TARGET_DIR` says.
@@ -682,6 +724,17 @@ fn write_report(root: &Path, all: &[Target], build: &Build, dir: &Path, report_t
                 t.package, t.target, out.stderr
             );
         }
+        if let Some(n) = named(&stdout) {
+            let program = format!("{}::{}", t.package, t.target);
+            let listed = NO_TESTS.iter().any(|(p, _)| *p == program);
+            let tests = has_tests(n, listed);
+            if tests.outcome == Outcome::Failed {
+                eprintln!(
+                    "lean-roster: {program} names {n} tests, listed as one of none: {listed}"
+                );
+            }
+            cases.insert(1, tests);
+        }
         if cases.iter().any(|c| c.outcome == Outcome::Failed) {
             status = status.max(1);
         } else if !out.ok {
@@ -692,6 +745,14 @@ fn write_report(root: &Path, all: &[Target], build: &Build, dir: &Path, report_t
             status = 2;
         }
         runs.push((t.clone(), cases));
+    }
+    for t in gone(NO_TESTS, all) {
+        eprintln!(
+            "lean-roster: {}::{} is listed as a program of no tests and is gone",
+            t.package, t.target
+        );
+        runs.push((t, vec![has_tests(1, true)]));
+        status = status.max(1);
     }
     if let Err(e) = std::fs::write(report_to, report(&runs)) {
         eprintln!("lean-roster: {}: {e}", report_to.display());
@@ -878,6 +939,29 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
         }];
         assert!(report(&[(t("p", "a", "f"), broken)])
             .contains("<testcase classname=\"p::a\" name=\"(build)\"><failure"));
+    }
+
+    #[test]
+    fn a_program_names_tests_or_stands_in_the_list_of_those_that_do_not() {
+        assert_eq!(named(OUT), Some(3));
+        assert_eq!(named("\nrunning 1 test\n"), Some(1));
+        assert_eq!(named("\nrunning 0 tests\n"), Some(0));
+        assert_eq!(named(""), None);
+        for (named, listed, outcome) in [
+            (3, false, Outcome::Passed),
+            (0, false, Outcome::Failed),
+            (0, true, Outcome::Passed),
+            (3, true, Outcome::Failed),
+        ] {
+            assert_eq!(
+                has_tests(named, listed).outcome,
+                outcome,
+                "{named} {listed}"
+            );
+        }
+        let list = [("tehas-mcp::mcp", "why"), ("tehas-mcp::was", "why")];
+        let left: Vec<String> = gone(&list, &all()).into_iter().map(|t| t.target).collect();
+        assert_eq!(left, ["was"]);
     }
 
     #[test]

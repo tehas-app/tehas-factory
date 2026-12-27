@@ -169,12 +169,16 @@ fn a_clean_workspace_is_built_in_one_go_and_every_test_named_but_the_ignored() {
         tests,
         [
             "a::ok (build) true",
+            "a::ok (tests) true",
             "a::ok passes true",
             "a::twin (build) true",
+            "a::twin (tests) true",
             "a::twin passes true",
             "b::asks (build) true",
+            "b::asks (tests) true",
             "b::asks finds_its_place true",
             "b::twin (build) true",
+            "b::twin (tests) true",
             "b::twin deep::panics - should panic true",
         ]
     );
@@ -199,14 +203,18 @@ fn a_program_that_does_not_build_is_red_by_name_and_hides_no_other() {
         tests,
         [
             "a::ok (build) true",
+            "a::ok (tests) true",
             "a::ok passes true",
             "a::twin (build) false",
             "b::red (build) true",
+            "b::red (tests) true",
             "b::red fails false",
             "b::red passes true",
             "b::twin (build) true",
+            "b::twin (tests) true",
             "b::twin passes true",
             "b::zed (build) true",
+            "b::zed (tests) true",
             "b::zed passes true",
         ]
     );
@@ -229,6 +237,7 @@ fn a_package_that_does_not_build_leaves_the_others_their_tests() {
         [
             "a::ok (build) false",
             "b::ok (build) true",
+            "b::ok (tests) true",
             "b::ok passes true"
         ]
     );
@@ -252,7 +261,9 @@ fn a_program_that_ends_badly_with_no_failing_test_is_no_verdict() {
         tests,
         [
             "a::ends (build) true",
+            "a::ends (tests) true",
             "b::ok (build) true",
+            "b::ok (tests) true",
             "b::ok passes true"
         ]
     );
@@ -288,10 +299,12 @@ fn a_program_that_hangs_is_ended_and_its_unfinished_tests_are_red() {
         named(&fs::read_to_string(&report).unwrap()),
         [
             "a::hangs (build) true",
+            "a::hangs (tests) true",
             "a::hangs early true",
             "a::hangs hangs false",
             "a::hangs late false",
             "b::ok (build) true",
+            "b::ok (tests) true",
             "b::ok passes true",
         ]
     );
@@ -327,6 +340,38 @@ fn a_fetch_that_fails_is_no_red_test() {
     let (code, tests) = t.roster();
     assert_eq!((code, tests), (Some(2), vec![]));
     assert!(!t.0.join("report.xml").exists(), "no report, so no verdict");
+}
+
+/// A file that a missing feature empties compiles, and passes with nothing run.
+#[test]
+fn a_program_that_names_no_test_is_red_and_one_of_ignored_tests_is_not() {
+    let t = Tree::new(
+        "empty",
+        &[
+            ("a/tests/bare.rs", "fn no_test() {}\n"),
+            (
+                "a/tests/gated.rs",
+                "#![cfg(feature = \"mask\")]\n#[test]\nfn masks() {}\n",
+            ),
+            (
+                "b/tests/slow.rs",
+                "#[test]\n#[ignore = \"slow\"]\nfn slow() {}\n",
+            ),
+        ],
+    );
+    let (code, tests) = t.roster();
+    assert_eq!(
+        tests,
+        [
+            "a::bare (build) true",
+            "a::bare (tests) false",
+            "a::gated (build) true",
+            "a::gated (tests) false",
+            "b::slow (build) true",
+            "b::slow (tests) true",
+        ]
+    );
+    assert_eq!(code, Some(1));
 }
 
 /// Each waits until both run: one after another they would wait for ever.
