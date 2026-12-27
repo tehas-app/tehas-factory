@@ -2998,8 +2998,8 @@ and promise nothing** until the release that ships the feature
   command that loads the settings with exit 78 and names `read-interface`.
 - The port 8083, on the address `TEHAS_HOST_ADDR` names, else the loopback.
   TLS 1.3 only, and nothing answers over plain HTTP.
-- The unit `tehas-read.service`, whose command is `tehasbot read serve`, and the
-  program `tehas-read`.
+- The unit `tehas-read.service`, which will run `read serve` of `tehasbot`, and
+  the program `tehas-read`.
 - `tehas read-key make`, `list` and `remove`, `tehas read-cert show`, `make` and
   `switch`, and `tehas read confirm`: rows of `api/commands.txt` marked
   `building=read-interface`. The commands need no settings and do not ask
