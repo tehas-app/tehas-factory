@@ -514,8 +514,12 @@ fn clear_line(root: &Path, line: &str) -> std::io::Result<()> {
 }
 
 /// Whether `file` lies under `dir`, by where its folder is once every `..` and
-/// every link is followed. A folder that is gone holds nothing to remove.
+/// every link is followed. A folder that is gone holds nothing to remove. Never
+/// a relative name: it is of the folder this process was started in.
 fn inside(dir: &Path, file: &Path) -> std::io::Result<bool> {
+    if !file.is_absolute() {
+        return Ok(false);
+    }
     match file.parent().unwrap_or(dir).canonicalize() {
         Ok(folder) => Ok(folder.starts_with(dir.canonicalize()?)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),

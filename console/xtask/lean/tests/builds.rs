@@ -241,22 +241,27 @@ fn a_mark_removes_nothing_outside_of_the_target_folder() {
     fs::create_dir_all(&target).unwrap();
     symlink(d.join("outside"), target.join("link")).unwrap();
     let mut wrong = Vec::new();
-    for program in [
-        kept.clone(),
-        target.join("../../../outside/kept"),
-        target.join("link/kept"),
+    for (program, kept) in [
+        (kept.clone(), kept.clone()),
+        (target.join("../../../outside/kept"), kept.clone()),
+        (target.join("link/kept"), kept),
+        // Of the folder the command is started in, the checkout.
+        ("v".into(), at.join("v")),
+        ("./v".into(), at.join("v")),
+        ("console/src/v".into(), at.join("console/src/v")),
     ] {
         for command in ["lean-test", "lean-roster"] {
-            write(&d, "outside/kept", "");
+            fs::create_dir_all(kept.parent().unwrap()).unwrap();
+            fs::write(&kept, "").unwrap();
             write(&at, MARK, &format!("program {}\n", program.display()));
             let (code, said) = match command {
-                "lean-test" => ran(lean(&at, command).arg(FILE)),
-                _ => ran(&mut roster(&at)),
+                "lean-test" => ran(lean(&at, command).arg(FILE).current_dir(&at)),
+                _ => ran(roster(&at).current_dir(&at)),
             };
             let stands = kept.exists();
             let told = code == Some(2) && said.contains(MARK) && at.join(MARK).exists();
             if !stands || !told {
-                let program = program.strip_prefix(&*d).unwrap().display();
+                let program = program.display();
                 wrong.push(format!("{command} {program}: stands {stands}, {code:?}"));
             }
         }
