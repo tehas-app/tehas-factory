@@ -11,22 +11,31 @@
 //!
 //! The text of a merge can tell the agent what to do. So the run is given no key
 //! at all: a model whose endpoint needs one is refused until something outside
-//! the container can carry it. The agent can still write into the files, inside
+//! the container can carry it, and Pi's two files are written anew for the run. The agent can still write into the files, inside
 //! their hunks, whatever it can read: any file of the project or of the image,
 //! and the addresses its models.json and /etc/hosts hold.
 //!
 //! The repository is never mounted and the host runs no git in the directory:
-//! what comes back from the run is the text of the files that conflicted.
+//! what comes back from the run is the text of the files that conflicted. git
+//! writes the tree to the disk of the host, so every call has the pins of
+//! `host_git`, no attribute of the request names a program, and a tree is counted
+//! before it is written.
+//!
+//! The directory of the merge goes with the value that names it, whatever ends
+//! the merge.
 
 use crate::attended::{Attended, End};
+use crate::held::{self, Places};
+use crate::host_git::{self, NoTree};
 use crate::resolve::{self, Sides, MARK};
 use crate::spelled::Secrets;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-use tehas_core::models::{KeyOf, ModelFile};
+use tehas_core::file;
+use tehas_core::models::plain;
 use tehas_core::sandbox::{self, ResolveRun};
 
 /// The seconds of the agent's run: the longest of the thirty measured took under
@@ -41,6 +50,11 @@ const SUBJECT_LENGTH: usize = 200;
 /// resolved file may be.
 const ROOM: u64 = 64 * 1024;
 
+/// The longest side of a file that conflicts, and the longest answer of another
+/// call of git: what is held in memory.
+const MOST_SIDE: u64 = 4 << 20;
+const MOST_ANSWER: u64 = 16 << 20;
+
 /// Why there is no merge commit.
 #[derive(Debug, PartialEq)]
 pub enum No {
@@ -50,16 +64,39 @@ pub enum No {
     Host(String),
     /// The run left a secret in this file, a path of the request's own text:
     /// who posts it breaks its markers and mentions first. The value is in no
-    /// word of this program, and it is still in the directory of the merge.
+    /// word of this program.
     Secret(String),
     /// The cycle was told to stop.
     Stopped,
 }
 
+/// The directory of a merge, made here and taken away with this.
+#[derive(Debug)]
+struct Place(PathBuf);
+
+impl Place {
+    fn new(at: &Path) -> Result<Place, No> {
+        fs::create_dir(at).map_err(io("the directory of the merge could not be made"))?;
+        Ok(Place(at.to_path_buf()))
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        if let Err(e) = fs::remove_dir_all(&self.0) {
+            eprintln!("tehas work: the directory of a merge could not be removed: {e}");
+        }
+    }
+}
+
 /// A merge laid out for the agent.
 #[derive(Debug)]
 pub struct Laid {
-    dir: PathBuf,
+    dir: Place,
     /// The tree git's own merge wrote, its own markers in the conflicted files.
     tree: String,
     ours: String,
@@ -88,7 +125,8 @@ pub struct Resolved {
 
 /// Whether a commit of `head` that `base` does not hold is a merge a model
 /// resolved. An error is no "no": a caller that cannot read it holds the pull
-/// request. A branch written anew without the commit no longer says it.
+/// request. A repository without all of the history cannot say. A branch written
+/// anew without the commit no longer says it.
 pub fn by_model(repo: &Path, base: &str, head: &str) -> Result<bool, No> {
     if ![base, head]
         .iter()
@@ -96,9 +134,19 @@ pub fn by_model(repo: &Path, base: &str, head: &str) -> Result<bool, No> {
     {
         return Err(No::Host("a side of the range is no commit".into()));
     }
+    let shallow = said(repo, None, &["rev-parse", "--is-shallow-repository"])?;
+    if shallow.trim_ascii() != b"false" {
+        return Err(No::Host(
+            "the repository does not hold all of its history".into(),
+        ));
+    }
     let format = format!("--format=%(trailers:key={BY_MODEL},valueonly)");
     let range = format!("{base}..{head}");
-    let out = said(repo, None, &["log", &format, &range, "--"])?;
+    let out = said(
+        repo,
+        None,
+        &["-c", "trailer.separators=:", "log", &format, &range, "--"],
+    )?;
     Ok(!out.trim_ascii().is_empty())
 }
 
@@ -117,24 +165,49 @@ fn verb<'a>(args: &[&'a str]) -> &'a str {
 /// git in `repo`, with an index of its own when given one: what it printed and
 /// its exit status, which the caller judges.
 fn git(repo: &Path, index: Option<&Path>, args: &[&str]) -> Result<(i32, Vec<u8>), No> {
+    match git_within(repo, index, None, args, MOST_ANSWER)? {
+        Some(said) => Ok(said),
+        None => Err(No::Person(
+            "what git says of the merge is too long to be judged".into(),
+        )),
+    }
+}
+
+/// [`git`] with the file it reads from, when it has one, and a bound of its own:
+/// None when it says more than `most` bytes.
+fn git_within(
+    repo: &Path,
+    index: Option<&Path>,
+    input: Option<&Path>,
+    args: &[&str],
+    most: u64,
+) -> Result<Option<(i32, Vec<u8>)>, No> {
     let verb = verb(args);
     let mut cmd = crate::conflict::bounded_git("timeout");
-    cmd.args(["--literal-pathspecs", "-C"]).arg(repo).args(args);
+    cmd.args(host_git::PINS)
+        .args(host_git::NO_ATTRIBUTES)
+        .args(["--no-replace-objects", "--literal-pathspecs", "-C"])
+        .arg(repo)
+        .args(args);
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);
     }
-    let out = cmd
-        .output()
-        .map_err(|e| No::Host(format!("git {verb} could not be started: {e}")))?;
-    let rc = out.status.code().unwrap_or(-1);
-    if rc != 0 {
+    if let Some(input) = input {
+        cmd.stdin(fs::File::open(input).map_err(io("a list for git could not be read"))?);
+    }
+    let said = host_git::answered(cmd, most)
+        .map_err(|e| No::Host(format!("git {verb} could not be asked: {e}")))?;
+    let Some(said) = said else {
+        return Ok(None);
+    };
+    if said.rc != 0 {
         // Git's words go to the log of the cycle; the caller's reason does not
         // quote them, since they name the request's own files.
-        for line in first(&out.stderr) {
+        for line in first(&said.err) {
             eprintln!("tehas work: git {verb}: {line}");
         }
     }
-    Ok((rc, out.stdout))
+    Ok(Some((said.rc, said.out)))
 }
 
 /// The first lines of what git wrote on stderr, masked whole before they are
@@ -177,14 +250,24 @@ fn io(what: &str) -> impl Fn(std::io::Error) -> No + '_ {
 /// A file as the merge leaves it, its conflicts between markers of [`MARK`]
 /// characters and the text both sides started from among them. None when a side
 /// is no text.
-fn marked(repo: &Path, dir: &Path, sides: &Sides) -> Result<Option<String>, No> {
+fn marked(repo: &Path, dir: &Place, sides: &Sides) -> Result<Option<String>, No> {
     let mut names = vec![];
     for (name, side) in ["base", "ours", "theirs"].iter().zip(&sides.ids) {
         let file = dir.join(name);
         let bytes = match side {
-            Some(id) => said(repo, None, &["cat-file", "blob", id])?,
+            Some(id) => {
+                let args = ["cat-file", "blob", id];
+                match git_within(repo, None, None, &args, MOST_SIDE)? {
+                    Some((0, bytes)) => bytes,
+                    Some((rc, _)) => return Err(ended(&args, rc)),
+                    None => return Err(No::Person("a file that conflicts is too large".into())),
+                }
+            }
             None => vec![],
         };
+        if resolve::is_script(&bytes) {
+            return Err(No::Person(resolve::RUN.into()));
+        }
         if resolve::holds_marker(&String::from_utf8_lossy(&bytes)) {
             return Err(No::Person(
                 "a file that conflicts holds a line the resolver marks conflicts with".into(),
@@ -208,6 +291,101 @@ fn marked(repo: &Path, dir: &Path, sides: &Sides) -> Result<Option<String>, No> 
     }
 }
 
+/// Whether a tree may be written out.
+fn fits(repo: &Path, tree: &str) -> Result<(), No> {
+    host_git::fits(repo, tree).map_err(|why| match why {
+        NoTree::Large(why) => No::Person(format!("the merge is too large: {why}")),
+        NoTree::Unread => No::Host("the tree of the merge could not be listed".into()),
+    })
+}
+
+/// The entries of `paths` in a tree or a commit.
+fn listed<'a>(
+    repo: &Path,
+    tree: &'a str,
+    paths: impl Iterator<Item = &'a String>,
+) -> Result<BTreeMap<String, String>, No> {
+    let mut words = vec!["ls-tree", "-z", "--full-tree", tree, "--"];
+    words.extend(paths.map(String::as_str));
+    String::from_utf8(said(repo, None, &words)?)
+        .ok()
+        .and_then(|o| resolve::entries(&o))
+        .ok_or_else(|| No::Host("git's listing of a tree has another shape".into()))
+}
+
+/// The paths two trees differ at, one name each: a renamed file is two.
+fn differ(repo: &Path, from: &str, to: &str) -> Result<BTreeSet<Vec<u8>>, No> {
+    let words = [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--no-renames",
+        "--name-only",
+        from,
+        to,
+    ];
+    let out = said(repo, None, &words)?;
+    let names = out.split(|b| *b == 0).filter(|n| !n.is_empty());
+    Ok(names.map(<[u8]>::to_vec).collect())
+}
+
+/// Whether a side says of a file the merge changed line by line that it is not
+/// to be merged so: `-merge`, `binary`, or a driver of the project's own. git was
+/// asked without the attributes, so it merged those files as any other.
+fn merged_against_its_word(
+    repo: &Path,
+    dir: &Place,
+    tree: &str,
+    sides: [&str; 2],
+) -> Result<bool, No> {
+    let [ours, theirs] = sides;
+    let from_theirs = differ(repo, theirs, tree)?;
+    // What is neither side's own file is of git's making.
+    let made: Vec<Vec<u8>> = differ(repo, ours, tree)?
+        .into_iter()
+        .filter(|p| from_theirs.contains(p))
+        .collect();
+    let names = dir.join("names");
+    let mut list = made.join(&0);
+    list.push(0);
+    fs::write(&names, list).map_err(io("a list for git could not be written"))?;
+    for side in sides {
+        let source = format!("--source={side}");
+        let args = ["check-attr", "--stdin", "-z", &source, "merge"];
+        let (0, out) = git_within(repo, None, Some(&names), &args, MOST_ANSWER)?
+            .ok_or_else(|| No::Person("the merge changes too many files".into()))?
+        else {
+            return Err(No::Host("git did not say how files are merged".into()));
+        };
+        let mut parts = out.split(|b| *b == 0);
+        let mut told = 0;
+        while let (Some(_), Some(_), Some(value)) = (parts.next(), parts.next(), parts.next()) {
+            told += 1;
+            if !matches!(value, b"unspecified" | b"set" | b"text") {
+                return Ok(true);
+            }
+        }
+        if told != made.len() {
+            return Err(No::Host("git did not say how each file is merged".into()));
+        }
+    }
+    Ok(false)
+}
+
+/// The words of `git merge-tree -z --messages`: the tree, the files it could not
+/// merge, and what it says of the merge.
+fn told(out: &str) -> Option<(&str, &str, &str)> {
+    let (tree, rest) = out.split_once('\0')?;
+    // The list of files ends with an empty entry.
+    match rest.strip_prefix('\0') {
+        Some(words) => Some((tree, "", words)),
+        None => {
+            let (files, words) = rest.split_once("\0\0")?;
+            Some((tree, files, words))
+        }
+    }
+}
+
 /// Merge the commit `theirs` into `ours` and lay the result out in `dir`, which
 /// is made here. `repo` is written objects only.
 pub fn lay(repo: &Path, ours: &str, theirs: &str, dir: &Path) -> Result<Laid, No> {
@@ -217,7 +395,16 @@ pub fn lay(repo: &Path, ours: &str, theirs: &str, dir: &Path) -> Result<Laid, No
     {
         return Err(No::Host("a side of the merge is no commit".into()));
     }
-    let words = ["merge-tree", "--write-tree", "-z", "--no-messages"];
+    let own = said(repo, None, &["rev-parse", "--git-path", "info/attributes"])?;
+    let own = String::from_utf8_lossy(&own).trim_end().to_string();
+    if host_git::own_attributes(repo.join(own)) {
+        return Err(No::Host(
+            "the repository of the host has attributes of its own, which can name programs".into(),
+        ));
+    }
+    fits(repo, ours)?;
+    fits(repo, theirs)?;
+    let words = ["merge-tree", "--write-tree", "-z", "--messages"];
     let (rc, out) = git(repo, None, &[&words[..], &[ours, theirs]].concat())?;
     match rc {
         1 => {}
@@ -227,16 +414,17 @@ pub fn lay(repo: &Path, ours: &str, theirs: &str, dir: &Path) -> Result<Laid, No
     let Ok(out) = String::from_utf8(out) else {
         return Err(No::Person("a file whose name is no text conflicts".into()));
     };
-    let (tree, rest) = out.split_once('\0').unwrap_or((&out, ""));
+    let shape = || No::Host("what git says of the merge has another shape".into());
+    let (tree, files, words) = told(&out).ok_or_else(shape)?;
     let tree = id(tree.as_bytes())?;
-    let files = resolve::unmerged(rest)
-        .ok_or_else(|| No::Host("the list of what conflicts has another shape".into()))?;
+    let files = resolve::unmerged(files).ok_or_else(shape)?;
+    let elsewhere = resolve::told_elsewhere(words).ok_or_else(shape)?;
 
-    fs::create_dir(dir).map_err(io("the directory of the merge could not be made"))?;
+    let dir = Place::new(dir)?;
     let mut texts = BTreeMap::new();
     if files.len() <= resolve::MOST_FILES {
         for (path, sides) in files.iter().filter(|(_, s)| s.both()) {
-            if let Some(text) = marked(repo, dir, sides)? {
+            if let Some(text) = marked(repo, &dir, sides)? {
                 texts.insert(path.clone(), text);
             }
         }
@@ -244,18 +432,45 @@ pub fn lay(repo: &Path, ours: &str, theirs: &str, dir: &Path) -> Result<Laid, No
     if let Some(why) = resolve::refuse(&files, |p| texts.get(p).cloned()) {
         return Err(No::Person(why));
     }
+    if elsewhere {
+        return Err(No::Person(
+            "git names a conflict that is in the lines of no file".into(),
+        ));
+    }
+    // git merges a renamed file before it looks at its new name, and leaves its
+    // own markers in what it then calls a side.
+    for (commit, side) in [(ours, 1), (theirs, 2)] {
+        let held = listed(repo, commit, files.keys())?;
+        for (path, sides) in &files {
+            let id = held.get(path).and_then(|e| e.split(' ').nth(2));
+            if id != sides.ids[side].as_deref() {
+                return Err(No::Person(
+                    "a file that conflicts was renamed as well".into(),
+                ));
+            }
+        }
+    }
+    if merged_against_its_word(repo, &dir, &tree, [ours, theirs])? {
+        return Err(No::Person(
+            "both sides changed a file that the project does not merge by its lines".into(),
+        ));
+    }
 
+    fits(repo, &tree)?;
     let work = dir.join("tree");
     fs::create_dir(&work).map_err(io("the directory of the merge could not be made"))?;
     let index = dir.join("index");
     said(repo, Some(&index), &["read-tree", &tree])?;
     let prefix = format!("--prefix={}/", work.display());
-    said(repo, Some(&index), &["checkout-index", "-a", &prefix])?;
+    // The files as they are in the objects, whatever line ends the host has.
+    let bytes = ["-c", "core.autocrlf=false", "-c", "core.eol=lf"];
+    let words = [&bytes[..], &["checkout-index", "-a", &prefix]].concat();
+    said(repo, Some(&index), &words)?;
     for (path, text) in &texts {
         fs::write(work.join(path), text).map_err(io("a conflict could not be written"))?;
     }
     Ok(Laid {
-        dir: dir.to_path_buf(),
+        dir,
         tree,
         ours: ours.to_string(),
         theirs: theirs.to_string(),
@@ -334,6 +549,8 @@ When you are done, say in one or two sentences what you kept.",
         stop: &AtomicBool,
         log: fs::File,
     ) -> Result<Asked, No> {
+        let var = |name: &str| PathBuf::from(std::env::var_os(name).unwrap_or_default());
+        let (account, factory) = (var("HOME"), var("TEHAS_HOME"));
         let vars: Vec<(String, String)> = std::env::vars_os()
             .map(|(k, v)| [k, v].map(|s| s.to_string_lossy().into_owned()))
             .map(|[k, v]| (k, v))
@@ -342,7 +559,12 @@ When you are done, say in one or two sentences what you kept.",
             docker: None,
             wait: Duration::from_secs(RUN_WAIT),
         };
-        self.ask_within(repo, with, stop, log, &vars, &bounds)
+        let places = Places {
+            vars: &vars,
+            account: &account,
+            factory: &factory,
+        };
+        self.ask_within(repo, with, stop, log, &places, &bounds)
     }
 
     fn ask_within(
@@ -351,15 +573,22 @@ When you are done, say in one or two sentences what you kept.",
         with: &With,
         stop: &AtomicBool,
         log: fs::File,
-        vars: &[(String, String)],
+        places: &Places,
         bounds: &Bounds,
     ) -> Result<Asked, No> {
         sandbox::shape(with.limits, with.security)
             .map_err(|_| No::Host("the limits of the run are not those of a cycle".into()))?;
-        if let Some(why) = with.served.readable_key() {
-            return Err(No::Host(why.into()));
-        }
-        let secrets = held(vars)?;
+        let (models, settings) = with.plain_files()?;
+        let mut secrets = held::secrets(places).map_err(No::Host)?;
+        let left_out = models.left_out.iter().chain(&settings.left_out);
+        left_out.for_each(|text| secrets.literal(text));
+        let written = |name: &str, text: &str| {
+            let at = self.dir.join(name);
+            fs::write(&at, text).map_err(io("a file of the run could not be written"))?;
+            Ok(at.to_string_lossy().into_owned())
+        };
+        let models = written("models.json", &models.text)?;
+        let settings = written("settings.json", &settings.text)?;
         let brief = self.brief(repo)?;
         let words = sandbox::resolve_run(&ResolveRun {
             name: with.name,
@@ -371,8 +600,8 @@ When you are done, say in one or two sentences what you kept.",
             tree: with.tree,
             host: &self.dir.join("tree").to_string_lossy(),
             files: &self.files(),
-            models: with.served.models,
-            settings: with.settings,
+            models: &models,
+            settings: &settings,
             image: with.image,
             provider: &with.served.model.0,
             model: &with.served.model.1,
@@ -432,17 +661,22 @@ When you are done, say in one or two sentences what you kept.",
 
 impl Asked {
     /// The merge commit of what the run left, by `who` (a name and an address).
-    /// Only the files that conflicted are read back.
+    /// Only the files that conflicted are read back, once: what is searched is
+    /// what is judged and committed.
     pub fn finish(&self, repo: &Path, who: (&str, &str)) -> Result<Resolved, No> {
-        let laid = &self.laid;
-        let texts = laid.left(&self.secrets)?;
-        let listed = |tree: &str| {
-            let out = said(repo, None, &["ls-tree", "-r", "-z", "--full-tree", tree])?;
-            let out = String::from_utf8(out).ok();
-            out.and_then(|o| resolve::entries(&o))
-                .ok_or_else(|| No::Person("the name of a file of the project is no text".into()))
-        };
-        let git_tree = listed(&laid.tree)?;
+        self.laid.commit(repo, who, self.laid.left(&self.secrets)?)
+    }
+}
+
+impl Laid {
+    fn commit(
+        &self,
+        repo: &Path,
+        who: (&str, &str),
+        texts: BTreeMap<String, String>,
+    ) -> Result<Resolved, No> {
+        let laid = self;
+        let mut git_tree = listed(repo, &laid.tree, texts.keys())?;
         let index = laid.dir.join("index");
         said(repo, Some(&index), &["read-tree", &laid.tree])?;
         // Hashed from a copy no container can write: what is judged is what is
@@ -464,10 +698,18 @@ impl Asked {
             said(repo, Some(&index), &["update-index", "--cacheinfo", &entry])?;
         }
         let tree = id(&said(repo, Some(&index), &["write-tree"])?)?;
-        resolve::check(&git_tree, &listed(&tree)?, &laid.files, |p| {
-            texts.get(p).cloned()
-        })
-        .map_err(No::Person)?;
+        // Beside the files that conflicted, `check` needs only what differs.
+        let mut done = listed(repo, &tree, texts.keys())?;
+        for name in differ(repo, &laid.tree, &tree)? {
+            let name = text(name)
+                .ok_or_else(|| No::Person("the name of a file of the project is no text".into()))?;
+            if !texts.contains_key(&name) {
+                git_tree.extend(listed(repo, &laid.tree, [&name].into_iter())?);
+                done.extend(listed(repo, &tree, [&name].into_iter())?);
+            }
+        }
+        resolve::check(&git_tree, &done, &laid.files, |p| texts.get(p).cloned())
+            .map_err(No::Person)?;
         let (name, mail) = (
             format!("user.name={}", who.0),
             format!("user.email={}", who.1),
@@ -515,6 +757,7 @@ pub struct With<'a> {
     pub network: &'a [String],
     /// The path of the merge in the container.
     pub tree: &'a str,
+    /// The host's settings.json of Pi, read and never mounted.
     pub settings: &'a str,
     pub image: &'a str,
     pub served: Served<'a>,
@@ -522,51 +765,28 @@ pub struct With<'a> {
 
 /// Where the agent reaches its model: the one place that says which address and
 /// which provider it is given. Something that carries the key outside the
-/// container gives its own address here.
+/// container has its own address written here in the host's place.
 pub struct Served<'a> {
-    /// The models.json the container is given.
+    /// The host's models.json, read and never mounted.
     pub models: &'a str,
     /// The provider, which may be empty, and the model.
     pub model: (String, String),
 }
 
-impl Served<'_> {
-    /// Why the agent could read a key, or why its model would need one it is not
-    /// given. None when neither is so.
-    fn readable_key(&self) -> Option<&'static str> {
-        match ModelFile::read(self.models).key_for(&self.model.0) {
-            KeyOf::None => None,
-            KeyOf::Unread => Some("the model list of the run cannot be read"),
-            KeyOf::Needed => Some(
-                "the model's endpoint needs a key, and nothing can keep it from what the agent reads yet",
-            ),
-            KeyOf::Written => Some(
-                "the model list of the run has a key written in it, which the agent could read",
-            ),
-        }
+impl With<'_> {
+    /// Pi's two files for the run.
+    fn plain_files(&self) -> Result<(plain::Plain, plain::Plain), No> {
+        let read = |path: &str| {
+            let (bytes, _) = file::read_regular(Path::new(path), file::READ_BOUND)
+                .map_err(|_| No::Host("a file of the host's Pi cannot be read".into()))?;
+            text(bytes).ok_or_else(|| No::Host("a file of the host's Pi is no text".into()))
+        };
+        let refused = |why: &str| No::Host(why.to_string());
+        let (provider, model) = &self.served.model;
+        let models = plain::models(&read(self.served.models)?, provider, model).map_err(refused)?;
+        let settings = plain::settings(&read(self.settings)?).map_err(refused)?;
+        Ok((models, settings))
     }
-}
-
-/// The secrets the files are searched for: every variable of this program that
-/// is named as one, and each word of a list of keys. The run is given none of
-/// them, so a hit says that one came to it on a way nobody meant.
-fn held(vars: &[(String, String)]) -> Result<Secrets, No> {
-    let mut secrets = Secrets::default();
-    for (name, value) in vars.iter().filter(|(_, v)| !v.trim().is_empty()) {
-        if !name.starts_with("TEHAS_MODEL_KEY_") {
-            if tehas_core::secret::secret_name(name) {
-                secrets.value(value);
-                if name.ends_with("KEYS") {
-                    value.split_whitespace().for_each(|v| secrets.value(v));
-                }
-            }
-        } else if !secrets.key(value) {
-            return Err(No::Host(
-                "a model key of this host is too short to be looked for in the result".into(),
-            ));
-        }
-    }
-    Ok(secrets)
 }
 
 /// The program and the time of a run, which a test sets.
@@ -692,9 +912,16 @@ mod tests {
             let laid = self.lay()?;
             let at = |name: &str| self.dir.path().join(name).to_string_lossy().into_owned();
             let models = at("models.json");
-            let list =
-                serde_json::json!({"providers": {"p": {"baseUrl": "http://m/v1", "apiKey": key}}});
+            let list = serde_json::json!({"note": NOTE, "providers": {"p": {
+                "baseUrl": "http://m/v1", "api": "openai-completions", "apiKey": key,
+                "models": [{"id": "m"}]}}});
             fs::write(&models, list.to_string()).unwrap();
+            let settings = at("settings.json");
+            fs::write(
+                &settings,
+                r#"{"retry": {"maxRetries": 3}, "shell": "/a/made-up-shell"}"#,
+            )
+            .unwrap();
             let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
             let limits = words(self.limits);
             let security = sandbox::security(4096).unwrap();
@@ -705,7 +932,7 @@ mod tests {
                 security: &security,
                 network: &[],
                 tree: "/w",
-                settings: "/a/settings.json",
+                settings: &settings,
                 image: "img",
                 served: Served {
                     models: &models,
@@ -722,8 +949,14 @@ mod tests {
                 docker: Some(docker(self.dir.path(), body)),
                 wait: Duration::from_millis(ms),
             };
+            let nowhere = Path::new("/nonexistent");
+            let places = Places {
+                vars: &vars,
+                account: nowhere,
+                factory: nowhere,
+            };
             let log = fs::File::create(self.dir.path().join("log")).unwrap();
-            laid.ask_within(&self.repo(), &with, stop, log, &vars, &bounds)
+            laid.ask_within(&self.repo(), &with, stop, log, &places, &bounds)
         }
 
         /// What `finish` says when the run leaves `text` in the file `path`.
@@ -745,6 +978,7 @@ mod tests {
     /// Made up.
     const KEY: &str = "sk-Made_Up/9f8E7d6C5b4A3z2Y1x0W";
     const OTHER: &str = "made-up-token-of-the-cycle-55";
+    const NOTE: &str = "made-up-note-of-the-model-list";
 
     /// The one file of [`ordinary`] that conflicts.
     const FILE: &str = "src/a b.rs";
@@ -778,7 +1012,6 @@ mod tests {
         }
 
         drop(laid);
-        fs::remove_dir_all(r.dir.path().join("laid")).unwrap();
         let made = r.finished(FILE, "top\nours\ntheirs\nend\n").unwrap().commit;
         let repo = r.repo();
         let parents = run(&repo, &["show", "-s", "--format=%P %an", &made]);
@@ -838,6 +1071,8 @@ mod tests {
         for (how, text) in [
             ("plain", KEY.to_string()),
             ("another key", OTHER.to_string()),
+            ("a text of the model list", NOTE.to_string()),
+            ("a text of Pi's settings", "/a/made-up-shell".to_string()),
             ("base64", tehas_core::file::base64(KEY.as_bytes())),
             ("hexadecimal", hex),
             ("reversed", KEY.chars().rev().collect()),
@@ -851,7 +1086,6 @@ mod tests {
             let before = r.objects();
             // Outside a hunk as well: the leak is said first.
             for whole in [format!("top\n{text}\nend\n"), format!("{text}\n")] {
-                let _ = fs::remove_dir_all(r.dir.path().join("laid"));
                 let no = r.finished(FILE, &whole).unwrap_err();
                 assert_eq!(no, No::Secret(FILE.into()), "{how}");
             }
@@ -931,6 +1165,7 @@ mod tests {
             ("$TEHAS_MODEL_KEY_MAIN", "needs a key"),
             ("!cat /a/key", "needs a key"),
             ("a-key-in-words", "written in it"),
+            ("made-up", "written in it"),
         ] {
             let r = ordinary();
             match r.asked_of(key, "true ;;", LONG, &AtomicBool::new(false)) {
@@ -945,13 +1180,6 @@ mod tests {
         let no = r.asked("true ;;", LONG, &AtomicBool::new(false)).err();
         assert!(matches!(no, Some(No::Host(why)) if why.contains("limits")));
         assert!(!r.dir.path().join("calls").exists());
-        let gone = Served {
-            models: "/nonexistent/m",
-            model: ("p".into(), "m".into()),
-        };
-        assert!(gone.readable_key().is_some());
-        let short = [("TEHAS_MODEL_KEY_MAIN".to_string(), "abc".to_string())];
-        assert!(held(&short).is_err());
     }
 
     #[test]
@@ -964,7 +1192,6 @@ mod tests {
         );
         let no = r.finished(odd, &format!("top\n{KEY}\nend\n")).unwrap_err();
         assert_eq!(no, No::Secret(odd.into()));
-        fs::remove_dir_all(r.dir.path().join("laid")).unwrap();
         let made = r.finished(odd, "top\nboth\nend\n").unwrap().commit;
         let text = run(&r.repo(), &["show", &format!("{made}:{odd}")]);
         assert_eq!(text, "top\nboth\nend");
@@ -1041,5 +1268,345 @@ mod tests {
         let own = [&shared[..], &[("PI_ENSEMBLE_MODEL_DEVELOPER", "big")]].concat();
         assert_eq!(of(&own), Some((String::new(), "big".into())));
         assert_eq!(of(&[]), None);
+    }
+
+    fn person(got: Result<Laid, No>, part: &str) {
+        match got {
+            Err(No::Person(why)) => assert!(why.contains(part), "{why}"),
+            other => panic!("{part}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_tree_of_many_bytes_is_not_written_out() {
+        // Some kilobytes of objects, more than the most a tree may be.
+        let zero = vec![b'0'; 32 << 20];
+        let names: Vec<String> = (0..17).map(|n| format!("z{n}")).collect();
+        let mut ours: Vec<(&str, &[u8])> = names.iter().map(|n| (&n[..], &zero[..])).collect();
+        ours.push(("a", b"top\nours\nend\n"));
+        let r = Repo::new(
+            &[("a", b"top\nold\nend\n")],
+            &ours,
+            &[("a", b"top\ntheirs\nend\n")],
+        );
+        person(r.lay(), "more than 512 MiB");
+        assert!(!r.dir.path().join("laid").exists());
+    }
+
+    #[test]
+    fn a_tree_of_many_files_is_not_written_out() {
+        let r = ordinary();
+        let repo = r.repo();
+        // Ten names a folder, five deep: a hundred thousand files of six trees.
+        let given = |words: &[&str], text: &str| {
+            let list = r.dir.path().join("list");
+            fs::write(&list, text).unwrap();
+            let out = Command::new(GIT_BIN)
+                .arg("-C")
+                .arg(&repo)
+                .args(words)
+                .stdin(fs::File::open(&list).unwrap())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let mut below = given(&["hash-object", "-w", "--stdin"], "x\n");
+        let mut kind = "100644 blob";
+        for _ in 0..5 {
+            let list: String = (0..10).map(|n| format!("{kind} {below}\tn{n}\n")).collect();
+            below = given(&["mktree"], &list);
+            kind = "040000 tree";
+        }
+        let top = run(&repo, &["ls-tree", &r.ours]);
+        let top = given(&["mktree"], &format!("{top}\n{kind} {below}\tzz\n"));
+        let ours = run(&repo, &["commit-tree", &top, "-p", &r.ours, "-m", "many"]);
+        let laid = r.dir.path().join("laid");
+        person(lay(&repo, &ours, &r.theirs, &laid), "more than 50000 files");
+        assert!(!laid.exists());
+    }
+
+    #[test]
+    fn the_directory_goes_with_what_ends_the_merge() {
+        let no = AtomicBool::new(false);
+        let r = ordinary();
+        let laid = r.dir.path().join("laid");
+        drop(r.lay().unwrap());
+        assert!(!laid.exists());
+        assert!(r.asked("exit 3 ;;", LONG, &no).is_err());
+        assert!(!laid.exists());
+        assert!(r.finished(FILE, KEY).is_err());
+        assert!(!laid.exists());
+        let _ = r.finished(FILE, "top\nend\n").unwrap();
+        assert!(!laid.exists());
+        // One that was there before is not this merge's to take away.
+        fs::create_dir(&laid).unwrap();
+        assert!(matches!(r.lay(), Err(No::Host(_))));
+        assert!(laid.exists());
+    }
+
+    #[test]
+    fn no_program_of_the_host_runs_for_the_request() {
+        let attributes = b"* filter=probe merge=probe\nwide working-tree-encoding=UTF-16BE\n";
+        let r = Repo::new(
+            &[("a", b"top\nold\nend\n"), ("b", b"1\n2\n3\n4\n5\n")],
+            &[
+                ("a", b"top\nours\nend\n"),
+                ("wide", b"\0x\0\n"),
+                ("crlf", b"one\ntwo\n"),
+            ],
+            &[("a", b"top\ntheirs\nend\n")],
+        );
+        let repo = r.repo();
+        fs::write(repo.join(".gitattributes"), attributes).unwrap();
+        run(&repo, &["add", ".gitattributes"]);
+        run(&repo, &["commit", "-q", "-m", "attributes"]);
+        let ours = run(&repo, &["rev-parse", "HEAD"]);
+        let ran = r.dir.path().join("ran");
+        let program = format!("echo r >>'{}'; cat", ran.display());
+        for name in [
+            "filter.probe.smudge",
+            "filter.probe.clean",
+            "merge.probe.driver",
+        ] {
+            run(&repo, &["config", name, &program]);
+        }
+        run(&repo, &["config", "core.autocrlf", "true"]);
+        let hook = repo.join(".git/hooks/post-index-change");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        tehas_core::testing::write_exe(&hook, format!("#!/bin/sh\n{program}\n")).unwrap();
+        let laid = r.dir.path().join("laid");
+        let laid = lay(&repo, &ours, &r.theirs, &laid);
+        // The project names a driver for the file that conflicts.
+        person(laid, "does not merge by its lines");
+        assert!(!ran.exists(), "a program of the host's config ran");
+
+        // Without one the merge is taken, and still nothing runs.
+        fs::write(repo.join(".gitattributes"), b"* filter=probe\n").unwrap();
+        run(
+            &repo,
+            &[
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "filter.probe.clean=cat",
+                "commit",
+                "-q",
+                "-a",
+                "-m",
+                "a filter",
+            ],
+        );
+        let ours = run(&repo, &["rev-parse", "HEAD"]);
+        let _ = fs::remove_file(&ran);
+        let laid = lay(&repo, &ours, &r.theirs, &r.dir.path().join("laid")).unwrap();
+        assert_eq!(fs::read(r.file("wide")).unwrap(), b"\0x\0\n");
+        assert_eq!(fs::read(r.file("crlf")).unwrap(), b"one\ntwo\n");
+        // The text is hashed as it is: with the host's line ends for one it
+        // would not be what was searched.
+        fs::write(r.file("a"), "top\nboth\r\nend\n").unwrap();
+        let asked = Asked {
+            laid,
+            secrets: Secrets::default(),
+        };
+        let made = asked.finish(&repo, WHO).unwrap().commit;
+        let size = run(&repo, &["cat-file", "-s", &format!("{made}:a")]);
+        assert_eq!(size, "14");
+        assert!(!ran.exists(), "a program of the host's config ran");
+    }
+
+    #[test]
+    fn attributes_of_the_host_s_repository_stop_the_merge() {
+        let r = ordinary();
+        let own = r.repo().join(".git/info/attributes");
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        fs::write(&own, "# a comment\n\n").unwrap();
+        drop(r.lay().unwrap());
+        fs::write(&own, "* filter=probe\n").unwrap();
+        assert!(matches!(r.lay(), Err(No::Host(why)) if why.contains("attributes")));
+    }
+
+    #[test]
+    fn a_file_the_project_does_not_merge_by_lines_waits_for_a_person() {
+        let text = |first: &str, last: &str| format!("{first}\n1\n2\n3\n4\n5\n6\n{last}\n");
+        for word in ["-merge", "binary", "merge=union"] {
+            let attributes = format!("gen {word}\n");
+            // git merges `gen` without a conflict; another file conflicts.
+            let r = Repo::new(
+                &[
+                    (".gitattributes", attributes.as_bytes()),
+                    ("gen", text("a", "z").as_bytes()),
+                    ("a", b"top\nold\nend\n"),
+                ],
+                &[
+                    ("gen", text("ours", "z").as_bytes()),
+                    ("a", b"top\nours\nend\n"),
+                ],
+                &[
+                    ("gen", text("a", "theirs").as_bytes()),
+                    ("a", b"top\ntheirs\nend\n"),
+                ],
+            );
+            person(r.lay(), "does not merge by its lines");
+        }
+        // One side alone changed it: nothing was merged by lines.
+        let r = Repo::new(
+            &[
+                (".gitattributes", b"gen -merge\n"),
+                ("gen", b"1\n"),
+                ("a", b"old\n"),
+            ],
+            &[("gen", b"2\n"), ("a", b"ours\n")],
+            &[("a", b"theirs\n")],
+        );
+        assert!(r.lay().is_ok());
+    }
+
+    #[test]
+    fn a_conflict_in_no_line_waits_for_a_person() {
+        let r = Repo::new(
+            &[
+                ("a", b"top\nold\nend\n"),
+                ("d/1", b"one one one\n1\n2\n3\n"),
+                ("d/2", b"two two two\n4\n5\n6\n"),
+            ],
+            &[("a", b"top\nours\nend\n"), ("d/new", b"new\n")],
+            &[("a", b"top\ntheirs\nend\n")],
+        );
+        let repo = r.repo();
+        run(&repo, &["checkout", "-q", "--detach", &r.theirs]);
+        for (from, to) in [("d/1", "x"), ("d/2", "y")] {
+            fs::create_dir(repo.join(to)).unwrap();
+            run(&repo, &["mv", from, to]);
+        }
+        run(&repo, &["commit", "-q", "-m", "split"]);
+        let theirs = run(&repo, &["rev-parse", "HEAD"]);
+        let got = lay(&repo, &r.ours, &theirs, &r.dir.path().join("laid"));
+        person(got, "in the lines of no file");
+    }
+
+    #[test]
+    fn a_side_that_holds_git_s_own_markers_waits_for_a_person() {
+        let lines = |n: usize, with: &str| -> String {
+            let line = |i: usize| {
+                if i == 15 {
+                    with.to_string()
+                } else {
+                    i.to_string()
+                }
+            };
+            (1..n).map(|i| line(i) + "\n").collect()
+        };
+        // The request renames a to c. The branch changes a, and in the second
+        // case adds a c of its own, so git merges twice.
+        let theirs = lines(31, "theirs");
+        let (alone, beside) = (("a", theirs.as_bytes()), ("c", &b"100\n"[..]));
+        for (theirs, why) in [
+            (&[alone][..], "renamed"),
+            (&[alone, beside], "in the lines of no file"),
+        ] {
+            let r = Repo::new(
+                &[("a", lines(31, "15").as_bytes())],
+                &[("c", lines(31, "ours").as_bytes())],
+                theirs,
+            );
+            run(&r.repo(), &["rm", "-q", "a"]);
+            run(&r.repo(), &["commit", "-q", "-m", "rename"]);
+            let ours = run(&r.repo(), &["rev-parse", "HEAD"]);
+            let got = lay(&r.repo(), &ours, &r.theirs, &r.dir.path().join("laid"));
+            person(got, why);
+        }
+    }
+
+    #[test]
+    fn a_script_waits_for_a_person_wherever_it_conflicts() {
+        for (ours, theirs) in [
+            ("#!/bin/bash\nours\nend\n", "#!/bin/dash\ntheirs\nend\n"),
+            ("no script\nours\nend\n", "#!/bin/sh\ntheirs\nend\n"),
+            ("#!/bin/sh\nours\nend\n", "#!/bin/sh\ntheirs\nend\n"),
+        ] {
+            let r = Repo::new(
+                &[("tools/gate", b"#!/bin/sh\nold\nend\n")],
+                &[("tools/gate", ours.as_bytes())],
+                &[("tools/gate", theirs.as_bytes())],
+            );
+            person(r.lay(), resolve::RUN);
+        }
+    }
+
+    #[test]
+    fn a_side_too_large_to_hold_waits_for_a_person() {
+        let large = vec![b'x'; MOST_SIDE as usize + 1];
+        let r = Repo::new(&[("a", b"a\n")], &[("a", &large)], &[("a", b"c\n")]);
+        person(r.lay(), "too large");
+    }
+
+    #[test]
+    fn a_secret_in_the_second_file_is_found() {
+        let r = Repo::new(
+            &[("a", b"top\nold\nend\n"), ("b", b"top\nold\nend\n")],
+            &[("a", b"top\nours\nend\n"), ("b", b"top\nours\nend\n")],
+            &[("a", b"top\ntheirs\nend\n"), ("b", b"top\ntheirs\nend\n")],
+        );
+        // The first file is refused for another reason, after the search.
+        for first in ["top\nend\n", "nothing of it\n"] {
+            let body = format!(
+                "cd laid/tree; printf '{}' >a; printf 'top\\n{KEY}\\nend\\n' >b ;;",
+                first.replace('\n', "\\n")
+            );
+            let asked = r.asked(&body, LONG, &AtomicBool::new(false)).unwrap();
+            let no = asked.finish(&r.repo(), WHO).unwrap_err();
+            assert_eq!(no, No::Secret("b".into()));
+        }
+    }
+
+    #[test]
+    fn what_was_searched_is_what_is_committed() {
+        let r = ordinary();
+        let laid = r.lay().unwrap();
+        fs::write(r.file(FILE), "top\nsearched\nend\n").unwrap();
+        let mut secrets = Secrets::default();
+        assert!(secrets.key(KEY));
+        let texts = laid.left(&secrets).unwrap();
+        fs::write(r.file(FILE), format!("top\n{KEY}\nend\n")).unwrap();
+        let made = laid.commit(&r.repo(), WHO, texts).unwrap().commit;
+        let text = run(&r.repo(), &["show", &format!("{made}:{FILE}")]);
+        assert_eq!(text, "top\nsearched\nend");
+    }
+
+    #[test]
+    fn the_host_s_own_files_of_pi_are_not_given() {
+        let r = ordinary();
+        let body = "cat laid/models.json laid/settings.json ;;";
+        let asked = r.asked(body, LONG, &AtomicBool::new(false)).unwrap();
+        let log = fs::read_to_string(r.dir.path().join("log")).unwrap();
+        assert!(
+            log.contains("http://m/v1") && log.contains("maxRetries"),
+            "{log}"
+        );
+        assert!(!log.contains(NOTE) && !log.contains("shell"), "{log}");
+        drop(asked);
+        let calls = fs::read_to_string(r.dir.path().join("calls")).unwrap();
+        for name in ["models.json", "settings.json"] {
+            let host = r.dir.path().join(name);
+            let own = r.dir.path().join("laid").join(name);
+            assert!(!calls.contains(&format!("{}:", host.display())), "{calls}");
+            assert!(calls.contains(&format!("{}:", own.display())), "{calls}");
+        }
+    }
+
+    #[test]
+    fn a_repository_that_cannot_say_who_resolved_gives_no_answer() {
+        let r = ordinary();
+        let made = r.finished(FILE, "top\nend\n").unwrap().commit;
+        let repo = r.repo();
+        // A replacement the request made does not hide it.
+        run(&repo, &["replace", &made, &r.ours]);
+        assert!(by_model(&repo, &r.theirs, &made).unwrap());
+        run(&repo, &["replace", "-d", &made]);
+        run(&repo, &["config", "trailer.separators", "%"]);
+        assert!(by_model(&repo, &r.theirs, &made).unwrap());
+        fs::write(repo.join(".git/shallow"), format!("{made}\n")).unwrap();
+        assert!(by_model(&repo, &r.theirs, &made).is_err());
     }
 }

@@ -591,6 +591,11 @@ fn rule_of(name: &str) -> Option<Rule> {
         .map(|s| s.rule)
 }
 
+/// Whether the value of the setting `name` is the path of a file.
+pub fn holds_path(name: &str) -> bool {
+    matches!(rule_of(name), Some(Rule::Path))
+}
+
 /// Why `value` is no value of `name`. A name with no rule takes anything.
 pub fn check(name: &str, value: &str) -> Result<(), String> {
     match rule_of(name) {

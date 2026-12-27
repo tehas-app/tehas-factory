@@ -4,7 +4,7 @@
 //! case, so white space, line ends, quotes, comment signs, the separators of a
 //! list and the case of a letter hide nothing. Beside the secret itself its
 //! base64 (at each of the three places a byte can stand), its hexadecimal, its
-//! bytes as decimal numbers and all of these reversed are looked for. Percent
+//! bytes as decimal and as octal numbers and all of these reversed are looked for. Percent
 //! signs fall away with the rest, so `%73%6b` is found as hexadecimal, and a
 //! text with a part of it in percent signs is read decoded too.
 //!
@@ -66,13 +66,15 @@ fn spellings(secret: &[u8]) -> Vec<Vec<u8>> {
     for bytes in [secret, &backwards] {
         out.push(bytes.to_vec());
         out.extend((0..3).map(|before| base64_at(bytes, before)));
-        // As `73 6b`, `\x73\x6b`, `0x73, 0x6b` and `\u0073\u006b`.
-        for lead in ["", "x", "0x", "u00"] {
+        // As `73 6b`, `\x73`, `0x73`, `\u{73}`, `\u0073` and `\U00000073`.
+        for lead in ["", "x", "0x", "u", "u00", "u000000"] {
             let coded = bytes.iter().map(|b| format!("{lead}{b:02x}"));
             out.push(coded.collect::<String>().into_bytes());
         }
         let numbers = bytes.iter().map(u8::to_string);
         out.push(numbers.collect::<String>().into_bytes());
+        let octal = bytes.iter().map(|b| format!("{b:03o}"));
+        out.push(octal.collect::<String>().into_bytes());
     }
     let mut out: Vec<Vec<u8>> = out.iter().map(|s| squash(s)).collect();
     // A short one can lose so many signs that ordinary text would hold the rest.
@@ -109,14 +111,47 @@ impl Secrets {
         true
     }
 
-    /// Add a value the run was not given but this program holds. It counts
-    /// whole alone: the setting of a secret can name a file or a command, and a
-    /// piece of that stands in ordinary text. One too short is left out.
-    pub fn value(&mut self, value: &str) {
-        let value = value.trim().as_bytes();
-        if squash(value).len() >= SHORTEST {
-            for s in spellings(value) {
-                self.add_whole(s);
+    /// Add a private key by the text of its block: its body counts, without the
+    /// lines around it. No piece of the first line does, since every key of a
+    /// kind starts alike.
+    pub fn private_key(&mut self, block: &str) -> bool {
+        let lines = block.lines().map(str::trim);
+        let body: Vec<&str> = lines
+            .filter(|l| !l.is_empty() && !l.starts_with("-----") && !l.contains(':'))
+            .collect();
+        match body.split_first() {
+            Some((_, rest)) if !rest.is_empty() => self.key(&rest.concat()),
+            _ => self.key(&body.concat()),
+        }
+    }
+
+    /// Add a text of a file of settings that the run was not given. It can be a
+    /// name as well as a key, so it counts whole alone, and one that is too short
+    /// is left out. A long part of an address behind its host, or behind a space,
+    /// can only be a key and counts as one.
+    pub fn literal(&mut self, text: &str) {
+        let text = text.trim();
+        if squash(text.as_bytes()).len() < SHORTEST {
+            return;
+        }
+        for s in spellings(text.as_bytes()) {
+            self.add_whole(s);
+        }
+        let parts: Vec<&str> = match text.split_once("://") {
+            Some((_, rest)) => {
+                let (host, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+                let account = host.rsplit_once('@').map_or("", |(a, _)| a);
+                account
+                    .split(':')
+                    .chain(path.split(['/', '?', '#', '&', '=']))
+                    .collect()
+            }
+            None if text.contains(' ') => text.split(' ').collect(),
+            None => vec![],
+        };
+        for part in parts {
+            if squash(part.as_bytes()).len() >= PIECE {
+                self.key(part);
             }
         }
     }
@@ -186,6 +221,10 @@ mod tests {
             ("escaped", each(|b| format!("\\x{b:02x}"), "")),
             ("bytes", each(|b| format!("0x{b:02x}"), ", ")),
             ("unicode", each(|b| format!("\\u{b:04x}"), "")),
+            ("long unicode", each(|b| format!("\\U{b:08x}"), "")),
+            ("unicode of Rust", each(|b| format!("\\u{{{b:x}}}"), "")),
+            ("html", each(|b| format!("&#x{b:x};"), "")),
+            ("octal", each(|b| format!("\\{b:03o}"), "")),
             ("decimal", each(u8::to_string, ", ")),
             ("percent", each(|b| format!("%{b:02X}"), "")),
             ("percent in part", in_part),
@@ -226,12 +265,38 @@ mod tests {
     }
 
     #[test]
-    fn a_short_key_is_said_and_a_value_counts_whole() {
+    fn a_short_key_is_said_and_a_literal_counts_whole() {
         let mut s = Secrets::default();
         assert!(!s.key("sk-a-b-c"));
-        s.value("/home/made/up/folder/of/a.pem");
-        s.value("short");
-        assert!(!s.stand_in("see /home/made/up/folder/of/ and short"));
-        assert!(s.stand_in("see /home/made/up/folder/of/a.pem"));
+        s.literal("A name of some model");
+        s.literal("short");
+        s.literal("https://made-up-host.example/v1?key=made-up-0123456789");
+        s.literal("Bearer other-0123456789abcdef");
+        for text in ["name of some model", "short", "made-up-host.example/v2"] {
+            assert!(!s.stand_in(text), "{text}");
+        }
+        for text in [
+            "a-name-of-some-model",
+            "up-0123456789",
+            "other-0123456789abcd",
+        ] {
+            let long = text.len() > PIECE || text.starts_with("a-");
+            assert_eq!(s.stand_in(text), long, "{text}");
+        }
+        assert!(s.stand_in("made-up-0123456789"));
+    }
+
+    #[test]
+    fn a_private_key_is_known_by_its_body() {
+        let first = "MadeUpFirstLineThatEveryKeyShares000";
+        let rest = "MadeUpSecondLine11112222\nMadeUpThirdLine33334444";
+        let mut s = Secrets::default();
+        assert!(s.private_key(&format!(
+            "-----BEGIN RSA PRIVATE KEY-----\n{first}\n{rest}\n-----END RSA PRIVATE KEY-----"
+        )));
+        assert!(s.stand_in(rest));
+        assert!(s.stand_in("Line3333 4444") || s.stand_in("UpThirdLine33334444"));
+        assert!(!s.stand_in(first));
+        assert!(!s.stand_in("-----BEGIN RSA PRIVATE KEY-----"));
     }
 }

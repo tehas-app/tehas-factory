@@ -57,6 +57,28 @@ const KINDS: &[&[(&str, &str, &str)]] = &[
     &[("composer.lock", "composer", "composer install")],
 ];
 
+/// The files those installs and the builds of the same ecosystems start from.
+const MANIFESTS: [&str; 9] = [
+    "package.json",
+    "bunfig.toml",
+    "npm-shrinkwrap.json",
+    "Cargo.toml",
+    "pyproject.toml",
+    "go.mod",
+    "Gemfile",
+    "composer.json",
+    "requirements.txt",
+];
+
+/// Whether a file of this name, in any case, says what an install fetches or
+/// runs: a lockfile an install is made for, or a manifest.
+pub fn decides(name: &str) -> bool {
+    let locks = KINDS.iter().flat_map(|kind| kind.iter().map(|k| k.0));
+    locks
+        .chain(MANIFESTS)
+        .any(|known| known.eq_ignore_ascii_case(name))
+}
+
 /// Directories whose lockfiles are another project's, not the product's.
 const NOT_OURS: &[&str] = &["node_modules", "vendor", "target"];
 

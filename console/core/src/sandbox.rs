@@ -799,7 +799,8 @@ pub struct ResolveRun<'a> {
     pub host: &'a str,
     /// The files that conflict, the only ones the run can write.
     pub files: &'a [String],
-    /// The container's own models.json, and Pi's settings.json.
+    /// The run's own models.json and settings.json, written anew
+    /// ([`crate::models::plain`]), never the host's.
     pub models: &'a str,
     pub settings: &'a str,
     pub image: &'a str,
@@ -807,6 +808,16 @@ pub struct ResolveRun<'a> {
     pub model: &'a str,
     pub brief: &'a str,
 }
+
+/// The proxy variables docker's client can bring into a container, each in
+/// lower case too.
+const PROXIES: [&str; 5] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "FTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+];
 
 /// The container that resolves a conflict. It is given the text of a merge and
 /// no git, no token and no shell. Not the model's key either: the agent's read
@@ -824,6 +835,13 @@ pub fn resolve_run(c: &ResolveRun) -> Vec<String> {
     w.extend_from_slice(c.limits);
     w.extend_from_slice(c.security);
     w.extend(words(&["--user", c.user, "-e", "HOME=/home/vscode"]));
+    // Docker's client gives every container the proxies of its own settings,
+    // an account in their addresses too, but for a name that is given here.
+    // The network's own come after these and stand.
+    let empty = PROXIES
+        .iter()
+        .flat_map(|n| [n.to_string(), n.to_lowercase()]);
+    w.extend(pair("-e", empty.map(|n| format!("{n}=")).collect()));
     w.extend_from_slice(c.network);
     let bind = |file: &str, only: &str| {
         let (src, dst) = (format!("{}{file}", c.host), format!("{}{file}", c.tree));
@@ -1665,7 +1683,10 @@ mod tests {
         assert_eq!(
             run[1..].join(" "),
             "run --pull=never --rm --init --name tehas-work-7 --cidfile /c/7.cid \
-             --memory=1g --cap-drop=ALL --user 1:1 -e HOME=/home/vscode --network=n -w /w \
+             --memory=1g --cap-drop=ALL --user 1:1 -e HOME=/home/vscode \
+             -e HTTP_PROXY= -e http_proxy= -e HTTPS_PROXY= -e https_proxy= \
+             -e FTP_PROXY= -e ftp_proxy= -e ALL_PROXY= -e all_proxy= \
+             -e NO_PROXY= -e no_proxy= --network=n -w /w \
              --mount type=bind,src=/h,dst=/w,readonly \
              --mount type=bind,src=/h/src/a b.rs,dst=/w/src/a b.rs \
              -v /s/models.json:/home/vscode/.pi/agent/models.json:ro \

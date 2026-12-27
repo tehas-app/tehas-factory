@@ -79,57 +79,169 @@ pub fn entries(text: &str) -> Option<BTreeMap<String, String>> {
         .collect()
 }
 
-/// Whether a path is one a cycle is judged by: an agent that resolves a
-/// conflict there would write its own rules.
+/// Whether a path is one a cycle is judged by, or one that tells an agent or git
+/// what to do: an agent that resolves a conflict there would write its own rules.
+/// In any case of the letters, since some file systems and tools take none.
 fn gate_file(path: &str) -> bool {
-    let first = path.split('/').next().unwrap_or("");
+    let path = path.to_ascii_lowercase();
     let name = path.rsplit('/').next().unwrap_or("");
-    matches!(
-        first,
-        ".pi" | ".tehas" | ".github" | ".gitlab-ci.yml" | ".gitmodules"
-    ) || matches!(
-        name,
-        "AGENTS.md" | "CLAUDE.md" | "agents.json" | ".gitattributes"
-    )
+    path.split('/')
+        .any(|part| matches!(part, ".pi" | ".tehas" | ".github" | ".gitlab-ci.yml"))
+        || matches!(
+            name,
+            "agents.md"
+                | "claude.md"
+                | "claude.local.md"
+                | "skill.md"
+                | "agents.json"
+                | "codeowners"
+                | ".gitattributes"
+                | ".gitmodules"
+                | ".lfsconfig"
+        )
 }
+
+/// The folders whose files a tool runs or is set by.
+const RUN_FOLDERS: [&str; 9] = [
+    ".cargo",
+    ".husky",
+    ".githooks",
+    ".lefthook",
+    ".claude",
+    ".vscode",
+    ".devcontainer",
+    ".circleci",
+    ".gitlab",
+];
+
+/// File names, up to their first dot, that a build or a tool runs from.
+const RUN_STEMS: [&str; 15] = [
+    "dockerfile",
+    "containerfile",
+    "makefile",
+    "gnumakefile",
+    "jenkinsfile",
+    "justfile",
+    "rakefile",
+    "taskfile",
+    "gulpfile",
+    "gruntfile",
+    "lefthook",
+    "rust-toolchain",
+    "compose",
+    "docker-compose",
+    "gradlew",
+];
+
+/// File names a build or a tool runs from. An install's own are in
+/// `tehas_core::install`.
+const RUN_NAMES: [&str; 26] = [
+    "build.rs",
+    "cmakelists.txt",
+    "setup.py",
+    "setup.cfg",
+    "conftest.py",
+    "tox.ini",
+    "noxfile.py",
+    "pom.xml",
+    "gradle.properties",
+    "gradle-wrapper.properties",
+    "flake.nix",
+    "flake.lock",
+    "mise.toml",
+    ".mise.toml",
+    ".tool-versions",
+    ".justfile",
+    ".npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
+    ".pnpmfile.cjs",
+    ".envrc",
+    ".pre-commit-config.yaml",
+    ".overcommit.yml",
+    ".lefthook.yml",
+    ".lefthook.yaml",
+    ".lefthook.toml",
+];
+
+/// Endings of files a shell, a build or systemd runs.
+const RUN_ENDS: [&str; 24] = [
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "ksh",
+    "ps1",
+    "bat",
+    "cmd",
+    "mk",
+    "dockerfile",
+    "gradle",
+    "kts",
+    "rake",
+    "gemspec",
+    "nix",
+    "service",
+    "timer",
+    "socket",
+    "path",
+    "target",
+    "mount",
+    "automount",
+    "slice",
+    "swap",
+];
 
 /// Whether a path tells a build, a package manager or a tool what to run: the
 /// next gate would do what the agent wrote there before a person has read it.
 /// A lock file is one too, since it names where code is fetched from, and a
-/// model cannot work out a checksum.
+/// model cannot work out a checksum. Test sources and the scripts of a language
+/// are not here: a gate runs them as well, and its container holds nothing.
 fn runs_code(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     let (folders, name) = path.rsplit_once('/').unwrap_or(("", &path));
-    let (stem, end) = name.split_once('.').unwrap_or((name, ""));
+    let stem = name.split('.').next().unwrap_or("");
     let last = name.rsplit_once('.').map_or("", |(_, end)| end);
-    folders.split('/').any(|f| {
-        matches!(
-            f,
-            ".cargo" | ".husky" | ".claude" | ".vscode" | ".devcontainer" | ".circleci" | ".gitlab"
-        )
-    }) || matches!(
-        stem,
-        "dockerfile" | "containerfile" | "makefile" | "gnumakefile" | "jenkinsfile" | "justfile"
-    ) || matches!(last, "sh" | "bash" | "mk" | "dockerfile")
-        || matches!(
-            (stem, end),
-            ("build", "rs")
-                | ("cargo", "toml" | "lock")
-                | ("rust-toolchain", _)
-                | ("package", "json")
-                | ("package-lock" | "npm-shrinkwrap", "json")
-                | ("yarn" | "bun", "lock" | "lockb")
-                | ("pnpm-lock", "yaml")
-                | ("bunfig", "toml")
-                | ("cmakelists", "txt")
-                | ("setup" | "conftest", "py")
-                | ("pyproject", "toml")
-                | ("compose" | "docker-compose", "yml" | "yaml")
-        )
-        || matches!(
-            name,
-            ".npmrc" | ".yarnrc" | ".yarnrc.yml" | ".envrc" | ".pre-commit-config.yaml"
-        )
+    let script = matches!(last, "js" | "cjs" | "mjs" | "ts" | "cts" | "mts");
+    // `vite.config.ts` and `.eslintrc.cjs` are run by the tool they set.
+    let set_by_script = script && (name.contains(".config.") || name.contains("rc."));
+    folders
+        .split('/')
+        // A drop-in of a unit of systemd stands in `<unit>.d`.
+        .any(|f| RUN_FOLDERS.contains(&f) || f.ends_with(".service.d") || f.ends_with(".timer.d"))
+        || tehas_core::install::decides(name)
+        || RUN_STEMS.contains(&stem)
+        || RUN_NAMES.contains(&name)
+        || (name.contains('.') && RUN_ENDS.contains(&last))
+        || set_by_script
+}
+
+/// Whether a file is a script by its first line, which says what runs it.
+pub fn is_script(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"#!")
+}
+
+/// Why a file that is run waits for a person.
+pub const RUN: &str = "a file that a build or a gate runs conflicts";
+
+/// Whether git's own words name a conflict that no line of a file holds: a
+/// folder split in two, a file where a folder is. `words` is what `git merge-tree
+/// -z` prints behind its list of files. None for words of another shape. Only
+/// the two kinds named here are taken, so one of a later git waits for a person.
+pub fn told_elsewhere(words: &str) -> Option<bool> {
+    let mut parts = words.split('\0');
+    let mut other = false;
+    loop {
+        let count = parts.next()?;
+        if count.is_empty() {
+            return parts.next().is_none().then_some(other);
+        }
+        for _ in 0..count.parse::<usize>().ok()? {
+            parts.next()?;
+        }
+        other |= !matches!(parts.next()?, "Auto-merging" | "CONFLICT (contents)");
+        parts.next()?;
+    }
 }
 
 /// Whether a path is a changelog. Two of the thirty conflicts the resolver was
@@ -223,12 +335,17 @@ fn only_hunks_changed(marked: &str, done: &str) -> bool {
     }
     let end = done.len() - last.len();
     let mut at = first.len();
-    // The first place a piece fits leaves the most room for those after it.
+    // The first line a piece fits at leaves the most room for those after it.
     for piece in middle {
-        let mut places = done[at..].match_indices(piece).map(|(n, _)| at + n);
-        match places.find(|n| starts_line(*n)) {
-            Some(n) => at = n + piece.len(),
-            None => return false,
+        let mut line = at;
+        loop {
+            if starts_line(line) && done[line..].starts_with(piece) {
+                break at = line + piece.len();
+            }
+            match done[line..].find('\n') {
+                Some(n) => line += n + 1,
+                None => return false,
+            }
         }
     }
     at <= end && (last.is_empty() || starts_line(end))
@@ -256,7 +373,7 @@ pub fn refuse(
             return Some("a file that cycles are judged by conflicts".into());
         }
         if runs_code(path) || sides.runs {
-            return Some("a file that a build or a gate runs conflicts".into());
+            return Some(RUN.into());
         }
         if changelog(path) {
             return Some("the changelog conflicts, and no check would notice a lost entry".into());
@@ -275,8 +392,8 @@ pub fn refuse(
         let Some(text) = text(path) else {
             return Some("a file that is no text conflicts".into());
         };
-        if text.starts_with("#!") {
-            return Some("a file that a build or a gate runs conflicts".into());
+        if is_script(text.as_bytes()) {
+            return Some(RUN.into());
         }
         match hunks(&text) {
             0 => return Some("a conflict has no place in its file".into()),
@@ -396,6 +513,12 @@ mod tests {
             ("test/a_test.sh", "100644", &[1, 2, 3], "a gate runs"),
             ("a/.cargo/config.toml", "100644", &[1, 2, 3], "a gate runs"),
             ("bin/tool", "100755", &[1, 2, 3], "a gate runs"),
+            ("a/claude.md", "100644", &[1, 2, 3], "judged by"),
+            ("sub/.pi/work.json", "100644", &[1, 2, 3], "judged by"),
+            (".GitHub/a", "100644", &[1, 2, 3], "judged by"),
+            ("docs/CODEOWNERS", "100644", &[1, 2, 3], "judged by"),
+            ("a/SKILL.md", "100644", &[1, 2, 3], "judged by"),
+            (".lfsconfig", "100644", &[1, 2, 3], "judged by"),
             ("a\u{202e}b.rs", "100644", &[1, 2, 3], "a comma"),
             ("a\u{2028}b.rs", "100644", &[1, 2, 3], "a comma"),
             ("a,b.rs", "100644", &[1, 2, 3], "a comma"),
@@ -413,6 +536,50 @@ mod tests {
             assert!(!said.contains(path), "{said}");
         }
         for path in [
+            "uv.lock",
+            "poetry.lock",
+            "go.sum",
+            "go.mod",
+            "Gemfile.lock",
+            "Gemfile",
+            "composer.lock",
+            "composer.json",
+            "pyproject.toml",
+            "yarn.lock",
+            "ui/bun.lockb",
+            ".githooks/pre-commit",
+            "lefthook.yml",
+            ".husky/pre-push",
+            "vite.config.ts",
+            "a/jest.config.mjs",
+            ".eslintrc.cjs",
+            "units/a.service",
+            "units/a.timer",
+            "units/a.service.d/b.conf",
+            "app/build.gradle",
+            "build.gradle.kts",
+            "pom.xml",
+            "Rakefile",
+            "tox.ini",
+            "noxfile.py",
+            "setup.cfg",
+            "Taskfile.yml",
+            ".justfile",
+            "flake.nix",
+            ".mise.toml",
+            "a.ps1",
+            "a.bat",
+            "a.zsh",
+        ] {
+            let i = index(path, "100644", &[1, 2, 3]);
+            assert_eq!(refused(&i, &conflict(1)).as_deref(), Some(RUN), "{path}");
+        }
+        for path in [
+            "src/path.rs",
+            "docs/service",
+            "tools/a.py",
+            "web/a.js",
+            "test/a_tests.rs",
             "src/changes.rs",
             "changelog.d/7.md",
             "docs/build.md",
@@ -528,6 +695,25 @@ mod tests {
     }
 
     #[test]
+    fn a_conflict_told_in_words_alone_is_seen() {
+        let word = |kind: &str| format!("1\0a\0{kind}\0{kind} a\n\0");
+        let known = [word("Auto-merging"), word("CONFLICT (contents)")].concat();
+        assert_eq!(told_elsewhere(""), Some(false));
+        assert_eq!(told_elsewhere(&known), Some(false));
+        for kind in [
+            "CONFLICT (directory rename unclear split)",
+            "CONFLICT (file/directory)",
+            "one of a later git",
+        ] {
+            let words = format!("{known}2\0a\0b\0{kind}\0{kind}\n\0");
+            assert_eq!(told_elsewhere(&words), Some(true), "{kind}");
+        }
+        for bad in ["1\0a\0", "x\0a\0b\0c\0", "1\0a\0Auto-merging\0x"] {
+            assert_eq!(told_elsewhere(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
     fn a_change_outside_a_hunk_is_seen() {
         // Two hunks with "mid" between them.
         let one = conflict(1);
@@ -556,6 +742,17 @@ mod tests {
         ] {
             assert!(!only_hunks_changed(&marked, bad), "{bad}");
         }
+        // Two blank lines between two hunks, as Python asks for them.
+        let marked = format!("def a():\n{0}\n\n{0}    return 1\n", hunk.unwrap());
+        for good in [
+            "def a():\n    return 2\n\n\ndef c():\n    return 1\n",
+            "def a():\n\n\n    return 1\n",
+            "def a():\n\u{e4}\n\n\n\u{e4}\n    return 1\n",
+        ] {
+            assert!(only_hunks_changed(&marked, good), "{good}");
+        }
+        let one_blank = "def a():\n    return 2\n\ndef c():\n    return 1\n";
+        assert!(!only_hunks_changed(&marked, one_blank));
         // A hunk at each edge of the file has nothing around it.
         assert!(only_hunks_changed(hunk.unwrap(), "x"));
         assert!(!only_hunks_changed("no hunk\n", "no hunk\n"));

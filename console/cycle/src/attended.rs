@@ -8,6 +8,7 @@
 //! start of the issue remove what stands under it.
 
 use std::fs;
+use std::io::{BufReader, PipeReader, PipeWriter};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -19,6 +20,9 @@ const LOOK: Duration = Duration::from_millis(100);
 
 /// How long the client may take to end once its container is removed.
 const CLIENT: Duration = Duration::from_secs(5);
+
+/// How long what the run said may take to be written once its client is gone.
+const LOG: Duration = Duration::from_secs(10);
 
 /// The seconds one removal may take, how often it is asked, and how long in all
 /// of a docker that does not answer.
@@ -42,35 +46,47 @@ pub enum End {
     Stopped,
 }
 
+/// One pipe for both streams of the client: its end to read, and two to write.
+fn pipe() -> std::io::Result<(PipeReader, PipeWriter, PipeWriter)> {
+    let (said, out) = std::io::pipe()?;
+    let err = out.try_clone()?;
+    Ok((said, out, err))
+}
+
 impl Attended<'_> {
     fn told(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
 
     /// Run docker with `args`, which name the container and its cid file as this
-    /// does. Err says what the host could not do.
+    /// does. What it says goes to `log`, masked before it is written. Err says what the host could not do.
     pub fn run(&self, args: &[String], log: fs::File) -> Result<End, String> {
         if self.told() {
             return Ok(End::Stopped);
         }
         self.remove(1)?;
         let _ = fs::remove_file(self.cid_file);
-        let err = log
-            .try_clone()
-            .map_err(|e| format!("the log could not be opened: {e}"))?;
+        let (said, out, err) = pipe().map_err(|e| format!("the log could not be opened: {e}"))?;
         // A group of its own: a stop of the cycle reaches the client through
         // `stop`, after the container.
         let mut client = Command::new(self.docker)
             .args(args)
             .process_group(0)
             .stdin(Stdio::null())
-            .stdout(log)
+            .stdout(out)
             .stderr(err)
             .spawn()
             .map_err(|e| format!("the container could not be started: {e}"))?;
+        let (wrote, written) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut log = log;
+            let _ = tehas_core::mask::mask_stream(&mut BufReader::new(said), &mut log);
+            let _ = wrote.send(());
+        });
         let end = self.watched(&mut client);
         let gone = self.end(&mut client, &end);
         let _ = fs::remove_file(self.cid_file);
+        let _ = written.recv_timeout(LOG);
         gone?;
         end
     }
@@ -143,6 +159,8 @@ impl Attended<'_> {
                 if none == times {
                     return Ok(());
                 }
+            } else {
+                none = 0;
             }
             std::thread::sleep(LOOK);
         }
@@ -157,12 +175,13 @@ pub(crate) mod tests {
     use tehas_core::testdir::TestDir;
 
     /// A docker that holds one container as the file `up`: `run` makes it, writes
-    /// the calls to `calls` and does `body`; `rm` removes it.
+    /// the calls to `calls` and does `body`; `rm` removes it. With a file `later`
+    /// the container is made once, after docker has said that there is none.
     pub(crate) fn docker(dir: &Path, body: &str) -> PathBuf {
         let at = dir.join("docker-stub");
         let here = dir.display();
         let text = format!(
-            "#!/bin/sh\ncd '{here}' || exit 9\nprintf '%s\\n' \"$*\" >>calls\ncase \"$1\" in\nrm)\n  [ ! -e stuck ] || exit 1\n  if [ -e up ]; then rm up; echo \"$3\"; else echo 'No such container' >&2; fi ;;\nrun)\n  : >up\n  {body}\nesac\n"
+            "#!/bin/sh\ncd '{here}' || exit 9\nprintf '%s\\n' \"$*\" >>calls\ncase \"$1\" in\nrm)\n  [ ! -e stuck ] || exit 1\n  if [ -e up ]; then rm up; echo \"$3\"; else echo 'No such container' >&2; if [ -e later ]; then rm later; : >up; fi; fi ;;\nrun)\n  : >up\n  {body}\nesac\n"
         );
         tehas_core::testing::write_exe(&at, text).unwrap();
         at
@@ -232,5 +251,43 @@ pub(crate) mod tests {
         let no = AtomicBool::new(false);
         let said = ran(d.path(), ": >stuck ;;", LONG, &no).unwrap_err();
         assert!(said.contains("is gone"), "{said}");
+    }
+
+    #[test]
+    fn a_container_made_after_docker_said_there_is_none_is_removed() {
+        let d = TestDir::new("attended");
+        let no = AtomicBool::new(false);
+        // The client of a late run asks for one more as it goes.
+        let body = "while [ -e up ]; do sleep 0.05; done; : >later ;;";
+        assert_eq!(ran(d.path(), body, 300, &no), Ok(End::Late));
+        assert!(!d.join("later").exists(), "it was asked again");
+        assert!(!d.join("up").exists());
+    }
+
+    #[test]
+    fn a_cid_file_left_by_another_cycle_goes_before_the_run() {
+        let d = TestDir::new("attended");
+        fs::write(d.join("cid"), "c0ffee\n").unwrap();
+        // Docker refuses a cid file that is there, and writes its own.
+        let body = "[ ! -e cid ] || exit 125; echo new >cid ;;";
+        let no = AtomicBool::new(false);
+        assert_eq!(ran(d.path(), body, LONG, &no), Ok(End::Exit(0)));
+        assert!(!d.join("cid").exists());
+    }
+
+    #[test]
+    fn what_the_run_said_is_masked_in_the_log() {
+        let secret = "made-up-secret-of-the-log-01";
+        let name = "attended::tests::what_the_run_said_is_masked_in_the_log";
+        if !crate::testenv::has_secret(name, secret) {
+            return;
+        }
+        let d = TestDir::new("attended");
+        let body = format!("echo 'it is {secret} here'; echo 'and {secret}' >&2 ;;");
+        let no = AtomicBool::new(false);
+        assert_eq!(ran(d.path(), &body, LONG, &no), Ok(End::Exit(0)));
+        let log = fs::read_to_string(d.join("log")).unwrap();
+        assert!(log.contains("it is ") && log.contains("and "), "{log}");
+        assert!(!log.contains(secret), "{log}");
     }
 }
