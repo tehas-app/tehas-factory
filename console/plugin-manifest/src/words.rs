@@ -113,7 +113,7 @@ pub const WORDS: &[Word] = &[
     Word {
         form: "hook:before:<event>",
         example: "hook:before:cycle.started",
-        does: "a run before the event it names, whose answer lets the event happen or holds it",
+        does: "a run before the event it names, whose answer lets the event happen or stops it: before cycle.started it reads the issue, and the files it leaves go into the cycle's given directory, where the cycle's agents read them",
         persons_path: true,
         grant: Grant::NotYet(
             "It holds work in a person's place, and a grants line cannot say yet what its answer may hold.",
@@ -145,9 +145,9 @@ pub const WORDS: &[Word] = &[
     Word {
         form: "cycles",
         example: "cycles",
-        does: "reads the factory's cycles, read only",
+        does: "reads the factory's cycles and the issues they are for, read only, with the text people wrote in them",
         persons_path: false,
-        grant: Grant::NotYet("This release gives no run the list of cycles."),
+        grant: Grant::NotYet("What it gives beyond the list of cycles is not settled, and this release gives no run any of it."),
     },
     Word {
         form: "issues",
@@ -159,9 +159,9 @@ pub const WORDS: &[Word] = &[
     Word {
         form: "pages",
         example: "pages",
-        does: "reads the pages kept for issues, read only",
+        does: "reads the pages kept for issues, and has pages of its own for an issue served behind the sign-in, with the files people attached to it",
         persons_path: false,
-        grant: Grant::NotYet("This release keeps no pages for issues."),
+        grant: Grant::NotYet("Whether it reads pages, serves them or both is not settled, and this release does neither."),
     },
     Word {
         form: "feed:<name>",
@@ -180,9 +180,9 @@ pub const WORDS: &[Word] = &[
     Word {
         form: "industry:<name>",
         example: "industry:logs",
-        does: "reads what the industry over this factory keeps under that name, such as its logs, read only",
+        does: "reads anything the industry over this factory keeps under that name, such as its logs, read only",
         persons_path: false,
-        grant: Grant::NotYet("This release gives no run anything of an industry."),
+        grant: Grant::NotYet("What it gives is not settled, and this release gives no run anything of an industry."),
     },
     Word {
         form: "keep",
@@ -201,7 +201,7 @@ pub const WORDS: &[Word] = &[
     Word {
         form: "issue:draft",
         example: "issue:draft",
-        does: "drafts an issue: a person reads it, may change it, and files it under their own login",
+        does: "drafts an issue: a person reads it after the run, and only when that person says so is it filed, under their own login",
         persons_path: false,
         grant: Grant::NotYet(
             "This release shows a run's draft to nobody, so no person could file it.",
@@ -210,7 +210,7 @@ pub const WORDS: &[Word] = &[
     Word {
         form: "issue:advisory",
         example: "issue:advisory",
-        does: "files an issue in the factory's name for an advisory on a package the product uses, with no person in between",
+        does: "files an issue in the factory's name for an advisory on a package the product uses, and the factory builds it as an ordinary cycle: the first person in between is the one who merges",
         persons_path: false,
         grant: Grant::NotYet("This release files no issue for a plugin."),
     },
@@ -265,9 +265,9 @@ pub const WORDS: &[Word] = &[
     Word {
         form: "viewer:login",
         example: "viewer:login",
-        does: "learns the login of the person who pressed, in that press's own run",
+        does: "learns the login of the person who is signed in: its view without a press, and a run that the person's press starts",
         persons_path: false,
-        grant: Grant::NotYet("This release tells no run who pressed."),
+        grant: Grant::NotYet("Whether its view learns the login without a press is not settled, and this release tells it to no view and no run."),
     },
     Word {
         form: "net:",
