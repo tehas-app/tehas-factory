@@ -94,9 +94,7 @@ Write the new store.
     for (name, text, sum) in [
         (
             "it-5",
-            "Read the old export.
-Write the new store.
-",
+            "Read the old export.\r\nWrite the new store.\r\n",
             &two,
         ),
         (
