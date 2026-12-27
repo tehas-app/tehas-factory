@@ -66,7 +66,7 @@ of `bootstrap.sh dev` runs the first) and the Rust programs it builds (the
 console, analytics, the MCP server, the state store, the attachment checker,
 `tehas-dispatch` and `tehas-cycle`). The two commands only choose one and run
 it, and exit with its status. `tehas status`, `tehas disk`, `tehas top`,
-`tehas dev`, `tehas version` and `tehas mcp key` need no settings, and `tehasbot mcp key` is
+`tehas dev`, `tehas version`, `tehas mcp key` and `tehas read-key` need no settings, and `tehasbot mcp key` is
 a verb too.
 The verbs
 that do, `tehas state`, `limit`, `pause`, `analytics`, `stop`, `init-product` and

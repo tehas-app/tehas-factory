@@ -241,7 +241,8 @@ pub fn tehas(given: &[String]) -> u8 {
         // The verbs that need no settings; the others come by `run`.
         "plugin" => plugin(rest, "", "bash"),
         "host-message" => host_message::main(rest),
-        "read" | "read-cert" | "read-key" => read::planned(&given[0]),
+        "read-key" => tehas_ops::read_key::main(rest),
+        "read" | "read-cert" => read::planned(&given[0]),
         "remote" => remote::main(rest),
         "resume" => holds::resume(rest),
         "drain" => holds::drain(rest),

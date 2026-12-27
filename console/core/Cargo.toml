@@ -81,7 +81,9 @@ oxc_span = { version = "0.161", optional = true }
 # The store's answers the events are built from, read as typed rows
 # (src/raise.rs).
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# raw_value keeps a key of the read interface that this release does not know
+# as the bytes it was found in (src/read_keys.rs).
+serde_json = { version = "1", features = ["raw_value"] }
 # The reader of TOML, which reads the root tehas.toml of a repository for
 # the left out paths of its plugin table (src/plugin/narrow.rs).
 toml = { version = "1.2.2", default-features = false, features = ["parse", "serde"] }

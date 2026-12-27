@@ -19,7 +19,7 @@
 //! `tehas read-key remove` waiting for as long as it runs.
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -35,6 +35,13 @@ pub const FILE_MODE: u32 = 0o600;
 
 /// How long a command waits for the folder's lock before it gives up.
 pub const LOCK_WAIT: Duration = Duration::from_secs(10);
+/// The oldest that the time in `alive` may be, in seconds.
+pub const ALIVE_OLDEST: i64 = 3600;
+/// How far ahead of the clock it may be, in seconds.
+pub const ALIVE_AHEAD: i64 = 300;
+
+/// The bound of a file of `read-log/` that is read whole.
+const LOG_BOUND: u64 = 64 << 20;
 /// How long apart the lock is tried.
 const LOCK_APART: Duration = Duration::from_millis(50);
 
@@ -114,6 +121,28 @@ impl ReadFolder {
         match read_regular(&self.path(file), bound) {
             Ok((bytes, _)) => Ok(Some(bytes)),
             Err(ReadError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether the time in `alive` fits the clock that says `now`: at most an
+    /// hour old and at most five minutes ahead. A missing one, and one that
+    /// cannot be read, does not. It says nothing of whether the clock is right.
+    pub fn alive_fits(&self, now: i64) -> bool {
+        let Ok(Some(bytes)) = self.read(ReadFile::Alive, 64) else {
+            return false;
+        };
+        std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|t| crate::time::from_iso(t.trim_end()))
+            .is_some_and(|t| t >= now - ALIVE_OLDEST && t <= now + ALIVE_AHEAD)
+    }
+
+    /// The text of a file of `read-log/`, empty when there is none.
+    pub fn read_log(&self, name: &str) -> Result<String, ReadError> {
+        match read_regular(&self.log.join(name), LOG_BOUND) {
+            Ok((bytes, _)) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(ReadError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
             Err(e) => Err(e),
         }
     }
@@ -204,6 +233,41 @@ impl Locked<'_> {
         }
         self.write(ReadFile::Alive, alive_text(now).as_bytes())?;
         Ok(true)
+    }
+
+    /// Add `lines` to a file of `read-log/`, on the disk before it returns.
+    /// What a cut left of a line at its end stays a line of its own.
+    pub fn append_log(&self, name: &str, lines: &[String]) -> io::Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let nofollow = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .mode(FILE_MODE)
+            .custom_flags(nofollow.bits() as i32)
+            .open(self.folder.log.join(name))?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "not a plain file"));
+        }
+        let mut text = String::new();
+        if file.metadata()?.len() > 0 {
+            let mut last = [0u8];
+            file.seek(SeekFrom::End(-1))?;
+            file.read_exact(&mut last)?;
+            if last != *b"\n" {
+                text.push('\n');
+            }
+        }
+        for line in lines {
+            text.push_str(line);
+            text.push('\n');
+        }
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        File::open(&self.folder.log)?.sync_all()
     }
 
     fn sync(&self) -> io::Result<()> {
@@ -412,6 +476,49 @@ mod tests {
         f.lock(LOCK_WAIT).unwrap();
         // The container is given `read/` alone, so it cannot hold the lock.
         assert!(names(f.dir()).is_empty());
+    }
+
+    #[test]
+    fn the_time_fits_a_clock_within_an_hour_behind_and_five_minutes_ahead() {
+        let d = TestDir::new("read-fits");
+        let f = folder(&d);
+        let t = 1_800_000_000;
+        assert!(!f.alive_fits(t), "a missing time");
+        let locked = f.lock(Duration::ZERO).unwrap();
+        locked
+            .write(ReadFile::Alive, alive_text(t).as_bytes())
+            .unwrap();
+        for (now, fits) in [
+            (t, true),
+            (t + 3600, true),
+            (t + 3601, false),
+            (t - 300, true),
+            (t - 301, false),
+        ] {
+            assert_eq!(f.alive_fits(now), fits, "{}", now - t);
+        }
+        locked.write(ReadFile::Alive, b"soon\n").unwrap();
+        assert!(!f.alive_fits(t));
+    }
+
+    #[test]
+    fn a_line_is_added_to_the_log_and_a_cut_one_stays_apart() {
+        let d = TestDir::new("read-append");
+        let f = folder(&d);
+        assert_eq!(f.read_log("keys.log").unwrap(), "");
+        let locked = f.lock(Duration::ZERO).unwrap();
+        locked.append_log("keys.log", &["one".into()]).unwrap();
+        let path = f.log_dir().join("keys.log");
+        assert_eq!(mode(&path), 0o600);
+        fs::write(&path, "one\nha").unwrap();
+        locked
+            .append_log("keys.log", &["two".into(), "three".into()])
+            .unwrap();
+        assert_eq!(f.read_log("keys.log").unwrap(), "one\nha\ntwo\nthree\n");
+        fs::remove_file(&path).unwrap();
+        symlink(d.join("other"), &path).unwrap();
+        assert!(locked.append_log("keys.log", &["x".into()]).is_err());
+        assert!(!d.join("other").exists());
     }
 
     #[test]
