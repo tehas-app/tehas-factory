@@ -2144,15 +2144,15 @@ found_cbm() { version_of codebase-memory-mcp --version; }
 # What git says of the host's pi-rukas clone.
 rukas_git() { git -C "$TEHAS_HOME/repos/pi-rukas" "$@"; }
 # pi-rukas counts as there when the link Pi finds it by leads to the bundles of
-# the clone, which are newer than its files, and those are the commit's. A run
-# takes that link away before it moves the clone and sets it last, so one that
-# stopped halfway is made again.
+# the clone, which are newer than its files but the hidden ones and those a build
+# makes, and those are the commit's. A run takes that link away before it moves
+# the clone and sets it last, so one that stopped halfway is made again.
 found_rukas() {
   local dir=$TEHAS_HOME/repos/pi-rukas built
   built=$dir/extension/aot/.built
   [ "$HOME/.pi/agent/extensions/pi-rukas" -ef "$dir/extension/aot" ] && [ -f "$built" ] || return 0
-  [ -z "$(cd "$dir" && find extension/src extension/package.json extension/bun.lock \
-    agents-base modules manifests agents.json build.sh -type f -newer "$built" -print -quit 2>/dev/null)" ] || return 0
+  [ -z "$(find "$dir" \( -name '.*' -o -name node_modules -o -path "$dir/dist" -o -path "$dir/extension/aot" \) -prune \
+    -o -type f -newer "$built" -print -quit 2>/dev/null)" ] || return 0
   rukas_git diff --quiet HEAD >/dev/null 2>&1 || return 0
   rukas_git rev-parse HEAD 2>/dev/null || true
 }
