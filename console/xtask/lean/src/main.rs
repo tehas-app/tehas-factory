@@ -4,14 +4,16 @@
 //! Usage:
 //!   tehas-lean lean-test --root <dir> <file>
 //!   tehas-lean lean-roster --root <dir> --report <file> [--limit <seconds>]
+//!         [--at-once <programs>]
 //!   tehas-lean lean-format <file>
 //!
-//! lean-roster has cargo run each test program as `tehas-lean run-program`.
+//! Cargo runs each test program of a roster as `tehas-lean run-program`.
 //!
 //! Exit: what the command says; 2 nothing could run; 64 a command or an argument it does not know.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use tehas_lean::lean::Limits;
 use tehas_lean::{
     lean, program,
     workspace::{fetched, targets},
@@ -21,7 +23,10 @@ fn main() -> ExitCode {
     // Cargo gives the program's path, taken as bytes.
     let os: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if os.first().is_some_and(|a| a == program::COMMAND) {
-        return ExitCode::from(program::run(&os[1..]));
+        return ExitCode::from(program::hand_over(&os[1..]));
+    }
+    if os.first().is_some_and(|a| a == program::WATCH) {
+        return ExitCode::from(program::watch(&os[1..]));
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -77,13 +82,19 @@ fn lean_format(args: &[String]) -> ExitCode {
 }
 
 fn lean_roster(args: &[String]) -> ExitCode {
-    const USAGE: &str =
-        "tehas-lean: usage: tehas-lean lean-roster --root <dir> --report <file> [--limit <seconds>]";
-    let (args, limit) = match args {
-        [args @ .., flag, seconds] if flag == "--limit" => (args, seconds.parse().ok()),
-        _ => (args, Some(lean::LIMIT)),
-    };
-    let ([f1, root, f2, report], Some(limit)) = (args, limit) else {
+    const USAGE: &str = "tehas-lean: usage: tehas-lean lean-roster --root <dir> --report <file> \
+                         [--limit <seconds>] [--at-once <programs>]";
+    let mut limits = Limits::here();
+    let (args, more) = args.split_at(args.len().min(4));
+    let known = more.chunks(2).all(|pair| match pair {
+        [flag, n] if flag == "--limit" => n.parse().map(|n| limits.seconds = n).is_ok(),
+        [flag, n] if flag == "--at-once" => n
+            .parse::<std::num::NonZeroUsize>()
+            .map(|n| limits.at_once = n.get())
+            .is_ok(),
+        _ => false,
+    });
+    let ([f1, root, f2, report], true) = (args, known) else {
         eprintln!("{USAGE}");
         return ExitCode::from(64);
     };
@@ -106,5 +117,5 @@ fn lean_roster(args: &[String]) -> ExitCode {
         eprintln!("lean-roster: could not run: {e}");
         return ExitCode::from(2);
     }
-    ExitCode::from(lean::run_roster(&root, &all, Path::new(report), limit))
+    ExitCode::from(lean::run_roster(&root, &all, Path::new(report), limits))
 }

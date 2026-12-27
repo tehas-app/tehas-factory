@@ -20,7 +20,8 @@ esac
 exec 'REAL' "$@"
 "#;
 
-/// A checkout with two packages, `a` and `b`, and the test files it is given.
+/// A checkout with the packages `a`, `b` and `c`, which has no tests, and the
+/// test files it is given.
 struct Tree(PathBuf);
 
 impl Tree {
@@ -29,10 +30,10 @@ impl Tree {
         let _ = fs::remove_dir_all(&t.0);
         t.write(
             "console/Cargo.toml",
-            "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n",
+            "[workspace]\nmembers = [\"a\", \"b\", \"c\"]\nresolver = \"2\"\n",
         );
         let mut lock = String::from("version = 4\n");
-        for p in ["a", "b"] {
+        for p in ["a", "b", "c"] {
             t.write(
                 &format!("console/{p}/Cargo.toml"),
                 &format!("[package]\nname = \"{p}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
@@ -97,7 +98,7 @@ impl Tree {
         fs::read_to_string(self.0.join("calls"))
             .unwrap()
             .lines()
-            .filter(|l| l.starts_with("test "))
+            .filter(|l| l.starts_with("test ") || l.starts_with("build "))
             .count()
     }
 }
@@ -138,7 +139,9 @@ fn asks(package: &str, root: &Path) -> String {
          assert_eq!(std::env::var_os(\"CARGO_MANIFEST_DIR\").unwrap(), dir);\n    \
          assert_eq!(std::env::var(\"CARGO_PKG_NAME\").unwrap(), {package:?});\n    \
          assert!(std::env::var_os(\"CARGO_BIN_EXE_{package}\").is_some());\n    \
-         assert!(std::path::Path::new(env!(\"CARGO_BIN_EXE_{package}\")).is_file());\n}}\n",
+         let own = std::path::Path::new(env!(\"CARGO_BIN_EXE_{package}\"));\n    \
+         assert!(own.is_file());\n    \
+         assert!(own.with_file_name(\"c\").is_file(), \"the command of a package without tests\");\n}}\n",
         root.join("console").join(package)
     )
 }
@@ -324,4 +327,26 @@ fn a_fetch_that_fails_is_no_red_test() {
     let (code, tests) = t.roster();
     assert_eq!((code, tests), (Some(2), vec![]));
     assert!(!t.0.join("report.xml").exists(), "no report, so no verdict");
+}
+
+/// Each waits until both run: one after another they would wait for ever.
+#[test]
+fn two_programs_run_at_once_and_no_more_than_asked() {
+    let meets = |own: &str, other: &str, root: &Path| {
+        format!(
+            "#[test]\nfn meets() {{\n    std::fs::write({:?}, \"\").unwrap();\n    \
+             while !std::path::Path::new({:?}).exists() {{ std::thread::yield_now() }}\n}}\n",
+            root.join(own),
+            root.join(other)
+        )
+    };
+    for (at_once, code) in [("2", 0), ("1", 1)] {
+        let t = Tree::new("pool", &[]);
+        t.write("console/a/tests/m.rs", &meets("one", "two", &t.0));
+        t.write("console/b/tests/m.rs", &meets("two", "one", &t.0));
+        let mut c = t.lean("lean-roster");
+        c.arg("--report").arg(t.0.join("report.xml"));
+        c.args(["--limit", "3", "--at-once", at_once]);
+        assert_eq!(ran(&mut c).0, Some(code), "at once: {at_once}");
+    }
 }

@@ -437,7 +437,15 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
         let mark = Mark::begin(root, &packages)?;
         let build = build(root, dir, &scope, &tests(&names))?;
         mark.built(&build)?;
-        run(root, &asked, dir, LIMIT, &scope, &tests(&names), &build)?;
+        run(
+            root,
+            &asked,
+            dir,
+            Limits::here(),
+            &scope,
+            &tests(&names),
+            &build,
+        )?;
         let mut status = 0;
         for t in readers {
             let name = format!("{}::{}", t.package, t.target);
@@ -495,8 +503,26 @@ fn in_folder<T>(f: impl FnOnce(&Path) -> std::io::Result<T>) -> std::io::Result<
     done
 }
 
-/// How long one test program of a roster may run, in seconds.
-pub const LIMIT: u64 = 1200;
+/// The bounds of the test programs that cargo hands to src/program.rs.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct Limits {
+    /// How long one program may run.
+    pub seconds: u64,
+    /// How many run at once.
+    pub at_once: usize,
+}
+
+impl Limits {
+    /// Twice as many programs as there are CPUs: most tests wait for much of
+    /// their time.
+    pub fn here() -> Limits {
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        Limits {
+            seconds: 1200,
+            at_once: cpus * 2,
+        }
+    }
+}
 
 /// What cargo built.
 #[derive(Default)]
@@ -519,8 +545,11 @@ impl Build {
 fn build(root: &Path, dir: &Path, scope: &[&str], tests: &[&str]) -> std::io::Result<Build> {
     // Cargo may replace this very program when it builds the workspace.
     std::fs::copy(std::env::current_exe()?, dir.join("runner"))?;
-    let out = cargo_test(root)
-        .args(["--no-run", "--no-fail-fast"])
+    // The commands of every package, which tests look for beside their own
+    // program: one that finds none builds it, with other features, in the
+    // folder the others run from.
+    let out = cargo(root, "build")
+        .args(["--bins", "--keep-going"])
         .arg("--message-format=json-render-diagnostics")
         .args(scope)
         .args(tests)
@@ -549,14 +578,14 @@ fn read_build(messages: &str) -> Build {
     build
 }
 
-/// Runs the programs of `asked`, which `scope` and `tests` name, one after
-/// another: cargo hands each to src/program.rs, which leaves its output in
-/// `dir`. Cargo runs none while one of them does not build.
+/// Runs the programs of `asked`, which `scope` and `tests` name, some at once:
+/// cargo hands each to src/program.rs, which leaves its output in `dir`. Cargo
+/// runs none while one of them does not build.
 fn run(
     root: &Path,
     asked: &[&Target],
     dir: &Path,
-    limit: u64,
+    limits: Limits,
     scope: &[&str],
     tests: &[&str],
     build: &Build,
@@ -565,7 +594,8 @@ fn run(
         dir.join("runner").display().to_string(),
         program::COMMAND.to_string(),
         dir.display().to_string(),
-        limit.to_string(),
+        limits.seconds.to_string(),
+        limits.at_once.to_string(),
     ];
     // An argument and not a variable, which the tests' own cargo would take.
     let runner = format!("target.'cfg(all())'.runner={runner:?}");
@@ -577,7 +607,8 @@ fn run(
             .output()
     };
     if build.whole {
-        return run(scope, tests).map(|_| ());
+        run(scope, tests)?;
+        return program::wait(dir, limits.at_once);
     }
     // Cargo builds a package's commands for its tests, so a target is good
     // when they have built too.
@@ -603,15 +634,15 @@ fn run(
     for t in twins {
         run(&["-p", &t.package], &["--test", &t.target])?;
     }
-    Ok(())
+    program::wait(dir, limits.at_once)
 }
 
 /// `lean-roster`: run every target and write the report. 0 when every test
 /// passed, 1 when one failed or a target did not build, 2 when a built target
 /// failed with no failing test or the report could not be written: lean
 /// reads that as a broken bench, not a verdict. A program that runs longer
-/// than `limit` seconds is ended, and its unfinished tests failed.
-pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limit: u64) -> u8 {
+/// than its limit is ended, and its unfinished tests failed.
+pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits) -> u8 {
     let (scope, tests) = (["--workspace"], ["--test", "*"]);
     let status = in_folder(|dir| {
         let build = build(root, dir, &scope, &tests)?;
@@ -619,7 +650,7 @@ pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limit: u64) -> 
             eprintln!("{}", build.stderr);
         }
         let asked: Vec<&Target> = all.iter().collect();
-        run(root, &asked, dir, limit, &scope, &tests, &build)?;
+        run(root, &asked, dir, limits, &scope, &tests, &build)?;
         Ok(write_report(root, all, &build, dir, report_to))
     });
     status.unwrap_or_else(|e| {

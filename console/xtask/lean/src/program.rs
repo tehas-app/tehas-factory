@@ -1,19 +1,19 @@
-//! One test program of a roster. Cargo runs it, as the runner of its target,
+//! The test programs of a roster, some at once. Cargo runs each, as the runner of its target,
 //! so the program gets the folder and the variables `cargo test` gives a test.
 //! What it writes goes to files and not to cargo's pipes: a child it leaves
 //! behind holds no pipe open, and each program's output stays its own.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::lean::cases;
 
 /// The command cargo runs a test program with:
-/// `tehas-lean run-program <dir> <seconds> <program> [argument...]`.
+/// `tehas-lean run-program <dir> <seconds> <at once> <program> [argument...]`.
 pub const COMMAND: &str = "run-program";
 
 /// What a program left in the roster's folder.
@@ -42,21 +42,75 @@ pub fn left(dir: &Path, program: &Path) -> Option<Left> {
     })
 }
 
-/// `run-program`: the program's own status, 1 for one ended at its limit.
-pub fn run(args: &[OsString]) -> u8 {
+/// `run-program`: takes a place, hands the program and the place on to a
+/// process of its own, and ends, so that cargo goes on to the next one.
+pub fn hand_over(args: &[OsString]) -> u8 {
+    let [dir, seconds, at_once, program @ ..] = args else {
+        return 64;
+    };
+    let Some(at_once) = at_once.to_str().and_then(|n| n.parse().ok()) else {
+        return 64;
+    };
+    let handed = place(Path::new(dir), at_once).and_then(|place| {
+        // The folder and the variables are cargo's, and the process group is
+        // lean's, which it ends as a whole.
+        Command::new(std::env::current_exe()?)
+            .arg(WATCH)
+            .args([dir, seconds])
+            .args(program)
+            .stdin(place)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    });
+    match handed {
+        Ok(_) => 0,
+        Err(e) => {
+            eprintln!("{COMMAND}: {program:?}: {e}");
+            1
+        }
+    }
+}
+
+fn place_file(dir: &Path, n: usize) -> std::io::Result<File> {
+    File::create(dir.join(format!("place-{n}")))
+}
+
+/// The first free one of `at_once` places: a file whose lock the program's
+/// process holds as its standard input until it ends, however it ends.
+fn place(dir: &Path, at_once: usize) -> std::io::Result<File> {
+    loop {
+        for n in 0..at_once {
+            let place = place_file(dir, n)?;
+            match place.try_lock() {
+                Ok(()) => return Ok(place),
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(e)) => return Err(e),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Until every place is free: all programs that were handed over have ended.
+pub fn wait(dir: &Path, at_once: usize) -> std::io::Result<()> {
+    (0..at_once).try_for_each(|n| place_file(dir, n)?.lock())
+}
+
+/// The command of a program's own process: `<dir> <seconds> <program>
+/// [argument...]`, with its place as standard input.
+pub const WATCH: &str = "watch-program";
+
+/// `watch-program`: the program's own status, 1 for one ended at its limit.
+pub fn watch(args: &[OsString]) -> u8 {
     let [dir, seconds, program, args @ ..] = args else {
         return 64;
     };
     let Some(seconds) = seconds.to_str().and_then(|s| s.parse().ok()) else {
         return 64;
     };
-    match watched(Path::new(dir), seconds, Path::new(program), args) {
-        Ok(code) => code,
-        Err(e) => {
-            eprintln!("{COMMAND}: {}: {e}", program.display());
-            1
-        }
-    }
+    // What fails here leaves no end, and the roster says so.
+    watched(Path::new(dir), seconds, Path::new(program), args).unwrap_or(1)
 }
 
 fn watched(dir: &Path, seconds: u64, program: &Path, args: &[OsString]) -> std::io::Result<u8> {
@@ -64,6 +118,7 @@ fn watched(dir: &Path, seconds: u64, program: &Path, args: &[OsString]) -> std::
     let mut stderr = File::create(file(dir, program, ".err"))?;
     let mut child = Command::new(program)
         .args(args)
+        .stdin(Stdio::null())
         .stdout(stdout.try_clone()?)
         .stderr(stderr.try_clone()?)
         .spawn()?;
@@ -84,8 +139,7 @@ fn watched(dir: &Path, seconds: u64, program: &Path, args: &[OsString]) -> std::
     Ok(code)
 }
 
-/// How the child ended, or None when it was killed at `limit`. It stays in
-/// cargo's process group, which lean ends as a whole.
+/// How the child ended, or None when it was killed at `limit`.
 fn ended(child: &mut Child, limit: Duration) -> std::io::Result<Option<ExitStatus>> {
     let begun = Instant::now();
     loop {
