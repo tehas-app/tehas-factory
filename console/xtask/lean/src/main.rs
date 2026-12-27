@@ -65,10 +65,13 @@ fn lean_test(args: &[String]) -> ExitCode {
         eprintln!("lean-test: could not run: cargo fetch failed");
         return ExitCode::from(2);
     }
-    if let Err(e) = lean::clear(&root) {
-        eprintln!("lean-test: could not run: {e}");
-        return ExitCode::from(2);
-    }
+    let _held = match lean::hold(&root) {
+        Ok(held) => held,
+        Err(e) => {
+            eprintln!("lean-test: could not run: {e}");
+            return ExitCode::from(2);
+        }
+    };
     let prefix = format!("{}/", root.display());
     let file = file.strip_prefix(&prefix).unwrap_or(file);
     ExitCode::from(lean::run_test(&root, &all, file))
@@ -114,9 +117,12 @@ fn lean_roster(args: &[String]) -> ExitCode {
         eprintln!("lean-roster: could not run: cargo fetch failed");
         return ExitCode::from(2);
     }
-    if let Err(e) = lean::clear(&root) {
-        eprintln!("lean-roster: could not run: {e}");
-        return ExitCode::from(2);
-    }
+    let _held = match lean::hold(&root) {
+        Ok(held) => held,
+        Err(e) => {
+            eprintln!("lean-roster: could not run: {e}");
+            return ExitCode::from(2);
+        }
+    };
     ExitCode::from(lean::run_roster(&root, &all, Path::new(report), limits))
 }

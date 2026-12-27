@@ -26,9 +26,11 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
+use std::fs::{File, TryLockError};
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::program::{self, Left};
 use crate::workspace;
@@ -373,8 +375,9 @@ fn run_marked(root: &Path, t: &Target) -> std::io::Result<u8> {
 /// removed. Lean writes the base's text of an edited test, runs it, and puts
 /// the head's back with its old file time, by which cargo would take the
 /// base's program for the head's. So each program is removed after its run, or
-/// after a build that fails elsewhere in the package, and lean may kill that run at any moment: `lean-test` and `lean-roster`
-/// clear what a run before them left, before they build.
+/// after a build that fails elsewhere in the package. Lean may kill that run
+/// at any moment: `lean-test` and `lean-roster` clear what a run before them
+/// left, before they build.
 ///
 /// What is left: in the gate of a killed run lean goes on to `verify.fast` and
 /// `verify.full`, and scripts/verify.sh reads no mark. It can then be red on
@@ -395,7 +398,6 @@ fn mark_file(root: &Path) -> PathBuf {
 impl<'a> Mark<'a> {
     /// Before the build, when no program has a name yet.
     fn begin(root: &'a Path, packages: &BTreeSet<&str>) -> std::io::Result<Mark<'a>> {
-        std::fs::create_dir_all(root.join("console/target"))?;
         let mark = Mark { root };
         mark.write(packages.iter().map(|p| format!("{PACKAGE}{p}")))?;
         Ok(mark)
@@ -418,31 +420,83 @@ impl<'a> Mark<'a> {
     }
 }
 
+/// How long one lean command waits for another in the same checkout.
+const WAIT: Duration = Duration::from_secs(60);
+
+/// The target folder for one lean command alone, cleared of what a killed
+/// `lean-test` left. Held until the file is dropped or the process ends.
+pub fn hold(root: &Path) -> std::io::Result<File> {
+    hold_within(root, WAIT)
+}
+
+fn hold_within(root: &Path, wait: Duration) -> std::io::Result<File> {
+    std::fs::create_dir_all(root.join("console/target"))?;
+    let at = root.join("console/target/lean.lock");
+    let lock = File::create(&at)?;
+    let begun = Instant::now();
+    while let Err(e) = lock.try_lock() {
+        match e {
+            TryLockError::Error(e) => return Err(e),
+            TryLockError::WouldBlock if begun.elapsed() >= wait => {
+                let at = at.display();
+                return Err(Error::other(format!("another lean command holds {at}")));
+            }
+            TryLockError::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+    clear(root)?;
+    Ok(lock)
+}
+
 /// Removes what the mark names, then the mark. It stays when that fails, and
 /// nothing may be built then.
-pub fn clear(root: &Path) -> std::io::Result<()> {
-    let text = match std::fs::read_to_string(mark_file(root)) {
+fn clear(root: &Path) -> std::io::Result<()> {
+    let mark = mark_file(root);
+    let text = match std::fs::read_to_string(&mark) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         text => text?,
     };
-    for line in text.lines() {
-        if let Some(program) = line.strip_prefix(PROGRAM) {
-            match std::fs::remove_file(program) {
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                done => done?,
-            }
-        } else if let Some(package) = line.strip_prefix(PACKAGE) {
-            let mut clean = cargo(root, "clean");
-            let out = clean.args(["-p", package]).output()?;
-            if !out.status.success() {
-                let why = String::from_utf8_lossy(&out.stderr);
-                return Err(Error::other(format!("cargo clean -p {package}: {why}")));
-            }
-        } else {
-            return Err(Error::other(format!("not a line of the mark: {line}")));
+    text.lines()
+        .try_for_each(|line| clear_line(root, line))
+        .and_then(|()| std::fs::remove_file(&mark))
+        .map_err(|e| {
+            // By hand it can: a package that is gone, say, fails for ever.
+            let mark = mark.display();
+            Error::other(format!("cannot clear {mark}, a person may delete it: {e}"))
+        })
+}
+
+fn clear_line(root: &Path, line: &str) -> std::io::Result<()> {
+    if let Some(program) = line.strip_prefix(PROGRAM) {
+        if !inside(&root.join("console/target"), Path::new(program))? {
+            return Err(Error::other(format!(
+                "{program} is outside of the target folder"
+            )));
         }
+        match std::fs::remove_file(program) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            done => done,
+        }
+    } else if let Some(package) = line.strip_prefix(PACKAGE) {
+        let out = cargo(root, "clean").args(["-p", package]).output()?;
+        let why = String::from_utf8_lossy(&out.stderr);
+        match out.status.success() {
+            true => Ok(()),
+            false => Err(Error::other(format!("cargo clean -p {package}: {why}"))),
+        }
+    } else {
+        Err(Error::other(format!("not a line of the mark: {line}")))
     }
-    std::fs::remove_file(mark_file(root))
+}
+
+/// Whether `file` lies under `dir`, by where its folder is once every `..` and
+/// every link is followed. A folder that is gone holds nothing to remove.
+fn inside(dir: &Path, file: &Path) -> std::io::Result<bool> {
+    match file.parent().unwrap_or(dir).canonicalize() {
+        Ok(folder) => Ok(folder.starts_with(dir.canonicalize()?)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
 }
 
 /// What the run of a target that reads a shared file says of that file.
@@ -962,6 +1016,18 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
         let list = [("tehas-mcp::mcp", "why"), ("tehas-mcp::was", "why")];
         let left: Vec<String> = gone(&list, &all()).into_iter().map(|t| t.target).collect();
         assert_eq!(left, ["was"]);
+    }
+
+    #[test]
+    fn a_second_command_waits_for_the_folder_and_not_for_ever() {
+        let d = TestDir::new("lean-hold");
+        let held = hold(&d).unwrap();
+        let begun = Instant::now();
+        let why = hold_within(&d, Duration::from_millis(200)).unwrap_err();
+        assert!(why.to_string().contains("lean.lock"), "{why}");
+        assert!(begun.elapsed() >= Duration::from_millis(200));
+        drop(held);
+        hold_within(&d, Duration::ZERO).unwrap();
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! of its own: never another tree's or an older text's build.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{symlink, PermissionsExt as _};
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
@@ -148,9 +148,16 @@ fn a_test_put_back_with_its_old_time_is_the_one_that_runs() {
         write(&at, FILE, &test(older));
         let (code, _) = ran(lean(&at, "lean-test").arg(FILE));
         assert_eq!(code == Some(0), want != 0, "{name}: the older text");
+        assert!(!at.join(MARK).exists(), "{name}: cleared at its end");
         write(&at, FILE, &test(head));
         let file = fs::File::options().append(true).open(at.join(FILE));
         file.unwrap().set_modified(time).unwrap();
+        // A plain cargo, as in scripts/verify.sh, which reads no mark.
+        let mut cargo = Command::new("cargo");
+        cargo.args(["test", "--locked", "--offline", "--test", "says"]);
+        cargo.current_dir(at.join("console"));
+        cargo.env("CARGO_TARGET_DIR", at.join("console/target"));
+        assert_eq!(ran(&mut cargo).0 == Some(0), want == 0, "{name}: put back");
         assert_eq!(ran(&mut roster(&at)).0, Some(want), "{name}: put back");
     }
 }
@@ -226,22 +233,86 @@ fn a_test_killed_at_its_build_and_put_back_is_built_again() {
 }
 
 #[test]
+fn a_mark_removes_nothing_outside_of_the_target_folder() {
+    let d = workspace("outside", "right");
+    let at = d.join("head");
+    let target = at.join("console/target");
+    let kept = d.join("outside/kept");
+    fs::create_dir_all(&target).unwrap();
+    symlink(d.join("outside"), target.join("link")).unwrap();
+    let mut wrong = Vec::new();
+    for program in [
+        kept.clone(),
+        target.join("../../../outside/kept"),
+        target.join("link/kept"),
+    ] {
+        for command in ["lean-test", "lean-roster"] {
+            write(&d, "outside/kept", "");
+            write(&at, MARK, &format!("program {}\n", program.display()));
+            let (code, said) = match command {
+                "lean-test" => ran(lean(&at, command).arg(FILE)),
+                _ => ran(&mut roster(&at)),
+            };
+            let stands = kept.exists();
+            let told = code == Some(2) && said.contains(MARK) && at.join(MARK).exists();
+            if !stands || !told {
+                let program = program.strip_prefix(&*d).unwrap().display();
+                wrong.push(format!("{command} {program}: stands {stands}, {code:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn a_mark_that_cannot_be_cleared_stops_both_commands() {
     let d = workspace("stuck", "right");
     let at = d.join("head");
     // A folder is no program: it cannot be removed as one.
     let stuck = at.join("console/target/stuck");
     write(&stuck, "in/it", "");
-    write(&at, MARK, &format!("program {}\n", stuck.display()));
-    write(&at, "report.xml", "of a run before");
-    for c in [lean(&at, "lean-test").arg(FILE), &mut roster(&at)] {
-        let (code, said) = ran(c);
-        assert_eq!(code, Some(2), "{said}");
-        assert!(said.contains("could not run"), "{said}");
-        assert!(!said.contains("says.rs"), "{said}");
-        assert!(at.join(MARK).exists());
+    for line in [
+        &*format!("program {}", stuck.display()),
+        "package gone",
+        "?",
+    ] {
+        write(&at, MARK, &format!("{line}\n"));
+        write(&at, "report.xml", "of a run before");
+        for c in [lean(&at, "lean-test").arg(FILE), &mut roster(&at)] {
+            let (code, said) = ran(c);
+            assert_eq!(code, Some(2), "{line}: {said}");
+            assert!(said.contains("could not run"), "{said}");
+            assert!(said.contains(MARK), "a person can delete it: {said}");
+            assert!(!said.contains("says.rs"), "{said}");
+            assert!(at.join(MARK).exists());
+        }
+        // No report, so no verdict.
+        assert!(!at.join("report.xml").exists(), "{line}");
     }
-    assert!(!at.join("report.xml").exists(), "no report, so no verdict");
+}
+
+/// Each clears and marks the folder the other builds in.
+#[test]
+fn two_lean_commands_in_one_checkout_run_one_after_the_other() {
+    let d = workspace("two", "right");
+    let at = d.join("head");
+    let (busy, met) = (at.join("busy"), at.join("met"));
+    let alone = format!(
+        "#[test]\nfn it_is_alone() {{\n    \
+         if std::fs::File::create_new({busy:?}).is_err() {{\n        \
+         std::fs::write({met:?}, \"\").unwrap();\n    }}\n    \
+         std::thread::sleep(std::time::Duration::from_millis(700));\n    \
+         let _ = std::fs::remove_file({busy:?});\n}}\n"
+    );
+    write(&at, FILE, &alone);
+    let first = lean(&at, "lean-test").arg(FILE).spawn().unwrap();
+    let second = lean(&at, "lean-test").arg(FILE).spawn().unwrap();
+    let (code, said) = ran(&mut roster(&at));
+    assert_eq!(code, Some(0), "{said}");
+    for mut one in [first, second] {
+        assert_eq!(one.wait().unwrap().code(), Some(0));
+    }
+    assert!(!met.exists(), "two ran at once");
 }
 
 /// Cargo makes the test's program although a command of the package does not
