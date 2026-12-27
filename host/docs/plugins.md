@@ -81,9 +81,10 @@ What this means for you now:
   on](#before-you-turn-it-on) can be made ahead.
 
 The rest of this page says how a host works with the feature on, as the code
-of this release does it. The design is the plugin specification,
-[docs/specs/2026-11-21-plugins-1.0.0.md](https://github.com/tehas-app/tehas-factory/blob/main/docs/specs/2026-11-21-plugins-1.0.0.md),
-at revision 1.3.4. This release builds part of its v1.
+of this release does it. The design is the plugin specification 2.0.0,
+[docs/specs/2026-11-25-plugins-2.0.0-operator.md](https://github.com/tehas-app/tehas-factory/blob/main/docs/specs/2026-11-25-plugins-2.0.0-operator.md),
+which replaces the 1.x specification wherever they cover the same ground.
+This release builds part of it.
 
 ## Write one
 

@@ -164,11 +164,13 @@ this is the order and where to stop.
 
 ### 3. Add a feature beside the factory
 
-Plugins are still being built, and no release runs one yet. A plugin is a
-program from a git repository pinned to a commit, run in a locked-down
-container outside the cycle, given nothing until a person grants each
-thing it asks for. [Plugins](/plugins) says how one is set up and what each
-grant gives. When a release ships them, this page says how to write one.
+The feature `plugins` has shipped and is off by default: `TEHAS_PLUGIN=on`
+turns it on. A plugin is a program from a git repository pinned to a commit,
+given nothing until a person grants each thing it asks for. What works in
+this release is a plugin's skills. tehas fetches and checks a plugin but
+runs none: the container each run had in 1.x is gone. [Plugins](/plugins)
+says how one is set up and what each grant gives. When a release runs a
+plugin's own code, this page says how to write one.
 
 Until then, a program beside the factory can use what tehas-industry uses:
 the factory's commands with `--json` ([The factory API](/api)), the

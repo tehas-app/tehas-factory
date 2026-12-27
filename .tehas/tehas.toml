@@ -3,7 +3,7 @@
 [standard]
 url = "https://github.com/tehas-app/tehas-standard"
 version = "std5"
-# The repository follows the std4 line, with no stamp. Each run of
+# The repository follows the std5 line, with no stamp. Each run of
 # scripts/architecture.py resolves the line's head once, fetching it from
 # the public standard into ~/.cache/tehas-standard (or $XDG_CACHE_HOME),
 # and reads the check libraries there. With no network it runs at the
