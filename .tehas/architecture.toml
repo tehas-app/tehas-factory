@@ -130,6 +130,38 @@ comment = "//"
 max = 20
 why = "20 after #3312 took the 1.x plugin run path out, the PM's ruling A1 of 2026-12-07 (lower each max that fell): an untyped field of the removed run path is gone, 21 to 20. || Re-measured at T0's follow-up, with enum variants and tuple fields added: dispatch 23 (Snapshot and its rows, after T3 typed the closing pull requests, the pause flag, the limit, the start order, the host's approvals, the branch check, the push fault, the lists of issues and pull requests and the parks owed a retry or a refine), cycle 7, ops 5, attach, core and the console 3 each, mcp, plugin and store 1 each. T3 types Snapshot; T7 the rest, or a written floor. T16's drop of the Spec mark takes out 1. T7 types the entries of items' unpack answer: 1 fewer. T7 types what attach's unpack writes of an entry: 1 fewer. T7 (cycle): Facts::work_state holds the WorkState the note reads, and the watch's Seen the runner's Outcome: 2 fewer. T7 types the figures of the cycles tehas disk reads (CycleRead's writable and written): 2 fewer. Of the count, 2 are T7's written floor in docs/architecture.md: a plugin tool's params schema (manifest.rs) and pi's models.json (models.rs). T4.11's run tests hold the code host as the ports' fake, not as gh's JSON of a pull request: 1 fewer. TF-B54 (2026-11-30): the pattern takes one defensive clause, an enum variant whose payload is a Vec, Box, Option, HashMap, BTreeMap or Arc of `Value` (`Rows(Vec<Value>)`), which the whole-payload `[^()]*Value[^()]*` arm misses when the payload holds brackets of its own; Some, Ok and Err are left out, as they name match arms, not variants. It counts 0 at the landing head and the max freezes there: a variant that hides a document in a container is counted from here on. F1 core docs (2026-12-01): slice::Reading holds systemctl's answer as the typed Show, not a map of Values: 1 fewer, 22 to 21."
 
+[[check]]
+id = "core-plugin-users"
+rule = "R5"
+what = "lines outside core and the plugin crates that name core's plugin code (the core split, tehas-app/tehas-factory#3776)"
+pattern = '\btehas_core::plugin\b|\btehas_core::\{[^}]*\bplugin\b'
+files = ["console/**/*.rs"]
+allowed = [
+  "console/core/**",
+  "console/plugin/**",
+  "console/plugin-api/**",
+  "console/plugin-gate/**",
+  "console/plugin-manifest/**",
+]
+max = 378
+why = "378 measured before the second step of the core split; it goes to 0 as the plugin code leaves core"
+[[check]]
+id = "core-names-plugin"
+rule = "R5"
+what = "lines of core outside plugin/ that name crate::plugin (the core split, tehas-app/tehas-factory#3776)"
+pattern = '\bcrate::plugin\b|\bcrate::\{[^}]*\bplugin\b'
+files = ["console/core/src/**/*.rs"]
+allowed = ["console/core/src/plugin.rs", "console/core/src/plugin/**"]
+max = 74
+why = "74 measured before the second step of the core split, which takes these edges away"
+[[check]]
+id = "core-plugin-lines"
+rule = "R5"
+what = "lines under core/src/plugin/ (the core split, tehas-app/tehas-factory#3776)"
+pattern = '^'
+files = ["console/core/src/plugin/**/*.rs"]
+max = 48173
+why = "48173 measured before the second step of the core split; the code moves to a crate of its own"
 [[report]]
 id = "public-items"
 rule = "R5"
