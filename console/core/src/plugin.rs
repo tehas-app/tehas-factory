@@ -45,7 +45,7 @@ pub use tehas_plugin_manifest::caps::*;
 use tehas_plugin_manifest::shown::{is_key, printed, quoted, shown, Keep};
 #[cfg(test)]
 use tehas_plugin_manifest::shown::{unruly, SHOWN_MAX};
-pub use tehas_plugin_manifest::{grant, hosts, manifest, needs, params, review};
+pub use tehas_plugin_manifest::{grant, hosts, manifest, needs, params, review, uses};
 
 /// The default of TEHAS_PLUGINS_MAX: how many plugins a factory may have.
 pub const MAX_DEFAULT: usize = 42;

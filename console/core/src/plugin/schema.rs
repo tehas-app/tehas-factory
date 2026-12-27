@@ -416,6 +416,76 @@ fn the_samples_of_tehas_plugin_skills_fit_its_schema() {
 }
 
 #[test]
+fn the_samples_of_tehas_plugin_views_fit_its_schema() {
+    let s = api("plugin-views.schema.json");
+    assert_eq!(s["$schema"], "https://json-schema.org/draft/2020-12/schema");
+    assert_eq!(
+        s["$id"],
+        "https://github.com/tehas-app/tehas-factory/api/plugin-views.schema.json"
+    );
+    closed(&s);
+    let sample = api("plugin-views.sample.json");
+    for name in ["sample", "empty"] {
+        assert!(
+            fits(&api(&format!("plugin-views.{name}.json")), &s),
+            "{name}"
+        );
+    }
+    let with = |list: &str, field: &str, v: Value| {
+        let mut b = sample.clone();
+        b[list][0][field] = v;
+        b
+    };
+    for (list, field, v) in [
+        ("views", "plugin", json!("Hoststats")),
+        ("views", "commit", json!("abc")),
+        ("views", "version", json!("main")),
+        ("views", "label", json!("")),
+        ("views", "label", json!("x".repeat(241))),
+        ("views", "method", json!("html")),
+        ("views", "open", json!("tab")),
+        ("views", "reads", json!("host")),
+        ("views", "acts", json!(null)),
+        (
+            "views",
+            "acts",
+            json!([{"name": "refresh", "from": "self"}]),
+        ),
+        (
+            "views",
+            "acts",
+            json!([{"name": "a", "from": "view", "label": "A"}]),
+        ),
+        ("views", "menu", json!(null)),
+        ("views", "area", json!("left")),
+        ("views", "order", json!(-1)),
+        ("views", "more", json!(1)),
+        ("groups", "title", json!(null)),
+        ("groups", "area", json!(null)),
+        ("left_out", "why", json!("")),
+        ("left_out", "why", json!("x".repeat(501))),
+    ] {
+        let b = with(list, field, v);
+        assert!(!fits(&b, &s), "{list} {field}: {}", b[list][0][field]);
+    }
+    for (field, v) in [
+        ("version", json!(null)),
+        ("area", json!(null)),
+        ("group", json!(null)),
+        ("order", json!(u64::MAX)),
+        ("reads", json!([])),
+        ("reads", json!([{"name": "live:status", "from": "factory"}])),
+        // The longest a label comes to: each of its characters as a code.
+        (
+            "label",
+            json!("\\u{e0001}".repeat(super::manifest::LABEL_MAX)),
+        ),
+    ] {
+        assert!(fits(&with("views", field, v.clone()), &s), "{field}: {v}");
+    }
+}
+
+#[test]
 fn a_keyword_the_check_does_not_know_fails() {
     let got = std::panic::catch_unwind(|| fits(&json!(1), &json!({"oneOf": []})));
     assert!(got.is_err());

@@ -155,6 +155,17 @@ pub enum Open {
     Full,
 }
 
+impl Open {
+    /// The word of `open`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Open::Dock => "dock",
+            Open::Page => "page",
+            Open::Full => "full",
+        }
+    }
+}
+
 /// Where in industry's shell a view or a group is placed
 /// (tehas-industry#2227): the main navigation or the secondary one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,7 +175,7 @@ pub enum Area {
 }
 
 impl Area {
-    fn word(self) -> &'static str {
+    pub fn word(self) -> &'static str {
         match self {
             Area::Top => "top",
             Area::Bottom => "bottom",

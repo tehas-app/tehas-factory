@@ -2,13 +2,14 @@ tehas plugin: the plugins of this factory, as its settings set them.
 
 With the feature off the list, tehas plugin and its --json form, still
 answers: each plugin is off with the reason that the feature needs
-TEHAS_PLUGIN=on, and the adapter has its own row. The seven verbs that
+TEHAS_PLUGIN=on, and the adapter has its own row. The eight verbs that
 need the feature exit 78, and check and enable work. With TEHAS_PLUGIN=on the
 verbs run their real work and the list shows what tehas update left.
 
 Usage: tehas plugin [--json]
        tehas plugin review <name> [<commit>|<version>] [--json]
        tehas plugin skills [--chat <chat>] [--json]
+       tehas plugin views [--json]
        tehas plugin check <dir> [--json]
        tehas plugin enable <address>[@<version>|@<commit>] [--tokens <number>] [--yes <commit>]
        tehas plugin disable <name> [--yes <commit>]
@@ -100,6 +101,16 @@ plugin's repository at its pin, with git and nothing else. A plugin is left
 out, and the reason said, when its grants are not for the pin, its manifest
 is not the one tehas update read, a skill's file breaks its rules, or its
 skills would pass 8192 bytes of skills in all.
+
+views lists the granted views of every ready plugin, as their manifests
+declare them, and with --json what a page needs to list them
+(api/plugin-views.schema.json). It runs nothing and writes nothing. A view
+of a manifest of number 2 has no label, so its id stands for it, and does
+not say what it reads; it has every granted action of its plugin. A view of
+a plugin without the grant menu is listed and marked as not in the menu. A
+character that is not seen is shown by its code. A plugin that is not ready
+is left out, and the reason said; one named on TEHAS_PLUGINS_OFF, one an
+annex delivered and the adapter are not named.
 
 check reads a plugin's folder on this machine as review reads a commit: the
 manifest and its skills' text, each ask known and not reserved. It needs no

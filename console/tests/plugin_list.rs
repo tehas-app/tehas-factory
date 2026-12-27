@@ -12,6 +12,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tehas_core::home::{Home, State};
+use tehas_core::plugin::enablement::Enablement;
+use tehas_core::plugin::state::{State as PluginState, Word};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::write_exe;
 
@@ -193,7 +195,7 @@ fn the_list_with_the_feature_off_fits_its_schema_with_many_plugins() {
     }
 }
 
-/// The seven verbs that need the feature still stop: 78 while it is off.
+/// The eight verbs that need the feature still stop: 78 while it is off.
 #[test]
 fn every_other_verb_stops_while_the_feature_is_off() {
     let h = Fresh::new(
@@ -210,6 +212,8 @@ fn every_other_verb_stops_while_the_feature_is_off() {
         &["plugin", "review", "floorplan", JSON],
         &["plugin", "skills"],
         &["plugin", "skills", JSON],
+        &["plugin", "views"],
+        &["plugin", "views", JSON],
         &["plugin", "take", "floorplan", PIN],
         &["plugin", "disable", "floorplan", "--yes", PIN],
         &["plugin", "remove", "floorplan", "--yes", PIN],
@@ -258,6 +262,93 @@ fn the_switch_on_loads_and_lists_the_pinned_plugin() {
     assert_eq!(floorplan["state"], "unbuilt", "{out}");
     assert_eq!(floorplan["refusal"], serde_json::Value::Null, "{out}");
     assert_eq!(floorplan["grants"], serde_json::json!(["view"]), "{out}");
+}
+
+/// `tehas plugin views` on three plugins that git holds: what it prints
+/// fits its schema, and no file of the home or the instance is written.
+#[test]
+fn the_views_fit_their_schema_and_the_list_changes_no_file() {
+    let schema = fs::read_to_string(root().join("api/plugin-views.schema.json")).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(&schema).unwrap();
+    let names = ["one", "two", "three"];
+    let made: Vec<(TestDir, String, String)> = names.iter().map(|n| viewed(n)).collect();
+    let mut pins = Vec::new();
+    let on = [
+        "TEHAS_PLUGIN=on",
+        "TEHAS_DOMAIN=example.test",
+        "TEHAS_PLUGIN_ACCESS=read",
+    ];
+    let mut lines: Vec<String> = on.map(str::to_string).to_vec();
+    for (name, (_, commit, _)) in names.iter().zip(&made) {
+        pins.push(format!("{name}=https://127.0.0.1:1/acme/{name}@{commit}"));
+        let key = name.to_uppercase();
+        lines.push(format!(
+            "TEHAS_PLUGIN_GRANTS_{key}=\"{commit} view:host menu action:refresh\""
+        ));
+    }
+    pins.push(format!("four=https://127.0.0.1:1/acme/four@{PIN}"));
+    lines.push(format!("TEHAS_PLUGINS=\"{}\"", pins.join(" ")));
+    let h = Fresh::new(
+        "views",
+        &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    for (name, (from, commit, sha256)) in names.iter().zip(&made) {
+        let at = h.home().join("plugins").join(name);
+        fs::create_dir_all(&at).unwrap();
+        let (from, to) = (from.join(".git"), at.join("repo.git"));
+        let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
+        git(&at, &["clone", "--quiet", "--bare", &from, &to]);
+        let mut state = PluginState::new(Word::Ready, commit);
+        state.manifest_sha256 = Some(sha256.clone());
+        fs::write(at.join("state.json"), state.json()).unwrap();
+        fs::write(at.join("enablement.json"), Enablement::on().json()).unwrap();
+    }
+    // The settings' load may leave its own files the first time.
+    let (rc, out, err) = h.tehas(&["plugin", "views"]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert_eq!(out.lines().count(), 4, "{out}{err}");
+    let before = h.tree();
+    let (rc, out, err) = h.tehas(&["plugin", "views", JSON]);
+    assert_eq!((rc, err.as_str()), (0, ""), "{out}");
+    assert_eq!(h.tree(), before);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(fits::fits(&j, &schema), "{out}");
+    let views = j["views"].as_array().unwrap();
+    let of: Vec<&serde_json::Value> = views.iter().map(|v| &v["plugin"]).collect();
+    assert_eq!(of, names, "{out}");
+    assert_eq!(j["left_out"][0]["plugin"], "four", "{out}");
+}
+
+/// A repository of a plugin with one view, its commit, and the sha256 of
+/// its manifest.
+fn viewed(name: &str) -> (TestDir, String, String) {
+    let made = TestDir::new(&format!("plugin-list-viewed-{name}"));
+    let manifest = serde_json::json!({
+        "plugin": 2, "spec": "2.0.0-r8", "name": name, "label": "Host",
+        "timeout": 60, "driver": "dist/driver/main.js",
+        "asks": ["view:host", "action:refresh"],
+        "actions": {"refresh": {"label": "Refresh"}},
+        "views": [{"id": "host", "entry": "dist/view/index.html", "open": "dock"}],
+    })
+    .to_string();
+    for (path, text) in [
+        ("tehas-plugin.json", manifest.as_str()),
+        (
+            "dist/driver/main.js",
+            "export function run(c) { return c; }\n",
+        ),
+        ("dist/view/index.html", "<!doctype html><p>x</p>\n"),
+    ] {
+        fs::create_dir_all(made.join(path).parent().unwrap()).unwrap();
+        fs::write(made.join(path), text).unwrap();
+    }
+    git(&made, &["init", "--quiet"]);
+    git(&made, &["add", "--all"]);
+    let named = ["-c", "user.name=t", "commit", "--quiet", "-m", "x"];
+    git(&made, &named);
+    let commit = git(&made, &["rev-parse", "HEAD"]);
+    let sha256 = tehas_core::sum::sha256_hex(manifest.as_bytes());
+    (made, commit, sha256)
 }
 
 /// A plugin pinned at a version, with the feature on and off, granted and

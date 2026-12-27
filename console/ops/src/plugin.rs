@@ -33,6 +33,7 @@ mod take;
 mod test;
 pub mod versions;
 mod vet;
+mod views;
 mod vouched;
 pub use test::OPERATOR;
 pub mod update;
@@ -51,7 +52,7 @@ use tehas_core::text::{coded, hidden, ignorable};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
-const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>|<version>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin enable <address>[@<version>|@<commit>] [--tokens <number>] [--yes <commit>] | tehas plugin disable <name> [--yes <commit>] | tehas plugin remove <name> [--yes <commit>] | tehas plugin update <name> [<version>|<commit>] [--tokens <number>] [--yes <commit>] | tehas plugin take <name> <commit> | tehas plugin test <dir> [--filter <text>] [--json]";
+const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>|<version>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin views [--json] | tehas plugin check <dir> [--json] | tehas plugin enable <address>[@<version>|@<commit>] [--tokens <number>] [--yes <commit>] | tehas plugin disable <name> [--yes <commit>] | tehas plugin remove <name> [--yes <commit>] | tehas plugin update <name> [<version>|<commit>] [--tokens <number>] [--yes <commit>] | tehas plugin take <name> <commit> | tehas plugin test <dir> [--filter <text>] [--json]";
 
 /// The flag that asks for one JSON object.
 const JSON: &str = "--json";
@@ -69,6 +70,9 @@ pub enum Words {
     },
     Skills {
         chat: Option<String>,
+        json: bool,
+    },
+    Views {
         json: bool,
     },
     Check {
@@ -158,6 +162,7 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
             })
         }
         [verb] if *verb == "skills" => Ok(Words::Skills { chat: None, json }),
+        [verb] if *verb == "views" => Ok(Words::Views { json }),
         // The wizard's chat is gone from 2.1 (tehas-app/tehas-factory#4886):
         // asking for it is a bad argument that says so, not the bare usage.
         // Deprecated for removal in v3.0, when the name is any word off the
@@ -1434,6 +1439,7 @@ pub fn main(given: &[String], by: &Caller) -> u8 {
         Words::List { .. } => "tehas plugin",
         Words::Review { .. } => "tehas plugin review",
         Words::Skills { .. } => "tehas plugin skills",
+        Words::Views { .. } => "tehas plugin views",
         Words::Take { .. } => "tehas plugin take",
         Words::Update { .. } => "tehas plugin update",
         Words::Enable { .. } => "tehas plugin enable",
@@ -1571,6 +1577,22 @@ pub fn main(given: &[String], by: &Caller) -> u8 {
             }
             exit::OK
         }
+        Words::Views { json } => match views::list(&mut exec::Host, &home, &get) {
+            Ok(l) => {
+                if json {
+                    outln!("{}", l.json().dump());
+                } else {
+                    for line in l.text() {
+                        outln!("{line}");
+                    }
+                }
+                exit::OK
+            }
+            Err(why) => {
+                eprintln!("{what}: {}", coded(&why));
+                exit::SETTINGS
+            }
+        },
     }
 }
 
@@ -2932,6 +2954,17 @@ mod tests {
         ] {
             assert_eq!(words_of(bad), Err(64), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_views_words_take_json_alone() {
+        assert_eq!(words_of(&["views"]), Ok(Words::Views { json: false }));
+        let json = Ok(Words::Views { json: true });
+        assert_eq!(words_of(&["views", "--json"]), json);
+        assert_eq!(words_of(&["views", "floorplan"]), Err(64));
+        assert_eq!(words_of(&["views", "--menu"]), Err(64));
+        assert_eq!(words_of(&["views", "--json", "--json"]), Err(64));
+        assert!(USAGE.contains("tehas plugin views [--json] |"), "{USAGE}");
     }
 
     #[test]
