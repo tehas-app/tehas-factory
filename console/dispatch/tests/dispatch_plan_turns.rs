@@ -5,6 +5,7 @@
 
 mod common;
 
+use common::planning::{rec_jq, v};
 use common::Part::{Off, On};
 use common::{
     has, jq, label_of_mark, lacks, no_pinned_tool_ran, patched_of, pins_saved, plan_body, re_serve,
@@ -17,15 +18,6 @@ use std::process::Command;
 use std::sync::Arc;
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
 use tehas_ports::{Act, At, Mark, State, TicketKey};
-
-/// `filter` of #7's session on record, through jq.
-fn rec_jq(w: &World, filter: &str) -> Value {
-    v(&jq(filter, &w.rec().to_string()))
-}
-
-fn v(text: &str) -> Value {
-    serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"))
-}
 
 /// The record of #7 as the store had it at the mark, or the fake plan at
 /// the turn.

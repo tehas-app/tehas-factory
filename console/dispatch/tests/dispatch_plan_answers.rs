@@ -4,22 +4,14 @@
 
 mod common;
 
+use common::planning::{rec_jq, v};
 use common::Part::{Off, On};
 use common::*;
 use regex::Regex;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::fs;
 use tehas_core::home::Home;
 use tehas_ports::{Mark, State};
-
-fn v(text: &str) -> Value {
-    serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"))
-}
-
-/// `filter` of #7's session on record, through jq.
-fn rec_jq(w: &World, filter: &str) -> Value {
-    v(&jq(filter, &w.rec().to_string()))
-}
 
 /// The analytics program, where install.sh puts it. A call notes the record
 /// as the program reads it: its facts.

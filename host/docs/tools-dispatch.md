@@ -605,7 +605,8 @@ Comments that cannot be read are logged as `ERROR: the comments of #N could
 not be read` and stop the start the same way. On a retry with the comments
 the poll lists the issue's comments and the bot's pull requests for the
 issue, and their comments. A pull request is the issue's when its branch is
-`feature/issue-N` or `feature/issue-N-...`, or when its branch names no issue
+`feature/issue-N` or `feature/issue-N-...`, or `lean/issue-N` of a lean cycle,
+or when its branch names no issue
 and its body closes this one: a pull request on the branch of another issue is
 not read, whatever its body closes. Of the comments the retry takes those an
 allowed account wrote between the park question and the answer and nobody

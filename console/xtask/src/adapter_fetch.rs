@@ -23,12 +23,12 @@
 //! missing or is not a pin, before anything is fetched.
 
 use crate::adapter_vet::asset::KIT;
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use tehas_core::features::{AdapterPin, ADAPTER_COMPONENT, ADAPTER_OPERATIONS, ADAPTER_ROUTES};
 use tehas_core::outln;
+use tehas_core::sum::sha256_hex;
 use tehas_ops::update::entry;
 
 /// The plugin whose released package carries the component, and the
@@ -282,13 +282,6 @@ fn work_dir() -> PathBuf {
 
 fn holds(bytes: &[u8], want: &str) -> bool {
     sha256_hex(bytes) == want
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 #[cfg(test)]

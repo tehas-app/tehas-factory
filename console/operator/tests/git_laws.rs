@@ -13,7 +13,6 @@
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,7 +22,6 @@ use tehas_core::plugin::channel::{
 };
 use tehas_core::plugin::gitcall;
 use tehas_core::plugin::narrow::Rules;
-use tehas_core::testing::GIT_BIN;
 use tehas_operator::{
     add_git, CoreChannel, Ended, Exports, Imports, Limits, Operator, GIT_CALL, HOST_CALLS,
 };
@@ -36,10 +34,13 @@ use tehas_plugin_api::grant::{Grant, Grants};
 use tehas_plugin_api::host::Host;
 use wasmtime::component::Component;
 
+mod clone_git;
 #[path = "git_laws/programs.rs"]
 mod programs;
 #[path = "git_laws/status.rs"]
 mod status_laws;
+
+use clone_git::git;
 
 /// The bytes of every left-out file of the clone: never in an answer.
 const SECRET: &str = "OUTSIDE-SECRET";
@@ -291,28 +292,6 @@ struct Clone {
     secret: String,
     /// The blob of `README` at the second commit.
     readme: String,
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new(GIT_BIN)
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "Law Author")
-        .env("GIT_AUTHOR_EMAIL", "law@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Law Author")
-        .env("GIT_COMMITTER_EMAIL", "law@example.invalid")
-        .env("GIT_AUTHOR_DATE", "1765000000 +0000")
-        .env("GIT_COMMITTER_DATE", "1765000000 +0000")
-        .output()
-        .expect("the git program runs");
-    assert!(out.status.success(), "{args:?}: {out:?}");
-    String::from_utf8(out.stdout)
-        .expect("text")
-        .trim()
-        .to_string()
 }
 
 fn write(dir: &Path, path: &str, text: &str) {

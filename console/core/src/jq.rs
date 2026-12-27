@@ -53,16 +53,6 @@ impl J {
         }
     }
 
-    /// `walk(if type == "string" then f else . end)`.
-    pub fn each_string(&mut self, f: &impl Fn(&mut String)) {
-        match self {
-            J::Str(s) => f(s),
-            J::Arr(a) => a.iter_mut().for_each(|x| x.each_string(f)),
-            J::Obj(o) => o.iter_mut().for_each(|(_, x)| x.each_string(f)),
-            _ => {}
-        }
-    }
-
     pub fn parse(text: &str) -> Option<J> {
         let mut p = Parser {
             b: text.as_bytes(),
@@ -675,16 +665,6 @@ mod tests {
         let mut n = J::parse("[1,2]").unwrap();
         n.remove("a");
         assert_eq!(n.dump(), "[1,2]");
-    }
-
-    #[test]
-    fn every_string_of_a_tree_can_be_rewritten() {
-        let mut v = J::parse(r#"{"a":"abc","b":["de",["e"],1],"c":null,"d":true}"#).unwrap();
-        v.each_string(&|s| s.push('!'));
-        assert_eq!(
-            v.dump(),
-            r#"{"a":"abc!","b":["de!",["e!"],1],"c":null,"d":true}"#
-        );
     }
 
     /// A value serde_json read becomes the variant of its own type, so a

@@ -28,7 +28,6 @@ rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 # The runner's result and stream are read into types (src/loose.rs).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
 signal-hook = "0.3"
 # The operator's adapter and the caller side of its sockets, which the
 # commands read their ports through when the adapter setting is on
@@ -50,3 +49,5 @@ tehas-core = { path = "../core", features = ["testing"] }
 # (adapter-api/src/sockets.rs), named for the test builds alone.
 tehas-adapter-api = { path = "../adapter-api", features = ["test-ports"] }
 tehas-forge = { path = "../forge" }
+# The sums the tests hold files and answers to.
+sha2 = "0.10"

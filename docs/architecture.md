@@ -212,9 +212,9 @@ of a manifest changes the table in the same commit.
 | tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-forge-supervise, tehas-ports | tehas-adapter-api, tehas-core, tehas-forge |
 | tehas-dispatch | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-mcp | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
-| tehas-ops | store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch |
+| tehas-ops | store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-ports | tehas-core, tehas-dispatch |
 | tehas-plugin | tehas-core, tehas-ops, tehas-ports | tehas-adapter-api |
-| console | attach, store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-forge-supervise, tehas-ops, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch, tehas-forge, tehas-mcp, tehas-ops, tehas-ports |
+| console | attach, store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-forge-supervise, tehas-ops, tehas-ports | tehas-core, tehas-dispatch, tehas-forge, tehas-mcp, tehas-ops |
 | tehas-adapter | tehas-adapter-api, tehas-core, tehas-ports | attach, tehas-adapter-api, tehas-forge-supervise |
 | tehas-plugin-gate | tehas-adapter-api, tehas-core, tehas-ops, tehas-plugin, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-xtask | tehas-adapter, tehas-adapter-api, tehas-core, tehas-ops, tehas-ports | tehas-core |
@@ -301,10 +301,10 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | Check | Floor | Where | Reason |
 | --- | --- | --- | --- |
 | gh-argv, tests-stub-gh | 1 each | `console/tests/top_snapshot.rs` | the short name "gh" of a process in a fixture of /proc (`"name":"gh"`, #2859), which tehas top shows. Nothing runs gh. A pattern that skipped it would be fragile and allowing the file would hide a later gh call there, so it stays counted as a floor |
-| gh-argv, tests-stub-gh | 3 and 2 | gh-argv: `console/ops/src/pins/tools.rs` 1 and `console/ops/src/pins/tests.rs` 2; tests-stub-gh: `console/ops/src/pins/tests.rs` 2 | the pinned tool named "gh" in the release's list of pinned tools (`host/versions.env`) and its tests (ports spec, Decided 71). Nothing runs gh there; the name is the tool's |
+| gh-argv, tests-stub-gh | 2 each | `console/xtask/src/pins/tests.rs` | the pinned tool named "gh" in the tests of the release's list of pinned tools (`host/versions.env`; ports spec, Decided 71). Nothing runs gh there; the name is the tool's |
 | home-layout | 16, in the bash and the units | `install.sh` 12, `host/systemd/` 4 | T8's freeze, below |
 | gh-argv | 1, in the bash | `scripts/tag-release.sh` 1 | T8's freeze, below |
-| tests-stub-gh | 68, in the shell tests that stay shell (83 at the freeze) | 16 files of `test/` | T8's freeze, below |
+| tests-stub-gh | 7, in the shell tests that stay shell (83 at the freeze) | 5 files of `test/` | T8's freeze, below |
 | untyped-signatures, untyped-fields | 131 and 2 | four causes, file by file | T7's floors, below |
 | untyped-signatures, untyped-fields | 770 and 19, rc.1 floors (frozen, may only fall); 955 and 21 at alpha.1; planned for 2.1 (#3773) | the rest, per crate | T7's rc.1 floor, below |
 | github-rest, gh-argv | 406 and 119, rc.1 floors (frozen, may only fall); 713 and 193 at alpha.1; planned for 2.1 (#3774) | the rest, per area | T4's rc.1 floors, below |
@@ -362,7 +362,7 @@ The checks that read bash, and what each still counts there:
 | label-words | 0 | 1878 | none in bash or the units |
 | home-layout | 16 | 1356 | `install.sh` 12: ten paths under the home it writes once each (the state directory, `state/tehas.db`, `state/backup`, `state/dispatch.lock`, `state/update.lock`, `state/sandbox.Dockerfile.sha256`, `state/first-install`, `state/cycles` in a note, `state/index.json`, and `live` on the line that makes the home's directories) and two comments (lines 97 and 140). The units 4: `tehas-dispatch.path` and `tehas-dispatch.service` name `state/dispatch.again`, `tehas-mcp-fetch.socket` names `run/mcp-fetch/fetch.sock`, and `tehas-cycle@.service` line 9 is a comment |
 | gh-argv | 1 | 408 | One comment: `scripts/tag-release.sh` line 68 |
-| tests-stub-gh | 68 | 405 | the shell tests that ports spec T4.12 and the tests-stub-gh row of its Done keep as written floors: `github_app_test.sh` 21 (22 at the freeze, 1 fewer with #3580), `gh_fail_test.sh` 21 (the test of `t_gh_fail` in `test/lib.sh`), the six `shim_writes_*` files 16, `tag_release_test.sh` 2 (6 at the freeze), `install_first_test.sh` 2, and 1 each in `sandbox_argv_test.sh` (rule 4), `bootstrap_lib.sh`, `bootstrap_test.sh`, `install_lib.sh`, `setup_test.sh` and `config_defaults_test.sh`. The spec names `install_fresh_test.sh` and `config_test.sh`; their cases are in `install_first_test.sh` and `config_defaults_test.sh` now, and `bootstrap_test.sh`'s 2 are split with `bootstrap_lib.sh`. `init_product_test.sh`'s 7 left with #3762, which made it a Rust test. 83 at the freeze, 79 at alpha.1, 68 now |
+| tests-stub-gh | 7 | 405 | the shell tests that stay shell: `tag_release_test.sh` 3 (6 at the freeze), and 1 each in `sandbox_argv_test.sh` (rule 4), `install_lib.sh`, `setup_test.sh` and `config_defaults_test.sh`. 83 at the freeze and 79 at alpha.1. The other files that ports spec T4.12 and the tests-stub-gh row of its Done name hold no match any more or are gone, the test of the shell library's `t_gh_fail` among them (ports spec, Decided 35) |
 
 Four of the 17 matches outside the tests are comments, on four lines.
 They count because those checks skip lines that start `//`, the Rust comment, and
@@ -382,14 +382,14 @@ argument lists (rule 4), the adapter's app's shell side, the harness's own gh
 failure, install, bootstrap and setup, the settings library
 and the release script.
 
-Not in this floor. The other 4 matches of tests-stub-gh in 3 files of
-`test/`, `update_test.sh` among them, stub `gh` for a behaviour of Rust
+Not in this floor. The other 2 matches of tests-stub-gh in `test/`, 1 each
+in `refresh_test.sh` and `update_test.sh`, stub `gh` for a behaviour of Rust
 code: ports spec T4.12 moves them into Rust over the fake, with the
-crate they test, and the plan's T15 ports the shell tests to Rust. Its 36
-matches in data files of Rust tests are not bash. Dispatch's JSON
-fixtures 21 give way to builders at T4.6. The store's 1.x SQL fixtures
-10, core's text samples 4 and mcp's log sample 1 are written floors of T4
-(ports spec T4.4, T4.8 and T4.11, and its Done). home-layout's matches in
+crate they test, and the plan's T15 ports the shell tests to Rust. Its 9
+matches in data files of Rust tests are not bash: they are dispatch's JSON
+fixtures, which give way to builders at T4.6. The store's SQL fixtures,
+core's text samples and mcp's log sample are allowed by name (ports spec
+T4.4, T4.8 and T4.11, and its Done). home-layout's matches in
 the Rust test files of cycle (70) and of the console (8, and 1 in
 `console/src/wake.rs`) are T5's, whose Done is home-layout at 0 outside
 `Home`: cycle's are 64 shell stubs of the runner writing its notes under
@@ -833,12 +833,10 @@ the adapter. End: T4's remaining lane, planned for 2.1 (#3774).
 
 #### tests-stub-gh
 
-The floors above were 82 at alpha.1 and are 74 now: T8's shell tests,
-79 at alpha.1 and 71 now (83 at the freeze; `tag_release_test.sh` was 2
-of its 6 by alpha.1, `github_app_test.sh` is 21 of its 22 since #3580,
-and `init_product_test.sh`'s 7 left with #3762), the /proc fixture of `console/tests/top_snapshot.rs` (1) and the
-pinned tool's tests in `console/ops/src/pins/tests.rs` (2). The rest at
-alpha.1, 131:
+The floors above were 82 at alpha.1 and are 10 now: T8's shell tests,
+79 at alpha.1 and 7 now (83 at the freeze), the /proc fixture of
+`console/tests/top_snapshot.rs` (1) and the pinned tool's tests in
+`console/xtask/src/pins/tests.rs` (2). The rest at alpha.1, 131:
 
 | Area | tests-stub-gh |
 | --- | --- |

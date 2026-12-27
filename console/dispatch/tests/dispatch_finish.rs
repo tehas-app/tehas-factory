@@ -66,8 +66,19 @@ fn bot_pr(
     state: ChangeState,
     at: &str,
 ) -> tehas_ports::fake::World {
+    bot_pr_from(world, "feature/issue-9-x", no, state, at)
+}
+
+/// [`bot_pr`] from the branch `head`.
+fn bot_pr_from(
+    world: tehas_ports::fake::World,
+    head: &str,
+    no: u64,
+    state: ChangeState,
+    at: &str,
+) -> tehas_ports::fake::World {
     world.set_now(At::new(epoch(at)));
-    world.change(no, "feature/issue-9-x", |c| {
+    world.change(no, head, |c| {
         c.title("Work")
             .body("Fixes #9")
             .author("factory")
@@ -149,6 +160,48 @@ fn a_cycle_of_an_issue_past_the_history_read_is_stopped_for_its_merged_pull_requ
     lacks(&r.out, "skip #9");
     has(&r.out, "stop #9: its pull request");
     assert_ne!(w.calls("fake-stop"), "", "{}", r.out);
+}
+
+/// A running lean cycle is stopped when the pull request of its branch,
+/// `lean/issue-<n>`, is merged or closed, and not for that of another issue
+/// whose body closes this one too.
+#[test]
+fn a_lean_cycle_is_stopped_for_the_ended_pull_request_of_its_own_branch() {
+    let at = "2099-01-01T00:00:00Z";
+    let merged = || ChangeState::Merged {
+        at: At::new(epoch(at)),
+        by: None,
+        commit: None,
+    };
+    let closed = || ChangeState::Closed {
+        at: At::new(epoch(at)),
+    };
+    for (name, head, state, says) in [
+        ("lean-merged", "lean/issue-9", merged(), "is merged"),
+        (
+            "lean-closed",
+            "lean/issue-9",
+            closed(),
+            "was closed without a merge",
+        ),
+        ("lean-other", "lean/issue-8", merged(), ""),
+        ("lean-longer", "lean/issue-91", merged(), ""),
+    ] {
+        let world = site_with(true);
+        let (w, served, _) = host(name, &world);
+        running_9(&w);
+        bot_pr_from(world, head, 90, state, at);
+        let r = w.poll();
+        drop(served);
+        if says.is_empty() {
+            lacks(&r.out, "stop #9");
+            assert_eq!(w.calls("fake-stop"), "", "{name}: {}", r.out);
+        } else {
+            has(&r.out, "stop #9: its pull request");
+            has(&r.out, says);
+            assert_ne!(w.calls("fake-stop"), "", "{name}: {}", r.out);
+        }
+    }
 }
 
 /// A poll writes no mark on an issue whose cycle still holds its lock. The

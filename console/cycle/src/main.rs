@@ -109,6 +109,7 @@
 //!                                     request of a stopped cycle: the kept
 //!                                     workspace `<home>/work/<name>-<issue>`,
 //!                                     its branch `feature/issue-<issue>-*`
+//!                                     or `lean/issue-<issue>`
 //!                                     rebased onto `origin/<branch>` in a
 //!                                     temporary worktree, pushed as
 //!                                     `finish/issue-<issue>`, and opened with

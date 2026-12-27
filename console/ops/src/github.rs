@@ -3897,7 +3897,7 @@ pub fn release_token_failure() -> Option<String> {
 // The settle lives in the neutral module `crate::operator`. The
 // re-export keeps this path working for the callers that repoint in
 // their own units.
-pub use crate::operator::{operator_site_in, operator_tickets};
+pub use crate::operator::operator_site_in;
 
 pub fn main(given: &[String]) -> u8 {
     let ask = match words(given) {

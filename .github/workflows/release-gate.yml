@@ -500,7 +500,10 @@ jobs:
     # The harnesses are dealt over SHARDS jobs, one runner each when there
     # are enough runners; `xtask kani-shard` gives every harness to exactly
     # one of them. The heavy proofs run together on shard 1, which has the
-    # memory for it. KANI_JOBS harnesses run at once on a runner.
+    # memory for it: the largest in a run of their own that starts first, and
+    # the others in a second one beside it, or all in one run when the machine
+    # has too little memory free. xtask kani-shard says how many harnesses of
+    # a run are checked at once, by the memory that is free.
     # std4 §7 runs the proofs last: they need every other job of the run, so
     # a quicker failure is reported first and no proof minute is spent on a
     # commit that fails anyway.
@@ -518,7 +521,6 @@ jobs:
       COMMIT: ${{ inputs.commit }}
       SHARD: ${{ matrix.shard }}
       SHARDS: 2
-      KANI_JOBS: 4
       KANI_VERSION: 0.68.0
       # The sha256 of kani-$KANI_VERSION-x86_64-unknown-linux-gnu.tar.gz, as
       # the release lists it. Change both together.
@@ -569,9 +571,30 @@ jobs:
           # The stubs (console/Cargo.toml, [workspace.metadata.kani.unstable])
           # reach the proofs from the manifest; list takes its own -Z.
           cargo kani "${args[@]}" list -Z stubbing --format json
+          # One line for each run of cargo kani: how many proofs it checks at
+          # once, and their names.
           names=$(cargo run --quiet --locked -p tehas-xtask -- kani-shard kani-list.json "$SHARD" "$SHARDS")
-          printf 'shard %s of %s:\n%s\n' "$SHARD" "$SHARDS" "$names"
-          filters=()
-          while read -r name; do filters+=(--harness "$name"); done <<<"$names"
-          # -j needs terse output.
-          cargo kani "${args[@]}" --exact "${filters[@]}" -j "$KANI_JOBS" --output-format=terse
+          printf 'shard %s of %s, a line for each run:\n%s\n' "$SHARD" "$SHARDS" "$names"
+          mapfile -t runs <<<"$names"
+          pids=() outs=() ended=0
+          for n in "${!runs[@]}"; do
+            read -r jobs names <<<"${runs[n]}"
+            filters=()
+            for name in $names; do filters+=(--harness "$name"); done
+            outs+=("$RUNNER_TEMP/kani-run-$n")
+            # The first run builds on what the list built, the second in a folder
+            # of its own. The log has the number of the run before each line.
+            dir=target
+            [ "$n" = 0 ] || dir=target/run-$n
+            # -j needs terse output.
+            (
+              set -o pipefail
+              cargo kani "${args[@]}" --exact "${filters[@]}" -j "$jobs" --output-format=terse --target-dir "$dir" |
+                tee "${outs[n]}" | sed -u "s/^/run $n: /"
+            ) &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid" || ended=$?; done
+          # Each proof of the shard, by its name: it ran, once, and was successful.
+          cargo run --quiet --locked -p tehas-xtask -- kani-ran kani-list.json "$SHARD" "$SHARDS" "${outs[@]}"
+          exit "$ended"

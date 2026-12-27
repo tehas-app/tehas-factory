@@ -23,11 +23,11 @@ path = "src/main.rs"
 [features]
 # The fuzz surface (#3352): one default-off feature opens the
 # `#[doc(hidden)]` fuzz bodies of src/fuzz.rs, which the fuzz workspace and
-# the fixed-corpus tests drive. It needs no dependency of its own: the
-# door's reader, the file opens and the run-directory cleaning are the
-# crate's own, and the scratch dirs come from `std::env::temp_dir`. A
-# production build gains no new surface.
-fuzzing = []
+# the fixed-corpus tests drive. It opens wasmtime's reader of text modules,
+# which the bodies write their probes in: the door's reader, the file opens
+# and the run-directory cleaning are the crate's own, and the scratch dirs
+# come from `std::env::temp_dir`. A production build gains no new surface.
+fuzzing = ["wasmtime/wat"]
 # The test hooks of the door and the operator: the slow-compile
 # stand-ins, the door's compile-bound setter, and the counters the laws
 # read (src/service.rs, src/run.rs, src/compile.rs, src/module.rs). The

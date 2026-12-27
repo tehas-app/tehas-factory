@@ -712,11 +712,6 @@ impl Policy {
             patch,
         })
     }
-
-    /// The world and its minor, what a host says it supports.
-    pub fn world_minor(&self) -> String {
-        format!("{}@{}.{}", self.world, self.major, self.minor)
-    }
 }
 
 /// A sha256: 64 lower-case hexadecimal characters.

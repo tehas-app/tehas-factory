@@ -896,15 +896,15 @@ mod tests {
 
     /// The release repoints the adapter's default entry and its pin to
     /// the one published candidate: the pin names the plugin release
-    /// v2.1.0-rc.1 at its commit, the pin's asset hash is that release's
+    /// v2.1.0-rc.2 at its commit, the pin's asset hash is that release's
     /// published asset digest, and the default entry names the same
     /// release, by the tag without its v and by that commit. The two
     /// files name one release or the release does not ship (tehas-app/tehas-factory#4792).
     #[test]
     fn the_release_repoints_the_default_adapter_to_the_published_candidate() {
-        const TAG: &str = "v2.1.0-rc.1";
-        const COMMIT: &str = "069d9c4817cb0c310f58c3e8784f62fb93cdb575";
-        const ASSET: &str = "70da819933ed3fc84e4d623f8e15d89634c0af3e6f1f149e96f16913fb9d7780";
+        const TAG: &str = "v2.1.0-rc.2";
+        const COMMIT: &str = "bce53099efbb45a35d3fa3ed2bbfea413950a593";
+        const ASSET: &str = "b2368d5967602ff53687a9eabfb3f26bc554d48810b01a9abac1313238487c3a";
         let pin_text = std::fs::read_to_string(repo_root().join("api/adapter/component.pin"))
             .expect("the release carries api/adapter/component.pin");
         let pin =
@@ -1283,6 +1283,19 @@ mod tests {
             FUZZ.contains("fail-fast: false"),
             "one crashing target would stop the others"
         );
+    }
+
+    /// cargo-fuzz takes no --locked on `run` and ends before it builds, so a
+    /// nightly with it fuzzes nothing. The lock is held by the call before.
+    #[test]
+    fn the_nightly_fuzz_run_is_held_to_its_lock_by_a_call_before_it() {
+        let at = |part: &str| FUZZ.lines().position(|l| l.trim_start().starts_with(part));
+        let held = at("cargo +\"$NIGHTLY\" metadata --locked ");
+        let run = at("cargo +\"$NIGHTLY\" fuzz run --fuzz-dir . \"$TARGET\" ");
+        assert!(held.is_some() && held < run, "{held:?} {run:?}");
+        let manifest = std::fs::read_to_string(repo_root().join("fuzz/Cargo.toml"));
+        let manifest = manifest.expect("the fuzz workspace holds its manifest");
+        assert!(manifest.contains("\n[package.metadata]\ncargo-fuzz = true\n"));
     }
 
     /// The gate keeps the fuzz lock current: a merge that moves a console

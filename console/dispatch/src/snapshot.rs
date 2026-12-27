@@ -13,6 +13,7 @@ use tehas_core::driver::Driver;
 use tehas_core::events::{EditRecord, Events, RAW_BODY};
 use tehas_core::grammar::MILLWRIGHT;
 use tehas_core::hold::{Held, HELD_ACCOUNT};
+use tehas_core::issue_pull::issue_of_head;
 use tehas_core::session_credit::{Opened, Record, Root};
 
 /// A list GitHub gave, or a call that failed.
@@ -1626,12 +1627,11 @@ pub struct BotPr {
 }
 
 impl BotPr {
-    /// A pull request of issue `n`'s own branch, `feature/issue-<n>` or
-    /// `feature/issue-<n>-*`. Its body does not count: any cycle can write
-    /// `Fixes #<n>` in a pull request of its own.
+    /// A pull request of issue `n`'s own branch, as [`issue_of_head`] reads
+    /// it. Its body does not count: any cycle can write `Fixes #<n>` in a pull
+    /// request of its own.
     pub fn own_branch(&self, n: u64) -> bool {
-        let branch = format!("feature/issue-{n}");
-        self.head == branch || self.head.starts_with(&format!("{branch}-"))
+        issue_of_head(&self.head) == Some(n)
     }
 }
 

@@ -43,7 +43,6 @@ rustix = { version = "1", default-features = false, features = ["std"] }
 # themselves (src/preview.rs, src/snapshot.rs); derive for the snapshot.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
 signal-hook = "0.3"
 # The state store, called in this process (ops/src/store.rs).
 store = { path = "store" }
@@ -72,19 +71,14 @@ tehas-ops = { path = "ops", features = ["testing"] }
 # The dispatcher's read of a refresh request, which a test holds to the console's.
 tehas-dispatch = { path = "dispatch" }
 tehas-forge = { path = "forge" }
-# The events' names, payloads and samples, which the files of api/ are
-# written from (tests/events_contract.rs).
-tehas-ports = { path = "ports" }
 # The MCP server's tool table, which the tool lines of the surface are read
 # from (tests/surface.rs).
 tehas-mcp = { path = "mcp" }
-# The adapter host's served sockets, which the console's and cycle's laws
-# bind in the tests so the attachment checker reads an issue through a fake
-# site handle (adapter-api/src/serve.rs).
-tehas-adapter-api = { path = "adapter-api" }
 # The database of an older version, made in the update tests
 # (tests/update_from_2_1.rs).
 rusqlite = { version = "0.41", features = ["bundled"] }
+# The sums the tests hold files and answers to.
+sha2 = "0.10"
 
 # No debug info and no incremental data: a build of the workspace and its tests
 # takes about 9 GB, where line tables make it 28. A panic still names its file

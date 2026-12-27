@@ -42,9 +42,11 @@ const ASKED_AT: i32 = DATA + 1024;
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
-/// A temporary directory of a case, removed when the case lets go of it;
-/// the name stays short so a socket bound in it stays under the kernel's
-/// path limit, however long the gate's TMPDIR is.
+/// A temporary directory of a case, removed when the case lets go of it:
+/// the gate runs the workspace's tests in a TMPDIR that must be left empty.
+/// The name stays as short as the counter and the pid allow: a case that
+/// binds sockets puts them directly in it, and the kernel gives a socket
+/// path at most 107 bytes, however long the gate's TMPDIR is.
 pub struct Temp(pub PathBuf);
 
 impl Drop for Temp {
@@ -102,7 +104,8 @@ pub fn secs() -> i64 {
 }
 
 /// The config of a host serving in `sock_dir`, with this very process
-/// standing for the login user.
+/// standing for the login user and the socket directory's own group
+/// standing for the instance's.
 pub fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
     Config {
         id: id.to_string(),

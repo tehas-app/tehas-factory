@@ -5,11 +5,11 @@
 //! way `tar` lists them, so the derivation sees the package and nothing
 //! of the checkout.
 
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use tehas_core::sum::sha256_hex;
 
 /// The manifest's member, the one the derivation reads the most from.
 pub const MANIFEST: &str = "tehas-plugin.json";
@@ -196,11 +196,4 @@ fn walk(dir: &Path, rel: &Path, files: &mut BTreeMap<String, Vec<u8>>) -> Result
 /// The private place of one run, gone when the read ends.
 fn work_dir() -> PathBuf {
     std::env::temp_dir().join(format!("tehas-adapter-vet-{}", std::process::id()))
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }

@@ -1028,7 +1028,8 @@ fn the_import_map_goes_first_in_the_head_and_before_any_other_tag() {
             format!("{m}<script type=importmap>{{\"imports\":{{}}}}</script>"),
         ),
     ] {
-        let got = csp::with_import_map(doc.as_bytes(), KIT_MAP);
+        let at = tehas_core::plugin::page::import_map_at(doc.as_bytes());
+        let got = csp::placed(doc.as_bytes(), at, KIT_MAP);
         assert_eq!(String::from_utf8(got).unwrap(), want, "{doc:?}");
     }
 }
