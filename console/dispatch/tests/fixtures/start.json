@@ -785,7 +785,7 @@
      "ERROR: unreadable pull requests of #7"
     ],
     "log_lacks": [
-     "gh api graphql failed"
+     "the site failed"
     ]
    }
   },

@@ -8196,14 +8196,15 @@ mod tests {
             "1",
             "git reads no system file config"
         );
-        let gh_config = format!("{home}/state/gh-config");
+        let gh_config = Home::new(&home).state_dir().join("gh-config");
+        let gh_config = gh_config.to_str().unwrap();
         assert_eq!(
             vars.text("GH_CONFIG_DIR"),
             gh_config,
             "gh gets a config directory of the run's own"
         );
         assert!(
-            Path::new(&gh_config).is_dir(),
+            Path::new(gh_config).is_dir(),
             "the run's gh config directory was made"
         );
         assert_eq!(vars.text("PATH"), "/usr/bin:/bin", "nothing goes on PATH");

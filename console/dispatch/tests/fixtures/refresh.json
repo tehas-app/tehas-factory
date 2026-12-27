@@ -775,7 +775,7 @@
    }
   },
   {
-   "case": "a refresh whose pull request read failed names the read and gh's words",
+   "case": "a refresh whose pull request read failed names the read and the site's words",
    "settings": {
     "TEHAS_MAX_CYCLES": 2
    },
@@ -793,7 +793,7 @@
     "pulls": {
      "50": {
       "failed": true,
-      "line": "ERROR: gh api graphql failed: HTTP 502"
+      "line": "the site failed; it may have been sent"
      }
     },
     "issues": {
@@ -834,12 +834,12 @@
     "exit": 1,
     "picked": [],
     "log": [
-     "ERROR: unreadable pull request #50: gh api graphql failed: HTTP 502"
+     "ERROR: unreadable pull request #50: the site failed; it may have been sent"
     ]
    }
   },
   {
-   "case": "a refresh whose pull request read failed with no words of gh's names the read alone",
+   "case": "a refresh whose pull request read failed with no words of the site's names the read alone",
    "settings": {
     "TEHAS_MAX_CYCLES": 2
    },
@@ -900,7 +900,7 @@
      "ERROR: unreadable pull request #50"
     ],
     "log_lacks": [
-     "gh api graphql failed"
+     "the site failed"
     ]
    }
   },
@@ -1007,7 +1007,7 @@
      "ERROR: unreadable edit record of #7"
     ],
     "log_lacks": [
-     "gh api graphql failed"
+     "the site failed"
     ]
    },
    "drop": [
