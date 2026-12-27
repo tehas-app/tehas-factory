@@ -8,8 +8,7 @@
 mod common;
 
 use common::{
-    credited_mark, has, no_pinned_tool_ran, patched_of, pin_ready, ready_mark, slot_lines, World,
-    MINIMAL, READY_PIN,
+    has, no_pinned_tool_ran, patched_of, pin_ready, ready_credit, slot_lines, World, MINIMAL,
 };
 use tehas_ports::fake::{BoardOp, Op};
 use tehas_ports::{Mark, State};
@@ -22,20 +21,6 @@ fn word_mark(key: &str) -> Mark {
         "State::NeedsPerson" => Mark::State(State::NeedsPerson),
         _ => panic!("the law names no known mark: {key}"),
     }
-}
-
-/// The ready mark of the site and alice's label event for it, which the
-/// credit judge reads.
-fn ready_credit(site: &tehas_ports::fake::World) -> (tehas_ports::Mark, tehas_ports::TicketEvent) {
-    let ready = ready_mark(site);
-    let asked = credited_mark(
-        site,
-        ready.clone(),
-        "alice",
-        tehas_core::time::now() - 60,
-        READY_PIN,
-    );
-    (ready, asked)
 }
 
 /// A ticket of the site, ready by alice's event.

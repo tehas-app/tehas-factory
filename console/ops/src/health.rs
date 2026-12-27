@@ -1776,6 +1776,7 @@ fn ticket_lists_line(home: &Path, now: i64) -> Option<String> {
                     outcome.line()
                 }
                 Err(_) if why.as_str() == Some("not-written") => "a file could not be written",
+                Err(_) if why.as_str() == Some("unknown-query") => tehas_ports::UNKNOWN_QUERY,
                 Err(_) => "the read did not end",
             };
             Some(format!(
@@ -2147,6 +2148,8 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
             // `checks.failed`, by the one helper that answers both.
             failed_word(&last)
         )
+    } else if github.unknown_query {
+        "Industry does not know a question of this release: update industry first.".to_string()
     } else if old_queue {
         format!(
             "The queue snapshot is {} old: {}.",
@@ -2862,6 +2865,31 @@ mod tests {
         assert_eq!(
             r.at(&["checks", "adapter", "lastAt"]).as_str(),
             Some("2026-10-17T14:00:00Z")
+        );
+    }
+
+    /// One call is enough where the industry has to be updated: waiting does
+    /// not mend it.
+    #[test]
+    fn a_question_the_industry_does_not_know_warns_at_once_with_the_cure() {
+        let h = home("unknown-query");
+        let given = Given {
+            adapter: Some(true),
+            ..Given::default()
+        };
+        let gone = tehas_ports::Outcome::Unavailable {
+            why: tehas_ports::Passing::Unreachable,
+            sent: tehas_ports::Sent::Maybe,
+        };
+        adapter_fails::note_read(&h.0, NOW - 60, &gone, true);
+        adapter_fails::note_read(&h.0, NOW - 20, &gone, false);
+        let r = h.report(&given);
+        assert_eq!(
+            said(&r),
+            (
+                "warn".into(),
+                "Industry does not know a question of this release: update industry first.".into()
+            )
         );
     }
 

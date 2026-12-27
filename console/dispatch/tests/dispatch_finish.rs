@@ -172,7 +172,10 @@ fn an_issue_whose_cycle_outlives_its_stop_is_not_marked_by_the_same_poll() {
         READY_PIN,
     );
     let world = site.clone().ticket(9, |t| {
-        t.title("Nine").text("Words.").mark(ready).seeded(asked)
+        t.title("Nine")
+            .text(common::WORDS)
+            .mark(ready)
+            .seeded(asked)
     });
     let (w, served, _) = host("finish-outlives", &world);
     // The stop answers and the lock stays held to the end of the poll.

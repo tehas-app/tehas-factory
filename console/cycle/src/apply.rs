@@ -665,7 +665,7 @@ impl Writer<'_> {
                 // One more read before that word counts against a merge whose
                 // first answer was lost.
                 Sent::Failed(why) if t > 1 && merges(write) && as_it_stands(&why) => {
-                    let said = format!(": {}", why.line());
+                    let said = format!(": {}", tehas_adapter_api::caller::said(&why));
                     self.last_failed = Some(Failure::Answered(why));
                     match self.read(write, since) {
                         Some(Found::Landed) => return (Some(true), None),
@@ -680,11 +680,12 @@ impl Writer<'_> {
                     }
                 }
                 Sent::Failed(why) => {
-                    last = why.line();
+                    last = tehas_adapter_api::caller::said(&why);
                     self.last_failed = Some(Failure::Answered(why));
                 }
                 Sent::Unknown(why, row, ended) => {
-                    let said = format!(": {}", why.line());
+                    let known = !tehas_adapter_api::caller::unknown_query(&why);
+                    let said = format!(": {}", tehas_adapter_api::caller::said(&why));
                     self.last_failed = Some(Failure::Answered(why));
                     let state = write.sets_state();
                     alone = row.is_none();
@@ -702,6 +703,11 @@ impl Writer<'_> {
                             if landed {
                                 return (Some(true), None);
                             }
+                            if !known {
+                                // The industry refuses it every time.
+                                last = tehas_ports::UNKNOWN_QUERY;
+                                break;
+                            }
                             last = "a read shows that it was not made";
                             continue;
                         }
@@ -711,7 +717,7 @@ impl Writer<'_> {
                         Some((Told::Early(found), ())) if there(&found) => {
                             return (Some(true), None)
                         }
-                        Some((Told::Early(_), ())) if state && t < self.gh.tries => {
+                        Some((Told::Early(_), ())) if state && known && t < self.gh.tries => {
                             lost = Some(said);
                             continue;
                         }
@@ -982,6 +988,7 @@ impl Writer<'_> {
                 return Posted::No;
             }
             Sent::Unknown(why, row, ended) => {
+                let said = tehas_adapter_api::caller::said(&why);
                 let alone = row.is_none();
                 let told = self.told(n, ended, false, !alone, &note, |w| {
                     let id = w.landed_note(&note, since)?;
@@ -1005,7 +1012,7 @@ impl Writer<'_> {
                     // It may still land, and a plain comment would then say
                     // the park twice.
                     _ => {
-                        maybe_made(n, &format!(": {}", why.line()), alone);
+                        maybe_made(n, &format!(": {said}"), alone);
                         if !alone {
                             self.owe(&note, since, ended, Some(offers));
                         }
@@ -1492,7 +1499,7 @@ fn unsent(home: &Path, issue: u64, r: &Report, why: Outcome) -> Written {
     }
     log(&format!(
         "WARN: #{issue} was not told how its cycle ended ({}): the next poll tells it from the record",
-        why.line()
+        tehas_adapter_api::caller::said(&why)
     ));
     log(&r.done);
     Written {
@@ -2400,6 +2407,25 @@ esac
             Some(Failure::Answered(Outcome::Refused(Refusal::Invalid)))
         );
         assert_eq!(marks_of_7(&w), vec![running(), merge]);
+    }
+
+    /// A write whose question the industry does not know is refused every time:
+    /// it is sent once.
+    #[test]
+    fn a_write_the_industry_does_not_know_is_sent_once() {
+        use tehas_adapter_api::serve::{not_knowing, Served};
+        let h = Host::new("marks-unknown");
+        let w = world();
+        let site = not_knowing(
+            Faulty::new(FakeSite::new(&w)),
+            Op::Tickets(TicketsOp::Unmark),
+        );
+        let site = Served::temp(std::sync::Arc::new(site))
+            .expect("the sockets bind")
+            .into_site(tehas_adapter_api::sockets::Socket::Cycle);
+        let mut writer = h.writer(&site);
+        assert!(!writer.relabel(&[running()], &[Mark::State(State::AwaitingMerge)]));
+        assert_eq!(h.count("write unmark"), 1);
     }
 
     #[test]

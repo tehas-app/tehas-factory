@@ -7,9 +7,9 @@
 //! the door — the door's socket is never opened, so a lift works with the
 //! operator down or not — and it moves no other file of the home.
 
-use std::env;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::start::home;
 use tehas_core::plugin::gate;
 
 pub fn main(given: &[String]) -> u8 {
@@ -54,12 +54,4 @@ fn lift(home: &Path, issue: u64) -> u8 {
 fn usage() -> u8 {
     eprintln!("usage: tehas phase lift <issue>");
     64
-}
-
-fn home() -> Option<PathBuf> {
-    let from = |name: &str| match env::var_os(name) {
-        Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
-        _ => None,
-    };
-    from("TEHAS_HOME").or_else(|| from("HOME"))
 }

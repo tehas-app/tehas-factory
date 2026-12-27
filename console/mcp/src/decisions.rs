@@ -115,27 +115,6 @@ pub const DECISIONS: [DecisionKind; 6] = [
     },
 ];
 
-/// The words the writers of `dispatch.log` use today, each a `logged` of
-/// `DECISIONS` or the first word of a `WRITER_NON_DECISIONS`. A word either
-/// writer logs that is in neither list, or a list that keeps a word no writer
-/// logs, fails the comparison in `tests/decisions.rs` rather than leaving a
-/// line of the log quietly unanswered.
-pub const WRITER_WORDS: [&str; 13] = [
-    "clear",
-    "drop the refresh of",
-    "finish",
-    "hold",
-    "hold refreshes",
-    "holding",
-    "ignore",
-    "lift",
-    "park",
-    "released",
-    "skip",
-    "start",
-    "wait",
-];
-
 /// A word the writers of `dispatch.log` log today that this tool answers as no
 /// decision, each with its line and the kind `kind_of` in `events` reads such
 /// a line as, so the vocabulary is pinned on both sides of the log: a `lift`

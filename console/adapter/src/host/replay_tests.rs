@@ -65,10 +65,10 @@ const METHODS: [(&str, &[&str]); 20] = [
     ("tickets.recent", &["IssueList"]),
     ("tickets.count", &["Repository"]),
     ("tickets.closed_since", &["ClosedSince"]),
-    ("board.open_work", &["OpenWork"]),
+    ("board.open_work", &["OpenWorkCounted"]),
     ("board.work_item", &["Repository", "IssuesWithClosers"]),
     ("board.closed_work", &["ClosedSince"]),
-    ("tickets.ticket", &["IssueFirst"]),
+    ("tickets.ticket", &["IssueFirstCounted"]),
     // The roads the batched reads of tehas-app/tehas-factory#5604 cure,
     // each on the aliased document its plain call asks by number words.
     ("tickets.what_is", &["Items"]),
@@ -243,7 +243,7 @@ fn replay_carried() -> std::collections::BTreeMap<String, Vec<String>> {
             "IssueEvents",
             &["number", "types", "owner", "name", "cursor"],
         ),
-        ("IssueFirst", &["number", "owner", "name", "cursor"]),
+        ("IssueFirstCounted", &["number", "owner", "name", "cursor"]),
         (
             "IssueList",
             &["owner", "name", "cursor", "states", "labels", "milestone"],
@@ -1165,19 +1165,19 @@ fn the_open_work_by_marks_leaves_the_host_and_a_blocker_holds_it() {
     let cases: [(&str, &'static str, Port, bool); 11] = [
         (
             "no filter",
-            "OpenWork",
+            "OpenWorkCounted",
             Port::Board(|b| open_work(b, Filter::default())),
             true,
         ),
         (
             "every mark",
-            "OpenWork",
+            "OpenWorkCounted",
             Port::Board(|b| open_work(b, epics())),
             true,
         ),
         (
             "any mark",
-            "OpenWork",
+            "OpenWorkCounted",
             Port::Board(|b| {
                 open_work(
                     b,
@@ -1191,7 +1191,7 @@ fn the_open_work_by_marks_leaves_the_host_and_a_blocker_holds_it() {
         ),
         (
             "a kind",
-            "OpenWork",
+            "OpenWorkCounted",
             Port::Board(|b| {
                 open_work(
                     b,
@@ -1205,7 +1205,7 @@ fn the_open_work_by_marks_leaves_the_host_and_a_blocker_holds_it() {
         ),
         (
             "a blocker",
-            "OpenWork",
+            "OpenWorkCounted",
             Port::Board(|b| {
                 open_work(
                     b,
@@ -1219,7 +1219,7 @@ fn the_open_work_by_marks_leaves_the_host_and_a_blocker_holds_it() {
         ),
         (
             "a mark and a mention",
-            "OpenWork",
+            "OpenWorkCounted",
             Port::Board(|b| {
                 open_work(
                     b,

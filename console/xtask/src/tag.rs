@@ -20,7 +20,7 @@
 //! them after its `cd`; the gate and the commits of a pull request run in a
 //! worktree of the head, removed when the task ends.
 
-use crate::changelog::{collect, name_release, order, Refusal};
+use crate::changelog::{collect, name_release, order, records, sections, Refusal};
 use crate::notes::{action_alone, misnamed, misnamed_why, new_since, page, PAGE_MAX_BYTES};
 use crate::pack::{is_exec, logical, Stage};
 use serde_json::Value;
@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use tehas_core::version::{self, Stage as Pre};
-use tehas_ports::{At, Body, Branch, ChangeNo, ChangeState, NewChange, WebLink, ALL_MAX};
+use tehas_ports::{At, Body, Branch, ChangeNo, ChangeState, NewChange, Release, WebLink, ALL_MAX};
 
 thread_local! {
     /// The lines a test listens for, kept in place of stderr.
@@ -89,6 +89,10 @@ pub trait CodeHost {
 
     /// The tags of the published finals: no draft and no prerelease.
     fn finals(&self, project: &str) -> Result<Vec<String>, String>;
+
+    /// Every published release of the project, prereleases too, as the public
+    /// list has them.
+    fn listed(&self, project: &str) -> Result<Vec<Release>, String>;
 }
 
 /// gh's own name for the branch a pull request merges from.
@@ -345,6 +349,12 @@ impl CodeHost for Operator {
     fn finals(&self, project: &str) -> Result<Vec<String>, String> {
         finals_by(|only, fields| self.list("release", project, only, fields))
     }
+
+    fn listed(&self, project: &str) -> Result<Vec<Release>, String> {
+        let args = pages::asked(project);
+        let out = self.ask(&args.iter().map(String::as_str).collect::<Vec<_>>(), None)?;
+        pages::read(&out).ok_or("gh's answer is not a list of releases".to_string())
+    }
 }
 
 /// What the operator's environment names that the task runs, read by the
@@ -391,8 +401,10 @@ pub struct Args {
     /// The minutes tag-release waits for the release gate.
     pub gate_wait: u64,
     /// The branch whose head is tagged, named by --branch, instead of the
-    /// remote's default branch: an alpha, a beta or a patch of an older minor.
+    /// remote's default branch: an alpha, a beta or a patch.
     pub branch: Option<String>,
+    /// Who lets the tag go on over the size of the list of releases, and why.
+    pub over_list: Option<String>,
 }
 
 impl Default for Args {
@@ -409,6 +421,7 @@ impl Default for Args {
             pins: true,
             gate_wait: 90,
             branch: None,
+            over_list: None,
         }
     }
 }
@@ -441,15 +454,31 @@ pub fn minor_made_on(branch: &str) -> &str {
 
 /// The first of `tags`, the ones a commit holds, that is of a higher minor than
 /// `release` (vX.Y.Z), compared as numbers, at whatever stage: a pre-alpha is
-/// work of that minor as its final is. With one on the default branch, a patch
-/// of `release` stands on its own branch; with one on the commit itself, no tag
-/// of `release` stands there at all, as the release workflow has it.
+/// work of that minor as its final is. A commit with one gets no tag of
+/// `release`, as the release workflow has it.
 pub fn later_minor<'a>(tags: &'a str, release: &str) -> Option<&'a str> {
     let own = minor_of(release)?;
     tags.lines().find(|t| {
         let (base, stage) = t.split_once('-').unwrap_or((t, "final"));
         version::is_release(base) && !stage.is_empty() && minor_of(base).is_some_and(|m| m > own)
     })
+}
+
+/// The newest final of each older minor of the major of `next` that is not among
+/// `held`, the tags a commit holds: `tags` has the newest first. A patch that was
+/// made on its branch and not merged here is one.
+pub fn lacked<'a>(tags: &'a str, held: &str, next: &str) -> Vec<&'a str> {
+    let Some(own) = minor_of(next) else {
+        return Vec::new();
+    };
+    let mut seen = Vec::new();
+    let finals = tags.lines().filter(|t| version::is_release(t));
+    let last = finals.filter(|t| {
+        let older = minor_of(t).filter(|m| m.0 == own.0 && m.1 < own.1 && !seen.contains(m));
+        seen.extend(older);
+        older.is_some()
+    });
+    last.filter(|t| !held.lines().any(|h| h == *t)).collect()
 }
 
 /// The major and the minor of vX.Y.Z or vX.Y, as numbers.
@@ -585,6 +614,15 @@ pub fn parse(args: &[String], pwd: &Path) -> Result<Parsed, String> {
                         .clone(),
                 );
             }
+            "--over-list" => {
+                let plain = |v: &&String| !v.trim().is_empty() && !v.contains(char::is_control);
+                a.over_list = Some(
+                    it.next()
+                        .filter(plain)
+                        .ok_or("--over-list needs one line: who lets the tag go on, and why")?
+                        .clone(),
+                );
+            }
             "--rukas-caps" => match it.next() {
                 Some(v) if pwd.join(v).is_file() => a.rukas_caps = Some(caps_path(pwd, v)),
                 _ => return Err("--rukas-caps needs a file".into()),
@@ -601,16 +639,21 @@ pub fn parse(args: &[String], pwd: &Path) -> Result<Parsed, String> {
     }
     // An rc and a final are cut from the default branch, the one the release
     // workflow holds them to; an alpha and a beta may come from the branch
-    // where the next minor is made. A patch of an older minor, once the
-    // default branch is on a later one, stands on its minor's branch.
-    let patch = match &a.version {
-        Some(v) => !v.ends_with(".0"),
-        None => a.part == Part::Patch,
-    };
-    if a.branch.is_some() && needs_proofs(a.pre) && !patch {
-        return Err("--branch is for an alpha, a beta or a patch of an older minor: any other release candidate or final is tagged on the default branch".into());
+    // where the next minor is made. A patch may stand on its minor's branch
+    // from the day the first final of that minor is published.
+    if a.branch.is_some() && needs_proofs(a.pre) && !is_patch(&a) {
+        return Err("--branch is for an alpha, a beta or a patch: any other release candidate or final is tagged on the default branch".into());
     }
     Ok(Parsed::Run(a))
+}
+
+/// Whether the arguments ask for a patch, vX.Y.Z with Z above 0, or a
+/// prerelease of one.
+fn is_patch(a: &Args) -> bool {
+    match &a.version {
+        Some(v) => !v.ends_with(".0"),
+        None => a.part == Part::Patch,
+    }
 }
 
 /// `$(cd "$(dirname "$v")" && pwd)/$(basename "$v")`.
@@ -759,25 +802,16 @@ pub fn chosen_version(
     }
 }
 
-/// The lines of a text as awk reads its records: a last newline ends a line
-/// and starts none.
-fn records(text: &str) -> Vec<&str> {
-    let mut v: Vec<&str> = text.split('\n').collect();
-    if text.ends_with('\n') || text.is_empty() {
-        v.pop();
-    }
-    v
-}
-
 /// The section of a changelog for one release, as scripts/release-notes.sh
 /// prints it: the lines after "## <name>" (alone, or followed by a space and
-/// anything) up to the next "## " line, blank lines at either end taken off.
-/// None when the text has no such heading.
+/// anything) up to the next heading of a section ([`sections`]), blank lines at
+/// either end taken off. None when the text has no such heading.
 pub fn section(text: &str, name: &str) -> Option<String> {
     let mut found = false;
     let mut lines = Vec::new();
-    for line in records(text) {
-        if line.starts_with("## ") {
+    let text = records(text);
+    for (line, names) in text.iter().zip(sections(&text)) {
+        if names {
             if found {
                 break;
             }
@@ -787,7 +821,7 @@ pub fn section(text: &str, name: &str) -> Option<String> {
             continue;
         }
         if found {
-            lines.push(line);
+            lines.push(*line);
         }
     }
     if !found {
@@ -1117,14 +1151,14 @@ pub fn run(
     };
 
     let (tags, _) = capture(git().args(["tag", "--list", "v*", "--sort=-v:refname"]));
-    // A release candidate or a final on a branch is a patch of that branch's
-    // minor: it is numbered after the newest final of it.
-    let patch_on = a.branch.as_deref().filter(|_| needs_proofs(a.pre));
+    // A patch on a branch, its prereleases too, is one of that branch's minor:
+    // it is numbered after the newest final of it, whatever later minor is out.
+    let patch_on = a.branch.as_deref().filter(|_| is_patch(a));
     let latest = match patch_on {
         Some(named) => {
             let own = |t: &&str| version::is_release(t) && prerelease_branch(t) == named;
             let Some(last) = tags.lines().find(own) else {
-                say!("tag-release: no final of a minor made on {named} is out: its first one is tagged on the default branch; nothing was tagged");
+                say!("tag-release: no final of a minor made on {named} is out: its first one is tagged on the default branch, and an alpha or a beta of that one is asked for with --version; nothing was tagged");
                 return 1;
             };
             Some(last.to_string())
@@ -1193,15 +1227,15 @@ pub fn run(
             } else if a.branch.is_some() {
                 let first = format!("{}.0", minor_made_on(&branch));
                 if later_minor(latest, &first).is_some() {
-                    say!("tag-release: {latest} is out, a later minor than the one made on {branch}: a patch of an older minor has no alpha and no beta, tag its release candidate or its final with --patch --branch {branch}; nothing was tagged");
+                    say!("tag-release: {latest} is out, a later minor than the one made on {branch}: only a patch is tagged there now, with --patch --branch {branch}, its alphas and betas too; nothing was tagged");
                 } else {
                     say!("tag-release: {latest} is not on {branch}: merge the tag {latest} into {branch} first; nothing was tagged");
                 }
             } else {
                 // A hand-made tag carries no pi-rukas line, which the release
-                // refuses: the way through is the merge, not a hand tag.
-                let line = prerelease_branch(latest);
-                say!("tag-release: {latest} is not on {branch}: merge {line} into {branch} first; nothing was tagged");
+                // refuses: the way through is the merge, not a hand tag. The
+                // branch of its minor may not hold it either.
+                say!("tag-release: {latest} is not on {branch}: merge the tag {latest} into {branch} first; nothing was tagged");
             }
             return 1;
         }
@@ -1259,25 +1293,36 @@ pub fn run(
         } else if next.ends_with(".0") {
             format!("it came into {branch} before the final of this one")
         } else {
-            format!("tag a prerelease of the later minor on {branch} first, then a patch of the older one is tagged on {line}, with --patch --branch {line}")
+            format!("a patch of the older one is tagged on {line}, with --patch --branch {line}")
         };
         say!("tag-release: {branch} at {} has {file}, the work of a later minor than {next}: {way}; nothing was tagged", short(&head));
         return 1;
     }
-    if a.branch.is_none() {
-        if let Some(open) = open_minor(&tags, latest.as_deref(), &next) {
-            let first = open.split_once('-').map_or(open, |(base, _)| base);
+    if let Some(open) = open_minor(&tags, latest.as_deref(), &next) {
+        let first = open.split_once('-').map_or(open, |(base, _)| base);
+        if a.branch.is_some() {
+            // The head of a branch may be a commit that the default branch holds.
+            let Some((main, at)) = default_head() else {
+                return 1;
+            };
+            let on_main = git()
+                .args(["merge-base", "--is-ancestor", &head, &at])
+                .stderr(Stdio::null())
+                .status();
+            match on_main.ok().and_then(|s| s.code()) {
+                Some(1) => {}
+                Some(0) => {
+                    say!("tag-release: {open} is out and its final {first} is not, and {main} holds the head of {branch}: with a tag of {next} there, {first} could not be tagged on {main} any more. An alpha or a beta of {next} is tagged on a commit of {branch} that {main} does not hold; nothing was tagged");
+                    return 1;
+                }
+                _ => {
+                    say!("tag-release: cannot tell whether {main} holds the head of {branch}; nothing was tagged");
+                    return 1;
+                }
+            }
+        } else {
             let line = prerelease_branch(&next);
-            say!("tag-release: {open} is out and its final {first} is not: with a tag of {next} on {branch}, {first} could not be tagged there any more. Until {first} is tagged, an alpha or a beta of {next} is tagged on {line}, with --branch {line}; nothing was tagged");
-            return 1;
-        }
-    }
-    if patch_on.is_some() {
-        let Some((main, at)) = default_head() else {
-            return 1;
-        };
-        if !held(&at).is_some_and(|tags| later_minor(&tags, &next).is_some()) {
-            say!("tag-release: {main} holds no tag of a later minor: {next} is tagged on {main}, not on {branch}; nothing was tagged");
+            say!("tag-release: {open} is out and its final {first} is not: with a tag of {next} on {branch}, {first} could not be tagged there any more. Until {first} is tagged, an alpha or a beta of {next} is tagged on {line}, with --branch {line}. A minor that is given up keeps its number: the next release of {branch} takes it, with --version {first}; nothing was tagged");
             return 1;
         }
     }
@@ -1395,7 +1440,8 @@ pub fn run(
     } else {
         text.clone()
     };
-    match weighed(&page(full, &next)) {
+    let page = page(full, &next);
+    match weighed(&page) {
         Ok(None) => {}
         Ok(Some(told)) => say!("tag-release: the page of {next} {told}"),
         Err(why) => {
@@ -1455,6 +1501,32 @@ pub fn run(
         }
         return 1;
     }
+    // The page joins the list of releases that every installed host reads.
+    let over_list = match listed_free(&git, remote, code_host, latest.is_some(), &next, &page) {
+        Ok(free) => {
+            let least = pages::LIST_FREE;
+            let told = format!(
+                "with the page of {next} the public list of releases leaves {free} bytes free, and {least} are to stay free"
+            );
+            match &a.over_list {
+                _ if free >= least as i64 => {
+                    say!("tag-release: {told}");
+                    None
+                }
+                Some(who) => {
+                    say!("tag-release: {told}: this tag goes on over it, by --over-list: {who}");
+                    Some(format!(
+                        "over the list of releases, {free} bytes free: {who}"
+                    ))
+                }
+                None => {
+                    say!("tag-release: {told}: shorten the pages of old releases, or ask the release's manager for an exception, which --over-list names; nothing was tagged");
+                    return 1;
+                }
+            }
+        }
+        Err(code) => return code,
+    };
     let rename = a.pre.is_none() && name == "Unreleased";
 
     let range = match &latest {
@@ -1463,6 +1535,11 @@ pub fn run(
     };
     let (count, _) = capture(git().args(["rev-list", "--count", &range]));
     let since = latest.as_deref().unwrap_or("the start");
+    if a.branch.is_none() {
+        for last in lacked(&tags, &own, &next) {
+            say!("tag-release: {last} is not on {branch}, so {next} may lack what it cures: merge the tag {last} into {branch} first, unless its cures are there in another way");
+        }
+    }
     if a.dry {
         if !fragments.is_empty() {
             say!(
@@ -1569,10 +1646,13 @@ pub fn run(
             return 1;
         }
     };
-    let note = match &pin {
-        Some((commit, what)) => format!("Release {next} - {message}\n\npi-rukas {commit} {what}"),
-        None => format!("Release {next} - {message}"),
-    };
+    let mut note = format!("Release {next} - {message}");
+    if let Some(over) = over_list {
+        note += &format!("\n\n{over}");
+    }
+    if let Some((commit, what)) = &pin {
+        note += &format!("\n\npi-rukas {commit} {what}");
+    }
     if !runs(git().args(["tag", "-a", &next, "-m", &note, &head]), false) {
         say!("tag-release: cannot create {next}");
         return 1;
@@ -1589,6 +1669,22 @@ pub fn run(
         "tag-release: tagged {branch} at {} as {next} ({count} commits since {since})",
         short(&head)
     );
+    // A patch from its branch: the default branch needs its cures too.
+    if patch_on.is_some() && a.pre.is_none() {
+        let main = default_head();
+        let on_main = |at: &str| {
+            git()
+                .args(["merge-base", "--is-ancestor", &head, at])
+                .status()
+        };
+        if !main
+            .as_ref()
+            .is_some_and(|(_, at)| on_main(at).is_ok_and(|s| s.success()))
+        {
+            let main = main.map_or("the default branch".into(), |(main, _)| main);
+            say!("tag-release: {main} does not hold {next}: merge the tag {next} into {main} once it is published, or the next release from {main} lacks what it cures");
+        }
+    }
     tehas_core::outln!("{next}");
     0
 }
@@ -1597,6 +1693,31 @@ pub fn run(
 /// at their larger number: for every release but an alpha or a beta.
 fn needs_proofs(pre: Option<Pre>) -> bool {
     !matches!(pre, Some(Pre::Alpha | Pre::Beta))
+}
+
+/// The bytes that the list of releases leaves free with the page of `next` on it,
+/// or the status to end with: a list that cannot be read is no yes, nor is an
+/// empty one once a final is tagged.
+fn listed_free(
+    git: &dyn Fn() -> Command,
+    remote: &str,
+    code_host: &dyn CodeHost,
+    released: bool,
+    next: &str,
+    page: &str,
+) -> Result<i64, u8> {
+    let project = project_of(git(), remote, code_host)?;
+    let list = code_host.listed(&project).and_then(|list| {
+        let none = released && list.is_empty();
+        (!none).then_some(list).ok_or("it is empty".into())
+    });
+    list.and_then(|list| pages::free(list, &project, next, page))
+        .map_err(|why| {
+            say!(
+                "tag-release: cannot weigh the public list of releases: {why}; nothing was tagged"
+            );
+            1
+        })
 }
 
 /// The checkout's own project, as its remote names it: the line alone when it
@@ -2415,6 +2536,7 @@ fn pins(ctx: &Ctx, next: &str) -> Option<u8> {
 }
 
 pub mod lane;
+mod pages;
 mod riphub;
 
 #[cfg(test)]

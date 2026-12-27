@@ -27,8 +27,9 @@ issues lack the label, those whose labels do not hold it or could not be read,
 and gives each of them the label;
 `console tidy run` is the one that logs the read. Each read goes under the same
 60 seconds as the count
-below, and one that failed on a bad minute (a 5xx, a bare 403, or the bound) is
-tried once more, after a second, as the poll's reads are. A read that still
+below, and one that failed on a bad minute (a 5xx or the bound) is
+tried once more, after a second, as the poll's reads are. A bare 403 is a denial
+and is not tried again: the next run asks again. A read that still
 failed is a line `WARN status: <what> was not read: <reason>`, with the tickets
 port's words, and goes on the host's record of failed adapter calls that
 [tehasbot health](#tehasbot-health) counts. The snapshot is still written,
@@ -284,7 +285,10 @@ rate limit was reached`, `the adapter failed with a server error`, `the adapter
 refused the call`, `the adapter did not answer in time`, `the adapter could not
 be reached`, or `the adapter's answer could not be read`. Behind an industry
 older than the factory it can be `industry's gateway does not take a query of
-this release: update industry`, kept once for each poll that met it. A read through the
+this release: update industry`, kept once for each poll that met it, or
+`industry does not know a question of this release: update industry first`. One
+call of that last kind is enough for a warning, since no wait mends it: see
+[which goes first](/tools-update#behind-an-industry-which-goes-first). A read through the
 tickets port, such as status's read of the shipped issues and of the issues in
 work and the tidy's search, names the port's outcome in its log line, and its
 kind here is named from that answer: a spent budget is `the adapter's rate

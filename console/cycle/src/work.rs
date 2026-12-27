@@ -520,9 +520,10 @@ fn no_cycle_token(from: &str) -> String {
     format!("tehas work: no cycle token from {from}, not starting a cycle")
 }
 
-/// The word for the path the cycle token is asked along: read through
-/// the one reader of the upstream setting, so nothing else decides it.
-fn mint_path() -> &'static str {
+/// The word for the path the token of a cycle or a session is asked along:
+/// read through the one reader of the upstream setting, so nothing else
+/// decides it.
+pub fn mint_path() -> &'static str {
     if tehas_adapter_api::stamp::Stamped::of(
         tehas_adapter_api::sockets::Socket::Cycle,
         &|name| std::env::var(name).ok(),

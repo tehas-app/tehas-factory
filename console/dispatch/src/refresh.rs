@@ -193,17 +193,17 @@ impl Run {
         let digest = {
             let mut host = match self.site.code_host(&by, caller) {
                 Ok(host) => host,
-                Err(o) => return stop(o.line().to_string()),
+                Err(o) => return stop(tehas_adapter_api::caller::said_briefly(&o).to_string()),
             };
             match host.change(no, ALL_MAX) {
                 Ok(ch) => ch.digest,
                 Err(Outcome::NotFound) => return stop(self.said_no_answer(pr)),
-                Err(o) => return stop(o.line().to_string()),
+                Err(o) => return stop(tehas_adapter_api::caller::said_briefly(&o).to_string()),
             }
         };
         let mut open_work = match self.site.board(&by, caller) {
             Ok(board) => board,
-            Err(o) => return stop(o.line().to_string()),
+            Err(o) => return stop(tehas_adapter_api::caller::said_briefly(&o).to_string()),
         };
         let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
         ask.changes = Some((ChangeStates::Open, Window::Whole(ALL_MAX)));

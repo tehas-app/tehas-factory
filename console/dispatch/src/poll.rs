@@ -836,7 +836,7 @@ fn board_or_said(
         .map_err(|o| {
         said.push(format!(
             "the board could not be made ({}), so no blocker's state is read and every blocked issue stays held",
-            o.line()
+            tehas_adapter_api::caller::said_briefly(&o)
         ))
     })
     .ok()
@@ -945,7 +945,9 @@ fn body(
                 // the failure, so the record holds it rather than a class
                 // read out of the line's words.
                 say(&f.line);
-                if !dry {
+                // A question the industry does not know is kept once for
+                // the poll, at its end.
+                if !dry && *kind != tehas_ports::UNKNOWN_QUERY {
                     tehas_core::adapter_fails::note_label(home, tehas_core::time::now(), kind);
                 }
             } else {
@@ -2475,7 +2477,7 @@ mod tests {
         tehas_core::end_fault::write(&home, &rec).unwrap();
         let settings = Settings::parse(&json!({}));
         let mut w = writer_of(&home);
-        let calls = Calls::idle(
+        let calls = Calls::for_poll(
             Duration::from_secs(1),
             home.join("libexec/store").to_string_lossy().into_owned(),
         );

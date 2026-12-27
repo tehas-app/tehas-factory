@@ -62,6 +62,7 @@ wasm_sum=${line%% *}
 echo "the component run: $wasm_sum"
 module=host::plugin_laws_tests
 replay=$module::the_replay_answers_every_recorded_exchange
+answers=$module::every_recorded_answer_passes_the_check_of_the_host
 filter="test(/^$module::/) - test(/the_published_|the_staged_/)"
 env -u TEHAS_PINWORLD_DIR \
   TEHAS_PLUGIN_ADAPTER_WASM="$dir/$component" \
@@ -81,7 +82,7 @@ if grep -qE 'skipped:|SKIPPED' "$laws"; then
   echo "a plugin law skipped: a run meant to test may not pass on nothing" >&2
   exit 1
 fi
-# The laws that start the host on the component, and the replay of its
+# The laws that start the host on the component, and the two that read its
 # recordings, each by name.
 bad=0 ran=0
 form='(pass\|\||not run\|[^|]+\|)asked [0-9]+(;|$)'
@@ -111,6 +112,7 @@ for law in \
   "$module::health_laws" \
   "$module::sinks_laws" \
   "$module::ledger_laws" \
+  "$module::every_recorded_answer_passes_the_check_of_the_host" \
   "$module::the_replay_answers_every_recorded_exchange"; do
   if ! grep -qE "PASS.*[[:space:]]${law}[[:space:]]*$" "$laws"; then
     echo "the plugin law did not run: $law" >&2
@@ -119,7 +121,7 @@ for law in \
     continue
   fi
   ran=$((ran + 1))
-  [ "$law" != "$replay" ] || continue
+  [ "$law" != "$replay" ] && [ "$law" != "$answers" ] || continue
   group=${law#"$module"::}
   group=${group%_laws}
   got=$(grep -cE "^ *score\|$group\|[^|]+\|$form" "$laws")

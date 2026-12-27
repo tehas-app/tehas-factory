@@ -147,20 +147,6 @@ fn unbase64(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// The credit of a ready issue: alice's application of the ready mark, with
-/// the board answering it by the id the pins spell.
-fn ready_credit(site: &tehas_ports::fake::World) -> (tehas_ports::Mark, tehas_ports::TicketEvent) {
-    let ready = ready_mark(site);
-    let asked = credited_mark(
-        site,
-        ready.clone(),
-        "alice",
-        tehas_core::time::now() - 60,
-        READY_PIN,
-    );
-    (ready, asked)
-}
-
 /// A ready ticket of the site, its text as given.
 fn ready_ticket(
     n: u64,

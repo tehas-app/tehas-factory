@@ -60,12 +60,6 @@ impl Held {
         file.lock()?;
         Ok(Held(file))
     }
-
-    /// A shared lock of `file`, waited for.
-    pub fn take_shared(file: File) -> std::io::Result<Held> {
-        file.lock_shared()?;
-        Ok(Held(file))
-    }
 }
 
 impl Drop for Held {

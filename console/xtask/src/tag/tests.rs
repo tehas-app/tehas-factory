@@ -121,7 +121,7 @@ fn a_branch_is_named_for_an_alpha_a_beta_or_a_patch_only() {
         Some("v22_riphub")
     );
     assert_eq!(args(&[]).branch, None);
-    let refused = Err("--branch is for an alpha, a beta or a patch of an older minor: any other release candidate or final is tagged on the default branch".into());
+    let refused = Err("--branch is for an alpha, a beta or a patch: any other release candidate or final is tagged on the default branch".into());
     for pre in [&[][..], &["--pre", "rc"]] {
         for kind in [&["--minor"][..], &["--major"], &["--version", "v2.3.0"]] {
             let v = [&["--branch", "v2.3"], pre, kind].concat();
@@ -321,6 +321,32 @@ fn a_section_is_its_lines_up_to_the_next_heading() {
     assert_eq!(section(LOG, "v0.1"), None);
     assert_eq!(section("## v1.0.0\n\n\n", "v1.0.0").as_deref(), Some(""));
     assert_eq!(section("## v1.0.0", "v1.0.0").as_deref(), Some(""));
+    // In a code block a line is text; a release's name is one all the same, so a
+    // block that is left open runs into no other release.
+    let of = |body: &str| {
+        let log = format!("## v2.0.0\n\n{body}\n\n## v1.0.0\n\n```\n## b\n```\nold\n");
+        assert_eq!(
+            section(&log, "v1.0.0").as_deref(),
+            Some("```\n## b\n```\nold"),
+            "{body}"
+        );
+        section(&log, "v2.0.0").unwrap()
+    };
+    for whole in [
+        "```sh\n## a\n```\nmore",
+        "~~~~\n```\n## a\n~~~\n~~~~\nmore",
+        "```\n```sh\n## a\n```\nmore",
+        "```\nleft open",
+    ] {
+        assert_eq!(of(whole), whole);
+    }
+    for cut in [
+        "```x``` y\n## a",
+        "```\n## a",
+        "```\nx\n```\n## a\n```\nx\n```",
+    ] {
+        assert_eq!(of(cut), cut.split("\n## a").next().unwrap(), "{cut}");
+    }
 }
 
 #[test]
@@ -435,7 +461,7 @@ fn the_pull_requests_say_what_they_do_and_what_waits() {
 /// A bare remote with one commit tagged v0.1.0 and a clone the task runs in.
 /// Its code host is the ports' fake: `code` is the project the remote names,
 /// `up` the upstream project of a polyfill, `up-owner/pi-rukas`.
-struct Remote {
+pub(super) struct Remote {
     dir: TestDir,
     code: World,
     up_world: std::cell::RefCell<World>,
@@ -445,6 +471,8 @@ struct Remote {
     /// The published finals of its releases, and of pi-rukas.
     published: std::cell::RefCell<Result<Vec<String>, String>>,
     rukas_published: std::cell::RefCell<Result<Vec<String>, String>>,
+    /// The public list of its releases, with their pages.
+    listed: std::cell::RefCell<Result<Vec<Release>, String>>,
 }
 
 /// The code host of a fixture: the ports' fake answering every question.
@@ -459,6 +487,7 @@ struct Asks {
     /// What it answers for the published finals, and for those of pi-rukas.
     published: Result<Vec<String>, String>,
     rukas_published: Result<Vec<String>, String>,
+    listed: Result<Vec<Release>, String>,
 }
 
 impl Asks {
@@ -471,6 +500,7 @@ impl Asks {
             view: Some(PROJECT.to_string()),
             published: Ok(Vec::new()),
             rukas_published: Ok(Vec::new()),
+            listed: Ok(Vec::new()),
         }
     }
 
@@ -548,6 +578,11 @@ impl CodeHost for Asks {
             other => panic!("the releases of {other}"),
         }
     }
+
+    fn listed(&self, project: &str) -> Result<Vec<Release>, String> {
+        assert_eq!(project, PROJECT);
+        self.listed.clone()
+    }
 }
 
 /// The project a fixture's remote names.
@@ -559,7 +594,7 @@ const UP: &str = "up-owner/pi-rukas";
 const GATE_FILE: &str = "up/.github/workflows/release-gate.yml";
 
 impl Remote {
-    fn new() -> Remote {
+    pub(super) fn new() -> Remote {
         let r = Remote {
             dir: TestDir::new("xtask-tag"),
             code: World::new().named(PROJECT),
@@ -569,6 +604,9 @@ impl Remote {
             rukas_published: std::cell::RefCell::new(Ok(["v0.14.0", "v0.14.1"]
                 .map(str::to_string)
                 .to_vec())),
+            listed: std::cell::RefCell::new(Ok(pages::coming(PROJECT, "v0.1.0", "- x")
+                .into_iter()
+                .collect())),
         };
         r.git(&["init", "--quiet", "--bare", "-b", "main", "origin.git"]);
         r.git(&["init", "--quiet", "-b", "main", "up"]);
@@ -666,6 +704,7 @@ impl Remote {
         Asks {
             published: self.published.borrow().clone(),
             rukas_published: self.rukas_published.borrow().clone(),
+            listed: self.listed.borrow().clone(),
             ..Asks::plain(self.code.clone(), self.up_world.borrow().clone())
         }
     }
@@ -1043,10 +1082,27 @@ fn a_later_minor_waits_on_its_branch_for_the_final_of_the_open_one() {
             );
             says(
                 &heard,
-                "Until v0.2.0 is tagged, an alpha or a beta of v0.3.0 is tagged on v0.3, with --branch v0.3; nothing was tagged",
+                "Until v0.2.0 is tagged, an alpha or a beta of v0.3.0 is tagged on v0.3, with --branch v0.3. A minor that is given up keeps its number: the next release of main takes it, with --version v0.2.0; nothing was tagged",
             );
         }
-        let (code, heard) = r.tag(&[&alpha[..], &["--branch", "v0.3"]].concat());
+        // On its branch too, while main holds the head of it; not once the branch
+        // has a commit of its own.
+        let on = [&alpha[..], &["--branch", "v0.3"]].concat();
+        let (code, heard) = r.tag(&on);
+        assert_eq!(code, 1, "{heard}");
+        says(
+            &heard,
+            &format!("{open} is out and its final v0.2.0 is not, and main holds the head of v0.3"),
+        );
+        says(&heard, "An alpha or a beta of v0.3.0 is tagged on a commit of v0.3 that main does not hold; nothing was tagged");
+        let own = up(&["commit-tree", "-p", "main", "-m", "own", "main^{tree}"]);
+        up(&[
+            "push",
+            "--quiet",
+            "origin",
+            &format!("{own}:refs/heads/v0.3"),
+        ]);
+        let (code, heard) = r.tag(&on);
         assert_eq!(code, 0, "{heard}");
         // The open minor goes on, and with its final out the later one starts.
         let (code, heard) = r.tag(&["--minor", "--pre", "rc", "--dry-run"]);
@@ -1089,7 +1145,7 @@ fn a_commit_with_the_frozen_names_of_a_later_minor_is_not_tagged_as_an_older_one
             &heard,
             "has api/surface-0.2.txt, the work of a later minor than v0.1.1",
         );
-        says(&heard, "then a patch of the older one is tagged on v0.1, with --patch --branch v0.1; nothing was tagged");
+        says(&heard, "than v0.1.1: a patch of the older one is tagged on v0.1, with --patch --branch v0.1; nothing was tagged");
     }
     let (code, heard) = r.tag(&["--patch", "--branch", "v0.1"]);
     assert_eq!(code, 1, "{heard}");
@@ -1103,35 +1159,27 @@ fn a_commit_with_the_frozen_names_of_a_later_minor_is_not_tagged_as_an_older_one
     assert_eq!(later_surface(files, "v2.10.0"), None);
 }
 
-/// Tags that cannot be read are no answer, the head's or the default branch's.
+/// Tags that cannot be read are no answer.
 #[test]
 fn a_head_whose_tags_cannot_be_read_is_not_tagged() {
-    for (unread, words) in [
-        ("v0.1", "cannot read the tags that"),
-        ("main", "main holds no tag of a later minor"),
-    ] {
-        let r = Remote::new();
-        r.changelog(TWO_MINORS);
-        let up = |a: &[&str]| r.git(&[&["-C", "up"], a].concat());
-        up(&["push", "--quiet", "origin", "main:refs/heads/v0.1"]);
-        up(&["commit", "--quiet", "--allow-empty", "-m", "on"]);
-        up(&["tag", "v0.2.0-rc.1"]);
-        up(&["push", "--quiet", "origin", "main", "v0.2.0-rc.1"]);
-        let v = ["--patch", "--branch", "v0.1", "--dry-run"];
-        let (code, heard) = r.tag(&v);
-        assert_eq!(code, 0, "{heard}");
-        let at = r.origin(&["rev-parse", unread]);
-        r.exe(
-            "bin/git",
-            &format!(
-                "#!/bin/sh\ncase \"$*\" in *'tag --merged {at}') exit 128 ;; esac\n\
-                 PATH=${{PATH#*:}}\nexport PATH\nexec git \"$@\"\n"
-            ),
-        );
-        let (code, heard) = r.tag(&v);
-        assert_eq!(code, 1, "{unread}: {heard}");
-        says(&heard, words);
-    }
+    let r = Remote::new();
+    r.changelog(TWO_MINORS);
+    let up = |a: &[&str]| r.git(&[&["-C", "up"], a].concat());
+    up(&["push", "--quiet", "origin", "main:refs/heads/v0.1"]);
+    let v = ["--patch", "--branch", "v0.1", "--dry-run"];
+    let (code, heard) = r.tag(&v);
+    assert_eq!(code, 0, "{heard}");
+    let at = r.origin(&["rev-parse", "v0.1"]);
+    r.exe(
+        "bin/git",
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *'tag --merged {at}') exit 128 ;; esac\n\
+             PATH=${{PATH#*:}}\nexport PATH\nexec git \"$@\"\n"
+        ),
+    );
+    let (code, heard) = r.tag(&v);
+    assert_eq!(code, 1, "{heard}");
+    says(&heard, "cannot read the tags that");
 }
 
 /// What the tagging command answers goes by the published finals too: a patch on
@@ -1290,7 +1338,7 @@ fn the_command_takes_the_roads_that_the_release_workflow_takes() {
     origin(&["fetch", "--quiet", "origin"]);
     let base = origin(&["rev-parse", "origin/main"]);
     let at = roads::history(origin, &format!("{base}^{{tree}}"), Some(&base));
-    for road in roads::roads(true) {
+    for road in roads::roads() {
         for place in ["work", "origin.git"] {
             let old = r.git(&["-C", place, "tag", "--list", "v2*"]);
             if !old.is_empty() {
@@ -1350,7 +1398,7 @@ const TWO_MINORS: &str = "## Unreleased\n\n### Changes\n\n- z\n\n### Adopter act
     ## v0.1.1\n\n### Changes\n\n- y\n\n### Adopter action\n\nNone.\n";
 
 #[test]
-fn a_patch_of_an_older_minor_is_tagged_on_its_branch_once_main_is_on_a_later_one() {
+fn a_patch_is_tagged_on_its_branch_whatever_main_holds() {
     let r = Remote::new();
     // The branch v0.1 holds v0.1.0 and a commit that main does not.
     r.changelog(TWO_MINORS);
@@ -1364,12 +1412,7 @@ fn a_patch_of_an_older_minor_is_tagged_on_its_branch_once_main_is_on_a_later_one
     r.git(&on);
     r.git(&[&push[..], &["main"]].concat());
     let patch = |more: &[&str]| r.tag(&[&["--patch", "--branch", "v0.1"], more].concat());
-    let (code, heard) = patch(&[]);
-    assert_eq!(code, 1, "{heard}");
-    says(
-        &heard,
-        "main holds no tag of a later minor: v0.1.1 is tagged on main, not on v0.1",
-    );
+    assert_eq!(patch(&["--dry-run"]).0, 0);
     r.git(&["-C", "up", "tag", "v0.2.0-beta.1"]);
     r.git(&[&push[..], &["v0.2.0-beta.1"]].concat());
     assert_eq!(patch(&["--dry-run"]).0, 0);
@@ -1382,16 +1425,35 @@ fn a_patch_of_an_older_minor_is_tagged_on_its_branch_once_main_is_on_a_later_one
     let (code, heard) = patch(&["--version", "v0.2.1"]);
     assert_eq!(code, 1, "{heard}");
     says(&heard, "a patch of v0.2.1 is tagged on v0.2");
-    // A patch has no alpha and no beta: the words do not lead v0.2.0 here.
+    // The alphas and betas of a patch count on from the last final of its
+    // minor, and not from the later one; another minor's have no place here,
+    // and the words do not lead v0.2.0 here.
     for stage in ["alpha", "beta"] {
-        let (code, heard) = patch(&["--pre", stage]);
+        let (code, heard) = patch(&["--pre", stage, "--dry-run"]);
+        assert_eq!(code, 0, "{heard}");
+        says(&heard, &format!(" as v0.1.1-{stage}.1 ("));
+        let (code, heard) = r.tag(&["--minor", "--branch", "v0.1", "--pre", stage]);
         assert_eq!(code, 1, "{heard}");
-        says(&heard, "a patch of an older minor has no alpha and no beta, tag its release candidate or its final with --patch --branch v0.1");
+        says(
+            &heard,
+            "only a patch is tagged there now, with --patch --branch v0.1",
+        );
         assert!(!heard.contains("merge"), "{heard}");
     }
     let (code, heard) = patch(&["--pre", "rc"]);
     assert_eq!(code, 0, "{heard}");
     let (code, heard) = patch(&[]);
+    assert_eq!(code, 0, "{heard}");
+    // Main has its cures only with a merge, and the command says so.
+    says(
+        &heard,
+        "main does not hold v0.1.1: merge the tag v0.1.1 into main",
+    );
+    let (code, heard) = r.tag(&["--version", "v0.2.1", "--pre", "rc", "--dry-run"]);
+    says(
+        &heard,
+        "v0.1.1 is not on main, so v0.2.1-rc.1 may lack what it cures",
+    );
     assert_eq!(code, 0, "{heard}");
     let at = |rev: &str| r.git(&["-C", "origin.git", "rev-parse", rev]);
     assert_eq!(at("v0.1.1^{commit}"), at("v0.1"));
@@ -1414,50 +1476,36 @@ fn a_patch_of_an_older_minor_is_tagged_on_its_branch_once_main_is_on_a_later_one
 fn a_commit_that_was_given_another_parent_moves_no_tag() {
     for by in graph::WAYS {
         let r = Remote::new();
-        r.changelog(
-            "## Unreleased\n\n## v0.1.1\n\n### Changes\n\n- y\n\n### Adopter action\n\nNone.\n",
-        );
-        let aside = [
-            "-C",
-            "up",
-            "commit",
-            "--quiet",
-            "--allow-empty",
-            "-m",
-            "aside",
-        ];
-        r.git(&["-C", "up", "switch", "--quiet", "-c", "v0.1"]);
-        r.git(&aside);
-        r.git(&["-C", "up", "switch", "--quiet", "-c", "beside"]);
-        r.git(&aside);
-        r.git(&["-C", "up", "tag", "v0.2.0-rc.1"]);
-        r.git(&[
-            "-C",
-            "up",
-            "push",
-            "--quiet",
-            "origin",
-            "v0.1",
-            "v0.2.0-rc.1",
-        ]);
-        r.git(&["-C", "work", "fetch", "--quiet", "--tags", "origin"]);
-        let at = |rev: &str| r.git(&["-C", "work", "rev-parse", rev]);
-        let (main, parent) = (at("origin/main"), at("v0.2.0-rc.1^{commit}"));
-        // Main moves on by two commits, and the first of them seems to have the
-        // candidate for its parent: git reads the last from its own object.
-        let child = main;
-        let tree = r.git(&["-C", "work", "rev-parse", &format!("{child}^{{tree}}")]);
-        let main = r.git(&["-C", "work", "commit-tree", "-p", &child, "-m", "on", &tree]);
-        let top = r.git(&["-C", "work", "commit-tree", "-p", &main, "-m", "top", &tree]);
-        let to = format!("{top}:refs/heads/main");
-        r.git(&["-C", "work", "push", "--quiet", "origin", &to]);
-        graph::other_parent(&r.at("work"), by, &main, &parent);
-        let merged = r.git(&["-C", "work", "tag", "--merged", &top]);
-        assert!(merged.contains("v0.2.0-rc.1"), "{merged}");
+        let work = |a: &[&str]| r.git(&[&["-C", "work"], a].concat());
+        // The branch parts from main before v0.1.0, and the first of its two
+        // commits seems to have v0.1.0 for its parent: git reads the last from
+        // its own object.
+        let on = |p: &str| work(&["commit-tree", "-p", p, "-m", "on", "v0.1.0^{tree}"]);
+        let child = on("v0.1.0~1");
+        let top = on(&child);
+        let to = format!("{top}:refs/heads/v0.1");
+        work(&["push", "--quiet", "origin", &to]);
+        work(&["fetch", "--quiet", "origin"]);
+        let parent = work(&["rev-parse", "v0.1.0^{commit}"]);
+        graph::other_parent(&r.at("work"), by, &child, &parent);
+        let merged = work(&["tag", "--merged", &top]);
+        assert!(merged.contains("v0.1.0"), "{merged}");
         let (code, heard) = r.tag(&["--patch", "--branch", "v0.1", "--dry-run"]);
         assert_eq!(code, 1, "{by}: {heard}");
-        says(&heard, "main holds no tag of a later minor");
+        says(&heard, "v0.1.0 is not on v0.1");
     }
+}
+
+/// A patch that was made on its branch is named while main lacks it: the last
+/// of each older minor of the same major.
+#[test]
+fn the_last_patch_of_an_older_minor_that_main_lacks_is_named() {
+    let tags = "v2.4.0\nv2.3.10-rc.1\nv2.3.9\nv2.3.1\nv2.2.4\nv2.2.3\nv2.1.0\nv1.9.9";
+    let named = |held: &str, next: &str| lacked(tags, &held.replace(' ', "\n"), next);
+    assert_eq!(named("v2.4.0 v2.3.1 v2.2.4 v2.1.0", "v2.4.1"), ["v2.3.9"]);
+    assert_eq!(named("v2.4.0 v2.3.9 v2.1.0", "v2.4.1"), ["v2.2.4"]);
+    assert_eq!(named("v2.2.4 v2.1.0", "v2.3.10"), [""; 0]);
+    assert_eq!(named("", "v3.0.0"), [""; 0]);
 }
 
 #[test]
@@ -1591,7 +1639,7 @@ fn a_section_over_the_limit_whose_page_is_short_is_tagged() {
     ));
     let (status, heard) = r.tag(&[]);
     assert_eq!(status, 0, "{heard}");
-    assert!(!heard.contains("the page of"), "{heard}");
+    assert!(!heard.contains("the page of v0.1.1 is"), "{heard}");
     assert_eq!(r.tags(), "v0.1.0 v0.1.1");
 }
 
@@ -1642,6 +1690,76 @@ fn release_takes(notes: &str) -> (bool, String) {
 }
 
 /// The first byte that is not UTF-8 is said by its line and its place in it.
+/// The page of the tag, and what it leaves free on the list of releases.
+#[test]
+fn a_page_that_leaves_too_little_of_the_list_of_releases_is_not_tagged() {
+    let r = Remote::new();
+    let text = "### Changes\n\n- y\n\n### Adopter action\n\nNone.";
+    r.changelog(&format!("## Unreleased\n\n## v0.1.1\n\n{text}\n"));
+    // One old page that leaves `free` bytes with the new one beside it.
+    let list = |free: usize| {
+        let old = |notes: usize| pages::coming(PROJECT, "v0.1.0", &"x".repeat(notes)).unwrap();
+        let with = |notes| pages::free(vec![old(notes)], PROJECT, "v0.1.1", text).unwrap();
+        let notes = 900_000 + with(900_000) as usize - free;
+        assert_eq!(with(notes), free as i64);
+        *r.listed.borrow_mut() = Ok(vec![old(notes)]);
+    };
+    let over = "--over-list";
+    list(49_999);
+    let words = "leaves 49999 bytes free, and 50000 are to stay free";
+    for v in [&["--patch"][..], &["--patch", "--dry-run"]] {
+        let (code, heard) = r.tag(v);
+        assert_eq!(code, 1, "{heard}");
+        says(&heard, words);
+        says(&heard, "or ask the release's manager for an exception, which --over-list names; nothing was tagged");
+    }
+    assert_eq!(r.tags(), "v0.1.0");
+    // A list that cannot be read is no yes, and no exception takes it for one.
+    for unread in [Err("gh gave no answer".to_string()), Ok(vec![])] {
+        *r.listed.borrow_mut() = unread;
+        let (code, heard) = r.tag(&["--patch", over, "the manager: x"]);
+        assert_eq!(code, 1, "{heard}");
+        says(&heard, "cannot weigh the public list of releases: ");
+    }
+    // An exception is named here and in the tag.
+    list(49_999);
+    let (code, heard) = r.tag(&["--patch", over, "the manager: hosts of 2.2 are gone"]);
+    assert_eq!(code, 0, "{heard}");
+    says(&heard, words);
+    says(
+        &heard,
+        "goes on over it, by --over-list: the manager: hosts of 2.2 are gone",
+    );
+    let note = |tag: &str| {
+        r.origin(&[
+            "for-each-ref",
+            "--format=%(contents)",
+            &format!("refs/tags/{tag}"),
+        ])
+    };
+    let named = "over the list of releases, 49999 bytes free: the manager: hosts of 2.2 are gone";
+    says(&note("v0.1.1"), named);
+    // With room enough the tag says nothing of it.
+    let r = Remote::new();
+    r.changelog(&format!("## Unreleased\n\n## v0.1.1\n\n{text}\n"));
+    let (code, heard) = r.tag(&["--patch", over, "the manager: x"]);
+    assert_eq!(code, 0, "{heard}");
+    says(
+        &heard,
+        "with the page of v0.1.1 the public list of releases leaves ",
+    );
+    let note = r.origin(&["for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1"]);
+    assert!(!note.contains("list of releases"), "{note}");
+    for bad in [
+        &["--over-list"][..],
+        &["--over-list", " "],
+        &["--over-list", "a\npi-rukas b"],
+    ] {
+        let why = parse(&s(bad), Path::new("/")).unwrap_err();
+        assert!(why.starts_with("--over-list needs one line"), "{why}");
+    }
+}
+
 #[test]
 fn a_changelog_that_is_not_utf8_is_not_tagged() {
     let page = changelog_with("Unreleased", &section_of(100, 5));
@@ -1797,7 +1915,10 @@ fn a_newest_tag_off_the_branch_stops_it() {
     r.changelog("## Unreleased\n\n### Changes\n\n- y\n\n### Adopter action\n\nNone again.\n");
     let (code, heard) = r.tag(&[]);
     assert_eq!(code, 1, "{heard}");
-    says(&heard, "v0.9.0 is not on main: merge v0.9 into main first");
+    says(
+        &heard,
+        "v0.9.0 is not on main: merge the tag v0.9.0 into main first; nothing was tagged",
+    );
     assert_eq!(r.tags(), "v0.1.0 v0.9.0");
 }
 
@@ -2019,17 +2140,17 @@ const RUKAS: &str = "1234567890abcdef1234567890abcdef12345678";
 const RUKAS_NEXT: &str = "abcdef1234567890abcdef1234567890abcdef12";
 
 impl Remote {
-    fn at(&self, rel: &str) -> PathBuf {
+    pub(super) fn at(&self, rel: &str) -> PathBuf {
         self.dir.join(rel)
     }
 
-    fn write(&self, rel: &str, text: &str) {
+    pub(super) fn write(&self, rel: &str, text: &str) {
         let p = self.at(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(&p, text).unwrap();
     }
 
-    fn exe(&self, rel: &str, text: &str) {
+    pub(super) fn exe(&self, rel: &str, text: &str) {
         let p = self.at(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         tehas_core::testing::write_exe(p, text).unwrap();

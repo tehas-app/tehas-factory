@@ -14,51 +14,80 @@ pub const COMMITS: &str = "a: m:a h1:a h2:h1 h3:h2 x:m x2:x l:m,x n:l n2:n n3:n2
 
 /// The tags and their commits; the published finals; where main ends; the tag,
 /// and the branch and the commit it is made on; whether the command makes it and
-/// whether the workflow takes it.
+/// the workflow takes it, which is one answer.
 const TABLE: &str = "
-v2.2.0@a | v2.2.0 | m | v2.3.0-alpha.1 v2.3@x | yes yes
-v2.2.0@a v2.3.0-alpha.1@x | v2.2.0 | n | v2.3.0-beta.1 main@n | yes yes
-v2.2.0@a v2.3.0-beta.1@l | v2.2.0 | n | v2.3.0-rc.1 main@n | yes yes
-v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.3.0 main@n | yes yes
-v2.2.0@a v2.3.0-alpha.1@x | v2.2.0 | n | v2.3.0-rc.1 v2.3@x2 | no no
-v2.2.0@a v2.3.0-alpha.1@x | v2.2.0 | m | v2.2.1 main@m | yes yes
-v2.2.0@a v2.3.0-alpha.1@x v2.3.0-beta.1@x2 | v2.2.0 | m | v2.2.1 v22_riphub@h1 | no no
-v2.2.0@a v2.3.0-beta.1@l | v2.2.0 | n | v2.2.1 main@n | no no
-v2.2.0@a v2.3.0-beta.1@l | v2.2.0 | n | v2.2.1 v22_riphub@h1 | yes yes
-v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.2.1 main@n | no no
-v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.2.1 v22_riphub@h1 | yes yes
-v2.2.0@a v2.2.1@h1 v2.3.0@n | v2.3.0 v2.2.1 v2.2.0 | n2 | v2.2.2-rc.1 v22_riphub@h2 | yes yes
-v2.2.0@a v2.2.1@h1 v2.3.0@n | v2.3.0 v2.2.1 v2.2.0 | n2 | v2.2.2 v22_riphub@h2 | yes yes
-v2.2.0@a v2.2.1@h1 v2.3.0-rc.1@l | v2.2.1 v2.2.0 | n | v2.3.0-rc.2 main@n | no yes
-v2.2.0@a v2.2.1@h2 v2.3.0-rc.1@l | v2.2.1 v2.2.0 | g | v2.3.0-rc.2 main@g | yes yes
-v2.2.0@a v2.2.1@h2 v2.3.0-rc.1@l | v2.2.1 v2.2.0 | g | v2.3.0 main@g | yes yes
-v2.2.0@a v2.2.1@h2 v2.3.0-rc.1@l | v2.2.1 v2.2.0 | g2 | v2.2.2 v22_riphub@h3 | yes yes
-v2.3.0@n | v2.3.0 | n2 | v2.3.1 main@n2 | yes yes
-v2.3.0@n v2.4.0-alpha.1@y | v2.3.0 | n2 | v2.3.1 main@n2 | yes yes
-v2.3.0@n v2.4.0-alpha.1@y | v2.3.0 | n2 | v2.3.1 v2.3@km | no no
-v2.3.0@n v2.4.0-beta.1@q | v2.3.0 | q2 | v2.3.1 main@q2 | no no
-v2.3.0@n v2.4.0-beta.1@q | v2.3.0 | q2 | v2.3.1 v2.3@k | no no
-v2.3.0@n v2.4.0-beta.1@q | v2.3.0 | q2 | v2.3.1 v2.3@km | yes yes
-v2.3.0@n v2.4.0-rc.1@q | v2.3.0 | q2 | v2.3.1 v2.3@k | no no
-v2.3.0@n v2.4.0-rc.1@q | v2.3.0 | q2 | v2.3.1 v2.3@km | yes yes
-v2.3.0@n v2.4.0-rc.1@q | v2.3.0 | q2 | v2.3.1 v2.3@bad | no no
-v2.3.0@n v2.3.1@km v2.4.0-rc.1@q | v2.3.1 v2.3.0 | q2 | v2.3.2 v2.3@km2 | yes yes
-v2.3.0@n v2.3.1@km v2.4.0-rc.1@q | v2.3.0 | q2 | v2.3.2 v2.3@km2 | yes yes
-v2.3.0@n v2.3.1@n2 | v2.3.0 | n3 | v2.3.2 main@n3 | yes yes
-v2.3.0@n v2.3.1@km v2.4.0-rc.1@q | v2.3.1 v2.3.0 | qk | v2.4.0 main@qk | yes yes
-v2.3.0@n v2.3.1@km v2.4.0@qk | v2.4.0 v2.3.1 v2.3.0 | qk2 | v2.4.1 main@qk2 | yes yes
-v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@y | v2.2.0 | n2 | v2.3.0-rc.2 main@n2 | yes yes
-v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@y | v2.2.0 | n2 | v2.3.0 main@n2 | yes yes
-v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@q | v2.2.0 | q2 | v2.3.0-rc.2 main@q2 | no no
-v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@q | v2.2.0 | q2 | v2.3.0-rc.2 v2.3@k | no no
-v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@q | v2.2.0 | q2 | v2.3.0 main@q2 | no no
-v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@q | v2.2.0 | q2 | v2.3.0 v2.3@k | no no
-v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.4.0-alpha.1 main@n | no yes
-v2.2.0@a v2.3.0-alpha.1@x | v2.2.0 | m | v2.4.0-alpha.1 main@m | no yes
-v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.4.0-alpha.1 v2.4@y | yes yes
-v2.3.0@n | v2.3.0 | n2 | v2.4.0-alpha.1 main@n2 | yes yes
-v2.3.0@n v2.3.1-beta.1@n2 | v2.3.0 | n3 | v2.4.0-alpha.1 main@n3 | yes yes
-v2.3.0@n | v2.3.0 | n2 | v2.4.0-alpha.1 v2.4@y | yes yes
+v2.2.0@a | v2.2.0 | m | v2.3.0-alpha.1 v2.3@x | yes
+v2.2.0@a v2.3.0-alpha.1@x | v2.2.0 | n | v2.3.0-beta.1 main@n | yes
+v2.2.0@a v2.3.0-beta.1@l | v2.2.0 | n | v2.3.0-rc.1 main@n | yes
+v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.3.0 main@n | yes
+v2.2.0@a v2.3.0-alpha.1@x | v2.2.0 | n | v2.3.0-rc.1 v2.3@x2 | no
+v2.2.0@a v2.3.0-alpha.1@x | v2.2.0 | m | v2.2.1 main@m | yes
+v2.2.0@a v2.3.0-alpha.1@x v2.3.0-beta.1@x2 | v2.2.0 | m | v2.2.1 v22_riphub@h1 | yes
+v2.2.0@a v2.3.0-beta.1@l | v2.2.0 | n | v2.2.1 main@n | no
+v2.2.0@a v2.3.0-beta.1@l | v2.2.0 | n | v2.2.1 v22_riphub@h1 | yes
+v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.2.1 main@n | no
+v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.2.1 v22_riphub@h1 | yes
+v2.2.0@a v2.2.1@h1 v2.3.0@n | v2.3.0 v2.2.1 v2.2.0 | n2 | v2.2.2-rc.1 v22_riphub@h2 | yes
+v2.2.0@a v2.2.1@h1 v2.3.0@n | v2.3.0 v2.2.1 v2.2.0 | n2 | v2.2.2 v22_riphub@h2 | yes
+v2.2.0@a v2.2.1@h1 v2.3.0-rc.1@l | v2.2.1 v2.2.0 | n | v2.3.0-rc.2 main@n | no
+v2.2.0@a v2.2.1@h2 v2.3.0-rc.1@l | v2.2.1 v2.2.0 | g | v2.3.0-rc.2 main@g | yes
+v2.2.0@a v2.2.1@h2 v2.3.0-rc.1@l | v2.2.1 v2.2.0 | g | v2.3.0 main@g | yes
+v2.2.0@a v2.2.1@h2 v2.3.0-rc.1@l | v2.2.1 v2.2.0 | g2 | v2.2.2 v22_riphub@h3 | yes
+v2.3.0@n | v2.3.0 | n2 | v2.3.1 main@n2 | yes
+v2.3.0@n v2.4.0-alpha.1@y | v2.3.0 | n2 | v2.3.1 main@n2 | yes
+v2.3.0@n v2.4.0-alpha.1@y | v2.3.0 | n2 | v2.3.1 v2.3@km | yes
+v2.3.0@n v2.4.0-beta.1@q | v2.3.0 | q2 | v2.3.1 main@q2 | no
+v2.3.0@n v2.4.0-beta.1@q | v2.3.0 | q2 | v2.3.1 v2.3@k | no
+v2.3.0@n v2.4.0-beta.1@q | v2.3.0 | q2 | v2.3.1 v2.3@km | yes
+v2.3.0@n v2.4.0-rc.1@q | v2.3.0 | q2 | v2.3.1 v2.3@k | no
+v2.3.0@n v2.4.0-rc.1@q | v2.3.0 | q2 | v2.3.1 v2.3@km | yes
+v2.3.0@n v2.4.0-rc.1@q | v2.3.0 | q2 | v2.3.1 v2.3@bad | no
+v2.3.0@n v2.3.1@km v2.4.0-rc.1@q | v2.3.1 v2.3.0 | q2 | v2.3.2 v2.3@km2 | yes
+v2.3.0@n v2.3.1@km v2.4.0-rc.1@q | v2.3.0 | q2 | v2.3.2 v2.3@km2 | yes
+v2.3.0@n v2.3.1@n2 | v2.3.0 | n3 | v2.3.2 main@n3 | yes
+v2.3.0@n v2.3.1@km v2.4.0-rc.1@q | v2.3.1 v2.3.0 | qk | v2.4.0 main@qk | yes
+v2.3.0@n v2.3.1@km v2.4.0@qk | v2.4.0 v2.3.1 v2.3.0 | qk2 | v2.4.1 main@qk2 | yes
+v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@y | v2.2.0 | n2 | v2.3.0-rc.2 main@n2 | yes
+v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@y | v2.2.0 | n2 | v2.3.0 main@n2 | yes
+v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@q | v2.2.0 | q2 | v2.3.0-rc.2 main@q2 | no
+v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@q | v2.2.0 | q2 | v2.3.0-rc.2 v2.3@k | no
+v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@q | v2.2.0 | q2 | v2.3.0 main@q2 | no
+v2.2.0@a v2.3.0-rc.1@l v2.4.0-alpha.1@q | v2.2.0 | q2 | v2.3.0 v2.3@k | no
+v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.4.0-alpha.1 main@n | no
+v2.2.0@a v2.3.0-alpha.1@x | v2.2.0 | m | v2.4.0-alpha.1 main@m | no
+v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.4.0-alpha.1 v2.4@y | yes
+v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.4.0-beta.1 v2.4@y | yes
+v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.4.0-alpha.1 v2.4@n | no
+v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.4.0-beta.1 v2.4@n | no
+v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n2 | v2.4.0-alpha.1 v2.4@n | no
+v2.3.0@n | v2.3.0 | n2 | v2.4.0-alpha.1 main@n2 | yes
+v2.3.0@n v2.3.1-beta.1@n2 | v2.3.0 | n3 | v2.4.0-alpha.1 main@n3 | yes
+v2.3.0@n | v2.3.0 | n2 | v2.4.0-alpha.1 v2.4@y | yes
+v2.3.0@n | v2.3.0 | n2 | v2.3.1 v2.3@km | yes
+v2.3.0@n | v2.3.0 | n2 | v2.3.1-rc.1 v2.3@km | yes
+v2.3.0@n | v2.3.0 | n2 | v2.3.1 v2.3@k | no
+v2.3.0@n | v2.3.0 | n2 | v2.3.1 v2.4@y | no
+v2.3.0@n | v2.2.0 | n2 | v2.3.1 v2.3@km | no
+v2.2.0@a v2.3.0-rc.1@l | v2.2.0 | n | v2.3.1 v2.3@km | no
+v2.3.0@n v2.3.1@km | v2.3.1 v2.3.0 | n2 | v2.3.2 v2.3@km2 | yes
+v2.3.0@n v2.3.1@km | v2.3.1 v2.3.0 | n2 | v2.3.2 v2.3@k | no
+v2.3.0@n v2.3.1@km | v2.3.1 v2.3.0 | n2 | v2.3.2 main@n2 | no
+v2.3.0@n v2.3.1@km | v2.3.1 v2.3.0 | n2 | v2.4.0-alpha.1 main@n2 | no
+v2.3.0@n v2.3.1@km | v2.3.1 v2.3.0 | n2 | v2.4.0-alpha.1 v2.4@y | no
+v2.3.0@n v2.3.1@km | v2.3.0 | n3 | v2.3.2 main@n3 | no
+v2.3.0@n v2.3.1@km | v2.3.0 | n3 | v2.3.2 v2.3@n3 | yes
+v2.3.0@n | v2.3.0 | l | v2.3.1 main@l | no
+v2.2.0@a v2.2.1@h1 v2.3.0-alpha.1@x | v2.2.1 v2.2.0 | m | v2.3.0-alpha.2 v2.3@x2 | no
+v2.2.0@a v2.2.1@h1 v2.3.0@n | v2.3.0 v2.2.1 v2.2.0 | n2 | v2.2.2-beta.1 v22_riphub@h2 | yes
+v2.3.0@n | v2.3.0 | n2 | v2.3.1-beta.1 v2.3@km | yes
+v2.3.0@n | v2.2.0 | n2 | v2.3.1-beta.1 v2.3@km | no
+v2.3.0@n v2.3.1@km v2.4.0@qk | v2.4.0 v2.3.1 v2.3.0 | qk2 | v2.3.2-alpha.1 v2.3@km2 | yes
+v2.3.0@n v2.3.1@km v2.4.0@qk | v2.4.0 v2.3.1 v2.3.0 | qk2 | v2.3.2-beta.1 v2.3@km2 | yes
+v2.3.0@n v2.3.1@km v2.4.0@qk | v2.4.0 v2.3.1 v2.3.0 | qk2 | v2.3.2 v2.3@km2 | yes
+v2.3.0@n v2.3.1@km v2.4.0@qk | v2.4.0 v2.3.1 v2.3.0 | qk2 | v2.3.2-beta.1 v2.3@k | no
+v2.3.0@n v2.3.1@km v2.4.0@qk | v2.4.0 v2.3.1 v2.3.0 | qk2 | v2.3.2-beta.1 v2.3@bad | no
+v2.3.0@n v2.3.1@km v2.4.0@qk | v2.4.0 v2.3.1 v2.3.0 | qk2 | v2.3.2-beta.1 main@qk2 | no
+v2.3.0@n v2.3.1@km v2.4.0@qk | v2.3.0 v2.4.0 | qk2 | v2.3.2-beta.1 v2.3@km2 | yes
 ";
 
 /// One line of the table, as the command or the workflow answers it.
@@ -73,23 +102,21 @@ pub struct Road {
     pub taken: bool,
 }
 
-pub fn roads(by_the_command: bool) -> Vec<Road> {
+pub fn roads() -> Vec<Road> {
     let pair = |t: &'static str| t.split_once('@').unwrap();
     let lines = TABLE.trim().lines();
     lines
         .map(|line| {
             let part: Vec<&str> = line.split(" | ").collect();
             let (tag, on) = part[3].split_once(' ').unwrap();
-            let (command, job) = part[4].split_once(' ').unwrap();
-            // A tag stays, so the command makes none that is then refused.
-            assert!(command == "no" || job == "yes", "{line}");
+            assert!(["yes", "no"].contains(&part[4]), "{line}");
             Road {
                 tags: part[0].split(' ').map(pair).collect(),
                 published: part[1].split(' ').collect(),
                 main: part[2],
                 tag,
                 on: pair(on),
-                taken: "yes" == if by_the_command { command } else { job },
+                taken: part[4] == "yes",
             }
         })
         .collect()

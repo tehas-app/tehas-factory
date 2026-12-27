@@ -168,6 +168,46 @@ fn status_says_since_when_no_poll_has_read_the_queue() {
     lacks(&factory(), "no poll has read the queue");
 }
 
+/// Behind an industry that does not know the question of the queue, one poll
+/// is enough for `tehas status`: the poll's log and the status name the cause
+/// and the cure, each once, and neither says that the site is down.
+#[test]
+fn a_poll_whose_question_the_industry_does_not_know_says_so_once() {
+    const WORDS: &str = "industry does not know a question of this release: update industry first";
+    let world = tehas_ports::fake::World::new();
+    let site = tehas_adapter_api::serve::not_knowing(
+        Faulty::new(FakeSite::new(&world)),
+        Op::Board(BoardOp::OpenWork),
+    )
+    .after(1);
+    let site = Arc::new(common::CleanIds::new(Arc::new(site))) as Arc<dyn Site>;
+    let served = Served::temp(site).expect("the sockets bind");
+    let w = world_on(served.dir(), PROJECT, |w| w.real_health());
+    assert_eq!(w.poll().rc, 0);
+    let file = Home::new(&w.home).live(tehas_core::home::Live::Health);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut health: serde_json::Value = serde_json::from_str(&text).unwrap();
+    health["time"] = tehas_core::time::iso(tehas_core::time::now() - 360).into();
+    std::fs::write(&file, health.to_string()).unwrap();
+    let record = Home::new(&w.home).state(State::AdapterFailures);
+    let kept = || std::fs::read_to_string(&record).unwrap_or_default();
+    let before = kept();
+    let r = w.poll();
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(
+        &r.out,
+        "of the queue could not be read: industry does not know the question",
+    );
+    assert_eq!(r.out.matches(WORDS).count(), 1, "{}", r.out);
+    lacks(&r.out, "could not be reached");
+    let kept = kept()[before.len()..].to_string();
+    assert_eq!(kept.lines().count(), 1, "{kept}");
+    has(&kept, WORDS);
+    let out = w.sh("\"$T/front/bin/tehas\" status").out;
+    let line = out.lines().find(|l| l.starts_with("factory "));
+    has(line.unwrap_or(&out), WORDS);
+}
+
 /// The times the poll asked this host's token command: one ask serves all.
 fn token_asks(w: &World) -> usize {
     w.calls("tehasbot")
@@ -419,6 +459,53 @@ fn the_record_counts_the_port_calls_of_the_poll() {
     let n = polled(&made).iter().sum::<u64>() - 3;
     assert!(n > 0);
     assert_eq!(recorded(&w), Some(n));
+}
+
+/// What a poll with nothing to do asks of the site: the open work, the
+/// closed issues that still say running, the marks, the open pull requests
+/// and the project's facts. Each of two settings adds one call, and so does
+/// the console's own tidy at the poll's end, where a stand-in asks nothing.
+/// `host/docs/contract.md` tells adopters these numbers: a call more here is
+/// a call more of every host at every poll. Open issues that ask for nothing
+/// add none, past the 25 that the GitHub plugin asks for at a time too: its
+/// pages are requests inside one call. The count is the poll's own record. The fake's is no measure of it: it answers the check of the branch
+/// in two steps, the head and then its runs.
+#[test]
+fn an_idle_poll_makes_five_calls_and_its_tidy_one() {
+    let check = "TEHAS_BRANCH_CHECK=verify";
+    let types = "TEHAS_ISSUE_TYPES=improvement=Task";
+    let cases: [(&str, u64, &[&str], bool, u64); 8] = [
+        ("idle-bare", 0, &[], false, 5),
+        ("idle-check", 0, &[check], false, 6),
+        ("idle-types", 0, &[types], false, 6),
+        ("idle-both", 0, &[check, types], false, 7),
+        ("idle-tidy", 0, &[], true, 6),
+        ("idle-all", 0, &[check, types], true, 8),
+        ("idle-25-open", 25, &[], false, 5),
+        ("idle-26-open", 26, &[], false, 5),
+    ];
+    for (name, open, more, own_tidy, calls) in cases {
+        let site = (1..=open).fold(
+            tehas_ports::fake::World::new().kind(tehas_ports::Kind::Task),
+            |w, n| w.ticket(n, |t| t.title("Asks for nothing").text("Words.")),
+        );
+        let (served, _) = served(site, name);
+        let w = world_on(served.dir(), PROJECT, |_| {});
+        let work = format!("TEHAS_WORK_REPO={}", w.checkout().display());
+        let repo = format!("TEHAS_REPO={PROJECT}");
+        w.slots(1, &[&[repo.as_str(), work.as_str()], more].concat());
+        if own_tidy {
+            // Beside the dispatcher, as an install has it.
+            let console = w.t().join("dispatch/libexec/console");
+            if !console.exists() {
+                std::os::unix::fs::symlink(w.console(), &console).unwrap();
+            }
+            w.env("TEHAS_TIDY_CMD", "");
+        }
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{name}: {}", r.out);
+        assert_eq!(recorded(&w), Some(calls), "{name}: {}", r.out);
+    }
 }
 
 /// The approval event of `login` on the ready mark: the event carries the

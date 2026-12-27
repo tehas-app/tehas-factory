@@ -288,7 +288,9 @@ fn file_plan_on(w: &Words, branch: &Branch<'_>) -> u8 {
                     )),
                     String::new(),
                 ),
-                (Err(o), _) | (_, Err(o)) => (None, format!(" ({})", o.line())),
+                (Err(o), _) | (_, Err(o)) => {
+                    (None, format!(" ({})", tehas_adapter_api::caller::said(&o)))
+                }
             }
         }
         crate::wiring::Settled::Direct => return refuse(format!("tehas plan: {NO_SITE_FILING}")),
@@ -357,7 +359,7 @@ fn file_settle_on(w: &Words, branch: &Branch<'_>) -> u8 {
                     Some(read as Box<dyn tehas_ports::Blueprints>),
                     String::new(),
                 ),
-                Err(o) => (None, format!(" ({})", o.line())),
+                Err(o) => (None, format!(" ({})", tehas_adapter_api::caller::said(&o))),
             }
         }
         crate::wiring::Settled::Direct => return refuse(format!("tehas plan: {NO_SITE_FILING}")),
@@ -446,7 +448,7 @@ fn issue_text(issue: &str, branch: &Branch<'_>) -> Result<String, String> {
     };
     let mut read = site
         .tickets(&Actor::Ours(Scope::Full), Caller::new("plan"))
-        .map_err(|o| o.line().to_string())?;
+        .map_err(|o| tehas_adapter_api::caller::said(&o).to_string())?;
     let got = read
         .ticket(
             &TicketKey::Number(no),
@@ -455,7 +457,7 @@ fn issue_text(issue: &str, branch: &Branch<'_>) -> Result<String, String> {
             },
             None,
         )
-        .map_err(|o| o.line().to_string())?;
+        .map_err(|o| tehas_adapter_api::caller::said(&o).to_string())?;
     Ok(serde_json::json!({"title": got.digest.title, "body": got.text}).to_string())
 }
 
@@ -822,7 +824,7 @@ impl Waiting<'_> {
                 Some((_, got)) => got,
                 None => Err(tehas_ports::Outcome::NotFound),
             })
-            .map_err(|o| unread(o.line()))?;
+            .map_err(|o| unread(tehas_adapter_api::caller::said(&o)))?;
         if let TicketState::Closed(_) = now.state {
             return Err(back("the issue was closed"));
         }

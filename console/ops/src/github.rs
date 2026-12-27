@@ -647,22 +647,6 @@ impl App {
         }
     }
 
-    /// How many installations the app has, from GET /app/installations, or
-    /// why GitHub did not say. None when GitHub does not know the app yet: a
-    /// new app may not be known everywhere at once.
-    pub fn installations(&self) -> Result<Option<usize>, String> {
-        let jwt = self.jwt().ok_or("the app's token could not be signed")?;
-        let answer = match curl_why(&jwt, &[], &format!("{}/app/installations", api())) {
-            Ok(answer) => answer,
-            Err(Outcome::NotFound) => return Ok(None),
-            Err(why) => return Err(why.line().to_string()),
-        };
-        serde_json::from_slice::<Value>(&answer)
-            .ok()
-            .and_then(|a| a.as_array().map(|a| Some(a.len())))
-            .ok_or_else(|| "its answer held no list of installations".to_string())
-    }
-
     /// The id GitHub gives `repo` of its own, asked with a token the App
     /// just minted (#5226): GET /repos/{repo} under that very token, so
     /// the repository answers for itself before the mint's token is kept
@@ -2463,7 +2447,7 @@ thread_local! {
 
 /// The resolver a new mint reads: a law's fake where one is set, else
 /// the system's.
-fn law_resolve() -> Option<Resolve> {
+pub(crate) fn law_resolve() -> Option<Resolve> {
     #[cfg(test)]
     {
         LAW_RESOLVE.with(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).clone())
@@ -5342,35 +5326,6 @@ mod tests {
                 )
             );
         }
-    }
-
-    #[test]
-    fn the_installations_are_asked_with_the_apps_jwt() {
-        let d = dir("installations");
-        let app = app_of(&d);
-        let f = fake(&[INSTALLED, ("GET /app/installations", 200, r#"[{"id":77}]"#)]);
-        assert_eq!(against(&f, || app.installations()), Ok(Some(1)));
-    }
-
-    // A new app may not be known everywhere at once: setup waits on it.
-    #[test]
-    fn an_app_github_does_not_know_yet_has_no_installations_to_count() {
-        let d = dir("installations-unknown");
-        let app = app_of(&d);
-        let f = fake(&[]);
-        assert_eq!(against(&f, || app.installations()), Ok(None));
-    }
-
-    // tehas setup stops at a refusal rather than wait ten minutes on it.
-    #[test]
-    fn a_refused_list_of_installations_says_why() {
-        let d = dir("installations-refused");
-        let app = app_of(&d);
-        let f = fake(&[("GET /app/installations", 401, "{}")]);
-        assert_eq!(
-            against(&f, || app.installations()),
-            Err(Outcome::SignedOut.line().to_string())
-        );
     }
 
     #[test]

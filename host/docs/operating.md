@@ -389,7 +389,7 @@ console streaming live, and what is waiting for you.
 
 The dispatcher takes the ready issues of the start order first, in the order given, then [refreshes](#refreshes) of its own pull requests, then the other ready issues, lowest number first. With no order, ready issues start lowest number first. A person sets the order with `tehas order set --issues 12,8`, and it lasts until it is cleared unless `--for` or `--until` gives it an expiry; a program that runs the factory may set it on every poll instead. With `--only`, a ready issue the order does not name waits, and the log says `wait #N: not in the start order (--only)`; refreshes do not wait. An order that expired or cannot be read is no order, and the log says so. The order only sorts: an issue starts only on a `tehas:ready` or `tehas:blocked` from an allowed account, and every hold below applies as without it. [tehas status](/tools-status#tehas-status) prints an `order` line while one is set. See [tehas order](/api#tehas-order). The dispatcher takes issues as many at a time as the host's ceiling and the slice's room allow (see [Limits that hold work back](#limits-that-hold-work-back)). A running cycle is never stopped to make room for one higher in the order. The dashboard lists the queue by issue number, not the order the dispatcher will work it in.
 
-An issue with an open native blocked-by link is not started, whatever label asks for it: add the link under the issue's **Relationships** on GitHub ("Mark as blocked by"). The page each poll reads lists the blockers, and the factory counts the open ones in that list, so the hold costs no call of its own, and the log says `wait #N: a blocked-by link holds it: 1 blocker is open`. A link only holds an issue back. It never starts one: once every blocker is closed the issue starts under the usual approval rules, so `tehas:ready` from an allowed labeller, or a `tehas:blocked` whose marked comment counts, is still needed. Apply `tehas:ready` with the link and the issue starts when its last blocker closes. A link and a marked comment both hold: the issue waits while either names an open blocker. A forge without such links holds nothing by them, and the marked comment below is all that names blockers there.
+An issue with an open native blocked-by link is not started, whatever label asks for it: add the link under the issue's **Relationships** on GitHub ("Mark as blocked by"). The page each poll reads lists the blockers, and the factory counts the open ones in that list, so the hold costs no call of its own, and the log says `wait #N: a blocked-by link holds it: 1 blocker is open`. A blocker the factory may not see, such as one in a repository its app has no access to, counts too where the adapter tells that there is one: the log and the `held` line of [tehas status](/tools-status#tehas-status) then say that the issue waits for a ticket that this factory cannot see, and for how many. The factory does not know which: somebody who can see it closes it or takes the link away. A link only holds an issue back. It never starts one: once every blocker is closed the issue starts under the usual approval rules, so `tehas:ready` from an allowed labeller, or a `tehas:blocked` whose marked comment counts, is still needed. Apply `tehas:ready` with the link and the issue starts when its last blocker closes. A link and a marked comment both hold: the issue waits while either names an open blocker. A forge without such links holds nothing by them, and the marked comment below is all that names blockers there.
 
 To keep two issues that change the same files apart, hold one of them out of the start order: `tehas order set --only --issues 12,15` lets only #12 and #15 start and holds every other ready issue, #14 among them, so a host that runs the factory leaves #14 out until #12's pull request is merged and then names it again.
 
@@ -403,7 +403,7 @@ Blocked by #12 and #34.
 
 Up to 20 numbers, separated by commas and no spaces. The newest such comment among the last 100 counts; one by anyone else is ignored. Only comments are read: a marker in the issue's body names nothing. When the label counts and no such comment is there, the issue is held by the label alone: it names no blockers and never starts until an allowed labeller or the millwright comments a marker, or a person takes `tehas:blocked` off. The log says so at every poll, and [tehas status](/tools-status#tehas-status) lists such issues on a `blocked` line and in `demand.labelAlone`. The issue also waits, and the log says why, when the newest one does not hold a marker that reads, when it was last edited by another account, or when the adapter does not give the state of a number it names. Once every blocker is closed the issue starts, and the start takes `tehas:blocked` off with `tehas:ready`. The label stays on until that start, so an issue whose blockers have closed while it waits for a slot or another hold still carries `tehas:blocked`: the hold is over, and the label is what asks for the start. When an allowed labeller's `tehas:blocked` clears and the issue does not start in that poll, the dispatcher says so once in a comment that holds `<!-- tehas:hold-cleared -->`. Only the bot's own such comment counts as said. A newer marker comment is a new hold, and its clearing is said again. A blocker that is closed already holds nothing: name one that is still open, or reopen it. To start a blocked issue anyway, swap `tehas:blocked` for `tehas:ready`. To stop it starting, take the label off, and `tehas:ready` too where the issue carries both: `tehas:blocked` taken off, by any account that may change labels, ends the hold and nothing else, so the issue starts on a `tehas:ready` that still counts.
 
-An epic is never started: an issue with open sub-issues is a plan broken into issues, not a change one cycle can make, and a cycle on it spends a slot and its tokens before it parks as too large. When `tehas:ready` is applied to such an issue, the dispatcher takes the label off, says so in one comment and starts nothing; a retry answered on one starts nothing and the log says why. The count comes from the issue the adapter already answers for, so a code host without sub-issues is unaffected. Read the plan and apply `tehas:ready` to one of its sub-issues instead; a sub-issue with no open sub-issues of its own is started as any other issue. A `tehas:plan` session on an epic is allowed: planning an epic is what it is for. With `TEHAS_MILLWRIGHT_EPICS=on` and a second app as the millwright (`TEHAS_MILLWRIGHT_APP`), your `tehas:ready` on an epic is not lost: it approves the epic's open sub-issues for [the millwright](#the-millwright), with the titles and texts they have at that moment. The millwright applies `tehas:ready` to each one that is ready to build, and the comment says so. It may plan the others, but a sub-issue written, changed or opened again after your approval, a new plan included, waits for a person: apply `tehas:ready` to it, or to the epic again. Close the epic to take that back: an epic that is opened again, by anyone, approves nothing until you apply `tehas:ready` to it again. `needs-human-attention` on the epic holds its sub-issues only while it is on. Tehas's own removal of the label keeps the approval; a removal by anyone else ends it.
+An epic is never started: an issue with open sub-issues is a plan broken into issues, not a change one cycle can make, and a cycle on it spends a slot and its tokens before it parks as too large. When `tehas:ready` is applied to such an issue, the dispatcher takes the label off, says so in one comment and starts nothing; a retry answered on one starts nothing and the log says why. The count comes from the issue the adapter already answers for, so a code host without sub-issues is unaffected. An open sub-issue the factory may not see counts as well where the adapter tells that there is one, and the log and `tehas status` say how many there are; the comment says that there are some, without a number, and that the label can be applied again once they are closed or their links are gone. Read the plan and apply `tehas:ready` to one of its sub-issues instead; a sub-issue with no open sub-issues of its own is started as any other issue. A `tehas:plan` session on an epic is allowed: planning an epic is what it is for. With `TEHAS_MILLWRIGHT_EPICS=on` and a second app as the millwright (`TEHAS_MILLWRIGHT_APP`), your `tehas:ready` on an epic is not lost: it approves the epic's open sub-issues for [the millwright](#the-millwright), with the titles and texts they have at that moment. The millwright applies `tehas:ready` to each one that is ready to build, and the comment says so. It may plan the others, but a sub-issue written, changed or opened again after your approval, a new plan included, waits for a person: apply `tehas:ready` to it, or to the epic again. Close the epic to take that back: an epic that is opened again, by anyone, approves nothing until you apply `tehas:ready` to it again. `needs-human-attention` on the epic holds its sub-issues only while it is on. Tehas's own removal of the label keeps the approval; a removal by anyone else ends it.
 
 An open issue whose title starts with an epic marker gets the `epic` label at the next poll, so the board says what it is. The marker is the word `epic` in any case at the very start of the title, or after one opening bracket, followed by `:`, a closing bracket or a space: `EPIC: Billing rework`, `Epic: ...`, `(Epic) ...` and `[EPIC] ...` match; `feat: WS-A child of epic 412: ...`, `Epicenter map` and `epics view polish` do not, so a part that names its epic is never labelled as one. tehas only adds the label. Take it off an issue and tehas leaves it off: the poll reads the issue's label events, and a removal by any account but the bot's is final. A paused poll labels nothing. The label is for people: what makes an epic for the dispatcher and the epics panel is still the code host's sub-issue links, so a labelled issue with no sub-issues is started as any other issue and is not on the panel. `tehasbot health` warns about such an issue, the common miss when a plan's parts were filed and never linked: open the epic and add its parts as sub-issues. Run `tehas labels` once after an update so the label exists.
 
@@ -1626,9 +1626,10 @@ write is not sent that poll. An edit of an issue's text, such as a plan
 written onto its issue or a cycle's note, is found done only when the body
 is the text it wrote: a title the plan kept, or a body that says
 `Replaces #`, does not count. A read of the adapter that failed on a bad
-minute (a 5xx, a bare 403, or its bound) is tried once more after a short
+minute (a 5xx or its bound) is tried once more after a short
 wait, at most six times a poll; `tehasbot status` and `console tidy run` follow the
-same rule for their reads. A read that still failed is a line that names gh's
+same rule for their reads. A bare 403, one that names no limit, is a denial and
+is not tried again: the next poll asks again. A read that still failed is a line that names gh's
 error by words of a fixed list only (`HTTP 502`, `rate limit`, `timed out`),
 the words of a limit before any status, wherever gh printed them. A 5xx, a
 time-out or a reset beats the limit's words, because a write may have been taken.
@@ -3228,7 +3229,9 @@ Three things run there:
   and `scripts/pinworld-laws.sh` runs the laws of the rig on that
   component. `image` builds the sandbox base image and the sandbox image with
   `host/sandbox/build.sh`, as a host builds them, and runs vipune, jq and
-  codebase-memory-mcp in the image offline. A red job is run again alone:
+  codebase-memory-mcp in the image offline. It also holds the `gh` lines of the
+  pi-rukas in that image to what `tehas-forge` serves
+  ([below](#the-gh-lines-of-a-new-pi-rukas)). A red job is run again alone:
   `gh run rerun <run> --failed` runs the red jobs and the `proofs` jobs
   that waited for them, and not a job that passed, so a red `image` does
   not run `scripts/verify.sh` again. The rerun is the same run, with the
@@ -3295,8 +3298,7 @@ Three things run there:
 it. It looks for a green `release-gate` run whose title names that exact
 commit; a run on another commit does not count. The run must have been
 started from the branch being tagged, `main` for a release candidate or a
-final, its minor's branch for a patch of an older minor once `main` holds a tag
-of a later minor, an alpha too, and the `release-gate.yml` it ran must be the
+final, its minor's branch for a patch that is tagged there, and the `release-gate.yml` it ran must be the
 same file as the commit's: a run with another copy of the workflow does not
 count. When the branch gets another copy between the look and the start,
 `tag-release` says so and ends: run it again, and it tags the branch as it is
@@ -3343,6 +3345,38 @@ before a pull request, and no tag is made with it. std4 §7 tags a release
 candidate or a final only on a release gate run in which every Kani proof
 passed. The gate before a pull request `tag-release` opens (polyfills, changelog
 fragments, pins) still runs where `tag-release` runs.
+
+### The gh lines of a new pi-rukas
+
+In a cycle's container `gh` is `tehas-forge`, which refuses a line that is not in
+`api/forge/subset.toml`. The gate's job `image` reads the pi-rukas it built the
+image on and names each `gh` line that is not in the table, with its file and
+line. For a release candidate and a final such a line fails the job; for an alpha
+and a beta it is in the log alone, so read the log of that step after a beta. The
+same command by hand, on any commit of a pi-rukas clone:
+
+```
+cargo build --manifest-path console/Cargo.toml -p tehas-forge
+cargo run --manifest-path console/Cargo.toml -p tehas-xtask -- gh-lines --root . \
+  --source <pi-rukas clone> --commit <full commit id> \
+  --face console/target/debug/tehas-forge --unknown stop
+```
+
+For a line it names, do one of three things in a pull request:
+
+- a container runs it: serve it in `tehas-forge` and add its row to the table;
+- a container runs it and can do without the answer: add its row as one that is
+  refused, with phase 4;
+- no container runs it, as with a line that is told to a person: add it to
+  `LEFT_OUT` in `console/xtask/src/gh_lines.rs`, with why.
+
+The log also names the rows that no place has any more, which stop nothing, and
+what is read in part or not at all. Look there at a release of pi-rukas that
+changes much: a flag that a line gets from another function, and a line that is
+taught in one of its Markdown files, are not compared. A call whose program is no
+literal `gh` is neither compared nor named. When the source is not
+there, a file cannot be read or no line is found, the step fails for a beta too
+and says that nothing was measured.
 
 ### Registering a speedlane runner
 

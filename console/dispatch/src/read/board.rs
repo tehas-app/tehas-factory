@@ -12,7 +12,7 @@
 
 use super::queue_shapes::{Open, Queue, CREATED, TIMELINE};
 use super::who::{Node, Who};
-use crate::snapshot::FailedRead;
+use crate::snapshot::{FailedRead, UNSEEN};
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{json, Value};
 use tehas_core::events::RAW_BODY;
@@ -161,6 +161,14 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
     let blocked_by = (t.blockers.iter())
         .filter(|b| b.state == BlockerState::Open)
         .count();
+    // How many of the open ones this factory cannot see: each entry is one
+    // more, though all are equal. Left out when there is none.
+    let unseen_parts = (t.parts.iter())
+        .filter(|p| p.open && p.key.is_unseen())
+        .count();
+    let unseen_blockers = (t.blockers.iter())
+        .filter(|b| b.state == BlockerState::Open && b.on.is_unseen())
+        .count();
     let parent = match &d.parent {
         Some(Ref::Here(TicketKey::Number(p))) => json!({"number": p.get()}),
         _ => json!(null),
@@ -186,6 +194,12 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         "parent": parent,
         "closedByPullRequestsReferences": {"nodes": []},
     });
+    if unseen_parts > 0 {
+        node["subIssuesSummary"][UNSEEN] = json!(unseen_parts);
+    }
+    if unseen_blockers > 0 {
+        node["issueDependenciesSummary"][UNSEEN] = json!(unseen_blockers);
+    }
     // A history the port says may be cut is left out, as a page that dropped
     // it: the guard then reads it whole by name.
     if !t.history.more {
@@ -1021,6 +1035,37 @@ mod tests {
         );
         let part = m.queue.open.iter().find(|o| o.number == 13).unwrap();
         assert_eq!(queue_shapes::issue(part)["work"]["parent"], json!(7));
+    }
+
+    #[test]
+    fn a_ticket_that_cannot_be_seen_counts_once_for_each_entry_and_has_no_number() {
+        let world = World::new()
+            .ticket(13, |t| t)
+            .ticket(7, |t| {
+                t.part(TicketKey::Number(13.try_into().unwrap()))
+                    .unseen_parts(2)
+                    .unseen_blockers(2)
+            })
+            .ticket(8, |t| t.unseen_parts(1));
+        let m = mapped(&world, None);
+        let work = |n: u64| {
+            let o = m.queue.open.iter().find(|o| o.number == n).unwrap();
+            queue_shapes::issue(o)["work"].clone()
+        };
+        assert_eq!(
+            work(7)["sub_issues_summary"],
+            json!({"total": 3, "completed": 0, "unseen": 2})
+        );
+        assert_eq!(
+            work(7)["issue_dependencies_summary"],
+            json!({"blocked_by": 2, "unseen": 2})
+        );
+        assert_eq!(work(7)["parts"], json!([13]));
+        assert_eq!(work(8)["parts"], json!([]));
+        assert_eq!(
+            work(8)["issue_dependencies_summary"],
+            json!({"blocked_by": 0})
+        );
     }
 
     #[test]

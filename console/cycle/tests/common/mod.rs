@@ -1099,15 +1099,6 @@ impl World {
         self.row(&["park-show", "7"])["park"].clone()
     }
 
-    /// The question of #7's current park, "none" without one.
-    pub fn park_q(&self) -> String {
-        match &self.park()["question"] {
-            Value::Null => "none".into(),
-            Value::String(s) => s.clone(),
-            v => v.to_string(),
-        }
-    }
-
     /// The first row of #7's history.
     pub fn history0(&self) -> Value {
         self.row(&["history-show", "7"])["rows"][0].clone()
@@ -1539,19 +1530,6 @@ pub fn through<S: tehas_ports::Site>(
     (w, said(&t.applied), said(&t.sent))
 }
 
-/// [`twin`], and the world the report ran on in process, for what it left on
-/// record: its park's question, the questions known.
-#[allow(dead_code)] // each test file uses a part of this module
-pub fn twins(name: &str, setup: impl Fn(&mut World)) -> (World, Run, World, String) {
-    let mut w = World::new(name);
-    setup(&mut w);
-    let r = w.run7();
-    let mut twin = World::new(&format!("{name}-writes"));
-    setup(&mut twin);
-    let said = twin.report_said();
-    (w, r, twin, said)
-}
-
 /// The site the in-process reports read their addresses back on: the fake
 /// naming `acme/widget`, the project of the fixtures' addresses.
 pub fn fixture_site() -> tehas_cycle::facts::ReportSite {
@@ -1694,4 +1672,24 @@ impl tehas_cycle::apply::Clock for Skips {
     fn sleep(&self, d: std::time::Duration) {
         self.0.set(self.0.get() + d.as_secs());
     }
+}
+
+/// The cycles that run: launched with the served fake answering their calls,
+/// the recorder of a denial standing where the gh on the PATH would be.
+#[allow(dead_code)] // each test file uses a part of this module
+pub fn serve(w: &mut World, world: &tehas_ports::fake::World) -> tehas_adapter_api::serve::Served {
+    let site = Arc::new(tehas_ports::fake::Faulty::new(
+        tehas_ports::fake::FakeSite::new(world),
+    ));
+    let served = tehas_adapter_api::serve::Served::temp(site).expect("the sockets bind");
+    let (name, dir) = served.env();
+    w.env(name, &dir.to_string_lossy());
+    w.env(tehas_core::features::GH_STUB_VAR, "");
+    w.env(tehas_core::features::TEST_VAR, "adapter");
+    fs::create_dir_all(w.home.join("libexec")).unwrap();
+    fs::write(w.home.join("libexec/tehas-adapter"), "").unwrap();
+    let recorder =
+        "#!/bin/sh\necho \"$*\" >>\"$T/denied\"\necho 'no stub stands in for it' >&2\nexit 97\n";
+    tehas_core::testing::write_exe(w.t().join("bin/gh"), recorder).unwrap();
+    served
 }

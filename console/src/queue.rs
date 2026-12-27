@@ -100,6 +100,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tehas_adapter_api::caller::{said_briefly, unknown_query};
 use tehas_core::adapter_fails;
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State as HomeState};
@@ -196,13 +197,16 @@ fn attempt<T>(
     match got {
         Ok(got) => Some(got),
         Err(outcome) => {
-            let mut line = format!("WARN status: {what} was not read: {}", outcome.line());
+            let mut line = format!(
+                "WARN status: {what} was not read: {}",
+                said_briefly(&outcome)
+            );
             if part.is_some() {
                 line.push_str(", its part of the snapshot is stale");
             }
             let line = tehas_core::text::trim(&line);
             log(&line);
-            adapter_fails::note_outcome(home, time::now(), &outcome);
+            adapter_fails::note_read(home, time::now(), &outcome, unknown_query(&outcome));
             None
         }
     }
@@ -375,8 +379,12 @@ fn stale_why(snap: J, stale: &[&str], why: Option<&str>) -> J {
 
 /// Keeps in `why` the words of `outcome` for [`stale_why`] when it is the
 /// run's first refusal: only a refusal, so a read that did not answer or
-/// spent its budget is still said as a site that did not answer.
+/// spent its budget is still said as a site that did not answer. A question
+/// the industry does not know is kept over any of them.
 fn note(why: &Cell<Option<&'static str>>, outcome: &Outcome) {
+    if unknown_query(outcome) {
+        return why.set(Some(tehas_ports::UNKNOWN_QUERY));
+    }
     if matches!(outcome, Outcome::Refused(_)) && why.get().is_none() {
         why.set(Some(outcome.line()));
     }
@@ -907,10 +915,15 @@ fn closed_read(
                         "WARN status: the issues closed since {} were cut at {} and the closed events were not read: {}, no closed events this run",
                         time::iso(events_since.secs()),
                         CLOSED_MOST,
-                        outcome.line()
+                        said_briefly(&outcome)
                     ));
                     if !matches!(outcome, Outcome::Unread(_)) {
-                        adapter_fails::note_outcome(home, time::now(), &outcome);
+                        adapter_fails::note_read(
+                            home,
+                            time::now(),
+                            &outcome,
+                            unknown_query(&outcome),
+                        );
                     }
                     (Some(Vec::new()), None)
                 }
@@ -920,7 +933,7 @@ fn closed_read(
             log(&format!(
                 "WARN status: the issues closed since {} were not read: {}, no closed events this run",
                 time::iso(events_since.secs()),
-                outcome.line()
+                said_briefly(&outcome)
             ));
             (Some(Vec::new()), None)
         }
@@ -929,11 +942,11 @@ fn closed_read(
             let line = format!(
                 "WARN status: the issues closed since {} were not read: {}, its part of the snapshot is stale",
                 time::iso(events_since.secs()),
-                outcome.line()
+                said_briefly(&outcome)
             );
             let line = tehas_core::text::trim(&line);
             log(&line);
-            adapter_fails::note_outcome(home, time::now(), &outcome);
+            adapter_fails::note_read(home, time::now(), &outcome, unknown_query(&outcome));
             (None, None)
         }
     }
@@ -1101,11 +1114,11 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
             let line = format!(
                 "WARN status: the shipped issues closed since {} were not read: {}, its part of the snapshot is stale",
                 time::iso(since.secs()),
-                outcome.line()
+                said_briefly(outcome)
             );
             log(&line);
             if matches!(outcome, tehas_ports::Outcome::Unavailable { .. }) {
-                adapter_fails::note_outcome(home, time::now(), outcome);
+                adapter_fails::note_read(home, time::now(), outcome, unknown_query(outcome));
             }
             None
         }

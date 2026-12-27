@@ -62,13 +62,6 @@ pub fn url_host(url: &str) -> Result<String, &'static str> {
     Ok(host.trim_end_matches('.').to_ascii_lowercase())
 }
 
-/// Whether a host is the factory's own domain, which the dashboard is served
-/// from: a sibling name is another origin, so it is allowed.
-pub fn is_own(host: &str, domain: &str) -> bool {
-    let domain = domain.trim_end_matches('.').to_ascii_lowercase();
-    !domain.is_empty() && host == domain
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,14 +108,6 @@ mod tests {
         assert_eq!(long.len(), 513);
         assert!(url_host(&long).is_err());
         assert!(url_host(&long[..512]).is_ok());
-    }
-
-    #[test]
-    fn the_own_domain_is_refused_and_a_sibling_is_not() {
-        assert!(is_own("example.org", "example.org"));
-        assert!(is_own("example.org", "Example.org."));
-        assert!(!is_own("support.example.org", "example.org"));
-        assert!(!is_own("example.org", ""));
     }
 
     #[test]

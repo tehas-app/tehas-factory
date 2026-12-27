@@ -38,7 +38,7 @@ use tehas_adapter_api::http::Gate;
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::sockets::{Port, Socket};
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{self as p, Actor, At, Caller, Scope, Secret, Site, Token};
+use tehas_ports::{self as p, At, Caller, Secret, Site, Token};
 
 use super::supplier::{self, Supplier};
 use crate::common::{full, temp, test_config, Temp, C};
@@ -91,14 +91,11 @@ pub fn client(port: u16, pinned: &[&str], cert: &str) -> Upstream {
     .expect("an upstream is named")
 }
 
-/// The keys of a kit chain: the stamp the call carries, the factory's
-/// token where the class asks one, whether a body holds the host's
-/// secret, and the upstream causes the gate told.
+/// The keys of a kit chain: the stamp the call carries, no factory token
+/// and no secret of the host's, and the upstream causes the gate told.
 #[derive(Clone)]
 pub struct KitKeys {
     stamp: Stamp,
-    factory: Option<At>,
-    secret: Option<Vec<u8>>,
     failed: Arc<Mutex<Vec<Cause>>>,
 }
 
@@ -106,26 +103,7 @@ impl KitKeys {
     pub fn new(stamp: Stamp) -> KitKeys {
         KitKeys {
             stamp,
-            factory: None,
-            secret: None,
             failed: Arc::new(Mutex::new(Vec::new())),
-        }
-    }
-
-    /// The factory's token, valid until `until`: the direct path's
-    /// class asks it of the keys at each hop.
-    pub fn lending(self, until: At) -> KitKeys {
-        KitKeys {
-            factory: Some(until),
-            ..self
-        }
-    }
-
-    /// Bytes no answer may carry back.
-    pub fn holding(self, secret: &[u8]) -> KitKeys {
-        KitKeys {
-            secret: Some(secret.to_vec()),
-            ..self
         }
     }
 
@@ -137,18 +115,15 @@ impl KitKeys {
 
 impl Keys for KitKeys {
     fn factory(&mut self, _call: &str, _by: Instant) -> Option<Token> {
-        self.factory
-            .map(|until| Token::new(Secret::new("ghs_kit-factory-token"), until))
+        None
     }
 
-    fn secret_in(&self, bytes: &[u8]) -> bool {
-        self.secret
-            .as_ref()
-            .is_some_and(|s| bytes.windows(s.len()).any(|w| w == s.as_slice()))
+    fn secret_in(&self, _bytes: &[u8]) -> bool {
+        false
     }
 
     fn longest_secret(&self) -> usize {
-        self.secret.as_ref().map_or(0, |s| s.len())
+        0
     }
 
     fn stamp(&self) -> Stamp {
@@ -169,16 +144,6 @@ pub fn stamp(request: [u8; 16]) -> Stamp {
         port: None,
         scope: None,
         resolved: vec![(NAME.to_string(), vec![loopback()])],
-    }
-}
-
-/// The stamp of a factory call through the upstream: its scope word
-/// comes with the frame, or the gate holds the request unsent. The
-/// read word answers the pairs the laws check, from the one table.
-pub fn stamped_bound(request: [u8; 16]) -> Stamp {
-    Stamp {
-        scope: Some(Scope::Read),
-        ..stamp(request)
     }
 }
 
@@ -235,8 +200,8 @@ pub fn persisted_route(op: tehas_adapter_api::http::grant::Operation) -> Route {
     }
 }
 
-/// The plan of a kit chain: what its gate grants, its caps, the stamp
-/// its calls carry and what its keys hold.
+/// The plan of a kit chain: what its gate grants, its caps and the stamp
+/// its calls carry.
 pub struct Plan {
     pub origins: Vec<Origin>,
     pub sent: Vec<String>,
@@ -245,7 +210,6 @@ pub struct Plan {
     pub stamp: Stamp,
     pub instance: String,
     pub repository: Option<String>,
-    pub keys: Option<KitKeys>,
     /// How far ahead of the gate's the client is told the deadline.
     pub ahead: Duration,
 }
@@ -260,7 +224,6 @@ impl Default for Plan {
             stamp: stamp([7; 16]),
             instance: "kit.hostile".to_string(),
             repository: Some("acme/widgets".to_string()),
-            keys: None,
             ahead: Duration::ZERO,
         }
     }
@@ -278,14 +241,6 @@ impl Plan {
             },
             ahead: Duration::from_secs(60),
             ..Default::default()
-        }
-    }
-
-    /// A plan of keys of the caller's own.
-    pub fn keys(self, keys: KitKeys) -> Plan {
-        Plan {
-            keys: Some(keys),
-            ..self
         }
     }
 }
@@ -366,10 +321,7 @@ pub fn chain_as(supplier: Supplier, plan: Plan, pinned: &[&str], cert: &str) -> 
         up: client(supplier.port, pinned, cert),
         ahead: plan.ahead,
     };
-    let keys = plan
-        .keys
-        .clone()
-        .unwrap_or_else(|| KitKeys::new(plan.stamp.clone()));
+    let keys = KitKeys::new(plan.stamp.clone());
     let grant = Grant::new(
         plan.origins.clone(),
         &plan.sent.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -818,11 +770,6 @@ pub fn open(conn: &mut Connection, port: Port, stamp: Vec<(&str, Item)>) -> End 
     args.extend(stamp.into_iter().map(|(k, v)| (k.to_string(), v)));
     conn.call(port, "open", args, None, None, &mut |_| None)
         .expect("the call is answered")
-}
-
-/// The actor of the full scope, as the laws ask their ports.
-pub fn full_actor() -> Actor {
-    Actor::Ours(Scope::Full)
 }
 
 /// The caller id the kit's opens name.

@@ -661,6 +661,118 @@ fn a_foreign_stub_carrying_a_title_is_refused() {
     assert!(why.contains("cannot be proved"), "{why}");
 }
 
+/// The field of a ticket that may hold a count.
+const SUMMARY: &str = "issueDependenciesSummary";
+
+/// What the host does with `body`: `None` where it hands it on as it came,
+/// the cut body, or the reason it is held for.
+fn done(body: &str) -> Result<Option<String>, String> {
+    match checked_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())) {
+        Checked::Pass => Ok(None),
+        Checked::Cut { body, .. } => Ok(Some(String::from_utf8(body).expect("text"))),
+        Checked::Refused { why } => Err(why),
+    }
+}
+
+/// A whole number of 0 or more passes under the one field that may hold a
+/// count, beside the list it counts, and the answer keeps every byte.
+#[test]
+fn a_count_of_zero_or_more_passes_in_the_field_that_holds_one() {
+    for n in ["0", "1", "7", "18446744073709551615"] {
+        let count = format!(r#"{{"blockedBy":{n}}},"blockedBy":{{"totalCount":0,"nodes":[]}}"#);
+        assert_eq!(done(&anchored(SUMMARY, &count)), Ok(None), "{n}");
+    }
+}
+
+/// The host has one field for a count. A second word here lets a number
+/// through at one more place.
+#[test]
+fn the_host_knows_one_field_that_may_hold_a_count() {
+    assert_eq!(answers().linked, [SUMMARY]);
+    assert_eq!(super::COUNTED, "blockedBy");
+}
+
+/// What is not plainly one whole number of 0 or more holds the answer, and
+/// so does a number anywhere but in that one field of a proven object.
+#[test]
+fn what_is_no_plain_count_in_its_own_field_is_held() {
+    // Under the field itself.
+    for under in [
+        // Not a number, or not a whole one of 0 or more as it is written.
+        r#"{"blockedBy":"3"}"#,
+        r#"{"blockedBy":true}"#,
+        r#"{"blockedBy":-1}"#,
+        r#"{"blockedBy":-0}"#,
+        r#"{"blockedBy":1.5}"#,
+        r#"{"blockedBy":1.0}"#,
+        r#"{"blockedBy":1e3}"#,
+        // One past the widest number the reader keeps.
+        r#"{"blockedBy":18446744073709551616}"#,
+        r#"{"blockedBy":{"title":"SECRET"}}"#,
+        r#"{"blockedBy":[]}"#,
+        r#"{"blockedBy":[3]}"#,
+        // One key more on either side, and the key twice.
+        r#"{"blockedBy":3,"title":"SECRET"}"#,
+        r#"{"totalBlockedBy":3,"blockedBy":3}"#,
+        r#"{"blockedBy":3,"blockedBy":3}"#,
+        // The count in a list, and one level too deep.
+        r#"[{"blockedBy":3}]"#,
+        r#"{"issueDependenciesSummary":{"blockedBy":"3"}}"#,
+        r#"{"blocking":{"blockedBy":3}}"#,
+    ] {
+        assert!(done(&anchored(SUMMARY, under)).is_err(), "{under}");
+    }
+    // The field twice: each is read by itself, so one that is none holds.
+    let twice = r#"{"blockedBy":3},"issueDependenciesSummary":{"blockedBy":"3"}"#;
+    assert!(done(&anchored(SUMMARY, twice)).is_err());
+    // A bare number at a reference position, and the same shape under any
+    // other field.
+    for (key, _) in REFERENCE_POSITIONS {
+        assert!(done(&anchored(key, "3")).is_err(), "{key}");
+        let other = anchored(SUMMARY, &format!(r#"{{"{key}":3}}"#));
+        assert_eq!(done(&other).is_ok(), key == "blockedBy", "{key}");
+    }
+    for key in ["subIssuesSummary", "blocking", "issue", "milestone"] {
+        let body = anchored(key, r#"{"blockedBy":3}"#);
+        assert!(done(&body).is_err(), "{key}");
+    }
+    // Where the object around it is not proven the instance's: a foreign
+    // node, a node of no repository, and a root the request has no word for.
+    let count = r#""issueDependenciesSummary":{"blockedBy":3}"#;
+    for node in [
+        format!(r#"{{"number":5,{count},{FOREIGN_ID}}}"#),
+        format!(r#"{{"number":5,{count}}}"#),
+    ] {
+        for key in ["parent", "blockingIssue"] {
+            assert!(done(&anchored(key, &node)).is_err(), "{key}: {node}");
+        }
+    }
+    for root in ["other", "viewer", "nodes"] {
+        let body = format!(r#"{{"data":{{"{root}":{{{count}}}}}}}"#);
+        assert!(done(&body).is_err(), "{root}");
+    }
+}
+
+/// The count stays where a foreign node beside it is cut, the cut body
+/// passes the check once more, and a foreign node loses a count of its own.
+#[test]
+fn a_count_stays_beside_a_foreign_node_that_is_cut() {
+    let body = |node: &str| {
+        let count = format!(r#"{{"blockedBy":2}},"blockedBy":{{"totalCount":1,"nodes":[{node}]}}"#);
+        anchored(SUMMARY, &count)
+    };
+    let titled = format!(r#"{{"number":5,"title":"SECRET",{FOREIGN_ID}}}"#);
+    let stub = format!(r#"{{"number":5,{FOREIGN_ID}}}"#);
+    assert_eq!(done(&body(&titled)), Ok(Some(body(&stub))));
+    assert_eq!(done(&body(&stub)), Ok(None));
+    let closer = |more: &str| {
+        let list = format!(r#"{{"nodes":[{{"number":5{more},{FOREIGN_ID}}}]}}"#);
+        anchored("closers", &list)
+    };
+    let own = r#","issueDependenciesSummary":{"blockedBy":2}"#;
+    assert_eq!(done(&closer(own)), Ok(Some(closer(""))));
+}
+
 /// An identity of the instance's own number with another name is still
 /// the instance's: the number of this answer's root proves it, and the
 /// content of its own node passes with it.

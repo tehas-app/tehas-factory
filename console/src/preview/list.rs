@@ -4,14 +4,14 @@
 use super::run::{say, Preview, MAIN};
 use super::Pull;
 use crate::edge;
+use crate::status::home;
 use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Number, Value};
 use std::collections::BTreeMap;
-use std::env;
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tehas_core::exit;
 use tehas_core::home::{Home, Live};
 use tehas_core::time;
@@ -531,16 +531,6 @@ impl Preview {
         };
         edge::put(&self.root.join("sweep.json"), &pretty(&row)).is_ok()
     }
-}
-
-/// The instance's home, as `lib/config.sh` resolves it.
-fn home() -> Option<PathBuf> {
-    let set = |name| {
-        env::var_os(name)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    set("TEHAS_HOME").or_else(|| set("HOME").map(|h| h.join("tehas")))
 }
 
 const USAGE: &str = "usage: tehas preview [--json]";

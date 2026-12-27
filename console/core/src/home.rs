@@ -469,17 +469,6 @@ impl Home {
         self.token_dir(TokenDir::Logins).join(login)
     }
 
-    /// `state/git-read` or `state/git-push`: the token directories the
-    /// factory's own git calls keep their tokens in on the direct path,
-    /// one per ask, so a push never rides a write token into a clone
-    /// (tehas-app/tehas-factory#5560). The road's git keeps them; the
-    /// helper of `host/sandbox/tehas-git-credential` reads `user` and
-    /// `token` from one named by `TEHAS_CREDENTIAL_DIR`.
-    pub fn git_token_dir(&self, push: bool) -> PathBuf {
-        self.state_dir()
-            .join(if push { "git-push" } else { "git-read" })
-    }
-
     /// `live/`, the views the factory publishes, for the mount and the MCP
     /// server's `live:`.
     pub fn live_dir(&self) -> PathBuf {
@@ -735,10 +724,6 @@ mod tests {
                 "state/git-push"
             ]
         );
-        // The git asks' folders are TokenDirs: the sweeps of setup reach
-        // them (tehas-app/tehas-factory#5560).
-        assert_eq!(at(h().git_token_dir(false)), "/h/state/git-read");
-        assert_eq!(at(h().git_token_dir(true)), "/h/state/git-push");
         assert_eq!(
             at(h().login_token_dir("alice")),
             "/h/state/adapter-logins/alice"

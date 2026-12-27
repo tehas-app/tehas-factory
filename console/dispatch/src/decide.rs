@@ -20,7 +20,7 @@ use tehas_core::events::{
     first_unallowed_rename, label_state, EditRecord, Event, Events, History, LabelState, Stamp,
     NOBODY, UNKNOWN_ACTOR,
 };
-use tehas_core::hold::{Held, Report, Why, HELD_ACCOUNT, HELD_PARKED, HELD_TEXT_MAX};
+use tehas_core::hold::{Held, Report, Why, HELD_ACCOUNT, HELD_PARKED, HELD_TEXT_MAX, HELD_UNSEEN};
 use tehas_core::hold_reads::HoldAsk;
 use tehas_core::kinds::Kind;
 use tehas_core::label_pins::{BLOCKED_BY, BLOCKED_MARKER};
@@ -837,6 +837,8 @@ struct Poll<'a> {
     /// The comments that do not count for their account, and whether the issue
     /// waits for what one would have given.
     uncounted: Vec<(Held, Waits)>,
+    /// The issues that wait for a ticket this factory cannot see.
+    unseen: Vec<Held>,
 }
 
 /// The reply to an approval comment that approves nothing: the refusal, the
@@ -865,6 +867,7 @@ pub fn decide(s: &Snapshot, c: &Settings, credits: &Credits, dry: bool) -> Decis
         Ok(()) => 0,
         Err(End(rc)) => rc,
     };
+    p.report_unseen();
     p.report_uncounted();
     p.d.starts = p.starts_record();
     p.d.unread = p.unread_all();
@@ -919,6 +922,7 @@ impl<'a> Poll<'a> {
             text_unread: Vec::new(),
             comment_answers: Vec::new(),
             uncounted: Vec::new(),
+            unseen: Vec::new(),
         }
     }
 
@@ -2793,6 +2797,7 @@ impl<'a> Poll<'a> {
             // Only what it says is kept. A read that failed gives none.
             let _ = aside.start_of(n, &i.labels);
         }
+        self.unseen.extend(aside.unseen);
         for (held, waits) in aside.uncounted {
             self.uncounted_held(held, waits);
         }
@@ -3014,17 +3019,53 @@ impl<'a> Poll<'a> {
     /// without the field holds nothing, so the marked comment of `blocked_ok`
     /// is all that names blockers there.
     fn links_ok(&mut self, n: u64) -> bool {
-        let open = self.work(n).map_or(0, |w| w.blocked_by);
+        let (open, unseen) = self
+            .work(n)
+            .map_or((0, 0), |w| (w.blocked_by, w.blocked_unseen));
         if open == 0 {
             return true;
         }
+        let unseen = self.waits_unseen(n, unseen);
         let count = if open == 1 {
             "1 blocker is open".to_string()
         } else {
             format!("{open} blockers are open")
         };
-        self.log(format!("wait #{n}: a blocked-by link holds it: {count}"));
+        self.log(format!(
+            "wait #{n}: a blocked-by link holds it: {count}{unseen}"
+        ));
         false
+    }
+
+    /// Keeps for the poll's report that `n` waits for `tickets` this factory
+    /// cannot see, and gives the end of the line that says it, empty for none.
+    fn waits_unseen(&mut self, n: u64, tickets: u64) -> String {
+        let Some((text, clear)) = tehas_core::hold::unseen(tickets) else {
+            return String::new();
+        };
+        let end = format!("; {text}; {clear}");
+        self.unseen.push(Held {
+            issue: n,
+            why: HELD_UNSEEN,
+            text,
+            clear: clear.into(),
+        });
+        end
+    }
+
+    /// The issues that wait for a ticket this factory cannot see go into the
+    /// poll's report, so `tehas status` says what no list of blockers shows.
+    fn report_unseen(&mut self) {
+        let mut waits = std::mem::take(&mut self.unseen);
+        waits.retain(|h| !self.running(h.issue) && !self.d.picked.contains(&h.issue));
+        let Some(r) = self.d.report.as_mut() else {
+            return;
+        };
+        for h in waits {
+            if !r.held.iter().any(|x| x.issue == h.issue) {
+                r.held.push(h);
+            }
+        }
     }
 
     /// blocked_ok: whether tehas:blocked lets the issue start.
@@ -3228,8 +3269,10 @@ impl<'a> Poll<'a> {
         } else {
             "sub-issues"
         };
+        let hidden = sum.map_or(0, |s| s.unseen);
+        let unseen = self.waits_unseen(n, hidden);
         self.log(format!(
-            "skip #{n}: it is an epic with {open} {word} open, and an epic is never started"
+            "skip #{n}: it is an epic with {open} {word} open, and an epic is never started{unseen}"
         ));
         // A host start has no label of its own: a label that is only named
         // `host` stays on and is not talked about.
@@ -3239,12 +3282,34 @@ impl<'a> Poll<'a> {
         if self.dry {
             self.log(format!("would take {ask} off #{n}: it is an epic"));
         } else {
-            let say = format!("Tehas took `{ask}` off this issue and started nothing. It has {open} {word} open, so it is an epic: a plan, not a change. An epic is never started. {}", self.epic_next(n, ask));
+            // Beside a sub-issue it cannot see the comment counts none.
+            let has = if hidden > 0 {
+                "open sub-issues".to_string()
+            } else {
+                format!("{open} {word} open")
+            };
+            let say = format!("Tehas took `{ask}` off this issue and started nothing. It has {has}, so it is an epic: a plan, not a change. An epic is never started. {}", self.epic_said(n, ask, open > hidden as f64, hidden > 0));
             self.act(Action::Label(
                 LabelChange::new(n, &[ask], Self::label_fail(n, &[ask], &[])).say(say),
             ));
         }
         false
+    }
+
+    /// [`Poll::epic_next`], and what to do about the sub-issues this factory
+    /// cannot see, if any are `hidden`: that alone when it can see none open.
+    /// The comment gives no number of them; the log and the report do.
+    fn epic_said(&self, n: u64, ask: &str, seen: bool, hidden: bool) -> String {
+        let next = self.epic_next(n, ask);
+        if !hidden {
+            return next.to_string();
+        }
+        let waits = format!("It waits for tickets that this factory cannot see: somebody who can see them closes them or takes the links away, and then `{ask}` can be applied again.");
+        if seen {
+            format!("{next} {waits}")
+        } else {
+            waits
+        }
     }
 
     /// What the comment on an epic's taken label says to do next: with

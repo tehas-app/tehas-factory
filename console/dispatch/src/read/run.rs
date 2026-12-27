@@ -45,19 +45,9 @@ pub struct Calls {
 }
 
 impl Calls {
-    /// The calls of a case: every field named by the case that needs one.
-    pub fn idle(store_bound: Duration, store: String) -> Calls {
-        Calls {
-            home: std::env::var("TEHAS_HOME").ok().filter(|h| !h.is_empty()),
-            bound: Duration::from_secs(30),
-            store_bound,
-            store,
-        }
-    }
-
     /// The calls of a snapshot read by one poll, or of the `Writer` that writes
-    /// for one poll: the same bound and the same paths as `idle`. A poll builds
-    /// its `Calls` this way.
+    /// for one poll. A poll builds its `Calls` this way, and so does a case,
+    /// which then names the fields it needs otherwise.
     pub fn for_poll(store_bound: Duration, store: String) -> Calls {
         Calls {
             home: std::env::var("TEHAS_HOME").ok().filter(|h| !h.is_empty()),

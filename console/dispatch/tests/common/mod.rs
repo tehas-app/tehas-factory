@@ -1141,21 +1141,6 @@ impl World {
             .unwrap()
     }
 
-    /// The sum on record of the question comment `id` asked, and its form, as
-    /// the store keeps them; None when no such question is kept.
-    pub fn question_sum(&self, id: u64) -> Option<(Option<String>, Option<String>)> {
-        use rusqlite::OptionalExtension;
-        self.journal()
-            .query_row(
-                "SELECT body_sha256, body_form FROM questions WHERE comment_id = ?1
-                 ORDER BY id DESC LIMIT 1",
-                [i64::try_from(id).unwrap()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .unwrap()
-    }
-
     /// The row of the journal the writes are read after: the last one when
     /// the calls were last cleared.
     fn journal_from(&self) -> i64 {
@@ -1237,22 +1222,6 @@ impl World {
         self.comments_where("?2 = ?2", 0)
     }
 
-    /// The texts of the comments posted on issue `n`, in their order, as the
-    /// site was given them.
-    pub fn said(&self, n: u64) -> Vec<String> {
-        fs::read_to_string(self.t.join(format!("calls/said-{n}")))
-            .unwrap_or_default()
-            .split('\0')
-            .filter(|b| !b.is_empty())
-            .map(str::to_string)
-            .collect()
-    }
-
-    /// Whether a comment posted on issue `n` begins with `text`.
-    pub fn said_on(&self, n: u64, text: &str) -> bool {
-        self.said(n).iter().any(|b| b.starts_with(text))
-    }
-
     /// Whether the poll put `mark` on issue `n`, as a write of the ports.
     pub fn on(&self, n: u64, mark: tehas_ports::Mark) -> bool {
         self.writes_of(n).contains(&tehas_ports::Write::Mark {
@@ -1294,13 +1263,6 @@ impl World {
             .collect()
     }
 
-    /// Whether issue `n`'s text was written starting with `text`.
-    pub fn body_of(&self, n: u64, text: &str) -> bool {
-        self.patched(n)
-            .iter()
-            .any(|p| p.body.as_deref().is_some_and(|b| b.starts_with(text)))
-    }
-
     /// Whether the poll changed no issue: no mark, no edit of a text.
     pub fn untouched(&self) -> bool {
         let edited = fs::read_dir(self.t.join("calls")).is_ok_and(|d| {
@@ -1324,25 +1286,6 @@ impl World {
             ticket: tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).unwrap()),
             reason: tehas_ports::CloseReason::NotPlanned,
         })
-    }
-
-    /// Whether the poll linked issue `child` as a part of `parent`.
-    pub fn parted(&self, parent: u64, child: u64) -> bool {
-        let key = |n| tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).unwrap());
-        self.writes_of(parent)
-            .contains(&tehas_ports::Write::AddPart {
-                parent: key(parent),
-                child: key(child),
-            })
-    }
-
-    /// How often the poll took `mark` off issue `n`.
-    pub fn offs(&self, n: u64, mark: tehas_ports::Mark) -> usize {
-        let off = tehas_ports::Write::Unmark {
-            ticket: tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).unwrap()),
-            mark,
-        };
-        self.writes_of(n).iter().filter(|w| **w == off).count()
     }
 
     /// Whether the poll assigned issue `n` to anyone, as a write of the
@@ -1393,18 +1336,6 @@ impl World {
             .unwrap_or(0) as usize
     }
 
-    /// Whether the poll wrote the note `body` on issue `n`, by the body's sum
-    /// as the journal keeps it.
-    pub fn noted(&self, n: u64, body: &str) -> bool {
-        let note = tehas_ports::Write::TicketNote {
-            ticket: tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).unwrap()),
-            body: tehas_ports::Body::Text(body.into()),
-            markers: Vec::new(),
-        };
-        let kept = tehas_core::journal::kept(&note).unwrap();
-        self.writes_of(n).contains(&kept)
-    }
-
     /// What the store has on record, through a read verb (t_row).
     pub fn row(&self, args: &[&str]) -> Value {
         self.store_ok(args)
@@ -1431,14 +1362,6 @@ impl World {
     /// store_answers for every call (store_refuses).
     pub fn store_refuses(&self, args: &str, rc: i32, line: &str) {
         self.store_answers(args, rc, line, 0);
-    }
-
-    /// How many calls the answer matched.
-    pub fn store_answered(&self) -> u64 {
-        fs::read_to_string(self.t.join("store-answers.n"))
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0)
     }
 
     /// An approval of issue `n` on record, as the dispatcher records one: the
@@ -1702,60 +1625,6 @@ impl World {
         self.held.borrow_mut().clear();
     }
 
-    /// The queue: each issue labelled tehas:ready by alice, with #7's events.
-    pub fn ready(&self, issues: &[u64]) {
-        let events = fs::read_to_string(self.fx.join("events-7.json")).ok();
-        let list: Vec<Value> = issues
-            .iter()
-            .map(|n| {
-                if let Some(e) = &events {
-                    self.fx(&format!("events-{n}.json"), e);
-                }
-                json!({"number": n, "labels": [{"name": "tehas:ready"}]})
-            })
-            .collect();
-        self.fx_json("ready.json", &Value::Array(list));
-    }
-
-    /// The ready list from "<issue> [label...]" words, each issue labelled
-    /// ready by alice on 2026-10-01.
-    pub fn queue(&self, items: &[&str]) {
-        let list: Vec<Value> = items
-            .iter()
-            .map(|item| {
-                let mut w = item.split(' ');
-                let n: u64 = w.next().unwrap().parse().unwrap();
-                let mut labels = vec![json!({"name": "tehas:ready"})];
-                labels.extend(w.map(|l| json!({"name": l})));
-                self.fx_json(
-                    &format!("events-{n}.json"),
-                    &json!([{"event": "labeled", "label": {"name": "tehas:ready"},
-                        "actor": {"login": "alice"}, "created_at": "2026-10-01T00:00:00Z"}]),
-                );
-                json!({"number": n, "labels": labels})
-            })
-            .collect();
-        self.fx_json("ready.json", &Value::Array(list));
-    }
-
-    /// tehas:ready by alice, then each "<label>=<login>" applied in turn, a
-    /// minute apart; "-<label>=<login>" takes it off, an empty login is none.
-    pub fn label_events(&self, n: u64, events: &[&str]) {
-        let mut all = vec![json!({"event": "labeled", "label": {"name": "tehas:ready"},
-            "actor": {"login": "alice"}, "created_at": "2026-10-01T00:00:00Z"})];
-        for (k, e) in events.iter().enumerate() {
-            let off = e.starts_with('-');
-            let (label, who) = e.trim_start_matches('-').split_once('=').unwrap_or((e, ""));
-            all.push(json!({
-                "event": if off { "unlabeled" } else { "labeled" },
-                "label": {"name": label},
-                "actor": if who.is_empty() { Value::Null } else { json!({"login": who}) },
-                "created_at": format!("2026-10-01T00:0{}:00Z", k + 1),
-            }));
-        }
-        self.fx_json(&format!("events-{n}.json"), &Value::Array(all));
-    }
-
     /// The comments of an issue: the bot's question (comment 4001), who
     /// edited it last ("" for none), and the comments written after it.
     pub fn comments(&self, n: u64, body: &str, editor: &str, after: Value) {
@@ -1793,37 +1662,6 @@ impl World {
         );
     }
 
-    /// The same, the bot's question being the comment `id`.
-    pub fn comments_of(&self, n: u64, id: u64, body: &str, editor: &str) {
-        self.comments(n, body, editor, json!([]));
-        let name = format!("comments-{n}.json");
-        let mut v: Value =
-            serde_json::from_str(&fs::read_to_string(self.fx.join(&name)).unwrap()).unwrap();
-        v["data"]["repository"]["issue"]["comments"]["nodes"][0]["databaseId"] = json!(id);
-        // Comments are unique by id on GitHub: a reply the case's tick left
-        // behind keeps an id of its own, never the question's.
-        if let Value::Array(nodes) = &mut v["data"]["repository"]["issue"]["comments"]["nodes"] {
-            for (i, node) in nodes.iter_mut().enumerate().skip(1) {
-                if node.get("databaseId") == Some(&json!(id)) {
-                    node["databaseId"] = json!(id + i as u64);
-                }
-            }
-        }
-        self.fx_json(&name, &v);
-        self.fx_json(
-            &format!("rcomment-{id}.json"),
-            &json!({
-                "id": id,
-                "node_id": format!("IC_{id}"),
-                "html_url": format!("{}/{n}#issuecomment-{id}", "https://github.com/acme/widget/issues"),
-                "body": body,
-                // The factory's bot, by the user id state/account-ids
-                // records: `edit_comment` edits only its comments.
-                "user": {"login": "tehas-bot[bot]", "id": uid("tehas-bot[bot]"), "type": "Bot"},
-            }),
-        );
-    }
-
     /// The texts the code host's adapter sent as comment `id`'s edits, in
     /// their order.
     pub fn edited(&self, id: u64) -> Vec<String> {
@@ -1846,26 +1684,6 @@ impl World {
             Value::Null => "none".into(),
             v => text_of(v),
         }
-    }
-
-    /// Issue 7 is parked with a question on record (comment 4001), and nothing
-    /// else is queued. Its last cycle started on `by`'s label, or by hand for
-    /// "-", and parked on `reason`.
-    pub fn parked(&self, reason: &str, by: &str) {
-        self.parked_with(reason, by, "4001", &[]);
-    }
-
-    /// The same, the park recorded with `args` and its question `question`
-    /// (t_park's).
-    pub fn parked_with(&self, reason: &str, by: &str, question: &str, args: &[&str]) {
-        self.reset();
-        self.fx("ready.json", "[]");
-        self.fx(
-            "asking.json",
-            r#"[{"number":7,"labels":[{"name":"needs-human-attention"},{"name":"tehas:question"}]}]"#,
-        );
-        self.t_ended(7, by, "approved", &["--parked"]);
-        self.t_park(7, reason, question, args);
     }
 
     /// Issue 7's session as the store has it, in the shape of plan-view; Null
@@ -1894,76 +1712,6 @@ impl World {
             .to_string()
     }
 
-    /// Issue 7 is labelled for planning by alice and nothing else is queued.
-    pub fn to_plan(&self) {
-        self.reset();
-        self.fx("ready.json", "[]");
-        self.fx(
-            "plans.json",
-            r#"[{"number":7,"labels":[{"name":"tehas:plan"}]}]"#,
-        );
-        self.fx(
-            "events-7.json",
-            r#"[{"event":"labeled","label":{"name":"tehas:plan"},"actor":{"login":"alice"}}]"#,
-        );
-        self.fx(
-            "issue-7.json",
-            r#"{"title":"Faster search","body":"Make it fast."}"#,
-        );
-    }
-
-    /// Issue 7 carries tehas:refine from alice.
-    pub fn to_refine(&self) {
-        self.to_plan();
-        self.fx("plans.json", "[]");
-        self.fx(
-            "refines.json",
-            r#"[{"number":7,"labels":[{"name":"tehas:refine"}]}]"#,
-        );
-        self.fx(
-            "events-7.json",
-            r#"[{"event":"labeled","label":{"name":"tehas:refine"},"actor":{"login":"alice"}}]"#,
-        );
-    }
-
-    /// Issue 7 is parked with its boxes unticked, and asks for a planning
-    /// session ("plan" or "refine") by `by` on top.
-    pub fn parked_plan(&self, ask: &str, by: &str) {
-        let l = if ask == "plan" {
-            "tehas:plan"
-        } else {
-            "tehas:refine"
-        };
-        self.parked("failed", "alice");
-        self.fx_json(
-            "asking.json",
-            &json!([{"number": 7, "labels": [{"name": "needs-human-attention"},
-                {"name": "tehas:question"}, {"name": l}]}]),
-        );
-        self.fx_json(
-            "events-7.json",
-            &json!([{"event": "labeled", "label": {"name": l}, "actor": {"login": by}}]),
-        );
-        for f in ["ready.json", "plans.json", "refines.json"] {
-            self.fx(f, "[]");
-        }
-        let list = json!([{"number": 7, "labels": [{"name": l},
-            {"name": "needs-human-attention"}, {"name": "tehas:question"}]}]);
-        self.fx_json(
-            if ask == "plan" {
-                "plans.json"
-            } else {
-                "refines.json"
-            },
-            &list,
-        );
-        self.fx(
-            "issue-7.json",
-            r#"{"title":"Faster search","body":"Make it fast."}"#,
-        );
-        self.comments(7, &park_body(&[" ", " ", " "]), "", json!([]));
-    }
-
     /// Issue 7 has a planning question open after one turn.
     pub fn planning(&self) {
         self.reset();
@@ -1973,49 +1721,6 @@ impl World {
             7,
             json!({"session": "abc-123", "turns": 1, "options": ["Adopt all", "Change some"],
                 "pending": false, "failed": false, "comment": 4001}),
-        );
-    }
-
-    /// The question mark put on `n` by alice and taken off again, after
-    /// the events the case wrote, as the issue's history gives it: its
-    /// question is over.
-    pub fn question_taken_off(&self, n: u64) {
-        let q = label_of_mark("State::Question");
-        let file = self.fx.join(format!("events-{n}.json"));
-        let mut all: Vec<Value> = fs::read_to_string(&file)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
-        for (event, at) in [
-            ("labeled", "2026-10-20T00:00:00Z"),
-            ("unlabeled", "2026-10-20T00:01:00Z"),
-        ] {
-            all.push(json!({"event": event, "label": {"name": q},
-                "actor": {"login": "alice"}, "created_at": at}));
-        }
-        self.fx_json(&format!("events-{n}.json"), &Value::Array(all));
-    }
-
-    /// Pull request `n` among the repository's, carrying the refreshing
-    /// mark, as the code host answers a read of it by number.
-    pub fn change_carries_refreshing(&self, n: u64) {
-        let refreshing = label_of_mark("State::Refreshing");
-        let file = self.fx.join("pulls.json");
-        let mut all: Vec<Value> = fs::read_to_string(&file)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
-        all.push(json!({"number": n, "labels": {"nodes": [{"name": refreshing}]}}));
-        self.fx_json("pulls.json", &Value::Array(all));
-    }
-
-    /// GitHub's answer for `n`: closed, and still carrying the running
-    /// mark, as an issue the list of closed marked issues names is.
-    pub fn closed_marked_running(&self, n: u64) {
-        let running = label_of_mark("State::Running");
-        self.fx_json(
-            &format!("work-{n}.json"),
-            &json!({"number": n, "state": "closed", "labels": [{"name": running}]}),
         );
     }
 
@@ -2031,17 +1736,6 @@ impl World {
             v["filed"] = json!(urls);
         }
         self.fx_json("plan-result.json", &v);
-    }
-
-    /// The approval that waited on record when the issue was marked running,
-    /// as the shell's at_mark shaped it, through `filter`.
-    pub fn at_mark(&self, filter: &str) -> String {
-        let f = format!(
-            "(.approval | if . == null then null else {{at: (.at | todate), by, how, label, body_sha256, title_sha256, \
-             comment_id, refresh_pr, refresh_head}} + (.input // {{}}) end) | {filter}"
-        );
-        let text = fs::read_to_string(self.t.join("calls/approved.at-mark")).unwrap_or_default();
-        jq_with(&["-crS", &f], &text)
     }
 
     /// What the store has of issue `n`'s approvals, in the shape of
@@ -2167,18 +1861,6 @@ impl World {
         self.slice_child(&slice_id('d'), bytes, 0, &(2 * GIB).to_string(), 0);
     }
 
-    /// The container of a running cycle: its cid file and its place in the
-    /// slice.
-    pub fn cid(&self, n: u64, digit: char, bytes: u64) {
-        fs::create_dir_all(self.cycles_dir()).unwrap();
-        fs::write(
-            self.cycles_dir().join(format!("{n}.cid")),
-            format!("{}\n", slice_id(digit)),
-        )
-        .unwrap();
-        self.slice_child(&slice_id(digit), bytes, 0, &(2 * GIB).to_string(), 0);
-    }
-
     /// The figures of df go back to 40 GB everywhere, Docker on the same file
     /// system.
     pub fn df_reset(&self) {
@@ -2193,21 +1875,6 @@ impl World {
             self.rm_fx(f);
         }
         self.fx("docker.info", "systemd 2\n");
-    }
-
-    /// The same free GiB on every file system.
-    pub fn df_free(&self, gib: u64) {
-        self.df_reset();
-        self.fx("free", &format!("{}\n", gib * 1_048_576));
-    }
-
-    /// ~/tehas and Docker's data, at /srv/docker, on file systems of their
-    /// own.
-    pub fn df_free_of(&self, home: u64, docker: u64) {
-        self.df_reset();
-        self.fx("docker.info", "systemd 2\n/srv/docker\n");
-        self.fx("free", &format!("{}\n", home * 1_048_576));
-        self.fx("free-docker", &format!("{}\n", docker * 1_048_576));
     }
 
     /// The counter of procs_*() begins again and every name of the host has
@@ -2289,11 +1956,6 @@ impl World {
         let mut v: Vec<(usize, String)> = counts.into_iter().map(|(p, n)| (n, p)).collect();
         v.sort_by(|a, b| b.cmp(a));
         v
-    }
-
-    /// How many calls of one program were counted.
-    pub fn procs_of(&self, name: &str) -> usize {
-        self.procs_lines().iter().filter(|p| *p == name).count()
     }
 
     /// The writes the host's shim of gh logged.
@@ -2481,22 +2143,6 @@ pub fn plan_body(b1: &str, b2: &str, end: &str, turn: u64, extra: &str) -> Strin
     )
 }
 
-/// The question of a session whose last turn filed `urls`, as the host
-/// posted it.
-pub fn plan_filed_body(turn: u64, urls: &[&str]) -> String {
-    let extra = if urls.is_empty() {
-        String::new()
-    } else {
-        format!("Filed in this turn: {}", urls.join(", "))
-    };
-    plan_body(" ", "x", " ", turn, &extra)
-}
-
-/// One comment as REST lists it.
-pub fn icomment(id: u64, who: &str, created: &str, updated: &str, body: &str) -> Value {
-    json!({"id": id, "user": {"login": who}, "created_at": created, "updated_at": updated, "body": body})
-}
-
 /// A program run to its end, its two streams as one.
 pub fn run(mut c: Command) -> Run {
     let (mut r, w) = std::io::pipe().unwrap();
@@ -2659,6 +2305,31 @@ pub fn ready_mark(world: &tehas_ports::fake::World) -> tehas_ports::Mark {
     let m = tehas_ports::Mark::Act(tehas_ports::Act::Approve);
     world.board_id(&m, READY_PIN);
     m
+}
+
+/// The ready mark of the site and alice's label event for it, which the
+/// credit judge reads: the board answers the mark by the id the pins spell.
+pub fn ready_credit(
+    site: &tehas_ports::fake::World,
+) -> (tehas_ports::Mark, tehas_ports::TicketEvent) {
+    let ready = ready_mark(site);
+    let asked = credited_mark(
+        site,
+        ready.clone(),
+        "alice",
+        tehas_core::time::now() - 60,
+        READY_PIN,
+    );
+    (ready, asked)
+}
+
+/// One ready issue, #7 credited to alice: the site of the plain reset().
+pub fn ready_world() -> tehas_ports::fake::World {
+    let site = tehas_ports::fake::World::new();
+    let (ready, asked) = ready_credit(&site);
+    site.ticket(7, |t| {
+        t.title("Seven").text(WORDS).mark(ready).seeded(asked)
+    })
 }
 
 /// The id the served fake's board answers for the plan mark, which the
@@ -3126,27 +2797,6 @@ impl tehas_ports::Tickets for CleanTickets {
     fn new_ticket_link(&self, title: &str, text: &str) -> tehas_ports::WebLink {
         self.inner.new_ticket_link(title, text)
     }
-}
-
-/// Ticket `n` added to a served world that is already built: the fake is
-/// one world under its clones, so a clone carries the new ticket to the
-/// site that is already served.
-pub fn add_ticket(
-    world: &tehas_ports::fake::World,
-    n: u64,
-    f: impl FnOnce(tehas_ports::fake::TicketSpec) -> tehas_ports::fake::TicketSpec,
-) {
-    let _ = world.clone().ticket(n, f);
-}
-
-/// Change `n`, from branch `head`, added to a served world already built.
-pub fn add_change(
-    world: &tehas_ports::fake::World,
-    n: u64,
-    head: &str,
-    f: impl FnOnce(tehas_ports::fake::ChangeSpec) -> tehas_ports::fake::ChangeSpec,
-) {
-    let _ = world.clone().change(n, head, f);
 }
 
 /// The account of `login`, of `kind` and `standing`, added to a served

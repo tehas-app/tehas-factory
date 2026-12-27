@@ -290,9 +290,6 @@ pub fn measured<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> (T
         .unwrap()
 }
 
-/// A page by its name, and what refuses it: `None` where it is read whole.
-pub type Case = (&'static str, String, Option<&'static str>);
-
 /// The pages of one file each.
 pub fn pages(
     large: &'static str,

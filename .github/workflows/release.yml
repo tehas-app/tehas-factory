@@ -1,6 +1,5 @@
 # The release of a tag: check the tag is a commit on main, or an alpha's, a
-# beta's or an older minor's patch on the branch of its minor, pushed by an
-# admin,
+# beta's or a patch's on the branch of its minor, pushed by an admin,
 # build the programs, pack the two tarballs, sign each, check each signature,
 # and publish them as the tag's GitHub Release. The job `build` builds and
 # packs, the job `try` starts the programs of the packed packages, and the job
@@ -128,29 +127,31 @@ jobs:
           # next step, and the tag before a prerelease for its notes.
           fetch-depth: 0
       # First, before any step runs code of the tagged tree.
-      - name: the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository
+      - name: the tag is a commit on main, or an alpha, a beta or a patch on its minor's branch, pushed by an admin of the repository
         env:
           ACTOR: ${{ github.actor }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          # An rc and a final stand on main. A patch of an older minor, once
-          # main is on a later one, stands on its minor's branch: main holds
-          # a tag of a higher minor by then, an alpha or a beta too, and the
-          # patch holds the last published final of its own. An alpha or a
-          # beta may stand on the branch where its minor is made. The branch
+          # Any tag may stand on main. The branch of its minor takes an alpha,
+          # a beta or a patch, vX.Y.Z with Z above 0, whatever main holds: it
           # is named vX.Y after the minor; 2.2 alone is made on a branch of
-          # another name, v22_riphub. A branch that is not there refuses the
-          # tag (prerelease_branch in the tagging command names the same one).
-          # show-ref takes the full name alone: main, the minor's branch and the
-          # tag each have to be there by that very name.
-          # On main and on a branch alike, the commit of a tag holds no tag
-          # of a higher minor than the tag's own.
+          # another name, v22_riphub (prerelease_branch in the tagging command
+          # names the same one). A vX.Y.0 and its candidates stand on main.
+          # The commit of a tag has no work of a later minor: no tag of one,
+          # at whatever stage, and no list of its frozen names in api/.
+          # A patch on its branch, its alphas and betas too, holds the last
+          # published final of its minor. Any other tag holds the final before
+          # it, and while a minor in between is open, one with a prerelease and
+          # no final, its commit is not on main, also when its branch has it.
+          # The tagging command answers the same: tests/roads holds the cases
+          # of both. show-ref takes the full name alone: main, the minor's
+          # branch and the tag each have to be there by that very name.
           line=${TAG%%-*}
           line=${line%.*}
           [ "$line" != v2.2 ] || line=v22_riphub
-          refuse() {
-            echo "$TAG is not on main, nor an alpha, a beta or a patch of an older minor on $line: $(git rev-parse HEAD)" >&2
+          refuse() { # WORDS: why, after the tag
+            echo "$TAG ${1:-is not on main, nor an alpha, a beta or a patch on $line}: $(git rev-parse HEAD)" >&2
             exit 1
           }
           plain() { # git that reads the commits themselves, and nothing kept beside them
@@ -171,44 +172,77 @@ jobs:
               n=$(jq length <<<"$got") || return 1
             done
           }
-          later() { # REF: a tag of a higher minor that REF holds, at whatever stage, or nothing
-            local tag tags
-            tags=$(plain tag --merged "$1") || return 1
-            while read -r tag; do
-              if [[ $tag =~ ^v$n\.$n\.$n(-.+)?$ ]] &&
-                ((BASH_REMATCH[1] > major || (BASH_REMATCH[1] == major && BASH_REMATCH[2] > minor))); then
-                echo "$tag"
+          between() { # LOW HIGH: of the lines on standard input, the first tag or list of frozen names of a minor above LOW and below HIGH
+            local at is
+            while read -r is; do
+              [[ $is =~ ^v$n\.$n\.$n(-.+)?$ || $is =~ ^api/surface-$n\.$n\.txt$ ]] || continue
+              at=$((BASH_REMATCH[1] * 10 ** 9 + BASH_REMATCH[2]))
+              if ((at > $1 && at < $2)); then
+                echo "$is"
                 return
               fi
-            done <<<"$tags"
+            done
+          }
+          on() { # BRANCH: it is there and holds the commit
+            plain show-ref --verify --quiet "refs/remotes/origin/$1" &&
+              plain merge-base --is-ancestor HEAD "refs/remotes/origin/$1"
+          }
+          holds() { # TAG: it is there and the commit holds it
+            [ -n "$1" ] && plain show-ref --verify --quiet "refs/tags/$1" &&
+              plain merge-base --is-ancestor "refs/tags/$1^{commit}" HEAD
           }
           n='(0|[1-9][0-9]{0,8})'
           [[ $TAG =~ ^v$n\.$n\.$n(-(alpha|beta|rc)\.[0-9]+)?$ ]] || refuse
           major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]} stage=${BASH_REMATCH[5]}
+          own=$((major * 10 ** 9 + minor))
           plain show-ref --verify --quiet refs/remotes/origin/main ||
             { echo "the checkout has no branch main of origin by its full name; nothing was published" >&2; exit 1; }
-          over=$(later HEAD) || { echo "cannot read the tags that the commit of $TAG holds; nothing was published" >&2; exit 1; }
-          [ -z "$over" ] || {
-            echo "$TAG is of an older minor than $over, which its commit holds; tag a patch of v$major.$minor on a commit of $line that holds no tag of a later minor: $(git rev-parse HEAD)" >&2
-            exit 1
-          }
-          if ! plain merge-base --is-ancestor HEAD refs/remotes/origin/main; then
-            plain show-ref --verify --quiet "refs/remotes/origin/$line" || refuse
-            plain merge-base --is-ancestor HEAD "refs/remotes/origin/$line" || refuse
-            if [ "$stage" != alpha ] && [ "$stage" != beta ]; then
-              [ "$patch" != 0 ] && [ -n "$(later refs/remotes/origin/main)" ] || refuse
-              all=$(finals) || { echo "cannot read the published releases; nothing was published" >&2; exit 1; }
-              last=$(grep -E "^v$major\.$minor\.[0-9]+$" <<<"$all" | grep -vxF -- "$TAG" | sort -V | tail -n 1) || last=
-              [ -n "$last" ] && plain show-ref --verify --quiet "refs/tags/$last" &&
-                plain merge-base --is-ancestor "refs/tags/$last^{commit}" HEAD || {
-                echo "$TAG does not hold the last published final of v$major.$minor (${last:-there is none}): $(git rev-parse HEAD)" >&2
-                [ -z "$last" ] || echo "merge the tag $last into $line, not main, and tag the next version" >&2
-                plain tag --list "v$major.$minor.*" | grep -E "^v$major\.$minor\.[0-9]+$" | grep -vxF -- "$TAG" |
-                  grep -vxF -- "$all" | sed 's/$/ is not published/' >&2 || true
-                exit 1
-              }
+          tags=$(plain tag --list) && work=$(plain tag --merged HEAD && plain ls-tree --name-only HEAD api/) ||
+            { echo "cannot read the tags and the names that the commit of $TAG holds; nothing was published" >&2; exit 1; }
+          over=$(between "$own" $((10 ** 18)) <<<"$work")
+          [ -z "$over" ] ||
+            refuse "is of an older minor than $over, which its commit holds; tag a patch of v$major.$minor on a commit of $line that holds no work of a later minor"
+          # The final before the tag, by its number, and the minor it is of.
+          before=$({ echo "v$major.$minor.$patch"; grep -E "^v$n\.$n\.$n$" <<<"$tags" || :; } |
+            sort -V | sed "/^v$major\.$minor\.$patch$/,\$d" | tail -n 1)
+          last=-1
+          if [[ $before =~ ^v$n\.$n\. ]]; then last=$((BASH_REMATCH[1] * 10 ** 9 + BASH_REMATCH[2])); fi
+          why='' stands='' open=''
+          if on main; then
+            open=$(between "$last" "$own" <<<"$tags")
+            if [ -n "$before" ] && ! holds "$before"; then
+              why="does not hold $before, the final before it"
+            elif [ -n "$open" ]; then
+              why="is of a later minor than $open, whose final is not out; tag an alpha or a beta of v$major.$minor on $line until then, on a commit that main does not hold"
+            else
+              stands=main
             fi
           fi
+          if [ -z "$stands" ] && on "$line"; then
+            case $patch:$stage in
+              0:alpha | 0:beta)
+                if [ -n "$before" ] && ! holds "$before"; then
+                  why="does not hold $before, the final before it"
+                elif [ -z "$open" ]; then
+                  stands=$line
+                fi
+                ;;
+              0:*) ;; # on main alone
+              *)
+                all=$(finals) || { echo "cannot read the published releases; nothing was published" >&2; exit 1; }
+                last=$(grep -E "^v$major\.$minor\.[0-9]+$" <<<"$all" | grep -vxF -- "$TAG" | sort -V | tail -n 1) || last=
+                if holds "$last"; then
+                  stands=$line
+                else
+                  [ -z "$last" ] || echo "merge the tag $last into $line, not main, and tag the next version" >&2
+                  plain tag --list "v$major.$minor.*" | grep -E "^v$major\.$minor\.[0-9]+$" | grep -vxF -- "$TAG" |
+                    grep -vxF -- "$all" | sed 's/$/ is not published/' >&2 || true
+                  why="does not hold the last published final of v$major.$minor (${last:-there is none})"
+                fi
+                ;;
+            esac
+          fi
+          [ -n "$stands" ] || refuse "$why"
           case $ACTOR in '' | *'[bot]') echo "$TAG was pushed by '$ACTOR', not by a person" >&2; exit 1 ;; esac
           role=$(github -f --max-time 60 -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/$REPO/collaborators/$ACTOR/permission" | jq -r .permission) || role=
@@ -513,29 +547,31 @@ jobs:
           # The whole history, so origin/main is here for the next step.
           fetch-depth: 0
       # The build job's first step, asked again.
-      - name: the tag is a commit on main, or an alpha, a beta or a patch of an older minor on its minor's branch, pushed by an admin of the repository
+      - name: the tag is a commit on main, or an alpha, a beta or a patch on its minor's branch, pushed by an admin of the repository
         env:
           ACTOR: ${{ github.actor }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          # An rc and a final stand on main. A patch of an older minor, once
-          # main is on a later one, stands on its minor's branch: main holds
-          # a tag of a higher minor by then, an alpha or a beta too, and the
-          # patch holds the last published final of its own. An alpha or a
-          # beta may stand on the branch where its minor is made. The branch
+          # Any tag may stand on main. The branch of its minor takes an alpha,
+          # a beta or a patch, vX.Y.Z with Z above 0, whatever main holds: it
           # is named vX.Y after the minor; 2.2 alone is made on a branch of
-          # another name, v22_riphub. A branch that is not there refuses the
-          # tag (prerelease_branch in the tagging command names the same one).
-          # show-ref takes the full name alone: main, the minor's branch and the
-          # tag each have to be there by that very name.
-          # On main and on a branch alike, the commit of a tag holds no tag
-          # of a higher minor than the tag's own.
+          # another name, v22_riphub (prerelease_branch in the tagging command
+          # names the same one). A vX.Y.0 and its candidates stand on main.
+          # The commit of a tag has no work of a later minor: no tag of one,
+          # at whatever stage, and no list of its frozen names in api/.
+          # A patch on its branch, its alphas and betas too, holds the last
+          # published final of its minor. Any other tag holds the final before
+          # it, and while a minor in between is open, one with a prerelease and
+          # no final, its commit is not on main, also when its branch has it.
+          # The tagging command answers the same: tests/roads holds the cases
+          # of both. show-ref takes the full name alone: main, the minor's
+          # branch and the tag each have to be there by that very name.
           line=${TAG%%-*}
           line=${line%.*}
           [ "$line" != v2.2 ] || line=v22_riphub
-          refuse() {
-            echo "$TAG is not on main, nor an alpha, a beta or a patch of an older minor on $line: $(git rev-parse HEAD)" >&2
+          refuse() { # WORDS: why, after the tag
+            echo "$TAG ${1:-is not on main, nor an alpha, a beta or a patch on $line}: $(git rev-parse HEAD)" >&2
             exit 1
           }
           plain() { # git that reads the commits themselves, and nothing kept beside them
@@ -556,44 +592,77 @@ jobs:
               n=$(jq length <<<"$got") || return 1
             done
           }
-          later() { # REF: a tag of a higher minor that REF holds, at whatever stage, or nothing
-            local tag tags
-            tags=$(plain tag --merged "$1") || return 1
-            while read -r tag; do
-              if [[ $tag =~ ^v$n\.$n\.$n(-.+)?$ ]] &&
-                ((BASH_REMATCH[1] > major || (BASH_REMATCH[1] == major && BASH_REMATCH[2] > minor))); then
-                echo "$tag"
+          between() { # LOW HIGH: of the lines on standard input, the first tag or list of frozen names of a minor above LOW and below HIGH
+            local at is
+            while read -r is; do
+              [[ $is =~ ^v$n\.$n\.$n(-.+)?$ || $is =~ ^api/surface-$n\.$n\.txt$ ]] || continue
+              at=$((BASH_REMATCH[1] * 10 ** 9 + BASH_REMATCH[2]))
+              if ((at > $1 && at < $2)); then
+                echo "$is"
                 return
               fi
-            done <<<"$tags"
+            done
+          }
+          on() { # BRANCH: it is there and holds the commit
+            plain show-ref --verify --quiet "refs/remotes/origin/$1" &&
+              plain merge-base --is-ancestor HEAD "refs/remotes/origin/$1"
+          }
+          holds() { # TAG: it is there and the commit holds it
+            [ -n "$1" ] && plain show-ref --verify --quiet "refs/tags/$1" &&
+              plain merge-base --is-ancestor "refs/tags/$1^{commit}" HEAD
           }
           n='(0|[1-9][0-9]{0,8})'
           [[ $TAG =~ ^v$n\.$n\.$n(-(alpha|beta|rc)\.[0-9]+)?$ ]] || refuse
           major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]} stage=${BASH_REMATCH[5]}
+          own=$((major * 10 ** 9 + minor))
           plain show-ref --verify --quiet refs/remotes/origin/main ||
             { echo "the checkout has no branch main of origin by its full name; nothing was published" >&2; exit 1; }
-          over=$(later HEAD) || { echo "cannot read the tags that the commit of $TAG holds; nothing was published" >&2; exit 1; }
-          [ -z "$over" ] || {
-            echo "$TAG is of an older minor than $over, which its commit holds; tag a patch of v$major.$minor on a commit of $line that holds no tag of a later minor: $(git rev-parse HEAD)" >&2
-            exit 1
-          }
-          if ! plain merge-base --is-ancestor HEAD refs/remotes/origin/main; then
-            plain show-ref --verify --quiet "refs/remotes/origin/$line" || refuse
-            plain merge-base --is-ancestor HEAD "refs/remotes/origin/$line" || refuse
-            if [ "$stage" != alpha ] && [ "$stage" != beta ]; then
-              [ "$patch" != 0 ] && [ -n "$(later refs/remotes/origin/main)" ] || refuse
-              all=$(finals) || { echo "cannot read the published releases; nothing was published" >&2; exit 1; }
-              last=$(grep -E "^v$major\.$minor\.[0-9]+$" <<<"$all" | grep -vxF -- "$TAG" | sort -V | tail -n 1) || last=
-              [ -n "$last" ] && plain show-ref --verify --quiet "refs/tags/$last" &&
-                plain merge-base --is-ancestor "refs/tags/$last^{commit}" HEAD || {
-                echo "$TAG does not hold the last published final of v$major.$minor (${last:-there is none}): $(git rev-parse HEAD)" >&2
-                [ -z "$last" ] || echo "merge the tag $last into $line, not main, and tag the next version" >&2
-                plain tag --list "v$major.$minor.*" | grep -E "^v$major\.$minor\.[0-9]+$" | grep -vxF -- "$TAG" |
-                  grep -vxF -- "$all" | sed 's/$/ is not published/' >&2 || true
-                exit 1
-              }
+          tags=$(plain tag --list) && work=$(plain tag --merged HEAD && plain ls-tree --name-only HEAD api/) ||
+            { echo "cannot read the tags and the names that the commit of $TAG holds; nothing was published" >&2; exit 1; }
+          over=$(between "$own" $((10 ** 18)) <<<"$work")
+          [ -z "$over" ] ||
+            refuse "is of an older minor than $over, which its commit holds; tag a patch of v$major.$minor on a commit of $line that holds no work of a later minor"
+          # The final before the tag, by its number, and the minor it is of.
+          before=$({ echo "v$major.$minor.$patch"; grep -E "^v$n\.$n\.$n$" <<<"$tags" || :; } |
+            sort -V | sed "/^v$major\.$minor\.$patch$/,\$d" | tail -n 1)
+          last=-1
+          if [[ $before =~ ^v$n\.$n\. ]]; then last=$((BASH_REMATCH[1] * 10 ** 9 + BASH_REMATCH[2])); fi
+          why='' stands='' open=''
+          if on main; then
+            open=$(between "$last" "$own" <<<"$tags")
+            if [ -n "$before" ] && ! holds "$before"; then
+              why="does not hold $before, the final before it"
+            elif [ -n "$open" ]; then
+              why="is of a later minor than $open, whose final is not out; tag an alpha or a beta of v$major.$minor on $line until then, on a commit that main does not hold"
+            else
+              stands=main
             fi
           fi
+          if [ -z "$stands" ] && on "$line"; then
+            case $patch:$stage in
+              0:alpha | 0:beta)
+                if [ -n "$before" ] && ! holds "$before"; then
+                  why="does not hold $before, the final before it"
+                elif [ -z "$open" ]; then
+                  stands=$line
+                fi
+                ;;
+              0:*) ;; # on main alone
+              *)
+                all=$(finals) || { echo "cannot read the published releases; nothing was published" >&2; exit 1; }
+                last=$(grep -E "^v$major\.$minor\.[0-9]+$" <<<"$all" | grep -vxF -- "$TAG" | sort -V | tail -n 1) || last=
+                if holds "$last"; then
+                  stands=$line
+                else
+                  [ -z "$last" ] || echo "merge the tag $last into $line, not main, and tag the next version" >&2
+                  plain tag --list "v$major.$minor.*" | grep -E "^v$major\.$minor\.[0-9]+$" | grep -vxF -- "$TAG" |
+                    grep -vxF -- "$all" | sed 's/$/ is not published/' >&2 || true
+                  why="does not hold the last published final of v$major.$minor (${last:-there is none})"
+                fi
+                ;;
+            esac
+          fi
+          [ -n "$stands" ] || refuse "$why"
           case $ACTOR in '' | *'[bot]') echo "$TAG was pushed by '$ACTOR', not by a person" >&2; exit 1 ;; esac
           role=$(github -f --max-time 60 -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/$REPO/collaborators/$ACTOR/permission" | jq -r .permission) || role=

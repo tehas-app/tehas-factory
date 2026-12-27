@@ -476,7 +476,7 @@ fn ask_the_child(who: &mut dyn Identity, login: &str) -> Asked {
             None => Asked::Failed(": its answer held no id".into()),
         },
         Err(Outcome::NotFound) => Asked::Missing,
-        Err(why) => Asked::Failed(format!(": {}", why.line())),
+        Err(why) => Asked::Failed(format!(": {}", tehas_adapter_api::caller::said(&why))),
     }
 }
 

@@ -27,6 +27,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use tehas_core::sandbox;
 use tehas_core::token_ask::Refused;
+use tehas_cycle::work::mint_path;
 
 /// The session's token, had from the command through the one asker of the
 /// token command: the console's `tehasbot adapter-token` asked with the
@@ -35,22 +36,6 @@ use tehas_core::token_ask::Refused;
 fn app_token(program: &tehas_core::token_ask::Program) -> Result<String, Refused> {
     tehas_core::token_ask::token_or_refused(program, tehas_core::token_ask::Row::Session, None)
         .map(|secret| secret.expose().to_string())
-}
-
-/// The word for the path the token command takes: read through the one
-/// reader of the upstream setting, so nothing else decides it.
-fn mint_path() -> &'static str {
-    if tehas_adapter_api::stamp::Stamped::of(
-        tehas_adapter_api::sockets::Socket::Cycle,
-        &|name| std::env::var(name).ok(),
-        None,
-    )
-    .is_some()
-    {
-        "the upstream"
-    } else {
-        "the app"
-    }
 }
 
 /// The line of a failed session mint: it names the path the token was

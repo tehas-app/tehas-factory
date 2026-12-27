@@ -2109,19 +2109,27 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: adopters, the end-to-end suite.
   Adopter action: if the log says there are no label pins, or that a
   label has no pin, run `tehas labels`.
-- **An idle poll makes 5 GitHub calls by default.** #3449, #3821.
+- **An idle poll makes 6 GitHub calls by default.** #3449, #3821.
+  Corrected in 2.3: this row said 5, and left out the search that
+  `console tidy run` makes at the end of each poll. No call was added; it was
+  so in v2.2.3 already.
   The poll reads the issue queue through the ports, as smaller reads in
-  place of one large page. An idle poll makes 5 GitHub calls by default,
-  6 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 7 with both,
-  where 1.x made 1. The credit judge asks the repository's labels again
-  only when it read an issue's history, so an idle poll asks them once.
+  place of one large page. An idle poll makes 6 GitHub calls by default, the
+  one of its tidy among them, where 1.x made 1. `TEHAS_ISSUE_TYPES` adds one
+  and `TEHAS_BRANCH_CHECK` adds one. Open issues that ask for nothing add
+  none. These are the calls that `tehas status` shows. GitHub may count more
+  requests: its plugin asks for the open issues 25 at a time, so more than 25
+  of them cost one request more for each further 25. The credit judge asks the
+  repository's labels again only when it read an issue's history, so an idle
+  poll asks them once.
   `TEHAS_POLL_BUDGET` counts time and writes, not
   reads.
   Readers: adopters (the GitHub budget), the consumer that runs many
   factories.
   Adopter action: a host that shares its GitHub rate limit with other
-  tools plans for 5 calls for each idle poll by default, 6 with
-  `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 7 with both.
+  tools plans for 6 calls for each idle poll by default, 7 with
+  `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK`, and 8 with both, and for one
+  request more for each further 25 open issues past the first 25.
   `TEHAS_POLL_BUDGET` needs no change.
 - **A failed write that names a rate limit is read before it is sent
   again.** #3583.
@@ -2182,7 +2190,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   before, the poll decided nothing. A call that fails is as before, but one
   for the open pull requests that times out counts as one that cannot be
   read. An idle poll makes one GitHub call more for each ten open pull
-  requests of the factory's own, beside the 5 to 7 named above. Pull requests
+  requests of the factory's own, beside the 6 to 8 named above. Pull requests
   that close more than 50 issues each cost some calls more, at most five for
   each read that gives them.
   Readers: adopters (the GitHub budget), the consumer that runs many
@@ -3374,7 +3382,7 @@ folder, the command exits 3 and prints no answer, even with `--json`.
 | 64 | A bad argument or a combination it refuses |
 | 69 | install.sh stopped on the carry of the old control issue's pause: a read that failed wrote the host pause flag (fail closed) before any program was copied, or the flag or its marker could not be written (nothing was installed, no unit was started or restarted, and the next run reads again); an issue that is not there, and a setting that names no issue, are marked and passed over; `tehas update --pending` stops with it too until the carry has had its one |
 | 75 | `--pending`, behind an adapter upstream, when the ids of the accounts are still owed and no adapter host answered to mint a token through the upstream: nothing was recorded and no follow-up ran; run it again once the adapter host answers |
-| 78 | The settings are missing or malformed (a setting 2.0 refuses among them), a login cannot be resolved or its id changed, the adapter host refused the mint through the upstream, git's identity of the bot could not be written or is half set, or there is no console or no platform to update from. When an upstream is named and the ids of the accounts are owed, `--pending` first records them and the pin through the upstream's mint and gives git the bot's identity, keeping one that stands; it can then end 78 as `tehas update` does, a refused mint among them |
+| 78 | The settings are missing or malformed (a setting 2.0 refuses among them), a login cannot be resolved or its id changed, the adapter host refused the mint through the upstream, git's identity of the bot could not be written or is half set, the industry before this host does not know the questions of the version to switch to (nothing is switched: update the industry first), or there is no console or no platform to update from. When an upstream is named and the ids of the accounts are owed, `--pending` first records them and the pin through the upstream's mint and gives git the bot's identity, keeping one that stands; it can then end 78 as `tehas update` does, a refused mint among them |
 
 The update's plugins step asks each signing repository the release names for the signed vetted list and its signature. Nothing of it changes these statuses: a list that does not arrive is said nothing of, unless the release has `plugins.json` alone, which is said, one that arrives and fails a check is discarded and said with its reason, and the update exits as above. This release accepts no fetched list, as it has no signature check: it discards each one that arrives, and a list can be accepted only from the release that has the check.
 

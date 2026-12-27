@@ -6,16 +6,7 @@
 
 mod common;
 
-use common::{credited_mark, has, lacks, pin_ready, ready_mark, served_world, READY_PIN};
-use tehas_core::time;
-
-/// The ready mark of the site and alice's label event for it, which the
-/// credit judge reads.
-fn ready_credit(site: &tehas_ports::fake::World) -> (tehas_ports::Mark, tehas_ports::TicketEvent) {
-    let ready = ready_mark(site);
-    let asked = credited_mark(site, ready.clone(), "alice", time::now() - 60, READY_PIN);
-    (ready, asked)
-}
+use common::{has, lacks, pin_ready, ready_credit, served_world};
 
 /// Two ready issues on the served site, with the host able to start both.
 fn two_ready(name: &str) -> (common::World, tehas_adapter_api::serve::Served) {

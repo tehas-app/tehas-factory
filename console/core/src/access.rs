@@ -15,10 +15,8 @@
 //! gate keeps a session's last check in its memory, which a restart
 //! empties.
 
-#[cfg(feature = "mask")]
-use std::path::Path;
 pub use tehas_ports::AccountId;
-use tehas_ports::{Got, Outcome, Secret, Standing};
+use tehas_ports::{Got, Standing};
 
 /// A permission on a repository, least first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -65,8 +63,8 @@ pub enum Permission {
     Of(AccountId, Standing, String),
 }
 
-/// What [`check`] asks of GitHub, each failure an [`Outcome`]. The two
-/// access questions, and nothing of a person's sign-in: who a sign-in is
+/// What [`check`] asks of GitHub, each failure an outcome of the ports. The
+/// two access questions, and nothing of a person's sign-in: who a sign-in is
 /// belongs to the adapter's `Identity::signed_in`.
 pub trait GitHub: Send + Sync {
     /// `GET /repos/{repo}/collaborators/{login}/permission` with the
@@ -74,20 +72,6 @@ pub trait GitHub: Send + Sync {
     fn permission(&self, login: &str) -> Got<Permission>;
     /// Whether the repository is public.
     fn public(&self) -> Got<bool>;
-}
-
-#[cfg(feature = "mask")]
-/// The installation token, had from the command through the one asker of
-/// the token command: `console tehasbot adapter-token` asked bare, the
-/// host's own row, its standard input closed and the ask bounded.
-/// `SignedOut` when the command gives no line of a token.
-pub fn installation_token(console: &Path) -> Got<Secret> {
-    crate::token_ask::token_of_the_command(
-        &crate::token_ask::Program::Console(console.to_path_buf()),
-        crate::token_ask::Row::Host,
-        None,
-    )
-    .map_err(|_| Outcome::SignedOut)
 }
 
 /// What [`check`] found: the account it lets in, if any, and a line for a
@@ -134,6 +118,7 @@ pub fn check(gh: &dyn GitHub, access: Level, login: &str, id: Option<&AccountId>
 mod tests {
     use super::*;
     use std::sync::Mutex;
+    use tehas_ports::Outcome;
 
     /// GitHub answering `level` for user 7, or an error, and counting asks.
     pub struct Stub {
