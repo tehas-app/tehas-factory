@@ -345,27 +345,51 @@ pub fn run_test(root: &Path, all: &[Target], file: &str) -> u8 {
         );
         return 1;
     }
-    run_marked(root, t).unwrap_or_else(|e| {
+    run_marked(root, all, t).unwrap_or_else(|e| {
         eprintln!("lean-test: could not run: {e}");
         2
     })
 }
 
-fn run_marked(root: &Path, t: &Target) -> std::io::Result<u8> {
-    let one = ["-p", &t.package, "--test", &t.target];
+/// How cargo is asked for `t` alone: with the features of the whole workspace,
+/// as the roster builds it, or by its package where another target has its
+/// name, as --test takes a name in every package.
+fn selection<'a>(all: &[Target], t: &'a Target) -> Vec<&'a str> {
+    let mut args = match all.iter().filter(|a| a.target == t.target).count() {
+        0 | 1 => vec!["--workspace"],
+        _ => vec!["-p", &t.package],
+    };
+    args.extend(["--test", &t.target]);
+    args
+}
+
+fn run_marked(root: &Path, all: &[Target], t: &Target) -> std::io::Result<u8> {
+    let one = selection(all, t);
     let mark = Mark::begin(root, &BTreeSet::from([t.package.as_str()]))?;
     let built = cargo_test(root)
-        .args(one)
+        .args(&one)
         // On past an error, so that every program it makes is in the messages.
         .args(["--no-run", "--no-fail-fast"])
         .arg("--message-format=json-render-diagnostics")
-        .stderr(Stdio::inherit())
         .output()?;
     mark.built(&read_build(&String::from_utf8_lossy(&built.stdout)))?;
-    let status = if built.status.success() {
-        cargo_test(root).args(one).status()?
+    let listed = cargo_test(root)
+        .args(&one)
+        .args(["--", "--list"])
+        .output()?;
+    let none = program::listed_in(&listed.stdout).is_empty();
+    let status = if built.status.success() && listed.status.success() && none {
+        // Without the file's name, which cargo's words hold: lean would read a
+        // red test, and this is no word on the code.
+        eprintln!("lean-test: the program names no test, so it proves nothing");
+        mark.clear()?;
+        return Ok(2);
     } else {
-        built.status
+        eprint!("{}", String::from_utf8_lossy(&built.stderr));
+        match built.status.success() {
+            true => cargo_test(root).args(&one).status()?,
+            false => built.status,
+        }
     };
     mark.clear()?;
     Ok(status.code().map_or(1, |c| u8::try_from(c).unwrap_or(1)))
@@ -521,30 +545,22 @@ pub fn reader(ok: bool, stdout: &str, stderr: &str) -> Reader {
 }
 
 /// `lean-test` of a shared file: run each target that reads it, built in one
-/// go. 0 when none of them failed, 1 when one did.
+/// go. 0 when none of them failed, 1 when one did, 2 when none did and one of
+/// them names no test.
 fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> u8 {
-    let packages: BTreeSet<&str> = readers.iter().map(|t| t.package.as_str()).collect();
     let names: BTreeSet<&str> = readers.iter().map(|t| t.target.as_str()).collect();
     // --test takes a name in every package.
-    let asked: Vec<&Target> = all
-        .iter()
-        .filter(|t| packages.contains(&*t.package) && names.contains(&*t.target))
-        .collect();
-    let scope: Vec<&str> = packages.iter().flat_map(|p| ["-p", *p]).collect();
+    let asked: Vec<&Target> = all.iter().filter(|t| names.contains(&*t.target)).collect();
+    let packages: BTreeSet<&str> = asked.iter().map(|t| t.package.as_str()).collect();
+    let (scope, tests) = (["--workspace"], tests(&names));
     let said = in_folder(|dir| {
         let mark = Mark::begin(root, &packages)?;
-        let build = build(root, dir, &scope, &tests(&names))?;
+        let mut cargo = cargo_test(root);
+        cargo.args(["--no-run", "--no-fail-fast"]);
+        let build = build(cargo, dir, &scope, &tests)?;
         mark.built(&build)?;
-        run(
-            root,
-            &asked,
-            dir,
-            Limits::here(),
-            &scope,
-            &tests(&names),
-            &build,
-        )?;
-        let mut status = 0;
+        run(root, &asked, dir, Limits::here(), &scope, &tests, &build)?;
+        let (mut status, mut failed) = (0, false);
         for t in readers {
             let name = format!("{}::{}", t.package, t.target);
             let left = build.left(root, dir, t);
@@ -557,7 +573,7 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
                 Some(left) => (reader(left.ok, &left.stdout, &left.stderr), left),
                 None if build.stderr.contains(&own) => (Reader::NotBuilt, Left::default()),
                 None => {
-                    let one = ["-p", &t.package, "--test", &t.target];
+                    let one = selection(all, t);
                     let out = cargo_test(root).args(one).output()?;
                     let left = Left {
                         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -568,6 +584,10 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
                 }
             };
             match verdict {
+                (Reader::Passed, left) if named(&left.stdout) == Some(0) => {
+                    eprintln!("lean-test: {name} names no test, so it proves nothing");
+                    status = status.max(2);
+                }
                 (Reader::Passed, _) => eprintln!("lean-test: {name} passes with {file}"),
                 (Reader::NotBuilt, _) => {
                     eprintln!("lean-test: {name} does not build with {file}, so it does not count");
@@ -575,12 +595,12 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
                 (Reader::Failed, left) => {
                     let (stdout, stderr) = (left.stdout, left.stderr);
                     eprintln!("lean-test: {name} fails with {file}\n{stdout}\n{stderr}");
-                    status = 1;
+                    failed = true;
                 }
             }
         }
         mark.clear()?;
-        Ok(status)
+        Ok(if failed { 1 } else { status })
     });
     said.unwrap_or_else(|e| {
         eprintln!("lean-test: could not run: {e}");
@@ -639,15 +659,12 @@ impl Build {
     }
 }
 
-/// Builds the targets that `scope` and `tests` name, all that it can.
-fn build(root: &Path, dir: &Path, scope: &[&str], tests: &[&str]) -> std::io::Result<Build> {
+/// Builds the targets that `scope` and `tests` name with `cargo`, all that it
+/// can.
+fn build(mut cargo: Command, dir: &Path, scope: &[&str], tests: &[&str]) -> std::io::Result<Build> {
     // Cargo may replace this very program when it builds the workspace.
     std::fs::copy(std::env::current_exe()?, dir.join("runner"))?;
-    // The commands of every package, which tests look for beside their own
-    // program: one that finds none builds it, with other features, in the
-    // folder the others run from.
-    let out = cargo(root, "build")
-        .args(["--bins", "--keep-going"])
+    let out = cargo
         .arg("--message-format=json-render-diagnostics")
         .args(scope)
         .args(tests)
@@ -743,7 +760,12 @@ fn run(
 pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits) -> u8 {
     let (scope, tests) = (["--workspace"], ["--test", "*"]);
     let status = in_folder(|dir| {
-        let build = build(root, dir, &scope, &tests)?;
+        // The commands of every package, which tests look for beside their own
+        // program: one that finds none builds it, with other features, in the
+        // folder the others run from.
+        let mut cargo = cargo(root, "build");
+        cargo.args(["--bins", "--keep-going"]);
+        let build = build(cargo, dir, &scope, &tests)?;
         if !build.whole {
             eprintln!("{}", build.stderr);
         }

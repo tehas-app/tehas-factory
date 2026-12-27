@@ -324,6 +324,54 @@ fn one_file_runs_from_an_empty_registry() {
     );
 }
 
+/// Built by its package alone, `a::gated` would hold no test: `b` asks for the
+/// feature. A green run of no test would prove nothing.
+#[test]
+fn one_file_has_the_workspace_s_features_and_a_test_or_is_not_green() {
+    let gated = "#![cfg(feature = \"mask\")]\n#[test]\nfn masks() { panic!() }\n";
+    let t = Tree::new(
+        "features",
+        &[
+            ("a/tests/gated.rs", gated),
+            ("a/tests/bare.rs", "fn no_test() {}\n"),
+            ("a/tests/twin.rs", PASSES),
+            ("b/tests/twin.rs", RED),
+            ("a/src/lib.rs", ""),
+            ("b/src/lib.rs", "pub use a as _;\n"),
+        ],
+    );
+    for (p, more) in [
+        ("a", "[features]\nmask = []\n"),
+        (
+            "b",
+            "[dependencies]\na = { path = \"../a\", features = [\"mask\"] }\n",
+        ),
+    ] {
+        let at = t.0.join(format!("console/{p}/Cargo.toml"));
+        fs::write(&at, fs::read_to_string(&at).unwrap() + more).unwrap();
+    }
+    let lock = t.0.join("console/Cargo.lock");
+    let text = fs::read_to_string(&lock).unwrap();
+    let b = "name = \"b\"\nversion = \"0.1.0\"\n";
+    fs::write(
+        &lock,
+        text.replace(b, &format!("{b}dependencies = [\n \"a\",\n]\n")),
+    )
+    .unwrap();
+
+    let one = |file: &str| ran(t.lean("lean-test").arg(format!("console/{file}")));
+    let (code, said) = one("a/tests/gated.rs");
+    assert_eq!(code, Some(101), "{said}");
+    let (code, said) = one("a/tests/bare.rs");
+    assert_eq!(code, Some(2), "{said}");
+    assert!(
+        said.contains("names no test") && !said.contains("bare"),
+        "{said}"
+    );
+    assert_eq!(one("a/tests/twin.rs").0, Some(0), "its twin in b is red");
+    assert_eq!(one("b/tests/twin.rs").0, Some(101));
+}
+
 /// Lean reads a run that names the test's file as red, and a roster with no
 /// report as one that did not run.
 #[test]

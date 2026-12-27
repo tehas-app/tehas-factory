@@ -169,9 +169,12 @@ fn unfinished(program: &Path, said: &str) -> std::io::Result<Vec<String>> {
 
 fn listed(program: &Path, args: &[&OsStr]) -> std::io::Result<Vec<String>> {
     let out = Command::new(program).arg("--list").args(args).output()?;
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| l.strip_suffix(": test"))
-        .map(str::to_string)
-        .collect())
+    Ok(listed_in(&out.stdout))
+}
+
+/// The tests in what libtest prints for `--list`.
+pub fn listed_in(stdout: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(stdout).into_owned();
+    let tests = text.lines().filter_map(|l| l.strip_suffix(": test"));
+    tests.map(str::to_string).collect()
 }
