@@ -609,6 +609,50 @@ fn the_step_that_drops_outsource_takes_its_tables_and_keeps_every_other_row() {
     same_shape_as_init(&home, &conn(&made), "the schema before the drop");
 }
 
+/// Two migrates of one store that both read the old version: whichever waits
+/// at a step finds it done and goes on, and both end well.
+#[test]
+fn two_migrates_at_once_both_end_well() {
+    let home = release("migrate-twice", db::OLDEST);
+    let file = db::path(&home);
+    let before = host_rows(&conn(&home));
+    let both = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        let runs: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut c = db::open_write(&file).unwrap();
+                    both.wait();
+                    db::migrate(&mut c, &file, db::OLDEST, NOW, &settings())
+                })
+            })
+            .collect();
+        for run in runs {
+            assert_eq!(run.join().unwrap().map_err(|e| e.detail()), Ok(()));
+        }
+    });
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), db::SCHEMA_VERSION);
+    assert_eq!(host_rows(&conn(&home)), before);
+    same_shape_as_init(&home, &conn(&self::home("migrate-once")), "two at once");
+}
+
+/// A step passes over a schema it or a later step of this binary made, and no
+/// other: one below its own start, or one a later release made, is refused.
+#[test]
+fn a_step_refuses_a_schema_it_does_not_know() {
+    let (_, first) = db::STEPS[0];
+    let (_, second) = db::STEPS[1];
+    let home = release("step-order", db::OLDEST);
+    assert!(second(&mut conn(&home)).is_err());
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), db::OLDEST);
+    let later = db::SCHEMA_VERSION + 1;
+    conn(&home)
+        .pragma_update(None, "user_version", later)
+        .unwrap();
+    assert!(first(&mut conn(&home)).is_err());
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), later);
+}
+
 #[test]
 fn a_step_that_fails_leaves_the_store_where_it_was_with_its_rows() {
     // A table of the step's own name already there: the step to 25 fails, and

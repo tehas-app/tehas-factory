@@ -1594,16 +1594,20 @@ pub(crate) const STEPS: &[(i64, Step)] = &[
 
 /// One schema step to `to`, in one transaction with `meta.schema` and
 /// `user_version`: a failure commits nothing and leaves the store where it
-/// was with every row.
+/// was with every row. A step another migrate has already taken is done.
 fn step(conn: &mut Connection, to: i64, sql: &str) -> Result<(), DbError> {
     let from = to - 1;
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(classify)?;
-    // Read again under the lock: another migrate may have run in between.
+    // Read again under the lock: another migrate may have run in between, and
+    // where it took this step there is nothing left to do.
     let held: i64 = tx
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(classify)?;
+    if (to..=SCHEMA_VERSION).contains(&held) {
+        return Ok(());
+    }
     if held != from {
         return Err(DbError::Corrupt(format!(
             "the step from schema {from} found schema {held}"
