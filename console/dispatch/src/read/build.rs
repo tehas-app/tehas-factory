@@ -901,7 +901,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     let read = crate::decide::driver_labels();
     let no_block = |o: &queue_shapes::Open| {
         let text = o.node.get(tehas_core::events::RAW_BODY);
-        has(&o.labels, "tehas:question")
+        has(&o.labels, queue_shapes::QUESTION)
             && !text.and_then(Value::as_str).is_some_and(text::has_spec)
     };
     let lean: Vec<u64> = q

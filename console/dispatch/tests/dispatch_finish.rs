@@ -383,7 +383,7 @@ fn a_retry_after_an_outage_on_an_approval_that_names_no_driver_needs_the_block()
             &said[0],
             &format!("Tehas did not start this issue again after the provider outage: {why}"),
         );
-        has(&said[0], "applies `tehas:ready` again.");
+        has(&said[0], &format!("applies `{READY_MARK}` again."));
     }
 }
 
