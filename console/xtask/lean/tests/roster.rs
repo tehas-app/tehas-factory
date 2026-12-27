@@ -55,10 +55,10 @@ impl Tree {
 
     /// The roster's status, and each test of its report with whether it
     /// passed, as `a::ok passes true`.
-    fn roster(&self, more: &[&str]) -> (Option<i32>, Vec<String>) {
+    fn roster(&self) -> (Option<i32>, Vec<String>) {
         let report = self.0.join("report.xml");
         let mut c = self.lean("lean-roster");
-        let (code, _) = ran(c.arg("--report").arg(&report).args(more));
+        let (code, _) = ran(c.arg("--report").arg(&report));
         let text = fs::read_to_string(&report).unwrap_or_default();
         let mut tests = named(&text);
         tests.sort();
@@ -162,7 +162,7 @@ fn a_clean_workspace_is_built_in_one_go_and_every_test_named_but_the_ignored() {
     );
     let root = fs::canonicalize(&t.0).unwrap();
     t.write("console/b/tests/asks.rs", &asks("b", &root));
-    let (code, tests) = t.roster(&[]);
+    let (code, tests) = t.roster();
     assert_eq!(
         tests,
         [
@@ -189,9 +189,10 @@ fn a_program_that_does_not_build_is_red_by_name_and_hides_no_other() {
             ("a/tests/twin.rs", BROKEN),
             ("b/tests/twin.rs", PASSES),
             ("b/tests/red.rs", RED),
+            ("b/tests/zed.rs", PASSES),
         ],
     );
-    let (code, tests) = t.roster(&[]);
+    let (code, tests) = t.roster();
     assert_eq!(
         tests,
         [
@@ -203,6 +204,8 @@ fn a_program_that_does_not_build_is_red_by_name_and_hides_no_other() {
             "b::red passes true",
             "b::twin (build) true",
             "b::twin passes true",
+            "b::zed (build) true",
+            "b::zed passes true",
         ]
     );
     assert_eq!(code, Some(1));
@@ -218,7 +221,7 @@ fn a_package_that_does_not_build_leaves_the_others_their_tests() {
             ("b/tests/ok.rs", PASSES),
         ],
     );
-    let (code, tests) = t.roster(&[]);
+    let (code, tests) = t.roster();
     assert_eq!(
         tests,
         [
@@ -242,7 +245,7 @@ fn a_program_that_ends_badly_with_no_failing_test_is_no_verdict() {
             ("b/tests/ok.rs", PASSES),
         ],
     );
-    let (code, tests) = t.roster(&[]);
+    let (code, tests) = t.roster();
     assert_eq!(
         tests,
         [
@@ -255,7 +258,7 @@ fn a_program_that_ends_badly_with_no_failing_test_is_no_verdict() {
 }
 
 /// The hung test starts a child that holds its output open, which must not
-/// hold the roster either.
+/// hold the roster either. One thread, so that tests after it never start.
 #[test]
 fn a_program_that_hangs_is_ended_and_its_unfinished_tests_are_red() {
     let t = Tree::new(
@@ -263,25 +266,29 @@ fn a_program_that_hangs_is_ended_and_its_unfinished_tests_are_red() {
         &[
             (
                 "a/tests/hangs.rs",
-                "#[test]\nfn hangs() {\n    \
+                "#[test]\nfn early() {}\n\
+                 #[test]\nfn hangs() {\n    \
                  std::process::Command::new(\"sleep\").arg(\"40\").spawn().unwrap();\n    \
                  loop { std::thread::park() }\n}\n\
-                 #[test]\nfn passes() {}\n\
+                 #[test]\nfn late() {}\n\
                  #[test]\n#[ignore]\nfn slow() {}\n",
             ),
             ("b/tests/ok.rs", PASSES),
         ],
     );
     let begun = Instant::now();
-    let (code, mut tests) = t.roster(&["--limit", "3"]);
+    let report = t.0.join("report.xml");
+    let mut c = t.lean("lean-roster");
+    c.arg("--report").arg(&report).args(["--limit", "3"]);
+    let (code, _) = ran(c.env("RUST_TEST_THREADS", "1"));
     assert!(begun.elapsed() < Duration::from_secs(38));
-    tests.sort();
     assert_eq!(
-        tests,
+        named(&fs::read_to_string(&report).unwrap()),
         [
             "a::hangs (build) true",
+            "a::hangs early true",
             "a::hangs hangs false",
-            "a::hangs passes true",
+            "a::hangs late false",
             "b::ok (build) true",
             "b::ok passes true",
         ]
@@ -315,7 +322,7 @@ fn a_fetch_that_fails_is_no_red_test() {
         assert!(said.contains("could not run"), "{said}");
     }
     t.write("report.xml", "of a run before");
-    let (code, tests) = t.roster(&[]);
+    let (code, tests) = t.roster();
     assert_eq!((code, tests), (Some(2), vec![]));
     assert!(!t.0.join("report.xml").exists(), "no report, so no verdict");
 }
