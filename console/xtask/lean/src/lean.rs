@@ -312,7 +312,9 @@ fn run_marked(root: &Path, t: &Target) -> std::io::Result<u8> {
     let mark = Mark::begin(root, &BTreeSet::from([t.package.as_str()]))?;
     let built = cargo_test(root)
         .args(one)
-        .args(["--no-run", "--message-format=json-render-diagnostics"])
+        // On past an error, so that every program it makes is in the messages.
+        .args(["--no-run", "--no-fail-fast"])
+        .arg("--message-format=json-render-diagnostics")
         .stderr(Stdio::inherit())
         .output()?;
     mark.built(&read_build(&String::from_utf8_lossy(&built.stdout)))?;
@@ -328,8 +330,8 @@ fn run_marked(root: &Path, t: &Target) -> std::io::Result<u8> {
 /// The programs of a `lean-test`, named in the target folder until they are
 /// removed. Lean writes the base's text of an edited test, runs it, and puts
 /// the head's back with its old file time, by which cargo would take the
-/// base's program for the head's. So each program is removed after its run,
-/// and lean may kill that run at any moment: `lean-test` and `lean-roster`
+/// base's program for the head's. So each program is removed after its run, or
+/// after a build that fails elsewhere in the package, and lean may kill that run at any moment: `lean-test` and `lean-roster`
 /// clear what a run before them left, before they build.
 ///
 /// What is left: in the gate of a killed run lean goes on to `verify.fast` and

@@ -60,7 +60,8 @@ fn lean_test(args: &[String]) -> ExitCode {
     };
     // Lean's probe too: it asks whether tests can run here at all.
     if !fetched(&root) {
-        // Not the file's name: lean reads an exit that names it as a red test.
+        // Not the file's name: lean reads a status but 0 that names it as a red
+        // test, and any other as unclear.
         eprintln!("lean-test: could not run: cargo fetch failed");
         return ExitCode::from(2);
     }

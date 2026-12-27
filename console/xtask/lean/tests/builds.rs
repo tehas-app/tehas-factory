@@ -185,13 +185,13 @@ fn a_test_killed_while_it_runs_and_put_back_is_built_again() {
     let sign = at.join("sign");
     let hangs = format!(
         "#[test]\nfn it_hangs() {{\n    std::fs::write({sign:?}, \"\").unwrap();\n    \
-         loop {{ std::thread::park() }}\n}}\n"
+         std::thread::sleep(std::time::Duration::from_secs(30));\n    panic!();\n}}\n"
     );
     write(&at, FILE, &hangs);
     kill_at(lean(&at, "lean-test").arg(FILE), &sign);
     put_back(&at, time);
     assert!(at.join(MARK).exists());
-    assert_eq!(ran(roster(&at).args(["--limit", "5"])).0, Some(0));
+    assert_eq!(ran(&mut roster(&at)).0, Some(0));
     assert!(!at.join(MARK).exists());
 }
 
@@ -242,4 +242,51 @@ fn a_mark_that_cannot_be_cleared_stops_both_commands() {
         assert!(at.join(MARK).exists());
     }
     assert!(!at.join("report.xml").exists(), "no report, so no verdict");
+}
+
+/// Cargo makes the test's program although a command of the package does not
+/// compile, and then runs nothing.
+#[test]
+fn a_test_of_a_package_that_does_not_build_and_put_back_is_built_again() {
+    const COMMAND: &str = "console/src/main.rs";
+    let d = workspace("command", "right");
+    let at = d.join("head");
+    write(&at, COMMAND, "fn main() {}\n");
+    let time = fs::metadata(at.join(FILE)).unwrap().modified().unwrap();
+    assert_eq!(ran(&mut roster(&at)).0, Some(0), "before");
+    write(&at, COMMAND, "fn main() { no_such_name }\n");
+    write(&at, FILE, &test("wrong"));
+    let (code, said) = ran(lean(&at, "lean-test").arg(FILE));
+    assert_eq!(code, Some(101), "{said}");
+    write(&at, COMMAND, "fn main() {}\n");
+    put_back(&at, time);
+    assert_eq!(ran(&mut roster(&at)).0, Some(0), "put back");
+}
+
+/// `CARGO_TARGET_DIR` may name one folder for the head and the base.
+#[test]
+fn the_scripts_build_in_the_checkout_they_are_given() {
+    let d = TestDir::new("lean-builds-scripts");
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts");
+    for script in ["lean-test.sh", "lean-roster.sh"] {
+        let text = fs::read_to_string(real.join(script)).unwrap();
+        write(&d, &format!("head/scripts/{script}"), &text);
+    }
+    write(&d, "base/keep", "");
+    write(&d, "bin/cargo", "#!/bin/sh\necho \"$CARGO_TARGET_DIR\"\n");
+    let mode = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(d.join("bin/cargo"), mode).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}/bin:{path}", d.display());
+    let base = d.join("base").display().to_string();
+    for (script, args, tree) in [
+        ("lean-test.sh", vec![FILE], "head"),
+        ("lean-roster.sh", vec![&*base, "report.xml"], "base"),
+    ] {
+        let mut c = Command::new("bash");
+        c.arg(d.join("head/scripts").join(script)).args(args);
+        c.env("PATH", &path).env("CARGO_TARGET_DIR", "/one/for/all");
+        let want = d.join(tree).join("console/target").display().to_string();
+        assert_eq!(ran(&mut c), (Some(0), want + "\n"), "{script}");
+    }
 }
