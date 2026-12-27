@@ -18,6 +18,7 @@ mod annexes_tests;
 mod change;
 mod check;
 mod enable;
+mod forget;
 mod raise;
 /// The command seam lives in the core crate, beside the core's answers to
 /// a run's channel that run git through it.
@@ -1513,6 +1514,7 @@ pub fn main(given: &[String], by: &Caller) -> u8 {
                 start: &crate::settings::this_environment(),
                 uid: by.uid,
                 bash: by.bash,
+                forget: &|_, _| forget::Forgot::NoOperator,
             };
             let asked = raise::Asked {
                 name: &name,
@@ -1533,6 +1535,7 @@ pub fn main(given: &[String], by: &Caller) -> u8 {
                 start: &crate::settings::this_environment(),
                 uid: by.uid,
                 bash: by.bash,
+                forget: &|_, _| forget::Forgot::NoOperator,
             };
             let asked = enable::Asked {
                 url: &url,
@@ -1543,11 +1546,14 @@ pub fn main(given: &[String], by: &Caller) -> u8 {
             moved(&given, &get, by, Move::Enable(asked))
         }
         Words::Change { verb, name, yes } => {
+            let start = crate::settings::this_environment();
+            let instance = crate::settings::instance_dir(&start);
             let given = change::Given {
                 home: &home,
-                start: &crate::settings::this_environment(),
+                start: &start,
                 uid: by.uid,
                 bash: by.bash,
+                forget: &|name, url| forget::at_door(instance.bare_path(), name, url),
             };
             change::main(&given, &get, (verb, &name, yes.as_deref()))
         }

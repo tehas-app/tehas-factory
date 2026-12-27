@@ -103,6 +103,8 @@ pub enum State {
     PluginDayLock,
     /// The files of the plugins' tickets, kept for the cycles given them.
     PluginFiles,
+    /// The removed plugins whose kept files the operator has not deleted yet.
+    PluginForget,
     /// Why the containers' `gh` is not tehas-forge, by the last start.
     ContainerGh,
     /// The writes dev sessions sent on a person's own token.
@@ -210,6 +212,7 @@ impl State {
             State::PluginDay => "state/plugin-day.json",
             State::PluginDayLock => "state/plugin-day.lock",
             State::PluginFiles => "state/plugin-files",
+            State::PluginForget => "state/plugin-forget",
             State::ContainerGh => "state/container-gh.json",
             State::PersonWrites => "state/person-writes.log",
             State::PlatformFetch => "state/platform-fetch",
@@ -591,6 +594,7 @@ mod tests {
             (State::PluginDay, "/h/state/plugin-day.json"),
             (State::PluginDayLock, "/h/state/plugin-day.lock"),
             (State::PluginFiles, "/h/state/plugin-files"),
+            (State::PluginForget, "/h/state/plugin-forget"),
             (State::ContainerGh, "/h/state/container-gh.json"),
             (State::PersonWrites, "/h/state/person-writes.log"),
             (State::PlatformFetch, "/h/state/platform-fetch"),

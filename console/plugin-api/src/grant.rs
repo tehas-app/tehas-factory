@@ -158,6 +158,11 @@ impl Grants {
         self.model
     }
 
+    /// Whether the run may keep files in `/state`.
+    pub fn keeps(&self) -> bool {
+        self.keep
+    }
+
     /// How many issues' given files a run may read, when it has `files:`.
     pub fn given_issues(&self) -> Option<u32> {
         self.files

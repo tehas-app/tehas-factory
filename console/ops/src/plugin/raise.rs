@@ -596,6 +596,7 @@ mod tests {
             start: &start,
             uid: "1000",
             bash: "bash",
+            forget: &|_, _| panic!("nothing is to be forgotten"),
         };
         let models = ModelFile {
             json: serde_json::json!({}),

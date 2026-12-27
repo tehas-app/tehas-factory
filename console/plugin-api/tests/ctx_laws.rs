@@ -450,7 +450,7 @@ fn a_viewer_on_a_trigger_other_than_press_is_refused() {
 
 /// Law: a press's result goes only to the pressing load (floating 6.2 and
 /// 6.3), so it is never the shared last good output, with or without a
-/// viewer. A run of any other trigger is shared output.
+/// viewer.
 #[test]
 fn a_press_result_is_never_shared_output() {
     for ctx in [
@@ -466,21 +466,27 @@ fn a_press_result_is_never_shared_output() {
     let mut odd = Ctx::new(Trigger::Clock);
     odd.viewer = Some(Viewer::new("octocat").expect("a viewer"));
     assert!(!odd.output_is_shared());
+}
 
-    for name in ["clock", "hook"] {
-        assert!(
-            Ctx::read(&sample(name)).unwrap().output_is_shared(),
-            "{name}"
-        );
-    }
-    for t in [
-        Trigger::Clock,
-        Trigger::Once,
-        Trigger::Hook,
-        Trigger::Gate,
-        Trigger::Call,
-        Trigger::Unknown("tide".into()),
+/// Law: only a clock run and a run by hand are shared output. A hook, a
+/// gate and a call answer whoever asked, and what a word this host does
+/// not know stands for, nobody here can say.
+#[test]
+fn only_a_clock_or_a_hand_run_is_shared_output() {
+    for (trigger, shared) in [
+        (Trigger::Clock, true),
+        (Trigger::Once, true),
+        (Trigger::Press, false),
+        (Trigger::Hook, false),
+        (Trigger::Gate, false),
+        (Trigger::Call, false),
+        (Trigger::Unknown("tide".into()), false),
     ] {
-        assert!(Ctx::new(t.clone()).output_is_shared(), "{t:?}");
+        let ctx = Ctx::new(trigger);
+        assert_eq!(ctx.output_is_shared(), shared, "{:?}", ctx.trigger);
+    }
+    for (name, shared) in [("clock", true), ("hook", false), ("press", false)] {
+        let ctx = Ctx::read(&sample(name)).unwrap();
+        assert_eq!(ctx.output_is_shared(), shared, "{name}");
     }
 }
