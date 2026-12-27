@@ -232,37 +232,66 @@ fn a_test_killed_at_its_build_and_put_back_is_built_again() {
     assert!(!at.join(MARK).exists());
 }
 
+/// A mark removes a program by its absolute path in the target folder, and
+/// nothing else that it may say.
 #[test]
-fn a_mark_removes_nothing_outside_of_the_target_folder() {
-    let d = workspace("outside", "right");
+fn a_mark_removes_a_program_of_the_target_folder_and_nothing_else() {
+    let d = workspace("says", "right");
     let at = d.join("head");
     let target = at.join("console/target");
-    let kept = d.join("outside/kept");
-    fs::create_dir_all(&target).unwrap();
+    let own = target.join("own");
+    write(&target, "own", "");
     symlink(d.join("outside"), target.join("link")).unwrap();
+    write(&at, MARK, &format!("program {}\n", own.display()));
+    assert_eq!(ran(roster(&at).current_dir(&at)).0, Some(0));
+    assert!(!own.exists() && !at.join(MARK).exists(), "the right mark");
+
+    let kept = [
+        d.join("outside/v"),
+        d.join("outside/in/v"),
+        at.join("v"),
+        at.join("console/src/v"),
+        own.clone(),
+    ];
+    let (up, link) = (target.join("../../../outside/v"), target.join("link"));
     let mut wrong = Vec::new();
-    for (program, kept) in [
-        (kept.clone(), kept.clone()),
-        (target.join("../../../outside/kept"), kept.clone()),
-        (target.join("link/kept"), kept),
-        // Of the folder the command is started in, the checkout.
-        ("v".into(), at.join("v")),
-        ("./v".into(), at.join("v")),
-        ("console/src/v".into(), at.join("console/src/v")),
+    for line in [
+        "program v".to_string(),
+        "program ./v".into(),
+        "program console/src/v".into(),
+        "program console/target/own".into(),
+        format!("program {}", at.join("console/src/v").display()),
+        format!("program {}", d.join("outside/v").display()),
+        format!("program {}", up.display()),
+        format!("program {}", link.join("v").display()),
+        format!("program {}", link.join("in/v").display()),
+        format!("program {}", link.join("gone/v").display()),
+        "program ".into(),
+        String::new(),
+        "v".into(),
+        format!("file {}", own.display()),
+        "package ".into(),
+        "package gone".into(),
+        "package --workspace".into(),
+        "package small --workspace".into(),
+        // A right line does nothing beside a wrong one.
+        format!("program {}\nv", own.display()),
     ] {
         for command in ["lean-test", "lean-roster"] {
-            fs::create_dir_all(kept.parent().unwrap()).unwrap();
-            fs::write(&kept, "").unwrap();
-            write(&at, MARK, &format!("program {}\n", program.display()));
+            for k in &kept {
+                fs::create_dir_all(k.parent().unwrap()).unwrap();
+                fs::write(k, "").unwrap();
+            }
+            let text = format!("{line}\n");
+            write(&at, MARK, &text);
             let (code, said) = match command {
                 "lean-test" => ran(lean(&at, command).arg(FILE).current_dir(&at)),
                 _ => ran(roster(&at).current_dir(&at)),
             };
-            let stands = kept.exists();
-            let told = code == Some(2) && said.contains(MARK) && at.join(MARK).exists();
-            if !stands || !told {
-                let program = program.display();
-                wrong.push(format!("{command} {program}: stands {stands}, {code:?}"));
+            let gone: Vec<_> = kept.iter().filter(|k| !k.exists()).collect();
+            let stays = fs::read_to_string(at.join(MARK)).is_ok_and(|t| t == text);
+            if !gone.is_empty() || code != Some(2) || !said.contains(MARK) || !stays {
+                wrong.push(format!("{command} {line:?}: {code:?}, gone {gone:?}"));
             }
         }
     }

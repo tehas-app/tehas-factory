@@ -382,7 +382,7 @@ fn run_marked(root: &Path, all: &[Target], t: &Target) -> std::io::Result<u8> {
         // Without the file's name, which cargo's words hold: lean would read a
         // red test, and this is no word on the code.
         eprintln!("lean-test: the program names no test, so it proves nothing");
-        mark.clear()?;
+        mark.clear(all)?;
         return Ok(2);
     } else {
         eprint!("{}", String::from_utf8_lossy(&built.stderr));
@@ -391,7 +391,7 @@ fn run_marked(root: &Path, all: &[Target], t: &Target) -> std::io::Result<u8> {
             false => built.status,
         }
     };
-    mark.clear()?;
+    mark.clear(all)?;
     Ok(status.code().map_or(1, |c| u8::try_from(c).unwrap_or(1)))
 }
 
@@ -439,8 +439,8 @@ impl<'a> Mark<'a> {
         std::fs::rename(new, mark_file(self.root))
     }
 
-    fn clear(self) -> std::io::Result<()> {
-        clear(self.root)
+    fn clear(self, all: &[Target]) -> std::io::Result<()> {
+        clear(self.root, all)
     }
 }
 
@@ -449,11 +449,11 @@ const WAIT: Duration = Duration::from_secs(60);
 
 /// The target folder for one lean command alone, cleared of what a killed
 /// `lean-test` left. Held until the file is dropped or the process ends.
-pub fn hold(root: &Path) -> std::io::Result<File> {
-    hold_within(root, WAIT)
+pub fn hold(root: &Path, all: &[Target]) -> std::io::Result<File> {
+    hold_within(root, all, WAIT)
 }
 
-fn hold_within(root: &Path, wait: Duration) -> std::io::Result<File> {
+fn hold_within(root: &Path, all: &[Target], wait: Duration) -> std::io::Result<File> {
     std::fs::create_dir_all(root.join("console/target"))?;
     let at = root.join("console/target/lean.lock");
     let lock = File::create(&at)?;
@@ -468,62 +468,72 @@ fn hold_within(root: &Path, wait: Duration) -> std::io::Result<File> {
             TryLockError::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
         }
     }
-    clear(root)?;
+    clear(root, all)?;
     Ok(lock)
 }
 
 /// Removes what the mark names, then the mark. It stays when that fails, and
 /// nothing may be built then.
-fn clear(root: &Path) -> std::io::Result<()> {
+fn clear(root: &Path, all: &[Target]) -> std::io::Result<()> {
     let mark = mark_file(root);
     let text = match std::fs::read_to_string(&mark) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         text => text?,
     };
-    text.lines()
-        .try_for_each(|line| clear_line(root, line))
+    let target = root.join("console/target").canonicalize()?;
+    let lines: Option<Vec<Line>> = text.lines().map(|l| line(l, &target, all)).collect();
+    let cleared = match lines {
+        Some(lines) => lines.iter().try_for_each(|l| l.clear(root)),
+        None => Err(Error::other(
+            "it holds a line that lean-test does not write",
+        )),
+    };
+    cleared
         .and_then(|()| std::fs::remove_file(&mark))
         .map_err(|e| {
-            // By hand it can: a package that is gone, say, fails for ever.
             let mark = mark.display();
             Error::other(format!("cannot clear {mark}, a person may delete it: {e}"))
         })
 }
 
-fn clear_line(root: &Path, line: &str) -> std::io::Result<()> {
-    if let Some(program) = line.strip_prefix(PROGRAM) {
-        if !inside(&root.join("console/target"), Path::new(program))? {
-            return Err(Error::other(format!(
-                "{program} is outside of the target folder"
-            )));
-        }
-        match std::fs::remove_file(program) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            done => done,
-        }
-    } else if let Some(package) = line.strip_prefix(PACKAGE) {
-        let out = cargo(root, "clean").args(["-p", package]).output()?;
-        let why = String::from_utf8_lossy(&out.stderr);
-        match out.status.success() {
-            true => Ok(()),
-            false => Err(Error::other(format!("cargo clean -p {package}: {why}"))),
-        }
-    } else {
-        Err(Error::other(format!("not a line of the mark: {line}")))
-    }
+/// What a line of the mark may have removed.
+enum Line<'a> {
+    Program(&'a Path),
+    Package(&'a str),
 }
 
-/// Whether `file` lies under `dir`, by where its folder is once every `..` and
-/// every link is followed. A folder that is gone holds nothing to remove. Never
-/// a relative name: it is of the folder this process was started in.
-fn inside(dir: &Path, file: &Path) -> std::io::Result<bool> {
-    if !file.is_absolute() {
-        return Ok(false);
+/// A program by its absolute path whose real folder lies in `target`, or a
+/// package of the workspace. Nothing else is a line.
+fn line<'a>(line: &'a str, target: &Path, all: &[Target]) -> Option<Line<'a>> {
+    if let Some(package) = line.strip_prefix(PACKAGE) {
+        let known = all.iter().any(|t| t.package == package);
+        return known.then_some(Line::Package(package));
     }
-    match file.parent().unwrap_or(dir).canonicalize() {
-        Ok(folder) => Ok(folder.starts_with(dir.canonicalize()?)),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
-        Err(e) => Err(e),
+    let program = Path::new(line.strip_prefix(PROGRAM)?);
+    // The folder may be gone, with the program: then the nearest one there is.
+    let folder = program
+        .ancestors()
+        .skip(1)
+        .find_map(|d| d.canonicalize().ok())?;
+    (program.is_absolute() && folder.starts_with(target)).then_some(Line::Program(program))
+}
+
+impl Line<'_> {
+    fn clear(&self, root: &Path) -> std::io::Result<()> {
+        match self {
+            Line::Program(program) => match std::fs::remove_file(program) {
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+                done => done,
+            },
+            Line::Package(package) => {
+                let out = cargo(root, "clean").args(["-p", package]).output()?;
+                let why = String::from_utf8_lossy(&out.stderr);
+                match out.status.success() {
+                    true => Ok(()),
+                    false => Err(Error::other(format!("cargo clean -p {package}: {why}"))),
+                }
+            }
+        }
     }
 }
 
@@ -603,7 +613,7 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
                 }
             }
         }
-        mark.clear()?;
+        mark.clear(all)?;
         Ok(if failed { 1 } else { status })
     });
     said.unwrap_or_else(|e| {
@@ -1047,13 +1057,13 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
     #[test]
     fn a_second_command_waits_for_the_folder_and_not_for_ever() {
         let d = TestDir::new("lean-hold");
-        let held = hold(&d).unwrap();
+        let held = hold(&d, &all()).unwrap();
         let begun = Instant::now();
-        let why = hold_within(&d, Duration::from_millis(200)).unwrap_err();
+        let why = hold_within(&d, &all(), Duration::from_millis(200)).unwrap_err();
         assert!(why.to_string().contains("lean.lock"), "{why}");
         assert!(begun.elapsed() >= Duration::from_millis(200));
         drop(held);
-        hold_within(&d, Duration::ZERO).unwrap();
+        hold_within(&d, &all(), Duration::ZERO).unwrap();
     }
 
     #[test]

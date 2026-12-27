@@ -65,7 +65,7 @@ fn lean_test(args: &[String]) -> ExitCode {
         eprintln!("lean-test: could not run: cargo fetch failed");
         return ExitCode::from(2);
     }
-    let _held = match lean::hold(&root) {
+    let _held = match lean::hold(&root, &all) {
         Ok(held) => held,
         Err(e) => {
             eprintln!("lean-test: could not run: {e}");
@@ -117,7 +117,7 @@ fn lean_roster(args: &[String]) -> ExitCode {
         eprintln!("lean-roster: could not run: cargo fetch failed");
         return ExitCode::from(2);
     }
-    let _held = match lean::hold(&root) {
+    let _held = match lean::hold(&root, &all) {
         Ok(held) => held,
         Err(e) => {
             eprintln!("lean-roster: could not run: {e}");
