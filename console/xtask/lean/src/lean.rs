@@ -25,10 +25,10 @@
 //! built file beside it, so no run of theirs says anything of the source.
 
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::OsString;
 use std::fmt::Write as _;
+use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 
 use crate::program::{self, Left};
 use crate::workspace;
@@ -249,13 +249,17 @@ pub fn built(stdout: &str) -> bool {
 /// Lean runs the roster at the head and in a worktree of the base, and cargo
 /// tells what to build again by file times alone: in one folder it would take
 /// the base's build for the head's, which has older files.
-fn cargo_test(root: &Path) -> Command {
+fn cargo(root: &Path, command: &str) -> Command {
     let mut c = Command::new("cargo");
-    c.args(["test", "--locked", "--offline", "--manifest-path"])
+    c.args([command, "--locked", "--offline", "--manifest-path"])
         .arg(root.join("console/Cargo.toml"))
         .env("CARGO_TARGET_DIR", root.join("console/target"))
         .current_dir(root);
     c
+}
+
+fn cargo_test(root: &Path) -> Command {
+    cargo(root, "test")
 }
 
 /// The empty file lean hands `verify.test` once before a run, to ask whether
@@ -297,76 +301,104 @@ pub fn run_test(root: &Path, all: &[Target], file: &str) -> u8 {
         );
         return 1;
     }
+    run_marked(root, t).unwrap_or_else(|e| {
+        eprintln!("lean-test: could not run: {e}");
+        2
+    })
+}
+
+fn run_marked(root: &Path, t: &Target) -> std::io::Result<u8> {
     let one = ["-p", &t.package, "--test", &t.target];
+    let mark = Mark::begin(root, &BTreeSet::from([t.package.as_str()]))?;
     let built = cargo_test(root)
         .args(one)
         .args(["--no-run", "--message-format=json-render-diagnostics"])
         .stderr(Stdio::inherit())
-        .output();
-    let build = match built {
-        Ok(o) => read_build(&String::from_utf8_lossy(&o.stdout)),
-        Err(e) => {
-            eprintln!("lean-test: cargo: {e}");
-            return 1;
-        }
+        .output()?;
+    mark.built(&read_build(&String::from_utf8_lossy(&built.stdout)))?;
+    let status = if built.status.success() {
+        cargo_test(root).args(one).status()?
+    } else {
+        built.status
     };
-    let forgets = match Forgets::after(build.programs.values()) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("lean-test: could not run: {e}");
-            return 2;
-        }
+    mark.clear()?;
+    Ok(status.code().map_or(1, |c| u8::try_from(c).unwrap_or(1)))
+}
+
+/// The programs of a `lean-test`, named in the target folder until they are
+/// removed. Lean writes the base's text of an edited test, runs it, and puts
+/// the head's back with its old file time, by which cargo would take the
+/// base's program for the head's. So each program is removed after its run,
+/// and lean may kill that run at any moment: `lean-test` and `lean-roster`
+/// clear what a run before them left, before they build.
+///
+/// What is left: in the gate of a killed run lean goes on to `verify.fast` and
+/// `verify.full`, and scripts/verify.sh reads no mark. It can then be red on
+/// the older test, which costs a fix round for nothing. That gate is never
+/// green, as lean could not judge the killed run.
+struct Mark<'a> {
+    root: &'a Path,
+}
+
+/// A line of the mark: a package whose build began, or a program it built.
+const PACKAGE: &str = "package ";
+const PROGRAM: &str = "program ";
+
+fn mark_file(root: &Path) -> PathBuf {
+    root.join("console/target/lean-test.mark")
+}
+
+impl<'a> Mark<'a> {
+    /// Before the build, when no program has a name yet.
+    fn begin(root: &'a Path, packages: &BTreeSet<&str>) -> std::io::Result<Mark<'a>> {
+        std::fs::create_dir_all(root.join("console/target"))?;
+        let mark = Mark { root };
+        mark.write(packages.iter().map(|p| format!("{PACKAGE}{p}")))?;
+        Ok(mark)
+    }
+
+    fn built(&self, build: &Build) -> std::io::Result<()> {
+        let programs = build.programs.values();
+        self.write(programs.map(|p| format!("{PROGRAM}{}", p.display())))
+    }
+
+    /// In one step: a kill leaves the old lines or the new ones.
+    fn write(&self, lines: impl Iterator<Item = String>) -> std::io::Result<()> {
+        let new = self.root.join("console/target/lean-test.mark.new");
+        std::fs::write(&new, lines.map(|l| l + "\n").collect::<String>())?;
+        std::fs::rename(new, mark_file(self.root))
+    }
+
+    fn clear(self) -> std::io::Result<()> {
+        clear(self.root)
+    }
+}
+
+/// Removes what the mark names, then the mark. It stays when that fails, and
+/// nothing may be built then.
+pub fn clear(root: &Path) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(mark_file(root)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        text => text?,
     };
-    let status = cargo_test(root).args(one).status();
-    drop(forgets);
-    match status {
-        Ok(s) => s.code().map_or(1, |c| u8::try_from(c).unwrap_or(1)),
-        Err(e) => {
-            eprintln!("lean-test: cargo: {e}");
-            1
+    for line in text.lines() {
+        if let Some(program) = line.strip_prefix(PROGRAM) {
+            match std::fs::remove_file(program) {
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                done => done?,
+            }
+        } else if let Some(package) = line.strip_prefix(PACKAGE) {
+            let mut clean = cargo(root, "clean");
+            let out = clean.args(["-p", package]).output()?;
+            if !out.status.success() {
+                let why = String::from_utf8_lossy(&out.stderr);
+                return Err(Error::other(format!("cargo clean -p {package}: {why}")));
+            }
+        } else {
+            return Err(Error::other(format!("not a line of the mark: {line}")));
         }
     }
-}
-
-/// Removes test programs once they ran, so that cargo builds them again. Lean
-/// writes the base's text of an edited test, runs it, and puts the head's back
-/// with its old file time, by which cargo would take the base's program for
-/// the head's. A process outside of lean's group does it when this one ends,
-/// as lean kills the group of a run that takes too long.
-struct Forgets(Child);
-
-/// The command of that process: `tehas-lean forget <program>...`.
-pub const FORGET: &str = "forget";
-
-impl Forgets {
-    fn after<'a>(programs: impl Iterator<Item = &'a PathBuf>) -> std::io::Result<Forgets> {
-        use std::os::unix::process::CommandExt as _;
-        // This very program, also when cargo has just built another.
-        Command::new("/proc/self/exe")
-            .arg(FORGET)
-            .args(programs)
-            .process_group(0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map(Forgets)
-    }
-}
-
-impl Drop for Forgets {
-    fn drop(&mut self) {
-        // Closes its standard input first.
-        let _ = self.0.wait();
-    }
-}
-
-/// `forget`: removes each of `programs` when the standard input ends, which it
-/// does with the process that holds its other end.
-pub fn run_forget(programs: &[OsString]) -> u8 {
-    let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
-    let gone = programs.iter().all(|p| std::fs::remove_file(p).is_ok());
-    u8::from(!gone)
+    std::fs::remove_file(mark_file(root))
 }
 
 /// What the run of a target that reads a shared file says of that file.
@@ -402,8 +434,9 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
         .collect();
     let scope: Vec<&str> = packages.iter().flat_map(|p| ["-p", *p]).collect();
     let said = in_folder(|dir| {
+        let mark = Mark::begin(root, &packages)?;
         let build = build(root, dir, &scope, &tests(&names))?;
-        let forgets = Forgets::after(build.programs.values())?;
+        mark.built(&build)?;
         run(root, &asked, dir, LIMIT, &scope, &tests(&names), &build)?;
         let mut status = 0;
         for t in readers {
@@ -440,12 +473,12 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
                 }
             }
         }
-        drop(forgets);
+        mark.clear()?;
         Ok(status)
     });
     said.unwrap_or_else(|e| {
-        eprintln!("lean-test: {e}");
-        1
+        eprintln!("lean-test: could not run: {e}");
+        2
     })
 }
 

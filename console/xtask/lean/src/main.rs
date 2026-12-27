@@ -6,10 +6,9 @@
 //!   tehas-lean lean-roster --root <dir> --report <file> [--limit <seconds>]
 //!   tehas-lean lean-format <file>
 //!
-//! lean-roster has cargo run each test program as `tehas-lean run-program`,
-//! and lean-test has `tehas-lean forget` remove the programs it ran.
+//! lean-roster has cargo run each test program as `tehas-lean run-program`.
 //!
-//! Exit: what the command says; 2 the workspace's crates could not be fetched; 64 a command or an argument it does not know.
+//! Exit: what the command says; 2 nothing could run; 64 a command or an argument it does not know.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -23,9 +22,6 @@ fn main() -> ExitCode {
     let os: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if os.first().is_some_and(|a| a == program::COMMAND) {
         return ExitCode::from(program::run(&os[1..]));
-    }
-    if os.first().is_some_and(|a| a == lean::FORGET) {
-        return ExitCode::from(lean::run_forget(&os[1..]));
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -63,6 +59,10 @@ fn lean_test(args: &[String]) -> ExitCode {
         eprintln!("lean-test: could not run: cargo fetch failed");
         return ExitCode::from(2);
     }
+    if let Err(e) = lean::clear(&root) {
+        eprintln!("lean-test: could not run: {e}");
+        return ExitCode::from(2);
+    }
     let prefix = format!("{}/", root.display());
     let file = file.strip_prefix(&prefix).unwrap_or(file);
     ExitCode::from(lean::run_test(&root, &all, file))
@@ -96,10 +96,14 @@ fn lean_roster(args: &[String]) -> ExitCode {
         eprintln!("lean-roster: cargo metadata failed in {}", root.display());
         return ExitCode::from(2);
     };
+    // No report of a run before: without one lean reads that nothing ran.
+    let _ = std::fs::remove_file(report);
     if !fetched(&root) {
-        // No report: lean reads its absence as a run that observed nothing.
-        let _ = std::fs::remove_file(report);
         eprintln!("lean-roster: could not run: cargo fetch failed");
+        return ExitCode::from(2);
+    }
+    if let Err(e) = lean::clear(&root) {
+        eprintln!("lean-roster: could not run: {e}");
         return ExitCode::from(2);
     }
     ExitCode::from(lean::run_roster(&root, &all, Path::new(report), limit))

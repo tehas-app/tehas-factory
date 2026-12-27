@@ -2,11 +2,14 @@
 //! of its own: never another tree's or an older text's build.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant, SystemTime};
 use tehas_core::testdir::TestDir;
 
 const FILE: &str = "console/tests/says.rs";
+const MARK: &str = "console/target/lean-test.mark";
 
 fn write(root: &Path, file: &str, text: &str) {
     let at = root.join(file);
@@ -152,42 +155,91 @@ fn a_test_put_back_with_its_old_time_is_the_one_that_runs() {
     }
 }
 
-/// Lean kills the whole process group of a `lean-test` that takes too long.
-#[test]
-fn a_test_killed_and_put_back_is_built_again() {
+/// Kills `c` once `sign` is there, as lean does: with its process group.
+fn kill_at(c: &mut Command, sign: &Path) {
     use std::os::unix::process::CommandExt as _;
-    let d = workspace("killed", "right");
+    let mut c = c.process_group(0).spawn().unwrap();
+    let begun = Instant::now();
+    while !sign.exists() && begun.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut kill = Command::new("kill");
+    let gone = ran(kill.args(["-KILL", "--", &format!("-{}", c.id())])).0;
+    c.wait().unwrap();
+    assert!(sign.exists() && gone == Some(0), "it did not come so far");
+}
+
+/// The head's text, with the time the file had.
+fn put_back(at: &Path, time: SystemTime) {
+    write(at, FILE, &test("right"));
+    let file = fs::File::options().append(true).open(at.join(FILE));
+    file.unwrap().set_modified(time).unwrap();
+}
+
+#[test]
+fn a_test_killed_while_it_runs_and_put_back_is_built_again() {
+    let d = workspace("runs", "right");
     let at = d.join("head");
     let time = fs::metadata(at.join(FILE)).unwrap().modified().unwrap();
     assert_eq!(ran(&mut roster(&at)).0, Some(0), "before");
-    let runs = at.join("runs");
+    let sign = at.join("sign");
     let hangs = format!(
-        "#[test]\nfn it_hangs() {{\n    std::fs::write({runs:?}, \"\").unwrap();\n    \
+        "#[test]\nfn it_hangs() {{\n    std::fs::write({sign:?}, \"\").unwrap();\n    \
          loop {{ std::thread::park() }}\n}}\n"
     );
     write(&at, FILE, &hangs);
+    kill_at(lean(&at, "lean-test").arg(FILE), &sign);
+    put_back(&at, time);
+    assert!(at.join(MARK).exists());
+    assert_eq!(ran(roster(&at).args(["--limit", "5"])).0, Some(0));
+    assert!(!at.join(MARK).exists());
+}
+
+/// Killed once cargo has the older text's program and before `lean-test` knows
+/// its name: the mark names the package alone.
+#[test]
+fn a_test_killed_at_its_build_and_put_back_is_built_again() {
+    let d = workspace("build", "right");
+    let at = d.join("head");
+    let time = fs::metadata(at.join(FILE)).unwrap().modified().unwrap();
+    assert_eq!(ran(&mut roster(&at)).0, Some(0), "before");
+    write(&at, FILE, &test("wrong"));
+    // The real cargo builds, and then does not end.
+    let cargo =
+        "#!/bin/sh\ncase \"$*\" in\n*--no-run*) 'REAL' \"$@\"; : >'SIGN'; exec sleep 60 ;;\n\
+                 esac\nexec 'REAL' \"$@\"\n";
+    let real = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let sign = at.join("sign");
+    let cargo = cargo.replace("SIGN", &sign.display().to_string());
+    write(&at, "bin/cargo", &cargo.replace("REAL", &real));
+    fs::set_permissions(at.join("bin/cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
     let mut one = lean(&at, "lean-test");
-    let mut one = one.arg(FILE).process_group(0).spawn().unwrap();
-    let mut left = 600;
-    while !runs.exists() {
-        left -= 1;
-        assert!(left > 0, "the test does not start");
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    one.arg(FILE);
+    one.env("PATH", format!("{}/bin:{path}", at.display()));
+    kill_at(&mut one, &sign);
+    let mark = fs::read_to_string(at.join(MARK)).unwrap();
+    assert_eq!(mark, "package small\n");
+    put_back(&at, time);
+    assert_eq!(ran(&mut roster(&at)).0, Some(0));
+    assert!(!at.join(MARK).exists());
+}
+
+#[test]
+fn a_mark_that_cannot_be_cleared_stops_both_commands() {
+    let d = workspace("stuck", "right");
+    let at = d.join("head");
+    // A folder is no program: it cannot be removed as one.
+    let stuck = at.join("console/target/stuck");
+    write(&stuck, "in/it", "");
+    write(&at, MARK, &format!("program {}\n", stuck.display()));
+    write(&at, "report.xml", "of a run before");
+    for c in [lean(&at, "lean-test").arg(FILE), &mut roster(&at)] {
+        let (code, said) = ran(c);
+        assert_eq!(code, Some(2), "{said}");
+        assert!(said.contains("could not run"), "{said}");
+        assert!(!said.contains("says.rs"), "{said}");
+        assert!(at.join(MARK).exists());
     }
-    let group = format!("-{}", one.id());
-    assert_eq!(
-        ran(Command::new("kill").args(["-KILL", "--", &group])).0,
-        Some(0)
-    );
-    one.wait().unwrap();
-    // What removes the program is woken by the kill and not waited for by lean.
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    write(&at, FILE, &test("right"));
-    let file = fs::File::options().append(true).open(at.join(FILE));
-    file.unwrap().set_modified(time).unwrap();
-    assert_eq!(
-        ran(roster(&at).args(["--limit", "5"])).0,
-        Some(0),
-        "put back"
-    );
+    assert!(!at.join("report.xml").exists(), "no report, so no verdict");
 }
