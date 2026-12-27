@@ -637,25 +637,46 @@ fn processor_time() -> std::time::Duration {
     std::time::Duration::from_nanos(nanos.expect("a count of nanoseconds"))
 }
 
-/// Times `run` on an entry of `n` lines and one of `4 * n`, `n` doubling
-/// from 10000 until the short run takes 50 ms or reaches 1280000 lines,
-/// and holds the long run under five times the short. `run` times only the
-/// write, by [`processor_time`], and returns its text; the long entry's text
-/// is returned.
-fn grows_at_its_length(what: &str, run: impl Fn(usize) -> (String, std::time::Duration)) -> String {
+/// Holds a write to its length: `entry(n)` writes an entry of `n` lines, and
+/// one of `4 * n` must take under five times as long, `n` doubling from
+/// 10000 until the short write takes 30 ms or `n` reaches 1280000. The least
+/// of some writes of each is taken, in turn, and a round over the bound is
+/// measured again: work beside the law can slow a round, a walk that grows
+/// with the square is over in every one. The long entry's text is returned.
+fn grows_at_its_length<W: Fn() -> String>(what: &str, entry: impl Fn(usize) -> W) -> String {
+    const ROUNDS: usize = 3;
+    const TIMES: usize = 3;
+    let timed = |write: &W| {
+        let start = processor_time();
+        let text = write();
+        (text, processor_time() - start)
+    };
     let mut n = 10_000;
-    let mut quarter = run(n).1;
-    while quarter.as_millis() < 50 && n < 1_280_000 {
+    let mut short = entry(n);
+    while timed(&short).1.as_millis() < 30 && n < 1_280_000 {
         n *= 2;
-        quarter = run(n).1;
+        short = entry(n);
     }
-    let (text, whole) = run(4 * n);
-    assert!(
-        whole.as_secs_f64() < quarter.as_secs_f64() * 5.0,
-        "{} lines {what} took {whole:?}, the {n}-line entry {quarter:?}",
-        4 * n
-    );
-    text
+    let long = entry(4 * n);
+    for round in 1..=ROUNDS {
+        let mut text = String::new();
+        let [mut quarter, mut whole] = [std::time::Duration::MAX; 2];
+        for _ in 0..TIMES {
+            quarter = quarter.min(timed(&short).1);
+            let (written, took) = timed(&long);
+            whole = whole.min(took);
+            text = written;
+        }
+        eprintln!(
+            "round {round}: {} lines {what} took {whole:?}, the {n}-line entry {quarter:?}, {:.2} times",
+            4 * n,
+            whole.as_secs_f64() / quarter.as_secs_f64()
+        );
+        if whole < quarter * 5 {
+            return text;
+        }
+    }
+    panic!("an entry {what} took five times its quarter or more in each of {ROUNDS} rounds");
 }
 
 // One held value covering a whole entry, with a second value on each
@@ -664,8 +685,8 @@ fn grows_at_its_length(what: &str, run: impl Fn(usize) -> (String, std::time::Du
 // length, not in the square of it. The law times an entry against one of
 // its quarter length, the sizes growing until the short run is long enough
 // to time: a walk of the live spans costs about four times for four times
-// the lines, and a walk that revisits every span on every line costs about
-// sixteen, which misses the bound with room.
+// the lines, and a walk that revisits every span on every line was measured
+// at about fourteen, which misses the bound with room.
 #[test]
 fn a_held_value_over_a_whole_entry_is_written_at_its_length() {
     let short = "Qz9plainValue4242";
@@ -682,9 +703,7 @@ fn a_held_value_over_a_whole_entry_is_written_at_its_length() {
             .into_iter(),
             &[],
         );
-        let start = processor_time();
-        let text = KeyState::new().mask_entry_by(&values, None, &body);
-        (text, processor_time() - start)
+        move || KeyState::new().mask_entry_by(&values, None, &body)
     });
     assert!(!text.contains(short), "a held value printed");
     assert!(
@@ -696,20 +715,19 @@ fn a_held_value_over_a_whole_entry_is_written_at_its_length() {
 // The held spans of an entry are sorted once and the walk carries a cursor
 // as the lines advance: an entry four times as long costs about four times
 // as much, the sizes growing until the short run is long enough to time.
-// A walk that revisits every span on every line costs about sixteen times
-// as much, and misses the bound with room.
+// A walk that revisits every span on every line was measured at about nine
+// times as much, and misses the bound with room.
 #[test]
 fn a_long_entry_of_held_values_is_written_at_its_length() {
     let value = "Qz9plainValue4242";
     let s = setup(&[("OTHER_SECRET", value)], &[]);
+    let values = &s.masks.whole;
     let text = grows_at_its_length("each holding a value", |n| {
         let entry = (0..n)
             .map(|i| format!("pull {i}% Qz9plainValue4242 ok"))
             .collect::<Vec<String>>()
             .join("\n");
-        let start = processor_time();
-        let text = KeyState::new().mask_entry_by(&s.masks.whole, None, &entry);
-        (text, processor_time() - start)
+        move || KeyState::new().mask_entry_by(values, None, &entry)
     });
     assert!(!text.contains("Qz9plainValue4242"), "a held value printed");
 }

@@ -76,7 +76,7 @@ const HELD_SHAPES: [(&str, &str, &str); 1] = [
 const NULLS: [(&str, &str, &str, &str); 20] = [
     (
         "board.work_item",
-        "IssueFirst",
+        "IssueFirstCounted",
         "cursor",
         "the walk's first page asks with no token; later pages carry the component's own cursor word",
     ),
@@ -154,7 +154,7 @@ const NULLS: [(&str, &str, &str, &str); 20] = [
     ),
     (
         "tickets.blockers",
-        "IssueBlockers",
+        "IssueBlockersCounted",
         "cursor",
         "the walk's first page asks with no token; later pages carry the component's own cursor word",
     ),
@@ -178,19 +178,19 @@ const NULLS: [(&str, &str, &str, &str); 20] = [
     ),
     (
         "tickets.ticket",
-        "IssueFirst",
+        "IssueFirstCounted",
         "cursor",
         "the walk's first page asks with no token; later pages carry the component's own cursor word",
     ),
     (
         "tickets.ticket",
-        "IssueFirstLast",
+        "IssueFirstLastCounted",
         "cursor",
         "the walk's first page asks with no token; later pages carry the component's own cursor word",
     ),
     (
         "tickets.ticket",
-        "IssueFirstWhole",
+        "IssueFirstWholeCounted",
         "cursor",
         "the walk's first page asks with no token; later pages carry the component's own cursor word",
     ),
@@ -522,6 +522,38 @@ fn the_replay_fixture_is_the_table_the_release_ships() {
     );
 }
 
+/// The stored documents that the 2.0 line of the plugin added after 2.0.2:
+/// with them a list the site refuses is asked again in smaller pages. A
+/// plugin of a later line has them too.
+const DOCUMENTS_OF_2_0: [&str; 9] = [
+    "BodyHistory",
+    "BranchChecksPage",
+    "ChangeCloses",
+    "IssueCommentEditsPage",
+    "PullByNumber",
+    "PullsListBodiesPage",
+    "PullsListPage",
+    "PullsListViewerBodiesPage",
+    "PullsListViewerPage",
+];
+
+/// The pinned plugin has every document of [`DOCUMENTS_OF_2_0`].
+#[test]
+fn the_release_ships_the_documents_of_the_2_0_line() {
+    let ops: serde_json::Value = serde_json::from_str(OPERATIONS).expect("the operations parse");
+    let names: Vec<&str> = ops["operations"]
+        .as_array()
+        .expect("a list of operations")
+        .iter()
+        .filter_map(|o| o["name"].as_str())
+        .collect();
+    let gone: Vec<&&str> = DOCUMENTS_OF_2_0
+        .iter()
+        .filter(|c| !names.contains(c))
+        .collect();
+    assert!(gone.is_empty(), "the pinned plugin lacks {gone:?}");
+}
+
 /// The dispatcher's queue read, through the host's own gate: the board's
 /// open work with the history of marks the poll asks (the ask of the
 /// dispatcher's queue build), on the roads the replay laws ride. Each
@@ -538,6 +570,7 @@ fn the_queue_open_work_read_ends_on_the_wire() {
             HappenedKind::Retitled,
             Window::Last(std::num::NonZeroU32::MIN),
         ),
+        (HappenedKind::Reopened, Window::Whole(ALL_MAX)),
     ];
     ask.changes = Some((
         ChangeStates::Open,
@@ -546,10 +579,10 @@ fn the_queue_open_work_read_ends_on_the_wire() {
     ask.marks_not_read = vec![Mark::State(State::Running)];
     let bound = Bound::new(u32::MAX).expect("u32::MAX is a bound");
     for op in [
-        "OpenWork",
-        "OpenWorkEvents",
-        "OpenWorkChanges",
-        "OpenWorkEventsChanges",
+        "OpenWorkCounted",
+        "OpenWorkEventsCounted",
+        "OpenWorkChangesCounted",
+        "OpenWorkEventsChangesCounted",
     ] {
         let sink = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (_engine, site) = shim(seated("acme/widgets", &sink), Kind::Graphql(op));
@@ -569,7 +602,7 @@ fn the_queue_open_work_read_ends_on_the_wire() {
         let body = json(&text, tehas_core::call::store_failed);
         assert_eq!(
             body["variables"]["types"].to_string(),
-            "[\"LABELED_EVENT\",\"UNLABELED_EVENT\",\"RENAMED_TITLE_EVENT\"]",
+            "[\"LABELED_EVENT\",\"UNLABELED_EVENT\",\"RENAMED_TITLE_EVENT\",\"REOPENED_EVENT\"]",
             "{op}: the history's kinds turn to the site's item types, by the table's rows"
         );
     }

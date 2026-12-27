@@ -16,19 +16,21 @@
 //! poll logs is the record: `finish #<n>: ...` in `dispatch.log`, which
 //! `factory_decisions` answers.
 
-use crate::decide::{base_approver, base_stands, record_base};
+use crate::decide::{base_approver, base_stands, record_base, Halt};
 use crate::read::comments::UNNAMED;
 use crate::settings::account;
-use crate::text::body_sum;
+use crate::snapshot::{Account, Approval, Base, Doubt};
 use crate::Settings;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use tehas_core::call::Ran;
 use tehas_core::credit::{Credit, Credits, GrantLabel, Why};
 use tehas_core::events::{
     edit_history_unjudged_of, edit_history_unread, edit_holds, first_unallowed_rename, label_state,
     EditRecord, Event, Events, LabelState,
 };
-use tehas_core::text::disarm;
+use tehas_core::hold::{Held, HELD_ACCOUNT};
+use tehas_core::text::{disarm, masked};
 use tehas_core::time::from_iso;
 use tehas_ports::{BlueprintNo, FinishMarker, FinishResult, Marker};
 
@@ -44,6 +46,14 @@ const REASON_MAX: usize = 2000;
 const LINE_MAX: usize = 200;
 /// The ask waits on this: its label stays and nothing is written.
 const NO_EDITOR: &str = "who edited its comment could not be read; a person takes the label off, writes the reason in a new comment and asks for the finish again";
+
+/// So does this one: the site gave the comment's account without a user id.
+const NO_ID: &str = "its comment came without the user id of its account, so it does not count; `tehas update` gives it only where it brings a newer adapter, else a person takes the label off, writes the reason in a new comment and asks for the finish again";
+
+/// That no comment gives the ask its reason, in the words the issue is told.
+fn none_written(who: &str, mark: &str) -> String {
+    format!("no comment of {who} that starts with `{mark}` was written in the ten minutes before the label")
+}
 
 /// The comment's first line.
 pub fn marker(n: u64) -> String {
@@ -130,6 +140,35 @@ pub fn counted(credits: &Credits, snap: &Value) -> (Vec<u64>, Vec<String>) {
     (asks, ignored)
 }
 
+/// Whether a person's label asks on `n`.
+pub fn by_person(credits: &Credits, n: u64) -> bool {
+    let asks = credits.standing(n, GrantLabel::Finish);
+    matches!(asks, Credit::Credited(_))
+}
+
+/// Puts `list` in the order this poll takes its first `room` from: as it is
+/// where all have room, else from a place on that the time of the poll says,
+/// so that none waits behind the same others poll after poll.
+fn go_round<T>(list: &mut [T], room: usize, now: i64) {
+    if list.len() > room {
+        list.rotate_left(tehas_core::hold_reads::place(now, list.len()));
+    }
+}
+
+/// The asks the poll at `now` takes, at most [`PER_POLL`]: those of `persons`
+/// before `others`. The last place goes round among all that are left, so asks
+/// that wait, whoever made them, keep no other from its turn for good.
+pub fn turns(mut persons: Vec<u64>, mut others: Vec<u64>, now: i64) -> Vec<u64> {
+    go_round(&mut persons, PER_POLL, now);
+    if !others.is_empty() && persons.len() >= PER_POLL {
+        others.extend(persons.split_off(PER_POLL - 1));
+    }
+    go_round(&mut others, PER_POLL.saturating_sub(persons.len()), now);
+    persons.extend(others);
+    persons.truncate(PER_POLL);
+    persons
+}
+
 /// What the step knows of one asked issue.
 pub struct Ask {
     pub n: u64,
@@ -139,6 +178,9 @@ pub struct Ask {
     pub comments: Value,
     /// The edit record of the snapshot: title, body, lastEditedAt, editor.
     pub edit: Value,
+    /// The accounts of its events and edits that do not count as the login
+    /// they give, by the name the rules read.
+    pub doubted: BTreeMap<String, Account>,
     /// approval-current shaped as the rules read it; Err when the store
     /// could not answer.
     pub approval: Result<Option<Value>, ()>,
@@ -184,9 +226,9 @@ fn reason_of(a: &Ask, who: &str, at: &str) -> Result<String, String> {
     };
     let mark = marker(a.n);
     let since = from_iso(at).map(|t| t - WINDOW).unwrap_or(i64::MAX);
-    let newest = nodes
+    let is = |l: &str| account(l).eq_ignore_ascii_case(account(who));
+    let marked = nodes
         .iter()
-        .filter(|c| account(s(c, "/author/login")) == account(who))
         .filter(|c| {
             c["body"]
                 .as_str()
@@ -195,19 +237,44 @@ fn reason_of(a: &Ask, who: &str, at: &str) -> Result<String, String> {
         .filter(|c| {
             let created = s(c, "/createdAt");
             created <= at && from_iso(created).is_some_and(|t| t >= since)
-        })
-        .max_by(|x, y| s(x, "/createdAt").cmp(s(y, "/createdAt")));
+        });
+    let made = |c: &Value| s(c, "/createdAt").to_string();
+    let newest = marked
+        .clone()
+        .filter(|c| is(s(c, "/author/login")))
+        .max_by(|x, y| made(x).cmp(&made(y)));
+    // One with no id may be the asker's own: the ask waits, and nothing is said
+    // of it on the issue.
+    let no_id = |c: &Value, p: &str| s(c, p) == Doubt::NoId.word();
     let Some(c) = newest else {
-        return Err(format!(
-            "no comment of {who} that starts with `{mark}` was written in the ten minutes before the label"
-        ));
+        if marked
+            .clone()
+            .any(|c| is(s(c, "/author/claims")) && no_id(c, "/author/doubt"))
+        {
+            return Err(NO_ID.into());
+        }
+        return Err(none_written(who, &mark));
     };
+    // Neither does an older reason stand in for a newer one that may be the
+    // asker's.
+    let newer = |x: &&Value| made(x) >= made(c);
+    if no_id(c, "/editor/doubt")
+        || (marked.clone().filter(newer))
+            .any(|x| is(s(x, "/author/claims")) && no_id(x, "/author/doubt"))
+    {
+        return Err(NO_ID.into());
+    }
+    // The issue is told no more than of a comment that is not there: that an
+    // account of the asker's name has another id is for the host's log alone.
+    if is(s(c, "/editor/claims")) && s(c, "/editor/login") != UNNAMED {
+        return Err(none_written(who, &mark));
+    }
     let edited = s(c, "/lastEditedAt");
     let editor = c.pointer("/editor/login").and_then(Value::as_str);
     if edited <= at && editor == Some(UNNAMED) {
         return Err(NO_EDITOR.into());
     }
-    if !edited.is_empty() && (edited > at || editor.is_some_and(|e| account(e) != account(who))) {
+    if !edited.is_empty() && (edited > at || editor.is_some_and(|e| !is(e))) {
         return Err("its comment was edited after the label or by another account".into());
     }
     let body = c["body"].as_str().unwrap_or("").trim_start();
@@ -215,7 +282,85 @@ fn reason_of(a: &Ask, who: &str, at: &str) -> Result<String, String> {
     if reason.is_empty() {
         return Err("its comment gives no reason after the marker".into());
     }
-    Ok(reason.chars().take(REASON_MAX).collect())
+    Ok(masked(reason).chars().take(REASON_MAX).collect())
+}
+
+/// How the `clear` of a doubt ends where the ask is over and its label off.
+const ASK_AGAIN: &str = "; once that is done, ask for the finish again";
+/// The same where nothing makes the account count: a person's ask rests on no
+/// approval.
+const OWN_ASK: &str = "; a listed person's own ask for the finish runs it without that";
+
+/// Whether `h` tells of a finish that was refused.
+pub fn is_refusal(h: &Held) -> bool {
+    h.clear.ends_with(ASK_AGAIN) || h.clear.ends_with(OWN_ASK)
+}
+
+/// What the log and the report say of the marked comments that do not count for
+/// the login they name, one for each account.
+fn uncounted(a: &Ask) -> Vec<Held> {
+    let nodes = a.comments.pointer("/data/repository/issue/comments/nodes");
+    let mark = marker(a.n);
+    let mut out: Vec<Held> = Vec::new();
+    for c in nodes.and_then(Value::as_array).into_iter().flatten() {
+        if !s(c, "/body").trim_start().starts_with(&mark) {
+            continue;
+        }
+        for who in ["/author", "/editor"] {
+            let of = |k: &str| s(c, &format!("{who}/{k}"));
+            // An editor who is not named has the ask's own words (`NO_EDITOR`).
+            let doubt = Doubt::of(of("doubt")).filter(|d| *d != Doubt::NoEditor);
+            let Some(doubt) = doubt else {
+                continue;
+            };
+            let login = of("claims");
+            let app = c.pointer(&format!("{who}/app")).and_then(Value::as_bool);
+            let (why, clear) = doubt.says(login, app == Some(true));
+            // With no id the ask waits as it is; else its label came off.
+            let again = match doubt {
+                Doubt::NoId => "; or a person takes the label off, writes the reason in a new comment and asks again",
+                _ => ASK_AGAIN,
+            };
+            let held = Held {
+                issue: a.n,
+                why: HELD_ACCOUNT,
+                text: format!("a finish comment of {login} is there and does not count: {why}"),
+                clear: format!("{clear}{again}"),
+            };
+            if !out.contains(&held) {
+                out.push(held);
+            }
+        }
+    }
+    out
+}
+
+/// What the log and the report say of a change since the approval the
+/// millwright's ask rests on by an account that does not count as the login it
+/// gives. The issue is told that its text was changed, and no more.
+fn uncounted_change(c: &Settings, a: &Ask) -> Option<Held> {
+    let base = record_base(a.approval.as_ref().ok()?.as_ref()?, c.comment_approval)?;
+    let (since, approver) = (base["at"].as_str().unwrap_or(""), base_approver(&base));
+    let allowed = |w: &str| c.allowed(w);
+    let renamed = match &a.events {
+        Events::Read(ev) => first_unallowed_rename(ev, since, approver, &allowed),
+        _ => None,
+    };
+    let who = edit_holds(&a.edit, since, approver, &allowed).or(renamed)?;
+    let who = a.doubted.get(&who)?;
+    let login = who.claimed();
+    let doubt = who.doubt?;
+    let (why, clear) = doubt.says(login, who.app == Some(true));
+    let again = match doubt {
+        Doubt::NoId => OWN_ASK,
+        _ => ASK_AGAIN,
+    };
+    Some(Held {
+        issue: a.n,
+        why: HELD_ACCOUNT,
+        text: format!("an edit of {login} is there and does not count: {why}"),
+        clear: format!("{clear}{again}"),
+    })
 }
 
 /// What the millwright's ask rests on: a person's approval of the text as it
@@ -236,18 +381,11 @@ fn approval_holds(c: &Settings, a: &Ask) -> Result<Option<String>, String> {
     let since = base["at"].as_str().unwrap_or("");
     let approver = base_approver(&base);
     let record = EditRecord::parse(&a.edit);
-    let Some(raw) = record.raw.text().map(body_sum) else {
+    let want = base["body_sha256"].as_str().unwrap_or("");
+    let Some(same) = crate::text::is_approved(&record, want) else {
         return Err("its text could not be read".into());
     };
-    let want = base["body_sha256"].as_str().unwrap_or("");
-    // As in `park_holds`: the fallback holds only while the body was never
-    // edited since the approval. An approval taken before the site held its
-    // own text records the rendered text, so it holds on that; a body
-    // changed since, by tehas's own marker included, needs one fresh
-    // approval.
-    let old = !matches!(record.last_edited, tehas_core::events::Stamp::At(_))
-        && body_sum(record.body_text()) == want;
-    if raw != want && !old {
+    if !same {
         return Ok(Some(format!("its text is not the text {by} approved")));
     }
     if edit_holds(&a.edit, since, approver, &|w| c.allowed(w)).is_some() {
@@ -302,7 +440,7 @@ pub fn judge(c: &Settings, credits: &Credits, a: &Ask) -> Verdict {
                 "wait #{n}: {LABEL} waits: its comments could not be read"
             ))
         }
-        Err(why) if why == NO_EDITOR => {
+        Err(why) if why == NO_EDITOR || why == NO_ID => {
             return Verdict::Wait(format!("wait #{n}: {LABEL} waits: {why}"))
         }
         Err(why) => return refuse(why),
@@ -325,6 +463,9 @@ pub fn judge(c: &Settings, credits: &Credits, a: &Ask) -> Verdict {
 /// What the step needs of the host: the label off, the finish run, the issue
 /// told and the poll's log.
 pub trait Hands {
+    /// Whether the approval `root` that the cycle rests on still stands, asked
+    /// last, of the millwright's ask alone.
+    fn stands(&mut self, n: u64, root: &Base) -> Result<(), Halt>;
     /// `tehas:finish` off the issue; false when it did not come off.
     fn unlabel(&mut self, n: u64) -> bool;
     /// Record the person's ask as `ticket.acted`, keyed on the moment their
@@ -335,6 +476,9 @@ pub trait Hands {
     fn finish(&mut self, n: u64, reason: &str) -> Result<String, String>;
     fn say(&mut self, n: u64, reply: Reply);
     fn log(&mut self, line: String);
+    /// The ask waits or was refused for an account that does not count: the
+    /// poll's report has it too, where `tehas status` shows it.
+    fn held(&mut self, held: Held);
 }
 
 /// A reply of the finish: its text, and its marker typed beside it, never
@@ -366,8 +510,9 @@ impl Reply {
 /// code (Decided 83, until T2).
 pub const ASK_FORM: &str = "the tehas manual gives its first line under Finishing a stopped cycle, `/operating#finishing-a-stopped-cycle` on the factory's docs server";
 
+/// A text as one short line, masked before it is cut.
 fn one_line(t: &str) -> String {
-    let flat: String = t
+    let flat: String = masked(t)
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
@@ -402,7 +547,24 @@ pub fn refused(n: u64, why: &str) -> Reply {
 pub fn step(c: &Settings, credits: &Credits, asks: &[Ask], hands: &mut dyn Hands) {
     for a in asks {
         let n = a.n;
-        match judge(c, credits, a) {
+        let mut doubts = uncounted(a);
+        let verdict = judge(c, credits, a);
+        if matches!(verdict, Verdict::Refuse { .. }) {
+            doubts.extend(uncounted_change(c, a));
+        }
+        // An ask that ends for another reason waits for none of them.
+        let told = match verdict {
+            Verdict::Refuse { .. } => !a.running,
+            Verdict::Wait(_) => true,
+            Verdict::Ignore(_) | Verdict::Finish { .. } => false,
+        };
+        for held in doubts {
+            hands.log(crate::decide::uncounted_line(&held));
+            if told {
+                hands.held(held);
+            }
+        }
+        match verdict {
             Verdict::Ignore(line) | Verdict::Wait(line) => hands.log(line),
             Verdict::Refuse { by, why } => {
                 if hands.unlabel(n) {
@@ -419,7 +581,26 @@ pub fn step(c: &Settings, credits: &Credits, asks: &[Ask], hands: &mut dyn Hands
                 reason,
                 at,
             } => {
+                // No person asks: a removal or a hold since ends the approval.
+                let root = a.approval.as_ref().ok().and_then(Option::as_ref);
+                let root = root.and_then(|r| Approval::of(r).base(c.comment_approval));
+                let stands = match (how, root) {
+                    ("millwright", Some(root)) => hands.stands(n, &root),
+                    _ => Ok(()),
+                };
+                if let Err(Halt::Unread(why)) = stands {
+                    hands.log(format!(
+                        "wait #{n}: {LABEL} waits: {why}; an allowed account's own {LABEL} runs it without that"
+                    ));
+                    continue;
+                }
                 if !hands.unlabel(n) {
+                    continue;
+                }
+                if let Err(Halt::Ended(why)) = stands {
+                    let why = format!("the millwright may not ask it: {why}");
+                    hands.log(format!("finish #{n}: refused, asked by {by}: {why}"));
+                    hands.say(n, refused(n, &why));
                     continue;
                 }
                 // The person's ask is a recorded act of theirs, once, of
@@ -468,7 +649,8 @@ pub fn said(n: u64, ran: &Ran) -> Option<String> {
 }
 
 /// What `tehas-cycle finish` answered: the URL it printed, or its line of why
-/// not, without the command's own prefix.
+/// not, without the command's own prefix. A last line without that prefix is
+/// another program's and is never quoted.
 pub fn outcome(n: u64, ran: &Ran, bound: u64) -> Result<String, String> {
     let last = |t: &str| {
         t.lines()
@@ -491,7 +673,9 @@ pub fn outcome(n: u64, ran: &Ran, bound: u64) -> Result<String, String> {
             let prefix = format!("tehas-cycle: finish: #{n}: ");
             match line.strip_prefix(&prefix) {
                 Some(why) if !why.is_empty() => Err(why.to_string()),
-                _ if !line.is_empty() => Err(one_line(&line)),
+                _ if !line.is_empty() => {
+                    Err("tehas-cycle finish ended without a reason of its own".into())
+                }
                 _ => Err("tehas-cycle finish refused and said nothing".into()),
             }
         }

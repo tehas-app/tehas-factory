@@ -1,0 +1,32 @@
+[
+  {
+    "id": 501,
+    "node_id": "IC_501",
+    "url": "https://api.github.com/repos/tehas-app/tehas-factory/issues/comments/501",
+    "body": "n",
+    "html_url": "https://github.com/tehas-app/tehas-factory/issues/7#issuecomment-501",
+    "user": {
+      "login": "mill[bot]",
+      "id": 8101,
+      "node_id": "BOT_8101",
+      "type": "Bot"
+    },
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-01T00:00:00Z"
+  },
+  {
+    "id": 502,
+    "node_id": "IC_502",
+    "url": "https://api.github.com/repos/tehas-app/tehas-factory/issues/comments/502",
+    "body": "n",
+    "html_url": "https://github.com/tehas-app/tehas-factory/issues/7#issuecomment-502",
+    "user": {
+      "login": "mill",
+      "id": 9202,
+      "node_id": "U_9202",
+      "type": "User"
+    },
+    "created_at": "2026-01-01T00:01:00Z",
+    "updated_at": "2026-01-01T00:01:00Z"
+  }
+]

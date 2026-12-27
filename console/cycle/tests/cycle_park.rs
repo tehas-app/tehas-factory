@@ -294,8 +294,8 @@ fn lean_refused(w: &mut World) {
     from_unit(w, "approved", NEW_YEAR, &["--input-file", &input]);
 }
 
-/// The question of #7's current park, "none" without one. The id is a
-/// number, which `World::park_q` reads as none.
+/// The question of #7's current park, "none" without one: a comment's id,
+/// which is a number.
 fn park_q(w: &World) -> String {
     match &w.park()["question"] {
         Value::Null => "none".into(),
@@ -493,10 +493,11 @@ fn a_cycle_that_left_a_pull_request_leaves_no_park_on_record_and_an_earlier_one_
 fn a_cycle_that_stops_asks_what_to_do_next_with_boxes() {
     let w = World::new("park-boxes");
     let said = w.report_said();
-    has(&said, "mark State(NeedsPerson)\nunmark State(Running)");
-    // The question's mark is a write of its own, after the park's.
-    has(&said, "unmark State(Running)\nnote: ");
-    has(&said, "\nmark State(Question)");
+    World::parked(&said);
+    // The question's mark is a write of its own, after the question; then the
+    // running mark goes off.
+    has(&said, "mark State(NeedsPerson)\nnote: ");
+    has(&said, "\nmark State(Question)\nunmark State(Running)");
     assert_eq!(count_lines(&said, "mark State(Question)"), 1);
     has(&said, "- retry-text: Retry with the issue text only");
     // The question is a note with its marker beside it, after the park's.
@@ -618,7 +619,7 @@ fn a_question_github_answered_with_a_5xx_and_took_is_read_back_and_asked() {
     // Sent once, read back, and asked: no plain comment after it.
     assert_eq!(sent.matches("note: ").count(), 1);
     assert_eq!(marker_kinds(&applied), ["Park, Question"]);
-    lacks(&w.report_log(), "may have been posted");
+    lacks(&w.report_log(), "may have been made");
     assert_eq!(park_q(&w), "4002");
     has(&applied, "mark State(Question)");
 }
@@ -640,7 +641,7 @@ fn a_question_github_answered_with_a_5xx_and_did_not_take_gets_the_plain_comment
     // The question once, then the plain comment once.
     assert_eq!(marker_kinds(&sent), ["Park, Question", "Park"]);
     assert_eq!(marker_kinds(&applied), ["Park"]);
-    lacks(&w.report_log(), "may have been posted");
+    lacks(&w.report_log(), "may have been made");
     assert_eq!(park_q(&w), "none");
 }
 
@@ -661,7 +662,7 @@ fn a_question_github_answered_with_a_5xx_that_no_read_settles_is_not_posted_agai
         },
     );
     assert_eq!(marker_kinds(&sent), ["Park, Question"]);
-    has(&w.report_log(), "may have been posted");
+    has(&w.report_log(), "may have been made");
     // The row stays open for the poll's read to settle.
     let open = w.store_ok(&["journal-open"]);
     let rows: Vec<Value> = open["actions"]

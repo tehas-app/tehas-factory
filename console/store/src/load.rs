@@ -155,6 +155,9 @@ fn ready(from: &str, side: &Path, now: i64) -> Result<(i64, i64), Fail> {
             ),
         ));
     }
+    if db::of_alpha_2(&c, schema).map_err(unreadable)? {
+        return Err(bad(from, format!("is refused: {}", db::alpha_2())));
+    }
     // The installation's values are written only by a migration from 0, which
     // was refused above.
     let unused = db::Settings {

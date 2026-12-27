@@ -32,6 +32,11 @@ proc-macro2 = { version = "1", default-features = false }
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 serde_json = "1"
 sha2 = "0.10"
+# gh-lines reads api/forge/subset.toml (src/gh_lines.rs), with the reader the
+# core has for a repository's tehas.toml.
+toml = { version = "1.2.2", default-features = false, features = ["parse", "serde"] }
+serde = { version = "1", features = ["derive"] }
+tehas-adapter = { path = "../adapter" }
 tehas-core = { path = "../core", features = ["mask"] }
 tehas-ops = { path = "../ops" }
 # tag-release's code host: its pull requests and a polyfill's upstream work

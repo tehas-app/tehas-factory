@@ -38,10 +38,11 @@ fn host(name: &str) -> World {
 }
 
 /// The token directories a pack leaves out.
-const TOKENS: [TokenDir; 4] = [
+const TOKENS: [TokenDir; 5] = [
     TokenDir::App,
     TokenDir::Cycle,
     TokenDir::Session,
+    TokenDir::Lend,
     TokenDir::Logins,
 ];
 

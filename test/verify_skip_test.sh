@@ -42,7 +42,6 @@ t_stub node 'exit 0'
 
 t_case "without the list the name lint is a skip line, not ok"
 fresh
-rm -f "$T/suite_out"
 t_run "$gate"
 t_eq "$t_rc" 0
 t_contains "$t_out" "skip  the names in platform files (no names list)"
@@ -66,7 +65,6 @@ t_contains "$t_out" "a.txt:1:"
 
 t_case "a runner that skipped a check makes the shell step a skip line"
 fresh
-rm -f "$T/suite_out"
 printf '%s\n' "test.sh: failed checks (0), not run (1)" "SKIPPED: shellcheck is not installed" >"$T/suite_out"
 t_run "$gate"
 t_eq "$t_rc" 0
@@ -75,7 +73,6 @@ t_lacks "$t_out" "ok    shellcheck and the shell tests"
 
 t_case "two skipped checks are named in one line"
 fresh
-rm -f "$T/suite_out"
 printf '%s\n' "SKIPPED: shellcheck is not installed" "SKIPPED: something else" >"$T/suite_out"
 t_run "$gate"
 t_contains "$t_out" "skip  shellcheck and the shell tests (shellcheck is not installed, something else)"

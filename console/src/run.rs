@@ -295,10 +295,19 @@ fn command(libexec: &str, uid: &str, bash: &str, words: &[String]) -> Result<u8,
             cycle_program(libexec, "tehas index", &words)
         }
         ["tehasbot", "cycle"] => cycle_run(libexec, rest.first().ok_or(64u8)?),
+        ["tehasbot", "push-probe"] => {
+            let console = or_var("TEHAS_CONSOLE_CMD", format!("{libexec}/console"));
+            let words = match rest {
+                [clean] => vec!["push-probe".to_string(), clean.clone()],
+                _ => vec!["push-probe".to_string(), "--console".into(), console],
+            };
+            cycle_program(libexec, "tehasbot push-probe", &words)
+        }
         ["tehasbot", "plugin-gate"] if rest.is_empty() => {
             beside(libexec, "tehas-plugin-gate", "tehasbot plugin-gate", &[])
         }
         ["tehas", "config"] => tehas_ops::config::main(rest, uid, bash),
+        ["tehas", "plugin"] => commands::plugin(rest, uid, bash),
         ["tehas", _] => commands::tehas(&words[1..]),
         ["tehasbot", "clean"] => clean_run(rest)?,
         ["tehasbot", "dispatch"] => dispatch(bash, libexec, rest)?,

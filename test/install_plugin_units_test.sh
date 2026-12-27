@@ -14,13 +14,13 @@ plugin_host() { # <program to put in libexec, or none> <units: yes or no>
   mkdir -p "$dev_etc/tehas/instances" "$dev_etc/systemd/system" "$th/libexec"
   printf '%s\n' "${TEHAS_INSTANCE_DIR%/}" >"$dev_etc/tehas/instances/0a1b2c3d"
   echo "/elsewhere" >"$dev_etc/tehas/instances/99999999"
-  [ "$2" = no ] || touch "$dev_etc/systemd/system/tehas-ad-0a1b2c3d.service" "$dev_etc/systemd/system/tehas-op-0a1b2c3d.service"
+  # The helper's door unit carries the cap line bootstrap.sh renders, as a real one does: the default when the instance names none.
+  [ "$2" = no ] || { touch "$dev_etc/systemd/system/tehas-ad-0a1b2c3d.service"; printf '%s\n' "Environment=TEHAS_PLUGIN_COMPONENT_MAX=${TEHAS_PLUGIN_COMPONENT_MAX:-33554432}" >"$dev_etc/systemd/system/tehas-op-0a1b2c3d.service"; for role in ad op; do mkdir "$dev_etc/systemd/system/tehas-$role-0a1b2c3d.service.d" && touch "$dev_etc/systemd/system/tehas-$role-0a1b2c3d.service.d/zzzz-tehas.conf"; done; }
   # The adapter program fresh planted answers the record of ids as a child
   # host, and stands for the installed one; another program is a stand-in.
   [ "$1" = none ] || [ "$1" = tehas-adapter ] || { echo '#!/bin/sh' >"$th/libexec/$1" && chmod +x "$th/libexec/$1"; }
 }
-# A sudo and a console that say whether the dispatcher's lock is held when the
-# restart and the wait come; the wait ends with WAIT_RC.
+# A sudo and a console that say whether the dispatcher's lock is held at the restart and the wait, which ends with WAIT_RC.
 at='flock -n "$HOME/tehas/state/dispatch.lock" true && at=free || at=held; echo "${0##*/} $at" >>"$T/calls/order"'
 t_stub waiting '[ "$1 $2" = "update adapter" ] || exec "'"$T_CONSOLE"'" "$@"
 '"$at"'
@@ -64,12 +64,13 @@ t_contains "$(t_calls waiting)" "update adapter wait $th 30"
 t_eq "$(grep -o "^later: restart\|[^ ]* is not the one of this version\|Root's step:\|plugins $(id -un) --repo .*" <<<"$t_out")" "$dev_etc/systemd/system/tehas-ad-0a1b2c3d.service is not the one of this version"$'\n'"Root's step:"$'\n'"plugins $(id -un) --repo acme/widget"
 "$fixture/bootstrap.sh" adapter-unit 0a1b2c3d "${TEHAS_INSTANCE_DIR%/}" acme/widget >"$dev_etc/systemd/system/tehas-ad-0a1b2c3d.service"
 rm "$T/calls/order"
-# The second run finds nothing to change, and its host stays silent: a later
-# line with the reason, not a failed install.
+# The second run finds nothing to change, and its host stays silent: a later line with the reason, not a failed install.
 t_run "$waiting WAIT_RC=1 '$install'"
 t_contains "$t_out" "tehas is up to date"
 t_eq "$t_rc:$(t_calls order)" $'0:sudo held\nwaiting held'
 t_contains "$t_out" "later: restart tehas-ad-0a1b2c3d.service through the instance's sudo rule   (the socket is silent)"
+rm -r "$dev_etc/systemd/system/tehas-op-0a1b2c3d.service.d" && t_run "$waiting WAIT_RC=0 '$install'"
+t_contains "$(grep -A4 "^later: the adapter host's unit, .*; $dev_etc/systemd/system/tehas-op-0a1b2c3d.service.d/zzzz-tehas.conf is not there: .*Root's step:" <<<"$t_out")" " && sudo /opt/tehas/bootstrap.sh plugins $(id -un) --repo acme/widget" && mkdir "$dev_etc/systemd/system/tehas-op-0a1b2c3d.service.d" && touch "$dev_etc/systemd/system/tehas-op-0a1b2c3d.service.d/zzzz-tehas.conf"
 # A session older than its group: the wait says the cure, and it is no restart.
 t_run "$waiting WAIT_RC=77 '$install'"
 t_contains "$t_out" "later: the socket is silent"
@@ -167,6 +168,42 @@ up_unit "$u" "$p" "$uc" "$uk"
 t_run "$install"
 t_eq "$t_rc:$(t_calls sudo):$(installed_files)" "$none"
 t_contains "$(grep -A3 "and none in instance.env; nothing was installed" <<<"$t_out")" " && sudo /opt/tehas/bootstrap.sh plugins $(id -un) --repo acme/widget --upstream direct"
+
+t_case "the door's unit must carry the instance's component cap, or the run stops with 78"
+fresh && instance TEHAS_PLUGIN_COMPONENT_MAX=16777216 && TEHAS_PLUGIN_COMPONENT_MAX=33554432 plugin_host tehas-operator yes # the unit left at the default
+t_run "$install"
+t_eq "$t_rc:$(t_calls sudo):$(installed_files)" "78::./tehas/libexec/tehas-operator"
+t_contains "$t_out" "TEHAS_PLUGIN_COMPONENT_MAX is 33554432 on $dev_etc/systemd/system/tehas-op-0a1b2c3d.service and 16777216 in instance.env: run sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --component-max 16777216; nothing was installed"
+fresh && instance TEHAS_PLUGIN_COMPONENT_MAX=16777216 && TEHAS_PLUGIN_COMPONENT_MAX=16777216 plugin_host tehas-operator yes # the unit lifted as the instance lifted it
+t_run "$install"
+t_eq "$t_rc" 0
+
+no_cap_unit() { # a door unit from before the cap line: it carries no Environment= of it
+  printf '%s\n' '[Unit]' '[Service]' >"$dev_etc/systemd/system/tehas-op-0a1b2c3d.service"
+}
+
+t_case "a door unit from before the cap line runs on the default, so the check compares the default"
+fresh
+instance
+plugin_host tehas-operator yes
+no_cap_unit
+t_run "$install"
+t_eq "$t_rc" 0
+fresh
+instance TEHAS_PLUGIN_COMPONENT_MAX=33554432
+plugin_host tehas-operator yes
+no_cap_unit
+t_run "$install"
+t_eq "$t_rc" 0
+
+t_case "a door unit from before the cap line, with the instance's cap elsewhere, stops the run with 78"
+fresh
+instance TEHAS_PLUGIN_COMPONENT_MAX=16777216
+plugin_host tehas-operator yes
+no_cap_unit
+t_run "$install"
+t_eq "$t_rc:$(t_calls sudo):$(installed_files)" "78::./tehas/libexec/tehas-operator"
+t_contains "$t_out" "TEHAS_PLUGIN_COMPONENT_MAX is 33554432 on $dev_etc/systemd/system/tehas-op-0a1b2c3d.service and 16777216 in instance.env: run sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --component-max 16777216; nothing was installed"
 
 t_case "with no plugin unit or no record there is no upstream check, and the later line carries the upstream"
 fresh

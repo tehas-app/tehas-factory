@@ -343,22 +343,6 @@ pub fn text(ids: &BTreeMap<String, u64>, tickets: &BTreeMap<String, u64>) -> Str
     lines(CODE_HOST, ids) + &lines(TICKETS, tickets)
 }
 
-/// The pairs with `new` given the user id of `old`, for an account whose
-/// login changed: a GitHub App's slug renamed its bot. The pair of `old`
-/// stays. Both are bots, keyed whole. None when nothing is to be added: `old` has no recorded id, or
-/// `new` already has one, the same or another, which only `tehas update
-/// --accept-id` changes.
-pub fn carried(ids: &BTreeMap<String, u64>, old: &str, new: &str) -> Option<BTreeMap<String, u64>> {
-    let (old, new) = (bot_key(old), bot_key(new));
-    let id = *ids.get(&old)?;
-    if account(&new).is_empty() || ids.contains_key(&new) {
-        return None;
-    }
-    let mut out = ids.clone();
-    out.insert(new, id);
-    Some(out)
-}
-
 /// The factory's account is its App's bot account: `bot_login` as the
 /// factory keeps it (`<slug>[bot]`, a trailing newline trimmed) and
 /// the id is what `state/account-ids` records for it, the bot account's and not the
@@ -626,6 +610,15 @@ impl Kind {
     }
 }
 
+/// The kind of an account of a port's answer.
+pub fn kind_of(a: &tehas_ports::Account) -> Kind {
+    match a.kind {
+        AccountKind::Bot | AccountKind::Ours => Kind::Bot,
+        AccountKind::Person => Kind::Other,
+        _ => Kind::Unknown,
+    }
+}
+
 /// What [`Accounts::of`] says of a list that names no account.
 pub const UNLISTED: &str = "TEHAS_ALLOWED_LABELERS and TEHAS_MILLWRIGHT_LOGIN name no account";
 
@@ -689,19 +682,6 @@ impl Accounts {
         })
     }
 
-    /// [`Accounts::of`] the settings this process was given:
-    /// TEHAS_ALLOWED_LABELERS, TEHAS_MILLWRIGHT_LOGIN and the file under
-    /// TEHAS_HOME.
-    pub fn from_env_checked() -> Result<Accounts, &'static str> {
-        let var = |k: &str| std::env::var(k).unwrap_or_default();
-        let listed = listed(
-            &var("TEHAS_ALLOWED_LABELERS"),
-            &var("TEHAS_MILLWRIGHT_LOGIN"),
-        );
-        let home = var("TEHAS_HOME");
-        Accounts::of(listed, (!home.is_empty()).then(|| Path::new(&home)))
-    }
-
     /// The ids recorded for the listed logins, as text: none when the file
     /// could not be read.
     pub fn listed_ids(&self) -> std::collections::BTreeSet<String> {
@@ -709,6 +689,13 @@ impl Accounts {
             .filter_map(|l| self.ids.get(l))
             .map(u64::to_string)
             .collect()
+    }
+
+    /// The listed logins with no id on record, folded: all of them when the
+    /// file could not be read.
+    pub fn unrecorded(&self) -> std::collections::BTreeSet<String> {
+        let had = |l: &&String| !self.ids.contains_key(*l);
+        self.listed.iter().filter(had).cloned().collect()
     }
 
     /// Why the recorded ids could not be read, when they could not: then no
@@ -728,6 +715,15 @@ impl Accounts {
     pub fn doubt_as(&self, login: &str, kind: Kind, id: Option<u64>) -> Option<Doubt> {
         let a = self.actor(login, kind, id);
         grant::doubt(self.is_listed(login), a.recorded, a.carried)
+    }
+
+    /// Whether `a` counts as the listed login it gives: by its number on
+    /// record, and as an account of its kind.
+    pub fn counts(&self, a: &tehas_ports::Account) -> bool {
+        let login = a.login.as_str();
+        let id = a.id.as_ref().and_then(|i| i.as_str().parse().ok());
+        let kind = kind_of(a);
+        self.is_listed(login) && id.is_some() && self.recorded(login, kind) == id
     }
 
     /// Whether a change counts as the factory's own, the ports' form of
@@ -760,12 +756,10 @@ impl Accounts {
             .id
             .as_ref()
             .and_then(|i| i.as_str().parse::<u64>().ok());
-        let kind = match author.kind {
-            AccountKind::Bot => Kind::Bot,
-            AccountKind::Person => Kind::Other,
-            _ => Kind::Unknown,
-        };
-        match (self.recorded(author.login.as_str(), kind), carried) {
+        match (
+            self.recorded(author.login.as_str(), kind_of(author)),
+            carried,
+        ) {
             (Some(recorded), Some(id)) => recorded == id,
             _ => false,
         }
@@ -871,10 +865,10 @@ pub fn says(login: &str, id: Option<u64>, doubt: &Doubt) -> String {
     match doubt {
         Doubt::NoId => format!("tehas: an action of {login} carries no user id, so it does not count"),
         Doubt::Unrecorded => format!(
-            "tehas: no user id is recorded for {login} in {FILE}, so its actions do not count; run tehas update"
+            "tehas: no user id is recorded for {login} in {FILE}, so its actions do not count. Compare the login's user id with the one on an old comment that you know is theirs. If it is the same, run tehas update. If it is not, take the login out of TEHAS_ALLOWED_LABELERS before the next tehas update"
         ),
         Doubt::Other { recorded } => format!(
-            "tehas: {login} acted with the user id {}, not the recorded {recorded}, so it does not count: the login may have changed hands. If it is the same person, run tehas update --accept-id {login}",
+            "tehas: {login} acted with the user id {}, not the recorded {recorded}, so it does not count: the login may have changed hands. Compare this id with the one on an old comment that you know is theirs. If it is the same person, run tehas update --accept-id {login}",
             id.unwrap_or_default()
         ),
     }
@@ -1367,31 +1361,6 @@ mod tests {
         std::fs::remove_dir_all(&h).unwrap();
     }
 
-    #[test]
-    fn a_renamed_bot_keeps_its_id_under_the_new_login() {
-        let had = parse("alice 1001\nacme-old[bot] 4242\n").unwrap();
-        let ids = carried(&had, "acme-old[bot]", "acme-new[bot]").unwrap();
-        assert_eq!(
-            text(&ids, &BTreeMap::new()),
-            "code-host acme-new[bot] 4242\ncode-host acme-old[bot] 4242\ncode-host alice 1001\n"
-        );
-        let bot = |ids| Accounts::new(listed("alice", "acme-new[bot]"), ids);
-        let mut v = json!({"author": {"login": "acme-new", "databaseId": 4242}});
-        bot(had.clone()).vouch(&mut v);
-        assert_eq!(v["author"]["login"], "acme-new#4242");
-        let mut v = json!({"author": {"login": "acme-new", "databaseId": 4242}});
-        bot(ids.clone()).vouch(&mut v);
-        assert_eq!(v["author"]["login"], "acme-new");
-        // Nothing to carry, or a pair already there, adds nothing.
-        assert_eq!(carried(&had, "gone[bot]", "acme-new[bot]"), None);
-        assert_eq!(carried(&ids, "acme-old", "acme-new"), None);
-        let other = parse("acme-old[bot] 4242\nacme-new[bot] 7\n").unwrap();
-        assert_eq!(carried(&other, "acme-old", "acme-new"), None);
-        // A bare key is not known to be the bot's: nothing is carried.
-        let old = parse("acme-old 4242\n").unwrap();
-        assert_eq!(carried(&old, "acme-old[bot]", "acme-new[bot]"), None);
-    }
-
     /// An organisation and the bot of an app with its name are two accounts:
     /// each is keyed by its whole login and resolves to its own id.
     #[test]
@@ -1503,7 +1472,12 @@ mod tests {
         let line = says("alice", Some(66), &Doubt::Other { recorded: 1001 });
         assert!(line.contains("alice") && line.contains("66") && line.contains("1001"));
         assert!(line.contains("may have changed hands"));
-        assert!(line.contains("If it is the same person, run tehas update --accept-id alice"));
+        let look = "with the one on an old comment that you know is theirs";
+        let heal = "If it is the same person, run tehas update --accept-id alice";
+        assert!(line.contains(&format!("Compare this id {look}. {heal}")));
+        let line = says("alice", Some(66), &Doubt::Unrecorded);
+        assert!(line.contains(&format!("Compare the login's user id {look}")));
+        assert!(line.contains("If it is the same, run tehas update. If it is not, take the login out of TEHAS_ALLOWED_LABELERS before the next tehas update"));
     }
 
     /// A change of this project by `login` of `kind` carrying `id`.

@@ -405,6 +405,27 @@ fn a_crate_of_the_list_of_programs_that_is_gone_selects_the_whole_workspace() {
 }
 
 #[test]
+fn a_crate_with_a_kani_proof_selects_the_tests_that_hold_the_list_of_them() {
+    let t = Tree::new();
+    let more = WORKSPACE.replace(
+        r#"  {"name": "attach","#,
+        r#"  {"name": "tehas-xtask", "manifest_path": "/w/xtask/Cargo.toml", "dependencies": []},
+  {"name": "attach","#,
+    );
+    let pick = |p: &str| t.pick_with(&[p], Some(&more));
+    assert_eq!(pick("console/attach/src/zip.rs"), "crate attach");
+    t.file(
+        crate::kani::FILE,
+        "# console/mcp/ in words is none.\nattach/src/zip.rs zip::proofs::one\n",
+    );
+    assert_eq!(
+        pick("console/attach/src/zip.rs"),
+        "crate attach\ncrate tehas-xtask"
+    );
+    assert_eq!(pick("console/mcp/src/a.rs"), "crate tehas-mcp");
+}
+
+#[test]
 fn the_list_of_programs_names_crates() {
     for (user, program) in RUNS {
         assert!(!user.is_empty() && !program.is_empty());

@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 use tehas_core::driver::Driver;
 use tehas_core::events::{EditRecord, Events, RAW_BODY};
 use tehas_core::grammar::MILLWRIGHT;
+use tehas_core::hold::{Held, HELD_ACCOUNT};
+use tehas_core::session_credit::{Opened, Record, Root};
 
 /// A list GitHub gave, or a call that failed.
 #[derive(Clone, Debug, Default)]
@@ -37,6 +39,9 @@ pub struct EndLine {
     /// A signal stopped it: the line says so only then.
     #[serde(default)]
     pub signalled: bool,
+    /// It ended as a park: a person has something to decide.
+    #[serde(default)]
+    pub parked: Option<bool>,
 }
 
 /// The end of a cycle that left its issue marked as running, with the park it
@@ -56,6 +61,9 @@ pub struct Issue {
     /// The edit record: lastEditedAt, the editor's login, the body and the
     /// title. None when the call failed or the answer is no object.
     pub edit: Option<EditRecord>,
+    /// The accounts of its events and edits that do not count as the login
+    /// they give, by the name the rules read.
+    pub doubted: BTreeMap<String, Account>,
     /// `gh api repos/<repo>/issues/<n>`, or None when the call failed.
     pub work: Option<Work>,
     /// The pull requests that close it; None when the call failed or the
@@ -106,6 +114,10 @@ pub struct Issue {
     /// state/approval/<n>.said: the key of the comment-approval reply that
     /// stands told on the issue; None when the poll did not read it.
     pub approval_said: Option<String>,
+    /// The author of an approval comment who names a listed login and does not
+    /// count as it, on an issue that no approval comment approves
+    /// (`read::credit::doubted_authors`).
+    pub approval_by: Option<Account>,
     /// state/plan-start/<n>.json: what lets the bot's tehas:ready start this
     /// one issue.
     pub plan_start: Option<PlanStart>,
@@ -196,6 +208,8 @@ pub struct WorkIssue {
     pub parts: Parts,
     /// issue_dependencies_summary.blocked_by; 0 when missing or no u64.
     pub blocked_by: u64,
+    /// How many of `blocked_by` this factory cannot see.
+    pub blocked_unseen: u64,
     /// Every text of the answer but `body`, in the order its keys sort, for
     /// text::promise_of: the text as the site holds it in its place.
     pub strings: Vec<String>,
@@ -252,11 +266,17 @@ pub enum Parts {
     Listed(Vec<u64>),
 }
 
+/// The key beside the open count of a summary that says how many of those
+/// this factory cannot see; not there when it can see each one.
+pub(crate) const UNSEEN: &str = "unseen";
+
 /// sub_issues_summary's counts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubIssues {
     pub total: Count,
     pub completed: Count,
+    /// How many of the open ones this factory cannot see.
+    pub unseen: u64,
 }
 
 /// A JSON number read both ways: as f64 and as u64.
@@ -334,10 +354,7 @@ pub struct PlanView {
     pub millwrights: Option<Vec<bool>>,
     pub refused: Option<Vec<u64>>,
     pub held: Option<Vec<u64>>,
-    /// When it was opened, None when the record does not say.
-    pub opened: Option<i64>,
-    /// The label it was opened on, empty when the record does not say.
-    pub label: String,
+    pub opened: Opened,
 }
 
 /// How much of the hold of refreshes on record a poll reads: a longer one
@@ -368,12 +385,7 @@ pub(crate) fn plan_view(view: &Value) -> Option<PlanView> {
         },
         refused: ids("millwright_refused"),
         held: ids("held"),
-        opened: view.get("opened_at").and_then(Value::as_i64),
-        label: view
-            .get("label")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+        opened: Record::of(view).unwrap_or_default().opened,
     })
 }
 
@@ -420,6 +432,21 @@ pub(crate) fn shape(row: &Value) -> Value {
     v
 }
 
+/// The account a page names in `$a`, an optional node: an empty one for none.
+macro_rules! account {
+    ($a:expr) => {{
+        let a: Option<&Value> = $a;
+        let text = |k: &str| a.and_then(|a| a.get(k)).and_then(Value::as_str);
+        Account {
+            login: text("login").unwrap_or("").to_string(),
+            id: a.and_then(|a| a.get("databaseId")).and_then(number),
+            app: a.and_then(|a| a.get("app")).and_then(Value::as_bool),
+            claims: text("claims").map(str::to_string),
+            doubt: text("doubt").and_then(Doubt::of),
+        }
+    }};
+}
+
 /// An issue's comment read (GraphQL's .data.repository.issue.comments.nodes).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Comments {
@@ -435,14 +462,7 @@ pub enum Comments {
 impl Comments {
     /// The comments of an answer, the GraphQL nodes or a bare list.
     pub fn parse(v: &Value) -> Comments {
-        let account = |a: Option<&Value>| Account {
-            login: a
-                .and_then(|a| a.get("login"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            id: a.and_then(|a| a.get("databaseId")).and_then(number),
-        };
+        let account = |a: Option<&Value>| account!(a);
         let comment = |x: &Value| {
             let s = |k: &str| x.get(k).and_then(Value::as_str).map(str::to_string);
             let created = x.get("createdAt");
@@ -591,6 +611,114 @@ impl Comment {
 pub struct Account {
     pub login: String,
     pub id: Option<u64>,
+    /// Whether it is an app, said only of an account with the bare name of the
+    /// factory's app or of the millwright, and only where the site says it.
+    pub app: Option<bool>,
+    /// The listed login it names and does not count as; `login` is then a name
+    /// no list holds.
+    pub claims: Option<String>,
+    /// Why it does not count, beside `claims`.
+    pub doubt: Option<Doubt>,
+}
+
+impl Account {
+    /// The login it gives, whether it counts as that one or not: for a reader
+    /// that holds on a doubt, and for the factory's own comments.
+    pub fn claimed(&self) -> &str {
+        self.claims.as_deref().unwrap_or(&self.login)
+    }
+
+    /// Whether it may be the listed account it names, and what is known does
+    /// not say.
+    pub fn unsettled(&self) -> bool {
+        self.doubt.is_some_and(Doubt::unsettled)
+    }
+}
+
+/// Why an account that names a listed login does not count as it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Doubt {
+    /// It came with no user id, or with one that is no number.
+    NoId,
+    /// No id is on record for the login.
+    Unrecorded,
+    /// It came with another id than the one on record.
+    Other,
+    /// It is a person with an app's name, or an app with a person's.
+    Kind,
+    /// The record of the ids cannot be read.
+    Unreadable,
+    /// Who edited a comment is not named: it may be its writer, as it may be
+    /// anybody who can.
+    NoEditor,
+}
+
+impl Doubt {
+    const ALL: [(Doubt, &'static str); 6] = [
+        (Doubt::NoId, "no-id"),
+        (Doubt::Unrecorded, "unrecorded"),
+        (Doubt::Other, "other-id"),
+        (Doubt::Kind, "other-kind"),
+        (Doubt::Unreadable, "unreadable"),
+        (Doubt::NoEditor, "no-editor"),
+    ];
+
+    /// The word a page has for it.
+    pub fn word(self) -> &'static str {
+        Doubt::ALL
+            .iter()
+            .find(|(d, _)| *d == self)
+            .map_or("", |(_, w)| w)
+    }
+
+    /// The doubt a page's word names, None for no such word.
+    pub fn of(word: &str) -> Option<Doubt> {
+        Doubt::ALL.iter().find(|(_, w)| *w == word).map(|(d, _)| *d)
+    }
+
+    /// Whether the account may be the listed one all the same: its number is
+    /// not there to compare, none is on record, or nobody is named. One with another number or
+    /// of another kind is somebody else until a person says otherwise.
+    pub fn unsettled(self) -> bool {
+        !matches!(self, Doubt::Other | Doubt::Kind)
+    }
+
+    /// Why `login` does not count, and what a person does about it. Another id
+    /// may be another person's, so its words ask for a look first. `app` says
+    /// that it is an app, which the record and `--accept-id` know as
+    /// `<slug>[bot]`: the bare name is a person's.
+    pub fn says(self, login: &str, app: bool) -> (String, String) {
+        let login = match app {
+            true => tehas_core::accounts::bot_key(login),
+            false => login.to_string(),
+        };
+        match self {
+            Doubt::NoId => (
+                "it came without a user id".into(),
+                "nothing on this host gives it one, unless `tehas update` brings a newer adapter".into(),
+            ),
+            Doubt::Unrecorded => (
+                format!("no user id is recorded for {login}"),
+                "compare the login's user id with the one on an old comment that you know is theirs; if it is the same, run `tehas update`, which records it; if it is not, take the login out of `TEHAS_ALLOWED_LABELERS` before the next `tehas update`".into(),
+            ),
+            Doubt::Other => (
+                "it has another user id than the recorded one, so another account may have this login now".into(),
+                format!("find out who has the login now: compare its user id with the one on an old comment that you know is theirs; only if it is the same person, run `tehas update --accept-id {login}`"),
+            ),
+            Doubt::Kind => (
+                "it is not the listed account of that name: one is an app, the other is not".into(),
+                "nothing, unless the settings mean this account".into(),
+            ),
+            Doubt::Unreadable => (
+                format!("{} cannot be read", tehas_core::accounts::FILE),
+                "repair the file and run `tehas update`".into(),
+            ),
+            Doubt::NoEditor => (
+                "who edited it could not be read".into(),
+                "write a new comment".into(),
+            ),
+        }
+    }
 }
 
 /// A comment's databaseId as GitHub gave it.
@@ -826,7 +954,18 @@ pub struct Session {
     pub running: bool,
     pub pending: bool,
     pub in_flight: bool,
+    /// The session's own turn did not run yet and waits: a turn in flight is
+    /// another one, run by hand.
+    pub refused: bool,
+    /// No turn of it has ended yet.
+    pub first: bool,
     pub rc: bool,
+    /// When its last turn began on record.
+    pub started: Option<i64>,
+    /// When the site says the person's reply was given that began that turn,
+    /// None where none did or the record does not say.
+    pub replied: Option<i64>,
+    pub opened: Opened,
 }
 
 /// A call to the state store that failed: its word, exit status and first
@@ -1029,10 +1168,9 @@ pub fn push_fault_line(fault: &Value) -> String {
     }
 }
 
-/// Whether a push fault holds the poll's starts: any fault on record. Past
-/// `PUSH_FAULT_HOLD` of read::host the poll has asked the sandbox before the rules read
-/// the record, so what stands is a push still refused. A fault with no
-/// readable time holds too: nothing about the host has been proven.
+/// Whether a push fault holds the poll's starts: any fault on record, whatever
+/// its age. A push probe that passes takes it off. A fault with no readable time
+/// holds too: nothing about the host has been proven.
 pub fn push_fault_holds(fault: &Value) -> bool {
     !matches!(fault, Value::Null)
 }
@@ -1188,6 +1326,15 @@ impl Approval {
         })
     }
 
+    /// [`Approval::base`] for a planning session that rests on it: a comment
+    /// that a cycle began on gave its approval, whatever the setting is now.
+    pub(crate) fn root(&self) -> Option<Root> {
+        self.base(true).map(|b| Root {
+            at: tehas_core::time::from_iso(&b.at),
+            event: b.event,
+        })
+    }
+
     /// The refreshes it counts on that base.
     pub fn refresh_count(&self, base: &Base) -> Option<u64> {
         self.refreshes_on(Some(&base.at), Some(&base.by))
@@ -1211,7 +1358,7 @@ impl Approval {
         let RefreshCount::Num(n) = self.refreshes else {
             return None;
         };
-        (n >= 1.0 && n.fract() == 0.0 && n < 1_000_000.0).then_some(n as u64)
+        (n >= 0.0 && n.fract() == 0.0 && n < 1_000_000.0).then_some(n as u64)
     }
 }
 
@@ -1437,6 +1584,20 @@ pub enum PlanList {
     Unreadable,
 }
 
+/// The entries of a report's `held` that name an account that does not count.
+pub(crate) fn accounts_held(
+    held: impl Iterator<Item = (u64, String, String, String)>,
+) -> Vec<Held> {
+    held.filter(|(_, why, _, _)| why == HELD_ACCOUNT)
+        .map(|(issue, _, text, clear)| Held {
+            issue,
+            why: HELD_ACCOUNT,
+            text,
+            clear,
+        })
+        .collect()
+}
+
 /// The issues marked tehas:running, as gh issue list answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Marked {
@@ -1503,6 +1664,9 @@ pub struct Snapshot {
     /// its unit runs or holds the lock (in_flight), it left an exit status
     /// (rc).
     pub sessions: Vec<Session>,
+    /// The issues that may get a planning turn and whose lock is held, or
+    /// cannot be read (None), with since when: empty when not known.
+    pub plan_locks: BTreeMap<u64, Option<String>>,
     /// gh issue list --label tehas:plan and --label tehas:refine.
     pub plans: Option<PlanList>,
     pub refines: Option<PlanList>,
@@ -1547,6 +1711,9 @@ pub struct Snapshot {
     pub push_fault: Option<PushFault>,
     /// The why of the last live/dispatch.json.
     pub last_why: String,
+    /// What that report says of a finish refused for an account that does not
+    /// count, on the issues where it still stands.
+    pub finish_doubts: Vec<Held>,
     /// The issues with a refresh request (state/refresh/<n>.json), lowest
     /// first.
     pub refresh_requests: Vec<u64>,
@@ -1637,7 +1804,7 @@ impl FailedRead {
     pub(crate) fn of(o: &tehas_ports::Outcome) -> FailedRead {
         FailedRead {
             failed: true,
-            line: Some(o.line().to_string()),
+            line: Some(tehas_adapter_api::caller::said_briefly(o).to_string()),
             unread: matches!(o, tehas_ports::Outcome::Unread(_)),
         }
     }
@@ -1764,6 +1931,20 @@ fn issue(v: &Value) -> Issue {
     };
     Issue {
         events: v.get("events").map(Events::parse).unwrap_or(Events::Failed),
+        doubted: {
+            let list = |at: &str| v.pointer(at).and_then(Value::as_array);
+            let events = list("/events").into_iter().flatten();
+            let edits = list("/edit/userContentEdits/nodes").into_iter().flatten();
+            events
+                .filter_map(|e| e.get("actor"))
+                .chain(edits.filter_map(|e| e.get("editor")))
+                .chain(v.pointer("/edit/editor"))
+                .chain(v.pointer("/edit/author"))
+                .map(|a| account!(Some(a)))
+                .filter(|a| a.doubt.is_some())
+                .map(|a| (a.login.clone(), a))
+                .collect()
+        },
         edit: v
             .get("edit")
             .filter(|e| !failed(e) && e.is_object())
@@ -1801,6 +1982,7 @@ fn issue(v: &Value) -> Issue {
                 sub_issues: o.get("sub_issues_summary").map(|s| SubIssues {
                     total: count(s, "total"),
                     completed: count(s, "completed"),
+                    unseen: s.get(UNSEEN).and_then(Value::as_u64).unwrap_or(0),
                 }),
                 parent: o.get("parent").and_then(Value::as_u64),
                 parts: o
@@ -1810,6 +1992,11 @@ fn issue(v: &Value) -> Issue {
                     .map_or(Parts::Unread, Parts::Listed),
                 blocked_by: w
                     .pointer("/issue_dependencies_summary/blocked_by")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                blocked_unseen: o
+                    .get("issue_dependencies_summary")
+                    .and_then(|s| s.get(UNSEEN))
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
                 strings: strings.into_iter().map(str::to_string).collect(),
@@ -1897,7 +2084,8 @@ fn issue(v: &Value) -> Issue {
             }
             let text = |v: &Value| v.as_str().map(str::to_string);
             let planning = |row: &Value| {
-                let view = plan_view(&shape(row))?;
+                let mut view = plan_view(&shape(row))?;
+                view.opened = plan_view(row)?.opened;
                 Some(Planning {
                     comment_id: match row.get("comment_id") {
                         None | Some(Value::Null) => String::new(),
@@ -2001,6 +2189,10 @@ fn issue(v: &Value) -> Issue {
             .get("approval_said")
             .and_then(Value::as_str)
             .map(str::to_string),
+        approval_by: v.get("approval_by").and_then(|page| {
+            let author = |c: &Comment| c.author.clone();
+            Comments::parse(page).nodes_or_bare()?.first().map(author)
+        }),
         plan_start: v.get("plan_start").map(|p| match p {
             Value::Object(o) => PlanStart::Record {
                 by: o
@@ -2156,17 +2348,31 @@ impl Snapshot {
                     a.iter()
                         .filter_map(|x| {
                             let b = |k: &str| x.get(k).and_then(Value::as_bool) == Some(true);
+                            // One that cannot be read says nothing, and its session waits.
+                            let record = Record::of(x).unwrap_or_default();
                             Some(Session {
                                 issue: number(x).or_else(|| x.get("issue").and_then(number))?,
                                 running: b("running"),
                                 pending: b("pending"),
                                 in_flight: b("in_flight"),
+                                refused: b("refused"),
+                                first: x.get("turns").and_then(Value::as_u64) == Some(0),
                                 rc: b("rc"),
+                                started: record.started,
+                                replied: record.replied,
+                                opened: record.opened,
                             })
                         })
                         .collect()
                 })
                 .unwrap_or_default(),
+            plan_locks: v
+                .get("plan_locks")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(n, at)| Some((n.parse().ok()?, at.as_str().map(str::to_string))))
+                .collect(),
             plans: v.get("plans").map(plan_list),
             refines: v.get("refines").map(plan_list),
             refine_brief: v.get("refine_brief").and_then(Value::as_bool) != Some(false),
@@ -2300,6 +2506,11 @@ impl Snapshot {
                 }),
             },
             last_why: s("last_why"),
+            finish_doubts: v
+                .get("finish_doubts")
+                .and_then(Value::as_array)
+                .map(|a| accounts_held(a.iter().filter_map(Held::parse)))
+                .unwrap_or_default(),
             refresh_requests: v
                 .get("refresh_requests")
                 .and_then(Value::as_array)

@@ -55,6 +55,8 @@ pub enum State {
     DispatchAgain,
     /// Held while a poll reads.
     DispatchLock,
+    /// Held while a person's `journal-settle` runs.
+    ByHandLock,
     /// The start of the lock's hold a hanging poll was last said for.
     DispatchStuck,
     /// When the poll that holds the lock took it.
@@ -72,6 +74,8 @@ pub enum State {
     AdapterWrites,
     /// The messages `tehas host-message` keeps.
     HostMessages,
+    /// The open actions of the journal the last poll said it waits for.
+    JournalWaits,
     /// The pins of the state labels to their node ids.
     LabelPins,
     /// The budgets, health states and failed calls of the code host's
@@ -99,6 +103,10 @@ pub enum State {
     PluginDayLock,
     /// The files of the plugins' tickets, kept for the cycles given them.
     PluginFiles,
+    /// Why the containers' `gh` is not tehas-forge, by the last start.
+    ContainerGh,
+    /// The writes dev sessions sent on a person's own token.
+    PersonWrites,
     /// When the platform was last fetched.
     PlatformFetch,
     /// The newest release, as last fetched.
@@ -107,6 +115,13 @@ pub enum State {
     PublishLock,
     /// The record of a sandbox that cannot push.
     PushFault,
+    /// The tree and the log of the push probe that runs now.
+    PushProbe,
+    /// Held while a push probe runs.
+    PushProbeLock,
+    /// The exit status of the last push probe the poll started, until a poll
+    /// has said it.
+    PushProbeRc,
     /// The local records of starts a read-only host made.
     ReadOnly,
     /// The writes a read-only host did not make.
@@ -135,6 +150,10 @@ pub enum State {
     UpdatePending,
     /// The cleaner's record of its last upkeep.
     Upkeep,
+    /// The signed vetted list a host before 2.3 accepted, its bytes as the
+    /// signing repository released them. Read, never written: a host that
+    /// goes back finds it as it left it.
+    OlderVettedList,
     /// The signed vetted list the host accepted at its last `tehas update`,
     /// its bytes as the signing repository released them.
     VettedList,
@@ -170,6 +189,7 @@ impl State {
             State::CodeIndexState => "state/index.json",
             State::DispatchAgain => "state/dispatch.again",
             State::DispatchLock => "state/dispatch.lock",
+            State::ByHandLock => "state/by-hand.lock",
             State::DispatchStuck => "state/dispatch.stuck",
             State::DispatchTaken => "state/dispatch.taken",
             State::EgressLock => "state/egress.lock",
@@ -178,6 +198,7 @@ impl State {
             State::AdapterFailures => "state/adapter-failures",
             State::AdapterWrites => "state/adapter-writes.log",
             State::HostMessages => "state/host-messages.json",
+            State::JournalWaits => "state/journal-waits",
             State::LabelPins => "state/labels",
             State::Ledger => "state/ledger.json",
             State::LedgerLock => "state/ledger.lock",
@@ -189,10 +210,15 @@ impl State {
             State::PluginDay => "state/plugin-day.json",
             State::PluginDayLock => "state/plugin-day.lock",
             State::PluginFiles => "state/plugin-files",
+            State::ContainerGh => "state/container-gh.json",
+            State::PersonWrites => "state/person-writes.log",
             State::PlatformFetch => "state/platform-fetch",
             State::PlatformNewest => "state/platform-newest",
             State::PublishLock => "state/publish.lock",
             State::PushFault => "state/push-fault.json",
+            State::PushProbe => "state/push-probe",
+            State::PushProbeLock => "state/push-probe.lock",
+            State::PushProbeRc => "state/push-probe.rc",
             State::ReadOnly => "state/read-only",
             State::ReadOnlyLog => "state/read-only.log",
             State::Refined => "state/refined.jsonl",
@@ -207,10 +233,11 @@ impl State {
             State::UpdateLock => "state/update.lock",
             State::UpdatePending => "state/update-pending",
             State::Upkeep => "state/upkeep.json",
-            State::VettedList => "state/vetted/plugins.json",
-            State::VettedBundle => "state/vetted/plugins.json.sig",
-            State::VettedListStaging => "state/vetted/plugins.json.new",
-            State::VettedBundleStaging => "state/vetted/plugins.json.sig.new",
+            State::OlderVettedList => "state/vetted/plugins.json",
+            State::VettedList => "state/vetted/plugins-v2.json",
+            State::VettedBundle => "state/vetted/plugins-v2.json.sig",
+            State::VettedListStaging => "state/vetted/plugins-v2.json.new",
+            State::VettedBundleStaging => "state/vetted/plugins-v2.json.sig.new",
         }
     }
 }
@@ -224,6 +251,11 @@ pub enum TokenDir {
     Cycle,
     /// The token of a planning turn and of a session.
     Session,
+    /// The token the host's supervisor lends its own calls for a cycle, a
+    /// planning turn and a session: the token of their containers with
+    /// the reads of actions, checks and statuses beside it. Its folder is
+    /// mounted in no container and no other ask is answered from it.
+    Lend,
     /// The plugin gate's reads token. Its own folder since the gate's
     /// reads ask took the place of the old `--access` ask: a kept token
     /// of that ask, made for access questions with Metadata read, sits
@@ -247,10 +279,11 @@ pub enum TokenDir {
 }
 
 impl TokenDir {
-    pub const ALL: [TokenDir; 8] = [
+    pub const ALL: [TokenDir; 9] = [
         TokenDir::App,
         TokenDir::Cycle,
         TokenDir::Session,
+        TokenDir::Lend,
         TokenDir::Access,
         TokenDir::Release,
         TokenDir::Logins,
@@ -264,6 +297,7 @@ impl TokenDir {
             TokenDir::App => "state/github",
             TokenDir::Cycle => "state/adapter-cycle",
             TokenDir::Session => "state/adapter-session",
+            TokenDir::Lend => "state/adapter-lend",
             TokenDir::Access => "state/adapter-read",
             TokenDir::Release => "state/adapter-release",
             TokenDir::Logins => "state/adapter-logins",
@@ -435,17 +469,6 @@ impl Home {
         self.token_dir(TokenDir::Logins).join(login)
     }
 
-    /// `state/git-read` or `state/git-push`: the token directories the
-    /// factory's own git calls keep their tokens in on the direct path,
-    /// one per ask, so a push never rides a write token into a clone
-    /// (tehas-app/tehas-factory#5560). The road's git keeps them; the
-    /// helper of `host/sandbox/tehas-git-credential` reads `user` and
-    /// `token` from one named by `TEHAS_CREDENTIAL_DIR`.
-    pub fn git_token_dir(&self, push: bool) -> PathBuf {
-        self.state_dir()
-            .join(if push { "git-push" } else { "git-read" })
-    }
-
     /// `live/`, the views the factory publishes, for the mount and the MCP
     /// server's `live:`.
     pub fn live_dir(&self) -> PathBuf {
@@ -549,6 +572,7 @@ mod tests {
             (State::CodeIndexState, "/h/state/index.json"),
             (State::DispatchAgain, "/h/state/dispatch.again"),
             (State::DispatchLock, "/h/state/dispatch.lock"),
+            (State::ByHandLock, "/h/state/by-hand.lock"),
             (State::DispatchStuck, "/h/state/dispatch.stuck"),
             (State::DispatchTaken, "/h/state/dispatch.taken"),
             (State::EgressLock, "/h/state/egress.lock"),
@@ -557,6 +581,7 @@ mod tests {
             (State::AdapterFailures, "/h/state/adapter-failures"),
             (State::AdapterWrites, "/h/state/adapter-writes.log"),
             (State::HostMessages, "/h/state/host-messages.json"),
+            (State::JournalWaits, "/h/state/journal-waits"),
             (State::LabelPins, "/h/state/labels"),
             (State::Ledger, "/h/state/ledger.json"),
             (State::LedgerLock, "/h/state/ledger.lock"),
@@ -566,10 +591,15 @@ mod tests {
             (State::PluginDay, "/h/state/plugin-day.json"),
             (State::PluginDayLock, "/h/state/plugin-day.lock"),
             (State::PluginFiles, "/h/state/plugin-files"),
+            (State::ContainerGh, "/h/state/container-gh.json"),
+            (State::PersonWrites, "/h/state/person-writes.log"),
             (State::PlatformFetch, "/h/state/platform-fetch"),
             (State::PlatformNewest, "/h/state/platform-newest"),
             (State::PublishLock, "/h/state/publish.lock"),
             (State::PushFault, "/h/state/push-fault.json"),
+            (State::PushProbe, "/h/state/push-probe"),
+            (State::PushProbeLock, "/h/state/push-probe.lock"),
+            (State::PushProbeRc, "/h/state/push-probe.rc"),
             (State::ReadOnly, "/h/state/read-only"),
             (State::ReadOnlyLog, "/h/state/read-only.log"),
             (State::Refined, "/h/state/refined.jsonl"),
@@ -584,12 +614,16 @@ mod tests {
             (State::UpdateLock, "/h/state/update.lock"),
             (State::UpdatePending, "/h/state/update-pending"),
             (State::Upkeep, "/h/state/upkeep.json"),
-            (State::VettedList, "/h/state/vetted/plugins.json"),
-            (State::VettedBundle, "/h/state/vetted/plugins.json.sig"),
-            (State::VettedListStaging, "/h/state/vetted/plugins.json.new"),
+            (State::OlderVettedList, "/h/state/vetted/plugins.json"),
+            (State::VettedList, "/h/state/vetted/plugins-v2.json"),
+            (State::VettedBundle, "/h/state/vetted/plugins-v2.json.sig"),
+            (
+                State::VettedListStaging,
+                "/h/state/vetted/plugins-v2.json.new",
+            ),
             (
                 State::VettedBundleStaging,
-                "/h/state/vetted/plugins.json.sig.new",
+                "/h/state/vetted/plugins-v2.json.sig.new",
             ),
         ];
         for (s, want) in cases {
@@ -666,6 +700,7 @@ mod tests {
             (TokenDir::App, "/h/state/github"),
             (TokenDir::Cycle, "/h/state/adapter-cycle"),
             (TokenDir::Session, "/h/state/adapter-session"),
+            (TokenDir::Lend, "/h/state/adapter-lend"),
             (TokenDir::Access, "/h/state/adapter-read"),
             (TokenDir::Release, "/h/state/adapter-release"),
             (TokenDir::Logins, "/h/state/adapter-logins"),
@@ -681,6 +716,7 @@ mod tests {
                 "state/github",
                 "state/adapter-cycle",
                 "state/adapter-session",
+                "state/adapter-lend",
                 "state/adapter-read",
                 "state/adapter-release",
                 "state/adapter-logins",
@@ -688,10 +724,6 @@ mod tests {
                 "state/git-push"
             ]
         );
-        // The git asks' folders are TokenDirs: the sweeps of setup reach
-        // them (tehas-app/tehas-factory#5560).
-        assert_eq!(at(h().git_token_dir(false)), "/h/state/git-read");
-        assert_eq!(at(h().git_token_dir(true)), "/h/state/git-push");
         assert_eq!(
             at(h().login_token_dir("alice")),
             "/h/state/adapter-logins/alice"

@@ -13,8 +13,10 @@
 //!   xtask pins move --root <dir> [--release vX.Y.Z[-beta.N]]
 //!   xtask test --root <dir> [path...]
 //!   xtask kani-shard <kani-list.json> <index> <count>
+//!   xtask kani-ran <kani-list.json> <index> <count> <output of cargo kani>
 //!   xtask lean-test --root <dir> <file>
 //!   xtask lean-roster --root <dir> --report <file>
+//!   xtask lean-format <file>
 //!   xtask plugin-types --root <dir>
 //!   xtask plugin-shapes --root <dir>
 //!   xtask adapter-shapes --root <dir>
@@ -22,6 +24,10 @@
 //!   xtask adapter-component --root <dir> --component <file>
 //!   xtask adapter-fetch [--root <dir>]
 //!   xtask adapter-vet --package <tgz> [--write] [--base <ref>] [--root <dir>]
+//!   xtask vetted-lists --lists <dir> (--last <dir> | --first)
+//!   xtask api-changes <tag> [--published <file>]
+//!   xtask gh-lines --root <dir> --source <clone> --commit <sha> --face <file>
+//!         --unknown stop|name
 //!   xtask gen-text-fixtures --out <fixtures dir>
 //!   xtask engine-check --wit <dir> --listing <file> --engine <file>
 //!   xtask resolver-check [nextest argument...]
@@ -42,12 +48,13 @@
 //! of one releases read and one tags read per named project kept in the
 //! run. test
 //! is scripts/test.sh: src/run.rs. Each check of its pool runs as
-//! `xtask test-task`, a process of this program's own. kani-shard is the
-//! release gate's proofs job: src/kani.rs. lean-test and lean-roster are the
+//! `xtask test-task`, a process of this program's own. kani-shard is
+//! the release gate's proofs job, and kani-ran holds what a run of it wrote to
+//! its list, which the gate does not ask yet: src/kani.rs. lean-test and lean-roster are the
 //! test commands of .pi/work.json: src/lean.rs. plugin-types writes
 //! api/tehas.d.ts from api/wit: src/plugin_types.rs. plugin-shapes writes
 //! api/wit/shapes-2.0.0.txt from api/wit, and adapter-shapes writes
-//! api/adapter/shapes-3.0.0.txt from api/adapter: src/shapes.rs. adapter-wit
+//! api/adapter/shapes-3.1.0.txt from api/adapter: src/shapes.rs. adapter-wit
 //! writes api/adapter/adapter.wit from console/ports, or with --check holds
 //! the file against it: src/adapter_wit.rs. adapter-component holds a built
 //! component to the adapter's world: src/adapter_component.rs.
@@ -56,7 +63,13 @@
 //! adapter-vet recomputes the adapter's vetted entry from the released
 //! asset and answers `same` or `wider`: src/adapter_vet.rs; the verify
 //! workflow's pin job calls it.
-//! gen-text-fixtures renders
+//! vetted-lists holds the two files of a release of the signed plugin list
+//! to each other before they are signed: src/vetted_lists.rs; the signing
+//! job of the plugins' repository calls it.
+//! api-changes compares the public names of a tag with the release before:
+//! src/api_changes.rs; the release workflow calls it.
+//! gh-lines holds the `gh` lines of a pi-rukas to api/forge/subset.toml:
+//! src/gh_lines.rs; the release gate calls it. gen-text-fixtures renders
 //! the dispatcher's text fixtures from tests/fixtures/text-spec.json:
 //! src/gen.rs. engine-check is the check
 //! .github/workflows/engine.yml runs on the plugin engine it built:
@@ -65,7 +78,8 @@
 //! off the machine: src/resolver.rs.
 //!
 //! Exit: what the task says; 64 a task or an argument it does not know;
-//! kani-shard 65 a list or a shard it refuses.
+//! kani-shard 65 a list or a shard it refuses, kani-ran 65 those and a run that
+//! did not check the shard.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -74,10 +88,12 @@ mod adapter_component;
 mod adapter_fetch;
 mod adapter_vet;
 mod adapter_wit;
+mod api_changes;
 mod changelog;
 mod deploy;
 mod engine;
 mod gen;
+mod gh_lines;
 mod kani;
 mod lean;
 mod notes;
@@ -90,6 +106,7 @@ mod run;
 mod select;
 mod shapes;
 mod tag;
+mod vetted_lists;
 
 fn main() -> ExitCode {
     // A task's arguments are paths, taken as bytes.
@@ -109,9 +126,11 @@ fn main() -> ExitCode {
         Some("pins") => pins_task(&args[1..]),
         Some("test") => test(&args[1..]),
         Some("kani-shard") => kani_shard(&args[1..]),
+        Some("kani-ran") => kani_ran(&args[1..]),
         Some("lean-test") => lean_test(&args[1..]),
         Some("lean-roster") => lean_roster(&args[1..]),
         Some("config-check") => config_check(&args[1..]),
+        Some("lean-format") => lean_format(&args[1..]),
         Some("plugin-types") => plugin_types(&args[1..]),
         Some("plugin-shapes") => shapes_task("plugin-shapes", &shapes::PLUGIN, &args[1..]),
         Some("adapter-shapes") => shapes_task("adapter-shapes", &shapes::ADAPTER, &args[1..]),
@@ -119,6 +138,9 @@ fn main() -> ExitCode {
         Some("adapter-component") => adapter_component::run(&args[1..]),
         Some("adapter-fetch") => adapter_fetch::run(&args[1..]),
         Some("adapter-vet") => adapter_vet::run(&args[1..]),
+        Some("vetted-lists") => vetted_lists::run(&args[1..]),
+        Some("api-changes") => api_changes::run(&args[1..]),
+        Some("gh-lines") => gh_lines::run(&args[1..]),
         Some("gen-text-fixtures") => gen::run(&args[1..]),
         Some("engine-check") => engine_check(&args[1..]),
         Some("resolver-check") => resolver::run(&args[1..]),
@@ -134,9 +156,13 @@ fn main() -> ExitCode {
             eprintln!("       xtask pins move --root <dir> [--release vX.Y.Z[-beta.N]]");
             eprintln!("       xtask test --root <dir> [path...]");
             eprintln!("       xtask kani-shard <kani-list.json> <index> <count>");
+            eprintln!(
+                "       xtask kani-ran <kani-list.json> <index> <count> <output of cargo kani>"
+            );
             eprintln!("       xtask lean-test --root <dir> <file>");
             eprintln!("       xtask lean-roster --root <dir> --report <file>");
             eprintln!("       xtask config-check --settings <instance dir> [--env <file>]");
+            eprintln!("       xtask lean-format <file>");
             eprintln!("       xtask plugin-types --root <dir>");
             eprintln!("       xtask plugin-shapes --root <dir>");
             eprintln!("       xtask adapter-shapes --root <dir>");
@@ -145,6 +171,11 @@ fn main() -> ExitCode {
             eprintln!("       xtask adapter-fetch [--root <dir>]");
             eprintln!(
                 "       xtask adapter-vet --package <tgz> [--write] [--base <ref>] [--root <dir>]"
+            );
+            eprintln!("       xtask vetted-lists --lists <dir> (--last <dir> | --first)");
+            eprintln!("       xtask api-changes <tag> [--published <file>]");
+            eprintln!(
+                "       xtask gh-lines --root <dir> --source <clone> --commit <sha> --face <file> --unknown stop|name"
             );
             eprintln!("       xtask gen-text-fixtures --out <fixtures dir>");
             eprintln!("       xtask engine-check --wit <dir> --listing <file> --engine <file>");
@@ -243,7 +274,7 @@ fn plugin_types(args: &[String]) -> ExitCode {
 }
 
 /// `plugin-shapes --root <dir>`: api/wit/shapes-2.0.0.txt from api/wit;
-/// `adapter-shapes --root <dir>`: api/adapter/shapes-3.0.0.txt from
+/// `adapter-shapes --root <dir>`: api/adapter/shapes-3.1.0.txt from
 /// api/adapter; each under `<dir>`.
 fn shapes_task(task: &str, package: &shapes::Package, args: &[String]) -> ExitCode {
     let [flag, root] = args else {
@@ -314,6 +345,14 @@ fn lean_test(args: &[String]) -> ExitCode {
     let prefix = format!("{}/", root.display());
     let file = file.strip_prefix(&prefix).unwrap_or(file);
     ExitCode::from(lean::run_test(&root, &all, file))
+}
+
+fn lean_format(args: &[String]) -> ExitCode {
+    let [file] = args else {
+        eprintln!("xtask: usage: xtask lean-format <file>");
+        return ExitCode::from(64);
+    };
+    ExitCode::from(lean::run_format(std::path::Path::new(file)))
 }
 
 fn lean_roster(args: &[String]) -> ExitCode {
@@ -560,25 +599,57 @@ fn kani_shard(args: &[String]) -> ExitCode {
     let (Ok(index), Ok(count)) = (index.parse(), count.parse()) else {
         return usage();
     };
-    let text = match std::fs::read_to_string(list) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("kani-shard: {list}: {e}");
-            return ExitCode::from(65);
-        }
-    };
-    match kani::shard(&text, index, count) {
+    let names = read(list)
+        .and_then(|list| Ok((list, kani_sources()?)))
+        .and_then(|(list, tree)| kani::shard(&list, &tree, index, count));
+    match names {
         Ok(names) => {
             for n in names {
                 tehas_core::outln!("{n}");
             }
             ExitCode::SUCCESS
         }
-        Err(msg) => {
-            eprintln!("kani-shard: {msg}");
-            ExitCode::from(65)
-        }
+        Err(why) => refused("kani-shard", &why),
     }
+}
+
+fn kani_ran(args: &[String]) -> ExitCode {
+    let usage = || {
+        eprintln!(
+            "xtask: usage: xtask kani-ran <kani-list.json> <index> <count> <output of cargo kani>"
+        );
+        ExitCode::from(64)
+    };
+    let [list, index, count, out] = args else {
+        return usage();
+    };
+    let (Ok(index), Ok(count)) = (index.parse(), count.parse()) else {
+        return usage();
+    };
+    let ran = || kani::ran(&read(list)?, &kani_sources()?, index, count, &read(out)?);
+    match ran() {
+        Ok(n) => {
+            tehas_core::outln!("shard {index} of {count}: {n} proofs ran, each SUCCESSFUL");
+            ExitCode::SUCCESS
+        }
+        Err(why) => refused("kani-ran", &why),
+    }
+}
+
+/// The proofs of the checkout this program was built from.
+fn kani_sources() -> Result<Vec<kani::Proof>, String> {
+    kani::sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+}
+
+fn read(path: &str) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
+}
+
+fn refused(task: &str, why: &str) -> ExitCode {
+    for line in why.lines() {
+        eprintln!("{task}: {line}");
+    }
+    ExitCode::from(65)
 }
 
 fn refuse(f: pack::Fail) -> ExitCode {

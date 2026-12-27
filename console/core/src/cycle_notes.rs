@@ -3,7 +3,8 @@
 //! a note is added in one place and no clearing step can miss it.
 //!
 //! `<issue>.end-failed.json` is not one of them: the report writes or removes
-//! it and the poll finishes it after the cycle has ended (`end_fault`). The
+//! it and the poll finishes it after the cycle has ended (`end_fault`).
+//! `<issue>.owed.json` is none for the same reason (`owed`). The
 //! cycle's record, `<issue>.json` and `.manifest.json`, is not one either.
 
 /// A note's name, the one place each is spelled. A name here is in no list
@@ -28,6 +29,7 @@ pub enum Note {
     Refused,
     PluginFilesChanged,
     RefreshConflict,
+    OpensUnknown,
     Comments,
     Result,
     Progress,
@@ -39,6 +41,7 @@ pub enum Note {
     StatusNew,
     Clock,
     EndFailed,
+    Owed,
     LeanState,
     Manifest,
     Prepared,
@@ -67,6 +70,7 @@ impl Note {
             Note::Refused => "refused",
             Note::PluginFilesChanged => "plugin-files-changed",
             Note::RefreshConflict => "refresh-conflict",
+            Note::OpensUnknown => "opens-unknown.json",
             Note::Comments => "comments",
             Note::Result => "result.json",
             Note::Progress => "progress.json",
@@ -78,6 +82,7 @@ impl Note {
             Note::StatusNew => "status.new",
             Note::Clock => "clock",
             Note::EndFailed => "end-failed.json",
+            Note::Owed => "owed.json",
             Note::LeanState => "lean-state.json",
             Note::Manifest => "manifest.json",
             Note::Prepared => "prepared",
@@ -102,7 +107,7 @@ pub const RUNNING: [&str; 2] = [Note::Lock.name(), Note::Cid.name()];
 pub const RECORD: [&str; 2] = [Note::RunnerExit.name(), Note::Status.name()];
 
 /// What the run said of itself, and what parks or holds the issue.
-pub const SAID: [&str; 18] = [
+pub const SAID: [&str; 19] = [
     Note::Oom.name(),
     Note::Forks.name(),
     Note::Stalled.name(),
@@ -116,6 +121,7 @@ pub const SAID: [&str; 18] = [
     Note::Refused.name(),
     Note::PluginFilesChanged.name(),
     Note::RefreshConflict.name(),
+    Note::OpensUnknown.name(),
     Note::Comments.name(),
     Note::Result.name(),
     Note::Progress.name(),
@@ -136,7 +142,7 @@ pub const NEW: [&str; 4] = [
 /// for what reads them after the end: the result and the progress for the
 /// record, a freeze, a park's reasons and the comments mode for the next
 /// step on the issue.
-pub const ENDED: [&str; 13] = [
+pub const ENDED: [&str; 14] = [
     Note::Oom.name(),
     Note::Forks.name(),
     Note::Stalled.name(),
@@ -147,6 +153,7 @@ pub const ENDED: [&str; 13] = [
     Note::Nostart.name(),
     Note::Refused.name(),
     Note::PluginFilesChanged.name(),
+    Note::OpensUnknown.name(),
     Note::Done.name(),
     Note::RunnerExit.name(),
     Note::Status.name(),
@@ -223,7 +230,8 @@ mod tests {
     }
 
     #[test]
-    fn the_failed_end_is_not_a_note() {
+    fn what_the_poll_finishes_is_not_a_note() {
         assert!(!is_note("end-failed.json"));
+        assert!(!is_note("owed.json"));
     }
 }

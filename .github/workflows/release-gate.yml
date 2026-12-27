@@ -180,6 +180,17 @@ jobs:
           # step at the job's end can reach it after a red.
           TEHAS_VERIFY_LOGS: ${{ runner.temp }}/verify-logs
         run: scripts/verify.sh
+      - name: what the gate left out, by name and reason
+        run: |
+          # A law this runner cannot run passes and says SKIPPED, with why.
+          # Its line stands deep in the full log; here it is on the run's page.
+          log=("$RUNNER_TEMP"/verify-logs/*.log)
+          left="not known: scripts/verify.sh kept no log"
+          [ ! -f "${log[0]}" ] || left=$(awk '
+            /^== .*: exit [0-9]+$/ {step = $0; sub(/^== /, "", step); sub(/: exit [0-9]+$/, "", step)}
+            sub(/^[[:space:]]*SKIPPED /, "") {print "- " $0}
+            sub(/^[[:space:]]*SKIPPED: /, "") {print "- " step ": " $0}' "${log[@]}" | sort -u)
+          printf '### Left out by scripts/verify.sh\n\n%s\n' "${left:-nothing}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: the full log of a red gate, kept as an artifact
         # A gated cut that fails must carry its own full log. The console
         # prints only the tail of each task; the script keeps the whole lines
@@ -315,6 +326,20 @@ jobs:
           TEHAS_HOME=$home TEHAS_INSTANCE_DIR=$RUNNER_TEMP/instance \
             TEHAS_CONSOLE=$CARGO_TARGET_DIR/debug/console TEHAS_CYCLE_BIN=$CARGO_TARGET_DIR/debug/tehas-cycle \
             host/sandbox/build.sh
+      - name: tehas-forge knows every gh line of the image's pi-rukas
+        env:
+          # A run without proofs gates only an alpha or a beta: there a line
+          # that is not known is named in the log and stops nothing.
+          UNKNOWN: ${{ inputs.proofs && 'stop' || 'name' }}
+        run: |
+          # The commit is the one the image was built on, read in the clone
+          # that build.sh fetched it into. What cannot be measured fails every
+          # run (console/xtask/src/gh_lines.rs).
+          rukas=$(docker image inspect --format '{{index .Config.Labels "tehas.rukas"}}' "tehas/pi-rukas:uid$(id -u)")
+          cargo build --quiet --locked --manifest-path console/Cargo.toml -p tehas-forge
+          cargo run --quiet --locked --manifest-path console/Cargo.toml -p tehas-xtask -- \
+            gh-lines --root . --source "$HOME/.cache/tehas-speedlane/repos/pi-rukas" --commit "$rukas" \
+            --face "$CARGO_TARGET_DIR/debug/tehas-forge" --unknown "$UNKNOWN"
       - name: a smoke run of the tools in the image
         run: |
           image=tehas/pi-rukas:uid$(id -u)
@@ -357,7 +382,7 @@ jobs:
           # the job's own, so the image's toolchain is not the one that builds.
           . host/versions.env
           export RUSTUP_HOME=$RUNNER_TEMP/rustup CARGO_HOME=$RUNNER_TEMP/cargo
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/rustup-init" --proto '=https' --tlsv1.2 \
+          curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/rustup-init" --proto '=https' --tlsv1.2 \
             "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
           echo "$RUSTUP_SHA256  $RUNNER_TEMP/rustup-init" | sha256sum -c -
           chmod 755 "$RUNNER_TEMP/rustup-init"
@@ -390,6 +415,8 @@ jobs:
         with:
           ref: ${{ inputs.commit }}
           persist-credentials: false
+      - name: the checkout is the commit
+        run: test "$(git rev-parse HEAD)" = "$COMMIT"
       - name: names in the files
         env:
           GENERIC_NAMES: ${{ secrets.GENERIC_NAMES }}
@@ -472,14 +499,17 @@ jobs:
     # between runs (host/docs/operating.md, Registering a kani runner).
     # The harnesses are dealt over SHARDS jobs, one runner each when there
     # are enough runners; `xtask kani-shard` gives every harness to exactly
-    # one of them. KANI_JOBS harnesses run at once on a runner.
+    # one of them. The heavy proofs run together on shard 1, which has the
+    # memory for it. KANI_JOBS harnesses run at once on a runner.
     # std4 §7 runs the proofs last: they need every other job of the run, so
     # a quicker failure is reported first and no proof minute is spent on a
     # commit that fails anyway.
     needs: [verify, adapter, image, build, names, properties]
     if: inputs.proofs
     runs-on: [self-hosted, "kani-shard-${{ matrix.shard }}"]
-    timeout-minutes: 60
+    # Shard 1 took 51 minutes on 2026-12-24. On 2026-12-27 one of its proofs
+    # alone ran for more than 45, so the limit leaves room for several such.
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -493,7 +523,7 @@ jobs:
       # The sha256 of kani-$KANI_VERSION-x86_64-unknown-linux-gnu.tar.gz, as
       # the release lists it. Change both together.
       KANI_BUNDLE_SHA256: 32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3
-      KANI_CRATES: tehas-core attach tehas-dispatch
+      KANI_CRATES: tehas-core attach tehas-dispatch tehas-forge-supervise
     steps:
       - name: the commit is a full commit id
         run: |
@@ -521,14 +551,24 @@ jobs:
           cargo kani --version
       - name: the proofs
         working-directory: console
+        env:
+          # Kani asks for large memory pages for its solver unless this is set.
+          # On a host whose free memory is in small pieces the kernel then looks
+          # for large ones without end: on 2026-12-27 the solvers spent nine
+          # tenths of their time in it, and with this setting a twentieth. It
+          # changes how memory is handed out, not what is proved.
+          GLIBC_TUNABLES: glibc.malloc.hugetlb=0
         run: |
+          echo "memory of the solver: $GLIBC_TUNABLES"
           # cargo kani takes no --locked; the build still reads Cargo.lock.
           # --all-features: modules such as tehas-core's retry build only with
           # a feature, and a harness not built is a harness not run.
           # --package=: -p takes several values and would take `list` as one.
           args=(--all-features)
           for crate in $KANI_CRATES; do args+=("--package=$crate"); done
-          cargo kani "${args[@]}" list --format json
+          # The stubs (console/Cargo.toml, [workspace.metadata.kani.unstable])
+          # reach the proofs from the manifest; list takes its own -Z.
+          cargo kani "${args[@]}" list -Z stubbing --format json
           names=$(cargo run --quiet --locked -p tehas-xtask -- kani-shard kani-list.json "$SHARD" "$SHARDS")
           printf 'shard %s of %s:\n%s\n' "$SHARD" "$SHARDS" "$names"
           filters=()

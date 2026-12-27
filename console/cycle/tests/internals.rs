@@ -48,6 +48,7 @@ fn code() -> Vec<String> {
             "console/src",
             "console/ops/src",
             "console/core",
+            "console/plugin-manifest",
             "install.sh",
             "bootstrap.sh",
             "scripts",
@@ -102,6 +103,7 @@ fn the_list_covers_the_code_that_is_installed_and_run() {
         "host/sandbox/Dockerfile",
         "console/src/render.rs",
         "console/core/src/mask.rs",
+        "console/plugin-manifest/src/manifest.rs",
     ] {
         assert!(code.iter().any(|c| c.contains(f)), "{f} is not in the list");
     }

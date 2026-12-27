@@ -28,6 +28,7 @@ if [ -f "$d/../store-fail" ] && [[ "$*" == $(cat "$d/../store-fail")* ]]; then
 fi
 case $1 in
   poll-begin) echo '{"api":1,"verb":"poll-begin","ok":true,"at":100}' ;;
+  journal-open) echo '{"api":1,"verb":"journal-open","ok":true,"actions":[]}' ;;
   journal-record) n=$(($(cat "$d/../n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$d/../n"
     echo "{\"api\":1,\"verb\":\"journal-record\",\"ok\":true,\"action\":$n}" ;;
   cycle-show) echo '{"api":1,"verb":"cycle-show","ok":true,"cycle":null}' ;;
@@ -314,6 +315,73 @@ fn a_store_that_cannot_run_is_absent_and_is_not_asked_again() {
     assert_eq!(plain.word, "absent", "{}", plain.line);
 }
 
+/// Every program the cycle starts at its end carries the cycle's mark,
+/// its status pass first: the console's command that pass is and the
+/// console's clean each find the cycles' socket's name under it, so a
+/// command among them that would ride the console's socket rides the
+/// cycles' and counts with the cycles'. A mark of another word the cycle
+/// was started with is not passed on.
+#[test]
+fn every_program_the_cycle_starts_at_its_end_carries_its_mark() {
+    use tehas_adapter_api::sockets::{Socket, CYCLE_MARK};
+    let h = Host::new("marked");
+    let seen = h.dir.join("marks");
+    let record = format!(
+        "#!/bin/sh\nprintf '%s=%s\\n' \"$(basename \"$0\")\" \"${{{mark}:-none}}\" >> '{seen}'\n",
+        mark = CYCLE_MARK,
+        seen = seen.display()
+    );
+    for name in ["status-pass", "console-cmd"] {
+        exe(&h.dir.join("bin").join(name), &record);
+    }
+    let mut c = Command::new(env!("CARGO_BIN_EXE_tehas-cycle"));
+    c.env(
+        "PATH",
+        format!("{}/bin:{}", h.dir.display(), std::env::var("PATH").unwrap()),
+    )
+    .env("TEHAS_HOME", h.dir.path())
+    .env("HOME", h.dir.path())
+    .env(CYCLE_MARK, Socket::Console.name());
+    let status = h.dir.join("bin/status-pass");
+    let console = h.dir.join("bin/console-cmd");
+    let work = h.dir.join("work/widget-7");
+    let out = common::after(
+        c,
+        &[
+            "--attempt",
+            "1",
+            "--started",
+            "1000",
+            "--rc",
+            "0",
+            "--status",
+            "done",
+            "--workdir",
+            &work.to_string_lossy(),
+            "--console",
+            &console.to_string_lossy(),
+            "--status-cmd",
+            &status.to_string_lossy(),
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let mut marks: Vec<String> = fs::read_to_string(&seen)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    marks.sort();
+    let cycle = Socket::Cycle.name();
+    assert_eq!(
+        marks,
+        [
+            format!("console-cmd={cycle}"),
+            format!("status-pass={cycle}"),
+        ],
+        "every program the cycle started carried the cycles' socket's name"
+    );
+}
+
 #[test]
 fn a_history_line_of_200000_characters_goes_through_after_whole() {
     let h = Host::new("after-long");
@@ -440,8 +508,8 @@ fn after_a_stop_a_slow_resolver_takes_no_call_of_the_report() {
     let want = [
         Op::CodeHost(CodeHostOp::Changes),
         Op::Tickets(TicketsOp::Mark),
-        Op::Tickets(TicketsOp::Unmark),
         Op::Tickets(TicketsOp::Note),
+        Op::Tickets(TicketsOp::Unmark),
     ];
     assert_eq!(ops, want, "{said}");
 }

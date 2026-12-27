@@ -5,14 +5,12 @@
 
 mod common;
 
-use common::{has, lacks, World};
+use common::{has, lacks, serve, World};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use tehas_adapter_api::serve::Served;
-use tehas_ports::fake::{Clock, CodeHostOp, FakeSite, Faulty, Op, World as FakeWorld};
+use tehas_ports::fake::{Clock, CodeHostOp, Op, World as FakeWorld};
 use tehas_ports::{At, ChangeState, Mark, State, Write};
 
 /// The mark tehas work leaves on the directory of its workspaces.
@@ -58,23 +56,6 @@ fn marks(said: &str) -> String {
 
 fn kept(w: &World) -> String {
     format!("The workspace is kept at `{}`", w.kept_here())
-}
-
-/// The cycles that ran: launched with the served fake answering their calls,
-/// the recorder of a denial standing where the gh on the PATH would be.
-fn serve(w: &mut World, world: &FakeWorld) -> Served {
-    let site = Arc::new(Faulty::new(FakeSite::new(world)));
-    let served = Served::temp(site).expect("the sockets bind");
-    let (name, dir) = served.env();
-    w.env(name, &dir.to_string_lossy());
-    w.env(tehas_core::features::GH_STUB_VAR, "");
-    w.env(tehas_core::features::TEST_VAR, "adapter");
-    fs::create_dir_all(w.home.join("libexec")).unwrap();
-    fs::write(w.home.join("libexec/tehas-adapter"), "").unwrap();
-    let recorder =
-        "#!/bin/sh\necho \"$*\" >>\"$T/denied\"\necho 'no stub stands in for it' >&2\nexit 97\n";
-    tehas_core::testing::write_exe(w.t().join("bin/gh"), recorder).unwrap();
-    served
 }
 
 /// #7 as the site holds it: running, its branch carrying no change of the bot.
@@ -202,7 +183,7 @@ fn a_pull_request_whose_head_is_the_issues_branch_names_it_whatever_its_body_say
     pr9(&w);
     w.fx("pr-body", "No keyword here.\n");
     let said = w.report_said();
-    has(&said, "unmark State(Running)\nmark State(AwaitingMerge)");
+    has(&said, "mark State(AwaitingMerge)\nunmark State(Running)");
 }
 
 #[test]
@@ -283,7 +264,7 @@ fn an_open_pull_request_beside_a_closed_one_is_the_cycles() {
         .to_string(),
     );
     let said = common::said(&w.report_writes(&common::site()));
-    has(&said, "unmark State(Running)\nmark State(AwaitingMerge)");
+    has(&said, "mark State(AwaitingMerge)\nunmark State(Running)");
     has(
         &said,
         "Pull request waiting for a human: https://fake.test/acme/widget/c/9",
@@ -295,7 +276,7 @@ fn a_state_file_in_the_product_checkout_is_not_the_cycles_the_container_never_wr
     let w = World::new("res-checkout");
     work_state(&w.home.join("repos/widget"));
     let said = w.report_said();
-    has(&said, "mark State(NeedsPerson)\nunmark State(Running)");
+    World::parked(&said);
 }
 
 #[test]
@@ -525,7 +506,7 @@ fn a_merged_state_with_no_merged_pull_request_is_a_claim_parked_and_nothing_is_r
     let mut asked = World::new("res-claim-writes");
     claim(&mut asked);
     let said = asked.report_said();
-    has(&said, "mark State(NeedsPerson)\nunmark State(Running)");
+    World::parked(&said);
     has(&said, "Question(kind=Park blueprint=7 turn=1)");
     assert_eq!(asked.park()["question"], 4002);
 }

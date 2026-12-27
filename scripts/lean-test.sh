@@ -10,10 +10,13 @@
 # workspace.
 set -uo pipefail
 
+# Not --offline: a cycle container starts with an empty cargo registry
+# (host/sandbox/Dockerfile), and lean asks this script first.
+
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 [ "$#" -eq 1 ] || {
   echo "usage: scripts/lean-test.sh <file>" >&2
   exit 64
 }
-exec cargo run --quiet --locked --offline --manifest-path "$root/console/Cargo.toml" -p tehas-xtask -- \
+exec cargo run --quiet --locked --manifest-path "$root/console/Cargo.toml" -p tehas-xtask -- \
   lean-test --root "$root" "$1"

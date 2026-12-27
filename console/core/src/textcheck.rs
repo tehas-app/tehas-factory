@@ -29,6 +29,7 @@
 //! answers it. No regex, and nothing here is behind a feature.
 
 use std::fmt;
+pub(crate) use tehas_plugin_manifest::unseen::invisible;
 
 /// The most characters of the text a refusal repeats. A refusal is one line
 /// of the comment that says why a draft was refused; a title that runs on
@@ -219,35 +220,6 @@ fn shape(c: char) -> char {
         '\u{ff1a}' => ':',
         _ => c.to_ascii_lowercase(),
     }
-}
-
-/// The invisible characters: the format characters of Unicode (category Cf).
-/// The list is here, outside the `mask` feature, and `mask::is_format` reads it.
-pub(crate) fn invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{ad}'
-            | '\u{600}'..='\u{605}'
-            | '\u{61c}'
-            | '\u{6dd}'
-            | '\u{70f}'
-            | '\u{890}'..='\u{891}'
-            | '\u{8e2}'
-            | '\u{180e}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206f}'
-            | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}'
-            | '\u{110bd}'
-            | '\u{110cd}'
-            | '\u{13430}'..='\u{1343f}'
-            | '\u{1bca0}'..='\u{1bca3}'
-            | '\u{1d173}'..='\u{1d17a}'
-            | '\u{e0001}'
-            | '\u{e0020}'..='\u{e007f}'
-    )
 }
 
 /// Whether `line` opens with `mark`, both read without case, without the

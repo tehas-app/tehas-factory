@@ -22,6 +22,7 @@ parser (behind its default-off `fuzzing` feature):
 | `graphql_operation` | the persisted operation reader `Operation::new` with a text and a kind bit, and the adapter's own body bytes through `operation_body`, the first byte choosing the reader | `tehas_adapter_api::fuzz::graphql_operation` |
 | `adapter_search` | the search rule `one_repository`: a fuzzed search string and a repository's name, split at NUL | `tehas_adapter_api::fuzz::adapter_search` |
 | `adapter_frame` | the wire profile: `frame::decode`, a stream of frames through `Connection::take` and `Calls`, and a frame's body through `typed::decode`, the first byte choosing the mode | `tehas_adapter_api::fuzz::adapter_frame` |
+| `forge_frame` | the frame a container writes on forge.sock: `wire::decode`, the length judged before the body, exactly `port`, `method` and `args`, and an admitted ask on a row of the supervisor's list alone | `tehas_forge_supervise::fuzz::forge_frame` |
 
 This workspace is separate from the console workspace on purpose: the
 console build, the release binaries and the gate never compile it.

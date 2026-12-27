@@ -15,9 +15,10 @@ use std::sync::OnceLock;
 // above tehas-core; step 5: tehas-host, below tehas-sandbox; step 7:
 // tehas-testkit, a dev edge of every crate.
 const LAYERS: &[&[&str]] = &[
-    &["tehas-ports", "tehas-wiki-render", "tehas-describe"],
-    &["tehas-core", "tehas-wiki-collect", "tehas-adapter-api"],
-    &["attach", "tehas-plugin-api"],
+    &["tehas-ports"],
+    &["tehas-plugin-manifest", "tehas-adapter-api"],
+    &["tehas-core"],
+    &["attach", "tehas-forge-supervise", "tehas-plugin-api"],
     &[
         "store",
         "analytics",
@@ -25,17 +26,20 @@ const LAYERS: &[&[&str]] = &[
         "tehas-mesh-feed",
         "tehas-front",
         "tehas-operator",
+        "tehas-forge",
     ],
     &["tehas-mcp", "tehas-dispatch", "tehas-cycle"],
     &["tehas-ops"],
-    &["tehas-plugin", "tehas-xtask"],
+    &["tehas-plugin"],
     &["tehas-adapter", "tehas-plugin-gate", "console"],
+    // The repository's own tools, which nothing that ships depends on.
+    &["tehas-xtask"],
 ];
 
 /// The pure crates, and the only outside crates they may use.
 // TODO(T6 step 3): tehas-core joins (its one libc use, the reader of a
 // plugin's /out, is gone); step 4: tehas-decide joins.
-const PURE: &[&str] = &["tehas-ports"];
+const PURE: &[&str] = &["tehas-ports", "tehas-plugin-manifest"];
 const PURE_MAY_USE: &[&str] = &["serde", "serde_json", "regex", "sha2"];
 
 const HEADER: &str = "| Crate | Depends on | Its tests also use |\n| --- | --- | --- |";

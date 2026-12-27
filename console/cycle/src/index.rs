@@ -490,17 +490,6 @@ impl Run {
             ])
     }
 
-    // A run that was killed leaves its container under this name, and every
-    // later run would fail on the name. timeout stops the docker client, not the
-    // container.
-    fn remove_container(&self) {
-        let _ = Command::new("docker")
-            .args(["rm", "-f", CONTAINER])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-
     // What the container is given, in order. The exit status of the client, 127
     // when it cannot be started.
     fn indexer(&self, limits: &[String], user: &str, tree: &Path) -> i32 {
@@ -613,7 +602,7 @@ impl Run {
             left.started = Some(started);
             started
         };
-        self.remove_container();
+        remove_container(CONTAINER);
         let user = sandbox::user();
         let rc = self.indexer(&limits, &user, &tree);
 
@@ -631,7 +620,7 @@ impl Run {
                 ));
             }
             let _ = fs::write(&self.failed, format!("{}\n", self.base));
-            self.remove_container();
+            remove_container(CONTAINER);
             return 1;
         }
 
@@ -829,6 +818,18 @@ pub fn main(branch: &str, base: &str, before_cycle: bool) -> u8 {
     let status = run.go(before_cycle, &wait);
     clean_up(&run.index, &run.left);
     status
+}
+
+/// Remove the container of this name. A run that was killed leaves its
+/// container, and every later run would fail on the name: timeout stops the
+/// docker client, not the container.
+pub(crate) fn remove_container(name: &str) {
+    let _ = Command::new("docker")
+        .args(["rm", "-f", name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 #[cfg(test)]

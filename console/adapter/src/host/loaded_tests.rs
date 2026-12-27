@@ -22,8 +22,8 @@ use tehas_ports::{At, Filter, Site};
 
 use super::sent_tests::common::{component, full, shim, temp, Kind, C};
 use super::table_tests::{
-    corpus_reach, given, held, load, loaded, operations_file, persisted, sample, sink_row,
-    table_file, Op, ENDPOINT, REPO,
+    corpus_reach, given, held, laws_doc, load, loaded, operations_file, persisted, sample,
+    sink_row, table_file, Op, ENDPOINT, REPO,
 };
 use super::{
     instance, laws_release, limits, now_secs, release_routes_sha256, Data, Held, Runtime, Table,
@@ -688,8 +688,8 @@ fn an_entry_of_no_routes_hash_holds_the_adapter() {
     // what the reader of the defaults takes for a plugin that is no
     // adapter. The entry the release ships names container hosts, its
     // label, its operations, its reach and its git root, which belong to
-    // an adapter only, beside its docs word, its token shapes and its kit, so
-    // the plugin's world reads those null beside the routes hash and
+    // an adapter only, beside its docs word, its token shapes, its kit and
+    // its settle time, so the plugin's world reads those null beside the routes hash and
     // origins: the refusal is the missing hash, not a field an ordinary
     // plugin's entry never carries. The policy word is
     // written from concat as the vetting module writes its worlds, so
@@ -708,6 +708,7 @@ fn an_entry_of_no_routes_hash_holds_the_adapter() {
             "token_shapes",
             "kit_sha256",
             "kit_names",
+            "settle_seconds",
         ],
     );
     let pinned = tehas_core::features::AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
@@ -1301,13 +1302,12 @@ fn the_carried_send_inherits_the_transport_laws() {
 /// through `Table::load`, and the host standing on it. The pin-world
 /// check fetches the release, holds it to the pin's digests, stages the
 /// three files beside the component and names the staging directory in
-/// `TEHAS_PINWORLD_DIR`; without that word the law stands aside, as no
-/// published files are on hand.
+/// `TEHAS_PINWORLD_DIR`; the law is an ignored one, for it needs those
+/// files.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_published_component_starts_the_adapter_host() {
-    let Ok(dir) = std::env::var("TEHAS_PINWORLD_DIR") else {
-        return;
-    };
+    let dir = super::pinworld_laws::staged();
     let wasm = std::path::Path::new(&dir).join("adapter.wasm");
     let rt = Runtime::open_held(
         &wasm,
@@ -1454,13 +1454,12 @@ fn a_download_answer_longer_than_the_row_expects_leaves_no_file() {
 /// Without the plan from the rows every one of them dies refused, for
 /// the published table names no method of the five (tehas-app/tehas-factory#5533).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_published_entry_plans_the_five_credential_calls() {
     use super::CredentialDesk;
     use tehas_adapter_api::credential::{Args, CredentialHost, Method};
     use tehas_adapter_api::sockets::Socket;
-    let Ok(dir) = std::env::var("TEHAS_PINWORLD_DIR") else {
-        return;
-    };
+    let dir = super::pinworld_laws::staged();
     let wasm = std::path::Path::new(&dir).join("adapter.wasm");
     let rt = Runtime::open_held(
         &wasm,
@@ -1516,10 +1515,9 @@ fn the_published_entry_plans_the_five_credential_calls() {
 /// and nothing of the published component can plan one of them
 /// (tehas-app/tehas-factory#5533).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_published_table_names_no_credential_call() {
-    let Ok(dir) = std::env::var("TEHAS_PINWORLD_DIR") else {
-        return;
-    };
+    let dir = super::pinworld_laws::staged();
     let bytes = std::fs::read(std::path::Path::new(&dir).join("dist/routes.json"))
         .expect("the published routes file is staged");
     let all: serde_json::Value =
@@ -1533,4 +1531,121 @@ fn the_published_table_names_no_credential_call() {
             "the published table names a credential call: {name}"
         );
     }
+}
+
+/// Each request's URL and the accept it went out with.
+type Accepted = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
+/// A wire that answers every request 200 with `body`, and keeps what it
+/// was sent in `seen`.
+struct Accepting {
+    body: Vec<u8>,
+    seen: Accepted,
+}
+
+impl Wire for Accepting {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        let accept = out
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("accept"))
+            .map(|(_, v)| v.clone());
+        self.seen
+            .lock()
+            .expect("one lock")
+            .push((out.url.to_string(), accept));
+        Ok(Incoming {
+            status: 200,
+            headers: Vec::new(),
+            body: self.body.clone(),
+            peer: None,
+        })
+    }
+    fn upstream(&self) -> bool {
+        false
+    }
+}
+
+/// A download row is the calling method's own: where a JSON read of
+/// another method stands on the sink's origin, method and path, as a
+/// change's read and its diff do, the diff streams on its own row with
+/// that row's accept, and a parsed request of the diff on that path is
+/// still refused as a download, while the change's read of the same
+/// path is answered as JSON (tehas-app/tehas-factory#5666).
+#[test]
+fn a_sink_beside_a_json_read_of_one_path_streams_for_its_own_method() {
+    let path = format!("{}/items/{{item}}", laws_doc("root"));
+    let vars = "{\"name\": \"owner\", \"ty\": \"text(100)\", \"source\": \"instance\"}, {\"name\": \"repo\", \"ty\": \"text(100)\", \"source\": \"instance\"}, {\"name\": \"item\", \"ty\": \"number\", \"source\": \"adapter\"}";
+    let read = format!(
+        "{{\"operation\": \"items.get\", \"kind\": \"rest\", \"method\": \"GET\", \"path\": \"{path}\", \"origin\": \"api\", \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{vars}]}}"
+    );
+    let accept = "application/vnd.laws.diff";
+    let diff = format!(
+        "{{\"operation\": \"items.diff\", \"kind\": \"sink\", \"method\": \"GET\", \"path\": \"{path}\", \"origin\": \"api\", \"accept\": \"{accept}\", \"expect_size\": \"4096\", \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{vars}]}}"
+    );
+    let table = load(
+        &table_file(
+            &[read, diff],
+            &[
+                ("code-host.change", &["items.get"]),
+                ("code-host.diff", &["items.diff"]),
+            ],
+        ),
+        None,
+        &corpus_reach(),
+        Some(REPO),
+    )
+    .expect("the read and the sink of one path load");
+    let seen = Accepted::default();
+    let mut d = Data::with_wire(
+        "p",
+        "i",
+        Vec::new(),
+        Some(Arc::new(table)),
+        Box::new(Accepting {
+            body: b"+++ notes.txt\n".to_vec(),
+            seen: seen.clone(),
+        }),
+        &[],
+        Desk::new(limits().renew),
+    )
+    .expect("the data starts");
+    let ask = || wh::Outbound {
+        origin: "api".to_string(),
+        method: "GET".to_string(),
+        path: path.clone(),
+        args: vec![("item".to_string(), "7".to_string())],
+        query: Vec::new(),
+        headers: vec![("accept".to_string(), "text/plain".to_string())],
+        body: None,
+    };
+    let args = given(&[("item", &["7"])]);
+    d.enter(Some(("code-host.diff", &args)), soon());
+    let mut have: Vec<u8> = Vec::new();
+    let out = Sinks::request_sink(&mut d, ask(), 1 << 20, &mut have);
+    assert!(out.is_ok(), "the diff streams on its own row: {out:?}");
+    assert_eq!(have, b"+++ notes.txt\n", "the bytes reach the writer");
+    let parsed = wh::Host::request(&mut d, ask());
+    assert!(
+        matches!(parsed, Err(wh::Error::Refused(wh::Rule::Route))),
+        "the diff's row is a download, never a parsed answer: {parsed:?}"
+    );
+    d.enter(Some(("code-host.change", &args)), soon());
+    let read = wh::Host::request(&mut d, ask());
+    assert!(read.is_ok(), "the change's read is answered: {read:?}");
+    let sent = seen.lock().expect("one lock").clone();
+    assert_eq!(sent.len(), 2, "the diff and the read went out: {sent:?}");
+    assert_eq!(
+        sent[0],
+        (
+            format!(
+                "https://api.example.com{}/items/7",
+                laws_doc("root")
+                    .replace("{owner}", "acme")
+                    .replace("{repo}", "widgets")
+            ),
+            Some(accept.to_string())
+        ),
+        "the diff went out on its row's path with its row's accept"
+    );
 }

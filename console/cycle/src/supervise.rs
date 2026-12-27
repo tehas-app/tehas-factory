@@ -389,7 +389,7 @@ fn said(e: &Outcome) -> String {
             "no answer within {}s",
             apply::call_bound(ASK_BOUND).as_secs()
         ),
-        _ => e.line().to_string(),
+        _ => tehas_adapter_api::caller::said(e).to_string(),
     }
 }
 
@@ -575,7 +575,8 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
     // starts only. One found only here is a hold this start did not answer
     // (N4).
     let how = text("how");
-    let answered = answer.get("attention") == Some(&Value::Bool(true))
+    let seen = answer.get("attention") == Some(&Value::Bool(true));
+    let answered = seen
         || how == "hand"
         || matches!(
             how.as_str(),
@@ -639,10 +640,12 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
         how: text("how"),
         approval_at,
         requeued: answer.get("requeued") == Some(&Value::Bool(true)),
+        attention: restart || seen,
         now: None,
         console: g.console.clone(),
         status_cmd: g.status_cmd.clone(),
         status_args: g.status_args.clone(),
+        stop: Some(Arc::clone(&stop)),
     };
     let reported = apply::reported(home, &start, g.handles);
     let attempt = u32::try_from(start.attempt).unwrap_or(0);

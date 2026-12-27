@@ -3,6 +3,7 @@
 
 use crate::snapshot::{CommentId, Given};
 use serde_json::{json, Map, Value};
+use tehas_core::approval::LastEdit;
 use tehas_core::driver::Driver;
 
 /// A comment's databaseId as GitHub gave it, None when it gave none.
@@ -310,6 +311,8 @@ pub enum Turn {
         log: String,
         brief_extra: Option<String>,
         epic: Option<u64>,
+        /// The label event the session rests on, and the issue it is on.
+        rests: Option<(String, u64)>,
         /// The park reason of a refine the poll started on its own.
         auto: Option<String>,
         at: Option<String>,
@@ -318,6 +321,8 @@ pub enum Turn {
     Next {
         answer: String,
         by: String,
+        /// When the site says the answer was given.
+        at: Option<i64>,
         log: String,
         reply: Option<String>,
     },
@@ -357,6 +362,8 @@ pub struct CycleStart {
     pub body_sha256: String,
     pub title_sha256: Option<String>,
     pub links: Vec<String>,
+    /// The last edit of that text, which the cycle holds its own read to.
+    pub last_edit: Option<LastEdit>,
     pub extra: StartExtra,
 }
 
@@ -646,6 +653,7 @@ impl From<&Action> for Value {
                         log,
                         brief_extra,
                         epic,
+                        rests,
                         auto,
                         at,
                     } => {
@@ -665,6 +673,10 @@ impl From<&Action> for Value {
                         if let Some(e) = epic {
                             put(crate::text::EPIC, json!(e));
                         }
+                        if let Some((event, on)) = rests {
+                            put("rests_event", json!(event));
+                            put("rests_on", json!(on));
+                        }
                         if let Some(r) = auto {
                             put("auto", json!(r));
                         }
@@ -672,11 +684,15 @@ impl From<&Action> for Value {
                     Turn::Next {
                         answer,
                         by,
+                        at,
                         log,
                         reply,
                     } => {
                         put("kind", json!("next"));
                         put("answer", json!(answer));
+                        if let Some(at) = at {
+                            put("answered_at", json!(at));
+                        }
                         put("by", json!(by));
                         put("log", json!(log));
                         if let Some(r) = reply {
@@ -713,6 +729,9 @@ impl From<&CycleStart> for Value {
             debug_assert!(!START_BASE.contains(&k), "{k} is a start's own key");
             a[k] = v;
         };
+        if let Some(e) = &st.last_edit {
+            put(LastEdit::KEY, json!(e));
+        }
         if let Some(d) = x.driver {
             put("driver", json!(d.word()));
         }
@@ -769,6 +788,7 @@ mod tests {
             body_sha256: "b".into(),
             title_sha256: Some("t".into()),
             links: vec![],
+            last_edit: None,
             extra: StartExtra {
                 driver: Some(Driver::Lean),
                 approved_label: Some("tehas:plan".into()),

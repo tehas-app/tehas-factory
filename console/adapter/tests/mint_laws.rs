@@ -12,6 +12,7 @@
 //! that came back, and every line the host logged.
 
 pub mod common;
+mod upstream;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -20,16 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rustls::client::danger::HandshakeSignatureValid;
-use rustls::crypto::{aws_lc_rs, WebPkiSupportedAlgorithms};
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
-use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
-use rustls::{
-    CertificateError, DigitallySignedStruct, ServerConfig, ServerConnection, SignatureScheme,
-    StreamOwned,
-};
-use sha2::{Digest, Sha256};
+use rustls::{ServerConnection, StreamOwned};
 use tehas_adapter::egress::config;
 use tehas_adapter::egress::config::Upstream;
 use tehas_adapter::host;
@@ -37,7 +29,7 @@ use tehas_adapter::host::CycleMint;
 use tehas_adapter_api::caller::{Connection, End};
 use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::http::grant::Credential;
-use tehas_adapter_api::http::wire::{Cause, Fault, Outgoing, Wire};
+use tehas_adapter_api::http::wire::{Cause, Fault, Outgoing, Stamp, Wire};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::sockets::{Port, Socket};
 use tehas_adapter_api::typed::encode;
@@ -45,6 +37,7 @@ use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{self as p, Site};
 
 use common::{full, temp, test_config, C};
+use upstream::{fixture, server, spki};
 
 /// The name the fixture's certificate names itself by, and the loopback
 /// it stands at.
@@ -64,108 +57,6 @@ const MINTED: i64 = 32_503_679_999;
 /// The request id a stamped frame carries, and its header text.
 const REQ: [u8; 16] = [9; 16];
 const REQ_HEX: &str = "09090909090909090909090909090909";
-
-/// A fixture of `tests/fixtures/upstream`.
-fn fixture(name: &str) -> Vec<u8> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/upstream")
-        .join(name);
-    fs::read(&path).unwrap_or_else(|_| panic!("the fixture {name} reads"))
-}
-
-/// A fixture's pin, as the setting writes it: 64 lower case hex.
-fn spki(name: &str) -> String {
-    String::from_utf8(fixture(&format!("{name}.spki")))
-        .expect("a pin is text")
-        .trim()
-        .to_string()
-}
-
-fn pin(name: &str) -> [u8; 32] {
-    let text = spki(name);
-    let mut pin = [0u8; 32];
-    for (at, pair) in pin.iter_mut().zip(text.as_bytes().chunks(2)) {
-        *at = u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex");
-    }
-    pin
-}
-
-/// The sha256 of the certificate's subject public key, as the pins are kept.
-fn sha_of(end_entity: &[u8]) -> Option<[u8; 32]> {
-    use x509_cert::der::{Decode, Encode};
-    let cert = x509_cert::Certificate::from_der(end_entity).ok()?;
-    let der = cert.tbs_certificate.subject_public_key_info.to_der().ok()?;
-    Some(Sha256::digest(der).into())
-}
-
-/// The upstream's verifier of the factory's client certificate: the pins
-/// of the two client fixtures, no root and no chain.
-#[derive(Debug)]
-struct ClientPins(Vec<[u8; 32]>, WebPkiSupportedAlgorithms);
-
-impl ClientCertVerifier for ClientPins {
-    fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
-        &[]
-    }
-
-    fn verify_client_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _now: UnixTime,
-    ) -> Result<ClientCertVerified, rustls::Error> {
-        match sha_of(end_entity.as_ref()) {
-            Some(pin) if self.0.contains(&pin) => Ok(ClientCertVerified::assertion()),
-            _ => Err(rustls::Error::InvalidCertificate(
-                CertificateError::ApplicationVerificationFailure,
-            )),
-        }
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.1)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.1)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.1.supported_schemes()
-    }
-}
-
-/// The upstream on key a, taking the two client fixtures' keys,
-/// `http/1.1` alone.
-fn server() -> Arc<ServerConfig> {
-    let provider = Arc::new(aws_lc_rs::default_provider());
-    let chain = CertificateDer::pem_slice_iter(&fixture("upstream-a.pem"))
-        .collect::<Result<Vec<_>, _>>()
-        .expect("a certificate");
-    let key = PrivateKeyDer::from_pem_slice(&fixture("upstream-a-key.pem")).expect("a key");
-    let clients = Arc::new(ClientPins(
-        vec![pin("client-long"), pin("client-short")],
-        provider.signature_verification_algorithms,
-    ));
-    let mut tls = ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .expect("the versions")
-        .with_client_cert_verifier(clients)
-        .with_single_cert(chain, key)
-        .expect("the server's certificate");
-    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Arc::new(tls)
-}
 
 /// The loopback upstream and what it saw: every request, lower cased as
 /// it was read, and every connection it took.
@@ -343,6 +234,7 @@ fn port_send(
         until: SystemTime::now() + Duration::from_secs(600),
         request: Some(&REQ),
         bound: held.as_deref(),
+        narrower: None,
         resolved: &[(
             NAME.to_string(),
             vec!["127.0.0.1".parse().expect("loopback")],
@@ -400,11 +292,26 @@ impl Rig {
     }
 }
 
-/// One call of the mint port: `method` with the read-only ask, `extra`
-/// beside the stamp entries, and the frame's own deadline.
+/// One call of the mint port on a connection of its own: `method` with the
+/// read-only ask, `extra` beside the stamp entries, and the frame's own
+/// deadline.
 fn mint_call(
     sock: &std::path::Path,
     socket: Socket,
+    method: &str,
+    read_only: bool,
+    extra: Vec<(String, Item)>,
+    until: Option<i64>,
+) -> Result<End, p::Outcome> {
+    let mut conn = Connection::connect(sock, socket).expect("the host is up");
+    mint_call_on(&mut conn, method, read_only, extra, until)
+}
+
+/// As [`mint_call`], on a connection that is open. A law that asks one
+/// socket more often than it holds places at once asks on one connection:
+/// the host frees the place of a dropped one in its own time.
+fn mint_call_on(
+    conn: &mut Connection,
     method: &str,
     read_only: bool,
     extra: Vec<(String, Item)>,
@@ -420,7 +327,6 @@ fn mint_call(
         }
     }
     args.extend(extra);
-    let mut conn = Connection::connect(sock, socket).expect("the host is up");
     conn.call(
         Port::Mint,
         method,
@@ -538,15 +444,8 @@ fn the_mint_is_no_site_method_and_no_handle() {
         );
     }
     for method in ["open", "token", "close", "cycle ", ""] {
-        let end = mint_call(
-            &rig.sock,
-            Socket::Cycle,
-            method,
-            false,
-            Vec::new(),
-            Some(UNTIL),
-        )
-        .expect("the frame is answered");
+        let end = mint_call_on(&mut conn, method, false, Vec::new(), Some(UNTIL))
+            .expect("the frame is answered");
         assert_eq!(
             end,
             End::Outcome(p::Outcome::Refused(p::Refusal::Unsupported), None),
@@ -1232,4 +1131,143 @@ fn the_row_bound_classes_are_never_requests_of_this_client() {
         settled(50);
         assert_eq!(f.accepts(), 0, "a class off the row never dials");
     }
+}
+
+// --- the supervisor's lend ---------------------------------------------
+
+/// The contract's answer body of the lend: the asked word is its own.
+fn lend_answer(word: &str) -> Vec<u8> {
+    answer_bytes(
+        200,
+        &[],
+        &format!(
+            r#"{{"token":"{TOKEN}","expires_at":"{FUTURE}","scope":"{word}","project":{{"id":"7","name":"{REPO}"}}}}"#
+        ),
+    )
+}
+
+/// The stamp the supervisor's own mint carries: an id and the
+/// loopback's address, and no scope word, which binds nothing here.
+fn lend_stamp() -> Stamp {
+    Stamp {
+        request: Some(REQ),
+        port: None,
+        scope: None,
+        resolved: vec![(
+            NAME.to_string(),
+            vec!["127.0.0.1".parse().expect("loopback")],
+        )],
+    }
+}
+
+/// The supervisor's lend asks the upstream for the lend's own word on
+/// the mint route, and hands back the token the answer carried; on a
+/// read-only instance it asks the cycle's read-only word, and nothing
+/// wider. No line keeps the token.
+#[test]
+fn the_supervisors_lend_asks_the_lends_own_word() {
+    for (read_only, word) in [(false, "cycle-lend"), (true, "read")] {
+        let (up, f) = Loopback::start(vec![lend_answer(word)]);
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let capture = {
+            let lines = lines.clone();
+            move |line: String| lines.lock().expect("one lock").push(line)
+        };
+        let mint = CycleMint::new(Some(up), Some(REPO.to_string())).logged(capture);
+        let token = mint
+            .lend(read_only, &lend_stamp(), Some(UNTIL))
+            .expect("the lend is minted");
+        assert_eq!(token.secret.expose(), TOKEN);
+        let saw = f.only_request();
+        assert!(
+            saw.starts_with(&format!("post /v2/mint/{word} http/1.1\r\n")),
+            "the lend's word, read_only {read_only}: {saw}"
+        );
+        assert!(
+            deadline_capped(&saw),
+            "the host's own limit bounds the lend: {saw}"
+        );
+        let told = lines.lock().expect("one lock").clone();
+        assert!(
+            told.iter().all(|l| !l.contains(TOKEN)),
+            "no line keeps the token: {told:?}"
+        );
+    }
+}
+
+/// An answer that names the cycle's word to the lend's ask mints
+/// nothing: the lend's token is never a token of another scope.
+#[test]
+fn a_lend_answered_under_another_word_mints_nothing() {
+    let (up, _f) = Loopback::start(vec![good_answer(false)]);
+    let mint = CycleMint::new(Some(up), Some(REPO.to_string())).logged(|_| {});
+    assert!(
+        mint.lend(false, &lend_stamp(), Some(UNTIL)).is_err(),
+        "a session answer to the lend's ask is refused"
+    );
+}
+
+/// The lend is the host's own call and no port's: the mint port of
+/// every socket answers no method of that name, a `mint cycle` frame
+/// that names the merge grant or the lend still asks the cycle's
+/// mounted table, and the lend's word never leaves for one.
+#[test]
+fn no_frame_reaches_the_lend() {
+    let (up, f) = Loopback::start(vec![good_answer(false)]);
+    let rig = Rig::start(Some(up), Some(REPO));
+    for socket in [
+        Socket::Cycle,
+        Socket::Console,
+        Socket::Dispatch,
+        Socket::Mcp,
+        Socket::PluginGate,
+    ] {
+        let mut conn = Connection::connect(&rig.sock, socket).expect("the host is up");
+        for method in ["lend", "cycle-lend", "lent"] {
+            let end = mint_call_on(&mut conn, method, false, Vec::new(), Some(UNTIL))
+                .expect("the frame is answered");
+            assert!(
+                matches!(
+                    end,
+                    End::Outcome(
+                        p::Outcome::Refused(p::Refusal::Unsupported) | p::Outcome::Forbidden,
+                        None
+                    )
+                ),
+                "the {socket:?} mint port answers no {method:?}: {end:?}"
+            );
+        }
+    }
+    settled(150);
+    assert_eq!(f.accepts(), 0, "no frame of the lend dials");
+    for word in ["cycle-merge", "cycle-lend"] {
+        let (up, f) = Loopback::start(vec![good_answer(false)]);
+        let rig = Rig::start(Some(up), Some(REPO));
+        let extra = vec![("scope".to_string(), Item::Text(word.to_string()))];
+        let end = mint_frame(&rig.sock, Socket::Cycle, false, extra, Some(UNTIL))
+            .expect("the frame is answered");
+        if word == "cycle-merge" {
+            assert!(token_of(&end).is_some(), "{word}: {end:?}");
+        }
+        settled(150);
+        // A word no frame carries is refused before a dial; a word that
+        // reads still asks the mounted table's word alone.
+        for saw in f.requests() {
+            assert!(
+                saw.starts_with("post /v2/mint/session http/1.1\r\n"),
+                "a frame naming {word} asks the mounted table's word: {saw} {end:?}"
+            );
+        }
+    }
+}
+
+/// Without an upstream the lend ends unavailable with nothing sent, as
+/// the cycle's mint does on the direct path.
+#[test]
+fn the_direct_path_refuses_the_lend_with_nothing_sent() {
+    let mint = CycleMint::new(None, Some(REPO.to_string())).logged(|_| {});
+    assert!(matches!(
+        mint.lend(false, &lend_stamp(), Some(UNTIL)),
+        Err(Fault::Unavailable(p::Sent::No))
+    ));
 }

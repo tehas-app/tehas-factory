@@ -10,7 +10,9 @@
 //! files of the adapter directory ([`ADAPTER_DIR`]), and a container is given
 //! only the model endpoints' tokens that models.json names, by name, never by
 //! value. A container that pushes, or asks whether it can, is given a fresh
-//! copy of the checkout ([`clone`]) that carries only the remote.
+//! copy of the checkout ([`clone`]) that carries only the remote. Every
+//! container is given the folder of its supervisor's socket read-only
+//! ([`FORGE_DIR`]), with no token in it.
 //!
 //! Every list here is docker options, one word each.
 
@@ -141,6 +143,26 @@ fn token_source(kind: Kind, home: &str, token: Token) -> Result<Option<String>, 
 /// sides: host/sandbox/tehas-ask asks there and the host answers.
 pub const RELAY_DIR: &str = "/run/tehas/relay";
 
+/// Where a container has the folder of forge.sock, read-only: the
+/// supervisor of its cycle, turn or session binds the socket there on the
+/// host, and the container asks port methods through it. No token is mounted with it: the supervisor
+/// keeps its tokens in its own memory and lends each call its own.
+pub const FORGE_DIR: &str = "/run/tehas/forge";
+
+/// The name of the supervisor's socket in [`FORGE_DIR`] and in its folder on
+/// the host, `<state>/forge`.
+pub const FORGE_SOCKET: &str = "forge.sock";
+
+/// Where the image names the release its tehas-forge is of, in the words of
+/// `docs/version.txt` on the host that built it (host/sandbox/build.sh).
+pub const FORGE_RELEASE: &str = "/opt/tehas/forge/version.txt";
+
+/// The switch `gh` leads to in an image that has both the kit's `gh` and
+/// tehas-forge (host/sandbox/forge-switch): `TEHAS_GH=forge` runs tehas-forge,
+/// any other word or none the kit's ([`gh_options`]). An alpha of 2.3 had one
+/// at another path that passed no line on to the kit's `gh`: it is none.
+pub const GH_SWITCH: &str = "/opt/tehas/forge/cli-switch";
+
 /// Where a container has the two files of its origin's credential, the
 /// secret and the name git sends with it, kept fresh by the host and read
 /// by host/sandbox/tehas-git-credential and by the gh of the plugin's kit.
@@ -178,6 +200,26 @@ pub fn adapter_origin() -> Result<String, String> {
     origin_of(ADAPTER_PIN, DEFAULT_ENTRIES)
 }
 
+/// The settle time of the release's adapter in seconds
+/// (`adapter.settle_seconds` of its manifest, as its vetted entry carries
+/// it): how long after the end of its call a write whose answer was lost
+/// may still land or stay out of the site's reads. An entry that names
+/// none, and one that does not read, give the longest: a write that waits
+/// too long is late, one that waits too short is made twice.
+pub fn settle_seconds() -> u64 {
+    settle_seconds_of(ADAPTER_PIN, DEFAULT_ENTRIES)
+}
+
+fn settle_seconds_of(pin: &str, defaults: &[u8]) -> u64 {
+    let entry = || {
+        let pinned = crate::features::AdapterPin::parse(pin).ok()?;
+        let read = crate::plugin::vetted::parse_defaults(defaults).ok()?;
+        let one = crate::plugin::vetted::default_adapter(&read, &pinned).ok()?;
+        one.entry.settle_seconds
+    };
+    entry().unwrap_or(tehas_plugin_manifest::shapes::SETTLE_SECONDS_MOST)
+}
+
 /// [`adapter_origin`] over given pin text and entries: the one reading,
 /// asked of whatever bytes a law puts under it.
 fn origin_of(pin: &str, defaults: &[u8]) -> Result<String, String> {
@@ -209,10 +251,15 @@ pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";
 
 /// The record of a sandbox that cannot push: `<home>/state/push-fault.json`,
 /// one host fact with no issue in its name. The cycle supervisor writes it when
-/// its push check is refused (Part 1), the poll holds starts while it is young
-/// (Part 2), and the poll's own re-probe and `tehasbot health` read it (Part 3).
+/// its push check is refused, the poll starts no cycle and no refresh while it
+/// stands, the push probe takes it off or writes it fresh, and `tehasbot health`
+/// reads it.
 /// Every reader and writer of the file names it here.
 pub const PUSH_FAULT: &str = crate::home::State::PushFault.relative();
+
+/// The name of the push probe's container, and of the unit the poll runs it
+/// in: one probe at a time, and a killed one leaves nothing without a name.
+pub const PUSH_PROBE: &str = "tehas-push-probe";
 
 /// A line of git's with the host's secrets replaced. The mask is a feature of
 /// `tehas_core`: a build without it masks nothing.
@@ -547,6 +594,25 @@ fn env_options_of(
     Ok(pair("-e", vars))
 }
 
+/// Which program a container's `gh` is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gh {
+    /// The one of the plugin's kit.
+    Kit,
+    /// tehas-forge.
+    Forge,
+}
+
+/// The variable of [`GH_SWITCH`] for a container of `kind`, beside its
+/// [`env_options`]: a cycle's and a planning turn's where `gh` is tehas-forge.
+/// A dev session keeps the kit's.
+pub fn gh_options(kind: Kind, gh: Gh) -> Vec<String> {
+    match (kind, gh) {
+        (Kind::Cycle | Kind::Turn, Gh::Forge) => pair("-e", vec!["TEHAS_GH=forge".to_string()]),
+        (Kind::Session, _) | (_, Gh::Kit) => Vec::new(),
+    }
+}
+
 /// Where a push to a URL of github.com goes on a read-only instance: nowhere a
 /// push can land, so it fails before it leaves the container.
 const NO_PUSH: &str = "file:///nonexistent/tehas-read-only/";
@@ -724,20 +790,26 @@ pub fn capabilities(image: &str) -> Vec<String> {
     ])
 }
 
-/// The words that ask an image whether it carries the credential helper of
-/// a container's git: `test -x` at the helper's installed place, no mounts
-/// and no variables, one file answering for itself.
-pub fn helper_present(image: &str) -> Vec<String> {
+/// The words that ask an image whether it carries the program at `path`:
+/// `test -x` there, no mounts and no variables, one file answering for
+/// itself.
+fn program_present(image: &str, path: &str) -> Vec<String> {
+    asks_image(image, "test", ["-x", path])
+}
+
+/// The words that run `program` alone in the image, with no mount and no
+/// variable.
+fn asks_image(image: &str, program: &str, args: [&str; 2]) -> Vec<String> {
     let mut w = words(&[
         "docker",
         "run",
         NEVER_PULL,
         "--rm",
         "--entrypoint",
-        "test",
+        program,
         image,
     ]);
-    w.extend(words(&["-x", CREDENTIAL_HELPER]));
+    w.extend(words(&args));
     w
 }
 
@@ -745,20 +817,70 @@ pub fn helper_present(image: &str) -> Vec<String> {
 /// that signs with it begins. An image of an older release carries no
 /// [`CREDENTIAL_HELPER`]: the push check's git then prints not found and
 /// `could not read Username`, a start takes that for a refused push and
-/// writes `state/push-fault.json`, which then holds starts off for its ten
-/// minutes and frees one to be tried again when it ages out
-/// (tehas-app/tehas-factory#5087). Ok is the image's own
+/// writes `state/push-fault.json`, which then holds every start until a push
+/// probe passes (tehas-app/tehas-factory#5087). Ok is the image's own
 /// answer, the word of `test -x`: true when the file stands, false when
 /// it does not. Err is the host failing to ask at all, its own words and
 /// not the image's absence: every start that cannot reach its docker has
 /// that question to answer elsewhere, and none of them stops a cycle for
 /// a daemon it cannot reach here.
 pub fn image_holds_helper(image: &str) -> Result<bool, String> {
+    image_holds(image, CREDENTIAL_HELPER, "credential helper")
+}
+
+/// What `gh` is in an image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageGh {
+    /// [`GH_SWITCH`].
+    Switch,
+    /// The image has no switch: one of an older release, one built with no
+    /// tehas-forge or with no kit's `gh`.
+    None,
+    /// A `gh` that stands before the switch on the path, as an instance's own
+    /// layer may bring one: it runs whatever the container is given.
+    Own,
+}
+
+/// The words that ask an image what its `gh` is, as a container of a cycle
+/// finds it: 0 the switch, 3 no switch, 4 another program.
+fn gh_present(image: &str) -> Vec<String> {
+    let ask = format!(
+        "[ -x {GH_SWITCH} ] || exit 3; [ \"$(readlink -f \"$(command -v gh)\")\" = {GH_SWITCH} ] || exit 4"
+    );
+    asks_image(image, "sh", ["-c", &ask])
+}
+
+/// What `gh` is in the image, asked as [`image_holds_helper`] asks. Err is a
+/// host that cannot ask.
+pub fn image_gh(image: &str) -> Result<ImageGh, String> {
+    let what = "gh command";
+    match image_asked(gh_present(image), what)? {
+        0 => Ok(ImageGh::Switch),
+        3 => Ok(ImageGh::None),
+        4 => Ok(ImageGh::Own),
+        rc => Err(oddly(what, rc)),
+    }
+}
+
+fn image_holds(image: &str, path: &str, what: &str) -> Result<bool, String> {
+    match image_asked(program_present(image, path), what)? {
+        0 => Ok(true),
+        1 => Ok(false),
+        rc => Err(oddly(what, rc)),
+    }
+}
+
+fn oddly(what: &str, rc: i32) -> String {
+    format!("the image answered the question of its {what} oddly (exit {rc})")
+}
+
+/// The status of a question an image answers for itself, `words` whole.
+fn image_asked(words: Vec<String>, what: &str) -> Result<i32, String> {
     let mut cmd = Command::new("timeout");
     cmd.arg("-k");
     cmd.arg("10");
     cmd.arg("30");
-    for w in helper_present(image) {
+    for w in words {
         cmd.arg(w);
     }
     cmd.stdin(Stdio::null());
@@ -771,18 +893,12 @@ pub fn image_holds_helper(image: &str) -> Result<bool, String> {
     let line = probe_line(&out.stderr);
     if host_words(&line, rc) {
         return Err(if line.is_empty() {
-            format!("the image could not be asked about its credential helper (exit {rc})")
+            format!("the image could not be asked about its {what} (exit {rc})")
         } else {
             line
         });
     }
-    match rc {
-        0 => Ok(true),
-        1 => Ok(false),
-        _ => Err(format!(
-            "the image answered the helper question oddly (exit {rc})"
-        )),
-    }
+    Ok(rc)
 }
 
 /// The shape `TEHAS_CAPS_WAIT` accepts, in the words a refusal names.
@@ -931,12 +1047,6 @@ fn retry_fields(s: &serde_json::Value) -> Option<String> {
             other => other.to_string(),
         })
     };
-    // Pi 1.5 reads it at the top level; settings made for 1.4 nest it under
-    // retry.provider, so a host mid-upgrade has either.
-    let idle: &[&str] = match at(s, &["httpIdleTimeoutMs"]) {
-        Some(Value::Null) => &["retry", "provider", "httpIdleTimeoutMs"],
-        _ => &["httpIdleTimeoutMs"],
-    };
     let fields = [
         ("timeoutMs", v(&["retry", "provider", "timeoutMs"])),
         ("maxRetries", v(&["retry", "provider", "maxRetries"])),
@@ -944,7 +1054,9 @@ fn retry_fields(s: &serde_json::Value) -> Option<String> {
             "maxRetryDelayMs",
             v(&["retry", "provider", "maxRetryDelayMs"]),
         ),
-        ("httpIdleTimeoutMs", v(idle)),
+        // Pi reads it at the top level alone: one nested under retry.provider,
+        // as settings made for Pi 1.4 have it, is not in force.
+        ("httpIdleTimeoutMs", v(&["httpIdleTimeoutMs"])),
         ("agentMaxRetries", v(&["retry", "maxRetries"])),
         ("agentBaseDelayMs", v(&["retry", "baseDelayMs"])),
         ("agentMaxDelayMs", v(&["retry", "maxAgentDelayMs"])),
@@ -1007,9 +1119,11 @@ pub fn mount_options(kind: Kind, p: &Paths, agent: &str, app: Option<&str>) -> V
     if let (Some(app), true) = (app, kind.app_dir().is_some()) {
         mounts.push(format!("{app}:{ADAPTER_DIR}:ro"));
     }
-    // A cycle's token reads issues only; its issue writes go to the host
-    // through this directory (console/cycle/src/relay.rs). Its own, in its
-    // state, so no cycle sees another's requests.
+    // The forge supervisor's socket folder, read-only, each container's
+    // own in its state, so none sees another's. A cycle's token reads
+    // issues only; its issue writes also go to the host through the
+    // relay's directory (console/cycle/src/relay.rs).
+    mounts.push(format!("{state}/forge:{FORGE_DIR}:ro"));
     if kind == Kind::Cycle {
         mounts.push(format!("{state}/relay:{RELAY_DIR}"));
     }
@@ -1064,6 +1178,7 @@ pub fn prepared_mounts_with(kind: Kind, p: &Paths, token: Token) -> Result<Vec<S
         format!("{}/memory", p.state),
         format!("{}/sessions", p.state),
     ];
+    forge_dir(&format!("{}/forge", p.state))?;
     if kind == Kind::Cycle {
         dirs.push(format!("{}/relay", p.state));
     }
@@ -1081,6 +1196,25 @@ pub fn prepared_mounts_with(kind: Kind, p: &Paths, token: Token) -> Result<Vec<S
         fs::create_dir_all(&dir).map_err(|e| format!("tehas: cannot make {dir}: {e}"))?;
     }
     Ok(mount_options(kind, p, &agent_dir(), app.as_deref()))
+}
+
+/// The folder of forge.sock on the host, made 0700, or made so again where it
+/// stands as a folder: the socket in it is the supervisor's alone. A link or
+/// a file in its place is refused, never followed.
+fn forge_dir(dir: &str) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let cannot = |e: std::io::Error| format!("tehas: cannot make {dir}: {e}");
+    match fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() => {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(cannot)
+        }
+        Ok(_) => Err(format!("tehas: {dir} is not a folder")),
+        Err(_) => fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(cannot),
+    }
 }
 
 /// The account a container runs as, `<uid>:<gid>`, as `id` says it.
@@ -1626,7 +1760,7 @@ mod tests {
     }
 
     #[test]
-    fn the_idle_timeout_is_read_at_the_top_level_and_under_retry_provider() {
+    fn the_idle_timeout_is_the_top_level_s_and_a_nested_one_is_not_in_force() {
         use serde_json::json;
         let idle = |s: serde_json::Value| {
             let line = retry_fields(&s).unwrap();
@@ -1638,7 +1772,7 @@ mod tests {
         assert_eq!(idle(json!({"httpIdleTimeoutMs": 120000})), "120000");
         assert_eq!(
             idle(json!({"retry": {"provider": {"httpIdleTimeoutMs": 90000}}})),
-            "90000"
+            "unset"
         );
         assert_eq!(
             idle(json!({"httpIdleTimeoutMs": 5, "retry": {"provider": {"httpIdleTimeoutMs": 7}}})),
@@ -1931,6 +2065,67 @@ mod tests {
         );
     }
 
+    /// `gh` is tehas-forge in a cycle's and a planning turn's container where
+    /// the start chose it, by the one variable, and in no session's. No list of
+    /// [`env_options`] names the variable.
+    #[test]
+    fn a_cycle_and_a_turn_alone_are_given_tehas_forge_as_gh() {
+        let one = words("-e TEHAS_GH=forge");
+        for (kind, want) in [
+            (Kind::Cycle, one.clone()),
+            (Kind::Turn, one),
+            (Kind::Session, vec![]),
+        ] {
+            assert_eq!(gh_options(kind, Gh::Forge), want, "{kind:?}");
+            assert_eq!(gh_options(kind, Gh::Kit), [""; 0], "{kind:?}");
+            for read_only in [false, true] {
+                let env = env_in(kind, read_only);
+                assert!(!env.iter().any(|w| w.starts_with("TEHAS_GH")), "{kind:?}");
+            }
+        }
+    }
+
+    /// The question of an image's `gh`, answered by the very words in a shell of
+    /// this machine: the switch where `gh` leads to it, none where it is not
+    /// there, and another program that stands before it.
+    #[test]
+    fn an_image_says_what_its_gh_is() {
+        use std::os::unix::fs::symlink;
+        let d = crate::testdir::TestDir::new("image-gh");
+        let (switch, own, gh) = (d.join("switch"), d.join("front/gh"), d.join("bin/gh"));
+        let dir = |of: &std::path::Path| of.parent().unwrap().to_path_buf();
+        let words = gh_present("tehas/sandbox:t1");
+        assert_eq!(
+            words[2..8],
+            words_of("--pull=never --rm --entrypoint sh tehas/sandbox:t1 -c")
+        );
+        let script = words[8].replace(GH_SWITCH, &switch.display().to_string());
+        let asked = || {
+            let (own, gh) = (dir(&own), dir(&gh));
+            let path = format!("{}:{}:/usr/bin:/bin", own.display(), gh.display());
+            let mut sh = Command::new("/bin/sh");
+            sh.args(["-c", &script]).env("PATH", path);
+            sh.status().unwrap().code().unwrap()
+        };
+        fs::create_dir_all(dir(&own)).unwrap();
+        fs::create_dir_all(dir(&gh)).unwrap();
+        assert_eq!(asked(), 3);
+        crate::testing::write_exe(&switch, "#!/bin/sh\n").unwrap();
+        symlink(&switch, &gh).unwrap();
+        assert_eq!(asked(), 0);
+        crate::testing::write_exe(&own, "#!/bin/sh\n").unwrap();
+        assert_eq!(asked(), 4);
+        // A layer that replaced the link itself.
+        fs::remove_file(&own).unwrap();
+        fs::remove_file(&gh).unwrap();
+        crate::testing::write_exe(&gh, "#!/bin/sh\n").unwrap();
+        assert_eq!(asked(), 4);
+    }
+
+    fn words_of(text: &str) -> Vec<String> {
+        text.split(' ').map(String::from).collect()
+    }
+
     /// The origin is the one the release's vetted entry names, read the light
     /// way: pin, default entries, entry, git root, its trailing slash gone.
     #[test]
@@ -1958,6 +2153,25 @@ mod tests {
         adapter["entry"]["git_root"] = serde_json::Value::Null;
         let why = origin_of(ADAPTER_PIN, &serde_json::to_vec(&doc).unwrap()).unwrap_err();
         assert!(why.contains("names no git root"), "{why}");
+    }
+
+    /// The settle time is the vetted entry's, as the release's own names it.
+    /// One that names none, and entries or a pin that do not read, give the
+    /// longest: too short a time makes a write twice.
+    #[test]
+    fn the_settle_time_is_the_entrys_and_the_longest_where_none_is_said() {
+        let mut doc: serde_json::Value = serde_json::from_slice(DEFAULT_ENTRIES).unwrap();
+        let mut with = |n: serde_json::Value| {
+            for e in doc["entries"].as_array_mut().unwrap() {
+                e["entry"]["settle_seconds"] = n.clone();
+            }
+            settle_seconds_of(ADAPTER_PIN, &serde_json::to_vec(&doc).unwrap())
+        };
+        assert_eq!(with(60.into()), 60);
+        assert_eq!(with(serde_json::Value::Null), 600);
+        assert_eq!(with(601.into()), 600, "an entry that is refused");
+        assert_eq!(settle_seconds_of("not a pin", DEFAULT_ENTRIES), 600);
+        assert_eq!(settle_seconds_of(ADAPTER_PIN, b"not entries"), 600);
     }
 
     #[test]
@@ -2077,16 +2291,27 @@ mod tests {
         -v /a/mcp.json:/home/vscode/.pi/agent/mcp.json:ro \
         -v /a/settings.json:/home/vscode/.pi/agent/settings.json:ro";
 
+    /// The folder of forge.sock, from the container's own state, read-only:
+    /// every kind has it, after the shared list and the token folder.
+    const FORGE: &str = "-v /s/forge:/run/tehas/forge:ro";
+
     #[test]
-    fn a_turn_has_the_eight_mounts_in_order() {
-        assert_eq!(mount_options(Kind::Turn, &PATHS, "/a", None), words(EIGHT));
+    fn a_turn_has_the_eight_mounts_and_its_forge_folder_in_order() {
+        assert_eq!(
+            mount_options(Kind::Turn, &PATHS, "/a", None),
+            words(&format!("{EIGHT} {FORGE}"))
+        );
     }
+
+    /// A cycle's two mounts of its own, the forge folder read-only and then
+    /// the relay, as they follow the shared list and the token folder.
+    const CYCLE_OWN: &str = "-v /s/forge:/run/tehas/forge:ro -v /s/relay:/run/tehas/relay";
 
     #[test]
     fn only_a_cycle_has_the_relay_and_it_is_its_own_state() {
         assert_eq!(
             mount_options(Kind::Cycle, &PATHS, "/a", None),
-            words(&format!("{EIGHT} -v /s/relay:/run/tehas/relay"))
+            words(&format!("{EIGHT} {CYCLE_OWN}"))
         );
         for kind in [Kind::Turn, Kind::Session] {
             let all = mount_options(kind, &PATHS, "/a", Some("/g")).join(" ");
@@ -2099,12 +2324,76 @@ mod tests {
         let want = format!("{EIGHT} -v /g:/run/tehas/adapter:ro");
         assert_eq!(
             mount_options(Kind::Turn, &PATHS, "/a", Some("/g")),
-            words(&want)
+            words(&format!("{want} {FORGE}"))
         );
         assert_eq!(
             mount_options(Kind::Cycle, &PATHS, "/a", Some("/g")),
-            words(&format!("{want} -v /s/relay:/run/tehas/relay"))
+            words(&format!("{want} {CYCLE_OWN}"))
         );
+    }
+
+    /// Every kind's container is given the folder of forge.sock once, from
+    /// its own state, read-only, after the token folder and before a cycle's
+    /// relay and a session's build output.
+    #[test]
+    fn every_kind_has_its_forge_folder_once_read_only_before_its_own() {
+        let own = [
+            (Kind::Cycle, " -v /s/relay:/run/tehas/relay"),
+            (Kind::Turn, ""),
+            (Kind::Session, " -v /s/target:/home/vscode/.tehas-target"),
+        ];
+        for (kind, app) in own
+            .iter()
+            .flat_map(|&(kind, _)| [(kind, None), (kind, Some("/g"))])
+        {
+            let all = mount_options(kind, &PATHS, "/a", app);
+            let at: Vec<usize> = (0..all.len())
+                .filter(|&i| all[i].ends_with(":/run/tehas/forge:ro"))
+                .collect();
+            assert_eq!(at.len(), 1, "{all:?}");
+            let i = at[0];
+            assert_eq!(all[i], "/s/forge:/run/tehas/forge:ro");
+            assert_eq!(all[i - 1], "-v");
+            if let Some(token) = all
+                .iter()
+                .position(|w| w.ends_with(":/run/tehas/adapter:ro"))
+            {
+                assert!(token < i, "{all:?}");
+            }
+            let tail = own.iter().find(|(k, _)| *k == kind).expect("a kind").1;
+            assert_eq!(
+                &all[i..],
+                &words(&format!("/s/forge:/run/tehas/forge:ro{tail}"))[..],
+                "{kind:?}"
+            );
+        }
+        assert_eq!(FORGE_DIR, "/run/tehas/forge");
+        assert_eq!(FORGE_SOCKET, "forge.sock");
+    }
+
+    /// The forge folder is made 0700 by a cycle's prepared mounts, and made
+    /// so again where it stands wider; a link in its place is refused.
+    #[test]
+    fn a_cycles_prepared_mounts_make_the_forge_folder_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::testdir::TestDir::new("sandbox-forge-dir");
+        let dir = d.join("forge");
+        let dir = dir.to_string_lossy().into_owned();
+        forge_dir(&dir).expect("made");
+        let mode = |p: &str| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        forge_dir(&dir).expect("made again");
+        assert_eq!(mode(&dir), 0o700);
+        let link = d.join("link");
+        std::os::unix::fs::symlink(d.join("elsewhere"), &link).unwrap();
+        let link = link.to_string_lossy().into_owned();
+        assert!(forge_dir(&link).is_err());
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!d.join("elsewhere").exists());
     }
 
     /// The folder of a token is mounted once, at the place the helper and the
@@ -2125,13 +2414,48 @@ mod tests {
         assert_eq!(Kind::Session.app_dir(), Some(TokenDir::Session.relative()));
         for kind in [Kind::Cycle, Kind::Turn, Kind::Session] {
             assert_ne!(kind.app_dir(), Some(TokenDir::App.relative()), "{kind:?}");
+            assert_ne!(kind.app_dir(), Some(TokenDir::Lend.relative()), "{kind:?}");
+        }
+    }
+
+    /// The token the supervisor lends its own calls stays on the host: no
+    /// mount of a cycle, a turn or a session, on a person's token too, is
+    /// `state/adapter-lend`, a folder in it or a folder above it.
+    #[test]
+    fn the_lends_folder_is_in_no_containers_mounts() {
+        use std::path::Path;
+        let lend = Home::of_text("/h").token_dir(TokenDir::Lend);
+        assert_eq!(lend, Path::new("/h/state/adapter-lend"));
+        for (kind, token) in [
+            (Kind::Cycle, Token::App),
+            (Kind::Turn, Token::App),
+            (Kind::Session, Token::App),
+            (Kind::Session, Token::Caller("pat")),
+        ] {
+            let app = token_source(kind, "/h", token).expect("a folder");
+            let all = mount_options(kind, &PATHS, "/h/agent", app.as_deref());
+            let sources: Vec<&Path> = all
+                .iter()
+                .filter(|w| *w != "-v")
+                .filter_map(|w| w.split_once(':'))
+                .map(|(from, _)| Path::new(from))
+                .collect();
+            assert!(sources.contains(&Path::new(app.as_deref().expect("a token"))));
+            for from in sources {
+                assert!(
+                    !from.starts_with(&lend) && !lend.starts_with(from),
+                    "{kind:?} is given {}",
+                    from.display()
+                );
+            }
         }
     }
 
     #[test]
     fn a_sessions_build_output_comes_after_the_shared_list() {
-        let want =
-            format!("{EIGHT} -v /g:/run/tehas/adapter:ro -v /s/target:/home/vscode/.tehas-target");
+        let want = format!(
+            "{EIGHT} -v /g:/run/tehas/adapter:ro {FORGE} -v /s/target:/home/vscode/.tehas-target"
+        );
         assert_eq!(
             mount_options(Kind::Session, &PATHS, "/a", Some("/g")),
             words(&want)
@@ -2145,6 +2469,20 @@ mod tests {
             all.extend(mount_options(kind, &PATHS, "/a", Some("/g")));
             let all = all.join(" ");
             for word in ["docker.sock", ".ssh", ".config/tehas", "--privileged"] {
+                assert!(!all.contains(word), "{kind:?} has {word}");
+            }
+            // Only the folder of the supervisor's socket is named, never a
+            // socket of the host, nor the marks and the folder by which a
+            // program of the host finds the adapter host's sockets.
+            for word in [
+                FORGE_SOCKET,
+                "cycle.sock",
+                "console.sock",
+                "TEHAS_CYCLE_MARK",
+                "TEHAS_DISPATCH_MARK",
+                "TEHAS_ADAPTER_SOCK_DIR",
+                "TOKEN",
+            ] {
                 assert!(!all.contains(word), "{kind:?} has {word}");
             }
         }

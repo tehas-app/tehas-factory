@@ -52,6 +52,8 @@ no-new-privileges:true
 -v
 @T@/home/tehas/state/adapter-session:/run/tehas/adapter:ro
 -v
+@T@/home/tehas/dev/main.state/forge:/run/tehas/forge:ro
+-v
 @T@/home/tehas/dev/main.state/target:/home/vscode/.tehas-target
 -e
 PI_ENSEMBLE_SANDBOX_MODE=1

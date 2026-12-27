@@ -4,7 +4,7 @@
 //! the peer is the instance's login user and holds the instance's group,
 //! and closes a connection that is not before it reads a frame of its.
 //!
-//! The kernel answers the peer's real uid and gid, its pid, and nothing
+//! The kernel answers the peer's effective uid and gid, its pid, and nothing
 //! of its supplementary groups. The group is held to in two ways: the
 //! peer's gid is the instance's, or `/etc/group` says the login user holds
 //! that group, which is what the instance's bootstrap does for it. The
@@ -21,6 +21,9 @@
 //! [`Peer::Own`] wants an equal uid and reads no group file. Root is
 //! admitted beside it, as here: a caller that runs as root starts the
 //! child as another account and stays a peer of it.
+//!
+//! The agent's socket admits the uid the unit names, as [`Peer::Own`], or
+//! each of the uids it names, as [`Peer::Agents`], and root beside them.
 
 use std::io;
 use std::os::unix::net::UnixStream;
@@ -31,7 +34,7 @@ const ROOT: u32 = 0;
 /// What the kernel reports of the peer of a connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cred {
-    /// The peer's real uid.
+    /// The peer's effective uid.
     pub uid: u32,
     /// The peer's gid.
     pub gid: u32,
@@ -60,6 +63,12 @@ pub enum Peer {
     Own {
         /// The uid of the account that started the child.
         uid: u32,
+    },
+    /// The agent's socket where the unit names several uids: each of them,
+    /// root beside them, and no other. No child has this peer.
+    Agents {
+        /// The uids the unit names.
+        uids: Vec<u32>,
     },
 }
 
@@ -131,6 +140,11 @@ pub fn accepts(cred: &Cred, want: &Peer, group_text: &str) -> Result<(), String>
         Peer::Own { uid } if cred.uid == *uid || cred.uid == ROOT => Ok(()),
         Peer::Own { uid } => Err(format!(
             "the peer is uid {}, not the account that started the child ({uid}) nor root",
+            cred.uid
+        )),
+        Peer::Agents { uids } if uids.contains(&cred.uid) || cred.uid == ROOT => Ok(()),
+        Peer::Agents { uids } => Err(format!(
+            "the peer is uid {}, not one the agent's socket admits ({uids:?}) nor root",
             cred.uid
         )),
     }
@@ -344,6 +358,37 @@ mod tests {
                 "the uid alone opens no service socket: {group_text:?}"
             );
         }
+    }
+
+    /// A socket of several uids admits each of them, whatever its group,
+    /// and root. A uid beside one of them is refused, and so is one that
+    /// only shares a group with them, by gid or by the group file.
+    #[test]
+    fn several_agents_are_each_admitted_and_no_neighbour() {
+        let groups = "agents:x:4012:u4012,u4020,u4011";
+        for uids in [vec![4012, 4020], vec![4012, 4020, 4031]] {
+            let want = Peer::Agents { uids: uids.clone() };
+            for uid in uids.iter().copied().chain([0]) {
+                for gid in [uid, 4012, 999] {
+                    assert_eq!(accepts(&Cred { uid, gid }, &want, groups), Ok(()), "{uid}");
+                }
+            }
+            for uid in [1, 2002, 4011, 4013, 4019, 4021, 4030, 4032, 65534] {
+                for gid in [uid, 0, 4012, 4020] {
+                    let why =
+                        accepts(&Cred { uid, gid }, &want, groups).expect_err("no uid of the list");
+                    assert!(why.contains(&format!("uid {uid},")), "{why}");
+                }
+            }
+        }
+        let two = Peer::Agents {
+            uids: vec![4012, 4020],
+        };
+        let third = Cred {
+            uid: 4031,
+            gid: 4012,
+        };
+        assert!(accepts(&third, &two, groups).is_err(), "not on this list");
     }
 
     /// A child serves its own account alone: an equal uid is the peer,

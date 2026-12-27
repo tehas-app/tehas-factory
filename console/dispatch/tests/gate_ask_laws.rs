@@ -7,6 +7,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
@@ -14,18 +15,19 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 use tehas_core::hold::{Held as ReportHeld, Report, HELD_GATE};
 use tehas_core::home::Home;
 use tehas_core::plugin::door::{
-    read_exact, read_head, write_frame, Answer, Ask, Cause, Grant, DOOR_SOCKET,
+    door_sock_path, read_exact, read_head, write_frame, Answer, Ask, CacheEntry, Cause, Code,
+    Grant, ModuleBytes, DOOR_SOCKET,
 };
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::exec::fake::{exited, fails, ok, Fake};
-use tehas_core::plugin::exec::{Cmd, Exec, Git, Host};
+use tehas_core::plugin::exec::{Cmd, Done, Exec, Git, Host};
 use tehas_core::plugin::fetch;
 use tehas_core::plugin::gate::{self, Gated, NoAnswer};
 use tehas_core::plugin::state::{State, Word};
@@ -33,7 +35,6 @@ use tehas_core::plugin::{grants_setting, MAX_DEFAULT};
 use tehas_core::testdir::TestDir;
 use tehas_dispatch::decide::{Action, CycleStart, Decision, StartExtra};
 use tehas_dispatch::gatestep::{book_report, keep, poll_the_gate_with, said, GateHold, GateStep};
-use tehas_dispatch::Settings;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const PLUGIN: &str = "guard";
@@ -73,11 +74,24 @@ fn manifest_timed(gated: bool, timeout_secs: u64) -> String {
     });
     if gated {
         // The gated hook's entry is a core module the manifest itself
-        // lists: the door compiles components and runs no script, so a
-        // hook the gate may ask names a module under `wasm`.
+        // lists: a compiled hook the gate may ask names a module under
+        // `wasm`; JavaScript travels under `dist/` instead.
         m["wasm"] = json!({"gate": {"path": ENTRY}});
     }
     m.to_string()
+}
+
+/// The manifest of a gated plugin whose hook at the point is JavaScript:
+/// the gate ask of such a hook carries a script, and the door has no
+/// compile to word for it. The run's time is the law's, in seconds.
+fn manifest_script_hooked(timeout_secs: u64) -> String {
+    json!({
+        "plugin": 2, "spec": "2.0.0-r8", "name": PLUGIN, "label": "Guard",
+        "asks": ["product", "hook:before:cycle.started"],
+        "driver": DRIVER, "timeout": timeout_secs,
+        "hooks": [{"at": "hook:before:cycle.started", "entry": "dist/hook/main.js"}],
+    })
+    .to_string()
 }
 
 /// The instance's record that the plugin stands served: the gate reads
@@ -118,6 +132,10 @@ enum Script {
     Bytes(&'static [u8]),
     /// Answers this frame.
     Frame(Answer),
+    /// Sends the door's word that the component is ready, its entry
+    /// named, then answers this frame: the two-phase answer of a door
+    /// that stored the compile and whose run then ended another way.
+    Reported(CacheEntry, Answer),
     /// Takes the ask and answers nothing.
     Silent,
     /// Stops before it answers.
@@ -154,10 +172,16 @@ fn a_door(name: &str, script: Script) -> Door {
             _keep: keep,
         };
     }
-    let answer = match &script {
-        Script::Bytes(b) => Some(Answer::Returned(b.to_vec())),
-        Script::Frame(a) => Some(a.clone()),
-        _ => None,
+    let (word, answer) = match &script {
+        Script::Bytes(b) => (None, Some(Answer::Returned(b.to_vec()))),
+        Script::Frame(a) => (None, Some(a.clone())),
+        Script::Reported(entry, a) => (
+            Some(Answer::Started {
+                entry: Some(entry.clone()),
+            }),
+            Some(a.clone()),
+        ),
+        _ => (None, None),
     };
     let silent = matches!(script, Script::Silent);
     let listener = UnixListener::bind(dir.join(DOOR_SOCKET)).expect("the door stands");
@@ -177,16 +201,22 @@ fn a_door(name: &str, script: Script) -> Door {
             }
             let Ok(a) = Ask::decode(&body) else { continue };
             thread_asks.lock().expect("the asks").push(a);
-            // The run's channel follows the ask, and the real door takes it
-            // before it answers. A door that ends the connection with it
-            // unread breaks the asker's send, which reads as a crash.
-            if read_exact(&mut stream, &mut [0u8; 1]).is_err() {
-                continue;
-            }
+            // The ask's channel rides the same stream behind the frame as
+            // an `SCM_RIGHTS` gift of one byte: the door waits for that
+            // byte before it answers. A door that answered first could
+            // end the connection while the asker's second write was still
+            // on its way, and that write meeting a closed door is the
+            // asker's crash, not the door's silence.
+            let mut gift = [0u8; 1];
+            let _ = stream.read(&mut gift);
             if silent {
                 // The door keeps the ask: no answer comes.
                 thread::sleep(Duration::from_secs(5));
                 continue;
+            }
+            if let Some(word) = &word {
+                let bytes = word.encode(key, id).expect("the word encodes");
+                let _ = write_frame(&mut stream, &bytes);
             }
             if let Some(answer) = &answer {
                 let bytes = answer.encode(key, id).expect("the answer encodes");
@@ -204,9 +234,8 @@ fn a_door(name: &str, script: Script) -> Door {
     }
 }
 
-/// The host's environment as the laws give it: the switch, the pins, the
-/// door's socket.
-fn vars(sock: &Path, on: bool) -> HashMap<String, String> {
+/// The host's environment as the laws give it: the switch and the pins.
+fn vars(on: bool) -> HashMap<String, String> {
     let mut v = HashMap::new();
     v.insert(
         "TEHAS_PLUGIN".to_string(),
@@ -219,10 +248,6 @@ fn vars(sock: &Path, on: bool) -> HashMap<String, String> {
     v.insert(
         "TEHAS_PLUGINS".to_string(),
         format!("{PLUGIN}=https://law.example/guard@{COMMIT}"),
-    );
-    v.insert(
-        "TEHAS_ADAPTER_SOCK_DIR".to_string(),
-        sock.display().to_string(),
     );
     // The host's grants for the pin: the gate asks the door with these
     // words, never the manifest's own asks. A law that speaks of other
@@ -242,21 +267,53 @@ fn vars(sock: &Path, on: bool) -> HashMap<String, String> {
 /// the commit cannot.
 fn a_fake(manifest: &str) -> Fake {
     let mut x = Fake::new();
+    let driver = "export function run(ctx) { return ctx; }";
+    let component = "(component)";
     x.on(&format!("cat-file -e {COMMIT}"), exited(0, "", ""));
+    x.on(
+        &format!("cat-file -s {COMMIT}:tehas-plugin.json"),
+        ok(&manifest.len().to_string()),
+    );
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         ok(manifest),
     );
     x.on(
-        &format!("cat-file blob {COMMIT}:{DRIVER}"),
-        ok("export function run(ctx) { return ctx; }"),
+        &format!("cat-file -s {COMMIT}:{DRIVER}"),
+        ok(&driver.len().to_string()),
+    );
+    x.on(&format!("cat-file blob {COMMIT}:{DRIVER}"), ok(driver));
+    x.on(
+        &format!("cat-file -s {COMMIT}:{ENTRY}"),
+        ok(&component.len().to_string()),
+    );
+    x.on(&format!("cat-file blob {COMMIT}:{ENTRY}"), ok(component));
+    // A gated hook whose entry is JavaScript: the gate ask of such a
+    // hook is a script ask. Laws that ask with it stand no module set,
+    // so only the script's own file is read.
+    let hook = "export function run(ctx) { return ctx; }";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/main.js"),
+        ok(&hook.len().to_string()),
     );
     x.on(
-        &format!("cat-file blob {COMMIT}:{ENTRY}"),
-        ok("(component)"),
+        &format!("cat-file blob {COMMIT}:dist/hook/main.js"),
+        ok(hook),
     );
     x
 }
+
+/// What `cat-file -s` answers for a blob: the count of its bytes. The
+/// poll asks the size before it reads, so a law that lets a file be
+/// read names both answers, and a law that holds the file as absent
+/// refuses both.
+fn size(text: &str) -> Done {
+    ok(&text.len().to_string())
+}
+
+/// One more than the thirty-two MiB a gate ask may carry of code by
+/// default, the cap of `TEHAS_PLUGIN_COMPONENT_MAX`.
+const OVER: usize = (32 << 20) + 1;
 
 fn start(issue: u64) -> Action {
     Action::Start(Box::new(CycleStart {
@@ -272,6 +329,7 @@ fn start(issue: u64) -> Action {
         body_sha256: String::new(),
         title_sha256: None,
         links: Vec::new(),
+        last_edit: None,
         extra: StartExtra::default(),
     }))
 }
@@ -312,18 +370,17 @@ fn the_gate_env(
     x: &mut Fake,
     clock: &dyn Fn() -> Duration,
 ) -> GateStep {
-    let settings = Settings::parse(&json!({}));
     let d = Decision {
         actions,
         ..Default::default()
     };
-    let mut v = vars(&door.dir, on);
+    let mut v = vars(on);
     for (k, val) in extra {
         v.insert((*k).to_string(), (*val).to_string());
     }
     poll_the_gate_with(
         home,
-        &settings,
+        Some(&door_sock_path(&door.dir)),
         &d,
         1_700_000_000,
         &|k| v.get(k).cloned().unwrap_or_default(),
@@ -380,7 +437,15 @@ fn all_held_for(step: &GateStep, issues: &[u64], setting: &str, why: &str) {
             "the hold tells the why of the reading: {}",
             h.text
         );
+        assert!(!h.text.contains("tehas plugin disable"), "{}", h.text);
     }
+}
+
+/// A hold for a plugin that cannot be asked names, once, the command that
+/// ends it for every issue: a lift is of one alone.
+fn names_the_way_out(text: &str) {
+    let off = format!("tehas plugin disable {PLUGIN}");
+    assert_eq!(text.matches(&off).count(), 1, "{text}");
 }
 
 /// A plugin that holds the point before a cycle starts is asked once, at
@@ -417,7 +482,8 @@ fn a_cycle_start_of_a_plugin_holding_the_cycle_started_hook_asks_the_door_before
         "the manifest's seconds ride the ask as the run's milliseconds"
     );
     assert_eq!(
-        a.component, COMPONENT,
+        a.code,
+        Code::Component(COMPONENT.to_vec()),
         "the component is the pinned commit's"
     );
 }
@@ -443,28 +509,33 @@ fn no_answer_in_any_way_starts_no_cycle_of_a_gated_plugin() {
         // The doors that do answer answer on a thread of the test's own
         // process: the manifest's thirty seconds hold the ask open until
         // that thread speaks, on any runner. The door that answers none
-        // needs no such grace — the read must give up on its own — so the
-        // law stands the poll's clock one second inside its bound: the
-        // ask is not forestalled (the bound leaves it a second to live)
-        // and its read ends at that second as the Late no answer, whether
-        // or not the runner ever schedules the silent door again.
-        let manifest = manifest_timed(true, 30);
+        // needs no such grace — the read must give up on its own — and
+        // it gives up on a script ask, whose run's time is a second and
+        // its patience: the ask of a quiet door is a script ask, so the
+        // compile's bound stands outside it and the wall can say the
+        // read ended at the run's own time, not at the quarter of an
+        // hour a component ask may wait for the door's word.
+        let manifest = if silent {
+            manifest_script_hooked(1)
+        } else {
+            manifest_timed(true, 30)
+        };
         let mut x = a_fake(&manifest);
         let keep = TestDir::new(&format!("gate-no-{no:?}-home"));
-        let step = if silent {
-            the_gate_clocked(vec![start(40)], keep.path(), &door, &[], &mut x, &|| {
-                Duration::from_secs(1_499)
-            })
-        } else {
-            the_gate_clocked(
-                vec![start(40)],
-                keep.path(),
-                &door,
-                &[],
-                &mut x,
-                &no_elapsed,
-            )
-        };
+        let at = Instant::now();
+        let step = the_gate_clocked(
+            vec![start(40)],
+            keep.path(),
+            &door,
+            &[],
+            &mut x,
+            &no_elapsed,
+        );
+        assert!(
+            !silent || at.elapsed() < Duration::from_secs(60),
+            "a quiet door held the script ask past its own run time: {:?}",
+            at.elapsed()
+        );
         assert!(
             step.proceed.is_empty(),
             "{no:?}: the start proceeds although the door answered none"
@@ -488,6 +559,46 @@ fn no_answer_in_any_way_starts_no_cycle_of_a_gated_plugin() {
             step.held[0].text
         );
     }
+}
+
+/// The quiet door ends its component ask the same way, from the other
+/// side of the two-phase path: the compile's fifteen minutes is a
+/// ceiling that phase may never pass, and the ask's own remaining time
+/// is the bound it actually stands under. A component ask of a door
+/// that answers nothing gives up at the second the manifest gives the
+/// run, is held as no answer, and starts no cycle — the poll never
+/// waits a quarter of an hour on a silent socket.
+#[test]
+fn a_quiet_door_ends_a_component_ask_at_the_asks_own_time() {
+    let door = a_door("gate-quiet-component", Script::Silent);
+    let mut x = a_fake(&manifest_timed(true, 1));
+    let keep = TestDir::new("gate-quiet-component-home");
+    // The poll's clock, given one second short of its whole budget: the
+    // ask's compile bound is what the poll has left, one second, never
+    // the door's fifteen minutes.
+    let almost = || Duration::from_secs(1_499);
+    let at = Instant::now();
+    let step = the_gate_clocked(vec![start(40)], keep.path(), &door, &[], &mut x, &almost);
+    assert!(
+        at.elapsed() < Duration::from_secs(60),
+        "the quiet door held the component ask past its own time: {:?}",
+        at.elapsed()
+    );
+    assert!(
+        step.proceed.is_empty() && step.refused.is_empty(),
+        "a silent door answered a component ask with a start or a refusal"
+    );
+    let no = NoAnswer::Late;
+    assert_eq!(
+        step.held,
+        vec![GateHold {
+            action: 0,
+            issue: 40,
+            plugin: PLUGIN.to_string(),
+            text: Gated::Unavailable(no).text(PLUGIN).expect("a held text"),
+        }],
+        "the component ask of a silent door is held as no answer"
+    );
 }
 
 /// An allow lets the start through, and one issue meets the door once per
@@ -604,11 +715,10 @@ fn the_poll_writes_a_gate_hold_into_the_held_book_of_the_report() {
         report: Some(Report::default()),
         ..Default::default()
     };
-    let settings = Settings::parse(&json!({}));
-    let v = vars(&door.dir, true);
+    let v = vars(true);
     let step = poll_the_gate_with(
         home.path(),
-        &settings,
+        Some(&door_sock_path(&door.dir)),
         &d,
         1_700_000_000,
         &|k| v.get(k).cloned().unwrap_or_default(),
@@ -740,6 +850,10 @@ fn an_unreadable_manifest_at_a_fetched_pin_holds_the_start_and_never_reads_as_al
     let mut x = a_fake(&manifest_timed(true, 30));
     // The commit stands fetched: its manifest alone cannot be read.
     x.on(
+        &format!("cat-file -s {COMMIT}:tehas-plugin.json"),
+        fails("fatal: not a valid object name"),
+    );
+    x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         fails("fatal: not a valid object name"),
     );
@@ -821,6 +935,10 @@ fn a_pin_the_host_has_not_fetched_yet_is_skipped_with_a_line_and_holds_nothing()
     x.on(
         &format!("rev-parse --verify --quiet {}", fetch::keep_ref(COMMIT)),
         exited(1, "", ""),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:tehas-plugin.json"),
+        fails("fatal: not a valid object name"),
     );
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
@@ -921,6 +1039,10 @@ fn a_hold_after_earlier_skips_carries_their_lines_too() {
     // plugin's manifest then cannot be read at its fetched commit, and
     // the whole decision holds on it.
     x.on(
+        &format!("cat-file -s {COMMIT}:tehas-plugin.json"),
+        fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
+    );
+    x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
     );
@@ -982,6 +1104,10 @@ fn a_fetched_check_that_cannot_be_made_holds_with_its_reason_and_never_skips() {
     // check of the repository alone, and a check that cannot answer
     // opens none.
     x.on(
+        &format!("cat-file -s {COMMIT}:tehas-plugin.json"),
+        fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
+    );
+    x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
     );
@@ -1035,6 +1161,7 @@ fn a_fetched_check_that_cannot_be_made_holds_with_its_reason_and_never_skips() {
         0,
         "a blind check asks the door nothing"
     );
+    names_the_way_out(&step.held[0].text);
 }
 
 /// The state file of the fetch is one of the two reads every other run of
@@ -1141,6 +1268,7 @@ fn a_plugin_unbuilt_at_its_pin_holds_the_start() {
         step.held[0].text
     );
     assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+    names_the_way_out(&step.held[0].text);
 }
 
 /// A refused plugin says so at the pin: the hold carries the refusal the
@@ -1174,7 +1302,59 @@ fn a_refused_plugin_names_its_refusal_in_the_hold() {
         "the hold carries the refusal's own why: {}",
         step.held[0].text
     );
+    names_the_way_out(&step.held[0].text);
     assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The refusal can hold a text of the plugin, and a hold is read by a person.
+#[test]
+fn a_refusal_that_hides_a_character_is_held_by_its_code() {
+    let door = a_door("state-refused-unseen", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let home = TestDir::new("state-refused-unseen");
+    served(home.path(), PLUGIN);
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("state.json"),
+        State::refused(COMMIT, "reach: a\u{1b}[2K\u{202e}b").json(),
+    )
+    .expect("the refused state stands");
+    let starts = vec![start(7)];
+    let step = the_gate_env(starts, home.path(), &door, true, &[], &mut x, &no_elapsed);
+    let text = &step.held[0].text;
+    assert!(
+        text.contains(r"it is refused: reach: a\u{1b}[2K\u{202e}b"),
+        "{text}"
+    );
+    // A manifest that the poll itself refuses.
+    let reach = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "guard", "label": "Guard", "asks": [], "kind": "adapter", "adapter": {"reach": {"roots": [{"origin": "a\u001b[2K\u202eb", "path": "/v9/a", "barred": []}], "exact": [], "persisted": {"origin": "depot", "path": "/v9/ask"}, "search": {"scope": "shed", "plain": ["is"], "dated": ["closed"], "refused": ["org"], "key": "q"}, "answers": {"data": "note", "roots": {"note": "own"}, "identity": {"at": ["at"], "number": "no", "name": "who"}, "references": [], "accounts": [], "account_keys": [], "self_keys": [], "stub_keys": [], "bare_keys": [], "connection": [], "items": "nodes", "linked": []}}}}"#;
+    let mut x = a_fake(reach);
+    let starts = vec![start(7)];
+    let step = the_gate_env(starts, home.path(), &door, true, &[], &mut x, &no_elapsed);
+    let text = &step.held[0].text;
+    assert!(
+        text.contains(r"names no origin: a\u{1b}[2K\u{202e}b"),
+        "{text}"
+    );
+}
+
+/// The refusal of a plugin with a start hook has the command itself: the
+/// hold does not say it twice.
+#[test]
+fn a_refusal_that_names_the_way_out_is_held_with_it_once() {
+    let door = a_door("state-refused-hook", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let home = TestDir::new("state-refused-hook");
+    served(home.path(), PLUGIN);
+    let why = format!("until it is turned off: tehas plugin disable {PLUGIN}");
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("state.json"),
+        State::refused(COMMIT, why).json(),
+    )
+    .expect("the refused state stands");
+    let starts = vec![start(7)];
+    let step = the_gate_env(starts, home.path(), &door, true, &[], &mut x, &no_elapsed);
+    assert_eq!(step.held.len(), 1);
+    names_the_way_out(&step.held[0].text);
 }
 
 /// The host's grants for the pin are the second of the two reads: grants
@@ -1239,6 +1419,101 @@ fn grants_the_host_cannot_read_hold_the_start() {
         step.held[0].text
     );
     assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// A plugin pinned at a version runs the commit its grants line names, so
+/// it is asked at that commit as a commit pin is. With no commit granted,
+/// or a grants line that does not read, one that ran here holds, and one
+/// this host never made anything of is passed over with its cure.
+#[test]
+fn a_version_is_asked_at_its_granted_commit_and_holds_without_one() {
+    let at = format!("{PLUGIN}=https://law.example/guard@v1.2.0");
+    let gs = grants_setting(PLUGIN);
+    let door = a_door("version-granted", Script::Bytes(ALLOW));
+    let home = TestDir::new("version-granted");
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let step = the_gate_clocked(
+        vec![start(7)],
+        home.path(),
+        &door,
+        &[("TEHAS_PLUGINS", &at)],
+        &mut x,
+        &no_elapsed,
+    );
+    assert_eq!(step.proceed, vec![0]);
+    assert_eq!(door.connects.load(Ordering::SeqCst), 1, "it is asked");
+    let cure = format!("v1.2.0 is not granted yet: run tehas plugin review {PLUGIN}");
+    for line in ["", "no commit, no grants"] {
+        let settings = [("TEHAS_PLUGINS", at.as_str()), (gs.as_str(), line)];
+        let door = a_door("version-ungranted", Script::Bytes(ALLOW));
+        let home = TestDir::new("version-ungranted");
+        served(home.path(), PLUGIN);
+        let ask = |x: &mut Fake| {
+            let starts = vec![start(7)];
+            the_gate_env(starts, home.path(), &door, true, &settings, x, &no_elapsed)
+        };
+        let step = ask(&mut x);
+        assert!(step.proceed.is_empty(), "{line:?}");
+        let text = &step.held[0].text;
+        assert!(text.contains(&cure), "{text}");
+        names_the_way_out(text);
+        fs::remove_file(home.path().join("plugins").join(PLUGIN).join("state.json"))
+            .expect("nothing of it was made here");
+        let step = ask(&mut x);
+        assert_eq!(step.proceed, vec![0], "{line:?}");
+        assert_eq!(step.skipped, vec![format!("{PLUGIN}: {cure}")]);
+        assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// A version its tag refused before the fetch leaves its commit unfetched
+/// until a person acts: where the plugin was here before that holds, with
+/// the refusal, and a new plugin is passed over as an unfetched pin is.
+#[test]
+fn a_version_refused_before_its_fetch_holds_where_the_plugin_was_here() {
+    let at = format!("{PLUGIN}=https://law.example/guard@v1.3.0");
+    let mut x = a_fake(&manifest_timed(true, 30));
+    x.on(&format!("cat-file -e {COMMIT}"), exited(1, "", ""));
+    x.on(
+        &format!("rev-parse --verify --quiet {}", fetch::keep_ref(COMMIT)),
+        exited(1, "", ""),
+    );
+    for read in ["-s", "blob"] {
+        x.on(
+            &format!("cat-file {read} {COMMIT}:tehas-plugin.json"),
+            fails("fatal: not a valid object name"),
+        );
+    }
+    for was_here in [true, false] {
+        let door = a_door("version-refused", Script::Bytes(ALLOW));
+        let home = TestDir::new("version-refused");
+        served(home.path(), PLUGIN);
+        let dir = home.path().join("plugins").join(PLUGIN);
+        let refused = State::refused(COMMIT, "the tag v1.3.0 is at another commit");
+        fs::write(dir.join("state.json"), refused.json()).expect("the refusal stands");
+        if !was_here {
+            fs::remove_dir(dir.join("repo.git")).expect("nothing was fetched");
+        }
+        let step = the_gate_env(
+            vec![start(7)],
+            home.path(),
+            &door,
+            true,
+            &[("TEHAS_PLUGINS", &at)],
+            &mut x,
+            &no_elapsed,
+        );
+        assert_eq!(step.proceed.is_empty(), was_here);
+        if was_here {
+            let text = &step.held[0].text;
+            assert!(
+                text.contains("the tag v1.3.0 is at another commit"),
+                "{text}"
+            );
+            names_the_way_out(text);
+        }
+        assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+    }
 }
 
 /// A lift carries a start only while its spend stands in the kept book:
@@ -1307,7 +1582,8 @@ fn the_gate_ask_carries_the_hooks_entry_and_never_the_drivers_js() {
     let asks = door.asks.lock().expect("the asks");
     assert_eq!(asks.len(), 1, "the door is asked once");
     assert_eq!(
-        asks[0].component, COMPONENT,
+        asks[0].code,
+        Code::Component(COMPONENT.to_vec()),
         "the ask carries the hook entry's bytes as its component"
     );
     assert!(
@@ -1325,6 +1601,10 @@ fn the_gate_ask_carries_the_hooks_entry_and_never_the_drivers_js() {
 fn a_gate_plugin_whose_entry_is_unreadable_is_held_and_nothing_else_is_sent() {
     let door = a_door("gate-entry-missing", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_of(true));
+    x.on(
+        &format!("cat-file -s {COMMIT}:{ENTRY}"),
+        fails("fatal: not a valid object name"),
+    );
     x.on(
         &format!("cat-file blob {COMMIT}:{ENTRY}"),
         fails("fatal: not a valid object name"),
@@ -1615,9 +1895,10 @@ fn a_plugin_recorded_off_gates_nothing_and_its_code_is_never_sent() {
     );
 }
 
-/// The asks run within the poll's own bound: past it, the ask that did not
-/// run ends as the no answer it would have become — the Late one, holding —
-/// and the door is never met with what could not be asked in time.
+/// The poll's own bound covers the whole step, the reading of the pins
+/// first of all: a tick that arrives with its bound already spent reads
+/// no pin, asks nothing of the door, and holds every start of the tick.
+/// Nothing is let through on a reading the poll did not finish.
 #[test]
 fn past_the_polls_own_bound_the_unasked_hold_and_the_door_is_never_met() {
     let door = a_door("budget-over", Script::Bytes(ALLOW));
@@ -1640,10 +1921,9 @@ fn past_the_polls_own_bound_the_unasked_hold_and_the_door_is_never_met() {
     for h in &step.held {
         assert_eq!(
             h.text,
-            Gated::Unavailable(NoAnswer::Late)
-                .text(PLUGIN)
-                .expect("a held text"),
-            "the ask that did not run ends as the Late no answer it would have become"
+            "the gate cannot read the bound of the poll's own tick: \
+             the tick spent its bound while the gated plugins were read",
+            "the bound spent before the pins were read holds with the bound named"
         );
     }
     assert_eq!(
@@ -1652,8 +1932,9 @@ fn past_the_polls_own_bound_the_unasked_hold_and_the_door_is_never_met() {
         "an ask the bound forestalled never meets the door"
     );
     assert!(
-        x.ran_any(&format!("cat-file blob {COMMIT}:tehas-plugin.json")),
-        "the gating reads ran; it is the asking the bound stopped"
+        !x.ran_any(&format!("cat-file blob {COMMIT}:tehas-plugin.json")),
+        "a tick already past its bound reads no pin at all: {:?}",
+        x.ran
     );
     assert!(
         !x.ran_any(&format!("cat-file blob {COMMIT}:{ENTRY}")),
@@ -1671,10 +1952,13 @@ fn the_bound_running_out_midway_holds_only_the_asks_that_never_went() {
     let mut x = a_fake(&manifest_timed(true, 30));
     let home = TestDir::new("budget-midway");
     let calls = Cell::new(0u32);
+    // The tick spends its bound as the asks run, not before them: the
+    // bound is intact for the pins' reading and the first ask's own
+    // reckoning, and spent from the second ask on.
     let clock = || {
         let n = calls.get();
         calls.set(n + 1);
-        if n == 0 {
+        if n < 2 {
             Duration::ZERO
         } else {
             Duration::from_secs(2_000)
@@ -1734,38 +2018,704 @@ fn manifest_hooking(entry: &str, modules: Option<&[(&str, &str)]>) -> String {
     m.to_string()
 }
 
-/// The door compiles components and runs no script: a gated plugin whose
-/// hook at the point names a JavaScript file has no way to answer its
-/// gate. That holds every start, with the reason said, and never passes:
-/// the door is connected no once and the script is never even read.
+/// The door runs the plugin's own JavaScript too: a gated plugin whose
+/// hook at the point names a file under `dist/` with the `.js`
+/// extension is asked as itself. Its code travels as a script, not a
+/// blob: the entry and the files it reaches through its imports, each
+/// read at the pinned commit, the door's own joiner making one source
+/// when it runs the ask.
 #[test]
-fn a_gated_hook_whose_entry_is_javascript_holds_the_start_and_asks_nothing() {
-    let door = a_door("hook-js", Script::Bytes(ALLOW));
+fn a_gated_hook_whose_entry_is_javascript_is_asked_with_its_own_script() {
+    let door = a_door("hook-js-asked", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    let before =
+        "import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n";
+    let words = "export const hello = (ctx) => JSON.stringify(ctx);\n";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        size(words),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/words.js"),
+        ok(words),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "the script hook answers its own gate"
+    );
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 1, "the door is asked once");
+    assert_eq!(
+        asks[0].code,
+        Code::Script {
+            entry: "dist/hook/before.js".to_string(),
+            files: vec![
+                ("dist/hook/before.js".to_string(), before.to_string()),
+                ("dist/hook/words.js".to_string(), words.to_string()),
+            ],
+        },
+        "the ask carries the entry and the file it reaches, each text as the pin holds it"
+    );
+}
+
+/// A file the plugin reaches but the pinned commit cannot answer for is
+/// no gate: the script the door would run is incomplete, so the start
+/// holds as the failed no answer and the door is connected no once. The
+/// unreadable half of a script is never sent as if it were whole.
+#[test]
+fn a_gated_hook_that_imports_a_file_the_pin_does_not_answer_for_is_held() {
+    let door = a_door("hook-js-missing", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    let before =
+        "import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        fails("fatal: not a valid object name"),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/words.js"),
+        fails("fatal: not a valid object name"),
+    );
     let step = the_gate(vec![start(7)], &door, true, &mut x);
     assert!(
         step.proceed.is_empty(),
-        "a script hook answers no gate: its starts go nowhere"
+        "a script with an unreadable import starts nothing"
     );
     assert!(step.refused.is_empty(), "no answer came to refuse anything");
-    assert_eq!(step.held.len(), 1, "the ungatable hook holds");
-    assert!(
-        step.held[0].text.contains(
-            "dist/hook/before.js is not a core module the manifest lists: the door runs no script"
-        ),
-        "the hold says what the door cannot run: {}",
-        step.held[0].text
+    assert_eq!(
+        step.held,
+        vec![GateHold {
+            action: 0,
+            issue: 7,
+            plugin: PLUGIN.to_string(),
+            text: Gated::Unavailable(NoAnswer::Failed)
+                .text(PLUGIN)
+                .expect("a held text"),
+        }],
+        "the unreadable import holds as the failed no answer"
     );
     assert_eq!(
         door.connects.load(Ordering::SeqCst),
         0,
-        "a hook the door cannot run asks the door nothing"
+        "a script that cannot be completed asks the door nothing"
     );
     assert!(
-        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/hook/before.js")),
-        "the script itself is never read: {:?}",
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/hook/words.js")),
+        "the missing file is refused at its size, its bytes are never read: {:?}",
         x.ran
     );
+}
+
+/// Files that import each other in a ring reach no end and join to
+/// nothing: as with an unreadable file, the script is no answer, the
+/// start holds and the door hears nothing.
+#[test]
+fn a_gated_hook_whose_files_import_each_other_in_a_ring_is_held() {
+    let door = a_door("hook-js-ring", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    let before =
+        "import { other } from \"./around.js\";\nexport function run(ctx) { return other(ctx); }\n";
+    let around = "import { run } from \"./before.js\";\nexport const other = (ctx) => run(ctx);\n";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/around.js"),
+        size(around),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/around.js"),
+        ok(around),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(step.proceed.is_empty(), "a ring of imports starts nothing");
+    assert_eq!(step.held.len(), 1, "the ring holds as no answer");
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a script that reaches no end asks the door nothing"
+    );
+}
+
+/// An object bigger than the component cap a gate ask may carry is
+/// refused at its size, as the updater refuses it: the size is asked
+/// before the bytes, and the oversized file is never read at all. The
+/// start holds as the failed no answer and the door is connected no once.
+#[test]
+fn a_gated_hook_with_a_file_beyond_the_component_size_is_refused_at_its_size() {
+    let door = a_door("hook-js-oversize", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    let before =
+        "import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        ok(&OVER.to_string()),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "an oversized file lets no start through"
+    );
+    assert_eq!(
+        step.held,
+        vec![GateHold {
+            action: 0,
+            issue: 7,
+            plugin: PLUGIN.to_string(),
+            text: Gated::Unavailable(NoAnswer::Failed)
+                .text(PLUGIN)
+                .expect("a held text"),
+        }],
+        "the oversized file holds as the failed no answer"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a file beyond the bound asks the door nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/hook/words.js")),
+        "the oversized file is refused at its size, its bytes are never read: {:?}",
+        x.ran
+    );
+}
+
+/// What a script ask can carry is bounded whole, not file by file: two
+/// files that each fit under the bound but do not fit together fail as
+/// no answer, the second refused at its size against what the first
+/// left of the bound, its bytes never read. The poll never allocates
+/// past what the door could ever carry.
+#[test]
+fn a_gated_hook_whose_files_fit_each_alone_but_not_together_is_held() {
+    let door = a_door("hook-js-total", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    // The entry stands at twenty-five MiB, the file it reaches at eight:
+    // each fits the thirty-two the ask carries, and together they do not.
+    let before = format!(
+        "import {{ hello }} from \"./words.js\";\n{}",
+        "a".repeat(25 << 20)
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(&before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(&before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        ok(&(8 << 20).to_string()),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "files that do not fit together let no start through"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a script beyond the total bound asks the door nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/hook/words.js")),
+        "the file that does not fit what remains is refused at its size: {:?}",
+        x.ran
+    );
+}
+
+/// A JavaScript hook of a manifest that lists two modules is asked with
+/// both (part 1.1, #3298): the operator reads no repository, so each
+/// module the manifest names rides with the ask, read at the pin beside
+/// the script's own files.
+#[test]
+fn a_gated_hook_of_a_manifest_listing_modules_is_asked_with_both() {
+    let door = a_door("hook-modules-asked", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking(
+        "dist/hook/before.js",
+        Some(
+            &[
+                ("score", "dist/wasm/score.wasm"),
+                ("map", "dist/wasm/map.wasm"),
+            ][..],
+        ),
+    ));
+    let before =
+        "import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n";
+    let words = "export const hello = (ctx) => JSON.stringify(ctx);\n";
+    let score = "(module score)";
+    let map = "(module map)";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        size(words),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/words.js"),
+        ok(words),
+    );
+    // Each blob rule stands beside its size rule: the size is asked
+    // before the bytes, as for every other blob of the pin.
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/wasm/score.wasm"),
+        size(score),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/wasm/score.wasm"),
+        ok(score),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/wasm/map.wasm"),
+        size(map),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/wasm/map.wasm"),
+        ok(map),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "the modules ride and the hook answers"
+    );
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 1, "the door is asked once");
+    assert!(
+        matches!(asks[0].code, Code::Script { .. }),
+        "the hook still rides as its own script"
+    );
+    assert_eq!(
+        asks[0].modules,
+        // The manifest's own order: its reader keeps the table by name.
+        vec![
+            ModuleBytes {
+                name: "map".to_string(),
+                bytes: map.as_bytes().to_vec(),
+            },
+            ModuleBytes {
+                name: "score".to_string(),
+                bytes: score.as_bytes().to_vec(),
+            },
+        ],
+        "both modules ride, each at its name and its bytes as the pin holds them"
+    );
+}
+
+/// A gate component past the 8 MiB of a core module is asked all the
+/// same: its bytes ride as the ask's code, held to the component cap,
+/// and the module set holds every other listed module — and not the
+/// entry again, whose bytes would ride twice and pass no module's cap.
+/// A script hook's set still carries every listed module, as the law
+/// above holds.
+#[test]
+fn a_gate_component_past_a_module_s_cap_is_asked_without_the_entry_in_its_modules() {
+    let door = a_door("gate-large-component", Script::Bytes(ALLOW));
+    let big = vec![b'x'; (8 << 20) + 1];
+    let score = "(module score)";
+    let mut x = a_fake(&manifest_hooking(
+        ENTRY,
+        Some(&[("gate", ENTRY), ("score", "dist/wasm/score.wasm")][..]),
+    ));
+    x.on(
+        &format!("cat-file -s {COMMIT}:{ENTRY}"),
+        ok(&big.len().to_string()),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:{ENTRY}"),
+        Done {
+            ok: true,
+            exit: Some(0),
+            signal: None,
+            out: big.clone(),
+            err: String::new(),
+            why: None,
+            over: None,
+        },
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/wasm/score.wasm"),
+        size(score),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/wasm/score.wasm"),
+        ok(score),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "the component past a module's cap rides as the ask's code: {:?}",
+        step.held
+    );
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 1, "the door is asked once");
+    assert!(
+        matches!(&asks[0].code, Code::Component(bytes) if bytes == &big),
+        "the entry rides whole as the ask's code"
+    );
+    assert_eq!(
+        asks[0].modules,
+        vec![ModuleBytes {
+            name: "score".to_string(),
+            bytes: score.as_bytes().to_vec(),
+        }],
+        "the set holds every other module, and the entry rides no second time"
+    );
+}
+
+/// A manifest module the pin cannot answer for is no answer of the gate:
+/// the run could load a half set, which is never sent. The start holds
+/// as the failed no answer, the door is connected no once, and the
+/// module is refused at its `cat-file -s` pre-check: its bytes are never
+/// read.
+#[test]
+fn a_gated_hook_of_a_manifest_module_the_pin_cannot_answer_holds_the_start() {
+    let door = a_door("hook-module-missing", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking(
+        "dist/hook/before.js",
+        Some(&[("score", "dist/wasm/score.wasm")][..]),
+    ));
+    let before =
+        "import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n";
+    let words = "export const hello = (ctx) => JSON.stringify(ctx);\n";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        size(words),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/words.js"),
+        ok(words),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/wasm/score.wasm"),
+        fails("fatal: not a valid object name"),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/wasm/score.wasm"),
+        fails("fatal: not a valid object name"),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "a manifest the run could only half-load starts nothing"
+    );
+    assert_eq!(
+        step.held,
+        vec![GateHold {
+            action: 0,
+            issue: 7,
+            plugin: PLUGIN.to_string(),
+            text: Gated::Unavailable(NoAnswer::Failed)
+                .text(PLUGIN)
+                .expect("a held text"),
+        }],
+        "the unreadable module holds as the failed no answer"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a set that cannot be completed asks the door nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/wasm/score.wasm")),
+        "the missing module is refused at its size, its bytes are never read: {:?}",
+        x.ran
+    );
+}
+
+/// Files and modules that each fit their bounds but not within the one
+/// shared budget hold as no answer: the module read draws from what the
+/// script left, so it is refused at its size and its bytes never reach
+/// the poll. The poll never allocates past what the door could carry.
+#[test]
+fn a_gated_hook_whose_files_and_modules_fit_each_alone_but_not_together_is_held() {
+    let door = a_door("hook-modules-total", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking(
+        "dist/hook/before.js",
+        Some(&[("map", "dist/wasm/map.wasm")][..]),
+    ));
+    // The entry stands at nine MiB and its one import at eight: together
+    // they spend the sixteen, and the module below has nothing left to
+    // draw from.
+    let before = format!(
+        "import {{ hello }} from \"./words.js\";\n{}",
+        "a".repeat(9 << 20)
+    );
+    let words = "a".repeat(8 << 20);
+    let map = "m".repeat(1 << 10);
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(&before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(&before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        size(&words),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/words.js"),
+        ok(&words),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/wasm/map.wasm"),
+        size(&map),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/wasm/map.wasm"),
+        ok(&map),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "a set that does not fit together lets no start through"
+    );
+    assert_eq!(
+        step.held.len(),
+        1,
+        "the set that does not fit holds as no answer"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a set beyond the total bound asks the door nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/wasm/map.wasm")),
+        "the module that does not fit what the script left is refused at its size: {:?}",
+        x.ran
+    );
+}
+
+/// A compiled component's ask carries the manifest's modules too: the
+/// operator reads no repository, so its `wasm.load` and `run.module`
+/// answer only what the ask carried. The entry is the one exception:
+/// it rides as the component the door compiles and not again as a
+/// module — `wasm.load` and `run.module` answer no component anyway.
+#[test]
+fn a_compiled_component_ask_carries_its_manifest_modules() {
+    let door = a_door("compiled-modules-asked", Script::Bytes(ALLOW));
+    // The gated manifest of `manifest_timed` lists its hook entry as a
+    // module under `wasm` and hooks at it: the entry rides as the
+    // component it is, and that module rides no second time.
+    let mut x = a_fake(&manifest_timed(true, 1));
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert_eq!(step.proceed, vec![0], "the compiled hook answers its gate");
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 1, "the door is asked once");
+    assert_eq!(
+        asks[0].code,
+        Code::Component(COMPONENT.to_vec()),
+        "the entry rides as the component it is"
+    );
+    assert!(
+        asks[0].modules.is_empty(),
+        "the module whose path is the entry rides as the code, never as a module too: {:?}",
+        asks[0].modules
+    );
+    let reads = x
+        .ran
+        .iter()
+        .filter(|c| c.contains(&format!("cat-file blob {COMMIT}:{ENTRY}")))
+        .count();
+    assert_eq!(
+        reads, 1,
+        "the listed module path is read once, as the component, never again: {:?}",
+        x.ran
+    );
+}
+
+/// A manifest module the pin cannot answer for is no answer of the gate
+/// beside a component hook either: the component itself is read, and the
+/// missing module holds the start with the door hearing nothing, never
+/// a half set.
+#[test]
+fn a_gated_component_hook_of_a_manifest_module_the_pin_cannot_answer_holds_the_start() {
+    let door = a_door("compiled-module-missing", Script::Bytes(ALLOW));
+    // The entry stands among the manifest's modules and one more rides
+    // beside it, one no stub answers for: the pin holds no score.
+    let mut x = a_fake(&manifest_hooking(
+        ENTRY,
+        Some(&[("gate", ENTRY), ("score", "dist/wasm/score.wasm")][..]),
+    ));
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "the component whose module is missing lets no start through"
+    );
+    assert_eq!(
+        step.held.len(),
+        1,
+        "the missing module holds the start as no answer"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "the door of a held start hears nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/wasm/score.wasm")),
+        "the missing module is refused at its size, its bytes are never read: {:?}",
+        x.ran
+    );
+}
+
+/// A component and a module that each fit their bounds but not within
+/// the one shared budget hold as no answer: the module read draws from
+/// what the component left, so it is refused at its size and its bytes
+/// never reach the poll. The poll never allocates past what the door
+/// could carry.
+#[test]
+fn a_gated_hook_whose_component_and_module_fit_each_alone_but_not_together_is_held() {
+    let door = a_door("compiled-modules-total", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking(
+        ENTRY,
+        Some(&[("map", "dist/wasm/map.wasm")][..]),
+    ));
+    // The entry stands a hair under the cap of its own reading and the
+    // module asks two MiB beside it: what the component leaves cannot
+    // hold the module, whatever the setting's cap turns out to be, and
+    // the half set asks the door nothing.
+    let component = "c".repeat((32 << 20) - (1 << 16));
+    let map = "m".repeat(2 << 20);
+    x.on(&format!("cat-file -s {COMMIT}:{ENTRY}"), size(&component));
+    x.on(&format!("cat-file blob {COMMIT}:{ENTRY}"), ok(&component));
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/wasm/map.wasm"),
+        size(&map),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/wasm/map.wasm"),
+        ok(&map),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "a set that does not fit together lets no start through"
+    );
+    assert_eq!(
+        step.held.len(),
+        1,
+        "the set that does not fit holds as no answer"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a set beyond the shared budget asks the door nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/wasm/map.wasm")),
+        "the module that does not fit what the component left is refused at its size: {:?}",
+        x.ran
+    );
+}
+
+/// More modules than one run could ever load is no answer beside a
+/// component hook either: the whole set is refused before any module
+/// byte is read, and the door hears nothing.
+#[test]
+fn a_gated_component_hook_of_more_modules_than_one_run_could_load_holds_the_start() {
+    let door = a_door("compiled-modules-many", Script::Bytes(ALLOW));
+    // Sixteen of the manifest's names beside the entry's own: the list
+    // stands past what one run could ever load.
+    let many: Vec<(String, String)> = (0..=16u8)
+        .map(|n| (format!("map{n}"), format!("dist/wasm/map{n}.wasm")))
+        .collect();
+    let mut mods: Vec<(&str, &str)> = vec![("gate", ENTRY)];
+    mods.extend(many.iter().map(|(n, p)| (n.as_str(), p.as_str())));
+    let mut x = a_fake(&manifest_hooking(ENTRY, Some(&mods[..])));
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "a manifest of too many modules lets no start through"
+    );
+    assert_eq!(step.held.len(), 1, "the too-many set holds as no answer");
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a set no run could load asks the door nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/wasm/map0.wasm")),
+        "no module of the too-many set is read: {:?}",
+        x.ran
+    );
+}
+
+/// An entry that is neither JavaScript nor a named component is no
+/// answer at all: it holds with the reason said, and is never read.
+#[test]
+fn a_gated_hook_entry_of_no_known_shape_holds_the_start() {
+    let door = a_door("hook-shape", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.txt", None));
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "an entry of no shape answers no gate"
+    );
+    assert_eq!(step.held.len(), 1, "the shapeless entry holds");
+    assert!(
+        step.held[0]
+            .text
+            .contains("dist/hook/before.txt names neither a listed module nor JavaScript"),
+        "the hold says what the door cannot run: {}",
+        step.held[0].text
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/hook/before.txt")),
+        "the unreadable shape is never even read: {:?}",
+        x.ran
+    );
+    names_the_way_out(&step.held[0].text);
 }
 
 /// Listing the extension is not enough: a `.wasm` entry the manifest does
@@ -1787,7 +2737,7 @@ fn a_gated_hook_entry_the_manifest_does_not_list_holds_the_start() {
     assert!(
         step.held[0]
             .text
-            .contains("dist/wasm/rogue.wasm is not a core module the manifest lists"),
+            .contains("dist/wasm/rogue.wasm is not a module the manifest lists under wasm"),
         "the hold names the entry and the missing list: {}",
         step.held[0].text
     );
@@ -1970,19 +2920,18 @@ fn the_gate_real(
     door: &Door,
     extra: &[(&str, &str)],
 ) -> GateStep {
-    let settings = Settings::parse(&json!({}));
     let d = Decision {
         actions,
         ..Default::default()
     };
-    let mut v = vars(&door.dir, true);
+    let mut v = vars(true);
     for (k, val) in extra {
         v.insert((*k).to_string(), (*val).to_string());
     }
     let mut host = Host;
     poll_the_gate_with(
         home,
-        &settings,
+        Some(&door_sock_path(&door.dir)),
         &d,
         1_700_000_000,
         &|k| v.get(k).cloned().unwrap_or_default(),
@@ -2027,7 +2976,8 @@ fn a_commit_that_is_in_a_real_repository_is_fetched_and_gated_as_any_other() {
     let asks = door.asks.lock().expect("the asks");
     assert_eq!(asks.len(), 1, "the door is asked once");
     assert_eq!(
-        asks[0].component, COMPONENT,
+        asks[0].code,
+        Code::Component(COMPONENT.to_vec()),
         "the component came out of the real repository"
     );
 }
@@ -2501,4 +3451,388 @@ fn a_manifest_naming_the_hook_holds_every_start_when_the_plugin_is_not_ready() {
     assert_eq!(step.held.len(), 1, "not ready at the pin holds");
     assert_eq!(step.held[0].plugin, PLUGIN);
     assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// An empty JavaScript file is a legal module: the joiner reads a
+/// zero-byte file as the empty program, so the gate carries it whole,
+/// asks for no blob of it, and the start proceeds. Holding a plugin
+/// because one of its imports is empty would hold every gated start
+/// of that plugin forever over a harmless no-op.
+#[test]
+fn an_empty_javascript_import_is_carried_whole_without_its_bytes_being_read() {
+    let door = a_door("hook-js-empty", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    let before = "import \"./empty.js\";\nexport function run(ctx) { return ctx; }\n";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/empty.js"),
+        size(""),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "an empty import is a read of no bytes, not a missing file"
+    );
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(
+        asks[0].code,
+        Code::Script {
+            entry: "dist/hook/before.js".to_string(),
+            files: vec![
+                ("dist/hook/before.js".to_string(), before.to_string()),
+                ("dist/hook/empty.js".to_string(), String::new()),
+            ],
+        },
+        "the ask carries the empty file as the empty text"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/hook/empty.js")),
+        "a file known empty is never asked for bytes: {:?}",
+        x.ran
+    );
+}
+
+/// The fetch's own checks of a pin are gate git like every other read:
+/// the object probe and the kept-ref probe run under `timeout` too, so
+/// a repository wedged on a lock cannot stand in the way of every
+/// gated start on the host. The wrapper is of the read path's own
+/// shape: `timeout 30` before the git words.
+#[test]
+fn the_checks_of_the_fetch_run_under_the_time_bound() {
+    let door = a_door("probe-timeout", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    x.on(&format!("cat-file -e {COMMIT}"), exited(1, "", ""));
+    x.on(
+        &format!("rev-parse --verify --quiet {}", fetch::keep_ref(COMMIT)),
+        ok(""),
+    );
+    let home = TestDir::new("probe-timeout-home");
+    served(home.path(), PLUGIN);
+    fs::remove_file(home.path().join("plugins").join(PLUGIN).join("state.json"))
+        .expect("no record of the fetch yet");
+    let _step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(
+        x.ran
+            .iter()
+            .any(|l| l.starts_with("timeout 30 git ")
+                && l.contains(&format!("cat-file -e {COMMIT}"))),
+        "the commit check runs under its timeout: {:?}",
+        x.ran
+    );
+    assert!(
+        x.ran.iter().any(|l| l.starts_with("timeout 30 git ")
+            && l.contains(&format!(
+                "rev-parse --verify --quiet {}",
+                fetch::keep_ref(COMMIT)
+            ))),
+        "the kept-ref check runs under its timeout: {:?}",
+        x.ran
+    );
+}
+
+/// The fetch's record is read under a bound of its own: a `state.json`
+/// grown past it is refused at its size, never buffered, and the start
+/// holds with the bound named. The size rule of the git reads reaches
+/// the host's own files too.
+#[test]
+fn a_state_over_its_bound_holds_the_start_and_names_the_bound() {
+    let door = a_door("state-bound", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let home = TestDir::new("state-bound-home");
+    served(home.path(), PLUGIN);
+    let fat = format!(
+        "{}{}",
+        State::new(Word::Ready, COMMIT).json(),
+        " ".repeat(2 << 20)
+    );
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("state.json"),
+        fat,
+    )
+    .expect("the fat state stands");
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(
+        step.proceed.is_empty(),
+        "a state past its bound is no answer"
+    );
+    assert_eq!(step.held.len(), 1, "the oversized state holds");
+    assert!(
+        step.held[0].text.contains("over its bound"),
+        "the hold names the bound: {}",
+        step.held[0].text
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The tick's bound covers the reading as it covers the ask: once the
+/// poll has spent its bound, the walk of a script answers nothing, the
+/// start holds as the failed no answer, and no further file is even
+/// asked for its size. One gated plugin's many files cannot stretch
+/// the tick past its bound for every other start on the host.
+#[test]
+fn the_reading_of_a_script_ends_when_the_tick_spent_its_bound() {
+    use std::cell::Cell;
+    use std::time::Duration;
+    let door = a_door("hook-js-late", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    let before = "import \"./words.js\";\nimport \"./extra.js\";\nexport function run(ctx) { return ctx; }\n";
+    let words = "export const a = 1;\n";
+    let extra = "export const b = 2;\n";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        size(words),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/words.js"),
+        ok(words),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/extra.js"),
+        size(extra),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/extra.js"),
+        ok(extra),
+    );
+    let home = TestDir::new("hook-js-late-home");
+    served(home.path(), PLUGIN);
+    // The tick gives its first five clock readings to the pins' reading,
+    // the ask's admission, the deadline and the first two files; the
+    // third file's reading finds the bound spent.
+    let calls = Cell::new(0usize);
+    let step = the_gate_clocked(vec![start(7)], home.path(), &door, &[], &mut x, &|| {
+        calls.set(calls.get() + 1);
+        if calls.get() > 5 {
+            Duration::from_secs(2000)
+        } else {
+            Duration::ZERO
+        }
+    });
+    assert!(
+        step.proceed.is_empty(),
+        "a script cut by the bound starts nothing"
+    );
+    assert_eq!(
+        step.held,
+        vec![GateHold {
+            action: 0,
+            issue: 7,
+            plugin: PLUGIN.to_string(),
+            text: Gated::Unavailable(NoAnswer::Failed)
+                .text(PLUGIN)
+                .expect("a held text"),
+        }],
+        "the cut script holds as the failed no answer"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a cut script asks the door nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file -s {COMMIT}:dist/hook/extra.js")),
+        "the file past the bound is not even asked for its size: {:?}",
+        x.ran
+    );
+}
+
+/// The component cap is read as every other setting of the gate is: a
+/// value the poll cannot read as a cap is no answer that any ask would
+/// do. Every start of the tick stands held, named for the setting, and
+/// the door is connected no once.
+#[test]
+fn an_unreadable_component_cap_holds_every_start() {
+    let door = a_door("cap-unreadable", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_of(true));
+    let home = TestDir::new("cap-home");
+    let step = the_gate_clocked(
+        vec![start(9)],
+        home.path(),
+        &door,
+        &[("TEHAS_PLUGIN_COMPONENT_MAX", "12mib")],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(
+        step.proceed.is_empty(),
+        "an unreadable cap lets no start through"
+    );
+    assert_eq!(
+        step.held,
+        vec![GateHold {
+            action: 0,
+            issue: 9,
+            plugin: "TEHAS_PLUGIN_COMPONENT_MAX".to_string(),
+            text: "the gate cannot read the cap of TEHAS_PLUGIN_COMPONENT_MAX: \
+                    it names no component cap the door could carry"
+                .to_string(),
+        }],
+        "the unreadable cap holds every start, named for the setting"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a cap the poll cannot reads asks the door nothing"
+    );
+}
+
+/// The record pair at the asker's end (H5): an answer that reported a
+/// newly stored entry is noted under the plugin's own directory in the
+/// instance's home, where the operator's user cannot write, and the
+/// next tick's ask of the same component bytes carries it. The first
+/// ask of a plugin carries nothing: there is nothing to carry yet.
+#[test]
+fn an_answer_that_stored_an_entry_is_recorded_and_the_next_ask_carries_it() {
+    let home = TestDir::new("gate-record");
+    served(home.path(), PLUGIN);
+    let entry = CacheEntry {
+        name: format!(
+            "{}-0123456789abcdef.cwasm",
+            tehas_core::sum::sha256_hex(COMPONENT)
+        ),
+        sha256: "ab".repeat(32),
+    };
+    let door = a_door(
+        "gate-record",
+        Script::Frame(Answer::Stored {
+            returned: ALLOW.to_vec(),
+            entry: entry.clone(),
+        }),
+    );
+    let mut x = a_fake(&manifest_of(true));
+    let step = the_gate_in(home.path(), vec![start(40)], &door, true, &mut x);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "the storing answer allows as any other"
+    );
+    // The record stands in the plugin's own directory under the home.
+    let record = home.path().join("plugins").join(PLUGIN).join("cache.json");
+    let text = fs::read_to_string(&record).expect("the record of the entry stands");
+    assert!(
+        text.contains(&entry.name) && text.contains(&entry.sha256),
+        "the record does not name the entry: {text}"
+    );
+    // The next tick's ask of the same bytes carries it.
+    let step = the_gate_in(home.path(), vec![start(41)], &door, true, &mut x);
+    assert_eq!(step.proceed, vec![0], "the recorded start proceeds");
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 2, "the door saw two asks");
+    assert_eq!(
+        asks[0].cache,
+        Vec::new(),
+        "the first ask carried a record of nothing"
+    );
+    assert_eq!(
+        asks[1].cache,
+        vec![entry.clone()],
+        "the next ask carried no record"
+    );
+}
+
+/// The record vouches for the compile, not the run: a door that sends
+/// its word with the stored entry and then answers with a failed run
+/// is still held as a run that gave no answer — and its entry still
+/// reaches core's record, because the door kept the compile the word
+/// named. The next tick's ask of these bytes carries it and never
+/// waits on that compile again.
+#[test]
+fn the_entry_reported_before_a_failed_run_is_recorded_all_the_same() {
+    let home = TestDir::new("gate-failed-record");
+    served(home.path(), PLUGIN);
+    let entry = CacheEntry {
+        name: format!(
+            "{}-fedcba9876543210.cwasm",
+            tehas_core::sum::sha256_hex(COMPONENT)
+        ),
+        sha256: "cd".repeat(32),
+    };
+    let door = a_door(
+        "gate-failed-record",
+        Script::Reported(entry.clone(), Answer::Failed("the run failed".to_string())),
+    );
+    let mut x = a_fake(&manifest_of(true));
+    let step = the_gate_in(home.path(), vec![start(40)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty() && step.held.len() == 1,
+        "a failed run is held as no answer: {step:?}"
+    );
+    let record = home.path().join("plugins").join(PLUGIN).join("cache.json");
+    let text = fs::read_to_string(&record).expect("the entry reached core despite the failed run");
+    assert!(
+        text.contains(&entry.name) && text.contains(&entry.sha256),
+        "the record does not name the entry the door kept: {text}"
+    );
+    // The next tick carries it: the failed run cost the record nothing.
+    let step = the_gate_in(home.path(), vec![start(41)], &door, true, &mut x);
+    assert!(step.proceed.is_empty(), "the failed run still holds");
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 2, "the door saw two asks");
+    assert_eq!(
+        asks[1].cache,
+        vec![entry.clone()],
+        "the ask after the failed run carried no record"
+    );
+}
+
+/// A record file that is no record is no record: the ask carries
+/// nothing, and the gate still asks the door as it did before the
+/// record was there. A plant of rubbish in the home costs a compile,
+/// never a hold and never a deserialization.
+#[test]
+fn a_record_of_another_shape_is_carried_as_no_record() {
+    let home = TestDir::new("gate-rubbish");
+    served(home.path(), PLUGIN);
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("cache.json"),
+        "rubbish where a record stands",
+    )
+    .expect("the rubbish goes in");
+    let door = a_door("gate-rubbish", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_of(true));
+    let step = the_gate_in(home.path(), vec![start(40)], &door, true, &mut x);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "the unreadable record held the start"
+    );
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 1, "the door was not asked");
+    assert_eq!(
+        asks[0].cache,
+        Vec::new(),
+        "a record that is no record was carried"
+    );
 }

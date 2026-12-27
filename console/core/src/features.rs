@@ -320,10 +320,13 @@ pub fn release_entry(
             "the release's adapter pin and its default entry name another version".to_string(),
         );
     }
-    let wasm = entry.wasm.get(ADAPTER_WASM).ok_or(format!(
+    // One lookup over the entry's rebuilt and external maps alike: a
+    // module of either provenance answers to the entry's hash of it
+    // here, and none is checked by a weaker path of its own.
+    let wasm = entry.module_sha256(ADAPTER_WASM).ok_or(format!(
         "the release's default entry names no {ADAPTER_WASM}"
     ))?;
-    if wasm.sha256 != pinned.component {
+    if wasm != pinned.component {
         return Err(
             "the release's default entry names another component than its adapter pin".to_string(),
         );
@@ -388,6 +391,7 @@ pub const FEATURES: &[Feature] = &[
             "TEHAS_PLUGIN_GRANTS_<NAME>",
             "TEHAS_PLUGIN_ACCESS",
             "TEHAS_PLUGIN_GATE_ADDR",
+            "TEHAS_PLUGIN_COMPONENT_MAX",
         ],
         since: "v1.2.0",
         programs: &["tehas-plugin-gate"],
@@ -673,7 +677,7 @@ pub fn direct_allowed(lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), Str
         return Ok(());
     }
     let dir = crate::settings::load::instance_dir(&vars, &ReadFiles);
-    let file = std::path::Path::new(&dir).join("instance.env");
+    let file = dir.file(crate::kept::INSTANCE_ENV);
     let read = match std::fs::read(&file) {
         Ok(bytes) => bytes,
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -2214,7 +2218,7 @@ mod tests {
         // rename put the App's id and the renew cadence under the adapter's
         // prefix: a carried row's new name counts as listed, for the map
         // named it, the loaders read it beside its old name, and the old
-        // names are read with a deprecation notice until 2.3 (carry.rs).
+        // names are still read with a deprecation notice (carry.rs).
         for s in crate::settings::rules::TABLE {
             if FEATURES
                 .iter()

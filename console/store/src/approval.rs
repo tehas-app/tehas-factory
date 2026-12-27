@@ -76,6 +76,9 @@ pub const MILLWRIGHT: &str = tehas_core::grammar::MILLWRIGHT;
 const INPUT_LISTS: [&str; 2] = ["links", "retry_context"];
 const INPUT_BOUND: u64 = tehas_core::file::READ_BOUND;
 const DRIVER: &str = "lean";
+/// The last edit of the text the start was decided on, an object: the cycle
+/// holds the one it reads to it.
+const LAST_EDIT: &str = tehas_core::approval::LastEdit::KEY;
 /// The key that says the start's decision saw the attention label on a
 /// label list read whole, and this approval answers it. Only true is
 /// written: a start without it may not take the label off.
@@ -150,7 +153,7 @@ fn approval_label(s: &str) -> Option<String> {
 
 /// A site's node id, of a label event or a label: letters, digits, `_`,
 /// `-` and `=`, at most 100.
-fn node_id(s: &str) -> Option<String> {
+pub(crate) fn node_id(s: &str) -> Option<String> {
     let ok = (1..=100).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'='));
@@ -342,6 +345,8 @@ fn read_input(path: &Path, issue: i64) -> Result<String, Fail> {
             value.is_object() || value.is_null()
         } else if key == "driver" {
             value == DRIVER
+        } else if key == LAST_EDIT {
+            value.is_object()
         } else if key == ATTENTION {
             value == &Value::Bool(true)
         } else {
@@ -907,6 +912,13 @@ pub const EASY_KEPT: &str = "easy = 1 AND started_how = 'refresh'
                       WHERE h.issue = approvals.issue
                         AND h.attempt = approvals.started_by AND h.reported = 1)";
 
+/// Whether the start of an approval ran: false for one that ended as `push-fault`,
+/// whose sandbox was refused its push before anything of the refresh began. Such a
+/// start spends neither a refresh nor the easy merge.
+const RAN: &str = "NOT EXISTS (SELECT 1 FROM cycle_history h
+                       WHERE h.issue = approvals.issue AND h.status = 'push-fault'
+                         AND h.attempt = coalesce(approvals.used_by, approvals.started_by))";
+
 /// The refreshes started on the base above `floor`. The words of each start are
 /// the ones it wrote on the approval it ran -- `started_by` and `started_how` -- so a record that ran its refreshes
 /// keeps counting them after the keeping has deleted the rows they ran on (#1751).
@@ -919,10 +931,13 @@ pub const EASY_KEPT: &str = "easy = 1 AND started_how = 'refresh'
 /// whose record does not say how many there were.
 fn refreshes(c: &Connection, issue: i64, floor: i64) -> Result<i64, Fail> {
     c.query_row(
-        "SELECT count(*) FROM approvals
+        &format!(
+            "SELECT count(*) FROM approvals
          WHERE issue = ?1 AND how = 'refresh'
            AND (used_by IS NOT NULL OR started_by IS NOT NULL)
-           AND (CASE WHEN used_by IS NOT NULL THEN used_by ELSE started_by END) > ?2",
+           AND (CASE WHEN used_by IS NOT NULL THEN used_by ELSE started_by END) > ?2
+           AND {RAN}"
+        ),
         params![issue, floor],
         |r| r.get::<_, i64>(0),
     )
@@ -941,10 +956,13 @@ fn refreshes(c: &Connection, issue: i64, floor: i64) -> Result<i64, Fail> {
 /// and the poll would be told its own refresh had already run (#1751).
 fn easy_had(c: &Connection, issue: i64, floor: i64) -> Result<bool, Fail> {
     c.query_row(
-        "SELECT count(*) > 0 FROM approvals
+        &format!(
+            "SELECT count(*) > 0 FROM approvals
          WHERE issue = ?1 AND how = 'refresh' AND easy = 1
            AND (used_by IS NOT NULL OR started_by IS NOT NULL)
-           AND (CASE WHEN used_by IS NOT NULL THEN used_by ELSE started_by END) > ?2",
+           AND (CASE WHEN used_by IS NOT NULL THEN used_by ELSE started_by END) > ?2
+           AND {RAN}"
+        ),
         params![issue, floor],
         |r| r.get::<_, bool>(0),
     )
@@ -1123,6 +1141,9 @@ pub fn view_of(answer: &Value, want: Option<i64>) -> Result<String, Fail> {
     }
     if !at_input("driver").is_null() {
         p.push(("driver", at_input("driver").to_string()));
+    }
+    if !at_input(LAST_EDIT).is_null() {
+        p.push((LAST_EDIT, at_input(LAST_EDIT).to_string()));
     }
     if !holds_nothing(at_input("retry_context"))? {
         p.push(("retry_context", at_input("retry_context").to_string()));

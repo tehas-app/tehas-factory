@@ -168,12 +168,15 @@ fn document(repo: &str, site: &mut dyn Site, now: &str) -> Result<Document, Stri
 fn open_work(site: &mut dyn Site) -> Result<(Vec<WorkItem>, Vec<String>), String> {
     let ask = BoardAsk::new(Depth::Cut { notes: 0 });
     let actor = Actor::Ours(Scope::Full);
-    let mut board = site
-        .board(&actor, Caller::new("epics"))
-        .map_err(|o| format!("the board is not here: {}", o.line()))?;
+    let mut board = site.board(&actor, Caller::new("epics")).map_err(|o| {
+        format!(
+            "the board is not here: {}",
+            tehas_adapter_api::caller::said(&o)
+        )
+    })?;
     let work = board
         .open_work(&ask, Bound::new(OPEN).expect("1000 is not zero"))
-        .map_err(|o| o.line().to_string())?;
+        .map_err(|o| tehas_adapter_api::caller::said(&o).to_string())?;
     Ok(take_items(work.items.into_items()))
 }
 
@@ -186,7 +189,11 @@ fn take_items(list: Vec<(TicketKey, tehas_ports::Got<WorkItem>)>) -> (Vec<WorkIt
         match answer {
             Ok(item) => items.push(item),
             Err(outcome) => {
-                skipped.push(format!("{} left out: {}", key_text(&key), outcome.line()));
+                skipped.push(format!(
+                    "{} left out: {}",
+                    key_text(&key),
+                    tehas_adapter_api::caller::said(&outcome)
+                ));
             }
         }
     }
@@ -408,6 +415,19 @@ mod tests {
         assert_eq!(f.epics[0].more, 1);
         let printed = serde_json::to_string(&f).unwrap();
         assert!(!printed.contains("\"number\":3"), "{printed}");
+    }
+
+    #[test]
+    fn parts_that_cannot_be_seen_are_counted_one_by_one_and_not_named() {
+        let world = World::new()
+            .named(REPO)
+            .ticket(10, |t| t.title("Issue 10").mark(Mark::Epic).unseen_parts(2));
+        let f = epics(REPO, &read_items(&world), "t");
+        assert_eq!((f.epics[0].total, f.epics[0].completed), (2, 0));
+        assert_eq!(f.epics[0].more, 2);
+        assert!(f.unlinked.is_empty());
+        let printed = serde_json::to_string(&f).unwrap();
+        assert!(!printed.contains("unknown"), "{printed}");
     }
 
     #[test]

@@ -14,7 +14,7 @@ use tehas_ports::{AnswerRoot, Answers};
 
 use super::answer_tests::answers;
 use super::table_tests::REPO;
-use super::{checked_persisted_answer, Checked, CLOSERS};
+use super::{checked_persisted_answer, Checked, CLOSERS, COUNTED};
 
 /// One key of an answer, with what the document asks under it.
 struct Asked {
@@ -108,6 +108,8 @@ fn answer_text(asked: &[Asked], a: &Answers, foreign: bool) -> String {
         [] if f.key == a.identity.number => "7001".to_string(),
         [] if f.key == a.identity.name && foreign => json!(format!("{theirs}{REPO}")).to_string(),
         [] if f.key == a.identity.name => json!(REPO).to_string(),
+        // The one key that holds a count where nothing is asked under it.
+        [] if f.key == COUNTED => "3".to_string(),
         [] => json!(format!("{theirs}our {}", f.key)).to_string(),
         under if f.key == a.items => format!("[{}]", answer_text(under, a, foreign)),
         under => answer_text(under, a, foreign),
@@ -278,15 +280,39 @@ fn every_pinned_document_gives_a_foreign_node_as_its_stub_alone() {
     every_foreign_node_is_cut_to_its_stub(super::replay_tests::OPERATIONS);
 }
 
-/// The law over the documents beside the staged component. With no
-/// staged release standing the law says SKIPPED by its name.
+/// The law over a question of several tickets by their numbers, each with
+/// its repository: no document this checkout pins asks one.
 #[test]
+fn a_question_of_several_tickets_gives_a_moved_one_as_its_stub_alone() {
+    let ticket = "issue(number: 1) { number repository { databaseId nameWithOwner } title \
+         parent { number repository { databaseId nameWithOwner } } \
+         closedByPullRequestsReferences { nodes { number baseRepository { databaseId nameWithOwner } } } \
+         closers: closedByPullRequestsReferences { nodes { number baseRepository { databaseId nameWithOwner } } } }";
+    let text = format!("query Several {{ repository {{ databaseId s0: {ticket} s9: {ticket} }} }}");
+    let operations = json!({"operations": [{"name": "Several", "text": text}]});
+    every_foreign_node_is_cut_to_its_stub(&operations.to_string());
+}
+
+/// The law over a question that asks a ticket for a count beside its lists:
+/// the count is handed on, and a foreign node beside it is cut as ever.
+#[test]
+fn a_question_that_asks_a_count_gives_it_beside_the_lists() {
+    let node = "number repository { databaseId nameWithOwner } title";
+    let text = format!(
+        "query Counted {{ repository {{ databaseId issue {{ number \
+         issueDependenciesSummary {{ blockedBy }} blockedBy {{ totalCount nodes {{ {node} }} }} \
+         closedByPullRequestsReferences {{ nodes {{ number baseRepository {{ databaseId nameWithOwner }} }} }} \
+         closers: closedByPullRequestsReferences {{ nodes {{ number baseRepository {{ databaseId nameWithOwner }} }} }} }} }} }}"
+    );
+    let operations = json!({"operations": [{"name": "Counted", "text": text}]});
+    every_foreign_node_is_cut_to_its_stub(&operations.to_string());
+}
+
+/// The law over the documents beside the staged component.
+#[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_published_documents_give_a_foreign_node_as_its_stub_alone() {
-    const LAW: &str = "the_published_documents_give_a_foreign_node_as_its_stub_alone";
-    let Some(dir) = super::pinworld_laws::staged() else {
-        eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
-        return;
-    };
+    let dir = super::pinworld_laws::staged();
     let text = std::fs::read_to_string(dir.join("dist/operations.json"))
         .expect("the staged documents read");
     every_foreign_node_is_cut_to_its_stub(&text);

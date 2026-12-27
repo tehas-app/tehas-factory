@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use tehas_core::accounts::Accounts;
-use tehas_core::text::disarm;
+use tehas_core::text::{disarm, masked};
 
 /// The branch the finished work is pushed to, named for the issue alone.
 pub const BRANCH_PREFIX: &str = "finish/issue-";
@@ -209,7 +209,7 @@ pub fn title(issue: u64) -> String {
     format!("Finish issue #{issue} from a stopped cycle")
 }
 
-/// What the draft says. The reason is the asker's words; the rest is the
+/// What the draft says. The reason is the asker's words, masked; the rest is the
 /// factory's, and says in one line that the finish rebased this branch onto the
 /// default branch and ran no gate after that, so no reviewer is told a
 /// finished pull request was a green one. The cap and the failing checks are
@@ -225,7 +225,7 @@ pub fn body(issue: u64, reason: &str, default: &str) -> String {
          the cap, the failing checks and the review decide on it as they would \
          on any other pull request. Nothing here merged on its own.\n\n\
          Opened by tehas-cycle finish for issue #{issue}.\n",
-        disarm(reason.trim())
+        disarm(masked(reason).trim())
     )
 }
 

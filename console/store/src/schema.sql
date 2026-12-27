@@ -220,7 +220,12 @@ CREATE TABLE planning (
   auto          INTEGER NOT NULL DEFAULT 0,
   -- waits (v37) counts the polls a waiting turn has waited on a reading
   -- of the site; the plan ends the turn once the count reaches its own N.
-  waits         INTEGER NOT NULL DEFAULT 0
+  waits         INTEGER NOT NULL DEFAULT 0,
+  -- event_id (v38) is the label event the session was opened on and epic_issue the
+  -- issue that one is on, NULL for the session's own; both NULL on a session
+  -- opened before v38 or by hand.
+  event_id      TEXT,
+  epic_issue    INTEGER
 );
 -- text (v2) is the reply the turn answers, as the person wrote it.
 -- millwright (v4) was named fixer; RENAME COLUMN keeps its rows and place.
@@ -230,6 +235,8 @@ CREATE TABLE planning_answers (
   by_account TEXT NOT NULL,
   millwright   INTEGER NOT NULL DEFAULT 0,
   text       TEXT,
+  -- at (v38) is when the site says the reply was given.
+  at         INTEGER,
   PRIMARY KEY (issue, turn)
 );
 -- url is the filed issue's whole URL: it may be in another repository.

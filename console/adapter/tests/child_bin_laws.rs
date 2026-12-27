@@ -15,6 +15,9 @@ use std::sync::Arc;
 
 use tehas_ports::Credentials as _;
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod own_memory;
+
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 /// What one run of the program told: its status, its stdout and its
@@ -205,9 +208,9 @@ fn a_staged_child_answers_the_credential_port_from_its_own_desk() {
     let _ = fs::remove_dir_all(&base);
 }
 
-/// The status and the stderr of a staged child whose caller lets go of it
-/// after `meanwhile` was done to its folder.
-fn ended_after(meanwhile: impl FnOnce(&Path)) -> (Option<i32>, String) {
+/// The staged program started as a child, once it said ready: the process,
+/// the folder it named, and the base the law takes away.
+fn ready_child() -> (std::process::Child, PathBuf, PathBuf) {
     let (program, base) = staged_program();
     let home = base.join("home");
     fs::create_dir(&home).expect("a home");
@@ -225,15 +228,38 @@ fn ended_after(meanwhile: impl FnOnce(&Path)) -> (Option<i32>, String) {
         .read_line(&mut line)
         .expect("the ready line reads");
     let dir = line.split_whitespace().nth(1).expect("the ready line");
-    meanwhile(Path::new(dir));
+    (child, PathBuf::from(dir), base)
+}
+
+/// The status and the stderr of a staged child whose caller lets go of it
+/// after `meanwhile` was done to its folder.
+fn ended_after(meanwhile: impl FnOnce(&Path)) -> (Option<i32>, String) {
+    let (child, dir, base) = ready_child();
+    meanwhile(&dir);
     // Waiting closes the pipe the child serves until.
     let out = child.wait_with_output().expect("the child ends");
-    let _ = fs::set_permissions(&home, fs::Permissions::from_mode(0o700));
+    let _ = fs::set_permissions(base.join("home"), fs::Permissions::from_mode(0o700));
     let _ = fs::remove_dir_all(&base);
     (
         out.status.code(),
         String::from_utf8_lossy(&out.stderr).to_string(),
     )
+}
+
+/// The program on the pinned component keeps none of the compiler's memory
+/// once it is ready: about 14 MB of its own are left, and 75 MB when nothing
+/// is given back (tehas-app/tehas-factory#5897). The bound leaves room for a
+/// newer plugin. The service opens its component by the same call. Rides
+/// `TEHAS_PINWORLD_DIR` as its sisters.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore] // needs TEHAS_PINWORLD_DIR naming the staged release, as the rig laws do
+fn a_staged_child_keeps_no_memory_of_the_compiler() {
+    let (child, _, base) = ready_child();
+    let own = own_memory::mb(child.id());
+    child.wait_with_output().expect("the child ends");
+    let _ = fs::remove_dir_all(&base);
+    assert!(own < 40, "the ready child holds {own} MB of its own");
 }
 
 /// A child that cannot take its own folder away ends without success and

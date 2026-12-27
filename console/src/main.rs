@@ -143,7 +143,7 @@
 //! The product against the contract, and the files it is missing proposed in a
 //! pull request, see src/product.rs.
 //!
-//!   console tehas status|disk|state|limit|pause|analytics|top|api|labels|resume|drain|history|export|stop|dev|dev-login|mcp ...
+//!   console tehas status|disk|state|limit|pause|analytics|top|api|labels|resume|drain|history|export|stop|dev|dev-login|mcp|version ...
 //!   console tehasbot health|status|mcp
 //!   console usage <command>
 //!
@@ -180,6 +180,7 @@ mod console;
 mod dev;
 mod epics;
 mod export;
+mod forge;
 mod frame;
 mod front;
 mod history;
@@ -209,6 +210,7 @@ mod status;
 mod tail;
 mod tickets;
 mod top;
+mod version;
 mod wake;
 
 use render::Entry;
@@ -444,6 +446,7 @@ fn complain(message: &str) {
 /// here, and its own code and tests know the port alone.
 mod wiring {
     use std::time::Duration;
+    use tehas_ops::NoAsset;
     use tehas_ports::{Mark, MarkName, TicketWrites};
 
     /// The words the github entry of the shipped defaults speaks of
@@ -499,8 +502,7 @@ mod wiring {
                 &p::Actor::Person(p::PersonKey::new(login)),
                 p::Caller::new("dev.token"),
             )?;
-            let account = identity.me()?;
-            Ok(account.login.as_str().to_string())
+            identity.me()
         }))
     }
 
@@ -666,16 +668,95 @@ mod wiring {
         }
     }
 
-    /// The operator's site itself, asked as the other reads are: for the
-    /// pure answers a port handle does not give, the pages among them.
-    /// Where no site stands the answer is the refusal, and GitHub is asked
-    /// no other way.
-    pub(crate) fn operator_site() -> Result<std::boxed::Box<dyn tehas_ports::Site>, String> {
-        let (home, pin) = home_pin();
-        match operator_settle(home.as_deref(), pin) {
-            Settled::Site(site) => Ok(site),
-            Settled::Direct => Err("no site stands to answer the pages".to_string()),
-            Settled::Refused(why) => Err(why),
+    /// One operator's site for a whole run, settled at its first ask and
+    /// kept: every handle the run opens and every word it asks rides the
+    /// one host link that site holds, so the run holds one link at a time
+    /// however many handles it takes. Dropped, the link goes with it. Each
+    /// ask keeps its own words for a host where no site stands, as the
+    /// makers above say them.
+    pub(crate) struct OneSite {
+        ask: Settle,
+        settled: std::cell::OnceCell<Settled>,
+    }
+
+    impl Default for OneSite {
+        fn default() -> OneSite {
+            OneSite::asking(tehas_ops::operator::operator_site_in)
+        }
+    }
+
+    impl OneSite {
+        /// The run's site, settled by `ask`.
+        pub(crate) fn asking(ask: Settle) -> OneSite {
+            OneSite {
+                ask,
+                settled: std::cell::OnceCell::new(),
+            }
+        }
+
+        /// The run's one site, settled at the first ask; `direct` is the
+        /// refusal where none stands.
+        fn site(&self, direct: &str) -> Result<&dyn tehas_ports::Site, String> {
+            let settled = self.settled.get_or_init(|| {
+                let (home, pin) = home_pin();
+                settle(
+                    &tehas_core::features::env_lookup,
+                    home.as_deref(),
+                    pin,
+                    self.ask,
+                )
+            });
+            match settled {
+                Settled::Site(site) => Ok(site.as_ref()),
+                Settled::Direct => Err(direct.to_string()),
+                Settled::Refused(why) => Err(why.clone()),
+            }
+        }
+
+        /// The site itself, for the pure answers a handle does not give,
+        /// the pages among them.
+        pub(crate) fn pages(&self) -> Result<&dyn tehas_ports::Site, String> {
+            self.site("no site stands to answer the pages")
+        }
+
+        /// A tickets handle on the run's one site, asked as the factory
+        /// by `caller`, as [`tickets_over`] asks it.
+        pub(crate) fn tickets(
+            &self,
+            caller: &'static str,
+        ) -> Result<Box<dyn tehas_ports::Tickets>, String> {
+            use tehas_ports::{Actor, Caller, Scope};
+            let refused = "no site serves the tickets port";
+            self.site(refused)?
+                .tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
+                .map(|h| h as Box<dyn tehas_ports::Tickets>)
+                .map_err(|_| refused.to_string())
+        }
+
+        /// The ticket write handle on the run's one site, asked as the
+        /// factory by `caller`, as [`tickets`] asks it.
+        pub(crate) fn ticket_writes(
+            &self,
+            caller: &'static str,
+        ) -> Result<Box<dyn TicketWrites>, String> {
+            use tehas_ports::{Actor, Caller, Scope};
+            let refused = "no site serves the ticket writes port";
+            self.site(refused)?
+                .ticket_writes(&Actor::Ours(Scope::Full), Caller::new(caller))
+                .map(|h| h as Box<dyn TicketWrites>)
+                .map_err(|_| refused.to_string())
+        }
+
+        /// A mark as the run's one site spells it, for a command that
+        /// writes its label itself: the tidy's search and edit. The
+        /// operator's word where the instance has a site, and its refusal
+        /// of the answer is a refusal of the write: the built-in adapter's
+        /// own table left with that crate, so where no site stands no word
+        /// is spelled and the write is refused.
+        pub(crate) fn mark_name(&self, mark: &Mark) -> Result<String, String> {
+            Ok(self
+                .site("no site answers the mark's word")?
+                .mark_name(mark))
         }
     }
 
@@ -741,7 +822,7 @@ mod wiring {
 
     /// The read handle of the snapshot's reads from the operator's site
     /// alone, asked as the factory by `caller`, over the `lookup`, `home`
-    /// and `pin` the caller read: the retried build of the direct path left
+    /// and `pin` the caller read, settled by `ask`: the retried build of the direct path left
     /// with the built-in code host crate, so where no site stands the port's
     /// own refusal answers and GitHub is asked no other way.
     pub(crate) fn tickets_read(
@@ -749,15 +830,30 @@ mod wiring {
         home: Option<&std::path::Path>,
         pin: Result<Option<tehas_ports::ProjectId>, String>,
         caller: &'static str,
+        ask: Settle,
     ) -> Result<Box<dyn tehas_ports::Tickets>, String> {
         use tehas_ports::{Actor, Caller, Scope};
-        match settle(lookup, home, pin, tehas_ops::operator::operator_site_in) {
+        match settle(lookup, home, pin, ask) {
             Settled::Site(site) => site
                 .tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
                 .map(|h| h as Box<dyn tehas_ports::Tickets>)
                 .map_err(|_| "no site serves the tickets port".to_string()),
             Settled::Direct => Err("no site serves the tickets port".to_string()),
             Settled::Refused(why) => Err(why),
+        }
+    }
+
+    /// The operator's site, for what a hold comment asks: the comments of an
+    /// issue and what an account may do on the project.
+    pub(crate) fn hold_site() -> tehas_ports::Got<Box<dyn tehas_ports::Site>> {
+        let (home, pin) = home_pin();
+        let lookup = &tehas_core::features::env_lookup;
+        let ask = tehas_ops::operator::operator_site_in;
+        match settle(lookup, home.as_deref(), pin, ask) {
+            Settled::Site(site) => Ok(site),
+            _ => Err(tehas_ports::Outcome::Refused(
+                tehas_ports::Refusal::Unsupported,
+            )),
         }
     }
 
@@ -1161,7 +1257,8 @@ mod wiring {
         program: &std::path::Path,
         repo: &str,
         name: &str,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, NoAsset> {
+        let failed = |o: tehas_ports::Outcome| NoAsset::Failed(o.line().to_string());
         let mut host = release_host(
             starter,
             children,
@@ -1170,26 +1267,30 @@ mod wiring {
             repo,
             "vetted",
         )
-        .map_err(|o| o.line().to_string())?;
+        .map_err(failed)?;
         let release = host
             .latest_release()
-            .map_err(|o| o.line().to_string())?
-            .ok_or_else(|| "the repository has no release".to_string())?;
-        let file = tehas_ports::FileName::new(name).map_err(|_| "not a file name".to_string())?;
+            .map_err(failed)?
+            .ok_or_else(|| NoAsset::Failed("the repository has no release".to_string()))?;
+        let file = tehas_ports::FileName::new(name)
+            .map_err(|_| NoAsset::Failed("not a file name".to_string()))?;
         // A list is a few kilobytes and its bundle the size of a certificate
         // chain: one megabyte is far above both, and far below anything that
         // is no list.
         let mut bytes: Vec<u8> = Vec::new();
         host.download(&release.tag, &file, 1 << 20, &mut bytes)
-            .map_err(|o| o.line().to_string())?;
+            .map_err(|o| match o {
+                tehas_ports::Outcome::NotFound => NoAsset::NotThere,
+                o => failed(o),
+            })?;
         Ok(bytes)
     }
 
     /// The vetted asset of the run's own child host.
-    pub(crate) fn vetted_asset(repo: &str, name: &str) -> Result<Vec<u8>, String> {
+    pub(crate) fn vetted_asset(repo: &str, name: &str) -> Result<Vec<u8>, NoAsset> {
         match child_program() {
             Ok(program) => vetted_asset_on(&start_child, children(), &program, repo, name),
-            Err(why) => Err(why),
+            Err(why) => Err(NoAsset::Failed(why)),
         }
     }
 
@@ -1208,20 +1309,6 @@ mod wiring {
         match operator_settle(Some(home), pin) {
             Settled::Site(site) => site.code_host(&by, c).ok(),
             Settled::Direct | Settled::Refused(_) => None,
-        }
-    }
-
-    /// A mark as the site spells it, for a command that writes its label
-    /// itself: the tidy's search and edit. The operator's word where the
-    /// instance has a site, and its refusal of the answer is a refusal of
-    /// the write: the built-in adapter's own table left with that crate, so
-    /// where no site stands no word is spelled and the write is refused.
-    pub(crate) fn mark_name(mark: &Mark) -> Result<String, String> {
-        let (home, pin) = home_pin();
-        match operator_settle(home.as_deref(), pin) {
-            Settled::Site(site) => Ok(site.mark_name(mark)),
-            Settled::Direct => Err("no site answers the mark's word".to_string()),
-            Settled::Refused(why) => Err(why),
         }
     }
 
@@ -1748,6 +1835,16 @@ mod wiring {
                 "the vetted read was not asked as nobody: {:?}",
                 site.asked()
             );
+            // A file the release does not have is told apart from a read
+            // that failed: the update asks on only after the first.
+            let absent = super::vetted_asset_on(
+                &starter,
+                &children,
+                &program(),
+                signer.as_str(),
+                "tehas-other.json",
+            );
+            assert_eq!(absent, Err(super::NoAsset::NotThere));
             let refused = super::vetted_asset_on(
                 &starter,
                 &children,
@@ -1755,7 +1852,10 @@ mod wiring {
                 "someone/else",
                 "tehas-vetted.json",
             );
-            assert!(refused.is_err(), "a stranger served the list");
+            assert!(
+                matches!(refused, Err(super::NoAsset::Failed(_))),
+                "a stranger served the list"
+            );
         }
     }
 }
@@ -1820,11 +1920,15 @@ fn main() -> ExitCode {
             Some("status") => return ExitCode::from(status::main(&given[1..])),
             Some("shipped") => return ExitCode::from(shipped::main(&given[1..])),
             Some("tidy") => {
+                // The words, the reads and the writes of the tidy share one
+                // site, and so one host link.
+                let site = wiring::OneSite::default();
                 return ExitCode::from(tidy::main(
                     &given[1..],
-                    &|| wiring::tickets_over("tidy"),
-                    &wiring::mark_name,
-                ))
+                    &|| site.tickets("tidy"),
+                    &|| site.ticket_writes("tidy"),
+                    &|mark| site.mark_name(mark),
+                ));
             }
             Some("plan") => return ExitCode::from(plan::main(&given[1..])),
             Some("tehas") => return ExitCode::from(commands::tehas(&given[1..])),

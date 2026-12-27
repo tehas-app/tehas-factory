@@ -1719,8 +1719,8 @@ fn the_release_takes_the_pinned_component_and_checks_it_before_it_unpacks_it() {
 
 // The component job: the job that runs the fetch command holds no write
 // token and no signing secrets, installs the toolchain the command builds
-// on, and hands the fetched folder to the release job as an artifact. The
-// release job reads the component only from that artifact and checks it
+// on, and hands the fetched folder to the build job as an artifact. The
+// build job reads the component only from that artifact and checks it
 // against the pin before the pack.
 
 const COMPONENT_JOB: &str = "component";
@@ -2634,6 +2634,33 @@ fn the_release_packs_the_front_and_the_carried_engine() {
     }
 }
 
+/// Every crate of the workspace has the version 0.1.0, which is no release: a
+/// packed program that says a version says the release it is of, from the file
+/// the install or the image has for it, as `tehas version` does.
+#[test]
+fn no_packed_program_says_the_version_of_its_crate() {
+    let console = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut seen = 0;
+    let mut dirs = vec![console.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            // The tasks are in no package, and tests say what they like.
+            if path.is_dir() {
+                if !["target", "tests", "xtask"].contains(&name.as_str()) {
+                    dirs.push(path);
+                }
+            } else if name.ends_with(".rs") && name != "tests.rs" {
+                seen += 1;
+                let text = fs::read_to_string(&path).unwrap();
+                assert!(!text.contains("CARGO_PKG_VERSION"), "{}", path.display());
+            }
+        }
+    }
+    assert!(seen > 100, "{seen} files read");
+}
+
 #[test]
 fn the_release_publishes_the_packages_their_sums_and_their_signatures_alone() {
     let release = release_yml();
@@ -2657,7 +2684,7 @@ fn the_release_publishes_the_packages_their_sums_and_their_signatures_alone() {
     let old = "$DIST/tehas-$TAG-linux-x86_64.tar.gz";
     let new = "$DIST/tehas-factory-$TAG-linux-x86_64.tar.gz";
     let notes = "$DIST/release-notes.md";
-    let named: [(&str, &[&str]); 7] = [
+    let named: [(&str, &[&str]); 8] = [
         ("the runner builds for linux x86_64", &[]),
         ("pack", &[]),
         ("the notes of the release", &[notes]),
@@ -2674,6 +2701,7 @@ fn the_release_publishes_the_packages_their_sums_and_their_signatures_alone() {
             &["$DIST/$f", "$DIST/$f.minisig"],
         ),
         ("publish the release", &["$DIST/$f"]),
+        ("every program of both packages starts", &["$DIST/$package"]),
     ];
     for (name, step) in release_steps(&release) {
         if step.contains("$DIST") {

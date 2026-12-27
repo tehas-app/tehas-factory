@@ -16,7 +16,8 @@
 //! command relies on: the host handoff channel, the cycle deadline when one is
 //! given and, with --restart, a restart that clears needs-human-attention. On
 //! lean the flags are the work-lean verb's, the features leanHandoffHost and
-//! leanDeadline, and workLeanResultSchema is 5; an image without them leaves
+//! leanDeadline, workLeanResultSchema is 5 and pi-rukas is at
+//! rukas::LEAN_FLOOR or later; an image without them leaves
 //! state/cycles/<issue>.lean-refused and never runs classic in lean's place.
 //! A lean restart passes no --restart: work-lean takes none, and every cycle is
 //! a fresh clone with no lean state to discard.
@@ -330,7 +331,10 @@
 //! dispatch-completed lines and a reason read from lines the runner marks
 //! unstable, which may be empty.
 
+use crate::container_gh;
+use crate::forge;
 use crate::gives::{self, Gap, NoAnswer};
+use crate::merges;
 use crate::prepare::{self, Stop, STOPPED};
 use crate::relay;
 use crate::renew;
@@ -346,9 +350,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use tehas_core::cycle_notes::Note;
 use tehas_core::driver::Driver;
-use tehas_core::exit::work::{NOT_STARTED, NO_PUSH};
+use tehas_core::exit::work::NOT_STARTED;
 use tehas_core::home::{Home, State};
-use tehas_core::sandbox::Misshaped;
+use tehas_core::sandbox::{Kind, Misshaped};
 use tehas_core::text::disarm;
 use tehas_core::{self, sandbox, slice, time};
 
@@ -484,7 +488,7 @@ fn limits() -> Option<Vec<String>> {
 /// token command: the console's `tehasbot adapter-token` asked with the
 /// cycle's row, its standard input closed and the ask bounded. Err is the
 /// command's own line, which the caller says with the refusal.
-fn app_token(console: &str) -> Result<String, String> {
+pub(crate) fn app_token(console: &str) -> Result<String, String> {
     tehas_core::token_ask::token_of_the_command(
         &tehas_core::token_ask::Program::Console(console.into()),
         tehas_core::token_ask::Row::Cycle,
@@ -517,9 +521,10 @@ fn no_cycle_token(from: &str) -> String {
     format!("tehas work: no cycle token from {from}, not starting a cycle")
 }
 
-/// The word for the path the cycle token is asked along: read through
-/// the one reader of the upstream setting, so nothing else decides it.
-fn mint_path() -> &'static str {
+/// The word for the path the token of a cycle or a session is asked along:
+/// read through the one reader of the upstream setting, so nothing else
+/// decides it.
+pub fn mint_path() -> &'static str {
     if tehas_adapter_api::stamp::Stamped::of(
         tehas_adapter_api::sockets::Socket::Cycle,
         &|name| std::env::var(name).ok(),
@@ -572,13 +577,14 @@ const STOP_WAIT: u64 = 60;
 /// Seconds the console may take to stop.
 const CONSOLE_WAIT: u64 = 30;
 
-/// How long the end of a cycle waits for its relay.
+/// How long the end of a cycle waits for its relay and its forge.sock
+/// together: both are told to stop first, then waited for once.
 const RELAY_END_WAIT: Duration = Duration::from_secs(10);
 
-fn start_relay(dir: &Path, repo: &str, issue: u64, via: relay::Via, wait: Duration) -> Relay {
+fn start_relay(dir: &Path, repo: &str, via: relay::Via, wait: Duration) -> Relay {
     let stop = Arc::new(AtomicBool::new(false));
     let (d, repo, flag) = (dir.to_path_buf(), repo.to_string(), stop.clone());
-    let thread = std::thread::spawn(move || relay::serve_via(&d, &repo, issue, &flag, &via));
+    let thread = std::thread::spawn(move || relay::serve_via(&d, &repo, &flag, &via));
     Relay {
         dir: dir.to_path_buf(),
         stop,
@@ -588,9 +594,9 @@ fn start_relay(dir: &Path, repo: &str, issue: u64, via: relay::Via, wait: Durati
 }
 
 impl Relay {
-    fn end(self) {
+    /// Waited for until `until` at the latest, once told to stop.
+    fn end_by(self, until: std::time::Instant) {
         self.stop.store(true, Ordering::SeqCst);
-        let until = std::time::Instant::now() + self.wait;
         while !self.thread.is_finished() && std::time::Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -601,6 +607,49 @@ impl Relay {
                 "tehas work: the issue relay did not stop; what is left is answered without it"
             );
             relay::answer_left(&self.dir);
+        }
+    }
+}
+
+/// The titles of the opens whose end this cycle never knew, beside its other
+/// notes: the report names them on the issue. No titles, `null`, where a write
+/// that did not end holds them: the cycle's end does not wait for it.
+fn keep_opens(home: &Path, issue: u64, rules: &tehas_forge_supervise::rules::Rules) {
+    let state = rules.free();
+    let kept = match &state {
+        Some(state) => {
+            let mut titles: Vec<&String> = state.unknown.keys().collect();
+            if titles.is_empty() {
+                return;
+            }
+            titles.sort();
+            serde_json::json!(titles)
+        }
+        None => {
+            eprintln!(
+                "tehas work: a write of the relay has not ended, so it is not known whether the cycle opened an issue at its end"
+            );
+            serde_json::Value::Null
+        }
+    };
+    let to = Home::new(home).cycle_note(issue, Note::OpensUnknown);
+    if fs::write(&to, kept.to_string()).is_err() {
+        eprintln!("tehas work: could not write {}", to.display());
+    }
+}
+
+/// The relay and the forge supervisor ended together: both told to stop,
+/// then waited for once, [`RELAY_END_WAIT`] at the most.
+fn end_both(relay: Relay, forge: Option<forge::Supervisor>) {
+    relay.stop.store(true, Ordering::SeqCst);
+    if let Some(forge) = &forge {
+        forge.stop();
+    }
+    let until = std::time::Instant::now() + relay.wait;
+    relay.end_by(until);
+    if let Some(forge) = forge {
+        if !forge.end(until) {
+            eprintln!("tehas work: forge.sock did not stop in time; its socket is gone");
         }
     }
 }
@@ -1121,18 +1170,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         &mut set,
     );
     if rc != 0 {
-        // A sandbox that cannot push is the factory's fault: the start says so
-        // on the host and on the issue, ends its own record as push-fault, and
-        // leaves the issue's labels alone. The park of a cycle that ran is the
-        // report's, and this arm never reaches it.
-        if rc == i32::from(NO_PUSH) {
-            prepare::push_fault(
-                home,
-                n,
-                &prepare::preflight_line(&prepare::preflight_of(&log)),
-                notes,
-            );
-        }
         return rc;
     }
     let gap = if give {
@@ -1143,7 +1180,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
 
     // The cycle's image and settings on its record, the notes of an earlier cycle
     // cleared, and the words of its docker run.
-    let docker = match prepare::record(
+    let mut docker = match prepare::record(
         home,
         &prepare::Record {
             issue: n,
@@ -1189,17 +1226,56 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         }
     };
     set.started();
+    // Nothing of this cycle can ask yet, so a pull request that is kept for the
+    // status is an earlier start's.
+    if tehas_core::read_only::on() {
+        if let Err(e) = tehas_core::read_only::drop_change(home, n) {
+            eprintln!("tehas work: WARN: read-only: the pull request kept of an earlier start of #{n} could not be removed: {e}");
+        }
+    }
 
     // The runner is the container's command, so a docker stop reaches it: it
     // ends the cycle as interrupted and still writes its result.
-    let relay_dir = PathBuf::from(format!("{work_dir}-{n}.state/relay"));
-    let relay = start_relay(
-        &relay_dir,
-        &env("TEHAS_REPO"),
+    let state_dir = PathBuf::from(format!("{work_dir}-{n}.state"));
+    // The cycle's one state of its write rules: the relay's road and
+    // forge.sock's keep one count, one dedupe and one set of issues created.
+    let rules = Arc::new(tehas_forge_supervise::rules::Rules::new(
         n,
-        relay::Via::new(relay::writes_of(home, &env("TEHAS_REPO"), g.writes)),
+        tehas_core::read_only::on(),
+    ));
+    let relay = start_relay(
+        &state_dir.join("relay"),
+        &env("TEHAS_REPO"),
+        relay::Via::new(
+            relay::writes_of(home, &env("TEHAS_REPO"), g.writes),
+            rules.clone(),
+        ),
         RELAY_END_WAIT,
     );
+    // forge.sock, after the renewer and beside the relay, where the adapter
+    // host serves the cycle's ports.
+    let forge = g.served.then(|| {
+        let lookup = tehas_core::features::env_lookup;
+        let lender = forge::lender(&lookup);
+        // Its rows name the cycle, so the poll leaves them while it runs. An
+        // attempt that is no number names none, and no merge is sent.
+        let merges = attempt.parse().ok().and_then(|attempt| {
+            let by = merges::By::Cycle { issue: n, attempt };
+            merges::journal("tehas work", home, &env("TEHAS_REPO"), by)
+        });
+        forge::start(&state_dir, home, rules.clone(), merges, lender, &lookup)
+    });
+    // Only beside a socket that stands: tehas-forge has no other road.
+    if let Some(Some(forge)) = &forge {
+        let lookup = tehas_core::features::env_lookup;
+        let image = env("PI_ENSEMBLE_IMAGE");
+        let sock = forge.sock();
+        let gh = container_gh::options("tehas work", Kind::Cycle, &image, home, sock, &lookup);
+        // After `docker run`.
+        docker.splice(2..2, gh);
+    } else {
+        container_gh::unserved(home);
+    }
     let given = watch::Given {
         issue: n,
         attempt,
@@ -1220,7 +1296,8 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         scratch: crate::scratch::Bounds::from_env(n),
     };
     let rc = watch::run(home, &given, stop.flag());
-    relay.end();
+    end_both(relay, forge.flatten());
+    keep_opens(home, n, &rules);
     reap(renew);
     rc
 }
@@ -1229,6 +1306,60 @@ pub fn run(home: &Path, g: &Given) -> i32 {
 pub(crate) mod tests {
     use super::*;
     use tehas_core::text::has_marker;
+
+    /// A relay inside a write the site does not answer holds the cycle's state:
+    /// the end goes on, and leaves word that an open may be under way.
+    #[test]
+    fn a_relay_held_up_by_a_write_does_not_hold_the_cycles_end() {
+        let d = tehas_core::testdir::TestDir::new("work-opens-held");
+        fs::create_dir_all(Home::new(d.path()).cycles_dir()).unwrap();
+        fs::create_dir_all(d.join("relay")).unwrap();
+        let rules = Arc::new(tehas_forge_supervise::rules::Rules::new(7, false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (go, end) = std::sync::mpsc::channel::<()>();
+        let of = rules.clone();
+        let thread = std::thread::spawn(move || {
+            let _state = of.hold().unwrap();
+            tx.send(()).unwrap();
+            let _ = end.recv_timeout(Duration::from_secs(12));
+        });
+        rx.recv().unwrap();
+        let relay = Relay {
+            dir: d.join("relay"),
+            stop: Arc::new(AtomicBool::new(false)),
+            thread,
+            wait: Duration::from_millis(100),
+        };
+        let began = std::time::Instant::now();
+        end_both(relay, None);
+        keep_opens(d.path(), 7, &rules);
+        assert!(began.elapsed() < Duration::from_secs(6));
+        drop(go);
+        let note = Home::new(d.path()).cycle_note(7, Note::OpensUnknown);
+        assert_eq!(fs::read_to_string(note).unwrap(), "null");
+    }
+
+    /// The titles a cycle's end leaves unknown are kept for its report, and
+    /// a cycle with none leaves no note.
+    #[test]
+    fn the_opens_of_unknown_end_are_kept_for_the_report() {
+        let d = tehas_core::testdir::TestDir::new("work-opens");
+        let home = Home::new(d.path());
+        fs::create_dir_all(home.cycles_dir()).unwrap();
+        let rules = tehas_forge_supervise::rules::Rules::new(7, false);
+        let note = home.cycle_note(7, Note::OpensUnknown);
+        keep_opens(d.path(), 7, &rules);
+        assert!(!note.exists());
+        for title in ["B", "A"] {
+            let first = tehas_forge_supervise::rules::Unknown {
+                body: String::new(),
+                since: 1,
+            };
+            rules.hold().unwrap().unknown.insert(title.into(), first);
+        }
+        keep_opens(d.path(), 7, &rules);
+        assert_eq!(fs::read_to_string(note).unwrap(), r#"["A","B"]"#);
+    }
 
     #[test]
     fn the_refusals_of_a_start_disarm_agent_text() {
@@ -1361,7 +1492,8 @@ pub(crate) mod tests {
     fn the_worst_stop_ends_inside_the_units_bound() {
         use crate::watch::{SETTLE, STOP_KILL};
         let s = Duration::from_secs;
-        // One docker call and its kill, the console, the relay and the renewer.
+        // One docker call and its kill, the console, the relay and forge.sock
+        // in one wait, and the renewer.
         let work =
             (s(STOP_WAIT) + STOP_KILL) * 2 + SETTLE + s(CONSOLE_WAIT) + RELAY_END_WAIT + s(5);
         let worst = (work + crate::host::BUILT_WORST + crate::apply::stopped_worst()).as_secs();
@@ -1388,12 +1520,14 @@ pub(crate) mod tests {
         let relay = start_relay(
             &dir,
             "acme/widget",
-            3,
-            relay::Via::new(Box::new(|_| {
-                // A write that runs long: the end must not wait for it.
-                std::thread::sleep(Duration::from_secs(60));
-                Ok(fake_writes())
-            })),
+            relay::Via::new(
+                Box::new(|_| {
+                    // A write that runs long: the end must not wait for it.
+                    std::thread::sleep(Duration::from_secs(60));
+                    Ok(fake_writes())
+                }),
+                Arc::new(tehas_forge_supervise::rules::Rules::new(3, false)),
+            ),
             Duration::from_secs(1),
         );
         let ask = |pid: &str| {
@@ -1413,7 +1547,7 @@ pub(crate) mod tests {
         assert!(!dir.join("req.1").exists());
         ask("2");
         let started = Instant::now();
-        relay.end();
+        end_both(relay, None);
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "{:?}",
@@ -1426,6 +1560,110 @@ pub(crate) mod tests {
         assert!(fs::read_to_string(dir.join("res.2/err"))
             .unwrap_or_default()
             .contains("the cycle ended"));
+    }
+
+    /// A lender of the tests: one token for every call.
+    struct Lends;
+
+    impl tehas_forge_supervise::lend::Lender for Lends {
+        fn token(&self, _from: tehas_forge_supervise::lend::Source) -> Option<tehas_ports::Token> {
+            let until = tehas_ports::At::new(tehas_core::time::now() + 900);
+            Some(tehas_ports::Token::new(
+                tehas_ports::Secret::new("lent".to_string()),
+                until,
+            ))
+        }
+    }
+
+    /// The relay held up by a long write and forge.sock with a call in
+    /// flight on a host that never answers end in one wait together, and
+    /// the socket is gone.
+    #[test]
+    fn the_relay_and_forge_sock_end_in_one_wait() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::time::Instant;
+        let d = tehas_core::testdir::TestDir::new("work-end-both");
+        // Short paths, not under $TMPDIR: the sockets' bound is 107 bytes.
+        let short = tehas_core::testdir::TestDir::short();
+        fs::set_permissions(&short, fs::Permissions::from_mode(0o700)).unwrap();
+        let host = short.join("sock");
+        fs::create_dir(&host).unwrap();
+        let silent = UnixListener::bind(host.join("cycle.sock")).unwrap();
+        let held = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = held.clone();
+        std::thread::spawn(move || {
+            for s in silent.incoming().flatten() {
+                kept.lock().unwrap().push(s);
+            }
+        });
+        let state = short.join("s.state");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(state.join("forge"))
+            .unwrap();
+        let rules = Arc::new(tehas_forge_supervise::rules::Rules::new(3, false));
+        let host_dir = host.to_string_lossy().into_owned();
+        let lookup = move |name: &str| {
+            (name == tehas_adapter_api::operator::SOCK_DIR).then(|| host_dir.clone())
+        };
+        let forge = forge::start(
+            &state,
+            d.path(),
+            rules.clone(),
+            None,
+            Arc::new(Lends),
+            &lookup,
+        )
+        .expect("served");
+        let sock = state.join("forge/forge.sock");
+        let mut client = UnixStream::connect(&sock).unwrap();
+        let ask = tehas_forge_supervise::wire::Ask {
+            port: tehas_adapter_api::sockets::Port::Identity,
+            method: "me".to_string(),
+            args: tehas_adapter_api::frame::Item::Null,
+        };
+        std::io::Write::write_all(&mut client, &tehas_forge_supervise::wire::encode(&ask)).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while held.lock().unwrap().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(held.lock().unwrap().len(), 1, "the call is in flight");
+        let dir = d.join("relay");
+        fs::create_dir(&dir).unwrap();
+        let relay = start_relay(
+            &dir,
+            "acme/widget",
+            relay::Via::new(
+                Box::new(|_| {
+                    std::thread::sleep(Duration::from_secs(60));
+                    Ok(fake_writes())
+                }),
+                rules,
+            ),
+            Duration::from_secs(1),
+        );
+        let req = dir.join("req.1");
+        fs::create_dir(&req).unwrap();
+        fs::write(req.join("op"), "comment").unwrap();
+        fs::write(req.join("no"), "3").unwrap();
+        fs::write(req.join("body"), "hi").unwrap();
+        fs::write(req.join("ready"), "").unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while req.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!req.exists());
+        let started = Instant::now();
+        end_both(relay, Some(forge));
+        // One wait of a second for both, not one each, and no call's bound.
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(fs::symlink_metadata(&sock).is_err(), "the socket is gone");
     }
 
     /// A start's refusal comment on #7: one note through the ticket port.

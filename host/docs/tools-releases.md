@@ -27,6 +27,9 @@ and a tarball packed without one has none.
 `install.sh` makes and migrates the host's database with the store, so a
 tarball without it installs only on a host that has one.
 
+`--forge` is `tehas-forge`, packed as `libexec/tehas-forge`, for the sandbox
+image ([tehas-forge](/tools-adapter#tehas-forge)).
+
 `--arch` names the architecture the release is for, `x86_64` (the default) or
 `aarch64`, and nothing else is accepted: it is the middle of the tarball's name
 and it says which e_machine every program given has to have, so a console built
@@ -86,7 +89,7 @@ unpacks it and runs `./install.sh` from inside, as they would from a checkout.
 is nothing in the tarball to build from and nothing to check out, and
 [The host](/host#configuration-comes-from-git) tells how a checkout installs the
 console by building it instead. The `VERSION` file is what makes that install
-say which release it is: the version `tehas api` and the footer of every page
+say which release it is: the version `tehas api`, `tehas version` and the footer of every page
 read is the `version.txt` that `install.sh` writes beside the pages, and a tree
 with no git has no commit to write, so it writes the tag from `VERSION`.
 
@@ -113,8 +116,14 @@ the commit the tag's own `PI_RUKAS_FOLLOW` and `PI_RUKAS_REPO` name before the
 gate starts and again after it passes, and writes it in the tag's message as
 `pi-rukas <sha> <what it is>`. When the answers differ, upstream released
 while the gate ran, and nothing is tagged: run it again to gate the new one.
+That release has to be published: with its tag alone nothing is tagged, and the
+command says to publish it, or to wait, before it starts the gate.
 The release workflow reads that line from the tag, logs it and passes the
-commit as `--rukas-commit`; a tag without one is not published. A new
+commit as `--rukas-commit`; a tag without one is not published. It takes the
+commit only when a published release of the repository `PI_RUKAS_REPO` names, on
+the line `PI_RUKAS_FOLLOW` names, is made of it, no draft and no prerelease, and
+asks that repository for its releases and its tags:
+without an answer nothing is published. A new
 pi-rukas then reaches a host installed from releases with the next release of
 tehas. An instance that sets `PI_RUKAS_FOLLOW` in `instance.env` still wins
 over the pin, for the sandbox image and for the host's clone that
@@ -126,14 +135,63 @@ tag.
 
 ### Branches
 
-`main` is the line that is released: every final and every release
-candidate is cut from it, and the release workflow publishes those only from
-`main`. An alpha or a beta of the next minor may also be cut from the branch
+`main` is the line that is released. A vX.Y.0 and its candidates stand on
+`main` always. A patch, vX.Y.Z with Z above 0, may stand on its minor's branch
+from the day the first final of that minor is published, whatever `main` holds:
+v2.3.1 on `v2.3`. Such a patch holds the last published final of its minor,
+v2.3.0 in v2.3.1 and v2.3.1 in v2.3.2, and
+`scripts/tag-release.sh --patch --branch v2.3` tags it. Its alphas and betas
+stand there too, with `--pre beta` beside the rest, and are numbered after the
+last final of their own minor, also when v2.4.0 is out. Any other tag holds the
+final before it by its number: v2.3.2 on `main`, and every tag of 2.4, hold
+v2.3.1. No tag stands on a
+commit that holds a tag of a later minor than its own, at whatever stage, on
+`main` or on a branch. The release workflow and the tagging command refuse any
+other, and one table of cases holds both to the same answer. So the work of 2.4
+is merged into `main` after v2.3.0 is tagged there: until then its alphas and
+betas stand on `v2.4`. While a prerelease of 2.3 is
+out and v2.3.0 is not, the tagging command makes no tag of 2.4 on `main`, and
+names `v2.4`. A minor that is given up after a prerelease keeps its number: the
+next release of `main` takes it, `--version v2.3.0`, whatever was planned as 2.4.
+
+The branch of a minor is merged into `main`, never squashed. A squash brings the
+work without the tags, and `main` no longer says that it holds that minor. The
+tagging command looks at the files too: a commit with `api/surface-2.4.txt`, the
+frozen names of 2.4, gets no tag of 2.3: patches of 2.3 then stand on `v2.3`. The
+release workflow asks a tag that is made by hand the same questions about its
+place. It does not ask whether the number is the next one: a run may wait while
+a later number is tagged.
+
+At least one final of the minor is published before a patch is tagged on its
+branch, and the patch holds the last published one. A tag whose release was
+stopped keeps its number and holds nothing up: the next patch is one higher.
+Before the first patch, merge the tag of the .0 into the branch, not `main`:
+`git merge v2.3.0` on `v2.3`. Publish the .0 before `main` takes in the next
+minor: a minor with no published final gets no patch, and once `main` holds the
+later one, no final either. Its fixes then go out in the later minor.
+
+A branch that took in a later minor gets no tag of its own any more. Make it
+again from its last tag before that merge, and bring over the commits that are
+its own. That moves the branch back, which its protection refuses: the owner of
+the repository allows it for this one push, and puts the protection back.
+
+After a patch on its branch, merge its tag into `main`, which needs its cures
+too: `git merge v2.3.1`. The tagging command says so when it has made the tag.
+Merge the tag of a patch whose release was stopped as well: the branch may not
+hold it, and then merging the branch does not help. While that patch is the
+newest final, `main` gets no tag before it holds it. When a later minor has a
+final already, the command goes on and names the patch that `main` lacks.
+Tag no patch of an older minor while a release of a later one waits for its
+approval: the waiting one would lack it, and is refused.
+
+An alpha or a beta of the next minor may also be cut from the branch
 where that minor is made, named for it, `v2.3` for 2.3 (2.2 alone is made on a
 branch of another name, `v22_riphub`): the workflow takes an alpha or a beta
 whose commit is on that branch, and `scripts/tag-release.sh --version v2.3.0
---pre alpha --branch v2.3` tags its head. Before its first alpha a minor may
-have pre-alphas, `v2.3.0-alpha.0.1`: a git tag alone, which starts no release.
+--pre alpha --branch v2.3` tags its head. While an earlier minor has a
+prerelease and no final, that commit is one that `main` does not hold. Before
+its first alpha a minor may have pre-alphas, `v2.3.0-alpha.0.1`: a git tag alone,
+which starts no release.
 Between minor releases two branches are open:
 
 - `main` takes the fixes of the current minor line, released as patches
@@ -150,12 +208,14 @@ fragments follow: a patch release collects its own on `main`, and the merge
 carries that to the release branch; the next minor's wait there.
 
 The next minor lands with a last merge of `main` into its branch, one pull
-request of the branch into `main`, and `scripts/tag-release.sh --minor`. Its
+request of the branch into `main`, merged with a merge commit and not squashed,
+and `scripts/tag-release.sh --minor`. Its
 alphas and betas may be tagged from its own branch before that, with
 `--branch`, once the newest final has been merged into it; its release
 candidates and its final are tagged from `main`, so the pull request lands
-before the first candidate. Patches to the old line after that need a branch
-to tag from that is not `main`, which the release workflow does not take today.
+before the first candidate. From the first tag of the new minor that `main`
+holds on, an alpha too, patches to the old line are tagged on its own branch
+alone.
 
 `--version vX.Y.Z` names the release instead of raising a part, so a
 release can skip a version: from v1.2.0, `--version v1.4.0` tags v1.4.0,
@@ -230,6 +290,20 @@ read with git, so the tags must be in the checkout; when the tag before has no
 rules are `xtask release-notes` (`console/xtask/src/notes.rs`), which the
 script runs.
 
+The page of a tag is short: at most 12,000 bytes. A longer one, of a prerelease
+or of a release, is its Adopter action, whole and word for word, its known issues
+when they fit beside it, and a line with the link to `CHANGELOG.md` at the tag,
+which has the full notes. When the known issues do not fit, that line says that
+they are there. An action is never cut: one that is longer by itself is on the
+page, and the script says its size on stderr. `Unreleased` is always printed whole.
+Both scripts refuse a section with another heading that has "adopter" in it, such
+as `#### Adopter actions`, and name the line.
+
+`scripts/tag-release.sh` makes the same page before it tags and weighs it, not
+the whole section. It refuses one over 125,000 bytes as it is sent, the most
+that github.com takes. It says the size of one that its Adopter action alone
+takes over 12,000 bytes, and goes on.
+
 A pull request does not edit `CHANGELOG.md`, so two open ones do not conflict
 there. It adds a fragment, `changelog.d/<issue>.md`, with a `### Changes` and
 an `### Adopter action` section, either of which may be left out; text outside
@@ -267,6 +341,20 @@ A host moving from its platform checkout has no version installed, so its notes
 start at the newest `vX.Y.Z` tag at or before the checkout's HEAD, which
 `tehas update` reads with `git describe` from what the repository already has;
 with no such tag it is shown every release.
+
+#### The list of all releases
+
+A host reads the list of all published releases, with their pages.
+`scripts/tag-release.sh` keeps at least 50,000 bytes of that list free: it counts
+the list with the new page on it, in a dry run too, and refuses a tag that leaves
+less. It also refuses when it cannot read the list. To make room, shorten the
+pages of old releases on github.com: their full notes stay in `CHANGELOG.md`. The
+manager of the release may allow one tag to go on:
+`--over-list "<who allows it, and why>"`. The command says so, and the message of
+the tag keeps it, with the bytes that were free.
+
+The count is made before the tag. A page that is published or made longer by
+hand after that is not seen: look at the count of the next dry run.
 
 ### Pinned tools move with the release
 
@@ -326,7 +414,8 @@ tools when its tag moves, on its next `bootstrap.sh user`.
 `.github/workflows/release.yml` runs on the push of a `vX.Y.Z` tag, or of a
 prerelease tag (below), on clean
 GitHub-hosted runners (`ubuntu-24.04`), not on the organisation's own runners
-that pull requests run on. The job `build` builds and packs, and the job
+that pull requests run on. The job `build` builds and packs, the job `try`
+starts what was packed, and the job
 `release` signs and publishes, each on a machine of its own. The build job
 installs what it builds with: jq and rustup at the versions and
 hashes `host/versions.env` pins (each download tried again when its transfer
@@ -335,11 +424,11 @@ target, and musl-tools with apt: the static MCP server reaches wasmtime, whose
 build compiles C, so the musl build needs `musl-gcc`. The first step's jq is
 the image's. Before it runs anything of the
 tagged tree it checks that the tagged commit is on the default branch `main`,
-or, for an alpha or a beta, on the branch its minor is made on, and that the account that pushed the tag is an admin of the repository, not a
+or, for an alpha, a beta or a patch, on the branch its minor is made on, and that the account that pushed the tag is an admin of the repository, not a
 bot; a tag that fails either check publishes nothing. It builds the console, the
 analytics program, the store, the attachment checker, `tehas-dispatch`,
-`tehas-cycle` and the MCP
-server (static, musl) with `cargo build --release --locked`, all through
+`tehas-cycle`, and the MCP
+server and `tehas-forge` (both static, musl) with `cargo build --release --locked`, all through
 `scripts/build-programs.sh`, the build the release gate's job `build` also runs
 on the same kind of runner, so a commit the gate passed is one the release can
 build. It resolves the pins, runs
@@ -350,6 +439,21 @@ the release. It has no secret and only reads the repository. It hands the two
 tarballs and the notes to the release job as an artifact kept for a week, and
 the hash of each as an output of its own.
 
+The job `try` takes the two tarballs as the release job does, by the build's
+hashes, unpacks each into an empty folder and starts every program of it once,
+with nothing of the build's machine beside it. `tehas --version` says the
+release and the commit, `oo` its own pinned version, and `tehas-forge` says
+"release not known", for only the sandbox image tells it its release. The other
+programs name no version and are asked how they are used. A program that is
+missing, does not start, says something else or gives no answer in a minute stops
+the run before anyone is asked to approve it, and so does a file that can be
+started and is neither one of the build's programs nor a script of the tagged
+commit. Each program script in the packages has the text of the tagged commit, or
+the run stops. A package holds files and folders alone, with plain names: a link
+or an odd name stops the run too. The scripts, and what the kit holds, are not started. The job has no
+secret, no environment and a token with no rights, and hands nothing on. It sets
+nothing up: `tehas setup` with a new release stays a trial by hand.
+
 The release job builds nothing and runs no program of the tree or of the
 build. It checks the tag and who pushed it once more, stops when a release of
 the tag is published already, takes the three files only when they are the ones
@@ -358,9 +462,8 @@ a pinned version and hash it signs each tarball by its exact name, checks each
 signature against
 `host/release/minisign.pub`, and publishes the release with six files for
 each architecture: the two tarballs, each with its `.sha256` and its
-`.minisig`. Nothing else is published beside them. A release through 2.2
-publishes the six; from 2.3 a release publishes the `tehas-factory-` three
-alone. Under its top folder a tarball carries, beside the programs:
+`.minisig`. Nothing else is published beside them. Releases publish these six
+since 2.2. Under its top folder a tarball carries, beside the programs:
 
 | Path | What it is |
 | --- | --- |
@@ -372,6 +475,35 @@ alone. Under its top folder a tarball carries, beside the programs:
 | `libexec/adapter/adapter.wasm` | the adapter's component, as `api/adapter/component.pin` names it |
 | `libexec/adapter/dist/routes.json`, `libexec/adapter/dist/operations.json` | the adapter's route table and its persisted operations, which the host reads beside the component; the pack carries all three from the one checked plugin package and refuses a table whose hash is not the `routes_sha256` of the default entry of the pinned component |
 | `libexec/adapter/kit/` | the release's kit, when the pinned component's package carries one: `kit.json` and the `bin/` of the programs it names, which the pack stages as 644 beside the component and holds to the `kit_sha256` the default entry of the pinned component names; `install.sh` holds the folder to that entry before its first write, installs the kit.json as 644 and each program as 755 in the names of its own table, and sweeps the home's folder when the entry names none |
+
+Before it builds, the workflow compares the public names in `api/` (the
+commands, flags, settings, fields and schemas) with those of the release
+before: the nearest older published release of the same `X.Y`. A draft does not
+count, nor does a tag whose run was stopped, so the next tag still answers for
+the names a stopped one lost. The first release of an `X.Y` has none before
+it. It is compared with the last published final of the minor before: the run
+names every public name that is gone since then, one that moved to
+`api/frozen-2.x.txt` and one that was taken off that list or off
+`api/surface-X.Y.txt` too, and stops when the tag's section of `CHANGELOG.md`
+(`Unreleased` for a prerelease) does not say it. A line says it when it has the
+name in backquotes as a person types it: `` `tehas top` ``, `` `TEHAS_NAME` ``,
+or for one flag the command and the flag. The flags of a command that goes need
+no line of their own. What the line says of the name is not read: that is for
+the reviewer. A `vX.Y.0` and its prereleases may add names; a patch may not.
+A removed name, or any changed one, stops the run before anything is
+published, a bound that only became wider too. The run's summary lists every
+difference and marks each one that stopped it. A list of releases that cannot
+be read stops the run as well, and no input or setting skips the comparison.
+
+After a red run a person decides. A name that went by mistake is put back, and
+the next number is tagged. A break that is wanted needs a reviewed change of
+the check itself, in the workflow or in `console/xtask/src/api_changes.rs`, in
+the commit that is tagged, and a new tag. A published release is never
+withdrawn or made a draft for it.
+
+`cargo xtask api-changes <tag>` compares by hand in a checkout that has the
+tags: with the nearest older tag, as its first line says, or with
+`--published <file>`, the published names one a line, as the workflow does.
 
 The signature of a package covers every file of it, and its comment names
 the file it signs. The two packages hold the same files: the pack reads the
@@ -391,18 +523,54 @@ output. The build job checks the files against that hash and the
 component against the pin's component hash before the pack, and the
 pack checks it again.
 
+The first job, `gate`, asks GitHub for a green run of the release gate on the
+tagged commit, with the proofs for a release candidate and a final, that ran the
+commit's own `release-gate.yml`. Without one,
+or when the runs or their file cannot be read, nothing is built
+([How a release is gated and tagged](/operating#how-a-release-is-gated-and-tagged)).
+It holds the right to read the runs, no other job does, and it has no checkout:
+it compares the file by its hash.
+
+Each job with a checkout checks that it works on the tagged commit, and the
+release job asks GitHub for the tag's commit again before it publishes. When the
+tag names another commit by then, a draft can be left, and the run says what to
+do with it. A run that is started again makes a draft of its own and does not
+speak of the first one: delete that one on the page of releases before.
+
 The release is made as a draft and published only when every file is on it.
 Everything is fetched, checked and packed before then, and nothing is added
 to a release after it is published: a bad release is followed by a new
 version.
+
+A final is marked as the latest release only when no published final has a
+higher version: v2.3.1 after v2.4.0 is published and v2.4.0 stays the latest,
+the one `host/release/get` fetches. The run looks before it makes the draft and
+again before it publishes it. When the published releases cannot be read, it
+stops, and the second time it says what to do with the draft: its own draft is
+on that list, so an empty one is no answer. The release jobs of all tags run one
+after the other, and none is cancelled for another, so two finals that come close
+together each see the one before. A release job that waits for a person may hold
+the next one back: approve or reject it. A tag runs the `release.yml` of its own
+commit, so this holds for the tags whose commit has it. For a patch of an older
+minor without it, approve one release after the other is published, and look at
+the mark. When it is on the wrong release, a maintainer sets it by hand on the
+final of the highest version: `gh release edit v2.4.0 --latest`. A run keeps its
+built packages for 7 days, the wait behind another release included; after that
+the whole run is needed again.
+
 The signing key is the secret `MINISIGN_SECRET_KEY` of the repository's
 environment `release`, the whole secret key file, and its password, if it has
 one, is `MINISIGN_PASSWORD`. The environment takes only tags and waits for a
 required reviewer, so the release job signs only after a person approves its run
-under "Review deployments". The approval is asked for after the build, when the
-packages are made. The notes on a release's page are under no signature: a
-signature covers a package alone. The repository holds no copy of the key outside that
-environment. `SECURITY.md` says how to report a vulnerability. A run that
+under "Review deployments". The approval is asked for after the build and the
+job `try`, when the packages are made and have started. The notes on a release's page are under no signature: a
+signature covers a package alone. A tag runs the `release.yml` of its own commit:
+approve only a tag you expect, on main or on its minor's branch, whose run shows
+the five jobs `gate`, `component`, `build`, `try` and `release`. Read the notes before you
+approve, above all their commands and links: they are `release-notes.md` in the
+artifact `release-packages`, at the foot of the run's page.
+The repository holds no copy of the key outside that environment.
+`SECURITY.md` says how to report a vulnerability. A run that
 cannot sign, or whose signature the key in the tree does not check, publishes
 nothing.
 
@@ -500,13 +668,19 @@ release, never from a prerelease, and the rest of the run (the changelog
 checks, the fragments, the polyfills, the pins and the release gate) is the
 same as for a release.
 
-A release candidate and a final take one more step before the tag, checked
-by hand: a green run of the whole chain in tehas-app/tehas-e2e, a private
-repository of the maintainers. That run installs signed releases only, so
+A patch, vX.Y.Z with Z above 0, needs no candidate. A large one is tried on its
+signed beta first: `scripts/tag-release.sh --patch --pre beta --branch v2.3`
+tags it, and the run below is on that beta. For a small one the release gate
+and the job `try`, which starts every program of the built packages before
+anyone is asked to approve them, are enough, and its final is tagged at once.
+
+A release candidate and a final of a vX.Y.0, and the final of a large patch,
+take one more step before the tag, checked by hand: a green run of the whole
+chain in tehas-app/tehas-e2e, a private repository of the maintainers. That run installs signed releases only, so
 for a candidate the run that counts is on the last signed prerelease before
 it, whose tree differs from the candidate's only by the version words,
-`CHANGELOG.md` and the pinned tools that move with the release; before a
-final, the run is repeated on the signed candidate. On the main of
+`CHANGELOG.md` and the pinned tools that move with the release; before the
+final of a vX.Y.0 the run is repeated on the signed candidate. On the main of
 tehas-app/tehas-e2e, `manifest.toml` names that release as `tag` under
 `[tehas]` and as `factory` under `[set]`, and has a `[[plugin]]` row for
 each entry of the release's `api/plugins-default`, under the same name: the
@@ -518,7 +692,8 @@ naming that set, and skips no other step: the only steps it may skip, each
 on a line `evidence: chain step <n>: skipped: <reason>`, are 0, 4, 5 and 12.
 The chain runs by hand on a host today, so its evidence lines are in the
 tehas-e2e pull request that moved the manifest to that set, and a releaser
-reads them there. A candidate or a final without those lines is not tagged.
+reads them there. A candidate or a final that needs those lines is not tagged
+without them.
 
 `tehas update` passes over prereleases: a host installs one only when it is
 named, `tehas update --to v1.0.0-alpha.1`. A host on a prerelease stays on it
@@ -540,24 +715,26 @@ steps:
 2. **The factory.** `api/adapter/component.pin` and `api/plugins-default`
    move together in one pull request, with the release law's constants in
    `console/xtask/src/tag/lane.rs` and a changelog fragment. The first two
-   are gate files, approved by a maintainer. Write the new `tag`, `commit`
-   and `asset-sha256` into `component.pin` by hand. Then
+   are gate files, approved by a maintainer. Write the new `tag`, `commit`,
+   `asset-sha256` and `component-sha256` into `component.pin` by hand. Then
    `cargo xtask adapter-vet --package <tgz> --write` checks the package
-   against them and writes the rest of the pin and the entry. The constants
-   in `lane.rs` are changed by hand. A patch never waits for the tool.
+   against the two sums, refuses one that is not the package's, and writes
+   the entry. It cannot tell a wrong `tag` or `commit`: hold those two to
+   the release's provenance. The constants in `lane.rs` are changed by hand.
+   A patch never waits for the tool.
    - **By hand:** download the release. Check its provenance (the plugin's
      release workflow, the tag, the commit), that the commit is on the
      plugin's main, and every file against the package's index. Stop if the
-     origins, the grants or the world differ from the vetted entry: a
-     person decides. Then write the values and run the laws of the pin, the
-     entry, the adapter host and the update.
+     origins, the grants or the world differ from the vetted entry: a person
+     decides. Then write the values and run
+     the laws of the pin, the entry, the adapter host and the update.
    - **A second read:** a second person or session works out the values
      again. A change that the tool does not call `same`, a return to an
      earlier plugin and every change made by hand also get a security read.
 3. **The checks.** The full release gate, then a green chain run on the
-   signed candidate ([Prereleases](#prereleases)).
-4. **The tag.** A maintainer cuts the candidate. The owner tags the
-   final patch.
+   patch's signed beta ([Prereleases](#prereleases)): a new plugin is a large
+   patch.
+4. **The tag.** A maintainer cuts that beta. The owner tags the final patch.
 5. **Industry.** It always needs a patch of its own, since its hosts run the
    same plugin. Its adapter pin and its vendored tehas move together, then
    it is tagged.
@@ -583,8 +760,8 @@ curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/r
 
 From v2.1.0-beta.3 a release publishes its tarballs, their `.sha256` files
 and their `.minisig` files only: the installer is inside each tarball, at
-its `<top>/host/release/install`, and no longer published beside it. A
-release from v2.2.0-alpha.8 through 2.2 publishes six files: the same tree
+its `<top>/host/release/install`, and no longer published beside it. Since
+v2.2.0-alpha.8 a release publishes six files: the same tree
 twice, under `tehas-factory-<version>/` and under `tehas-<version>/`, so a
 host of 2.0 or 2.1 keeps finding the file it asks for.
 get downloads the newest release (or the release or prerelease `--version`

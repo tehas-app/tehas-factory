@@ -410,11 +410,7 @@ fn open_pull(plan: &Plan, ports: &mut Ports, pushed: &str) -> Result<Option<Stri
         Err(Failed {
             why: Outcome::Unread(Unread::Cut),
             no: None,
-        }) => {
-            return Err(Why::only(format!(
-                "{UNREAD}: the list is too long to be read whole"
-            )))
-        }
+        }) => return Err(Why::only(format!("{UNREAD} whole"))),
         Err(e) => {
             return Err(Why {
                 why: UNREAD.to_string(),

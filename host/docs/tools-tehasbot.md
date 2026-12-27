@@ -20,6 +20,8 @@ code that called the code host itself ([the commands page](/tools-adapter#tehas-
 ```
 tehasbot dispatch             # one poll; what tehas-dispatch.timer runs
 tehasbot cycle <issue>        # one cycle and its report; what tehas-cycle@<issue>.service runs
+tehasbot push-probe           # ask the sandbox whether it can push, for no issue; what tehas-push-probe.service runs
+tehasbot push-probe --clean   # remove what a killed one left
 tehasbot status               # write the queue snapshot
 tehasbot health               # write the health file
 tehasbot preview              # keep the previews; what tehas-preview.timer runs
@@ -29,6 +31,7 @@ tehasbot clean                # remove what the host can make again; what tehas-
 tehasbot adapter-token         # the adapter's app's token for the product repository only; what the host's git asks through its helper
 tehasbot adapter-token --cycle [--check]  # the cycle's token: the product repository only
 tehasbot adapter-token --session [--check]  # the same body, for a planning turn or a manual session
+tehasbot adapter-token --lend [--check]  # what the host's supervisor lends its own calls for a container; no container holds it
 tehasbot adapter-token --read [--check]  # the plugin gate's reads: the product repository, read only
 tehasbot git-credential get|store|erase  # git's credential helper on the host; what git itself runs
 tehasbot github-token --check  # tehas adapter check, under the name 1.0 had, read with a notice
@@ -48,7 +51,7 @@ by a person), `tehas-mcp.service` (installed, and enabled by a person; it runs
 the gate of the plugins' views, `tehas-plugin-gate.service`, which runs
 `tehasbot plugin-gate`
 ([the plugins' gate](/tools-control#the-gate-of-the-views)), installed only while
-`TEHAS_PLUGIN` is on, which no release allows yet: [tehas plugin](/tools-control#tehas-plugin)), and one
+`TEHAS_PLUGIN` is on: [tehas plugin](/tools-control#tehas-plugin)), and one
 `tehas-cycle@<issue>.service` per running
 cycle. A cycle's container is `tehas-work-<issue>`.
 
@@ -411,8 +414,8 @@ commit and the counts of kills and refused forks it read, then `analytics
 event <issue> ended`. Each call may take 5 seconds. One that fails or runs out
 of time is a line `WARN analytics <subcommand>: exit N` in the log, facts that
 cannot be written are `WARN analytics run: no facts written`, and neither
-changes anything in the report. The event is then
-[written by a later call](/analytics#events-that-wait), the run is not. A stopped cycle is recorded too.
+changes anything in the report. The run and the event are then
+[written by a later call](/analytics#what-waits). A stopped cycle is recorded too.
 `TEHAS_ANALYTICS=off`, or a host where the program is not installed, makes no
 call.
 

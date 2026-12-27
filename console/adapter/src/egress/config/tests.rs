@@ -28,6 +28,8 @@ use crate::egress::direct::Direct;
 
 use super::*;
 
+mod narrow_laws;
+
 /// A fixture of `tests/fixtures/upstream`, made by its `make.sh`.
 fn fixture(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -680,6 +682,9 @@ pub(crate) enum Act {
     AnswerThenReset(Vec<u8>),
     /// Answers these bytes again and again, until the client lets go.
     Flood(Vec<u8>),
+    /// Answers `permissions` on this status to a request of the scope word
+    /// `cycle-lend`, and `FINE` to any other.
+    ByWord(u16),
 }
 
 /// One connection the fake upstream took: the bytes it read off the
@@ -845,6 +850,17 @@ fn serve(tcp: TcpStream, tls: Arc<ServerConfig>, act: Act, conn: Arc<Mutex<Conn>
                 .is_ok()
             {}
         }
+        Act::ByWord(status) => {
+            let asked = String::from_utf8_lossy(&plain).to_lowercase();
+            let bytes = if asked.contains("tehas-scope: cycle-lend\r\n") {
+                answer_bytes(status, &[("tehas-upstream-error", "permissions")], b"")
+            } else {
+                answer_bytes(FINE, &[], b"")
+            };
+            let _ = stream.write_all(&bytes);
+            stream.conn.send_close_notify();
+            let _ = stream.flush();
+        }
         Act::Reset => {
             let _ = rustix::net::sockopt::set_socket_linger(&stream.sock.tcp, Some(Duration::ZERO));
         }
@@ -897,6 +913,7 @@ struct Spec {
     until: Option<SystemTime>,
     request: Option<[u8; 16]>,
     bound: Option<Vec<(String, String)>>,
+    narrower: Option<Vec<(String, String)>>,
     resolved: Vec<(String, Vec<IpAddr>)>,
 }
 
@@ -915,6 +932,7 @@ fn spec() -> Spec {
         until: None,
         request: Some(std::array::from_fn(|i| i as u8)),
         bound: None,
+        narrower: None,
         resolved: vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])],
     }
 }
@@ -940,6 +958,7 @@ fn send(up: &mut Upstream, spec: &Spec) -> Result<Incoming, Fault> {
         until: spec.until.unwrap_or_else(|| SystemTime::now() + spec.wait),
         request: spec.request.as_ref(),
         bound: spec.bound.as_deref(),
+        narrower: spec.narrower.as_deref(),
         resolved: &spec.resolved,
     };
     up.send(&out)
@@ -1005,6 +1024,7 @@ fn gate_on(up: Upstream) -> Gate<Upstream, FakeKeys> {
     let keys = FakeKeys {
         stamp: Stamp {
             request: Some([7; 16]),
+            port: None,
             scope: None,
             resolved: vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])],
         },
@@ -2033,6 +2053,7 @@ fn sink_into(
         until: spec.until.unwrap_or_else(|| SystemTime::now() + spec.wait),
         request: spec.request.as_ref(),
         bound: spec.bound.as_deref(),
+        narrower: spec.narrower.as_deref(),
         resolved: &spec.resolved,
     };
     up.send_into(&out, limit, into)
@@ -2096,6 +2117,7 @@ fn the_direct_road_streams_a_whole_package_past_the_answer_cap() {
         until: SystemTime::now() + Duration::from_secs(120),
         request: None,
         bound: None,
+        narrower: None,
         resolved: &resolved,
     };
     // The whole package, under a row's size that holds it: it arrives
@@ -3960,7 +3982,8 @@ fn assert_unread(got: Result<signin::Answer, Fault>, what: &str) {
 
 /// The table of scope words and the mint's own permissions agree: the
 /// bound of a scope the gateway mints for is named by that scope's word,
-/// files as the contents read alone, and no other scope has a word.
+/// files as the contents read alone, the merge grant's by the lend's
+/// word, whose table it is, and no other scope has a word.
 #[test]
 fn the_scope_words_are_the_mints_own_permissions() {
     let word = |scope| {
@@ -3975,12 +3998,117 @@ fn the_scope_words_are_the_mints_own_permissions() {
     assert_eq!(word(Scope::Read), Some("read"));
     assert_eq!(word(Scope::Files), Some("files"));
     assert_eq!(word(Scope::Agent), Some("agent"));
-    for none in [Scope::CycleMerge, Scope::Unknown] {
-        assert_eq!(word(none), None, "{none:?} has no word of the gateway's");
-    }
+    assert_eq!(word(Scope::CycleMerge), Some("cycle-lend"));
+    assert_eq!(
+        word(Scope::Unknown),
+        None,
+        "Unknown has no word of the gateway's"
+    );
     let contents = |level: &str| vec![("contents".to_string(), level.to_string())];
     assert_eq!(send::scope_of(Some(&contents("read"))), Some("files"));
     assert_eq!(send::scope_of(Some(&contents("write"))), None);
+}
+
+/// Every scope word with its list, spelled out: the gateway's own test spells
+/// its lists too, so neither side changes a word or a list alone. They are the
+/// same but for `agent`, for which the gateway lends less: Pull requests read.
+/// The reads stand in their two orders, one word for both.
+#[test]
+fn every_scope_word_and_its_list_is_spelled_here() {
+    let want: [(&str, &[(&str, &str)]); 8] = [
+        (
+            "full",
+            &[
+                ("contents", "write"),
+                ("issues", "write"),
+                ("pull_requests", "write"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+                ("statuses", "read"),
+            ],
+        ),
+        (
+            "agent",
+            &[
+                ("contents", "read"),
+                ("issues", "write"),
+                ("pull_requests", "write"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+                ("statuses", "read"),
+            ],
+        ),
+        (
+            "session",
+            &[
+                ("contents", "write"),
+                ("pull_requests", "write"),
+                ("issues", "read"),
+            ],
+        ),
+        (
+            "cycle-lend",
+            &[
+                ("contents", "write"),
+                ("pull_requests", "write"),
+                ("issues", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+                ("statuses", "read"),
+            ],
+        ),
+        ("cycle-issues", &[("issues", "write"), ("metadata", "read")]),
+        (
+            "read",
+            &[
+                ("contents", "read"),
+                ("pull_requests", "read"),
+                ("issues", "read"),
+            ],
+        ),
+        (
+            "read",
+            &[
+                ("contents", "read"),
+                ("issues", "read"),
+                ("pull_requests", "read"),
+            ],
+        ),
+        ("files", &[("contents", "read")]),
+    ];
+    assert_eq!(send::SCOPES, want);
+}
+
+/// The word of a container's port call, by its scope and port: a cycle's
+/// issue writes under `cycle-issues`, every other under `cycle-lend`.
+#[test]
+fn a_containers_calls_leave_under_the_words_of_their_ports() {
+    use tehas_adapter_api::sockets::Port;
+    let word = |scope, port| {
+        let bound: Vec<(String, String)> = tehas_adapter_api::stamp::bound(scope, Some(port))
+            .iter()
+            .map(|(name, level)| (name.to_string(), level.to_string()))
+            .collect();
+        send::scope_of(Some(&bound))
+    };
+    for scope in [Scope::Cycle, Scope::CycleMerge] {
+        for port in [Port::BlueprintWrites, Port::TicketWrites] {
+            assert_eq!(
+                word(scope, port),
+                Some("cycle-issues"),
+                "{scope:?} {port:?}"
+            );
+        }
+        for port in [Port::CodeHost, Port::CodeHostWrites, Port::Runs] {
+            assert_eq!(word(scope, port), Some("cycle-lend"), "{scope:?} {port:?}");
+        }
+    }
+    for port in [Port::CodeHostWrites, Port::Runs, Port::Blueprints] {
+        assert_eq!(word(Scope::Session, port), Some("cycle-lend"), "{port:?}");
+        assert_eq!(word(Scope::Read, port), Some("read"), "{port:?}");
+    }
 }
 
 /// The agent's permissions are the writer's, pair for pair and in order,
@@ -3998,4 +4126,81 @@ fn the_agents_permissions_are_the_writers_with_contents_read_alone() {
     for read_only in [false, true] {
         assert_eq!(permissions(Scope::Agent, read_only), want);
     }
+}
+
+/// The supervisor's lend has the gateway's word of its own, its table
+/// pair for pair as the stamp keeps it, and the read-only lend is the
+/// cycle's read-only bound under the reads' word. The cycle's mounted
+/// bound keeps the session's word: the lend is not the mounted token.
+#[test]
+fn the_lend_word_is_the_stamps_own_table() {
+    use tehas_adapter_api::stamp::{lent, permissions};
+    let owned = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(name, level)| (name.to_string(), level.to_string()))
+            .collect()
+    };
+    assert_eq!(
+        send::scope_of(Some(&owned(lent(false)))),
+        Some("cycle-lend")
+    );
+    assert_eq!(send::scope_of(Some(&owned(lent(true)))), Some("read"));
+    assert_eq!(
+        send::scope_of(Some(&owned(permissions(Scope::Cycle, false)))),
+        Some("session")
+    );
+    // A bound that holds only part of the lend, or the lend with one
+    // more read, is no word: the table is taken whole or not at all.
+    let mut part = owned(lent(false));
+    part.pop();
+    assert_eq!(send::scope_of(Some(&part)), None);
+    let mut more = owned(lent(false));
+    more.push(("metadata".to_string(), "read".to_string()));
+    assert_eq!(send::scope_of(Some(&more)), None);
+}
+
+/// The shipped entry's lend grant is the stamp's lend table, name for
+/// name and level for level, on every row that holds grants; the
+/// session's grant is still the cycle's mounted table. Keep this law: the
+/// vetting tool takes a manifest with a wider lend and says `wider`, so
+/// this alone is red for it.
+#[test]
+fn the_shipped_lend_grant_is_the_stamps_lend_table() {
+    use std::collections::BTreeMap;
+    use tehas_adapter_api::stamp::{lent, permissions};
+    let shipped: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../../../../../api/plugins-default"))
+            .expect("the shipped entries read");
+    let as_map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(n, l)| (n.to_string(), l.to_string()))
+            .collect()
+    };
+    let grant = |g: &serde_json::Value| -> BTreeMap<String, String> {
+        g.as_object()
+            .expect("a grant is an object")
+            .iter()
+            .map(|(n, l)| (n.clone(), l.as_str().expect("a level").to_string()))
+            .collect()
+    };
+    let mut rows = 0;
+    for entry in shipped["entries"].as_array().expect("entries") {
+        for row in entry["entry"]["reach"]["exact"]
+            .as_array()
+            .expect("exact rows")
+        {
+            let Some(grants) = row.get("grants") else {
+                continue;
+            };
+            rows += 1;
+            assert_eq!(grant(&grants["cycle-lend"]), as_map(lent(false)));
+            assert_eq!(
+                grant(&grants["session"]),
+                as_map(permissions(Scope::Cycle, false))
+            );
+        }
+    }
+    assert!(rows > 0, "the shipped entry holds the mint's grants");
 }

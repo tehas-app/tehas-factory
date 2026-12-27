@@ -24,26 +24,9 @@ fn exists(w: &World, rel: &str) -> bool {
     w.t().join(rel).exists()
 }
 
-/// One ready issue, #7 credited to alice, as every served start law plants
-/// it: the board answers the ready mark by the id the ready laws pin.
-fn ready_one() -> tehas_ports::fake::World {
-    let site = tehas_ports::fake::World::new();
-    let ready = ready_mark(&site);
-    let asked = credited_mark(
-        &site,
-        ready.clone(),
-        "alice",
-        tehas_core::time::now() - 60,
-        READY_PIN,
-    );
-    site.ticket(7, |t| {
-        t.title("Seven").text("Words.").mark(ready).seeded(asked)
-    })
-}
-
 #[test]
 fn with_no_owner_the_claim_assigns_nobody() {
-    let (w, served) = served_world(&ready_one(), "st-no-owner", 1);
+    let (w, served) = served_world(&ready_world(), "st-no-owner", 1);
     pin_ready(&w);
     w.poll();
     drop(served);
@@ -52,7 +35,7 @@ fn with_no_owner_the_claim_assigns_nobody() {
 
 #[test]
 fn the_polls_lock_is_not_passed_on_to_the_cycle_it_starts() {
-    let (w, served) = served_world(&ready_one(), "st-fd8", 1);
+    let (w, served) = served_world(&ready_world(), "st-fd8", 1);
     pin_ready(&w);
     w.poll();
     drop(served);
@@ -61,7 +44,7 @@ fn the_polls_lock_is_not_passed_on_to_the_cycle_it_starts() {
 
 #[test]
 fn a_real_poll_records_when_it_took_the_lock() {
-    let (w, served) = served_world(&ready_one(), "st-taken", 1);
+    let (w, served) = served_world(&ready_world(), "st-taken", 1);
     pin_ready(&w);
     w.poll();
     drop(served);

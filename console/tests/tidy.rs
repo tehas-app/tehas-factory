@@ -300,6 +300,45 @@ fn page_count(w: &World) -> u64 {
         .expect("the page of the console's own query")
 }
 
+/// The tidy of the dispatcher's poll, the install's `console tidy run` as
+/// the dispatcher starts it, with the dispatcher's mark in its
+/// environment: its words, its reads and its writes share one host link,
+/// on the dispatcher's socket, so the run takes no place the host keeps
+/// for a person's console command, nor a shared one.
+#[test]
+fn the_polls_tidy_holds_one_link_on_the_dispatchers_socket() {
+    use tehas_adapter_api::sockets::{Socket, CYCLE_MARK, DISPATCH_MARK};
+    let (w, st) = poll_host("one-link");
+    merged(&st, 41, &[Mark::State(State::AwaitingMerge)]);
+    by_hand(&st, 42, &[Mark::State(State::Running)]);
+    st.count_links();
+    let copy = w.copied_install("cycle", w.console());
+    let r = w.sh(&format!(
+        r#". "$T_ROOT/lib/config.sh"; tehas_load || exit 78; unset {CYCLE_MARK}; export {DISPATCH_MARK}={}; exec {}/libexec/console tidy run"#,
+        Socket::Dispatch.name(),
+        copy.display()
+    ));
+    rc(&r, 0);
+    assert_eq!(taken_off(&st, 41), [Mark::State(State::AwaitingMerge)]);
+    assert!(got_shipped(&st, 41), "{}", r.out);
+    assert_eq!(taken_off(&st, 42), [Mark::State(State::Running)]);
+    assert_eq!(
+        st.links_opened(Socket::Console.name()),
+        0,
+        "the poll's tidy rode the console's socket"
+    );
+    assert!(
+        st.links_opened(Socket::Dispatch.name()) > 0,
+        "the poll's tidy never reached the dispatcher's socket"
+    );
+    assert_eq!(
+        st.links_most(),
+        1,
+        "the poll's tidy held {} host links at once",
+        st.links_most()
+    );
+}
+
 #[test]
 fn a_closed_issue_loses_awaiting_merge_and_keeps_needs_human_attention_and_shipped() {
     let (w, st) = poll_host("keep");

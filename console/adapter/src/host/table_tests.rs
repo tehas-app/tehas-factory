@@ -1018,11 +1018,10 @@ fn the_words_rows_turn_the_call_s_words_into_the_site_s() {
 }
 
 /// A happened kind the caller's words law does not spell is refused at
-/// the fill, fail closed: the loader admits an unknown and a priority
-/// row, but a row that happens to carry the word such a kind answers
-/// turns no call, so a newer kind of the ports cannot be turned by a
-/// table word that was no kind's own. A spelled kind of the same table
-/// turns as before.
+/// the fill, fail closed: the loader admits a priority row, but it turns
+/// no call, and neither does the empty word a newer kind of the ports
+/// answers. The unknown, which a ticket's move comes as, turns by its own
+/// row, and is refused where the table has none.
 #[test]
 fn the_fill_refuses_a_happened_kind_the_words_law_does_not_spell() {
     let s = |v: &str| v.to_string();
@@ -1069,8 +1068,19 @@ fn the_fill_refuses_a_happened_kind_the_words_law_does_not_spell() {
     };
     assert_eq!(
         types_of(&t, &["unknown"]),
+        Some(Var::Arguments(Type::Text(32), vec![s("GHOST_EVENT")])),
+        "the unknown turns by its row"
+    );
+    let older = history_table(r#"[{"kind": "closed", "word": "CLOSED_EVENT"}]"#);
+    assert_eq!(
+        types_of(&older, &["closed", "unknown"]),
         None,
-        "a row of the catch-all's word turns no call: the route is left out, fail closed"
+        "a table with no row for it leaves the route out"
+    );
+    assert_eq!(
+        types_of(&t, &[""]),
+        None,
+        "a newer kind's word turns no call"
     );
     assert_eq!(
         types_of(&t, &["closed", "priority"]),
@@ -2106,6 +2116,32 @@ fn a_reading_method_with_a_write_refuses_the_table() {
         Some(REPO)
     )
     .is_ok());
+}
+
+/// The code host's diff and merge ways are reads of a reading port: a
+/// row of either that writes, or that names a write route, is refused at
+/// load (H14b), as every read of the code host is.
+#[test]
+fn a_diff_or_merge_ways_row_that_writes_refuses_the_table() {
+    let write = |method: &str, writes: u32| {
+        laws_doc("items_create")
+            .replace("{%METHOD%}", method)
+            .replace("{%WRITES%}", &writes.to_string())
+    };
+    for method in ["code-host.diff", "code-host.merge_ways"] {
+        let why = load(&write(method, 1), None, &corpus_reach(), Some(REPO))
+            .expect_err("a reading method writes");
+        assert!(
+            why.contains("a method of a reading port writes nothing"),
+            "{method}: {why}"
+        );
+        let why = load(&write(method, 0), None, &corpus_reach(), Some(REPO))
+            .expect_err("a reading method names a write route");
+        assert!(
+            why.contains("a method of a reading port names no write route"),
+            "{method}: {why}"
+        );
+    }
 }
 
 /// An origin of the table is the entry's own, id for id and host for
@@ -3353,7 +3389,7 @@ fn rows_load(reach: &tehas_ports::Reach) -> Option<String> {
     held.exact.push(none_row(
         "/files/plain",
         tehas_ports::Class::None,
-        &["assets.read"],
+        &["code-host.read_assets"],
         &[],
     ));
     load_at(
@@ -3364,7 +3400,7 @@ fn rows_load(reach: &tehas_ports::Reach) -> Option<String> {
                 \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": []}"
                     .to_string(),
             ],
-            &[("assets.read", "none", 0, &["assets.read"])],
+            &[("code-host.read_assets", "none", 0, &["assets.read"])],
         ),
         None,
         &all_ops(),
@@ -3412,12 +3448,13 @@ fn token_row(word: tehas_ports::Class, methods: &[&str]) -> tehas_ports::Exact {
 fn token_row_laws() -> (String, tehas_ports::Reach) {
     let table = none_table(
         &[none_rest("assets.read", TOKEN_ROW_PATH, "factory")],
-        &[("assets.read", "factory", 0, &["assets.read"])],
+        &[("code-host.read_assets", "factory", 0, &["assets.read"])],
     );
     let mut reach = cred_reach();
-    reach
-        .exact
-        .push(token_row(tehas_ports::Class::Factory, &["assets.read"]));
+    reach.exact.push(token_row(
+        tehas_ports::Class::Factory,
+        &["code-host.read_assets"],
+    ));
     (table, reach)
 }
 
@@ -3450,9 +3487,10 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
     // A row of another word at its place is no row of the route: refused
     // the same, beside its neighbour on the same origin.
     let mut reach = cred_reach();
-    reach
-        .exact
-        .push(token_row(tehas_ports::Class::None, &["assets.read"]));
+    reach.exact.push(token_row(
+        tehas_ports::Class::None,
+        &["code-host.read_assets"],
+    ));
     let why = match none_load(&table, &reach) {
         Ok(_) => panic!("a row of the neighbour's word carries no token"),
         Err(why) => why,
@@ -3467,9 +3505,10 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
     // load reads the methods, not the path alone, and the route's own
     // method stands outside it.
     let mut reach = cred_reach();
-    reach
-        .exact
-        .push(token_row(tehas_ports::Class::Factory, &["assets.list"]));
+    reach.exact.push(token_row(
+        tehas_ports::Class::Factory,
+        &["code-host.list_assets"],
+    ));
     let why = match none_load(&table, &reach) {
         Ok(_) => panic!("a row naming another method of the port carries no token for this route"),
         Err(why) => why,
@@ -3477,7 +3516,10 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
     // The refusal is the naming of the route, which predates this unit:
     // no row of the place names the method the route is read by, so the
     // load refuses the table before any word of the token is asked.
-    assert!(why.contains("gives no row to assets.read"), "{why}");
+    assert!(
+        why.contains("gives no row to code-host.read_assets"),
+        "{why}"
+    );
 }
 
 /// A row of the factory credential on an origin the table gives no
@@ -3492,7 +3534,7 @@ fn a_token_row_begins_fixed_or_with_the_projects_own_words() {
         reach.exact.push(none_row(
             path,
             tehas_ports::Class::Factory,
-            &["assets.read"],
+            &["code-host.read_assets"],
             vars,
         ));
         rows_load(&reach)
@@ -3567,7 +3609,7 @@ fn a_token_row_is_a_plain_get_of_no_key_and_no_body() {
     let mut post = none_row(
         "/files/{no}",
         tehas_ports::Class::Factory,
-        &["assets.read"],
+        &["code-host.read_assets"],
         &[("no", "number", "argument")],
     );
     post.method = "POST".to_string();
@@ -3579,7 +3621,7 @@ fn a_token_row_is_a_plain_get_of_no_key_and_no_body() {
     let mut keyed = none_row(
         "/files/{no}",
         tehas_ports::Class::Factory,
-        &["assets.read"],
+        &["code-host.read_assets"],
         &[("no", "number", "argument")],
     );
     keyed.keys.insert("page".to_string(), "number".to_string());
@@ -3594,7 +3636,7 @@ fn a_token_row_is_a_plain_get_of_no_key_and_no_body() {
     let mut bodied = none_row(
         "/files/{no}",
         tehas_ports::Class::Factory,
-        &["assets.read"],
+        &["code-host.read_assets"],
         &[("no", "number", "argument")],
     );
     bodied.body = Some(tehas_ports::Shape::Map(BTreeMap::new()));
@@ -3652,7 +3694,10 @@ fn a_strangers_read_of_the_token_row_leaves_the_host_bare() {
     d.stranger(true);
     let no = given(&[]);
     d.enter(
-        Some(("assets.read", &no as &dyn Fn(&str) -> Option<Vec<String>>)),
+        Some((
+            "code-host.read_assets",
+            &no as &dyn Fn(&str) -> Option<Vec<String>>,
+        )),
         tehas_ports::At::new(now_secs() + 30),
     );
     let got = wh::Host::request(
@@ -4371,7 +4416,7 @@ fn a_download_row_of_a_missing_word_refuses_the_table() {
         // serve, so the refusal it meets is the download arm's and not
         // the reading port's own.
         let methods = if why == "asks with GET" {
-            [("storefront.download", ["BoardBlob"].as_slice())]
+            [("code-host-writes.download", ["BoardBlob"].as_slice())]
         } else {
             [("code-host.download", ["BoardBlob"].as_slice())]
         };
@@ -4825,4 +4870,116 @@ fn standing_permission_row(path: &str) -> tehas_ports::Exact {
         pages: None,
         form: None,
     }
+}
+
+/// Each method key of the table the release pins names a port of the
+/// host's by its word, `credentials` for the credential port's own rows:
+/// the table the shipped default entry names by its digest is the replay
+/// fixture, and every key of it reads. A refusal of a key whose port
+/// word names no port (H14b) leaves the pinned plugin loading as it did.
+#[test]
+fn each_method_of_the_pinned_table_names_a_port() {
+    use super::replay_tests::{OPERATIONS, ROUTES};
+    use super::Release;
+    use tehas_adapter_api::sockets::Port;
+    let pin = tehas_core::features::AdapterPin::parse(Release::SHIPPED.pin)
+        .expect("the release's pin parses");
+    let defaults =
+        vetted::parse_defaults(Release::SHIPPED.defaults).expect("the release's defaults parse");
+    let entry =
+        vetted::default_adapter(&defaults, &pin).expect("the release names its default adapter");
+    assert_eq!(
+        Some(tehas_core::sum::sha256_hex(ROUTES.as_bytes()).as_str()),
+        entry.entry.routes_sha256.as_deref(),
+        "the replay fixture is the table the default entry pins"
+    );
+    let read = tehas_core::plugin::dist::read_adapter(
+        ROUTES.as_bytes(),
+        Some(OPERATIONS.as_bytes()),
+        None,
+    )
+    .expect("the pinned table reads");
+    let keys: Vec<&String> = read
+        .routes()
+        .methods
+        .iter()
+        .flatten()
+        .map(|(k, _)| k)
+        .collect();
+    assert!(!keys.is_empty(), "the pinned table names its methods");
+    for key in keys {
+        let word = key.split('.').next().unwrap_or(key);
+        assert!(
+            Port::parse(word).is_some() || word == super::CREDENTIALS,
+            "{key} names no port"
+        );
+    }
+}
+
+/// The runs read: a table whose `runs` method writes, or names a write
+/// route, is refused at load as any reading port's is (H14b).
+#[test]
+fn a_runs_method_with_a_write_refuses_the_table() {
+    let write = |method: &str, writes: u32| {
+        laws_doc("items_create")
+            .replace("{%METHOD%}", method)
+            .replace("{%WRITES%}", &writes.to_string())
+    };
+    for method in ["runs.recent", "runs.run"] {
+        let why = load(&write(method, 1), None, &corpus_reach(), Some(REPO))
+            .expect_err("a runs method writes");
+        assert!(
+            why.contains("a method of a reading port writes nothing"),
+            "{method}: {why}"
+        );
+        let why = load(&write(method, 0), None, &corpus_reach(), Some(REPO))
+            .expect_err("a runs method names a write route");
+        assert!(
+            why.contains("a method of a reading port names no write route"),
+            "{method}: {why}"
+        );
+    }
+}
+
+/// A method whose port word names no port the host serves is refused at
+/// load, whatever it writes: no spelling of a reading port's word slips
+/// past H14b as a port of none. A key of no port's shape at all the
+/// table's reader refuses first. The credential port's own word still
+/// loads.
+#[test]
+fn a_method_of_no_port_refuses_the_table() {
+    let write = |method: &str, writes: u32| {
+        laws_doc("items_create")
+            .replace("{%METHOD%}", method)
+            .replace("{%WRITES%}", &writes.to_string())
+    };
+    for method in [
+        "run.recent",
+        "runs-writes.recent",
+        "runs-reads.run",
+        "ticket.create",
+        "codehost.facts",
+        "sites.realms",
+    ] {
+        for writes in [0, 1] {
+            let why = load(&write(method, writes), None, &corpus_reach(), Some(REPO))
+                .expect_err("a method of no port");
+            assert!(
+                why.contains("a method of no port the host serves"),
+                "{method:?} writing {writes}: {why}"
+            );
+        }
+    }
+    for method in ["runs_runs", "Runs.runs", "runs.Run", "", ".run"] {
+        let why = load(&write(method, 0), None, &corpus_reach(), Some(REPO))
+            .expect_err("a key of no port's shape");
+        assert!(why.contains("a port method is a-z"), "{method:?}: {why}");
+    }
+    assert!(load(
+        &write("ticket-writes.create", 1),
+        None,
+        &corpus_reach(),
+        Some(REPO)
+    )
+    .is_ok());
 }

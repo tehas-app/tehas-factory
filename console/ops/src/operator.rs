@@ -23,11 +23,34 @@
 /// settles, from the environment or the plugin part's drop in, its
 /// refusals passing through in the drop in's own words. A caller refuses
 /// on an `Err` and asks GitHub no other way, and so it does on `Ok(None)`:
-/// no runner of gh is made on either.
+/// no runner of gh is made on either. A host that closed the connection
+/// unread is asked once more after [`TURNED_AWAY_PAUSE`].
 pub fn operator_site_in(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&std::path::Path>,
     pin: Result<Option<tehas_ports::ProjectId>, String>,
+) -> Result<Option<Box<dyn tehas_ports::Site>>, String> {
+    site_in(lookup, home, pin, true)
+}
+
+/// As [`operator_site_in`], asking the host once and no more: for the
+/// status run, which waits and asks again by a rule of its own that a stop
+/// ends.
+pub fn operator_site_once(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    pin: Result<Option<tehas_ports::ProjectId>, String>,
+) -> Result<Option<Box<dyn tehas_ports::Site>>, String> {
+    site_in(lookup, home, pin, false)
+}
+
+/// The settle of both; `again` says whether a host that closed the
+/// connection unread is asked once more.
+fn site_in(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    pin: Result<Option<tehas_ports::ProjectId>, String>,
+    again: bool,
 ) -> Result<Option<Box<dyn tehas_ports::Site>>, String> {
     // The suites and a lab build keep their callers on the gh of their own
     // PATH: under the gh stub the direct path answers, whatever the host
@@ -49,7 +72,7 @@ pub fn operator_site_in(
         // and no runner of the direct path is made behind this answer.
         // On a read-only instance its writes are held: every command that
         // writes opens its handle on this site.
-        Some(dir) => operator_site(lookup, home, &dir, pin)
+        Some(dir) => operator_site(lookup, home, &dir, pin, again)
             .map(|site| Some(tehas_core::read_only::held_site(lookup, site))),
         // The plugin part never ran for this instance: no adapter host
         // stands to ask, and the caller stops and says so, as the poll's
@@ -87,7 +110,15 @@ pub fn operator_tickets(
     }
 }
 
-/// The operator's site over the console's own caller socket, asked at the
+/// The operator's site over the console's own caller socket, or the
+/// cycles' where the cycle that started this command set its mark, or the
+/// dispatcher's where the dispatcher that started it set its own
+/// ([`tehas_adapter_api::sockets::console_cycle_or_dispatch`], the one
+/// pick the attachment checker makes too): a cycle's status pass and
+/// every other command a cycle runs then counts with the cycles', and the
+/// poll's status run and tidy count as the dispatcher's own work, and
+/// none of them takes the place the host keeps for the console. It is
+/// asked at the
 /// socket directory `sock_dir` the caller settled on, or the reason the
 /// site could not be had: the host down or silent, or the project's id on
 /// record unreadable, each said as the poll's preflight says its
@@ -100,6 +131,7 @@ fn operator_site(
     home: Option<&std::path::Path>,
     sock_dir: &str,
     pin: Result<Option<tehas_ports::ProjectId>, String>,
+    again: bool,
 ) -> Result<Box<dyn tehas_ports::Site>, String> {
     // An id on record that cannot be read is refused before the host is
     // asked, in the store's own words: the site holds its writes to a pin
@@ -116,11 +148,12 @@ fn operator_site(
             lookup(name)
         }
     };
-    let keys = operator_lender(lookup)?;
+    let socket = tehas_adapter_api::sockets::console_cycle_or_dispatch(lookup);
+    let keys = operator_lender(socket, lookup)?;
     let connect = || {
         tehas_adapter_api::operator::connect_with(
             &ask,
-            tehas_adapter_api::sockets::Socket::Console,
+            socket,
             pin.clone(),
             bot.flatten(),
             keys.clone(),
@@ -131,7 +164,7 @@ fn operator_site(
     // asked once more, after a pause in which a place may come free
     // (tehas-app/tehas-factory#5719).
     let site = match connect() {
-        Err(down) if down.turned_away => {
+        Err(down) if again && down.turned_away => {
             std::thread::sleep(TURNED_AWAY_PAUSE);
             connect()
         }
@@ -154,11 +187,10 @@ const TURNED_AWAY_PAUSE: std::time::Duration = std::time::Duration::from_secs(2)
 /// names one and the stamp could not be made, the Err is the sentence
 /// naming what is missing, and the well host is never called down.
 fn operator_lender(
+    socket: tehas_adapter_api::sockets::Socket,
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>>, String> {
-    if let Some(keys) =
-        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup)
-    {
+    if let Some(keys) = tehas_adapter_api::stamp::lender(socket, lookup) {
         return Ok(Some(keys));
     }
     tehas_core::features::direct_allowed(lookup)?;

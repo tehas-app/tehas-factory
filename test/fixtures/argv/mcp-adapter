@@ -16,6 +16,10 @@ no-new-privileges:true
 256m
 --pids-limit
 64
+--log-opt
+max-size=10m
+--log-opt
+max-file=2
 -p
 127.0.0.1:8082:8082
 -v

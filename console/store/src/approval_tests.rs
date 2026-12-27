@@ -193,6 +193,30 @@ fn a_millwright_start_rests_on_the_person_and_is_a_base_of_its_own() {
     assert_eq!(b, a + 1);
 }
 
+/// A retry's start rests on the approval of the start before it, and names
+/// the label event that one was given with.
+#[test]
+fn a_retry_rests_on_the_label_event_of_the_approval_before_it() {
+    let home = home("approval-retry-event");
+    let event = ["--event-id", "LE_epic", "--label-id", "LA_1"];
+    record_extra(&home, 45, 1000, "alice", "approved", &event);
+    let first = {
+        let _l = hold(&home, 45);
+        let v = ok_at(&home, NOW, &["cycle-start", "45"]);
+        v["attempt"].as_i64().unwrap()
+    };
+    let l = hold(&home, 45);
+    end(&home, 45, first, "failed");
+    let root = ["--rests-issue-at", "1000"];
+    record_extra(&home, 45, 1100, "alice", "outage-retry", &root);
+    ok_at(&home, NOW, &["cycle-start", "45"]);
+    drop(l);
+    let v = current(&home, 45);
+    assert_eq!(v["current"]["how"], "outage-retry");
+    assert_eq!(v["rests_on"]["used_by"], first);
+    assert_eq!(v["rests_on"]["event_id"], "LE_epic");
+}
+
 #[test]
 fn approval_record_refuses_bad_arguments() {
     let base = [
@@ -708,6 +732,10 @@ fn approval_record_refuses_an_input_file_it_cannot_take() {
             write_file(&home, "number.json", br#"{"driver":1}"#),
             "holds driver of another type",
         ),
+        (
+            write_file(&home, "edit.json", br#"{"last_edit":"never"}"#),
+            "holds last_edit of another type",
+        ),
     ];
     for (file, says) in cases {
         let (code, line) = record_with(&home, 41, 5, &file).unwrap_err();
@@ -863,6 +891,43 @@ fn an_easy_refresh_start_is_marked_and_counted() {
     assert_eq!(v["easy"], true, "{v}");
 }
 
+/// A refresh the sandbox's push check refused ran nothing: it is not counted
+/// and has not had the easy merge. The next one that runs is and has.
+#[test]
+fn a_refresh_that_ended_as_push_fault_is_not_counted() {
+    let home = home("approval-push-fault");
+    let (l, a) = start_by(&home, 52, "alice", "approved", NOW);
+    end(&home, 52, a, "handoff");
+    drop(l);
+    let mut said = Vec::new();
+    for (k, status) in ["push-fault", "push-fault", "handoff"].iter().enumerate() {
+        let at = NOW + 1 + k as i64;
+        let of = [
+            "--refresh-pr",
+            "40",
+            "--refresh-head",
+            "0123456789abcdef0123456789abcdef01234567",
+            "--easy",
+        ];
+        record_extra(&home, 52, at, "alice", "refresh", &of);
+        let lock = hold(&home, 52);
+        let v = ok_at(&home, at, &["cycle-start", "52"]);
+        end(&home, 52, v["attempt"].as_i64().unwrap(), status);
+        drop(lock);
+        let v = current(&home, 52);
+        assert_eq!(v["rests_on"]["how"], "approved", "{v}");
+        said.push(json!([v["current"]["how"], v["refreshes"], v["easy"]]));
+    }
+    assert_eq!(
+        said,
+        [
+            json!(["refresh", 0, false]),
+            json!(["refresh", 0, false]),
+            json!(["refresh", 1, true]),
+        ]
+    );
+}
+
 /// The mark belongs to a refresh alone, and a row without it answers `easy`
 /// false: what a refresh of an older store ran was a full cycle.
 #[test]
@@ -936,6 +1001,7 @@ fn a_view_is_the_record_file_key_for_key_and_in_its_order() {
         "current": {"at": 1792497600, "by": "alice", "how": "approved", "body_sha256": "s",
             "title_sha256": "t", "used_by": 1,
             "input": {"links": ["l"], "comment_links": null, "driver": "lean",
+                "last_edit": {"at": null, "by": null, "id": null},
                 "retry_context": ["r"]}},
         "rests_on": null, "refreshes": 0
     });
@@ -944,6 +1010,7 @@ fn a_view_is_the_record_file_key_for_key_and_in_its_order() {
         concat!(
             r#"{"at":"2026-10-20T12:00:00Z","by":"alice","how":"approved","body_sha256":"s","#,
             r#""links":["l"],"title_sha256":"t","driver":"lean","#,
+            r#""last_edit":{"at":null,"by":null,"id":null},"#,
             r#""retry_context":["r"]}"#
         )
     );

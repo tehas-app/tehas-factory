@@ -352,8 +352,8 @@ fn killed_names(log: &str, id: &str) -> Vec<String> {
 }
 
 /// The driver's own words for a refusal, as they stand in the cycle's stream:
-/// the warning, kill, failure and cancellation lines. The last 20, each cut to
-/// 1000 bytes, for a line of a stream can carry an error tail of any size and
+/// the warning, kill, failure and cancellation lines. The last 20, each masked
+/// and then cut to 1000 bytes, so no reader meets half a secret; for a line of a stream can carry an error tail of any size and
 /// this goes into the cycle's $log.err. Empty when there is none.
 fn diag(stream: &[u8]) -> Vec<u8> {
     let has = |l: &[u8], w: &[u8]| l.windows(w.len()).any(|x| x == w);
@@ -368,7 +368,8 @@ fn diag(stream: &[u8]) -> Vec<u8> {
     let last = &lines[lines.len().saturating_sub(DIAG_LINES)..];
     let mut out = vec![];
     for l in last {
-        out.extend_from_slice(&l[..l.len().min(DIAG_WIDTH)]);
+        let l = tehas_core::mask::one_line(&String::from_utf8_lossy(l), DIAG_WIDTH);
+        out.extend_from_slice(&l.as_bytes()[..l.floor_char_boundary(DIAG_WIDTH)]);
         out.push(b'\n');
     }
     out
@@ -616,7 +617,7 @@ fn inflight(outcome: Option<&Outcome>, now: &Path) -> String {
         }
     }
     let keep = |c: char| c.is_ascii_alphanumeric() || "_.:-".contains(c);
-    let step = runner::cut(&runner::kept(&step, keep), 40);
+    let step = runner::word(&step, keep, 40);
     if step.is_empty() {
         "-".to_string()
     } else {
@@ -1425,7 +1426,11 @@ fn signal_line(sig: &str, step: &str, gates: &[(String, String)]) -> String {
     let mut line =
         format!("tehas work: {what} came at step {step}, so tehas stopped the container");
     for (s, _) in gates {
-        let s = if s.is_empty() { "-" } else { s };
+        let keep = |c: char| c.is_ascii_alphanumeric() || "_.:-".contains(c);
+        let s = match runner::word(s, keep, 80) {
+            s if s.is_empty() => "-".to_string(),
+            s => s,
+        };
         line += &format!("; the gate of step {s} was left open and is closed as aborted");
     }
     line + "\n"
@@ -2215,6 +2220,25 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_is_not_in_a_step_in_flight_or_the_step_of_an_open_gate() {
+        let name = "watch::tests::a_secret_is_not_in_a_step_in_flight_or_the_step_of_an_open_gate";
+        let secret = "made+up/value-that=is-longer-than-forty-characters+8871";
+        if !crate::testenv::has_secret(name, secret) {
+            return;
+        }
+        let d = dir("inflight-masked");
+        let now = d.join("now");
+        fs::write(&now, format!("review {secret}\nnotice\n")).unwrap();
+        assert_eq!(inflight(None, &now), "review");
+        let gates = [(format!("gate {secret}"), String::new())];
+        let line = signal_line("-", "verify", &gates);
+        assert!(
+            line.contains("the gate of step gate was left open"),
+            "{line}"
+        );
+    }
+
+    #[test]
     fn the_signal_is_named_and_the_console_line_says_the_gates() {
         assert_eq!(signal_name(signal_hook::consts::SIGTERM as usize), "TERM");
         assert_eq!(signal_name(signal_hook::consts::SIGINT as usize), "INT");
@@ -2378,6 +2402,25 @@ mod tests {
         let fat = format!("[pi-rukas] killed {}\n", "e".repeat(5000));
         assert_eq!(diag(fat.as_bytes()).len(), 1001);
         assert!(diag(b"nothing here\n").is_empty());
+    }
+
+    #[test]
+    fn a_secret_across_the_width_of_a_diag_line_leaves_no_half() {
+        let name = "watch::tests::a_secret_across_the_width_of_a_diag_line_leaves_no_half";
+        let secret = "first-half-4417\nsecond-half-9026";
+        if !crate::testenv::has_secret(name, secret) {
+            return;
+        }
+        let quoted = serde_json::to_string(secret).unwrap();
+        for before in 900..1000 {
+            let line = format!("[pi-rukas] WARN {} {quoted} refused\n", "e".repeat(before));
+            let got = String::from_utf8(diag(line.as_bytes())).unwrap();
+            assert!(got.starts_with("[pi-rukas] WARN eee"), "{got}");
+            assert!(got.len() <= 1001);
+            for piece in ["first", "4417", "second", "9026"] {
+                assert!(!got.contains(piece), "{before}: {got}");
+            }
+        }
     }
 
     fn given(d: &Path) -> Given {

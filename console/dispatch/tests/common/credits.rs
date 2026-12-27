@@ -180,10 +180,15 @@ pub fn of_snapshot(snap: &str, who: &Who, short: &Short) -> Credits {
         let mut seeded = Vec::new();
         for (k, e) in events.iter().enumerate() {
             let kind = e.get("event").and_then(Value::as_str);
-            let Some(name) = e.pointer("/label/name").and_then(Value::as_str) else {
+            // `moved` is an event the site words as unknown, as a move of
+            // the issue is. It carries no label.
+            let moved = kind == Some("moved");
+            let name = e.pointer("/label/name").and_then(Value::as_str);
+            let Some(name) = name.or(moved.then_some("")) else {
                 continue;
             };
             let what = match kind {
+                Some("moved") => Happened::Unknown,
                 Some("labeled") => Happened::Marked(mark_of(name)),
                 Some("unlabeled") => Happened::Unmarked(mark_of(name)),
                 _ => continue,
@@ -210,7 +215,7 @@ pub fn of_snapshot(snap: &str, who: &Who, short: &Short) -> Credits {
                 .map(str::to_string)
                 .or_else(|| ids.get(name).cloned())
                 .unwrap_or_else(|| label_id(name));
-            t.mark_id = Some(MarkId::new(id));
+            t.mark_id = (!moved).then(|| MarkId::new(id));
             t.by = e
                 .pointer("/actor/login")
                 .and_then(Value::as_str)
@@ -252,7 +257,11 @@ pub fn of_snapshot(snap: &str, who: &Who, short: &Short) -> Credits {
                     .history(
                         &TicketKey::Number(k),
                         Window::Whole(ALL_MAX),
-                        Some(&[HappenedKind::Marked, HappenedKind::Unmarked]),
+                        Some(&[
+                            HappenedKind::Marked,
+                            HappenedKind::Unmarked,
+                            HappenedKind::Unknown,
+                        ]),
                     )
                     .map(|mut took| {
                         took.more |= short.cut.contains(n);
@@ -304,18 +313,29 @@ pub fn of_snapshot(snap: &str, who: &Who, short: &Short) -> Credits {
     let account = |login: &str| Account {
         login: login.to_string(),
         id: (!login.is_empty()).then(|| uid(login)),
+        person: false,
     };
     let approvers = Approvers {
         allowed: who.allowed.iter().map(|l| uid(l)).collect(),
+        unrecorded: Default::default(),
         bot: account(who.bot),
         millwright: (!who.millwright.is_empty()).then(|| account(who.millwright)),
     };
-    credit::judge(CreditRead {
+    let mut credits = credit::judge(CreditRead {
         pins: &pins,
         marks_before: &marks,
         marks_after: &marks,
         approvers: &approvers,
         mark_name: &name_of,
         issues: &reads,
-    })
+    });
+    // A snapshot lists neither the marks of an epic nor the factory's own
+    // removal at a start: what an issue carries agrees with its history here.
+    // The laws over whole polls hold the two against each other.
+    for (n, carried) in carried.iter().filter(|(n, _)| !short.carried.contains(n)) {
+        let on = GRANTING.iter().map(|l| l.to_string());
+        let names = carried.iter().map(name_of).chain(on).collect();
+        credits.read_labels(*n, Some(names));
+    }
+    credits
 }

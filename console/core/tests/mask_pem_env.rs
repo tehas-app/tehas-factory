@@ -2,6 +2,7 @@
 //! rule still finds the other. The mask reads the environment once, inside
 //! a LazyLock, so the test sets the variable before the first mask and
 //! stands alone in its own binary.
+#![cfg(feature = "mask")]
 
 #[test]
 fn a_key_under_a_secret_name_leaves_another_key_to_the_shape_rule() {

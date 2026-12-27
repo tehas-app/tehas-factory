@@ -97,17 +97,25 @@ A repository with no CI says so in its `AGENTS.md`. In its ci step the cycle's
 agent reads the checks of its pull request, and the pi-rukas 1.0 the factory
 follows has no rule for a pull request with no checks: it may take the empty
 list for a failure, and after two such rounds the cycle parks with `CI failed
-2 times in a row` though nothing failed. Put this sentence in `AGENTS.md`,
+2 times in a row` though no check failed. Put this sentence in `AGENTS.md`,
 which the agent reads in that step:
 
 ```
 This repository has no CI: a pull request with no checks has passed its checks.
 ```
 
-It is a hint to the agent, not a rule pi-rukas keeps. A cycle that parked this
-way leaves its pull request as it is: merge it, or reply to the park comment
-with one of the retries it offers to start the issue again ([when a cycle
-stops](/operating#5-when-a-cycle-stops)).
+It is a hint to the agent, not a rule pi-rukas keeps. When a cycle parks at
+that limit, tehas reads the checks at the last commit of its pull request once.
+The park comment then says that there are none there and so none failed there,
+and gives the sentence; that every check there has passed by now; or that tehas
+could not look, with the sentence too. Checks of an earlier commit are not
+looked at. In a repository with no CI the cause that pi-rukas names in the same
+comment, and its advice to fix the change, do not hold. An industry of 2.2
+refuses that read. Where a check failed or did not finish, the comment says
+nothing more. A
+cycle that parked this way leaves its pull request as it is: merge it, or reply
+to the park comment with one of the retries it offers to start the issue again
+([when a cycle stops](/operating#5-when-a-cycle-stops)).
 
 Work lands on the repository's default branch: pi-rukas branches from it and
 the pull request targets it. tehas reads the default branch from the checkout.
@@ -158,11 +166,13 @@ pi-rukas's: its `docs/lean.md` is the reference.
 ### The lean driver's settings
 
 Only the lean driver reads `.pi/work.json`, at the run's base commit, never from
-the working tree. Without it lean takes its defaults, and they name no
-`verify.test`: a spec with a `test` criterion then ends not ready, `no test
-runner configured`. tehas's comment on the issue then says the repository needs
-the setting and that the issue's text is fine. A person writes it: it is under `.pi/`, so a cycle never
-changes it (AGENTS.md rule 7).
+the working tree. Lean checks it before it reads the issue. With no file, a file
+that does not load, no `verify.test`, or a runner that writes no test report lean
+can read, lean stops there (runner exit 10, kind `setup`), whatever the issue
+says. tehas parks the issue with a comment that says the repository's
+`.pi/work.json` cannot run lean and that the issue's text is fine. A person
+writes the file: it is under `.pi/`, so a cycle never changes it (AGENTS.md
+rule 7).
 
 ```json
 {
@@ -174,6 +184,10 @@ changes it (AGENTS.md rule 7).
   }
 }
 ```
+
+This example sets no `verify.test`, so lean would stop on it as above. Add
+`verify.test`, and `verify.roster` for a runner that is not pytest, as the list
+below says.
 
 - `version` must be `1`.
 - `autoMerge`, default `false`, lets lean merge its own pull request. Without
@@ -226,8 +240,8 @@ has what the machine needs.
 
 To install from files you downloaded yourself, for example on a host that
 cannot reach github.com, pass their directory. The newest release's tag comes from
-`gh release view -R tehas-app/tehas-factory --json tagName`. A release
-through 2.2 carries the same tree twice, under `tehas-factory-<tag>/` and
+`gh release view -R tehas-app/tehas-factory --json tagName`. Since 2.2 a
+release carries the same tree twice, under `tehas-factory-<tag>/` and
 under the older `tehas-<tag>/`, six files beside the notes: two tarballs,
 each with its `.sha256` and its `.minisig`. Either package installs the same
 way: the installer takes the newer name when its files are in the directory,
@@ -464,7 +478,7 @@ turn one on.
 | `PI_ENSEMBLE_SUBAGENT_MODEL`, `_PROVIDER` | The model the session and every agent role use unless one has its own. Must be listed in `models.json` |
 | `PI_ENSEMBLE_MODEL_<ROLE>`, `PI_ENSEMBLE_PROVIDER_<ROLE>` | Optional. A model for one role, such as the lens reviewers, so cycles do not all wait on one model. See [A model per role](/host#a-model-per-role) |
 | `PI_ENSEMBLE_HOST_ALIASES`             | Optional. `name:address` pairs the sandbox needs, such as a model host whose name only resolves privately |
-| `TEHAS_HOST_ADDR`                      | Optional. The host's private address, to reach the dashboard from other devices. Without it: `127.0.0.1` |
+| `TEHAS_HOST_ADDR`                      | Optional. The host's private address, to reach the dashboard from other devices: it has no sign-in, so read [who can see it](/host#who-can-see-the-dashboard) first. Without it: `127.0.0.1` |
 
 `models.json` next to it names the provider's `baseUrl` and the models it
 serves. List the model you use first: an agent that loses its model setting

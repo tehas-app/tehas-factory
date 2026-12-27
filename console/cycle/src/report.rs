@@ -19,7 +19,7 @@ use tehas_core::driver::Driver;
 use tehas_core::question::{close_open_fence, q_clean, q_render, Kind};
 use tehas_core::text::disarm;
 use tehas_core::verb::{EndByReport, Verb};
-use tehas_ports::{BlueprintNo, Mark, Marker, MarkerWord, ParkMarker, Sha256, State};
+use tehas_ports::{BlueprintNo, Mark, Marker, MarkerWord, Overall, ParkMarker, Sha256, State};
 
 /// What a report asks GitHub, as the bash asks it: each with its tries and
 /// bounds, which are the caller's.
@@ -33,6 +33,9 @@ pub trait Ask {
     /// The issue's body as the site holds it; None when it could not be
     /// read.
     fn issue(&mut self) -> Option<last_attempt::IssueBody>;
+    /// What the checks on the commit `head` add up to; None when they could
+    /// not be read.
+    fn checks(&mut self, head: &str) -> Option<Overall>;
 }
 
 /// GitHub's answers as facts hold them under "github": "prs", the list (null
@@ -78,6 +81,10 @@ impl Ask for Given {
                 .and_then(Node::into_object)
                 .unwrap_or_default()
         })
+    }
+
+    fn checks(&mut self, _: &str) -> Option<Overall> {
+        serde_json::from_value(self.0.get("checks")?.clone()).ok()
     }
 }
 
@@ -150,9 +157,11 @@ pub fn comments_said(f: &Facts) -> String {
         .reason
         .get()
         .map(|r| {
-            kept(&first_bytes(r, 200), |ch| {
-                ch.is_ascii_alphanumeric() || " _.,:-".contains(ch)
-            })
+            runner::word(
+                r,
+                |ch| ch.is_ascii_alphanumeric() || " _.,:-".contains(ch),
+                200,
+            )
         })
         .filter(|r| !r.is_empty())
         .unwrap_or_else(|| "no reason given".to_string());
@@ -170,7 +179,7 @@ const OWN_CAPS: [&str; 5] = [
 
 /// What a label that could not be changed adds to a comment.
 pub const STUCK: &str =
-    " The label of this issue could not be changed. The next poll of the dispatcher hands it to a human.";
+    " The label of this issue could not be changed. The next poll of the dispatcher puts it right or hands it to a human.";
 
 /// A park: the label, the record, then the question or the comment.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -675,22 +684,61 @@ pub fn record_image(rec: &Value, attempt: u64) -> (String, String) {
 const LEAN_SETTINGS_DOC: &str =
     "https://github.com/tehas-app/tehas-factory/blob/main/host/docs/new-project.md#the-lean-drivers-settings";
 
-/// What the repository must change, when every rule lean declined with is
-/// about the repository's `.pi/work.json` rather than the issue. The result
-/// has no field for the kind of a rule, so the rules are matched by the words
-/// pi-rukas declines with: `docs/lean.md` names the missing runner, and its
-/// `ready` step refuses a file that does not load. Each comes alone: `ready`
-/// loads the file only once the spec passed, and `specify` runs after `ready`.
-fn lean_repo_setting(rules: &str) -> Option<&'static str> {
-    const NO_RUNNER: &str = "no test runner configured (.pi/work.json verify.test)";
-    const UNUSABLE: &str = ".pi/work.json is unusable: ";
-    let rules = rules.trim();
-    if rules == NO_RUNNER {
-        Some("The repository needs `verify.test` in `.pi/work.json`: the command that runs one test file, which lean uses to prove its acceptance tests red before it builds.")
-    } else if rules.starts_with(UNUSABLE) {
-        Some("The repository's `.pi/work.json` does not load: fix the field lean's reason names.")
-    } else {
-        None
+/// The cap of a cycle whose agent saw the checks of its pull request fail as
+/// often as pi-rukas lets it. The agent may take an empty list for a failure.
+const CI_CAP: &str = "ci-retry";
+
+/// What the note of a stop at [`CI_CAP`] says of the checks as the code host
+/// has them, None where they could not be read. Nothing where one failed or
+/// did not finish. No text of the code host is in it.
+fn checks_said(checks: Option<Overall>) -> String {
+    let line = "If this repository has no CI, the cycle's agent took the empty list for a failure, and the cause that pi-rukas names below does not hold: put this line in its `AGENTS.md`: `This repository has no CI: a pull request with no checks has passed its checks.` ([a repository with no CI](https://github.com/tehas-app/tehas-factory/blob/main/host/docs/new-project.md#what-the-product-repository-must-provide)).";
+    match checks {
+        Some(Overall::None) => format!(
+            " The pull request has no checks at its last commit, so none failed there. {line}"
+        ),
+        Some(Overall::Pass) => {
+            " On the code host every check at the last commit of the pull request has passed now."
+                .into()
+        }
+        Some(_) => String::new(),
+        None => format!(
+            " Tehas could not look whether the pull request has checks at its last commit. {line}"
+        ),
+    }
+}
+
+/// A lean end whose reason pi-rukas gives in `failure.kind` and
+/// `failure.message` only, with no handoff body that says it. The park says
+/// it in fixed words per kind and never quotes the message.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LeanKind {
+    /// `ready` read no `pi-spec v1` block: exit 11, nothing reported.
+    NoSpec,
+    /// `ready` refused the repository's `.pi/work.json`: exit 10, nothing
+    /// reported.
+    Setup,
+    /// `specify` could not prove a criterion red: exit 10, with a handback.
+    RedTestGap,
+}
+
+impl LeanKind {
+    fn of(kind: &str) -> Option<Self> {
+        match kind {
+            "no-spec" => Some(Self::NoSpec),
+            "setup" => Some(Self::Setup),
+            "red-test-gap" => Some(Self::RedTestGap),
+            _ => None,
+        }
+    }
+
+    /// What a person does about it, in tehas's words.
+    fn said(self) -> &'static str {
+        match self {
+            Self::NoSpec => " tehas reads one before it starts a lean cycle, so either the text changed since, or lean did not read the block tehas saw. Check that the issue holds one fenced `pi-spec v1` block of valid JSON, or run /plan to write it, then retry.",
+            Self::Setup => " The repository's `.pi/work.json` cannot run lean: it does not load, it sets no `verify.test` (the command that runs one test file, which lean uses to prove its acceptance tests red before it builds), or that command writes no test report lean can read.",
+            Self::RedTestGap => " Lean could not write a failing test for a criterion of this issue, so it built nothing: restate it so a test can fail on today's code, or close the issue if it already holds, else retry.",
+        }
     }
 }
 
@@ -719,7 +767,10 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     let no_result = !matches!(&result, File::Text(t) if !t.is_empty());
     // tehas work refused the start before its runner ran: there is no result
     // and no progress to miss, and one line below names the refusal.
-    let before_runner = matches!(f.rc, 4 | 78) && f.file("runner_exit").text().is_none();
+    let before_runner = matches!(f.rc, 3 | 4 | 78) && f.file("runner_exit").text().is_none();
+    // Its sandbox cannot push: the host's fault, so the issue has no question
+    // to answer and nothing is parked.
+    let no_push = before_runner && f.rc == i64::from(tehas_core::exit::work::NO_PUSH);
     if no_result {
         result = File::Absent;
     }
@@ -738,21 +789,19 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         .find(|s| !s.is_empty())
         .map_or("-", String::as_str)));
     let result_branch = v(&said.branch);
-    let (handoff, lean_posted, repo_setting) = {
+    let (handoff, lean_posted) = {
         let b = said.handoff_body.clone();
         let marker = regex::Regex::new(r"\A<!-- pi-rukas:handoff [^\n]*-->\n*").unwrap();
         let b = for_host(&v(&marker.replace(&b, "")), comments_box(f));
-        let repo_setting = lean_repo_setting(&b);
         // Lean on the forge channel posted this itself: one comment, not two.
         let posted = lean && !b.is_empty() && said.handoff_channel == "forge";
         if posted {
             (
                 "Lean posted its report on this issue itself, so it is not repeated here.".into(),
                 true,
-                repo_setting,
             )
         } else {
-            (b, false, repo_setting)
+            (b, false)
         }
     };
     let pr_state = said.pr_state.clone();
@@ -1124,6 +1173,9 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     let [review_held, mut reason, failure_from, failure_kind, failure_role, failure_cause] =
         runner::progress_fields(progress);
     let provider = failure_from == "result" && failure_kind == "provider";
+    let lean_kind = (lean && failure_from == "result")
+        .then(|| LeanKind::of(&failure_kind))
+        .flatten();
     // A stop of tehas's own is its own cap.
     let mut own = "";
     let mut stop_why = String::new();
@@ -1382,6 +1434,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         && !failure_kind.is_empty()
         && failure_kind != "cap"
         && !provider
+        && lean_kind.is_none()
     {
         let role = if failure_role.is_empty() {
             String::new()
@@ -1399,6 +1452,9 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             format!(": {reason}")
         };
         why += &format!(" It failed: kind `{failure_kind}`{role}{cause}{rs}.");
+    }
+    if lean_kind == Some(LeanKind::RedTestGap) {
+        why += LeanKind::RedTestGap.said();
     }
     let marker = if handoff.is_empty() {
         String::new()
@@ -1603,9 +1659,11 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             // which.
             _ if rc == 4 => "the comment tehas work posted on the issue says why",
             _ if lean_refused => "the sandbox image cannot run lean as this start asks",
+            _ if no_push => "the sandbox cannot push",
             _ => "",
         };
-        if !why.is_empty() {
+        // A push fault has its own word on the record of the end.
+        if !why.is_empty() && !no_push {
             r.refused_why = why.to_string();
         }
         let said = if why.is_empty() {
@@ -1658,7 +1716,35 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         status = "merged".into();
         rc = 0;
         pr = merged_pr.clone();
-    } else if unread {
+    } else if no_push && done_why != "closed" {
+        r.arm = "push-fault";
+        end_status = "push-fault".into();
+        let fault = format!(
+            "the sandbox on `{}` cannot push to the repository, which is a fault of this host. Nothing is wrong with this issue",
+            f.hostname
+        );
+        if f.start_how == "refresh" {
+            // The label it came with, so that its next refresh may start.
+            r.actions.push(to(if f.attention {
+                State::NeedsPerson
+            } else {
+                State::AwaitingMerge
+            }));
+            let its = if refreshed.is_empty() {
+                "Its pull request".to_string()
+            } else {
+                format!("Pull request #{refreshed}")
+            };
+            r.actions.push(comment(&|s| {
+                format!("Tehas started no refresh: {fault}. {its} is still open, as it was, and its refresh starts by itself once the push works again; {log_where}.{s}")
+            }));
+        } else {
+            r.actions.push(to(State::NeedsPerson));
+            r.actions.push(comment(&|s| {
+                format!("Tehas started no cycle: {fault}, and nothing of it ran. Once the push works again, a person applies `tehas:ready` to this issue once more; {log_where}.{s}")
+            }));
+        }
+    } else if unread && !no_push {
         r.arm = "prs-unread";
         parked_now = true;
         r.actions.push(park(park_args("", &cap, &status, &step, &pr), format!(
@@ -1680,7 +1766,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     } else if (rc == 10 || rc == 11)
         && status == "handoff"
         && !pr.is_empty()
-        && waits_only_for_a_merge(&cap)
+        && tehas_core::outcome::waits_only_for_a_merge(&cap)
         && review_held == "false"
         && !(lean && (pr_draft || pr_state != "ready"))
         && {
@@ -1716,9 +1802,9 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         });
         r.actions.push(tidy);
     } else if (rc == 10 || rc == 11) && status == "handoff" && !pr.is_empty() {
-        let held = if review_held == "true" && waits_only_for_a_merge(&cap) {
+        let held = if review_held == "true" && tehas_core::outcome::waits_only_for_a_merge(&cap) {
             " Its review ran out of rounds with findings still open, so it is not waiting only for a merge."
-        } else if review_held.is_empty() && waits_only_for_a_merge(&cap) {
+        } else if review_held.is_empty() && tehas_core::outcome::waits_only_for_a_merge(&cap) {
             let s = " Its progress does not say whether its review left findings open, so it is not taken for a pull request that waits only for a merge.";
             warn(&mut r, format!("the progress of #{issue} does not say whether its review held findings, so its pull request is not said to wait only for a merge"));
             s
@@ -1734,10 +1820,18 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         } else if cap.is_empty() {
             why = " The result names no cap, so it is not taken for a pull request that waits only for a merge.".into();
         }
+        let of_pr = prs.iter().find(|p| url_of(p) == pr);
+        let checks = match of_pr.filter(|_| cap == CI_CAP) {
+            Some(p) => {
+                r.asked.push("checks".into());
+                checks_said(ask.checks(p["headCommit"].as_str().unwrap_or_default()))
+            }
+            None => String::new(),
+        };
         r.arm = "handoff-parked";
         parked_now = true;
         r.actions.push(park(park_args("", &cap, &status, &step, &pr), format!(
-            "Tehas cycle handed off with its pull request open: {summary} (runner exit {runner_rc}).{why}{held} Read the pull request before you retry: {pr}. {kept_said}; {log_where}.{killed}{foreign}"
+            "Tehas cycle handed off with its pull request open: {summary} (runner exit {runner_rc}).{why}{held}{checks} Read the pull request before you retry: {pr}. {kept_said}; {log_where}.{killed}{foreign}"
         ), String::new()));
     } else if done_why == "closed" {
         r.arm = "issue-closed";
@@ -1765,33 +1859,37 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             )
         }));
         status = "handoff".into();
-    } else if let (true, 11, "aborted", Some(setting)) = (lean, rc, status.as_str(), repo_setting) {
+    } else if lean_kind == Some(LeanKind::Setup) {
         r.arm = "not-ready";
         parked_now = true;
-        let follows = if lean_posted {
-            ""
-        } else {
-            " Lean's reason follows."
-        };
+        let setting = LeanKind::Setup.said();
         r.actions.push(park(park_args("not-ready", &cap, &status, &step, &pr), format!(
-            "Tehas cycle stopped: lean stopped on the repository's setup, not on this issue ({summary}, runner exit {runner_rc}). The issue's text is fine. {setting} A person makes the change: a cycle never changes `.pi/`. See [the lean driver's settings]({LEAN_SETTINGS_DOC}), then retry.{follows} {kept_said}; {log_where}.{killed}"
+            "Tehas cycle stopped: lean stopped on the repository's setup, not on this issue ({summary}, runner exit {runner_rc}). The issue's text is fine.{setting} A person makes the change: a cycle never changes `.pi/`. See [the lean driver's settings]({LEAN_SETTINGS_DOC}), then retry. {kept_said}; {log_where}.{killed}"
         ), String::new()));
     } else if lean && rc == 11 && status == "aborted" {
         r.arm = "not-ready";
         parked_now = true;
-        let fix = if lean_posted || handoff.contains("pi-spec") || handoff.is_empty() {
-            " The issue needs a `pi-spec v1` block that lean accepts: fix the block, or run /plan to write it, then retry."
+        let said = if lean_kind == Some(LeanKind::NoSpec) {
+            let fix = LeanKind::NoSpec.said();
+            format!("Tehas cycle stopped: lean read no `pi-spec v1` block in this issue's text ({summary}, runner exit {runner_rc}).{fix} {kept_said}; {log_where}.{killed}")
         } else {
-            ""
+            let fix = if lean_posted || handoff.contains("pi-spec") || handoff.is_empty() {
+                " The issue needs a `pi-spec v1` block that lean accepts: fix the block, or run /plan to write it, then retry."
+            } else {
+                ""
+            };
+            let rules = if lean_posted || handoff.is_empty() {
+                " Lean's own comment on this issue lists the rules it failed."
+            } else {
+                " The rules it failed follow."
+            };
+            format!("Tehas cycle stopped: lean found this issue not ready to build from ({summary}, runner exit {runner_rc}).{fix}{rules} {kept_said}; {log_where}.{killed}")
         };
-        let rules = if lean_posted || handoff.is_empty() {
-            " Lean's own comment on this issue lists the rules it failed."
-        } else {
-            " The rules it failed follow."
-        };
-        r.actions.push(park(park_args("not-ready", &cap, &status, &step, &pr), format!(
-            "Tehas cycle stopped: lean found this issue not ready to build from ({summary}, runner exit {runner_rc}).{fix}{rules} {kept_said}; {log_where}.{killed}"
-        ), String::new()));
+        r.actions.push(park(
+            park_args("not-ready", &cap, &status, &step, &pr),
+            said,
+            String::new(),
+        ));
     } else {
         let handoff_said = if handoff.is_empty() {
             ""
@@ -1934,7 +2032,12 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     r.done = format!(
         "done #{issue} rc={rc} status={said_status} step={step} minutes={mins} pr={pr_said} oom_kills={kills} forks_refused={forks}"
     );
-    if !closed_pr.is_empty() && pr.is_empty() && merged_pr.is_empty() && status != "closed" {
+    if !closed_pr.is_empty()
+        && pr.is_empty()
+        && merged_pr.is_empty()
+        && status != "closed"
+        && !no_push
+    {
         parked_now = true;
     }
     // The end on the cycle's record. The paths of the result and the progress
@@ -2134,15 +2237,6 @@ fn approved_driver(f: &Facts) -> Option<Driver> {
         .filter(|c| c.get("used_by").and_then(Value::as_u64) == Some(f.attempt))
         .and_then(|c| c.get("input"))
         .and_then(Driver::of_record)
-}
-
-/// The caps of a handoff whose open pull request waits only for a merge.
-/// `lens-fix-reposition` is a second review round whose fix could not be laid
-/// on the branch: the branch already holds the first round's fix, reviewed and
-/// pushed, so a park there threw a finished pull request back to a person. It
-/// was the top cap from 2026-10-31, 32 parks, all with the pull request open.
-fn waits_only_for_a_merge(cap: &str) -> bool {
-    matches!(cap, "awaiting-human-merge" | "lens-fix-reposition")
 }
 
 /// pi-rukas's handoff names its interactive `/work <n> --restart` command,
@@ -2896,8 +2990,14 @@ mod tests {
     }
 
     fn handed_at(cap: &str, progress: Option<&str>) -> Report {
+        handed_by(cap, progress, "")
+    }
+
+    /// [`handed_at`] with what the checks of the pull request add up to.
+    fn handed_by(cap: &str, progress: Option<&str>, checks: &str) -> Report {
         let result = json!({"schemaVersion": runner::RESULT_SCHEMA, "issues": [
-            {"issue": 7, "status": "handoff", "branch": "feature/x", "cap": cap}]});
+            {"issue": 7, "status": "handoff", "branch": "feature/x", "cap": cap,
+             "handoff": {"body": "<!-- pi-rukas:handoff issue=7 -->\nCI failed 2 times in a row."}}]});
         let pr = json!({"url": "https://fake.test/acme/widget/c/9", "number": 9, "state": "OPEN", "isDraft": false,
                         "body": "Fixes #7", "title": "x", "headRefName": "feature/x"});
         let mut files = json!({"result.json": result.to_string(), "runner_exit": "10\n"});
@@ -2915,7 +3015,7 @@ mod tests {
             "start": { "attempt": 1 },
             "files": files,
             "record": { "cycle": { "attempt": 1 } },
-            "github": { "prs": [pr], "attention": false },
+            "github": { "prs": [pr], "attention": false, "checks": checks },
         });
         let mut f = Facts::from_json(&facts).expect("the facts read");
         f.site = test_site();
@@ -3029,6 +3129,61 @@ mod tests {
             let said = comments(&r).join("\n");
             assert!(said.contains("ran out of rounds"), "{cap}: {said}");
         }
+    }
+
+    /// In a repository with no CI the agent takes the empty list of checks for
+    /// a failure. The note says what the code host has of them; the rest of it
+    /// and how the cycle ends are the same whatever that is.
+    #[test]
+    fn a_stop_at_the_ci_step_says_when_no_check_failed() {
+        let said = |cap, checks| {
+            let r = handed_by(cap, None, checks);
+            let park = r.actions.iter().find_map(|a| match a {
+                Action::Park(p) => Some(p),
+                _ => None,
+            });
+            let p = park.expect("the cycle parks");
+            let ends = format!("{} {:?} {:?}", p.handoff, p.call, r.end);
+            let asked = r.asked.iter().filter(|a| *a == "checks").count();
+            (p.text.clone(), ends, asked)
+        };
+        let (failed, ends, _) = said("ci-retry", "Fail");
+        assert!(ends.contains("CI failed 2 times in a row."), "{ends}");
+        for left in ["Pending", "Unknown"] {
+            assert_eq!(said("ci-retry", left).0, failed, "{left}");
+        }
+        let line =
+            "This repository has no CI: a pull request with no checks has passed its checks.";
+        assert!(include_str!("../../../host/docs/new-project.md").contains(line));
+        for (checks, says, helps) in [
+            (
+                "None",
+                "has no checks at its last commit, so none failed there",
+                true,
+            ),
+            (
+                "Pass",
+                "every check at the last commit of the pull request has passed now",
+                false,
+            ),
+            (
+                "",
+                "could not look whether the pull request has checks at its last commit",
+                true,
+            ),
+        ] {
+            let (note, end, asked) = said("ci-retry", checks);
+            assert!(note.contains(says) && !failed.contains(says), "{note}");
+            let cause = "the cause that pi-rukas names below does not hold";
+            for help in [line, cause, "#what-the-product-repository-must-provide"] {
+                assert_eq!(note.contains(help), helps, "{note}");
+            }
+            assert_eq!((end, asked), (ends.clone(), 1), "{says}");
+            // With the words out the note is the same: nothing of it is lost.
+            let (head, tail) = failed.split_once(" Read the pull").unwrap();
+            assert!(note.starts_with(head) && note.ends_with(tail), "{note}");
+        }
+        assert_eq!(said("round-cap", "None").2, 0, "no other stop asks");
     }
 
     fn end_cap(r: &Report) -> Option<String> {

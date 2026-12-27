@@ -24,11 +24,15 @@
 
 use std::collections::BTreeMap;
 
-use tehas_adapter_api::http::grant::{Kind, Operation, Route, Type, Var};
+use tehas_adapter_api::http::grant::{longest_body, Bound, Kind, Operation, Route, Type, Var};
 use tehas_adapter_api::sockets::{Port, Socket};
 use tehas_core::features::{release_routes_sha256, AdapterPin};
 use tehas_core::plugin::dist::{self, operations, routes};
 use tehas_core::plugin::vetted;
+
+/// The word the credential port's own rows of a table are named by:
+/// `credentials.mint`, `credentials.app`.
+const CREDENTIALS: &str = "credentials";
 
 /// The release's pin of the adapter's plugin release, compiled in: the
 /// tag and the commit of the component the release installs beside the
@@ -68,6 +72,111 @@ struct FromEntry<'a> {
     documents: &'a BTreeMap<String, String>,
     origins: &'a [vetted::Origin],
     reach: &'a tehas_ports::Reach,
+}
+
+impl<'a> FromEntry<'a> {
+    /// The words of `entry` the load reads, or which of them it lacks.
+    fn of(entry: &'a vetted::Entry) -> Result<Self, String> {
+        let lacks = |what: &str| format!("the vetted entry {what}");
+        Ok(FromEntry {
+            documents: (entry.operations.as_ref())
+                .ok_or_else(|| lacks("declares no operations to hold"))?,
+            origins: (entry.origins.as_ref())
+                .ok_or_else(|| lacks("declares no origins to grant"))?,
+            reach: (entry.reach.as_ref())
+                .ok_or_else(|| lacks("holds no reach to fit the table under"))?,
+        })
+    }
+}
+
+/// One line for each set of answer words this host holds otherwise than
+/// `answers`, the entry's own: the vetting tool reads a document by the
+/// entry's words, and the running host reads its answer by
+/// [`shipped_answers`]. A document can so pass the tool and have its answer
+/// held, or the other way round, wherever it asks one of the words named.
+pub fn answers_otherwise(answers: &tehas_ports::Answers) -> Vec<String> {
+    let host = shipped_answers();
+    let roots = |a: &tehas_ports::Answers| -> Vec<String> {
+        let root = |(name, root)| format!("{name} as {root:?}");
+        a.roots.iter().map(root).collect()
+    };
+    let one = |word: &String| vec![word.clone()];
+    [
+        ("data", one(&host.data), one(&answers.data)),
+        ("roots", roots(&host), roots(answers)),
+        ("identity.at", host.identity.at, answers.identity.at.clone()),
+        ("identity.number", one(&host.identity.number), one(&answers.identity.number)),
+        ("identity.name", one(&host.identity.name), one(&answers.identity.name)),
+        ("references", host.references, answers.references.clone()),
+        ("accounts", host.accounts, answers.accounts.clone()),
+        ("account_keys", host.account_keys, answers.account_keys.clone()),
+        ("self_keys", host.self_keys, answers.self_keys.clone()),
+        ("stub_keys", host.stub_keys, answers.stub_keys.clone()),
+        ("bare_keys", host.bare_keys, answers.bare_keys.clone()),
+        ("connection", host.connection, answers.connection.clone()),
+        ("items", one(&host.items), one(&answers.items)),
+        ("linked", host.linked, answers.linked.clone()),
+        ("cut", host.cut.into_iter().collect(), answers.cut.iter().cloned().collect()),
+    ]
+    .into_iter()
+    .filter_map(|(set, host, entry)| {
+        let alone = |a: &[String], b: &[String]| {
+            let more: Vec<&str> = a.iter().filter(|w| !b.contains(w)).map(|w| w.as_str()).collect();
+            if more.is_empty() { "nothing".to_string() } else { more.join(", ") }
+        };
+        let (host_alone, entry_alone) = (alone(&host, &entry), alone(&entry, &host));
+        (host_alone != entry_alone).then(|| {
+            format!("the host reads answers by its own words: {set}: the host alone has {host_alone}, the entry alone {entry_alone}")
+        })
+    })
+    .collect()
+}
+
+/// Why this host would not serve the table `routes` and its `operations`
+/// under `entry`, or nothing where it would: the load itself, with no
+/// repository told, and after it the size of each question. The load holds
+/// a document's text to the cap of a body; a send holds the whole body to
+/// it, so a document whose longest values take it past the cap would load
+/// and then fail for some projects alone. The vetting tool asks this before
+/// it writes an entry (`cargo xtask adapter-vet`).
+pub fn refuses_table(
+    routes: &[u8],
+    operations: Option<&[u8]>,
+    entry: &vetted::Entry,
+) -> Option<String> {
+    let checked = || {
+        let entry = FromEntry::of(entry)?;
+        Table::load(routes, operations, &entry, None)?;
+        let read = dist::read_adapter(routes, operations, Some(entry.reach))?;
+        for r in &read.routes().routes {
+            // Only a route that sends a stored document has a text here.
+            let texts = read.operations().into_iter().flat_map(|l| &l.operations);
+            let Some(o) = texts.into_iter().find(|o| o.name == r.operation) else {
+                continue;
+            };
+            let mut variables = Vec::new();
+            for v in &r.variables {
+                let (ty, _, list) = typed(&v.ty)?;
+                let bound = match v.source {
+                    _ if list => Bound::Words(v.words.iter().map(|w| w.word.as_str()).collect()),
+                    routes::Source::Instance => Bound::Instance(ty),
+                    _ => Bound::Typed(ty),
+                };
+                variables.push((v.name.as_str(), bound));
+            }
+            let most = longest_body(&o.name, &o.text, &variables);
+            if most > PERSISTED_BODY as usize {
+                return Err(format!(
+                    "{}: {}: its question may take {most} bytes and the host sends {PERSISTED_BODY}",
+                    routes::ROUTES,
+                    r.operation
+                ));
+            }
+        }
+        Ok(())
+    };
+    let held: Result<(), String> = checked();
+    held.err()
 }
 
 /// The cap of a persisted operation's body: the schema states none, so
@@ -255,10 +364,20 @@ impl Table {
             }
         }
         // H14b: a method of a reading port, any port `mcp.sock` serves,
-        // reads: it writes nothing and names no write route.
+        // reads: it writes nothing and names no write route. A method
+        // names a port of the host's by its word, or the credential
+        // port's rows by theirs: one of no port escapes no law of them.
         for (name, m) in read.routes().methods.iter().flatten() {
             let word = name.split('.').next().unwrap_or(name);
-            if Port::parse(word).is_some_and(|p| sockets::serves(Socket::Mcp, p)) {
+            let port = Port::parse(word);
+            if port.is_none() && word != CREDENTIALS {
+                return Err(format!(
+                    "{}: {}: a method of no port the host serves",
+                    routes::ROUTES,
+                    name
+                ));
+            }
+            if port.is_some_and(|p| sockets::serves(Socket::Mcp, p)) {
                 if m.writes != 0 {
                     return Err(format!(
                         "{}: {}: a method of a reading port writes nothing",
@@ -451,16 +570,16 @@ impl Table {
             })
     }
 
-    /// The bounds of the table's download row the request of `origin`,
-    /// `method` and template `path` fits: the accept and the expect size
-    /// the row itself names, None where the table plans no download row
-    /// of them. The host walls the streaming path with the row's own
-    /// words, and answers the parsed path of a row it plans as bytes
-    /// with a refusal (10.2, tehas-app/tehas-factory#5557).
-    fn download(&self, origin: &str, method: &str, path: &str) -> Option<(String, u64)> {
-        self.methods
-            .values()
-            .flat_map(|m| m.routes.iter())
+    /// The bounds of the download row of port method `call` the request
+    /// of `origin`, `method` and template `path` fits: the accept and the
+    /// expect size the row names, None where the method plans no such row.
+    /// The host walls the streaming path with them and refuses the parsed
+    /// path of the row (10.2, tehas-app/tehas-factory#5557). The calling
+    /// method's rows alone are read: another method's read of the same
+    /// path hides no row (tehas-app/tehas-factory#5666).
+    fn download(&self, call: &str, origin: &str, method: &str, path: &str) -> Option<(String, u64)> {
+        let rows = &self.methods.get(call)?.routes;
+        rows.iter()
             .find(|p| {
                 p.route.origin == origin && p.route.method == method && p.route.path == path
             })
@@ -734,7 +853,7 @@ fn credential_of(name: &str, c: routes::Credential) -> Result<Credential, String
         // proves its rows (#5179). Any other method that asks for one
         // is refused here.
         routes::Credential::App | routes::Credential::Taken
-            if name.split('.').next() == Some("credentials") =>
+            if name.split('.').next() == Some(CREDENTIALS) =>
         {
             Ok(match c {
                 routes::Credential::App => Credential::App,

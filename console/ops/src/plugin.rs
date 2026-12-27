@@ -7,6 +7,7 @@
 //! fetches a commit and reads it for a person to grant. `test` runs a
 //! plugin's built tests on the operator against the fakes (test.rs).
 
+mod account;
 mod annexes;
 // The laws of the annex folders, declared here rather than inside annexes
 // so that the listing's and the update's laws reach the world they build
@@ -14,17 +15,23 @@ mod annexes;
 #[cfg(test)]
 #[path = "plugin/annexes/tests.rs"]
 mod annexes_tests;
+mod change;
 mod check;
+mod enable;
+mod raise;
 /// The command seam lives in the core crate, beside the core's answers to
 /// a run's channel that run git through it.
 pub use tehas_core::plugin::exec;
 pub mod narrow;
+mod pack;
 pub mod prepare;
 mod ready;
 mod review;
 pub mod runs;
 mod skills;
+mod take;
 mod test;
+pub mod versions;
 mod vet;
 mod vouched;
 pub use test::OPERATOR;
@@ -37,12 +44,14 @@ use tehas_core::features::AdapterPin;
 use tehas_core::jq::{obj, J};
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::state::{State, Word};
+use tehas_core::plugin::version_pin::{self, Record};
 use tehas_core::plugin::vetted::{Blessing, VettedList};
 use tehas_core::plugin::{self, Pin};
+use tehas_core::text::{coded, hidden, ignorable};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
-const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin test <dir> [--filter <text>] [--json]";
+const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>|<version>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin enable <address>[@<version>|@<commit>] [--tokens <number>] [--yes <commit>] | tehas plugin disable <name> [--yes <commit>] | tehas plugin remove <name> [--yes <commit>] | tehas plugin update <name> [<version>|<commit>] [--tokens <number>] [--yes <commit>] | tehas plugin take <name> <commit> | tehas plugin test <dir> [--filter <text>] [--json]";
 
 /// The flag that asks for one JSON object.
 const JSON: &str = "--json";
@@ -66,11 +75,57 @@ pub enum Words {
         dir: String,
         json: bool,
     },
+    Take {
+        name: String,
+        commit: String,
+    },
     Test {
         dir: String,
         filter: Option<String>,
         json: bool,
     },
+    Update {
+        name: String,
+        /// The version or the commit; None: the newest final release.
+        to: Option<String>,
+        /// The commit that `--yes` names.
+        yes: Option<String>,
+        /// The tokens a run may spend.
+        tokens: Option<u64>,
+    },
+    Enable {
+        url: String,
+        /// The version or the commit; None: the newest final release.
+        at: Option<String>,
+        yes: Option<String>,
+        tokens: Option<u64>,
+    },
+    Change {
+        verb: change::Verb,
+        name: String,
+        /// The commit that `--yes` names.
+        yes: Option<String>,
+    },
+}
+
+/// `--yes <commit>` and `--tokens <number>`, each once and in either order.
+/// None: anything else is there.
+fn yes_and_tokens(flags: &[&String]) -> Option<(Option<String>, Option<u64>)> {
+    let (mut yes, mut tokens) = (None, None);
+    for pair in flags.chunks(2) {
+        match pair {
+            [flag, commit]
+                if *flag == "--yes" && yes.is_none() && tehas_core::grammar::commit_id(commit) =>
+            {
+                yes = Some(commit.to_string());
+            }
+            [flag, n] if *flag == "--tokens" && tokens.is_none() => {
+                tokens = Some(plugin::review::tokens(n)?);
+            }
+            _ => return None,
+        }
+    }
+    Some((yes, tokens))
 }
 
 /// What the arguments ask for, or 64 with the usage.
@@ -94,7 +149,7 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
         [verb, name, commit]
             if *verb == "review"
                 && plugin::is_name(name)
-                && tehas_core::grammar::commit_id(commit) =>
+                && (tehas_core::grammar::commit_id(commit) || version_pin::is_tag(commit)) =>
         {
             Ok(Words::Review {
                 name: name.to_string(),
@@ -125,6 +180,60 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
             dir: dir.to_string(),
             json,
         }),
+        [verb, name, commit]
+            if *verb == "take"
+                && !json
+                && plugin::is_name(name)
+                && tehas_core::grammar::commit_id(commit) =>
+        {
+            Ok(Words::Take {
+                name: name.to_string(),
+                commit: commit.to_string(),
+            })
+        }
+        [verb, name, rest @ ..] if *verb == "update" && !json && plugin::is_name(name) => {
+            let commit = tehas_core::grammar::commit_id;
+            let (to, flags) = match rest {
+                [to, flags @ ..] if commit(to) || version_pin::is_tag(to) => {
+                    (Some(to.to_string()), flags)
+                }
+                flags => (None, flags),
+            };
+            let (yes, tokens) = yes_and_tokens(flags).ok_or_else(usage)?;
+            Ok(Words::Update {
+                name: name.to_string(),
+                to,
+                yes,
+                tokens,
+            })
+        }
+        [verb, word, flags @ ..] if *verb == "enable" && !json && !word.starts_with('-') => {
+            let (yes, tokens) = yes_and_tokens(flags).ok_or_else(usage)?;
+            let (url, at) = enable::address(word).map_err(|why| {
+                eprintln!("tehas plugin enable: {why}");
+                exit::USAGE
+            })?;
+            Ok(Words::Enable {
+                url,
+                at,
+                yes,
+                tokens,
+            })
+        }
+        [verb, name, yes @ ..]
+            if !json && plugin::is_name(name) && change::Verb::of(verb).is_some() =>
+        {
+            let yes = match yes {
+                [] => None,
+                [flag, commit] if *flag == "--yes" && tehas_core::grammar::commit_id(commit) => {
+                    Some(commit.to_string())
+                }
+                _ => return Err(usage()),
+            };
+            let verb = change::Verb::of(verb).ok_or_else(usage)?;
+            let name = name.to_string();
+            Ok(Words::Change { verb, name, yes })
+        }
         [verb, dir] if *verb == "test" && !dir.is_empty() => Ok(Words::Test {
             dir: dir.to_string(),
             filter: None,
@@ -150,7 +259,7 @@ fn check_main(dir: &str, json_out: bool, operator: Option<&std::path::Path>) -> 
     let c = match check::check(std::path::Path::new(dir), operator) {
         Ok(c) => c,
         Err(why) => {
-            eprintln!("tehas plugin check: {why}");
+            eprintln!("tehas plugin check: {}", coded(&why));
             return exit::NO;
         }
     };
@@ -168,6 +277,7 @@ fn check_main(dir: &str, json_out: bool, operator: Option<&std::path::Path>) -> 
         }
     }
     for (line, why) in &c.left {
+        let why = coded(why);
         eprintln!("tehas plugin check: not checked here: {line}: {why}");
     }
     if c.refusals().is_empty() {
@@ -198,6 +308,10 @@ pub struct Row {
     /// accepted a signed list, the list_serial of the release's default
     /// entry it runs the adapter by. None: neither covers the plugin.
     pub vetted_serial: Option<i64>,
+    /// The standing vetted entry of the plugin at the row's commit flags
+    /// a package built outside tehas: the listing says `external` beside
+    /// the name, and only such a row of `--json` has the field.
+    pub external: bool,
     /// Named on `TEHAS_PLUGINS_OFF`, and the reason its enablement record
     /// keeps. The listing says off with it, whatever state.json holds: the
     /// host serves nothing of the plugin. None: not named there.
@@ -207,7 +321,20 @@ pub struct Row {
     annex: Option<String>,
     /// Why the plugin does not stand embedded. None: it stands embedded.
     standing_why: Option<String>,
+    /// The version it is pinned at. None: it is pinned at a commit, or
+    /// TEHAS_PLUGINS does not name it.
+    version: Option<Versioned>,
     kind: Kind,
+}
+
+/// The version of a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Versioned {
+    /// The tag, with its `v`.
+    tag: String,
+    /// What a person is told of the tag: since when it was not checked.
+    /// None: nothing needs saying.
+    note: Option<String>,
 }
 
 /// What a row is: a plugin, or the adapter this release pins, with the pin
@@ -262,48 +389,61 @@ pub fn rows(
     runs: Runs,
     enablement: &dyn Fn(&str) -> Option<Enablement>,
 ) -> Vec<Row> {
-    let pins = plugin::pins_of(&get("TEHAS_PLUGINS"), allowed(get)).unwrap_or_default();
+    let pinned = plugin::pinned_of(get, allowed(get)).unwrap_or_default();
     let off = plugin::off_list(&get("TEHAS_PLUGINS_OFF")).unwrap_or_default();
     let is_off = |name: &str| off.iter().any(|n| n == name);
-    pins.into_iter()
-        .map(|pin| {
-            let line = get(&plugin::grants_setting(&pin.name));
-            let grants = plugin::grants(&line).ok();
+    pinned
+        .into_iter()
+        .map(|p| {
+            let version = p.version().map(|tag| Versioned {
+                tag: tag.to_string(),
+                note: None,
+            });
+            let refusal = match &p.pin {
+                None => Some(p.not_granted()),
+                Some(_) => None,
+            };
+            // A version with no grants line has no commit to show.
+            let pin = p.pin.unwrap_or_else(|| Pin {
+                name: p.entry.name.clone(),
+                url: p.entry.url.clone(),
+                commit: String::new(),
+            });
+            let grants = plugin::grants(&get(&plugin::grants_setting(&pin.name))).ok();
+            let other = "the grants are for another commit";
+            let refusal = refusal.or_else(|| {
+                let g = grants.as_ref()?;
+                (g.commit != pin.commit).then(|| other.to_string())
+            });
             let (last, tokens_today) = runs(&pin.name);
             let off = is_off(&pin.name).then(|| off_reason(enablement(&pin.name)));
             // No source yet for the package digest and the accepted vetted
             // serial of these rows: the fetch is by git and no release
             // package is read. Where a vetted serial is shown, the
             // approval question and the adapter's row read the stored list.
-            match grants {
-                Some(g) if g.commit != pin.commit => Row {
-                    state: State::refused(&pin.commit, "the grants are for another commit"),
-                    pin,
-                    grants: Vec::new(),
-                    last,
-                    tokens_today,
-                    package_sha256: None,
-                    vetted_serial: None,
-                    off,
-                    annex: None,
-                    standing_why: Some(ON_ITS_OWN.to_string()),
-                    kind: Kind::Plugin,
-                },
-                g => Row {
-                    state: state(&pin.name)
+            let (state, grants) = match refusal {
+                Some(why) => (State::refused(&pin.commit, why), Vec::new()),
+                None => (
+                    state(&pin.name)
                         .filter(|s| s.commit == pin.commit)
                         .unwrap_or_else(|| State::new(Word::Unbuilt, &pin.commit)),
-                    pin,
-                    grants: g.map(|g| g.words).unwrap_or_default(),
-                    last,
-                    tokens_today,
-                    package_sha256: None,
-                    vetted_serial: None,
-                    off,
-                    annex: None,
-                    standing_why: Some(ON_ITS_OWN.to_string()),
-                    kind: Kind::Plugin,
-                },
+                    grants.map(|g| g.words).unwrap_or_default(),
+                ),
+            };
+            Row {
+                off,
+                state,
+                pin,
+                grants,
+                last,
+                tokens_today,
+                package_sha256: None,
+                vetted_serial: None,
+                external: false,
+                annex: None,
+                standing_why: Some(ON_ITS_OWN.to_string()),
+                version,
+                kind: Kind::Plugin,
             }
         })
         .collect()
@@ -369,9 +509,11 @@ fn delivered(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Vec<Row> {
                 tokens_today: 0,
                 package_sha256,
                 vetted_serial: None,
+                external: false,
                 off: None,
                 annex: Some(d.annex),
                 standing_why,
+                version: None,
                 kind: Kind::Plugin,
             }
         })
@@ -405,6 +547,12 @@ fn adapter_row(
         Err(why) => (String::new(), State::refused(&commit, why)),
     };
     let vetted_serial = shown_serial(accepted, RELEASE_DEFAULTS, &name, &commit);
+    // A list's row of the adapter's plugin is an ordinary plugin row: its
+    // standing entry can flag an external package at the pinned commit,
+    // and then this row says so like any other.
+    let external = accepted
+        .and_then(|l| vetted_entry(l, &name, &commit))
+        .is_some_and(|e| e.external.is_some());
     Row {
         pin: Pin {
             name,
@@ -417,9 +565,11 @@ fn adapter_row(
         tokens_today: 0,
         package_sha256: None,
         vetted_serial,
+        external,
         off: None,
         annex: None,
         standing_why: Some(RUN_BY_THE_HOST.to_string()),
+        version: None,
         kind: Kind::Adapter(pinned.ok()),
     }
 }
@@ -642,14 +792,129 @@ fn list_covers(list: &VettedList, plugin: &str, commit: &str) -> bool {
         .any(|p| p.name == plugin && p.vetted.as_ref().is_some_and(|e| e.commit == commit))
 }
 
-/// The accepted signed vetted list the host keeps: the bytes the update
-/// stored under `state/vetted/`, read again through the same reader that
-/// let them in. Bytes that no longer read answer nothing, as no list: the
-/// host falls back to the release's defaults, never to a guess.
-fn stored_list(home: &Path) -> Option<VettedList> {
-    let at = tehas_core::home::Home::new(home).state(tehas_core::home::State::VettedList);
-    let bytes = std::fs::read(at).ok()?;
-    tehas_core::plugin::vetted::parse(&bytes).ok()
+/// The stored files of the signed vetted list, each None when the host has no
+/// such file: the bytes under `state/vetted/`, read again through the reader
+/// that let them in.
+struct Stored {
+    /// What a host before 2.3 stored.
+    older: Option<VettedList>,
+    /// The list of 2.3, with its own bytes.
+    list: Option<(VettedList, Vec<u8>)>,
+}
+
+/// A stored file that is there and does not read, or no longer parses. It is
+/// never taken for a file that is not there: what it withdrew, and the
+/// lowest serial the host may take, are then not known.
+#[derive(Debug)]
+struct Unread {
+    /// Each such file, with why.
+    files: Vec<(PathBuf, String)>,
+    /// The serial of the other file, when that one reads.
+    known: Option<u64>,
+}
+
+impl Stored {
+    fn read(home: &Path) -> Result<Stored, Unread> {
+        use tehas_core::home::{Home, State};
+        let mut files = Vec::new();
+        let mut one = |file: State| {
+            let at = Home::new(home).state(file);
+            let read = match std::fs::read(&at) {
+                // A link to nothing is there, and does not read.
+                Err(_) if std::fs::symlink_metadata(&at).is_err_and(|e| gone(&e)) => return None,
+                Err(e) => Err(e.to_string()),
+                Ok(bytes) => tehas_core::plugin::vetted::parse(&bytes).map(|l| (l, bytes)),
+            };
+            read.map_err(|why| files.push((at, why))).ok()
+        };
+        let older = one(State::OlderVettedList).map(|(list, _)| list);
+        let stored = Stored {
+            older,
+            list: one(State::VettedList),
+        };
+        if files.is_empty() {
+            return Ok(stored);
+        }
+        let known = stored.floor();
+        Err(Unread { files, known })
+    }
+
+    /// The serial no fetched list may be below: the higher of the two.
+    fn floor(&self) -> Option<u64> {
+        let list = self.list.as_ref().map(|(l, _)| l.serial);
+        self.older.as_ref().map(|l| l.serial).max(list)
+    }
+}
+
+fn gone(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::NotFound
+}
+
+impl Unread {
+    /// Each file with why it does not read.
+    fn files(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .map(|(at, why)| format!("{} does not read: {why}", at.display()))
+            .collect()
+    }
+
+    /// What `tehas update` says: the files, what follows, and what a person
+    /// can do. To move a file away is theirs alone, for it gives up what the
+    /// file withdrew and its serial, and the words say what is left of both.
+    fn lines(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .files()
+            .into_iter()
+            .map(|f| format!("plugins: {f}"))
+            .collect();
+        lines.push(
+            "plugins: so no signed list is in force and no new one is taken, as the lowest serial to take is not known; plugins that run go on"
+                .to_string(),
+        );
+        let (them, content, away) = match self.files.len() {
+            1 => ("the file", "its content is", "it"),
+            _ => ("the files", "their content is", "them"),
+        };
+        let left = match self.known {
+            Some(n) => format!(
+                "The other file's serial {n} still holds, and no list below it is taken, though the lost list may have had a higher one"
+            ),
+            None => "No serial is left then: the floor begins anew with the next signed list, whatever its serial".to_string(),
+        };
+        lines.push(format!(
+            "plugins: the way out: make {them} readable and run tehas update again. Only if {content} lost, move {away} away first: the host then forgets what the lost list withdrew until it takes a new list. {left}"
+        ));
+        lines
+    }
+}
+
+/// The accepted signed vetted list in force on the host. One that came from
+/// 2.2 has the older file alone until its first list of 2.3, and both after
+/// it. When either file does not read there is no list, and the host runs on
+/// the release's defaults: never on the other file alone, which may still
+/// have what the lost one withdrew.
+fn stored_list(home: &Path) -> Result<Option<VettedList>, Unread> {
+    let Stored { older, list } = Stored::read(home)?;
+    Ok(match list {
+        None => older,
+        Some((list, _)) => Some(tehas_core::plugin::vetted::pair::in_force(
+            list,
+            older.as_ref(),
+        )),
+    })
+}
+
+/// [`stored_list`] for the command `what`: the one way every reader gets it.
+/// A file that does not read is said on standard error, and is no list.
+fn list_for(home: &Path, what: &str) -> Option<VettedList> {
+    stored_list(home).unwrap_or_else(|unread| {
+        for file in unread.files() {
+            eprintln!("{what}: {file}");
+        }
+        eprintln!("{what}: so no signed list is in force; tehas update says the way out");
+        None
+    })
 }
 
 /// The list's vetted entry of `plugin` standing at `commit`: the entry the
@@ -666,6 +931,32 @@ fn vetted_entry<'a>(
         .vetted
         .as_ref()
         .filter(|e| e.state == tehas_core::plugin::vetted::Word::Vetted && e.commit == commit)
+}
+
+/// What the accepted signed vetted list answers of each row: external
+/// when the list's standing entry of its plugin at its commit flags a
+/// package built outside tehas, false everywhere else. An entry without
+/// the flag and no entry at all cover nothing. One lookup per row.
+fn mark_external(rows: &mut [Row], accepted: Option<&VettedList>) {
+    for row in rows {
+        row.external = accepted
+            .as_ref()
+            .and_then(|l| vetted_entry(l, &row.pin.name, &row.pin.commit))
+            .is_some_and(|e| e.external.is_some());
+    }
+}
+
+/// What the host kept of each row's version, told beside a plugin that is
+/// ready: since when its tag was not checked, or why the next update may
+/// refuse it. A refusal says its own reason.
+fn mark_versions(rows: &mut [Row], kept: &dyn Fn(&str) -> Record) {
+    for row in rows {
+        let (Word::Ready, Some(v)) = (row.state.state, row.version.as_mut()) else {
+            continue;
+        };
+        let stands = kept(&row.pin.name).stands(&row.pin.url, &v.tag, &row.pin.commit);
+        v.note = stands.unwrap_or_else(|why| Some(format!("{why}; run tehas update")));
+    }
 }
 
 /// Why a plugin named on `TEHAS_PLUGINS_OFF` is off, as its enablement
@@ -746,10 +1037,15 @@ pub fn json(rows: &[Row]) -> J {
                     "commit",
                     match &r.kind {
                         Kind::Adapter(None) => J::Null,
+                        _ if r.pin.commit.is_empty() => J::Null,
                         _ => J::str(&r.pin.commit),
                     },
                 ),
             ]);
+            if let Some(v) = &r.version {
+                fields.push(("version", J::str(&v.tag)));
+                fields.push(("version_note", text_or_null(&v.note)));
+            }
             // The adapter: what the release's pin names of it.
             if let Kind::Adapter(pinned) = &r.kind {
                 let of = |f: fn(&AdapterPin) -> &String| {
@@ -783,6 +1079,13 @@ pub fn json(rows: &[Row]) -> J {
                 ("manifest_sha256", text_or_null(&r.state.manifest_sha256)),
                 ("package_sha256", text_or_null(&r.package_sha256)),
                 ("vetted_serial", r.vetted_serial.map_or(J::Null, J::int)),
+            ]);
+            // Only where it is true: a released industry refuses the
+            // adapter's row for a field it does not know.
+            if r.external {
+                fields.push(("external", J::bool(true)));
+            }
+            fields.extend(vec![
                 (
                     "standing",
                     J::str(match &r.standing_why {
@@ -815,7 +1118,7 @@ pub fn text(rows: &[Row]) -> Vec<String> {
     let mut lines = plugin_lines(&plugins);
     for r in adapters {
         let state = match &r.state.refusal {
-            Some(why) => format!("{}: {why}", r.state.state.word()),
+            Some(why) => format!("{}: {}", r.state.state.word(), coded(why)),
             None => r.state.state.word().to_string(),
         };
         lines.push(match &r.kind {
@@ -844,8 +1147,9 @@ fn plugin_lines(rows: &[&Row]) -> Vec<String> {
             let state = match (&r.off, &r.state.refusal) {
                 (Some(why), _) => format!("off: {why}"),
                 (None, Some(why)) => format!("{}: {why}", r.state.state.word()),
-                (None, None) => r.state.state.word().to_string(),
+                (None, None) => r.state.told(),
             };
+            let state = coded(&state);
             if let Some(annex) = &r.annex {
                 let standing = match r.standing_why {
                     Some(_) => "none",
@@ -865,9 +1169,23 @@ fn plugin_lines(rows: &[&Row]) -> Vec<String> {
                     l["result"].as_str().unwrap_or("running")
                 ),
             };
+            let named = if r.external {
+                format!("{} external", r.pin.name)
+            } else {
+                r.pin.name.clone()
+            };
+            let at = match &r.version {
+                None => r.pin.commit.clone(),
+                Some(v) if r.pin.commit.is_empty() => v.tag.clone(),
+                Some(v) => format!("{} ({})", v.tag, r.pin.commit),
+            };
+            let note = match r.version.as_ref().and_then(|v| v.note.as_ref()) {
+                Some(note) => format!("; {}", coded(note)),
+                None => String::new(),
+            };
             format!(
-                "{}\t{}@{}\t{state}\tgrants: {grants}\t{last}\ttokens today: {}",
-                r.pin.name, r.pin.url, r.pin.commit, r.tokens_today
+                "{named}\t{}@{at}\t{state}{note}\tgrants: {grants}\t{last}\ttokens today: {}",
+                r.pin.url, r.tokens_today
             )
         })
         .collect()
@@ -893,26 +1211,90 @@ fn host_names() -> Vec<String> {
     out
 }
 
+/// The commit a review reads.
+struct Target {
+    /// What runs now, to say what changed since: the commit itself when
+    /// nothing is granted yet.
+    pin: Pin,
+    commit: String,
+    /// The version whose tag names the commit.
+    version: Option<String>,
+    /// Whether TEHAS_PLUGINS names what is reviewed already.
+    set: bool,
+}
+
+/// What `tehas plugin review` reads of `pinned`: `at`, a commit or a
+/// version's tag, or without one what TEHAS_PLUGINS names. A tag is asked
+/// for its commit now.
+fn target(
+    x: &mut dyn exec::Exec,
+    home: &Path,
+    pinned: &plugin::Pinned,
+    at: Option<&str>,
+    now: i64,
+) -> Result<Target, String> {
+    let e = &pinned.entry;
+    let version = match at {
+        Some(at) => version_pin::is_tag(at).then_some(at),
+        None => pinned.version(),
+    };
+    let commit = match (version, at, &pinned.pin) {
+        (Some(tag), _, _) => versions::named(x, home, (&e.name, &e.url, tag), now)?,
+        (None, Some(commit), _) => commit.to_string(),
+        (None, None, Some(pin)) => pin.commit.clone(),
+        (None, None, None) => return Err(pinned.not_granted()),
+    };
+    let pin = pinned.pin.clone().unwrap_or_else(|| Pin {
+        name: e.name.clone(),
+        url: e.url.clone(),
+        commit: commit.clone(),
+    });
+    let set = match &e.at {
+        plugin::At::Version(tag) => version == Some(tag),
+        plugin::At::Commit(c) => version.is_none() && *c == commit,
+    };
+    Ok(Target {
+        set,
+        pin,
+        commit,
+        version: version.map(str::to_string),
+    })
+}
+
 fn review_main(
     home: &Path,
     get: &dyn Fn(&str) -> String,
     name: &str,
-    commit: Option<&str>,
+    at: Option<&str>,
     json_out: bool,
     operator: Option<&Path>,
 ) -> u8 {
-    let pins = plugin::pins_of(&get("TEHAS_PLUGINS"), allowed(get)).unwrap_or_default();
-    let Some(pin) = pins.into_iter().find(|p| p.name == name) else {
-        eprintln!("tehas plugin review: TEHAS_PLUGINS names no plugin {name}");
+    let pinned = plugin::pinned_of(get, allowed(get)).unwrap_or_default();
+    let Some(pinned) = pinned.into_iter().find(|p| p.entry.name == name) else {
+        eprintln!("tehas plugin review: TEHAS_PLUGINS names no plugin {name}: tehas plugin enable <address> shows the review of a new one before it asks");
         return exit::USAGE;
     };
-    let commit = commit.unwrap_or(&pin.commit).to_string();
+    let mut host = exec::Host;
+    let mut x = account::WithAccount::of_the_app(&mut host);
+    let now = tehas_core::time::now();
+    let Target {
+        pin,
+        commit,
+        version,
+        set,
+    } = match target(&mut x, home, &pinned, at, now) {
+        Ok(t) => t,
+        Err(why) => {
+            eprintln!("tehas plugin review: {}", coded(&why));
+            return exit::FAILED;
+        }
+    };
     let models = tehas_core::models::ModelFile::read(&tehas_core::models::host_path());
     let names = host_names();
     // The approval question goes to the stored list, not a path of its
     // own: the entry of this plugin at this commit, when the update
     // accepted one.
-    let accepted = stored_list(home);
+    let accepted = list_for(home, "tehas plugin review");
     let entry = accepted
         .as_ref()
         .and_then(|l| vetted_entry(l, &pin.name, &commit));
@@ -924,10 +1306,16 @@ fn review_main(
         operator,
         vetted: entry,
     };
-    let r = match review::review(&mut exec::Host, &given, &pin, &commit) {
-        Ok(r) => r,
+    let r = match review::review(&mut x, &given, &pin, &commit) {
+        Ok(r) => review::Review {
+            set,
+            ..match &version {
+                Some(tag) => r.of_version(tag),
+                None => r,
+            }
+        },
         Err(why) => {
-            eprintln!("tehas plugin review: {why}");
+            eprintln!("tehas plugin review: {}", coded(&why));
             return exit::FAILED;
         }
     };
@@ -945,6 +1333,7 @@ fn review_main(
         }
     }
     for (line, why) in &r.left {
+        let why = coded(why);
         eprintln!("tehas plugin review: not checked here: {line}: {why}");
     }
     if r.refusals().is_empty() {
@@ -954,8 +1343,79 @@ fn review_main(
     }
 }
 
+/// A plugin moved to a version, or turned on at one.
+enum Move<'a> {
+    Update(raise::Asked<'a>),
+    Enable(enable::Asked<'a>),
+}
+
+/// `tehas plugin update` and `tehas plugin enable`, with the host's models,
+/// names and accepted list, as [`review_main`] has them.
+fn moved(given: &change::Given, get: &dyn Fn(&str) -> String, by: &Caller, asked: Move) -> u8 {
+    let home = given.home;
+    let models = tehas_core::models::ModelFile::read(&tehas_core::models::host_path());
+    let what = match &asked {
+        Move::Update(_) => "tehas plugin update",
+        Move::Enable(_) => "tehas plugin enable",
+    };
+    let accepted = list_for(home, what);
+    let look = review::Given {
+        home,
+        get,
+        models: &models,
+        names: &host_names(),
+        operator: by.operator,
+        vetted: None,
+    };
+    let vetted = |name: &str, commit: &str| vetted_entry(accepted.as_ref()?, name, commit);
+    let step: &mut raise::Step = &mut |x| step_now(x, given.start, home, by.fetch, by.check);
+    let mut host = crate::settings::quiet_host(given.bash);
+    let person = &mut raise::Person {
+        ask: &mut change::ask,
+        // The review is coded in its own text: this is a second guard, and
+        // no law fails without it.
+        tell: &mut |line| eprintln!("{}", coded(line)),
+    };
+    let mut bare = exec::Host;
+    let x = &mut account::WithAccount::of_the_app(&mut bare);
+    let with = (&look, &vetted as &raise::Vetted);
+    let (what, done) = match asked {
+        Move::Update(asked) => (
+            format!("update: {}", asked.name),
+            raise::run(x, &mut host, given, with, asked, person, step),
+        ),
+        Move::Enable(asked) => (
+            format!("enable: {}", asked.url),
+            enable::run(x, &mut host, given, with, asked, person, step),
+        ),
+    };
+    match done {
+        Ok(done) => {
+            outln!("{done}");
+            exit::OK
+        }
+        Err(crate::instance_file::Refused(rc, why)) => {
+            eprintln!("tehas plugin {what}: {}", coded(&why));
+            rc
+        }
+    }
+}
+
+/// What the program that runs `tehas plugin` brings: the operator's program,
+/// who it runs as, the bash that reads the settings, and the network and the
+/// verifier of the signed list.
+#[derive(Clone, Copy)]
+pub struct Caller<'a> {
+    pub operator: Option<&'a Path>,
+    pub uid: &'a str,
+    pub bash: &'a str,
+    pub fetch: &'a crate::ListFetch,
+    pub check: &'a crate::ListCheck,
+}
+
 /// `tehas plugin`.
-pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
+pub fn main(given: &[String], by: &Caller) -> u8 {
+    let operator = by.operator;
     let asked = match words(given) {
         Ok(w) => w,
         Err(rc) => return rc,
@@ -974,12 +1434,23 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
         Words::List { .. } => "tehas plugin",
         Words::Review { .. } => "tehas plugin review",
         Words::Skills { .. } => "tehas plugin skills",
+        Words::Take { .. } => "tehas plugin take",
+        Words::Update { .. } => "tehas plugin update",
+        Words::Enable { .. } => "tehas plugin enable",
+        Words::Change { verb, .. } => match verb {
+            change::Verb::Disable => "tehas plugin disable",
+            change::Verb::Remove => "tehas plugin remove",
+        },
         Words::Check { .. } | Words::Test { .. } => return exit::USAGE,
     };
-    // The list reads and answers while the feature is off; every other
-    // verb needs it on. With TEHAS_PLUGIN=on the load takes the line and
+    // The list reads and answers while the feature is off, and `enable` turns
+    // it on where this release can; every other verb needs it on. With TEHAS_PLUGIN=on the load takes the line and
     // every verb below runs its real work.
-    let held = features::needs("plugins", what, &get);
+    let turned = |name: &str| match (&asked, name) {
+        (Words::Enable { .. }, "TEHAS_PLUGIN") => "on".to_string(),
+        _ => get(name),
+    };
+    let held = features::needs("plugins", what, &turned);
     if let (Err(why), false) = (&held, matches!(asked, Words::List { .. })) {
         eprintln!("{what}: {why}");
         return exit::SETTINGS;
@@ -1000,14 +1471,23 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
                 &|name| store_runs(&home, name),
                 &|name| prepare::read_enablement(&home, name),
                 delivered(
-                    Path::new(&instance),
+                    instance.bare_path(),
                     crate::account::uid(),
                     crate::account::gid(),
                 ),
             );
             // The adapter's row reads its serial from the list the update
             // stored, through the same reader, when the host has one.
-            let accepted = stored_list(&home);
+            // With the feature off no update looks at the list, so nothing
+            // is said of it here either.
+            let accepted = match &held {
+                None => list_for(&home, what),
+                Some(_) => stored_list(&home).ok().flatten(),
+            };
+            mark_external(&mut rows, accepted.as_ref());
+            if held.is_none() {
+                mark_versions(&mut rows, &|name| versions::read(&home, name));
+            }
             rows.push(adapter_row(&home, &get, RELEASE_PIN, accepted.as_ref()));
             if json_out {
                 outln!("{}", json(&rows).dump());
@@ -1021,6 +1501,56 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
         Words::Review { name, commit, json } => {
             review_main(&home, &get, &name, commit.as_deref(), json, operator)
         }
+        Words::Take { name, commit } => take::main(&home, &get, &name, &commit),
+        Words::Update {
+            name,
+            to,
+            yes,
+            tokens,
+        } => {
+            let given = change::Given {
+                home: &home,
+                start: &crate::settings::this_environment(),
+                uid: by.uid,
+                bash: by.bash,
+            };
+            let asked = raise::Asked {
+                name: &name,
+                to: to.as_deref(),
+                yes: yes.as_deref(),
+                tokens,
+            };
+            moved(&given, &get, by, Move::Update(asked))
+        }
+        Words::Enable {
+            url,
+            at,
+            yes,
+            tokens,
+        } => {
+            let given = change::Given {
+                home: &home,
+                start: &crate::settings::this_environment(),
+                uid: by.uid,
+                bash: by.bash,
+            };
+            let asked = enable::Asked {
+                url: &url,
+                at: at.as_deref(),
+                yes: yes.as_deref(),
+                tokens,
+            };
+            moved(&given, &get, by, Move::Enable(asked))
+        }
+        Words::Change { verb, name, yes } => {
+            let given = change::Given {
+                home: &home,
+                start: &crate::settings::this_environment(),
+                uid: by.uid,
+                bash: by.bash,
+            };
+            change::main(&given, &get, (verb, &name, yes.as_deref()))
+        }
         // Answered above, before the settings.
         Words::Check { dir, json } => check_main(&dir, json, operator),
         Words::Test { dir, filter, json } => {
@@ -1031,6 +1561,7 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
             if json {
                 outln!("{}", l.json().dump());
                 for (name, why) in &l.left_out {
+                    let why = coded(why);
                     eprintln!("tehas plugin skills: left out {name}: {why}");
                 }
             } else {
@@ -1047,22 +1578,43 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
 /// The instance folder is where industry's push leaves the vouched set.
 /// `fetch` answers for one asset of a signing repository's newest release,
 /// and `check` answers for a fetched pair against the allowed identities:
-/// the update's caller brings both, as it brings the network.
+/// the update's caller brings both, as it brings the network. The settings
+/// are read again here, under the update's lock: a `tehas plugin disable` may
+/// have written them after this run had loaded its own.
 pub fn update_step(
     home: &Path,
     fetch: &crate::ListFetch,
     check: &crate::ListCheck,
 ) -> update::Said {
-    let get = |name: &str| env::var(name).unwrap_or_default();
-    let instance = crate::settings::instance_dir(&crate::settings::this_environment());
-    update::step(
-        &mut exec::Host,
-        home,
-        Path::new(&instance),
-        &get,
-        fetch,
-        check,
-    )
+    let start = crate::settings::this_environment();
+    let mut bare = exec::Host;
+    let x = &mut account::WithAccount::of_the_app(&mut bare);
+    step_now(x, &start, home, fetch, check)
+}
+
+/// [`update_step`] of a process that had loaded `start`.
+fn step_now(
+    x: &mut dyn exec::Exec,
+    start: &tehas_core::settings::load::Vars,
+    home: &Path,
+    fetch: &crate::ListFetch,
+    check: &crate::ListCheck,
+) -> update::Said {
+    let vars = match crate::settings::read_again(start) {
+        Ok(vars) => vars,
+        Err(why) => {
+            return update::Said {
+                lines: vec![format!(
+                    "plugins: the settings are refused when read again, so no plugin was touched: {why}"
+                )],
+                refused: true,
+                ..update::Said::default()
+            }
+        }
+    };
+    let get = |name: &str| vars.text(name);
+    let instance = crate::settings::instance_dir(&vars);
+    update::step(x, home, instance.bare_path(), &get, fetch, check)
 }
 
 /// The most characters a text a reason copies prints as between its
@@ -1075,7 +1627,12 @@ const SHOWN_MAX: usize = 48;
 /// `hidden` lets through among them, and cut so that at most
 /// [`SHOWN_MAX`] characters print, the last of them `…` when it is cut.
 fn quoted(text: &str) -> String {
-    let (pieces, over) = fit(text.chars(), SHOWN_MAX);
+    quoted_to(text, SHOWN_MAX)
+}
+
+/// [`quoted`] with room for `max` characters.
+fn quoted_to(text: &str, max: usize) -> String {
+    let (pieces, over) = fit(text.chars(), max);
     format!("\"{}{}\"", pieces.concat(), if over { "…" } else { "" })
 }
 
@@ -1128,7 +1685,7 @@ fn fit(chars: impl Iterator<Item = char>, room: usize) -> (Vec<String>, bool) {
 /// One character as a reason prints it: escaped when it does not print,
 /// else as it is.
 fn printed(c: char) -> String {
-    if !c.is_ascii() && (tehas_core::text::hidden(c) || blank(c)) {
+    if !c.is_ascii() && (hidden(c) || ignorable(c) || blank(c)) {
         c.escape_unicode().to_string()
     } else {
         c.escape_debug().to_string()
@@ -1136,21 +1693,9 @@ fn printed(c: char) -> String {
 }
 
 /// A character std may take for printable that prints blank: a space
-/// other than U+0020, the zero width space and joiners, the Hangul
-/// fillers, the Mongolian vowel separator and the braille blank.
+/// other than U+0020, and the braille blank.
 fn blank(c: char) -> bool {
-    c.is_whitespace()
-        || matches!(
-            c,
-            '\u{200b}'
-                ..='\u{200d}'
-                    | '\u{115f}'
-                    | '\u{1160}'
-                    | '\u{3164}'
-                    | '\u{ffa0}'
-                    | '\u{180e}'
-                    | '\u{2800}'
-        )
+    c.is_whitespace() || c == '\u{2800}'
 }
 
 /// Why `reason` breaks the rule of a copied text, or None when it keeps
@@ -1158,13 +1703,8 @@ fn blank(c: char) -> bool {
 /// digits is longer than the cut, and a cut shows its mark.
 #[cfg(test)]
 fn unruly(reason: &str) -> Option<String> {
-    let raw = |c: char| {
-        c != ' '
-            && (c.is_control()
-                || c.is_whitespace()
-                || tehas_core::text::hidden(c)
-                || ('\u{200b}'..='\u{200d}').contains(&c))
-    };
+    let raw =
+        |c: char| c != ' ' && (c.is_control() || c.is_whitespace() || hidden(c) || ignorable(c));
     if let Some(c) = reason.chars().find(|&c| raw(c)) {
         return Some(format!("{c:?} prints raw: {reason:?}"));
     }
@@ -1185,6 +1725,28 @@ mod tests {
     use std::collections::BTreeMap;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use tehas_core::testdir::TestDir;
+
+    #[test]
+    fn take_is_given_a_name_and_a_whole_commit_and_nothing_else() {
+        let given = |w: &[&str]| words(&w.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        let c = "a".repeat(40);
+        let take = Words::Take {
+            name: "floorplan".into(),
+            commit: c.clone(),
+        };
+        assert_eq!(given(&["take", "floorplan", &c]), Ok(take));
+        for bad in [
+            &["take"][..],
+            &["take", "floorplan"],
+            &["take", "floorplan", &c[1..]],
+            &["take", "floorplan", "v1.2.0"],
+            &["take", "Floor-plan", &c],
+            &["take", "floorplan", &c, "x"],
+            &["take", "floorplan", &c, JSON],
+        ] {
+            assert_eq!(given(bad), Err(exit::USAGE), "{bad:?}");
+        }
+    }
 
     /// The plugins the annex folders deliver are listed after those of
     /// TEHAS_PLUGINS, each with its annex and no URL of its own: embedded
@@ -1628,20 +2190,94 @@ mod tests {
     #[test]
     fn the_stored_list_is_read_back_or_there_is_no_list() {
         let home = TestDir::new("plugin-stored-list");
-        assert!(stored_list(&home).is_none(), "an empty home holds no list");
+        assert!(
+            stored_list(&home).unwrap().is_none(),
+            "an empty home holds no list"
+        );
         let at =
             tehas_core::home::Home::new(home.path()).state(tehas_core::home::State::VettedList);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         let commit = "f".repeat(40);
         let list = signed_list(9, "github", &commit);
         std::fs::write(&at, serde_json::to_vec(&list).unwrap()).unwrap();
-        let read = stored_list(&home).expect("the stored list reads");
+        let read = stored_list(&home).unwrap().expect("the stored list reads");
         assert_eq!(read, list, "the stored list reads back whole");
         std::fs::write(&at, "no list at all").unwrap();
         assert!(
-            stored_list(&home).is_none(),
+            stored_list(&home).is_err(),
             "bytes that do not read answer no list"
         );
+    }
+
+    /// Every reader gets its list from [`stored_list`]: the older file alone
+    /// before the first new list, the new one after it, and what a newer
+    /// older file blocks or drops once the host was back on 2.2. A new file
+    /// that no longer reads is no list, never the older one.
+    #[test]
+    fn the_stored_list_is_read_out_of_both_files() {
+        use tehas_core::home::{Home, State};
+        let home = TestDir::new("plugin-stored-lists");
+        let write = |file: State, bytes: &[u8]| {
+            let at = Home::new(home.path()).state(file);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+        };
+        let put = |file: State, list: &VettedList| write(file, &serde_json::to_vec(list).unwrap());
+        let floor = || Stored::read(&home).unwrap().floor();
+        assert_eq!(floor(), None);
+        let commit = "f".repeat(40);
+        let older = signed_list(9, "github", &"e".repeat(40));
+        put(State::OlderVettedList, &older);
+        assert_eq!(stored_list(&home).unwrap().as_ref(), Some(&older));
+        let list = signed_list(9, "github", &commit);
+        put(State::VettedList, &list);
+        assert_eq!(stored_list(&home).unwrap().as_ref(), Some(&list));
+        let mut back = signed_list(10, "github", &commit);
+        back.plugins.clear();
+        put(State::OlderVettedList, &back);
+        let held = stored_list(&home).unwrap().expect("a list");
+        assert!(vetted_entry(&held, "github", &commit).is_none());
+        assert_eq!(floor(), Some(10));
+        put(State::VettedList, &signed_list(10, "github", &commit));
+        let held = stored_list(&home).unwrap().expect("a list");
+        assert!(vetted_entry(&held, "github", &commit).is_some());
+    }
+
+    /// A stored file that is there and does not read, or does not parse, is
+    /// no list, whatever the other one says. The older file here withdrew the
+    /// plugin after the other vetted it: the other alone would vet it again.
+    #[test]
+    fn a_stored_file_that_does_not_read_is_no_list_and_not_an_absent_one() {
+        use tehas_core::home::{Home, State};
+        let commit = "f".repeat(40);
+        let vetted = signed_list(5, "github", &commit);
+        let mut withdrew = signed_list(6, "github", &commit);
+        withdrew.plugins.clear();
+        for lost in [State::OlderVettedList, State::VettedList] {
+            let home = TestDir::new("plugin-stored-unread");
+            let at = |file| Home::new(home.path()).state(file);
+            std::fs::create_dir_all(at(lost).parent().unwrap()).unwrap();
+            for (file, list) in [
+                (State::VettedList, &vetted),
+                (State::OlderVettedList, &withdrew),
+            ] {
+                std::fs::write(at(file), serde_json::to_vec(list).unwrap()).unwrap();
+            }
+            let held = stored_list(&home).unwrap().expect("a list");
+            assert!(vetted_entry(&held, "github", &commit).is_none());
+            let known = match lost {
+                State::VettedList => 6,
+                _ => 5,
+            };
+            for (what, spoil) in update::tests::SPOILS {
+                spoil(&at(lost));
+                let unread = stored_list(&home).expect_err(what);
+                assert_eq!(unread.known, Some(known), "{what}");
+                assert_eq!(unread.files.len(), 1, "{what}");
+                assert_eq!(unread.files[0].0, at(lost), "{what}");
+                assert!(list_for(&home, "a test").is_none(), "{what}");
+            }
+        }
     }
 
     /// The entry the approval question and the listing ask about: the
@@ -1865,7 +2501,7 @@ mod tests {
             tehas_core::home::Home::new(home.path()).state(tehas_core::home::State::VettedList);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(&at, serde_json::to_vec(&taken).unwrap()).unwrap();
-        let stored = stored_list(&home).expect("the stored list reads");
+        let stored = stored_list(&home).unwrap().expect("the stored list reads");
         let row = adapter_row(home.path(), &vars(&[]), RELEASE_PIN, Some(&stored));
         let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(row)).unwrap();
         assert_eq!(
@@ -2186,6 +2822,19 @@ mod tests {
                 json: true
             })
         );
+        for tag in ["v1.2.0", "v1.2.0-rc.1"] {
+            assert_eq!(
+                words_of(&["review", "floorplan", tag]),
+                Ok(Words::Review {
+                    name: "floorplan".into(),
+                    commit: Some(tag.into()),
+                    json: false
+                })
+            );
+        }
+        for none in ["main", "v1.2", "1.2.0"] {
+            assert_eq!(words_of(&["review", "floorplan", none]), Err(64), "{none}");
+        }
         assert_eq!(words_of(&["review"]), Err(64));
         assert_eq!(words_of(&["review", "Floor"]), Err(64));
         assert_eq!(words_of(&["review", "floorplan", "0123abc"]), Err(64));
@@ -2359,6 +3008,125 @@ mod tests {
     }
 
     #[test]
+    fn a_review_reads_the_commit_a_tag_names_and_nothing_without_an_answer() {
+        use super::exec::fake::{fails, ok, Fake};
+        let other = "f".repeat(40);
+        let of = |at: &str, grants: &str| {
+            let at = format!("floorplan={URL}@{at}");
+            let get = vars(&[
+                ("TEHAS_PLUGINS", &at),
+                ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", grants),
+            ]);
+            plugin::pinned_of(&get, 4).unwrap().remove(0)
+        };
+        let home = TestDir::new("plugin-review-target");
+        let mut x = Fake::new();
+        let tag = |c: &str| ok(&format!("{c}\tHEAD\n{c}\trefs/tags/v1.2.0\n"));
+        x.on("ls-remote", tag(&other));
+        // The version set, granted at another commit: what runs is the pin.
+        let t = target(&mut x, &home, &of("v1.2.0", PIN), None, 7).unwrap();
+        assert_eq!((t.pin.commit.as_str(), &t.commit), (PIN, &other));
+        assert_eq!((t.version.as_deref(), t.set), (Some("v1.2.0"), true));
+        let kept = versions::read(&home, "floorplan");
+        assert_eq!(kept.stands(URL, "v1.2.0", &other), Ok(None), "it is kept");
+        // Nothing granted yet, and a version asked of a commit pin.
+        let t = target(&mut x, &home, &of("v1.2.0", ""), None, 7).unwrap();
+        assert_eq!(t.pin.commit, other);
+        let t = target(&mut x, &home, &of(PIN, ""), Some("v1.2.0"), 7).unwrap();
+        assert_eq!((t.pin.commit.as_str(), &t.commit), (PIN, &other));
+        // A commit asks no tag.
+        let mut quiet = Fake::new();
+        let t = target(&mut quiet, &home, &of("v1.2.0", PIN), Some(PIN), 7).unwrap();
+        assert_eq!((t.commit.as_str(), t.version, t.set), (PIN, None, false));
+        let t = target(&mut quiet, &home, &of("v1.2.0", ""), Some(PIN), 7).unwrap();
+        assert!(!t.set, "the setting names a tag, not this commit");
+        assert!(
+            target(&mut quiet, &home, &of(PIN, ""), None, 7)
+                .unwrap()
+                .set
+        );
+        assert!(!quiet.ran_any("ls-remote"));
+        // An answer that cannot be kept is none: the folder is a file.
+        let shut = TestDir::new("plugin-review-shut");
+        std::fs::create_dir_all(prepare::root(&shut)).unwrap();
+        std::fs::write(prepare::dir(&shut, "floorplan"), "").unwrap();
+        let why = target(&mut x, &shut, &of("v1.2.0", PIN), None, 7).err();
+        assert!(
+            why.as_ref()
+                .is_some_and(|w| w.contains("could not be written")),
+            "{why:?}"
+        );
+        for (answer, says) in [
+            (ok(&format!("{PIN}\tHEAD\n")), "has no tag v1.2.0"),
+            (fails("no route"), "no route"),
+        ] {
+            let mut x = Fake::new();
+            x.on("ls-remote", answer);
+            let why = target(&mut x, &home, &of("v1.2.0", PIN), None, 7).err();
+            assert!(why.as_ref().is_some_and(|w| w.contains(says)), "{why:?}");
+        }
+    }
+
+    /// The one plugin's row when it is pinned at v1.2.0.
+    fn version_rows(line: &str, state: &dyn Fn(&str) -> Option<State>, kept: &Record) -> Vec<Row> {
+        let at = format!("floorplan={URL}@v1.2.0");
+        let get = vars(&[
+            ("TEHAS_PLUGINS", &at),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", line),
+        ]);
+        let mut rows = rows(&get, state, &never, &no_record);
+        mark_versions(&mut rows, &|_| kept.clone());
+        rows
+    }
+
+    #[test]
+    fn a_version_is_shown_beside_its_commit_with_what_is_known_of_its_tag() {
+        use tehas_core::plugin::version_pin::Tag;
+        let ready = |_: &str| Some(State::new(Word::Ready, PIN));
+        let shown = |kept: &Record| {
+            let rows = version_rows(PIN, &ready, kept);
+            (text(&rows).remove(0), json(&rows).dump())
+        };
+        let mut kept = Record::default();
+        let (line, all) = shown(&kept);
+        let start = format!("floorplan\t{URL}@v1.2.0 ({PIN})\tready; ");
+        assert!(line.starts_with(&start), "{line}");
+        assert!(
+            line.contains(&format!("at the granted commit {PIN}; run tehas update")),
+            "{line}"
+        );
+        assert!(all.contains(r#""version":"v1.2.0""#), "{all}");
+        assert!(all.contains(&format!(r#""commit":"{PIN}""#)), "{all}");
+        kept.keep(URL, "v1.2.0", &Tag::At(PIN.to_string()), 0);
+        let (line, all) = shown(&kept);
+        assert!(
+            line.contains(&format!("({PIN})\tready\tgrants: ")),
+            "{line}"
+        );
+        assert!(all.contains(r#""version_note":null"#), "{all}");
+        let mut moved = kept.clone();
+        moved.keep(URL, "v1.2.0", &Tag::At("f".repeat(40)), 7);
+        let (line, _) = shown(&moved);
+        assert!(line.contains("is at the commit ffff"), "{line}");
+        kept.keep(URL, "v1.2.0", &Tag::Silent("no route".to_string()), 86_400);
+        let (line, all) = shown(&kept);
+        let since = "has not been checked since 1970-01-02";
+        assert!(line.contains(since) && all.contains(since), "{line} {all}");
+    }
+
+    #[test]
+    fn a_version_nobody_granted_is_listed_with_no_commit_and_its_cure() {
+        let rows = version_rows("", &none, &Record::default());
+        let line = text(&rows).remove(0);
+        let start = format!("floorplan\t{URL}@v1.2.0\trefused: ");
+        assert!(line.starts_with(&start), "{line}");
+        assert!(line.contains("run tehas plugin review floorplan"), "{line}");
+        let all = json(&rows).dump();
+        assert!(all.contains(r#""commit":null"#), "{all}");
+        assert!(all.contains(r#""state":"refused""#), "{all}");
+    }
+
+    #[test]
     fn the_state_update_left_for_the_pin_is_shown() {
         let line =
             format!("{PIN} view product model:2000000 action:refresh hook:after:change.offered");
@@ -2375,10 +3143,14 @@ mod tests {
             let last = serde_json::json!({"kind": "refresh", "trigger": "timer", "start": 1763700000, "end": 1763700600, "result": "done", "tokens": 120000});
             (Some(last), 120000)
         };
-        assert_eq!(
-            json(&with_adapter(rows(&get, &ready, &ran, &no_record))),
-            sample("ready")
-        );
+        // The list the host accepted covers this row with an external
+        // entry: the row reads ready and says external, as the sample
+        // beside it does.
+        let mut list = signed_list(3, "floorplan", PIN);
+        flag_external(&mut list);
+        let mut external = rows(&get, &ready, &ran, &no_record);
+        mark_external(&mut external, Some(&list));
+        assert_eq!(json(&with_adapter(external)), sample("ready"));
         assert!(text(&rows(&get, &ready, &ran, &no_record))[0]
             .ends_with("\tlast run: refresh timer, done\ttokens today: 120000"));
         let refused = |_: &str| Some(State::refused(PIN, "view is asked and not granted"));
@@ -2429,9 +3201,11 @@ mod tests {
             tokens_today: 0,
             package_sha256: Some("a".repeat(64)),
             vetted_serial: Some(7),
+            external: false,
             off: None,
             annex: None,
             standing_why: Some(ON_ITS_OWN.to_string()),
+            version: None,
             kind: Kind::Plugin,
         };
         let want = format!(
@@ -2439,6 +3213,165 @@ mod tests {
             "a".repeat(64)
         );
         assert_eq!(json(std::slice::from_ref(&r)), J::parse(&want).unwrap());
+    }
+
+    /// A row whose standing vetted entry flags a package built outside
+    /// tehas says `external` beside the name; an ordinary row says what
+    /// it always said.
+    #[test]
+    fn the_listing_says_external_beside_an_external_plugin() {
+        let row = |external: bool| Row {
+            pin: Pin {
+                name: "floorplan".into(),
+                url: URL.into(),
+                commit: PIN.into(),
+            },
+            grants: vec!["view".into()],
+            state: State::new(Word::Ready, PIN),
+            last: None,
+            tokens_today: 0,
+            package_sha256: None,
+            vetted_serial: Some(7),
+            external,
+            off: None,
+            annex: None,
+            standing_why: Some(ON_ITS_OWN.to_string()),
+            version: None,
+            kind: Kind::Plugin,
+        };
+        let lines = text(std::slice::from_ref(&row(true)));
+        assert!(lines[0].starts_with("floorplan external\t"), "{lines:?}");
+        let lines = text(std::slice::from_ref(&row(false)));
+        assert!(lines[0].starts_with("floorplan\t"), "{lines:?}");
+    }
+
+    /// The entry of `list`'s plugin flags a package built outside tehas,
+    /// unblessed as such an entry is: the same lookup the listing uses.
+    fn flag_external(list: &mut VettedList) {
+        let e = list.plugins[0].vetted.as_mut().unwrap();
+        e.blessed = false;
+        e.external = Some(tehas_core::plugin::vetted::External {
+            wasm: std::collections::BTreeMap::from([(
+                "floorplan.wasm".to_string(),
+                tehas_core::plugin::vetted::ExternalWasm {
+                    sha256: "e".repeat(64),
+                },
+            )]),
+            source: format!("acme/tehas-plugin-floorplan@{}", e.commit),
+        });
+    }
+
+    /// `--json` prints `external` beside `vetted_serial`, of the same
+    /// answer the listing gives beside the name: true where the accepted
+    /// list's standing entry carries the external flag, and no field at
+    /// all where the entry lacks it and where no entry covers the row.
+    #[test]
+    fn the_json_prints_external_beside_the_vetted_serial() {
+        let get = vars(&[("TEHAS_PLUGINS", &floorplan())]);
+        let dumped =
+            |rows: &[Row]| serde_json::from_str::<serde_json::Value>(&json(rows).dump()).unwrap();
+        // The accepted entry flags a package built outside tehas.
+        let mut list = signed_list(4, "floorplan", PIN);
+        flag_external(&mut list);
+        let mut marked = rows(&get, &none, &never, &no_record);
+        mark_external(&mut marked, Some(&list));
+        assert_eq!(
+            dumped(&marked)["plugins"][0]["external"],
+            serde_json::json!(true)
+        );
+        assert!(
+            json(&marked)
+                .dump()
+                .contains("\"vetted_serial\":null,\"external\":true"),
+            "beside vetted_serial: {}",
+            json(&marked).dump()
+        );
+        assert!(
+            text(&marked)[0].starts_with("floorplan external\t"),
+            "{:?}",
+            text(&marked)
+        );
+        // A standing entry without the flag: no field, and the name plain.
+        let mut plain = rows(&get, &none, &never, &no_record);
+        mark_external(&mut plain, Some(&signed_list(4, "floorplan", PIN)));
+        assert_eq!(dumped(&plain)["plugins"][0].get("external"), None);
+        assert!(
+            text(&plain)[0].starts_with("floorplan\t"),
+            "{:?}",
+            text(&plain)
+        );
+        // Another plugin's list, and no list at all, cover nothing.
+        let mut plain = rows(&get, &none, &never, &no_record);
+        mark_external(&mut plain, Some(&signed_list(4, "board", PIN)));
+        assert_eq!(dumped(&plain)["plugins"][0].get("external"), None);
+        mark_external(&mut plain, None);
+        assert_eq!(dumped(&plain)["plugins"][0].get("external"), None);
+        assert!(
+            text(&plain)[0].starts_with("floorplan\t"),
+            "{:?}",
+            text(&plain)
+        );
+    }
+
+    /// The adapter's row is covered like any plugin: an accepted standing
+    /// entry of the adapter's plugin at the pinned commit that flags an
+    /// external package makes its `external` true, and one without the
+    /// flag leaves it out.
+    #[test]
+    fn the_adapter_row_is_external_under_an_accepted_external_entry() {
+        let home = TestDir::new("adapter-external-row");
+        let pin = AdapterPin::parse(RELEASE_PIN).expect("the pin parses");
+        let adapter = default_adapter().expect("the release's default entries name their adapter");
+        let mut list = signed_list(9, &adapter, &pin.commit);
+        flag_external(&mut list);
+        let row = adapter_row(home.path(), &vars(&[]), RELEASE_PIN, Some(&list));
+        assert!(row.external, "the accepted entry flags the pinned commit");
+        let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(row)).unwrap();
+        assert_eq!(all["plugins"][0]["external"], serde_json::json!(true));
+        let row = adapter_row(
+            home.path(),
+            &vars(&[]),
+            RELEASE_PIN,
+            Some(&signed_list(9, &adapter, &pin.commit)),
+        );
+        assert!(!row.external, "an entry without the flag covers nothing");
+        let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(row)).unwrap();
+        assert_eq!(all["plugins"][0].get("external"), None);
+    }
+
+    /// The adapter's row, ready, refused, under an accepted list or with a
+    /// pin that cannot be read, has no field the schema of 2.2 does not
+    /// know: api/plugin.schema.json of the tag v2.2.1, kept beside
+    /// tehas-core's tests. Only an external adapter's row has one.
+    #[test]
+    fn the_adapter_row_has_no_field_the_schema_of_2_2_does_not_know() {
+        let old: serde_json::Value = serde_json::from_str(include_str!(
+            "../../core/src/plugin/schema/plugin.schema.2.2.json"
+        ))
+        .unwrap();
+        let known = &old["properties"]["plugins"]["items"]["properties"];
+        let bytes = b"\0asm the component";
+        let sum = tehas_core::sum::sha256_hex(bytes);
+        let (home, pin) = adapter_home("adapter-fields-2-2", Some(bytes), &sum);
+        let (bare, _) = adapter_home("adapter-fields-2-2-bare", None, &sum);
+        let commit = AdapterPin::parse(&pin).expect("the pin parses").commit;
+        let list = signed_list(9, &default_adapter().unwrap(), &commit);
+        let get = vars(&[]);
+        for (what, row) in [
+            ("ready", adapter_row(home.path(), &get, &pin, None)),
+            ("listed", adapter_row(home.path(), &get, &pin, Some(&list))),
+            ("refused", adapter_row(bare.path(), &get, &pin, None)),
+            ("no pin", adapter_row(home.path(), &get, "", None)),
+        ] {
+            let all: serde_json::Value = serde_json::from_str(&adapter_dump(row)).unwrap();
+            let row = all["plugins"][0].as_object().unwrap();
+            let unknown: Vec<_> = row.keys().filter(|k| known.get(k).is_none()).collect();
+            assert!(
+                unknown.is_empty(),
+                "{what}: 2.2 does not know {unknown:?}. A released industry (2.1.0, 2.2.0) \
+                 refuses the adapter's row for one unknown field"
+            );
+        }
     }
 
     #[test]
@@ -2593,5 +3526,26 @@ mod tests {
             row.get("refusal").as_str(),
             Some("named in TEHAS_PLUGINS_OFF, not applied until tehas update")
         );
+    }
+
+    /// The reason of a refusal can hold a text of the plugin: the list shows
+    /// its codes and keeps its own columns, and `--json` gives the text.
+    #[test]
+    fn a_reason_that_hides_a_character_is_listed_by_its_code() {
+        let get = vars(&[("TEHAS_PLUGIN", "on"), ("TEHAS_PLUGINS", &floorplan())]);
+        let why = "reach: a\u{1b}[2K\u{202e}\tb";
+        let list = rows(
+            &get,
+            &|_| Some(State::refused(PIN, why)),
+            &never,
+            &no_record,
+        );
+        let line = &text(&list)[0];
+        assert!(
+            line.contains("\trefused: reach: a\\u{1b}[2K\\u{202e}\\tb\t"),
+            "{line}"
+        );
+        let j: Value = serde_json::from_str(&json(&list).dump()).unwrap();
+        assert_eq!(j["plugins"][0]["refusal"], why);
     }
 }

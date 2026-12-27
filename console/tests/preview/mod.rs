@@ -824,28 +824,6 @@ pub fn s_many(w: &World, first: u64, count: u64, repo: &str, who: &str) {
     }
 }
 
-/// The site holds no author for `n`: the digest's author and its relation
-/// answer nobody, as a change the site gives no person for does.
-pub fn s_authorless(w: &World, n: u64, sha: &str) {
-    let world = s_world(w);
-    let made = with_serving(w, |e| e.made.insert(n));
-    if made {
-        world
-            .as_ref()
-            .clone()
-            .change(n, &format!("topic-{n}"), |c| {
-                c.title(&format!("Change {n}")).body(SAID).authorless(true)
-            });
-        with_serving(w, |e| {
-            e.descs.insert(n, SAID.to_string());
-            e.whens.insert(n, WHEN.to_string());
-        });
-    } else {
-        world.as_ref().clone().edit_change(n, None, Some(SAID));
-    }
-    world.head_at(&format!("topic-{n}"), sha);
-}
-
 #[allow(clippy::too_many_arguments)] // one answer names every field the laws set
 /// The one answer the host holds, from the parts a law names.
 fn s_answer(
@@ -933,31 +911,6 @@ pub fn s_close(w: &World, n: u64) {
     s_world(w).close_change(n);
 }
 
-/// The site merges `n`: its base gains a merge commit, as a person merging
-/// on the site moves the default branch too.
-pub fn s_merge(w: &World, n: u64) {
-    let world = s_world(w);
-    let had_main = world.head("main").is_some();
-    if !had_main {
-        world.push("main", "the first commit", "operator");
-    }
-    world.clone().merge_change(n, "operator");
-    if !had_main {
-        world.forget_branch("main");
-    }
-}
-
-/// The site reopens `n` between two reads.
-pub fn s_reopen(w: &World, n: u64) {
-    s_world(w).reopen_change(n);
-}
-
-/// The site knows `n` no more: the list and the question answer as they do
-/// for a number it never heard of.
-pub fn s_remove(w: &World, n: u64) {
-    s_world(w).remove_change(n);
-}
-
 /// A commit on the branch: the real git's, and the site's head of that
 /// branch is that very commit, so the head a read answers is a commit the
 /// fetch can bring. Returns the sha, as `commit` does.
@@ -984,25 +937,6 @@ pub fn s_main(w: &World) -> String {
 /// time of the last edit stays where it was.
 pub fn s_title(w: &World, n: u64, title: &str) {
     s_world(w).edit_change(n, Some(title), None);
-}
-
-/// The description the host answers for `n`, edited as a person edits it,
-/// and the time of the edit: the description read at the next run is this
-/// text, and the notice record's time follows it.
-pub fn s_desc_edit(w: &World, n: u64, desc: &str, when: &str) {
-    with_serving(w, |e| {
-        e.descs.insert(n, desc.to_string());
-        e.whens.insert(n, when.to_string());
-    });
-    let world = s_world(w);
-    world.clone().set_now(At::new(epoch(when)));
-    world.edit_change(n, None, Some(desc));
-}
-
-/// Move the site's clock to `when`, so the time the host gives for a later
-/// edit of its own is that time.
-pub fn s_now(w: &World, when: &str) {
-    s_world(w).set_now(At::new(epoch(when)));
 }
 
 /// The epoch seconds of one of the laws' fixed times, `2026-10-11T09:00:00Z`.

@@ -81,6 +81,15 @@ pub fn edge_name(label: &str, domain: &str, one_level: bool) -> String {
     format!("{label}{}", edge_suffix(domain, one_level))
 }
 
+/// Whether a program manages this host, by the settings `word` answers: it
+/// names itself, or the upstream it is.
+pub fn managed(word: impl Fn(&str) -> String) -> bool {
+    load::names_upstream(&word("TEHAS_ADAPTER_UPSTREAM"))
+        || ["TEHAS_MANAGER_NAME", "TEHAS_MANAGER_VERSION"]
+            .iter()
+            .any(|k| !word(k).is_empty())
+}
+
 /// The login in the text of state/github/login: one line, `<slug>[bot]`.
 pub fn login_of(text: &[u8]) -> Option<String> {
     let line = String::from_utf8_lossy(text);

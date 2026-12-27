@@ -68,38 +68,14 @@ pub const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 /// (`Host::rukas_tree`).
 const RUKAS_RELEASE: &str = "1111111111111111111111111111111111111111";
 
-/// The gh stub's head: the call's number under a lock, and the call recorded
-/// with a body from standard input written as an argument.
-const GH_HEAD: &str = r#"exec 6>>"$T/gh-n.lock" || exit 64
-command -p flock 6
-raw=$(command -p cat "$T/gh-n" 2>/dev/null)
-case $raw in '' | *[!0-9]*) raw=0 ;; esac
-n=$((raw + 1))
-echo "$n" >"$T/gh-n"
-exec 6<&-
-call="$*"
+/// The gh stub's head: the call recorded, with a body from standard input
+/// written as an argument.
+const GH_HEAD: &str = r#"call="$*"
 case " $* " in
   *" --body-file - "*) body=$(cat); call=${call/--body-file -/--body $body} ;;
   *" --input - "*) body=$(cat); body=$(jq -r '.body // empty' <<<"$body" 2>/dev/null); call=${call/--input -/-f body=$body} ;;
 esac
 printf '%s\n' "$call" >>"$T/calls/gh"
-"#;
-
-/// The answers of `Host::gh_fail`: `<n>\t<status>\t<message>` per line.
-const GH_FAIL: &str = r#"fails=$(command -p cat "$T/gh-fails" 2>/dev/null)
-if [ -n "$fails" ]; then
-  f_rc=
-  f_answer=
-  while IFS=$'\t' read -r f_n f_w f_msg || [ -n "$f_n" ]; do
-    [ "$f_n" = "$n" ] || continue
-    f_rc=$f_w
-    f_answer=$f_msg
-  done <<<"$fails"
-  if [ -n "$f_rc" ]; then
-    printf '%s\n' "$f_answer" >&2
-    exit "$f_rc"
-  fi
-fi
 "#;
 
 /// The gh stub's tail: the body's answer, or else a user id. The users-id
@@ -409,12 +385,10 @@ printf '%s\\n' '{SENTINEL}'
         write_exe(
             self.t.join("bin/gh"),
             format!(
-                "#!/usr/bin/env bash\n{GH_HEAD}{GH_FAIL}t_users='{users}'\nt_answer() {{\n{body}\n{GH_TAIL}"
+                "#!/usr/bin/env bash\n{GH_HEAD}t_users='{users}'\nt_answer() {{\n{body}\n{GH_TAIL}"
             ),
         )
         .unwrap();
-        let _ = fs::remove_file(self.t.join("gh-fails"));
-        let _ = fs::remove_file(self.t.join("gh-n"));
     }
 
     /// The child host of the ids answers `login` with no account, as the
@@ -427,19 +401,6 @@ printf '%s\\n' '{SENTINEL}'
             .open(self.t.join("child-gone"))
             .unwrap()
             .write_all(format!("{login}\n").as_bytes())
-            .unwrap();
-    }
-
-    /// The `n`th gh call of the case fails with `rc`, saying `msg`.
-    pub fn gh_fail(&self, n: u32, rc: u8, msg: &str) {
-        use std::io::Write;
-        assert!(rc > 0, "gh_fail: no status of 1 to 255");
-        fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.t.join("gh-fails"))
-            .unwrap()
-            .write_all(format!("{n}\t{rc}\t{msg}\n").as_bytes())
             .unwrap();
     }
 
@@ -723,15 +684,6 @@ printf '%s\\n' '{SENTINEL}'
         let up = self.upstream();
         append(&up.join("notes"), &format!("{line}\n"));
         self.push_up(&up, "pushed", "main");
-    }
-
-    /// `line` appended to `rel` of the remote, and pushed: a file the
-    /// copy of a program must bring in, so a copy that ran out of order
-    /// shows in the installed tree.
-    pub fn push_file(&self, rel: &str, line: &str) {
-        let up = self.upstream();
-        append(&up.join(rel), &format!("{line}\n"));
-        self.push_up(&up, &format!("changed {rel}"), "main");
     }
 
     /// New install.sh on the remote, running `body`.
@@ -1221,11 +1173,13 @@ fn stand_child(faulty: Arc<Faulty<FakeSite>>, refused: PathBuf) -> ChildHost {
                     let site = site.clone();
                     let desk = desk.clone();
                     std::thread::spawn(move || {
-                        tehas_adapter_api::serve::answer(
+                        tehas_adapter_api::serve::answer_child(
                             stream,
                             tehas_adapter_api::sockets::Socket::Console,
                             &*site,
                             &desk,
+                            None,
+                            None,
                         );
                     });
                 }
@@ -1246,11 +1200,13 @@ fn stand_child(faulty: Arc<Faulty<FakeSite>>, refused: PathBuf) -> ChildHost {
                     let desk = desk.clone();
                     std::thread::spawn(move || {
                         SERVING.with(|serving| *serving.borrow_mut() = Some(desk.clone()));
-                        tehas_adapter_api::serve::answer(
+                        tehas_adapter_api::serve::answer_child(
                             stream,
                             tehas_adapter_api::sockets::Socket::Mcp,
                             &*reads,
                             &desk,
+                            None,
+                            None,
                         );
                     });
                 }

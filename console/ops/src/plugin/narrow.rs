@@ -14,13 +14,12 @@
 //! git runs with no config but the repository's, `safe.directory` the
 //! clone alone, no hooks and no replaced objects.
 
-use super::exec::{command, local_git as git, Blobs};
+use super::exec::Blobs;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tehas_core::grammar::commit_id;
 use tehas_core::plugin::narrow::{self, Rules, LINK_MAX};
@@ -82,20 +81,13 @@ pub fn prepare(clone: &Path, commit: &str, rules: &Rules, root: &Path) -> Result
     if mode & 0o020 != 0 {
         return Err(format!("the view root is writable by its group: {shown}"));
     }
-    let at = format!("{commit}^{{commit}}");
-    let listed = command(&git(clone, &["ls-tree", "-r", "-z", "--full-tree", &at]))
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot list the tree: {e}"))?;
-    if !listed.status.success() {
-        return Err(format!("no commit {commit} in {}", clone.display()));
-    }
+    let listed = narrow::listed(clone, &["-r"], commit)?;
     // Only a commit this clone holds is answered, from a view kept or new.
     let to = dir(root, commit, rules);
     if to.is_dir() {
         return Ok(to);
     }
-    let tracked = narrow::tracked(&listed.stdout)?;
+    let tracked = narrow::tracked(&listed)?;
     let mut blobs = Blobs::open(clone)?;
     let mut targets = BTreeMap::new();
     for link in narrow::links(&tracked, rules) {

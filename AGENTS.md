@@ -1,7 +1,7 @@
 # AGENTS.md
 
-This repository follows tehas-standard std4 (`.tehas/tehas.toml`):
-https://github.com/tehas-app/tehas-standard/tree/std4/std4
+This repository follows tehas-standard std5 (`.tehas/tehas.toml`):
+https://github.com/tehas-app/tehas-standard/tree/std5/std5
 
 Following the line is not conformance: what each rule holds to here, and
 every departure, are written in `docs/architecture.md`.
@@ -56,7 +56,9 @@ when a person pulls and runs `install.sh` there.
    exits, because login shells source it.
 4. **Do not widen what a cycle's container is given.** Its mounts and
    environment variables are made in `console/core/src/sandbox.rs` and
-   pinned by `test/work_test.sh` and the argument lists in
+   pinned by `console/cycle/tests/work_container.rs` (a planning turn's and a
+   dev session's by `console/tests/plan.rs` and `console/tests/dev.rs`) and the
+   argument lists in
    `test/fixtures/argv/` (`test/sandbox_argv_test.sh`).
    No Docker socket, no SSH keys, nothing from `~/.config/tehas`. A change here
    is a security change: say so in the pull request and do not relax the test
@@ -109,7 +111,10 @@ when a person pulls and runs `install.sh` there.
   in Rust, and when you touch one that holds logic, consider moving it into
   Rust.
 - Rust: as `cargo fmt` leaves it, and `cargo clippy` clean with no blanket
-  allows. No `unsafe`. Builds and tests use `--locked`.
+  allows. No `unsafe` outside the tests, but for a call that has no safe form
+  in the workspace's dependencies: its reason stands beside it
+  (`console/operator/src/compile.rs`, `console/adapter/src/host.rs`). Builds
+  and tests use `--locked`.
 - Prose in comments, the manual and commit messages: plain and direct, short
   sentences, no em dashes, no hype.
 - Replies, handoffs and pull request text: simple and to the point. No
@@ -216,6 +221,19 @@ What to do after updating, or leave the section out.
 
 `scripts/release-notes.sh Unreleased` shows the Unreleased section with the
 fragments in it, and the release moves them into `CHANGELOG.md`.
+
+## Releases
+
+A patch may stand on its minor's branch `vX.Y` once the minor's first final is
+published, and stands there alone once `main` holds a tag of a later minor, an
+alpha too; the branch of 2.2 is named `v22_riphub`.
+
+Before you approve a patch from `vX.Y`: the branch and the `v*` tags are
+protected, and you read `git log <last final>..<commit>`; every commit in it
+came by a pull request you know. The green gate run was started from the branch,
+and its `release-gate.yml` is the one of the tagged commit. When a commit in that
+log changes `release-gate.yml`, you read the change: the release compares that
+file and cannot judge it. The run's job `names` says that names were checked.
 
 ## Commits
 

@@ -21,6 +21,8 @@
 //!     from the run: one of the helpers of test/lib.sh that copy one in, or one
 //!     of the variables in `BINS` below. The dependencies are those of `cargo
 //!     metadata` on the tree as it stands, plus the list in `RUNS` below.
+//!   - This crate's tests as well, for a crate that has a proof in the list of
+//!     the Kani proofs (`kani::FILE`): they hold its sources to that list.
 //!   - cargo instead of crates when the path is in console/core/, is a manifest
 //!     or the lock, is in no crate, or cargo cannot say what the crates are.
 //!   - Every shell test file as well, for a path whose crate reaches `SETTINGS`
@@ -201,6 +203,17 @@ fn crate_of<'a>(crates: &'a Crates, p: &str) -> Option<&'a String> {
     }
     let (first, _) = rest.split_once('/')?;
     crates.at.get(&format!("console/{first}"))
+}
+
+/// Whether the list of the Kani proofs names one in the crate of the path `p`
+/// under console/.
+fn has_a_proof(root: &Path, p: &str) -> bool {
+    let list = fs::read_to_string(root.join(crate::kani::FILE)).unwrap_or_default();
+    let krate = p.strip_prefix("console/").and_then(|p| p.split_once('/'));
+    krate.is_some_and(|(krate, _)| {
+        list.lines()
+            .any(|l| l.split_once('/').is_some_and(|(first, _)| first == krate))
+    })
 }
 
 fn want(crates: &Crates, wanted: &mut BTreeSet<String>, name: &str) {
@@ -469,6 +482,9 @@ pub fn select(
                             every_shell_test = true;
                         }
                         want(c, &mut wanted, name);
+                        if has_a_proof(root, p) {
+                            want(c, &mut wanted, "tehas-xtask");
+                        }
                     }
                     None => {
                         cargo = true;

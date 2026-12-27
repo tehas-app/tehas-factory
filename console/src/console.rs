@@ -70,7 +70,7 @@ fn var(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
 }
 
-fn home() -> Option<String> {
+pub fn home() -> Option<String> {
     match var("TEHAS_HOME") {
         h if !h.is_empty() => Some(h),
         _ => match var("HOME") {

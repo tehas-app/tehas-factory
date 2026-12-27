@@ -1,0 +1,1 @@
+[{"issue":60,"status":"handoff","step":"review","startedAt":1000,"updatedAt":1100},{"issue":61,"status":"stopped","step":null,"startedAt":1000,"updatedAt":1200},{"issue":62,"status":"lost","step":"build","startedAt":1000,"updatedAt":1210},{"issue":63,"status":"lost","step":"build","startedAt":1000,"updatedAt":1220}]

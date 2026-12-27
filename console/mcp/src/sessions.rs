@@ -6,7 +6,7 @@
 use crate::args::{Arg, Args};
 use crate::snapshot::{Fact, Loose, Many, Scalar, Session, Snapshot};
 use crate::spec::Spec;
-use crate::tools::{self, Dirs, Links, ToolError};
+use crate::tools::{self, word, Dirs, Links, ToolError};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -508,14 +508,6 @@ fn session_links(links: &Linker, s: &Session) -> (Option<String>, Option<String>
     match s.count("issue") {
         Some(n) => (links.issue(n), s.count("change").and_then(|p| links.pr(p))),
         None => (None, None),
-    }
-}
-
-fn word(args: &Args, key: &str) -> Result<Option<String>, ToolError> {
-    match args.get(key) {
-        Arg::Absent => Ok(None),
-        Arg::Text(s) if WORD.is_match(s) => Ok(Some(s.to_string())),
-        _ => Err(bad(&format!("{key} is 1 to 64 of A-Za-z0-9._+-"))),
     }
 }
 

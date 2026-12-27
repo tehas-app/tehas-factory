@@ -64,7 +64,7 @@ t_env PATH="$T/bin:/usr/bin:/bin"
 t_run "$install"
 t_eq "$t_rc" 0
 t_lacks "$t_out" "cargo is not installed"
-t_eq "$(t_calls cargo | wc -l)" 7
+t_eq "$(t_calls cargo | wc -l)" 8
 t_eq "$(cat "$th/libexec/console")" "a console built from source"
 t_eq "$(cat "$th/libexec/analytics")" "an analytics built from source"
 t_eq "$(cat "$th/libexec/tehas-mcp")" "a tehas-mcp built from source"

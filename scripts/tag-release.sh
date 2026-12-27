@@ -12,12 +12,15 @@
 # "### Adopter action" heading, each with at least one line under it, the
 # lines of its changelog fragments (changelog.d/*.md) counted: an Adopter
 # action of "None." over no changes is a page that describes nothing. The
-# section must also be small enough to publish: the release workflow hands
-# the notes to jq as one argument, which Linux refuses above 131071 bytes,
-# and GitHub takes at most 125000 characters, so a section of 120000 bytes
-# or more is refused before the tag, the dry run included; a prerelease
-# whose page is what is new since the tag before it is not refused for a
-# large Unreleased. Only
+# page that will be published, as scripts/release-notes.sh makes it, must also
+# be small enough: the release workflow sends the notes as one argument, which
+# Linux refuses above 131071 bytes, and GitHub takes at most 125000 characters,
+# so a page over 125000 bytes as it is sent is refused before the tag, the dry
+# run included. A page over 12000 bytes is refused too, unless it is its Adopter
+# action alone, which is never cut: then the size is said, and it goes on.
+# An installed host reads the list of all releases with their pages: at least
+# 50000 bytes of that list are kept free. The tag is refused when it has less
+# with the new page on it, or when the list cannot be read. Only
 # the collection of those fragments, the naming of a release's section and
 # the move of the pinned tools below edit CHANGELOG.md.
 #
@@ -36,6 +39,12 @@
 # tag waits for a person to merge it. An open pull request from such a branch
 # holds the tag the same way. The pinned tools move on the next run. A head
 # with fragments and no such script is not tagged.
+#
+# The work of two minors stays apart. While a prerelease of a minor is out and
+# its final is not, no tag of a later minor is made on the default branch: its
+# alphas and betas go on its own branch, with --branch. A head that has the
+# frozen names of a later minor, api/surface-X.Y.txt, gets no tag of an older
+# one, also when that work was squashed in without its tags.
 #
 # The tag is annotated: "Release <tag> - <message>", the message being the
 # subject of the head commit unless --message gives one.
@@ -73,19 +82,18 @@
 # The gate before the tag is the release gate on the speed lane
 # (.github/workflows/release-gate.yml, on a [self-hosted, speedlane] runner):
 # a green run of it on the exact commit, started from the branch it tags
-# (main for a release candidate or a final), is taken and no gate runs here.
-# A run started from another branch counts only when TEHAS_GATE_RUN names its
-# id. A red run whose failed jobs passed on a rerun is green. With
+# (main for a release candidate or a final, or its minor's branch for a patch
+# with --branch), is taken and no gate runs here.
+# A run from another branch or with another release-gate.yml does not count; the
+# release workflow asks the same before it builds. A red run whose failed jobs passed on a rerun is green. With
 # none, or only red ones, it starts one with `gh workflow run` and waits for it,
 # looking every TEHAS_GATE_POLL seconds [30], up to --gate-wait minutes [90];
 # a run already going is waited for. A run it waited for that fails, or no
 # green run within the bound, tags nothing. An alpha or a beta starts it
 # with proofs=false, without the Kani proofs and without the property tests
 # at their larger number, and takes a run with or without them; any other
-# release takes only a run with both. --local-gate runs scripts/verify.sh
-# here instead, as before the lane. std4 §7 keeps the proofs inside the gate
-# of a release candidate and a final: --no-verify and --local-gate are refused
-# for those, and stay for an alpha and a beta. The gate before a pull request it opens
+# release takes only a run with both. No option makes a tag without that run.
+# The gate before a pull request it opens
 # (polyfills, fragments, pins) still runs here; verify.yml gates that pull
 # request too.
 #
@@ -100,8 +108,9 @@
 #                               [--message <text>]
 #                               [--no-verify] [--dry-run] [--remote <name>]
 #                               [--rukas-caps <file>] [--no-pins]
-#                               [--local-gate] [--gate-wait <minutes>]
+#                               [--gate-wait <minutes>]
 #                               [--pre alpha|beta|rc] [--branch <name>]
+#                               [--over-list <who and why>]
 #   --patch      the default: v0.7.6 becomes v0.7.7
 #   --minor      v0.7.6 becomes v0.8.0
 #   --major      v0.7.6 becomes v1.0.0
@@ -112,11 +121,8 @@
 #                v1.0.0-alpha.2; no alpha once a beta of it is out. The release
 #                workflow publishes it as a GitHub prerelease
 #   --message    the tag's message instead of the head's subject
-#   --no-verify  no gate at all: neither the release gate nor scripts/verify.sh
-#                (an alpha and a beta only: a release candidate and a final
-#                are refused it, std4 §7 never lets a tag skip the proofs)
-#   --local-gate run scripts/verify.sh here instead of the release gate
-#                (an alpha and a beta only, as with --no-verify)
+#   --no-verify  open a pull request without scripts/verify.sh here before it
+#                (an alpha and a beta only); it leads to no tag
 #   --gate-wait  the minutes to wait for the release gate, default 90
 #   --dry-run    check CHANGELOG.md and print the tag it would make, the
 #                section with the fragments collected when there are any, and
@@ -126,13 +132,18 @@
 #   --rukas-caps the --capabilities answer of that pi-rukas, from a file,
 #                instead of asking its image
 #   --no-pins    tag without moving the pinned tools
+#   --over-list  tag although the page leaves less than 50000 bytes free on
+#                the public list of releases: who allows it, and why, in one
+#                line, which is said here and written in the tag
 #   --branch     tag the head of that branch of the remote instead of its
-#                default branch: an alpha and a beta only, and only the
-#                branch their minor is made on, the one the release
-#                workflow takes: v2.3 for v2.3.0, and v22_riphub for
-#                v2.2.0 alone. The gate runs there and a changelog pull
-#                request goes into it. The release workflow holds an rc
-#                and a final to main
+#                default branch: an alpha, a beta or a patch, vX.Y.Z with
+#                Z above 0, and only the branch their minor is made on, the one
+#                the release workflow takes: v2.3 for v2.3.0, and v22_riphub
+#                for 2.2 alone. A patch needs a published final of its
+#                minor, and its branch holds the last one; its alphas and
+#                betas are numbered after that one too. The gate runs there and a changelog pull
+#                request goes into it. The release workflow holds any other
+#                rc and final to main
 #
 # The head must carry api/plugins-default and api/plugins-blessed, and both
 # must parse: the release carries each inside its signed tarball, and a
@@ -164,7 +175,8 @@
 #       has no live upstream issue and pull request, a pinned tool could not be
 #       moved, the fragments could not be collected, or the gate failed, or
 #       no green release gate came within the bound, or --pre names a stage
-#       before one already out for that version, or a head that does not
+#       before one already out for that version, or the tag would mix two
+#       minors, or a head that does not
 #       hold the release measures of the RipHub plan for its stage;
 #       2 nothing tagged: a pull request, named on stderr, removes polyfills,
 #       collects the changelog fragments or names the release's section, or

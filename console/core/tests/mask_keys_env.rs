@@ -4,6 +4,7 @@
 //! setting's own value. The mask reads the environment once, inside a
 //! LazyLock, so the test sets the variable before the first mask and stands
 //! alone in its own binary.
+#![cfg(feature = "mask")]
 
 const OWN: [&str; 3] = [
     "passphrase Zt5Qp8Wm2Lx7Rk4N",

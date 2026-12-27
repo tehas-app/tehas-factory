@@ -2,6 +2,7 @@
 //! a key stays hidden when the console's file is read back in any window,
 //! with names and values held. The names
 //! are set once for a process, so the law stands alone in its own binary.
+#![cfg(feature = "mask")]
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 

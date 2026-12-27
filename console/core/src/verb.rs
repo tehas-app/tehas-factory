@@ -302,12 +302,22 @@ pub enum Verb {
     JournalOpen,
     /// `journal-settle --action <n>`: an action's end. `result` and
     /// `evidence` settle an action the poll read done; `abandoned` is the
-    /// settling poll's word for one it never attempted.
+    /// settling poll's word for one its read did not find.
     JournalSettle {
         action: String,
         result: Option<String>,
         evidence: Option<String>,
         abandoned: bool,
+    },
+    /// `journal-settle --action <id> --never-sent`: the row was never
+    /// attempted. The store closes no other.
+    JournalNeverSent {
+        action: String,
+    },
+    /// `journal-settle --action <id> --for-person`: no read can settle the
+    /// action, so the store lets a person do it.
+    JournalForPerson {
+        action: String,
     },
     /// `cycle-note <n> --kind quiet --said-for <key>`: the quiet episode on
     /// record, and whether the poll owes the cycle a word.
@@ -329,6 +339,11 @@ pub enum Verb {
         label: String,
         brief_file: String,
         auto: bool,
+        /// The label event the session was opened on, None where none is
+        /// known.
+        event_id: Option<String>,
+        /// The epic that event is on, None for the issue itself.
+        epic: Option<u64>,
     },
     /// `plan-begin <n> --undo`: a session the poll put back.
     PlanBeginUndo {
@@ -342,6 +357,8 @@ pub enum Verb {
         by: String,
         text_file: String,
         millwright: bool,
+        /// When the reply was given, by the site's clock.
+        at: Option<u64>,
     },
     /// `plan-answer <n> --turn <n> --undo`: a turn the poll put back.
     PlanAnswerUndo {
@@ -491,7 +508,9 @@ impl Verb {
             Verb::ParkTold { .. } => "park-told",
             Verb::PlanNote { .. } => "plan-note",
             Verb::JournalOpen => "journal-open",
-            Verb::JournalSettle { .. } => "journal-settle",
+            Verb::JournalSettle { .. }
+            | Verb::JournalNeverSent { .. }
+            | Verb::JournalForPerson { .. } => "journal-settle",
             Verb::CycleNote { .. } => "cycle-note",
             Verb::CycleStopAsked { .. } => "cycle-stop-asked",
             Verb::PlanBegin { .. } | Verb::PlanBeginUndo { .. } => "plan-begin",
@@ -851,6 +870,14 @@ impl Verb {
                     a.maybe("--evidence", evidence.as_ref());
                 }
             }
+            Verb::JournalNeverSent { action } => {
+                a.flag("--action", action);
+                a.switch("--never-sent", true);
+            }
+            Verb::JournalForPerson { action } => {
+                a.flag("--action", action);
+                a.switch("--for-person", true);
+            }
             Verb::CycleNote { issue, said_for } => {
                 a.issue(*issue);
                 a.flag("--kind", "quiet");
@@ -866,12 +893,16 @@ impl Verb {
                 label,
                 brief_file,
                 auto,
+                event_id,
+                epic,
             } => {
                 a.issue(*issue);
                 a.flag("--by", by);
                 a.flag("--label", label);
                 a.flag("--brief-file", brief_file);
                 a.switch("--auto", *auto);
+                a.maybe("--event-id", event_id.as_ref());
+                a.maybe("--epic", epic.as_ref());
             }
             Verb::PlanBeginUndo { issue } => {
                 a.issue(*issue);
@@ -883,12 +914,14 @@ impl Verb {
                 by,
                 text_file,
                 millwright,
+                at,
             } => {
                 a.issue(*issue);
                 a.flag("--turn", turn);
                 a.flag("--by", by);
                 a.flag("--text-file", text_file);
                 a.switch("--millwright", *millwright);
+                a.maybe("--at", at.as_ref());
             }
             Verb::PlanAnswerUndo { issue, turn } => {
                 a.issue(*issue);

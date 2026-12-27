@@ -358,10 +358,7 @@ fn a_ready_issue_past_the_history_read_starts_nothing_and_is_not_held() {
     let r = w.poll();
     drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(
-        &r.out,
-        "the label history of #7 is past what the board's read holds",
-    );
+    has(&r.out, "the board could not read #7 whole");
     has(&r.out, "#7 waits: its label history could not be read");
     lacks(&r.out, "skip #7: it could not be read");
     assert_eq!(w.started(), "", "{}", r.out);

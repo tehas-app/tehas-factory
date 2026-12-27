@@ -23,11 +23,13 @@ pub(crate) fn ready(
     get: &dyn Fn(&str) -> String,
     name: &str,
 ) -> Result<Ready, String> {
-    let pin = plugin::pins_of(&get("TEHAS_PLUGINS"), super::allowed(get))
+    let pinned = plugin::pinned_of(get, super::allowed(get))
         .unwrap_or_default()
         .into_iter()
-        .find(|p| p.name == name)
+        .find(|p| p.entry.name == name)
         .ok_or("TEHAS_PLUGINS names no such plugin")?;
+    let not_granted = pinned.not_granted();
+    let pin = pinned.pin.ok_or(not_granted)?;
     let grants = plugin::grants(&get(&plugin::grants_setting(name)))
         .ok()
         .filter(|g| g.commit == pin.commit)
@@ -114,6 +116,30 @@ mod tests {
         let held = State::refused(C, "the disk");
         prepare::write_state(&home, "floorplan", &held).unwrap();
         assert_eq!(why(&mut x, &get), "it is refused: the disk");
+    }
+
+    #[test]
+    fn a_version_is_ready_at_its_granted_commit_and_not_without_one() {
+        let m = manifest(r#""product""#);
+        let (home, mut x) = good("ready-version", &[("tehas-plugin.json", &m)]);
+        let mut s = State::new(Word::Ready, C);
+        s.manifest_sha256 = Some(prepare::sha256(m.as_bytes()));
+        prepare::write_state(&home, "floorplan", &s).unwrap();
+        prepare::write_enablement(&home, "floorplan", &Enablement::on()).unwrap();
+        let at = |grants: String| {
+            move |k: &str| match k {
+                "TEHAS_PLUGINS" => format!("floorplan={URL}@v1.2.0"),
+                "TEHAS_PLUGIN_GRANTS_FLOORPLAN" => grants.clone(),
+                _ => String::new(),
+            }
+        };
+        let r = ready(&mut x, &home, &at(format!("{C} product")), "floorplan").unwrap();
+        assert_eq!(r.pin.commit, C);
+        let why = ready(&mut x, &home, &at(String::new()), "floorplan").err();
+        assert_eq!(
+            why.as_deref(),
+            Some("v1.2.0 is not granted yet: run tehas plugin review floorplan")
+        );
     }
 
     /// The record is the guard that keeps an off plugin's skills out of a

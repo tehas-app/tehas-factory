@@ -68,7 +68,9 @@ named in the image's `tehas.rukas.polyfills` label declares (see
 `features` say `true` for `handoffChannel`, for `cycleDeadline` when the cycle
 has a deadline and for `restartClearsAttention` with `--restart`. On driver
 lean the flags are checked against the `work-lean` verb, the features are
-`leanHandoffHost` and `leanDeadline`, and `workLeanResultSchema` must be 5. A
+`leanHandoffHost` and `leanDeadline`, `workLeanResultSchema` must be 5, and
+the answer's `version` must be pi-rukas 0.16.0 or later (a version that cannot
+be read counts as older). A
 lean `--restart` or refresh (`--continue-pr`) is refused unless the image lists
 the flag for `work-lean`, which v0.14.47 to v0.14.53 do not. Anything else
 is exit 78, with what is not supported named:
@@ -195,7 +197,19 @@ ran (exit 4): an approval that started no cycle is no approval a later start
 can rest on. So a person who runs
 `tehas work` by hand on an issue this host dispatched is held to that record
 too: text edited since the approval needs a fresh `tehas:ready` from an allowed
-account before it starts a cycle.
+account before it starts a cycle. So does an edit made after the dispatcher read
+the issue for the start, or one of that same second by another account, even
+where the text reads the same.
+
+Behind an industry older than this version, an issue is told `Tehas started no
+cycle: the issue could not be read for its text: industry does not know a
+question of this release: update industry first`. Update the industry, then
+apply `tehas:ready` again: see
+[which goes first](/tools-update#behind-an-industry-which-goes-first). Some
+industries can't say so. When every issue is told `Tehas started no cycle: the issue
+could not be read for its text: the call through the industry failed`, the
+industry may be older than this version: upgrade the industry first, then apply
+`tehas:ready` again.
 
 | Exit | Meaning                                                          |
 | ---- | ---------------------------------------------------------------- |

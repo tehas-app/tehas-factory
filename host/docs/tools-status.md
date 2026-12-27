@@ -62,15 +62,28 @@ waiting:
 refresh   held: the pi-rukas in the sandbox image tehas/pi-rukas:uid1000 does not take --continue-pr
 ```
 
-For each ready issue the last poll held on its own while it had room, such as
-one whose last cycle parked on the body it still has:
+For each ready issue the last poll held on its own, such as one whose last cycle
+parked on the body it still has. A poll with no room for a cycle has such a line
+too, with what does not count for its
+[user id](/tools-update#accounts-by-user-id) (replies, approval and
+`tehas:blocked` comments, changes, a refused finish), but not for a park. A
+refused finish has a line of its own beside another one of the issue:
 
 ```
 held      #21: its last cycle parked on `intent-park` and the body has not changed since; edit the body, or reply to the park comment with the word of one of its retries
 ```
 
+An issue that waits for an open blocker or an open sub-issue the factory may
+not see has one as well, in a poll with no room too. It says how many there
+are, not which:
+
+```
+held      #30: it waits for a ticket that this factory cannot see; somebody who can see it closes it or takes the link away
+```
+
 When every issue in line is held that way and no cycle runs, the factory line
-is a `warn` that names them instead of `Idle, taking work.`:
+is a `warn` that names them instead of `Idle, taking work.`. A hold for a ticket
+that this factory cannot see counts there as a park does:
 
 ```
 factory   warn: #21 is held: its last cycle parked on `intent-park` and the body has not changed since. Edit the body, or reply to the park comment with the word of one of its retries. (40 s ago)
@@ -179,6 +192,42 @@ instance settings, the version file `install.sh` writes and the state store, a
 store that cannot answer being no poll on record; no network, no git, and it
 writes nothing. Exit 0, 64 on an argument it does not know, 78 when the
 settings are missing or malformed.
+
+## tehas version
+
+```
+tehas version            # or tehas --version
+```
+
+One line: the release this host runs and its commit.
+
+```
+tehas v2.3.0 (cb6912a)
+tehas v2.3.0 (cb6912a), from a checkout on branch main with no changes of its own
+tehas v2.3.0 (cb6912a), tehas setup has not run yet
+```
+
+The first is a host that runs a release, the second one that runs from a
+checkout, where the release is the newest version tag the checkout held when
+`install.sh` last ran. The release is the one
+[`tehas api`](#tehas-api) and the foot of every page of this manual name, from
+the same file, `~/tehas/docs/version.txt`. A release has its commit from its own
+`COMMIT` file.
+
+The third is a host where the release's installer has run and `tehas setup` has
+not. `setup` writes that file, so until then the line is read from the
+`VERSION` and `COMMIT` of the installed tree, `~/tehas/current`. A file that is
+there and cannot be read is said as `docs/version.txt of this host cannot be
+read` in the same place.
+
+The branch or tag, and whether there are changes, new files among them, are
+those of `~/tehas/platform` now. When that checkout is no longer at the commit
+that was installed, the line says `from a checkout now at` and the commit it
+is at. What cannot be read is written as `not known`.
+
+It needs no instance settings, no state store and no token, asks nothing over
+the network and writes nothing. Exit 0, also when something is not known; 1
+when neither `TEHAS_HOME` nor `HOME` is set; 64 on any argument.
 
 ## tehas disk
 

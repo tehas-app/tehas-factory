@@ -108,10 +108,14 @@ t_run "$build"
 t_eq "$t_rc" 0
 t_contains "$(t_calls docker)" "--build-context=npm=$home/sandbox/../npm -"
 
-t_case "the base takes vipune and oo ready made when the release carries both, and compiles them otherwise"
+t_case "the image is handed the host's tehas-forge, and a host without one is told"
 reset
 t_run "$build"
-t_lacks "$(t_calls docker)" "TOOLS_FROM"
+t_contains "$t_out" "sandbox: no libexec/tehas-forge on this host, so the image is built without tehas-forge"
+t_contains "$(sandbox_builds)" "--build-context forge=/"
+t_case "the base takes vipune and oo ready made when the release carries both, and compiles them otherwise"
+compiles() { reset && t_run "$build" && t_lacks "$(t_calls docker)" "TOOLS_FROM"; }
+compiles
 tool() { # <name> <what it answers>: a ready made tool as install.sh puts it
   mkdir -p "$home/libexec/tools"
   printf '#!/bin/sh\necho "%s"\n' "$2" >"$home/libexec/tools/$1"
@@ -120,9 +124,7 @@ tool() { # <name> <what it answers>: a ready made tool as install.sh puts it
 pinned_vipune=$(sed -n 's/^VIPUNE_VERSION=//p' "$T_ROOT/host/versions.env")
 pinned_oo=$(sed -n 's/^OO_VERSION=//p' "$T_ROOT/host/versions.env")
 tool vipune "vipune $pinned_vipune"
-reset
-t_run "$build"
-t_lacks "$(t_calls docker)" "TOOLS_FROM"
+compiles
 tool oo "oo $pinned_oo"
 reset
 t_run "$build"
@@ -130,9 +132,7 @@ t_eq "$t_rc" 0
 t_contains "$(t_calls docker)" "--build-arg=TOOLS_FROM=prebuilt-tools --build-context=prebuilt-tools=$home/sandbox/../lib/../libexec/tools --build-context=npm="
 # An older release's tools, left behind: the base compiles both.
 tool oo "oo 0.0.1"
-reset
-t_run "$build"
-t_lacks "$(t_calls docker)" "TOOLS_FROM"
+compiles
 rm -rf "$home/libexec/tools"
 
 t_case "tehas's node has a prefix of its own, and pi and the npm tools run it whatever node is first on PATH (#2607)"

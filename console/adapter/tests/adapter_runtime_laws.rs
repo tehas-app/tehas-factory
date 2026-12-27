@@ -40,6 +40,21 @@ use tehas_ports::{
 };
 use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
 
+/// The socket and the actor of the `n`th of the host's
+/// [`host::MAX_LIVE`] places: the dispatcher's takes its kept place and
+/// every shared one, the console's and MCP's their kept places, so
+/// `0..MAX_LIVE` fills the whole host. MCP's socket answers reads alone.
+fn place(n: usize) -> (Socket, p::Actor) {
+    let dispatch = host::KEPT_EACH + host::MAX_SHARED;
+    if n < dispatch {
+        (Socket::Dispatch, full())
+    } else if n == dispatch {
+        (Socket::Console, full())
+    } else {
+        (Socket::Mcp, p::Actor::Ours(p::Scope::Read))
+    }
+}
+
 /// A file list no `Blobs` is asked of: the proposal of the given entry
 /// carries no files, and its sums are read before the adapter is entered.
 struct NoFiles;
@@ -130,13 +145,14 @@ fn after_a_full_host_of_looping_calls_every_place_comes_back_and_one_more_is_ser
     let rt = runtime(&cfg);
     let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
     let full_host: Vec<_> = (0..host::MAX_LIVE)
-        .map(|_| {
+        .map(|n| {
             let sock = sock.0.clone();
             std::thread::spawn(move || {
-                let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
+                let (socket, by) = place(n);
+                let site = operator::site_at(&sock, socket, Ok(None));
                 let view = site.until(At::new(secs() + 2));
                 let mut h = view
-                    .tickets(&full(), C)
+                    .tickets(&by, C)
                     .expect("the handle opens before the deadline");
                 assert_eq!(h.list(&p::Filter::default(), bound(4)).err(), Some(TIMEOUT));
             })
@@ -322,6 +338,9 @@ fn the_shim_names_a_historys_number_and_holds_what_no_word_carries() {
             // beside it: an entry of the store like every open, with
             // no port method's name and no request of its own.
             None,
+            // What the code host's reads do not tell, asked before the
+            // first of them: no port method's call either.
+            None,
             None,
         ]
     );
@@ -447,8 +466,9 @@ fn a_sink_tells_the_store_its_handles_bound_before_it_sends() {
         panic!("the sink was not armed between the adapter's request and its own: {seen:?}");
     };
     assert!(
-        matches!(seen.first(), Some(Seen::Armed(_))) && seen.len() == 4,
-        "the fetch armed the store, asked one request, and the sink armed it again: {seen:?}"
+        matches!(seen.first(), Some(Seen::Armed(_))) && seen.len() == 5,
+        "what the handle does not tell and the fetch each armed the store, the fetch asked one \
+         request, and the sink armed it again: {seen:?}"
     );
     assert_eq!(
         *armed, until,
@@ -653,25 +673,30 @@ fn a_trapped_call_frees_its_place_while_the_others_run() {
     // Looping calls hold every place but one, and the last holds a call
     // that traps on its own: its place must come back at once, while the
     // others still run, for one more connection to be served.
+    // The calls are spread over the sockets that fill the whole host, and
+    // the last, the trapped one, takes the last place free: MCP's kept
+    // place, which the one more then finds again.
     let sock = temp();
     fs::write(sock.join("adapter.wasm"), component(Kind::GrowBoard)).expect("the bytes go");
     let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
     let rt = runtime(&cfg);
     let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
     let held: Vec<_> = (0..host::MAX_LIVE - 1)
-        .map(|_| {
+        .map(|n| {
             let sock = sock.0.clone();
             std::thread::spawn(move || {
-                let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
+                let (socket, by) = place(n);
+                let site = operator::site_at(&sock, socket, Ok(None));
                 let view = site.until(At::new(secs() + 12));
-                let got = view.board(&full(), C);
+                let got = view.board(&by, C);
                 assert!(got.is_err(), "the board's maker loops");
             })
         })
         .collect();
     std::thread::sleep(Duration::from_millis(300)); // the others are in
-    let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
-    let mut h = site.tickets(&full(), C).expect("the handle opens");
+    let (last_socket, by) = place(host::MAX_LIVE - 1);
+    let site = operator::site_at(&sock, last_socket, Ok(None));
+    let mut h = site.tickets(&by, C).expect("the handle opens");
     let got = h.list(&p::Filter::default(), bound(4));
     assert!(
         matches!(
@@ -690,8 +715,8 @@ fn a_trapped_call_frees_its_place_while_the_others_run() {
     let mut served = false;
     let mut last = None;
     for _ in 0..40 {
-        let next = operator::site_at(&sock, Socket::Dispatch, Ok(None));
-        match next.tickets(&full(), C) {
+        let next = operator::site_at(&sock, last_socket, Ok(None));
+        match next.tickets(&by, C) {
             Ok(_) => {
                 served = true;
                 break;

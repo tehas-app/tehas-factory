@@ -85,7 +85,10 @@ pub fn words(given: &[String]) -> Result<Asked, u8> {
     Ok(Asked { issue, clear, json })
 }
 
-fn home() -> Option<PathBuf> {
+/// The home a command works on: `TEHAS_HOME`, else `HOME` itself. `tehas
+/// status` and `tehas preview` look in `tehas` under `HOME`
+/// ([`crate::status`]).
+pub(crate) fn home() -> Option<PathBuf> {
     let from = |name: &str| match env::var_os(name) {
         Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
         _ => None,
@@ -154,6 +157,10 @@ fn issue_of(
 fn not_read(repo: &str, n: u64, why: &Outcome) -> (u8, String) {
     match why {
         Outcome::NotFound => (exit::NO, format!("{repo} has no issue #{n}")),
+        why if tehas_adapter_api::caller::unknown_query(why) => (
+            exit::FAILED,
+            format!("#{n} could not be read: {}", tehas_ports::UNKNOWN_QUERY),
+        ),
         Outcome::Unavailable { why, sent } => {
             let said = if *why == tehas_ports::Passing::Timeout && *sent == tehas_ports::Sent::Maybe
             {
@@ -234,7 +241,11 @@ fn ended_words(n: u64, ended: &Ended) -> String {
             let who = if who.is_empty() { "unknown" } else { who };
             format!("{} was taken off #{n} by '{who}': it starts once somebody on the allowed list who may set labels here puts {ready} on it", label.name())
         }
-        Ended::Unread(_) => format!("whether an approval of #{n} was taken off it could not be read; somebody on the allowed list who may set labels here can put {ready} on it instead"),
+        Ended::Held(who) => {
+            let who = if who.is_empty() { "unknown" } else { who };
+            format!("a comment by '{who}' holds #{n}: it starts once somebody on the allowed list who may set labels here puts {ready} on it")
+        }
+        Ended::Unread(_) => format!("whether an approval of #{n} was taken off it, or a comment holds it, could not be read; somebody on the allowed list who may set labels here can put {ready} on it instead"),
     }
 }
 

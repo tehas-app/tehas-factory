@@ -33,6 +33,19 @@ struct Given<'a> {
     login: bool,
     /// Turns of the blocked label, each at its second after the first.
     blocked: &'a [(&'static str, i64, bool)],
+    /// A program manages the host.
+    managed: bool,
+    held: Held,
+}
+
+/// The hold comment on issue 12, 90 seconds after the first turn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Held {
+    No,
+    /// By this account, which the site knows by this right.
+    By(&'static str, tehas_ports::Standing),
+    /// The comments cannot be read.
+    Unread,
 }
 
 const USUAL: Given = Given {
@@ -40,6 +53,8 @@ const USUAL: Given = Given {
     timed: true,
     login: true,
     blocked: &[],
+    managed: false,
+    held: Held::No,
 };
 
 /// `tehas start 12` over the ready label's `turns`, a minute apart, with
@@ -47,7 +62,10 @@ const USUAL: Given = Given {
 fn start(turns: &[Turn], given: Given) -> (Run, bool) {
     let w = World::new("start-taken-off");
     w.store_home();
-    w.minimal(&[]);
+    w.minimal(match given.managed {
+        true => &["TEHAS_MANAGER_NAME=industry"],
+        false => &[],
+    });
     if given.login {
         w.home_file(State::BotLogin.relative(), &format!("{BOT}\n"));
     } else {
@@ -91,6 +109,26 @@ fn start(turns: &[Turn], given: Given) -> (Run, bool) {
         let t = events.fold(t, |t, e| t.seeded(e));
         blocked.fold(t, |t, e| t.seeded(e))
     });
+    let site = match given.held {
+        Held::No => site,
+        Held::Unread => {
+            site.fail_comments(12);
+            site
+        }
+        Held::By(who, right) => {
+            let site = site.with_account(who, AccountKind::Person, right);
+            let mut by = site.account(who, Realm::CodeHost);
+            if who == "alice" {
+                by.id = Some(AccountId::new(uid(who).to_string()));
+            }
+            let clock = site.clock();
+            clock.set(At::new(1_760_000_090));
+            let hold = format!("<!-- {} by=x -->", tehas_core::issue_hold::HOLD);
+            let site = site.blueprint(12, |b| b.comment_as(by, &hold));
+            clock.set(At::new(tehas_core::time::now()));
+            site
+        }
+    };
     let _stand = w.serve_keeping_gh(site);
     // As bin/tehas runs it, under the instance's settings.
     let typed = |words: &str| {
@@ -224,6 +262,42 @@ fn a_swap_for_blocked_is_no_withdrawal_and_a_hold_of_both_is_one() {
             let (r, on_record) = start(turns, Given { blocked, ..USUAL });
             assert_eq!(r.rc, rc, "{turns:?} {blocked:?}: {}", r.out);
             assert_eq!(on_record, rc == 0, "{turns:?} {blocked:?}");
+        }
+    }
+}
+
+/// On a host that a program manages, a comment that holds the issue refuses
+/// the host's approval as a removal does, by whose it is, until an allowed
+/// account's label comes after it. Unread comments refuse it too.
+#[test]
+fn a_comment_that_holds_the_issue_refuses_the_host_s_with_1_and_one_line() {
+    use tehas_ports::Standing::{Read, Triage};
+    let anew = [(BOT, true), (BOT, false), ("alice", true)];
+    for (turns, managed, held, rc) in [
+        (&[][..], true, Held::By("alice", Read), 1),
+        (&[], true, Held::By("carol", Triage), 1),
+        (&[], true, Held::By("carol", Read), 0),
+        (&[], true, Held::Unread, 1),
+        (&[], true, Held::No, 0),
+        (&[("alice", true)], true, Held::By("alice", Read), 1),
+        (&anew, true, Held::By("alice", Read), 0),
+        (&[], false, Held::By("alice", Read), 0),
+    ] {
+        let given = Given {
+            managed,
+            held,
+            ..USUAL
+        };
+        let (r, on_record) = start(turns, given);
+        assert_eq!(r.rc, rc, "{turns:?} {managed} {held:?}: {}", r.out);
+        assert_eq!(on_record, rc == 0, "{turns:?} {managed} {held:?}");
+        if rc == 1 {
+            assert_eq!(r.out.trim_end().lines().count(), 1, "{}", r.out);
+            has(
+                &r.out,
+                "somebody on the allowed list who may set labels here",
+            );
+            has(&r.out, "nothing was recorded");
         }
     }
 }

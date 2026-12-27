@@ -19,6 +19,547 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+### Changes
+
+- The plugin operator runs a plugin's JavaScript: it joins the entry and the files it imports into one script, refuses by name what joining would change the meaning of, and loads it into the pinned engine, one fresh instance a run. A driver that throws, answers a promise or answers no text ends its run with the reason. No release carries the operator yet, and nothing sends it a script yet (#3298).
+- The operator's `wasm.load` and `run.module` are real now, not stand-ins: `wasm.load` answers only the modules the ask carried, each as its own wasmtime instance given no imports beside the pure-compute set (`env.abort`, the null WASI preview 1), and refuses any other name; `run.module` runs a manifest module the ask carried as a program, on a store of its own, and answers the exit it ended with. (#3298)
+- The start gate reads the manifest's modules at the pinned commit when the hook is JavaScript, from one budget shared with the script's files, so a plugin's own modules ride with the ask. A module the pinned commit cannot answer, or a set past the bounds, holds the start as no answer, never a half set. (#3298)
+- The cap on a component ask's bytes is an instance setting, `TEHAS_PLUGIN_COMPONENT_MAX`: a whole number of mebibytes from 1 to 64, 32 MiB when the setting is absent. The poll that sends an ask and the door that reads one read it as one, so an ask the parts let through always reaches the door whole (#3298).
+- The operator keeps its own compiles of audited components: the second ask of one component deserializes from the operator's cache instead of compiling again, a corrupt entry falls back to a compile and is rewritten, and the cache keeps to its size bound by letting its oldest entries go first (#3298).
+- A kept compile is deserialized only when it matches a record core keeps: an ask that stores an entry answers with the entry's name and its bytes' sha256, the poll records it in the plugin's directory under the instance's home, where the operator's user cannot write, and every later ask of those bytes carries it. A cache file with no record, or with bytes that do not match it, is deleted and the audited bytes are compiled afresh and recorded again (#3298).
+- A component run is given the clocks, the random and the standard streams of WASI 0.2.12: what it writes to its standard output and error reaches the run's log under the same caps as a module's writes, its stdin reads as ended, the clock's timers are refused by name, its `exit` ends the run by its code, and a component importing a file or a socket fails to link and names the import it could not answer (#3298).
+- A gated plugin whose hook is a compiled component now has its manifest's modules read at the pin and carried with the ask, as they are for a JavaScript hook: from one shared budget, whole or nothing, so its run's `wasm.load` and `run.module` answer the modules the manifest names (#3298).
+- What a plugin's run writes to its streams is bounded in the operator's own memory: a write longer than the stream last said it would take is refused as the stream error names it, bytes past the run's total are dropped the way the log drops them, and a line of no ends is scanned once through, so a guest that floods cannot grow the host (#3298).
+- A component run that polls its streams ends cleanly now: the handles a poll's list lent are given back as the answer returns, where a run that polled a stream once used to end in a trap at its close with the handles still in its hands (#3298).
+- The operator answers the WASI names of a component run with typed functions now: a component that names one of those interfaces with the wrong shape fails to link and says which import it could not fit, where the same component once reached the answer with a call its type had no room for and crashed the run (#3298).
+- bootstrap.sh carries the instance's cap on a component ask onto the door's unit, with `--component-max` and kept from the installed unit on later runs, and install stops when the door's unit and instance.env name different numbers, so the door reads asks at the bound the poll writes them with (#3298).
+- A component run that calls `exit` in the middle of its work now ends by naming that it exited before answering, with the code its status gave: ok ends as code 0 and an error as code 1, where every exit once said the same words and the same code whatever its status was (#3298).
+- A cold compile longer than the ask's run time is answered instead of looping: the door says when the component is ready and the run's time starts there, with the compile held to its own fifteen-minute bound, and the kept entry is recorded with core even when the run itself then fails or passes its time, where one slow compile once made every later ask compile the same bytes again (#3298).
+- A write of nothing but line ends is taken through the sink once, with its bytes moved once instead of after every line, so a megabyte of short lines finishes in steps of its size rather than of its square (#3298).
+- An answer the door's reader cannot be asked to read is refused at its head: a frame claiming a body wider than any answer there is is turned away before a byte of it is laid out, so a claim is no longer a way to make the reader allocate (#3298).
+- A component that asks its stream error what went wrong now hears the words: the door answers the interface's own `to-debug-string`, where the question it linked went by another name and no guest could ask it (#3298).
+- An ask of a plugin is given up at its own time again: a silent door ends a script ask at the run's timeout, where the compile's fifteen-minute bound once held every kind of ask to it (#3298).
+- A record the door reports must answer to the bytes core sent: an entry named for another component's hash is refused and said on the log, and core keeps one record per entry name, so no report can replace a record it once vouched for (#3298).
+- A compile that runs past the door's bound no longer holds the plugin's place: the place is freed at the bound and the ask answers as timed out on the compile. An entry a late compile stores is remembered by the operator and brought to the next ask of those bytes with the door's word, so the record of the compile lands with core even when its own asker was gone before it finished (#3298).
+- The record of entries keeps to its bounds by refusal, never by eviction: a report naming a new entry when the file is full, or naming a fifth name under one component's key, is refused and said on the log, and a standing record moves for no flood of names (#3298).
+- An entry name carrying a multi-byte character is refused at the door's reader as a bad shape instead of panicking the core: the name's parts are judged on bytes, and a frame that would cut a character in the middle is turned away whole (#3298).
+- An ask carries every name the record holds for its bytes, and the operator deserializes only the one naming its own engine's tag: a rebuild's stale tag compiles afresh, and an ask written before this shape still carries one record, so a new door answers an old poll, and an old door answers a new poll only while it carries a single record (#3298).
+- Slow compiles no longer stack: at most one compile runs per component's bytes and two in all, and an ask whose compile of those bytes already runs is answered busy at once. The gate holds on the busy answer, fails closed and asks again next poll, so an abandoned ask no longer makes the door wait a fresh compile of bytes someone is already compiling (#3298).
+- The record of kept compiles is kept live as a plugin ages: the poll stamps the record file with the operator's build as it reads the installed program itself, and an ask of a new build drops every record of the old one; when the pinned component's bytes stand under no record at all, the records of the other bytes go with the release they answer for. What prunes is only what the poll reads itself, the program's bytes and the pin's bytes, never a word an operator reported, so no forged report moves a record that stands (#3298).
+- The ask that reports a kept compile no longer deletes it: when the door tells an ask of an entry a compile kept after its own ask was answered, that ask is answered busy — the gate holds, fails closed, and asks again next poll — and the ask that comes with the record deserializes the kept compile, where one slow compile once cost two over-bound compiles of the same bytes and a compile place held for both (#3298).
+- A kept compile file is read within a bound of its own, not the whole cache's: four times the largest component the instance setting admits, so a planted file of a wilder claim is refused at the size it claims and costs the door a bound, never a gigabyte, however many asks read planted files at once (#3298).
+- install.sh reads a plugin door unit written before the component cap line existed as the door reads it, checking it against the default cap instead of stopping the install over its missing line; an instance that sets another cap still stops the install until the unit is rewritten with it (#3298).
+- The alert that the plugin operator keeps crashing is raised on a host: systemd reports such a unit as failed with the reason of its last end, `exit-code` or `signal`, and the check looked for a word systemd does not use there. It reads the unit's state now, and a test makes the loop on a real service manager (#3300).
+- On pi-rukas v0.16.0, a lean run that read no `pi-spec v1` block, that stopped on the repository's `.pi/work.json`, or that could not write a failing test for a criterion now parks with tehas's own words for that end. The park no longer points to a lean comment that does not exist, and lean's rules show once (#3548).
+- A lean start needs a sandbox image of pi-rukas 0.16.0 or later. On an older
+  image, or one whose version cannot be read, the start is refused and parked
+  as a lean start the image cannot run, and the park names 0.16.0. Classic is
+  not affected (#3549).
+- `.pi/work.json` gives the lean driver step budgets sized to this workspace: specify, build, challenge and review each run up to 800 turns and 150M tokens, with 45, 90, 30 and 45 minutes (#4238).
+- `verify.format` is `scripts/lean-format.sh` now: `xtask lean-format` formats one test through rustfmt on standard input, so a test naming a module it has not written yet still formats. `xtask lean-test` refuses a test whose own module is missing. The lean scripts drop `--offline`, so a cycle container with an empty cargo registry fetches what it lacks (#4238).
+- The repository follows tehas-standard std5 (`.tehas/tehas.toml`,
+  `version = "std5"`), with std5's architecture script. std5's three
+  checks join `.tehas/architecture.toml`: `kit-dom-outside-render` at 51,
+  the legacy dashboard that 3.0 removes; `model-imports` at 6, two
+  helpers not yet pure modules; and `model-property-test` at 0, since
+  every page model has its property test.
+- The repository keeps jigs (tehas-standard std5 repository.md §10).
+  `.tehas/jigs/jigs.toml` names the standard's jigs: binary, contract,
+  feature, record, port and jig. The factory's own fuzz-target jig
+  writes the fuzz targets from their specs in `fuzz/specs/`, and
+  `fuzz/Cargo.toml`'s `[[bin]]` list is its region. `tehas-jig check`
+  (tehas-jig 0.4.0) holds the generated files to their specs.
+  (tehas-app/tehas-factory#4996)
+- The plugin operator gets its socket: `bootstrap.sh plugins` installs `tehas-op-<id>.socket` beside its service, which listens at `/var/lib/tehas/<id>/door/op.sock`, starts the operator at the first ask and hands it the socket. The directory is root's and only the instance's login user may connect. The service names that user to the operator, which it did not before (#5143).
+- The start gate finds the operator by the instance's record instead of the adapter's socket directory, so it has an address on a host with no adapter upstream too (#5143).
+- The workspace no longer holds the crates kept for the wiki and given plugins: the wiki renderer, its collector and the image description words leave core, as the wiki plugin keeps its own render code and the given plugin its own description rules (#5636).
+- The adapter's world is `tehas:adapter@3.1.0`. It only adds to 3.0.0: the code host's `diff` and `merge-ways`, its writes' `set-draft` and `merge-as`, and a read-only `runs` resource that lists the newest runs of a project's automation a page at a time and reads one run. The host still loads a component built for 3.0.0, and answers each method it lacks `refused` of `unsupported`; it serves each of the new methods to a component of 3.1.0 (tehas-app/tehas-factory#5666).
+- The adapter host serves the code host's `diff`, `merge-ways`, `set-draft` and `merge-as` to a component of 3.1.0, and sends a component of 3.0.0 nothing for them. A cycle, a session and an agent may make a change a draft or ready; `merge-as` needs the merge grant and merges a change that the factory's own account opened, another cycle's too, and no other. A merge that drops the head deletes only the change's own branch, never a fork's or the default branch, and where that branch still stands after the merge the answer names it: the merge is done all the same. Asked again at the merged head, `merge-as` is done again and merges nothing more. Asked to drop a fork's head or the default branch, or asked of a change closed unmerged or merged at another head, it is refused and merges nothing. A person's own token is served all four (tehas-app/tehas-factory#5666).
+- The adapter host can mint a host-held token for the supervisor of a cycle, a planning turn or a dev session: the cycle's Contents and Pull requests write and Issues read, with Actions, Checks and Statuses read beside them, asked of the upstream under the new grant `cycle-lend`. Only the host's own call asks for it, and no container is given it. The token a container is given keeps its permissions exactly. The merge grant's scope, which had no permissions, is bound to the same set. The plugin grant tables and the vetted entry now take the `cycle-lend` grant, held within `full` (tehas-app/tehas-factory#5666).
+- The adapter host serves the `runs` of a component built for 3.1.0: a page of the newest runs a filter takes, with `more`, and one run by its number. The dispatcher's, the cycle's, the console's and the MCP server's sockets serve them, and the agent's; the plugin gate's does not. Every scope that reads opens them, and `files` does not. A page with more runs than were asked, a run the filter does not take or a run twice is refused as unread, and the runs' calls are metered and reported as the runs' own. GitHub may still refuse the read where the token holds no Actions read (tehas-app/tehas-factory#5666).
+- A cycle's container can ask port methods of the adapter host through forge.sock, the socket of the cycle's supervisor, mounted read-only at `/run/tehas/forge` with no token in it. `tehas work` serves it as the cycle and, on the direct path, lends each call a token it keeps in memory: the app's own for an issue write, the host-held one of `tehasbot adapter-token --lend` for every other call. Its issue writes are held to the relay's rules, and the relay and forge.sock share one count of 50 writes, a pull request's writes through forge.sock among them. Every write through it is held to the project's id on record as the relay's are, so a project deleted and made again under its name is written on through neither. Where the socket's path is longer than 107 bytes, the cycle runs without it, says so in one line, and the relay serves (tehas-app/tehas-factory#5666).
+- A planning turn's container and a dev session's container on the app's token have forge.sock too, mounted read-only at `/run/tehas/forge` from their own state with no token in it. `tehas plan` and `tehas dev` serve it while the container runs, as the session, on the direct path lending each call the host-held token of `tehasbot adapter-token --lend`, and remove it when the container ends or the command stops. Its writes are held to the project's id on record and to the session's scope, not to the relay's rules. It rides the cycles' socket, so any two busy supervisors, of cycles, turns or sessions, fill its 4 places. A host with no adapter host serves none (tehas-app/tehas-factory#5666).
+- `tehasbot adapter-token --lend` makes the token the supervisor of forge.sock lends its own calls for a cycle, a planning turn or a dev session, so their reads of checks, statuses and workflow runs are answered: the container's own permissions with Actions, Checks and Statuses read, on the project alone; on a read-only instance the read-only ones. It is kept in `state/adapter-lend`, which no container is given, and a container's own token does not change. The supervisor refuses every merge that a planning turn or a session on the app's token asks, before anything is sent. Where the app's installation lacks one of the reads, the command ends 4 and the container's own token is lent, with one line that says so; a rate limit or another failure lends nothing (tehas-app/tehas-factory#5820).
+- tehas-forge, the program a container is to ask forge.sock with, is in the workspace. It views, searches, opens, edits and comments on issues, lists an issue's comments, and comments on a pull request. An answer is one line of JSON, and every other end of a call has an exit status and one line of words. It writes only a port, a method and its arguments, holds no token, opens no network connection and reads no variable of the environment. Run as `gh` it answers `--version` as gh 2.107.0 with its own name beside it, and refuses a line it does not take with exit 64 (tehas-app/tehas-factory#5819, tehas-app/tehas-factory#5666).
+- `scripts/verify.sh` names each law of the plugin operator's units that this host cannot run, on a line `skip  <law> (<reason>)`, where it counted as passed without a word or failed for a fault of the host. `TEHAS_USER_UNITS_REQUIRED=1` makes such a law fail with its reason (#5691).
+- The adapter host now keeps one of its 16 connections each for the dispatcher, the console and the MCP server, a place no other socket can take. The other 13 are shared. All running cycles together hold at most 4 of them, and the agent at most 3. A cycle's own connections count against its 4: its supervisor's, its attachment checker's and its status pass's, for every program a cycle starts carries the cycle's mark, and a command that would use the console's socket uses the cycles' socket under it. The dispatcher's poll runs its status and its tidy on the dispatcher's own place, one connection at a time each, while the poll holds none. So however many cycles run at once, the poll's status run and tidy, one connection of a console command and one of an MCP read are each still served. A second connection of the dispatcher, the console or MCP past its own place takes a shared place if one is free, and otherwise is refused at once: it is closed unread and nothing is sent; a console command asks once more after 2 seconds, and no other client but the status run retries. Any connection past its share is closed unread, as the agent's was, and its caller reads it as a host that is not there, with nothing sent (tehas-app/tehas-factory#5753).
+- The host's bound of 4 for the cycles is below the 7 cycles an instance may run at once (`TEHAS_MAX_CYCLES`): no more than 4 cycles' host connections, checkers and status passes included, run at once together, and a further one is refused unsent until a place frees (tehas-app/tehas-factory#5753).
+- The dispatcher's poll runs `tehasbot status` and `console tidy run` as its own work: it sets the dispatcher's mark, `TEHAS_DISPATCH_MARK`, on the runs it starts, and they ride the dispatcher's socket and its kept place, no longer the console's. The poll closes its own connection to the adapter host before each run and opens a new one at its next call, so it holds none while a run goes. The cycle's mark wins where both are set, so a status pass a cycle starts still counts against the cycles' 4. The settings load keeps the mark, and the closed start of an attachment checker drops it (tehas-app/tehas-factory#5769).
+- Each of these runs holds one adapter host connection at a time. The status run's writes, reads and pages share one, which it closes before its children start (the epics' read and the MCP server's tickets, each holding one of its own), and it opens one again after them only to mark the issues it found shipped. The tidy's words, reads and writes share one. What each run reads, writes and prints is unchanged (tehas-app/tehas-factory#5769).
+- `TEHAS_PLUGINS` takes a version in place of a commit, as `floorplan=https://github.com/tehas-app/tehas-plugin-floorplan@v1.2.0`. The grants line still names the commit that runs. `tehas update` refuses the plugin when the tag is at another commit or gone, or when the manifest names another version. `tehas plugin review <name> v1.3.0` reads a version before you set it, and `tehas plugin` shows the version beside the commit. A tehas before 2.3 stops with 78 on a version: write the commit back before you go back (tehas-app/tehas-factory#5803).
+- The supervisor's replies on forge.sock have one reader, beside their writer. tehas-forge reads them with it, and nothing changes on a host (tehas-app/tehas-factory#5819).
+- tehas-forge never tells a write that was made as a refused one. Where the answer of a write cannot be printed it ends 7, or 141 on a closed pipe, and one line says that the write is made and to read before asking again. A body that does not end and a connection that is not taken end after 120 seconds with nothing sent. A flag does not take a next word that begins with a dash: such a value is given as `--title=--x`. Characters that are not seen or turn the order of a line are escaped in what it prints (tehas-app/tehas-factory#5819).
+- forge.sock is served also on a host that names an upstream (`TEHAS_ADAPTER_UPSTREAM`), for a cycle, a planning turn and a dev session on the app's token (a session with `--login` is served there as that person, with the person's own token and no scope word). No token is made, held or lent for them there: each call carries a scope word, and the adapter host writes what the upstream may lend it, by the word and the port. A cycle's calls on the issue write ports go as `cycle-issues` (Issues write and Metadata read, no Contents and no Pull requests), every other call as `cycle-lend` (the permissions of `tehasbot adapter-token --lend`), and every call of a read-only instance as `read`. The relay's rules and its one count of 50 writes hold as on the direct path, and a merge that a planning turn or a session on the app's token asks is refused before anything is sent. What the direct path sends for them does not change (tehas-app/tehas-factory#5821).
+- An upstream that does not know the words `cycle-lend` and `cycle-issues` refuses the call: the container is answered `forbidden` with the word `not-served`, the call is not asked again, and no wider word is tried. A write refused so is none of the cycle's 50, and the relay serves a cycle's issue writes there as before. A call that may have done a part of its work is never answered so (tehas-app/tehas-factory#5821).
+- `tehasbot adapter-token --lend` sets the folder `state/adapter-lend` to mode 0700 at each ask, also where it only hands on the token kept there (tehas-app/tehas-factory#5821).
+- The reader of a plugin's manifest and the words of `tehas plugin review` are a crate of their own, `console/plugin-manifest`, which a tool outside this repository can build from a release's source. Nothing reads or prints differently (tehas-app/tehas-factory#5829).
+- `tehas plugin review` says `not grantable in this release` of an ask no grants line takes, in the text and in `--json`, and a warning names what the line to write leaves out. Two token counts in one manifest give one `model:` in that line, which the factory takes (tehas-app/tehas-factory#5830).
+- A merge asked of the adapter host with `merge-as` now names the base branch the caller checked the change against. A change that merges into another branch, or that was merged into one already, is a `conflict` of `changed`: nothing is merged and no branch is deleted. A site that cannot hold a merge to a base leaves a moment between the adapter's read of the change and its merge. The interface stays `tehas:adapter@3.1.0`, so an adapter built against an earlier text of 3.1.0 has to be built again (tehas-app/tehas-factory#5843).
+- The adapter's interface says that a plain `merge` asked again of a change already merged at that head is done and merges nothing more, and that an edit of a ticket or a blueprint is compared with the revision just before it is written, so a change made in that moment is replaced on a site with no conditional write (tehas-app/tehas-factory#5843).
+- A dev session on a person's token (`tehas dev --login`) has forge.sock too. `tehas dev` answers it as that person, with the person's own token, which it reads from the login's folder at each call and never sends through the socket. A token that is gone, past its end or of another account answers `signed-out` with nothing sent. The supervisor rides the console's socket with one connection, and only while a call waits. What the session writes is the person's own and is never marked as the factory's, and on a read-only instance it writes nothing. Where the host names an upstream, the session is served as far as the upstream serves a person's token; industry does not serve one to a factory yet (tehas-app/tehas-industry#3339). With no adapter host one line says that the container has no code host command (tehas-app/tehas-factory#5821).
+- Nothing a `tehas dev --login` session sends through forge.sock can approve work or start it by itself in the person's name; the contract page names what it can still do to work the person approved. Of tehas's own labels it sets and takes off `tehas:refine` and `tehas:finish` alone, and it posts no comment that approves a start, names what a `tehas:blocked` issue waits for, or only asks for a retry. The refusal says to do that in the browser. Labels of your project's own pass (tehas-app/tehas-factory#5821).
+- Each write such a session sent is one line in `state/person-writes.log` on the host: the time, the login, what it did, the number and how it ended. No title, text or token is in it, no container is given it, and it keeps the newest lines within 1 MiB (tehas-app/tehas-factory#5821).
+- An edit of an issue whose read before it failed ends as that read did, and no longer as an issue that is not there (tehas-app/tehas-factory#5856).
+- The adapter host serves twenty methods more to a person's own token, on the console's socket alone: reads of issues, tickets and changes, and the writes that open, edit, comment on and label them (tehas-app/tehas-factory#5821).
+- `console dev token` keeps the id of the account a person's token was proved to be, in the file `account` beside the token (tehas-app/tehas-factory#5821).
+- `TEHAS_PLUGINS` takes no address with an empty, `.` or `..` part in its path, as `https://h.example/one/../two/plugin`: it can name another repository than it reads as. If your settings hold one, `tehas update` and every other command stop with 78, name the plugin and say which address to write in its place, or that it names no repository. One slash at the end is still taken (tehas-app/tehas-factory#5859).
+- `tehas plugin take <name> <commit>` takes the code of a pinned plugin from standard input, as a git pack of that one commit, for a factory that cannot fetch the plugin itself. Only the commit in the settings is taken, a refused pack leaves nothing behind, and the review, the grants and the checks of `tehas update` stay as they are. `features` of `tehas api --json` has the word `plugin-take` (tehas-app/tehas-factory#5862).
+- The lean lab's work (lab/lean-2.2): lean's park tests, step budgets, a
+  format step that reads standard input, and the floor's line.
+- With `TEHAS_MILLWRIGHT_EPICS=on`, a person's `tehas:ready` on an epic covers the sub-issues that were open at that moment, with the titles and texts they had. A sub-issue written after it, one whose title or text anyone changed after it, the person's own account included, and one that was opened again after it no longer start on the millwright's `tehas:ready`: the label comes off, and the log and one comment on the issue say why and which label goes on. The millwright may still plan a sub-issue of an approved epic, but the new plan then waits for a person (tehas-app/tehas-factory#5821).
+- Known limit: tehas does not see when an issue was linked to an epic. An issue written before the approval, and open and unchanged since, still starts on the millwright's `tehas:ready` when it is linked to the epic after the approval. It may be one an agent filed and no person has read, so look at the list of parts of an epic you approved (tehas-app/tehas-factory#5821).
+- When the operator's door refused a plugin's run and closed the connection before the whole request had been sent, the hold said that the plugin operator stopped during the run. It now says that the plugin operator is not running, as for every other refusal. The act was held either way.
+- The plugins' gate's socket on the adapter host now holds at most 2 of the 13 shared places (`MAX_GATE`). The gate answers the web, up to 64 connections at once, and before this its socket had no bound of its own, so web traffic could take every shared place and leave the cycles and the agent refused. Past its 2 a gate call is refused at once, closed unread with nothing sent, and the gate answers its web caller as it does when the host is away: a 503 page saying the host could not be asked, a bare 503 to a call of a view, and a 403 to a press, as for any failed access check of a press. However much the web asks, a cycle and the agent are each still served beside it, and so are the dispatcher, the console and MCP.
+- A status run, the dispatcher's poll's or a cycle's, whose first connection the adapter host refuses by closing it unread with nothing sent now asks once more after 5 seconds, the host's own quiet limit, where v2.2.1 has it ask after two (tehas-app/tehas-factory#5719); the other commands of the console keep the two seconds. The run cannot tell such refusals apart and retries any of them: past one of the host's bounds, or of a caller the host does not admit, such as a user missing the instance's group. Nothing of the run was sent, so nothing is sent twice. Refused again, the run says so and ends as before, and the next run asks again. A refusal in the host's own words is not retried. The words of a refusal that closed the connection unread now say what the run saw: "the adapter host refused the realm question: the host closed the connection unread: past a bound, or a caller it does not admit", with the socket. The adapter host's own log names which refusal it was.
+- The classic start that followed a lean run which lean declined is gone.
+  Only 2.3.0-alpha.2 had it. An issue that lean declines before any model
+  call waits for a person, whoever chose lean. Classic stays the default
+  driver.
+- A state store that 2.3.0-alpha.2 made or migrated is refused, with exit 78
+  and what to do, and nothing recorded in it changes. That alpha gave the
+  schema number 36 to a change no other release has, so such a store passed for
+  an ordinary one and stayed without a column the dispatcher's polls write.
+  `tehas update` stops before it installs anything.
+- A plugin write to `/state` whose bytes the disk refused after the file
+  was made no longer leaves that empty file behind. Such a write already
+  took back the directories it had made; now it takes back the file it
+  made new too, so a write that answered failure keeps nothing under
+  `/state`: no husks of failed writes stand there, and their bytes and
+  entries do not spend the plugin's totals for good. A file that stood
+  before the write stays there, but its old contents are gone, as before.
+- The plugin operator's test-only hooks (compile delays, counters and stand-ins its laws read) now stand behind a `testing` feature that no shipping build turns on, so the release program carries no code that only its own tests use.
+- A plugin whose gate component fails to compile could keep other plugins waiting while it compiled again and again on every poll. Now each plugin gets one compile at a time, and a component that fails for what its own bytes hold is remembered: later asks of it are answered at once, with the same result, and nothing is compiled again. A failure that came from the host running short of memory, threads or file handles is not remembered, and the next ask tries that component again.
+- Loading a module is bounded too. A run compiles each module once and reuses what it compiled, and at most two module compiles run at a time across all runs. A run that has to wait for another to finish never waits past its own deadline. If the engine cannot compile a module, the run remembers that and later loads of the same module answer with the same refusal without compiling again.
+- A vetted list can carry a plugin package built outside tehas: its entry
+  names the modules by hash under `external` instead of rebuilt ones, and
+  the source they were built from. `tehas plugin list` and the plugin
+  status say `external` beside such a plugin, and `tehas plugin review`
+  asks you by name, saying it is built outside tehas, not rebuilt. A host
+  that does not know the field refuses a list that carries it, so nothing
+  runs unhashed.
+- `tehas plugin --json` prints `external`, always `true`, beside `vetted_serial` in the row of an external plugin and in no other row, the same answer the listing gives when it says `external` beside a plugin's name: the vetted list the host accepted has a standing entry of that plugin at the row's commit flagging a package built outside tehas, vetted by its sha256 alone and not rebuilt. A row without the field is not the same as rebuilt: a plugin no accepted entry covers has none either. An industry up to 2.2.0 refuses the adapter's row for a field it does not know, so the field stands only where it is true (tehas-app/tehas-factory#5902).
+- A plugin's gate hook can now be a compiled WebAssembly component. The
+  gate's door has always run one, but vetting refused it, so no hook of
+  this kind could be installed. Vetting now accepts it. A gate hook
+  written in JavaScript works as it did, and so does every other module
+  of a plugin.
+- The gate hook's component is now read up to 32 MiB, the size the door
+  already takes for a component (`TEHAS_PLUGIN_COMPONENT_MAX` by
+  default). A 12 MB hook built by componentize-js can reach the door.
+  The plugin's other modules, a view's module and an adapter's
+  component keep the 8 MiB cap they had before, and so does every
+  module that is not the gate hook's entry.
+- A plugin's skill may be written as std5 has it: the manifest names it by its folder, `skills/<name>`, and its `SKILL.md` has a `name`, a `description` of up to 1,024 characters and the Agent Skills specification's optional fields. A skill's name may have digits and 64 characters, in the ask `skill:<name>` too. Today's form is still taken. `tehas plugin check` notes a skill without a `name`, and one that no chat shows (#5728).
+- `tehas plugin enable <address>[@<version>]` turns a plugin on: it shows the review and the lines of `instance.env`, writes them after one yes and runs the plugins' step of `tehas update`. A plugin that was turned off comes back the same way (tehas-app/tehas-factory#5804).
+- `tehas plugin update <name> [<version>|<commit>]` moves a plugin to another version, the newest final release when none is named: it shows the review, writes the two lines after one yes and runs the plugins' step of `tehas update`. `--tokens <number>` says how many model tokens one run may spend, never more than the plugin asks for (tehas-app/tehas-factory#5804).
+- `tehas plugin review` names the number of model tokens in the grants line: the lower of what the plugin asks for and what it has (tehas-app/tehas-factory#5804).
+- `tehas plugin disable <name>` turns a plugin off at once and `tehas plugin remove <name>` takes it away. Each shows the lines of `instance.env` it writes and asks for one yes, or takes `--yes <commit>` with the commit that runs. Where another program writes the factory's settings they write nothing and exit 78 (tehas-app/tehas-factory#5804).
+- Run as `gh`, tehas-forge answers the reads of issues and of the project that pi-rukas runs: `issue view` in plain text and with `--json`, its comments, `issue list` with and without `--search`, `repo view` and `api repos/OWNER/NAME --jq .private`, with the fields and forms of gh 2.107.0. What the adapter does not give is left out and never made up, and a list that may be cut ends 1. A line, a flag or a field it does not know is refused with 64 and asks nothing. The program's own face has `ticket view`, `ticket recent`, `ticket marks`, `code facts` and `code merge-ways` (tehas-app/tehas-factory#5822, tehas-app/tehas-factory#5666).
+- `tehas update` and `tehas plugin review`, `update` and `enable` fetch a plugin from a private repository, and ask it for the tag of a version, where the adapter's app is installed on that repository. The token reads that repository alone, is made for that one question or fetch, and is kept nowhere. A public plugin on that code host is asked the same way where the app is installed. An instance with `TEHAS_ADAPTER_UPSTREAM` set cannot do this. A refusal says whether the code host was not reached or the account is missing, and what to do (tehas-app/tehas-factory#5861).
+- With `TEHAS_MILLWRIGHT_EPICS=on`, an epic that could not be read at a poll no longer costs its sub-issues their label. Before, tehas took the millwright's `tehas:ready` or `tehas:plan` off, as if no person had approved the epic. Now the sub-issue waits with its label on, the log says which epic it waits for, and the next poll asks again (tehas-app/tehas-factory#5876).
+- The adapter host serves two methods more to a person's own token: the reads of the list of workflow runs and of one run, in a `tehas dev --login` session. With an adapter that has no workflow runs they answer that they are not supported, never an empty list (tehas-app/tehas-factory#5821).
+- `tehas plugin review`, `enable` and `update` print the `note:` lines on a plugin's skills that only `tehas plugin check` printed, before anything is granted: that no chat shows a skill, and what its author adds; that its file has no `name`, which std5 asks for; that it names a chat that is gone. `--json` has no notes, as before (tehas-app/tehas-factory#5728).
+- The factory's own token reaches the repository of `TEHAS_REPO` alone also where the adapter's app makes it without an adapter host, as at a first `tehas setup`. It still has every permission the app holds. The host's git can then read no other private repository with it: a private fork named by `PI_RUKAS_REPO`, or a private platform checkout over https, needs an SSH key of its own, as it does already where the adapter host makes the token. After the repository is renamed on the code host, commands may stop until `TEHAS_REPO` has its new name; the refusal says so. `tehas setup --force` with another repository drops the tokens kept for the old one (#5882).
+- `tehas version`, or `tehas --version`, prints one line with the release and the commit a host runs. On a host that runs from a checkout the line says so, with the branch or tag and whether the checkout has changes of its own. What is not known is said. It needs no settings, no state store and no token (tehas-app/tehas-factory#5883).
+- The fetch of a plugin follows no redirect, also where this host's git settings allow one for the plugin's address. The refusal says so: name a repository that moved by its new address (tehas-app/tehas-factory#5895).
+- Run as `gh`, tehas-forge prints the project's address: `repo view --json url`, alone or beside other fields. `issue list --search ... --json url` takes the address of each issue found from the adapter and no longer reads each issue for it, so such a line makes one search and no more. A container may ask two calls more through forge.sock for this, the address of an item of its own project and that of the project. They send nothing to the code host and are lent no token. Where the adapter has no address the field is left out and one line on standard error says so (tehas-app/tehas-factory#5822, tehas-app/tehas-factory#5666).
+- With `TEHAS_MILLWRIGHT_EPICS=on`, closing an epic takes a person's `tehas:ready` on it back for good. Before, the old approval counted again as soon as anyone opened the epic again, the millwright included. Now an epic opened again after its approval approves nothing: the millwright neither plans nor starts a sub-issue on it, its label comes off, and the log says why. A cycle that already runs goes on (tehas-app/tehas-factory#5873).
+- The manual now says that with `TEHAS_COMMENT_APPROVAL=on` an approval comment starts nothing at a poll that could not read the issue's label history. The issue waits with its label on, as it did before, and the next poll asks again (tehas-app/tehas-factory#5873).
+- A hold comment, as the industry's workshop writes it, ends an older approval, with `tehas:ready` on the issue or not: that of an issue's epic, of a comment, of a plan with no open points and of `tehas start`, and the one a retry after an outage, a refine, a refresh, a planning turn that waited, the millwright's reply to a planning question or an answered `retry` rests on. It counts from an account of `TEHAS_ALLOWED_LABELERS`, from any app, and from any other account with triage rights or more on the repository. Issues are asked for one only on a host that a program manages, once nothing else keeps their work from beginning. A person's own `tehas:ready` on the issue brings the approval back.
+- A planning turn that waited behind another one of its issue does not run, and its session ends, once `tehas:ready` was taken off the issue while it waited.
+- `tehas:ready` taken off the epic a sub-issue was approved through ends a planning turn of the sub-issue that waited too. A `tehas:ready` that an allowed account puts on the epic again covers a sub-issue that ran already as it stands then: not one changed or opened again after that.
+- The plugin page opens with what this release has working from an address, which is a plugin's skills, and has a section "Write one": the files of a small plugin, its tag, and the commands from check to remove (tehas-app/tehas-factory#4206).
+- `tehas plugin review`, `enable` and `update` say why a plugin whose commit has no `dist/` is refused: this tehas does not read release packages yet. `tehas plugin check` says it in a `note:` line to an author whose folder has a `dist/`.
+- `tehas plugin review`, `update`, `disable` and `remove` of a name that `TEHAS_PLUGINS` does not hold, a version whose tag is not there, and a repository with no version, say what to do next.
+- `tehas plugin`, `enable`, `update` and `tehas update` say which parts of a plugin do not work, its driver, views and hooks, as this tehas does not run a plugin's code yet; one that has nothing else is told as "on, but not working". A refused plugin with a start hook is told to hold each cycle start, and `review` warns of it. `tehas plugin --json` is unchanged.
+- `tehas plugin enable`, `update`, `disable`, `remove` and `take` wait half a second for an update's lock that was just let go, where they could say that another change was running.
+- A merge that a container asks for through forge.sock is written in the factory's journal before it is sent. Where the journal cannot record it nothing is sent, and the container is told so. When the answer of a merge is lost, no second merge of that pull request is sent until a poll has read whether the first one was made; the container is told that an earlier merge may have been made. This holds for a `tehas dev` session on a person's token too: the row names the person, and the poll's line says `asked in a session of` that login (tehas-app/tehas-factory#5666).
+- A merge that named no base branch and whose answer was lost is settled by a poll's read: it is made when the pull request is merged at the commit it named. Before, it waited for a person (tehas-app/tehas-factory#5666).
+- Behind an industry, a call of a cycle, a planning turn or a dev session is served also where the App's installation lacks read on Actions, Checks or Commit statuses, or where the industry does not know the scope word `cycle-lend`. Before, every such call was refused. Now the call goes once more as `session`, the same permissions without those reads, and only what needs them is answered `forbidden`. The adapter host remembers the refusal for an hour and says in its log when this begins and when it ends. A session that may merge never goes as `session`, and no other refusal is asked again (tehas-app/tehas-factory#5821).
+- Run as `gh`, tehas-forge reads pull requests with their comments, reviews and diff, the checks of one, and workflow runs. `mergeStateStatus` is `CLEAN` only where the checks of that very commit passed or it has none, and where it is not known one line says why (tehas-app/tehas-factory#5822).
+- Run as `gh`, tehas-forge opens an issue, edits its text, comments on it, puts a label on it or takes it off, makes a label, and answers the two questions with which pi-rukas finds its own comments. Each write is sent once; where its answer is lost the line says that it may have been made. It opens, edits, comments on and merges a pull request too. A merge goes only at the commit that is named, says when its branch is left, and takes no subject for a pull request of another account (tehas-app/tehas-factory#5822).
+- A write whose answer was lost is settled after 60 seconds (tehas-app/tehas-factory#5844).
+- An issue waits when its open pull requests could not all be read, and the log says so. Before, a part of them was taken for all (tehas-app/tehas-factory#5824).
+- The release and the sandbox image carry `tehas-forge`, the program a container asks its supervisor's socket with. An update builds the image again (tehas-app/tehas-factory#5825).
+- `tehas-forge --version` and `tehas-forge site version` name the release (tehas-app/tehas-factory#5825).
+- A write to the code host whose answer was lost is taken as not made only by a read that began after the site's settle time, counted from the end of the call. Before, the first read that did not find it closed it, and a comment that landed later was there twice. A cycle's report waits for that time, at most two minutes in all, and else leaves the write to the poll, which says once that it waits. A label may go again at once, and a write that would undo a lost one waits until that is settled. A row left open by an earlier release counts from its attempt and a minute more (tehas-app/tehas-factory#5844).
+- An adapter's manifest may name `adapter.settle_seconds`, 1 to 600: how long a write of its site may still land after its answer was lost. Without it the factory waits 600 seconds (tehas-app/tehas-factory#5844).
+- The log line of a write whose answer was lost says `may have been made` where it said `may have been posted`: it speaks of labels and merges too (tehas-app/tehas-factory#5844).
+- The adapter's world `tehas:adapter@3.1.0` gains reads, and only adds to 3.0.0: several tickets with all that the board needs of them in one call, since when a ticket is a part of its parent, the project's labels by their own names with a count of those left out, and `untold`, with which a handle names what its reads cannot tell. The newest runs are read with `runs.recent`, which was `list-runs`, and a run's page is `link`, which was `url`: v2.3.0-alpha.3 has the old names, so an adapter built for its 3.1.0 is built again. A component of 3.0.0 loads and answers as before (tehas-app/tehas-factory#5873).
+- The factory decides nothing on a read that does not tell all. A read on one of its own credentials that names a gap with `untold`, such as who last edited a text, is refused. A person's credential opens no board (tehas-app/tehas-factory#5873).
+- Run as `gh`, tehas-forge answers `label list --limit N --json name` with the labels' own names. A label whose name cannot be printed whole is counted on standard error and the line ends with 5. With an adapter that does not give the names the line ends with 10 as before (tehas-app/tehas-factory#5873).
+- The adapter host gives back the memory it needed to compile the plugin. An idle host holds about 14 MB of its own instead of 75. The time of its start and the memory it needs while it compiles are as before (tehas-app/tehas-factory#5897).
+- An issue has one planning turn at a time. `tehas plan <issue>` run by hand beside a running turn ends with status 75 and one line that says since when the other one runs, and it touches nothing. Before, it removed the workspace and the container of the running turn. While a turn run by hand is running, the dispatcher leaves the issue as it is and starts its own turn at a later poll (tehas-app/tehas-factory#5909).
+- A host of 2.3 will fetch the signed list of plugins as `plugins-v2.json`. Hosts of 2.1 and 2.2 go on with `plugins.json`: they refuse the whole list for one field they do not know, and would then not hear of a plugin that is taken off. A host that comes from 2.2 keeps the list it has until it accepts a new one at least as new, and a host that goes back finds its old list untouched. A stored list that is there but does not read is no list, and keeps new ones out until a person puts it right: `tehas update` names the file and the way out. No list is published yet, and this release accepts none, so nothing changes on a host today (tehas-app/tehas-factory#5911).
+- `tehas version` names the release and the commit as soon as the release's installer has run, and says on the same line that `tehas setup` has not run yet. Before, it said that both were not known (tehas-app/tehas-factory#5912).
+- A start whose sandbox cannot push no longer parks its issue. The issue gets one comment, which says that the host is at fault and nothing is wrong with the issue, and `needs-human-attention`; a person applies `tehas:ready` again once the push works (tehas-app/tehas-factory#5913).
+- A refresh of a pull request whose sandbox cannot push keeps its request, is not counted against `TEHAS_REFRESH_MAX_PER_PR`, and gives the issue back the label it came with.
+- A request for a refresh is no longer dropped while a cycle runs on its issue: it waits for the cycle to end.
+- While the sandbox cannot push, refreshes wait as starts do, and the poll no longer lets a start go to find out whether the push works again. It starts a check that belongs to no issue, `tehasbot push-probe`, and what waited goes on by itself once that passes.
+- The agent's socket may admit several users: `TEHAS_ADAPTER_AGENT_UID` in the adapter host's unit takes up to 64 uids, one space between two. The users share the three connections the socket serves at once. A new uid needs a restart of the adapter host. One uid means what it did, and without the setting there is no such socket. A list with a word that is no uid, an empty place, a uid named twice or a uid that is no account in `/etc/passwd` stops the host before it opens a socket (tehas-app/tehas-factory#5914).
+- The MCP tool `factory_log` gives `size`, the bytes of the whole masked log, on every plain read, also when the answer has `next`. A client that wants the end of a long log reads one byte and goes on from an `offset` near the size (tehas-app/tehas-factory#5915).
+- A program that shows a plugin's manifest with the crate `console/plugin-manifest` is told whether it is an adapter, and each origin it declares with whether a credential may go there: with the origin itself, with one row of the reach alone, or with git. An origin whose host is over 253 characters is refused. Until now such a manifest could look like one that asks for nothing. A caller of the crate from before compiles as it did (tehas-app/tehas-factory#5921).
+- A program that builds on the crate `console/plugin-manifest` can ask from which release of tehas a grants line takes a word. An older factory refuses its settings for such a word (tehas-app/tehas-factory#5924).
+- A program that builds on the crate `console/plugin-manifest` is told the methods and the body of each origin that a manifest declares, so it can show a person what an update changes there. It is refused a manifest with a method over 32 characters or more than 64 methods at one origin (tehas-app/tehas-factory#5928).
+- A plan is written only over the text of the issue it was made from. Before, a person's edit made while the plan was being written was lost under it. Now the session ends, and a note on the issue says why and what to do: apply `tehas:plan`, and a new session plans the text as it is. A planning session begun before the update ends the same way (tehas-app/tehas-factory#5844).
+- A finished cycle whose running label could not come off yet still marks its issue `tehas:awaiting-merge`, and the poll takes the running label off by the end on record. Before, such an issue could be parked for a person (tehas-app/tehas-factory#5844).
+- A poll that cannot read which of its earlier writes are still open writes nothing to the code host and says so (tehas-app/tehas-factory#5844).
+- A cycle's closing note or park question whose answer was lost, and that the report could not wait for, is no longer lost with it. The report keeps its text, the next polls look for it, and send it again when it is not there after the site's settle time. `tehas status` shows it as `owed`. A park question that landed late goes on record, so a reply to it counts. A note that the site refuses, or that no read can tell of, is tried for a day and then dropped with a line in the log (tehas-app/tehas-factory#5844).
+- A cycle never opens an issue again whose first open got no answer. It says on its own issue which titles may be open already, so that a person looks before opening them. The end of a cycle does not wait for such an open that is still under way, and says so on the issue (tehas-app/tehas-factory#5844).
+- A lost write that no read can settle, such as a comment somebody else copied, no longer stays open for good. The poll's log says that it waits for a person, with the page to look at and the two commands, `store journal-settle --action N --made` and `--not-made`. The commands refuse what the factory can still settle itself, and until the next poll the other command takes a mistaken one back. See "A write that waits for a person" in the operating manual (tehas-app/tehas-factory#5844).
+- When the write of a plan got no answer and a person changed the issue before the next poll, the note no longer says that the plan was not written: it says that this is not known, and that the text as it stands is theirs (tehas-app/tehas-factory#5844).
+- A start or a planning turn that waits behind an earlier write no longer holds up the rest: the poll goes on with the other issues, and a parked issue's question is not announced as asked again at every poll (tehas-app/tehas-factory#5844).
+- A cycle start held for a plugin that cannot be asked, as one that is refused, unbuilt or not readable at its pin, names the command that ends the hold for every issue, `tehas plugin disable <name>`, beside the lift of one issue.
+- In the container of a cycle and of a planning turn `gh` is `tehas-forge`, which holds no token and asks the host. In 2.3 the container still holds a token, for git and for one line: `gh pr ready N` of a cycle goes to the plugin's `gh` as before, and that write is not in the journal and does not count among the cycle's writes. On a host and in `tehas dev` nothing changes (tehas-app/tehas-factory#5825).
+- That `gh` takes the lines that `host/docs/tools-adapter.md` lists and refuses every other one with status 64, with nothing asked. The refusal names what to type in its place where there is such a line, and `gh help` lists the lines it takes. Refused now, though the plugin's `gh` takes them: `run view N --log-failed`, so a cycle sees that a check failed and not its log; `run list` in any form but `--branch BRANCH --limit 1 --json FIELDS`; `pr checks --watch`; `pr view`, `pr list`, `issue list` and `repo view` without `--json`; `api` but for the lines listed; `issue create`, `issue comment` and `pr comment` with `--body`; the short flags such as `-t`, `-b` and `-F`; an issue given as `#N` or by its address; a new title of an issue or a pull request; `pr close`, `pr review`, and `pr merge` without `--match-head-commit`; `search`, `release`, `auth` and `--web`. Not served, with status 10: `issue create --label`, `pr edit` with `--add-label` or `--remove-label`, and `label create` without `--force` (tehas-app/tehas-factory#5825).
+- A container keeps the plugin's `gh` where the image has no switch, where the gateway of the upstream does not know the words of a container's calls, where the App may not read checks, for a cycle that may merge, where the adapter's component does not say how, as one made for an older interface, and where `forge.sock` is not served. The log of the start and `tehas status` say which, and so they do of an image with a `gh` of its own (tehas-app/tehas-factory#5825).
+- A cycle's merge through `tehas-forge` is served, of any pull request that the factory's own account opened, at the named commit, and is on record before it is sent. The host looks at no checks, reviews or base for it: only the branch's protection holds it back. Through `tehas-forge` a cycle merges no pull request that another account opened, which it could before: a person merges it. The token that the container holds in 2.3 still can, so only the branch's protection keeps it from that. `--delete-branch` may leave the branch, and a line says so. No file of the repository is read for it (tehas-app/tehas-factory#5825).
+- A read of `tehas-forge` that the host has no place for is asked again for up to 20 seconds (tehas-app/tehas-factory#5825).
+- When the factory's GitHub App is changed for another one by hand, the
+  factory records the new App's own user id, not the old App's. A renamed App
+  keeps its id as before.
+- The release runs the GitHub plugin v2.1.0-alpha.5, an early build for tehas 2.3. With it the host serves the diff of a pull request, the ways of merging a project allows, workflow runs, the names of all labels and several tickets in one read. Draft and ready stay unserved (tehas-app/tehas-factory#5824).
+- The pull requests linked to an issue are read past GitHub's first page of them. Before, an issue that many were linked to could be held for that alone. Such a read costs up to twenty GitHub calls more. An issue with more than ten open pull requests whose branch is in the repository is still held (tehas-app/tehas-factory#5824).
+- The lists of changed issues, plans and pull requests keep the place they have reached and end in time, and the read of changed pull requests goes on past one that closes many issues. One that closes more than five hundred issues or has more than a hundred labels is left out, and the adapter host's log names it. One from a fork that closes more issues than its list gives is left out where GitHub does not give those issues when it is asked, until it changes (tehas-app/tehas-plugin-github#382, tehas-app/tehas-plugin-github#399).
+- A planning turn that the upstream refuses a token as busy waits 62 seconds
+  and asks once more, where it parked the issue at once before. The upstream
+  mints once a minute for a scope. Every other refusal ends the turn at once,
+  as before.
+- Before it asks again the turn looks again. If the issue was closed or held,
+  or `tehas:planning` or `tehas:ready` was taken off meanwhile, or the epic
+  that its approval came from was closed, held or lost the label, `tehas plan`
+  exits 6 and the dispatcher ends the session, with no label for a person and
+  no comment. If the factory was paused or limited, or the issue or its epic
+  could not be read, it exits 75 and the dispatcher runs the turn at a later poll.
+- A first planning turn that waits to run does not start while the limit holds
+  new planning turns.
+- `tehas dev` does not wait: it says to run it again in a minute.
+- `tehasbot adapter-token --session` exits 5 where the upstream is busy, also
+  for an ask that the minute after a busy answer holds off. It exited 1.
+- The issues, the plans and the pull requests that `factory_ticket` and `factory_tickets` of the MCP server answer from are read on their own: one that cannot be read no longer stops the other two. `readUpTo` never says more than all three have read. When one fails in two runs in a row or more, `tehas status` says that the two tools answer from older copies, which of the three it is, since when and why.
+- A planning session that the millwright's label opened keeps on record the epic it came from, and goes on or ends by that epic's label also after its issue was moved to another epic or out of it. One opened before the update has no such record: it goes by the epic its issue is a part of, and waits for a person where there is none.
+- A hold comment on an epic, open or closed, holds the sub-issues whose approval came from that epic: their first start, a planning session, and what tehas does once more of one without a person. `tehas:ready` by an allowed account on the epic again, or on the sub-issue, lifts it. The epic is read once a poll for all its sub-issues and counts as one of the 20 issues whose comments a poll reads; a sub-issue waits while its epic could not be read, and the log names the epic.
+- The state store moves to schema 38 (`tehas update` migrates it): `planning.event_id` and `planning.epic_issue` hold the label event a planning session was opened on and the epic that event is on, and `planning_answers.at` when the site says a reply was given. Every row of before has none. `plan.json` of `tehas export` shows them. A release from before this step refuses a store at schema 38: to go back to one, put back the copy that `tehas update` made before it, as "Backups and restore" in the operating page says.
+- A finish that no person asked for asks last whether the approval its cycle rests on still stands: once `tehas:ready` was taken off the issue or the epic that approval came from, or a comment holds either, the poll's own finish stops and says so once, and the millwright's `tehas:finish` is refused. While that could not be read, both wait. A person's `tehas:finish` is answered as before. The poll takes the asks of persons first, and the time of the poll says which of the others it takes, so an ask that waits, or a failed end that does, keeps no other from its turn for good. The log names a person's own `tehas:finish` as the way past, and an issue whose hour for a finish of the poll's own passed is told what it waited for.
+- What ended an approval is asked by the times of the code host: a planning session goes by the approval of its epic, or by when the factory took the label off that a person put on its issue; a planning turn that waited on a person's reply by when that reply was given; a cycle on a person's `tehas:blocked` by when the factory took that label off; and a session opened for a park whose cycle began on an approval comment by when that comment was written. Where the history does not show that moment, the work waits for a person. Two go by the host's own time: a finish that no person asked for and a refresh, of a cycle that began on `tehas start`, by the time of that start, and a session that was opened before the update, by the time the host kept. On a host whose clock is ahead of the code host's, such a finish or refresh passes over a removal or a hold made in as many seconds after the start.
+- An epic must still carry the `tehas:ready` that its history has on. When the label `tehas:ready` is deleted in the repository, the parts under such an epic wait until a person puts it on again, whether or not the history names a removal. The same is asked of a part whose own history has the label on: the millwright's planning label on it stays, and the log says that it waits. The poll reads the labels of a closed epic once more, one time for all its parts and only for work that would begin now.
+- A poll reads the label histories of at most 20 issues apart. The line of an epic past that says that the epic is outside the open work and that the poll read as many already, and where more epics wait than that the time of the poll says which come first. A start approved on the host is not counted as waiting once a poll read that a comment holds its issue.
+- A refresh request that a poll drops is gone from `tehas status` and `demand.refreshHold` after that same poll, also where it waited for a person until then.
+- `bootstrap.sh plugins` writes a drop in beside each of the three plugin services, the adapter host, its fetch-only run and the operator, which says the unit's own protections and paths again, for a host that is a system container. "The drop ins of the plugin services" in the manual's bootstrap page says what is in them. A person's `override.conf`, as `systemctl edit` writes it, sorts before `zzzz-tehas.conf` and loses to it for the lines both have; one that is to win needs a name that sorts after.
+- Where a container refuses the mounts of the adapter host's or the fetch-only run's drop in, that service runs with five of its lines, and each run of `bootstrap.sh plugins` tries the whole drop in again. The run's last line and `tehas adapter check` name the service and the file.
+- `bootstrap.sh plugins` proves the operator as it proves the adapter host, on the running process: `NoNewPrivs`, and a network that is not the one of process 1. A service that failed, with any status, or whose end systemd does not tell, is not proven, but for the operator with plugins off, where the run says so and goes on; one that only does not run is said as not seen. Where one is not proven the run ends with 1; `bootstrap.sh root` does the user part first and says it last. No release carries the operator yet: with plugins on, one line says so, and that the update that brings it says when to run the step.
+- The plugin operator looks at itself at each start and before each job, and takes none, with status 77, on a host that does not give it `NoNewPrivileges` and a network of its own. `bootstrap.sh` and `tehas adapter check` name the cause and the two ways out: a container that allows nesting, or a factory without plugins. With plugins off nothing waits for it, and `bootstrap.sh` ends with 0. The adapter host does not look at itself. `bootstrap.sh plugins` starts it with what the container gives; where a container refuses its mounts (status 226) and that step ran before the program was there, it is down until the step runs again, and `tehas adapter check` says so and ends 78. On a host that is no container the check says where to read what was refused.
+- The step that `tehas update` prints for the way back below 2.2 behind an upstream runs the parts of both versions, whatever the first ends with, and ends with a fault where either did; the text says when to run it again.
+- `install.sh` names a drop in that is not there beside a plugin service, with root's step.
+- `tehas adapter check` names a protection that a running plugin service is without, says whether root's step or the host mends it, and ends 78; `tehas setup` goes on past that. `tehasbot health` keeps the alert `plugin-units` in `tehas status` meanwhile.
+- `tehas setup --new-app` asks every 20 seconds, not every 5, whether the new
+  app is installed. Its wait takes at most 31 of the 60 questions that GitHub
+  answers an hour without a sign-in.
+- Where setup asks the adapter about the app and GitHub answers that no
+  requests are left until a time, setup names that time and says to go on
+  after it. It no longer speaks of the host's clock or of a spent code there.
+  `tehasbot adapter-token` names the time too.
+- `tehas setup --new-app` no longer calls the app's code spent after a site
+  that failed, an answer that could not be read or a request that was refused.
+  It says that this is not known, and what to do in both cases.
+- A token that GitHub refuses with such an answer ends as a used-up limit. A
+  sign-in does not, neither at the exchange of its code nor at the question
+  who has signed in: it ends with "the answer does not agree with itself".
+- Where the adapter host reads GitHub's answer itself, it tells a time at least
+  a minute and at most an hour away. A time that an industry gives is shown as
+  it came.
+- The mask of the logs, the console and the MCP server hides the secrets of the factory's own files in `~/.config/tehas` by their value: the client secret of the adapter's app, the secret settings of `env`, `private.env` and `instance.env`, and the keys written out in `models.json`. [What the mask reads](/host#what-the-mask-reads) says what it does not catch. `tehas setup` says when a secret it is given is too short for the mask, and what to do with the one it replaced.
+- `tehas export` writes `history.json` through the mask, as every other file of the copy that holds words of a cycle.
+- The log that Docker keeps of the MCP server's container is bounded at two files of 10 MB, as the egress proxy's is.
+- In a repository with no CI the cycle's agent may still read the empty list of checks as a failure and stop with `CI failed 2 times in a row`, though no check failed: a known issue while the factory follows pi-rukas 1.0. At such a stop tehas now reads the checks at the last commit of the pull request once, and the park comment says that there are none there and so none failed there, with the line for `AGENTS.md` that helps in a repository with no CI; that every check there has passed by now; or that tehas could not look, with the same line. With that line it says that the cause pi-rukas names does not hold in such a repository. An industry of 2.2 refuses that read. The stop, its choices and the pull request stay as they are.
+- 2.3 reads the names of 2.1 that 2.2 renamed, so a host may go from 2.1 straight to 2.3 and keeps its app: the settings `TEHAS_GITHUB_*`, the files `github-app.*` in `~/.config/tehas`, `tehas github check` and `tehasbot github-token`. `tehas setup`, run again on such a host, finds the app and its key too and renames nothing. It takes both as the factory does, so a key path may start with `~/`; a `$` in the line it uses ends it with 78. A key given with `--app-key-file` goes to the file `TEHAS_ADAPTER_APP_KEY` or its old name names, and with `--force` over the key there. The old names are still read, each with a notice. Rename them now: a later release ends them and says so one release ahead. The notice of 2.2 said that 2.3 ends them; it does not. Nothing uses `TEHAS_GITHUB_WRITES_LOG` any more, and its notice says to take the line out.
+- The docs server no longer serves `/live/disk.json`, `/live/health.down`, `/live/dispatch.json`, `/live/demand.json`, `/live/platform.json`, `/live/rukas.json`, `/live/cycles/<n>.json` and `/live/console-<n>.txt.now`: each answers 404, and no page reads them. The files stay on the host, and `/health`, `/healthz` and the MCP tools answer as before.
+- `tehas setup --app-key-file` no longer loses the key when the given file is named as the installed one with `.new` behind it. An empty file is never installed.
+- `tehas setup --new-app` stops before it makes the app when `instance.env` names a key file that is not there, whatever line of the file or of a file it reads in names it. `tehas setup` also stops there when a name of the app left in the shell would send the factory to another app or key, and says what to `unset`; and when the key's path is not absolute or the key is not a regular file.
+- The words of a run that a cycle records, such as its failure's cause, a step's name and a command of the gate, are masked before they are filtered and shortened. A name that is hidden whole reads `withheld`.
+- On a slow disk, or while another program holds the database, a run or a planning turn is no longer missing from the analytics when its call runs out of its five seconds. What its row holds is kept in a small file under `~/tehas/state/analytics.db.spool/`, as an event already is, and a later call writes it, once and with its own time and figures. The folder holds at most 100 of them, each for at most 30 days, readable by the factory's user alone. A sample that cannot be written in time is still a missing row, since the next one follows soon (tehas-app/tehas-factory#5838).
+- A plan that could not be written onto its issue, for example because the code host was out of reach, is now written by a later poll whatever its length and whatever the issue holds. A plan over 40,000 characters, a plan of an issue with a `pi-spec v1` block, and a plan that names no title were refused at every poll and never written; choosing **Update this issue** for such a plan wrote nothing either. The issue gets the same text that a first write gives it, and a title or text that a person changed in the meantime still stays as it is (#5968).
+- When a reply, a park's choice, a `tehas:blocked` comment, a finish's reason or a comment for a retry does not count for the login it names, the dispatcher's log says so with the reason and what to do: no user id on record, a comment without a user id, another id than the recorded one, or an editor that could not be read. While the issue waits for a reply, a choice or a `tehas:blocked` comment, `tehas status` shows it on the issue's line, and `status --json` has `held` with `why` `account`. "Accounts by user id" on the manual's update page has a table of these.
+- While the newest reply of a listed login has no user id, none is recorded for the login, or its editor is not known, no older reply acts and the issue waits.
+- A retry leaves out a comment whose editor GitHub does not name, and the log names each comment it takes whose time of edit is not that of its writing, with its link.
+- A first install behind an upstream asks for the accounts' user ids again at its end, and says when none is recorded yet.
+- With `TEHAS_COMMENT_APPROVAL=on`, the reply to an approval comment that approves nothing, one edited, used already or written by an account that may not approve, comes at the first poll that reads the comment, or at the next one where that poll runs a planning turn that was put off. It comes with or without room for a cycle: at a limit of 0, with no free slot, and while pull requests await a merge or the memory or the disk is short. Such a comment still starts nothing and is not counted in `demand.waiting`. The reply is said once, and a paused or drained factory says none. An approval comment of a listed login that does not count for its user id gets one reply, which says that tehas could not tell that the account is the one on its list; the reason and what to do are in the dispatcher's log and, while the issue has its label, in `tehas status`.
+- A change of an issue's text or title after its approval counts by the user id on record. When it is by a listed login with another id, without one, or with none on record, the issue starts nothing until the login counts or a person applies the label again; the dispatcher's log and `tehas status` say why and what to do. Where tehas took the label off meanwhile, as from a part of an approved epic, only the label applied again starts it. An edit by a listed person leaves an approval by label as it was. An approval comment and `tehas start` hold only for the title and text they were given on, whoever changes them.
+- `tehas update` prints each listed login with the user id that it records for the first time.
+- The release runs the GitHub plugin v2.1.0-beta.1, a beta for tehas 2.3.
+- The read of changed pull requests goes on past one that GitHub counts more
+  linked issues of than it gives. That one is left out, and the adapter host's
+  log names it; the comments on it are still read. It comes again when it
+  changes (tehas-app/tehas-plugin-github#399).
+- The next two reads ask again for a pull request from a fork whose linked
+  issues GitHub does not give at first, for at most twenty such at a time. One
+  that they do not get either is left out
+  (tehas-app/tehas-plugin-github#399).
+- `readUpTo` of the MCP server's ticket tools no longer passes a pull request
+  that changed in the last seconds and is held for a later read
+  (tehas-app/tehas-plugin-github#400). It does pass one from a fork whose
+  linked issues GitHub does not give at first: that one comes with a later
+  read, or is left out.
+- `tehas plugin`, its `review`, `skills`, `check` and `test`, and `tehas update`
+  show a character of a plugin's text that is not seen, or that turns the order
+  of a line, by its code, such as `\u{202e}`. A joiner shows so too, in an
+  emoji and in the words of Persian, Hindi and others, and so does U+FE0F, which
+  many emoji have at their end. With `--json` each text stays as it is.
+- `tehas plugin review` and `check` have a `warning:` line for each such
+  character in the manifest and in a skill's file, with its place, and `tehas
+  plugin skills` has one for a skill's file. It refuses nothing, no exit
+  status changes, and a chat gets the skill's text as it is. Of the manifest
+  and of the skills' files 100 are listed each, and a last line says so where
+  there are more.
+- The reading of a plugin's commit has limits: 120 seconds, and 300 for all
+  plugins of one update, 16 MiB of file names, and 10,000 files and 128 MiB in
+  `dist/`. A commit past a size, or one that holds a file of `dist/` more than
+  once, is refused with why. At most 100 reasons are said of one commit.
+- `tehas update` cleans up the plugins' stores after it has read them all, in
+  what is left of the 300 seconds, 120 at most for each, and says so where that
+  was too little.
+- Where the time of its review runs out, `tehas plugin review`, `enable` and
+  `update` write no setting, exit 1 and say to try again. Where the step after
+  the yes runs out of time, the settings are written, and `enable` and `update`
+  exit 1 and say to run `tehas update`.
+- Where the time runs out in `tehas update`, it says that the plugin is not known
+  now. At the commit it was read at before, the plugin stays as it was: one that
+  is on stays on. One whose pin moved is off until it was read, and `tehas
+  update` ends with 1: cycle starts may be held for it, and `tehas plugin
+  disable` lets them go on. A plugin with close to 10,000 files may not be read
+  in time on a slow host.
+- `bootstrap.sh plugins`, root's step of the plugins part, ends with 1 when the adapter host, or with plugins on the operator, was started and is not seen to serve, or runs without the protections its unit names. A service that a person stopped, or whose program is not there yet, has a line and does not end the run with 1. With plugins off, neither does a container that refuses part of the protections. The run waits up to about a minute for the adapter host to open its sockets, up to two for one of 2.1, and some seconds for the operator, and names one that does not, with the command that shows why. Where the adapter host was started and is down, the last line says so.
+- The same run restarts an adapter host or an operator whose process is older than its unit or drop in, starts one that is down, and prints what systemd said where it refused a start or a restart. A service that a person stopped with `systemctl stop` stays stopped, unless the run changes, enables or restarts a unit: the run says so and how to start it.
+- Behind an upstream, the alert of `tehasbot health` on the plugin units sends to the state and the journal of the units `tehas-*`, no longer to `tehas adapter check`, which ends with 78 there also when all is well.
+- The handoff that a cycle's comment quotes, the paths that the note on a timed-out attempt lists, and the diagnostics in a run's `.jsonl.err` are masked whole before they are cut. A secret of several lines is found there with other line ends too, and a path that holds one reads `withheld`.
+- An agent's words in an issue, a comment or a pull request that a cycle writes, and in a comment of the factory, such as a parked cycle's, a planning turn's plan, its question and each option, are masked whole before their lines are joined or cut. So are the title and text of a plan that an issue takes, and the reason of a planning turn that failed, in its log too. A secret of several lines is found there with other line ends too.
+- Where a comment or a change does not count because the login has another user id than the recorded one, or none is recorded, `tehas status` and the log now say what to compare before you run `tehas update --accept-id` or `tehas update`: the id of the login with the one on an old comment that you know is that person's. The manual has the steps, under "Look whose account it is" on the page of `tehas update`.
+- The manual says what the reply to an approval comment that does not count for its user id means, and when the same comment still starts the issue.
+- The one retry after a provider outage starts by itself only on the text that
+  was first approved. When the text is another one now, tehas says so once on
+  the issue and waits for `tehas:ready` of a listed account on the issue itself.
+- That the issue starts again by itself stands in the comment of its start, so a
+  start that waits says nothing.
+- The reply to an approval comment that was edited, was used or is of an account
+  that may not approve says that the comment starts nothing while `tehas:ready`
+  is off.
+- A retry with the comments reads the comments on its own issue's pull requests
+  alone.
+- A change of an issue and a `tehas:blocked` comment that do not count for their
+  account are in the log and in `tehas status` also while there is no room for a
+  cycle. A finish refused for such a change is in `tehas status`, beside
+  another such line of the issue, until it is asked for again, a cycle of the
+  issue runs or the issue is closed.
+- For an account that came without a user id, the log, `tehas status` and the
+  manual name what helps: a new comment, or the label applied by a listed
+  person. They no longer say that `tehas update` alone cures it.
+- More of what a cycle writes is masked before it goes to the code host.
+- The list of what a container may ask of the code host through `forge.sock` is shorter: a method that no command in a container uses, and none is planned to, is off it and refused as `forbidden` with nothing sent. Every `gh` and `tehas-forge` command works as before.
+- A plan with no open points now asks a person whenever the issue cannot hold all of it, before anything is written or started. The length that a `pi-spec v1` block of the issue takes, and a title over 256 characters, now count as well.
+- The question that offers a drafted plan now says when the issue cannot hold all of it, so that **Update this issue** would cut its end.
+- A plan that names no title is now written onto its issue also when the issue's title got a space at its end in the meantime.
+- A label change whose answer was lost is no longer taken for done because the
+  label is there: somebody else may have put it on, and the lost change may still
+  land. What would undo it waits until the adapter's settle time is over.
+- Of two writes that would undo each other, decided at the same moment, one is
+  sent and the other waits. A write that was recorded and never sent holds
+  nothing back for long: the first poll after 60 seconds closes it.
+- A cycle whose end the state store cannot record changes no label and no text of
+  its issue any more; it still posts its comments. The next poll that the store
+  serves puts the labels right.
+- A park takes `tehas:running` off last. When `tehas:question` has to wait, the
+  question stays valid and the next poll puts the label on.
+- An issue whose pull request was closed unmerged gets `needs-human-attention`,
+  and not `tehas:awaiting-merge`, when the poll has to finish the label change.
+- A poll does not mark an issue, or start a cycle for it, while an earlier cycle
+  of it still holds its lock.
+- `tehas status` says in its first line when the state store is damaged or cannot
+  be read, and how to mend it. Its exit code is then 3.
+- `tehas update` reads a long list of releases too, also with `--check` and `--to`, and so does the look for a newer release that the status takes. Both ask for the releases of tehas with their texts in one answer. The versions v2.2.0 to v2.3.0-beta.2 take an answer of at most 1 MiB, and past it their update ends with `could not list the releases of ...: the answer is longer than its bound`; this one takes several times that. Where the texts are too long all the same, or there are more than 1000 releases, the update says which of the two it is, that nothing was changed, and what to do next.
+- A factory of v2.2.0 to v2.3.0-beta.2 cannot fetch a version by `tehas update` while the list is longer than 1 MiB. tehas keeps its public list below that.
+- The release runs the GitHub plugin v2.1.0-beta.4, a beta for tehas 2.3.
+- The reads of changed tickets, blueprints and pull requests no longer pass over
+  one that is touched while its list is read. One touched in the last seconds
+  comes with a later read, in general within a minute, and `readUpTo` of the MCP
+  server's ticket tools waits for it (tehas-app/tehas-plugin-github#406,
+  tehas-app/tehas-plugin-github#408).
+- A changed ticket's title and text, and who last edited it, come from one
+  answer of GitHub.
+- An edit whose account GitHub no longer names is told as made by `ghost`, in
+  the notes of a ticket on the board too. A ticket's note names its editor with
+  that edit's own time, and no editor where no version of the edit shows the
+  note's text.
+- The read of changed pull requests reads those of the repository first. One
+  from a fork that closes more than fifty issues comes with the same read or a
+  later one, whole. At most twenty such wait at a time. Where more wait, some are
+  left out, and the adapter host's log names each; one that is left out comes
+  again when it changes. Where very long texts fill the answers of several reads
+  in a row, some can be left out too; that was shown with a made-up site, not
+  seen at GitHub.
+- The recent tags come newest first by the date of the commit each names, and the
+  read says that there are more where the list was cut short
+  (tehas-app/tehas-plugin-github#346).
+- The search for a ticket by its marker says that there is none only where the
+  lists it read stood still; otherwise it says that it does not know. A ticket
+  whose notes it cannot read whole no longer stops the search for a question or
+  a park of another ticket.
+- The start of a cycle also holds the issue's last edit, its time and its
+  editor, to the one its approval was judged with. When it stops for a later
+  edit, the issue is told so, and `tehas:ready` applied again starts it. An
+  approval that an earlier version recorded is held to its text and title, as
+  before.
+- Behind an industry, a start whose read of the issue fails on the way through
+  the industry says so in its comment, and that the industry may not know this
+  version yet: upgrade the industry first.
+- The releases of all tags are signed and published one after the other, and each looks at the published finals when its turn comes. The release asks for `main` by its full name, and before anybody is asked to approve it, it looks at the files of both packages: they are files and folders with plain names alone, and each program script in the packages has the text of the tagged commit.
+- When the shell cannot read a line of `instance.env`, `~/.config/tehas/env` or `~/.config/tehas/adapter-sock.env`, tehas says the file and the line's number and not the shell's own words. What the files set is loaded as before.
+- What one of these files prints itself is no longer shown, in a login shell, in a unit's log or by a command.
+- When `~/.config/tehas/env` or `adapter-sock.env` ends the shell that reads it, that shell says in most cases which file did.
+- `cargo xtask config-check --env` names a setting only when its name starts as tehas's own do, and says the line's number otherwise.
+- The reply to a finish that ended without a reason of its own says so in fixed words.
+- `tehas setup` puts what it writes in use whichever way it is run. The installed command starts the `install.sh` of `~/tehas/current`, or of the platform checkout on a host that updates from git, so a new model endpoint, key or model is in force when setup says done. Where there is no `install.sh` to run it says so, changes nothing and exits 78.
+- When that `install.sh` fails, `tehas setup` fails too, and says that the settings are written but not in force yet and which command puts them in force.
+- `tehas setup` in a shell whose `TEHAS_INSTANCE_DIR` names another folder than the factory's units read changes nothing, names both folders and exits 78.
+- A cycle or session that already runs keeps the old endpoint and key to its end, also after setup says done.
+- The dispatcher, a cycle, a planning turn and a session start only while the installed model list gives each key to the endpoints the instance's `models.json` gives it to. Otherwise they stop with 78, and the line names the command that puts the instance's list in use. An endpoint without a key is not compared.
+- On a factory that an industry runs, `tehas setup` says that the industry writes its own model gateway back at its next upgrade.
+- `tehas refresh` in a shell that has not read `env.sh` says so and names the file.
+- `install.sh` asks for `bootstrap.sh user` when a pin in `versions.env` has another value, and no longer when only a comment in it changed.
+- The line `provider retry:` of a cycle's log gives the `httpIdleTimeoutMs` that is in force: one that a product nests under `retry.provider`, where Pi does not read it, is no longer shown.
+- The page of a release is short: when its text is over 12,000 bytes, the page
+  is the Adopter action, whole, the known issues when they fit beside it, and a
+  link to `CHANGELOG.md` at that release, which has the full notes. When the
+  known issues are only there, the page says so. `tehas update` shows the same
+  text.
+- `scripts/tag-release.sh` weighs the page that will be published, not the whole
+  section of the changelog, so a release with a long list of changes is tagged.
+  It still refuses a page that is too long for github.com before it tags.
+- `scripts/tag-release.sh` keeps the work of two minors apart. It makes no tag
+  of a later minor on `main` while the minor before it has a prerelease and no
+  final, and names the branch to use. It makes no tag of an older minor on a
+  commit that has the frozen names of a later one. The page on releases says
+  that the branch of a minor is merged into `main`, never squashed.
+- An issue that waits for an open ticket in a repository this factory cannot see
+  is no longer started, and `tehas:ready` is taken off an epic whose open
+  sub-issues are all of that kind; 2.2 started both (a known issue of v2.2.3).
+  To go on, somebody closes the other ticket or takes the link away.
+- An issue that waits for an open ticket that this factory cannot see says so in
+  the log and on its `held` line in `tehas status`: "it waits for a ticket that
+  this factory cannot see; somebody who can see it closes it or takes the link
+  away". With more than one, both say how many. The `held` line is there in a
+  poll with no room for a cycle too. When every issue in line is held and no
+  cycle runs, the factory line is a `warn`, and this hold counts there.
+- An epic with an open sub-issue of that kind says it too, in the log and on its
+  `held` line. The comment that takes its label off says it without a number,
+  and that the label can be applied again afterwards.
+- The adapter tells that there is such a ticket and not which, so no line, link
+  or title names one.
+- `held` in `tehas status --json` has the word `unseen-ticket` for it.
+- `gh issue view` in a cycle's container says how many blockers and sub-issues
+  cannot be seen from there.
+- The release runs the GitHub plugin v2.1.0-beta.5, a beta for tehas 2.3. The
+  GitHub App needs no new permission.
+- The release gate reads the pi-rukas it builds the sandbox image on for a `gh` line that `tehas-forge` does not know, and names it with its file and line. Such a line stops a release candidate and a release; for an alpha or a beta it is in the log. `cargo xtask gh-lines` does the same by hand.
+- Behind an industry, `tehas update` asks before it switches whether that industry can serve the new version. If it cannot, the update names both releases, says to update the industry first and stops with 78, with nothing switched. `tehas update --check` says the same. Going back to an older version is not asked about, and an industry that does not say what it knows stops nothing.
+- Behind an industry that does not know a question of the factory's version, the comment on the issue, the poll's log, `tehas status` and the health file say so, and that the industry is updated first. They said that the read was refused or that the adapter could not be reached.
+- A patch can be released from its minor's branch from the day the first final of that minor is published: v2.3.1 on `v2.3`, also while `main` has nothing of 2.4 yet. It holds the last published final of its minor, as before, and a vX.Y.0 and its candidates stand on `main` alone. The tagging command and the release workflow answer every case of a tag's place the same way: the workflow now refuses as well a tag on `main` that lacks the final before it, one of a later minor while the open one has no final, and a commit that has the frozen names of a later minor. After a patch from its branch the tagging command says that `main` needs it too.
+- A patch may have an alpha, a beta or a release candidate on its minor's branch: `scripts/tag-release.sh --patch --pre beta --branch v2.3` numbers it after the last final of 2.3, also when v2.4.0 is out, and none of them becomes the latest release. The handbook says what a patch needs before its final: a large one a run of the whole chain on its signed beta, a small one the release gate and the start of the built programs. No patch needs a release candidate.
+- The first release of a new minor is no longer let through without a look at its public names. The release run compares it with the last published final before it, names every command, flag, setting or other public name that is gone, one taken off a list of names too, and stops when the changelog of the release does not say one of them.
+- `scripts/tag-release.sh` counts the public list of releases, which an installed host reads, with the new page on it. It keeps at least 50,000 bytes of the list free: it refuses a tag that leaves less, or when it cannot read the list. `--over-list "<who allows it, and why>"` lets one tag go on; the command says so and the tag's message keeps it.
+- A release's page and its section of the changelog are read as github.com shows them: a line such as "```sh" inside a code block does not end the block, a line that starts with "## " inside one does not end the section, and a short page has the targets of its links wherever they stand in the section. When the prerelease of another minor stops a tag, the tagging command also says what to do with a minor that is given up.
+- A heading that is nearly "### Adopter action" is refused by name also when a code block above it was left open.
+- When the newest release is not on `main`, the tagging command says to merge its tag, which also helps where its minor's branch does not hold it. The handbook says that a minor needs its .0 published before `main` takes in the next one, who lets a release branch be made again, and how the mark of the latest release is set by hand.
+- The manual says what a bare 403 does: it is a denial, and a read that gets one is not tried again. The next poll asks again. Three pages said that such a read is tried once more, which has not been so since v2.2.0. Nothing in the program changes.
+- The contract page counts the GitHub calls of an idle poll rightly: 6 by default, 7 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK` and 8 with both. Open issues that ask for nothing add no call, but GitHub counts one request more for each further 25 of them past the first 25. The page said 5, 6 and 7, without the search of the tidy that ends each poll. This is a correction: no call was added, and v2.2.3 makes as many.
+- The release runs the GitHub plugin v2.1.0-rc.1, the first release candidate
+  of the plugin for tehas 2.3. The GitHub App needs no new permission since
+  v2.3.0-beta.4.
+
+### Adopter action
+
+None on a release: it runs every cycle on classic. Only a lab build, made with
+`install.sh --lab-build`, can turn lean on, and the image it builds follows
+pi-rukas `release:1.0`, which is late enough. A lab host whose `instance.env`
+sets `PI_RUKAS_FOLLOW` to an older line takes that setting out.
+
+Run `sudo ./bootstrap.sh plugins <user>` again: it adds the operator's socket and its directory. No release carries the operator's program yet, so both units are skipped until one does.
+
+On a host that names an upstream, the App needs read on Actions, Checks and Commit statuses, and its installation must have accepted them: without one of the three a cycle can read no checks and no runs and cannot merge, and all else goes on (tehas-app/tehas-factory#5821).
+
+- Who is concerned: a host with `TEHAS_MILLWRIGHT_EPICS=on` and a second app as the millwright (`TEHAS_MILLWRIGHT_APP`), where the millwright plans, files or opens again parts of an epic. Any other host has nothing to do.
+- What to do: once a part has its plan, read it and apply `tehas:ready` to that part. To approve all the parts of an epic as they stand, apply `tehas:ready` to the epic again; the millwright then applies its own label to the parts as before.
+- How to see that it worked: the part starts at the next poll with room. A part that still waits has a comment that begins "Tehas took `tehas:ready` off this issue" and says what changed after the approval (tehas-app/tehas-factory#5821).
+
+Only for a host that ran 2.3.0-alpha.2 and has not put its store back since, also
+one on a 2.2 release now: this release refuses its store. Before you update to
+it, go to v2.2.2. That alpha was a tag and never a published release, so
+expect a host still on it to run from a checkout, with no `~/tehas/current`: do
+steps 1 and 2 of "Move a checkout host to releases" in the host page first. Then
+run `tehas update --to v2.2.2`, and there put back the copy from before the update to
+that alpha, the `tehas-35-<time>.db` in `~/tehas/state/backup` that has a
+`tehas-36-<time>.db` of the same time. What the host recorded since then is lost.
+A host has that copy when it came to the alpha from 2.0, 2.1 or 2.3.0-alpha.1. A
+host first installed at that alpha has none and starts again with an empty store.
+The steps for both are in the operating page, under "A host that ran
+2.3.0-alpha.2".
+
+A script that checks the output of `tehas plugin --json` against `api/plugin.schema.json` and refuses unknown fields must take the schema of this release where the host has an external plugin, a plugin pinned at a version, or a plugin granted a skill whose name has digits or more than 16 characters: the old schema refuses those rows. It worked when the script takes the output again.
+
+- Who is concerned: a host whose git reads a private github.com repository other than that of `TEHAS_REPO` over https with the factory's token: a private fork in `PI_RUKAS_REPO`, a private platform checkout or a private submodule. Any other host has nothing to do.
+- What to do: give the factory's user an SSH key that may read that repository, such as a deploy key, and run as that user `git config --global url."git@github.com:<owner>/<name>".insteadOf "https://github.com/<owner>/<name>"`. A credential helper of your own does not help: the factory's settings leave git none but the factory's for github.com.
+- How to see that it worked: `git ls-remote https://github.com/<owner>/<name>` lists the repository's branches, in a shell of that user (#5882).
+
+- Who is concerned: a host with `TEHAS_MILLWRIGHT_EPICS=on` and a second app as the millwright (`TEHAS_MILLWRIGHT_APP`), with an open epic that was closed and opened again after a person applied `tehas:ready` to it. Any other host has nothing to do.
+- What to do: if the epic's sub-issues should still go on, look at them and apply `tehas:ready` to the epic again. The millwright then applies its own label to the sub-issues as before.
+- How to see that it worked: a sub-issue starts at the next poll with room. One that still waits has a comment that begins "Tehas took `tehas:ready` off this issue" and says that the epic was opened again (tehas-app/tehas-factory#5873).
+
+- Behind an industry, grant the App read on Actions, Checks and Commit statuses and accept the new permissions on its installation, so that containers can read checks, and runs where the adapter reads them.
+
+- Build the sandbox image again where the update did not, with `~/tehas/sandbox/build.sh`, and give the App read on Actions, Checks and Commit statuses. Until then a container keeps the plugin's `gh`, and `tehas status` says why.
+
+Run root's step of the plugins part after the update, once for the user of each instance on the host, `sudo /opt/tehas/bootstrap.sh plugins <user>` from a copy at this version. It writes the drop ins and restarts what they change.
+
+- None on a host whose Docker logs through `json-file`, its default, or `local`. With another log driver the MCP server does not start, as no cycle does there: `docker info --format '{{.LoggingDriver}}'` says which it is.
+
+Look at `tehas status` after the update. Where an issue's line says that a comment does not count, do what the line says. Find out who has a login now before you run `tehas update --accept-id`. Take a person off `TEHAS_ALLOWED_LABELERS` when they leave or rename their account.
+
+After the update, run root's step of the plugins part again, once for the user of each instance on the host: `sudo /opt/tehas/bootstrap.sh plugins <user>` from a copy at this version. It may take some minutes. Where it ends with 1, its last line names the service, or what stopped the run.
+
+Only if a program of your own asks `forge.sock` by itself: a method that no command uses may be refused now, and a pull request is merged with `merge-as` alone.
+
+Behind an industry, stay on v2.3.0-beta.2 until a release of tehas-industry
+names v2.3.0-beta.3. Upgrade the industry first, then the factory. With an
+industry that does not know this version, no cycle starts, and tehas says so on
+the issue or in its log. A factory without an industry is not concerned.
+
+This is for you only if one of your settings files prints something on purpose. Look for a line with `echo` or `printf` in `instance.env` in your instance directory, `~/.config/tehas/env` and `~/.config/tehas/adapter-sock.env`: `grep -nE 'echo|printf' <file>`. No such line: nothing to do.
+
+Take the printing out. tehas never used it, and it is not shown any more. Do not send it to standard error instead: tehas takes that for a complaint of the shell. A command whose output becomes a value, as in `NAME=$(printf ...)`, prints nothing itself and can stay.
+
+To see that it worked, run the `grep` again, then open a new login shell: no line that starts with `tehas:` names one of the files.
+
+After an endpoint, the name of its key or a model changes in the instance's `models.json`, by hand or by a `git pull` of the instance's folder, run `~/tehas/current/install.sh`, or `~/tehas/platform/install.sh` on a host that updates from git. On a factory that an industry runs, make the change in the industry's settings and run `sudo industry factory create <name>` on the industry's host. Until then the dispatcher stops with 78 where an endpoint that has a key, or the name of its key, changed; any other change is not in use yet.
+
+- Where an issue does not start any more and its `held` line in `tehas status`
+  says that it waits for a ticket this factory cannot see: have somebody who can
+  see that ticket close it, or take the link away. Then apply `tehas:ready`
+  again if tehas took it off.
+
+Behind an industry, stay on v2.3.0-beta.3 until a release of tehas-industry
+names v2.3.0-beta.4. Upgrade the industry first, then the factory. With an
+industry that does not know this version, no cycle starts, and tehas says so on
+the issue or in its log. A factory without an industry is not concerned.
+
+- Behind an industry: update the industry first, then the factories behind it. To go back, take the factories back first, then the industry. The update to this version does not ask yet: the version that a host runs is the one that asks, so the first update that does is the one after this.
+
+- A host that shares its GitHub rate limit with other tools plans for these numbers.
+
+Behind an industry, stay on the version you run now until a release of
+tehas-industry names v2.3.0-rc.1. Upgrade the industry first, then the factory.
+With an industry that does not know this version, no cycle starts, and tehas
+says so on the issue or in its log. A factory without an industry is not
+concerned.
+
 ## v2.2.3 (2026-12-25)
 
 The third patch of tehas 2.2. `tehas:ready` taken off an issue, or off its epic, ends the approval it gave. It brings the GitHub plugin v2.0.3. A factory behind an industry pairs with industry v2.2.3.
@@ -6898,7 +7439,7 @@ A factory upgrade that stopped at `Sandbox: BEHIND` right after a pi-rukas relea
 
 ### Adopter action
 
-A factory whose upgrade to v0.25.2 stopped at `install.sh --check` with `differs: ~/.pi/agent/settings.json` or `mode: ~/.pi/agent/mcp.json is 600, wants 644` (seen on koala's tehas-lab) passes the check after `tehas update` to v0.25.3: the update installs the new settings.json and sets mcp.json to 600. An instance with its own `settings.json` can move `httpIdleTimeoutMs` out of `retry.provider` to the top level itself; install does it either way.
+A factory whose upgrade to v0.25.2 stopped at `install.sh --check` with `differs: ~/.pi/agent/settings.json` or `mode: ~/.pi/agent/mcp.json is 600, wants 644` passes the check after `tehas update` to v0.25.3: the update installs the new settings.json and sets mcp.json to 600. An instance with its own `settings.json` can move `httpIdleTimeoutMs` out of `retry.provider` to the top level itself; install does it either way.
 
 ## v0.25.2 (2026-11-07)
 

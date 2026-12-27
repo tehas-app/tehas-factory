@@ -2,14 +2,17 @@ The adapter's app, for a person: is its token good.
 
 check makes one installation token of the app named by TEHAS_ADAPTER_APP_ID,
 looks up its login, and says when the token runs out and whether it reaches
-TEHAS_REPO. It prints no token.
+TEHAS_REPO. It prints no token. It also reads the running processes of the
+adapter host and of the plugin operator, and says who mends it where one is
+without a protection of its unit: root's step, or the host.
 
 tehasbot github-token --check is the same command under its old name,
-kept through 1.x.
+still read with a notice.
 
 Usage:
   tehas adapter check     the app's token: when it runs out, whether it reaches TEHAS_REPO
 
 Exit: 0 the check passed; 1 no token could be had, it does not reach
 TEHAS_REPO, or no home is set; 64 an argument this command does not know;
-78 settings that are missing, malformed or name no app.
+78 settings that are missing, malformed or name no app, or a plugin
+unit waits for root's step or the host.

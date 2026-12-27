@@ -95,7 +95,7 @@ fn a_handoff_comment_that_may_have_been_posted_is_no_failed_end() {
             )
             .on(Op::Blueprints(BlueprintsOp::Comments), Fault::Unreachable),
     );
-    has(&w.report_log(), "WARN: a write on #7 may have been posted");
+    has(&w.report_log(), "WARN: a write on #7 may have been made");
     has(
         &w.report_log(),
         "WARN: the handoff of #7 may not have reached a comment: the next poll reads it",

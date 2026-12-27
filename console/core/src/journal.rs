@@ -3,16 +3,102 @@
 //! write the journal could not record is not made. A poll and a cycle write
 //! through this one path. Each brings its own store call: a poll's next read
 //! decides a lost write again, and nothing decides a cycle's report again, so
-//! a cycle asks a busy store again, and then makes the write with no row.
+//! a cycle asks a busy store again, and then makes a comment with no row; what
+//! another write could undo it leaves to the next poll.
 
 pub mod settle;
 
 use crate::read_only;
 use serde_json::{json, Value};
 use tehas_ports::{
-    At, Blobs, Blueprints, Board, CodeHost, Got, Outcome, Passing, Receipt, Sent, Sha256, Tickets,
-    Write, Writes,
+    At, Blobs, Blueprints, Board, ChangeNo, CodeHost, Got, Outcome, Passing, Receipt, Sent, Sha256,
+    TicketKey, Tickets, Write, Writes,
 };
+
+/// The most the issue column holds, as `--issue` takes it: ten digits.
+pub const ISSUE_MAX: i64 = 9_999_999_999;
+
+/// The number of the ticket, blueprint or change a write is on, as the
+/// issue column holds it and a settle reads it: above 0, at most ten
+/// digits. None for a write on no number (a ticket keyed by text, a new
+/// item, a mark, target, commit or release): the store refuses its row, so
+/// it is not sent, until a settle reads a row by its write (T4.7); a
+/// comment's edit is keyed by the `--issue` its caller gives (`row_issue`).
+/// Every variant is named, so a new one is decided here.
+pub fn issue_of(w: &Write) -> Option<i64> {
+    let n = match w {
+        Write::Mark { ticket, .. }
+        | Write::Unmark { ticket, .. }
+        | Write::Close { ticket, .. }
+        | Write::TicketNote { ticket, .. }
+        | Write::EditTicket { ticket, .. }
+        | Write::SetKind { ticket, .. }
+        | Write::WaitOn { ticket, .. }
+        | Write::StopWaiting { ticket, .. }
+        | Write::Assign { ticket, .. }
+        | Write::SetTarget { ticket, .. }
+        | Write::AddPart { parent: ticket, .. } => match ticket {
+            TicketKey::Number(n) => n.get(),
+            TicketKey::Key(_) => return None,
+        },
+        Write::EditBlueprint { no, .. } | Write::Comment { on: no, .. } => no.get(),
+        Write::EditChange { no, .. }
+        | Write::MarkChange { no, .. }
+        | Write::UnmarkChange { no, .. }
+        | Write::CommentChange { no, .. }
+        | Write::CloseChange { no }
+        | Write::Merge { no, .. }
+        | Write::MergeAs { no, .. }
+        | Write::SetDraft { no, .. } => no.get(),
+        Write::FileTicket(_)
+        | Write::NewTarget { .. }
+        | Write::EditTarget { .. }
+        | Write::Prepare
+        | Write::EnsureMark(_)
+        | Write::OpenBlueprint(_)
+        | Write::EditComment { .. }
+        | Write::OpenChange(_)
+        | Write::Propose(_)
+        | Write::Tag { .. }
+        | Write::Unknown => return None,
+        // The ports may add a write (`non_exhaustive`): refused until it
+        // is named above.
+        _ => return None,
+    };
+    i64::try_from(n)
+        .ok()
+        .filter(|n| (1..=ISSUE_MAX).contains(n))
+}
+
+/// The change a merge of either form merges; None for any other write.
+fn merged(w: &Write) -> Option<ChangeNo> {
+    match w {
+        Write::Merge { no, .. } | Write::MergeAs { no, .. } => Some(*no),
+        _ => None,
+    }
+}
+
+/// Whether `write` waits while the end of `earlier` is not known: it sets
+/// otherwise what that one sets, or both merge the same change, whatever
+/// their form or head, so no merge is sent again on a lost answer. The store
+/// asks it of every open row as it records a write.
+pub fn waits_for(write: &Write, earlier: &Write) -> bool {
+    write.undoes(earlier) || merged(write).is_some_and(|no| merged(earlier) == Some(no))
+}
+
+/// Whether another write can undo what `write` does: a state that can be set
+/// otherwise, or a text. Landing late, it would go over what came after it.
+/// A close, an assignee and a part are not undone by any write.
+pub fn undoable(write: &Write) -> bool {
+    let stands = matches!(
+        write,
+        Write::Close { .. }
+            | Write::CloseChange { .. }
+            | Write::Assign { .. }
+            | Write::AddPart { .. }
+    );
+    (write.sets_state() && !stands) || write.edits()
+}
 
 /// How a poll's journaled write ended, as its caller logs it.
 #[derive(Debug, PartialEq)]
@@ -22,10 +108,21 @@ pub enum Wrote {
     /// Why it failed, as a line of the log ends.
     Failed(String),
     /// The site may have taken it. Never sent again on this answer: a read
-    /// settles it first (#1754). The reason as `Failed` has it.
-    Unknown(String),
+    /// settles it first (#1754). The reason as `Failed` has it, and the row
+    /// this very write left unknown: None when nothing was sent now.
+    Unknown(String, Option<RowId>),
+    /// Not made: an earlier write it waits for may still land.
+    Held(Hold),
     /// Not made: the journal could not record it.
     Unrecorded,
+}
+
+/// The open row that holds a write; of several, the one that ends last.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hold {
+    pub row: u64,
+    /// When the time of its call ends.
+    pub ended: i64,
 }
 
 /// How a write of the ports ended (`Journal::send`).
@@ -36,16 +133,30 @@ pub enum Journaled {
     /// The site may have taken it: `Unavailable { sent: Maybe }` or an
     /// answer that could not be read. The row is left unknown, never sent
     /// again on it: the caller's read settles it with [`Journal::settle`].
-    Unknown { answer: Outcome, row: RowId },
+    /// `ended` is when the time of its call ends ([`settle::ended`]), which
+    /// the row keeps too.
+    Unknown {
+        answer: Outcome,
+        row: RowId,
+        ended: i64,
+    },
     /// The site answered and the settle did not reach the store: the row
     /// stays open, and the poll's settle reads the site and takes it from
     /// there. The caller says what the answer was and raises nothing of it,
     /// so a fact is raised once, by the process that proved it, never by
     /// the answer and the later read both.
     AnsweredUnrecorded(Receipt),
+    /// Not sent, and no row made: a write that sets the same state otherwise
+    /// is on record with no end known, and could land after this one, or an
+    /// earlier merge of the same change is. It waits until that row is
+    /// settled, and the caller decides it again then.
+    Held(Hold),
     /// Not sent: the journal could not record it.
     Unrecorded,
 }
+
+/// Why a write was held, as its caller logs it.
+pub const HELD: &str = ": an earlier write that sets it otherwise may still land";
 
 /// A row `Journal::send` left unknown. Only `send` makes one, and
 /// [`Journal::settle`] takes it, so a row the site's answer settled is never
@@ -70,6 +181,38 @@ pub enum Found {
     /// It is not: the row is closed as not sent, and the caller decides
     /// afresh from the same read. Nothing is replayed from the row.
     NotSent,
+    /// An edit is not there, and the item is no more as it was when the edit
+    /// was sent: somebody changed it. The row is closed as not sent, and the
+    /// edit is never sent again over them.
+    Changed,
+    /// The change was merged at the row's head into another base than the row
+    /// names. It may be the row's own merge.
+    Elsewhere,
+    /// A comment with the row's text is there, by an account that could be
+    /// the factory's and that the site does not vouch for.
+    Unvouched,
+    /// The site has no item of the row's number, or shows it no more.
+    Gone,
+    /// A comment's item has more comments than a read takes.
+    Crowded,
+    /// No rule reads a write of the row's kind.
+    NoRule,
+}
+
+impl Found {
+    /// Why a whole read cannot settle the write, so that its row waits for a
+    /// person: such a row is never closed on a guess, and its write not sent
+    /// again. None for what settles it.
+    pub fn for_person(&self) -> Option<&'static str> {
+        match self {
+            Found::Landed | Found::Closed { .. } | Found::NotSent | Found::Changed => None,
+            Found::Elsewhere => Some("its change was merged into another base than it named"),
+            Found::Unvouched => Some("a comment with the same text is there, by an account the site does not vouch for; look whether it is the factory's"),
+            Found::Gone => Some("the site shows no item of that number"),
+            Found::Crowded => Some("its item has more comments than a read takes"),
+            Found::NoRule => Some("no read of this release tells of a write of its kind"),
+        }
+    }
 }
 
 /// The ports a journal's writes go through, and the reads that settle a
@@ -110,6 +253,10 @@ pub struct Journal<'a> {
     /// The cycle whose action this is, its issue and attempt: a poll's settle
     /// leaves the action of a cycle whose lock is held.
     pub cycle: Option<(u64, u64)>,
+    /// The login of the person whose session asked for this action. Its row
+    /// says so, and then it is never the factory's own; None for the
+    /// factory's.
+    pub person: Option<&'a str>,
 }
 
 impl Journal<'_> {
@@ -154,12 +301,18 @@ impl Journal<'_> {
             Ok(row) => row,
             Err(o) => return Journaled::Answered(Err(o)),
         };
+        if !self.begun(store) {
+            return Journaled::Unrecorded;
+        }
         let Ok(row) = serde_json::to_string(&row) else {
             return Journaled::Unrecorded;
         };
         let mut call = json!({"repo": self.repo});
         if let Some((n, attempt)) = self.cycle {
             call["cycle"] = json!({"issue": n, "attempt": attempt});
+        }
+        if let Some(login) = self.person {
+            call["person"] = json!(login);
         }
         let item = item
             .filter(|_| matches!(write, Write::EditComment { .. }))
@@ -168,8 +321,10 @@ impl Journal<'_> {
         if let Some(n) = &item {
             what.extend(["--issue", n.as_str()]);
         }
-        let Some(id) = self.intend(store, &call.to_string(), &what) else {
-            return Journaled::Unrecorded;
+        let id = match self.intend(store, &call.to_string(), &what) {
+            Intent::Recorded(id) => id,
+            Intent::Held(hold) => return Journaled::Held(hold),
+            Intent::No => return Journaled::Unrecorded,
         };
         let answer = writes.send(write, files);
         let result = match &answer {
@@ -193,17 +348,29 @@ impl Journal<'_> {
                 | Outcome::Spent { .. },
             ) => "read-failed",
         };
-        let recorded = store(&["journal-settle", "--action", &id, "--result", result]).is_ok();
-        match answer {
-            Err(answer) if result == "unknown" => Journaled::Unknown {
+        let mut end = vec!["journal-settle", "--action", &id, "--result", result];
+        let lost = match &answer {
+            Err(answer) if result == "unknown" => {
+                let ended = settle::ended(answer, crate::time::now());
+                Some((ended, settle::evidence(ended)))
+            }
+            _ => None,
+        };
+        if let Some((_, evidence)) = &lost {
+            end.extend(["--evidence", evidence.as_str()]);
+        }
+        let recorded = store(&end).is_ok();
+        match (answer, lost) {
+            (Err(answer), Some((ended, _))) => Journaled::Unknown {
                 answer,
                 row: RowId(id),
+                ended,
             },
             // An answer the store did not take leaves the row open: the
             // poll's settle reads the site and raises the fact, once. The
             // answer itself raises nothing here.
-            Ok(receipt) if !recorded => Journaled::AnsweredUnrecorded(receipt),
-            answer => Journaled::Answered(answer),
+            (Ok(receipt), _) if !recorded => Journaled::AnsweredUnrecorded(receipt),
+            (answer, _) => Journaled::Answered(answer),
         }
     }
 
@@ -215,43 +382,80 @@ impl Journal<'_> {
         let RowId(id) = row;
         let end: &[&str] = match found {
             Found::Landed | Found::Closed { .. } => &["--result", "ok"],
-            Found::NotSent => &["--abandoned"],
+            Found::NotSent | Found::Changed => &["--abandoned"],
+            Found::Elsewhere | Found::Unvouched | Found::Gone | Found::Crowded | Found::NoRule => {
+                return false
+            }
         };
         let mut asked = vec!["journal-settle", "--action", &id];
         asked.extend_from_slice(end);
         store(&asked).is_ok()
     }
 
-    /// Records one action as intended, then attempted, and answers its id.
-    /// `what` names the write to the store, `call` is its --args. None: not
-    /// recorded, so not made.
-    fn intend(&mut self, store: Store, call: &str, what: &[&str]) -> Option<String> {
-        // The first write asks for the row. A store that cannot begin it
-        // records, and so makes, no write: an answer with no time of its own
-        // is refused the same way, since 0 is no row. Every write asks again
-        // while no row stands.
-        if *self.poll_at == 0 {
-            let v = store(&["poll-begin"]).ok()?;
-            match v.get("at").and_then(Value::as_i64) {
-                Some(at) if at > 0 => *self.poll_at = at,
-                _ => {
-                    *self.row_not_begun = true;
-                    return None;
-                }
+    /// Whether the row every action names stands. The first write asks for
+    /// it. A store that cannot begin it records, and so makes, no write: an
+    /// answer with no time of its own is refused the same way, since 0 is no
+    /// row. Every write asks again while no row stands.
+    fn begun(&mut self, store: Store) -> bool {
+        if *self.poll_at != 0 {
+            return true;
+        }
+        let Ok(v) = store(&["poll-begin"]) else {
+            return false;
+        };
+        match v.get("at").and_then(Value::as_i64) {
+            Some(at) if at > 0 => {
+                *self.poll_at = at;
+                true
+            }
+            _ => {
+                *self.row_not_begun = true;
+                false
             }
         }
+    }
+
+    /// Records one action as intended, then attempted. `what` names the write
+    /// to the store, `call` is its --args. The store looks for a row that
+    /// holds the write in the step that records it, so of two writes that undo
+    /// each other one is on record; it moves to attempted only a row that is
+    /// still intended, so one a poll closed meanwhile is not sent.
+    fn intend(&self, store: Store, call: &str, what: &[&str]) -> Intent {
         let (poll, before) = (self.poll_at.to_string(), self.before.to_string());
         let mut asked = vec!["journal-record", "--poll", &poll];
         asked.extend_from_slice(what);
         asked.extend(["--args", call, "--before", &before]);
-        let id = store(&asked)
-            .ok()?
-            .get("action")
-            .and_then(Value::as_i64)?
-            .to_string();
-        store(&["journal-attempt", "--action", &id]).ok()?;
-        Some(id)
+        let Ok(said) = store(&asked) else {
+            return Intent::No;
+        };
+        if let Some(held) = said.get("held") {
+            let n = |k: &str| held.get(k).and_then(Value::as_i64);
+            return Intent::Held(Hold {
+                row: n("action")
+                    .and_then(|row| row.try_into().ok())
+                    .unwrap_or_default(),
+                ended: n("ended").unwrap_or_default(),
+            });
+        }
+        let Some(id) = said.get("action").and_then(Value::as_i64) else {
+            return Intent::No;
+        };
+        let id = id.to_string();
+        match store(&["journal-attempt", "--action", &id]) {
+            Ok(_) => Intent::Recorded(id),
+            Err(_) => Intent::No,
+        }
     }
+}
+
+/// What the store said of a write it was asked to record.
+enum Intent {
+    /// On record and attempted, by its row's id.
+    Recorded(String),
+    /// Not on record: an open row holds it.
+    Held(Hold),
+    /// Refused, or no answer: not made.
+    No,
 }
 
 /// The body of a 1.x row's call of gh by its sum and length, as the row
@@ -291,6 +495,7 @@ mod tests {
             poll_at,
             row_not_begun: begun,
             cycle,
+            person: None,
         }
     }
 
@@ -375,8 +580,7 @@ mod tests {
                 &mut w,
                 &NoBlobs,
             );
-            let record = &asked[1];
-            assert_eq!(record[0], "journal-record");
+            let record = asked.iter().find(|a| a[0] == "journal-record").unwrap();
             let at = record.iter().position(|a| a == "--issue");
             assert_eq!(at.map(|i| record[i + 1].as_str()), issue, "{record:?}");
         }
@@ -422,6 +626,173 @@ mod tests {
         assert_eq!(flag(&asked[3], "--result"), "ok");
     }
 
+    /// A merge that names the change's branch, still standing, is settled done, and
+    /// its caller hears the branch, though the store did not take the
+    /// settle.
+    #[test]
+    fn a_merge_that_names_the_changes_branch_is_done_and_its_caller_hears_it() {
+        let merge = Write::MergeAs {
+            no: ChangeNo::new(50).unwrap(),
+            head: tehas_ports::CommitId::new("a".repeat(40)).unwrap(),
+            base: tehas_ports::Branch::new("main").unwrap(),
+            how: tehas_ports::MergeHow::Squash,
+            subject: None,
+            drop_head: true,
+        };
+        let work = Receipt::Merged(tehas_ports::Branch::new("work").ok());
+        for settles in [true, false] {
+            let (mut at, mut no_row, mut asked) = (0, false, vec![]);
+            let mut j = journal(&mut at, &mut no_row, None);
+            let mut w = script(vec![Ok(work.clone())]);
+            let got = j.send(
+                &mut |a| {
+                    let answer = taken(&mut asked, a);
+                    if a[0] == "journal-settle" && !settles {
+                        return Err(json!({"error": "busy"}));
+                    }
+                    answer
+                },
+                &merge,
+                &mut w,
+                &NoBlobs,
+            );
+            let want = if settles {
+                Journaled::Answered(Ok(work.clone()))
+            } else {
+                Journaled::AnsweredUnrecorded(work.clone())
+            };
+            assert_eq!(got, want);
+            assert_eq!(w.sent, std::slice::from_ref(&merge), "sent once");
+            let settle = asked.iter().find(|a| a[0] == "journal-settle").unwrap();
+            assert_eq!(flag(settle, "--result"), "ok");
+        }
+    }
+
+    fn running(n: u64, on: bool) -> Write {
+        let ticket = TicketKey::Number(std::num::NonZeroU64::new(n).unwrap());
+        let mark = tehas_ports::Mark::State(tehas_ports::State::Running);
+        match on {
+            true => Write::Mark { ticket, mark },
+            false => Write::Unmark { ticket, mark },
+        }
+    }
+
+    /// A mark whose answer was lost may still land: the take-off of that
+    /// mark waits for its row. The same mark goes again at once, and so do
+    /// a write of another ticket and one that sets no state.
+    #[test]
+    fn a_write_waits_for_an_open_one_that_sets_the_same_state_otherwise() {
+        let on = running(7, true);
+        assert!(waits_for(&running(7, false), &on));
+        for next in [running(7, true), running(8, false), note()] {
+            assert!(!waits_for(&next, &on), "{next:?}");
+        }
+    }
+
+    /// An edit waits for any open edit of its item, whatever their texts and
+    /// revisions: the earlier one could land over it, or over a person's text
+    /// it was made from.
+    #[test]
+    fn an_edit_waits_for_an_open_edit_of_the_same_item() {
+        let edit = |n: u64, text: &str, since: &str| Write::EditTicket {
+            ticket: TicketKey::Number(std::num::NonZeroU64::new(n).unwrap()),
+            title: None,
+            text: Some(Body::Text(text.to_string())),
+            markers: tehas_ports::MarkerEdit::default(),
+            since: tehas_ports::Revision::new(since),
+        };
+        let open = kept(&edit(7, "One.", "1")).unwrap();
+        for next in [edit(7, "One.", "2"), edit(7, "Two.", "1")] {
+            assert!(waits_for(&kept(&next).unwrap(), &open), "{next:?}");
+        }
+        assert!(!waits_for(&edit(8, "One.", "1"), &open));
+    }
+
+    fn merge_as(no: u64, head: &str) -> Write {
+        Write::MergeAs {
+            no: ChangeNo::new(no).unwrap(),
+            head: tehas_ports::CommitId::new(head.repeat(40)).unwrap(),
+            base: tehas_ports::Branch::new("main").unwrap(),
+            how: tehas_ports::MergeHow::Squash,
+            subject: None,
+            drop_head: true,
+        }
+    }
+
+    fn merge(no: u64, head: &str) -> Write {
+        Write::Merge {
+            no: ChangeNo::new(no).unwrap(),
+            head: tehas_ports::CommitId::new(head.repeat(40)).unwrap(),
+            how: tehas_ports::MergeHow::Squash,
+        }
+    }
+
+    /// A merge waits for an open merge of the same change, in either form and
+    /// at any head. One of another change and a write of another kind wait for
+    /// none.
+    #[test]
+    fn a_merge_waits_for_an_open_merge_of_the_same_change() {
+        for earlier in [merge(50, "a"), merge_as(50, "a")] {
+            for next in [
+                merge(50, "a"),
+                merge_as(50, "a"),
+                merge(50, "b"),
+                merge_as(50, "b"),
+            ] {
+                assert!(waits_for(&next, &earlier), "{next:?}");
+            }
+            let draft = Write::SetDraft {
+                no: ChangeNo::new(50).unwrap(),
+                draft: true,
+            };
+            for next in [merge(51, "a"), note(), draft] {
+                assert!(!waits_for(&next, &earlier), "{next:?}");
+            }
+        }
+    }
+
+    /// The store names the row that holds a write in place of a new one: the
+    /// write is not sent, no row of it is attempted, and its caller hears the
+    /// row and its end.
+    #[test]
+    fn a_write_the_store_holds_is_not_sent() {
+        let (mut at, mut no_row, mut asked) = (9, false, vec![]);
+        let mut j = journal(&mut at, &mut no_row, None);
+        let mut w = script(vec![]);
+        let mut store = |a: &[&str]| {
+            taken(&mut asked, a)?;
+            Ok(json!({"held": {"action": 3, "ended": 100}}))
+        };
+        let got = j.send(&mut store, &running(7, false), &mut w, &NoBlobs);
+        assert_eq!(got, Journaled::Held(Hold { row: 3, ended: 100 }));
+        assert!(w.sent.is_empty());
+        assert_eq!(asked.len(), 1, "{asked:?}");
+    }
+
+    /// The row of a write a person's session asked for names that person and
+    /// no cycle; one of the factory's own names no person.
+    #[test]
+    fn a_row_says_that_a_persons_session_asked() {
+        for (person, want) in [
+            (Some("alice"), json!({"repo": "a/b", "person": "alice"})),
+            (None, json!({"repo": "a/b"})),
+        ] {
+            let (mut at, mut no_row, mut asked) = (0, false, vec![]);
+            let mut j = journal(&mut at, &mut no_row, None);
+            j.person = person;
+            let mut w = script(vec![Ok(Receipt::Done)]);
+            j.send(
+                &mut |a| taken(&mut asked, a),
+                &merge(50, "a"),
+                &mut w,
+                &NoBlobs,
+            );
+            let record = asked.iter().find(|a| a[0] == "journal-record").unwrap();
+            let args: Value = serde_json::from_str(flag(record, "--args")).unwrap();
+            assert_eq!(args, want);
+        }
+    }
+
     /// The settle each answer of the site is given, and the caller hears
     /// the answer itself. An answer that may have landed stays unknown,
     /// whether it timed out or could not be read.
@@ -460,12 +831,23 @@ mod tests {
             let settle = asked.iter().find(|a| a[0] == "journal-settle").unwrap();
             assert_eq!(flag(settle, "--result"), result);
             match (answer, got) {
-                (Err(answer), Journaled::Unknown { answer: got, row }) => {
+                (
+                    Err(answer),
+                    Journaled::Unknown {
+                        answer: got,
+                        row,
+                        ended,
+                    },
+                ) => {
                     assert_eq!(result, "unknown");
                     assert_eq!((got, row), (answer, RowId("7".into())));
+                    // The row keeps when its call ends.
+                    let kept: Value = serde_json::from_str(flag(settle, "--evidence")).unwrap();
+                    assert_eq!(kept, json!({ "ended": ended }));
                 }
                 (answer, got) => {
                     assert_ne!(result, "unknown");
+                    assert!(!settle.iter().any(|a| a == "--evidence"), "{settle:?}");
                     assert_eq!(got, Journaled::Answered(answer));
                 }
             }
@@ -546,13 +928,28 @@ mod tests {
         assert_eq!(settles.len(), 1, "the settle was asked once and failed");
     }
 
+    /// No answer of the record or of the attempt, or one that names no row:
+    /// nothing is sent, whatever the write.
     #[test]
     fn a_write_the_journal_cannot_record_is_not_sent() {
+        for verb in ["journal-record", "journal-attempt"] {
+            for write in [note(), running(7, true), merge(50, "a")] {
+                let (mut at, mut no_row, mut asked) = (9, false, vec![]);
+                let mut j = journal(&mut at, &mut no_row, None);
+                let mut w = script(vec![]);
+                let mut store = |a: &[&str]| match a[0] == verb {
+                    true => Err(json!({"failed": true})),
+                    false => taken(&mut asked, a),
+                };
+                let got = j.send(&mut store, &write, &mut w, &NoBlobs);
+                assert_eq!(got, Journaled::Unrecorded, "{verb}");
+                assert!(w.sent.is_empty(), "{verb}");
+            }
+        }
         let (mut at, mut no_row) = (9, false);
-        let mut j = journal(&mut at, &mut no_row, None);
         let mut w = script(vec![]);
-        let got = j.send(
-            &mut |_| Err(json!({"failed": true})),
+        let got = journal(&mut at, &mut no_row, None).send(
+            &mut |_| Ok(json!({})),
             &note(),
             &mut w,
             &NoBlobs,

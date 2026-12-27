@@ -661,6 +661,7 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
         routes_sha256: Some(HASH.to_string()),
         vendor: BTreeMap::new(),
         wasm: BTreeMap::new(),
+        external: None,
         origins: Some(vec![Origin {
             id: "github".to_string(),
             host: "crates.io".to_string(),
@@ -675,6 +676,7 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
         kit_sha256: None,
         kit_names: None,
         token_shapes: None,
+        settle_seconds: None,
         grants: vec![],
         policy: adapter_world(),
         tests: "passed".to_string(),
@@ -806,6 +808,59 @@ fn the_shipped_default_entry_admits_the_adapter_it_runs_by() {
     .expect("the shipped entry admits the adapter, it does not refuse it");
     assert_eq!(run.source, EntrySource::ReleaseDefault);
     assert_eq!(run.commit, d.entries[0].entry.commit);
+}
+
+/// A host that comes from 2.2 holds v2.0.2 of the adapter as taken, by the
+/// entry 2.2 shipped, in the old form: no settle time and no grant of the
+/// lend. The release's own entry runs there: it is a later release, so its
+/// new fields and grants are no growth of the old one.
+#[test]
+fn a_host_from_2_2_runs_the_releases_entry_of_the_new_form() {
+    const WAS: &str = "826f6ac0a6328b055e66ad7033f31087038d0e1e";
+    let shipped = parse_defaults(api("plugins-default").to_string().as_bytes())
+        .expect("the shipped default entries parse");
+    let new = &shipped.entries[0].entry;
+    assert_eq!(new.settle_seconds, Some(60), "the entry is of the new form");
+    let mut old = new.clone();
+    old.version = "2.0.2".to_string();
+    old.commit = WAS.to_string();
+    old.settle_seconds = None;
+    for row in &mut old.reach.as_mut().expect("a reach").exact {
+        if let Some(grants) = row.grants.as_mut() {
+            grants.remove("cycle-lend");
+        }
+    }
+    let empty: VettedList = serde_json::from_value(json!({
+        "api": 1, "serial": 8, "expires": "2027-01-01T00:00:00Z", "plugins": []
+    }))
+    .expect("an empty list");
+    let mut first = accept(&record_with(Vec::new(), Vec::new()), &empty);
+    first.releases.push(Release {
+        plugin: "github".to_string(),
+        repo: old.repo.clone(),
+        version: old.version.clone(),
+        commit: old.commit.clone(),
+        grants: old.grants.clone(),
+        binds: true,
+        taken: true,
+    });
+    let run = which_entry(
+        &WhichCase {
+            list: &empty,
+            defaults: &shipped,
+            plugin: "github",
+            blessed: true,
+            pins: &pins_empty(),
+            grants_given: &[],
+        },
+        &no_revocations,
+        &supports_all,
+        &first,
+    )
+    .expect("the release's entry runs");
+    assert_eq!(run.source, EntrySource::ReleaseDefault);
+    assert_eq!(run.commit, new.commit);
+    assert_ne!(run.commit, WAS);
 }
 
 /// The shipped `api/plugins-default` names, for the adapter it runs,
@@ -2851,6 +2906,15 @@ fn full_list() -> VettedList {
                         rebuilt: true,
                     },
                 )]),
+                external: Some(External {
+                    wasm: BTreeMap::from([(
+                        "whiteboard.wasm".to_string(),
+                        ExternalWasm {
+                            sha256: HASH.to_string(),
+                        },
+                    )]),
+                    source: format!("tehas-app/tehas-plugin-whiteboard@{COMMIT}"),
+                }),
                 origins: Some(vec![Origin {
                     id: "api".to_string(),
                     host: "api.example.com".to_string(),
@@ -2876,10 +2940,13 @@ fn full_list() -> VettedList {
                     // a no would drop it on the way back out.
                     person: true,
                 }]),
+                settle_seconds: Some(60),
                 grants: vec!["view".to_string()],
                 policy: adapter_world(),
                 tests: "passed".to_string(),
-                blessed: true,
+                // An entry carrying an external package is never blessed,
+                // so this one, filled through its external field, says not.
+                blessed: false,
                 state: Word::Vetted,
                 at: "2026-12-02T00:00:00Z".to_string(),
                 by: "vet.yml".to_string(),
@@ -3196,9 +3263,31 @@ fn every_list_sample_parses() {
     // What each sample holds, as the brief of the shape says.
     let sample = parse(api("vetted-list.sample.json").to_string().as_bytes()).expect("sample");
     let states: Vec<Word> = sample.plugins.iter().map(|p| p.state).collect();
-    assert_eq!(states, [Word::Vetted, Word::Building, Word::Refused]);
+    assert_eq!(
+        states,
+        [Word::Vetted, Word::Building, Word::Refused, Word::Vetted]
+    );
     let vetted = sample.plugins[0].vetted.as_ref().expect("vetted");
     assert!(vetted.routes_sha256.is_none() && vetted.origins.is_none());
+    // The fourth row is the external package: hashed, never rebuilt,
+    // and never blessed.
+    let whiteboard = sample.plugins[3].vetted.as_ref().expect("external row");
+    assert!(!whiteboard.blessed && whiteboard.wasm.is_empty());
+    assert_eq!(whiteboard.provenance(), Provenance::External);
+    let names: Vec<&str> = whiteboard
+        .external
+        .as_ref()
+        .expect("external")
+        .wasm
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(names, ["dist/wasm/whiteboard.wasm"]);
+    assert_eq!(
+        whiteboard.module_sha256("dist/wasm/whiteboard.wasm"),
+        Some("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
+    );
+    assert_eq!(whiteboard.module_sha256("review.wasm"), None);
     let revoked = parse(api("vetted-list.revoked.json").to_string().as_bytes()).expect("revoked");
     assert!(revoked.plugins.iter().any(
         |p| p.state == Word::Revoked && p.vetted.as_ref().is_some_and(|e| e.refusal.is_some())
@@ -3207,6 +3296,149 @@ fn every_list_sample_parses() {
         .vetted
         .as_ref()
         .is_some_and(|e| e.routes_sha256.is_some() && e.origins.is_some())));
+}
+
+// ---- external packages (the decision of 2026-12-16) ----
+
+/// The `external` field of a package built outside tehas: its hashed
+/// modules and its pinned source, as the signing job writes them.
+fn external_field(module: &str, sha: &str, source: &str) -> String {
+    format!("{{\"wasm\":{{\"{module}\":{{\"sha256\":\"{sha}\"}}}},\"source\":\"{source}\"}}")
+}
+
+/// `entry` with the `external` field added.
+fn entry_with_external(entry: &str, external: &str) -> String {
+    entry.replace(
+        "\"wasm\":{",
+        &format!("\"external\":{external},\"wasm\":{{"),
+    )
+}
+
+const EXTERNAL_SHA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+fn external_source() -> String {
+    format!("example/tehas-plugin-whiteboard@{COMMIT}")
+}
+
+fn external_row(serial: u64) -> Vec<u8> {
+    let entry = entry_with_external(
+        &entry_json(COMMIT, &["view"], &plugin_world()),
+        &external_field("board.wasm", EXTERNAL_SHA, &external_source()),
+    );
+    list_json(
+        serial,
+        "2026-12-31T00:00:00Z",
+        &[row_json("whiteboard", "vetted", Some(&entry))],
+    )
+    .into_bytes()
+}
+
+#[test]
+fn an_external_entry_is_accepted_and_the_plugin_carries_the_external_provenance() {
+    // A third-party package the signing job hashed but never rebuilt:
+    // the list with it stands, the accept rule merges it, and the
+    // plugin that runs answers with the `External` provenance.
+    let bytes = external_row(3);
+    let record = accept_candidate(
+        &AcceptedRecord::initial(),
+        accepted_outcome(&bytes),
+        &"d".repeat(64),
+        now(),
+    )
+    .expect("the external list is accepted");
+    let parsed = parse(&bytes).expect("an external list is a list");
+    let out = which_entry(
+        &WhichCase {
+            list: &parsed,
+            defaults: &defaults_none(),
+            plugin: "whiteboard",
+            blessed: false,
+            pins: &pins_empty(),
+            grants_given: &["view".to_string()],
+        },
+        &no_revocations,
+        &supports_all,
+        &record,
+    );
+    let run = out.expect("the external entry runs");
+    assert_eq!(run.provenance, Provenance::External);
+    assert_eq!(run.commit, COMMIT);
+    // The entry holds either provenance's module by one lookup: the
+    // hash a module is held to comes from the entry alone, and an
+    // external module answers to its hash the same way a rebuilt one
+    // does, with no weaker path of its own.
+    let e = parsed.plugins[0].vetted.as_ref().expect("entry");
+    assert_eq!(e.module_sha256("review.wasm"), Some(HASH));
+    assert_eq!(e.module_sha256("board.wasm"), Some(EXTERNAL_SHA));
+    assert_eq!(e.module_sha256("nope.wasm"), None);
+    assert_eq!(e.provenance(), Provenance::External);
+}
+
+#[test]
+fn external_together_with_blessed_is_refused() {
+    // The blessed mark speaks for a rebuild, which a package built
+    // outside tehas cannot show: the two fields never stand together.
+    let entry = entry_with_external(
+        &entry_json(COMMIT, &["view"], &plugin_world())
+            .replace("\"blessed\":false", "\"blessed\":true"),
+        &external_field("board.wasm", EXTERNAL_SHA, &external_source()),
+    );
+    let list = list_json(
+        4,
+        "2026-12-31T00:00:00Z",
+        &[row_json("whiteboard", "vetted", Some(&entry))],
+    );
+    let why = parse(list.as_bytes()).expect_err("blessed and external is no entry");
+    assert!(why.contains("blessed"), "{why}");
+}
+
+#[test]
+fn a_module_named_rebuilt_and_external_is_refused() {
+    // The same module in both maps would stand rebuilt by its `wasm`
+    // row and unrebutted by its `external` row at once: refused.
+    let entry = entry_with_external(
+        &entry_json(COMMIT, &["view"], &plugin_world()),
+        &external_field("review.wasm", EXTERNAL_SHA, &external_source()),
+    );
+    let list = list_json(
+        5,
+        "2026-12-31T00:00:00Z",
+        &[row_json("whiteboard", "vetted", Some(&entry))],
+    );
+    let why = parse(list.as_bytes()).expect_err("one module in both maps is no entry");
+    assert!(why.contains("rebuilt and external"), "{why}");
+}
+
+#[test]
+fn the_older_reader_refuses_a_list_that_carries_external() {
+    // A reader of the older shape refuses a list that carries
+    // `external`: closed objects are the schema's own fail-closed rule
+    // for additions. Held with the check the schema tests share, on
+    // the schema as it stood at 8269fa29f, before the field was added.
+    let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    let old = std::process::Command::new(crate::testing::GIT_BIN)
+        .current_dir(&root)
+        .args(["show", "8269fa29f:api/vetted-list.schema.json"])
+        .output()
+        .expect("git reads the schema as it stood at 8269fa29f");
+    assert!(old.status.success(), "the schema of 8269fa29f reads");
+    let old: Value = serde_json::from_slice(&old.stdout).expect("the schema of 8269fa29f is JSON");
+    let sample = api("vetted-list.sample.json");
+    assert!(
+        !fits(&sample, &old),
+        "a list that carries external is no list to the older reader"
+    );
+    // The refusal is the new field and nothing else: the same sample
+    // with the field taken away still fits the older schema.
+    let mut without = sample.clone();
+    without["plugins"][3]["vetted"]
+        .as_object_mut()
+        .expect("the external row")
+        .remove("external");
+    assert!(
+        fits(&without, &old),
+        "the sample fits the older schema without the new field"
+    );
 }
 
 // ---- the signers file, api/plugins-signers ----
@@ -5696,6 +5928,7 @@ impl MDomain {
                     routes_sha256: None,
                     vendor: BTreeMap::new(),
                     wasm: BTreeMap::new(),
+                    external: None,
                     origins: None,
                     label: None,
                     operations: None,
@@ -5706,6 +5939,7 @@ impl MDomain {
                     kit_sha256: None,
                     kit_names: None,
                     token_shapes: None,
+                    settle_seconds: None,
                     grants: m_strings(M_GRANTS[r.grants]),
                     policy: plugin_world(),
                     tests: "passed".to_string(),
@@ -6984,6 +7218,16 @@ fn the_default_adapter_is_the_pins_entry_and_one() {
     lean.git_root = None;
     lean.container_hosts = None;
     lean.token_shapes = None;
+    lean.settle_seconds = None;
+    // Neither key stands as a null: a 2.2 host refuses a list that has one.
+    let bare = super::Entry {
+        external: None,
+        ..lean.clone()
+    };
+    let wrote = serde_json::to_string(&bare).expect("an entry writes");
+    for key in ["settle_seconds", "external"] {
+        assert!(!wrote.contains(&format!("\"{key}\":")), "{key} in {wrote}");
+    }
     assert!(
         super::default_adapter(
             &defaults_of(vec![default_of("fixture", lean)]),
@@ -7008,6 +7252,7 @@ fn an_ordinary_plugins_entry_has_no_reach() {
         format!(r#""kit_sha256":"{HASH}""#),
         r#""kit_names":["fixture-kit"]"#.to_string(),
         r#""token_shapes":[{"prefix":"fix_","rest":"base64url","least":20}]"#.to_string(),
+        r#""settle_seconds":60"#.to_string(),
     ] {
         let entry = with_fields(
             &entry_json(COMMIT, &["view"], &plugin_world()),
@@ -7111,6 +7356,11 @@ fn the_declared_shapes_are_held_to_their_words() {
         r#""token_shapes":[{"prefix":"fix_","rest":"hex","least":20}]"#,
         r#""token_shapes":[{"prefix":"fix_","rest":"base64url","least":9}]"#,
         r#""token_shapes":[{"prefix":"fix_","rest":"base64url","least":65}]"#,
+        // The settle time: 1 to 600 whole seconds.
+        r#""settle_seconds":0"#,
+        r#""settle_seconds":601"#,
+        r#""settle_seconds":1.5"#,
+        r#""settle_seconds":"60""#,
     ] {
         let entry = with_fields(&good, bad);
         assert!(parsed_with(&entry).is_err(), "{bad}");
@@ -7123,13 +7373,15 @@ fn the_declared_shapes_are_held_to_their_words() {
              \"docs\":\"https://docs.example/adapter\",\"git_root\":\"https://crates.io/\",\
              \"container_hosts\":[\"depot.example\",\"kit.example\"],\"kit_sha256\":\"{HASH}\",\
              \"kit_names\":[\"fixture-kit\"],\
-             \"token_shapes\":[{{\"prefix\":\"fix_\",\"rest\":\"base64url\",\"least\":20}}]"
+             \"token_shapes\":[{{\"prefix\":\"fix_\",\"rest\":\"base64url\",\"least\":20}}],\
+             \"settle_seconds\":60"
         ),
     );
     let list = parsed_with(&entry).expect("the fields well-formed");
     let e = list.plugins[0].vetted.as_ref().expect("the entry");
     assert_eq!(e.label.as_deref(), Some("Fixture"));
     assert_eq!(e.container_hosts.as_ref().expect("hosts").len(), 2);
+    assert_eq!(e.settle_seconds, Some(60));
     assert_eq!(
         e.token_shapes,
         Some(vec![TokenShape {
@@ -7309,6 +7561,7 @@ fn the_default_adapter_label_answers_or_names_its_refusal() {
     ordinary.kit_sha256 = None;
     ordinary.kit_names = None;
     ordinary.token_shapes = None;
+    ordinary.settle_seconds = None;
     let bytes = serde_json::to_vec(&defaults_of(vec![default_of("fixture", ordinary)]))
         .expect("the fixture bytes");
     let why = default_adapter_label(&bytes).expect_err("a plugin's entry is no adapter's");

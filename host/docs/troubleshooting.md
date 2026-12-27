@@ -183,6 +183,13 @@ Run `tehas dispatch --dry-run` and read what it prints.
 - `planning #N asks: ...`: a plan with no open points did not start on its own.
   The line says why, and the session asks as it does for any plan. See
   [A plan with no open points](/operating#a-plan-with-no-open-points).
+- `WARN: the plan could not be written onto #N; the next poll tries again`: the
+  code host did not take the plan. It is kept, and each poll tries again.
+- `WARN: the drafted plan of #N was not checked before its write (...)`: the
+  plan kept on the host for the next poll is not what its draft makes of the
+  issue, or the draft is gone. Nothing is written and nothing starts, and
+  each poll says it again. To plan anew, close the issue, wait for a poll,
+  open it again and apply `tehas:plan`.
 - `skip #N: pull request <url> is open and closes it`: the work is in that
   pull request already, whether the adapter links the two or the pull request's own
   description says `Closes #N` into a branch other than the default one. The
@@ -459,6 +466,19 @@ Run `tehas dispatch --dry-run` and read what it prints.
   many there are: `skip #7: it could not be read this poll (unreadable
   comments of #7: ...)`, and the same for the pull request of a refresh, whose
   request stays. The poll decides the rest and ends with exit 1.
+- `remote: Repository not found.` and `fatal: repository
+  'https://github.com/<owner>/<name>/' not found`, for a repository that is
+  there, or `no pi-rukas commit for PI_RUKAS_FOLLOW=…`: the repository is
+  private and is not the one of `TEHAS_REPO`. The factory's token reads that one
+  alone, since 2.3 on every host, and its settings leave git no other credential
+  helper for github.com. This concerns a private fork in `PI_RUKAS_REPO`, a
+  private platform checkout over https and a private submodule. Give the
+  factory's user an SSH key that may read the repository, such as a deploy key,
+  and send git there by it:
+  `git config --global url."git@github.com:<owner>/<name>".insteadOf "https://github.com/<owner>/<name>"`.
+  Then `git ls-remote https://github.com/<owner>/<name>` answers, as that user.
+  A plugin's repository is another matter: see
+  [a plugin in a private repository](/plugins#a-plugin-in-a-private-repository).
 - `ERROR: <repo> is now <other> on the code host`: the repository was renamed or
   moved. Until it is put right the dashboard shows empty lists. Set
   `TEHAS_REPO` to the new name. Point the product checkout's `origin` at it, move the
@@ -467,7 +487,9 @@ Run `tehas dispatch --dry-run` and read what it prints.
   checkout's `origin` at it as well, or `tehas update` pulls from the old
   name. Previews follow the product checkout on their next run. The
   dispatcher checks this at every poll because the adapter answers a list call
-  under the old name with an empty list, not an error.
+  under the old name with an empty list, not an error. Where the adapter's app
+  makes the factory's token itself, commands can stop earlier, with `the code
+  host did not give the app a token` and the old name: the cure is the same.
 - `tehas: ... is a checkout of ..., not of ...` or `no product checkout at ...`:
   the product checkout is missing or is a clone of another repository than
   `TEHAS_REPO`. Nothing is polled until that is put right.
@@ -596,12 +618,14 @@ The common ones:
 | `container-killed`                  | The container ended with 137 and nobody here stopped it: the kernel killed it for memory, or something outside the cycle killed it. The record's `capReason` names the step in flight and how many processes in the container were killed for memory, and `err.txt` says the same | Read the memory kills first: a cycle that keeps reaching this cap needs a larger share of the slice or fewer cycles at once. A pull request it had opened is named in the comment |
 | `process-limit:<step>`              | The container reached its `--pids-limit` and refused starts of a process, and the run named no other cap. The comment says how many were refused and the limit it reached | Read the run log the comment names for what ran at that step. The limit follows the container's share of the slice: `TEHAS_MAX_CYCLES` and `TEHAS_SLICE_CONTAINERS`, both on the cycle's record |
 | `runner-never-started`              | The container ended before the driver wrote its first event: no step ran and the record would hold nothing but an exit status | Look for a host-side fault: the image, the slice, the model endpoint. See [`runner-never-started`](#runner-never-started) below |
-| `the sandbox image cannot run it as this start asks` | The issue carries [`tehas:lean`](/operating#choosing-the-driver) and the sandbox image cannot run `work-lean` as asked: its pi-rukas is older than v0.14.47, or lacks a flag, input or feature this start gives it, such as `--continue-pr` for a refresh. The comment names each one. `tehas work` stopped with exit 78: no container ran, nothing moved, classic did not run in its place. The start's approval is gone, so nothing starts it again on its own | To keep it on lean, rebuild the sandbox image on a pi-rukas that supports what the comment names, then apply `tehas:ready` again. To run it on classic instead, which changes its driver, take `tehas:lean` off, then reply with the retry the park comment offers (under `TEHAS_DRIVER=lean`, apply `tehas:classic` instead). A retry answered with the label still on waits for it to come off |
+| `the sandbox image cannot run it as this start asks` | The issue carries [`tehas:lean`](/operating#choosing-the-driver) and the sandbox image cannot run `work-lean` as asked: its pi-rukas is older than v0.16.0 or its version cannot be read, or it lacks a flag, input or feature this start gives it, such as `--continue-pr` for a refresh. The comment names each one. `tehas work` stopped with exit 78: no container ran, nothing moved, classic did not run in its place. The start's approval is gone, so nothing starts it again on its own | To keep it on lean, rebuild the sandbox image on a pi-rukas that supports what the comment names, then apply `tehas:ready` again. To run it on classic instead, which changes its driver, take `tehas:lean` off, then reply with the retry the park comment offers (under `TEHAS_DRIVER=lean`, apply `tehas:classic` instead). A retry answered with the label still on waits for it to come off |
 | `` tehas gave `work-lean` what it never takes `` | The issue carries `tehas:lean`, and tehas passed `work-lean` a flag it takes in no release, such as `--restart`. The comment names the flag. This is a fault in tehas, not in the issue or the sandbox image: no image and no label fixes it. `tehas work` stopped with exit 78 and nothing ran | Update tehas to a release that fixes it, then retry. Taking `tehas:lean` off would only run the issue on classic, which is a change of driver and not a fix |
 | `tehas work stopped it before its runner ran` | A step of `tehas work` failed before the driver started, and it exited 78. The comment names the driver and, where `tehas work` left word of it, the step: the product's install failed, with its exit status, a tool the sandbox image lacks, or the install timed out. Otherwise the run log the comment names says which step | Read the run log. Fix what it names, then reply with the retry the park comment offers |
 | `docker refused --cpus <n>, it counts <m> CPUs` | The Docker daemon counts fewer CPUs than the host has: it was running when the host was given more, and it refuses a CPU quota above its count. tehas sizes the containers for Docker's count and logs `its Docker daemon counts <m>`, so this park means Docker gave no count tehas could read | Restart the Docker daemon when no cycle runs (`sudo systemctl restart docker`), then reply with the retry the park comment offers. See [limits and concurrency](/host#limits-and-concurrency) |
 | `lean found this issue not ready to build from` | A lean run read the issue's `pi-spec v1` block and refused it (runner exit 11). The rules it failed follow in the comment | Fix the block, or run pi-rukas's `/plan` to write it, then apply `tehas:ready` |
-| `lean stopped on the repository's setup, not on this issue` | A lean run refused the issue for the repository's `.pi/work.json` (runner exit 11): it names no `verify.test` while the spec has a `test` criterion, or the file does not load. The issue's text is fine. Lean's reason follows in the comment | A person adds `verify.test` to `.pi/work.json` or fixes the field it names; see [the lean driver's settings](/new-project#the-lean-drivers-settings). Then apply `tehas:ready` |
+| `` lean read no `pi-spec v1` block in this issue's text `` | A lean run found no block it could read (runner exit 11, kind `no-spec`). The poll saw one before it started the cycle, so the text changed since, or lean did not read the block the poll read. Lean posts nothing of its own | Check that the issue holds one fenced `pi-spec v1` block of valid JSON, or run pi-rukas's `/plan` to write it, then apply `tehas:ready` |
+| `lean stopped on the repository's setup, not on this issue` | A lean run refused the repository's `.pi/work.json` (runner exit 10, kind `setup`): the file does not load, it sets no `verify.test`, or that command writes no test report lean can read. The issue's text is fine. The comment says this in tehas's words, not lean's | A person fixes `.pi/work.json`; see [the lean driver's settings](/new-project#the-lean-drivers-settings). Then apply `tehas:ready` |
+| `Lean could not write a failing test for a criterion` | A lean run handed back from specify (runner exit 10, kind `red-test-gap`): no test it wrote failed on the base for a criterion. Lean's handback, which names the criterion, follows once | Restate the criterion so a test can fail on today's code, close the issue if it already holds, or apply `tehas:ready` to retry |
 | `Lean left its pull request a draft` | A lean run handed back with a draft pull request: its gate did not clear the head it pushed. A draft never waits for a merge | Read the reason in the comment and the pull request before you retry |
 | `` Lean says its pull request is `<state>`, not `ready` `` | A lean run handed back a pull request that its own result does not call `ready`: its gate never cleared the head it pushed, the pull request's checks were red twice (lean builds once more on the first red), or a `manual` or unrun `command` criterion holds it a draft. It does not wait for a merge | Read lean's reason that follows in the comment, then fix the pull request by hand or retry from a clean start |
 | A lean park with no pull request (`` driver `lean` `` in the comment) | Lean handed back before it opened one: it ran out of build rounds, a step ran out of its budget, the cycle's deadline came, or its gate stayed red. The comment carries lean's failure kind and reason | Read the reason; fix the spec block or the budgets in [`.pi/work.json`](/new-project#the-lean-drivers-settings), then retry from a clean start |
@@ -663,6 +687,10 @@ case it is:
   start afresh. The last is what a factory does when the account that posted
   the question is gone: see
   [a GitHub App for a factory](/adapter-app#things-seen-on-the-first-app).
+- `WARN: #N: a reply of LOGIN is there and does not count`: the reply came
+  without the user id on record for the login, or with another. The line says
+  which and what to do, and so does `tehas status`; see
+  [accounts by user id](/tools-update#accounts-by-user-id).
 - `WARN: could not record the park question of #N, a reply to it will not count`
   in the cycle's log: the question was posted while the store did not take
   it. Apply `tehas:ready`.
@@ -700,7 +728,7 @@ Read the rest of the comment with three things in mind:
 - The workspace was written by the cycle's container, its git settings and
   hooks included. tehas runs no git in it on the host to read it: git there
   would run what the cycle left in those settings. Read its files instead. The
-  one host command that works in it is [tehas-cycle finish](/tools-tehasbot#the-pull-request-of-a-stopped-cycle),
+  one host command that works in it is [tehas-cycle finish](/tools-tehasbot#tehasbot-cycle),
   which cannot read the branch without git: every call it makes pins
   `core.hooksPath` and `core.fsmonitor` off on its own command line, so a hook
   or a helper the cycle left runs for nobody.
@@ -753,8 +781,12 @@ container-killed`.
 
 A handoff that says `CI failed 2 times in a row` on a repository with no CI
 may be no failure at all: the agent took the empty list of checks for one.
-The pull request stays as it is and can be merged, and a reply to the park
-comment with one of its retries starts the issue again. [A repository with no
+The park comment then says `The pull request has no checks at its last commit,
+so none failed there`, or that tehas could not look whether there are any. In a
+repository with no CI the cause that pi-rukas names below that, and its advice
+to fix the change, do not hold. The pull request stays as
+it is and can be merged, and a reply to the park comment with one of its
+retries starts the issue again. [A repository with no
 CI](/new-project#what-the-product-repository-must-provide) says the sentence
 to put in the product's `AGENTS.md`.
 
@@ -1041,22 +1073,54 @@ Check the push by hand:
 tehas work <issue>      # exits 3 at once, with git's message, if it cannot push
 ```
 
+What to do when it cannot is under [The sandbox cannot push](#the-sandbox-cannot-push).
+
+The work of a parked cycle is not lost. Its commits are in the cycle's own
+workspace, `~/tehas/work/<product>-<N>/.worktrees/issue-<N>-*`, and the
+driver's combined commit is on the local branch `feature/issue-<N>-...` there.
+A retry moves that workspace to `<product>-<N>.before-retry`.
+Once the push works, retry.
+
+### The sandbox cannot push
+
 While the sandbox cannot push, `tehas work` records the fault in
 `~/tehas/state/push-fault.json` with the time, the bot's login and git's line,
-and the poll holds every start while the file stands. The log has one line,
+and the poll holds every start and every refresh while the file stands. The log has one line,
 `holding: the sandbox cannot push: <git's line> (<login>)`, and `tehas status`
 prints `push      the sandbox cannot push: <git's line> (<login>)` while the
-file stands. Nothing is parked and no issue loses `tehas:ready`. Once the file
-is ten minutes old, and only when the poll could start a cycle (not while the
-factory is paused or nothing is ready), the poll lets one start go and holds
-the rest: the poll itself asks the sandbox nothing, and the freed start asks
-again with its own push check, the same dry-run push every start runs. The
-poll's log says `starting #<issue> alone: the sandbox could not push at <the
-fault's time>, and this start asks again`. A check that passes takes the file
-off and the queue starts as usual; one that is refused writes the fault fresh
-and the hold begins again from that moment. A start refused before it begins
-uses up itself and nothing more: the next poll frees one start again when the
-file is ten minutes old. Planning turns and refreshes run through the hold.
+file stands.
+
+The start that found it out parks nothing and asks nothing. Its issue gets one
+comment: this host cannot push, and nothing is wrong with the issue.
+
+- **A start.** `tehas:running` comes off and `needs-human-attention` goes on.
+  The start is not taken up by itself, since only a person authorises one:
+  apply `tehas:ready` to the issue again once the push works. That start takes
+  `needs-human-attention` off.
+- **A refresh of a pull request.** `tehas:refreshing` comes off the pull
+  request, which stays open, and the issue gets back the label it came with.
+  Its request stands again, so it goes on by itself, and it does not count
+  against `TEHAS_REFRESH_MAX_PER_PR`. Only where the state store took the end
+  of the refresh neither from `tehas work` nor from the report is it counted.
+
+The other ready issues keep `tehas:ready` and wait, and so do the requests for
+refreshes. No issue is spent to find out that the push works again. Once the
+file is ten minutes old, and something waits, the poll starts a check that
+belongs to no issue: `tehas-push-probe.service`, the same dry-run push every
+start runs. The log says `push probe: asking the sandbox whether it can push`.
+
+- **It can push.** The file goes, and the queue and the refreshes go on at once.
+- **It cannot.** The fault is written fresh, and the next check is in ten
+  minutes.
+- **The host could not ask**, for example with no cycle token or with Docker
+  down. The file stays, the log has a `WARN` line, and the next poll asks again.
+
+`~/tehas/logs/dispatch-push-probe.log` says what the last check found. Running
+cycles and planning turns go on. To check at once, after a fix:
+
+```
+~/tehas/bin/tehasbot push-probe   # 0 can push, 3 cannot, 78 could not ask
+```
 
 The fix is nearly always the install of the adapter's app rather than the host's git: the
 install whose token the sandbox is given needs **Contents: Read and write** on
@@ -1070,12 +1134,6 @@ git -C ~/tehas/repos/<name> push --dry-run origin HEAD:refs/heads/tehas-prefligh
 When that push is refused too, the repository, not the container, is the
 problem. When it works, the fault is in what the sandbox is given: a token
 without Contents write, a remote that is not the app's, or an expired install.
-
-The work of a parked cycle is not lost. Its commits are in the cycle's own
-workspace, `~/tehas/work/<product>-<N>/.worktrees/issue-<N>-*`, and the
-driver's combined commit is on the local branch `feature/issue-<N>-...` there.
-A retry moves that workspace to `<product>-<N>.before-retry`.
-Once the push works, retry.
 
 ### `existing-pr-detected`
 

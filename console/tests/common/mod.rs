@@ -18,6 +18,8 @@ pub mod adapter_words;
 mod built;
 pub use built::built;
 
+mod links;
+
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -31,8 +33,8 @@ use tehas_core::testdir::TestDir;
 use tehas_core::testing::{copy_exe, write_exe, EMAIL, GIT_BIN, RESOLVER};
 use tehas_ports::fake::{FakeSite, Faulty, World as FakeWorld};
 use tehas_ports::{
-    AccountKind, Actor, At, BlueprintNo, Body, Caller, ChangeNo, Depth, Mark, Relation, Scope,
-    Standing, TicketKey, Write,
+    AccountKind, Actor, At, BlueprintNo, Caller, ChangeNo, Depth, Mark, Relation, Scope, Standing,
+    TicketKey, Write,
 };
 
 /// The name of the systemctl program the tests stub and read the calls of.
@@ -231,6 +233,14 @@ impl World {
         ))
     }
 
+    /// One host whose tree stands in a short folder (`TestDir::short`),
+    /// whatever `$TMPDIR` is: for a law that serves forge.sock, whose path
+    /// in a container's state under the home must fit the 107 bytes a
+    /// socket binds at.
+    pub fn short() -> World {
+        World::build(TestDir::short())
+    }
+
     fn build(t: TestDir) -> World {
         let home = t.join("home/tehas");
         for d in ["bin", "calls", "deny", "tmp", "tree/bin", "tree/libexec"] {
@@ -371,6 +381,33 @@ impl World {
     /// path as on the passing one (#5480).
     pub fn on_end(&self, f: impl FnOnce() + Send + 'static) {
         self.end_guards.borrow_mut().push(Box::new(f));
+    }
+
+    /// The job `name` of a case, started in the background and standing until
+    /// `fx/letgo`, ends with the world: its status is `calls/<name>.rc` and
+    /// its process group, where it is a job of its own, `calls/<name>.pid`.
+    /// A case that passed has waited for the status, and nothing is done. The
+    /// folder goes with the world, so the job is let go before.
+    pub fn ends_job(&self, name: &'static str) {
+        let t = self.t.path().to_path_buf();
+        self.on_end(move || {
+            let rc = t.join(format!("calls/{name}.rc"));
+            let ended = || {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !rc.is_file() && std::time::Instant::now() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                rc.is_file()
+            };
+            if rc.is_file() || fs::write(t.join("fx/letgo"), "go\n").is_ok() && ended() {
+                return;
+            }
+            if let Ok(pid) = fs::read_to_string(t.join(format!("calls/{name}.pid"))) {
+                let _ = Command::new("kill")
+                    .args(["-KILL", "--", &format!("-{}", pid.trim())])
+                    .status();
+            }
+        });
     }
 
     /// The console of this build, which every run is given as TEHAS_CONSOLE.
@@ -914,6 +951,7 @@ impl World {
             site: faulty,
             _served: served,
             from: (0, 0),
+            links: Default::default(),
         }
     }
 
@@ -960,6 +998,7 @@ impl World {
             site: faulty,
             _served: served,
             from: (0, 0),
+            links: Default::default(),
         }
     }
 
@@ -1289,11 +1328,6 @@ impl World {
         self.rm_fx("store-answers.n");
     }
 
-    /// The store answers as itself again.
-    pub fn store_answers_off(&self) {
-        self.rm_fx("store-answers");
-    }
-
     /// How many calls the answer matched.
     pub fn store_answered(&self) -> u64 {
         fs::read_to_string(self.t.join("store-answers.n"))
@@ -1478,6 +1512,9 @@ pub struct Stand {
     _served: Arc<Served>,
     /// Where the two logs stood when this view was made.
     from: (usize, usize),
+    /// What the stand-in in front of the sockets saw, once `count_links`
+    /// put it there.
+    links: Arc<std::sync::Mutex<links::Seen>>,
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -1518,22 +1555,6 @@ impl Stand {
         }
     }
 
-    /// The texts posted on `n`, oldest first.
-    pub fn notes_on(&self, n: u64) -> Vec<String> {
-        self.writes_on(n)
-            .into_iter()
-            .filter_map(|w| match w {
-                Write::TicketNote { body, .. }
-                | Write::Comment { body, .. }
-                | Write::CommentChange { body, .. } => Some(match body {
-                    Body::Text(t) => t,
-                    Body::Summed(s) => format!("{s:?}"),
-                }),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// How many calls of `op` the site was handed.
     pub fn calls(&self, op: tehas_ports::fake::Op) -> u32 {
         self.site.calls(op)
@@ -1542,6 +1563,11 @@ impl Stand {
     /// The calls the fake keeps, in the order they came.
     pub fn asked(&self) -> Vec<tehas_ports::fake::Call> {
         self.site.asked().into_iter().skip(self.from.1).collect()
+    }
+
+    /// The directory the served sockets stand in.
+    pub fn sock_dir(&self) -> &Path {
+        self._served.dir()
     }
 
     /// Where the two logs stand now.
@@ -1560,7 +1586,25 @@ impl Stand {
             site: Arc::clone(&self.site),
             _served: Arc::clone(&self._served),
             from: (t.wrote, t.asked),
+            links: Arc::clone(&self.links),
         }
+    }
+
+    /// Put a stand-in in front of every served socket from here on, which
+    /// counts the host links each run holds (`common/links.rs`).
+    pub fn count_links(&self) {
+        links::count(self.sock_dir(), &self.links);
+    }
+
+    /// The most host links held at once since `count_links`, every socket
+    /// together.
+    pub fn links_most(&self) -> usize {
+        self.links.lock().unwrap().most
+    }
+
+    /// The host links opened on the socket `name` since `count_links`.
+    pub fn links_opened(&self, name: &str) -> usize {
+        *self.links.lock().unwrap().opened.get(name).unwrap_or(&0)
     }
 }
 

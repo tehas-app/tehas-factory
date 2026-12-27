@@ -671,7 +671,8 @@ const PINNED: &[(&str, &str, &str)] = &[
 ];
 
 /// Held by Rust tests of their own: console/tests/api.rs holds
-/// api.schema.json; console/core/src/plugin/, console/ops/src/plugin.rs and
+/// api.schema.json; console/core/src/plugin/, console/plugin-manifest/src/,
+/// console/ops/src/plugin.rs and
 /// console/tests/events_contract.rs the plugins, the adapter's route table
 /// and persisted operations and the events, console/core/src/plugin/schema.rs the messages of a
 /// plugin's view, and the last the work order id every surface names;

@@ -744,6 +744,29 @@ fn run_host(upstream: &[(&str, &std::ffi::OsStr)]) -> (Option<i32>, String, Vec<
     (status, told, bound)
 }
 
+/// The adapter host carries the code host's own plugin, without which a
+/// factory does no work: it starts and serves on a host that gives it none
+/// of its unit's protections, as this process has none. Neither its unit
+/// nor the fetch's asks for one before the program starts.
+#[test]
+fn the_host_starts_without_a_protection_in_force() {
+    assert!(
+        tehas_core::plugin::fences::own(Path::new("/proc/self")).is_err(),
+        "the tests run with every protection in force, so this law sees nothing"
+    );
+    let (status, told, bound) = run_host(&[]);
+    assert_eq!(status, None, "the host ended: {told}");
+    assert!(!bound.is_empty(), "the host serves: {told}");
+    for unit in [
+        include_str!("../../../host/plugins/tehas-ad.service"),
+        include_str!("../../../host/plugins/tehas-af.service"),
+    ] {
+        for ask in ["ExecStartPre", "ExecCondition", "Assert"] {
+            assert!(!unit.lines().any(|l| l.starts_with(ask)), "{ask}");
+        }
+    }
+}
+
 /// 5.3: a host told to send through an upstream whose client key the unit
 /// did not load stops with 78 before it binds a socket, and names the
 /// credential it lacks.
@@ -930,6 +953,55 @@ fn a_connection_whose_peer_is_not_the_login_user_is_closed_unread() {
     }
     let _threads = host::bind_and_serve(&cfg, runtime(&cfg)).expect("the sockets bind");
     let stream = UnixStream::connect(sock.join(tehas_adapter_api::sockets::NAMES[0]))
+        .expect("the connect goes through the file's group");
+    closed(&stream);
+}
+
+/// The host's peer check refuses a caller it does not admit, such as a
+/// user missing the instance's group, with the same close as a refusal
+/// past a bound: the connection is closed unread before any count is
+/// taken. The caller cannot tell the two apart, so the preflight's stop
+/// says both in the words a status run retries on, and the run's one
+/// more ask is refused the same way, promptly, with nothing answered and
+/// nothing of its work sent; the host's own log names the peer.
+#[test]
+fn a_caller_the_host_does_not_admit_reads_as_closed_unread_and_its_one_more_ask_sends_nothing() {
+    use std::time::Instant;
+    use tehas_adapter_api::caller::{closed_unread, CLOSED_UNREAD};
+    let sock = temp();
+    let mut cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
+    if let Peer::Login { login_uid, .. } = &mut cfg.peer {
+        *login_uid = own_uid() + 1;
+    }
+    let _threads = host::bind_and_serve(&cfg, runtime(&cfg)).expect("the sockets bind");
+    assert!(
+        CLOSED_UNREAD.contains("past a bound") && CLOSED_UNREAD.contains("does not admit"),
+        "the words say what the caller saw, not which refusal it was: {CLOSED_UNREAD}"
+    );
+    for ask in ["the run's first ask", "its one more ask"] {
+        let asked = Instant::now();
+        let Err(down) = AdapterSite::connect(&sock, Socket::Console, Ok(None)) else {
+            panic!("{ask}: a host that does not admit the caller is no site");
+        };
+        assert!(closed_unread(&down.why), "{ask}: {}", down.why);
+        assert!(
+            down.why
+                .starts_with("the adapter host refused the realm question: "),
+            "{ask}: {}",
+            down.why
+        );
+        assert!(
+            down.why.contains(Socket::Console.name()),
+            "{ask}: {}",
+            down.why
+        );
+        assert!(
+            asked.elapsed() < Duration::from_secs(4),
+            "{ask}: the refusal is no wait: {:?}",
+            asked.elapsed()
+        );
+    }
+    let stream = UnixStream::connect(sock.join(Socket::Console.name()))
         .expect("the connect goes through the file's group");
     closed(&stream);
 }
@@ -1184,17 +1256,31 @@ fn past_its_bound_the_host_closes_a_further_connection_unread() {
         move |_: &_| fake.clone() as Arc<dyn p::Site>
     };
     let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
-    let path = sock.join(tehas_adapter_api::sockets::NAMES[1]);
+    // The dispatcher's socket takes its kept place and every shared one,
+    // the console's and MCP's their kept places: the whole host. Each
+    // socket keeps its own share (agent_laws.rs).
+    use tehas_adapter_api::sockets::{Socket, KEPT_EACH, MAX_SHARED};
+    let path = sock.join(Socket::Dispatch.name());
     let mut held = Vec::new();
-    for _ in 0..MAX_LIVE {
-        let stream = UnixStream::connect(&path).expect("a caller connects");
-        held.push(stream);
-        // The accept loop registers a connection before the next connect
-        // arrives: the delay is the loop's own work, generously timed.
-        std::thread::sleep(Duration::from_millis(50));
+    let fill = [
+        (Socket::Dispatch, KEPT_EACH + MAX_SHARED),
+        (Socket::Console, KEPT_EACH),
+        (Socket::Mcp, KEPT_EACH),
+    ];
+    for (socket, n) in fill {
+        for _ in 0..n {
+            let stream = UnixStream::connect(sock.join(socket.name())).expect("a caller connects");
+            held.push(stream);
+            // The accept loop registers a connection before the next connect
+            // arrives: the delay is the loop's own work, generously timed.
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
-    let extra = UnixStream::connect(&path).expect("the file admits the connect");
-    closed(&extra);
+    assert_eq!(held.len(), MAX_LIVE);
+    for name in tehas_adapter_api::sockets::NAMES {
+        let extra = UnixStream::connect(sock.join(name)).expect("the file admits the connect");
+        closed(&extra);
+    }
     // Freeing a place lets the next caller through.
     drop(held);
     std::thread::sleep(Duration::from_millis(200));

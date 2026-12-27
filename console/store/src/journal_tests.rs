@@ -236,7 +236,15 @@ fn an_unknown_write_stays_open_until_a_read_settles_it() {
     let u = ok_at(
         &home,
         8002,
-        &["journal-settle", "--action", &id, "--result", "unknown"],
+        &[
+            "journal-settle",
+            "--action",
+            &id,
+            "--result",
+            "unknown",
+            "--evidence",
+            r#"{"ended":8031}"#,
+        ],
     );
     assert_eq!(u["state"], "unknown");
     assert_eq!(u["result"], json!(null));
@@ -250,6 +258,8 @@ fn an_unknown_write_stays_open_until_a_read_settles_it() {
     let open = ok(&home, &["journal-open"]);
     assert_eq!(open["actions"][0]["state"], "unknown");
     assert_eq!(open["actions"][0]["attempted_at"], 8001);
+    // When its call ended is given back: the settle counts from it.
+    assert_eq!(open["actions"][0]["evidence"], json!({"ended": 8031}));
     // Unknown is said once; the next answer is a read's.
     assert_eq!(
         refused(
@@ -303,6 +313,126 @@ fn an_action_never_attempted_has_no_result_and_is_only_abandoned() {
         ok(&home, &["journal-settle", "--action", &id, "--abandoned"])["state"],
         "abandoned"
     );
+}
+
+/// The poll closes a row as never sent only while it is intended, and the
+/// writer that goes on is then refused its attempt. A row attempted meanwhile
+/// is the site's to tell of: it stays open.
+#[test]
+fn a_row_is_closed_as_never_sent_from_intended_alone() {
+    let home = home("journal-never-sent");
+    let closed = intend(&home, 6000, "6").to_string();
+    let said = ok(
+        &home,
+        &["journal-settle", "--action", &closed, "--never-sent"],
+    );
+    assert_eq!(said["state"], "abandoned");
+    let refuses = |id: &str, args: &[&str]| {
+        let what = [&[args[0], "--action", id][..], &args[1..]].concat();
+        assert_eq!(refused(&home, &what), (1, "action".into()), "{what:?}");
+    };
+    refuses(&closed, &["journal-attempt"]);
+    refuses(&closed, &["journal-settle", "--never-sent"]);
+    let sent = intend(&home, 6010, "7").to_string();
+    ok(&home, &["journal-attempt", "--action", &sent]);
+    refuses(&sent, &["journal-settle", "--never-sent"]);
+    ok(
+        &home,
+        &["journal-settle", "--action", &sent, "--result", "unknown"],
+    );
+    refuses(&sent, &["journal-settle", "--never-sent"]);
+    let open = ok(&home, &["journal-open"]);
+    assert_eq!(open["actions"].as_array().unwrap().len(), 1, "{open}");
+    assert_eq!(open["actions"][0]["state"], "unknown");
+    assert!(usage(&[
+        "journal-settle",
+        "--action",
+        "1",
+        "--never-sent",
+        "--abandoned"
+    ])
+    .contains("--never-sent is taken with --action alone"));
+}
+
+/// A write is not recorded while an open row of its project holds it, an
+/// intended one too, and the answer names the row that ends last, wherever it
+/// stands. The same state, another ticket and another project wait for
+/// nobody, and a row that is closed holds nothing.
+#[test]
+fn a_held_write_is_not_recorded_and_hears_the_latest_end() {
+    let home = home("journal-held");
+    ok_at(&home, 1000, &["poll-begin"]);
+    let mark = |n: u64, on: bool| {
+        let mark = tehas_ports::Mark::State(tehas_ports::State::Running);
+        write_json(&match on {
+            true => tehas_ports::Write::Mark {
+                ticket: ticket(n),
+                mark,
+            },
+            false => tehas_ports::Write::Unmark {
+                ticket: ticket(n),
+                mark,
+            },
+        })
+    };
+    let record = |at: i64, write: &str, repo: &str| {
+        let args = json!({ "repo": repo }).to_string();
+        let mut said = ok_at(
+            &home,
+            at,
+            &[
+                "journal-record",
+                "--poll",
+                "1000",
+                "--write",
+                write,
+                "--args",
+                &args,
+                "--before",
+                "995",
+            ],
+        );
+        (said["action"].take(), said["held"].take())
+    };
+    let row = |at: i64, write: &str| {
+        let (id, held) = record(at, write, "a/b");
+        assert_eq!(held, json!(null));
+        id.to_string()
+    };
+    // Three of one state: they wait for nobody, and each holds its opposite.
+    let long = row(1000, &mark(7, true));
+    ok_at(&home, 1001, &["journal-attempt", "--action", &long]);
+    let ended = r#"{"ended":5000}"#;
+    let lost = ["journal-settle", "--action", &long, "--result", "unknown"];
+    ok(&home, &[&lost[..], &["--evidence", ended]].concat());
+    let early = row(1010, &mark(7, true));
+    ok_at(&home, 1011, &["journal-attempt", "--action", &early]);
+    let intended = row(1020, &mark(7, true));
+    let held = |row: &str, ended: i64| {
+        let row: i64 = row.parse().unwrap();
+        (json!(null), json!({"action": row, "ended": ended}))
+    };
+    let off = mark(7, false);
+    assert_eq!(record(1030, &off, "a/b"), held(&long, 5000));
+    for other in [
+        record(1030, &off, "a/c"),
+        record(1030, &mark(8, false), "a/b"),
+    ] {
+        assert_eq!(other.1, json!(null));
+    }
+    ok(
+        &home,
+        &["journal-settle", "--action", &long, "--result", "ok"],
+    );
+    assert_eq!(record(1030, &off, "a/b"), held(&intended, 1080));
+    let never = ["journal-settle", "--action", &intended, "--never-sent"];
+    ok(&home, &never);
+    assert_eq!(record(1030, &off, "a/b"), held(&early, 1071));
+    ok(
+        &home,
+        &["journal-settle", "--action", &early, "--result", "ok"],
+    );
+    assert_eq!(record(1030, &off, "a/b").1, json!(null));
 }
 
 #[test]
@@ -547,6 +677,101 @@ fn a_write_row_takes_no_kind_no_issue_and_no_body_in_text() {
     assert!(rec(&[], &close, r#"{"write":{}}"#).contains("--args holds a write already"));
 }
 
+/// A merge held to its base and a change made a draft or ready are recorded
+/// on their change, and given back as they were recorded.
+#[test]
+fn a_merge_as_and_a_draft_are_rows_of_their_change() {
+    let home = home("journal-merge-as");
+    ok_at(&home, 8000, &["poll-begin"]);
+    let no = tehas_ports::ChangeNo::new(9).unwrap();
+    let merge = tehas_ports::Write::MergeAs {
+        no,
+        head: tehas_ports::CommitId::new("a".repeat(40)).unwrap(),
+        base: tehas_ports::Branch::new("main").unwrap(),
+        how: tehas_ports::MergeHow::Squash,
+        subject: None,
+        drop_head: true,
+    };
+    let draft = tehas_ports::Write::SetDraft { no, draft: true };
+    for (write, kind) in [(merge, "change-merge-as"), (draft, "change-draft")] {
+        let write = serde_json::to_string(&write).unwrap();
+        ok_at(
+            &home,
+            8000,
+            &[
+                "journal-record",
+                "--poll",
+                "8000",
+                "--write",
+                &write,
+                "--args",
+                r#"{"repo":"a/b"}"#,
+                "--before",
+                "7999",
+            ],
+        );
+        let open = ok(&home, &["journal-open"]);
+        let row = open["actions"].as_array().unwrap().last().unwrap();
+        assert_eq!((&row["kind"], &row["issue"]), (&json!(kind), &json!(9)));
+        assert_eq!(
+            row["args"]["write"],
+            serde_json::from_str::<serde_json::Value>(&write).unwrap()
+        );
+    }
+}
+
+/// An open row says when the same write went again: after it, though that
+/// one is settled, or beside it. One of before it that is settled, and
+/// another write of the issue, are not the same.
+#[test]
+fn an_open_row_says_that_its_write_went_again() {
+    let home = home("journal-again");
+    ok_at(&home, 8000, &["poll-begin"]);
+    let sent = |at: i64, state: tehas_ports::State, result: &str| {
+        let write = serde_json::to_string(&tehas_ports::Write::Mark {
+            ticket: tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(7).unwrap()),
+            mark: tehas_ports::Mark::State(state),
+        })
+        .unwrap();
+        let r = ok_at(
+            &home,
+            at,
+            &[
+                "journal-record",
+                "--poll",
+                "8000",
+                "--write",
+                &write,
+                "--args",
+                r#"{"repo":"a/b"}"#,
+                "--before",
+                "7999",
+            ],
+        );
+        let id = r["action"].to_string();
+        ok_at(&home, at, &["journal-attempt", "--action", &id]);
+        ok_at(
+            &home,
+            at,
+            &["journal-settle", "--action", &id, "--result", result],
+        );
+    };
+    let again = || -> Vec<bool> {
+        let open = ok(&home, &["journal-open"]);
+        let rows = open["actions"].as_array().unwrap().iter();
+        rows.map(|r| r["again"] == json!(true)).collect()
+    };
+    use tehas_ports::State::{Planning, Running};
+    sent(8001, Running, "ok");
+    sent(8002, Running, "unknown");
+    sent(8003, Planning, "ok");
+    assert_eq!(again(), [false]);
+    sent(8004, Running, "ok");
+    assert_eq!(again(), [true]);
+    sent(8005, Running, "unknown");
+    assert_eq!(again(), [true, true]);
+}
+
 /// Every word a write is recorded by is one of `KINDS`, and no two kinds
 /// share one but the two notes and the two edits, as 1.x wrote them. A
 /// change's edit has no word, so it is not here.
@@ -580,6 +805,8 @@ fn each_write_kind_has_its_own_word_in_kinds() {
         K::UnmarkChange,
         K::CloseChange,
         K::Merge,
+        K::MergeAs,
+        K::SetDraft,
         K::Propose,
         K::Tag,
     ];
@@ -603,4 +830,46 @@ fn each_write_kind_has_its_own_word_in_kinds() {
     assert_eq!(words.len(), all.len() - 2);
     assert_eq!(crate::journal::word(K::EditChange), None);
     assert_eq!(crate::journal::word(K::Unknown), None);
+}
+
+/// Two writes that undo each other, recorded at the same moment: one row
+/// stands, and the other write hears of it. Both on record, each would be
+/// sent, and the later to land would win.
+#[test]
+fn of_two_opposite_writes_recorded_at_once_one_is_on_record() {
+    let home = home("journal-opposite");
+    ok_at(&home, 1000, &["poll-begin"]);
+    let mark = tehas_ports::Mark::State(tehas_ports::State::Running);
+    let on = tehas_ports::Write::Mark {
+        ticket: ticket(7),
+        mark: mark.clone(),
+    };
+    let off = tehas_ports::Write::Unmark {
+        ticket: ticket(7),
+        mark,
+    };
+    let args = r#"{"repo":"example-owner/example-product"}"#;
+    let both = std::sync::Barrier::new(2);
+    let (home, both) = (&home, &both);
+    std::thread::scope(|s| {
+        for write in [write_json(&on), write_json(&off)] {
+            s.spawn(move || {
+                let record = [
+                    "journal-record",
+                    "--poll",
+                    "1000",
+                    "--write",
+                    &write,
+                    "--args",
+                    args,
+                    "--before",
+                    "995",
+                ];
+                both.wait();
+                let _ = call_at(home, 1000, &record);
+            });
+        }
+    });
+    let open = ok(home, &["journal-open"]);
+    assert_eq!(open["actions"].as_array().unwrap().len(), 1, "{open}");
 }

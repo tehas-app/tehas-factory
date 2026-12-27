@@ -47,51 +47,6 @@ const GIB: u64 = 1_073_741_824;
 /// The poll's clock: 2026-10-31T00:00:00Z.
 const NOW: u64 = 1_793_404_800;
 
-/// The world of reset(): one issue, #7, labelled tehas:ready by alice; one
-/// slot; a slice of 20 GiB with nothing in it; 40 GB of disk.
-fn base() -> (Value, Value) {
-    let settings = json!({
-        "TEHAS_REPO": "acme/widget",
-        "TEHAS_ALLOWED_LABELERS": "alice", "TEHAS_MAX_CYCLES": 1,
-        "TEHAS_BOT_LOGIN": "tehas-bot",
-    });
-    let snapshot = json!({
-        "repo": "acme/widget",
-        "plan_open": [],
-        "running": [],
-        "ready": [{"number": 7, "labels": [{"name": "tehas:ready"}]}],
-        "blocked": [],
-        "awaiting": [],
-        "limit": {"state": "none"},
-        "slice": {
-            "show": {"FragmentPath": "/etc/systemd/system/tehas.slice", "ActiveState": "active",
-                     "MemoryMax": (20 * GIB).to_string()},
-            "docker": "systemd 2",
-            "controllers": "cpuset cpu io memory hugetlb pids rdma misc",
-            "cpus": "8",
-            "root": "/sys/fs/cgroup",
-            "scopes": {},
-            "pressure": pressure("0.00", "0.00"),
-        },
-        "endpoint": {},
-        "disk_kb": 40 * 1_048_576,
-        "issues": {},
-        "now": NOW,
-        "hostname": "tehas-test",
-        "bot_prs": [],
-        "marked": [],
-        "planning": [],
-        "refresh_history": [],
-        "leftovers": [],
-        "asking": [],
-        "owed": [],
-        "plans": [],
-        "refines": [],
-        "refines_owed": [],
-    });
-    (settings, snapshot)
-}
-
 fn pressure(full: &str, some: &str) -> String {
     format!("some avg10=0.00 avg60={some} avg300=0.00 total=0\nfull avg10=0.00 avg60={full} avg300=0.00 total=0\n")
 }
@@ -646,101 +601,127 @@ fn credits(case: &str, snap: &str, settings: &Settings) -> Credits {
     )
 }
 
-/// A case of a suite of the fixtures.
-struct Case<'a> {
-    suite: &'a Value,
-    own: &'a Value,
-}
-
-/// What a case starts from.
-struct Start {
-    settings: Value,
-    snap: Value,
-}
-
-impl Case<'_> {
-    fn start(&self) -> Start {
-        let (suite, c) = (self.suite, self.own);
-        let (mut settings, mut snap) = base();
-        // A suite's own settings, under each case's.
-        if let Some(s) = suite.get("settings") {
-            merge(&mut settings, s);
-        }
-        if let Some(s) = c.get("settings") {
-            merge(&mut settings, s);
-        }
-        if let Some(s) = c.get("snapshot") {
-            merge(&mut snap, s);
-        }
-        expand(c, &mut snap);
-        if let Some(s) = c.get("after") {
-            merge(&mut snap, s);
-        }
-        // `rawBody` is the issue's text as GitHub gives it. A record that a
-        // case gives none has its body as it is, or the empty text.
-        let issues = snap["issues"].as_object_mut().into_iter().flatten();
-        for (_, i) in issues {
-            for k in ["edit", "work", "view"] {
-                let Some(r) = i.get_mut(k).and_then(Value::as_object_mut) else {
-                    continue;
-                };
-                if r.is_empty() || r.get("failed") == Some(&json!(true)) {
-                    continue;
-                }
-                let body = r.get("body").filter(|b| !b.is_null());
-                let body = body.cloned().unwrap_or_else(|| json!(""));
-                r.entry("rawBody").or_insert(body);
-                // The site's word on the files of the text, as the queue
-                // read stamps it: the fixture world lists what its text
-                // links. A case may stamp its own, null included.
-                if k == "work" && !r.contains_key("attachments") {
-                    let raw = r.get("rawBody").and_then(Value::as_str).unwrap_or("");
-                    r.insert(
-                        "attachments".into(),
-                        json!(tehas_dispatch::text::link_list(raw)),
-                    );
-                }
-            }
-        }
-        // drop: facts the snapshot lacks, as dotted paths.
-        for path in c
-            .get("drop")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let keys: Vec<&str> = path.as_str().unwrap().split('.').collect();
-            let (last, up) = keys.split_last().unwrap();
-            let mut at = &mut snap;
-            for k in up {
-                at = &mut at[*k];
-            }
-            at.as_object_mut().unwrap().remove(*last);
-        }
-        // A row an issue carries as its approval is a row the claim put
-        // into the store: it holds the proof of the event that credited its
-        // account, and a row of the host holds the host's proof. A case that
-        // means a row of no proof says so with `"proof": null`. Rows the
-        // `approved` shorthand writes already carry their proof. The root a
-        // derived row rests on reads with its own proof.
-        if let Some(issues) = snap.get_mut("issues").and_then(Value::as_object_mut) {
-            for (_, i) in issues.iter_mut() {
-                if let Some(a) = i.get_mut("approval").and_then(Value::as_object_mut) {
-                    if !a.contains_key("proof") {
-                        let host = a.get("how").and_then(Value::as_str) == Some("host");
-                        a.insert("proof".into(), json!(if host { "host" } else { "event" }));
-                    }
-                    if let Some(r) = a.get_mut("rests_on").and_then(Value::as_object_mut) {
-                        if !r.contains_key("proof") {
-                            let host = r.get("how").and_then(Value::as_str) == Some("host");
-                            r.insert("proof".into(), json!(if host { "host" } else { "event" }));
-                        }
-                    }
-                }
-            }
-        }
-        Start { settings, snap }
+/// The settings and the snapshot of a case of `suite`, over the world of
+/// reset(): one issue, #7, labelled tehas:ready by alice; one
+/// slot; a slice of 20 GiB with nothing in it; 40 GB of disk.
+fn world_of(suite: &Value, c: &Value) -> (Value, Value) {
+    let mut settings = json!({
+        "TEHAS_REPO": "acme/widget",
+        "TEHAS_ALLOWED_LABELERS": "alice", "TEHAS_MAX_CYCLES": 1,
+        "TEHAS_BOT_LOGIN": "tehas-bot",
+    });
+    let mut snap = json!({
+        "repo": "acme/widget",
+        "plan_open": [],
+        "running": [],
+        "ready": [{"number": 7, "labels": [{"name": "tehas:ready"}]}],
+        "blocked": [],
+        "awaiting": [],
+        "limit": {"state": "none"},
+        "slice": {
+            "show": {"FragmentPath": "/etc/systemd/system/tehas.slice", "ActiveState": "active",
+                     "MemoryMax": (20 * GIB).to_string()},
+            "docker": "systemd 2",
+            "controllers": "cpuset cpu io memory hugetlb pids rdma misc",
+            "cpus": "8",
+            "root": "/sys/fs/cgroup",
+            "scopes": {},
+            "pressure": pressure("0.00", "0.00"),
+        },
+        "endpoint": {},
+        "disk_kb": 40 * 1_048_576,
+        "issues": {},
+        "now": NOW,
+        "hostname": "tehas-test",
+        "bot_prs": [],
+        "marked": [],
+        "planning": [],
+        "refresh_history": [],
+        "leftovers": [],
+        "asking": [],
+        "owed": [],
+        "plans": [],
+        "refines": [],
+        "refines_owed": [],
+    });
+    // A suite's own settings, under each case's.
+    if let Some(s) = suite.get("settings") {
+        merge(&mut settings, s);
     }
+    if let Some(s) = c.get("settings") {
+        merge(&mut settings, s);
+    }
+    if let Some(s) = c.get("snapshot") {
+        merge(&mut snap, s);
+    }
+    expand(c, &mut snap);
+    if let Some(s) = c.get("after") {
+        merge(&mut snap, s);
+    }
+    // `rawBody` is the issue's text as GitHub gives it. A record that a
+    // case gives none has its body as it is, or the empty text.
+    let issues = snap["issues"].as_object_mut().into_iter().flatten();
+    for (_, i) in issues {
+        for k in ["edit", "work", "view"] {
+            let Some(r) = i.get_mut(k).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            if r.is_empty() || r.get("failed") == Some(&json!(true)) {
+                continue;
+            }
+            let body = r.get("body").filter(|b| !b.is_null());
+            let body = body.cloned().unwrap_or_else(|| json!(""));
+            r.entry("rawBody").or_insert(body);
+            // The site's word on the files of the text, as the queue
+            // read stamps it: the fixture world lists what its text
+            // links. A case may stamp its own, null included.
+            if k == "work" && !r.contains_key("attachments") {
+                let raw = r.get("rawBody").and_then(Value::as_str).unwrap_or("");
+                r.insert(
+                    "attachments".into(),
+                    json!(tehas_dispatch::text::link_list(raw)),
+                );
+            }
+        }
+    }
+    // drop: facts the snapshot lacks, as dotted paths.
+    for path in c
+        .get("drop")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let keys: Vec<&str> = path.as_str().unwrap().split('.').collect();
+        let (last, up) = keys.split_last().unwrap();
+        let mut at = &mut snap;
+        for k in up {
+            at = &mut at[*k];
+        }
+        at.as_object_mut().unwrap().remove(*last);
+    }
+    // A row an issue carries as its approval is a row the claim put
+    // into the store: it holds the proof of the event that credited its
+    // account, and a row of the host holds the host's proof. A case that
+    // means a row of no proof says so with `"proof": null`. Rows the
+    // `approved` shorthand writes already carry their proof. The root a
+    // derived row rests on reads with its own proof.
+    if let Some(issues) = snap.get_mut("issues").and_then(Value::as_object_mut) {
+        for (_, i) in issues.iter_mut() {
+            if let Some(a) = i.get_mut("approval").and_then(Value::as_object_mut) {
+                if !a.contains_key("proof") {
+                    let host = a.get("how").and_then(Value::as_str) == Some("host");
+                    a.insert("proof".into(), json!(if host { "host" } else { "event" }));
+                }
+                if let Some(r) = a.get_mut("rests_on").and_then(Value::as_object_mut) {
+                    if !r.contains_key("proof") {
+                        let host = r.get("how").and_then(Value::as_str) == Some("host");
+                        r.insert("proof".into(), json!(if host { "host" } else { "event" }));
+                    }
+                }
+            }
+        }
+    }
+    (settings, snap)
 }
 
 fn run_suite(name: &str) {
@@ -750,11 +731,7 @@ fn run_suite(name: &str) {
     let mut failures = Vec::new();
     for c in suite["cases"].as_array().unwrap() {
         let name = c["case"].as_str().unwrap();
-        let case = Case {
-            suite: &suite,
-            own: c,
-        };
-        let Start { settings, snap } = case.start();
+        let (settings, snap) = world_of(&suite, c);
         let dry = c.get("dry") == Some(&json!(true));
         let settings = Settings::parse(&settings);
         let credited = credits(&c.to_string(), &snap.to_string(), &settings);
@@ -1105,42 +1082,7 @@ fn held_and_the_rest_decided(name: &str) {
         .expect("the case is in known.json");
     let why = c["expect"]["log"][0].as_str().unwrap();
     let why = why.strip_prefix("ERROR: ").unwrap_or(why).to_string();
-    let (mut settings, mut snap) = base();
-    if let Some(s) = c.get("settings") {
-        merge(&mut settings, s);
-    }
-    if let Some(s) = c.get("snapshot") {
-        merge(&mut snap, s);
-    }
-    expand(c, &mut snap);
-    if let Some(s) = c.get("after") {
-        merge(&mut snap, s);
-    }
-    // The held path reads the same records as the poll: fill them the same
-    // way, so a case that means to start holds its own text.
-    let issues = snap["issues"].as_object_mut().into_iter().flatten();
-    for (_, i) in issues {
-        for k in ["edit", "work", "view"] {
-            let Some(r) = i.get_mut(k).and_then(Value::as_object_mut) else {
-                continue;
-            };
-            if r.is_empty() || r.get("failed") == Some(&json!(true)) {
-                continue;
-            }
-            let body = r.get("body").filter(|b| !b.is_null());
-            let body = body.cloned().unwrap_or_else(|| json!(""));
-            r.entry("rawBody").or_insert(body);
-            // The site's word, as the queue read stamps it; see the poll's
-            // loader.
-            if k == "work" && !r.contains_key("attachments") {
-                let raw = r.get("rawBody").and_then(Value::as_str).unwrap_or("");
-                r.insert(
-                    "attachments".into(),
-                    json!(tehas_dispatch::text::link_list(raw)),
-                );
-            }
-        }
-    }
+    let (settings, snap) = world_of(&suite, c);
     let (s, settings) = (Snapshot::parse(&snap), Settings::parse(&settings));
     let credited = credits(&c.to_string(), &snap.to_string(), &settings);
     let mut held = Vec::new();
@@ -1339,14 +1281,7 @@ fn a_poll_with_no_room_gives_each_issue_the_reason_a_poll_with_room_gives() {
         }
         let suite: Value = serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap();
         for c in suite["cases"].as_array().into_iter().flatten() {
-            let case = Case {
-                suite: &suite,
-                own: c,
-            };
-            let Start {
-                mut settings,
-                mut snap,
-            } = case.start();
+            let (mut settings, mut snap) = world_of(&suite, c);
             settings["TEHAS_MAX_CYCLES"] = json!(50);
             settings["TEHAS_MAX_AWAITING"] = json!(500);
             // Every road to a start: the three lists of rule 6, a retry
@@ -1470,11 +1405,7 @@ fn an_unread_issue_leaves_the_reason_of_a_refresh_as_it_is() {
         }
         let suite: Value = serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap();
         for c in suite["cases"].as_array().into_iter().flatten() {
-            let case = Case {
-                suite: &suite,
-                own: c,
-            };
-            let Start { settings, mut snap } = case.start();
+            let (settings, mut snap) = world_of(&suite, c);
             let requests = snap["refresh_requests"].clone();
             let (Some(asked), Some(answer)) = (requests.as_array(), snap.get("continues").cloned())
             else {
@@ -1627,4 +1558,82 @@ fn an_issue_to_plan_with_an_unreadable_edit_history_is_held_and_the_poll_decides
     held_and_the_rest_decided(
         "an issue labelled to plan whose edit history could not be read is held and the poll decides the rest",
     );
+}
+
+/// Every case of every suite whose decision begins a planning turn is decided
+/// again with the locks of its issues held and #88 ready: no turn begins, the
+/// one that waits is said, and #88 starts as it does with no issue to plan.
+/// The one place that begins a turn is counted too, so a new road goes by it.
+#[test]
+fn a_turn_that_waits_never_ends_the_decision_of_any_fixture() {
+    let dir = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
+    let (mut first, mut next, mut refine) = (0, 0, 0);
+    let mut bad = Vec::new();
+    for file in fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
+        if file.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let suite: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        for c in suite["cases"].as_array().unwrap() {
+            let (settings, mut snap) = world_of(&suite, c);
+            let settings = Settings::parse(&settings);
+            let decided = |snap: &Value| {
+                let credited = credits(&c.to_string(), &snap.to_string(), &settings);
+                let d = decide(&Snapshot::parse(snap), &settings, &credited, false);
+                let turn = d
+                    .actions
+                    .iter()
+                    .map(Value::from)
+                    .find(|a| a.get("plan_turn").is_some());
+                (d, turn)
+            };
+            let Some(turn) = decided(&snap).1 else {
+                continue;
+            };
+            let n = &turn["plan_turn"];
+            snap["ready"] = json!([{"number": 88, "labels": [{"name": GRANTING[0]}]}]);
+            snap["issues"]["88"] = json!({"events": [ready_event("alice", None)],
+                "edit": {"lastEditedAt": null, "editor": null, "body": "", "rawBody": ""},
+                "work": {"number": 88, "state": "open", "body": "", "rawBody": "", "attachments": []},
+                "prs": [], "comments": {"failed": true}, "park": null, "approval": null,
+                "current": null, "refresh_said": ""});
+            let mut none = snap.clone();
+            let mut locks = Map::new();
+            for (list, key) in [
+                ("plans", "number"),
+                ("refines", "number"),
+                ("asking", "number"),
+                ("refines_owed", "issue"),
+            ] {
+                for x in snap[list].as_array().into_iter().flatten() {
+                    locks.insert(x[key].to_string(), json!("T"));
+                }
+                none[list] = json!([]);
+            }
+            // A world that starts no cycle whatever is planned says nothing.
+            if !decided(&none).0.picked.contains(&88) {
+                continue;
+            }
+            snap["plan_locks"] = Value::Object(locks);
+            let (d, begun) = decided(&snap);
+            let line = format!("planning #{n} waits: a turn run by hand holds its lock since T");
+            if begun.is_some() || !d.picked.contains(&88) || !d.log.contains(&line) {
+                bad.push(format!("{} {}: {:?}", file.display(), c["case"], d.log));
+            }
+            match (turn["kind"].as_str(), turn["auto"].as_str()) {
+                (Some("next"), _) => next += 1,
+                (_, Some(_)) => refine += 1,
+                _ => first += 1,
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert!(
+        first > 0 && next > 0 && refine > 0,
+        "{first} first turns, {next} answers, {refine} refines"
+    );
+    let rules = include_str!("../src/decide/plan.rs").to_owned()
+        + include_str!("../src/decide/retry.rs")
+        + include_str!("../src/decide.rs");
+    assert_eq!(rules.matches("Action::PlanTurn {").count(), 1);
 }

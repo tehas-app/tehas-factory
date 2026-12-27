@@ -1596,7 +1596,7 @@
    }
   },
   {
-   "case": "red: passed, a refresh starts while the sandbox cannot push",
+   "case": "red: passed, a refresh waits for the sandbox that cannot push alone",
    "settings": {
     "TEHAS_SIZE_MAX_FILES": "3",
     "TEHAS_BRANCH_CHECK": "verify"
@@ -1703,19 +1703,19 @@
    },
    "expect": {
     "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
-     {
-      "start": 7,
-      "given": "refresh"
-     }
-    ],
+    "picked": [],
     "report": {
      "why": "lane",
      "hold": "holding: the sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot)"
-    }
+    },
+    "no_actions": [
+     {
+      "start": 7
+     },
+     {
+      "refresh_drop": 7
+     }
+    ]
    }
   },
   {

@@ -2,8 +2,9 @@
 //! 4.1: what a host keeps, when a candidate is accepted, and which entry
 //! runs (plugin spec 2.0.0 parts 4 and 4.1; tehas-app/tehas-factory#3302).
 //!
-//! The list is `plugins.json` beside its Sigstore bundle `plugins.json.sig`.
-//! A host trusts it only through the signature, never through where it was
+//! The list is `plugins-v2.json` beside its Sigstore bundle
+//! `plugins-v2.json.sig`; hosts before 2.3 read `plugins.json`, and
+//! `vetted/pair.rs` says what the two owe each other. A host trusts it only through the signature, never through where it was
 //! fetched from. The bytes go to the port below, which answers bytes in and
 //! a typed verdict out; the rules beside it keep the accepted state. The
 //! signature check itself is the adapter of `vetted/verify.rs`, behind the
@@ -90,9 +91,16 @@
 use crate::time;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+pub use tehas_plugin_manifest::held;
+pub(crate) use tehas_plugin_manifest::shapes::{
+    git_host, is_container_host, is_docs, is_git_root, is_kit_name, is_token_prefix,
+    SETTLE_SECONDS_MOST,
+};
+pub use tehas_plugin_manifest::shapes::{TokenRest, TokenShape};
 
 #[cfg(feature = "mask")]
 pub mod embedded;
+pub mod pair;
 #[cfg(feature = "vetted-list")]
 pub mod verify;
 
@@ -448,6 +456,14 @@ pub struct Entry {
     pub vendor: BTreeMap<String, Vendor>,
     /// Each WebAssembly module, hashed and rebuilt.
     pub wasm: BTreeMap<String, Wasm>,
+    /// The modules and the source of a package built outside tehas,
+    /// whose build cannot be repeated byte for byte: its modules are
+    /// hashed, never rebuilt, and an entry carrying it is never blessed
+    /// (the decision of 2026-12-16). None: every module of the entry is
+    /// rebuilt.
+    // Absent, never null: a host of 2.1 or 2.2 refuses a key it does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<External>,
     /// The network origins, with their credential flags: an adapter's
     /// entry has them, an ordinary plugin's has none.
     pub origins: Option<Vec<Origin>>,
@@ -475,6 +491,11 @@ pub struct Entry {
     /// The shapes of the adapter's tokens: what a token begins with,
     /// what it goes on with, and how long it is at the least.
     pub token_shapes: Option<Vec<TokenShape>>,
+    /// The adapter's settle time in whole seconds, copied from the
+    /// manifest: how long after the end of its call a write may still land
+    /// or stay out of the site's reads. None where the manifest says none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settle_seconds: Option<u64>,
     /// The grants the vetted commit asks.
     pub grants: Vec<String>,
     /// The policy world and version, the plugin's or the adapter's,
@@ -494,6 +515,31 @@ pub struct Entry {
     /// The reason a refused or revoked row carries.
     #[serde(default)]
     pub refusal: Option<String>,
+}
+
+impl Entry {
+    /// How the entry's modules came to be: `External` when the entry
+    /// flags a package built outside tehas, `Rebuilt` otherwise.
+    pub fn provenance(&self) -> Provenance {
+        match &self.external {
+            Some(_) => Provenance::External,
+            None => Provenance::Rebuilt,
+        }
+    }
+
+    /// The hash the entry holds for the module `name`: the rebuilt map
+    /// first, the external map beside it. One lookup, so a module of
+    /// either provenance is held to its hash the same way: whatever the
+    /// bytes go, they answer to the entry's hash of them and no other.
+    pub fn module_sha256(&self, name: &str) -> Option<&str> {
+        if let Some(w) = self.wasm.get(name) {
+            return Some(w.sha256.as_str());
+        }
+        self.external
+            .as_ref()
+            .and_then(|x| x.wasm.get(name))
+            .map(|w| w.sha256.as_str())
+    }
 }
 
 /// A vendor library as the audit answered of it.
@@ -517,6 +563,41 @@ pub struct Wasm {
     pub rebuilt: bool,
 }
 
+/// What a package built outside tehas binds in place of rebuilt
+/// modules: the modules by name, hashed, and the source they were built
+/// from. A rebuild cannot be asked of such a package (its Wizer
+/// snapshot's heap data differs between builds), so its modules stand on
+/// their sha256 alone, with the source named beside them (the decision
+/// of 2026-12-16). An entry carrying one is never blessed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct External {
+    /// Each WebAssembly module by name and hash: no module named here
+    /// is also named in the entry's `wasm`.
+    pub wasm: BTreeMap<String, ExternalWasm>,
+    /// The source the package was built from: `<repo>@<commit>`, owner
+    /// and name at the 40-hex commit the build was made at.
+    pub source: String,
+}
+
+/// One WebAssembly module of an external package: hashed, never rebuilt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalWasm {
+    pub sha256: String,
+}
+
+/// How the modules of an accepted entry came to be. The one word for
+/// both provenances, carried wherever the accepted entry's data runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provenance {
+    /// Rebuilt from the entry's source and matched byte for byte.
+    Rebuilt,
+    /// Built outside tehas, not rebuilt: its modules stand on their
+    /// sha256 alone.
+    External,
+}
+
 /// One network origin an adapter's entry binds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -524,58 +605,6 @@ pub struct Origin {
     pub id: String,
     pub host: String,
     pub credential: bool,
-}
-
-/// One shape of the adapter's tokens: what a token begins with, what it
-/// goes on with, and how long it is at the least. The gateway reads a
-/// token's shape to tell the adapter's own from the host's.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TokenShape {
-    /// The token's first characters, three to sixteen of them.
-    pub prefix: String,
-    /// What follows the prefix.
-    pub rest: TokenRest,
-    /// The token's least length, the prefix among them.
-    pub least: u8,
-    /// True where the shape is a user token of an App that expires: the
-    /// one kind a person may bring to a development session. The list of
-    /// shapes tells tokens apart; this mark says what a person may bring.
-    /// A plain bool: absent and false are one thing, no; a null is
-    /// refused, as the schema says.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub person: bool,
-}
-
-/// A plain no is left out on the way back out: what read as absent
-/// stays absent, and only a true is written.
-fn is_false(v: &bool) -> bool {
-    !*v
-}
-
-/// What follows a token's prefix.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TokenRest {
-    /// Letters and digits.
-    Alnum,
-    /// Letters, digits, hyphen and underscore.
-    Word,
-    /// Base64url: letters, digits, hyphen and underscore, in the
-    /// alphabet a link may carry.
-    Base64Url,
-}
-
-impl TokenRest {
-    /// Whether `b` may stand after the prefix.
-    pub fn holds(self, b: u8) -> bool {
-        match self {
-            TokenRest::Alnum => b.is_ascii_alphanumeric(),
-            TokenRest::Word | TokenRest::Base64Url => {
-                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
-            }
-        }
-    }
 }
 
 /// One row of the list: a plugin and its entry.
@@ -605,7 +634,7 @@ pub struct Needs {
     pub tehas: String,
 }
 
-/// The signed list itself: `plugins.json`.
+/// The signed list itself, either file of a release.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VettedList {
@@ -852,80 +881,6 @@ pub(crate) fn is_operation(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// The address of a manual page: https, its host onward plain of any
-/// query, fragment or user info, to 256 characters.
-pub(crate) fn is_docs(s: &str) -> bool {
-    s.strip_prefix("https://").is_some_and(|rest| {
-        !rest.is_empty() && !rest.contains(['?', '#', '@']) && s.chars().count() <= 256
-    })
-}
-
-/// The one address git may reach: an https host of lowercase letters,
-/// digits, dots and hyphens, each end a letter or a digit, ending on a
-/// `/` a shell reads as the end of the line. Nothing else a shell knows
-/// may stand in it.
-pub(crate) fn is_git_root(s: &str) -> bool {
-    git_host(s).is_some_and(|body| {
-        !body.is_empty()
-            && s.chars().count() <= 128
-            && body
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
-            && body
-                .as_bytes()
-                .first()
-                .is_some_and(|b| b.is_ascii_alphanumeric())
-            && body
-                .as_bytes()
-                .last()
-                .is_some_and(|b| b.is_ascii_alphanumeric())
-    })
-}
-
-/// The host of a git root, the `https://` and the trailing `/` apart.
-pub(crate) fn git_host(s: &str) -> Option<&str> {
-    s.strip_prefix("https://")?.strip_suffix('/')
-}
-
-/// A container's host: lowercase labels of letters, digits and hyphens,
-/// each end a letter or a digit, and a last label that begins as a
-/// letter and is at least two.
-pub(crate) fn is_container_host(s: &str) -> bool {
-    let labels: Vec<&str> = s.split('.').collect();
-    labels.len() >= 2
-        && labels.iter().enumerate().all(|(n, label)| {
-            let last = n + 1 == labels.len();
-            !label.is_empty()
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-                && label
-                    .as_bytes()
-                    .first()
-                    .is_some_and(|b| b.is_ascii_alphanumeric())
-                && label
-                    .as_bytes()
-                    .last()
-                    .is_some_and(|b| b.is_ascii_alphanumeric())
-                && (!last || (label.len() >= 2 && label.as_bytes()[0].is_ascii_lowercase()))
-        })
-}
-
-/// A kit's name: a lowercase word to 32 characters.
-pub(crate) fn is_kit_name(s: &str) -> bool {
-    (1..=32).contains(&s.chars().count())
-        && s.as_bytes().first().is_some_and(|b| b.is_ascii_lowercase())
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
-/// A token's prefix: 3 to 16 of letters, digits, hyphen and underscore.
-pub(crate) fn is_token_prefix(s: &str) -> bool {
-    (3..=16).contains(&s.chars().count())
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-}
-
 /// The most container hosts and kit names an entry may name, and the
 /// most token shapes it may describe.
 const HOSTS_MAX: usize = 8;
@@ -1091,6 +1046,7 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
         ("kit hash", e.kit_sha256.is_some()),
         ("kit names", e.kit_names.is_some()),
         ("token shapes", e.token_shapes.is_some()),
+        ("settle time", e.settle_seconds.is_some()),
     ] {
         if had && !adapter {
             return Err(format!(
@@ -1188,6 +1144,13 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
             ));
         }
     }
+    if let Some(n) = e.settle_seconds {
+        if !(1..=SETTLE_SECONDS_MOST).contains(&n) {
+            return Err(format!(
+                "the plugin {plugin}'s entry names a settle time of {n} seconds, not 1 to {SETTLE_SECONDS_MOST}"
+            ));
+        }
+    }
     for (lib, v) in &e.vendor {
         if lib.is_empty() || v.version.is_empty() || !is_hex_shape(&v.upstream) || !v.matches {
             return Err(format!(
@@ -1202,6 +1165,42 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
                 "the plugin {plugin}'s module {} is not hashed and rebuilt",
                 super::shown(name, false)
             ));
+        }
+    }
+    // The external package of a third-party entry (the decision of
+    // 2026-12-16): its modules take the same name and hash checks as
+    // the rebuilt ones, no module crosses the two maps, and the entry
+    // is never blessed: the blessed mark speaks for a rebuild, which an
+    // external package cannot show.
+    if let Some(x) = &e.external {
+        let pinned = x
+            .source
+            .split_once('@')
+            .is_some_and(|(repo, commit)| is_repo(repo) && is_commit(commit));
+        if !pinned {
+            return Err(format!(
+                "the plugin {plugin}'s external source is not a repository at a commit: {}",
+                super::shown(&x.source, false)
+            ));
+        }
+        if e.blessed {
+            return Err(format!(
+                "the plugin {plugin}'s entry is blessed and external at once: a package built outside tehas is never blessed"
+            ));
+        }
+        for (name, w) in &x.wasm {
+            if e.wasm.contains_key(name) {
+                return Err(format!(
+                    "the plugin {plugin}'s module {} is named rebuilt and external at once",
+                    super::shown(name, false)
+                ));
+            }
+            if name.is_empty() || !is_sha256(&w.sha256) {
+                return Err(format!(
+                    "the plugin {plugin}'s external module {} is not hashed",
+                    super::shown(name, false)
+                ));
+            }
         }
     }
     if e.grants.iter().any(|g| g.is_empty()) {
@@ -2459,6 +2458,9 @@ pub struct Running {
     pub dist_sha256: String,
     pub routes_sha256: Option<String>,
     pub source: EntrySource,
+    /// How the running entry's modules came to be: a surface shows
+    /// "external" beside a plugin whose provenance is `External`.
+    pub provenance: Provenance,
 }
 
 /// Why the plugin holds, named (4.1: a hold names the cause; the adapter
@@ -3322,35 +3324,6 @@ pub fn which_entry(
     ))
 }
 
-/// Whether the turning-on click never gives `word`, of the narrowing of
-/// decision 28 (operator spec part 4, "Except grants on a person's
-/// path"). The held families are the gate grant `hook:before:<event>`,
-/// whose policy the admin chooses; the phase grant `phase:<id>`, whose
-/// policy is pass or hold; and the answer grant `answer:<kind>`. Each
-/// needs the admin's own grant and is listed apart under "needs your
-/// grant". A `hook:after:` grant is ordinary and not held. The shape of
-/// each family is `grant::check`'s own arms: the word must read as that
-/// family's grant there before its front and, for a hook, its when
-/// decide. So the two read one grammar by that call. A word that
-/// `grant::check` refuses is no grant: this holds nothing for it, and
-/// [`grants_at_turn_on`] refuses it at its own edge, so it is neither
-/// given by the click nor listed under "needs your grant". The load
-/// keeps the entry whatever its grant words are; this edge is what
-/// refuses them.
-pub fn held(word: &str) -> bool {
-    let Some((front, _)) = word.split_once(':') else {
-        return false;
-    };
-    if super::grant::check(word).is_err() {
-        return false;
-    }
-    match front {
-        "phase" | "answer" => true,
-        "hook" => word.starts_with("hook:before:"),
-        _ => false,
-    }
-}
-
 /// The grants the turning-on click gives of `entry`: its grant words
 /// that `grant::check` accepts, except the held ones (part 4, decision
 /// 28 as the plugins lead narrowed it). A word the checker refuses is no
@@ -3377,6 +3350,7 @@ fn running(e: &Entry, source: EntrySource) -> Running {
         dist_sha256: e.dist_sha256.clone(),
         routes_sha256: e.routes_sha256.clone(),
         source,
+        provenance: e.provenance(),
     }
 }
 

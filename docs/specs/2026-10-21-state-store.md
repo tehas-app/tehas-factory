@@ -1079,8 +1079,10 @@ only; every response also carries `{"api":1,"verb":"...","ok":true}`.
 | `publish` | `[--dispatch <file>] [--health <file>]` | nothing: under `state/publish.lock`, reads the tables and writes `live/cycles/<n>.json`, `running.json` and `endings.json`, and the two reports given, each by unique-temp-and-rename; `health.down` goes with a `fail` report. No `--dir`: the store writes `$TEHAS_HOME/live` (#252, `docs/plans/2026-10-24-publish-live.md`) | `{"written":[...],"removed":[...],"down":null}` | 0, 64, 78, 1 |
 | `import` | `--home <dir> [--dry-run] [--verify] [--force]` | section 7, in its order, in one transaction per group | the report | 0, 64, 78, 1 |
 | `journal-open` | | the actions intended and not settled, oldest first | `{"actions":[...]}` | 0, 78 |
-| `journal-record` | `--kind <k> --issue <n> --args <json> --before <snapshot-id>` | `actions` + `journal` (the intent) | `{"action":N}` | 0, 64, 78 |
+| `journal-record` | `--kind <k> --issue <n> --args <json> --before <snapshot-id>` | `actions` + `journal` (the intent), in the transaction that looks for an open row this write waits for; with one, nothing | `{"action":N}`, or `{"held":{"action":N,"ended":T}}` | 0, 64, 78 |
+| `journal-settle` | `--action N --never-sent` | `journal` (abandoned), for a row still `intended` alone | the row | 0, 1, 64, 78 |
 | `journal-settle` | `--action N --result ok\|empty\|read-failed\|timed-out [--evidence <json>]` | `journal` (the result) | the row | 0, 64, 78 |
+| `journal-settle` | `--action N --for-person\|--made\|--not-made` | `actions.evidence_json` (`person`), and `journal` for what a person said | the row; a plain line for a person | 0, 1, 64, 78 |
 | `prune` | `--days N` | `heartbeats` (7 days or 100 rows per issue), `endings` (the ten last), `polls`, `health_samples`, `energy_samples` and `journal` rows whose action settled, at `--days`; never a `polls` row an `actions` row points at, which it reports by count instead (section 5) | the counts | 0, 78, 1 |
 | `backup` | `[--show]` | nothing in the store: `state/backup/tehas-<YYYYMMDD>.db` by `VACUUM INTO`, one a day, the newest 7 kept; `--show` only reads (#257) | `{"made":true,"removed":[...],"newest":{"file":...,"at":N,"age_seconds":N}}` | 0, 64, 78, 1 |
 | `sweep-locks` | `[--days N] [--max N] [--dry-run]` | `sweep_log`; removes `state/cycles/<n>.lock` when free and the issue's cycle ended N days ago (30), or none is on record and the file is that old (#257) | `{"removed":[...],"kept":[...]}` | 0, 64, 78, 1 |
@@ -1178,6 +1180,10 @@ outcome is decided by `kind`, from a fresh read, never from the row alone:
 | `issue-edit` | the issue's body. Its first line says `Replaces #<n>`: `done`. Not: `abandoned`, because the replace step reads the body again and edits it then (#254) |
 | `sub-issue-add` | the issue's sub-issues. The one named is there: `done`. Not: `abandoned`; a missing link is a warning, never a reason to stop |
 | `issue-close` | the issue's state. Closed: `done`. Open: `abandoned`, and the next poll that ends the session closes it again |
+
+A write to the code host whose answer was lost is `abandoned` only by a read
+that began after the site's settle time, counted from the end of the call
+that `evidence_json` keeps as `ended`. Until then its row stays open.
 
 Two rules hold throughout. An action is never replayed blindly: the read decides
 whether it happened. And an action that cannot be settled is said, not swallowed:

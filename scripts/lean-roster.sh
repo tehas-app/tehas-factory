@@ -11,10 +11,13 @@
 # written, 64 usage.
 set -uo pipefail
 
+# Not --offline: a cycle container starts with an empty cargo registry
+# (host/sandbox/Dockerfile), and lean asks this script first.
+
 [ "$#" -eq 2 ] || {
   echo "usage: scripts/lean-roster.sh <checkout> <report>" >&2
   exit 64
 }
 root=$(cd "$1" && pwd) || exit 2
-exec cargo run --quiet --locked --offline --manifest-path "$root/console/Cargo.toml" -p tehas-xtask -- \
+exec cargo run --quiet --locked --manifest-path "$root/console/Cargo.toml" -p tehas-xtask -- \
   lean-roster --root "$root" --report "$2"

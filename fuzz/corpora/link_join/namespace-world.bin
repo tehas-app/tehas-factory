@@ -1,0 +1,2 @@
+import * as t from "tehas";
+export function run(){ return typeof t.log; }

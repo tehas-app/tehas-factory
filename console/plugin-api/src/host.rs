@@ -13,7 +13,7 @@
 use wasmtime::component::{Resource, ResourceTable};
 
 use crate::bindings::tehas::plugin::{fs, git, log, model, run, types, wasm};
-use crate::budget::{Budget, Spent, MODULES};
+use crate::budget::{Budget, Spent};
 use crate::grant::{refused, Access, EntryPath, Grants, RepoPath, Rev, Root, RunPath, Sha};
 use crate::port::{Fs, Git, Log, Model, Run, Wasm};
 use types::Error;
@@ -391,10 +391,10 @@ impl<P: Run> run::Host for Host<P> {
 impl<P: Wasm> wasm::Host for Host<P> {
     fn load(&mut self, name: String) -> Answer<Resource<wasm::Module>> {
         let loaded = self.grants.module(&name).and_then(|n| {
-            reserve_module(&self.budget)?;
+            self.budget.reserve_module()?;
             self.ports.load(&n).inspect_err(|_| {
                 // A load that failed made no instance: its place goes back.
-                self.budget.spent().modules -= 1;
+                self.budget.give_module_back();
             })
         });
         let instance = match loaded {
@@ -404,20 +404,6 @@ impl<P: Wasm> wasm::Host for Host<P> {
         let held = self.table.push(instance)?;
         Ok(Ok(Resource::new_own(held.rep())))
     }
-}
-
-/// A place among the run's [`MODULES`], checked and taken in one step
-/// under the budget's lock, before the load: loads that run at once, in
-/// the run and its `run.module` children, cannot pass the cap.
-fn reserve_module(budget: &Budget) -> Result<(), Error> {
-    let mut spent = budget.spent();
-    if spent.modules >= MODULES {
-        return Err(Error::Budget(format!(
-            "wasm.load: the run has loaded its {MODULES} modules"
-        )));
-    }
-    spent.modules += 1;
-    Ok(())
 }
 
 impl<P: Wasm> Host<P> {

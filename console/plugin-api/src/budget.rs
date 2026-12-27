@@ -131,6 +131,27 @@ impl Budget {
         }
     }
 
+    /// Take one of the run's [`MODULES`] places for a `wasm.load`,
+    /// checked and taken in one step under the budget's lock, before the
+    /// load: loads that run at once, in the run and its `run.module`
+    /// children, cannot pass the cap.
+    pub fn reserve_module(&self) -> Result<(), Error> {
+        let mut spent = self.spent();
+        if spent.modules >= MODULES {
+            return Err(Error::Budget(format!(
+                "wasm.load: the run has loaded its {MODULES} modules"
+            )));
+        }
+        spent.modules += 1;
+        Ok(())
+    }
+
+    /// Give back a module place a load took and did not keep.
+    pub fn give_module_back(&self) {
+        let mut spent = self.spent();
+        spent.modules = spent.modules.saturating_sub(1);
+    }
+
     // A panic while the lock is held leaves the numbers whole.
     pub(crate) fn spent(&self) -> MutexGuard<'_, Spent> {
         self.pool.lock().unwrap_or_else(PoisonError::into_inner)

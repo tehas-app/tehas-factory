@@ -1,8 +1,37 @@
 //! `tehas:ready` taken off an issue ends an approval that came from its epic
 //! or from a comment, on real polls: the label put on again by the millwright
-//! or by the factory starts nothing on it.
+//! or by the factory starts nothing on it. A hold comment newer than such an
+//! approval ends it too.
 
 mod common;
+#[path = "taken_off/epic.rs"]
+mod epic;
+#[path = "taken_off/finish.rs"]
+mod finish;
+#[path = "taken_off/gone.rs"]
+mod gone;
+#[path = "taken_off/held.rs"]
+mod held;
+#[path = "taken_off/held_epic.rs"]
+mod held_epic;
+#[path = "taken_off/ids.rs"]
+mod ids;
+#[path = "taken_off/ids_doubt.rs"]
+mod ids_doubt;
+#[path = "taken_off/ids_edit.rs"]
+mod ids_edit;
+#[path = "taken_off/ids_newer.rs"]
+mod ids_newer;
+#[path = "taken_off/ids_no_room.rs"]
+mod ids_no_room;
+#[path = "taken_off/outage_text.rs"]
+mod outage_text;
+#[path = "taken_off/refused.rs"]
+mod refused;
+#[path = "taken_off/refused_ids.rs"]
+mod refused_ids;
+#[path = "taken_off/split_tracker.rs"]
+mod split_tracker;
 
 use common::*;
 use tehas_core::home::{Home, State as Kept};
@@ -47,6 +76,15 @@ fn site(from: From, approved: &[i64], turns: &[Turn]) -> Fake {
     site_with(&[Mark::Act(Act::Approve)], from, approved, turns)
 }
 
+/// An issue that does not carry the label its last turn put on is one that the
+/// factory took it off, as a start does: that turn. None where the last took it
+/// off, and where nothing says which was the last.
+fn taken_since(turns: &[Turn]) -> Option<Turn> {
+    let &(_, ago, on) = turns.iter().filter(|t| t.1 > 0).min_by_key(|t| t.1)?;
+    let alone = turns.iter().filter(|t| t.1 == ago).count() == 1;
+    (on && alone).then_some((FACTORY, ago - 1, false))
+}
+
 /// The same with the marks of `carried` on issue 7.
 fn site_with(carried: &[Mark], from: From, approved: &[i64], turns: &[Turn]) -> Fake {
     let now = tehas_core::time::now();
@@ -69,7 +107,8 @@ fn site_with(carried: &[Mark], from: From, approved: &[i64], turns: &[Turn]) -> 
         }
         e
     };
-    let events: Vec<_> = turns.iter().map(turn).collect();
+    let taken = taken_since(turns).filter(|_| !carried.contains(&ready));
+    let events: Vec<_> = turns.iter().chain(&taken).map(turn).collect();
     let on_epic: Vec<_> = approved
         .iter()
         .map(|ago| {
@@ -114,7 +153,72 @@ fn host(world: &Fake, from: From) -> (World, tehas_adapter_api::serve::Served) {
 
 /// The same with the settings of every one of `from`.
 fn host_of(world: &Fake, from: &[From]) -> (World, tehas_adapter_api::serve::Served) {
-    let (w, served) = served_world(world, "taken-off", 1);
+    let fake = tehas_ports::fake::FakeSite::new(world);
+    let site = std::sync::Arc::new(CleanIds::new(std::sync::Arc::new(fake)));
+    host_on(site, world, from)
+}
+
+/// The same over `site`, a site of `world`.
+fn host_on(
+    site: std::sync::Arc<dyn tehas_ports::Site>,
+    world: &Fake,
+    from: &[From],
+) -> (World, tehas_adapter_api::serve::Served) {
+    carried_as_on_record(world);
+    let (w, served) = served_over(site, world, "taken-off", 1);
+    set_up(&w, world, from, 1);
+    pin_ready(&w);
+    let ids = Home::new(&w.home).state(Kept::AccountIds);
+    let mut kept = std::fs::read_to_string(&ids).unwrap();
+    kept.push_str(&format!("{MILL} {}\n", uid(MILL)));
+    std::fs::write(&ids, kept).unwrap();
+    (w, served)
+}
+
+/// The title of an epic 5 that does not carry what its history has on.
+const BARE: &str = "Five, bare";
+
+/// Marks epic 5 with the label that its history has on, as the site shows it,
+/// but for a [`BARE`] one.
+fn carried_as_on_record(world: &Fake) {
+    use tehas_ports::{Actor, Caller, Scope, Site as _, TicketKey, Window, ALL_MAX};
+    let site = tehas_ports::fake::FakeSite::new(world);
+    let by = Actor::Ours(Scope::Full);
+    let mut tickets = site.tickets(&by, Caller::new("test")).unwrap();
+    let five = TicketKey::Number(std::num::NonZeroU64::new(5).unwrap());
+    let depth = tehas_ports::Depth::Cut { notes: 0 };
+    let epic = tickets.ticket(&five, depth, None);
+    if epic.is_ok_and(|t| t.digest.title == BARE) {
+        return;
+    }
+    let Ok(took) = tickets.history(&five, Window::Whole(ALL_MAX), None) else {
+        return;
+    };
+    let ready = Mark::Act(Act::Approve);
+    let mut turns: Vec<_> = (took.items.iter())
+        .filter(|e| {
+            e.what == Happened::Marked(ready.clone()) || e.what == Happened::Unmarked(ready.clone())
+        })
+        .collect();
+    turns.sort_by_key(|e| e.at.map(|at| at.secs()));
+    if turns
+        .last()
+        .is_some_and(|e| e.what == Happened::Marked(ready.clone()))
+    {
+        let _ = world.clone().ticket(5, |t| t.mark(ready));
+    }
+}
+
+/// How many the demand says wait beside the epic 5 itself, which counts where
+/// it carries the label.
+fn waiting(w: &World, epic: bool) -> i64 {
+    let text = std::fs::read_to_string(w.demand_file()).unwrap();
+    let demand: serde_json::Value = serde_json::from_str(&text).unwrap();
+    demand["waiting"].as_i64().unwrap() - i64::from(epic)
+}
+
+/// The settings of [`host_on`], for a host of `slots`.
+fn set_up(w: &World, world: &Fake, from: &[From], slots: u32) {
     let repo = format!("TEHAS_REPO={}", world.project().as_str());
     let tree = format!("TEHAS_WORK_REPO={}", w.checkout().display());
     let mut set = vec![&*repo, &*tree, "TEHAS_MILLWRIGHT_APP=mill[bot]"];
@@ -122,13 +226,7 @@ fn host_of(world: &Fake, from: &[From]) -> (World, tehas_adapter_api::serve::Ser
         From::Epic => "TEHAS_MILLWRIGHT_EPICS=on",
         From::Comment => "TEHAS_COMMENT_APPROVAL=on",
     }));
-    w.slots(1, &set);
-    pin_ready(&w);
-    let ids = Home::new(&w.home).state(Kept::AccountIds);
-    let mut kept = std::fs::read_to_string(&ids).unwrap();
-    kept.push_str(&format!("{MILL} {}\n", uid(MILL)));
-    std::fs::write(&ids, kept).unwrap();
-    (w, served)
+    w.slots(slots, &set);
 }
 
 /// `world` with alice's approval comment on issue 7, `ago` seconds back.
@@ -234,7 +332,7 @@ fn an_ended_approval_is_said_once_with_what_brings_it_back() {
         (
             From::Epic,
             "was taken off this issue by alice after that approval, which ended it for this issue",
-            "on the epic again approves its open sub-issues",
+            "on the epic again approves its sub-issues",
         ),
         (
             From::Comment,
@@ -355,9 +453,8 @@ fn an_issue_whose_approval_ended_is_not_counted_as_one_that_waits_for_room() {
             w.hold(9);
             let out = w.poll().out;
             assert_eq!(w.started(), "", "{from:?}: {out}");
-            let text = std::fs::read_to_string(w.demand_file()).unwrap();
-            let demand: serde_json::Value = serde_json::from_str(&text).unwrap();
-            assert_eq!(demand["waiting"], want, "{from:?} {turns:?}: {text} {out}");
+            let count = waiting(&w, from == From::Epic);
+            assert_eq!(count, want, "{from:?} {turns:?}: {out}");
         }
     }
 }
@@ -425,9 +522,7 @@ fn an_issue_whose_comment_ended_is_counted_only_where_its_epic_approves_it() {
         w.hold(9);
         let out = w.poll().out;
         assert_eq!(w.started(), "", "{epic}: {out}");
-        let text = std::fs::read_to_string(w.demand_file()).unwrap();
-        let demand: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(demand["waiting"], want, "{epic}: {text} {out}");
+        assert_eq!(waiting(&w, true), want, "{epic}: {out}");
     }
 }
 
@@ -444,6 +539,166 @@ fn an_ended_comment_is_said_where_no_epic_stands_over_the_issue() {
         let told = said_of(&world, 7);
         let told = told.iter().filter(|s| s.contains("approval comment"));
         assert_eq!(told.count(), 1, "{on:?}: {out}");
+    }
+}
+
+const HOLD: &str = "<!-- industry:hold by=alice -->";
+
+/// A comment on issue 7 by `who`, `ago` seconds back.
+fn comments(world: Fake, who: &str, ago: i64, texts: &[&str]) -> Fake {
+    let now = tehas_core::time::now();
+    let mut by = credited(&world, who);
+    if who.ends_with("[bot]") {
+        by.kind = tehas_ports::AccountKind::Bot;
+    }
+    let clock = world.clock();
+    clock.set(At::new(now - ago));
+    let world = world.blueprint(7, |b| {
+        (texts.iter()).fold(b, |b, text| b.comment_as(by.clone(), text))
+    });
+    clock.set(At::new(now));
+    world
+}
+
+/// The first poll over `world` on a host a program manages: what started,
+/// and what the poll said.
+fn managed(world: &Fake, from: From) -> (String, String) {
+    let (w, _served) = host(world, from);
+    w.env("TEHAS_MANAGER_NAME", "industry");
+    let out = w.poll().out;
+    (w.started(), out)
+}
+
+/// The same after one comment, the label on the issue all the while.
+fn after_comment(from: From, who: &str, ago: i64, text: &str) -> (String, String) {
+    let world = site(from, &[600], &[(MILL, 100, true)]);
+    managed(&comments(world, who, ago, &[text]), from)
+}
+
+#[test]
+fn a_hold_comment_ends_an_older_approval_while_the_label_is_still_on() {
+    for from in [From::Epic, From::Comment] {
+        for (who, ago, want) in [
+            ("alice", 400, ""),
+            ("alice", 600, ""),
+            ("alice", 601, "7 "),
+            (FACTORY, 400, ""),
+            (MILL, 400, ""),
+            ("another[bot]", 400, ""),
+        ] {
+            let (started, out) = after_comment(from, who, ago, HOLD);
+            assert_eq!(started, want, "{from:?} {who} {ago}: {out}");
+        }
+    }
+}
+
+#[test]
+fn a_hold_marker_whose_rest_does_not_read_holds_and_another_marker_does_not() {
+    for from in [From::Epic, From::Comment] {
+        for (text, want) in [
+            ("\n > <!-- industry:hold by=", ""),
+            ("<!-- industry:hold -->", ""),
+            ("<!-- industry:hold-uncounted by=alice -->", "7 "),
+        ] {
+            let (started, out) = after_comment(from, "alice", 400, text);
+            assert_eq!(started, want, "{from:?} {text:?}: {out}");
+        }
+    }
+}
+
+/// Her own label or a newer approval lifts the hold; the millwright's label
+/// and the factory's do not.
+#[test]
+fn only_a_person_s_later_approval_lifts_a_hold() {
+    for from in [From::Epic, From::Comment] {
+        for (approved, who, want) in [
+            (vec![600, 200], MILL, "7 "),
+            (vec![600], "alice", "7 "),
+            (vec![600], MILL, ""),
+            (vec![600], FACTORY, ""),
+        ] {
+            let turns = [(who, 300, true), (FACTORY, 200, false), (MILL, 100, true)];
+            let world = comments(site(from, &approved, &turns), "alice", 400, &[HOLD]);
+            let (started, out) = managed(&world, from);
+            assert_eq!(started, want, "{from:?} {approved:?} {who}: {out}");
+        }
+    }
+}
+
+#[test]
+fn a_hold_under_more_than_a_hundred_newer_comments_is_read() {
+    for from in [From::Epic, From::Comment] {
+        let world = site(from, &[600], &[(MILL, 100, true)]);
+        let world = comments(world, "alice", 500, &[HOLD]);
+        let world = comments(world, "carol", 400, &["Words."; 150]);
+        let (started, out) = managed(&world, from);
+        assert_eq!(started, "", "{from:?}: {out}");
+    }
+}
+
+/// Comments that could not be read, or are more than one read takes, are a
+/// doubt: the issue keeps its label and waits, and the log says why.
+#[test]
+fn comments_not_read_whole_start_nothing_and_the_log_says_why() {
+    let past = tehas_ports::ALL_MAX.get() as usize + 1;
+    for from in [From::Epic, From::Comment] {
+        for unread in [true, false] {
+            let world = site(from, &[600], &[(MILL, 100, true)]);
+            let world = if unread {
+                world.fail_comments(7);
+                world
+            } else {
+                comments(world, "carol", 400, &vec!["Words."; past])
+            };
+            let (started, out) = managed(&world, from);
+            assert_eq!(started, "", "{from:?} {unread}: {out}");
+            has(&out, "#7");
+            has(&out, "could not be read");
+            assert_eq!(said_of(&world, 7), Vec::<String>::new(), "{out}");
+        }
+    }
+}
+
+/// A host no program manages asks for no hold: a read that would fail holds
+/// nothing there.
+#[test]
+fn a_host_no_program_manages_reads_no_comments_for_a_hold() {
+    let world = site(From::Epic, &[600], &[(MILL, 100, true)]);
+    world.fail_comments(7);
+    let (w, _served) = host(&world, From::Epic);
+    let out = w.poll().out;
+    assert_eq!(w.started(), "7 ", "{out}");
+}
+
+/// The label comes off and the issue says once what brings the approval
+/// back. With no room nothing asks an epic's part for a hold, and it counts
+/// as waiting; an issue whose comments were read for its approval does not.
+#[test]
+fn a_held_issue_says_so_once_and_counts_as_waiting_until_it_was_asked() {
+    let ready = tehas_core::label_pins::GRANTING[0];
+    for (from, line, count) in [
+        (From::Epic, "holds this issue since", 1),
+        (
+            From::Comment,
+            "a comment that holds the issue came after it",
+            0,
+        ),
+    ] {
+        let world = site(from, &[600], &[(MILL, 100, true)]);
+        let world = comments(world, "alice", 400, &[HOLD]);
+        let (w, _served) = host(&world, from);
+        w.env_always("TEHAS_MANAGER_NAME", "industry");
+        w.hold(9);
+        let out = w.poll().out;
+        assert_eq!(waiting(&w, from == From::Epic), count, "{from:?}: {out}");
+        w.release();
+        w.poll();
+        w.poll();
+        let said = said_of(&world, 7);
+        let told: Vec<_> = said.iter().filter(|s| s.contains(line)).collect();
+        assert_eq!(told.len(), 1, "{from:?}: {said:?}");
+        has(told[0], &format!("applies `{ready}`"));
+        assert_eq!(w.started(), "", "{from:?}");
     }
 }
 
@@ -481,29 +736,48 @@ fn parked_on(
     past: u32,
     known: bool,
 ) -> (World, u64, String) {
-    let park = (end, reason);
-    parked_in(
-        from,
-        (root, None),
-        blocked,
-        park,
-        turns,
-        (past, known),
-        |w| w,
-    )
+    let (w, _served, _) = parked(from, root, blocked, (end, reason), turns, past);
+    if !known {
+        login_gone(&w);
+    }
+    let out = w.poll().out;
+    let spent = spent(&w);
+    (w, spent, out)
 }
 
-/// [`parked_on`] in the world that `more` makes of it, the approval on record
-/// given with the label event `event` where one is named.
+/// How often the store says the retry of issue 7's park was spent.
+fn spent(w: &World) -> u64 {
+    let retries = &w.row(&["park-show", "7"])["park"]["retries"];
+    retries.as_u64().unwrap_or(1)
+}
+
+/// The host of [`parked_on`] before its poll, and its site.
+fn parked(
+    from: From,
+    root: &str,
+    blocked: &[Turn],
+    park: (&str, &str),
+    turns: &[Turn],
+    past: u32,
+) -> (World, tehas_adapter_api::serve::Served, Fake) {
+    parked_in(from, (root, None), blocked, park, turns, past, |w| w)
+}
+
+/// The account and the kind of an approval that `tehas start` gave.
+const HOST: &str = "host";
+
+/// [`parked`] in the world that `more` makes of it, the approval on record
+/// given with the label event `event` where one is named, or by the host where
+/// `root` is [`HOST`].
 fn parked_in(
     from: From,
     (root, event): (&str, Option<&str>),
     blocked: &[Turn],
     (end, reason): (&str, &str),
     turns: &[Turn],
-    (past, known): (u32, bool),
+    past: u32,
     more: impl FnOnce(Fake) -> Fake,
-) -> (World, u64, String) {
+) -> (World, tehas_adapter_api::serve::Served, Fake) {
     let parked = [State::NeedsPerson, State::Question].map(Mark::State);
     let now = tehas_core::time::now();
     let question = park_body(&[" ", " "]);
@@ -519,7 +793,8 @@ fn parked_in(
             t.mark(Mark::Act(Act::Block))
         });
     let block = Mark::Act(Act::Block);
-    let on_seven = blocked.iter().map(|(who, ago, on)| {
+    let taken = taken_since(blocked);
+    let on_seven = blocked.iter().chain(&taken).map(|(who, ago, on)| {
         let mut e = credited_mark(&world, block.clone(), who, now - ago, BLOCKED_PIN);
         e.event_id = Some(tehas_ports::EventId::new(format!("E-b-{who}-{ago}-{on}")));
         if !on {
@@ -533,18 +808,14 @@ fn parked_in(
     let plan = tehas_core::label_pins::GRANTING[1];
     let world = match root == plan {
         true => {
-            let mut e = credited_mark(&world, plan_mark(&world), "alice", now - 600, PLAN_PIN);
-            e.event_id = Some(tehas_ports::EventId::new("E-plan-600"));
+            let e = credited_mark(&world, plan_mark(&world), "alice", now - 600, PLAN_PIN);
             world.ticket(7, |t| t.seeded(e))
         }
         false => world,
     };
     let world = more(world);
-    let (w, _served) = host(&world, from);
+    let (w, served) = host(&world, from);
     pins_saved(&w, &[(READY, READY_PIN), (BLOCKED, BLOCKED_PIN)]);
-    if !known {
-        login_gone(&w);
-    }
     let brief = w.home.join("lib/refine-brief.md");
     std::fs::create_dir_all(brief.parent().unwrap()).unwrap();
     std::fs::write(&brief, "Refine it.\n").unwrap();
@@ -556,8 +827,7 @@ fn parked_in(
     // itself where it has one, or hers on the epic.
     let own = format!("E-alice-{at}");
     let event = event.unwrap_or(match from {
-        _ if root == plan => "E-plan-600",
-        _ if turns.contains(&("alice", 600, true)) => &own,
+        _ if root == plan || turns.contains(&("alice", 600, true)) => &own,
         From::Epic => "E-epic-600",
         From::Comment => "4000",
     });
@@ -565,17 +835,19 @@ fn parked_in(
     if let From::Comment = from {
         row.extend(["--proof", "comment"]);
     }
-    let r = w.store_at(now - 600, &row);
-    assert_eq!(r.rc, 0, "{}", r.out);
+    if root == HOST {
+        w.t_approve(7, HOST, HOST, now - 600, &["--body-form", "raw"]);
+    } else {
+        let r = w.store_at(now - 600, &row);
+        assert_eq!(r.rc, 0, "{}", r.out);
+    }
     w.t_started(7, Some(now - 500), &[]);
     let ended = w.sh(&format!(
         "flock -w 5 \"$T_CYCLES/7.lock\" \"$T/store-bin\" cycle-end 7 --attempt 1 {end} --parked"
     ));
     assert_eq!(ended.rc, 0, "{}", ended.out);
     w.t_park(7, reason, "4001", &[]);
-    let out = w.poll().out;
-    let spent = w.row(&["park-show", "7"])["park"]["retries"].as_u64();
-    (w, spent.unwrap_or(1), out)
+    (w, served, world)
 }
 
 /// The turns after an approval, and whether it still stands.
@@ -748,190 +1020,6 @@ fn a_poll_that_does_not_know_its_own_login_ends_no_approval() {
     }
 }
 
-/// `world` with `turns` of `tehas:ready` on epic 5.
-fn on_epic(world: Fake, turns: &[Turn]) -> Fake {
-    let ready = Mark::Act(Act::Approve);
-    let now = tehas_core::time::now();
-    let event = |&(who, ago, on): &Turn| {
-        let mut e = credited_mark(&world, ready.clone(), who, now - ago, READY_PIN);
-        e.event_id = Some(tehas_ports::EventId::new(format!("E-5-{who}-{ago}-{on}")));
-        if who.is_empty() {
-            e.by = None;
-        }
-        if !on {
-            e.what = Happened::Unmarked(ready.clone());
-        }
-        if ago == NO_TIME {
-            e.at = None;
-        }
-        e
-    };
-    let events: Vec<_> = turns.iter().map(event).collect();
-    let world = world.clone();
-    world.ticket(5, |t| events.into_iter().fold(t, |t, e| t.seeded(e)))
-}
-
-fn close_epic(world: Fake) -> Fake {
-    world.ticket(5, |t| t.closed(tehas_ports::CloseReason::Done))
-}
-
-/// Issue 7 approved through epic 5 and parked, `epic` the turns of the label
-/// on the epic since and `turns` those on the issue, for both of the starts
-/// that follow a park: whether each goes, is spent, and what is said.
-#[track_caller]
-fn under(closed: bool, epic: &[Turn], turns: &[Turn], said: Option<&str>, spent: u64) {
-    for park in [OUTAGE, VAGUE] {
-        let more = |w| {
-            let w = on_epic(w, epic);
-            if closed {
-                close_epic(w)
-            } else {
-                w
-            }
-        };
-        let (w, n, out) = parked_in(From::Epic, (READY, None), &[], park, turns, (0, true), more);
-        let ran = w.started() == "7 " || w.plan_calls().contains('7');
-        let case = format!("{} {closed} {epic:?} {turns:?}: {out}", park.1);
-        assert_eq!(ran, said.is_none(), "{case}");
-        assert_eq!(n, spent, "{case}");
-        if let Some(said) = said {
-            assert_eq!(out.matches(said).count(), 1, "{case}");
-        }
-    }
-}
-
-/// The label taken off the epic ends the approval of a part that ran already,
-/// whether the epic is open or closed. What the factory takes off, a closed
-/// epic by itself and a removal before the approval do not.
-#[test]
-fn a_label_taken_off_the_epic_ends_the_approval_of_a_part_that_ran() {
-    for closed in [false, true] {
-        for who in ["alice", "carol", MILL] {
-            let said = format!("{READY} was taken off its epic #5 by '{who}'");
-            under(closed, &[(who, 300, false)], &[], Some(&said), 1);
-        }
-        under(closed, &[], &[], None, 1);
-        under(closed, &[(FACTORY, 300, false)], &[], None, 1);
-        under(closed, &[("alice", 700, false)], &[], None, 1);
-    }
-}
-
-/// A person's later label on the epic or on the part gives the approval anew.
-/// The millwright's, the factory's and that of an account that may not
-/// approve give nothing.
-#[test]
-fn only_a_person_s_later_label_on_the_epic_or_the_part_brings_it_back() {
-    let off = ("alice", 300, false);
-    let gone = format!("{READY} was taken off its epic #5 by 'alice'");
-    for closed in [false, true] {
-        under(closed, &[off, ("alice", 200, true)], &[], None, 1);
-        under(closed, &[off], &[("alice", 200, true)], None, 1);
-        for who in [MILL, FACTORY, "carol"] {
-            let on = (who, 200, true);
-            under(closed, &[off, on], &[], Some(&gone), 1);
-            under(closed, &[off], &[on], Some(&gone), 1);
-        }
-        // Taken off the part, and approved again on the epic.
-        under(closed, &[("alice", 200, true)], &[off], None, 1);
-        // On again and off once more.
-        let again = [off, ("alice", 200, true), ("alice", 100, false)];
-        under(closed, &again, &[], Some(&gone), 1);
-    }
-    // Both in one second: no read says which came last.
-    let doubt = "two events of the label share its newest second";
-    under(false, &[off, ("alice", 300, true)], &[], Some(doubt), 0);
-}
-
-/// A part that a person approved by its own label rests on that one: at its
-/// start, or since.
-#[test]
-fn a_part_with_a_person_s_own_label_does_not_rest_on_its_epic() {
-    let off = [("alice", 300, false)];
-    let own = ("alice", 600, true);
-    under(false, &off, &[own, (FACTORY, 499, false)], None, 1);
-    under(false, &off, &[("alice", 400, true)], None, 1);
-    let gone = format!("{READY} was taken off by 'alice'");
-    let held = [own, (FACTORY, 499, false), ("alice", 200, false)];
-    under(false, &off, &held, Some(&gone), 1);
-}
-
-/// Where the factory or the millwright put the label on the part for its epic,
-/// the part ends with the epic; where a person did, it does not.
-#[test]
-fn a_label_an_app_put_on_the_part_for_its_epic_ends_with_the_epic() {
-    let off = [("alice", 300, false)];
-    let gone = format!("{READY} was taken off its epic #5 by 'alice'");
-    for (who, said) in [
-        ("alice", None),
-        (FACTORY, Some(&*gone)),
-        (MILL, Some(&*gone)),
-    ] {
-        let turns = [(who, 600, true), (FACTORY, 499, false)];
-        for closed in [false, true] {
-            under(closed, &off, &turns, said, 1);
-        }
-    }
-}
-
-/// While the epic's history could not be read whole the start waits, the line
-/// names the epic, and a person's label on the part frees it.
-#[test]
-fn a_start_on_an_epic_whose_history_was_not_read_waits_and_names_the_epic() {
-    let past = 2 * (tehas_ports::ALL_MAX.get() + 1);
-    let from = At::new(tehas_core::time::now() - 100_000);
-    let own = [("alice", 200, true)];
-    for park in [OUTAGE, VAGUE] {
-        for (closed, cut) in [(false, true), (false, false), (true, true), (true, false)] {
-            for turns in [&[][..], &own] {
-                let more = |w: Fake| {
-                    let w = match cut {
-                        true => w.ticket(5, |t| t.events(past, from)),
-                        false => on_epic(w, &[("alice", NO_TIME, false)]),
-                    };
-                    if closed {
-                        close_epic(w)
-                    } else {
-                        w
-                    }
-                };
-                let (w, n, out) =
-                    parked_in(From::Epic, (READY, None), &[], park, turns, (0, true), more);
-                let ran = w.started() == "7 " || w.plan_calls().contains('7');
-                assert_eq!(ran, !turns.is_empty(), "{closed} {cut} {turns:?}: {out}");
-                assert_eq!(n, u64::from(ran), "{closed} {cut} {turns:?}: {out}");
-                let line = "still stands could not be read on its epic #5: ";
-                assert_eq!(out.contains(line), !ran, "{closed} {cut}: {out}");
-            }
-        }
-    }
-}
-
-/// The epic the approval came from is found nowhere: the start waits, says
-/// what frees it, and a person's label on the part does.
-#[test]
-fn a_start_whose_epic_is_not_found_waits_for_a_label_on_the_part() {
-    for park in [OUTAGE, VAGUE] {
-        for turns in [&[][..], &[("alice", 200, true)]] {
-            // Another epic stands over the part than the one that gave it.
-            let gone = Some("E-gone");
-            let (w, n, out) = parked_in(
-                From::Epic,
-                (READY, gone),
-                &[],
-                park,
-                turns,
-                (0, true),
-                |w| w,
-            );
-            let ran = w.started() == "7 " || w.plan_calls().contains('7');
-            assert_eq!(ran, !turns.is_empty(), "{turns:?}: {out}");
-            assert_eq!(n, u64::from(ran), "{turns:?}: {out}");
-            let line = format!("nor on its epic now; {READY} by an allowed account starts it");
-            assert_eq!(out.contains(&line), !ran, "{turns:?}: {out}");
-        }
-    }
-}
-
 /// The one planning session that a cycle parked as underspecified is owed.
 #[test]
 fn a_refine_of_a_park_starts_nothing_once_a_person_took_the_label_off() {
@@ -970,15 +1058,22 @@ fn a_refine_of_a_park_waits_while_a_removal_could_not_be_read() {
 /// the ready label on the issue. The turns it ran, the notes on the issue and
 /// what two polls said.
 fn replied(by: &str, turns: &[Turn]) -> (String, Vec<String>, String) {
-    replied_in(by, turns, |w| w)
+    let (w, _served, world) = asking(by, turns);
+    let out = w.poll().out + &w.poll().out;
+    (w.plan_calls(), said_of(&world, 7), out)
 }
 
-/// [`replied`] in the world that `more` makes of it.
-fn replied_in(
+/// The host of [`replied`] before its polls, and its site.
+fn asking(by: &str, turns: &[Turn]) -> (World, tehas_adapter_api::serve::Served, Fake) {
+    asking_in(by, turns, |w| w)
+}
+
+/// [`asking`] in the world that `more` makes of it.
+fn asking_in(
     by: &str,
     turns: &[Turn],
     more: impl FnOnce(Fake) -> Fake,
-) -> (String, Vec<String>, String) {
+) -> (World, tehas_adapter_api::serve::Served, Fake) {
     let now = tehas_core::time::now();
     let asks = [State::NeedsPerson, State::Question].map(Mark::State);
     let question = plan_body(" ", " ", " ", 1, "");
@@ -999,13 +1094,13 @@ fn replied_in(
             t.closed(tehas_ports::CloseReason::NotPlanned)
         });
     let world = more(world);
-    let (w, _served) = host(&world, From::Epic);
+    let (w, served) = host(&world, From::Epic);
     bot_by_login(&w);
-    let plan = tehas_core::label_pins::GRANTING[1];
-    pins_saved(&w, &[(READY, READY_PIN), (plan, PLAN_PIN)]);
+    pins_saved(&w, &[(READY, READY_PIN), (PLAN_MARK, PLAN_PIN)]);
     let brief = w.home.join("brief.md");
     std::fs::write(&brief, "Seven\n").unwrap();
     let brief = brief.to_str().unwrap();
+    let plan = tehas_core::label_pins::GRANTING[1];
     let begin = ["plan-begin", "7", "--by", "alice", "--label", plan];
     let end = ["plan-end", "7", "--turn", "1", "--outcome", "finished"];
     let options = ["--option", "Adopt all", "--option", "Change some"];
@@ -1018,8 +1113,7 @@ fn replied_in(
         let r = w.store_at(now - 500, &args);
         assert_eq!(r.rc, 0, "{args:?}: {}", r.out);
     }
-    let out = w.poll().out + &w.poll().out;
-    (w.plan_calls(), said_of(&world, 7), out)
+    (w, served, world)
 }
 
 /// The millwright's reply to a planning question is not taken once the label
@@ -1039,53 +1133,6 @@ fn the_millwright_s_reply_runs_no_turn_once_a_person_took_the_label_off() {
         let (ran, _, out) = replied("alice", turns);
         assert!(ran.contains('7'), "alice {turns:?}: {out}");
     }
-}
-
-/// The session rests on the label of the epic too, open or closed, unless a
-/// person's own label on the part opened it.
-#[test]
-fn the_millwright_s_reply_runs_no_turn_once_the_label_was_taken_off_the_epic() {
-    let off = ("alice", 300, false);
-    let refused = format!("{READY} was taken off its epic #5 by 'alice' since this session");
-    let epic: [(&[Turn], bool); 4] = [
-        (&[], true),
-        (&[off], false),
-        (&[(FACTORY, 300, false)], true),
-        (&[off, ("alice", 200, true)], true),
-    ];
-    for closed in [false, true] {
-        for (turns, runs) in epic {
-            let more = |w| {
-                let w = on_epic(w, turns);
-                if closed {
-                    close_epic(w)
-                } else {
-                    w
-                }
-            };
-            let (ran, said, out) = replied_in(MILL, &[], more);
-            assert_eq!(ran.contains('7'), runs, "{closed} {turns:?}: {out}");
-            let told = said.iter().filter(|s| s.contains(&refused)).count();
-            assert_eq!(told, usize::from(!runs), "{closed} {turns:?}: {said:?}");
-        }
-    }
-    for (who, runs) in [("alice", true), (MILL, false)] {
-        let more = |w| {
-            let w = on_epic(w, &[off]);
-            let at = tehas_core::time::now() - 520;
-            let asked = credited_mark(&w, plan_mark(&w), who, at, PLAN_PIN);
-            w.ticket(7, |t| t.seeded(asked))
-        };
-        let (ran, _, out) = replied_in(MILL, &[], more);
-        assert_eq!(ran.contains('7'), runs, "{who}: {out}");
-    }
-    let (ran, said, out) = replied_in(MILL, &[], |w| on_epic(w, &[("alice", NO_TIME, false)]));
-    assert_eq!(ran, "", "{out}");
-    has(
-        &out,
-        "was taken off its epic #5 since the session was opened could not",
-    );
-    assert!(!said.iter().any(|s| s.contains("did not take")), "{said:?}");
 }
 
 /// While a removal could not be read the reply waits and nothing is said on
@@ -1131,9 +1178,7 @@ fn an_approval_of_the_host_starts_nothing_once_a_person_took_the_label_off() {
         if starts || turns[0].1 == NO_TIME {
             continue;
         }
-        let text = std::fs::read_to_string(w.demand_file()).unwrap();
-        let demand: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(demand["waiting"], 0, "{turns:?}: {text}");
+        assert_eq!(waiting(&w, true), 0, "{turns:?}: {out}");
         let ready = Mark::Act(Act::Approve);
         let anew = credited_mark(&world, ready.clone(), "alice", now - 1, READY_PIN);
         world.ticket(7, |t| t.mark(ready).seeded(anew));

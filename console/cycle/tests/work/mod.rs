@@ -290,6 +290,8 @@ case " $* " in
   *"-x /usr/local/bin/tehas-git-credential "*)
     [ ! -e "$T/helper.absent" ] || exit 1
     exit 0 ;;
+  # What gh is in the image: the answer in $T/image.gh, no switch without one.
+  *" -c [ -x /opt/tehas/forge/cli-switch "*) exit "$(cat "$T/image.gh" 2>/dev/null || echo 3)" ;;
 esac
 prev=""
 for a in "$@"; do
@@ -616,7 +618,18 @@ impl World {
     ];
 
     pub fn new(name: &str) -> World {
-        let t = TestDir::new(&format!("work-{name}"));
+        World::at(TestDir::new(&format!("work-{name}")))
+    }
+
+    /// A world under a short folder of its own, `TestDir::short`, not under
+    /// `$TMPDIR`: for a law that serves the cycle's forge.sock, whose path
+    /// under the home must fit the 107 bytes a socket binds at whatever
+    /// `$TMPDIR` is.
+    pub fn short() -> World {
+        World::at(TestDir::short())
+    }
+
+    fn at(t: TestDir) -> World {
         let home = t.join("home/tehas");
         let tree = t.join("tree");
         for d in ["bin", "calls", "deny", "tmp", "fx/net", "tree/libexec"] {
@@ -788,6 +801,7 @@ impl World {
 {state}/models.json:/home/vscode/.pi/agent/models.json:ro
 {pi}/settings.json:/home/vscode/.pi/agent/settings.json:ro
 {token}:/run/tehas/adapter:ro
+{state}/forge:/run/tehas/forge:ro
 {state}/relay:/run/tehas/relay",
             inside = self.inside.display(),
             runs = self.runs.display(),
@@ -852,11 +866,6 @@ impl World {
             )
         };
         write_exe(path, text).unwrap();
-    }
-
-    /// A stub taken off the PATH: a run finds the deny stub or the host's own.
-    pub fn unstub(&self, name: &str) {
-        let _ = fs::remove_file(self.t.join("bin").join(name));
     }
 
     /// The stub curl: it hands out what `net` wrote. A served law that
@@ -1071,13 +1080,6 @@ impl World {
         self.instance(&all);
     }
 
-    /// No instance directory: a run has none named (t_no_instance).
-    pub fn no_instance(&self) {
-        assert!(self.instance_on.get(), "no instance to remove");
-        self.instance_on.set(false);
-        let _ = fs::remove_dir_all(self.t.join("instance"));
-    }
-
     /// The factory as the GitHub App `<slug>[bot]`, with its tokens.
     pub fn app_world(&self, slug: &str) {
         let until = tehas_core::time::now() + 86400;
@@ -1086,6 +1088,7 @@ impl World {
             (TokenDir::App, "app"),
             (TokenDir::Cycle, "cycle"),
             (TokenDir::Session, "session"),
+            (TokenDir::Lend, "lend"),
         ] {
             let dir = home.token_dir(dir);
             self.home_file(dir.join("user"), "tehas-bot[bot]\n");
@@ -1231,6 +1234,56 @@ impl World {
     /// `tehas work 7`.
     pub fn work7(&self) -> Run {
         self.work(&["7"])
+    }
+
+    /// `tehasbot cycle 7` from the unit: the supervisor, the tehas work of
+    /// `work7` under it, and its report.
+    pub fn cycle7(&self) -> Run {
+        let mut c = self.command(Path::new(env!("CARGO_BIN_EXE_tehas-cycle")));
+        c.args(["cycle", "7", "--work"])
+            .arg(self.work_cmd())
+            .args(["--status-cmd", "true", "--console", "true"])
+            .env("TEHAS_REPO", "acme/widget")
+            .env("TEHAS_ALLOWED_LABELERS", "alice")
+            .env("TEHAS_WORK_DIR", &self.inside)
+            .env("TEHAS_ANALYTICS", "off")
+            .env("TEHAS_CYCLE_RETRY_WAIT", "0")
+            .env("TEHAS_CYCLE_FROM", "unit");
+        run(c)
+    }
+
+    /// `tehasbot push-probe`, as the unit the poll starts runs it.
+    pub fn push_probe_cmd(&self, words: &[&str]) -> Command {
+        let mut c = self.command(&self.console);
+        c.args(["run", &self.tree.join("libexec").to_string_lossy(), &euid()])
+            .args([&self.bash, "tehasbot", "push-probe"])
+            .args(words)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        c
+    }
+
+    pub fn push_probe(&self) -> Run {
+        run(self.push_probe_cmd(&[]))
+    }
+
+    /// The site's #7 carries these marks from here on.
+    pub fn marked(&self, marks: &[tehas_ports::State]) {
+        self.site.world.clone().ticket(7, |mut t| {
+            for m in marks {
+                t = t.mark(tehas_ports::Mark::State(*m));
+            }
+            t
+        });
+    }
+
+    /// The site holds the bot's open pull request 50 of `branch`, which
+    /// closes #7 and is being refreshed.
+    pub fn refreshing_50(&self, branch: &str) {
+        self.site.world.clone().change(50, branch, |c| {
+            c.body("Fixes #7")
+                .mark(tehas_ports::Mark::State(tehas_ports::State::Refreshing))
+        });
     }
 
     /// A bash snippet in the environment of a run (t_run).
@@ -1640,11 +1693,6 @@ impl World {
         self.store_cmd(args, None, None)
     }
 
-    /// The same at this time (TEHAS_STORE_TEST_NOW).
-    pub fn store_at(&self, epoch: i64, args: &[&str]) -> Run {
-        self.store_cmd(args, Some(epoch), None)
-    }
-
     /// A verb of the real store; its answer, or a panic.
     pub fn store_ok(&self, args: &[&str]) -> Value {
         self.store_must(args, None, None)
@@ -1885,7 +1933,7 @@ impl World {
         }
         let mut input =
             json!({"links": j.get("links").cloned().filter(|v| !v.is_null()).unwrap_or(json!([]))});
-        for k in ["retry_context", "driver"] {
+        for k in ["retry_context", "driver", "last_edit"] {
             if let Some(v) = j.get(k) {
                 input[k] = v.clone();
             }

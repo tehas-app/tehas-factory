@@ -29,6 +29,37 @@ stops with 78 and names the setting. `--to` on a host that updates from its
 checkout is refused with 64. Any other word is refused with 78 and
 `TEHAS_UPDATE_FROM is not valid: expected git or release`.
 
+### Behind an industry: which goes first
+
+An industry passes on the questions of the factory release it was made with,
+and of every release before that. It refuses one it does not know, so a factory
+that is newer than its industry can read no issue.
+
+- To move forward, update the industry first, then the factories behind it.
+- To go back, take the factories back first, then the industry.
+
+`tehas update` holds to the first of these. With the new version on the host
+and before anything is switched, it asks the industry which release it knows.
+It goes on when the new version asks the same questions as that release, or
+when that release is the new version or a later one. Otherwise it names both
+releases, says `update industry first` and stops with 78. The host goes on
+with the version it ran.
+
+`tehas update --check` asks the same and changes nothing. It downloads nothing
+either, so of a version that is not on the host yet it compares the releases
+alone, and says that the update stops unless both ask the same questions.
+
+The update does not ask when it goes back to an older version, or on a host
+that updates from its checkout. An industry that does not answer, or that is
+too old to say which release it knows, stops nothing. A host that runs a build
+of your own, whose `VERSION` is no release's tag, is asked about whichever way
+it goes: its update can be stopped on the way back too, and no flag passes it.
+
+When a factory is ahead of its industry all the same, the comment on the issue,
+the poll's log, `tehas status` and the health file say `industry does not know
+a question of this release: update industry first`. Update the industry, then
+apply `tehas:ready` again to an issue that was told so.
+
 ### Settings tehas 1.0 renamed or removed
 
 `api/renames-1.0.tsv` lists every public name tehas 1.0 renamed or removed. A
@@ -276,7 +307,10 @@ version to move to.
 4. unpack it into `~/tehas/versions/<version>`, refusing a tarball that holds
    anything but files and directories under the one folder of its name,
    `tehas-factory-<version>/` or `tehas-<version>/`;
-5. check the instance against that version's own console. A setting it
+5. behind an industry, ask it whether it can serve that version, and stop with
+   78 and nothing switched when it cannot: see
+   [which goes first](#behind-an-industry-which-goes-first);
+6. check the instance against that version's own console. A setting it
    requires and the instance lacks is named with the value of the release's
    `instances/example/instance.env`, and the update stops with 78 with nothing
    switched. The check runs under a limit of 120 seconds and reads at most
@@ -287,7 +321,7 @@ version to move to.
    set and nothing switched. A `TEHAS_` key in `instance.env` that the
    version never names is warned about, and a key the version's tree could not
    be searched for is named in a warning of its own;
-6. ask that version's own `libexec/store` whether it reads this host's store,
+7. ask that version's own `libexec/store` whether it reads this host's store,
    with the dry run `install.sh` asks again before its first copy. A version
    that brings the store to a newer schema says so in one line, and that there
    is no way back on the same data. A version that cannot read the store, as
@@ -295,7 +329,7 @@ version to move to.
    and nothing switched, and names the copy in `state/backup/` to go back on:
    see [Backups and restore](/operating#backups-and-restore). A store that gives
    no answer stops it with 1, nothing switched;
-7. point `~/tehas/current` at the version, and run `install.sh` and its
+8. point `~/tehas/current` at the version, and run `install.sh` and its
    follow-ups from there, as an update from the checkout does. The commands and
    units are the copies `install.sh` makes from that tree. When `install.sh`
    stops before it installs anything and says `nothing was installed`, for
@@ -363,9 +397,14 @@ and records the pairs in `~/tehas/state/account-ids`, one
 read as the code host's, and the update writes the file once in the new
 form. `install.sh` does the same before its first copy. The pair of a login
 taken off the list stays, so the login, listed again, must still be the same
-account. On the upstream path the update records the project pin (when none
+account. What to do when a person leaves or renames their account stands with
+[the setting](/tools#instance-settings). On the upstream path the update records the project pin (when none
 is on record) and then the ids through the mint, and when no token can be
-minted it stops with 78 before anything moves.
+minted it stops with 78 before anything moves. A first install with an
+upstream has no unit running yet that could mint, so `install.sh` asks again
+at its end. When that fails too, it ends well and says that no user id is
+recorded and that `tehas update` records them: until then no label, no answer
+and no comment of anyone counts.
 
 `install.sh` asks through the adapter program of the release it installs, not
 the older one still in `~/tehas/libexec`. It asks the one in `~/tehas/libexec`
@@ -409,6 +448,84 @@ records ignoring case too: a pair of the login in another case is its pair, so a
 case in the settings meets the check below, and the recorded pair is kept
 under the login as the settings write it, in place of every other case.
 
+For a comment on an issue this goes for its last editor too: one that a listed
+account wrote and another account edited is not the listed account's word. An
+approval comment that anybody edited, its writer too, approves nothing. An
+edited comment whose editor GitHub does not name is nobody's word: it answers
+and starts nothing, a hold in it holds, and the writer says it again in a new
+comment. A retry leaves such a comment out too, on the issue and in a pull
+request's conversation. For a review and a note on a file only the writer is
+known: anybody with write access to the repository, an app or a workflow with
+that right too, can change a person's note before a retry, and the changed
+words go in under that person's name. The dispatcher's log names each note a
+retry takes that was edited, with its link; for a review GitHub gives no time
+of an edit, so none is named.
+
+A hold comment ends a retry chosen before it whatever its id, since it starts
+nothing. Against an approval, a hold comment of a listed account counts by its
+recorded id, or while the id is missing or none is recorded. With another id
+it holds only where that account has at least triage access to the repository,
+as any other account's does.
+
+The millwright answers as its app alone: a person whose login is the app's bare
+name is not it.
+
+It goes for a change of an issue too. A listed person who edits an issue or
+gives it a new title leaves an approval by label as it was. The same change by
+an account with that login and another id, by one that came without an id, or
+by a listed person with no id on record holds the issue: it starts nothing
+until the login counts or a person applies the label again. Where tehas took
+the label off meanwhile, as from a part of an approved epic, only the label
+applied again starts it. An approval comment and `tehas start` hold only for
+the title and text they were given on, whoever changes them. Every edit since
+the approval is read, not only the last, and in a part of an approved epic its
+author as well. A `tehas:blocked` label and an open pull request still hold
+their issue whatever the id. `tehas update` records the id of everybody the
+settings name, or stops before it installs anything, so after it nobody listed
+is without one. A login you add to `TEHAS_ALLOWED_LABELERS` later has none
+until the next `tehas update`.
+
+An [approval comment](/operating#approving-with-a-comment) of a listed login
+that does not count gets a reply: tehas could not tell that the account is the
+one on its list. The reply does not say why, and the issue gets one such
+reply, also when more such comments follow. The log says why at each poll that
+weighs the comment, which a paused or drained factory does not, and
+`tehas status` says it while the issue has its label: once tehas took
+`tehas:ready` off, only the log has it. The table below says what to do.
+
+A reply, a park's choice, a `tehas:blocked` comment, a finish's reason or a
+comment for a retry that does not count, and a change that holds the issue,
+stays on the issue, and tehas writes nothing on GitHub about its id. The newest
+reply decides, at a park the newest that names a choice: while a listed login's
+newest reply has no id, none is recorded for it, or who edited it is not known,
+no older reply acts either, and the issue waits. A reply with another id is
+skipped, and an older one that counts still acts. The dispatcher's log names
+the login, the reason and what to do. While the issue waits for a reply, a
+park's choice or a `tehas:blocked` comment, or a change holds it,
+`tehas status` says the same on the issue's line (`held` with `why` `account`
+in [`status --json`](/api#tehas-status---json)). A poll with no room for a cycle
+says all of it too. A finish of the millwright's that was refused for such a
+change has a line of its own, which stays after its label came off, until the
+finish is asked for again, a cycle of the issue runs or the issue is closed. The
+list of what needs a person in the industry does not say it yet, so look here
+when an answer seems to be ignored:
+
+| What it says | What to do |
+|---|---|
+| No user id is recorded for the login, as on a host whose first install could not ask for the ids, or whose `account-ids` was deleted | `tehas update`, which records it and prints each login with the user id it records for the first time. It takes the account that has the login now, so [look first whose account it is](#look-whose-account-it-is). If it is not that person's, take the login out of `TEHAS_ALLOWED_LABELERS` before the next `tehas update` |
+| The comment or the change came without a user id | `tehas update` helps only where it brings a newer adapter. Nothing else on this host does: the adapter gives no id for the account, as for one that is gone. For a comment, another listed person writes a new one. For a change, a listed person applies `tehas:ready` again, which approves the issue as it is; a finish the millwright asked for runs when a listed person asks for it. On an issue with more than 100 comments an older adapter names an account without its number; the dispatcher then reads the newest comment of each listed account by itself for it |
+| The login has another id than the recorded one | [Look first whose account it is](#look-whose-account-it-is): after the login changed hands it is another person's. Only if it is the same person, `tehas update --accept-id <login>`, for an app `<slug>[bot]`, as the log writes it |
+| Who edited the comment could not be read | Write a new comment |
+| One is an app and the other is not | Nothing, unless the settings mean this account |
+
+In each case [`tehas answer`](/api#tehas-answer) on the host answers a waiting
+question at once. The next poll reads the comments again, so a reply that
+counts after the update needs no second one. An approval comment that counts
+then needs none either: with `tehas:ready` on, the next poll with room starts
+the issue on it. If tehas took the label off, put it on again. Write a new
+comment only where the old one was edited, the title or the text has changed
+since, or somebody other than tehas took the label off.
+
 A bot listed in `TEHAS_ALLOWED_LABELERS` no longer counts in 2.0: only the
 millwright (the factory's own app, or the app `TEHAS_MILLWRIGHT_APP` names) is
 a listed bot. A bot listed bare there loses its approvals, with only doubted
@@ -425,7 +542,8 @@ as by `tehas plan`, `tehas dev` and a cycle started by hand.
 - A login that does not resolve stops `install.sh` and `tehas update` with 78
   and names it. Take it out of the settings or correct it.
 - A login whose id is not the recorded one stops them with 78 and names both
-  ids: the login may have changed hands. If it is the same person,
+  ids: the login may have changed hands.
+  [Look whose account it is](#look-whose-account-it-is). If it is the same person,
   `tehas update --accept-id <login>` records the new id. If not, take the login
   out of the settings.
 - A file whose lines only end in spaces, tabs or carriage returns is read as
@@ -466,6 +584,26 @@ as by `tehas plan`, `tehas dev` and a cycle started by hand.
   otherwise the app's token, made from its key as `tehasbot adapter-token`
   makes it. A `GH_TOKEN` line in `instance.env` stops every command before
   that. A token that cannot be made stops them with 78.
+
+#### Look whose account it is
+
+Do this before you put a login on `TEHAS_ALLOWED_LABELERS`, before
+`tehas update` records a login that has no id on record, and before
+`--accept-id`. `gh api users/<login> --jq .id` prints the id of the account
+that has the login now. That alone does not say whose account it is. Compare it
+with an id from a time when you knew that the account was that person's:
+
+- The person's pair in `~/tehas/state/account-ids`. An account keeps its id when
+  it is renamed, and the pair of the old login stays in the file, so the new
+  login must have the id of the old one.
+- An old comment of that person on one of your issues:
+  `gh api repos/OWNER/REPO/issues/comments/ID --jq .user.id`, with the number at
+  the end of the comment's link, after `#issuecomment-`, as `ID`.
+
+The same id is the same account. Another id is another account, whatever its
+name: accept it only when the person tells you, by another way than that
+account, that it is theirs. With nothing to compare, ask the person for the id
+in the same way.
 
 ### From the checkout
 

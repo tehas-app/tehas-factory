@@ -23,7 +23,8 @@ fn script(name: &str) -> PathBuf {
 
 /// What each release holds, written out as it was published, with those to
 /// come from v2.2.0-beta.1 on: v2.2.0-alpha.7 and all before it have the older file alone, 2.2 from
-/// v2.2.0-alpha.8 on has both, and 2.3 has the new one alone.
+/// v2.2.0-alpha.8 on has both. Those from 2.3 on stand here with the new one
+/// alone, by which get asks for them.
 fn published() -> Vec<(&'static str, Vec<Package>)> {
     let old = |t| (t, vec![old_package(t, ARCH)]);
     let both = |t| (t, vec![old_package(t, ARCH), new_package(t, ARCH)]);

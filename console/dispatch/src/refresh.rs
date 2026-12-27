@@ -15,9 +15,10 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tehas_core::refresh::put;
 use tehas_ports::{
-    Actor, BoardAsk, Caller, ChangeNo, ChangeStates, Depth, Mark, OpenWork, Outcome, Ref, Refusal,
-    Scope, Site, TicketKey, Whole, Window, WorkItem, ALL_MAX,
+    Actor, BoardAsk, Caller, ChangeNo, ChangeStates, Depth, Mark, OpenWork, Outcome, Ref, Scope,
+    Site, TicketKey, Whole, Window, WorkItem, ALL_MAX,
 };
 
 fn usage() -> &'static str {
@@ -45,16 +46,14 @@ fn kept_at(request: &str, pr: u64, head: &str) -> Option<String> {
     (!at.is_empty()).then(|| at.to_string())
 }
 
-/// The request `--pr` writes, in the field order and layout the
-/// dispatcher's readers and a person have always seen, `asked` last.
+/// The request `--pr` writes.
 fn request(at: &str, c: &Conflict) -> String {
-    format!(
-        "{{\n  \"at\": {},\n  \"pr\": {},\n  \"head_sha\": {},\n  \"base_sha\": {},\n  \"asked\": \"pr\"\n}}\n",
-        json!(at),
-        c.pr,
-        json!(c.head),
-        json!(c.base)
-    )
+    tehas_core::refresh::Request {
+        pr: c.pr,
+        head: c.head.clone(),
+        base: c.base.clone(),
+    }
+    .text(at)
 }
 
 /// What the refresh rule makes of the pull request asked for: the request
@@ -104,18 +103,6 @@ pub fn asked_pr(args: &[&str]) -> Option<u64> {
     (*flag == "--pr" && number)
         .then(|| n.parse().ok())
         .flatten()
-}
-
-/// Write a file whole or not at all.
-fn put(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut new = path.as_os_str().to_owned();
-    new.push(".new");
-    let new = PathBuf::from(new);
-    let wrote = fs::write(&new, text).and_then(|()| fs::rename(&new, path));
-    if wrote.is_err() {
-        let _ = fs::remove_file(&new);
-    }
-    wrote
 }
 
 /// What `--pr N --json` prints: whether a request was written, and why not
@@ -206,17 +193,17 @@ impl Run {
         let digest = {
             let mut host = match self.site.code_host(&by, caller) {
                 Ok(host) => host,
-                Err(o) => return stop(o.line().to_string()),
+                Err(o) => return stop(tehas_adapter_api::caller::said_briefly(&o).to_string()),
             };
             match host.change(no, ALL_MAX) {
                 Ok(ch) => ch.digest,
                 Err(Outcome::NotFound) => return stop(self.said_no_answer(pr)),
-                Err(o) => return stop(o.line().to_string()),
+                Err(o) => return stop(tehas_adapter_api::caller::said_briefly(&o).to_string()),
             }
         };
         let mut open_work = match self.site.board(&by, caller) {
             Ok(board) => board,
-            Err(o) => return stop(o.line().to_string()),
+            Err(o) => return stop(tehas_adapter_api::caller::said_briefly(&o).to_string()),
         };
         let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
         ask.changes = Some((ChangeStates::Open, Window::Whole(ALL_MAX)));
@@ -243,6 +230,7 @@ impl Run {
             &board::Words {
                 repo: &self.repo,
                 mark: &mark,
+                who: &crate::read::who::Who::app(&self.bot),
             },
         );
         if node.get("failed").is_some() {
@@ -279,6 +267,23 @@ impl Run {
     }
 }
 
+/// Why the wiring kept no site, and what a person does about it. With the
+/// adapter's program installed it is the shell that names no socket
+/// directory, as one that never read env.sh; without it, the install.
+fn no_site(get: &dyn Fn(&str) -> Option<String>, home: &Path) -> String {
+    let home_said = home.display();
+    if tehas_core::features::adapter_installed_in(get, Some(home)) {
+        format!(
+            "{} is not set in this shell, so the adapter host cannot be asked: run . {home_said}/env.sh and ask again. Where it is still not set, root's step is owed: sudo bootstrap.sh plugins, which tehas adapter check spells out",
+            tehas_core::features::ADAPTER_SOCK_VAR
+        )
+    } else {
+        format!(
+            "the adapter program is not installed at {home_said}/libexec/tehas-adapter: run the install.sh of the tree this host runs"
+        )
+    }
+}
+
 /// `tehas-dispatch refresh [argument...]`, with the settings `console run`
 /// loads in the environment and the site its wiring holds: the pull request
 /// and the issue it closes are read through the code host and the board of
@@ -309,12 +314,10 @@ pub fn main(args: &[&str], site: Option<Arc<dyn Site>>) -> i32 {
         return 78;
     };
     let Some(site) = site else {
-        // The refused outcome the wiring answers with when it kept no site:
-        // the same line its other steps stop on, and 78.
-        let why = Outcome::Refused(Refusal::Unsupported);
+        let get = tehas_core::features::env_lookup;
         eprintln!(
-            "tehas-dispatch: refresh has no site: {}: tehas refresh reads the pull request through the operator's adapter (install.sh)",
-            why.line()
+            "tehas-dispatch: refresh has no site: {}",
+            no_site(&get, Path::new(&home))
         );
         return 78;
     };
@@ -501,7 +504,7 @@ mod tests {
 
     fn site(world: &World) -> Arc<dyn Site> {
         Arc::new(TableSite {
-            inner: Arc::new(FakeSite::new(world)),
+            inner: Arc::new(FakeSite::new(&world.clone().apps(&["tehas-bot"]))),
         }) as Arc<dyn Site>
     }
 
@@ -966,6 +969,26 @@ mod tests {
         assert_eq!(main(&[], None), 64);
         assert_eq!(main(&["--now"], None), 64);
         assert_eq!(main(&["--pr", "0"], None), 64);
+    }
+
+    #[test]
+    fn the_words_for_no_site_name_what_is_missing() {
+        let d = scratch("no-site-words");
+        let get = |_: &str| None;
+        let bare = no_site(&get, d.path());
+        assert!(
+            bare.contains("install.sh") && !bare.contains("env.sh"),
+            "{bare}"
+        );
+        fs::create_dir_all(d.join("libexec")).unwrap();
+        fs::write(d.join("libexec/tehas-adapter"), "").unwrap();
+        let shell = no_site(&get, d.path());
+        let env = format!(". {}/env.sh", d.path().display());
+        assert!(
+            shell.contains(&env) && !shell.contains("install.sh"),
+            "{shell}"
+        );
+        assert!(shell.contains("TEHAS_ADAPTER_SOCK_DIR"), "{shell}");
     }
 
     #[test]

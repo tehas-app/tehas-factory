@@ -1,7 +1,7 @@
 //! The factory's GitHub App: an installation token, made from the app's key
 //! and kept fresh in one file (docs/specs/2026-10-24-github-app.md).
 //!
-//!   console tehasbot adapter-token [--cycle | --session | --read] [--check]
+//!   console tehasbot adapter-token [--cycle | --session | --lend | --read] [--check]
 //!   console tehasbot git-credential get|store|erase
 //!
 //! Prints a token with at least 10 minutes left, making one when the kept one
@@ -14,6 +14,12 @@
 //! minted through the port instead. --cycle is the cycle's token
 //! (#1814): made from the same app, narrowed to TEHAS_REPO alone with
 //! Contents and Pull requests write and Issues read, kept in state/adapter-cycle.
+//! --lend is the token the host's supervisor lends its own calls for a
+//! container: the cycle's with Actions, Checks and Statuses read beside
+//! it, on a read-only instance the cycle's read-only one. It is kept in
+//! state/adapter-lend, mode 700 and mounted in no container, and no other
+//! ask is answered from there. Where the code host refuses it and the
+//! app's installation lacks one of its permissions, the ask ends 4.
 //! --read is the plugin gate's, for its reads alone (spec 10.5):
 //! TEHAS_REPO with Contents, Issues and Pull requests read, kept in
 //! state/adapter-read, a folder of its own so a kept token of the old
@@ -43,7 +49,7 @@
 //! through the same port: the host gh and git's credential helper
 //! get the cycle's token, never more than its table.
 //! This path reads no App key and asks no App endpoint; the asks the
-//! App mints alone (--read and --check) have no
+//! App mints alone (--lend, --read and --check) have no
 //! route through an upstream and refuse with 78. Kept tokens of the two
 //! paths are marked apart, so neither hands out the other's; a token of
 //! this path stays in place until a good mint replaces it; and a
@@ -73,7 +79,8 @@
 //! files, so a cycle's own directory holds its token, its expiry and the
 //! name git sends with it, and nothing else. A new
 //! token asks for the login again and rewrites the file when the app was
-//! renamed (`App::login_now`).
+//! renamed or is another one (`App::login_now`); state/github/login.app names
+//! the app the login was kept for.
 //!
 //! The token is $TEHAS_HOME/state/github/token (mode 600), its expiry
 //! token.expires (epoch seconds) and the name git sends with it, user,
@@ -90,15 +97,17 @@
 //!
 //! Exit: 0 a token, a check that passed, or a question of git's that is not
 //! this helper's to answer; 1 no token could be had, or the
-//! token does not reach TEHAS_REPO; 64 an argument it does not know; 78 the
-//! settings name no GitHub App, or an App-only ask with an upstream named.
+//! token does not reach TEHAS_REPO; 4 the app's installation lacks a
+//! permission of --lend and its mint was refused; 64 an argument it does
+//! not know; 78 the settings name no GitHub App, or an App-only ask with an upstream named.
 
+use crate::ids::Beside;
 use serde_json::Value;
 use std::env;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
@@ -109,15 +118,19 @@ use tehas_adapter_api::operator;
 use tehas_adapter_api::site::Lender;
 use tehas_adapter_api::sockets::Socket;
 use tehas_adapter_api::stamp::Stamped;
+use tehas_core::features;
 use tehas_core::file::base64url as b64url;
 use tehas_core::home::{Home, TokenDir};
+use tehas_core::kept;
 use tehas_core::lock::Held;
+use tehas_core::plugin::fences::{self, Cure, Look, Seen};
+use tehas_core::plugin::unit;
 use tehas_core::{read_only, settings, time};
 use tehas_cycle::renew;
-use tehas_ports::{Outcome, Passing, Sent, Unread};
+use tehas_ports::{Outcome, Passing, Secret, Sent, Unread};
 
 const USAGE: &str =
-    "usage: tehasbot adapter-token [--cycle | --session | --read | --release] [--check]";
+    "usage: tehasbot adapter-token [--cycle | --session | --lend | --read | --release] [--check]";
 const CREDENTIAL_USAGE: &str = "usage: tehasbot git-credential get|store|erase";
 const ACCEPT: &str = "Accept: application/vnd.github+json";
 const LEFT: i64 = renew::LEFT as i64;
@@ -234,6 +247,19 @@ fn curl(bearer: &str, flags: &[&str], url: &str) -> Option<Vec<u8>> {
     curl_why(bearer, flags, url).ok()
 }
 
+/// The user id GitHub gives `login`, a bot's with its `[bot]`, asked with an
+/// installation token. None when GitHub does not answer, or answers for
+/// another login.
+fn account_id(token: &str, login: &str) -> Option<u64> {
+    let name = login.replace('[', "%5B").replace(']', "%5D");
+    let answer = curl(token, &[], &format!("{}/users/{name}", api()))?;
+    let answer: Value = serde_json::from_slice(&answer).ok()?;
+    answer["login"]
+        .as_str()
+        .filter(|l| l.eq_ignore_ascii_case(login))?;
+    answer["id"].as_u64().filter(|id| *id > 0)
+}
+
 /// The app's slug in GitHub's answer for GET /app.
 fn slug_of(answer: &[u8]) -> Option<String> {
     let answer: Value = serde_json::from_slice(answer).ok()?;
@@ -341,8 +367,8 @@ impl App {
             .filter(|k| !k.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                let fresh = PathBuf::from(lookup("HOME").unwrap_or_default())
-                    .join(".config/tehas/adapter-app.pem");
+                let home = lookup("HOME").unwrap_or_default();
+                let fresh = kept::APP_KEY.of_home(Path::new(&home));
                 tehas_core::carry::readable(&fresh).unwrap_or(fresh)
             });
         App {
@@ -396,25 +422,52 @@ impl App {
     /// expiry and its permissions. Keeps nothing. `narrowing` is the body
     /// that limits the token to one repository and the caller's
     /// permissions: there is no mint without one. Only the host's own
-    /// narrowing asks nothing, and GitHub then gives it what the
+    /// narrowing names no permission, and GitHub then gives it what the
     /// installation holds.
     pub fn mint(&self, installation: &str, narrowing: &Narrowing) -> Option<Vec<u8>> {
-        let jwt = self.jwt()?;
-        let url = format!("{}/app/installations/{installation}/access_tokens", api());
-        let body = narrowing.body();
-        let flags = [
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json",
-            "--data",
-            &body,
-        ];
-        let answer = curl(&jwt, &flags, &url);
-        if answer.is_none() {
+        self.mint_why(installation, narrowing).ok()
+    }
+
+    /// [`App::mint`], with what stopped it.
+    fn mint_why(&self, installation: &str, narrowing: &Narrowing) -> Result<Vec<u8>, Outcome> {
+        let jwt = self.jwt().ok_or(Outcome::SignedOut)?;
+        let answer = mint_quiet(&jwt, installation, narrowing, "30");
+        if answer.is_err() {
             eprintln!("{}", mint_refused(installation, narrowing));
         }
         answer
+    }
+
+    /// A token that reads the files of `repo` and does nothing else, minted
+    /// for one use: nothing of it is kept, and a refusal is the caller's to say.
+    fn reader_of(&self, repo: &str) -> Result<Secret, NoReader> {
+        let failed = NoReader::Failed;
+        let narrowing = Narrowing::of(repo, tehas_ports::Scope::Files, true)
+            .ok_or(failed("its name is not one the code host gives"))?;
+        if !self.key_readable() {
+            return Err(failed("the app's key is not readable"));
+        }
+        let jwt = self.jwt().ok_or(failed("the app's key does not sign"))?;
+        let installation = match curl_why(
+            &jwt,
+            &["--max-time", READER_LIMIT],
+            &installation_place(repo),
+        ) {
+            Ok(answer) => serde_json::from_slice::<Value>(&answer)
+                .ok()
+                .and_then(|answer| answer["id"].as_u64())
+                .ok_or(failed("the app's installation could not be read"))?,
+            Err(Outcome::NotFound) => return Err(NoReader::NotInstalled),
+            Err(_) => return Err(failed("the app's installation could not be looked up")),
+        };
+        let answer = mint_quiet(&jwt, &installation.to_string(), &narrowing, READER_LIMIT)
+            .map_err(|_| failed("the code host gave the app no token for it"))?;
+        let token = exchanged(&answer, time::now()).map(|(token, _)| token);
+        match token.filter(|t| is_token(t)) {
+            Some(token) if reads_alone(&answer, repo) => Ok(Secret::new(token)),
+            Some(_) => Err(NoReader::Dropped),
+            None => Err(failed("the code host's answer held no token")),
+        }
     }
 
     /// The id of the app's installation on `repo`, asked of GitHub when the
@@ -494,8 +547,16 @@ impl App {
     /// is not the kept one. An app can be renamed, and a login kept from
     /// before then names no account: a cycle that lists its pull requests by
     /// it finds none. The kept login when GitHub does not answer. Asked when a
-    /// token is made, so about once an hour.
-    pub fn login_now(&self, dir: &Path) -> Option<String> {
+    /// token is made, so about once an hour; `token` is that token.
+    ///
+    /// While `dir/login.app` names this app for the kept login, and GitHub
+    /// still says that login, nothing more is asked. At a new login, another
+    /// app, or one not known, GitHub is asked for the user id of the login
+    /// ([`App::account_afresh`]): a renamed app's bot keeps its id, and an
+    /// old login's pair may be another account's by now, so none is carried.
+    /// The app is kept there only while the id on record is the one GitHub
+    /// gave, so each new token asks and says so again until a person settles it.
+    pub fn login_now(&self, dir: &Path, token: &str) -> Option<String> {
         let kept = fs::read(dir.join("login"))
             .ok()
             .and_then(|t| settings::login_of(&t));
@@ -503,17 +564,40 @@ impl App {
             return kept;
         };
         let login = format!("{slug}[bot]");
-        if kept.as_deref() == Some(login.as_str()) {
+        let app = kept.as_deref().and_then(|kept| app_of_login(dir, kept));
+        let same_app = app.as_deref() == Some(self.id.as_str());
+        let stands = kept.as_deref() == Some(login.as_str());
+        if same_app && stands {
             return Some(login);
         }
-        if let Some(old) = &kept {
-            eprintln!("tehas: the login of the adapter's app is now {login}, not {old}");
-            renamed(old, &login);
-            if !crate::ids::carry_beside(dir, old, &login) {
-                return Some(login);
+        match (&kept, &app) {
+            (Some(old), _) if !stands => {
+                eprintln!("tehas: the login of the adapter's app is now {login}, not {old}");
+                renamed(old, &login);
             }
+            (_, Some(was)) => eprintln!(
+                "tehas: the adapter's app is now {}, not {was}, under the same login {login}",
+                self.id
+            ),
+            _ => {}
         }
-        if !keep_line(dir, "login", &login) {
+        let pair = self.account_afresh(dir, &login, token);
+        // The old login stays where the new one has no id yet: the next token
+        // then finds the change again.
+        if pair == Pair::Unsettled && kept.is_some() {
+            return Some(login);
+        }
+        let app_kept = match pair {
+            Pair::Stands => keep_line(dir, LOGIN_APP, &app_line(&self.id, &login)),
+            _ => gone(&dir.join(LOGIN_APP)),
+        };
+        if !app_kept {
+            eprintln!(
+                "tehas: the app of the login {login} could not be kept in {}",
+                dir.display()
+            );
+        }
+        if !stands && !keep_line(dir, "login", &login) {
             eprintln!(
                 "tehas: the app's login could not be kept in {}",
                 dir.display()
@@ -522,20 +606,45 @@ impl App {
         Some(login)
     }
 
-    /// How many installations the app has, from GET /app/installations, or
-    /// why GitHub did not say. None when GitHub does not know the app yet: a
-    /// new app may not be known everywhere at once.
-    pub fn installations(&self) -> Result<Option<usize>, String> {
-        let jwt = self.jwt().ok_or("the app's token could not be signed")?;
-        let answer = match curl_why(&jwt, &[], &format!("{}/app/installations", api())) {
-            Ok(answer) => answer,
-            Err(Outcome::NotFound) => return Ok(None),
-            Err(why) => return Err(why.line().to_string()),
+    /// Asks GitHub for the user id of `login`, the app's own, and records it
+    /// where none is on record. A recorded id that differs stays, and the line names
+    /// the command with which a person confirms the new one. `dir` may be the
+    /// release token's folder; the token a person makes again is the factory's
+    /// own, in state/github beside it.
+    fn account_afresh(&self, dir: &Path, login: &str, token: &str) -> Pair {
+        let Some(id) = account_id(token, login) else {
+            eprintln!(
+                "tehas: the user id of {login} could not be read, so nothing is recorded: the next new token asks again. To ask now, run rm -f {} && tehasbot adapter-token >/dev/null",
+                dir.with_file_name("github").join("token").display()
+            );
+            return Pair::Unsettled;
         };
-        serde_json::from_slice::<Value>(&answer)
-            .ok()
-            .and_then(|a| a.as_array().map(|a| Some(a.len())))
-            .ok_or_else(|| "its answer held no list of installations".to_string())
+        let ask = |name: &str| account_id(token, name);
+        match crate::ids::record_beside(dir, login, id, &ask) {
+            Ok(Beside::Stands) => Pair::Stands,
+            Ok(Beside::Bare(was)) => {
+                eprintln!(
+                    "tehas: the bot {login} has the user id {id}; {} keeps {was} under {}, which may be this bot or another account of that name, so nothing is recorded. Run console ids record (tehas update runs it)",
+                    tehas_core::accounts::FILE,
+                    tehas_core::accounts::account(login)
+                );
+                Pair::Differs
+            }
+            Ok(Beside::Differs(was)) => {
+                // Only the factory's own token has put the login in the
+                // settings, which the accept must find it in.
+                let accept = match dir.ends_with("github") {
+                    true => format!(" --accept-id '{login}'"),
+                    false => String::new(),
+                };
+                eprintln!(
+                    "tehas: the login {login} has the user id {id}, not the recorded {was}, so what the factory does under it counts as another account's. {} run tehas update{accept}",
+                    crate::ids::SAME_BOT
+                );
+                Pair::Differs
+            }
+            Err(_) => Pair::Unsettled,
+        }
     }
 
     /// The id GitHub gives `repo` of its own, asked with a token the App
@@ -679,20 +788,25 @@ const READ_ONLY_MARK: &str = "token.read-only";
 const UPSTREAM_MARK: &str = "token.upstream";
 
 /// Beside a token the App minted in this process with the host's bare
-/// ask, because no adapter host took the call: a token over every
-/// repository the App is installed on, with every permission it holds.
+/// ask, because no adapter host took the call: a token with every
+/// permission the App's installation holds. One kept from before #5882
+/// also reaches every repository the App is installed on.
 /// Each hand-out of the kept token says so on standard error, for as
 /// long as it is kept (tehas-app/tehas-factory#5638).
 const WIDE_MARK: &str = "token.wide";
 
 /// The line each hand-out of a kept token under [`WIDE_MARK`] says.
-const WIDE_LINE: &str = "tehas: the kept token was minted by the adapter's app in this process when no adapter host took the call: it reaches every repository the app is installed on, with every permission it holds, until it ends";
+const WIDE_LINE: &str = "tehas: the kept token was minted by the adapter's app in this process when no adapter host took the call: it has every permission the app holds, until it ends";
 
 /// Beside an upstream token, the time the mint was last refused. While that
 /// time is within [`FAILED_WAIT`] of now no mint is asked again, the
 /// renewer's next ask included: a failure costs each ask no round trip and
 /// says its reason once.
 const FAILED_FILE: &str = "mint.failed";
+
+/// Beside [`FAILED_FILE`], the same time once more where that refusal said
+/// the upstream is busy, so an ask held off by its minute hears busy too.
+const BUSY_FILE: &str = "mint.busy";
 
 /// The exit of `token_env` for a mint the process never reached: no
 /// socket directory is known and nothing listens at the one named. Not
@@ -709,6 +823,9 @@ enum Miss {
     /// The port was reached and refused, or the ask failed on its way
     /// there, or the refusal minute holds the ask off.
     Reached,
+    /// The upstream answered this ask that it is busy
+    /// ([`AskMiss::Busy`]): as `Reached`, told apart for the session's ask.
+    Busy,
     /// The host was never reached: no socket directory known, or
     /// nothing listening at the one named.
     Unreached,
@@ -929,6 +1046,50 @@ fn failure_time(file: &Path) -> Option<i64> {
         .ok()
 }
 
+/// Whether the minute of refusals kept in `dir` came of a busy upstream:
+/// [`BUSY_FILE`] names the time of that very refusal, so one left of an
+/// earlier refusal says nothing of a later one.
+fn failed_busy(dir: &Path) -> bool {
+    let at = failure_time(&dir.join(FAILED_FILE));
+    at.is_some() && failure_time(&dir.join(BUSY_FILE)) == at
+}
+
+/// How the user id on record for the app's login stands.
+#[derive(PartialEq)]
+enum Pair {
+    /// It is the app's.
+    Stands,
+    /// GitHub gives another id.
+    Differs,
+    /// The id could not be read or written.
+    Unsettled,
+}
+
+/// The file beside `login` that names the app the login was kept for, one
+/// line, `<app id> <login> <address of the code host's API>`. It answers for
+/// its own login at its own address alone: a login written without it, by an
+/// older version or by a setup, has no known app.
+const LOGIN_APP: &str = "login.app";
+
+fn app_line(app: &str, login: &str) -> String {
+    format!("{app} {login} {}", api())
+}
+
+/// The id of the app that `login` was kept for in `dir`, where it is known.
+fn app_of_login(dir: &Path, login: &str) -> Option<String> {
+    let line = text(&dir.join(LOGIN_APP))?;
+    let (id, _) = line.split_once(' ')?;
+    (digits(id) && line == app_line(id, login)).then(|| id.to_string())
+}
+
+/// Whether `file` is gone, taken away here or not there.
+fn gone(file: &Path) -> bool {
+    match fs::remove_file(file) {
+        Ok(()) => true,
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    }
+}
+
 /// Keeps `login` as the app's login in `dir`, as a lookup would.
 pub fn keep_login(dir: &Path, login: &str) -> bool {
     keep_line(dir, "login", login)
@@ -1014,6 +1175,10 @@ fn wait_for(mut lock: File, wait: Duration) -> Option<Held> {
 enum Narrow {
     /// The App mint of a scope of the credential port.
     Scope(tehas_ports::Scope),
+    /// The token the host's supervisor lends its own calls for a
+    /// container: `stamp::lent`'s table, made by [`Narrowing::lend`]
+    /// alone.
+    Lend,
     /// The factory's own push (tehas-app/tehas-factory#5560): the
     /// repository's contents written, nothing else. The factory's git
     /// asks the token command for its row now, so only the laws mint
@@ -1027,12 +1192,12 @@ enum Narrow {
 const PUSH_WRITE: &[(&str, &str)] = &[("contents", "write")];
 
 /// What a token is minted with: exactly one repository, `<owner>/<name>`,
-/// and the permissions of one ask. Made only by `Narrowing::of` and
-/// `Narrowing::push`, and `App::mint` takes nothing else: no ask but
-/// the host's own can ask for more than one repository or a permission of
-/// another ask. The host's own ask is empty and GitHub then gives what
-/// the installation holds, which the app's manifest and its acceptance
-/// bound (#5118).
+/// and the permissions of one ask. Made only by `Narrowing::of`,
+/// `Narrowing::lend` and `Narrowing::push`, and `App::mint` takes nothing
+/// else: no ask can ask for more than one repository or a permission of
+/// another ask. The host's own ask names no permission and GitHub then
+/// gives what the installation holds, which the app's manifest and its
+/// acceptance bound (#5118).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Narrowing {
     repo: String,
@@ -1045,6 +1210,12 @@ impl Narrowing {
     /// not `<owner>/<name>` of letters, digits, `-`, `_` and `.`.
     pub fn of(repo: &str, scope: tehas_ports::Scope, read_only: bool) -> Option<Narrowing> {
         narrowing(repo, Narrow::Scope(scope), read_only)
+    }
+
+    /// The lend's narrowing on `repo`, with the same rule for the name as
+    /// [`Narrowing::of`]: no scope word of a caller makes it.
+    fn lend(repo: &str, read_only: bool) -> Option<Narrowing> {
+        narrowing(repo, Narrow::Lend, read_only)
     }
 
     /// The push ask's narrowing on `repo`: contents write, nothing
@@ -1060,12 +1231,19 @@ impl Narrowing {
         &self.repo
     }
 
+    /// Whether this is the host's own ask, which names no permission: its
+    /// token has every permission the installation holds.
+    fn bare(&self) -> bool {
+        self.ask == Narrow::Scope(tehas_ports::Scope::Full)
+    }
+
     /// The JSON body of the mint: the repository's name alone in
     /// `repositories`, the ask's permissions in their order. Each string
     /// is written by serde_json, so no name can end its own.
     ///
-    /// The host's own token asks nothing: the empty object, so GitHub
-    /// answers it with the permissions the installation holds (#5118).
+    /// The host's own token names its repository and no permission, so
+    /// GitHub answers it with the permissions the installation holds
+    /// (#5118) on that repository alone (#5882).
     /// GitHub refuses a mint that names a permission the installation was
     /// never given, so an ask pinned to the table would leave an App made
     /// by the setup wizard with fewer permissions without any host token
@@ -1073,34 +1251,34 @@ impl Narrowing {
     /// token. The ask still travels as the `--data` argument of the mint,
     /// never on the standard input the curl config is read from.
     pub fn body(&self) -> String {
-        if self.ask == Narrow::Scope(tehas_ports::Scope::Full) {
-            return "{}".to_string();
+        let quote = |w: &str| Value::String(w.to_string()).to_string();
+        let name = quote(self.repo.split_once('/').map_or("", |(_, name)| name));
+        if self.bare() {
+            return format!(r#"{{"repositories":[{name}]}}"#);
         }
         let pairs: &[(&str, &str)] = match self.ask {
             Narrow::Scope(scope) => tehas_adapter_api::stamp::permissions(scope, self.read_only),
+            Narrow::Lend => tehas_adapter_api::stamp::lent(self.read_only),
             #[cfg(test)]
             Narrow::Push => PUSH_WRITE,
         };
-        let quote = |w: &str| Value::String(w.to_string()).to_string();
-        let name = self.repo.split_once('/').map_or("", |(_, name)| name);
         let permissions: Vec<String> = pairs
             .iter()
             .map(|(what, level)| format!("{}:{}", quote(what), quote(level)))
             .collect();
         format!(
-            r#"{{"repositories":[{}],"permissions":{{{}}}}}"#,
-            quote(name),
+            r#"{{"repositories":[{name}],"permissions":{{{}}}}}"#,
             permissions.join(",")
         )
     }
 
     /// The instance's read-only setting for a token that follows it (the
-    /// cycle's and the session's), kept as a mark beside it; None for one
-    /// that does not.
+    /// cycle's, the session's and the lend's), kept as a mark beside it;
+    /// None for one that does not.
     fn mark(&self) -> Option<bool> {
         matches!(
             self.ask,
-            Narrow::Scope(tehas_ports::Scope::Session | tehas_ports::Scope::Read)
+            Narrow::Lend | Narrow::Scope(tehas_ports::Scope::Session | tehas_ports::Scope::Read)
         )
         .then_some(self.read_only)
     }
@@ -1151,6 +1329,75 @@ fn minted_name(answer: &[u8]) -> Option<String> {
     let answer: Value = serde_json::from_slice(answer).ok()?;
     let name = answer["repositories"].get(0)?.get("full_name")?.as_str()?;
     Some(name.to_string())
+}
+
+/// [`App::mint_why`] with the app's JWT, in `seconds` at most and a refusal
+/// not said.
+fn mint_quiet(
+    jwt: &str,
+    installation: &str,
+    narrowing: &Narrowing,
+    seconds: &str,
+) -> Result<Vec<u8>, Outcome> {
+    let url = format!("{}/app/installations/{installation}/access_tokens", api());
+    let body = narrowing.body();
+    let flags = [
+        "--max-time",
+        seconds,
+        "-X",
+        "POST",
+        "-H",
+        "Content-Type: application/json",
+        "--data",
+        &body,
+    ];
+    curl_why(jwt, &flags, &url)
+}
+
+/// The seconds each of a reader's two calls may take: an update asks for its
+/// readers before its questions for the tags, which have ten.
+const READER_LIMIT: &str = "5";
+
+/// Whether the answer of a mint is for the repository `named` and no other,
+/// and gives reading and nothing more.
+fn reads_alone(answer: &[u8], named: &str) -> bool {
+    let Ok(answer) = serde_json::from_slice::<Value>(answer) else {
+        return false;
+    };
+    let one = match answer["repositories"].as_array().map(Vec::as_slice) {
+        Some([one]) => one["full_name"].as_str(),
+        _ => None,
+    };
+    // GitHub gives `metadata` with every token.
+    let reads = |all: &serde_json::Map<String, Value>| {
+        all.contains_key("contents")
+            && all
+                .iter()
+                .all(|(what, level)| level == "read" && (what == "contents" || what == "metadata"))
+    };
+    one.is_some_and(|name| name.eq_ignore_ascii_case(named))
+        && answer["permissions"].as_object().is_some_and(reads)
+}
+
+/// Why the app gives no token to read a repository with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoReader {
+    /// The instance's tokens come from an upstream: it holds no app.
+    Upstream,
+    /// The app is not installed on it, or there is no such repository.
+    NotInstalled,
+    /// The answer was for another repository or gave more than reading.
+    Dropped,
+    Failed(&'static str),
+}
+
+/// A token of the app's that reads the files of `repo` alone, and the name
+/// git sends with it.
+pub(crate) fn reader_of(repo: &str) -> Result<(String, Secret), NoReader> {
+    if names_upstream() {
+        return Err(NoReader::Upstream);
+    }
+    Ok((mint_user(), App::loaded().reader_of(repo)?))
 }
 
 /// What a fresh mint is held to: the project on record of a home's state
@@ -1238,6 +1485,10 @@ enum PortMinted {
     Token(String, i64),
     /// Refused or dropped: the exit status, its reason said.
     Failed(u8),
+    /// The lend's mint refused in a way that can mean the installation
+    /// lacks a permission of it: nothing said yet, for
+    /// [`lend_refused`] to ask the installation what it holds.
+    LendRefused(Outcome),
 }
 
 /// The words of a mint with the token left out.
@@ -1247,6 +1498,7 @@ impl std::fmt::Debug for PortMinted {
             PortMinted::Unreached(_) => f.write_str("Unreached"),
             PortMinted::Token(_, until) => f.debug_tuple("Token").field(until).finish(),
             PortMinted::Failed(rc) => f.debug_tuple("Failed").field(rc).finish(),
+            PortMinted::LendRefused(why) => write!(f, "LendRefused({why:?})"),
         }
     }
 }
@@ -1285,13 +1537,14 @@ fn tell(line: &str) {
 }
 
 /// The line of a fallback: why no host minted, and that the App mints in
-/// this process, over every repository where the ask names none.
+/// this process, with every permission where the ask names none.
 fn tell_in_process(why: &str, narrowing: &Narrowing) {
-    let reach = if narrowing.body() == "{}" {
-        "over every repository it is installed on, with every permission it holds".to_string()
+    let more = if narrowing.bare() {
+        ", with every permission it holds"
     } else {
-        format!("for {} alone", narrowing.repo())
+        ""
     };
+    let reach = format!("for {} alone{more}", narrowing.repo());
     tell(&format!(
         "tehas: {why}, so the adapter's app mints the token in this process {reach}"
     ));
@@ -1299,12 +1552,16 @@ fn tell_in_process(why: &str, narrowing: &Narrowing) {
 
 /// The scope the port is asked for `narrowing`: its own, save that a
 /// read-only instance's session token is the read scope, as its table is.
+/// The lend is asked by the scope the host mints it for, and on a
+/// read-only instance by the read scope too, never by the lend's.
 fn port_scope(narrowing: &Narrowing) -> Option<tehas_ports::Scope> {
     match narrowing.ask {
         Narrow::Scope(tehas_ports::Scope::Session) if narrowing.read_only => {
             Some(tehas_ports::Scope::Read)
         }
         Narrow::Scope(scope) => Some(scope),
+        Narrow::Lend if narrowing.read_only => Some(tehas_ports::Scope::Read),
+        Narrow::Lend => Some(tehas_ports::Scope::CycleMerge),
         #[cfg(test)]
         Narrow::Push => None,
     }
@@ -1321,6 +1578,78 @@ fn may_lack_writes(why: &Outcome) -> bool {
         why,
         Outcome::Refused(_) | Outcome::Forbidden | Outcome::Unread(_)
     )
+}
+
+/// The status of a lend's mint that ended with `why`, its reason said:
+/// [`NOT_GRANTED`] only where the code host refused it and the App's
+/// installation, read with the App's own credential, lacks a permission of
+/// the lend; 1 for all else. A site can answer a limit as it answers a
+/// refusal, so the refusal alone proves nothing: an installation
+/// that holds all, or that cannot be read, ends 1, and no narrower token
+/// is lent in its place.
+///
+/// [`NOT_GRANTED`]: tehas_core::token_ask::NOT_GRANTED
+fn lend_refused(app: &App, narrowing: &Narrowing, why: &Outcome) -> u8 {
+    let repo = narrowing.repo();
+    let table = tehas_adapter_api::stamp::lent(narrowing.read_only);
+    let answer = may_lack_writes(why)
+        .then(|| app.jwt())
+        .flatten()
+        .and_then(|jwt| installation_answer(&jwt, repo))
+        .filter(|answer| answer.permissions.is_some());
+    let lacking = answer
+        .as_ref()
+        .map_or_else(Vec::new, |answer| lacking(answer, table));
+    if lacking.is_empty() {
+        tell(&format!(
+            "tehas: no token to lend on {repo}: {}",
+            why.line()
+        ));
+        return 1;
+    }
+    let names: Vec<String> = lacking
+        .iter()
+        .map(|(what, level, _)| format!("{what} {level}"))
+        .collect();
+    tell(&format!(
+        "tehas: the installation of the adapter's app on {repo} lacks {}, so no token with it is lent",
+        names.join(", ")
+    ));
+    tehas_core::token_ask::NOT_GRANTED
+}
+
+/// The App's installation on a repository, as the code host answers it.
+#[derive(serde::Deserialize)]
+struct Installation {
+    id: Option<u64>,
+    /// The level held of each permission, by its name.
+    permissions: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// The code host's answer for the App's installation on `repo`, read with
+/// the App's own credential; None where it could not be had.
+fn installation_answer(jwt: &str, repo: &str) -> Option<Installation> {
+    let answer = curl(jwt, &[], &installation_place(repo))?;
+    serde_json::from_slice(&answer).ok()
+}
+
+/// The permissions of `table` the `installation` holds less of:
+/// each by its name, the level asked and the level held.
+fn lacking<'a>(
+    installation: &'a Installation,
+    table: &[(&'static str, &'static str)],
+) -> Vec<(&'static str, &'static str, &'a str)> {
+    let held = installation.permissions.as_ref();
+    table
+        .iter()
+        .map(|&(what, level)| {
+            let have = held
+                .and_then(|p| p.get(what))
+                .map_or("none", String::as_str);
+            (what, level, have)
+        })
+        .filter(|(_, level, have)| level_rank(have) < level_rank(level))
+        .collect()
 }
 
 /// The host's writes the App lacks, by the permissions the host's `app`
@@ -1381,6 +1710,9 @@ fn held_mint(
                 tell(&format!("tehas: {down}: no token on {repo}"));
                 return PortMinted::Failed(1);
             }
+            if narrowing.ask == Narrow::Lend && may_lack_writes(&why) {
+                return PortMinted::LendRefused(why);
+            }
             if scope == tehas_ports::Scope::Full && may_lack_writes(&why) {
                 if let Some(missing) = missing_writes(creds) {
                     tell(&format!(
@@ -1392,7 +1724,7 @@ fn held_mint(
             }
             tell(&format!(
                 "tehas: the adapter host gave no token on {repo}: {}",
-                why.line()
+                crate::setup::told(&why)
             ));
             return PortMinted::Failed(1);
         }
@@ -1558,6 +1890,17 @@ fn token_held(
     held: HeldTo<'_>,
 ) -> Result<String, u8> {
     let read_only = narrowing.mark();
+    if narrowing.ask == Narrow::Lend && dir.is_dir() {
+        // A kept token returns below without the folder being made: one
+        // that was opened since is its owner's alone again first.
+        if let Err(e) = token_folder(dir, narrowing) {
+            eprintln!(
+                "tehas: the app's token cannot be kept in {}: {e}",
+                dir.display()
+            );
+            return Err(1);
+        }
+    }
     if ident_agrees(dir, ident) && !asks_past_the_wide(app, dir, held, read_only) {
         if let Some(token) = kept_told(dir, read_only) {
             return Ok(token);
@@ -1573,7 +1916,7 @@ fn token_held(
     {
         return Err(1);
     }
-    let lock = fs::create_dir_all(dir).and_then(|()| {
+    let lock = token_folder(dir, narrowing).and_then(|()| {
         OpenOptions::new()
             .append(true)
             .create(true)
@@ -1605,6 +1948,7 @@ fn token_held(
             match port_mint(app, narrowing, pin_home) {
                 PortMinted::Token(token, until) => replaced = Some((token, until)),
                 PortMinted::Failed(rc) => return Err(rc),
+                PortMinted::LendRefused(why) => return Err(lend_refused(app, narrowing, &why)),
                 PortMinted::Unreached(_) => {}
             }
         }
@@ -1647,18 +1991,19 @@ fn token_held(
     // for the project alone: that row is minted by the App in this
     // process, held to the repository it names (#5622).
     // Only the host's bare ask minted by the App here is wide: every
-    // other mint names its repository and its permissions.
+    // other mint names its permissions.
     let in_process = || app_mint(app, lookup, narrowing, held);
     let ((token, until), wide) = match (replaced, held) {
         (Some(minted), _) => (minted, false),
         (None, HeldTo::Project(pin_home)) => match port_mint(app, narrowing, pin_home) {
             PortMinted::Token(token, until) => ((token, until), false),
             PortMinted::Failed(rc) => return Err(rc),
+            PortMinted::LendRefused(why) => return Err(lend_refused(app, narrowing, &why)),
             PortMinted::Unreached(why) => {
                 if let Some(why) = why {
                     tell_in_process(&why, narrowing);
                 }
-                (in_process()?, narrowing.body() == "{}")
+                (in_process()?, narrowing.bare())
             }
         },
         (None, HeldTo::Repository(_)) => (in_process()?, false),
@@ -1719,7 +2064,7 @@ fn token_held(
     // other: no reader finds a wide token without its mark.
     if wide && !keep_line(dir, WIDE_MARK, "1") {
         eprintln!(
-            "tehas: the mark of a token minted over every repository could not be kept in {}",
+            "tehas: the mark of a token minted with every permission could not be kept in {}",
             dir.display()
         );
         return Err(1);
@@ -1741,10 +2086,27 @@ fn token_held(
             }
         }
     }
-    if let Some(login) = app.login_now(lookup) {
+    if let Some(login) = app.login_now(lookup, &token) {
         adopt(&login);
     }
     Ok(token)
+}
+
+/// The folder a token of `narrowing` is kept in, made where it is not
+/// there. The lend's is its owner's alone, at each ask: no container is
+/// given it, and no other account of the host may list it.
+fn token_folder(dir: &Path, narrowing: &Narrowing) -> io::Result<()> {
+    if narrowing.ask != Narrow::Lend {
+        return fs::create_dir_all(dir);
+    }
+    if let Some(above) = dir.parent() {
+        fs::create_dir_all(above)?;
+    }
+    match fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(why) if why.kind() != io::ErrorKind::AlreadyExists => return Err(why),
+        _ => {}
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
 }
 
 /// The App's own mint in this process, for a direct road whose adapter
@@ -1761,15 +2123,19 @@ fn app_mint(
     let repo = narrowing.repo();
     let had_one = lookup.join("installation").exists();
     let installation = app.installation_of(repo, lookup).map_err(Lookup::status)?;
-    let answer = match app.mint(&installation, narrowing) {
-        Some(answer) => answer,
-        None if had_one => {
+    let refused = |why: Outcome| match narrowing.ask {
+        Narrow::Lend => lend_refused(app, narrowing, &why),
+        _ => 1,
+    };
+    let answer = match app.mint_why(&installation, narrowing) {
+        Ok(answer) => answer,
+        Err(_) if had_one => {
             // The kept installation may be an old one: look it up once more.
             let _ = fs::remove_file(lookup.join("installation"));
             let installation = app.installation_of(repo, lookup).map_err(Lookup::status)?;
-            app.mint(&installation, narrowing).ok_or(1)?
+            app.mint_why(&installation, narrowing).map_err(refused)?
         }
-        None => return Err(1),
+        Err(why) => return Err(refused(why)),
     };
     let Some((token, until)) = exchanged(&answer, time::now()) else {
         eprintln!("tehas: the code host's answer for the app's token held no token and expiry");
@@ -1779,9 +2145,9 @@ fn app_mint(
     // the repository the token is minted on, and it must be the id on
     // record. A foreign id drops the token before anything is kept; a
     // folder's kept token goes out unchecked, it was held at its mint.
-    // GitHub names a repository only where the ask named one, so an
-    // answer that names none is judged by the ask that made it (#5226):
-    // the narrowing that named one and got no id answers as the foreign
+    // Every ask names its repository, so the answer should too. One that
+    // names none is judged by the ask that made it (#5226): the
+    // narrowing with its permissions answers as the foreign
     // id does, kept by no hand; and the bare ask of a home whose record
     // stands reads the id of the repository with the token itself,
     // before any keep or print. The bare ask with nothing on record
@@ -1792,7 +2158,7 @@ fn app_mint(
         HeldTo::Repository(named) => holds_the_named_repository(&answer, named)?,
         HeldTo::Project(pin_home) => match minted_id(&answer) {
             Some(id) => holds_the_recorded_project(pin_home, &id)?,
-            None if narrowing.body() != "{}" => {
+            None if !narrowing.bare() => {
                 eprintln!(
                     "tehas: the code host's answer for the narrowed mint named no repository: the token is kept by no hand"
                 );
@@ -1889,7 +2255,9 @@ pub(crate) fn names_upstream_with(lookup: &dyn Fn(&str) -> Option<String>) -> bo
 /// exports from it, and a command that did not start from a login shell
 /// asks it for the name, so the person's commands find the mint port
 /// where the host put it.
-pub(crate) const ADAPTER_SOCK_FILE: &str = ".config/tehas/adapter-sock.env";
+pub(crate) fn adapter_sock_file(home: &Path) -> PathBuf {
+    kept::ADAPTER_SOCK.of_home(home)
+}
 
 /// The name under which the mint reads the adapter host's socket
 /// directory, the one the file exports and the units carry.
@@ -1910,7 +2278,7 @@ pub(crate) const ADAPTER_SOCK_NAME: &str = operator::SOCK_DIR;
 /// file would.
 pub(crate) fn adapter_sock_from_file() -> Option<String> {
     let home = env::var_os("HOME")?;
-    let path = Path::new(&home).join(ADAPTER_SOCK_FILE);
+    let path = adapter_sock_file(Path::new(&home));
     // Open once: the handle says what the file is, and neither a link
     // nor a pipe swapped in before this open can mislead or delay it.
     let file = match File::options()
@@ -2057,6 +2425,8 @@ enum AskMiss {
     /// The host refused, or its answer was dropped: the refusal minute
     /// holds the next ask off.
     Refused,
+    /// As `Refused`, with the host's cause that the upstream is busy.
+    Busy,
     /// The token came, but the state store could not answer the
     /// project's id on record: it is dropped, and no minute is written,
     /// for the store's trouble is no refusal of the mint.
@@ -2077,7 +2447,7 @@ thread_local! {
 
 /// The resolver a new mint reads: a law's fake where one is set, else
 /// the system's.
-fn law_resolve() -> Option<Resolve> {
+pub(crate) fn law_resolve() -> Option<Resolve> {
     #[cfg(test)]
     {
         LAW_RESOLVE.with(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).clone())
@@ -2199,7 +2569,11 @@ impl UpstreamMint {
             eprintln!(
                 "tehas: the {what} mint failed just now: none is asked again inside its minute"
             );
-            return Err(Miss::Reached);
+            return Err(if failed_busy(dir) {
+                Miss::Busy
+            } else {
+                Miss::Reached
+            });
         }
         // Only what could be handed out wrongly goes before the ask:
         // a token of the other path (no upstream mark beside it), or
@@ -2243,6 +2617,7 @@ impl UpstreamMint {
                     return Err(Miss::Reached);
                 }
                 let _ = fs::remove_file(dir.join(FAILED_FILE));
+                let _ = fs::remove_file(dir.join(BUSY_FILE));
                 Ok(token)
             }
             Err((missed, why)) => {
@@ -2251,6 +2626,14 @@ impl UpstreamMint {
                     AskMiss::Refused => {
                         self.failed(dir);
                         Err(Miss::Reached)
+                    }
+                    AskMiss::Busy => {
+                        self.failed(dir);
+                        // Its minute is one of a busy upstream.
+                        if let Some(at) = failure_time(&dir.join(FAILED_FILE)) {
+                            let _ = keep_line(dir, BUSY_FILE, &at.to_string());
+                        }
+                        Err(Miss::Busy)
                     }
                     AskMiss::Store => Err(Miss::Reached),
                     AskMiss::Unreached => Err(Miss::Unreached),
@@ -2362,8 +2745,13 @@ impl UpstreamMint {
                 if let Some(down) = port.unconnected() {
                     return Err((AskMiss::Unreached, down.to_string()));
                 }
+                let busy = port.cause() == Some(Cause::Busy.to_string().as_str());
                 return Err((
-                    AskMiss::Refused,
+                    if busy {
+                        AskMiss::Busy
+                    } else {
+                        AskMiss::Refused
+                    },
                     port.cause()
                         .map(host_cause)
                         .unwrap_or_else(|| why.line().to_string()),
@@ -2596,23 +2984,150 @@ fn level_rank(level: &str) -> u8 {
 /// check's question with a secret the check has no need of. Beside these
 /// answers the check says the adapter host's unit of the instance when it
 /// is missing, and a check that passed then ends 78: the step of root is
-/// owed, as it is for `tehas setup` (#5605).
+/// owed, as it is for `tehas setup` (#5605). So does a check that finds a
+/// protection of a plugin unit not in force on its running process.
 fn check(app: &App, lookup: &Path, repo: &str) -> u8 {
-    let status = installation_check(app, lookup, repo);
-    match owed_adapter_unit() {
-        Some(lines) => {
-            for line in lines {
-                say(&line);
-            }
-            if status == 0 {
-                78
-            } else {
-                status
-            }
+    let table = tehas_adapter_api::stamp::permissions(tehas_ports::Scope::Session, read_only::on());
+    check_of(app, lookup, repo, table)
+}
+
+/// [`check`], the installation compared against `table`.
+fn check_of(app: &App, lookup: &Path, repo: &str, table: &[(&'static str, &'static str)]) -> u8 {
+    let status = installation_check(app, lookup, repo, table);
+    let mut owed = false;
+    if let Some(lines) = owed_adapter_unit() {
+        lines.iter().for_each(|line| say(line));
+        owed = true;
+    }
+    if say_the_fences() {
+        // setup reads this line: said only where the answers passed, so a
+        // settings fault beside it stays one.
+        if status == 0 {
+            say(FENCES_OWED_WORDS);
         }
-        None => status,
+        owed = true;
+    }
+    if owed && status == 0 {
+        78
+    } else {
+        status
     }
 }
+
+/// Says what the running processes of the instance's plugin units have of
+/// their protections, and whether one waits for a cure: see
+/// [`fence_lines`].
+fn say_the_fences() -> bool {
+    say_the_fences_of(Path::new("systemctl"), Path::new(fences::PROC))
+}
+
+/// [`say_the_fences`] with the reader of systemd and the kernel's tree given.
+fn say_the_fences_of(systemd: &Path, proc: &Path) -> bool {
+    let Some(instance) = env::var_os("TEHAS_INSTANCE_DIR").filter(|v| !v.is_empty()) else {
+        return false;
+    };
+    let etc = unit::bootstrap_etc();
+    let looks = fences::looks(
+        &unit::records_dir(&etc),
+        Path::new(&instance),
+        systemd,
+        proc,
+    );
+    let (lines, owed) = fence_lines(&looks, features::on("plugins"), fences::in_container());
+    lines.iter().for_each(|line| say(line));
+    fewer_lines(&etc, Path::new(&instance))
+        .iter()
+        .for_each(|line| say(line));
+    owed
+}
+
+/// A line for each unit that a container's refusal left with fewer of its
+/// protections, with the file that says so. It changes no status: the
+/// service runs with what the container gives.
+fn fewer_lines(etc: &Path, instance: &Path) -> Vec<String> {
+    unit::fewer_lines(&etc.join("systemd/system"), &unit::records_dir(etc), instance)
+        .iter()
+        .map(|(unit, drop_in)| {
+            format!(
+                "{unit}: this container refused the mounts of part of its protections, so {} has fewer of the unit's lines: {}, and root's step tries them all again; this changes no status",
+                drop_in.display(),
+                fences::NESTING
+            )
+        })
+        .collect()
+}
+
+/// The lines for what was seen, and whether one waits for a cure. A unit
+/// that waits for root's step has it under the lines, once; one that the
+/// host does not give what its unit names has the ways out, which on a
+/// `container` is to allow nesting. What was not
+/// seen is a line, which is no fault and no proof either, and so is what
+/// the mounts do not show.
+fn fence_lines(looks: &[Look], plugins: bool, container: bool) -> (Vec<String>, bool) {
+    let mut lines = Vec::new();
+    let mut said = Vec::new();
+    for Look { unit, seen, mounts } in looks {
+        match seen {
+            Seen::Held => {}
+            Seen::Missing { names, named } => {
+                let names = names.join(" and ");
+                lines.push(match named {
+                    false => format!("{unit}: its running process is without {names}, which the unit names"),
+                    true => format!(
+                        "{unit}: its running process is without {names}, though systemd has it for the unit: the process is older than that, or the host does not give it. One restart of {unit} tells which; where it stays so, {}",
+                        fences::ways_out(plugins, container)
+                    ),
+                });
+            }
+            Seen::Stopped { .. } if !plugins => said.push(format!(
+                "{unit}: it ended at its start, as its protections are not in force; plugins are off, so nothing waits for it"
+            )),
+            Seen::Stopped { named: false } => lines.push(format!(
+                "{unit}: it ended at its start, as its protections are not in force, so no plugin runs"
+            )),
+            Seen::Stopped { named: true } => lines.push(format!(
+                "{unit}: it ended at its start, as this host does not give it the protections its unit names, so no plugin runs: {}. journalctl -u {unit} has its own line",
+                fences::ways_out(plugins, container)
+            )),
+            Seen::Refused => lines.push(format!(
+                "{unit}: it is down with status 226, as this host refused the mounts its unit names, and a factory does no work without it. {}",
+                match container {
+                    true => format!("Root's step starts it with the lines a container takes; journalctl -u {unit} says what was refused"),
+                    false => format!("This is no container, so root's step has no other lines for it: journalctl -u {unit} names the path that was refused. Put that right as root, then restart {unit}"),
+                }
+            )),
+            Seen::NotRunning => said.push(format!(
+                "{unit}: its protections were not seen, as it has no process"
+            )),
+            Seen::NoAnswer => said.push(format!(
+                "{unit}: its protections were not seen: systemd or the process gave no answer; run this again"
+            )),
+        }
+        match (seen, mounts) {
+            (Seen::Held | Seen::Missing { .. }, None) => said.push(format!(
+                "{unit}: its mounts did not read, so ProtectProc, ProtectKernelTunables and ProtectControlGroups were not seen; this changes no status"
+            )),
+            (_, Some(names)) if !names.is_empty() => said.push(format!(
+                "{unit}: the mounts of its process do not show {}, which the unit names; this changes no status",
+                names.join(" and ")
+            )),
+            _ => {}
+        }
+    }
+    let cures: Vec<Cure> = looks
+        .iter()
+        .filter_map(|l| l.seen.cure(plugins, container))
+        .collect();
+    if cures.contains(&Cure::RootsStep) {
+        lines.push(format!("Root's step:\n{}", plugins_step()));
+    }
+    lines.extend(said);
+    (lines, !cures.is_empty())
+}
+
+/// The line the check says last where the token's answers all passed and a
+/// protection of a plugin unit is why it ends 78: setup goes on past it.
+pub(crate) const FENCES_OWED_WORDS: &str = "The answers on the app above passed; what is said of the plugin units is why this ends with 78";
 
 /// The words that close the line the check says when the instance owes
 /// the adapter host's unit: setup's step of the check reads its 78 as the
@@ -2628,14 +3143,10 @@ pub(crate) const UNIT_OWED_WORDS: &str = "the unit, the callers' drop ins and th
 /// `BOOTSTRAP_ETC`, as install.sh decides it. The command of root's step
 /// is the one src/update/root.rs words for every line of this kind.
 fn owed_adapter_unit() -> Option<Vec<String>> {
-    use tehas_core::plugin::unit;
     let home = env::var_os("HOME").filter(|v| !v.is_empty())?;
     let instance = env::var_os("TEHAS_INSTANCE_DIR").filter(|v| !v.is_empty())?;
     let home = PathBuf::from(home);
-    let tehas_home = match env::var_os("TEHAS_HOME") {
-        Some(v) if !v.is_empty() => PathBuf::from(v),
-        _ => home.join("tehas"),
-    };
+    let tehas_home = tehas_home();
     let etc = unit::bootstrap_etc();
     let owed = unit::adapter_unit_owed(
         &unit::Bootstrap {
@@ -2654,28 +3165,45 @@ fn owed_adapter_unit() -> Option<Vec<String>> {
             records.display()
         ),
     };
+    Some(vec![
+        format!("{missing}: {UNIT_OWED_WORDS}"),
+        format!("Root's step:\n{}", plugins_step()),
+    ])
+}
+
+/// `TEHAS_HOME`, or `~/tehas` where it is unset or empty.
+fn tehas_home() -> PathBuf {
+    match env::var_os("TEHAS_HOME") {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => PathBuf::from(env::var_os("HOME").unwrap_or_default()).join("tehas"),
+    }
+}
+
+/// The command of root's step, the plugins part, for this account.
+fn plugins_step() -> String {
     // The tree the step is worded for is the one the update takes: the
     // release in TEHAS_HOME's `current`, or the platform checkout of a host
     // that updates from git. TEHAS_HOME itself holds no git, VERSION or
     // COMMIT to name the version by.
     let host = crate::update::Host {
-        home: tehas_home.clone(),
+        home: tehas_home(),
         image: String::new(),
         from: env::var("TEHAS_UPDATE_FROM").unwrap_or_default(),
     };
-    let step = crate::update::root::plugins(
+    crate::update::root::plugins(
         &crate::update::release::running_tree(&host),
         &crate::account::name(),
         &|name| env::var(name).unwrap_or_default(),
-    );
-    Some(vec![
-        format!("{missing}: {UNIT_OWED_WORDS}"),
-        format!("Root's step:\n{step}"),
-    ])
+    )
 }
 
 /// The answers of GitHub to `--check`, beside the unit line of `check`.
-fn installation_check(app: &App, lookup: &Path, repo: &str) -> u8 {
+fn installation_check(
+    app: &App,
+    lookup: &Path,
+    repo: &str,
+    table: &[(&'static str, &'static str)],
+) -> u8 {
     let login = app.login(lookup).unwrap_or_default();
     let installation = text(&lookup.join("installation"))
         .and_then(|t| t.split_once(' ').map(|(_, id)| id.to_string()))
@@ -2696,34 +3224,24 @@ fn installation_check(app: &App, lookup: &Path, repo: &str) -> u8 {
     let Some(jwt) = app.jwt() else {
         return 1;
     };
-    let answer = curl(&jwt, &[], &installation_place(repo));
-    let Some(answer) = answer.and_then(|a| serde_json::from_slice::<Value>(&a).ok()) else {
+    let Some(answer) = installation_answer(&jwt, repo) else {
         eprintln!("tehas adapter-token: the app's installation could not be looked up on {repo}");
         return 1;
     };
-    if !answer["id"].is_number() {
+    if answer.id.is_none() {
         eprintln!(
             "tehas adapter-token: the app is not installed here on {repo}; install the app on it"
         );
         return 1;
     }
     say(&format!("installed here on {repo}"));
-    let mut lacking = 0;
-    for (what, level) in
-        tehas_adapter_api::stamp::permissions(tehas_ports::Scope::Session, read_only::on())
-    {
-        let have = answer["permissions"][what].as_str().unwrap_or("none");
-        if level_rank(have) < level_rank(level) {
-            say(&format!(
-                "lacking {what} {level}: the installation holds {have}"
-            ));
-            lacking += 1;
-        }
+    let lacking = lacking(&answer, table);
+    for (what, level, have) in &lacking {
+        say(&format!(
+            "lacking {what} {level}: the installation holds {have}"
+        ));
     }
-    if lacking > 0 {
-        return 1;
-    }
-    0
+    u8::from(!lacking.is_empty())
 }
 
 /// What the arguments ask for. Said before the settings are loaded.
@@ -2732,6 +3250,9 @@ pub struct Ask {
     pub check: bool,
     pub cycle: bool,
     pub session: bool,
+    /// The token the host's supervisor lends its own calls for a
+    /// container: asked by the supervisors alone.
+    pub lend: bool,
     pub read: bool,
     /// The release row: the update's read of the instance's release
     /// repository, narrowed to that repository alone
@@ -2742,7 +3263,7 @@ pub struct Ask {
 impl Ask {
     /// How many of the flags that name a token were given: at most one.
     fn tokens(&self) -> usize {
-        [self.cycle, self.session, self.read, self.release]
+        [self.cycle, self.session, self.lend, self.read, self.release]
             .iter()
             .filter(|on| **on)
             .count()
@@ -2776,6 +3297,7 @@ pub fn words(given: &[String]) -> Result<Ask, u8> {
             "--check" => std::mem::replace(&mut ask.check, true),
             "--cycle" => std::mem::replace(&mut ask.cycle, true) || ask.tokens() > 1,
             "--session" => std::mem::replace(&mut ask.session, true) || ask.tokens() > 1,
+            "--lend" => std::mem::replace(&mut ask.lend, true) || ask.tokens() > 1,
             "--read" => std::mem::replace(&mut ask.read, true) || ask.tokens() > 1,
             "--release" => std::mem::replace(&mut ask.release, true) || ask.tokens() > 1,
             _ => true,
@@ -2887,9 +3409,9 @@ fn kept_in(cycle: bool) -> PathBuf {
 /// one its installation and login are looked up in. The table of the asks,
 /// one law holds it (`one_table_laws_each_ask_its_scope_body_and_folder`):
 /// `--cycle` mints with the session scope, and the cycle of a read-only
-/// instance with the read scope; `--session` with session, `--read` with
-/// read, `--release` with files on `release` (TEHAS_RELEASE_REPO), and the
-/// bare ask with full. `repo` is
+/// instance with the read scope; `--session` with session, `--lend` with
+/// the lend's own narrowing, `--read` with read, `--release` with files on
+/// `release` (TEHAS_RELEASE_REPO), and the bare ask with full. `repo` is
 /// TEHAS_REPO. Pure: the caller reads the settings. Err is the line to say
 /// when a repository is not `<owner>/<name>`.
 fn chosen(
@@ -2925,6 +3447,8 @@ fn chosen(
             TokenDir::Session,
             Narrowing::of(repo, tehas_ports::Scope::Session, read_only),
         )
+    } else if ask.lend {
+        (TokenDir::Lend, Narrowing::lend(repo, read_only))
     } else if ask.cycle {
         (
             TokenDir::Cycle,
@@ -3042,7 +3566,7 @@ pub(crate) fn token_env_with(lookup: &dyn Fn(&str) -> Option<String>) -> Result<
             .token(&dir, lookup, on, "cycle token")
             .map_err(|miss| match miss {
                 Miss::Unreached => MINT_NO_HOST,
-                Miss::Reached => 1,
+                Miss::Reached | Miss::Busy => 1,
                 Miss::Settings => tehas_core::exit::SETTINGS,
             });
     }
@@ -3334,7 +3858,14 @@ impl ReleaseLender {
             .take();
         match refused {
             Some(tehas_core::token_ask::Refused::NotInstalled(_)) => Ok(None),
-            Some(tehas_core::token_ask::Refused::Failed(why)) => Err(failed(why)),
+            // The release row's command never says a permission of the
+            // lend is lacking or the upstream busy: here each is a failure
+            // like another.
+            Some(
+                tehas_core::token_ask::Refused::NotGranted(why)
+                | tehas_core::token_ask::Refused::Busy(why)
+                | tehas_core::token_ask::Refused::Failed(why),
+            ) => Err(failed(why)),
             None => Err(failed("the token command gave no token".to_string())),
         }
     }
@@ -3387,6 +3918,8 @@ pub fn main(given: &[String]) -> u8 {
         // (tehas-app/tehas-factory#5622).
         let what = if ask.check {
             "--check"
+        } else if ask.lend {
+            "--lend"
         } else if ask.read {
             "--read"
         } else if ask.release {
@@ -3394,6 +3927,11 @@ pub fn main(given: &[String]) -> u8 {
         } else {
             ""
         };
+        if ask.check {
+            // The units stand with an upstream too, and this asks the App
+            // nothing.
+            say_the_fences();
+        }
         if !what.is_empty() {
             return no_route(what);
         }
@@ -3429,12 +3967,19 @@ pub fn main(given: &[String]) -> u8 {
                 say(&token);
                 return 0;
             }
+            // Told apart on the session's row alone: a planning turn waits
+            // the minute out and asks once more.
+            Err(Miss::Busy) if ask.session => return tehas_core::token_ask::BUSY,
             Err(_) => return 1,
         }
     }
     let app = App::loaded();
     if ask.check {
         // The check asks the installation, not a token: it mints nothing.
+        if ask.lend {
+            let table = tehas_adapter_api::stamp::lent(read_only::on());
+            return check_of(&app, &lookup, narrowing.repo(), table);
+        }
         return check(&app, &lookup, narrowing.repo());
     }
     let home = PathBuf::from(env::var_os("TEHAS_HOME").unwrap_or_default());
@@ -3576,6 +4121,8 @@ mod tests {
 
     #[cfg(test)]
     mod upstream_tests;
+
+    mod lend_row;
 
     /// The socket file is read by bootstrap's rules: a link at the name
     /// is refused, never followed (bootstrap refuses to write over one),
@@ -4518,6 +5065,20 @@ mod tests {
         url: String,
         hits: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         bodies: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        /// The Authorization of each GET /users/, and the arguments of the
+        /// curls that ran as it was asked.
+        asked: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
+
+    /// The arguments of every curl on this machine, as /proc shows them.
+    fn curls() -> String {
+        fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|p| fs::read(p.path().join("cmdline")).ok())
+            .map(|c| String::from_utf8_lossy(&c).replace('\0', " "))
+            .filter(|c| c.starts_with("curl "))
+            .collect()
     }
 
     fn fake(routes: &[(&str, u16, &str)]) -> Fake {
@@ -4545,6 +5106,8 @@ mod tests {
         let seen = Arc::clone(&hits);
         let bodies = Arc::new(Mutex::new(Vec::new()));
         let sent = Arc::clone(&bodies);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let users = Arc::clone(&asked);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
@@ -4561,6 +5124,15 @@ mod tests {
                     line.next().unwrap_or("")
                 );
                 seen.lock().unwrap().push(route.clone());
+                if route.starts_with("GET /users/") {
+                    let bearer = head.lines().find_map(|l| {
+                        let (name, value) = l.split_once(':')?;
+                        name.eq_ignore_ascii_case("authorization")
+                            .then(|| value.trim().to_string())
+                    });
+                    let ask = (bearer.unwrap_or_default(), curls());
+                    users.lock().unwrap().push(ask);
+                }
                 let length = head
                     .lines()
                     .find_map(|l| {
@@ -4588,7 +5160,12 @@ mod tests {
                 );
             }
         });
-        Fake { url, hits, bodies }
+        Fake {
+            url,
+            hits,
+            bodies,
+            asked,
+        }
     }
 
     impl Fake {
@@ -4749,35 +5326,6 @@ mod tests {
                 )
             );
         }
-    }
-
-    #[test]
-    fn the_installations_are_asked_with_the_apps_jwt() {
-        let d = dir("installations");
-        let app = app_of(&d);
-        let f = fake(&[INSTALLED, ("GET /app/installations", 200, r#"[{"id":77}]"#)]);
-        assert_eq!(against(&f, || app.installations()), Ok(Some(1)));
-    }
-
-    // A new app may not be known everywhere at once: setup waits on it.
-    #[test]
-    fn an_app_github_does_not_know_yet_has_no_installations_to_count() {
-        let d = dir("installations-unknown");
-        let app = app_of(&d);
-        let f = fake(&[]);
-        assert_eq!(against(&f, || app.installations()), Ok(None));
-    }
-
-    // tehas setup stops at a refusal rather than wait ten minutes on it.
-    #[test]
-    fn a_refused_list_of_installations_says_why() {
-        let d = dir("installations-refused");
-        let app = app_of(&d);
-        let f = fake(&[("GET /app/installations", 401, "{}")]);
-        assert_eq!(
-            against(&f, || app.installations()),
-            Err(Outcome::SignedOut.line().to_string())
-        );
     }
 
     #[test]
@@ -5077,6 +5625,80 @@ mod tests {
             token(&app, &tokens, d.path(), &release(), None, d.path())
         });
         assert_eq!(got, Err(1));
+    }
+
+    /// The reader of one repository (#5861): the mint names it alone and
+    /// asks for reading its contents, and what comes back is held to both.
+    #[test]
+    fn a_reader_is_a_token_for_reading_its_one_repository_or_none() {
+        const PLACE: &str = "GET /repos/acme/tool/installation";
+        const MINT: &str = "POST /app/installations/77/access_tokens";
+        let d = dir("reader");
+        let app = app_of(&d);
+        let answered = |rest: &str| {
+            format!(r#"{{"token":"ghs_test","expires_at":"2099-01-01T00:00:00Z"{rest}}}"#)
+        };
+        let one = r#""repositories":[{"full_name":"Acme/tool"}]"#;
+        let reads = r#""permissions":{"contents":"read","metadata":"read"}"#;
+        let writes = r#""permissions":{"contents":"write","metadata":"read"}"#;
+        let more = r#""permissions":{"contents":"read","issues":"read"}"#;
+        let two = r#""repositories":[{"full_name":"acme/tool"},{"full_name":"acme/b"}]"#;
+        let other = r#""repositories":[{"full_name":"acme/b"}]"#;
+        for (rest, want) in [
+            (format!(",{one},{reads}"), Ok("ghs_test")),
+            (format!(",{one},{writes}"), Err(NoReader::Dropped)),
+            (format!(",{one},{more}"), Err(NoReader::Dropped)),
+            (
+                format!(",{one},\"permissions\":{{}}"),
+                Err(NoReader::Dropped),
+            ),
+            (format!(",{two},{reads}"), Err(NoReader::Dropped)),
+            (format!(",{other},{reads}"), Err(NoReader::Dropped)),
+            (format!(",{one}"), Err(NoReader::Dropped)),
+            (format!(",{reads}"), Err(NoReader::Dropped)),
+        ] {
+            let answer = answered(&rest);
+            let f = fake(&[(PLACE, 200, r#"{"id":77}"#), (MINT, 201, &answer)]);
+            let got = against(&f, || app.reader_of("acme/tool"));
+            let got = got.as_ref().map(|t| t.expose()).map_err(|why| *why);
+            assert_eq!(got, want, "{rest}");
+            let bodies = f.bodies.lock().unwrap();
+            let sent = bodies
+                .iter()
+                .map(|(_, b)| b.as_str())
+                .find(|b| b.contains("tool"));
+            let asked = r#"{"repositories":["tool"],"permissions":{"contents":"read"}}"#;
+            assert_eq!(sent, Some(asked));
+        }
+        // Nothing of it is kept.
+        let left = fs::read_dir(d.path()).unwrap().flatten();
+        let left: Vec<_> = left.map(|e| e.path()).filter(|p| *p != app.key).collect();
+        assert!(left.is_empty(), "{left:?}");
+
+        let f = fake(&[]);
+        let got = against(&f, || app.reader_of("acme/tool"));
+        assert_eq!(got.map(|_| ()), Err(NoReader::NotInstalled));
+        let f = fake(&[(PLACE, 502, "")]);
+        let got = against(&f, || app.reader_of("acme/tool"));
+        assert!(matches!(got, Err(NoReader::Failed(_))));
+        // An instance on an upstream asks nobody.
+        let f = fake(&[]);
+        let got = against(&f, || {
+            env::set_var("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org");
+            let got = reader_of("acme/tool");
+            env::remove_var("TEHAS_ADAPTER_UPSTREAM");
+            got
+        });
+        assert_eq!(got.map(|_| ()), Err(NoReader::Upstream));
+        assert!(f.hits.lock().unwrap().is_empty());
+        let bare = App {
+            id: "5".to_string(),
+            key: d.join("none.pem"),
+        };
+        assert!(matches!(
+            bare.reader_of("acme/tool"),
+            Err(NoReader::Failed(_))
+        ));
     }
 
     /// The release row's mint is held to the repository the instance
@@ -5435,7 +6057,9 @@ mod tests {
         let app = app_of(&d);
         fs::write(d.join("installation"), "acme 77\n").unwrap();
         fs::write(d.join("login"), "acme-old[bot]\n").unwrap();
-        let f = fake(&[SLUG, MINTED]);
+        let f = fake(&[SLUG, MINTED, BOT]);
+        let line = format!("5 acme-old[bot] {}\n", f.url);
+        fs::write(d.join("login.app"), line).unwrap();
         let _held = API.lock().unwrap_or_else(|e| e.into_inner());
         env::set_var("TEHAS_BOT_LOGIN", "acme-old[bot]");
         env::set_var("TEHAS_MILLWRIGHT_LOGIN", "someone");
@@ -5465,31 +6089,343 @@ mod tests {
         fs::create_dir_all(&lookup).unwrap();
         fs::write(lookup.join("login"), "acme-old[bot]\n").unwrap();
         let ids = d.join(tehas_core::accounts::FILE);
-        fs::write(&ids, "acme-old[bot] 4242\n").unwrap();
+        fs::write(&ids, "acme-old[bot] 903\n").unwrap();
         // A pair that cannot be written leaves the old login kept: here a
         // directory stands where the new file is written first.
         let tmp = ids.with_extension(format!("tmp{}", std::process::id()));
         fs::create_dir_all(&tmp).unwrap();
-        let f = fake(&[SLUG]);
-        let got = against(&f, || app.login_now(&lookup));
+        let f = fake(&[SLUG, BOT]);
+        let line = format!("5 acme-old[bot] {}\n", f.url);
+        fs::write(lookup.join("login.app"), line).unwrap();
+        let got = against(&f, || app.login_now(&lookup, "ghs_new"));
         assert_eq!(got.as_deref(), Some("acme-factory[bot]"));
-        assert_eq!(fs::read_to_string(&ids).unwrap(), "acme-old[bot] 4242\n");
+        assert_eq!(fs::read_to_string(&ids).unwrap(), "acme-old[bot] 903\n");
         assert_eq!(
             fs::read_to_string(lookup.join("login")).unwrap(),
             "acme-old[bot]\n"
         );
         // The next token sees the rename again and records the id first.
         fs::remove_dir_all(&tmp).unwrap();
-        let got = against(&f, || app.login_now(&lookup));
+        let got = against(&f, || app.login_now(&lookup, "ghs_new"));
         assert_eq!(got.as_deref(), Some("acme-factory[bot]"));
         assert_eq!(
             fs::read_to_string(&ids).unwrap(),
-            "code-host acme-factory[bot] 4242\ncode-host acme-old[bot] 4242\n"
+            "code-host acme-factory[bot] 903\ncode-host acme-old[bot] 903\n"
         );
         assert_eq!(
             fs::read_to_string(lookup.join("login")).unwrap(),
             "acme-factory[bot]\n"
         );
+    }
+
+    /// GitHub's answer for the bot of [`SLUG`]'s app.
+    const BOT: (&str, u16, &str) = (
+        "GET /users/acme-factory%5Bbot%5D",
+        200,
+        r#"{"login":"acme-factory[bot]","id":903,"type":"Bot"}"#,
+    );
+    const BOT_DOWN: (&str, u16, &str) = (BOT.0, 502, "");
+    const OLD_PAIR: &str = "code-host acme-old[bot] 7001\n";
+
+    /// A home whose app's login is kept, and app 5 in its settings.
+    struct Kept {
+        d: TestDir,
+        lookup: PathBuf,
+        app: App,
+    }
+
+    impl Kept {
+        /// `login` kept, for `app` where one is given, and the pairs `ids`.
+        fn new(name: &str, login: &str, app: Option<&str>, ids: &str) -> Kept {
+            let d = dir(name);
+            let lookup = Home::new(d.path()).token_dir(TokenDir::App);
+            fs::create_dir_all(&lookup).unwrap();
+            fs::write(lookup.join("login"), format!("{login}\n")).unwrap();
+            if let Some(app) = app {
+                fs::write(lookup.join("login.app"), format!("{app} {login}\n")).unwrap();
+            }
+            fs::write(d.join(tehas_core::accounts::FILE), ids).unwrap();
+            let app = app_of(&d);
+            Kept { d, lookup, app }
+        }
+
+        /// One new token's look at the login: how often GitHub was asked for
+        /// the user id. Each fake has its own address, so the line of the app
+        /// is given the one it is asked at, and has it off again after.
+        fn look(&self, routes: &[(&str, u16, &str)]) -> usize {
+            self.look_as("acme-factory[bot]", routes)
+        }
+
+        fn look_as(&self, login: &str, routes: &[(&str, u16, &str)]) -> usize {
+            let f = fake(routes);
+            let file = self.lookup.join("login.app");
+            let at = format!(" {}\n", f.url);
+            if let Ok(line) = fs::read_to_string(&file) {
+                fs::write(&file, line.replace('\n', &at)).unwrap();
+            }
+            let got = against(&f, || self.app.login_now(&self.lookup, "ghs_new"));
+            assert_eq!(got.as_deref(), Some(login));
+            if let Ok(line) = fs::read_to_string(&file) {
+                assert!(line.ends_with(&at), "{line}");
+                fs::write(&file, line.replace(&at, "\n")).unwrap();
+            }
+            for (bearer, curls) in f.asked.lock().unwrap().iter() {
+                assert_eq!(bearer, "Bearer ghs_new");
+                assert!(curls.contains(&f.url), "the ask is not seen: {curls}");
+                assert!(!curls.contains("ghs_new"), "{curls}");
+            }
+            let asks = f.asked.lock().unwrap().len();
+            asks
+        }
+
+        fn ids(&self) -> String {
+            fs::read_to_string(self.d.join(tehas_core::accounts::FILE)).unwrap()
+        }
+
+        fn line(&self, name: &str) -> String {
+            fs::read_to_string(self.lookup.join(name)).unwrap_or_default()
+        }
+    }
+
+    /// Another app by hand, and one not known, as in a home of before the
+    /// line: each login gets the id GitHub gives it, never the old one's.
+    #[test]
+    fn a_new_login_of_an_app_not_known_as_the_same_gets_its_own_user_id() {
+        for (name, app) in [("other-app", Some("4")), ("no-app-kept", None)] {
+            let k = Kept::new(name, "acme-old[bot]", app, OLD_PAIR);
+            assert_eq!(k.look(&[SLUG, BOT]), 1, "{name}");
+            assert_eq!(
+                k.ids(),
+                format!("code-host acme-factory[bot] 903\n{OLD_PAIR}"),
+                "{name}"
+            );
+            assert_eq!(k.line("login"), "acme-factory[bot]\n", "{name}");
+            assert_eq!(k.line("login.app"), "5 acme-factory[bot]\n", "{name}");
+        }
+    }
+
+    /// The line answers for its own login alone: a version that does not
+    /// write it changed the login since.
+    #[test]
+    fn an_app_kept_for_another_login_is_not_known() {
+        let k = Kept::new("stale-app", "acme-old[bot]", None, OLD_PAIR);
+        fs::write(k.lookup.join("login.app"), "5 acme-older[bot]\n").unwrap();
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        assert!(k.ids().contains("acme-factory[bot] 903\n"), "{}", k.ids());
+    }
+
+    /// A rename asks once, also where the app is known: the pair of the old
+    /// login may be the id of an account that took the freed name since.
+    #[test]
+    fn a_rename_asks_once_and_carries_no_pair_of_the_old_login() {
+        let stranger = "code-host acme-old[bot] 666\n";
+        let k = Kept::new("same-app", "acme-old[bot]", Some("5"), stranger);
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        let now = format!("code-host acme-factory[bot] 903\n{stranger}");
+        assert_eq!(k.ids(), now);
+        assert_eq!(k.line("login.app"), "5 acme-factory[bot]\n");
+        assert_eq!(k.look(&[SLUG, BOT]), 0);
+        assert_eq!(k.ids(), now);
+    }
+
+    #[test]
+    fn a_user_id_not_read_or_not_written_records_nothing_and_the_next_token_asks_again() {
+        let k = Kept::new("id-down", "acme-old[bot]", Some("4"), OLD_PAIR);
+        let foreign = (BOT.0, 200, r#"{"login":"acme-factory","id":904}"#);
+        let zero = (BOT.0, 200, r#"{"login":"acme-factory[bot]","id":0}"#);
+        for answer in [BOT_DOWN, foreign, zero] {
+            assert_eq!(k.look(&[SLUG, answer]), 1);
+            assert_eq!(k.ids(), OLD_PAIR);
+            assert_eq!(k.line("login"), "acme-old[bot]\n");
+            assert_eq!(k.line("login.app"), "4 acme-old[bot]\n");
+        }
+        // Nor does one that cannot be written: a directory stands where the
+        // new file is written first.
+        let ids = k.d.join(tehas_core::accounts::FILE);
+        let tmp = ids.with_extension(format!("tmp{}", std::process::id()));
+        fs::create_dir_all(&tmp).unwrap();
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        assert_eq!(k.ids(), OLD_PAIR);
+        assert_eq!(k.line("login"), "acme-old[bot]\n");
+        fs::remove_dir_all(&tmp).unwrap();
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        assert!(k.ids().contains("acme-factory[bot] 903\n"), "{}", k.ids());
+        assert_eq!(k.line("login"), "acme-factory[bot]\n");
+    }
+
+    /// Two apps swapped back find the pair of before. A pair with another id
+    /// is a person's to replace: the login is kept, so the settings name it
+    /// and the command the line gives records the new id.
+    #[test]
+    fn a_recorded_id_of_the_new_login_stays_until_a_person_accepts_the_new_one() {
+        for (name, id) in [("swapped-back", 903), ("wrong-pair", 7001)] {
+            let had = format!("code-host acme-factory[bot] {id}\n{OLD_PAIR}");
+            let k = Kept::new(name, "acme-old[bot]", Some("4"), &had);
+            assert_eq!(k.look(&[SLUG, BOT]), 1, "{name}");
+            assert_eq!(k.ids(), had, "{name}");
+            let login = k.line("login").trim_end().to_string();
+            assert_eq!(login, "acme-factory[bot]", "{name}");
+            let pairs = tehas_core::accounts::load(k.d.path()).unwrap().ids;
+            let named = [login];
+            let (now, _) =
+                crate::ids::record(&named, &pairs, &named, &mut |_| crate::ids::Asked::Id(903))
+                    .unwrap();
+            assert_eq!(now["acme-factory[bot]"], 903, "{name}");
+        }
+    }
+
+    /// The app renamed once more, and GitHub's answer for its bot.
+    const THIRD: (&str, u16, &str) = ("GET /app", 200, r#"{"slug":"acme-third"}"#);
+    const THIRD_BOT: (&str, u16, &str) = (
+        "GET /users/acme-third%5Bbot%5D",
+        200,
+        r#"{"login":"acme-third[bot]","id":903,"type":"Bot"}"#,
+    );
+
+    /// An id on record that GitHub does not give is asked and said again at
+    /// each token, and never carried on by a rename: after a swap to a login
+    /// with a wrong pair, and for the wrong pair of a login that stands in a
+    /// home of before the line. Once accepted, the app is known.
+    #[test]
+    fn an_id_nobody_accepted_is_asked_again_and_not_carried_by_a_rename() {
+        let had = format!("code-host acme-factory[bot] 7001\n{OLD_PAIR}");
+        for (name, login, app) in [
+            ("swap-rename", "acme-old[bot]", Some("4")),
+            ("standing-wrong", "acme-factory[bot]", None),
+            ("standing-other", "acme-factory[bot]", Some("4")),
+        ] {
+            let k = Kept::new(name, login, app, &had);
+            for _ in 0..2 {
+                assert_eq!(k.look(&[SLUG, BOT]), 1, "{name}");
+                assert_eq!(k.ids(), had, "{name}");
+                assert_eq!(k.line("login"), "acme-factory[bot]\n", "{name}");
+                assert_eq!(k.line("login.app"), "", "{name}");
+            }
+            assert_eq!(
+                k.look_as("acme-third[bot]", &[THIRD, THIRD_BOT]),
+                1,
+                "{name}"
+            );
+            assert!(
+                k.ids().contains("acme-third[bot] 903\n"),
+                "{name}: {}",
+                k.ids()
+            );
+            assert_eq!(k.line("login.app"), "5 acme-third[bot]\n", "{name}");
+
+            let k = Kept::new(&format!("{name}-yes"), login, app, &had);
+            k.look(&[SLUG, BOT]);
+            let ids = k.d.join(tehas_core::accounts::FILE);
+            fs::write(&ids, "code-host acme-factory[bot] 903\n").unwrap();
+            assert_eq!(k.look(&[SLUG, BOT]), 1, "{name}");
+            assert_eq!(k.line("login.app"), "5 acme-factory[bot]\n", "{name}");
+            assert_eq!(k.look(&[SLUG, BOT]), 0, "{name}");
+        }
+    }
+
+    /// A file of before keeps the bot under its bare name. With another id
+    /// there, whose it is stays a person's to say: nothing is written, at a
+    /// login that stands and at a new one, so the readers still stop and the
+    /// record still names both ids. A bare pair that holds the bot's own id is
+    /// the bot's.
+    #[test]
+    fn a_bare_pair_with_another_id_is_left_for_a_person() {
+        let had = "code-host acme-factory 7001\n";
+        for (name, login) in [
+            ("bare-stands", "acme-factory[bot]"),
+            ("bare-new", "acme-old[bot]"),
+        ] {
+            let k = Kept::new(name, login, None, had);
+            for _ in 0..2 {
+                assert_eq!(k.look(&[SLUG, BOT]), 1, "{name}");
+                assert_eq!(k.ids(), had, "{name}");
+                assert_eq!(k.line("login"), "acme-factory[bot]\n", "{name}");
+                assert_eq!(k.line("login.app"), "", "{name}");
+            }
+            assert!(tehas_core::accounts::settled(k.d.path()).is_err(), "{name}");
+            let pairs = tehas_core::accounts::load(k.d.path()).unwrap().ids;
+            let named = ["acme-factory[bot]".to_string()];
+            let said = crate::ids::record(&named, &pairs, &[], &mut |_| crate::ids::Asked::Id(903))
+                .unwrap_err()
+                .join("\n");
+            assert!(said.contains("903") && said.contains("7001"), "{said}");
+        }
+        let k = Kept::new(
+            "bare-same",
+            "acme-factory[bot]",
+            None,
+            "code-host acme-factory 903\n",
+        );
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        assert!(k.ids().contains("acme-factory[bot] 903\n"), "{}", k.ids());
+        assert_eq!(k.line("login.app"), "5 acme-factory[bot]\n");
+    }
+
+    /// The bare pair is an account's of that name, and no bot's, where the
+    /// settings list the name and GitHub gives the account that very id.
+    #[test]
+    fn a_bare_pair_of_a_listed_account_does_not_hold_the_bot_back() {
+        const ORG: &str = "GET /users/acme-factory";
+        let had = "code-host acme-factory 7001\n";
+        for (name, listed, org, written) in [
+            ("listed", "alice Acme-Factory", 7001, true),
+            ("listed-other", "alice acme-factory", 7002, false),
+            ("not-listed", "alice", 7001, false),
+        ] {
+            let k = Kept::new(name, "acme-factory[bot]", None, had);
+            let org = format!(r#"{{"login":"acme-factory","id":{org}}}"#);
+            let f = fake(&[SLUG, BOT, (ORG, 200, &org)]);
+            against(&f, || {
+                env::set_var("TEHAS_ALLOWED_LABELERS", listed);
+                k.app.login_now(&k.lookup, "ghs_new");
+                env::remove_var("TEHAS_ALLOWED_LABELERS");
+            });
+            let now = k.ids();
+            assert!(now.contains(had), "{name}: {now}");
+            assert_eq!(now.contains("[bot] 903\n"), written, "{name}: {now}");
+            assert_eq!(k.line("login.app").is_empty(), !written, "{name}");
+        }
+    }
+
+    /// The first token after an update looks at the id of the login that
+    /// stands and keeps its app; no later one asks. An id not read keeps no
+    /// app, so the next token asks. Another app that took the same login is
+    /// another account.
+    #[test]
+    fn a_standing_login_is_kept_for_its_app_once_its_id_is_seen() {
+        let had = "code-host acme-factory[bot] 903\n";
+        for (name, app) in [("first-run", None), ("same-login", Some("4"))] {
+            let k = Kept::new(name, "acme-factory[bot]", app, had);
+            let line = k.line("login.app");
+            assert_eq!(k.look(&[SLUG, BOT_DOWN]), 1, "{name}");
+            assert_eq!(k.line("login.app"), line, "{name}");
+            for asked in [1, 0] {
+                assert_eq!(k.look(&[SLUG, BOT]), asked, "{name}");
+                assert_eq!(k.line("login.app"), "5 acme-factory[bot]\n", "{name}");
+                assert_eq!(k.ids(), had, "{name}");
+            }
+        }
+    }
+
+    /// A rename to a login that has another id on record does not take it.
+    #[test]
+    fn a_rename_onto_a_recorded_login_keeps_its_id_for_a_person() {
+        let other = format!("code-host acme-factory[bot] 7002\n{OLD_PAIR}");
+        let k = Kept::new("rename-onto", "acme-old[bot]", Some("5"), &other);
+        assert_eq!(k.look(&[SLUG, BOT]), 1);
+        assert_eq!(k.ids(), other);
+        assert_eq!(k.line("login.app"), "");
+    }
+
+    /// The same number at another code host is another app.
+    #[test]
+    fn an_app_kept_at_another_address_is_not_known() {
+        let k = Kept::new("other-host", "acme-old[bot]", None, OLD_PAIR);
+        let line = "5 acme-old[bot] http://127.0.0.1:1\n";
+        fs::write(k.lookup.join("login.app"), line).unwrap();
+        let f = fake(&[SLUG, BOT]);
+        against(&f, || k.app.login_now(&k.lookup, "ghs_new"));
+        assert!(k.ids().contains("acme-factory[bot] 903\n"), "{}", k.ids());
     }
 
     #[test]
@@ -5499,7 +6435,7 @@ mod tests {
         fs::write(d.join("login"), "acme-factory[bot]\n").unwrap();
         let before = fs::metadata(d.join("login")).unwrap().ino();
         let f = fake(&[SLUG]);
-        let got = against(&f, || app.login_now(d.path()));
+        let got = against(&f, || app.login_now(d.path(), "ghs_new"));
         assert_eq!(got.as_deref(), Some("acme-factory[bot]"));
         assert_eq!(f.count("GET /app"), 1);
         assert_eq!(fs::metadata(d.join("login")).unwrap().ino(), before);
@@ -5511,7 +6447,7 @@ mod tests {
         let app = app_of(&d);
         fs::write(d.join("login"), "acme-old[bot]\n").unwrap();
         let f = fake(&[("GET /app", 502, "")]);
-        let got = against(&f, || app.login_now(d.path()));
+        let got = against(&f, || app.login_now(d.path(), "ghs_new"));
         assert_eq!(got.as_deref(), Some("acme-old[bot]"));
         assert_eq!(
             fs::read_to_string(d.join("login")).unwrap(),
@@ -5532,8 +6468,11 @@ mod tests {
 
     // #3338: one law per caller. Each caller's token names exactly one
     // repository and exactly its permissions; the table is the one place
-    // they are written. The host's own token asks nothing (#5118): what
+    // they are written. The host's own token asks no permission (#5118): what
     // the installation holds is its bound, the table only the manifest's.
+
+    /// The body of the host's own ask.
+    const HOST_ASK: &str = r#"{"repositories":["widget"]}"#;
 
     /// The words given, as `words` reads them.
     fn asked(given: &[&str]) -> Ask {
@@ -5548,22 +6487,22 @@ mod tests {
     }
 
     #[test]
-    fn the_hosts_own_token_asks_nothing_and_is_kept_in_the_apps_directory() {
+    fn the_hosts_own_token_asks_no_permission_and_is_kept_in_the_apps_directory() {
         // The dispatcher, the cycle supervisor and the console ask with no
         // flag, through the gh shim, `token_env` and `access`'s console.
-        // The ask names no repository and no permission: GitHub hands the
-        // token what the installation holds, so an App made without
+        // The ask names its repository (#5882) and no permission: GitHub
+        // hands the token what the installation holds, so an App made without
         // Actions, Checks or commit statuses still gets its token (#5118).
         for read_only in [false, true] {
             let (body, dir, lookup) = chosen_of(&[], read_only);
-            assert_eq!(body, "{}", "read only: {read_only}");
+            assert_eq!(body, HOST_ASK, "read only: {read_only}");
             assert_eq!((dir, lookup), (TokenDir::App, TokenDir::App));
         }
-        assert_eq!(writer().body(), "{}");
+        assert_eq!(writer().body(), HOST_ASK);
     }
 
     #[test]
-    fn the_manifest_keeps_the_whole_table_while_the_hosts_own_token_asks_nothing() {
+    fn the_manifest_keeps_the_whole_table_while_the_hosts_own_token_asks_none() {
         // The app's bound is the manifest and the installation's acceptance
         // of it, not the host's mint: the manifest still names every
         // permission the factory was made for, and the host's own ask
@@ -5577,7 +6516,7 @@ mod tests {
                 .collect();
         assert_eq!(manifest["default_permissions"], Value::Object(table));
         let (body, _, _) = chosen_of(&[], false);
-        assert_eq!(body, "{}");
+        assert_eq!(body, HOST_ASK);
     }
 
     #[test]
@@ -5588,7 +6527,7 @@ mod tests {
     }
 
     #[test]
-    fn every_narrowing_but_the_hosts_own_names_one_repository_and_no_more_than_the_manifest() {
+    fn every_ask_names_one_repository_and_no_more_than_the_manifest() {
         let manifest: Value =
             serde_json::from_str(&crate::setup::manifest::json("f", "u", "r", None)).unwrap();
         let rank = |level: &str| match level {
@@ -5606,11 +6545,11 @@ mod tests {
                 let n = narrowing("acme/widget", ask, read_only).unwrap();
                 let body: Value = serde_json::from_str(&n.body()).unwrap();
                 if ask == Narrow::Scope(tehas_ports::Scope::Full) {
-                    // The host's own token asks nothing: the manifest and
+                    // The host's own token asks no permission: the manifest and
                     // the installation's acceptance of it are its bound,
                     // and a list pinned at the mint would refuse the token
                     // on an App the wizard made with fewer permissions.
-                    assert_eq!(body, serde_json::json!({}), "{ask:?}");
+                    assert_eq!(body.to_string(), HOST_ASK, "{ask:?}");
                     continue;
                 }
                 let keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
@@ -5739,7 +6678,7 @@ mod tests {
                 &[],
                 false,
                 Narrow::Scope(Scope::Full),
-                "{}",
+                HOST_ASK,
                 TokenDir::App,
                 TokenDir::App,
             ),
@@ -6036,10 +6975,10 @@ mod tests {
             assert_eq!(body, &n.body());
             let body: Value = serde_json::from_str(body).unwrap();
             if n.ask == Narrow::Scope(tehas_ports::Scope::Full) {
-                // The host's own mint asks nothing: the empty object, so
-                // an installation made with fewer permissions is not
-                // refused for a permission it was never given (#5118).
-                assert_eq!(body, serde_json::json!({}), "{:?}", n.ask);
+                // The host's own mint asks no permission, so an
+                // installation made with fewer is not refused for one it
+                // was never given (#5118).
+                assert_eq!(body.to_string(), HOST_ASK, "{:?}", n.ask);
                 continue;
             }
             assert_eq!(body["repositories"], serde_json::json!(["widget"]));
@@ -6424,7 +7363,7 @@ mod tests {
             assert_eq!(port.asked(), vec![tehas_ports::Scope::Full], "case {n}");
             assert_eq!(
                 take_told(),
-                vec![format!("tehas: {said}, so the adapter's app mints the token in this process over every repository it is installed on, with every permission it holds")],
+                vec![format!("tehas: {said}, so the adapter's app mints the token in this process for acme/widget alone, with every permission it holds")],
                 "case {n}: the fallback says so"
             );
         }
@@ -6446,7 +7385,7 @@ mod tests {
         assert_eq!(f.count(MINTED_WITH_ID.0), 1, "the App minted");
         assert_eq!(
             take_told(),
-            vec!["tehas: TEHAS_ADAPTER_SOCK_DIR is not set: no adapter host is asked, so the adapter's app mints the token in this process over every repository it is installed on, with every permission it holds".to_string()],
+            vec!["tehas: TEHAS_ADAPTER_SOCK_DIR is not set: no adapter host is asked, so the adapter's app mints the token in this process for acme/widget alone, with every permission it holds".to_string()],
         );
     }
 
@@ -6564,7 +7503,7 @@ mod tests {
             Outcome::SignedOut,
             Outcome::Spent {
                 pool: tehas_ports::Pool::Calls,
-                until: tehas_ports::At::new(time::now() + 60),
+                until: tehas_ports::At::new(1_797_786_000),
             },
         ];
         for (n, why) in not_a_refusal.into_iter().enumerate() {
@@ -6575,11 +7514,17 @@ mod tests {
             });
             assert_eq!(got, Err(1), "case {n}");
             assert_eq!(port.apps(), 0, "case {n}: the App's permissions were asked");
+            // A used-up limit is told with its time, which its line lacks.
+            let line = match why {
+                Outcome::Spent { .. } => {
+                    "the limit of GitHub on requests is used up until 2026-12-20T17:00:00Z"
+                }
+                _ => why.line(),
+            };
             assert_eq!(
                 take_told(),
                 vec![format!(
-                    "tehas: the adapter host gave no token on acme/widget: {}",
-                    why.line()
+                    "tehas: the adapter host gave no token on acme/widget: {line}"
                 )],
                 "case {n}"
             );
@@ -6913,7 +7858,7 @@ mod tests {
         assert_eq!(got, Ok("ghs_new".to_string()), "the App's, in this process");
         assert_eq!(
             take_told(),
-            vec!["tehas: no adapter host took the call on its socket, so the adapter's app mints the token in this process over every repository it is installed on, with every permission it holds".to_string()],
+            vec!["tehas: no adapter host took the call on its socket, so the adapter's app mints the token in this process for acme/widget alone, with every permission it holds".to_string()],
         );
         assert_eq!(f.count(MINTED_WITH_ID.0), 1, "the App minted once");
         // A socket that stands and refuses this user: a root that opens
@@ -7422,6 +8367,198 @@ mod tests {
             run(&home.join("tehas")),
             (0, None),
             "a checkout without the program says nothing new"
+        );
+    }
+
+    /// The check reads the running processes of the plugin units: one that
+    /// lacks a protection is a line with root's step under it, and owed; one
+    /// that has no process or gave no answer is said, and owes nothing.
+    #[test]
+    fn the_check_names_a_protection_the_running_process_is_without() {
+        let d = dir("check-fences");
+        let instance = d.join("inst");
+        let etc = d.join("etc");
+        let records = unit::records_dir(&etc);
+        fs::create_dir_all(&records).unwrap();
+        fs::write(
+            records.join("0a1b2c3d"),
+            format!("{}\n", instance.display()),
+        )
+        .unwrap();
+        // The adapter host is process 40 and the operator process 41.
+        let systemd = d.join(tehas_core::testing::SYSTEMCTL_BIN);
+        let running = |ad: &str, op: &str| {
+            tehas_core::testing::write_exe(
+                &systemd,
+                format!("#!/bin/sh\nfor n in {ad}; do case $2 in tehas-ad-*) echo $n ;; esac; done\nfor n in {op}; do case $2 in tehas-op-*) echo $n ;; esac; done\n"),
+            )
+            .unwrap();
+        };
+        let proc = d.join("proc");
+        let first = proc.join("1/net/dev");
+        fs::create_dir_all(first.parent().unwrap()).unwrap();
+        fs::write(&first, "").unwrap();
+        let mounts = "1 0 0:1 / /proc rw - proc proc rw,hidepid=invisible\n\
+                      2 1 0:1 / /proc/sys ro - proc proc rw\n\
+                      3 0 0:2 / /sys/fs/cgroup ro - cgroup2 cgroup2 rw\n";
+        let process = |pid: u32, name: &str, privileges: u8, own: bool, mounts: &str| {
+            let at = proc.join(pid.to_string());
+            let _ = fs::remove_dir_all(&at);
+            fs::create_dir_all(at.join("net")).unwrap();
+            fs::write(
+                at.join("status"),
+                format!("Name:\t{name}\nNoNewPrivs:\t{privileges}\n"),
+            )
+            .unwrap();
+            fs::write(at.join("mountinfo"), mounts).unwrap();
+            match own {
+                true => fs::write(at.join("net/dev"), "").unwrap(),
+                false => fs::hard_link(&first, at.join("net/dev")).unwrap(),
+            }
+        };
+        let run = || {
+            with_vars(
+                &[
+                    ("TEHAS_INSTANCE_DIR", Some(&instance)),
+                    ("BOOTSTRAP_ETC", Some(&etc)),
+                    ("TEHAS_PLUGIN", Some(Path::new("on"))),
+                ],
+                || {
+                    let owed = say_the_fences_of(&systemd, &proc);
+                    let looks = fences::looks(&records, &instance, &systemd, &proc);
+                    let (lines, same) = fence_lines(&looks, true, true);
+                    assert_eq!(owed, same);
+                    (lines, owed)
+                },
+            )
+        };
+        let op = "tehas-op-0a1b2c3d.service";
+        running("MainPID=40", "MainPID=41");
+        process(40, "tehas-adapter", 1, false, mounts);
+        process(41, "tehas-operator", 0, false, mounts);
+        let (lines, owed) = run();
+        assert!(owed, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            format!("{op}: its running process is without NoNewPrivileges and PrivateNetwork, which the unit names")
+        );
+        assert!(
+            lines[1].starts_with("Root's step:\n") && lines[1].contains("plugins"),
+            "{lines:?}"
+        );
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        process(41, "tehas-operator", 1, true, mounts);
+        assert_eq!(run(), (vec![], false), "mended");
+        // The mounts are said and decide nothing.
+        for (text, said) in [
+            (
+                mounts.replace(",hidepid=invisible", ""),
+                "do not show ProtectProc,",
+            ),
+            (String::new(), "did not read"),
+        ] {
+            process(41, "tehas-operator", 1, true, &text);
+            let (lines, owed) = run();
+            assert!(
+                !owed && lines.len() == 1 && lines[0].contains(said),
+                "{lines:?}"
+            );
+        }
+        running("MainPID=40", "MainPID=0");
+        assert_eq!(
+            run(),
+            (
+                vec![format!(
+                    "{op}: its protections were not seen, as it has no process"
+                )],
+                false
+            )
+        );
+        running("MainPID=40", "MainPID=42");
+        let (lines, owed) = run();
+        assert!(!owed && lines[0].contains("gave no answer"), "{lines:?}");
+    }
+
+    /// A drop in that a container's refusal left with fewer lines is named,
+    /// by the words bootstrap.sh writes into it; a whole one is not.
+    #[test]
+    fn the_check_names_the_drop_in_that_has_fewer_lines() {
+        let d = dir("check-fewer");
+        let instance = d.join("inst");
+        let records = unit::records_dir(d.path());
+        fs::create_dir_all(&records).unwrap();
+        fs::write(
+            records.join("0a1b2c3d"),
+            format!("{}\n", instance.display()),
+        )
+        .unwrap();
+        let mark = include_str!("../../../bootstrap.sh")
+            .lines()
+            .find_map(|l| l.strip_prefix("plugin_less=\"")?.strip_suffix('"'))
+            .expect("bootstrap.sh has the words");
+        let drop_in = |role: &str, second: &str| {
+            let at = d.join(format!("systemd/system/tehas-{role}-0a1b2c3d.service.d"));
+            fs::create_dir_all(&at).unwrap();
+            let text = format!("# Written by bootstrap.sh\n{second}\nNoNewPrivileges=yes\n");
+            fs::write(at.join("zzzz-tehas.conf"), text).unwrap();
+        };
+        drop_in("ad", "[Service]");
+        drop_in("af", mark);
+        let lines = fewer_lines(d.path(), &instance);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("tehas-af-0a1b2c3d.service: this container refused")
+                && lines[0].contains("tehas-af-0a1b2c3d.service.d/zzzz-tehas.conf"),
+            "{lines:?}"
+        );
+    }
+
+    /// Where systemd has the protections and the host did not give them, the
+    /// check names the ways out and asks for no step of root's, which would
+    /// change nothing. It ends 78 all the same, and setup's line comes last.
+    #[test]
+    fn a_host_that_gives_no_network_is_named_with_the_ways_out_and_no_step_of_roots() {
+        let look = |seen| Look {
+            unit: "tehas-op-0a1b2c3d.service".to_string(),
+            seen,
+            mounts: None,
+        };
+        let names = vec!["PrivateNetwork"];
+        for seen in [
+            Seen::Missing { names, named: true },
+            Seen::Stopped { named: true },
+        ] {
+            for container in [true, false] {
+                let (lines, owed) = fence_lines(&[look(seen.clone())], true, container);
+                assert!(
+                    owed && lines[0].contains(&fences::ways_out(true, container)),
+                    "{lines:?}"
+                );
+                assert!(!lines.concat().contains("Root's step"), "{lines:?}");
+            }
+        }
+        let (lines, owed) = fence_lines(&[look(Seen::Stopped { named: true })], false, true);
+        assert!(!owed && lines[0].contains("plugins are off"), "{lines:?}");
+        // Nobody is told to switch off what is off.
+        let names = vec!["PrivateNetwork"];
+        let seen = Seen::Missing { names, named: true };
+        let (lines, _) = fence_lines(&[look(seen)], false, true);
+        assert!(lines[0].contains(fences::NESTING), "{lines:?}");
+        assert!(!lines.concat().contains("TEHAS_PLUGIN"), "{lines:?}");
+        let (lines, owed) = fence_lines(&[look(Seen::Stopped { named: false })], true, true);
+        assert!(owed && lines[1].starts_with("Root's step:"), "{lines:?}");
+        // The adapter host is waited for with plugins off too.
+        let (lines, owed) = fence_lines(&[look(Seen::Refused)], false, true);
+        assert!(
+            owed && lines[0].contains("down with status 226"),
+            "{lines:?}"
+        );
+        assert!(lines[1].starts_with("Root's step:"), "{lines:?}");
+        let (lines, owed) = fence_lines(&[look(Seen::Refused)], false, false);
+        assert!(owed && lines.len() == 1, "{lines:?}");
+        assert!(
+            lines[0].contains("names the path that was refused"),
+            "{lines:?}"
         );
     }
 

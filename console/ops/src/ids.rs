@@ -81,6 +81,10 @@ const USAGE: &str = "usage: console ids record [--accept-id <login>]...";
 /// home.
 pub const NO_ADAPTER: &str = "no adapter program stands beside this console or in the home's libexec, and the record asks no gh: install the adapter host, which a release install puts in libexec/tehas-adapter (tehas update from a release with the adapter on), then run it again; no user id was recorded";
 
+/// What to compare before a bot's id is accepted, and when to accept it. An app
+/// made anew under the same name is another account, with another id.
+pub(crate) const SAME_BOT: &str = "Compare the new id with the one on an old comment that you know this bot wrote. If it is the same, or you made its app anew yourself,";
+
 /// What GitHub said of a login.
 #[derive(Debug, PartialEq)]
 pub enum Asked {
@@ -166,18 +170,28 @@ pub fn record(
             })
             .flatten();
         match (other, shared) {
-            (Some(was), _) if !accepted => faults.push(format!(
-                "tehas: the login {login} now has the user id {id}, not the recorded {was}: the login may have changed hands. If it is the same person, run tehas update --accept-id {login}"
-            )),
+            (Some(was), _) if !accepted => {
+                let look = match key.ends_with("[bot]") {
+                    true => SAME_BOT,
+                    false => "Compare the new id with the one on an old comment that you know is theirs. If it is the same person,",
+                };
+                faults.push(format!(
+                    "tehas: the login {login} now has the user id {id}, not the recorded {was}: the login may have changed hands. {look} run tehas update --accept-id {login}"
+                ));
+            }
             (None, Some(was)) if !accepted => faults.push(format!(
-                "tehas: the bot {login} has the user id {id}; {} keeps {was} under {}, which may be this bot or another account of that name. If it was this bot, run tehas update --accept-id {login}",
+                "tehas: the bot {login} has the user id {id}; {} keeps {was} under {}, which may be this bot or another account of that name. {SAME_BOT} run tehas update --accept-id {login}",
                 accounts::FILE,
                 account(key)
             )),
             _ => {
-                if let Some(w) = other {
+                // A first record is said too, so that a person can look whose
+                // account the login is now.
+                let was = other.map(|w| format!(" (it was {w})"));
+                if was.is_some() || cases.is_empty() {
+                    let was = was.unwrap_or_default();
                     said.push(format!(
-                        "accounts: {login} is recorded with the user id {id} (it was {w})"
+                        "accounts: {login} is recorded with the user id {id}{was}"
                     ));
                 }
                 cases.iter().for_each(|l| {
@@ -462,7 +476,7 @@ fn ask_the_child(who: &mut dyn Identity, login: &str) -> Asked {
             None => Asked::Failed(": its answer held no id".into()),
         },
         Err(Outcome::NotFound) => Asked::Missing,
-        Err(why) => Asked::Failed(format!(": {}", why.line())),
+        Err(why) => Asked::Failed(format!(": {}", tehas_adapter_api::caller::said(&why))),
     }
 }
 
@@ -616,55 +630,71 @@ fn write(
     fs::rename(&tmp, &file)
 }
 
-/// Records the user id of `old` under `new` in `home` when the app's slug
-/// changed (`accounts::carried`), and says so on standard error. Ok(true)
-/// when the file was written, Ok(false) when there was nothing to add; a
-/// file that cannot be read, or a write that failed, is said and is the
-/// error.
-pub fn carry(home: &Path, old: &str, new: &str) -> std::io::Result<bool> {
+/// The home whose state/github `dir` is.
+fn home_of(dir: &Path) -> Option<&Path> {
+    dir.parent()
+        .filter(|s| s.ends_with("state"))
+        .and_then(Path::parent)
+}
+
+/// How the pair of a bot stands beside the id the code host gives it.
+pub enum Beside {
+    /// The id is on record.
+    Stands,
+    /// The bot is recorded with this other id.
+    Differs(u64),
+    /// The bot has no pair, and its bare name, which may be the bot's of
+    /// before, holds this other id.
+    Bare(u64),
+}
+
+/// Records `id`, as the code host gives it, for the bot `login` in the home of
+/// `dir`, the state/github that keeps the app's login, and says so on standard
+/// error. Another id on record stays, under the bot's login or, as [`record`]
+/// has it, under its bare name: that one is another account's only where the
+/// settings list the name and `ask` gives that id for it. A file that cannot
+/// be read, or a write that failed, is said and is the error. A `dir` outside
+/// a home's state is said and records nothing.
+pub fn record_beside(
+    dir: &Path,
+    login: &str,
+    id: u64,
+    ask: &dyn Fn(&str) -> Option<u64>,
+) -> std::io::Result<Beside> {
+    let Some(home) = home_of(dir) else {
+        eprintln!(
+            "tehas: {} is not in a home's state; the user id of {login} is not recorded",
+            dir.display()
+        );
+        return Ok(Beside::Stands);
+    };
+    let file = home.join(accounts::FILE);
     let had = accounts::load(home).map_err(|u| {
-        let line = u.says(&home.join(accounts::FILE).display().to_string());
+        let line = u.says(&file.display().to_string());
         eprintln!("{line}");
         std::io::Error::other(line)
     })?;
-    let Some(ids) = accounts::carried(&had.ids, old, new) else {
-        return Ok(false);
-    };
+    let whole = accounts::bot_key(login);
+    match accounts::id_of(&had.ids, &whole) {
+        Some(was) if was != id => return Ok(Beside::Differs(was)),
+        Some(_) => return Ok(Beside::Stands),
+        None => {}
+    }
+    let bare = account(&whole);
+    if let Some(was) = accounts::id_of(&had.ids, bare).filter(|was| *was != id) {
+        let listed = logins().iter().any(|l| folded(&key(l)) == folded(bare));
+        if !listed || ask(bare) != Some(was) {
+            return Ok(Beside::Bare(was));
+        }
+    }
+    let mut ids = had.ids;
+    ids.insert(whole, id);
     if let Err(e) = write(home, &ids, &had.tickets) {
-        eprintln!(
-            "tehas: could not write {}: {e}",
-            home.join(accounts::FILE).display()
-        );
+        eprintln!("tehas: could not write {}: {e}", file.display());
         return Err(e);
     }
-    eprintln!(
-        "tehas: {} is recorded with the user id of {}",
-        accounts::bot_key(new),
-        accounts::bot_key(old)
-    );
-    Ok(true)
-}
-
-/// `carry` in the home of `dir`, the state/github that keeps the app's
-/// login, before that login is rewritten from `old` to `new`. False only
-/// when the pair could not be written: the old login is then kept, so the
-/// next token sees the rename and tries again. A `dir` outside a home's
-/// state is said and records nothing.
-pub fn carry_beside(dir: &Path, old: &str, new: &str) -> bool {
-    let Some(home) = dir
-        .parent()
-        .filter(|s| s.ends_with("state"))
-        .and_then(Path::parent)
-    else {
-        eprintln!(
-            "tehas: {} is not in a home's state; the user id of {} is not recorded under {}",
-            dir.display(),
-            account(old),
-            account(new)
-        );
-        return true;
-    };
-    carry(home, old, new).is_ok()
+    eprintln!("tehas: {login} is recorded with the user id {id}, as the code host gives it");
+    Ok(Beside::Stands)
 }
 
 /// `console ids record`, for `tehas update`'s gate.
@@ -887,7 +917,6 @@ pub fn main(given: &[String]) -> u8 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use tehas_core::home::{Home, TokenDir};
 
     fn logins(l: &[&str]) -> Vec<String> {
         l.iter().map(|s| s.to_string()).collect()
@@ -915,7 +944,62 @@ pub(crate) mod tests {
             accounts::text(&ids, &BTreeMap::new()),
             "code-host alice 1001\ncode-host mill[bot] 3001\n"
         );
-        assert!(said.is_empty());
+        // Each first record names its number, and a second one says nothing.
+        assert_eq!(
+            said,
+            [
+                "accounts: alice is recorded with the user id 1001",
+                "accounts: mill[bot] is recorded with the user id 3001"
+            ]
+        );
+        let both = logins(&["alice", "mill[bot]"]);
+        assert!(record(&both, &ids, &[], &mut github).unwrap().1.is_empty());
+    }
+
+    /// After an update the change of nobody listed is in doubt: the record of a
+    /// home that knew one of them alone holds the bot, the millwright and every
+    /// allowed login, or it stops and names the one it lacks, and then nothing
+    /// is installed.
+    #[test]
+    fn after_a_record_everybody_listed_counts_by_the_id_on_record() {
+        use tehas_ports::{Account, AccountId, AccountKind, Realm};
+        let ids_of = |login: &str| match login {
+            "alice" => Asked::Id(1001),
+            "Bob" => Asked::Id(1002),
+            "carol" => Asked::Id(1003),
+            "fac[bot]" => Asked::Id(2001),
+            "mill[bot]" => Asked::Id(3001),
+            _ => Asked::Missing,
+        };
+        let settings = |allowed: &'static str| {
+            move |k: &str| match k {
+                "TEHAS_ALLOWED_LABELERS" => Some(allowed.to_string()),
+                "TEHAS_BOT_LOGIN" => Some("fac[bot]".to_string()),
+                "TEHAS_MILLWRIGHT_LOGIN" => Some("mill[bot]".to_string()),
+                _ => None,
+            }
+        };
+        let had: BTreeMap<String, u64> = [("alice".to_string(), 1001)].into();
+        let all = logins_of(&settings("alice Bob carol"));
+        let (ids, _) = record(&all, &had, &[], &mut |l| ids_of(l)).unwrap();
+        let known = accounts::Accounts::new(accounts::listed("alice Bob carol", "mill[bot]"), ids);
+        for (login, id, kind) in [
+            ("alice", 1001, AccountKind::Person),
+            ("bob", 1002, AccountKind::Person),
+            ("carol", 1003, AccountKind::Person),
+            ("mill", 3001, AccountKind::Bot),
+        ] {
+            let by = |id: u64| {
+                let mut a = Account::new(Realm::CodeHost, Login::new(login), kind);
+                a.id = Some(AccountId::new(id.to_string()));
+                a
+            };
+            assert!(known.counts(&by(id)), "{login}");
+            assert!(!known.counts(&by(9)), "{login}");
+        }
+        let lacks = logins_of(&settings("alice dave"));
+        let faults = record(&lacks, &had, &[], &mut |l| ids_of(l)).unwrap_err();
+        assert!(faults[0].contains("dave"), "{faults:?}");
     }
 
     fn org_and_bot(login: &str) -> Asked {
@@ -980,6 +1064,7 @@ pub(crate) mod tests {
         let faults = record(&bot, &had, &[], &mut org_and_bot).unwrap_err();
         assert!(faults[0].contains("347290281") && faults[0].contains("keeps 5 under tehas-app"));
         assert!(faults[0].contains("tehas update --accept-id tehas-app[bot]"));
+        assert!(faults[0].contains(SAME_BOT), "{faults:?}");
         // Accepted, the bot is recorded and the bare pair, which may be an
         // account of that name, stays.
         let (ids, _) = record(&bot, &had, &bot, &mut org_and_bot).unwrap();
@@ -1027,6 +1112,8 @@ pub(crate) mod tests {
         let faults = record(&logins(&["alice"]), &had, &[], &mut github).unwrap_err();
         assert!(faults[0].contains("1001") && faults[0].contains("999"));
         assert!(faults[0].contains("tehas update --accept-id alice"));
+        let look = "with the one on an old comment that you know is theirs";
+        assert!(faults[0].contains(look), "{faults:?}");
         let (ids, said) =
             record(&logins(&["alice"]), &had, &logins(&["alice"]), &mut github).unwrap();
         assert_eq!(ids.get("alice"), Some(&1001));
@@ -1092,6 +1179,44 @@ pub(crate) mod tests {
         assert!(said[0].contains("99") && said[0].contains("it was 5"));
     }
 
+    /// After a rename the new name on the list is recorded by a plain update, as
+    /// the manual says; the old name's pair stays.
+    #[test]
+    fn a_renamed_account_listed_by_its_new_name_is_recorded_with_nothing_to_accept() {
+        let had = accounts::parse("alice 1001\nbob 1002\n").unwrap();
+        let mut now = |l: &str| match l {
+            "alice" => Asked::Id(1001),
+            "bobby" => Asked::Id(1002),
+            _ => Asked::Missing,
+        };
+        let (ids, _) = record(&logins(&["alice", "bobby"]), &had, &[], &mut now).unwrap();
+        let want = accounts::parse("alice 1001\nbob 1002\nbobby 1002\n").unwrap();
+        assert_eq!(ids, want);
+    }
+
+    /// The command a doubted account is told of heals that account and no other,
+    /// where the app and a person of its bare name are both listed.
+    #[test]
+    fn the_command_that_heals_an_account_takes_its_new_id_and_no_other_s() {
+        use tehas_dispatch::snapshot::Doubt;
+        let both = logins(&["mill", "mill[bot]"]);
+        let had = accounts::parse("mill 1\nmill[bot] 2\n").unwrap();
+        for (app, person_now, app_now) in [(false, 11, 2), (true, 1, 22)] {
+            let (_, clear) = Doubt::Other.says("mill", app);
+            let named = clear.split("--accept-id ").nth(1).unwrap();
+            let accept = logins(&[named.trim_end_matches('`')]);
+            assert_eq!(unlisted(&accept, &both), None, "{clear}");
+            let now = |person: u64, app: u64| {
+                move |l: &str| Asked::Id(if l == "mill" { person } else { app })
+            };
+            let got = record(&both, &had, &accept, &mut now(person_now, app_now));
+            let want = accounts::parse(&format!("mill {person_now}\nmill[bot] {app_now}\n"));
+            assert_eq!(got.unwrap().0, want.unwrap(), "{clear}");
+            // The other one's new id is not taken with it.
+            assert!(record(&both, &had, &accept, &mut now(11, 22)).is_err());
+        }
+    }
+
     #[test]
     fn an_accept_names_a_listed_login_in_any_case() {
         let listed = logins(&["Alice", "mill[bot]"]);
@@ -1108,66 +1233,6 @@ pub(crate) mod tests {
             unlisted(&logins(&["bob"]), &listed),
             Some(&"bob".to_string())
         );
-    }
-
-    #[test]
-    fn a_renamed_bot_is_recorded_with_its_old_id_and_the_old_pair_stays() {
-        let home = std::env::temp_dir().join(format!("tehas-ids-carry-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&home);
-        assert!(!carry(&home, "acme-old[bot]", "acme-new[bot]").unwrap());
-        assert!(!home.join(accounts::FILE).exists());
-        let none = BTreeMap::new();
-        write(&home, &accounts::parse("acme-old 4242\n").unwrap(), &none).unwrap();
-        // A bare key is not known to be the bot's.
-        assert!(!carry(&home, "acme-old[bot]", "acme-new[bot]").unwrap());
-        write(
-            &home,
-            &accounts::parse("acme-old[bot] 4242\n").unwrap(),
-            &none,
-        )
-        .unwrap();
-        assert!(carry(&home, "acme-old[bot]", "acme-new[bot]").unwrap());
-        assert_eq!(
-            fs::read_to_string(home.join(accounts::FILE)).unwrap(),
-            "code-host acme-new[bot] 4242\ncode-host acme-old[bot] 4242\n"
-        );
-        assert!(!carry(&home, "acme-old[bot]", "acme-new[bot]").unwrap());
-        fs::remove_dir_all(&home).unwrap();
-    }
-
-    #[test]
-    fn a_carry_beside_the_login_is_false_only_when_it_could_not_be_written() {
-        let home = std::env::temp_dir().join(format!("tehas-ids-beside-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&home);
-        let dir = Home::new(&home).token_dir(TokenDir::App);
-        fs::create_dir_all(&dir).unwrap();
-        write(
-            &home,
-            &accounts::parse("code-host acme-old[bot] 4242\n").unwrap(),
-            &BTreeMap::new(),
-        )
-        .unwrap();
-        assert!(carry_beside(&dir, "acme-old[bot]", "acme-new[bot]"));
-        assert_eq!(
-            fs::read_to_string(home.join(accounts::FILE)).unwrap(),
-            "code-host acme-new[bot] 4242\ncode-host acme-old[bot] 4242\n"
-        );
-        // Nothing to add is no failure.
-        assert!(carry_beside(&dir, "acme-old[bot]", "acme-new[bot]"));
-        // A file that cannot be written is: here a directory stands in the
-        // way of the temporary file's rename.
-        let tmp = home
-            .join(accounts::FILE)
-            .with_extension(format!("tmp{}", std::process::id()));
-        fs::create_dir_all(&tmp).unwrap();
-        assert!(!carry_beside(&dir, "acme-old[bot]", "acme-other[bot]"));
-        fs::remove_dir_all(&tmp).unwrap();
-        // A login kept outside a home's state records nothing and stops nothing.
-        assert!(carry_beside(&home, "acme-old[bot]", "acme-other[bot]"));
-        assert!(!fs::read_to_string(home.join(accounts::FILE))
-            .unwrap()
-            .contains("acme-other"));
-        fs::remove_dir_all(&home).unwrap();
     }
 
     fn home(name: &str) -> std::path::PathBuf {
@@ -1324,11 +1389,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_carry_into_a_file_that_cannot_be_read_writes_nothing() {
-        let h = home("carry-unreadable");
+    fn a_token_records_nothing_into_a_file_that_cannot_be_read() {
+        let h = home("beside-unreadable");
         let text = "acme-old 4242\nbob  1\n";
         fs::write(h.join(accounts::FILE), text).unwrap();
-        assert!(carry(&h, "acme-old[bot]", "acme-new[bot]").is_err());
+        let dir = tehas_core::home::Home::new(&h).token_dir(tehas_core::home::TokenDir::App);
+        assert!(record_beside(&dir, "acme-new[bot]", 4242, &|_| None).is_err());
         assert_eq!(fs::read_to_string(h.join(accounts::FILE)).unwrap(), text);
         fs::remove_dir_all(&h).unwrap();
     }

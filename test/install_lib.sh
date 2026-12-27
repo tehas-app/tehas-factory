@@ -136,6 +136,8 @@ files="./.bashrc
 ./tehas/libexec/tehas-cycle.stamp
 ./tehas/libexec/tehas-dispatch
 ./tehas/libexec/tehas-dispatch.stamp
+./tehas/libexec/tehas-forge
+./tehas/libexec/tehas-forge.stamp
 ./tehas/libexec/tehas-mcp
 ./tehas/libexec/tehas-mcp.stamp
 ./tehas/libexec/update
@@ -149,6 +151,8 @@ files="./.bashrc
 ./tehas/sandbox/Dockerfile
 ./tehas/sandbox/base.Dockerfile
 ./tehas/sandbox/build.sh
+./tehas/sandbox/forge-install
+./tehas/sandbox/forge-switch
 ./tehas/sandbox/kit-install
 ./tehas/sandbox/npm/playwright/package-lock.json
 ./tehas/sandbox/npm/playwright/package.json

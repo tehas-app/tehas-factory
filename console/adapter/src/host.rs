@@ -71,13 +71,14 @@ use tehas_adapter_api::bindings::tehas::adapter::{blobs as wb, http as wh, log a
 use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::credential::Minter;
 use tehas_adapter_api::credential::{self as cred, CredentialHost, Method};
+use tehas_adapter_api::cross::Misnamed;
 use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin};
 use tehas_adapter_api::http::wire::{Cause, Decision, Fault, Incoming, Outgoing, Stamp, Wire};
 use tehas_adapter_api::http::{Begin, Gate};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::operator::Unreached;
-use tehas_adapter_api::stamp::permissions;
+use tehas_adapter_api::stamp::{lent, permissions};
 use tehas_adapter_api::words::Keys;
 use tehas_adapter_api::{record, serve, shim, sockets, Adapter};
 use tehas_ports::reach::edge;
@@ -124,19 +125,12 @@ const TABLE_ELEMENTS: usize = 1 << 16;
 /// make instances to multiply every bound above.
 const INSTANCES: usize = 64;
 
-/// The instances at once in the adapter host (10.9): past it a further
-/// connection is closed unread, so one caller cannot make instances of
-/// the adapter, and threads with them, without end (10.5, #4346). Every
-/// socket shares it: a cycle that starts during a status poll holds
-/// several beside the long-lived callers (tehas-app/tehas-factory#5719).
-pub const MAX_LIVE: usize = 16;
-
-/// The agent holds at most this many of the [`MAX_LIVE`] places at
-/// once: its socket is one caller among the host's, and no single
-/// account may spend the whole host on it. Past this the agent's next
-/// connection is closed unread, while the other sockets keep their
-/// places.
-pub const MAX_AGENT: usize = 3;
+// The host's places, owned by the socket table: the whole, the place
+// kept for each of the dispatcher, the console and MCP, the shared
+// places, and the bounds of the cycle's socket and the agent's.
+pub use tehas_adapter_api::sockets::{
+    KEPT, KEPT_EACH, MAX_AGENT, MAX_CYCLE, MAX_GATE, MAX_LIVE, MAX_SHARED,
+};
 
 /// What one pass's log may hold before the rest of it is dropped (the
 /// caps of part 1.4, kept small until the settings name it).
@@ -220,10 +214,30 @@ impl CycleMint {
         self.log = Arc::new(log);
         self
     }
-}
 
-impl Minter for CycleMint {
-    fn cycle(&self, read_only: bool, stamp: &Stamp, until: Option<i64>) -> Result<p::Token, Fault> {
+    /// The supervisor's lend: a token of the cycle's writes and the
+    /// reads of checks, statuses and actions, minted for the host's
+    /// supervisor to send its cycle's calls on. It is asked here alone:
+    /// no port of any socket answers it, so no container, and no frame
+    /// it sends, reaches this table. The token stays with its caller on
+    /// the host, as `cycle`'s does until it is handed over a socket.
+    pub fn lend(
+        &self,
+        read_only: bool,
+        stamp: &Stamp,
+        until: Option<i64>,
+    ) -> Result<p::Token, Fault> {
+        self.mint_bound(lent(read_only), stamp, until)
+    }
+
+    /// One mint of `table` through the upstream, the one way both the
+    /// cycle's token and the supervisor's lend are asked.
+    fn mint_bound(
+        &self,
+        table: &[(&str, &str)],
+        stamp: &Stamp,
+        until: Option<i64>,
+    ) -> Result<p::Token, Fault> {
         let Some(upstream) = &self.upstream else {
             // The direct path's named refusal, the answer its own wire
             // gives with no upstream to send through: nothing left the
@@ -232,12 +246,7 @@ impl Minter for CycleMint {
             // this refusal and the served port's map through.
             return Err(Fault::Unavailable(Sent::No));
         };
-        // The one source of the bound: the cycle's own pair of tables,
-        // the one table beside the stamp. The frame's one bool picks
-        // between them, a choice every peer the host's check admits
-        // controls: the frame's scope word is read nowhere, so no frame
-        // can ask wider than the writable table.
-        let bound: Vec<(String, String)> = permissions(p::Scope::Cycle, read_only)
+        let bound: Vec<(String, String)> = table
             .iter()
             .map(|(name, level)| (name.to_string(), level.to_string()))
             .collect();
@@ -270,6 +279,17 @@ impl Minter for CycleMint {
             (self.log)(format!("mint: {cause}"));
         }
         got
+    }
+}
+
+impl Minter for CycleMint {
+    fn cycle(&self, read_only: bool, stamp: &Stamp, until: Option<i64>) -> Result<p::Token, Fault> {
+        // The one source of the bound: the cycle's own pair of tables,
+        // the one table beside the stamp. The frame's one bool picks
+        // between them, a choice every peer the host's check admits
+        // controls: the frame's scope word is read nowhere, so no frame
+        // can ask wider than the writable table.
+        self.mint_bound(permissions(p::Scope::Cycle, read_only), stamp, until)
     }
 }
 
@@ -554,8 +574,14 @@ fn leaves_by(end: At) -> (SystemTime, Instant) {
 /// the credential port already speaks: the not-yet word refuses the
 /// industry by name and is never the word for a site that is down
 /// (tehas-app/tehas-industry#3100).
-fn app_end(reply: AppReply) -> Result<Item, p::Outcome> {
+///
+/// What the industry knows of this release is said to the console alone,
+/// whose update asks it: a cycle and what runs in it are told no more.
+fn app_end(reply: AppReply, socket: Socket) -> Result<Item, p::Outcome> {
     let end = match reply {
+        AppReply::Facts(facts) if socket == Socket::Console => {
+            return Ok(cred::end_app_whole(&facts))
+        }
         AppReply::Facts(facts) => return Ok(cred::end_app(&facts)),
         AppReply::SignedOut => p::Outcome::SignedOut,
         AppReply::Spent(until) => p::Outcome::Spent {
@@ -633,7 +659,7 @@ impl CredentialHost for CredentialDesk {
                     desk.clone().failed(cause);
                     (self.log)(format!("app: {cause}"));
                 }
-                return app_end(reply);
+                return app_end(reply, socket);
             }
         }
         // On an upstream row the mint is the host's own to ask too: the
@@ -796,6 +822,7 @@ impl CredentialHost for CredentialDesk {
                     gate_refused,
                     asked,
                     out,
+                    limit: d.limit,
                 },
             );
             // The gateway refused the call's last request for the App
@@ -806,7 +833,7 @@ impl CredentialHost for CredentialDesk {
             );
             let end = match end {
                 Err(_) if denied => Err(p::Outcome::Forbidden),
-                end => end,
+                end => limit_held(end, d.limit, now_secs()),
             };
             if host_read && !asked {
                 // The one line tells the cause where the outcome cannot
@@ -822,11 +849,12 @@ impl CredentialHost for CredentialDesk {
     }
 }
 
-/// What the gate read of one credential call, told in the five words
-/// the end of the call answers to: the answer a row would not take,
-/// the code hosts refusal at its own edge, a request the gate refused
-/// before or after it left, whether the call asked the wire at all,
-/// and whether a request of it left (tehas-app/tehas-factory#5533).
+/// What the gate read of one credential call, told in the words the end
+/// of the call answers to: the answer a row would not take, the code
+/// hosts refusal at its own edge, a request the gate refused before or
+/// after it left, whether the call asked the wire at all, whether a
+/// request of it left (tehas-app/tehas-factory#5533), and the limit its
+/// last answer named.
 #[derive(Clone, Copy)]
 struct GateReads {
     /// An answer the row would not take: fail closed, unread.
@@ -839,6 +867,9 @@ struct GateReads {
     asked: bool,
     /// Whether a request of the call left the gate.
     out: bool,
+    /// When the limit ends that the call's last answer says is used up
+    /// ([`limit_end`]).
+    limit: Option<At>,
 }
 
 /// The end of one credential call, read off the values of the call alone
@@ -885,6 +916,7 @@ fn credential_end_of(
         gate_refused,
         asked,
         out: _,
+        limit,
     } = reads;
     let host_read = matches!(method, Method::Mint | Method::SignedIn | Method::AppMade);
     if host_read && !asked {
@@ -907,6 +939,14 @@ fn credential_end_of(
         // An answer the row would not take stands above every other
         // reading: fail closed, unread.
         return Err(p::Outcome::Unread(p::Unread::Inconsistent));
+    }
+    if let (true, Err(_), Some(until), Some(p::Outcome::Spent { pool, .. })) =
+        (host_read, &got, limit, &own)
+    {
+        // The plugin says a limit is used up, and the answer it ended on
+        // says so to the host too. The time is the answer's own, as the
+        // host reads it, never the plugin's.
+        return Err(p::Outcome::Spent { pool: *pool, until });
     }
     if host_read && gate_refused && got.is_err() {
         if let Some(word) = own {
@@ -1114,12 +1154,20 @@ pub struct Data {
     /// call in flight, read by the shim when it answers a late call
     /// (10.10). Set as the call enters, and since then by its requests.
     asked: bool,
+    /// When the limit ends that the last answer shown to the component
+    /// says is used up, by the host's own reading ([`limit_end`]). None
+    /// where the last request had another answer or none.
+    limit: Option<At>,
     /// The hosts a remote may name: the site's own hosts, and the hosts
     /// of the grant's origins (10.7).
     hosts: Vec<String>,
     /// The port call an entry begins the gate with where the table routes
     /// nothing of its method.
     call: Call,
+    /// The port method of the call in flight, as the entry named it: the
+    /// table's download rows of it alone wall a sink's stream
+    /// (`Table::download`). None where the entry named none.
+    entered: Option<String>,
     /// The factory's own account id the entry now entering brought, set
     /// by the shim's `Given::owner` and taken by `enter` for the gate:
     /// the comment-edit rule alone reads it, and no entry but the edit
@@ -1471,8 +1519,10 @@ impl Data {
             instance: instance.to_string(),
             until: None,
             asked: false,
+            limit: None,
             hosts,
             call: no_routes(),
+            entered: None,
             owner: None,
             table,
             late: false,
@@ -1550,6 +1600,7 @@ impl Data {
     /// with no route, so every request of it is refused.
     fn enter(&mut self, method: Option<(&str, Values<'_>)>, end: At) {
         self.until = Some(end);
+        self.entered = method.map(|(m, _)| m.to_string());
         // What the last entry held, its token among it, goes.
         self.gate.end();
         // The comment-edit rule rides the entry alone: the bot it brought
@@ -1629,6 +1680,11 @@ impl Data {
         }
         // The person's plan stands over the call the table named.
         let carried = planned.is_some();
+        if planned.as_ref().is_some_and(|plan| plan.routes.is_empty()) {
+            // Refused whole: the desk keeps it, so the end can say that a
+            // person is not served this.
+            self.desk.refused_person();
+        }
         call = planned.unwrap_or(call);
         #[cfg(test)]
         {
@@ -1716,6 +1772,7 @@ impl Data {
     /// routed it: with no route, nothing of it begins.
     fn enter_credential(&mut self, name: &str, values: edge::Values, end: At) -> bool {
         self.until = Some(end);
+        self.entered = None;
         self.gate.end();
         // The plan is the vetted entry's, never the component's file:
         // the exact rows of the reach whose methods name the call, held
@@ -1733,6 +1790,7 @@ impl Data {
         }
         self.gate.arm_credential(values);
         self.asked = false;
+        self.limit = None;
         self.carried = None;
         self.pending = None;
         true
@@ -1754,9 +1812,55 @@ fn left_host(decision: &Decision) -> bool {
     }
 }
 
+/// The longest a limit is told to last, whatever time its answer named: an
+/// hour, as `host/docs/contract.md` has it. The floor of a minute is
+/// [`tehas_core::retry::spent`]'s.
+const LIMIT_CAP: i64 = 3_600;
+
+/// `end` with the time of a used-up limit as the host has it: the time it
+/// read itself (`limit`), and the minute of a limit that named none where it
+/// read no limit. A time the plugin names is told to no one.
+fn limit_held(
+    end: Result<Item, p::Outcome>,
+    limit: Option<At>,
+    now: i64,
+) -> Result<Item, p::Outcome> {
+    match end {
+        Err(p::Outcome::Spent { pool, .. }) => {
+            let until = limit.map(|at| at.secs().min(now.saturating_add(LIMIT_CAP)));
+            Err(tehas_core::retry::spent(pool, now, until))
+        }
+        end => end,
+    }
+}
+
+/// When the limit ends that `answer` says is used up: a 403 or a 429 whose
+/// headers say a limit and name its time. None for every other answer, a
+/// 403 that only denies and a limit with no time among them.
+fn limit_end(answer: &wh::Answer, now: i64) -> Option<At> {
+    if !matches!(answer.status, 403 | 429) {
+        return None;
+    }
+    let header = |name: &str| {
+        let named = |(k, _): &&(String, String)| k.eq_ignore_ascii_case(name);
+        answer.headers.iter().find(named).map(|(_, v)| v.trim())
+    };
+    tehas_core::retry::header_limit(
+        header("x-ratelimit-remaining"),
+        header("x-ratelimit-reset"),
+        header("retry-after"),
+        now,
+    )?
+    .map(At::new)
+}
+
 /// The second name documents give the closing position, the one the
 /// reach names as its cut.
 const CLOSERS: &str = "closers";
+
+/// The one key of a count: the field of a word of the reach's `linked`
+/// that holds how many there are and none of them.
+const COUNTED: &str = "blockedBy";
 
 /// The answer-check words the host hands the walk of a persisted answer,
 /// the interim set of this line: the entry's reach carries the words of
@@ -1767,7 +1871,10 @@ const CLOSERS: &str = "closers";
 /// walk reads no word the host does not hand it.
 ///
 /// [`CLOSERS`] stands beside it: the reach names one closing position, and
-/// documents ask for that position under a second name too.
+/// documents ask for that position under a second name too. So does
+/// [`COUNTED`]: `linked` names the one field that may hold a count, and the
+/// reach has no list for the key of the count itself. The entry's `linked`
+/// names other fields besides, and none of those may hold one.
 fn shipped_answers() -> tehas_ports::Answers {
     use std::collections::BTreeMap;
     use tehas_ports::{AnswerIdentity, AnswerRoot};
@@ -1819,13 +1926,14 @@ fn shipped_answers() -> tehas_ports::Answers {
         bare_keys: words(&["__typename", "oid"]),
         connection: words(&["totalCount", "pageInfo", "nodes"]),
         items: "nodes".to_string(),
-        linked: Vec::new(),
+        linked: words(&["issueDependenciesSummary"]),
         cut: Some("closedByPullRequestsReferences".to_string()),
     }
 }
 
 impl wh::Host for Data {
     fn request(&mut self, req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
+        self.limit = None;
         // A call begun within its margin has no call in the gate: its
         // requests answer the ports' timeout with nothing sent. One begun
         // in time is held by the gate to the deadline it began with, the
@@ -1837,11 +1945,7 @@ impl wh::Host for Data {
         // plans as bytes goes out on the streaming path alone, and a
         // parsed request that fits one is refused here, before its first
         // byte and before anything is asked of the wire or the keys.
-        if self
-            .table
-            .as_ref()
-            .is_some_and(|t| t.download(&req.origin, &req.method, &req.path).is_some())
-        {
+        if self.download(&req).is_some() {
             return Err(wh::Error::Refused(wh::Rule::Route));
         }
         let before = self.gate.records().len();
@@ -1865,6 +1969,7 @@ impl wh::Host for Data {
             .as_ref()
             .is_some_and(|t| t.persists(&req.origin, &req.method, &req.path));
         let mut out = wh::Host::request(&mut self.gate, req);
+        self.limit = out.as_ref().ok().and_then(|a| limit_end(a, now_secs()));
         if let Some(req) = keeping {
             self.carried_note(&req, &out);
         }
@@ -1891,12 +1996,18 @@ impl wh::Host for Data {
                     Some(&shipped_answers()),
                 ) {
                     Checked::Pass => {}
-                    Checked::Cut { body, cut } => {
+                    Checked::Cut { body, cut, moved } => {
                         // The cut body is the answer's own bytes with
-                        // the refused references spliced down to their
-                        // coordinates: the line names the count of the
-                        // nodes cut and nothing else of the answer.
-                        eprintln!("adapter[{}]: {}", self.instance, cut_line(cut));
+                        // the refused references and the moved tickets
+                        // spliced down to their coordinates: a line names
+                        // the count of each and nothing else of the
+                        // answer.
+                        if cut > 0 {
+                            eprintln!("adapter[{}]: {}", self.instance, cut_line(cut));
+                        }
+                        if moved > 0 {
+                            eprintln!("adapter[{}]: {}", self.instance, moved_line(moved));
+                        }
                         // A `content-length` on the answer names the
                         // body the cut just replaced, and would tell
                         // the size of the dropped content: the adapter
@@ -1947,6 +2058,7 @@ impl shim::Sinks for Data {
         limit: u64,
         into: &mut dyn std::io::Write,
     ) -> Result<wh::Answer, wh::Error> {
+        self.limit = None;
         if self.late {
             return Err(wh::Error::Timeout(w::Sent::No));
         }
@@ -1956,11 +2068,7 @@ impl shim::Sinks for Data {
         // no file, and the row's own accept is the accept that goes out
         // (10.2, tehas-app/tehas-factory#5557). A request of no such row
         // is refused as one off the call's routes, before its first byte.
-        let Some((accept, size)) = self
-            .table
-            .as_ref()
-            .and_then(|t| t.download(&req.origin, &req.method, &req.path))
-        else {
+        let Some((accept, size)) = self.download(&req) else {
             return Err(wh::Error::Refused(wh::Rule::Route));
         };
         let limit = limit.min(size);
@@ -1984,6 +2092,15 @@ impl shim::Sinks for Data {
 }
 
 impl Data {
+    /// The download row of the call in flight the request fits: its
+    /// accept and expect size (`Table::download`).
+    fn download(&self, req: &wh::Outbound) -> Option<(String, u64)> {
+        let call = self.entered.as_deref()?;
+        self.table
+            .as_ref()?
+            .download(call, &req.origin, &req.method, &req.path)
+    }
+
     /// The operator's lines of the upstream path's causes among the
     /// gate's records from `from` on, one per change of cause, in the
     /// host's own words: the port method and the origin's id, never a
@@ -2049,6 +2166,12 @@ impl Given for Data {
     /// no writes, whatever call the table named (`Data::enter`).
     fn stranger(&mut self, bare: bool) {
         self.stranger = bare;
+    }
+
+    /// A merge-as that named what is not the branch it was to delete is a
+    /// line of the log: the caller hears only that the answer is unread.
+    fn misnamed(&mut self, no: p::ChangeNo, why: &Misnamed) {
+        eprintln!("adapter[{}]: {}", self.instance, misnamed_line(no, why));
     }
 
     /// The host's own reading of the standing pair of the call in
@@ -2278,29 +2401,13 @@ fn table_beside(
             routes::ROUTES
         )));
     }
-    let documents =
-        one.entry.operations.as_ref().ok_or_else(|| {
-            refused("the vetted entry declares no operations to hold".to_string())
-        })?;
-    let origins = one
-        .entry
-        .origins
-        .as_ref()
-        .ok_or_else(|| refused("the vetted entry declares no origins to grant".to_string()))?;
-    let reach = one.entry.reach.as_ref().ok_or_else(|| {
-        refused("the vetted entry holds no reach to fit the table under".to_string())
-    })?;
+    let entry = FromEntry::of(&one.entry).map_err(refused)?;
     if repository.is_some_and(|r| !tehas_core::release::repo_ok(r)) {
         return Err(refused(format!(
             "TEHAS_REPO {} is not owner/name",
             repository.unwrap_or_default()
         )));
     }
-    let entry = FromEntry {
-        documents,
-        origins,
-        reach,
-    };
     let operations = read(operations::OPERATIONS)?;
     let table = Table::load(&routes, operations.as_deref(), &entry, repository).map_err(refused)?;
     if table.uses_instance {
@@ -2435,6 +2542,7 @@ impl Runtime {
                 }
             }
         };
+        give_back();
         Ok(Runtime {
             engine,
             component: made,
@@ -2452,6 +2560,19 @@ impl Runtime {
     /// Why there is no component, where there is none.
     pub fn held(&self) -> Option<&str> {
         self.why.as_deref()
+    }
+}
+
+/// Gives the memory the compiler freed back to the system, once: glibc
+/// keeps it for the process, about 60 MB with the pinned component
+/// (tehas-app/tehas-factory#5897). No dependency of the host has a safe
+/// call for it. Another libc has no such call and goes on without.
+fn give_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim may be called at any time, from any thread. It
+    // takes each arena's own lock and moves or frees nothing in use.
+    unsafe {
+        libc::malloc_trim(0);
     }
 }
 
@@ -2791,9 +2912,115 @@ struct HostAnswers {
     cred: Option<Arc<dyn CredentialHost>>,
 }
 
-/// One place of the host's count ([`MAX_LIVE`]), or of the agent's own
-/// ([`MAX_AGENT`]), freed when the connection's thread ends.
+/// One place of a count a connection holds, freed when the connection's
+/// thread ends, however it ends.
 struct Slot(Arc<AtomicUsize>);
+
+/// One count a connection takes a place of: the host's whole
+/// ([`MAX_LIVE`]), the shared places ([`MAX_SHARED`]), a kept socket's
+/// own place ([`KEPT_EACH`]), or a socket's own bound ([`MAX_CYCLE`],
+/// [`MAX_AGENT`], [`MAX_GATE`]). `what` names it in the line of a refusal.
+#[derive(Clone)]
+struct Count {
+    held: Arc<AtomicUsize>,
+    most: usize,
+    what: &'static str,
+}
+
+/// The counts of the host, one of each for all its listeners: a socket
+/// bound twice, as the MCP server's is, holds its places once.
+struct Counts {
+    live: Count,
+    shared: Count,
+    /// The kept place of each socket of [`sockets::KEEPERS`], in its order.
+    kept: [Count; 3],
+    cycle: Count,
+    agent: Count,
+    /// The plugin gate's own bound: it answers the web, and without one
+    /// the web would take every shared place.
+    gate: Count,
+}
+
+/// What a connection on one socket takes a place of: its socket's own
+/// kept place and the whole where it keeps one and that place is free,
+/// else every count of `past`, its own bound first and the whole last.
+struct Places {
+    kept: Option<[Count; 2]>,
+    past: Vec<Count>,
+}
+
+impl Counts {
+    fn new() -> Counts {
+        let count = |most, what| Count {
+            held: Arc::new(AtomicUsize::new(0)),
+            most,
+            what,
+        };
+        let kept = |what| count(KEPT_EACH, what);
+        Counts {
+            live: count(MAX_LIVE, "instances of the host"),
+            shared: count(MAX_SHARED, "shared places"),
+            kept: [
+                kept("kept place of the dispatcher"),
+                kept("kept place of the console"),
+                kept("kept place of MCP"),
+            ],
+            cycle: count(MAX_CYCLE, "connections of the cycles"),
+            agent: count(MAX_AGENT, "connections of the agent"),
+            gate: count(MAX_GATE, "connections of the plugin gate"),
+        }
+    }
+
+    /// The places a connection on `socket` takes: a socket that keeps a
+    /// place takes its own first, and past it a shared one, as every
+    /// other socket does beside its own bound. No socket takes the kept
+    /// place of another.
+    fn of(&self, socket: sockets::Serve) -> Places {
+        let kept = sockets::KEEPERS
+            .iter()
+            .position(|keeper| socket.caller() == Some(*keeper))
+            .map(|at| [self.kept[at].clone(), self.live.clone()]);
+        let mut past = Vec::with_capacity(3);
+        match socket.caller() {
+            None => past.push(self.agent.clone()),
+            Some(sockets::Socket::Cycle) => past.push(self.cycle.clone()),
+            Some(sockets::Socket::PluginGate) => past.push(self.gate.clone()),
+            Some(_) => {}
+        }
+        past.push(self.shared.clone());
+        past.push(self.live.clone());
+        Places { kept, past }
+    }
+}
+
+// One kept count for each keeper, in the socket table's order.
+const _: () = assert!(sockets::KEEPERS.len() == 3);
+
+/// Take the places of `places`: the socket's own kept place where it
+/// has one free, else one place of each of its other counts, or none:
+/// past the first count that is full the places taken are given back
+/// and that count is named.
+fn take(places: &Places) -> Result<Vec<Slot>, &Count> {
+    if let Some(kept) = &places.kept {
+        if let Ok(slots) = take_each(kept) {
+            return Ok(slots);
+        }
+    }
+    take_each(&places.past)
+}
+
+/// One place of each of `counts`, or none.
+fn take_each(counts: &[Count]) -> Result<Vec<Slot>, &Count> {
+    let mut slots = Vec::with_capacity(counts.len());
+    for count in counts {
+        if count.held.fetch_add(1, Ordering::Relaxed) >= count.most {
+            count.held.fetch_sub(1, Ordering::Relaxed);
+            return Err(count);
+        }
+        slots.push(Slot(count.held.clone()));
+    }
+    Ok(slots)
+}
 
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -2840,8 +3067,12 @@ pub fn bind_and_serve_credentialled(
     let make = Arc::new(make);
     let answers = Arc::new(HostAnswers { mint, cred });
     // One count for the host, not one per socket: the cap of 10.9 is
-    // what the host holds at once, whatever socket they came from.
-    let live = Arc::new(AtomicUsize::new(0));
+    // what the host holds at once, whatever socket they came from. The
+    // dispatcher's, the console's and MCP's sockets hold a place of it
+    // each that no other takes; every socket shares the rest, the
+    // cycle's, the agent's and the plugin gate's under a bound of their
+    // own beside.
+    let counts = Counts::new();
     let mut threads = Vec::new();
     for (socket, listener) in sockets::bind(&cfg.sock_dir)?.into_bound() {
         let want = cfg.peer.clone();
@@ -2849,8 +3080,7 @@ pub fn bind_and_serve_credentialled(
         let ctx = Accept {
             make: make.clone(),
             answers: answers.clone(),
-            live: live.clone(),
-            agent: None,
+            counts: counts.of(sockets::Serve::Caller(socket)),
         };
         threads.push(std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -2864,18 +3094,22 @@ pub fn bind_and_serve_credentialled(
             }
         }));
     }
-    // The agent's socket stands where the unit named its uid and nowhere
-    // else: its folder is the host's own, its peer is the agent and root
+    // The agent's socket stands where the unit named its uids and nowhere
+    // else: its folder is the host's own, its peers are those uids and root
     // alone, and its places are counted against the host beside every
     // other caller's.
     if let Some(agent) = &cfg.agent {
         let listener = sockets::bind_agent(&agent.dir)?;
-        let want = peer::Peer::Own { uid: agent.uid };
+        let want = match agent.uids[..] {
+            [uid] => peer::Peer::Own { uid },
+            _ => peer::Peer::Agents {
+                uids: agent.uids.clone(),
+            },
+        };
         let ctx = Accept {
             make: make.clone(),
             answers: answers.clone(),
-            live: live.clone(),
-            agent: Some(Arc::new(AtomicUsize::new(0))),
+            counts: counts.of(sockets::Serve::Agent),
         };
         threads.push(std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -2892,13 +3126,11 @@ pub fn bind_and_serve_credentialled(
 
 /// What every listener hands each connection it accepts: the maker of
 /// the site, the host's answers, and the counts the connection holds a
-/// place on. `agent` is the agent's own count, carried by the agent's
-/// listener alone.
+/// place of ([`Counts::of`] its socket).
 struct Accept<F> {
     make: Arc<F>,
     answers: Arc<HostAnswers>,
-    live: Arc<AtomicUsize>,
-    agent: Option<Arc<AtomicUsize>>,
+    counts: Places,
 }
 
 /// Bind and serve over the runtime's component: one instance of the
@@ -2966,9 +3198,10 @@ pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<Joi
 
 /// One connection, seen from the listener: refused on sight if its peer
 /// is not the account its socket admits (the login user holding the
-/// instance's group, or the agent's uid and root alone on the agent's
-/// socket), or if the host already holds its instances, or if the agent
-/// already holds its own places; answered on a thread of its own else.
+/// instance's group, or the agent's uids and root alone on the agent's
+/// socket), or if it finds no place: its socket's own kept place is
+/// taken and the shared places, its socket's own bound or the host's
+/// whole are full. Answered on a thread of its own else.
 fn accept<F>(
     stream: UnixStream,
     socket: sockets::Serve,
@@ -2981,47 +3214,32 @@ fn accept<F>(
     let Accept {
         make,
         answers,
-        live,
-        agent,
+        counts,
     } = ctx;
     if let Err(why) = peer::check(&stream, want, group) {
         eprintln!("adapter: {} closed a connection: {why}", socket.name());
         return;
     }
-    if let Some(held) = agent {
-        if held.fetch_add(1, Ordering::Relaxed) >= MAX_AGENT {
-            held.fetch_sub(1, Ordering::Relaxed);
+    let slots = match take(counts) {
+        Ok(slots) => slots,
+        Err(full) => {
             eprintln!(
-                "adapter: {} holds its {} connections; a connection was closed unread",
-                socket.name(),
-                MAX_AGENT
+                "adapter: the host holds its {} {}; a connection of {} was closed unread",
+                full.most,
+                full.what,
+                socket.name()
             );
             return;
         }
-    }
-    if live.fetch_add(1, Ordering::Relaxed) >= MAX_LIVE {
-        live.fetch_sub(1, Ordering::Relaxed);
-        if let Some(held) = agent {
-            held.fetch_sub(1, Ordering::Relaxed);
-        }
-        eprintln!(
-            "adapter: {} holds its {} instances; a connection was closed unread",
-            socket.name(),
-            MAX_LIVE
-        );
-        return;
-    }
+    };
     let make = make.clone();
-    let live = live.clone();
     let answers = answers.clone();
-    let agent = agent.as_ref().map(Arc::clone);
     std::thread::spawn(move || {
-        let _slot = Slot(live);
-        let _agent_slot = agent.map(Slot);
+        let _slots = slots;
         let desk = Desk::new(limits().renew);
         let site = make(&desk);
-        match socket {
-            sockets::Serve::Caller(caller) => serve::answer_credentials(
+        match socket.caller() {
+            Some(caller) => serve::answer_credentials(
                 stream,
                 caller,
                 site.as_ref(),
@@ -3029,7 +3247,7 @@ fn accept<F>(
                 Some(answers.mint.as_ref()),
                 answers.cred.as_deref(),
             ),
-            sockets::Serve::Agent => serve::answer_agent(stream, site.as_ref(), &desk),
+            None => serve::answer_agent(stream, site.as_ref(), &desk),
         }
     });
 }
@@ -3347,6 +3565,9 @@ mod tests {
             begun.routes.is_empty() && begun.writes == 0,
             "a route naming an account from the adapter is no route of a person's call"
         );
+        // The call is no method a person is served, so the refusal is the
+        // component's to word, as before.
+        assert!(!d.desk.person_refused());
         assert!(d.lent_person.is_none(), "nothing of the call was sent");
     }
 
@@ -3496,6 +3717,11 @@ mod tests {
     /// repository and one planned write method, its route as the law
     /// names it.
     fn person_law_data(route: tehas_adapter_api::http::grant::Route) -> Data {
+        person_law_data_of("tickets.file", route)
+    }
+
+    /// [`person_law_data`], the route's method named `method`.
+    fn person_law_data_of(method: &str, route: tehas_adapter_api::http::grant::Route) -> Data {
         let reach = tehas_ports::Reach {
             roots: vec![tehas_ports::Root {
                 origin: "up".to_string(),
@@ -3514,7 +3740,7 @@ mod tests {
         let fills = vec![Fill::Loaded; route.vars.len()];
         let mut methods = BTreeMap::new();
         methods.insert(
-            "tickets.file".to_string(),
+            method.to_string(),
             Routed {
                 credential: Credential::Factory,
                 writes: 1,
@@ -3595,27 +3821,27 @@ mod tests {
         );
     }
 
-    /// An `owner` from the wire refuses the whole method, wherever else
-    /// the route stands with the instance.
-    #[test]
-    fn an_owner_from_the_wire_refuses_the_whole_method() {
+    /// The route that files an issue, its owner filled by `owner` and its
+    /// repository by the instance's word.
+    fn filing_route(
+        owner: tehas_adapter_api::http::grant::Var,
+    ) -> tehas_adapter_api::http::grant::Route {
         let mut route = plain_route("/repos/{owner}/{repo}/issues");
         route.method = "POST".to_string();
         route.write = true;
         route.idempotent = false;
         route.body = Some(1024);
-        route.vars = vec![
-            (
-                "owner".to_string(),
-                tehas_adapter_api::http::grant::Var::Adapter(
-                    tehas_adapter_api::http::grant::Type::Login,
-                ),
-            ),
-            (
-                "repo".to_string(),
-                tehas_adapter_api::http::grant::Var::Instance("tehas-factory".to_string()),
-            ),
-        ];
+        let repo = tehas_adapter_api::http::grant::Var::Instance("tehas-factory".to_string());
+        route.vars = vec![("owner".to_string(), owner), ("repo".to_string(), repo)];
+        route
+    }
+
+    /// An `owner` from the wire refuses the whole method, wherever else
+    /// the route stands with the instance.
+    #[test]
+    fn an_owner_from_the_wire_refuses_the_whole_method() {
+        use tehas_adapter_api::http::grant::{Type, Var};
+        let route = filing_route(Var::Adapter(Type::Login));
         let none = |_name: &str| None;
         let call = person_law_data(route).person_call("tickets.file", &none);
         let call = call.expect("the plan is made and refused");
@@ -3623,6 +3849,79 @@ mod tests {
             call.routes.is_empty() && call.writes == 0,
             "an owner from the wire is no word of the instance"
         );
+    }
+
+    /// A served method the plan refuses whole begins with no route, no
+    /// write and nothing sent, as it did, and the desk is told so; one the
+    /// plan lets go is not told of.
+    #[test]
+    fn a_served_call_the_plan_refuses_is_told_to_the_desk() {
+        let none = |_name: &str| None;
+        use tehas_adapter_api::http::grant::{Type, Var};
+        for refused in [true, false] {
+            // An owner from the wire is no word of the instance.
+            let owner = if refused {
+                Var::Adapter(Type::Login)
+            } else {
+                Var::Instance("tehas-app".to_string())
+            };
+            // A method of the list a person is served, by the table's word.
+            let mut d = person_law_data_of("ticket-writes.mark", filing_route(owner));
+            d.test_person = Some(law_person_token());
+            d.enter(
+                Some(("ticket-writes.mark", &none)),
+                At::new(now_secs() + 30),
+            );
+            let begun = d.last.clone().expect("a call began");
+            assert_eq!(begun.routes.is_empty(), refused);
+            assert_eq!(begun.writes == 0, refused);
+            assert_eq!(d.desk.person_refused(), refused);
+        }
+    }
+
+    /// The runs go under the person by a REST route of the instance; a plan
+    /// of a stored document is refused whole and the desk is told so.
+    #[test]
+    fn the_runs_go_under_the_person_by_rest_and_never_by_a_document() {
+        use sha2::Digest as _;
+        use tehas_adapter_api::http::grant::{Kind, Operation, Var};
+        let search = tehas_ports::Search {
+            scope: "repo".to_string(),
+            plain: Vec::new(),
+            dated: Vec::new(),
+            refused: Vec::new(),
+            field: Some("search".to_string()),
+            argument: Some("query".to_string()),
+            key: None,
+            order: None,
+        };
+        let text = "query Runs { viewer { login } }";
+        let sum: String = sha2::Sha256::digest(text)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let none = |_name: &str| None;
+        for method in ["runs.recent", "runs.run"] {
+            for document in [false, true] {
+                // Whose words fill the path is all the rule reads of it.
+                let mut route = filing_route(Var::Instance("tehas-app".to_string()));
+                route.method = "GET".to_string();
+                route.write = false;
+                route.idempotent = true;
+                route.body = None;
+                if document {
+                    let stored = Operation::new("Runs", Kind::Query, &sum, text, &search);
+                    route.persisted = Some(stored.expect("the operation is its own"));
+                }
+                let mut d = person_law_data_of(method, route);
+                d.test_person = Some(law_person_token());
+                d.enter(Some((method, &none)), At::new(now_secs() + 30));
+                let begun = d.last.clone().expect("a call began");
+                assert_eq!(begun.credential, Credential::Person, "{method}");
+                assert_eq!(begun.routes.is_empty(), document, "{method}");
+                assert_eq!(d.desk.person_refused(), document, "{method}");
+            }
+        }
     }
 
     /// The label route of the writers goes whole under the person: a
@@ -4337,10 +4636,21 @@ mod tests {
     #[test]
     fn the_app_answer_ends_stand_apart_one_row_each() {
         let facts = p::read_app(p::APP_ANSWER.as_bytes(), "acme/web").expect("the sample reads");
-        assert_eq!(
-            app_end(AppReply::Facts(facts.clone())),
-            Ok(cred::end_app(&facts))
-        );
+        let mut facts = facts;
+        facts.knows = Some(p::Knows::new("v2.1.0".into(), "ab12".into()));
+        let told = |socket| super::app_end(AppReply::Facts(facts.clone()), socket);
+        assert_eq!(told(Socket::Console), Ok(cred::end_app_whole(&facts)));
+        for socket in [
+            Socket::Cycle,
+            Socket::Dispatch,
+            Socket::Mcp,
+            Socket::PluginGate,
+        ] {
+            let end = told(socket).expect("the facts");
+            assert_eq!(end, cred::end_app(&facts), "{socket:?}");
+            assert_eq!(cred::of_app(&end).expect("they read").knows, None);
+        }
+        let app_end = |reply| super::app_end(reply, Socket::Console);
         assert_eq!(app_end(AppReply::SignedOut), Err(p::Outcome::SignedOut));
         let at = p::At::new(1_800_000_000);
         let spent = Err(p::Outcome::Spent {

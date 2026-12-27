@@ -244,11 +244,12 @@ program_label() {
     attach) echo "the attachment checker" ;;
     tehas-dispatch) echo "the dispatcher" ;;
     tehas-cycle) echo "the cycle's supervisor" ;;
+    tehas-forge) echo "the sandbox image's tehas-forge" ;;
     *) echo "the $1 program" ;;
   esac
 }
 # program_triple <name>: the target a program is built for, empty for the host's.
-program_triple() { [ "$1" != tehas-mcp ] || echo x86_64-unknown-linux-musl; }
+program_triple() { case $1 in tehas-mcp | tehas-forge) echo x86_64-unknown-linux-musl ;; esac; }
 # The build asks cargo for --offline first, so a host that has fetched once needs
 # no network, and asks again without it when cargo says a crate is missing from
 # its cache. cargo_miss_words is the one list of what cargo prints for that: a
@@ -610,6 +611,34 @@ upstream_check() {
 }
 upstream_check
 
+# The door's unit must carry the instance's cap on a component ask, or the
+# default when the instance names none: the poll writes asks at the setting
+# and the door reads them at its unit line, and an ask the parts let through
+# has to reach the door whole. No record or no unit: no check.
+door_cap_check() {
+  local rid="" unit line cap_have="" want=""
+  plugin_rid
+  unit=${BOOTSTRAP_ETC:-/etc}/systemd/system/tehas-op-$rid.service
+  [ -n "$rid" ] && [ -f "$unit" ] || return 0
+  while IFS= read -r line; do
+    case $line in
+      Environment=TEHAS_PLUGIN_COMPONENT_MAX=*) cap_have=${line##*=} ;;
+    esac
+  done <"$unit" ||
+    { echo "tehas: $unit cannot be read, so its component cap cannot be checked; nothing was installed" >&2; exit 78; }
+  # A unit written before the cap line existed carries no Environment= of it,
+  # and the door answers the default when the line is absent, so the check
+  # compares what the door will run on.
+  cap_have=${cap_have:-33554432}
+  want=${TEHAS_PLUGIN_COMPONENT_MAX:-33554432}
+  [ "$cap_have" = "$want" ] ||
+    {
+      echo "tehas: TEHAS_PLUGIN_COMPONENT_MAX is $cap_have on $unit and $want in instance.env: run sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --component-max $want; nothing was installed" >&2
+      exit 78
+    }
+}
+door_cap_check
+
 # The paths under the home's state/ that more than one line here names, each
 # written once, after the home is settled. Home (console/core/src/home.rs)
 # owns the layout; no console verb prints its paths, so they are written here.
@@ -722,8 +751,11 @@ files=(
   "sandbox/Dockerfile|$TEHAS_HOME/sandbox/Dockerfile|644"
   "sandbox/base.Dockerfile|$TEHAS_HOME/sandbox/base.Dockerfile|644"
   "sandbox/build.sh|$TEHAS_HOME/sandbox/build.sh|755"
-  # The kit installer the image build runs, and the ask client beside it.
+  # What the image build runs to install the kit and tehas-forge, the switch
+  # between their two gh, and the ask client beside them.
   "sandbox/kit-install|$TEHAS_HOME/sandbox/kit-install|755"
+  "sandbox/forge-install|$TEHAS_HOME/sandbox/forge-install|755"
+  "sandbox/forge-switch|$TEHAS_HOME/sandbox/forge-switch|755"
   "sandbox/tehas-ask|$TEHAS_HOME/sandbox/tehas-ask|755"
   "sandbox/tehas-git-credential|$TEHAS_HOME/sandbox/tehas-git-credential|755"
   "sandbox/npm/playwright/package.json|$TEHAS_HOME/sandbox/npm/playwright/package.json|644"
@@ -845,7 +877,7 @@ owed=$("$loaded_console" update sandbox "$TEHAS_HOME/versions.env" "$host/versio
   "$instance/sandbox.Dockerfile" "$sandbox_at_file" \
   "$TEHAS_HOME/libexec/adapter/kit/kit.json" "$root/libexec/adapter/kit/kit.json") ||
   { echo "tehas: the console at $loaded_console could not tell whether the sandbox build is owed; nothing was installed" >&2; exit 1; }
-read -r versions_owed sandbox_changed sandbox_unread <<<"$owed"
+read -r versions_owed sandbox_changed sandbox_unread pins_moved <<<"$owed"
 if [ "$sandbox_unread" = 1 ] && [ "$check" != 1 ]; then
   echo "tehas: $instance/sandbox.Dockerfile cannot be read (check its permissions)" >&2
   echo "tehas: nothing was installed" >&2
@@ -929,11 +961,12 @@ login_fix=$(TEHAS_RELEASE_REPO=${TEHAS_RELEASE_REPO:-} "$loaded_console" update 
 program_puts=()
 program_stamps=()
 gate_store=$TEHAS_HOME/libexec/store
-compiled=(console analytics tehas-mcp store attach tehas-dispatch tehas-cycle)
+compiled=(console analytics tehas-mcp store attach tehas-dispatch tehas-cycle tehas-forge)
 compiled+=(${featured_programs[@]+"${featured_programs[@]}"})
 # The compiled programs first, the console, analytics, the MCP server, the
 # store and the attachment checker, the members of the Cargo workspace in
-# console/: a build that fails must
+# console/. tehas-forge is one of them for the sandbox image alone: build.sh
+# takes it from libexec/, and nothing on the host runs it. A build that fails must
 # leave the host as it was, so every program that is due is built before any is
 # installed. What is
 # installed is judged without building: by the checksum of every file the
@@ -1021,10 +1054,9 @@ fi
 # resolve, or whose id changed, stops the run before the first copy. With an
 # upstream named the record mints its token through the upstream, and a first
 # install has not enabled the units the mint travels on yet: its one status 75,
-# no token could be minted, is then the record's word that the ids come with
-# the first update, which runs the record of its own
-# (console/ops/src/update/mod.rs), and the dispatcher authorises nothing until
-# they are there (console/core/src/accounts.rs). The first install is read as
+# no token could be minted, is then no failure. late_ids asks again when the
+# units run, and until the ids are there the dispatcher authorises nothing and
+# counts no reply (console/core/src/accounts.rs). The first install is read as
 # first_install reads it, before anything in this run can change it: tehas
 # setup's word, kept across both of the install's runs, or no env.sh yet, or
 # the first-install file this run has not taken away; every other failure, and
@@ -1040,7 +1072,7 @@ if [ "$check" != 1 ]; then
   "$steps_console" ids record || ids_rc=$?
   if [ "$ids_rc" != 0 ]; then
     if [ "$ids_rc" = 75 ] && [ "$first_run" = 1 ] && names_upstream; then
-      echo "tehas: the ids of the accounts come with the first update, which records them"
+      echo "tehas: the ids of the accounts are asked for again at the end of this install"
     else
       echo "tehas: nothing was installed" >&2
       exit 78
@@ -1141,10 +1173,6 @@ if [ "$check" != 1 ]; then
   done
 fi
 
-# A host has its tools from bootstrap.sh before its first install, so only a
-# versions.env that replaces another one asks for it again.
-had_versions=0
-[ -f "$TEHAS_HOME/versions.env" ] && had_versions=1
 # The home's own directories are made here, before the first copy: the servers
 # mount live/ and items/, which Docker would otherwise make as root, preview/ is
 # where `tehasbot preview` keeps each pull request, and an empty home has none
@@ -1526,6 +1554,18 @@ report_login() {
   fi
 }
 
+# The ids a first install behind an upstream could not ask for at its start, once
+# the units the token travels on run. An install that still has none ends well
+# and says what does not count and what records them.
+late_ids() {
+  [ "${ids_rc:-0}" = 75 ] || return 0
+  if "$steps_console" ids record; then
+    echo "first install: the ids of the accounts are recorded"
+  else
+    echo "later: $TEHAS_HOME/bin/tehas update   (no user id of an account is recorded: until then no label, no answer and no comment of anyone counts)"
+  fi
+}
+
 # The plugin units of this instance, which root installs with bootstrap.sh
 # (plugin spec 10.5): once a program they run is installed, each is restarted
 # through the instance's sudo rule, never enabled as a user unit. An instance
@@ -1631,6 +1671,7 @@ if [ "${#changed[@]}" = 0 ] && [ "$sandbox_changed" != 1 ]; then
   dispatch_release
   reset_failed_units
   first_install
+  late_ids
   report_login
   first_index
   exit 0
@@ -1667,9 +1708,10 @@ if [ "$sandbox_changed" = 1 ]; then
 fi
 printf '%s\n' "$seen_steps"
 
-# The pins moved, and the tools on the host follow them only when bootstrap.sh
-# user runs. Not a step: it fetches from the network and may take long.
-if [ "$had_versions" = 1 ] && [[ " ${changed[*]} " == *" versions.env "* ]]; then
+# A pin has another value than in the versions.env this run replaced, and the
+# tools on the host follow it only when bootstrap.sh user runs. Not a step: it
+# fetches from the network and may take long.
+if [ "$pins_moved" = 1 ]; then
   echo "later: $root/bootstrap.sh user   (versions.env changed; until it runs, --check says Dependencies: NOT OK)"
 fi
 
@@ -1702,6 +1744,7 @@ dispatch_release
 [ -z "$retire_later" ] || echo "later: ./install.sh again $retire_later"
 reset_failed_units
 first_install
+late_ids
 report_login
 first_index
 exit 0

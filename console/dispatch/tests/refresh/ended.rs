@@ -99,7 +99,8 @@ fn asked(from: From) -> Case {
         From::Epic => {
             let part = world.key(7);
             world = world.ticket(5, |t| {
-                t.title("Five").text("The epic.").part(part).seeded(epic)
+                let t = t.title("Five").text("The epic.").part(part);
+                t.mark(READY).seeded(epic)
             });
             "TEHAS_MILLWRIGHT_EPICS=on"
         }
@@ -139,8 +140,18 @@ fn asked(from: From) -> Case {
 
 /// `events` came on issue 7, in their order.
 fn came(c: &mut Case, events: Vec<TicketEvent>) {
-    let world = c.world.clone();
-    c.world = world.ticket(7, |t| events.into_iter().fold(t, |t, e| t.seeded(e)));
+    c.world = with_turns(c.world.clone(), 7, events);
+}
+
+/// `events` on issue `n`, which carries the label where the last puts it on.
+fn with_turns(world: Site, n: u64, events: Vec<TicketEvent>) -> Site {
+    let on = events
+        .last()
+        .is_some_and(|e| e.what == Happened::Marked(READY));
+    world.ticket(n, |t| {
+        let t = if on { t.mark(READY) } else { t };
+        events.into_iter().fold(t, |t, e| t.seeded(e))
+    })
 }
 
 /// The whole of an ordinary run: approved, started, handed off, and the
@@ -216,7 +227,7 @@ fn a_refresh_waits_once_a_person_took_the_label_off_and_goes_on_a_new_one() {
 fn a_refresh_waits_once_the_label_was_taken_off_the_epic() {
     let on_epic = |c: &mut Case, who: &str, ago, on| {
         let e = turn(&c.world, who, ago, on);
-        c.world = c.world.clone().ticket(5, |t| t.seeded(e));
+        c.world = with_turns(c.world.clone(), 5, vec![e]);
     };
     for closed in [false, true] {
         for (who, waits) in [("", false), ("factory", false), ("alice", true)] {
@@ -273,6 +284,33 @@ fn the_label_drops_the_waiting_refresh_of_an_issue_that_waits_for_a_person() {
     assert_eq!(c.w.started(), "", "{}", r.out);
 }
 
+/// An epic approved again covers the pull request's issue as it stood at that
+/// approval: one opened again after it waits, and a label on it frees it.
+#[test]
+fn a_refresh_waits_for_an_issue_changed_after_its_epic_was_approved_again() {
+    for (changed, waits) in [(3, false), (0, true)] {
+        let mut c = asked(From::Epic);
+        let events = [(4, false), (2, true)].map(|(ago, on)| turn(&c.world, "alice", ago, on));
+        let mut again = TicketEvent::new(Happened::Reopened);
+        again.by = Some(credited(&c.world, "alice"));
+        again.at = Some(At::new(tehas_core::time::now() - changed));
+        let world = with_turns(c.world.clone(), 5, events.to_vec());
+        c.world = world.ticket(7, |t| t.seeded(again));
+        let r = c.w.poll();
+        let want = if waits { "" } else { "7 " };
+        assert_eq!(c.w.started(), want, "{changed}: {}", r.out);
+        let said = "its epic #5 was approved again, but it was opened again after that approval";
+        assert_eq!(r.out.contains(said), waits, "{changed}: {}", r.out);
+        if waits {
+            assert_eq!(requests(&c.w), 1, "{}", r.out);
+            let anew = turn(&c.world, "alice", -1, true);
+            came(&mut c, vec![anew]);
+            let out = c.w.poll().out;
+            assert_eq!(c.w.started(), "7 ", "{out}");
+        }
+    }
+}
+
 /// While one refresh waits for a person, the lane's room is not kept for it
 /// and the ready issues start.
 #[test]
@@ -315,11 +353,15 @@ fn a_refresh_on_an_approval_by_blocked_outlasts_the_swap() {
             let world = default_world().on_clock(Clock::new(At::new(now)));
             world.board_id(&READY, READY_PIN);
             let block = Mark::Act(Act::Block);
-            let on = credited_mark(&world, block, "alice", now - 600, BLOCKED_PIN);
+            let on = credited_mark(&world, block.clone(), "alice", now - 600, BLOCKED_PIN);
+            let mut started = credited_mark(&world, block.clone(), FACTORY, now - 499, BLOCKED_PIN);
+            started.what = Happened::Unmarked(block);
+            started.by.as_mut().unwrap().id = Some(AccountId::new(FACTORY_ID.to_string()));
             let mut events = vec![
                 turn(&world, "alice", 700, true),
                 turn(&world, "alice", swapped, false),
                 on,
+                started,
             ];
             if off_again {
                 events.push(turn(&world, MILL, 400, true));
@@ -368,4 +410,209 @@ fn a_waiting_refresh_goes_when_its_pull_request_is_closed() {
     let r = c.w.poll();
     assert_eq!(requests(&c.w), 0, "{}", r.out);
     assert_eq!(c.w.started(), "");
+}
+
+/// A request that a poll finds waiting and drops is not told as waiting after
+/// that poll, and another that waits still is, whichever of them was told first.
+#[test]
+fn a_waiting_refresh_that_the_same_poll_drops_is_not_told_as_waiting() {
+    let mut c = asked(From::Label);
+    let off = turn(&c.world, "alice", 0, false);
+    came(&mut c, vec![off]);
+    let site = FakeSite::new(&c.world);
+    let mut host = site
+        .code_host_writes(&Actor::Ours(Scope::Full), Caller::new("test"))
+        .unwrap();
+    host.close_change(ChangeNo::new(50).unwrap()).unwrap();
+    let out = c.w.poll().out;
+    has(&out, "hold refreshes: the refresh of #7 waits: ");
+    assert_eq!(requests(&c.w), 0, "{out}");
+    let d = demand(&c.w);
+    assert!(d.get("refreshHold").is_none(), "{d} {out}");
+
+    // Pull request 50 closes issue 7, so the request of the other goes.
+    for other in [6, 8] {
+        let mut c = asked(From::Label);
+        let turns = [(500, true), (0, false)].map(|(ago, on)| turn(&c.world, "alice", ago, on));
+        came(&mut c, vec![turns[1].clone()]);
+        let world = c.world.clone().ticket(other, |t| {
+            let t = t.title("Count").text("Words.");
+            t.mark(Mark::State(State::AwaitingMerge))
+        });
+        c.world = with_turns(world, other, turns.to_vec());
+        let now = tehas_core::time::now();
+        let (n, at, sum) = (other.to_string(), (now - 500).to_string(), wsum());
+        let mut row = vec!["approval-record", &*n, "--at", &at, "--by", "alice"];
+        row.extend([
+            "--how",
+            "approved",
+            "--label",
+            GRANTING[0],
+            "--body-sha",
+            &sum,
+        ]);
+        row.extend(["--event-id", "LE_1", "--label-id", "LA_1"]);
+        let r = c.w.store_at(now - 500, &row);
+        assert_eq!(r.rc, 0, "{}", r.out);
+        c.w.t_started(other, Some(now - 400), &[]);
+        let end = ["cycle-end", &*n, "--attempt", "1", "--status", "handoff"];
+        locked_store(&c.w, other, &end);
+        ask(&c.w, other, &c.head);
+        let out = c.w.poll().out;
+        has(&out, &format!("drop the refresh of #{other}: "));
+        let first = other.min(7);
+        has(
+            &out,
+            &format!("hold refreshes: the refresh of #{first} waits: "),
+        );
+        assert_eq!(requests(&c.w), 1, "{out}");
+        let d = demand(&c.w);
+        let held = d["refreshHold"].as_str().unwrap_or("");
+        assert!(held.starts_with("the refresh of #7 waits: "), "{d} {out}");
+        lacks(held, &format!("#{other}"));
+    }
+}
+
+/// A comment that holds the issue since the approval keeps the refresh as a
+/// removal does, whoever's approval it was; one older than it does not. An
+/// allowed account's label frees it.
+#[test]
+fn a_refresh_waits_once_a_comment_holds_the_issue_and_goes_on_a_new_label() {
+    for from in ROADS {
+        for (ago, held) in [(650, false), (0, true)] {
+            let mut c = asked(from);
+            c.w.env_always("TEHAS_MANAGER_NAME", "industry");
+            let now = tehas_core::time::now();
+            let (clock, alice) = (c.world.clock(), credited(&c.world, "alice"));
+            clock.set(At::new(now - ago));
+            let hold = format!("<!-- {} by=alice -->", tehas_core::issue_hold::HOLD);
+            c.world = c.world.clone().blueprint(7, |b| b.comment_as(alice, &hold));
+            clock.set(At::new(now + 1));
+            let r = c.w.poll();
+            let want = if held { "" } else { "7 " };
+            assert_eq!(c.w.started(), want, "{from:?} {ago}: {}", r.out);
+            if !held {
+                continue;
+            }
+            let why = "the refresh of #7 waits: a comment by 'alice' holds the issue";
+            assert_eq!(r.out.matches(why).count(), 1, "{from:?}: {}", r.out);
+            assert_eq!(requests(&c.w), 1, "{from:?}: {}", r.out);
+            assert_eq!(demand(&c.w)["waiting"], 0, "{from:?}");
+            let anew = turn(&c.world, "alice", -2, true);
+            c.world = c.world.clone().ticket(7, |t| t.mark(READY).seeded(anew));
+            let out = c.w.poll().out + &c.w.poll().out;
+            assert_eq!(c.w.started(), "7 ", "{from:?}: {out}");
+        }
+    }
+}
+
+/// While the comments cannot be read a refresh waits with its request, under
+/// the millwright's label too, and an allowed account's own label lets it go.
+#[test]
+fn a_refresh_whose_comments_cannot_be_read_goes_on_an_allowed_account_s_label() {
+    for from in ROADS {
+        let mut c = asked(from);
+        c.w.env_always("TEHAS_MANAGER_NAME", "industry");
+        c.world.fail_comments(7);
+        let by_mill = turn(&c.world, MILL, 0, true);
+        for label in [None, Some(by_mill)] {
+            if let Some(on) = label {
+                c.world = c.world.clone().ticket(7, |t| t.mark(READY).seeded(on));
+            }
+            let r = c.w.poll();
+            assert_eq!(c.w.started(), "", "{from:?}: {}", r.out);
+            assert_eq!(requests(&c.w), 1, "{from:?}: {}", r.out);
+        }
+        let anew = turn(&c.world, "alice", -2, true);
+        c.world = c.world.clone().ticket(7, |t| t.mark(READY).seeded(anew));
+        let out = c.w.poll().out + &c.w.poll().out;
+        assert_eq!(c.w.started(), "7 ", "{from:?}: {out}");
+        has(&out, "start #7 (refresh by alice)");
+    }
+}
+
+/// A hold comment that was read keeps the refresh while it is newer than the
+/// label of an allowed account that stands on the issue, and not once the
+/// label is the newer one.
+#[test]
+fn a_refresh_under_a_standing_label_waits_for_a_newer_hold_that_was_read() {
+    for from in ROADS {
+        for (label, hold, goes) in [(10, 20, false), (20, 10, true)] {
+            let mut c = asked(from);
+            c.w.env_always("TEHAS_MANAGER_NAME", "industry");
+            let now = tehas_core::time::now();
+            let (clock, alice) = (c.world.clock(), credited(&c.world, "alice"));
+            // Both came after the start, which took the first label off.
+            clock.set(At::new(now + hold));
+            let words = format!("<!-- {} by=alice -->", tehas_core::issue_hold::HOLD);
+            c.world = c
+                .world
+                .clone()
+                .blueprint(7, |b| b.comment_as(alice, &words));
+            clock.set(At::new(now + 30));
+            let on = turn(&c.world, "alice", -label, true);
+            c.world = c.world.clone().ticket(7, |t| t.mark(READY).seeded(on));
+            let out = c.w.poll().out + &c.w.poll().out;
+            let want = if goes { "7 " } else { "" };
+            assert_eq!(c.w.started(), want, "{from:?} {label} {hold}: {out}");
+        }
+    }
+}
+
+/// A refresh after a refresh rests on what the first one did: the label on
+/// the epic, and it waits once that is taken off.
+#[test]
+fn a_refresh_after_a_refresh_still_rests_on_the_epic() {
+    for off in [false, true] {
+        let mut c = asked(From::Epic);
+        let r = c.w.poll();
+        assert_eq!(c.w.started(), "7 ", "{}", r.out);
+        let attempt = c.w.attempt(7).to_string();
+        let end = ["cycle-end", "7", "--attempt", &attempt];
+        locked_store(&c.w, 7, &[&end[..], &["--status", "handoff"]].concat());
+        let site = FakeSite::new(&c.world);
+        let mut t = site
+            .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap();
+        for m in [State::Running, State::Refreshing] {
+            let _ = t.unmark(&key(7), &Mark::State(m));
+        }
+        t.mark(&key(7), &Mark::State(State::AwaitingMerge)).unwrap();
+        ask(&c.w, 7, &c.head);
+        c.w.clear_calls();
+        if off {
+            let gone = turn(&c.world, "alice", 0, false);
+            c.world = c.world.clone().ticket(5, |t| t.seeded(gone));
+        }
+        // The first poll takes the old refreshing mark off the pull request.
+        let out = c.w.poll().out + &c.w.poll().out;
+        assert_eq!(c.w.started(), if off { "" } else { "7 " }, "{out}");
+        let held = format!("{} was taken off its epic #5 by", GRANTING[0]);
+        assert_eq!(out.contains(&held), off, "{out}");
+    }
+}
+
+/// A hold on the epic a part's refresh rests on keeps it waiting, and a later
+/// label on the epic or the part frees it.
+#[test]
+fn a_refresh_waits_once_a_comment_holds_the_epic() {
+    for on in [5, 7] {
+        let mut c = asked(From::Epic);
+        c.w.env_always("TEHAS_MANAGER_NAME", "industry");
+        let now = tehas_core::time::now();
+        let (clock, alice) = (c.world.clock(), credited(&c.world, "alice"));
+        clock.set(At::new(now + 10));
+        let words = format!("<!-- {} by=alice -->", tehas_core::issue_hold::HOLD);
+        let world = c.world.clone();
+        c.world = world.blueprint(5, |b| b.comment_as(alice, &words));
+        clock.set(At::new(now + 30));
+        let out = c.w.poll().out + &c.w.poll().out;
+        assert_eq!(c.w.started(), "", "{on}: {out}");
+        assert_eq!(requests(&c.w), 1, "{on}: {out}");
+        has(&out, "a comment by 'alice' holds its epic #5 since");
+        let anew = turn(&c.world, "alice", -20, true);
+        c.world = with_turns(c.world.clone(), on, vec![anew]);
+        let out = c.w.poll().out + &c.w.poll().out;
+        assert_eq!(c.w.started(), "7 ", "{on}: {out}");
+    }
 }

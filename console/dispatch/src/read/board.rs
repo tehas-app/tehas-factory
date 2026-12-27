@@ -11,15 +11,16 @@
 //! ids (`Tickets::list`, `Tickets::marks`).
 
 use super::queue_shapes::{Open, Queue, CREATED, TIMELINE};
-use crate::snapshot::FailedRead;
+use super::who::{Node, Who};
+use crate::snapshot::{FailedRead, UNSEEN};
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{json, Value};
 use tehas_core::events::RAW_BODY;
 use tehas_core::time::iso;
 use tehas_ports::{
-    Account, AccountKind, At, BlockerState, BlueprintNo, ChangeDigest, ChangeEvent, ChangeHappened,
-    ChangeItem, ChangeState, Edit, Got, Happened, Kind, Mark, Mergeable, NotMergeable, OpenWork,
-    Outcome, Ref, Refusal, Ticket, TicketEvent, TicketKey, TicketState, Unread, Whole, WorkItem,
+    At, BlockerState, BlueprintNo, ChangeDigest, ChangeEvent, ChangeHappened, ChangeItem,
+    ChangeState, Edit, Got, Happened, Kind, Mark, Mergeable, NotMergeable, OpenWork, Outcome, Ref,
+    Refusal, Ticket, TicketEvent, TicketKey, TicketState, Unread, Whole, WorkItem,
 };
 
 /// How the site spells what today's shapes name by text.
@@ -30,6 +31,10 @@ pub struct Words<'a> {
     /// A mark's label: the site's `Site::mark_name`, `""` for a mark it
     /// cannot name.
     pub mark: &'a dyn Fn(&Mark) -> String,
+    /// Who an issue's author, its editors and the accounts of its events
+    /// count as. A pull request that may hold an issue is by its author's
+    /// login: it starts nothing.
+    pub who: &'a Who,
 }
 
 /// The board's answer in today's shapes.
@@ -114,7 +119,7 @@ pub fn issue(item: &WorkItem, words: &Words) -> Got<Open> {
             o.node[RAW_BODY] = json!(raw);
         }
         o.node["lastEditedAt"] = json!(b.edited.map(stamp));
-        o.node["editor"] = account!(&b.editor);
+        o.node["editor"] = json!(words.who.actor(b.editor.as_ref()));
     }
     // Open first, then the newest ended, as the board orders them: past its
     // window an open change makes the item unread, so what `more` leaves out
@@ -150,11 +155,19 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         .map(|m| Some((words.mark)(m)).filter(|l| !l.is_empty()))
         .collect::<Option<Vec<String>>>()
         .ok_or(UNSUPPORTED)?;
-    let events = event_nodes(&t.history.items, &|m| (words.mark)(m));
+    let events = event_nodes(&t.history.items, words.who, &|m| (words.mark)(m));
     let parts = t.parts.len();
     let done = t.parts.iter().filter(|p| !p.open).count();
     let blocked_by = (t.blockers.iter())
         .filter(|b| b.state == BlockerState::Open)
+        .count();
+    // How many of the open ones this factory cannot see: each entry is one
+    // more, though all are equal. Left out when there is none.
+    let unseen_parts = (t.parts.iter())
+        .filter(|p| p.open && p.key.is_unseen())
+        .count();
+    let unseen_blockers = (t.blockers.iter())
+        .filter(|b| b.state == BlockerState::Open && b.on.is_unseen())
         .count();
     let parent = match &d.parent {
         Some(Ref::Here(TicketKey::Number(p))) => json!({"number": p.get()}),
@@ -173,7 +186,7 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
     let mut node = json!({
         "parts": own_parts,
         "number": number.get(), "title": d.title, "body": t.text,
-        CREATED: stamp(d.created), "author": account!(&d.author),
+        CREATED: stamp(d.created), "author": words.who.actor(d.author.as_ref()),
         "lastEditedAt": null, "editor": null,
         "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
         "subIssuesSummary": {"total": parts, "completed": done},
@@ -181,6 +194,12 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         "parent": parent,
         "closedByPullRequestsReferences": {"nodes": []},
     });
+    if unseen_parts > 0 {
+        node["subIssuesSummary"][UNSEEN] = json!(unseen_parts);
+    }
+    if unseen_blockers > 0 {
+        node["issueDependenciesSummary"][UNSEEN] = json!(unseen_blockers);
+    }
     // A history the port says may be cut is left out, as a page that dropped
     // it: the guard then reads it whole by name.
     if !t.history.more {
@@ -210,7 +229,7 @@ impl Serialize for TimelineNodes {
 struct TimelineNode {
     kind: &'static str,
     created: Option<String>,
-    by: Option<Account>,
+    by: Option<Node>,
     label: Option<TimelineLabel>,
 }
 
@@ -226,7 +245,7 @@ impl Serialize for TimelineNode {
         let mut m = s.serialize_map(None)?;
         m.serialize_entry("__typename", &self.kind)?;
         m.serialize_entry(CREATED, &self.created)?;
-        m.serialize_entry("actor", &account!(&self.by))?;
+        m.serialize_entry("actor", &self.by)?;
         if let Some(l) = &self.label {
             m.serialize_entry("label", l)?;
         }
@@ -243,12 +262,16 @@ impl Serialize for TimelineLabel {
     }
 }
 
-/// The typed events as the page's timeline nodes: labeled, unlabeled and
-/// renamed, each with its label, actor and stamp. An event of a mark with
+/// The typed events as the page's timeline nodes: labeled, unlabeled,
+/// renamed and reopened, each with its label, actor and stamp. An event of a mark with
 /// no label authorises nothing and is left out. The board's page and the
 /// snapshot's answer of a cut issue are written with it, the one owner of
 /// the mapping.
-pub(crate) fn event_nodes(events: &[TicketEvent], mark: &dyn Fn(&Mark) -> String) -> TimelineNodes {
+pub(crate) fn event_nodes(
+    events: &[TicketEvent],
+    who: &Who,
+    mark: &dyn Fn(&Mark) -> String,
+) -> TimelineNodes {
     TimelineNodes(
         events
             .iter()
@@ -257,6 +280,7 @@ pub(crate) fn event_nodes(events: &[TicketEvent], mark: &dyn Fn(&Mark) -> String
                     Happened::Marked(m) => ("LabeledEvent", Some(m)),
                     Happened::Unmarked(m) => ("UnlabeledEvent", Some(m)),
                     Happened::Retitled { .. } => ("RenamedTitleEvent", None),
+                    Happened::Reopened => ("ReopenedEvent", None),
                     _ => return None,
                 };
                 let label = match m {
@@ -275,7 +299,7 @@ pub(crate) fn event_nodes(events: &[TicketEvent], mark: &dyn Fn(&Mark) -> String
                 Some(TimelineNode {
                     kind,
                     created: e.at.map(stamp),
-                    by: e.by.clone(),
+                    by: who.actor(e.by.as_ref()),
                     label,
                 })
             })
@@ -294,9 +318,9 @@ pub type EditsRead = Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>>;
 /// Issue `n`'s body edits, from the blueprints port's read of several
 /// together (`Blueprints::body_edits_together`), as the history
 /// `edit_holds` reads beside the issue's last edit: its nodes newest
-/// first, each its stamp and editor. An editor the site gives no id and
-/// no kind for, as a deleted account, is nobody, whatever its login: it
-/// holds whatever the allowed list names. A history the port says is cut,
+/// first, each its stamp and editor. One the site cannot name
+/// (`Account::names_nobody`) is nobody: it holds whatever the allowed list
+/// names. A history the port says is cut,
 /// or whose own parts disagree (a version deleted from it among them), has
 /// no nodes: it holds that issue as one by nobody known and the poll goes
 /// on, so no edit of a history stops the poll. A read the port fails
@@ -304,7 +328,7 @@ pub type EditsRead = Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>>;
 /// failed read of each, as is any other failure and an issue the read
 /// gives no answer for. A failed read carries the outcome's line and ends
 /// the poll when the rules need it.
-pub fn history(read: &EditsRead, n: u64) -> Value {
+pub fn history(read: &EditsRead, n: u64, who: &Who) -> Value {
     let malformed = Err(Outcome::Unread(Unread::Malformed));
     let own = match read {
         Ok(each) => (each.iter().find(|(no, _)| no.get() == n)).map_or(&malformed, |(_, got)| got),
@@ -314,10 +338,8 @@ pub fn history(read: &EditsRead, n: u64) -> Value {
         Ok(edits) => {
             let nodes: Vec<Value> = (edits.items().iter().rev())
                 .map(|e| {
-                    let by =
-                        e.by.as_ref()
-                            .filter(|a| a.id.is_some() || a.kind != AccountKind::Unknown);
-                    json!({"editedAt": stamp(e.at), "editor": account!(by)})
+                    let by = e.by.as_ref().filter(|a| !a.names_nobody());
+                    json!({"editedAt": stamp(e.at), "editor": who.actor(by)})
                 })
                 .collect();
             json!({"totalCount": nodes.len(), "nodes": nodes})
@@ -464,7 +486,7 @@ pub(crate) fn pull(c: &ChangeDigest, work: &OpenWork, words: &Words) -> Value {
         "baseRefName": c.base.as_str(),
         "baseRefOid": c.base_commit.as_str(),
         "mergeable": mergeable,
-        "author": account!(&c.author),
+        "author": words.who.actor(c.author.as_ref()),
         "headRepository": {"nameWithOwner": head_repo(c, words)},
         "labels": {"nodes": named(&c.marks)},
         "closingIssuesReferences": {"totalCount": nodes.len(), "nodes": nodes},
@@ -489,6 +511,7 @@ fn kind_name(k: &Kind) -> Option<String> {
 /// `host/labels.tsv` names it, as GitHub's site spells it.
 #[cfg(test)]
 pub(crate) mod fake {
+    use super::super::who::nobody;
     use super::{queue, Mapped, Open, Words};
     use std::num::NonZeroU32;
     use tehas_ports::fake::{FakeSite, World};
@@ -557,6 +580,7 @@ pub(crate) mod fake {
         let words = Words {
             repo: REPO,
             mark: &label,
+            who: nobody(),
         };
         queue(work, pulls, None, &words)
     }
@@ -578,10 +602,12 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
+    use super::super::who::nobody;
     use super::*;
     use crate::read::queue_shapes;
     use std::num::NonZeroU32;
     use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::AccountKind;
     use tehas_ports::{
         Act, Actor, BoardAsk, Bound, Caller, ChangeStates, Depth, HappenedKind, Item, Scope, Site,
         Unread, Window, ALL_MAX,
@@ -590,7 +616,8 @@ mod tests {
     const REPO: &str = "acme/widget";
 
     /// The ask the queue makes of the board: no notes, every mark's events
-    /// whole and the newest renames, and the changes that close each item.
+    /// whole with the reopenings and the newest rename, and the changes that
+    /// close each item.
     fn ask(history: Option<Window>) -> BoardAsk {
         let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
         match history {
@@ -600,6 +627,7 @@ mod tests {
                     (HappenedKind::Marked, Window::Whole(ALL_MAX)),
                     (HappenedKind::Unmarked, Window::Whole(ALL_MAX)),
                     (HappenedKind::Retitled, Window::Last(NonZeroU32::MIN)),
+                    (HappenedKind::Reopened, Window::Whole(ALL_MAX)),
                 ];
             }
         }
@@ -628,8 +656,29 @@ mod tests {
             &Words {
                 repo: REPO,
                 mark: &name,
+                who: nobody(),
             },
         )
+    }
+
+    /// An issue opened again twice stands on the page whole, both times
+    /// with it, so it costs no read of its own.
+    #[test]
+    fn every_reopening_stands_on_the_page() {
+        let world = [900, 950].into_iter().fold(blocked(), |w, at| {
+            w.ticket(21, |t| {
+                t.event(Happened::Reopened, Some("bob"), Some(At::new(at)))
+            })
+        });
+        let m = mapped(&world, None);
+        let one = m.queue.open.iter().find(|o| o.number == 21).unwrap();
+        let events = queue_shapes::events(&one.node);
+        let again: Vec<&Value> = (events.as_array().unwrap().iter())
+            .filter(|e| e["event"] == "reopened")
+            .collect();
+        assert_eq!(again.len(), 2, "{events}");
+        assert_eq!(again[1]["actor"]["login"], json!("bob"));
+        assert_eq!(again[1]["created_at"], json!(stamp(At::new(950))));
     }
 
     fn numbers(m: &Mapped) -> Vec<u64> {
@@ -724,6 +773,11 @@ mod tests {
     /// #21 of the fake's board with its ticket's raw text, its blueprint's
     /// kept as `blueprint` makes it.
     fn raw_page(blueprint: impl Fn(&mut Vec<tehas_ports::Blueprint>)) -> Open {
+        page_for(nobody(), blueprint)
+    }
+
+    /// The same page as `who` names the accounts on it.
+    fn page_for(who: &Who, blueprint: impl Fn(&mut Vec<tehas_ports::Blueprint>)) -> Open {
         let world = blocked();
         let site = FakeSite::new(&world);
         let mut board = site
@@ -742,8 +796,36 @@ mod tests {
         let words = Words {
             repo: REPO,
             mark: &name,
+            who,
         };
         issue(&item, &words).unwrap()
+    }
+
+    /// The last editor counts by the number on record: another account of a
+    /// listed login, or one of no number, is named so that no list holds it.
+    #[test]
+    fn the_last_editor_of_the_page_counts_by_the_id_on_record() {
+        let d = tehas_core::testdir::TestDir::new("last-editor");
+        let ids = d.path().join(tehas_core::accounts::FILE);
+        std::fs::create_dir_all(ids.parent().unwrap()).unwrap();
+        std::fs::write(ids, "alice 510\n").unwrap();
+        let who = Who::new(d.path(), &["alice".to_string()], "", "acme-factory[bot]");
+        for (id, name) in [
+            (Some("510"), "alice"),
+            (Some("999"), "alice#999"),
+            (None, "alice#"),
+        ] {
+            let page = page_for(&who, |b| {
+                let mut by = tehas_ports::Account::new(
+                    tehas_ports::Realm::CodeHost,
+                    tehas_ports::Login::new("alice"),
+                    AccountKind::Person,
+                );
+                by.id = id.map(tehas_ports::AccountId::new);
+                b[0].editor = Some(by);
+            });
+            assert_eq!(page.node["editor"]["login"], json!(name));
+        }
     }
 
     /// The body and the raw body of each record, None where it has no such
@@ -918,6 +1000,7 @@ mod tests {
             &Words {
                 repo: REPO,
                 mark: &name,
+                who: nobody(),
             },
         );
         assert!(m.queue.open.is_empty());
@@ -952,6 +1035,37 @@ mod tests {
         );
         let part = m.queue.open.iter().find(|o| o.number == 13).unwrap();
         assert_eq!(queue_shapes::issue(part)["work"]["parent"], json!(7));
+    }
+
+    #[test]
+    fn a_ticket_that_cannot_be_seen_counts_once_for_each_entry_and_has_no_number() {
+        let world = World::new()
+            .ticket(13, |t| t)
+            .ticket(7, |t| {
+                t.part(TicketKey::Number(13.try_into().unwrap()))
+                    .unseen_parts(2)
+                    .unseen_blockers(2)
+            })
+            .ticket(8, |t| t.unseen_parts(1));
+        let m = mapped(&world, None);
+        let work = |n: u64| {
+            let o = m.queue.open.iter().find(|o| o.number == n).unwrap();
+            queue_shapes::issue(o)["work"].clone()
+        };
+        assert_eq!(
+            work(7)["sub_issues_summary"],
+            json!({"total": 3, "completed": 0, "unseen": 2})
+        );
+        assert_eq!(
+            work(7)["issue_dependencies_summary"],
+            json!({"blocked_by": 2, "unseen": 2})
+        );
+        assert_eq!(work(7)["parts"], json!([13]));
+        assert_eq!(work(8)["parts"], json!([]));
+        assert_eq!(
+            work(8)["issue_dependencies_summary"],
+            json!({"blocked_by": 0})
+        );
     }
 
     #[test]
@@ -1012,6 +1126,33 @@ mod tests {
         assert!(!own(&prs[1]), "another author's stays out, in dispatch");
     }
 
+    /// The pull request a refresh pushes to is the app's own: a person with the
+    /// app's bare name did not write one of its.
+    #[test]
+    fn a_pull_request_by_a_person_named_as_the_app_is_not_its_own_to_refresh() {
+        let world = blocked().change(30, "work", |c| c.author("tehas-bot"));
+        let site = FakeSite::new(&world);
+        let mut host = site
+            .code_host(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap();
+        let changes = host.changes(&Default::default(), Bound::new(100).unwrap());
+        let mut pull = changes.unwrap().into_items().remove(0);
+        let d = tehas_core::testdir::TestDir::new("own-pull");
+        let who = Who::new(d.path(), &[], "", "tehas-bot[bot]");
+        let name = |_: &Mark| String::new();
+        let words = Words {
+            repo: REPO,
+            mark: &name,
+            who: &who,
+        };
+        for (kind, own) in [(AccountKind::Bot, true), (AccountKind::Person, false)] {
+            pull.author.as_mut().unwrap().kind = kind;
+            let page = super::pull(&pull, &OpenWork::default(), &words);
+            let got = tehas_core::accounts::own_pull(&page, REPO, "tehas-bot", |_| false);
+            assert_eq!(got, own, "{page}");
+        }
+    }
+
     #[test]
     fn the_open_pull_requests_are_rule_six_s_nodes_and_a_fork_s_head_is_not_ours() {
         let world = blocked().change(30, "work", |c| c.body("Fixes #21").author("tehas-bot"));
@@ -1034,6 +1175,7 @@ mod tests {
         let words = Words {
             repo: REPO,
             mark: &name,
+            who: nobody(),
         };
         let m = queue(&OpenWork::default(), Some(&pulls), None, &words);
         let nodes = m.queue.open_pulls.unwrap();
@@ -1056,6 +1198,7 @@ mod tests {
         let words = Words {
             repo: REPO,
             mark: &name,
+            who: nobody(),
         };
         let kinds = [Kind::Task, Kind::named("Improvement"), Kind::Unknown];
         let m = queue(&OpenWork::default(), None, Some(&kinds), &words);
@@ -1077,7 +1220,8 @@ mod tests {
             e
         };
         let seven = BlueprintNo::new(7).unwrap();
-        let own = |got: Got<Whole<Edit>>| history(&Ok(vec![(seven, got)]), 7);
+        let own =
+            |got: Got<Whole<Edit>>| history(&Ok(vec![(seven, got)]), 7, crate::read::who::nobody());
         let edits = Ok(Whole::new(vec![
             edit(Some("mallory"), "2026-01-02T10:01:00Z"),
             edit(Some("alice"), "2026-01-02T10:05:00Z"),
@@ -1122,6 +1266,13 @@ mod tests {
             edit_holds(&record(by_ghost), since, "alice", &ghost_too).as_deref(),
             Some("unknown")
         );
+        // The real account of that name has an id, and is itself.
+        let mut real = Account::new(Realm::CodeHost, Login::new("ghost"), AccountKind::Person);
+        real.id = Some(tehas_ports::AccountId::new("10137"));
+        let mut by_real = edit(None, "2026-01-02T10:05:00Z");
+        by_real.by = Some(real);
+        let by_real = own(Ok(Whole::new(vec![by_real])));
+        assert_eq!(by_real["nodes"][0]["editor"]["login"], "ghost");
         for why in [Unread::Cut, Unread::Inconsistent, Unread::TooLarge] {
             let cut = record(own(Err(Outcome::Unread(why))));
             assert_eq!(
@@ -1145,7 +1296,11 @@ mod tests {
         );
         // A read the port fails whole is no issue's own disagreement: each
         // issue's history is a failed read, which the rules wait on.
-        let whole = record(history(&Err(Outcome::Unread(Unread::Inconsistent)), 7));
+        let whole = record(history(
+            &Err(Outcome::Unread(Unread::Inconsistent)),
+            7,
+            crate::read::who::nobody(),
+        ));
         assert!(edit_holds(&whole, since, "alice", &ours).is_some());
         assert!(edit_history_unread(&whole, &ours));
         assert_eq!(
@@ -1153,7 +1308,11 @@ mod tests {
             json!("the answer does not agree with itself")
         );
         // An issue the read gives no answer for is a failed read too.
-        let left_out = record(history(&Ok(vec![(seven, Ok(Whole::default()))]), 8));
+        let left_out = record(history(
+            &Ok(vec![(seven, Ok(Whole::default()))]),
+            8,
+            crate::read::who::nobody(),
+        ));
         assert!(edit_history_unread(&left_out, &ours));
     }
 }

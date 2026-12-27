@@ -3,32 +3,13 @@
 
 mod common;
 
-use common::{has, lacks, World};
+use common::{has, lacks, serve, World};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
-use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State};
-use tehas_ports::fake::{Clock, FakeSite, Faulty, World as FakeWorld};
+use tehas_ports::fake::{Clock, World as FakeWorld};
 use tehas_ports::{At, ChangeState, Mark, State as PState};
-
-/// The cycles that ran: launched with the served fake answering their calls,
-/// the recorder of a denial standing where the gh on the PATH would be.
-fn serve(w: &mut World, world: &FakeWorld) -> Served {
-    let site = Arc::new(Faulty::new(FakeSite::new(world)));
-    let served = Served::temp(site).expect("the sockets bind");
-    let (name, dir) = served.env();
-    w.env(name, &dir.to_string_lossy());
-    w.env(tehas_core::features::GH_STUB_VAR, "");
-    w.env(tehas_core::features::TEST_VAR, "adapter");
-    fs::create_dir_all(w.home.join("libexec")).unwrap();
-    fs::write(w.home.join("libexec/tehas-adapter"), "").unwrap();
-    let recorder =
-        "#!/bin/sh\necho \"$*\" >>\"$T/denied\"\necho 'no stub stands in for it' >&2\nexit 97\n";
-    tehas_core::testing::write_exe(w.t().join("bin/gh"), recorder).unwrap();
-    served
-}
 
 /// #7 as the site holds it: running, with a change of the bot and another of
 /// its own, neither on the branch of a run that pushed nothing.
@@ -285,7 +266,7 @@ fn runner_exit_137_with_no_end_state_is_status_killed_in_the_comment_and_the_rec
     w.work(&format!("{LOG}; exit 137"));
     let (r, said) = w.run_on(&plain_world());
     assert_eq!(r.rc, 0);
-    has(&said, "mark State(NeedsPerson)\nunmark State(Running)");
+    World::parked(&said);
     has(
         &said,
         "Tehas cycle stopped without a pull request: status `killed`",

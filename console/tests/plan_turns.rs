@@ -12,6 +12,7 @@
 //! private consts beside this file's world.
 
 mod common;
+mod forge;
 #[path = "plan/mod.rs"]
 mod plan_world;
 
@@ -23,6 +24,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 use tehas_core::home::TokenDir;
+use tehas_ports::fake::{FakeSite, Faulty};
 
 #[path = "../cycle/tests/docker_args/mod.rs"]
 mod docker_args;
@@ -108,8 +110,17 @@ struct Plan {
 
 impl Plan {
     fn new(name: &str) -> Plan {
+        Plan::on(World::new(&format!("plan-{name}")))
+    }
+
+    /// As `new`, the host in a short folder: forge.sock in the turn's
+    /// state fits the bound a socket binds at.
+    fn short() -> Plan {
+        Plan::on(World::short())
+    }
+
+    fn on(w: World) -> Plan {
         static CYCLE: Once = Once::new();
-        let w = World::new(&format!("plan-{name}"));
         let t = w.t().to_path_buf();
         // The product, the stubs and the container: one host world shared
         // with the command suite (console/tests/plan/mod.rs).
@@ -1528,9 +1539,10 @@ fn turn_2_resumes_the_session_turn_1_kept_in_the_keep_of_the_dispatcher() {
         under_state
             .iter()
             .filter(|n| n.rsplit('/').next().unwrap().starts_with("plan-"))
+            .filter(|n| !n.ends_with("plan-7.json.lock"))
             .count(),
         0,
-        "no state of the turn is left"
+        "no state of the turn is left but the file of its lock"
     );
     let _ = fs::remove_dir_all(&keep);
 }
@@ -1640,4 +1652,359 @@ fn a_later_turn_of_a_session_without_a_directory_makes_one_and_goes_on() {
     );
     eq("no brief was given", &p.call_seen("brief.seen"), "");
     assert!(p.t().join("keep").is_dir(), "the keep directory is made");
+}
+
+// --- forge.sock of a turn ---------------------------------------------------
+
+impl Plan {
+    /// The turn's forge.sock, in its state beside the workspace.
+    fn forge_sock(&self) -> PathBuf {
+        self.w
+            .home
+            .join("work/widget-plan-7.state/forge/forge.sock")
+    }
+
+    /// A first turn served by the fake [`forge::world`], its container standing
+    /// until `fx/letgo` and recording whether forge.sock stood and the
+    /// marks its environment carries; started in the background, in a job
+    /// of its own, and the case back once forge.sock answers. What it
+    /// printed is `calls/plan.out`, its status `calls/plan.rc`, its job
+    /// `calls/plan.pid`. The secrets [`forge::rows_answered`] gives are
+    /// returned.
+    fn served_turn_behind(&self) -> (common::Stand, [String; 2]) {
+        self.served_turn_of(forge::world())
+    }
+
+    /// The same, served by `world`.
+    fn served_turn_of(&self, world: tehas_ports::fake::World) -> (common::Stand, [String; 2]) {
+        self.served_turn_with(world, |f| f)
+    }
+
+    /// The same, with the faults `faults` arms on the site.
+    fn served_turn_with(
+        &self,
+        world: tehas_ports::fake::World,
+        faults: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>,
+    ) -> (common::Stand, [String; 2]) {
+        let stand = self.w.serve_with(world, faults);
+        let secrets = forge::rows_answered(&self.w);
+        self.w.fx(
+            "fx/live",
+            &format!(
+                "{}\ntrap 'exit 130' INT\n\
+                 [ ! -S '{}' ] || echo served >>\"$T/calls/forge.seen\"\n\
+                 while [ ! -e \"$T/fx/letgo\" ]; do sleep 0.05; done\n",
+                forge::MARKS_SEEN,
+                self.forge_sock().display()
+            ),
+        );
+        let words: Vec<String> = self.first_words().iter().map(|w| quote(w)).collect();
+        let cmd = self.t().join("tree/bin/tehas");
+        self.w.ends_job("plan");
+        let r = self.w.sh(&format!(
+            "set -m\n\
+             {{ '{}' plan {}; echo $? >\"$T/calls/plan.rc.w\"; \
+                mv \"$T/calls/plan.rc.w\" \"$T/calls/plan.rc\"; }} \
+                </dev/null >\"$T/calls/plan.out\" 2>&1 &\n\
+             echo $! >\"$T/calls/plan.pid\"",
+            cmd.display(),
+            words.join(" ")
+        ));
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert!(
+            forge::answers_within(&self.forge_sock(), 120),
+            "no supervisor answers {}: {}",
+            self.forge_sock().display(),
+            read(self.t().join("calls/plan.out"))
+        );
+        (stand, secrets)
+    }
+
+    /// The turn started by `served_turn_behind` waited for: its status.
+    fn turn_ended(&self) -> String {
+        let rc = self.t().join("calls/plan.rc");
+        assert!(
+            forge::stands_within(&rc, 120),
+            "the turn did not end: {}",
+            read(self.t().join("calls/plan.out"))
+        );
+        read(rc).trim().to_string()
+    }
+}
+
+fn mode_of(p: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777
+}
+
+/// A planning turn is served forge.sock while its container runs: a frame
+/// of the container is answered, the read went out on the cycles' socket
+/// as the session, `Ours(Session)`, by the caller name `forge`, with no
+/// mark set on the console, and the socket, 0600 in a 0700 folder, is
+/// gone once the container ends. The session's token reaches no argument,
+/// file or line of the run.
+#[test]
+fn a_planning_turn_is_answered_on_forge_sock_as_the_session() {
+    let p = Plan::short();
+    let (stand, secrets) = p.served_turn_behind();
+    let sock = p.forge_sock();
+    eq("socket", &format!("{:o}", mode_of(&sock)), "600");
+    eq(
+        "folder",
+        &format!("{:o}", mode_of(sock.parent().unwrap())),
+        "700",
+    );
+    let mut client = forge::Client::connect(&sock);
+    assert_eq!(client.read_7().as_deref(), Ok(forge::TEXT));
+    drop(client);
+    write(p.t().join("fx/letgo"), "go\n");
+    p.turn_ended();
+    assert!(fs::symlink_metadata(&sock).is_err(), "the socket is gone");
+    eq("seen", &read(p.t().join("calls/forge.seen")), "served\n");
+    eq("marks", &read(p.t().join("calls/marks.seen")), "");
+    forge::all_as_the_session(&forge::forge_calls(&stand.site));
+    for (what, text) in [
+        ("the recorded calls", forge::all_files(&p.t().join("calls"))),
+        (
+            "state",
+            forge::all_files(&p.w.home.join("work/widget-plan-7.state")),
+        ),
+        ("output", read(p.t().join("calls/plan.out"))),
+    ] {
+        for secret in &secrets {
+            assert!(!text.contains(secret), "the token in {what}");
+        }
+    }
+}
+
+/// A turn's `gh` is tehas-forge where its image has the switch, and the kit's
+/// where it has not, which one line of the turn's says.
+#[test]
+fn a_turns_gh_is_tehas_forge_where_the_image_has_the_switch() {
+    for (image, given, warns) in [("0", 1, 0), ("3", 0, 1)] {
+        let p = Plan::short();
+        p.w.fx("fx/image.gh", image);
+        let (_stand, _) = p.served_turn_behind();
+        write(p.t().join("fx/letgo"), "go\n");
+        p.turn_ended();
+        let turn = plan_world::turn_args(&p.w);
+        let of_gh = turn.iter().filter(|w| w.contains("TEHAS_GH"));
+        assert_eq!(of_gh.filter(|w| *w == "TEHAS_GH=forge").count(), given);
+        let out = read(p.t().join("calls/plan.out"));
+        let said = out.matches("tehas plan: WARN: gh in the container is the one");
+        assert_eq!(said.count(), warns, "{out}");
+    }
+}
+
+/// A turn merges nothing, so its start does not ask for a merge: a component that
+/// would not say how leaves the turn tehas-forge.
+#[test]
+fn a_turns_start_asks_nothing_of_a_merge() {
+    let p = Plan::short();
+    p.w.fx("fx/image.gh", "0");
+    let ways = tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::MergeWays);
+    let old = tehas_ports::fake::Fault::Refused(tehas_ports::Refusal::Unsupported);
+    let (stand, _) = p.served_turn_with(forge::world(), |f| f.on(ways, old));
+    write(p.t().join("fx/letgo"), "go\n");
+    p.turn_ended();
+    let asked = forge::forge_calls(&stand.site);
+    assert!(asked.iter().all(|c| c.op != ways), "{asked:?}");
+    let turn = plan_world::turn_args(&p.w);
+    assert!(turn.iter().any(|w| w == "TEHAS_GH=forge"), "{turn:?}");
+    let out = read(p.t().join("calls/plan.out"));
+    lacks("no reason", &out, "gh in the container");
+}
+
+/// A second turn of the issue is refused in one line with 75 and touches
+/// nothing of the first: its keep directory, workspace, state, container and
+/// forge.sock stand, and it ends as if nothing had been. Then the lock is free.
+#[test]
+fn a_turn_beside_a_running_one_is_refused_and_the_running_one_ends_as_ever() {
+    let p = Plan::short();
+    let (_stand, _) = p.served_turn_behind();
+    let calls = |p: &Plan| {
+        let mut names: Vec<_> = fs::read_dir(p.t().join("calls"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .filter(|n| n.to_string_lossy().contains(".args."))
+            .collect();
+        names.sort();
+        names
+    };
+    let state = p.w.home.join("work/widget-plan-7.state");
+    let files = |p: &Plan| [&p.t().join("keep"), &p.tree, &state].map(|d| forge::all_files(d));
+    // Its container has written what it writes before it waits.
+    assert!(forge::stands_within(&p.t().join("calls/forge.seen"), 120));
+    // A container after it waits for nothing: a second turn that is let in
+    // ends, and is seen here as one.
+    p.w.rm_fx("fx/live");
+    let was = (calls(&p), files(&p));
+    assert!(!was.0.is_empty() && !was.1.iter().any(String::is_empty));
+    let mut second = p.first_words();
+    second[2] = p.t().join("second.json").to_string_lossy().into_owned();
+    let r = p.plan(&second);
+    assert_eq!(r.rc, 75, "{}", r.out);
+    let line = r.out.trim();
+    let since = line
+        .strip_prefix("tehas plan: a planning turn of #7 is running since ")
+        .and_then(|l| l.strip_suffix(", not starting another"))
+        .unwrap_or_else(|| panic!("{line}"));
+    assert!(tehas_core::time::from_iso(since).is_some(), "{line}");
+    assert!(!p.t().join("second.json").exists());
+    assert_eq!((calls(&p), files(&p)), was);
+    let mut client = forge::Client::connect(&p.forge_sock());
+    assert_eq!(client.read_7().as_deref(), Ok(forge::TEXT));
+    drop(client);
+    write(p.t().join("fx/letgo"), "go\n");
+    assert_eq!(p.turn_ended(), "0");
+    assert!(p.t().join("out.json").is_file());
+    let r = p.plan(&second);
+    assert_eq!(r.rc, 0, "{}", r.out);
+}
+
+/// The dispatcher's unit holds the lock and passes it on: its program runs.
+/// One whose lock is not passed on is another turn's.
+#[test]
+fn a_turn_under_the_lock_its_own_unit_holds_is_no_second_one() {
+    let p = Plan::new("own-lock");
+    let lock = tehas_core::home::Home::new(&p.w.home).plan_file(7, ".lock");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let words: Vec<String> = p.first_words().iter().map(|w| quote(w)).collect();
+    let cmd = p.t().join("tree/bin/tehas");
+    for (kept, want) in [("", 0), ("9>&-", 75)] {
+        let r = p.w.sh(&format!(
+            "exec 9>>'{}'; flock -n 9 || exit 99; '{}' plan {} {kept}",
+            lock.display(),
+            cmd.display(),
+            words.join(" ")
+        ));
+        assert_eq!(r.rc, want, "{kept:?}: {}", r.out);
+    }
+}
+
+/// tehas-forge in a turn's container reads as the session. A session writes
+/// no blueprint: its scope refuses that before the site is asked.
+#[test]
+fn a_planning_turns_container_reads_with_tehas_forge_and_writes_no_blueprint() {
+    let p = Plan::short();
+    let (stand, _) = p.served_turn_behind();
+    let sock = p.forge_sock();
+    let seen: tehas_ports::Blueprint =
+        forge::data(forge::forge(&sock, "blueprint view 7", &[], ""));
+    assert_eq!(seen.body.trim_end(), forge::TEXT);
+    for line in [
+        "blueprint create --title x --body-file -",
+        "blueprint edit 7 --body-file -",
+        "blueprint comment 7 --body-file -",
+    ] {
+        let (status, out, err) = forge::forge(&sock, line, &[], "x");
+        assert_eq!((status, out.as_str()), (9, ""), "{line}");
+        has("line", &err, ": forbidden: this container may not ask this");
+    }
+    write(p.t().join("fx/letgo"), "go\n");
+    p.turn_ended();
+    let calls = forge::forge_calls(&stand.site);
+    forge::all_as_the_session(&calls);
+    assert!(calls.iter().all(|c| c.write.is_none()), "{calls:?}");
+}
+
+/// tehas-forge in a turn's container comments on a change, a write its
+/// session may make: it is made once, as the session.
+#[test]
+fn a_planning_turns_container_comments_on_a_change_with_tehas_forge() {
+    let p = Plan::short();
+    let world = forge::world().change(8, "feat", |c| c);
+    forge::on_record(&p.w, world.project_id().as_str());
+    let (stand, _) = p.served_turn_of(world.clone());
+    let line = "change comment 8 --body-file -";
+    let posted: tehas_ports::Posted<tehas_ports::CommentId> =
+        forge::data(forge::forge(&p.forge_sock(), line, &[], "Done."));
+    assert!(!posted.id.as_str().is_empty());
+    write(p.t().join("fx/letgo"), "go\n");
+    p.turn_ended();
+    assert_eq!(world.wrote().len(), 1, "{:?}", world.wrote());
+    let calls = forge::forge_calls(&stand.site);
+    assert!(calls.iter().any(|c| c.write.is_some()), "{calls:?}");
+    forge::all_as_the_session(&calls);
+}
+
+/// A case that fails before it lets its turn go leaves no job behind.
+#[test]
+fn a_case_that_fails_leaves_no_turn_behind() {
+    let mut pid = String::new();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let p = Plan::short();
+        let _served = p.served_turn_behind();
+        // The container stands, and nothing but the case ends it.
+        assert!(forge::stands_within(&p.t().join("calls/forge.seen"), 120));
+        pid = read(p.t().join("calls/plan.pid"));
+        panic!("the case fails here, as this law wants it to");
+    }));
+    assert!(failed.is_err() && !pid.is_empty());
+    assert!(!forge::left_behind(&pid, 5), "job {pid} was left");
+}
+
+/// Ctrl-C while the turn's container runs ends its supervisor with it:
+/// the socket is gone once the command has ended.
+#[test]
+fn a_ctrl_c_ends_the_turns_supervisor_and_its_socket() {
+    let p = Plan::short();
+    let _served = p.served_turn_behind();
+    let sock = p.forge_sock();
+    // The container stands: the signal reaches it as a terminal's would.
+    assert!(forge::stands_within(&p.t().join("calls/forge.seen"), 120));
+    let r = p.w.sh("kill -INT -- -\"$(cat \"$T/calls/plan.pid\")\"");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    // The command's stop of the container lets the stub go too.
+    write(p.t().join("fx/letgo"), "go\n");
+    p.turn_ended();
+    assert!(fs::symlink_metadata(&sock).is_err(), "the socket is gone");
+}
+
+/// With no adapter host the console finds, a turn starts no supervisor and
+/// says nothing of it. Its folder is mounted, 0700 and empty while the
+/// container runs, all the same.
+#[test]
+fn a_turn_with_no_adapter_host_is_served_no_forge_sock() {
+    let p = Plan::short();
+    let folder = p.w.home.join("work/widget-plan-7.state/forge");
+    p.w.fx(
+        "fx/live",
+        &format!(
+            "stat -c %a '{0}' >>\"$T/calls/forge.mode\"\n\
+             for e in '{0}'/* '{0}'/.[!.]*; do [ ! -e \"$e\" ] || echo \"$e\" >>\"$T/calls/forge.entries\"; done\n",
+            folder.display()
+        ),
+    );
+    let words = p.first_words();
+    let r = p.plan(&words);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    eq("folder", &read(p.t().join("calls/forge.mode")), "700\n");
+    eq("entries", &read(p.t().join("calls/forge.entries")), "");
+    lacks("no host", &r.out, "forge.sock");
+}
+
+/// With no forge.sock a turn's container keeps the kit's `gh`, though its image
+/// has the switch and the App lends what a container's calls need: the image is
+/// not asked, and the turn says no line of it. The status keeps one.
+#[test]
+fn a_turn_with_no_forge_sock_keeps_the_kits_gh() {
+    let p = Plan::short();
+    p.w.fx("fx/image.gh", "0");
+    fs::create_dir_all(p.w.home.join("bin")).unwrap();
+    forge::rows_answered(&p.w);
+    let words = p.first_words();
+    let r = p.plan(&words);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let turn = plan_world::turn_args(&p.w);
+    assert!(!turn.is_empty(), "no container ran");
+    assert!(!turn.iter().any(|w| w.contains("TEHAS_GH")), "{turn:?}");
+    lacks("no reason", &r.out, "gh in the container");
+    let kept = p.w.at().state(tehas_core::home::State::ContainerGh);
+    has("the status", &read(kept), "forge.sock was not served");
+    let calls = fs::read_dir(p.t().join("calls")).unwrap().flatten();
+    for call in calls.filter(|e| e.file_name().to_string_lossy().contains(".args.")) {
+        lacks("the image is not asked", &read(call.path()), "cli-switch");
+    }
 }

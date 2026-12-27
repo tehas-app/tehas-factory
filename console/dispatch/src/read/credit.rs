@@ -11,12 +11,15 @@ use tehas_core::accounts;
 use tehas_core::credit::{
     self, Account, Approvers, Approves, Consumed, CreditRead, Credits, IssueRead, PinState,
 };
+use tehas_core::hold_reads::place;
 use tehas_ports::{
     Blueprints, Got, HappenedKind, Mark, MarkHeld, OpenWork, Outcome, TicketEvent, TicketKey,
     Tickets, Took, Unread, Whole, Window, ALL_MAX,
 };
 
+use crate::read::who::{Node, Who};
 use crate::settings::Settings;
+use crate::snapshot::Doubt;
 
 /// The issues a poll reads the whole history of, past which the rest wait
 /// for a later poll.
@@ -24,29 +27,31 @@ pub const OWN_READS_MAX: usize = 20;
 
 /// The reads the credit takes beyond the board's answer.
 pub trait Reads {
-    /// An issue's history of marks and retitles, whole.
+    /// An issue's history of marks, retitles and reopenings, whole.
     fn history(&mut self, n: NonZeroU64) -> Got<Took<TicketEvent>>;
     /// The repository's marks.
     fn marks(&mut self) -> Got<Whole<MarkHeld>>;
 }
 
-/// An issue's history of marks and retitles, read whole: the kinds and the
+/// The kinds an issue's own history is read with. Retitled beside the
+/// marks: the read takes the timeline, whose events carry their ids.
+pub(super) const HISTORY_KINDS: [HappenedKind; 4] = [
+    HappenedKind::Marked,
+    HappenedKind::Unmarked,
+    HappenedKind::Retitled,
+    HappenedKind::Reopened,
+];
+
+/// An issue's history of marks, retitles and reopenings, read whole: the kinds and the
 /// bound the credit reads histories with, spelled once here. The page's read
 /// of an issue it does not trust whole asks this, so the judge's read and
 /// the page's answer are the one read of the port.
 pub(super) fn whole_history(t: &mut dyn Tickets, n: NonZeroU64) -> Got<Took<TicketEvent>> {
-    // Retitled beside the marks: the read takes the timeline, whose
-    // events carry their ids.
-    let kinds = [
-        HappenedKind::Marked,
-        HappenedKind::Unmarked,
-        HappenedKind::Retitled,
-    ];
     Tickets::history(
         t,
         &TicketKey::Number(n),
         Window::Whole(ALL_MAX),
-        Some(&kinds),
+        Some(&HISTORY_KINDS),
     )
 }
 
@@ -63,9 +68,9 @@ impl Reads for dyn Tickets + '_ {
 /// An issue's history as the board or its own read gave it.
 type History = Got<Took<TicketEvent>>;
 
-/// An issue to judge: its number, the marks it carries, the board's answer on
+/// An issue to judge: its number, the marks it carries where the board gave it, the board's answer on
 /// them where the board gave the issue, and its history.
-type Item<'a> = (u64, &'a [Mark], Option<&'a [MarkHeld]>, History);
+type Item<'a> = (u64, Option<&'a [Mark]>, Option<&'a [MarkHeld]>, History);
 
 /// The issues a poll reads the comments of for the comment approval, past
 /// which no further issue can be approved by comment this poll.
@@ -194,13 +199,36 @@ pub fn approvers(home: &Path, c: &Settings) -> Approvers {
     let account = |login: &str, key: String| Account {
         login: login.to_string(),
         id: accounts::id_of(&ids, &key).map(|i| i.to_string()),
+        person: false,
     };
     Approvers {
         allowed: accts.listed_ids(),
+        unrecorded: accts.unrecorded(),
         bot: account(&c.bot_login, accounts::bot_key(&c.bot_login)),
         millwright: (!c.millwright.is_empty())
             .then(|| account(&c.millwright, accounts::bot_key(&c.millwright))),
     }
+}
+
+/// The author to name of each issue whose approval comments are all of
+/// accounts that may not approve: the newest that gives a listed login and does
+/// not count as it for its id. One of another kind than the listed account is
+/// somebody else, and the bot and the millwright approve nothing whatever their
+/// ids.
+pub fn doubted_authors(home: &Path, c: &Settings, credits: &Credits) -> Vec<(u64, Node)> {
+    let who = Who::of(home, c);
+    let doubted = |a: &&tehas_ports::Account| {
+        let login = a.login.as_str();
+        c.allowed(login)
+            && !c.is_millwright(login)
+            && !accounts::factorys(login, &c.bot_login)
+            && who.doubt(a).is_some_and(|d| d != Doubt::Kind)
+    };
+    let named = |(n, authors): (u64, &[tehas_ports::Account])| {
+        let a = authors.iter().find(doubted)?;
+        Some((n, who.node(&Some(a.clone()))?))
+    };
+    credits.comments_refused().filter_map(named).collect()
 }
 
 /// A history past what its read holds, as a cut history: a port says so by
@@ -228,6 +256,18 @@ pub fn nothing(pins: &PinState, approvers: &Approvers) -> Credits {
         mark_name: &|_| String::new(),
         issues: &[],
     })
+}
+
+/// The epics in the order the poll at `now` reads them. Where they are more
+/// than one poll may read, the time says which come first, so none waits
+/// behind the same others poll after poll.
+fn in_turn(epics: &BTreeSet<u64>, now: i64) -> Vec<NonZeroU64> {
+    let mut epics: Vec<_> = epics.iter().filter_map(|n| NonZeroU64::new(*n)).collect();
+    if epics.len() > OWN_READS_MAX {
+        let first = place(now, epics.len());
+        epics.rotate_left(first);
+    }
+    epics
 }
 
 /// Judge the open work. `cut` names the issues whose board history the
@@ -270,8 +310,8 @@ pub fn judge<R: Reads + ?Sized>(
         };
         Some((*n, Some(&item.ticket)))
     });
-    let epics = epics.iter().filter_map(|n| NonZeroU64::new(*n));
-    for (n, ticket) in open.chain(epics.map(|n| (n, None))) {
+    let epics = in_turn(epics, tehas_core::time::now());
+    for (n, ticket) in open.chain(epics.into_iter().map(|n| (n, None))) {
         let whole = ticket.filter(|t| !t.history.more && !cut.contains(&n.get()));
         let history = if let Some(t) = whole {
             Ok(t.history.clone())
@@ -286,14 +326,18 @@ pub fn judge<R: Reads + ?Sized>(
             if let Err(o) = &got {
                 lines.push(format!(
                     "tehas: #{n} waits: its label history could not be read: {}",
-                    o.line()
+                    tehas_adapter_api::caller::said_briefly(o)
                 ));
             }
             cut_said(got)
         } else if own == OWN_READS_MAX {
-            lines.push(format!(
-                "tehas: #{n} waits: its label history was cut, and this poll read {OWN_READS_MAX} issues' histories already"
-            ));
+            let read = format!("this poll read {OWN_READS_MAX} issues' histories already");
+            lines.push(match ticket {
+                Some(_) => format!("tehas: #{n} waits: its label history was cut, and {read}"),
+                None => format!(
+                    "tehas: what rests on epic #{n} waits: it is outside the open work, and {read}"
+                ),
+            });
             Err(Outcome::Unread(Unread::Cut))
         } else {
             own += 1;
@@ -301,14 +345,14 @@ pub fn judge<R: Reads + ?Sized>(
             if let Err(o) = &got {
                 lines.push(format!(
                     "tehas: #{n} waits: its label history could not be read: {}",
-                    o.line()
+                    tehas_adapter_api::caller::said_briefly(o)
                 ));
             }
             cut_said(got)
         };
         items.push((
             n.get(),
-            ticket.map_or(&[][..], |t| t.digest.marks.as_slice()),
+            ticket.map(|t| t.digest.marks.as_slice()),
             ticket.map(|t| t.digest.marks_held.as_slice()),
             history,
         ));
@@ -322,7 +366,7 @@ pub fn judge<R: Reads + ?Sized>(
         .iter()
         .map(|(n, carried, held, history)| IssueRead {
             number: *n,
-            carried: Some(carried),
+            carried: *carried,
             history,
             consumed: match consumed {
                 None => Consumed::Unread,
@@ -353,6 +397,7 @@ mod tests {
     use crate::read::board::fake::{label, work};
     use std::collections::BTreeMap;
     use tehas_core::credit::{Credit, GrantLabel, Why};
+    use tehas_core::hold_reads::{HoldAsk, HoldPorts, Holds, HOLD_READS_MAX, STANDINGS_MAX};
     use tehas_core::label_pins::Record;
     use tehas_ports::fake::World;
     use tehas_ports::{
@@ -427,9 +472,11 @@ mod tests {
     fn approvers() -> Approvers {
         Approvers {
             allowed: ["101".to_string()].into(),
+            unrecorded: Default::default(),
             bot: Account {
                 login: "tehas-bot".to_string(),
                 id: Some("9".to_string()),
+                person: false,
             },
             millwright: None,
         }
@@ -622,6 +669,68 @@ mod tests {
             said.len() == 1 && said[0].ends_with("unless its own history reads whole"),
             "{said:?}"
         );
+    }
+
+    /// An issue the board cut, whose second read does not give its open
+    /// pull requests whole, is credited nothing: its own history, whole
+    /// here, is not even asked. More of them than the window holds, or a
+    /// read that fails: either way one of them may close the issue.
+    #[test]
+    fn an_issue_whose_open_pull_requests_are_not_read_whole_is_never_credited() {
+        use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op};
+        use tehas_ports::{Actor, Caller, ChangeStates, Scope, Site, Window};
+        let one = Window::Last(std::num::NonZeroU32::MIN);
+        let past = |n: u64| {
+            (0..n).fold(world(1), |w, i| {
+                w.change(90 + i, &format!("other-{i}"), |c| c.closes(1))
+            })
+        };
+        for (w, fault) in [
+            (past(2), None),
+            (past(1), Some(Fault::Cut)),
+            (past(1), Some(Fault::Unreachable)),
+        ] {
+            let key = TicketKey::Number(NonZeroU64::new(1).unwrap());
+            let mut cut = OpenWork::default();
+            cut.items = Whole::new(vec![(key, Err(Outcome::Unread(Unread::Cut)))]);
+            let mut site = Faulty::new(FakeSite::new(&w));
+            if let Some(fault) = fault {
+                site = site.on(Op::Board(BoardOp::WorkItem), fault);
+            }
+            let mut board = site
+                .board(&Actor::Ours(Scope::Full), Caller::new("test"))
+                .unwrap();
+            let open = crate::read::build::from_labels(
+                board.as_mut(),
+                cut,
+                Some((ChangeStates::Open, one)),
+                &mut Vec::new(),
+            );
+            assert!(open.items.items()[0].1.is_err(), "{fault:?}: it is unread");
+            let mut stub = Stub {
+                world: w,
+                marks: vec![held(READY_ID)],
+                calls: Vec::new(),
+            };
+            let j = judge(
+                &mut stub,
+                &open,
+                &BTreeSet::new(),
+                &Default::default(),
+                &Default::default(),
+                &held(READY_ID),
+                &pins(),
+                &approvers(),
+                &label,
+                Some(&BTreeMap::new()),
+                None,
+            );
+            assert!(stub.calls.is_empty(), "{fault:?}: {:?}", stub.calls);
+            assert!(
+                why(j.credits.start_credit(1)).is_some(),
+                "{fault:?}: it is credited"
+            );
+        }
     }
 
     /// The answers are judged by the same rules as an own read: who
@@ -1040,6 +1149,63 @@ mod tests {
         }
     }
 
+    /// Epics outside the open work take what the cap leaves, each in its turn,
+    /// and the line of one past it says so.
+    #[test]
+    fn past_the_cap_an_epic_outside_the_open_work_waits_with_its_own_line() {
+        let epics: BTreeSet<u64> = (1..=OWN_READS_MAX as u64 + 1).collect();
+        let w = world(epics.len() as u64);
+        let mut stub = Stub {
+            world: w,
+            marks: vec![held(READY_ID)],
+            calls: Vec::new(),
+        };
+        let open = work(&World::new());
+        let pins = [(label(&Mark::Act(Act::Approve)), READY_ID.to_string())];
+        let pins = PinState::of(&Ok(Record::Kept(pins.into_iter().collect())));
+        let j = judge(
+            &mut stub,
+            &open,
+            &BTreeSet::new(),
+            &epics,
+            &BTreeMap::new(),
+            &held(READY_ID),
+            &pins,
+            &approvers(),
+            &label,
+            Some(&BTreeMap::new()),
+            None,
+        );
+        assert_eq!(stub.calls.len(), OWN_READS_MAX + 1);
+        let read = |n: &u64| stub.calls.contains(&format!("history {n}"));
+        let left: Vec<&u64> = epics.iter().filter(|n| !read(n)).collect();
+        assert_eq!(
+            j.lines,
+            [format!(
+                "tehas: what rests on epic #{} waits: it is outside the open work, and this poll read {OWN_READS_MAX} issues' histories already",
+                left[0]
+            )]
+        );
+        let why = why(j.credits.standing_past_bot(*left[0], GrantLabel::Ready));
+        assert_eq!(why, Some(Why::HistoryUnread));
+    }
+
+    /// Past the cap the time of the poll says which epics are read, so each
+    /// gets its turn; within it they keep their order.
+    #[test]
+    fn past_the_cap_each_epic_gets_its_turn() {
+        let of = |n: usize| -> BTreeSet<u64> { (1..=n as u64).collect() };
+        let read = |all: &BTreeSet<u64>, now| -> Vec<u64> {
+            let order = in_turn(all, now).into_iter().map(NonZeroU64::get);
+            order.take(OWN_READS_MAX).collect()
+        };
+        let all = of(OWN_READS_MAX + 5);
+        let seen: BTreeSet<u64> = (0..60).flat_map(|now| read(&all, now)).collect();
+        assert_eq!(seen, all);
+        let few = of(OWN_READS_MAX);
+        assert!((0..60).all(|now| read(&few, now).iter().eq(&few)));
+    }
+
     #[test]
     fn past_the_cap_an_issue_waits_with_one_line() {
         let n = OWN_READS_MAX as u64 + 1;
@@ -1083,6 +1249,167 @@ mod tests {
                 "tehas: #{n} is not approved by comment this poll: this poll read the comments of {OWN_COMMENTS_MAX} issues already"
             )]
         );
+    }
+
+    /// What one poll at `now` reads for a hold on issues 1 to `n` of `w`,
+    /// all asked for in their order: which are known to be free, its lines,
+    /// and how often it asked what an account may do.
+    fn hold_poll(w: &World, n: u64, now: i64, down: bool) -> (Vec<u64>, Vec<String>, u32) {
+        use tehas_ports::fake::{Fault, Faulty, IdentityOp, Op, TicketsOp};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let mut site = Faulty::new(tehas_ports::fake::FakeSite::new(w));
+        if down {
+            site = site.on(Op::Identity(IdentityOp::Standing), Fault::Unreachable);
+        }
+        let by = Actor::Ours(Scope::Full);
+        let mut bp = site.blueprints(&by, Caller::new("test")).unwrap();
+        let mut tickets = site.tickets(&by, Caller::new("test")).unwrap();
+        let mut credits = judged(n, &[], held(READY_ID)).0.credits;
+        let asks: Vec<HoldAsk> = (1..=n).map(|i| HoldAsk::own(i, 0)).collect();
+        let order: Vec<u64> = (1..=n).collect();
+        let ports = HoldPorts {
+            blueprints: Some(&mut *bp),
+            tickets: &mut *tickets,
+            mark_name: &label,
+            identity: || site.identity(&by, Caller::new("test")),
+        };
+        let lines = Holds::new(now).read(&asks, &order, ports, &mut credits);
+        assert!(!asks.iter().any(|a| credits.holds_open(a.issue, a.since)));
+        let free = asks
+            .iter()
+            .filter(|a| credits.unheld(a.issue, a.since).is_ok());
+        let free: Vec<u64> = free.map(|a| a.issue).collect();
+        assert_eq!(free.len() + lines.len(), asks.len(), "{lines:?}");
+        assert_eq!(site.calls(Op::Tickets(TicketsOp::Notes)), 0);
+        (free, lines, site.calls(Op::Identity(IdentityOp::Standing)))
+    }
+
+    /// Issues 1 to `n`, each with a hold comment by an account of its own
+    /// that may read and no more.
+    fn by_strangers(n: u64) -> World {
+        (1..=n).fold(world(n), |w, i| {
+            let login = format!("reader-{i}");
+            let w = w.with_account(&login, AccountKind::Person, tehas_ports::Standing::Read);
+            let by = w.account(&login, Realm::CodeHost);
+            let text = format!("<!-- {} by=x -->", tehas_core::issue_hold::HOLD);
+            w.blueprint(i, |b| b.comment_as(by, &text))
+        })
+    }
+
+    /// Past the bound an issue waits, said in one line that names the way
+    /// past it, and the first half is always looked at in its order. The
+    /// time of the poll says which come first of the rest, so each gets its
+    /// turn.
+    #[test]
+    fn past_the_bound_an_issue_waits_and_each_gets_its_turn() {
+        let n = HOLD_READS_MAX as u64 + 5;
+        let w = world(n);
+        let mut seen = BTreeSet::new();
+        for now in 0..60 {
+            let (free, lines, _) = hold_poll(&w, n, now, false);
+            assert!(free.len() <= HOLD_READS_MAX, "{free:?}");
+            let half: Vec<u64> = (1..=HOLD_READS_MAX as u64 / 2).collect();
+            assert_eq!(free[..half.len()], half);
+            for line in &lines {
+                assert!(line.starts_with("tehas: #"), "{line}");
+                assert!(line.contains(" waits: this poll read"), "{line}");
+                assert!(line.ends_with("TEHAS_ALLOWED_LABELERS gets past it"));
+            }
+            seen.extend(free);
+        }
+        assert_eq!(seen.len(), n as usize);
+    }
+
+    /// Eleven issues held by eleven accounts that may not hold: a poll asks
+    /// about ten at most, and none of the eleven waits for good.
+    #[test]
+    fn eleven_accounts_on_eleven_issues_are_asked_over_the_polls() {
+        let w = by_strangers(11);
+        let mut seen = BTreeSet::new();
+        for now in 0..60 {
+            let (free, lines, asked) = hold_poll(&w, 11, now, false);
+            assert!(asked as usize <= STANDINGS_MAX, "{asked}");
+            assert!(!lines.is_empty());
+            seen.extend(free);
+        }
+        assert_eq!(seen.len(), 11);
+        assert_eq!(hold_poll(&w, 2, 0, false).2, 2);
+    }
+
+    /// One account on every issue is asked about once, and a site that
+    /// answers nobody is asked once and leaves every issue waiting.
+    #[test]
+    fn an_account_is_asked_about_once_a_poll() {
+        let w = world(5).with_account("eve", AccountKind::Person, tehas_ports::Standing::Read);
+        let eve = w.account("eve", Realm::CodeHost);
+        let text = format!("<!-- {} by=x -->", tehas_core::issue_hold::HOLD);
+        let w = (1..=5).fold(w, |w, i| {
+            w.blueprint(i, |b| b.comment_as(eve.clone(), &text))
+        });
+        let (free, _, asked) = hold_poll(&w, 5, 0, false);
+        assert_eq!((free.len(), asked), (5, 1));
+        let (free, lines, asked) = hold_poll(&by_strangers(5), 5, 0, true);
+        assert_eq!((free.len(), lines.len(), asked), (0, 5, 1));
+    }
+
+    /// The labels of a closed epic are read once for all its parts, and what
+    /// was read stays known when the bound is spent after it.
+    #[test]
+    fn the_labels_of_a_closed_epic_are_read_once_for_all_its_parts() {
+        use tehas_ports::fake::{Faulty, Op, TicketsOp};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        const EPIC: u64 = 100;
+        let holds = 12;
+        for parts in [8, 9, 12] {
+            let open = work(&world(holds));
+            let w = world(holds).ticket(EPIC, |t| {
+                t.title("t")
+                    .mark(Mark::Act(Act::Approve))
+                    .seeded(ready_by_ann())
+            });
+            let mut stub = Stub {
+                world: w.clone(),
+                marks: vec![held(READY_ID)],
+                calls: Vec::new(),
+            };
+            let judged = judge(
+                &mut stub,
+                &open,
+                &Default::default(),
+                &[EPIC].into(),
+                &Default::default(),
+                &held(READY_ID),
+                &pins(),
+                &approvers(),
+                &label,
+                Some(&Default::default()),
+                None,
+            );
+            let mut credits = judged.credits;
+            assert!(credits.labels_open(EPIC));
+            let own = (1..=holds).map(|i| HoldAsk::own(i, 0));
+            let of_epic = (1..=parts).map(|i| HoldAsk {
+                issue: EPIC,
+                since: 0,
+                part: Some(i),
+                labels: true,
+            });
+            let asks: Vec<HoldAsk> = own.chain(of_epic).collect();
+            let site = Faulty::new(tehas_ports::fake::FakeSite::new(&w));
+            let by = Actor::Ours(Scope::Full);
+            let mut bp = site.blueprints(&by, Caller::new("test")).unwrap();
+            let mut tickets = site.tickets(&by, Caller::new("test")).unwrap();
+            let ports = HoldPorts {
+                blueprints: Some(&mut *bp),
+                tickets: &mut *tickets,
+                mark_name: &label,
+                identity: || site.identity(&by, Caller::new("test")),
+            };
+            let lines = Holds::new(0).read(&asks, &[], ports, &mut credits);
+            assert_eq!(credits.outlasts(EPIC, 0), Ok(()), "{parts}: {lines:?}");
+            assert_eq!(lines, Vec::<String>::new(), "{parts}");
+            assert_eq!(site.calls(Op::Tickets(TicketsOp::Ticket)), 1, "{parts}");
+        }
     }
 
     /// The approvers `approvers` reads from `settings` and the text of

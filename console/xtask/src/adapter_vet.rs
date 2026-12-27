@@ -12,22 +12,21 @@
 //! words the entry's `reach.answers` gives.
 //!
 //! Without `--write` it compares every derived field with the entry of
-//! `api/plugins-default`: an entry that is not the asset's own is
-//! refused. With `--write` it writes the pin and the entry, keeping the
-//! fields the list itself owns. Either way it then compares entry, table
-//! and method rows with the `--base` ref (default `HEAD`) and prints
-//! every difference whole, documents with their text: the differences
-//! the closed list covers end the run in `same`, and every other
-//! difference ends it in `wider`, for an ask of its own with a security
-//! read. What it prints was written by the plugin: control,
-//! bidirectional and invisible characters are escaped, and every such
-//! line gets a prefix, so none reads as the last line or as a command of
+//! `api/plugins-default`: an entry that is not the asset's own is refused.
+//! With `--write` it writes the pin and the entry, keeping the fields the
+//! list itself owns. Either way it then compares entry, table and method rows
+//! with the `--base` ref (default `HEAD`) and prints every difference whole,
+//! documents with their text: the differences the closed list covers end the
+//! run in `same`, and every other difference ends it in `wider`, for an ask
+//! of its own with a security read. What it prints was written by the plugin:
+//! control, bidirectional and invisible characters are escaped, and every
+//! such line gets a prefix, so none reads as the last line or as a command of
 //! the workflow.
 //!
 //! Exit: 0 the entry is the asset's own (the last line says `same` or
-//! `wider`); 2 an entry the asset does not give, a reach refused, a
-//! table refused, a row no route uses or a document that breaks a corpus
-//! law; 64 usage; 78 a pin, a package, a list or a base it cannot read.
+//! `wider`); 2 an entry the asset does not give, a reach refused, a table
+//! refused, a row no route uses or a document that breaks a corpus law; 64
+//! usage; 78 a pin, a package, a list or a base it cannot read.
 
 pub mod asset;
 pub mod derive;
@@ -76,7 +75,10 @@ pub struct Effects<'a> {
 /// The finished run: what the reader should see, and the verdict the
 /// pass ends on.
 pub struct Report {
-    /// Every line the tool prints, in order, plugin text escaped.
+    /// What the tool did not judge and tells its reader, printed first:
+    /// no difference and no verdict, plugin text escaped.
+    pub notes: Vec<String>,
+    /// Every line of the verdict, in order, plugin text escaped.
     pub lines: Vec<String>,
     /// The tool's own last line.
     pub last: &'static str,
@@ -93,7 +95,7 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     match vet(&opts, &effects) {
         Ok(report) => {
-            for line in &report.lines {
+            for line in report.notes.iter().chain(&report.lines) {
                 outln!("{line}");
             }
             outln!("{}", report.last);
@@ -159,8 +161,10 @@ pub fn vet(opts: &Options, effects: &Effects<'_>) -> Result<Report, (u8, Vec<Str
             vec![format!("{} at {} cannot be read", DEFAULTS, opts.base)],
         )
     })?;
+    let mut notes = laws::unmeasured(&derived);
+    notes.extend(laws::answers_otherwise(&derived));
     if opts.write {
-        return write(
+        let mut report = write(
             opts,
             effects,
             &pin,
@@ -168,7 +172,9 @@ pub fn vet(opts: &Options, effects: &Effects<'_>) -> Result<Report, (u8, Vec<Str
             derived,
             &current,
             &base_bytes,
-        );
+        )?;
+        report.notes = notes;
+        return Ok(report);
     }
     let mut lines = Vec::new();
     for (name, was, now) in derive::differences(&current.entry, &derived.entry) {
@@ -181,6 +187,7 @@ pub fn vet(opts: &Options, effects: &Effects<'_>) -> Result<Report, (u8, Vec<Str
     }
     let verdicts = compare(effects, &pin, &opts.base, &derived, &base_bytes);
     Ok(Report {
+        notes,
         lines: report_lines(&verdicts),
         last: verdicts.last_line(),
     })
@@ -374,6 +381,7 @@ fn write(
     std::fs::write(opts.root.join(PIN), pin_text).map_err(|e| (1, vec![format!("{PIN}: {e}")]))?;
     let verdicts = compare(effects, pin, &opts.base, &derived, base_bytes);
     Ok(Report {
+        notes: Vec::new(),
         lines: report_lines(&verdicts),
         last: verdicts.last_line(),
     })

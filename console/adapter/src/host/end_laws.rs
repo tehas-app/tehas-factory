@@ -56,6 +56,7 @@ fn the_whole_rows_of_the_mint_stand_against_every_word_of_the_plugin() {
                 gate_refused: true,
                 asked: true,
                 out: false,
+                limit: None,
             },
         );
         assert_eq!(
@@ -79,6 +80,7 @@ fn the_whole_rows_of_the_sign_in_stand_against_every_word_of_the_plugin() {
                 gate_refused: true,
                 asked: true,
                 out: false,
+                limit: None,
             },
         );
         assert_eq!(
@@ -102,6 +104,7 @@ fn the_whole_rows_of_the_made_app_stand_against_every_word_of_the_plugin() {
                 gate_refused: true,
                 asked: true,
                 out: false,
+                limit: None,
             },
         );
         assert_eq!(
@@ -124,6 +127,7 @@ fn an_error_of_the_rows_takes_the_word_of_the_plugin() {
             gate_refused: true,
             asked: true,
             out: false,
+            limit: None,
         },
     );
     assert_eq!(
@@ -145,6 +149,7 @@ fn the_word_of_the_plugin_counts_only_where_the_gate_refused() {
             gate_refused: false,
             asked: true,
             out: false,
+            limit: None,
         },
     );
     assert_eq!(
@@ -170,6 +175,7 @@ fn a_word_that_says_nothing_left_becomes_maybe_once_a_request_left() {
             gate_refused: true,
             asked: true,
             out: true,
+            limit: None,
         },
     );
     assert_eq!(
@@ -198,6 +204,7 @@ fn a_word_that_says_nothing_left_stays_while_nothing_left() {
             gate_refused: true,
             asked: true,
             out: false,
+            limit: None,
         },
     );
     assert_eq!(
@@ -219,6 +226,7 @@ fn the_unread_of_a_refused_answer_stands_over_the_word_of_the_plugin() {
             gate_refused: true,
             asked: true,
             out: false,
+            limit: None,
         },
     );
     assert_eq!(
@@ -243,6 +251,7 @@ fn the_sites_own_refusal_stands_over_the_word_of_the_plugin() {
             gate_refused: true,
             asked: true,
             out: true,
+            limit: None,
         },
     );
     assert_eq!(
@@ -264,6 +273,7 @@ fn the_sites_own_refusal_stands_over_the_unread() {
             gate_refused: false,
             asked: true,
             out: false,
+            limit: None,
         },
     );
     assert_eq!(
@@ -285,6 +295,7 @@ fn a_plugin_that_asked_nothing_ends_the_call_with_its_own_word() {
             gate_refused: false,
             asked: false,
             out: false,
+            limit: None,
         },
     );
     assert_eq!(
@@ -306,6 +317,7 @@ fn a_plugin_that_asked_nothing_and_spoke_nothing_ends_readonly() {
             gate_refused: false,
             asked: false,
             out: false,
+            limit: None,
         },
     );
     assert_eq!(
@@ -327,6 +339,7 @@ fn the_export_answers_for_the_app_call_and_no_reading_overthrows_it() {
             gate_refused: true,
             asked: true,
             out: false,
+            limit: None,
         },
     );
     assert_eq!(
@@ -384,6 +397,7 @@ fn the_exports_own_unavailable_of_a_component_call_turns_maybe_once_a_request_le
                 gate_refused: false,
                 asked: true,
                 out: true,
+                limit: None,
             },
         );
         assert_eq!(
@@ -404,6 +418,7 @@ fn the_exports_own_unavailable_of_a_component_call_turns_maybe_once_a_request_le
                 gate_refused: false,
                 asked: true,
                 out: false,
+                limit: None,
             },
         );
         assert_eq!(
@@ -411,5 +426,135 @@ fn the_exports_own_unavailable_of_a_component_call_turns_maybe_once_a_request_le
             lost(),
             "while nothing of the call left, the exports word keeps its sent no"
         );
+    }
+}
+
+/// The word of a plugin that a limit is used up, until a time of its own.
+fn told_spent() -> Option<p::Outcome> {
+    Some(p::Outcome::Spent {
+        pool: p::Pool::Calls,
+        until: p::At::new(7),
+    })
+}
+
+/// The host has nothing of its rows: they answered, and gave nothing.
+fn disagreed() -> Result<Item, p::Outcome> {
+    Err(p::Outcome::Unread(p::Unread::Inconsistent))
+}
+
+/// The gate's readings of a call whose request was answered, with what the
+/// host read of a limit in the last answer.
+fn answered(limit: Option<p::At>) -> GateReads {
+    GateReads {
+        unread: false,
+        refused: false,
+        gate_refused: false,
+        asked: true,
+        out: true,
+        limit,
+    }
+}
+
+#[test]
+fn a_limit_both_the_plugin_and_the_host_read_ends_the_call_with_the_hosts_time() {
+    for method in [Method::Mint, Method::SignedIn] {
+        assert_eq!(
+            credential_end(
+                method,
+                disagreed(),
+                told_spent(),
+                answered(Some(p::At::new(900)))
+            ),
+            Err(p::Outcome::Spent {
+                pool: p::Pool::Calls,
+                until: p::At::new(900),
+            }),
+            "{}",
+            method.word()
+        );
+    }
+}
+
+/// The word "spent" counts on nothing but a limit the host read too, and
+/// that reading helps no other word and overthrows no end above it.
+#[test]
+fn every_other_disagreement_over_a_limit_stays_as_strict_as_it_was() {
+    let limit = Some(p::At::new(900));
+    for method in [Method::Mint, Method::SignedIn] {
+        assert_eq!(
+            credential_end(method, disagreed(), told_spent(), answered(None)),
+            disagreed(),
+            "a limit the host did not read"
+        );
+        for word in the_words() {
+            assert_eq!(
+                credential_end(method, disagreed(), Some(word.clone()), answered(limit)),
+                disagreed(),
+                "{word:?}"
+            );
+        }
+        assert_eq!(
+            credential_end(method, disagreed(), None, answered(limit)),
+            disagreed(),
+            "a plugin that said nothing of it"
+        );
+        assert_eq!(
+            credential_end(method, whole(), told_spent(), answered(limit)),
+            whole(),
+            "rows taken whole"
+        );
+        let mut unread = answered(limit);
+        unread.unread = true;
+        assert_eq!(
+            credential_end(method, whole(), told_spent(), unread),
+            disagreed(),
+            "an answer a row would not take"
+        );
+        let mut refused = answered(limit);
+        refused.refused = true;
+        assert_eq!(
+            credential_end(method, disagreed(), told_spent(), refused),
+            Err(p::Outcome::Forbidden),
+            "the site's own no"
+        );
+    }
+}
+
+/// The time of a limit is the host's, whoever said the limit: the time the
+/// host read, no nearer than a minute where that is past and no further than
+/// an hour, and the minute where the host read none. So a plugin that asks off
+/// its routes and says a limit until a time of its own is told by its word,
+/// with no time it made up.
+#[test]
+fn the_time_of_a_limit_is_the_hosts_with_a_floor_and_a_cap() {
+    let now = 1_000_000;
+    let spent = |until| {
+        Err(p::Outcome::Spent {
+            pool: p::Pool::Calls,
+            until: p::At::new(until),
+        })
+    };
+    let mut off_its_routes = answered(None);
+    off_its_routes.gate_refused = true;
+    let word = credential_end(Method::Mint, disagreed(), told_spent(), off_its_routes);
+    assert_eq!(word, spent(7), "the word is the plugin's");
+    for (limit, want) in [
+        (None, now + 60),
+        (Some(now + 900), now + 900),
+        (Some(now + 3_600), now + 3_600),
+        (Some(now + 3_601), now + 3_600),
+        (Some(i64::MAX), now + 3_600),
+        (Some(now), now + 60),
+        (Some(-1), now + 60),
+    ] {
+        assert_eq!(
+            super::limit_held(word.clone(), limit.map(p::At::new), now),
+            spent(want),
+            "{limit:?}"
+        );
+    }
+    let limit = Some(p::At::new(now + 900));
+    for end in [whole(), disagreed(), Err(p::Outcome::Forbidden)] {
+        assert_eq!(super::limit_held(end.clone(), limit, now), end);
     }
 }

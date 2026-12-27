@@ -13,7 +13,11 @@ use work::{
 };
 
 fn world(name: &str) -> World {
-    let w = World::new(name);
+    curled(World::new(name))
+}
+
+/// `w` with what a world of these laws holds besides its own.
+fn curled(w: World) -> World {
     // The home keeps no shim of gh: the reads answer on the served site. A
     // run that still asked gh would reach the denied recorder of the PATH and
     // fail by name.
@@ -576,7 +580,8 @@ fn an_image_of_a_private_repository_that_cannot_be_fetched_is_left_out_and_the_c
 #[test]
 fn an_issue_github_does_not_hand_out_starts_no_cycle_and_what_the_last_cycle_left_stays_where_it_is(
 ) {
-    let w = world("images-no-issue");
+    // It serves the cycle's forge.sock: a short folder, so its path fits.
+    let w = curled(World::short());
     w.images_on(&[]);
     // The site holds no issue 7: the fetch of the images has nothing to
     // read the links from, as on a host whose GitHub does not hand the

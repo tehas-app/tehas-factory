@@ -19,7 +19,11 @@ release or `~/tehas/platform/bin/tehas setup` for a checkout. What it is not
 given it asks for when there is a terminal; without one, a missing setting is
 exit 78. A setting it takes from an `instance.env` that is already there is
 read, not run: one that holds a `$` or a backtick outside single quotes is
-exit 78, since the shell that sources the file would read it otherwise.
+exit 78, since the shell that sources the file would read it otherwise. The
+app's ID and the path of its key are taken as the factory takes them, from a
+shell that runs the file, so a path may start with `~/` and a comment may stand
+behind it. A `$` in one of those two is exit 78 too, but not in an old line of
+2.1 beside a new one, which is not used.
 
 | Option | What it is |
 | --- | --- |
@@ -28,7 +32,7 @@ exit 78, since the shell that sources the file would read it otherwise.
 | `--new-app` | Make [the adapter's app](/adapter-app) the factory acts as (below) |
 | `--app-owner <login>` | The organisation or user that owns the new app. Without it, the repository's owner |
 | `--app-name <name>` | The new app's name, up to 34 characters. Without it, `<repository>-factory` |
-| `--app-id <id>`, `--app-key-file <file>` | An app you have, in place of `--new-app`: its ID and its private key. Both or neither, and not with `--new-app`, else exit 64 |
+| `--app-id <id>`, `--app-key-file <file>` | An app you have, in place of `--new-app`: its ID and its private key, a regular file (a pipe is refused with 78). Both or neither, and not with `--new-app`, else exit 64 |
 | `--app-client-id <id>`, `--app-secret-file <file>` | For an app made before: its client id and a client secret made on its settings page, for the plugins' sign-in ([A GitHub App](/adapter-app#the-client-for-the-plugins-sign-in)). The secret is the file's first line, `-` for standard input. Each is one word of printable characters, else exit 78. A client id that is the secret or in the form of one, or that is of another app than `TEHAS_ADAPTER_APP_ID` names, is exit 78 too, also with `--force`, and so is a client secret that has the form of a client id; where the app cannot be told, as with an upstream named, a line says so. That the secret is the app's is not checked. They are written to `~/.config/tehas/adapter-app.client-id` and `adapter-app.client-secret`, mode 600, once every check passed. A value there that differs is replaced only with `--force`; a client id in another letter case is no difference. Both or neither, and not with `--new-app` or the answer `new`, else exit 64 |
 | `--endpoint <url>` | The OpenAI-compatible model endpoint, with its `/v1`. Its models are read from `<url>/models` |
 | `--model <id>` | The model. Needed when the endpoint offers more than one and there is no terminal to pick on |
@@ -47,9 +51,31 @@ each exits 64 and says why. `--labellers` is now `--labelers`; the factory
 acts as the adapter's app, so there is no token file; the app's installation on
 the repository is looked up. Run again on an instance that
 names an app and has its key, setup checks that app; `--new-app` then makes
-none. A key in `~/.config/tehas/adapter-app.pem` with no
+none. It reads the key from the file `TEHAS_ADAPTER_APP_KEY` names, where the
+instance has that line. An app a host of 2.1 names under `TEHAS_GITHUB_APP_ID`,
+with its key in `github-app.pem` or under `TEHAS_GITHUB_APP_KEY`, is found the
+same way, each old name with its notice; setup renames none of them. Where an
+old and a new name are both set and differ, the new one is used, and setup says
+so. A key in `~/.config/tehas/adapter-app.pem` with no
 `TEHAS_ADAPTER_APP_ID`, or an app ID with no key, stops `--new-app` with 78 and
 names `--app-id` and `--app-key-file`.
+
+To change the model endpoint, its key or the model of a running factory, drain
+it first with `tehas drain --wait <seconds>`: a cycle that is being prepared
+while the settings change ends with 78, and its issue is parked until a person
+asks for a retry. Then run `tehas setup --force` with the new `--endpoint`,
+`--model-key-file` or `--model`, and `tehas limit clear` once it says done.
+A cycle or session that already runs keeps the old endpoint and key to its end.
+Setup runs `install.sh`, which puts the change in use: the one beside
+the command, else that of `~/tehas/current`, or of the platform checkout on a
+host that updates from git. Where it finds none it says so, changes nothing and
+exits 78. Where `install.sh` fails, setup fails too: the settings are written and
+not in force yet, and the line names the command that puts them in force. Where
+the shell's `TEHAS_INSTANCE_DIR` names another folder than the factory's units
+read, setup changes nothing, names both and exits 78. On a factory that an
+industry runs it says that the industry writes
+its own gateway back at its next upgrade: change it in the industry's settings
+too.
 
 With an upstream given, or kept in an `instance.env` of an earlier run,
 setup prints the commands that take the four onto the adapter host's
@@ -100,8 +126,11 @@ after the endpoint check:
   domain it names none.
 - It prints the install link `https://github.com/apps/<slug>/installations/new`
   and waits up to 10 minutes, asking the adapter host's credential port
-  where the app is installed every 5 seconds, the new key signing each ask,
-  for the app to be installed. Then the run goes on as with `--app-id`.
+  where the app is installed every 20 seconds, the new key signing each ask,
+  for the app to be installed. Then the run goes on as with `--app-id`. A
+  used-up limit of GitHub ends the wait: setup names the time the limit ends.
+  Install the app, and run `tehas setup` again after that time: it finds the
+  app and checks it.
 
 In order, stopping at the first step that fails:
 
@@ -122,12 +151,20 @@ In order, stopping at the first step that fails:
    `~/.config/tehas/instance-dir` names): `instance.env` with the five required
    settings and `TEHAS_ADAPTER_APP_ID`, and `models.json` with the provider's `api`,
    `baseUrl`, `apiKey` and the model's `id`. The directory is mode 700, the
-   files 600. A given key is installed at `~/.config/tehas/adapter-app.pem`,
-   mode 600, and `instance.env` gets `TEHAS_ADAPTER_APP_ID`. Another key or
-   another app ID is replaced only with `--force`, which also drops the token
+   files 600. A given key is installed, mode 600, at the file
+   `TEHAS_ADAPTER_APP_KEY` names in `instance.env`, wherever that is, else at
+   `~/.config/tehas/adapter-app.pem`, and `instance.env` gets
+   `TEHAS_ADAPTER_APP_ID`. A home of 2.1 keeps its old lines and its
+   `github-app.pem`, and the key and the ID go there. Another key or
+   another app ID is replaced only with `--force`, which writes over the key
+   in that file, also where another program reads it, and also drops the token
    kept for the old key, and for another app what was looked up for it. The
    app's login goes to `~/tehas/state/github/login`, so the first poll knows
-   the bot. From here the factory's git acts as the app through `tehasbot
+   the bot. When the run changed the app's client secret or a model key, it says
+   that the one before is valid until it is deleted, whether the new one is too
+   short for [the mask](/host#what-the-mask-reads), and, with the MCP server on,
+   the command that restarts it. It prints no value and restarts nothing for it.
+   From here the factory's git acts as the app through `tehasbot
    git-credential`, which reads the app from these files
    ([the adapter's app](/adapter-app)). tehas installs no `gh`; the one an older `bootstrap.sh` put in `~/tehas/bin` stays first on `PATH`, at its old pin, and nothing of 2.2 calls it ([bootstrap.sh](/bootstrap)).
 3. It gives git the bot's login and noreply address
@@ -161,7 +198,8 @@ In order, stopping at the first step that fails:
    over 120 seconds is left as it is: the run names the path and the reason in
    a line `no fast-forward of the product checkout <path> (<why>); the checkout
    was left as it is`, and goes on with its status unchanged.
-5. It runs `install.sh` from the same tree as the command, then
+5. It runs `install.sh`, the one beside the command or else that of the tree
+   the host runs, then
    [tehas labels](#tehas-labels). With an upstream named neither the run nor
    `install.sh` makes labels, and each says the skip: this release leaves
    the labels out, and industry create and upgrade make them.

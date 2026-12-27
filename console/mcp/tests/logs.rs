@@ -9,7 +9,7 @@ use mcp::logs::{acquire, base64, masked, search, MATCHES_MAX, PLAIN_MAX, SEARCH_
 use mcp::rpc::{handle, Request};
 use mcp::tools::{call, Dirs, Output, ToolError};
 use serde_json::{json, Value};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::{Mutex, MutexGuard};
 use tehas_core::home::Home;
 use tehas_core::testdir::TestDir;
@@ -651,9 +651,8 @@ fn a_pgp_private_key_block_shows_no_body_in_the_answer() {
     assert_eq!(masked(&path).unwrap(), text);
 }
 
-// A plain read masks the log from its start to the end of its piece, so the
-// wait of this test is the mask of the log up to each piece, summed over the
-// pieces. In the debug profile the mask of a megabyte of these lines costs
+// A plain read masks the whole log, so the wait of this test is that mask,
+// once for each piece. In the debug profile the mask of a megabyte of these lines costs
 // about a second, so the log stays the smallest that still needs two pieces. A
 // piece is counted in bytes of the masked text and the mask makes these lines
 // about 40 percent shorter, so a file of about 1.75 MB masks to just over the
@@ -697,7 +696,6 @@ fn pieces_join() {
         match out["next"].as_u64() {
             Some(n) => offset = n,
             None => {
-                // The last piece read the log to its end, so it knows the size.
                 assert_eq!(out["size"], whole.len());
                 break;
             }
@@ -707,40 +705,99 @@ fn pieces_join() {
     assert_eq!(joined, whole);
 }
 
-// A plain read of the head of a log masks only as far as the piece it gives:
-// a one-byte read of a log of many lines does not read the log to its end, so
-// it has no size to give, and its next is the byte after the one it gave.
+// The size a one byte read of the transcript gives, after checking that the
+// last piece and the gzip answer give the same number.
+fn size_of(env: &Env) -> usize {
+    let whole = masked(&env.dirs.logs.join(transcript(7))).unwrap();
+    let first = env.plain(json!({"file": "transcript", "bytes": 1}));
+    let last = env.plain(json!({"file": "transcript", "offset": whole.len()}));
+    let Ok(Output::Blob { meta, blob, .. }) = env.log(json!({"file": "transcript", "gzip": true}))
+    else {
+        panic!("not a blob")
+    };
+    assert_eq!(gunzip(&blob), whole);
+    for out in [&first, &last, &meta] {
+        assert_eq!(out["size"], whole.len(), "{out}");
+    }
+    whole.len()
+}
+
+fn sized(name: &str, log: &[u8]) -> Env {
+    Env::new(name, "work", 7, &[("transcript", &transcript(7), log)])
+}
+
 #[test]
-fn a_short_read_stops_at_its_piece() {
+fn a_short_read_gives_its_piece_and_the_size_of_the_log() {
     let _t = turn();
     let mut log = String::new();
     for i in 0..5000 {
         log.push_str(&format!("line {i} {}\n", token()));
     }
-    let env = Env::new(
-        "head",
-        "work",
-        7,
-        &[("transcript", &transcript(7), log.as_bytes())],
-    );
+    let env = sized("head", log.as_bytes());
     let whole = masked(&env.dirs.logs.join(transcript(7))).unwrap();
+    assert_eq!(size_of(&env), whole.len());
     let out = env.plain(json!({"file": "transcript", "bytes": 1}));
     assert_eq!(out["text"], &whole[..1]);
     assert_eq!(out["next"], 1);
-    assert!(out.get("size").is_none(), "{out}");
 
     let at = whole.find("line 10 ").unwrap();
     let out = env.plain(json!({"file": "transcript", "offset": at, "bytes": 8}));
     assert_eq!(out["text"], &whole[at..at + 8]);
     assert_eq!(out["next"], at + 8);
-    assert!(out.get("size").is_none(), "{out}");
+    assert_eq!(out["size"], whole.len());
 
-    // A read that reaches the end masks the whole log and gives its size.
     let last = whole.len() - 4;
     let out = env.plain(json!({"file": "transcript", "offset": last}));
     assert_eq!(out["text"], &whole[last..]);
     assert_eq!(out["size"], whole.len());
     assert!(out.get("next").is_none(), "{out}");
+}
+
+// The file's own length would tell how long a secret below the piece is.
+#[test]
+fn the_size_counts_the_masked_text_below_the_piece() {
+    let _t = turn();
+    let key = format!(
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n{0}\n{0}\n-----END OPENSSH PRIVATE KEY-----\n",
+        "aB3kQ7rT".repeat(8)
+    );
+    let log = format!("first\n{key}between\n{}last\n", secret_log());
+    let env = sized("sizemask", log.as_bytes());
+    assert!(size_of(&env) < log.len());
+}
+
+#[test]
+fn the_size_of_a_log_that_is_not_utf8_counts_what_is_sent() {
+    let _t = turn();
+    let log = b"first\n\xff\xfe and \xc3\nlast\n";
+    // Each of the three bad bytes is sent as U+FFFD, three bytes long.
+    assert_eq!(size_of(&sized("sizebytes", log)), log.len() + 3 * 2);
+}
+
+#[test]
+fn the_size_counts_no_newline_the_log_does_not_end_with() {
+    let _t = turn();
+    assert_eq!(size_of(&sized("sizelast", b"first\nlast")), 10);
+}
+
+#[test]
+fn an_empty_log_has_the_size_0() {
+    let _t = turn();
+    let env = sized("sizeempty", b"");
+    assert_eq!(size_of(&env), 0);
+    let e = env.error(json!({"file": "transcript", "offset": 1}));
+    assert_eq!(e, "offset is past the end; the size is 0");
+}
+
+#[test]
+fn a_log_that_grew_gives_the_newer_size() {
+    let _t = turn();
+    let env = sized("sizegrew", b"first\nsecond\n");
+    assert_eq!(size_of(&env), 13);
+    let path = env.dirs.logs.join(transcript(7));
+    let mut f = std::fs::File::options().append(true).open(path).unwrap();
+    f.write_all(b"third\n").unwrap();
+    assert_eq!(size_of(&env), 19);
 }
 
 #[test]

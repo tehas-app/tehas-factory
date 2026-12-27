@@ -6,8 +6,9 @@ use super::clean::iso;
 use super::known::Known;
 use super::Fault;
 use super::{
-    has, of_epic, on_epic, or_unknown, refusal_words, Action, Choice, End, LabelChange, Poll,
-    RefreshOf, RetryTick, Room, Spend, Start, StartExtra, Step, ATTENTION, CLASSIC, LEAN, READY,
+    has, held_one, of_epic, on_epic, or_unknown, refusal_words, Action, Choice, End, LabelChange,
+    Over, Poll, RefreshOf, RetryTick, Room, Spend, Start, StartExtra, Step, ATTENTION, CLASSIC,
+    LEAN, READY,
 };
 use crate::answer::{self, Overlay};
 use crate::questions::{self, Answer, Asked, Pressed};
@@ -34,15 +35,10 @@ fn refresh_labels_why(have: &[String]) -> Option<String> {
     if has(have, "needs-human-attention") && has(have, "tehas:ready") {
         return Some("it was handed off and carries tehas:ready".into());
     }
-    [
-        "tehas:running",
-        "tehas:millwright-escalated",
-        "tehas:plan",
-        "tehas:planning",
-    ]
-    .into_iter()
-    .find(|l| has(have, l))
-    .map(|l| format!("it carries {l}"))
+    ["tehas:millwright-escalated", "tehas:plan", "tehas:planning"]
+        .into_iter()
+        .find(|l| has(have, l))
+        .map(|l| format!("it carries {l}"))
 }
 
 /// tehas_refresh_rule's refresh_why: what keeps a pull request from being
@@ -313,7 +309,7 @@ impl Poll<'_> {
     /// is not reached, so an open session is not closed on a read the poll
     /// could not make.
     pub(super) fn questions(&mut self, room: &Room, bot: &str) -> Step {
-        let fresh = self.plan_turns();
+        let fresh = self.plan_turns(room);
         let Some(asking) = self.s.asking.clone() else {
             self.need("asking");
             return Ok(());
@@ -487,6 +483,7 @@ impl Poll<'_> {
             ));
             return Ok(None);
         }
+        self.uncounted_replies(n, &ans);
         Ok(Some(Open {
             ans,
             id: qid,
@@ -649,6 +646,17 @@ impl Poll<'_> {
         if !self.raw_ok(n) {
             return Ok(None);
         }
+        // Any hold that counts ends the answer as a press of Hold does.
+        if let Err(ended) = self.unheld_at(n, &ans.tick.at) {
+            let what = match &ended {
+                Ended::Held(who) | Ended::TakenOff(_, who) => {
+                    format!("a comment by '{}' holds the issue since", or_unknown(who))
+                }
+                Ended::Unread(why) => refusal_words(*why).to_string(),
+            };
+            self.log(format!("skip #{n}: the retry that {by} answered is not started: {what}; answer `retry` again to start it"));
+            return Ok(None);
+        }
         let mut remove = vec!["tehas:question".to_string()];
         for l in ["tehas:ready", "tehas:millwright-escalated"] {
             if has(have, l) {
@@ -735,11 +743,6 @@ impl Poll<'_> {
                 return Err(End(0));
             }
             self.act_gates(n);
-            self.act(Action::Say {
-                issue: n,
-                say: "Tehas starts this issue again on its own: its last cycle was parked by a provider outage, and the model endpoint answers again. It does this once. If the new cycle is parked the same way, it waits for a person.".into(),
-                markers: Vec::new(),
-            });
             self.d.picked.push(n);
             self.act_start(n, *start);
             return Err(End(0));
@@ -776,6 +779,16 @@ impl Poll<'_> {
             return Ok(None);
         };
         Ok(Some(matches!(self.owed_start(p)?, Owed::Start(..))))
+    }
+
+    /// Says on `n` that its text is not the one its retry rests on.
+    /// The retry is spent with it, so it is said once.
+    fn outage_text_changed(&mut self, n: u64) {
+        self.act(Action::Say {
+            issue: n,
+            say: format!("Tehas did not start this issue again after the provider outage: its title or text was changed after it was first approved. To start it, an account named in `TEHAS_ALLOWED_LABELERS` applies `{READY}` to this issue itself."),
+            markers: Vec::new(),
+        });
     }
 
     /// What the retry the park `p` is owed comes to: every check of rule 4a
@@ -883,6 +896,7 @@ impl Poll<'_> {
                 return Ok(Owed::Held);
             }
         };
+        let mut changed = false;
         let held = matches!(driver, Choice::Stranger(_))
             || view.state.as_deref() != Some("OPEN")
             || !has(&have, "needs-human-attention")
@@ -893,7 +907,10 @@ impl Poll<'_> {
                 let (what, again) = ("its last cycle began", "apply tehas:ready");
                 match self.text_since(n, &root.at, root.approver(), what, again)? {
                     super::Since::Same => false,
-                    super::Since::Changed => true,
+                    super::Since::Changed => {
+                        changed = true;
+                        true
+                    }
                     super::Since::Unjudged => {
                         let out = format!("to go on with it, a person must {again}");
                         self.unjudged(n, &format!("after {what}"), &out);
@@ -919,32 +936,67 @@ impl Poll<'_> {
                         markers: Vec::new(),
                     });
                 }
+                if changed {
+                    self.outage_text_changed(n);
+                }
             }
             return Ok(Owed::Held);
         }
         // No person acts at this start: a removal of the label since the
         // approval ends it here as it does at any other.
-        match self.root_outlasts(n, &root) {
-            Ok(()) => {}
-            Err((on, Ended::TakenOff(label, who))) => {
+        let stands = self.root_outlasts(n, &root);
+        let stands = stands.and_then(|()| self.root_unheld(n, &root));
+        let over = match stands {
+            Ok(()) => None,
+            Err(Over::Ended(on, Ended::TakenOff(label, who))) => {
                 let (label, who, on) = (label.name(), or_unknown(&who), of_epic(n, on));
-                self.log(format!("skip #{n}: its retry after a provider outage is not started: {label} was taken off{on} by '{who}' after its approval; it waits for a person"));
+                Some(format!(
+                    "{label} was taken off{on} by '{who}' after its approval"
+                ))
+            }
+            Err(Over::Ended(on, Ended::Held(who))) => {
+                let (who, it) = (or_unknown(&who), held_one(n, on, "it"));
+                Some(format!("a comment by '{who}' held {it} after its approval"))
+            }
+            Err(Over::Changed(epic, what)) => {
+                Some(format!("its epic #{epic} was approved again, but {what}"))
+            }
+            Err(Over::Ended(on, Ended::Unread(why))) => {
+                let (why, on) = (refusal_words(why), on_epic(n, on));
+                self.log(format!("skip #{n}: its retry after a provider outage waits: whether its approval still stands could not be read{on}: {why}; {READY} by an allowed account starts it"));
+                return Ok(Owed::Held);
+            }
+        };
+        if let Some(what) = over {
+            self.log(format!("skip #{n}: its retry after a provider outage is not started: {what}; it waits for a person"));
+            if !self.dry {
+                self.act(Action::ParkRetry {
+                    issue: n,
+                    how: Spend::Outage,
+                });
+            }
+            return Ok(Owed::Held);
+        }
+        // Whoever changed it: the text is the one approved, as a refresh and a
+        // finish ask.
+        match text::is_approved(&self.text(n), &root.body_sha256) {
+            Some(true) => {}
+            None => {
+                self.text_waits(n, None);
+                return Ok(Owed::Held);
+            }
+            Some(false) => {
+                let by = &root.by;
+                self.log(format!("skip #{n}: its retry after a provider outage is not started: its text is not the text {by} first approved; it waits for a person"));
                 if !self.dry {
                     self.act(Action::ParkRetry {
                         issue: n,
                         how: Spend::Outage,
                     });
+                    self.outage_text_changed(n);
                 }
                 return Ok(Owed::Held);
             }
-            Err((on, Ended::Unread(why))) => {
-                let (why, on) = (refusal_words(why), on_epic(n, on));
-                self.log(format!("skip #{n}: its retry after a provider outage waits: whether its approval still stands could not be read{on}: {why}; {READY} by an allowed account starts it"));
-                return Ok(Owed::Held);
-            }
-        }
-        if !self.raw_ok(n) {
-            return Ok(Owed::Held);
         }
         let mut remove = if has(&have, "tehas:question") {
             vec!["tehas:question".to_string()]
@@ -984,7 +1036,8 @@ impl Poll<'_> {
 
     /// Why the refresh `n` asks for waits for a person, or for a read: the
     /// approval its pull request rests on ended when `tehas:ready` was taken
-    /// off the issue since, or whether it was could not be read. No person
+    /// off the issue or a comment held it since, or whether it was could not be
+    /// read. A hold is known once the refresh would start. No person
     /// acts at a refresh. None while nothing of that keeps it, and where the
     /// record names no approval, which drops the request.
     pub(super) fn refresh_ended(&self, n: u64) -> Option<String> {
@@ -993,25 +1046,44 @@ impl Poll<'_> {
         let rests = record
             .base(self.c.comment_approval)
             .filter(|b| b.stands(self.c))?;
-        let (on, ended) = self.root_outlasts(n, &rests).err()?;
+        let over = self.root_outlasts(n, &rests).err().or_else(|| {
+            let hold = self.known_hold_of(n, &rests);
+            hold.filter(|over| self.keeps_refresh(n, over))
+        })?;
         // The label drops the request there: `refresh_labels_why`.
-        let handed = matches!(self.work(n).map(|w| &w.labels), Some(Labels::Names(have)) if has(have, ATTENTION));
+        let labels = self.work(n).map(|w| &w.labels);
+        let handed = matches!(labels, Some(Labels::Names(have)) if has(have, ATTENTION));
         let but = match handed {
-            true => {
-                format!("; on this issue, which carries {ATTENTION}, it drops the request")
-            }
+            true => format!("; on this issue, which carries {ATTENTION}, it drops the request"),
             false => String::new(),
         };
-        Some(match ended {
-            Ended::TakenOff(label, who) => {
+        let why = match over {
+            Over::Changed(epic, what) => {
+                format!("the refresh of #{n} waits: its epic #{epic} was approved again, but {what}; {READY} by an allowed account frees it")
+            }
+            Over::Ended(on, Ended::Held(who)) => {
+                let (who, held) = (or_unknown(&who), held_one(n, on, "the issue"));
+                format!("the refresh of #{n} waits: a comment by '{who}' holds {held} since the approval it rests on; {READY} by an allowed account frees it")
+            }
+            Over::Ended(on, Ended::TakenOff(label, who)) => {
                 let (label, who, on) = (label.name(), or_unknown(&who), of_epic(n, on));
-                format!("the refresh of #{n} waits: {label} was taken off{on} by '{who}' after the approval it rests on; {READY} by an allowed account frees it{but}")
+                format!("the refresh of #{n} waits: {label} was taken off{on} by '{who}' after the approval it rests on; {READY} by an allowed account frees it")
             }
-            Ended::Unread(why) => {
+            Over::Ended(on, Ended::Unread(why)) => {
                 let (why, on) = (refusal_words(why), on_epic(n, on));
-                format!("the refresh of #{n} waits until a poll can read whether its approval still stands{on}: {why}; {READY} by an allowed account frees it too{but}")
+                format!("the refresh of #{n} waits until a poll can read whether its approval still stands{on}: {why}; {READY} by an allowed account frees it too")
             }
-        })
+        };
+        // Left out where the next poll would not read the whole of it back.
+        let whole = why.len() + but.len() <= crate::snapshot::HELD_MAX;
+        Some(if whole { why + &but } else { why })
+    }
+
+    /// Whether what is known of a hold on `n` keeps its refresh: one that was
+    /// read does, unless an allowed account's label is newer, and one that
+    /// could not be read does while no such label stands.
+    fn keeps_refresh(&self, n: u64, over: &Over) -> bool {
+        !matches!(over, Over::Ended(_, Ended::Unread(_))) || !self.own_ready(n)
     }
 
     /// What `tehas status` says of the requests in `waits`, each with its
@@ -1063,8 +1135,23 @@ impl Poll<'_> {
         self.log(format!("drop the refresh of #{n}: {why}"));
         if !self.dry {
             self.act(Action::RefreshDrop(n));
+            self.refresh_gone(n);
         }
         Ok(None)
+    }
+
+    /// The demand no longer tells the dropped request of `n` as waiting. The
+    /// next poll logs what the others wait for, where that was not said yet.
+    fn refresh_gone(&mut self, n: u64) {
+        let told = self.refresh_waits.len();
+        self.refresh_waits.retain(|(waits, _)| *waits != n);
+        if told == self.refresh_waits.len() {
+            return;
+        }
+        if let Some(super::Demand::Counted(c)) = &mut self.d.demand {
+            let held = Self::refresh_waiting(&self.refresh_waits);
+            c.refresh_hold = (!held.is_empty()).then_some(held);
+        }
     }
 
     /// refresh_say: a hold a person can act on, said once for each key.
@@ -1081,6 +1168,12 @@ impl Poll<'_> {
                 say: format!("Tehas does not refresh this issue's pull request on its own: {why}. It conflicts with the branch: a person resolves the conflict, or closes the pull request and then applies `tehas:ready` to start a fresh cycle."),
             });
         }
+        Ok(None)
+    }
+
+    /// A refresh request that stays for a later poll.
+    fn refresh_later(&mut self, n: u64, why: &str) -> Step<Option<Start>> {
+        self.log(format!("wait #{n}: its refresh waits: {why}"));
         Ok(None)
     }
 
@@ -1106,7 +1199,8 @@ impl Poll<'_> {
         };
         let pr = req.pr;
         if self.running(n) {
-            return self.refresh_drop(n, "a cycle runs on it");
+            // A refresh that ran nothing writes its request before it ends.
+            return self.refresh_later(n, "a cycle runs on it");
         }
         if self.plan_open(n) {
             return self.refresh_drop(n, "a planning session is open on it");
@@ -1132,6 +1226,11 @@ impl Poll<'_> {
             .work(n)
             .map(|w| w.labels.names().to_vec())
             .unwrap_or_default();
+        // The labels are read before the cycles, so one that ended between
+        // the two reads is seen here only.
+        if has(&have, "tehas:running") {
+            return self.refresh_later(n, "it carries tehas:running");
+        }
         if let Some(why) = refresh_labels_why(&have) {
             return self.refresh_drop(n, &why);
         }
@@ -1166,19 +1265,11 @@ impl Poll<'_> {
                 &format!("its title or text was changed since {by} approved it"),
             );
         }
-        let t = self.text(n);
-        let Some(raw) = t.raw.text().map(text::body_sum) else {
+        let Some(same) = text::is_approved(&self.text(n), &rests.body_sha256) else {
             self.text_waits(n, None);
             return Ok(None);
         };
-        // As in `park_holds`: the fallback holds only while the body was
-        // never edited since the approval. An approval taken before the site
-        // held its own text records the rendered text, so it holds on that;
-        // a body changed since, by tehas's own marker included, needs one
-        // fresh approval.
-        let old = !matches!(t.last_edited, tehas_core::events::Stamp::At(_))
-            && text::body_sum(t.body_text()) == rests.body_sha256;
-        if raw != rests.body_sha256 && !old {
+        if !same {
             return self.refresh_drop(n, &format!("its text is not the text {by} approved"));
         }
         let node = match self.s.pulls.get(&pr).cloned() {
@@ -1310,8 +1401,16 @@ impl Poll<'_> {
                     branch
                 },
             }),
+            // A lean refresh takes the label off as it starts: the cycle that
+            // puts it back is told it was there.
+            attention: has(&have, "needs-human-attention"),
             ..StartExtra::default()
         };
+        // It waits and keeps its request; the demand says why.
+        let hold = self.root_unheld(n, &rests).err();
+        if hold.is_some_and(|over| self.keeps_refresh(n, &over)) {
+            return Ok(None);
+        }
         driver.bind(&mut extra, &mut remove, &have);
         Ok(Some(Start {
             starter: by,
@@ -1337,7 +1436,10 @@ mod tests {
         assert_eq!(refresh_count(&json!({"how": "approved"}), &base), Some(0));
         let other = json!({"how": "refresh", "refreshes": 2, "rests_on": {"at": "2026-09-01T00:00:00Z", "by": "alice"}});
         assert_eq!(refresh_count(&other, &base), Some(0));
-        let bad = json!({"how": "refresh", "refreshes": 0, "rests_on": base});
+        // The last start was a refresh whose push check was refused.
+        let none = json!({"how": "refresh", "refreshes": 0, "rests_on": base});
+        assert_eq!(refresh_count(&none, &base), Some(0));
+        let bad = json!({"how": "refresh", "refreshes": -1, "rests_on": base});
         assert_eq!(refresh_count(&bad, &base), None);
     }
 

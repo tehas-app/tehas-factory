@@ -103,10 +103,7 @@ fn a_parked_end_of_an_issue_past_the_history_read_is_handed_to_a_person() {
     let s = w.serve(past_the_read(600));
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(
-        &r.out,
-        "the label history of #8 is past what the board's read holds",
-    );
+    has(&r.out, "the board could not read #8 whole");
     has(&r.out, "park #8: it is marked");
     lacks(&r.out, "skip #8");
     // Its marks as the site's list gives them: a read with its history would
@@ -232,7 +229,7 @@ fn a_question_the_site_took_without_an_answer_is_found_not_asked_again() {
     parked_end(&w);
     let s = site_that_took_it_unanswered(&w);
     let r = w.poll();
-    has(&r.out, "may have been posted");
+    has(&r.out, "may have been made");
     assert_eq!(s.marks_of(8), [RUNNING, ATTENTION], "{}", r.out);
     for _ in 0..2 {
         let r = w.poll();
@@ -260,4 +257,212 @@ fn a_question_the_site_took_is_not_asked_again_after_a_poll_that_could_not_read_
     assert_eq!(s.notes_on(8).len(), 1, "{}", r.out);
     assert_eq!(s.marks_of(8), [ATTENTION, QUESTION], "{}", r.out);
     assert_ne!(w.park_q(8), "none");
+}
+
+/// #8's cycle on record as ended with its pull request waiting for a merge.
+fn waiting_end(w: &World) {
+    let how = ["--status", "handoff", "--step", "review", "--rc", "10"];
+    let cap = ["--cap", "awaiting-human-merge"];
+    w.t_ended(8, "alice", "approved", &[&how[..], &cap].concat());
+}
+
+const AWAITING: Mark = Mark::State(State::AwaitingMerge);
+
+/// A finished cycle whose take-off of the running mark waited for a lost
+/// claim, or whose new mark did not go on, or whose lost claim landed after
+/// its end: the poll puts the marks right and parks nothing.
+#[test]
+fn a_pull_request_that_waits_for_its_merge_is_never_parked_for_its_marks() {
+    let now = tehas_core::time::now();
+    for (name, there, since) in [
+        ("both", true, now - 600),
+        ("only-running", false, now - 600),
+        ("landed-late", true, now + 5),
+    ] {
+        let w = World::new(&format!("ended-merge-{name}"));
+        waiting_end(&w);
+        let s = w.serve(default_world().ticket(8, |t| {
+            let t = t.title("Eight").text("Words.").mark(RUNNING);
+            let t = if there { t.mark(AWAITING) } else { t };
+            let at = Some(At::new(since));
+            t.event(Happened::Marked(RUNNING), Some("tehas-bot"), at)
+        }));
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{name}: {}", r.out);
+        assert_eq!(s.marks_of(8), [AWAITING], "{name}: {}", r.out);
+        assert_eq!(s.notes_on(8), Vec::<String>::new(), "{name}");
+        lacks(&r.out, "park #8");
+    }
+}
+
+/// From the lost claim to the poll after the settle time: the open rows hold
+/// the take-off, which is said and parks nothing, and the poll that settles
+/// them takes the mark off.
+#[test]
+fn a_lost_claim_ends_as_a_pull_request_that_waits_for_its_merge() {
+    // The claim was sent twice, so that it is there settles neither row
+    // before the settle time.
+    for (name, ago, marks) in [
+        ("early", 30, vec![RUNNING, AWAITING]),
+        ("late", 1400, vec![AWAITING]),
+    ] {
+        let w = World::new(&format!("ended-claim-{name}"));
+        waiting_end(&w);
+        let since = At::new(tehas_core::time::now() - 600);
+        let s = w.serve(default_world().ticket(8, |t| {
+            let t = t.title("Eight").text("Words.").mark(RUNNING).mark(AWAITING);
+            t.event(Happened::Marked(RUNNING), Some("tehas-bot"), Some(since))
+        }));
+        let on = tehas_ports::Write::Mark {
+            ticket: s.world.key(8),
+            mark: RUNNING,
+        };
+        let write = serde_json::to_string(&on).unwrap();
+        let args = json!({ "repo": s.world.project().as_str() }).to_string();
+        for at in [ago, ago - 10].map(|ago| tehas_core::time::now() - ago) {
+            let must = |args: &[&str]| {
+                let r = w.store_at(at, args);
+                assert_eq!(r.rc, 0, "{args:?}: {}", r.out);
+                r.out
+            };
+            must(&["poll-begin"]);
+            let poll = at.to_string();
+            let made = must(&[
+                "journal-record",
+                "--poll",
+                &poll,
+                "--write",
+                &write,
+                "--args",
+                &args,
+                "--before",
+                &poll,
+            ]);
+            let made: serde_json::Value = serde_json::from_str(&made).unwrap();
+            let id = made["action"].to_string();
+            must(&["journal-attempt", "--action", &id]);
+            must(&["journal-settle", "--action", &id, "--result", "unknown"]);
+        }
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{name}: {}", r.out);
+        lacks(&r.out, "park #8");
+        assert_eq!(s.marks_of(8), marks, "{name}: {}", r.out);
+        assert_eq!(s.notes_on(8), Vec::<String>::new(), "{name}");
+        if name == "early" {
+            has(&r.out, "may still land until");
+            let r = w.poll();
+            lacks(&r.out, "may still land until");
+            lacks(&r.out, "park #8");
+        }
+    }
+}
+
+/// A pull request closed unmerged, or a park the store did not take, ends with
+/// the words of one that waits for its merge, and parked: a person's turn.
+#[test]
+fn a_parked_end_with_no_park_on_record_does_not_wait_for_a_merge() {
+    let w = World::new("ended-parked-unrecorded");
+    let end = ["--status", "handoff", "--step", "review", "--rc", "10"];
+    let cap = ["--cap", "awaiting-human-merge", "--parked"];
+    w.t_ended(8, "alice", "approved", &[&end[..], &cap].concat());
+    let s = w.serve(site(600));
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(s.marks_of(8), [ATTENTION], "{}", r.out);
+}
+
+/// Three polls after a cycle's comment whose record got no answer: its row is
+/// intended, the comment went with none, and a note of the same text is owed.
+/// The row is closed, and the comment is not sent again, `there` or not yet to
+/// be seen. The log does not say that it was not made.
+#[test]
+fn a_comment_that_went_with_no_row_is_not_sent_again_as_its_row_is_closed() {
+    use tehas_ports::{Body, TicketKey, Write};
+    let text = "Tehas cycle stopped, said once.";
+    for there in [true, false] {
+        let w = World::new(&format!("ended-no-row-{there}"));
+        let now = tehas_core::time::now();
+        w.t_ended(8, "alice", "approved", &["--step", "develop", "--rc", "30"]);
+        let note = Write::TicketNote {
+            ticket: TicketKey::Number(std::num::NonZeroU64::new(8).unwrap()),
+            body: Body::Text(text.into()),
+            markers: vec![],
+        };
+        let (since, at) = (now - 300, (now - 300).to_string());
+        w.store_at(since, &["poll-begin"]);
+        let kept = serde_json::to_string(&tehas_core::journal::kept(&note).unwrap()).unwrap();
+        let args = r#"{"repo":"acme/widget","cycle":{"issue":8,"attempt":1}}"#;
+        let mut record = vec!["journal-record", "--poll", &at, "--before", &at];
+        record.extend(["--write", &kept, "--args", args]);
+        let r = w.store_at(since, &record);
+        assert_eq!(r.rc, 0, "{}", r.out);
+        let owed = tehas_core::owed::Owed {
+            attempt: 1,
+            note,
+            since,
+            ended: now - 1,
+            offers: None,
+            known: None,
+            tried_since: None,
+        };
+        tehas_core::owed::keep(&w.home, 8, &[owed]).unwrap();
+        let s = w.serve(default_world().ticket(8, |t| {
+            let t = t.title("Eight").text("Words.").mark(ATTENTION);
+            match there {
+                true => t.note(77, tehas_ports::fake::FACTORY, At::new(since + 1), text),
+                false => t,
+            }
+        }));
+        let mut out = String::new();
+        for _ in 0..3 {
+            let r = w.poll();
+            assert_eq!(r.rc, 0, "{}", r.out);
+            out += &r.out;
+        }
+        assert_eq!(s.notes_on(8), Vec::<String>::new(), "{there}: {out}");
+        assert_eq!(w.store_ok(&["journal-open"])["actions"], json!([]), "{out}");
+        has(&out, "is closed, for nothing records an attempt: look at ");
+        lacks(&out, "did not happen");
+        lacks(&out, "decides it again");
+    }
+}
+
+/// A report that died after any number of the writes of a park, its end not on
+/// record and its lock free: the polls leave the issue to a person, with one
+/// comment at most, and start nothing.
+#[test]
+fn a_park_cut_off_at_any_step_is_a_persons_and_starts_nothing() {
+    for step in 0..=5 {
+        let w = World::new(&format!("ended-cut-{step}"));
+        let now = tehas_core::time::now();
+        w.t_approve(8, "alice", "approved", 1_700_000_000, &[]);
+        w.t_started(8, Some(now - 7200), &[]);
+        if step >= 2 {
+            let question = if step >= 4 { "77" } else { "-" };
+            w.t_park(8, "verify-failed:develop", question, &["--step", "develop"]);
+        }
+        let s = w.serve(default_world().ticket(8, |t| {
+            let on = Happened::Marked(RUNNING);
+            let since = Some(At::new(now - 7260));
+            let mut t = t.title("Eight").text("Words.").mark(RUNNING);
+            t = t.event(on, Some("tehas-bot"), since);
+            if step >= 1 {
+                t = t.mark(ATTENTION);
+            }
+            if step >= 3 {
+                let at = At::new(now - 100);
+                t = t.note(77, tehas_ports::fake::FACTORY, at, "The question.");
+            }
+            if step >= 5 {
+                t = t.mark(QUESTION);
+            }
+            t
+        }));
+        let out: String = (0..3).map(|_| w.poll().out).collect();
+        let marks = s.marks_of(8);
+        assert!(!marks.contains(&RUNNING), "{step}: {marks:?} {out}");
+        assert!(marks.contains(&ATTENTION), "{step}: {marks:?} {out}");
+        assert!(s.notes_on(8).len() <= 1, "{step}: {out}");
+        assert_eq!(w.calls("fake-start"), "", "{step}: {out}");
+    }
 }

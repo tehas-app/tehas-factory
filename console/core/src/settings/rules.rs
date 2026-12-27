@@ -6,6 +6,8 @@
 //! to one is a change to behaviour.
 
 use crate::grammar::all_digits;
+use tehas_plugin_manifest::shapes::{all, class};
+pub use tehas_plugin_manifest::shapes::{is_count, is_repo};
 
 /// The ceiling of a planning turn. The unit of a turn gets RuntimeMaxSec = the
 /// limit + 900 (dispatch/src/apply/turn.rs), so 7200 is 2h15, inside the unit's
@@ -148,13 +150,18 @@ pub enum Rule {
     McpKeys,
     /// Whole seconds from 0 to the bound: 0 refuses at once.
     Seconds(u64),
-    /// `<name>=<url>@<commit>` entries, [`crate::plugin::pins`].
+    /// `<name>=<url>@<commit>` entries, or with a version's tag in place of
+    /// the commit, [`crate::plugin::entries_of`].
     Plugins,
-    /// Plugin names, the names [`crate::plugin::pins`] gives, one space
+    /// Plugin names, the names [`crate::plugin::entries_of`] gives, one space
     /// apart: TEHAS_PLUGINS_OFF.
     PluginOff,
     /// A commit and its grants, [`crate::plugin::grants`].
     PluginGrants,
+    /// The door's component cap: a whole number of bytes that is a whole
+    /// number of mebibytes, from 1 MiB to 64 MiB, read by
+    /// [`crate::plugin::door::component_max_of`].
+    ComponentMax,
     /// Slots at once: the count grammar of [`is_count`], 0 included.
     Slots,
     /// The plugins' gate: `address:<port>`, with a private or loopback
@@ -224,6 +231,7 @@ impl Rule {
             Rule::Plugins => "plugins",
             Rule::PluginOff => "plugin-off",
             Rule::PluginGrants => "plugin-grants",
+            Rule::ComponentMax => "component-max",
             Rule::Slots => "slots",
             Rule::GateAddress => "gate-address",
             Rule::Selector => "selector",
@@ -277,6 +285,7 @@ impl Rule {
             Rule::Plugins => "floorplan",
             Rule::PluginOff => "Floorplan",
             Rule::PluginGrants => "view",
+            Rule::ComponentMax => "12mib",
             Rule::Slots => "-1",
             Rule::GateAddress => "0.0.0.0:8095",
             Rule::Selector => "default",
@@ -365,6 +374,10 @@ pub const TABLE: &[Setting] = &[
     // the load refusing one it does not name.
     given_or("TEHAS_PLUGINS_OFF", Rule::PluginOff, ""),
     given("TEHAS_PLUGIN_GRANTS_<NAME>", Rule::PluginGrants),
+    // The door's component cap, in bytes: the largest component an ask
+    // may carry, read by the door's codec and the gate's read budget
+    // (plugin spec 2.0.0, the owner's decision of 2026-12-16).
+    always("TEHAS_PLUGIN_COMPONENT_MAX", Rule::ComponentMax, "33554432"),
     given(
         "TEHAS_PLUGIN_ACCESS",
         Rule::OneOf(
@@ -523,6 +536,14 @@ pub const HOST: &[Setting] = &[
     given("TEHAS_MCP_CHECKOUT", Rule::Checkout),
     given_or("TEHAS_UPDATE_LOCK_WAIT", Rule::Seconds(300), "10"),
 ];
+
+/// Whether `name` starts as the settings do. A check of a file shows no other
+/// name, only its line's number.
+pub fn ours(name: &str) -> bool {
+    ["TEHAS_", "PI_ENSEMBLE_", "PI_RUKAS_"]
+        .iter()
+        .any(|front| name.starts_with(front))
+}
 
 /// Whether ~/.config/tehas/env may set `name`: a setting of [`HOST`], or
 /// TEHAS_MANAGER_VERSION and TEHAS_MANAGER_NAME, which the program that
@@ -695,9 +716,13 @@ fn verdict(rule: Rule, v: &str) -> Result<(), String> {
         ),
         // The bound of the count is TEHAS_PLUGINS_MAX, not the rule: the
         // load holds it, in plugins_together, where both lines are read.
-        Rule::Plugins => crate::plugin::pins_of(v, usize::MAX).map(|_| ()),
+        Rule::Plugins => crate::plugin::entries_of(v, usize::MAX).map(|_| ()),
         Rule::PluginOff => crate::plugin::off_list(v).map(|_| ()),
         Rule::PluginGrants => crate::plugin::grants(v).map(|_| ()),
+        Rule::ComponentMax => refuse(
+            !v.is_empty() && crate::plugin::door::component_max_of(v).is_some(),
+            COMPONENT_MAX_WHY,
+        ),
         Rule::GateAddress => refuse(gate_address(v), GATE_WHY),
         Rule::Selector => selector(v),
         Rule::Upstream(none) => refuse(v.is_empty() || v == none || is_upstream(v), UPSTREAM_WHY),
@@ -761,20 +786,14 @@ const TOKEN_WHY: &str =
 const AUTO_GONE: &str = "expected a whole number: auto sizing is removed";
 const SLICE_AUTO_GONE: &str = "expected a whole number from 2 to 16: auto sizing is removed";
 const POSITIVE: &str = "expected a positive whole number";
+const COMPONENT_MAX_WHY: &str =
+    "expected a whole number of bytes that is a whole number of mebibytes, from 1 MiB to 64 MiB";
 const CLONE_DEPTH_WHY: &str = "expected a whole number of 0 or more, 0 for full history";
 /// The timer's bounds: a poll more often than this costs API calls for little,
 /// and one less often than hourly leaves the queue unread too long.
 pub const POLL_SECS_MIN: u64 = 30;
 pub const POLL_SECS_MAX: u64 = 3600;
 const POLL_SECS_WHY: &str = "expected a whole number of seconds from 30 to 3600";
-
-fn all(s: &str, ok: impl Fn(char) -> bool) -> bool {
-    !s.is_empty() && s.chars().all(ok)
-}
-/// A letter or digit of ASCII, or one of `more`.
-fn class(more: &'static str) -> impl Fn(char) -> bool + Copy {
-    move |c| c.is_ascii_alphanumeric() || more.contains(c)
-}
 
 /// The ports of the dashboard (host/edge/docs.compose.yaml) and the router
 /// (host/edge/router.compose.yaml).
@@ -843,12 +862,6 @@ fn is_space(b: u8) -> bool {
 pub fn is_login(s: &str) -> bool {
     all(s, class("-")) && !s.starts_with('-')
 }
-/// A repository as `owner/name`: one `/`, each half ASCII letters, digits and
-/// `_.-`. The one rule of the workspace for that shape; a caller with a
-/// length bound of its own adds it.
-pub fn is_repo(s: &str) -> bool {
-    matches!(s.split_once('/'), Some((o, n)) if all(o, class("_.-")) && all(n, class("_.-")))
-}
 /// A host name or address, then `:<port>` if there is one.
 fn is_host(s: &str) -> bool {
     let (name, port) = match s.split_once(':') {
@@ -890,12 +903,6 @@ fn is_container_size(v: &str) -> bool {
         Some(_) => leading(n, 9),
     };
     shape && mem_mb(v).is_some_and(|mb| mb.parse::<i64>().is_ok_and(|mb| mb >= 6))
-}
-
-/// A count of the store's own grammar (verbs::count): at most nine digits, and
-/// the only one beginning with 0 is 0 itself.
-pub fn is_count(s: &str) -> bool {
-    all_digits(s) && s.len() <= 9 && (s == "0" || !s.starts_with('0'))
 }
 
 fn count(v: &str) -> Result<(), String> {
@@ -1919,8 +1926,14 @@ mod tests {
         refuses(
             "TEHAS_PLUGINS",
             "floorplan=https://h.example/x@main",
-            "floorplan: expected the whole commit, 40 lower-case hex digits",
+            "floorplan: expected the whole commit, 40 lower-case hex digits, or a version's tag, v<major>.<minor>.<patch>",
         );
+        for tag in ["v1.2.0", "v1.2.0-rc.1"] {
+            takes(
+                "TEHAS_PLUGINS",
+                &format!("floorplan=https://h.example/x@{tag}"),
+            );
+        }
     }
 
     #[test]

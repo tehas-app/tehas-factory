@@ -186,6 +186,13 @@
 //!                                     runs at once. Exit 1 with nothing
 //!                                     printed when the words have no quota or
 //!                                     ceiling
+//!   tehas-cycle push-probe --console <path> | --clean
+//!                                     what tehasbot push-probe runs: a start's
+//!                                     push check for no issue. 0 the sandbox
+//!                                     can push, 1 another probe runs, 3 it
+//!                                     cannot push, 78 it could not be asked.
+//!                                     --clean removes what a killed one left
+//!                                     (src/push_probe.rs)
 //!   tehas-cycle work <issue> --console <path> [--restart] [--driver lean|classic]
 //!                                     tehas work, which the console execs
 //!                                     with the settings loaded: the issue's
@@ -270,7 +277,7 @@ use tehas_cycle::host::Start;
 use tehas_cycle::last_attempt::{self, Action};
 use tehas_cycle::loose::Node;
 use tehas_cycle::report::{last_attempts, to_json, Given};
-use tehas_cycle::{apply, finish, lock, pin, progress, renew, report};
+use tehas_cycle::{apply, finish, lock, pin, progress, push_probe, renew, report};
 use tehas_cycle::{caps, clock, events, index, runner, sandbox, supervise, work, Facts};
 
 fn usage() -> String {
@@ -304,7 +311,22 @@ fn issue(s: &str, args: &[String]) -> u64 {
         .unwrap_or_else(|| wrong(args))
 }
 
+/// The cycle's mark on this process: set first, while the process is
+/// still single-threaded, so every program it starts carries it, by
+/// every road (the status pass, the console's commands, the attachment
+/// checker, the token renewer, git, docker and the rest). A caller of
+/// those that would ride the console's socket rides the cycles' instead
+/// (`tehas_adapter_api::sockets::console_cycle_or_dispatch`), and counts with the
+/// cycles'. The one start that closes its environment, the checker's,
+/// sets the mark again after the close (src/gives.rs). A mark the cycle
+/// was started with of any other word is replaced, never passed on.
+fn mark_the_cycles() {
+    use tehas_adapter_api::sockets::{Socket, CYCLE_MARK};
+    std::env::set_var(CYCLE_MARK, Socket::Cycle.name());
+}
+
 fn main() {
+    mark_the_cycles();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let home = PathBuf::from(std::env::var("TEHAS_HOME").unwrap_or_default());
@@ -312,6 +334,24 @@ fn main() {
         ["-h" | "--help"] => tehas_core::outln!("{}", usage()),
         ["report", file] => print_report(file),
         ["index", "table"] => tehas_core::outln!("{}", index::table()),
+        ["push-probe", "--clean"] => {
+            let _held = one_run(
+                &home,
+                State::PushProbeLock,
+                tehas_core::exit::FAILED,
+                "tehasbot push-probe: another push probe runs, nothing was removed",
+            );
+            push_probe::clean(&home);
+        }
+        ["push-probe", "--console", console] => {
+            let _held = one_run(
+                &home,
+                State::PushProbeLock,
+                tehas_core::exit::FAILED,
+                "tehasbot push-probe: another push probe runs, nothing was asked",
+            );
+            std::process::exit(push_probe::run(&home, console).into())
+        }
         ["index"] => index_verb(&home, || index::here(false)),
         ["index", "--before-cycle"] => index_verb(&home, || index::here(true)),
         ["index", branch, base] => index_verb(&home, || index::main(branch, base, false)),
@@ -452,18 +492,25 @@ fn main() {
 /// One run of the indexer under state/index.lock, which its docker client
 /// inherits: a client that outlives the run still writes the index.
 fn index_verb(home: &Path, run: impl FnOnce() -> u8) -> ! {
+    let _held = one_run(home, State::CodeIndexLock, tehas_core::exit::NO, "tehas index: another index run holds its lock, nothing was indexed; run it again in a moment");
+    std::process::exit(run().into());
+}
+
+/// The lock of a program that runs once at a time, taken now and handed down.
+/// When another run holds it `busy` is said and the program ends with `rc`.
+fn one_run(home: &Path, which: State, rc: u8, busy: &str) -> std::fs::File {
     let home = Home::new(home);
     let _ = std::fs::create_dir_all(home.state_dir());
-    let held = match lock::take(&home.state(State::CodeIndexLock), Duration::ZERO) {
+    let held = match lock::take(&home.state(which), Duration::ZERO) {
         Ok(Some(f)) => f,
         Ok(None) => {
-            eprintln!("tehas index: another index run holds its lock, nothing was indexed; run it again in a moment");
-            std::process::exit(i32::from(tehas_core::exit::NO))
+            eprintln!("{busy}");
+            std::process::exit(i32::from(rc))
         }
         Err(e) => fail(e),
     };
     lock::hand_down(&held).unwrap_or_else(|e| fail(e));
-    std::process::exit(run().into());
+    held
 }
 
 /// The words of a cycle's supervision. The store is asked for before the
@@ -596,13 +643,9 @@ fn cycle_lender(
 fn cycle_token(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
-    let program = tehas_core::token_ask::Program::of_this_host(lookup);
-    let row = tehas_core::token_ask::Row::Host;
-    let ask = tehas_core::token_ask::whole_token_ask(program, row, None, lookup);
-    Some(tehas_adapter_api::holder::lender(
-        Box::new(ask),
-        Box::new(|why| eprintln!("tehas-cycle: {why}, so this call carries no token")),
-        Box::new(std::time::Instant::now),
+    Some(tehas_cycle::forge::held(
+        tehas_core::token_ask::Row::Host,
+        lookup,
     ))
 }
 
@@ -841,10 +884,12 @@ fn start(n: u64, args: &[String], rest: &[&str]) -> Start {
         how: String::new(),
         approval_at: String::new(),
         requeued: false,
+        attention: false,
         now: None,
         console: String::new(),
         status_cmd: String::new(),
         status_args: Vec::new(),
+        stop: None,
     };
     let mut it = rest.iter();
     while let Some(flag) = it.next() {

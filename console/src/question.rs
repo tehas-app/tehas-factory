@@ -19,10 +19,9 @@
 //! store refused or could not be read; 3 no question waits on the issue; 64 a
 //! bad argument.
 
+use crate::start::home;
 use crate::store;
 use serde_json::{json, Value};
-use std::env;
-use std::path::PathBuf;
 use tehas_core::grammar::digits;
 use tehas_core::question::{stored_choices, Offered};
 use tehas_core::verb::Verb;
@@ -241,14 +240,6 @@ fn list_line(q: &Row) -> String {
         }
     }
     line
-}
-
-fn home() -> Option<PathBuf> {
-    let from = |name: &str| match env::var_os(name) {
-        Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
-        _ => None,
-    };
-    from("TEHAS_HOME").or_else(|| from("HOME"))
 }
 
 pub fn main(given: &[String]) -> u8 {

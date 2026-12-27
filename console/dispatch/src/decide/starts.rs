@@ -92,7 +92,12 @@ impl Poll<'_> {
         }
         let hold = self.hold_of(n);
         if hold.code == code::RUNNING {
-            return Some(hold);
+            // A refresh asked for waits for the cycle, in its rule's words.
+            self.cand_from = Some((self.d.log.len(), self.d.actions.len()));
+            return match self.by_refresh(n) {
+                Ok(Some(false)) if self.line_of(n).is_some() => Some(self.refusal(n)),
+                _ => Some(hold),
+            };
         }
         match self.ways(n) {
             Ways::Starts => None,
@@ -276,7 +281,7 @@ impl Poll<'_> {
                 continue;
             };
             let by = x.author.login.clone();
-            if x.edited && x.editor_login() != by {
+            if x.author.doubt.is_some() || (x.edited && x.editor_login() != by) {
                 continue;
             }
             let body = x.body_text().unwrap_or("");

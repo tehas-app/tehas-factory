@@ -9,6 +9,10 @@
 //! of Unreleased at the tag that Unreleased at the previous tag did not have,
 //! both read with git. Never the whole Unreleased section: it holds every
 //! prerelease's changes since the last release, and grows with each.
+//!
+//! The page of a tag is short: one over [`PAGE_MAX_BYTES`] is its Adopter
+//! action, whole, its known issues when they fit beside it, and a line that
+//! names the changelog at the tag.
 
 use crate::changelog::{collect, list, Refusal};
 use crate::tag::section;
@@ -95,6 +99,7 @@ pub struct Block {
 }
 
 const ACTION: &str = "### Adopter action";
+const KNOWN: &str = "### Known issues";
 
 fn blank(line: &str) -> bool {
     line.trim().is_empty()
@@ -129,13 +134,11 @@ pub fn blocks(section: &str) -> Vec<Block> {
         cur.clear();
     };
     for line in section.lines() {
-        if let Some((c, n)) = open {
+        if open.is_some() {
             cur.extend(std::iter::repeat_n("", blanks));
             blanks = 0;
             cur.push(line);
-            if fence(line).is_some_and(|(d, m)| d == c && m >= n) {
-                open = None;
-            }
+            open = block_after(open, line);
             continue;
         }
         if line.starts_with("### ") {
@@ -162,7 +165,7 @@ pub fn blocks(section: &str) -> Vec<Block> {
         }
         blanks = 0;
         cur.push(line);
-        open = fence(line);
+        open = block_after(None, line);
     }
     flush(&mut cur, &mut out);
     out
@@ -212,7 +215,174 @@ pub fn delta(now: &str, before: &str, since: &str) -> String {
         parts.push(ACTION.into());
         parts.push("None.".into());
     }
+    let links = targets(now, &parts.join("\n\n"));
+    parts.extend(links);
     parts.join("\n\n")
+}
+
+/// The most bytes the page of a tag has, unless its Adopter action alone is
+/// longer.
+pub const PAGE_MAX_BYTES: usize = 12_000;
+
+/// The text under each `heading` of a section, as it stands there, below one
+/// heading; None when there is none. Only a code block that opened under the
+/// heading hides a "### " line, so a block left open never cuts an action.
+fn under(section: &str, heading: &str) -> Option<String> {
+    let mut found: Vec<Vec<&str>> = Vec::new();
+    let mut inside = false;
+    let mut open: Option<(char, usize)> = None;
+    for line in section.lines() {
+        if open.is_none() && line.starts_with("### ") {
+            inside = line.trim_end() == heading;
+            if inside {
+                found.push(Vec::new());
+            }
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        open = block_after(open, line);
+        found.last_mut().expect("a heading").push(line);
+    }
+    let mut parts = vec![heading.to_string()];
+    let texts = found.iter().map(|lines| lines.join("\n"));
+    parts.extend(texts.map(|t| t.trim_matches('\n').to_string()));
+    parts.retain(|text| !text.is_empty());
+    (parts.len() > 1).then(|| parts.join("\n\n"))
+}
+
+/// The code block that is open after `line`, when `open` was before it. Only a
+/// line of the fence alone closes one, and a line that ends its own backquotes
+/// opens none.
+fn block_after(open: Option<(char, usize)>, line: &str) -> Option<(char, usize)> {
+    let Some((c, n)) = fence(line) else {
+        return open;
+    };
+    let after = line.trim().trim_start_matches(c);
+    match open {
+        Some((d, m)) if c == d && n >= m && after.is_empty() => None,
+        None if c == '~' || !after.contains(c) => Some((c, n)),
+        still => still,
+    }
+}
+
+/// Which lines of a section are in a code block, its fences too. A block that
+/// is left open hides nothing. It would run on to the end of the section, or to
+/// the fence of a later block and show that one's lines as headings: so once one
+/// is open at the end, no line is in a block, and a fence with a word after it,
+/// "```sh", begins a block of its own.
+fn in_blocks(section: &str) -> Vec<bool> {
+    let lines: Vec<&str> = section.lines().collect();
+    let mut hidden = vec![false; lines.len()];
+    let mut open: Option<((char, usize), usize)> = None;
+    for (i, line) in lines.iter().enumerate() {
+        let begun = block_after(None, line);
+        open = match open {
+            None => begun.map(|f| (f, i)),
+            Some((f, from)) if block_after(Some(f), line).is_none() => {
+                hidden[from..=i].fill(true);
+                None
+            }
+            Some(((c, n), _)) if begun.is_some_and(|(d, m)| c == d && m >= n) => {
+                begun.map(|f| (f, i))
+            }
+            still => still,
+        };
+    }
+    if open.is_some() {
+        hidden.fill(false);
+    }
+    hidden
+}
+
+/// The name of the target that a line gives, "[name]: where", as it is compared.
+fn target(line: &str) -> Option<String> {
+    let rest = line.trim_start().strip_prefix('[')?;
+    let (name, _) = rest.split_once("]:")?;
+    (!name.is_empty() && !name.contains(['[', ']'])).then(|| name.to_lowercase())
+}
+
+/// The lines of `whole` that give the target of a link in `text` which `text`
+/// itself does not: without them the link is no link there.
+fn targets(whole: &str, text: &str) -> Option<String> {
+    let given: HashSet<String> = text.lines().filter_map(target).collect();
+    let text = text.to_lowercase();
+    let mut seen = HashSet::new();
+    let lines = whole.lines().filter(|line| {
+        target(line).is_some_and(|name| {
+            !given.contains(&name) && text.contains(&format!("[{name}]")) && seen.insert(name)
+        })
+    });
+    let lines: Vec<&str> = lines.map(str::trim).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// The first heading of a section that has "adopter" in it, in any case, and is
+/// not exactly "### Adopter action": what stands under it would be left off a
+/// short page. A line that begins with "#" counts whatever its depth, and so
+/// does one that is underlined; a line in a code block does not ([`in_blocks`]).
+pub fn misnamed(section: &str) -> Option<&str> {
+    let hidden = in_blocks(section);
+    let mut lines = section.lines().zip(hidden).peekable();
+    while let Some((line, hidden)) = lines.next() {
+        if hidden || line.trim_end() == ACTION {
+            continue;
+        }
+        let underlined = lines.peek().is_some_and(|(next, _)| {
+            let next = next.trim();
+            !next.is_empty() && (next.chars().all(|c| c == '=') || next.chars().all(|c| c == '-'))
+        });
+        let heading = line.trim_start().starts_with('#') || underlined;
+        if heading && line.to_lowercase().contains("adopter") {
+            return Some(line.trim());
+        }
+    }
+    None
+}
+
+/// Why a section with the heading `line` makes no page.
+pub fn misnamed_why(line: &str) -> String {
+    format!("the heading \"{line}\": an Adopter action stands under \"{ACTION}\", written exactly so, or it could be left off the page")
+}
+
+/// The page of `tag` whose whole text is `full`: that text, or when it is too
+/// long the Adopter action, never cut, the known issues when the page keeps
+/// within the limit with them, the targets of their links that stand elsewhere
+/// in the text, and where the full notes are.
+pub fn page(full: String, tag: &str) -> String {
+    if full.len() <= PAGE_MAX_BYTES {
+        return full;
+    }
+    let action = under(&full, ACTION);
+    let known = under(&full, KNOWN);
+    let with = |known: Option<&str>, says: &str| {
+        let link = format!(
+            "The full notes of {tag}{says} are in https://github.com/{}/blob/{tag}/CHANGELOG.md",
+            tehas_core::release::pinned_repo()
+        );
+        let kept: Vec<&str> = [action.as_deref(), known].into_iter().flatten().collect();
+        let links = targets(&full, &kept.join("\n\n"));
+        let parts = kept
+            .into_iter()
+            .chain(links.as_deref())
+            .chain([link.as_str()]);
+        parts.collect::<Vec<_>>().join("\n\n")
+    };
+    let Some(known) = known else {
+        return with(None, "");
+    };
+    let page = with(Some(&known), "");
+    if page.len() <= PAGE_MAX_BYTES {
+        return page;
+    }
+    with(None, ", with the known issues,")
+}
+
+/// Whether a page is an Adopter action and nothing beside it but the line that
+/// `page` ends it with: then only the action can make it long.
+pub fn action_alone(page: &str) -> bool {
+    under(page, ACTION).as_deref() == Some(page)
 }
 
 /// Why a page cannot be made: said after "release-notes: ", exit 1.
@@ -220,7 +390,7 @@ pub fn delta(now: &str, before: &str, since: &str) -> String {
 pub struct Fail(pub String);
 
 /// What git says in `dir`, None when it fails.
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let o = Command::new("git")
         .current_dir(dir)
         .args(args)
@@ -254,17 +424,42 @@ fn unreleased_at(dir: &Path, rev: &str, name: &str) -> Result<String, Fail> {
 /// git from the repository at `dir`, the changelog being `name` there.
 pub fn since_previous(dir: &Path, tag: &str, name: &str) -> Result<String, Fail> {
     let now = unreleased_at(dir, tag, name)?;
-    match previous_tag(dir, tag)? {
+    let before = match previous_tag(dir, tag)? {
         Some(prev) => {
-            let before = unreleased_at(dir, &prev, name)?;
-            Ok(delta(&now, &before, &prev))
+            let text = unreleased_at(dir, &prev, name)?;
+            Some((prev, text))
         }
-        None => Ok(delta(&now, "", "the start")),
+        None => None,
+    };
+    Ok(new_since(&now, before.as_ref()))
+}
+
+/// What `now` has that Unreleased at the tag before, named with its text, did
+/// not; everything when there is no tag before.
+pub fn new_since(now: &str, before: Option<&(String, String)>) -> String {
+    match before {
+        Some((tag, text)) => delta(now, text, tag),
+        None => delta(now, "", "the start"),
     }
 }
 
-/// The page for `a`. `default` is the changelog when no file is given.
+/// What is printed for `a`: the page of a tag, or Unreleased whole. `default`
+/// is the changelog when no file is given.
 pub fn notes(a: &Args, default: &Path) -> Result<String, Fail> {
+    let full = whole(a, default)?;
+    if let Some(line) = misnamed(&full) {
+        let why = misnamed_why(line);
+        return Err(Fail(format!("the notes of {} have {why}", a.name)));
+    }
+    Ok(if a.name == "Unreleased" {
+        full
+    } else {
+        page(full, &a.name)
+    })
+}
+
+/// The whole text for `a`, however long.
+fn whole(a: &Args, default: &Path) -> Result<String, Fail> {
     let stdin = a.file.as_deref() == Some("-");
     let file = a
         .file
@@ -343,6 +538,13 @@ fn with_fragments(text: &str, dir: &Path) -> Result<String, Fail> {
 pub fn run(a: &Args, default: &Path) -> u8 {
     match notes(a, default) {
         Ok(s) => {
+            if a.name != "Unreleased" && s.len() > PAGE_MAX_BYTES {
+                eprintln!(
+                    "release-notes: the page of {} is {} bytes, over {PAGE_MAX_BYTES}: its Adopter action is never cut",
+                    a.name,
+                    s.len()
+                );
+            }
             if !s.is_empty() {
                 tehas_core::outln!("{s}");
             }

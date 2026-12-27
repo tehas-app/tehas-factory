@@ -7,9 +7,9 @@
 //! from the pinned release: the rig and the files beside it read the
 //! same bytes, and entry and release move or fall together. Made-up rows
 //! stand nowhere. Each law ends at the final
-//! answer of the host, read back as the caller reads it. Without the
-//! staged release every law of the component stands aside, as the
-//! pin-world check stages it.
+//! answer of the host, read back as the caller reads it. The laws of
+//! the component are ignored ones, for they need the staged release:
+//! scripts/pinworld-laws.sh asks for them.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -39,10 +39,12 @@ use super::{limits, mount, CredentialDesk, Data, Held, Runtime};
 /// vetting tool wrote from the pinned release, and the rig's own entry.
 const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/plugins-default");
 
-/// The staged release, where the pin-world check put it: None where the
-/// check did not run and every law of the component stands aside.
-pub(super) fn staged() -> Option<std::path::PathBuf> {
-    std::env::var("TEHAS_PINWORLD_DIR").ok().map(Into::into)
+/// The staged release, where the pin-world check put it. The laws that take
+/// it are ignored ones: asked for with no release named, they fall.
+pub(super) fn staged() -> std::path::PathBuf {
+    std::env::var("TEHAS_PINWORLD_DIR")
+        .expect("TEHAS_PINWORLD_DIR names the staged release")
+        .into()
 }
 
 /// Now, in the wall's seconds.
@@ -98,12 +100,20 @@ type Handed = Vec<(String, String, Vec<u8>)>;
 /// secret the gate sent, and the credential class it was under.
 type TokenLog = Arc<Mutex<Vec<(String, Option<String>, Credential)>>>;
 
+/// Headers of one answer, by their names.
+type Named = Vec<(&'static str, String)>;
+
+/// Headers of the answers of the wire, by the shape of the request.
+type Headers = BTreeMap<String, Named>;
+
 /// The code host of the laws: it answers as the code host answers, from
 /// the script the law wrote, and keeps what it was handed.
 struct Github {
     /// The answers by the request's whole shape: method and path, as
     /// the concrete words the rows render them.
     answers: BTreeMap<String, (u16, String)>,
+    /// The headers of an answer beside its content type, by the same shape.
+    headers: Headers,
     /// What the calls sent, in order.
     seen: Arc<Mutex<Handed>>,
     /// The token and the hop class the gate attached to each request,
@@ -116,6 +126,7 @@ impl Github {
     fn new(answers: BTreeMap<String, (u16, String)>, seen: Arc<Mutex<Handed>>) -> Self {
         Github {
             answers,
+            headers: Headers::new(),
             seen,
             tokens: Arc::new(Mutex::new(Vec::new())),
         }
@@ -130,6 +141,7 @@ impl Github {
     ) -> Self {
         Github {
             answers,
+            headers: Headers::new(),
             seen,
             tokens,
         }
@@ -175,9 +187,18 @@ impl Wire for Github {
                 peer: None,
             });
         }
+        let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
+        let plain = path.replace("%5B", "[").replace("%5D", "]");
+        let named = self.headers.get(&format!("{} {plain}", out.method));
+        headers.extend(
+            named
+                .into_iter()
+                .flatten()
+                .map(|(k, v)| (k.to_string(), v.clone())),
+        );
         Ok(Incoming {
             status: answer.0,
-            headers: vec![("content-type".to_string(), "application/json".to_string())],
+            headers,
             body: answer.1.clone().into_bytes(),
             peer: None,
         })
@@ -191,7 +212,12 @@ impl Wire for Github {
 /// answering the two questions the desk may ask of it and nothing
 /// else. Each answer rides the call its question was asked under, and
 /// the caller goes when the desk's end closes.
-fn serve_holder(theirs: UnixStream, assertion: &str, client_id: &str, client_secret: &str) {
+pub(super) fn serve_holder(
+    theirs: UnixStream,
+    assertion: &str,
+    client_id: &str,
+    client_secret: &str,
+) {
     let mut theirs = theirs;
     let mut seq = 0u64;
     loop {
@@ -265,6 +291,9 @@ pub(super) struct Script {
     /// follows the location and refuses it, so the row of that shape
     /// never answers and no word of it is taken.
     pub(super) redirect: Vec<(String, String)>,
+    /// The shapes the code host refuses: the status of the answer and its
+    /// headers beside the content type.
+    pub(super) refused: Vec<(String, u16, Named)>,
 }
 
 /// The words the concrete paths hold: the instance's repository, the
@@ -333,6 +362,7 @@ impl Script {
                 r#"{{"role_name":"admin","user":{{"id":{STANDING_ID},"login":"{ASKED_LOGIN}"}}}}"#
             )),
             redirect: Vec::new(),
+            refused: Vec::new(),
         }
     }
 
@@ -392,6 +422,10 @@ impl Script {
         for (shape, where_to) in &self.redirect {
             out.insert(shape.clone(), (302, where_to.clone()));
         }
+        for (shape, status, _) in &self.refused {
+            let body = r#"{"message":"You may not ask now."}"#.to_string();
+            out.insert(shape.clone(), (*status, body));
+        }
         out
     }
 }
@@ -433,6 +467,8 @@ pub(super) fn rig_at(
     assert!(rt.table.is_some(), "the rig's table loaded");
     let seen: Arc<Mutex<Handed>> = Arc::new(Mutex::new(Vec::new()));
     let answers = script.table_at(repo);
+    let refused = script.refused.iter();
+    let headers: Headers = refused.map(|(s, _, h)| (s.clone(), h.clone())).collect();
     let seen_of_wire = seen.clone();
     let desk = Desk::new(limits().renew);
     // The rig pairs its own line and opens its call with the very
@@ -446,7 +482,9 @@ pub(super) fn rig_at(
         serve_holder(theirs, "rig-assertion-jwt", "Iv1.abc123", "s3cr3t-v4lu3")
     });
     let d = CredentialDesk::new_with_wire(Arc::new(rt), false, move || {
-        Box::new(Github::new(answers.clone(), seen_of_wire.clone()))
+        let mut github = Github::new(answers.clone(), seen_of_wire.clone());
+        github.headers = headers.clone();
+        Box::new(github)
     });
     Rig {
         d,
@@ -513,8 +551,9 @@ impl Rig {
 /// installed list and the here; the host reads the account for itself,
 /// and the end carries both (tehas-app/tehas-factory#5533).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_app_ends_on_the_component_s_facts_and_the_host_s_account() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig.ended(
         "the app ends",
@@ -548,6 +587,114 @@ fn the_app_ends_on_the_component_s_facts_and_the_host_s_account() {
     let _ = rig.caller.join();
 }
 
+/// The end of one credential call whose request of `shape` the code host
+/// refuses with `status` under `headers`, and the witness of the rig.
+fn ended_refused(
+    dir: &std::path::Path,
+    method: Method,
+    shape: &str,
+    status: u16,
+    headers: &[(&'static str, String)],
+) -> (Result<Item, Outcome>, String) {
+    let mut script = Script::whole();
+    script.refused = vec![(shape.to_string(), status, headers.to_vec())];
+    let rig = rig(dir, script);
+    let coded = matches!(method, Method::SignedIn | Method::AppMade);
+    let got = rig.call(
+        method,
+        (method == Method::Mint).then_some(p::Scope::Files),
+        (method == Method::IsGroup).then(|| ORG.to_string()),
+        coded.then(|| Secret::new(CODE.to_string())),
+        (method == Method::SignedIn).then(|| "https://tehas.app/back".to_string()),
+    );
+    let last = rig.handed().pop().map(|(m, u, _)| format!("{m} {u}"));
+    let told = format!("last asked {last:?}; {}", rig.witness());
+    drop(rig.d);
+    drop(rig.desk);
+    let _ = rig.caller.join();
+    (got, told)
+}
+
+/// The headers of a used-up limit that ends at `reset`, as GitHub gives them.
+fn used_up(reset: i64) -> [(&'static str, String); 2] {
+    [
+        ("x-ratelimit-remaining", "0".to_string()),
+        ("x-ratelimit-reset", reset.to_string()),
+    ]
+}
+
+/// A used-up limit that a question of a credential call meets ends the call
+/// as that limit, with the time GitHub gave: the component says the limit and
+/// the host reads its time, at the mint and at each question of the setup of a
+/// new app. Every question is asked before the law speaks, and it names each
+/// that ends in another way. The sign-in has a law of its own below.
+#[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
+fn a_used_up_limit_ends_every_credential_call_with_its_time() {
+    let dir = staged();
+    // The shapes the rig itself scripts, each by the end of its path.
+    let table = Script::whole().table_at(REPO);
+    let shape = |end: &str| {
+        let named = table.keys().find(|k| k.ends_with(end));
+        named.expect("the rig scripts it").as_str()
+    };
+    let here = shape("/installation");
+    let reset = now_secs() + 1_800;
+    let mut wrong = Vec::new();
+    for (method, shape) in [
+        (Method::Mint, here),
+        (Method::Mint, shape("/access_tokens")),
+        (Method::IsGroup, &format!("GET /users/{ORG}")),
+        (Method::AppMade, shape("/conversions")),
+        (Method::App, "GET /app"),
+        (Method::App, &format!("GET /users/{BOT}")),
+        (Method::App, "GET /app/installations"),
+        (Method::App, here),
+    ] {
+        for status in [403, 429] {
+            let (got, told) = ended_refused(&dir, method, shape, status, &used_up(reset));
+            if !matches!(&got, Err(Outcome::Spent { until, .. }) if until.secs() == reset) {
+                wrong.push(format!(
+                    "{} at {shape}, {status}: {got:?}; {told}",
+                    method.word()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A sign-in asks for the exchange of its code and then who the person is. A
+/// limit that either meets is not told as one, and no end says that nothing
+/// was sent: the code may be spent. The plugin says so; the host, whose row
+/// took nothing of the answer, ends the call unread.
+#[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
+fn a_used_up_limit_at_the_exchange_never_calls_the_code_unspent() {
+    let dir = staged();
+    for shape in ["POST /login/oauth/access_token", "GET /user"] {
+        let (verb, path) = shape.split_once(' ').expect("a verb and a path");
+        for status in [403, 429] {
+            let limit = used_up(now_secs() + 1_800);
+            let (got, told) = ended_refused(&dir, Method::SignedIn, shape, status, &limit);
+            assert!(
+                told.starts_with(&format!("last asked Some(\"{verb} https://"))
+                    && told.contains(&format!("{path}\"); the gate")),
+                "{status}: {shape} was not the last question: {got:?}; {told}"
+            );
+            let may_be_spent = matches!(
+                got,
+                Err(Outcome::Unread(_)
+                    | Outcome::Unavailable {
+                        sent: p::Sent::Maybe,
+                        ..
+                    })
+            );
+            assert!(may_be_spent, "{shape}, {status}: {got:?}; {told}");
+        }
+    }
+}
+
 /// The installed list of the App, answered as GitHub answers it: a
 /// list of one installation, not an object. The shipped row holds no
 /// answer part, so the list ends the call no unread: the row records
@@ -555,8 +702,9 @@ fn the_app_ends_on_the_component_s_facts_and_the_host_s_account() {
 /// component's facts (tehas-app/tehas-factory#5533). The empty list
 /// stands in the standing script and rides the law above.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_installed_list_answer_ends_the_app_not_unread() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let mut script = Script::whole();
     script.installations = format!(
         r#"[{{"id":{GRANT},"account":{{"id":7,"login":"{ORG}","type":"Organization"}},"repository_selection":"all"}}]"#
@@ -591,8 +739,9 @@ fn the_installed_list_answer_ends_the_app_not_unread() {
 /// organisation, false for a person, not there where the code host
 /// knows no such account. The host proves nothing of its own there.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_group_answer_is_the_component_s() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let group = |script: Script, want: Result<Item, Outcome>| {
         let rig = rig(&dir, script);
         let got = rig.call(Method::IsGroup, None, Some(ORG.to_string()), None, None);
@@ -628,8 +777,9 @@ fn the_group_answer_is_the_component_s() {
 /// the repositories list the answer carries, and its id — the equal of
 /// the row holding over the answer as the code host gives it.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_mint_ends_whole_on_the_answer_as_github_gives_it() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let secs = now_secs();
     let got = rig.ended(
@@ -674,8 +824,9 @@ fn the_mint_ends_whole_on_the_answer_as_github_gives_it() {
 /// for a tag refuse both, so such a project got no token
 /// (tehas-app/tehas-plugin-github#310).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn a_project_named_like_dot_github_gets_its_token_through_the_shipped_entry() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     for repo in ["tehas-app/.github", "tehas-app/x.lock"] {
         let rig = rig_at(&dir, Script::whole_at(repo), tree_reach(), repo);
         let got = rig.ended(
@@ -710,8 +861,9 @@ fn a_project_named_like_dot_github_gets_its_token_through_the_shipped_entry() {
 /// tell the equal from any other fault of the mint, and this one can
 /// (tehas-app/tehas-factory#5533).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn an_equal_that_refuses_ends_the_mint_unread() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     // First: the same rig mints well, whole.
     let well = rig(&dir, Script::whole());
     let got = well.ended(
@@ -750,8 +902,9 @@ fn an_equal_that_refuses_ends_the_mint_unread() {
 /// carried: the host reads the account of the very token, and the
 /// token's end comes from the seconds the answer lasted.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_sign_in_ends_with_the_person_behind_their_token() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let secs = now_secs();
     let got = rig.ended(
@@ -790,8 +943,9 @@ fn the_sign_in_ends_with_the_person_behind_their_token() {
 /// The made App ends with its key and its client, and the figure the
 /// row took as a number stands in the end as text.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_made_app_ends_with_its_key_and_its_client() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig.ended(
         "the made app ends",
@@ -826,8 +980,9 @@ fn the_made_app_ends_with_its_key_and_its_client() {
 /// forbidden with its cause where the App is not installed or may not do
 /// this, and unavailable with its cause at every other word.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_group_and_the_made_app_end_forbidden_on_the_two_refusals_alone() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let held = Held::Rig {
         reach: Box::new(tree_reach()),
     };
@@ -871,8 +1026,9 @@ fn the_group_and_the_made_app_end_forbidden_on_the_two_refusals_alone() {
 /// the hosts own word stands aside: the hand of the wire names which
 /// world the law stands in.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn a_host_read_call_that_asked_nothing_ends_told_never_unread() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     for (method, code, back) in [
         (Method::Mint, None, None),
         (
@@ -919,8 +1075,9 @@ fn a_host_read_call_that_asked_nothing_ends_told_never_unread() {
 /// it may still have reached: the end is that clear word, never the
 /// unread that sends the reader to rows that never answered.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let code = || Some(Secret::new(CODE.to_string()));
     let back = || Some("https://tehas.app/back".to_string());
     const NOWHERE: &str = "https://stranger.invalid/gone";
@@ -996,8 +1153,9 @@ fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
 /// repository the call ends installed nowhere: the component saw the
 /// 404 of the whole answer and says so, and the end is not a fault.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn no_installation_ends_the_app_installed_nowhere() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(
         &dir,
         Script {
@@ -1023,8 +1181,9 @@ fn no_installation_ends_the_app_installed_nowhere() {
 /// answer the host cannot read: the end is unread, never an account
 /// guessed from the slug of the App (tehas-app/tehas-factory#5533).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn an_app_installed_here_is_unread_when_the_bots_row_proves_no_id() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(
         &dir,
         Script {
@@ -1048,8 +1207,9 @@ fn an_app_installed_here_is_unread_when_the_bots_row_proves_no_id() {
 /// must not have the slug of the App taken for the account of the
 /// call (tehas-app/tehas-factory#5533).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn an_app_installed_nowhere_is_unread_when_the_bots_row_proves_no_id() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(
         &dir,
         Script {
@@ -1203,8 +1363,9 @@ fn standing_call(dir: &std::path::Path, script: Script) -> StandingRun {
 /// the permission place, and an end that reads the pair
 /// (tehas-app/tehas-factory#5243).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_standing_call_goes_whole_under_the_factory_token() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let run = standing_call(&dir, Script::whole());
     assert_eq!(
         run.handed.len(),
@@ -1250,8 +1411,9 @@ fn the_standing_call_goes_whole_under_the_factory_token() {
 /// the standing of a nobody
 /// (tehas-app/tehas-factory#5243).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn an_account_github_does_not_know_is_refused() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let run = standing_call(
         &dir,
         Script {

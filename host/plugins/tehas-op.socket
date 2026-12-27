@@ -1,0 +1,20 @@
+# Written by bootstrap.sh for the instance @ID@ (@INSTANCE@). Run it again to change this file: an edit here is lost.
+# The operator's door: systemd listens here and hands the socket to
+# tehas-op-@ID@.service as its standard input. The directory is root's, so
+# neither plugin user can put a socket of its own in this one's place.
+[Unit]
+Description=Tehas: the door of the plugin operator of the instance @ID@
+# Until install.sh puts the program in place nothing listens, and an ask
+# finds no door at once instead of waiting for one that cannot start.
+ConditionFileIsExecutable=@HOME@/tehas/libexec/tehas-operator
+
+[Socket]
+ListenStream=@VAR@/door/op.sock
+# Only the instance's group, the login user's alone, may connect.
+SocketUser=root
+SocketGroup=tehas-@ID@
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

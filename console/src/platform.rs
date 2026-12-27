@@ -55,7 +55,7 @@ pub fn write(home: &Path, live: &Path) {
 
 /// The version current points at: the first line of its VERSION, empty when
 /// current is no link to a version, and None when that file cannot be read.
-fn installed(home: &Path) -> Option<String> {
+pub fn installed(home: &Path) -> Option<String> {
     let link = home.join("current");
     let version = link.join("VERSION");
     let is_link = fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink());
@@ -216,11 +216,65 @@ fn built_from(home: &Path) -> Option<String> {
     tehas_core::grammar::commit_id(line).then(|| line.to_string())
 }
 
+/// The commit the release `tag` was built from: None when `current` names
+/// another version, or none, or the release has no COMMIT file.
+pub fn commit_of(home: &Path, tag: &str) -> Option<String> {
+    (installed(home)? == tag)
+        .then(|| built_from(home))
+        .flatten()
+}
+
+/// The platform checkout as it is now.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Checkout {
+    pub head: String,
+    /// "branch main" or "tag v1.2.3"; None when it is on neither.
+    pub on: Option<String>,
+    /// None when git could not say.
+    pub changed: Option<bool>,
+}
+
+/// The changes of a checkout, whatever its config says: new files are among
+/// them, and no monitor program is run.
+const CHANGES: [&str; 6] = [
+    "--no-optional-locks",
+    "-c",
+    "core.fsmonitor=false",
+    "status",
+    "--porcelain",
+    "--untracked-files=normal",
+];
+
+/// What git says of the platform checkout, with no fetch and no write. None
+/// when the home has no checkout or git cannot read it.
+pub fn checkout_now(home: &Path) -> Option<Checkout> {
+    let co = home.join("platform");
+    if !co.join(".git").exists() {
+        return None;
+    }
+    let named = |kind: &str, args: &[&str]| git(&co, args).map(|name| format!("{kind} {name}"));
+    let tag = ["describe", "--tags", "--exact-match", "--match", "v[0-9]*"];
+    Some(Checkout {
+        head: git(&co, &["rev-parse", "--quiet", "--verify", "HEAD"])?,
+        on: named("branch", &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .or_else(|| named("tag", &tag)),
+        changed: git(&co, &CHANGES).map(|s| !s.is_empty()),
+    })
+}
+
+/// What git prints of the checkout `co` itself: not of a repository around it
+/// when its own is broken, nor of one the environment names.
 fn git(co: &Path, args: &[&str]) -> Option<String> {
+    let co = co.canonicalize().ok()?;
     let out = Command::new("git")
         .arg("-C")
-        .arg(co)
+        .arg(&co)
         .args(args)
+        .env("GIT_CEILING_DIRECTORIES", co.parent()?)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()

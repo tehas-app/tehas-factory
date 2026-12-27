@@ -19,7 +19,7 @@ use tehas_core::home::{Home, State};
 use crate::live;
 
 /// PRAGMA user_version of the schema in schema.sql.
-pub const SCHEMA_VERSION: i64 = 37;
+pub const SCHEMA_VERSION: i64 = 38;
 pub const SCHEMA: &str = include_str!("schema.sql");
 
 /// The five tables schemas 15 to 28 held for outsource, which 2.0 dropped:
@@ -390,6 +390,15 @@ ALTER TABLE poll_cost ADD COLUMN adapter INTEGER NOT NULL DEFAULT 0;
 /// polls it has waited on a reading of the site, so the wait has an end.
 pub const STEP_37: &str = "
 ALTER TABLE planning ADD COLUMN waits INTEGER NOT NULL DEFAULT 0;
+";
+
+/// The step from 37 to 38: a planning session keeps the label event it was
+/// opened on and the epic that one is on, and an answer keeps when the site says
+/// it was given. No row of before has them, and none is guessed.
+pub const STEP_38: &str = "
+ALTER TABLE planning ADD COLUMN event_id TEXT;
+ALTER TABLE planning ADD COLUMN epic_issue INTEGER;
+ALTER TABLE planning_answers ADD COLUMN at INTEGER;
 ";
 
 /// The step from 29 to 30 (docs/specs/2026-11-22-events.md, T11.2), in the
@@ -1219,6 +1228,13 @@ thread_local! {
 fn prepare(conn: &mut Connection, purpose: Purpose, check: bool) -> Result<(), DbError> {
     conn.busy_handler(Some(handler(purpose)))
         .map_err(classify)?;
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(classify)?;
+    // Before the journal mode, which may write.
+    if of_alpha_2(conn, version).map_err(classify)? {
+        return Err(DbError::Unreadable(alpha_2()));
+    }
     let mode: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .map_err(classify)?;
@@ -1242,9 +1258,6 @@ fn prepare(conn: &mut Connection, purpose: Purpose, check: bool) -> Result<(), D
             )));
         }
     }
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .map_err(classify)?;
     // Anything above the version this binary writes is a database this
     // command must not touch. A file made but not yet written has 0 and is the
     // store's own to fill; one below is `migrate`'s to bring forward.
@@ -1481,6 +1494,29 @@ pub fn too_old(file: &Path, from: i64) -> DbError {
     ))
 }
 
+/// What a person reads of a store that [`of_alpha_2`] knows. One line, short
+/// enough for a log that keeps 300 bytes of it.
+pub fn alpha_2() -> String {
+    format!(
+        "its schema is the one 2.3.0-alpha.2 made, which this release cannot bring forward: follow \"A host that ran 2.3.0-alpha.2\" in the manual, back to the copy from before that update, ~/tehas/{}/tehas-35-<time>.db; what was recorded since then is lost",
+        State::Backups.relative()
+    )
+}
+
+/// Whether 2.3.0-alpha.2 made this store's schema 36. That alpha gave the
+/// number to another step, so its `poll_cost` has no `adapter`, and `STEP_37`
+/// run after it leaves a 37 that lacks the column too.
+pub fn of_alpha_2(conn: &Connection, version: i64) -> rusqlite::Result<bool> {
+    if !(36..=37).contains(&version) {
+        return Ok(false);
+    }
+    conn.query_row(
+        "SELECT count(*) > 0 AND NOT max(name = 'adapter') FROM pragma_table_info('poll_cost')",
+        [],
+        |r| r.get(0),
+    )
+}
+
 /// What a step does to the connection: the same answer `step` gives.
 type Step = fn(&mut Connection) -> Result<(), DbError>;
 
@@ -1551,6 +1587,9 @@ pub(crate) const STEPS: &[(i64, Step)] = &[
     // A store at 36 is one this binary wrote before a waiting turn counted
     // its polls toward an end.
     (37, |c| step(c, 37, STEP_37)),
+    // A store at 37 is one this binary wrote before a planning session kept
+    // what it was opened on.
+    (38, |c| step(c, 38, STEP_38)),
 ];
 
 /// One schema step to `to`, in one transaction with `meta.schema` and

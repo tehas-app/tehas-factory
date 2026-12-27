@@ -226,6 +226,16 @@ pub struct World {
 
 #[allow(dead_code)] // each test file uses a part of this module
 impl World {
+    /// The marks of a park, in what `said` says was written: needs-person goes on
+    /// before the others, and the running mark goes off last.
+    #[track_caller]
+    pub fn parked(said: &str) {
+        let on = |l: &&str| l.starts_with("mark ") || l.starts_with("unmark ");
+        let marks: Vec<&str> = said.lines().filter(on).collect();
+        assert_eq!(marks.first(), Some(&"mark State(NeedsPerson)"), "{said}");
+        assert_eq!(marks.last(), Some(&"unmark State(Running)"), "{said}");
+    }
+
     pub fn new(name: &str) -> World {
         let t = TestDir::new(&format!("cycle-{name}"));
         let home = t.join("home/tehas");
@@ -765,10 +775,12 @@ impl World {
                 _ => String::new(),
             },
             requeued: answer.get("requeued") == Some(&Value::Bool(true)),
+            attention: false,
             now: None,
             console: "fake-console".to_string(),
             status_cmd: "fake-status".to_string(),
             status_args: vec![],
+            stop: None,
         };
         // The store the report reads and calls answers as a run's store
         // does, unless the case took it away.
@@ -811,6 +823,9 @@ impl World {
             code_host: fake.code_host(&by, c).unwrap(),
             board: fake.board(&by, c).unwrap(),
         };
+        // A report that waits out every settle time: what follows a lost
+        // write is asked here, the bound of the waits in src/apply.rs.
+        let clock = Skips::default();
         let how = tehas_cycle::apply::How {
             repo: facts.repo.clone(),
             issue: 7,
@@ -820,6 +835,12 @@ impl World {
             retry_wait: std::time::Duration::ZERO,
             bound: std::time::Duration::from_secs(10),
             again: None,
+            settling: tehas_cycle::apply::Settling {
+                seconds: 60,
+                most: std::time::Duration::from_secs(3600),
+                stop: None,
+                clock: &clock,
+            },
             workdir: tehas_cycle::host::workdir_with(&start, &env),
         };
         let (written, logged) = tehas_cycle::after::holding(|| {
@@ -1075,15 +1096,6 @@ impl World {
     /// #7's current park on record.
     pub fn park(&self) -> Value {
         self.row(&["park-show", "7"])["park"].clone()
-    }
-
-    /// The question of #7's current park, "none" without one.
-    pub fn park_q(&self) -> String {
-        match &self.park()["question"] {
-            Value::Null => "none".into(),
-            Value::String(s) => s.clone(),
-            v => v.to_string(),
-        }
     }
 
     /// The first row of #7's history.
@@ -1517,19 +1529,6 @@ pub fn through<S: tehas_ports::Site>(
     (w, said(&t.applied), said(&t.sent))
 }
 
-/// [`twin`], and the world the report ran on in process, for what it left on
-/// record: its park's question, the questions known.
-#[allow(dead_code)] // each test file uses a part of this module
-pub fn twins(name: &str, setup: impl Fn(&mut World)) -> (World, Run, World, String) {
-    let mut w = World::new(name);
-    setup(&mut w);
-    let r = w.run7();
-    let mut twin = World::new(&format!("{name}-writes"));
-    setup(&mut twin);
-    let said = twin.report_said();
-    (w, r, twin, said)
-}
-
 /// The site the in-process reports read their addresses back on: the fake
 /// naming `acme/widget`, the project of the fixtures' addresses.
 pub fn fixture_site() -> tehas_cycle::facts::ReportSite {
@@ -1659,4 +1658,37 @@ pub fn said(writes: &[tehas_ports::Write]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The host's clock, on which a wait passes at once.
+#[derive(Default)]
+struct Skips(std::cell::Cell<u64>);
+
+impl tehas_cycle::apply::Clock for Skips {
+    fn now(&self) -> i64 {
+        tehas_core::time::now() + self.0.get() as i64
+    }
+    fn sleep(&self, d: std::time::Duration) {
+        self.0.set(self.0.get() + d.as_secs());
+    }
+}
+
+/// The cycles that run: launched with the served fake answering their calls,
+/// the recorder of a denial standing where the gh on the PATH would be.
+#[allow(dead_code)] // each test file uses a part of this module
+pub fn serve(w: &mut World, world: &tehas_ports::fake::World) -> tehas_adapter_api::serve::Served {
+    let site = Arc::new(tehas_ports::fake::Faulty::new(
+        tehas_ports::fake::FakeSite::new(world),
+    ));
+    let served = tehas_adapter_api::serve::Served::temp(site).expect("the sockets bind");
+    let (name, dir) = served.env();
+    w.env(name, &dir.to_string_lossy());
+    w.env(tehas_core::features::GH_STUB_VAR, "");
+    w.env(tehas_core::features::TEST_VAR, "adapter");
+    fs::create_dir_all(w.home.join("libexec")).unwrap();
+    fs::write(w.home.join("libexec/tehas-adapter"), "").unwrap();
+    let recorder =
+        "#!/bin/sh\necho \"$*\" >>\"$T/denied\"\necho 'no stub stands in for it' >&2\nexit 97\n";
+    tehas_core::testing::write_exe(w.t().join("bin/gh"), recorder).unwrap();
+    served
 }

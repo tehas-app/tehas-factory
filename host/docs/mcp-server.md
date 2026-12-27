@@ -53,8 +53,8 @@ a mount of its own.
 The key is the boundary, not the dashboard. Its inputs are three directories,
 each given to it read only:
 
-- `~/tehas/live/`, the files the docs server publishes under `/live/` and at
-  `/health`;
+- `~/tehas/live/`, the dashboard's data: the docs server publishes
+  [some of these files](/api#files-under-live) under `/live/`, and `/health`;
 - `~/tehas/mcp/`, the two files `tehasbot status` asks `analytics` to write on
   each poll: the sessions snapshot `sessions.jsonl` and the outcomes counts
   `outcomes.jsonl`, each with a `.stamp` line beside it, and the
@@ -165,6 +165,13 @@ key, and names neither field. The fields are the server's own words, never the
 client's text, so the line the unit writes stays one field per space-separated
 part: do not add a field to it without naming where its bytes come from.
 
+Docker keeps the same lines a second time, in a log of the container that ends
+with it: at most two files of 10 MB, the older one dropped. The bound is made
+of options that Docker's `json-file` and `local` log drivers know. With another
+driver, `journald` for one, Docker refuses them and the server does not start,
+as no cycle's egress proxy does there. The journal's own size is the host's
+setting, `SystemMaxUse=` in `journald.conf`.
+
 ## How it runs
 
 `tehasbot mcp serve`, run by `tehas-mcp.service`, checks the settings and runs
@@ -176,8 +183,9 @@ both lists of keys as environment variables, the host's names to mask as
 arguments
 (names, not secrets), the salted sums of the host's secret values in
 `TEHAS_MCP_MASK` (not the values) and port 8082 on `TEHAS_HOST_ADDR` (the loopback address
-without it), and nothing else: no Docker socket, no SSH key, no token, nothing from
-`~/.config/tehas` but the keys. With `TEHAS_MCP_CHECKOUT` set, it is also
+without it), and nothing else: no Docker socket, no SSH key, no token. From
+`~/.config/tehas` that is the keys of the two lists, and the sums of the secrets
+in [the files the mask reads](/host#what-the-mask-reads). With `TEHAS_MCP_CHECKOUT` set, it is also
 given that directory at `/checkout` and `~/tehas/run/mcp-fetch` at
 `/run/tehas/fetch`, both read only, and `--checkout /checkout
 --checkout-fetch /run/tehas/fetch/fetch.sock`. When the instance's adapter
@@ -273,10 +281,22 @@ a pull request the commit it merged as and the issues it closes. It reads
 through the factory's ports: three reads a poll, the issues, the plans and
 the pull requests, oldest change first, at most two hundred items each, so
 the rest of a long history waits for the next poll. `.cursor.json` in the same
-directory holds each read's own cursor, the time the reads have reached
-together, which the ticket tools answer as `readUpTo`, and the time of the
-last whole run. A read that fails keeps what it wrote. With the server off it
-reads nothing.
+directory holds each read's own cursor, the time up to which all three have
+read, which the ticket tools answer as `readUpTo`, and the time of the last
+whole run. A pull request from a fork whose linked issues GitHub did not give at
+first may be missing though it changed before `readUpTo`: it comes with a later
+read, or is left out. With the server off it reads nothing.
+
+A read that fails keeps what it wrote and holds up itself alone: the other two
+go on. `readUpTo` then stays where the failing read was, and is left out while
+one has never come through. When a read fails in two runs in a row
+or more, `tehas status` says that the two tools answer from older copies, and
+names the read, since when and why. Such a read can also make many polls slower.
+
+A pull request the factory was not given has no copy, or keeps its old one: the
+plugin leaves some out and names them in the adapter host's log. Comments on it
+are still written, so `factory_ticket` can show it without title and state, or
+with old ones beside newer comments.
 
 A full key is served `factory_ticket` and `factory_tickets` from those files.
 The server asks the adapter nothing, and the directory is part of `~/tehas/mcp`, so
@@ -356,13 +376,13 @@ one; another number is a tool error that says so.
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `factory_status` | none | `status` (pass, warn, fail), `output`, `time`, `stale` (the answer may be more than ten minutes old, below), `generatedAt`, `repo`, `paused`, `planning`, `limit.state`, `queue` (`inLine`, `building`, `review`, `stopped`, `time`), `cycles` (issue, running, status, step, startedAt, time), `demand` (waiting, oldest, time), `platform` (commit, or release on a release host, newest, behind, upstream, fetchedAt), `harness` (name, version, commit, image, latest, behind, as `versions.harness` of [`tehas status --json`](/api#tehas-status) has them) on a host with a harness, `hostMessages` (`list` of the messages of [`tehas host-message`](/api#tehas-host-message): id, level, text, link, at; `unreadable` when the file cannot be read) as the health file has it, `manager` (version, as [the health file](/tools-health#tehasbot-health) has it) for a factory a program manages, `hold` (`why`, `text`) when something holds, `held` (`issue`, `why`, `text`, `clear`) for each ready issue the last poll held on its own |
+| `factory_status` | none | `status` (pass, warn, fail), `output`, `time`, `stale` (the answer may be more than ten minutes old, below), `generatedAt`, `repo`, `paused`, `planning`, `limit.state`, `queue` (`inLine`, `building`, `review`, `stopped`, `time`), `cycles` (issue, running, status, step, startedAt, time), `demand` (waiting, oldest, time), `platform` (commit, or release on a release host, newest, behind, upstream, fetchedAt), `harness` (name, version, commit, image, latest, behind, as `versions.harness` of [`tehas status --json`](/api#tehas-status---json) has them) on a host with a harness, `hostMessages` (`list` of the messages of [`tehas host-message`](/api#tehas-host-message): id, level, text, link, at; `unreadable` when the file cannot be read) as the health file has it, `manager` (version, as [the health file](/tools-health#tehasbot-health) has it) for a factory a program manages, `hold` (`why`, `text`) when something holds, `held` (`issue`, `why`, `text`, `clear`) for each ready issue the last poll held on its own |
 | `factory_issues` | `stage`, optional: `queued`, `planning`, `running`, `awaiting`, `stopped` or `completed` | Per stage, the issues the dashboard lists: number, title, url, updatedAt, and closedAt when closed. `planning` is a count and issue numbers, without titles |
 | `factory_endings` | none | `endings`, the cycles that ended last (issue, status, step, startedAt, updatedAt), and `failed`, the failed ones among them (issue, status, step, startedAt, time) |
 | `factory_console` | `issue`, and `bytes` from 1 to 65536 | One running cycle's issue, step, status, statusText, startedAt, updatedAt, and the last `bytes` of its console, 64 KB without it, masked as a log is. The lines just before the tail, up to 4 KB, are read and masked with it and then cut, so a secret the cut splits is still masked. Only those bytes are read, however large the console |
 | `factory_sessions` | all optional: `outcome` (`offered`, `merged`, `handoff`, `parked`, `failed`, `refused`, `stopped`), `failureKind`, `tehasVersion`, `rukasVersion` (also matches the commit), `kind` (`work`, `plan`), `how` (`approved`, `refresh`, `outage-retry`, `millwright`, `host`, `answer`, `reply`, `refine`, `hand`), `image` (an image id `sha256:<hex>`, or its first 12 hex or more, with or without `sha256:`), `issue`, `limit` from 1 to 200 (50 without it), `before` | The runs of the last 30 days, newest first, filters combined: id, kind, issue, attempt, how, started, ended, seconds, outcome, failedStep, failureKind, failureCause, parkReason, tehasVersion, rukasVersion, image and imageBuilt, and links to the issue and pull request (`issueUrl`, `prUrl`). `next` is the last id when more remain: pass it as `before`. A session of the snapshot that matched but has a field of another type than the schema names, or an `outcome`, `kind` or `how` outside its words, is left out, and `leftOut` counts the ones skipped while filling this page, not those of later pages. A version or failure kind is matched exactly. `image` is the sandbox image of the run, by its id, which names one build: for a work run the one its container started from, for a planning turn the one the image name pointed at as the turn started. `imageBuilt` is when that image was built, UTC. A run recorded before images were has neither. `imageBuilt` is left out when no run of that image recorded a build time, as when the image was gone from the host each time one of its runs ended |
 | `factory_session` | `id`, like `work-12-1792485967` | One run of the last 30 days: every figure of the session, its `steps`, its `roles` (model, provider, tokens), its `logs` as a word and a size in bytes (never a file name), `filed` for a planning session, and `issueUrl` and `prUrl`. A session whose snapshot line does not match the tool's schema is a tool error that names the session and the field |
-| `factory_log` | `id` or `issue`, `file` (a word below), optional `gzip` (false without it), and for a plain read `offset` (0 without it) and `bytes` from 1 to 1048576 (1 MiB without it) | One log file of the session, masked. With `issue`, the logs of that issue's running cycle, which has no session yet: its `id` is `work-<issue>-<startedAt>`, and that id is taken too while the cycle runs, also before the sessions snapshot is first written. The id names the running cycle only: when the run ends it is a session with an id of its own, a little later than `startedAt`, so find it in `factory_sessions` by its issue. Its logs are the latest ones whose names carry a stamp from its start on; until the cycle writes its own, a log of an earlier run is not served for it. An issue with no running cycle, or a cycle the store marked lost, is a tool error. Plain: `id`, `file`, `offset`, `text`, and `next`, the offset of the rest, when more remains, and `size` when the read got to the end of the file. With `gzip: true`: the whole masked file compressed, as an embedded resource of type `application/gzip` at `tehas://sessions/<id>/<file>.gz`, and `id`, `file`, `size` and `gzipBytes` as the structured content |
+| `factory_log` | `id` or `issue`, `file` (a word below), optional `gzip` (false without it), and for a plain read `offset` (0 without it) and `bytes` from 1 to 1048576 (1 MiB without it) | One log file of the session, masked. With `issue`, the logs of that issue's running cycle, which has no session yet: its `id` is `work-<issue>-<startedAt>`, and that id is taken too while the cycle runs, also before the sessions snapshot is first written. The id names the running cycle only: when the run ends it is a session with an id of its own, a little later than `startedAt`, so find it in `factory_sessions` by its issue. Its logs are the latest ones whose names carry a stamp from its start on; until the cycle writes its own, a log of an earlier run is not served for it. An issue with no running cycle, or a cycle the store marked lost, is a tool error. Plain: `id`, `file`, `offset`, `text`, `size`, the bytes of the whole masked file at that read, and `next`, the offset of the rest, when more remains. With `gzip: true`: the whole masked file compressed, as an embedded resource of type `application/gzip` at `tehas://sessions/<id>/<file>.gz`, and `id`, `file`, `size` and `gzipBytes` as the structured content |
 | `factory_search` | `text` (3 to 200 characters), one of `issue` or `ids` (at most 50 session ids), optional `files` (log words, all the session has without it) and `limit` from 1 to 200 matches (50 without it) | The masked lines of the last 30 days that hold `text`, a fixed string and not a pattern, of one issue's sessions or of the sessions named: `matches`, each with `id`, `file` (a word below), `offset` in masked bytes (one to give `factory_log`) and `line` cut to 400 characters, and `sessions`, how many were read. `days` and `stale` as the session tools. When the reading stops early it gives `next`: the `id`, the `file` and the `offset` of the rest, which is where that session's log is read on from. See [the logs](#logs) |
 | `factory_issue` | `issue`, an integer from 1 to 999999999 | One issue's story in one call: `issue`, `issueUrl`, `stage` (the first of `queued`, `planning`, `running`, `awaiting`, `stopped` or `completed` that lists it, left out when it is listed nowhere), `title` when the dashboard has it, `running` (`step`, `status`) while a cycle owns it (only a cycle that is running owns one, so a cycle the store has marked `lost`, or one that ended between publishes, puts nothing there and does not make the stage `running`), and `attempts`: every run of it of the last 30 days, oldest first, each with its `id` (the one to give `factory_session` or `factory_log`), `kind`, `attempt`, `how`, `started`, `ended`, `seconds`, `outcome`, `failedStep`, `failureKind`, `failureCause`, `parkReason` and `prUrl`. `firstSeen` and `lastSeen` are the started of the oldest and newest run, and `outcome` is the newest run's. An issue with no run in the window and no stage is a tool error that names it |
 | `factory_events` | all optional: `after`, the `next` of an earlier answer, and `limit` from 1 to 500 (100 without it) | The events of `dispatch.log` and `refresh.log`, masked as a log is, oldest first: `events`, each with `time`, `kind` (below), `issue` when the line names one among its first words, `log` (`dispatch` or `refresh`) and `text`, the line after its time cut to 1000 characters. `next` is the cursor to pass as `after`, just past the last event returned. `more` is true when the call stopped early and more can be read now. `gaps` names a log that was replaced or truncated with nothing left of what was read: events of it may be missing. Without `after`, the last events. See [following the factory](#following-the-factory) |
@@ -419,10 +439,16 @@ than ten minutes before the health file's, or cannot be read: a poll that
 ends before it weighs room, such as a paused one, does not rewrite the report,
 so its reason would be of a poll long gone.
 
-`held` comes from the same file: the ready issues the poll held one by one
-while it had room, such as one whose last cycle parked and whose body has not
-changed since. Each has `issue`, `why` (`parked`), `text` and `clear`, what a
-person does to release it; the two lines are masked and cut as `hold.text` is.
+`held` comes from the same file: the ready issues the poll held one by one,
+such as one whose last cycle parked and whose body has not changed since, and
+the finishes refused for an account that does not count. A poll with no room for
+a cycle fills it too, with what does not count for its account (replies,
+approval and `tehas:blocked` comments, changes, a refused finish) and with what
+waits for a ticket that this factory cannot see, but not with the parks. Each has
+`issue`, `why` (such as `parked`, `account` for what does not count for its
+account, or `unseen-ticket`), `text` and `clear`, what a person does to release
+it; the two lines are masked and cut as `hold.text` is. An issue can stand there
+twice, with another reason each time.
 It is left out when the poll held none, or the report is too old for `hold`. A queue view should not show these
 issues as next.
 
@@ -561,12 +587,14 @@ Limits:
 
 Every line is masked before it is sent, so `size`, `offset` and `next` count
 bytes of the masked text, not of the file on the host. The size
-`factory_session` gives is the file's. A plain read masks the log from its
-start only as far as the end of its piece, so a read of the head of a large log
-costs what it returns; such a read does not know the masked size of the whole
-and leaves `size` out. The last piece, and a gzip answer, give it. Two gzip answers at once of a
-generated 9 MB file, not a real transcript, kept the server under 40 MB of
-memory.
+`factory_session` gives is the file's. Every read masks the whole log, however
+small its piece, and gives the masked size of the whole at that moment. A log
+still being written may have another one at the next read, mostly a larger one,
+and a smaller one where a new line shows that earlier lines are a key. To read
+the end of a long log, ask for one byte, then read from an `offset` near its
+`size`.
+Two gzip answers at once of a generated 9 MB file, not a real transcript, kept
+the server under 40 MB of memory.
 
 The mask takes out the tokens, keys, passwords and private addresses it
 knows, and the host's names the dashboard's console hides: the host aliases,
@@ -574,12 +602,19 @@ the host of every model endpoint and every git email but the bot's noreply
 address, which is a public address. It also takes out the
 secret values the console hides as text: the settings whose names say they are
 secret (they hold TOKEN, SECRET, PASSWORD, PASSWD, KEY or CREDENTIAL, in any
-case) and the literal keys of `models.json`, wherever they stand, a key
+case), the literal keys of `models.json` and the secrets of
+[the factory's own files](/host#what-the-mask-reads), wherever they stand, a key
 printed alone on a line included. The server is not given these values: the
 host gives it a SHA-256 sum of each, salted afresh on each start, and the
 server hides any run of text whose sum is one of them. It is a net for
-accidents, not a wall: a log can hold a secret in a form the mask does not
-know.
+accidents, not a wall: [what the mask does not
+catch](/host#what-the-mask-reads) is on the host's page. The sums are those of
+the server's start: after a secret has changed, run
+`systemctl --user try-restart tehas-mcp.service`.
+
+A short secret can be guessed back from its sum by whoever reads the server's
+container. A fresh salt does not stop that. Give every secret 20 characters or
+more.
 
 A file that is missing or half written gives a tool error that names it, and
 the server keeps answering.

@@ -24,9 +24,8 @@ esac"#;
 /// `calls/auth`, apart from the arguments the stub records. The token
 /// exchange answers a token that runs out in an hour, its word counted in
 /// `$T/mints`, unless CURL_FAILS or CURL_ANSWER says otherwise; an answer
-/// to a narrowed ask also names the repository the token was given, with
-/// that repository's own id (acme/widget 123456, acme/releases 654321), as
-/// GitHub's does, and the host's own empty ask is answered with none; the
+/// also names the repository the token was given, with that repository's
+/// own id (acme/widget 123456, acme/releases 654321), as GitHub's does; the
 /// repository list names acme/widget, or a full page of others first when
 /// REPOS_PAGED; the URL of a later page of it is kept in `calls/pages`.
 /// With INSTALL_404 the installation lookup answers GitHub's 404, an App
@@ -56,11 +55,10 @@ case "$*" in
   fi
   if [ -n "${CURL_ANSWER:-}" ]; then printf "%s" "$CURL_ANSWER"; else
   n=$(($(cat "$T/mints" 2>/dev/null || echo 0) + 1)); echo "$n" >"$T/mints"
-  # A narrowed answer names the repository the token was given, each with
-  # its own id, as GitHub's does; the host's own asks nothing and is
-  # answered with none.
+  # The answer names the repository the token was given, each with its own
+  # id, as GitHub's does.
   repos=
-  case "$*" in *'"permissions":{'*)
+  case "$*" in *'"repositories":['*)
     all=$*
     name=${all#*\"repositories\":\[\"}
     name=${name%%\"*}
@@ -71,6 +69,8 @@ case "$*" in
 */repos/*/installation*) if [ -n "${INSTALL_404:-}" ]; then echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; fi
   if [ -n "${INSTALL_ANSWER:-}" ]; then printf "%s" "$INSTALL_ANSWER"; else printf '{"id":174742089,"account":{"login":"acme"},"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}'; fi ;;
 */app) printf "{\"slug\":\"tehas-app-bot\"}" ;;
+*/users/tehas-app-bot%5Bbot%5D) [ -z "${USERS_DOWN:-}" ] || exit 22
+  printf "{\"login\":\"tehas-app-bot[bot]\",\"id\":903}" ;;
 # The log holds each argument from its last space on, a trimmed view the
 # test reads for the page's query alone; this match is what holds the
 # request to GitHub's path, as it sees all of curl's arguments.
@@ -250,7 +250,7 @@ fn with_no_token_kept_one_is_made_kept_with_mode_600_and_printed() {
     // line on standard error says so before the token (#5226).
     has(
         &r.out,
-        "no adapter host is asked, so the adapter's app mints the token in this process over every repository it is installed on",
+        "no adapter host is asked, so the adapter's app mints the token in this process for acme/widget alone, with every permission it holds",
     );
     assert_eq!(kept(&w), r.out.lines().last().unwrap_or_default());
     let mode = fs::metadata(kept_file(&w)).unwrap().permissions().mode();
@@ -259,9 +259,15 @@ fn with_no_token_kept_one_is_made_kept_with_mode_600_and_printed() {
     has(&curl, "-X POST");
     has(&curl, "/app/installations/174742089/access_tokens");
     has(&curl, &format!("{}app/", adapter_words::API));
-    // One JWT for the mint and one for GET /app, which says whether the app
-    // was renamed since its login was kept.
-    assert_eq!(w.calls("auth").lines().count(), 2);
+    // One JWT for the mint, one for GET /app, which says whether the app was
+    // renamed since its login was kept, and the new token for the user id of
+    // that login, looked at once.
+    assert_eq!(w.calls("auth").lines().count(), 3);
+    has(w.calls("auth").lines().last().unwrap(), "Bearer ghs_fresh1");
+    has(
+        &r.out,
+        "tehas: tehas-app-bot[bot] is recorded with the user id 903, as the code host gives it",
+    );
 
     // The JWT goes to curl on standard input, never on its command line.
     has(&w.calls("auth"), "header = \"Authorization: Bearer ");
@@ -392,6 +398,89 @@ fn tehas_adapter_check_is_the_same_check_under_its_public_name() {
     has(&r.out, "acting as tehas-app-bot[bot]");
     has(&r.out, "installed here on acme/widget");
     lacks(&r.out, "ghs_");
+}
+
+/// The check ends 78 for a protection of a plugin unit though the token's
+/// answers passed, and says it with an upstream named too, where it asks
+/// the app nothing.
+#[test]
+fn tehas_adapter_check_ends_78_where_the_operator_did_not_start_for_its_protections() {
+    let w = host("fences");
+    let records = w.t().join("etc/tehas/instances");
+    fs::create_dir_all(&records).unwrap();
+    let instance = w.t().join("instance");
+    fs::write(
+        records.join("0a1b2c3d"),
+        format!("{}\n", instance.display()),
+    )
+    .unwrap();
+    let etc = format!("BOOTSTRAP_ETC={}", w.t().join("etc").display());
+    w.set_env(&[&etc]);
+    let said = "tehas-op-0a1b2c3d.service: it ended at its start";
+    let status = |code: u8| {
+        w.stub(
+            tehas_core::testing::SYSTEMCTL_BIN,
+            &format!("case \"$*\" in *tehas-op-*MainPID*) echo MainPID=0; echo ExecMainStatus={code}; echo NoNewPrivileges=yes; echo PrivateNetwork=yes ;; *) exit 1 ;; esac"),
+        );
+    };
+    for (code, rc) in [(0, 0), (77, 78)] {
+        status(code);
+        w.instance(&[APP[0], APP[1], "TEHAS_PLUGIN=on"]);
+        let r = w.tehas("adapter", &["check"]);
+        assert_eq!(r.rc, rc, "{}", r.out);
+        has(&r.out, "installed here on acme/widget");
+        assert_eq!(r.out.contains(said), rc == 78, "{}", r.out);
+    }
+    w.instance(&[
+        APP[0],
+        "TEHAS_PLUGIN=on",
+        "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org:8443",
+        "TEHAS_ADAPTER_UPSTREAM_SPKI=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+        "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key",
+    ]);
+    let r = w.tehas("adapter", &["check"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, said);
+}
+
+/// The check asks whether this host is a container, by the file systemd
+/// writes there: a container is told to nest and has root's step for an
+/// adapter host whose mounts were refused, and a plain host, where neither
+/// helps, is told where to read what was refused.
+#[test]
+fn tehas_adapter_check_tells_a_container_from_a_plain_host() {
+    let w = host("container");
+    let records = w.t().join("etc/tehas/instances");
+    let mark = w.t().join("boot/systemd/container");
+    fs::create_dir_all(&records).unwrap();
+    fs::create_dir_all(mark.parent().unwrap()).unwrap();
+    let instance = w.t().join("instance");
+    let record = format!("{}\n", instance.display());
+    fs::write(records.join("0a1b2c3d"), record).unwrap();
+    let etc = format!("BOOTSTRAP_ETC={}", w.t().join("etc").display());
+    let run = format!("BOOTSTRAP_RUN={}", w.t().join("boot").display());
+    w.set_env(&[&etc, &run]);
+    w.instance(&[APP[0], APP[1], "TEHAS_PLUGIN=on"]);
+    w.stub(
+        tehas_core::testing::SYSTEMCTL_BIN,
+        "echo MainPID=0; echo ExecMainStatus=226; echo NoNewPrivileges=yes; echo PrivateNetwork=yes",
+    );
+    for container in [false, true] {
+        if container {
+            fs::write(&mark, "lxc\n").unwrap();
+        }
+        let r = w.tehas("adapter", &["check"]);
+        assert_eq!(r.rc, 78, "{}", r.out);
+        has(
+            &r.out,
+            "tehas-ad-0a1b2c3d.service: it is down with status 226",
+        );
+        assert_eq!(r.out.contains("allows nesting"), container, "{}", r.out);
+        assert_eq!(r.out.contains("\nRoot's step:"), container, "{}", r.out);
+        let restart = "then restart tehas-ad-0a1b2c3d.service";
+        assert_eq!(r.out.contains(restart), !container, "{}", r.out);
+    }
 }
 
 #[test]
@@ -564,23 +653,20 @@ fn ids_record_with_no_adapter_program_refuses_with_78_naming_the_cure_and_asks_g
     assert!(!w.at().state(State::AccountIds).exists());
 }
 
+/// The body of the host's own ask: its repository, no permission.
+const HOST_ASK: &str = r#"{"repositories":["widget"]}"#;
+
 /// The body of each mint curl was asked for, in order: the word after
-/// `--data` on its line, or the empty word for a mint that asked
-/// nothing — the host's own, whose body is the empty object (#5118).
+/// `--data` on its line.
 fn mint_bodies(w: &World) -> Vec<String> {
     w.calls("curl")
         .lines()
         .filter(|l| l.contains("access_tokens"))
         .map(|l| {
-            let word = l
-                .split_once("--data ")
+            l.split_once("--data ")
                 .and_then(|(_, rest)| rest.split(' ').next())
-                .unwrap_or("");
-            if word == "{}" {
-                String::new()
-            } else {
-                word.to_string()
-            }
+                .unwrap_or("")
+                .to_string()
         })
         .collect()
 }
@@ -588,11 +674,11 @@ fn mint_bodies(w: &World) -> Vec<String> {
 // #3338 and #5118: the tokens that may not get what the installation
 // holds are narrowed. The host's own token — the one the gh shim, the
 // dispatcher, the cycle supervisor and the console ask for with no flag,
-// and the setup check mints — asks nothing: the App's permissions are
+// and the setup check mints — asks no permission: the App's own are
 // its bound, and an ask naming more would leave an App made with fewer
 // without any token at all.
 #[test]
-fn the_hosts_own_token_is_minted_with_an_empty_ask() {
+fn the_hosts_own_token_names_its_repository_and_no_permission() {
     let w = host("asks-nothing");
     // The mint of the host is held to the record too: the store must
     // answer, and a fresh one answers none, which refuses nothing
@@ -600,7 +686,7 @@ fn the_hosts_own_token_is_minted_with_an_empty_ask() {
     w.store_home();
     let r = token(&w, "");
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(mint_bodies(&w), [""]);
+    assert_eq!(mint_bodies(&w), [HOST_ASK]);
 }
 
 #[test]
@@ -619,26 +705,27 @@ fn the_hosts_own_token_mints_on_an_app_that_holds_less_than_the_table() {
     w.set_env(&["APP_HELD=contents issues pull_requests metadata"]);
     let r = token(&w, "");
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(mint_bodies(&w), [""]);
+    assert_eq!(mint_bodies(&w), [HOST_ASK]);
 }
 
 #[test]
-fn each_flag_mints_its_callers_body_and_the_hosts_own_mints_nothing() {
+fn each_flag_mints_its_callers_body_and_the_hosts_own_names_no_permission() {
     let w = host("each-flag");
     // A narrowed mint is held to the project's id on record: a home with
     // no record yet holds the token of a narrowed ask.
     w.store_home();
-    for words in ["", "--cycle", "--session", "--read"] {
+    for words in ["", "--cycle", "--session", "--read", "--lend"] {
         let r = token(&w, words);
         assert_eq!(r.rc, 0, "{words}: {}", r.out);
     }
     assert_eq!(
         mint_bodies(&w),
         [
-            "",
+            HOST_ASK,
             r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
             r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
             r#"{"repositories":["widget"],"permissions":{"contents":"read","issues":"read","pull_requests":"read"}}"#,
+            r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read","actions":"read","checks":"read","statuses":"read"}}"#,
         ]
     );
 }
@@ -664,7 +751,7 @@ fn the_gates_token_is_kept_apart_from_the_hosts() {
 #[test]
 fn the_token_flags_name_one_token_at_a_time() {
     let w = host("two-flags");
-    for words in ["--read --cycle", "--session --read"] {
+    for words in ["--read --cycle", "--session --read", "--lend --cycle"] {
         assert_eq!(token(&w, words).rc, 64, "{words}");
     }
     assert_eq!(mints(&w), 0);
@@ -755,7 +842,11 @@ fn the_release_ask_is_not_held_to_the_pin_of_the_project() {
         [r#"{"repositories":["releases"],"permissions":{"contents":"read"}}"#]
     );
     let kept = w.at().token_dir(TokenDir::Release).join("token");
-    assert_eq!(fs::read_to_string(kept).unwrap().trim_end(), r.out);
+    // The first token also says the user id it recorded for the app's login.
+    assert_eq!(
+        fs::read_to_string(kept).unwrap().trim_end(),
+        r.out.lines().last().unwrap_or_default()
+    );
     let releases = r#"{"token":"ghs_other","expires_at":"2099-01-01T00:00:00Z","repositories":[{"id":654321,"full_name":"acme/releases"}]}"#;
     w.set_env(&[&format!("CURL_ANSWER={releases}")]);
     let r = token(&w, "--cycle");
@@ -769,6 +860,60 @@ fn the_release_ask_is_not_held_to_the_pin_of_the_project() {
     let r = token(&w, "--cycle");
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "ghs_fresh");
+}
+
+fn keep_no_token(w: &World, of: TokenDir) {
+    fs::remove_file(w.at().token_dir(of).join("token")).unwrap();
+}
+
+/// What a person is told to type of the user id of the app's login: a new
+/// token of the factory's own, whichever ask found it, and the accept of the
+/// id that differs from the one on record.
+#[test]
+fn a_user_id_not_read_or_not_accepted_names_the_command_to_type() {
+    let w = host("id-lines");
+    w.store_home();
+    w.instance(&[
+        "TEHAS_REPO=acme/widget",
+        "TEHAS_ADAPTER_APP_ID=5452597",
+        "TEHAS_RELEASE_REPO=acme/releases",
+    ]);
+    w.set_env(&["USERS_DOWN=1"]);
+    let r = token(&w, "--release");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let own = w.at().token_dir(TokenDir::App).join("token");
+    has(
+        &r.out,
+        &format!(
+            "To ask now, run rm -f {} && tehasbot adapter-token >/dev/null",
+            own.display()
+        ),
+    );
+    w.set_env(&[]);
+    let ids = w.at().state(State::AccountIds);
+    fs::write(&ids, "code-host tehas-app-bot[bot] 7001\n").unwrap();
+    // The settings may not hold the login a release token finds first.
+    keep_no_token(&w, TokenDir::Release);
+    let r = token(&w, "--release");
+    has(
+        &r.out,
+        "Compare the new id with the one on an old comment that you know this bot wrote. If it is the same, or you made its app anew yourself, run tehas update\n",
+    );
+    let line = format!(
+        "7 tehas-app-bot[bot] {}\n",
+        adapter_words::API.trim_end_matches('/')
+    );
+    fs::write(app_dir(&w).join("login.app"), line).unwrap();
+    let r = token(&w, "");
+    has(
+        &r.out,
+        "tehas: the adapter's app is now 5452597, not 7, under the same login tehas-app-bot[bot]",
+    );
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "has the user id 903, not the recorded 7001, so what the factory does under it counts as another account's. Compare the new id with the one on an old comment that you know this bot wrote. If it is the same, or you made its app anew yourself, run tehas update --accept-id 'tehas-app-bot[bot]'",
+    );
 }
 
 /// The release token is kept with the repository it was asked for and
@@ -790,7 +935,8 @@ fn a_change_of_the_release_repository_asks_a_new_token() {
     assert_eq!(first.rc, 0, "{}", first.out);
     let again = token(&w, "--release");
     assert_eq!(
-        again.out, first.out,
+        again.out,
+        first.out.lines().last().unwrap_or_default(),
         "the kept token answers its own repository"
     );
     assert_eq!(mints(&w), 1);

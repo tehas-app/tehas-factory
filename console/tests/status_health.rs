@@ -1196,3 +1196,72 @@ fn adapter_install_health_and_status_say_the_one_reason_byte_for_byte() {
                "failed": 0, "windowSeconds": 600, "lastAt": null, "last": null})
     );
 }
+
+/// A state store that is damaged is the first line, with its cause and the
+/// way to mend it: whole pages overwritten, which most reads do not meet, no
+/// database at all, and with no health file either. The line goes with the
+/// damage.
+#[test]
+fn a_damaged_store_is_the_first_line_and_says_how_to_mend_it() {
+    let w = World::new("store-damaged");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+    let r = and_summary(&w);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(!r.out.contains("store     "), "{}", r.out);
+    let db = w.at().state(State::StoreDb);
+    let whole = fs::read(&db).unwrap();
+    let mut pages = whole.clone();
+    let from = whole.len() / 2;
+    pages[from..].fill(0x5a);
+    let none = b"no database, and longer than a header of one is, by far".to_vec();
+    for (what, bytes) in [
+        ("pages", pages),
+        ("none", none.clone()),
+        ("no health", none),
+    ] {
+        fs::write(&db, bytes).unwrap();
+        if what == "no health" {
+            fs::remove_file(w.live_file("health.json")).unwrap();
+        }
+        let r = w.sh(&w.summary_cmd());
+        assert_eq!(r.rc, 3, "{what}: {}", r.out);
+        let line = r.out.lines().next().unwrap_or_default();
+        for part in [
+            "store     the state store is damaged",
+            "corrupt",
+            "\"Backups and restore\"",
+        ] {
+            assert!(line.contains(part), "{what}: {part}: {}", r.out);
+        }
+    }
+    fs::write(&db, whole).unwrap();
+    let r = w.sh(&w.summary_cmd());
+    assert!(!r.out.contains("store is damaged"), "{}", r.out);
+}
+
+/// A state store that cannot be read has the line too; one that another
+/// process holds is busy, not damaged, and has none.
+#[test]
+fn an_unreadable_store_has_the_line_and_a_busy_one_has_none() {
+    let w = World::new("store-unreadable");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+    let r = and_summary(&w);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let line = "store     the state store is damaged or cannot be read (store: unreadable";
+    let db = w.at().state(State::StoreDb);
+    let holder = rusqlite::Connection::open(&db).unwrap();
+    holder
+        .execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE held (x);")
+        .unwrap();
+    let r = w.sh(&w.summary_cmd());
+    assert!(!r.out.contains("store     "), "{}", r.out);
+    let check = w.sh(&format!("{} check", w.home.join("libexec/store").display()));
+    assert!(check.out.contains("busy"), "{}", check.out);
+    drop(holder);
+    // A directory where the file should be: nobody reads it, root neither.
+    fs::remove_file(&db).unwrap();
+    fs::create_dir(&db).unwrap();
+    let r = w.sh(&w.summary_cmd());
+    assert_eq!(r.rc, 3, "{}", r.out);
+    assert!(r.out.starts_with(line), "{}", r.out);
+}

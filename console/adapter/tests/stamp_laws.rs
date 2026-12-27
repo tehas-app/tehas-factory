@@ -12,6 +12,9 @@
 //! through an upstream.
 
 pub mod common;
+#[path = "stamp_laws/forge.rs"]
+mod forge;
+mod upstream;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -20,16 +23,7 @@ use std::net::{IpAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rustls::client::danger::HandshakeSignatureValid;
-use rustls::crypto::{aws_lc_rs, WebPkiSupportedAlgorithms};
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
-use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
-use rustls::{
-    CertificateError, DigitallySignedStruct, ServerConfig, ServerConnection, SignatureScheme,
-    StreamOwned,
-};
-use sha2::{Digest, Sha256};
+use rustls::{ServerConnection, StreamOwned};
 use tehas_adapter::egress::config::Upstream;
 use tehas_adapter::host;
 use tehas_adapter_api::bindings::tehas::adapter::http::{Error, Host as _, Outbound};
@@ -49,6 +43,7 @@ use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{self as p, At, Site};
 
 use common::{full, temp, test_config, C};
+use upstream::{fixture, server, spki};
 
 /// What one request carried to the wire: the call's request id, the
 /// bound and the addresses.
@@ -485,6 +480,7 @@ fn the_frames_stamp_reaches_the_gate_on_its_thread_alone_and_is_gone_at_the_next
         looks[0].stamp,
         Stamp {
             request: Some([3; 16]),
+            port: Some(Port::Tickets),
             scope: Some(p::Scope::Cycle),
             resolved: resolved.clone(),
         }
@@ -502,7 +498,13 @@ fn the_frames_stamp_reaches_the_gate_on_its_thread_alone_and_is_gone_at_the_next
     );
     // The next call brought none: nothing of the last is left, and its
     // request is held for want of an address.
-    assert_eq!(looks[1].stamp, Stamp::default());
+    assert_eq!(
+        looks[1].stamp,
+        Stamp {
+            port: Some(Port::Tickets),
+            ..Stamp::default()
+        }
+    );
     assert!(looks[1].wire.is_empty());
     assert_eq!(
         looks[1].sent,
@@ -522,7 +524,7 @@ fn the_frames_stamp_reaches_the_gate_on_its_thread_alone_and_is_gone_at_the_next
 #[test]
 fn a_writing_scope_on_a_read_socket_is_forbidden_before_anything_runs() {
     let rig = Rig::start();
-    let write = || vec![("scope", text("full"))];
+    let write = |word: &str| vec![("scope", text(word))];
     let read = || vec![("scope", text("read"))];
     let files = || vec![("scope", text("files"))];
     for (socket, port) in [
@@ -531,12 +533,14 @@ fn a_writing_scope_on_a_read_socket_is_forbidden_before_anything_runs() {
     ] {
         let mut conn = rig.connect(socket);
         let before = rig.looks().len();
-        let end = open(&mut conn, port, write());
-        assert_eq!(
-            end,
-            End::Outcome(p::Outcome::Forbidden, None),
-            "{socket:?}: a writing scope on a socket of reads"
-        );
+        for word in ["full", "agent", "session", "cycle", "cycle-merge"] {
+            let end = open(&mut conn, port, write(word));
+            assert_eq!(
+                end,
+                End::Outcome(p::Outcome::Forbidden, None),
+                "{socket:?}: the writing scope {word} on a socket of reads"
+            );
+        }
         assert_eq!(rig.looks().len(), before, "{socket:?}: nothing ran");
         let end = open(&mut conn, port, read());
         assert!(opened(&end), "{socket:?}: reads are taken: {end:?}");
@@ -547,7 +551,7 @@ fn a_writing_scope_on_a_read_socket_is_forbidden_before_anything_runs() {
     }
     for socket in [Socket::Dispatch, Socket::Cycle, Socket::Console] {
         let mut conn = rig.connect(socket);
-        let end = open(&mut conn, Port::Tickets, write());
+        let end = open(&mut conn, Port::Tickets, write("full"));
         assert!(
             opened(&end),
             "{socket:?}: a socket of writes takes it: {end:?}"
@@ -945,115 +949,19 @@ fn a_last_label_of_hex_after_0x_is_no_name() {
 mod loopback {
     use super::*;
 
-    /// A fixture of `tests/fixtures/upstream`.
-    pub(super) fn fixture(name: &str) -> Vec<u8> {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/upstream")
-            .join(name);
-        fs::read(&path).unwrap_or_else(|_| panic!("the fixture {name} reads"))
-    }
-
-    /// A fixture's pin, as the setting writes it: 64 lower case hex.
-    pub(super) fn spki(name: &str) -> String {
-        String::from_utf8(fixture(&format!("{name}.spki")))
-            .expect("a pin is text")
-            .trim()
-            .to_string()
-    }
-
-    fn pin(name: &str) -> [u8; 32] {
-        let text = spki(name);
-        let mut pin = [0u8; 32];
-        for (at, pair) in pin.iter_mut().zip(text.as_bytes().chunks(2)) {
-            *at = u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex");
-        }
-        pin
-    }
-
-    /// The sha256 of the certificate's subject public key, as the pins
-    /// are kept.
-    fn sha_of(end_entity: &[u8]) -> Option<[u8; 32]> {
-        use x509_cert::der::{Decode, Encode};
-        let cert = x509_cert::Certificate::from_der(end_entity).ok()?;
-        let der = cert.tbs_certificate.subject_public_key_info.to_der().ok()?;
-        Some(Sha256::digest(der).into())
-    }
-
-    /// The upstream's verifier of the factory's client certificate: the
-    /// pins of the two client fixtures, no root and no chain.
-    #[derive(Debug)]
-    struct ClientPins(Vec<[u8; 32]>, WebPkiSupportedAlgorithms);
-
-    impl ClientCertVerifier for ClientPins {
-        fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
-            &[]
-        }
-
-        fn verify_client_cert(
-            &self,
-            end_entity: &CertificateDer<'_>,
-            _intermediates: &[CertificateDer<'_>],
-            _now: UnixTime,
-        ) -> Result<ClientCertVerified, rustls::Error> {
-            match sha_of(end_entity.as_ref()) {
-                Some(pin) if self.0.contains(&pin) => Ok(ClientCertVerified::assertion()),
-                _ => Err(rustls::Error::InvalidCertificate(
-                    CertificateError::ApplicationVerificationFailure,
-                )),
-            }
-        }
-
-        fn verify_tls12_signature(
-            &self,
-            message: &[u8],
-            cert: &CertificateDer<'_>,
-            dss: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            rustls::crypto::verify_tls12_signature(message, cert, dss, &self.1)
-        }
-
-        fn verify_tls13_signature(
-            &self,
-            message: &[u8],
-            cert: &CertificateDer<'_>,
-            dss: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            rustls::crypto::verify_tls13_signature(message, cert, dss, &self.1)
-        }
-
-        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-            self.1.supported_schemes()
-        }
-    }
-
-    /// The upstream on key a, taking the two client fixtures' keys,
-    /// `http/1.1` alone.
-    fn server() -> Arc<ServerConfig> {
-        let provider = Arc::new(aws_lc_rs::default_provider());
-        let chain = CertificateDer::pem_slice_iter(&fixture("upstream-a.pem"))
-            .collect::<Result<Vec<_>, _>>()
-            .expect("a certificate");
-        let key = PrivateKeyDer::from_pem_slice(&fixture("upstream-a-key.pem")).expect("a key");
-        let clients = Arc::new(ClientPins(
-            vec![pin("client-long"), pin("client-short")],
-            provider.signature_verification_algorithms,
-        ));
-        let mut tls = ServerConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .expect("the versions")
-            .with_client_cert_verifier(clients)
-            .with_single_cert(chain, key)
-            .expect("the server's certificate");
-        tls.alpn_protocols = vec![b"http/1.1".to_vec()];
-        Arc::new(tls)
-    }
-
     /// One answer: `200` with no body.
     const OK: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
 
     /// The client and the server together: the client the settings of a
     /// host name, and the loopback that reads its requests.
     pub(super) fn pair() -> (Upstream, Arc<Mutex<Vec<String>>>) {
+        pair_answering(&[OK])
+    }
+
+    /// As [`pair`], each request answered with `answer`.
+    pub(super) fn pair_answering(
+        answers: &'static [&'static [u8]],
+    ) -> (Upstream, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listens");
         let port = listener.local_addr().expect("a port").port();
         let creds = temp();
@@ -1069,7 +977,7 @@ mod loopback {
                     Ok(conn) => StreamOwned::new(conn, tcp),
                     Err(_) => return,
                 };
-                serve_one(stream, &reading);
+                serve_one(stream, &reading, answers);
             }
         });
         let up = tehas_adapter::egress::config::load(&|name| match name {
@@ -1083,10 +991,13 @@ mod loopback {
         (up, seen)
     }
 
-    /// One connection: read the request, answer, let go.
+    /// One connection: read the request, answer it with the answer of its
+    /// place, the last one from there on, and let go. An empty answer is a
+    /// request read and never answered.
     fn serve_one(
         mut stream: StreamOwned<ServerConnection, TcpStream>,
         seen: &Arc<Mutex<Vec<String>>>,
+        answers: &[&[u8]],
     ) {
         let mut plain: Vec<u8> = Vec::new();
         let mut buf = [0u8; 16 << 10];
@@ -1099,10 +1010,12 @@ mod loopback {
                 Ok(n) => plain.extend_from_slice(&buf[..n]),
             }
         }
-        seen.lock()
-            .expect("one lock")
-            .push(String::from_utf8_lossy(&plain).to_lowercase());
-        let _ = stream.write_all(OK);
+        let place = {
+            let mut seen = seen.lock().expect("one lock");
+            seen.push(String::from_utf8_lossy(&plain).to_lowercase());
+            seen.len().min(answers.len()) - 1
+        };
+        let _ = stream.write_all(answers[place]);
         stream.conn.send_close_notify();
         let _ = stream.flush();
     }

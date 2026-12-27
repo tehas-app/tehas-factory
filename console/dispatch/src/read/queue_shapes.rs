@@ -4,6 +4,7 @@
 //! board's answer already holds.
 
 use super::run::GhFail;
+use crate::snapshot::UNSEEN;
 use serde_json::{json, Map, Value};
 use tehas_core::events::{Events, RAW_BODY};
 
@@ -76,7 +77,17 @@ pub fn events(node: &Value) -> Value {
             a.iter()
                 .filter_map(|e| {
                     let actor = match e.pointer("/actor/login").and_then(Value::as_str) {
-                        Some(l) => json!({"login": l}),
+                        Some(l) => {
+                            let mut a = json!({"login": l});
+                            // Why it does not count as the login it gives, and
+                            // whether an app gives it.
+                            for k in ["claims", "doubt", "app"] {
+                                if let Some(v) = e["actor"].get(k) {
+                                    a[k] = v.clone();
+                                }
+                            }
+                            a
+                        }
                         None => Value::Null,
                     };
                     let at = e.get(CREATED).cloned().unwrap_or(Value::Null);
@@ -84,6 +95,7 @@ pub fn events(node: &Value) -> Value {
                         "LabeledEvent" => Some(json!({"event": "labeled", "label": e.get("label"), "actor": actor, "created_at": at})),
                         "UnlabeledEvent" => Some(json!({"event": "unlabeled", "label": e.get("label"), "actor": actor, "created_at": at})),
                         "RenamedTitleEvent" => Some(json!({"event": "renamed", "actor": actor, "created_at": at})),
+                        "ReopenedEvent" => Some(json!({"event": "reopened", "actor": actor, "created_at": at})),
                         _ => None,
                     }
                 })
@@ -232,6 +244,12 @@ pub fn issue(o: &Open) -> Map<String, Value> {
         .filter(|b| b.is_u64())
     {
         work["issue_dependencies_summary"] = json!({"blocked_by": b});
+        if let Some(u) = n
+            .pointer("/issueDependenciesSummary")
+            .and_then(|s| s.get(UNSEEN))
+        {
+            work["issue_dependencies_summary"][UNSEEN] = u.clone();
+        }
     }
     let mut m = Map::new();
     m.insert("work".into(), work);

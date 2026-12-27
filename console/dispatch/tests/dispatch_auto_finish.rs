@@ -59,13 +59,17 @@ echo "https://github.com/acme/widget/pull/90""#,
 
 /// The site: issue 7 parked and open, its text as the laws read it.
 fn parked_site() -> tehas_ports::fake::World {
-    tehas_ports::fake::World::new()
+    let world = tehas_ports::fake::World::new()
         .named("acme/widget")
         .ticket(7, |t| {
             t.title("Seven")
                 .text("Words.")
                 .mark(Mark::State(State::NeedsPerson))
-        })
+                .seeded(approved_event())
+                .seeded(taken_event())
+        });
+    ready_known(&world);
+    world
 }
 
 /// The world of a stopped cycle: issue 7 parked on the served site, and the
@@ -84,6 +88,7 @@ fn stopped(
     let world = parked_site();
     let (w, served) = served_world(&world, "auto-finish", 1);
     stopped_host(&w, step, github, why, host);
+    pin_ready(&w);
     (w, served, world)
 }
 

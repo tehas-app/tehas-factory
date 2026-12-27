@@ -1,0 +1,25 @@
+# The fixture crate of the WASI laws (`tests/wasi_laws.rs`): a driver
+# that answers the world through `std`, so the component carries the
+# WASI shapes the door links. Build with stable Rust on the
+# `wasm32-wasip2` target and commit the release artifact beside this
+# file as `../wasidemo.wasm`.
+# The fixture is not part of the console workspace; it builds on its own
+# with the stable toolchain and is not compiled by the gate.
+[workspace]
+
+[package]
+name = "wasidemo"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.46"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = "debuginfo"

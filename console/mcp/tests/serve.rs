@@ -1307,17 +1307,17 @@ fn the_events_answer_reads_a_marker_as_the_mask_reads_it() {
 #[test]
 fn the_events_answer_hides_each_line_of_a_secret_value() {
     let t = 1_800_000_000;
-    let value = "Zq9xLm2Pw8RtYb4K\nWn3Hd7Fs1Gc5Jv8T";
+    let value = "Zq9xLm2Pw8RtYb4K7Hd3\nWn3Hd7Fs1Gc5Jv8T2Lx9";
     let line = tehas_core::mask::sums_line_of(&[value.to_string()], &[3; 16]);
     let log = format!(
-        "{} wait #7: Zq9xLm2Pw8RtYb4K\n{} wait #8: Wn3Hd7Fs1Gc5Jv8T\n",
+        "{} wait #7: Zq9xLm2Pw8RtYb4K7Hd3\n{} wait #8: Wn3Hd7Fs1Gc5Jv8T2Lx9\n",
         iso(t),
         iso(t + 1)
     );
     let out = served_events("lines", &log, Some(("TEHAS_MCP_MASK", &line)));
     assert!(out.contains("wait #8"), "{out}");
-    assert!(!out.contains("Zq9xLm2Pw8RtYb4K"), "{out}");
-    assert!(!out.contains("Wn3Hd7Fs1Gc5Jv8T"), "{out}");
+    assert!(!out.contains("Zq9xLm2Pw8RtYb4K7Hd3"), "{out}");
+    assert!(!out.contains("Wn3Hd7Fs1Gc5Jv8T2Lx9"), "{out}");
 }
 
 #[test]

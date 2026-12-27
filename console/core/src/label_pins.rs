@@ -27,6 +27,14 @@ pub const GRANTING: [&str; 7] = [
     "tehas:classic",
 ];
 
+/// What the name of every `tehas:` label begins with.
+pub const OURS: &str = "tehas:";
+
+/// How the marker opens that names an issue's blockers in a comment, and
+/// how one that reads goes on to their numbers.
+pub const BLOCKED_MARKER: &str = "<!-- tehas:blocked";
+pub const BLOCKED_BY: &str = "<!-- tehas:blocked by=";
+
 /// The label of the finisher, as the pinned [`GRANTING`] list spells it,
 /// its order held by the law that reads the list against the tables: the
 /// record's sentences name the mark through here, so the bare word stands

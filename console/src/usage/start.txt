@@ -24,6 +24,7 @@ own, is refused, and an approval that waits starts nothing once that
 happened: a fresh tehas:ready on the issue, by an account that may authorise
 work, is the way. The label the factory takes off as it starts an issue, and
 one put on by an account that may not authorise work, change nothing.
+On a host that a program manages, so is one that a comment holds.
 
 The start comment, `tehas history` and `tehas status` say the cycle was started
 from the host.

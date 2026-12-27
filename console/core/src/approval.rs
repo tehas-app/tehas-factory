@@ -2,7 +2,11 @@
 //! body and title with its approval, and `tehas work` compares them as it
 //! starts, so a body or a title edited after the label starts no cycle.
 
+use crate::accounts::{account, folded};
+use crate::events::{EditRecord, Stamp};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tehas_ports::{Account, At};
 
 fn sum(text: &str) -> String {
     crate::sum::sha256_hex(text.as_bytes())
@@ -112,6 +116,63 @@ pub fn hold(
     Ok(())
 }
 
+/// The last edit of the text a start was decided on, as its approval keeps
+/// it: the time and the editor's login and id, all None for a text nobody
+/// edited.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastEdit {
+    pub at: Option<String>,
+    pub by: Option<String>,
+    pub id: Option<String>,
+}
+
+impl LastEdit {
+    /// The key of an approval's record that keeps it.
+    pub const KEY: &str = "last_edit";
+
+    /// The one the poll read, None where the read did not say.
+    pub fn of(edit: &EditRecord) -> Option<LastEdit> {
+        let (at, by) = match &edit.last_edited {
+            Stamp::Unread => return None,
+            Stamp::At(at) if !at.is_empty() => (Some(at.clone()), edit.last_editor.clone()),
+            Stamp::Never | Stamp::At(_) => (None, None),
+        };
+        let (by, id) = by.map_or((None, None), |e| (Some(e.login), e.id));
+        Some(LastEdit { at, by, id })
+    }
+
+    /// Hold the last edit that a start reads to this one. A later one, or one
+    /// in the same second by another account, was not there when the start was
+    /// decided, though the text may read the same. An earlier one is no news.
+    pub fn hold(&self, at: Option<At>, by: Option<&Account>) -> Result<(), Refusal> {
+        let judged = match &self.at {
+            Some(at) => Some(crate::time::from_iso(at).ok_or(Refusal::Record)?),
+            None => None,
+        };
+        let Some(at) = at.map(|at| at.secs()) else {
+            return Ok(());
+        };
+        if judged.is_some_and(|judged| at < judged || (at == judged && self.is_by(by))) {
+            return Ok(());
+        }
+        Err(Refusal::Text(
+            "the issue's text was edited after it was read for this start",
+        ))
+    }
+
+    /// Whether `by` is this edit's editor: by id where both have one, else by
+    /// login. `ghost` with no id is nobody, as is no editor.
+    fn is_by(&self, by: Option<&Account>) -> bool {
+        let by = by.filter(|a| !a.names_nobody());
+        if let (Some(kept), Some(id)) = (&self.id, by.and_then(|a| a.id.as_ref())) {
+            return kept == id.as_str();
+        }
+        let bare = |login: &str| folded(account(login));
+        let kept = (self.by.as_deref()).filter(|l| *l != "ghost" || self.id.is_some());
+        kept.map(bare) == by.map(|a| bare(a.login.as_str()))
+    }
+}
+
 /// The words a row's proof may hold: `event` for a row its account was
 /// credited on a label event for, `host` for the host's own start, and
 /// `comment` for a row that came off a person's approval comment. These
@@ -156,31 +217,39 @@ pub fn base_proven(proof: Option<&str>, comment_approval: bool) -> bool {
 /// written, markers and all, so lines a marker hides from the reader but
 /// not from a person count as more lines.
 pub fn names_approval(body: &str, issue: u64, sum: &str) -> bool {
+    approval_line(body).is_some_and(|(n, s)| {
+        n == issue.to_string() && (s == sum || s.strip_suffix('.') == Some(sum))
+    })
+}
+
+/// The number and the sum of a comment that has the form of an approval,
+/// as [`names_approval`] reads them, whatever issue and sum they name.
+pub fn approval_line(body: &str) -> Option<(String, String)> {
     let body = body.replace("\r\n", "\n").replace('\r', "\n");
     let mut lines = body
         .split('\n')
         .map(|l| l.trim_end_matches([' ', '\t', '\r']))
         .filter(|l| !l.is_empty());
     let (Some(line), None) = (lines.next(), lines.next()) else {
-        return false;
+        return None;
     };
     let text = line.trim_start_matches(' ');
     if line.len() - text.len() > 3 {
-        return false;
+        return None;
     }
     // A tab or any other space before the first word leads nothing.
     if text.starts_with(char::is_whitespace) {
-        return false;
+        return None;
     }
     let words: Vec<&str> = text.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
-    let tag = format!("#{issue}");
-    matches!(
-        words.as_slice(),
-        [start, t, on, s] if start.eq_ignore_ascii_case("start")
-            && *t == tag
-            && on.eq_ignore_ascii_case("on")
-            && (*s == sum || s.strip_suffix('.') == Some(sum))
-    )
+    match words.as_slice() {
+        [start, t, on, s]
+            if start.eq_ignore_ascii_case("start") && on.eq_ignore_ascii_case("on") =>
+        {
+            Some((t.strip_prefix('#')?.to_string(), (*s).to_string()))
+        }
+        _ => None,
+    }
 }
 
 /// The comment the factory posts when a start has taken a person's approval
@@ -279,6 +348,74 @@ mod tests {
             none.unwrap_err().why(),
             "the issue's text could not be read for its title"
         );
+    }
+
+    /// The account `login`, with an id where the site gives one.
+    fn who(login: &str, id: Option<&str>) -> Account {
+        let mut v = json!({"realm": "CodeHost", "login": login, "kind": "Unknown"});
+        if let Some(id) = id {
+            v["id"] = json!(id);
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn an_edit_after_the_one_judged_is_refused_and_an_earlier_one_is_not() {
+        let edit = |at: Value| {
+            let editor = json!({"login": "alice", "databaseId": 7});
+            LastEdit::of(&EditRecord::parse(
+                &json!({"lastEditedAt": at, "editor": editor}),
+            ))
+            .unwrap()
+        };
+        let judged = edit(json!("2026-10-01T00:00:10Z"));
+        let second = crate::time::from_iso("2026-10-01T00:00:10Z").unwrap();
+        let at = |s: i64| Some(At::new(second + s));
+        let alice = who("alice", Some("7"));
+        let later = Err(Refusal::Text(
+            "the issue's text was edited after it was read for this start",
+        ));
+        assert_eq!(judged.hold(at(1), Some(&alice)), later);
+        assert_eq!(judged.hold(at(0), Some(&alice)), Ok(()));
+        assert_eq!(judged.hold(at(-1), Some(&who("bob", Some("8")))), Ok(()));
+        assert_eq!(judged.hold(None, None), Ok(()));
+        // A text nobody had edited, and a time that cannot be read.
+        assert_eq!(edit(Value::Null).hold(at(0), Some(&alice)), later);
+        assert_eq!(edit(Value::Null).hold(None, None), Ok(()));
+        assert_eq!(edit(json!("soon")).hold(None, None), Err(Refusal::Record));
+        // A read that does not say when keeps nothing.
+        assert_eq!(LastEdit::of(&EditRecord::parse(&json!({}))), None);
+    }
+
+    #[test]
+    fn an_edit_in_the_second_judged_is_held_to_its_editor() {
+        let at = "2026-10-01T00:00:10Z";
+        let holds = |editor: Value, by: Option<Account>| {
+            let edit = EditRecord::parse(&json!({"lastEditedAt": at, "editor": editor}));
+            let now = crate::time::from_iso(at).map(At::new);
+            LastEdit::of(&edit).unwrap().hold(now, by.as_ref()).is_ok()
+        };
+        let alice = || json!({"login": "alice", "databaseId": 7});
+        assert!(!holds(alice(), Some(who("bob", Some("8")))));
+        assert!(!holds(alice(), Some(who("alice", Some("8")))));
+        assert!(!holds(alice(), Some(who("ghost", None))));
+        assert!(!holds(alice(), None));
+        // A renamed account is the same by its id, a login folds without one.
+        assert!(holds(alice(), Some(who("alicia", Some("7")))));
+        assert!(holds(
+            json!({"login": "Alice"}),
+            Some(who("alice", Some("7")))
+        ));
+        // The rules name a doubted account by its number: the login counts.
+        let doubted = json!({"login": "alice#", "claims": "alice"});
+        assert!(holds(doubted, Some(who("alice", None))));
+        // An account that is gone is nobody, however each read names it, and
+        // the account whose login is ghost is somebody.
+        for gone in [Value::Null, json!({"login": "ghost", "databaseId": null})] {
+            assert!(holds(gone.clone(), Some(who("ghost", None))));
+            assert!(holds(gone.clone(), None));
+            assert!(!holds(gone, Some(who("ghost", Some("10137")))));
+        }
     }
 
     #[test]

@@ -49,6 +49,10 @@ pub const UNRULED: &[(&str, &str)] = &[
         "the place the container's credential folder is read from: the image's git credential helper of this line reads its two files there, and the host mounts the one folder there",
     ),
     (
+        "TEHAS_GH",
+        "which program gh is in a container (host/sandbox/forge-switch): the start of a cycle or a planning turn sets it, no setting does",
+    ),
+    (
         "TEHAS_DISPATCH_LOCK_WAIT",
         "tehas update's wait, from the environment of its run",
     ),
@@ -185,6 +189,14 @@ pub const UNRULED: &[(&str, &str)] = &[
         "the live run script's word naming the record of served calls, kept for what a command runs: no setting of the instance",
     ),
     (
+        "TEHAS_CYCLE_MARK",
+        "tehas-cycle's mark on every program it starts, so their calls ride the cycles' socket: no setting of the instance",
+    ),
+    (
+        "TEHAS_DISPATCH_MARK",
+        "tehas-dispatch's mark on the runs of its poll it starts, so their calls ride the dispatcher's socket: no setting of the instance",
+    ),
+    (
         "TEHAS_ADAPTER_COMPONENT",
         "the adapter host's component: a test's seam over the default beside the program",
     ),
@@ -202,7 +214,7 @@ pub const UNRULED: &[(&str, &str)] = &[
     ),
     (
         "TEHAS_ADAPTER_AGENT_UID",
-        "the adapter host's agent uid: rendered by the unit of an instance whose agent has a socket of its own, the uid the host admits there",
+        "the adapter host's agent uids: rendered by the unit of an instance whose agent has a socket of its own, the uid the host admits there, or several with one space between two",
     ),
     (
         "TEHAS_ADAPTER_FOR",
@@ -409,7 +421,7 @@ mod tests {
 
     #[test]
     fn every_name_the_load_keeps_is_ruled_or_internal() {
-        // A carry row is a third home: kept and read under the old name until 2.3.
+        // A carry row is a third home: kept and still read under the old name.
         let internal = |n: &str| {
             UNRULED.iter().any(|(u, _)| *u == n)
                 || FAMILIES.iter().any(|(f, _)| n.starts_with(f))

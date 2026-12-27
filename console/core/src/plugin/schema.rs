@@ -3,13 +3,8 @@
 
 use serde_json::{json, Value};
 
+include!("schema/api.rs");
 include!("schema/fits.rs");
-
-/// A file of api/, read as JSON.
-pub fn api(name: &str) -> Value {
-    let file = format!("{}/../../api/{name}", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
-}
 
 /// Every object of a schema is closed: an unknown field is refused, at
 /// every level. A map (`additionalProperties` a schema) is open in its
@@ -79,6 +74,97 @@ fn the_samples_of_tehas_plugin_fit_its_schema() {
     let mut word = api("plugin.sample.json");
     word["plugins"][0]["vetted_serial"] = json!("seven");
     assert!(!fits(&word, &s), "a serial that is text");
+}
+
+/// A plugin pinned at a version: the tag and its note, and a commit unless
+/// the row is refused or off, as one that nobody granted yet has none.
+#[test]
+fn a_version_row_fits_the_schema_and_only_an_ungranted_one_has_no_commit() {
+    let s = api("plugin.schema.json");
+    let row = |f: &dyn Fn(&mut Value)| {
+        let mut d = api("plugin.ready.json");
+        d["plugins"][0]["version"] = json!("v1.2.0");
+        d["plugins"][0]["version_note"] = Value::Null;
+        f(&mut d["plugins"][0]);
+        fits(&d, &s)
+    };
+    assert!(row(&|_| {}));
+    assert!(row(&|p| p["version_note"] = json!("not checked since")));
+    assert!(row(&|p| p["version"] = json!("v1.2.0-rc.1")));
+    assert!(!row(&|p| p["version"] = json!("main")), "no version");
+    assert!(!row(&|p| p["commit"] = Value::Null), "ready at no commit");
+    assert!(row(&|p| {
+        p["commit"] = Value::Null;
+        p["state"] = json!("refused");
+        p["refusal"] = json!("not granted yet");
+    }));
+    let without = |field: &'static str| {
+        row(&|p| {
+            p.as_object_mut().unwrap().remove(field);
+        })
+    };
+    assert!(!without("version"), "a note of no version");
+    assert!(!without("version_note"));
+    let mut plain = api("plugin.refused.json");
+    plain["plugins"][0]["commit"] = Value::Null;
+    assert!(!fits(&plain, &s), "a commit pin always has its commit");
+}
+
+/// `external` is a boolean a row may leave out: without it the plugin is
+/// not external. A row that says false fits too.
+#[test]
+fn a_row_may_leave_external_out_and_a_false_fits_too() {
+    let s = api("plugin.schema.json");
+    let with = |v: Option<Value>| {
+        let mut d = api("plugin.sample.json");
+        let row = d["plugins"][0].as_object_mut().unwrap();
+        row.remove("external");
+        row.extend(v.map(|v| ("external".to_string(), v)));
+        fits(&d, &s)
+    };
+    assert!(with(None), "a row without the field");
+    assert!(with(Some(json!(true))));
+    assert!(with(Some(json!(false))), "a row that says false");
+    for other in [json!("yes"), json!(0), Value::Null] {
+        assert!(!with(Some(other.clone())), "{other} is no boolean");
+    }
+}
+
+/// The released industry 2.1.0 and 2.2.0 read the adapter's row with its
+/// fields closed and refuse the whole row for one they do not know. So no
+/// row of the samples has a field the schema of 2.2 does not know, whatever
+/// its name, and each fits that schema: all but the one that says external.
+#[test]
+fn only_an_external_row_has_a_field_the_schema_of_2_2_does_not_know() {
+    let new = api("plugin.schema.json");
+    // `api/plugin.schema.json` of the tag v2.2.1, byte for byte (blob
+    // d6e2a64ac19e): a copy kept to test against, never changed.
+    let old: Value = serde_json::from_str(include_str!("schema/plugin.schema.2.2.json")).unwrap();
+    let known = &old["properties"]["plugins"]["items"]["properties"];
+    let mut external = Vec::new();
+    for name in ["sample", "empty", "refused", "ready", "off", "adapter"] {
+        let doc = api(&format!("plugin.{name}.json"));
+        for (i, p) in doc["plugins"].as_array().unwrap().iter().enumerate() {
+            let mut one = doc.clone();
+            one["plugins"] = json!([p]);
+            assert!(fits(&one, &new), "{name} {i}");
+            if p.get("external") == Some(&json!(true)) {
+                assert!(!fits(&one, &old), "{name} {i}: 2.2 knows no external");
+                external.push((name, i));
+                continue;
+            }
+            let row = p.as_object().unwrap();
+            let unknown: Vec<_> = row.keys().filter(|k| known.get(k).is_none()).collect();
+            assert!(
+                unknown.is_empty(),
+                "plugin.{name}.json, row {i}: 2.2 does not know {unknown:?}. A released \
+                 industry (2.1.0, 2.2.0) refuses the adapter's row for one unknown field: \
+                 leave it out of the row of a plugin that is not external"
+            );
+            assert!(fits(&one, &old), "{name} {i} against the schema of 2.2");
+        }
+    }
+    assert_eq!(external, [("ready", 0)]);
 }
 
 /// The adapter's row: the kind adapter, the pin's tag, commit and digests,
@@ -219,6 +305,11 @@ fn the_samples_of_tehas_plugin_review_fit_its_schema() {
             "{name}"
         );
     }
+    let mut tag = api("plugin-review.sample.json");
+    tag["version"] = json!("v1.2.0");
+    assert!(fits(&tag, &s));
+    tag["version"] = json!("main");
+    assert!(!fits(&tag, &s), "a branch is no version");
     let mut more = api("plugin-review.sample.json");
     more["asks"][0]["value"] = json!("x");
     assert!(!fits(&more, &s));
@@ -279,6 +370,21 @@ fn the_samples_of_tehas_plugin_skills_fit_its_schema() {
         let mut b = sample.clone();
         b["skills"][0][field] = v;
         assert!(!fits(&b, &s), "{field}");
+    }
+    // A skill's id, here and as a grant, is what the reader takes (#5728).
+    let p = api("plugin.schema.json");
+    let (whole, over) = ("a".repeat(64), "a".repeat(65));
+    for id in ["grill", "greet2", "a-name-of-more-than-16", "a--b", &whole]
+        .into_iter()
+        .chain(["", "a_b", "Grill", "greet2-", "greet2--b", &over])
+    {
+        let mut one = sample.clone();
+        one["skills"][0]["id"] = json!(id);
+        let mut granted = api("plugin.sample.json");
+        granted["plugins"][0]["grants"][0] = json!(format!("skill:{id}"));
+        let takes = crate::plugin::is_skill_id(id);
+        assert_eq!(fits(&one, &s), takes, "{id}");
+        assert_eq!(fits(&granted, &p), takes, "skill:{id}");
     }
     // A skill's text may be as long as a skill's file.
     let mut long = sample.clone();

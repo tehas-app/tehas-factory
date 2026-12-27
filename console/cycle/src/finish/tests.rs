@@ -1029,16 +1029,13 @@ fn a_part_that_cannot_be_read_is_a_refusal() {
 }
 
 #[test]
-fn a_list_longer_than_the_pages_a_run_reads_is_a_refusal() {
+fn a_list_not_read_whole_is_a_refusal() {
     let w = World::new("list-cut");
     w.kept("feature/issue-7-default", &[("a.txt", "x\n")]);
     let mut h = w.host();
     let mut ports = w.faulty(Op::CodeHost(CodeHostOp::Changes), Fault::Cut);
     let got = finish(&w.plan(), &mut h, &mut ports);
-    assert_eq!(
-        got.why,
-        "the open pull requests could not be read: the list is too long to be read whole"
-    );
+    assert_eq!(got.why, "the open pull requests could not be read whole");
     assert!(!w.remote_has("finish/issue-7"));
     assert!(w.drafts().is_empty(), "a draft was opened");
 }
@@ -1561,6 +1558,19 @@ fn a_refusal_names_the_rule_and_one_line_of_what_the_command_said() {
     ));
     assert_eq!(plain.why, "the rebase onto origin/main conflicts");
     assert_eq!(plain.said.chars().count(), 300);
+    // One across the cut is masked whole before it. Made up.
+    let secret = format!("ghp_{}", "Q".repeat(36));
+    let across = Why::new("no").said(&said(&format!("{} {secret}", "x".repeat(285)), ""));
+    assert!(across.said.ends_with(" ghp_***"), "{}", across.said);
+}
+
+/// The asker's reason is masked in the draft, a marker in it broken and its
+/// mentions as they came.
+#[test]
+fn a_secret_in_the_reason_is_not_in_the_draft() {
+    let secret = format!("ghp_{}", "Q".repeat(36));
+    let b = body(7, &format!("for @alice: {secret} was refused"), "main");
+    assert!(b.contains("for @alice: ghp_*** was refused"), "{b}");
 }
 
 #[test]

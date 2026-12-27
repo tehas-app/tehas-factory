@@ -539,6 +539,39 @@ fn a_hold_after_an_answered_retry_ends_it_until_a_new_answer() {
     has(&out, &ended);
 }
 
+/// On a host that a program manages any hold that counts ends the answer, by
+/// whom it is: one with rights on the repository, and not a reader of it.
+#[test]
+fn another_account_s_hold_after_an_answered_retry_ends_it() {
+    use tehas_ports::{AccountKind::Person, Standing};
+    for (right, after, starts) in [
+        (Standing::Write, 120, false),
+        (Standing::Write, 30, true),
+        (Standing::Read, 120, true),
+    ] {
+        let world = park_site(None).ticket(7, |t| {
+            t.note(4002, "alice", At::new(AT + 60), "retry").note(
+                4003,
+                "dana",
+                At::new(AT + after),
+                HOLD,
+            )
+        });
+        common::add_account(&world, "dana", Person, right);
+        common::ready_known(&world);
+        let (w, served) = host(&world, "answer-held");
+        w.env_always("TEHAS_MANAGER_NAME", "industry");
+        pins_saved(&w, &[(tehas_core::label_pins::GRANTING[0], READY_PIN)]);
+        stopped(&w);
+        let r = w.poll();
+        drop(served);
+        let want = if starts { "7" } else { "" };
+        assert_eq!(started(&w), want, "{right:?} {after}: {}", r.out);
+        let line = "is not started: a comment by 'dana' holds the issue since";
+        assert_eq!(r.out.contains(line), !starts, "{right:?}: {}", r.out);
+    }
+}
+
 /// The comment of a Release alone leaves the old answer ended. The ready
 /// label that a Release puts on is a new approval, which goes the way of any:
 /// held while the text is the one the cycle stopped on, and started once it

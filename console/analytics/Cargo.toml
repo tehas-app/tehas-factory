@@ -25,3 +25,6 @@ tehas-core = { path = "../core", features = ["mask"] }
 # The core's test hook (core/src/testing.rs), for the tests of this crate too.
 tehas-core = { path = "../core", features = ["testing"] }
 tehas-mcp = { path = "../mcp" }
+# The cycle writes what a run is read from: its own functions make the
+# history line and the progress summary of the tests.
+tehas-cycle = { path = "../cycle" }

@@ -943,7 +943,7 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(read(p.t().join("keep/exit")).trim_end(), "11");
 
-    // The mounts of a work cycle, no more.
+    // The mounts of a work cycle, no more, but its relay.
     let pi = p.t().join("home/.pi/agent").display().to_string();
     let want = sorted(vec![
         format!("{}:{}", p.tree.display(), p.work.join("widget").display()),
@@ -964,6 +964,7 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
             "{}/adapter-session:/run/tehas/adapter:ro",
             p.w.at().state_dir().display()
         ),
+        format!("{}/forge:/run/tehas/forge:ro", p.state.display()),
     ]);
     assert_eq!(sorted(p.after("-v")), want);
     assert_eq!(count_of(&p.turn_args(), "-v"), want.len());
@@ -976,6 +977,8 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
         if w == "-e" {
             let name = p.turn_args()[i + 1].split('=').next().unwrap().to_string();
             assert_ne!(name, "GH_TOKEN", "{turn}");
+            // The image has no switch here, so its own gh stays.
+            assert_ne!(name, "TEHAS_GH", "{turn}");
         }
     }
     lacks(&turn, "ghs_session");

@@ -21,6 +21,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use tehas_core::version;
 
 /// The arguments of the task.
 #[derive(Debug, PartialEq, Default)]
@@ -79,8 +80,9 @@ pub fn fragment_name(branch: &str) -> Option<String> {
     (!bad).then(|| format!("{name}.md"))
 }
 
-/// The lines of a text as awk reads its records.
-fn records(text: &str) -> Vec<&str> {
+/// The lines of a text as awk reads its records: a last newline ends a line
+/// and starts none.
+pub(crate) fn records(text: &str) -> Vec<&str> {
     let mut v: Vec<&str> = text.split('\n').collect();
     if text.ends_with('\n') || text.is_empty() {
         v.pop();
@@ -114,6 +116,32 @@ fn fence(line: &str) -> Option<(char, usize)> {
     let c = rest.chars().next().filter(|c| *c == '`' || *c == '~')?;
     let n = rest.len() - rest.trim_start_matches(c).len();
     (n >= 3 && !(c == '`' && rest[n..].contains('`'))).then_some((c, n))
+}
+
+/// Which of `lines` name a section of a changelog, "## " and more. In a code
+/// block such a line is text, unless it names a release or Unreleased: a block
+/// whose last fence is missing hides no release, and goes no further than one.
+pub fn sections(lines: &[&str]) -> Vec<bool> {
+    let mut names: Vec<bool> = lines.iter().map(|l| l.starts_with("## ")).collect();
+    let mut open: Option<((char, usize), usize)> = None;
+    for (i, line) in lines.iter().enumerate() {
+        let word = line.strip_prefix("## ").and_then(|l| l.split(' ').next());
+        if word.is_some_and(|w| w == "Unreleased" || version::is_tag(w)) {
+            open = None;
+            continue;
+        }
+        let Some((c, n)) = fence(line) else { continue };
+        let alone = blank(&line.trim_start()[n..]);
+        open = match open {
+            Some(((d, m), from)) if d == c && n >= m && alone => {
+                names[from..=i].fill(false);
+                None
+            }
+            Some(((d, m), _)) if d != c || n < m => open,
+            _ => Some(((c, n), i)),
+        };
+    }
+    names
 }
 
 /// What one fragment adds: its Changes lines and its Adopter action lines,
@@ -265,9 +293,8 @@ pub fn collect(text: &str, name: &str, fragments: &[(String, String)]) -> Result
         .iter()
         .position(|line| heading_of(line) == Some(true))
         .ok_or(Refusal::NoSection)?;
-    let e = (s + 1..l.len())
-        .find(|&i| l[i].starts_with("## "))
-        .unwrap_or(l.len());
+    let names = sections(&l);
+    let e = (s + 1..l.len()).find(|&i| names[i]).unwrap_or(l.len());
     let has_text = |i: usize| !blank(l[i]);
     let (mut ch, mut ad, mut sub1, mut end) = (None, None, None, s);
     for (i, line) in l.iter().enumerate().take(e).skip(s + 1) {

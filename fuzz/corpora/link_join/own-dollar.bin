@@ -1,0 +1,2 @@
+const tehas$m0 = 1;
+export function run(){ return tehas$m0; }

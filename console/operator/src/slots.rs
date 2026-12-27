@@ -32,6 +32,10 @@ impl Slots {
             .map(|_| Slot(self.taken.clone()))
     }
 
+    /// The slots taken now, for the laws of the cap: the cap itself
+    /// gives and frees places through [`take`](Self::take) and the drop
+    /// of a [`Slot`], and reads no number.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn taken(&self) -> usize {
         self.taken.load(Ordering::Acquire)
     }

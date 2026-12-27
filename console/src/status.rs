@@ -17,7 +17,7 @@
 //!     The command a person types (`print`): the lines or the object of the
 //!     health file of this home, at this moment, with the poll line the store
 //!     gives. No network, no model, no instance settings, and it writes
-//!     nothing.
+//!     nothing. A state store that is damaged is its first line.
 //!
 //! The files of live/ beside the health file are read when they are there:
 //! previews.json, which the factory writes only with previews on, as
@@ -28,7 +28,7 @@
 //! first line says stale.
 //!
 //! Exit: 0 the factory is taking work or is paused (pass, warn); 3 it is not
-//! (fail), the file is stale, or there is no health file with a status in it;
+//! (fail), the file is stale, the state store is damaged, or there is no health file with a status in it;
 //! 2 usage; 64 an argument of `tehas status` other than --json, or a test clock
 //! that is not a Unix time.
 
@@ -39,6 +39,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tehas_core::adapter_fails;
+use tehas_core::carry::Row;
 use tehas_core::exit;
 use tehas_core::hold::{KEY_CEILING_BYTES, KEY_MAX_CYCLES, KEY_SLICE_CONTAINERS};
 use tehas_core::home::{Home, Live, State};
@@ -118,15 +119,40 @@ pub fn print(given: &[String]) -> u8 {
         .and_then(|units| tehas_ops::poll_timer::written(&units));
     let poll = with_interval(poll_line(&home), every);
     let product = Home::new(&home).state(State::CheckProduct);
+    // Before the health file, which may be old or not there for this reason.
+    let damaged = damaged_line(&home);
+    if let Some(line) = &damaged {
+        tehas_core::outln!("{line}");
+    }
     let mut ends = host_lines(&home, now);
     ends.extend(end_lines(&tehas_core::end_fault::all(&home), now));
-    answer(
+    ends.extend(owed_lines(&home));
+    ends.extend(gh_line(&home));
+    let rc = answer(
         &file,
         now,
         Some(&limit),
         Some((&poll, product.to_str(), &Failing::of(&home, now, every))),
         &ends,
-    )
+    );
+    match damaged {
+        Some(_) => exit::NO,
+        None => rc,
+    }
+}
+
+/// The line of a store that is damaged or cannot be read, from the store's own
+/// check of the whole file: its reads may still answer while no write goes. A
+/// store that is busy, not installed or of another schema is no line.
+fn damaged_line(home: &Path) -> Option<String> {
+    let no = store::call(home, &Verb::Check).err()?;
+    if !matches!(no.word.as_str(), "corrupt" | "unreadable") {
+        return None;
+    }
+    Some(format!(
+        "store     the state store is damaged or cannot be read ({}). Until it is mended nothing starts and no label changes: an issue whose cycle ended may keep its running label. \"Backups and restore\" in the manual puts a copy back; tehas state check says when it is whole",
+        oneline(&no.line)
+    ))
 }
 
 /// The starts `tehas start` asked for (#1967): each cycle one started that
@@ -191,6 +217,35 @@ pub fn end_lines(records: &[tehas_core::end_fault::EndFault], now: i64) -> Vec<S
         .collect()
 }
 
+/// The issues whose cycle's closing note got no answer
+/// (tehas-app/tehas-factory#5844).
+fn owed_lines(home: &Path) -> Vec<String> {
+    tehas_core::owed::issues(home)
+        .iter()
+        .map(|n| {
+            let notes = tehas_core::owed::read(home, *n).unwrap_or_default();
+            let since = notes.iter().filter_map(|o| o.tried_since).min();
+            let then = match since {
+                Some(t) => format!(
+                    "since {} the poll could neither send it nor tell whether it is there; it is dropped a day after that",
+                    tehas_core::time::iso(t)
+                ),
+                None => "the poll looks for it, and sends it again once a read shows that it is not there".into(),
+            };
+            format!("owed      #{n}: a note of its cycle got no answer; {then}")
+        })
+        .collect()
+}
+
+/// Why a container's `gh` is not tehas-forge, as the last start of a cycle or
+/// a planning turn found it. A file that does not read is no line.
+fn gh_line(home: &Path) -> Option<String> {
+    let text = std::fs::read(Home::new(home).state(State::ContainerGh)).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&text).ok()?;
+    let (at, line) = (v["at"].as_str()?, v["line"].as_str()?);
+    Some(format!("gh        since {at}: {}", oneline(line)))
+}
+
 fn in_time(t: i64, now: i64) -> String {
     let m = (t - now).max(0) / 60;
     if m < 1 {
@@ -201,7 +256,7 @@ fn in_time(t: i64, now: i64) -> String {
 }
 
 /// The instance's home, as `lib/config.sh` resolves it.
-fn home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     let set = |name| {
         env::var_os(name)
             .filter(|v| !v.is_empty())
@@ -443,6 +498,10 @@ fn unread_line(h: &J, now: i64, stale: bool, failing: &Failing) -> Option<String
     let read = h.get("time").as_str().and_then(from_iso_jq)?;
     let calls = &failing.calls;
     let (at, last) = calls.last.as_ref()?;
+    let last = match calls.unknown_query {
+        true => tehas_ports::UNKNOWN_QUERY,
+        false => last.as_str(),
+    };
     if *at <= read || now - read < failing.two_polls || !(stale || calls.outage()) {
         return None;
     }
@@ -518,16 +577,14 @@ pub fn state_lines(h: &J, now: i64, stale: bool, poll: &str) -> Vec<String> {
     }
     // The failed adapter calls answer under `checks.adapter` since 2.2
     // merged the old `checks.github` into it. A health file of a host that
-    // has not updated yet still carries them under the old name: read with
-    // a notice until 2.3 takes that name away.
+    // has not updated yet still carries them under the old name: still
+    // read, with a notice.
     let g = checks.get("adapter");
     let carried = g.get("failed").is_null() && checks.get("github").truthy();
     let g = if carried { checks.get("github") } else { g };
     if g.get("failed").above_zero() {
         if carried {
-            lines.push(
-                "adapter   checks.github: 2.2 renamed it into checks.adapter, and the old name is read with a notice until 2.3".to_string(),
-            );
+            lines.push(format!("adapter   {}", CHECK_KEY.notice()));
         }
         lines.push(format!(
             "adapter   {} failed calls in the last {} min, the last {}: {}",
@@ -1370,6 +1427,14 @@ fn start_row(r: &J) -> Option<J> {
     Some(obj(f))
 }
 
+/// The health file's key of the failed adapter calls, which 2.2 renamed.
+const CHECK_KEY: Row = Row {
+    old: "checks.github",
+    new: "checks.adapter",
+    kind: "field",
+    note: "the failed adapter calls of the health file",
+};
+
 /// The lists of the queue's own file a cycle's title is looked up in, in
 /// the order the dashboard looks: the running list first.
 const TITLED: [&str; 6] = [
@@ -1721,6 +1786,47 @@ mod tests {
     }
 
     #[test]
+    fn why_the_containers_gh_is_the_kits_has_its_line() {
+        let d = tehas_core::testdir::TestDir::new("status-gh");
+        assert_eq!(super::gh_line(d.path()), None);
+        let p = tehas_core::home::Home::new(d.path()).state(tehas_core::home::State::ContainerGh);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "{").unwrap();
+        assert_eq!(super::gh_line(d.path()), None);
+        std::fs::write(&p, r#"{"at":"2026-12-01T10:00:00Z","line":"the\nkit's"}"#).unwrap();
+        let said = "gh        since 2026-12-01T10:00:00Z: the kit's";
+        assert_eq!(super::gh_line(d.path()).as_deref(), Some(said));
+    }
+
+    #[test]
+    fn a_note_owed_has_its_line() {
+        let d = tehas_core::testdir::TestDir::new("status-owed");
+        assert!(super::owed_lines(d.path()).is_empty());
+        let p = tehas_core::owed::path(d.path(), 7);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "[]").unwrap();
+        let said = super::owed_lines(d.path());
+        assert_eq!(said.len(), 1);
+        assert!(said[0].starts_with("owed      #7: "), "{said:?}");
+        let stuck = tehas_core::owed::Owed {
+            attempt: 1,
+            note: tehas_ports::Write::Prepare,
+            since: 1,
+            ended: 1,
+            offers: None,
+            known: None,
+            tried_since: Some(0),
+        };
+        tehas_core::owed::keep(d.path(), 7, &[stuck]).unwrap();
+        let said = super::owed_lines(d.path());
+        assert!(
+            said[0].contains("since 1970-01-01T00:00:00Z the poll could neither"),
+            "{said:?}"
+        );
+        assert!(!said[0].contains("sends it again"), "{said:?}");
+    }
+
+    #[test]
     fn a_cycle_waiting_to_be_finished_has_its_next_try_or_why_not() {
         use tehas_core::end_fault::EndFault;
         use tehas_ports::{Outcome, Passing, Pool, Refusal, Sent};
@@ -1838,6 +1944,18 @@ mod tests {
     }
 
     #[test]
+    fn an_issue_that_waits_for_a_ticket_nobody_here_can_see_says_so() {
+        let (text, clear) = tehas_core::hold::unseen(1).unwrap();
+        let health = h(&format!(
+            r#"{{"status":"pass","output":"Idle.","time":"2026-10-17T14:00:00Z",
+          "checks":{{"slice":{{"why":"","held":[{{"issue":7,"why":"unseen-ticket","text":"{text}","clear":"{clear}"}}]}}}}}}"#
+        ));
+        let lines = state_lines(&health, NOW, false, "poll      last 1 s");
+        let want = "held      #7: it waits for a ticket that this factory cannot see; somebody who can see it closes it or takes the link away";
+        assert!(lines.iter().any(|l| l == want), "{lines:?}");
+    }
+
+    #[test]
     fn a_reason_is_one_line() {
         assert_eq!(oneline("  a\n\n\tb\u{2028}c  "), "a b c");
     }
@@ -1866,6 +1984,7 @@ mod tests {
         let line = |stale, count, after, two_polls| {
             let calls = adapter_fails::Recent {
                 count,
+                unknown_query: false,
                 last: Some((NOW + after, "the adapter did not answer in time".into())),
             };
             unread_line(&health, NOW, stale, &Failing { calls, two_polls })
@@ -1892,6 +2011,28 @@ mod tests {
         for (every, two) in [(None, 300), (Some(60), 300), (Some(900), 1800)] {
             assert_eq!(Failing::of(home, NOW, every).two_polls, two);
         }
+    }
+
+    /// One question the industry does not know is enough, and its words stand
+    /// where another call has failed since.
+    #[test]
+    fn a_question_the_industry_does_not_know_is_said_over_a_later_failure() {
+        let health = h(r#"{"status":"pass","output":"Idle.","time":"2026-10-17T13:54:00Z"}"#);
+        let calls = adapter_fails::Recent {
+            count: 2,
+            unknown_query: true,
+            last: Some((NOW, "the adapter did not answer in time".into())),
+        };
+        let failing = Failing {
+            calls,
+            two_polls: 300,
+        };
+        let line = unread_line(&health, NOW, false, &failing).expect("a line");
+        let words = format!(
+            "in the last 10 min: 2, the last: {}. Before",
+            tehas_ports::UNKNOWN_QUERY
+        );
+        assert!(line.contains(&words), "{line}");
     }
 
     #[test]
@@ -1979,13 +2120,13 @@ mod tests {
     fn a_health_file_of_the_old_name_reads_the_failed_calls_with_a_notice() {
         // A host that has not updated yet: 2.1 kept the failed calls in
         // `checks.github`. The line is the same one, and the notice says the
-        // old name is read until 2.3.
+        // old name is still read.
         let old = h(
             r#"{"status":"warn","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"inLine":0},"adapter":{"on":true,"installed":true},"github":{"failed":3,"windowSeconds":600,"lastAt":"2026-10-17T13:59:20Z","last":"GitHub failed with a server error"}}}"#,
         );
         let lines = state_lines(&old, NOW, false, "");
         assert!(
-            lines.contains(&"adapter   checks.github: 2.2 renamed it into checks.adapter, and the old name is read with a notice until 2.3".to_string()),
+            lines.contains(&"adapter   field `checks.github` is deprecated since 2.2: use `checks.adapter`. The old name is still read; a later release ends that and says so one release ahead.".to_string()),
             "{lines:?}"
         );
         assert!(

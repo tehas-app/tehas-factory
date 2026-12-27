@@ -1,0 +1,32 @@
+# The fields of the vetted list's objects as the readers of released hosts know
+# them, from `pub struct` in console/core/src/plugin/vetted.rs of each tag, all
+# with `deny_unknown_fields`: `<tag> <struct>: <fields>`. A reader refuses the
+# whole list for a key that is not here.
+v2.1.0 VettedList: api about serial expires plugins
+v2.1.0 Plugin: name about repo asks model needs state vetted
+v2.1.0 Needs: tehas
+v2.1.0 Entry: repo commit version dist_sha256 manifest_sha256 routes_sha256 vendor wasm origins grants policy tests blessed state at by refusal
+v2.1.0 Vendor: version upstream matches
+v2.1.0 Wasm: sha256 rebuilt
+v2.1.0 Origin: id host credential
+v2.1.7 VettedList: api about serial expires plugins
+v2.1.7 Plugin: name about repo asks model needs state vetted
+v2.1.7 Needs: tehas
+v2.1.7 Entry: repo commit version dist_sha256 manifest_sha256 routes_sha256 vendor wasm origins grants policy tests blessed state at by refusal
+v2.1.7 Vendor: version upstream matches
+v2.1.7 Wasm: sha256 rebuilt
+v2.1.7 Origin: id host credential
+v2.2.0 VettedList: api about serial expires plugins
+v2.2.0 Plugin: name about repo asks model needs state vetted
+v2.2.0 Needs: tehas
+v2.2.0 Entry: repo commit version dist_sha256 manifest_sha256 routes_sha256 vendor wasm origins label operations reach docs git_root container_hosts kit_sha256 kit_names token_shapes grants policy tests blessed state at by refusal
+v2.2.0 Vendor: version upstream matches
+v2.2.0 Wasm: sha256 rebuilt
+v2.2.0 Origin: id host credential
+v2.2.1 VettedList: api about serial expires plugins
+v2.2.1 Plugin: name about repo asks model needs state vetted
+v2.2.1 Needs: tehas
+v2.2.1 Entry: repo commit version dist_sha256 manifest_sha256 routes_sha256 vendor wasm origins label operations reach docs git_root container_hosts kit_sha256 kit_names token_shapes grants policy tests blessed state at by refusal
+v2.2.1 Vendor: version upstream matches
+v2.2.1 Wasm: sha256 rebuilt
+v2.2.1 Origin: id host credential

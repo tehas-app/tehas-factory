@@ -1,0 +1,33 @@
+# tehas-forge-supervise, the supervisor's side of forge.sock: the frame a
+# container writes read strictly, the closed list of port methods it may
+# ask, the token each call is lent, and the edge that asks the adapter
+# host for it and passes the answer back. A library member of the
+# workspace in ../Cargo.toml: the cycle supervisor, the planning turns and
+# the dev sessions run it (tehas-app/tehas-factory#5666).
+[package]
+name = "tehas-forge-supervise"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+
+[features]
+# The fuzz surface: one default-off feature opens the `#[doc(hidden)]` fuzz
+# body of src/fuzz.rs, which the fuzz workspace drives. It needs no
+# dependency of its own. A production build gains no new surface.
+fuzzing = []
+
+[dependencies]
+# The caller's half of the adapter host's world: the wire profile, the
+# caller's connection, the socket table, the lend items and `may`. Without
+# the component half, so no wasmtime reaches this crate or its proofs.
+tehas-adapter-api = { path = "../adapter-api", default-features = false }
+# The ports' types each call's arguments are read as.
+tehas-ports = { path = "../ports" }
+tehas-core = { path = "../core", features = ["mask"] }
+serde = "1"
+
+# Kani proofs sit in #[cfg(kani)] modules; the Kani job of
+# the release gate (.github/workflows/release-gate.yml) runs them.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

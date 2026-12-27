@@ -106,18 +106,13 @@ impl Writer {
         if home.state(State::CodeIndexRc).is_file() {
             return false;
         }
-        let r = run(
-            &self.host.systemctl,
-            &[
-                "--user".into(),
-                "show".into(),
-                "-p".into(),
-                "ActiveState".into(),
-                "--value".into(),
-                "tehas-index.service".into(),
-            ],
-            Duration::from_secs(30),
-        );
+        self.unit_runs("tehas-index.service")
+    }
+
+    /// Whether systemd says the user's unit runs or starts.
+    pub(super) fn unit_runs(&self, unit: &str) -> bool {
+        let show = ["--user", "show", "-p", "ActiveState", "--value", unit].map(String::from);
+        let r = run(&self.host.systemctl, &show, Duration::from_secs(30));
         r.ok() && matches!(r.out.trim(), "active" | "activating")
     }
 
@@ -197,19 +192,27 @@ impl Writer {
         if let Some(start) = &self.host.index_start_cmd {
             return run_quiet(start, &cmd, None, Duration::from_secs(300)) == Some(0);
         }
-        let mut args: Vec<String> = vec![
-            "--user".into(),
-            "--quiet".into(),
-            "--collect".into(),
-            "--unit".into(),
-            "tehas-index".into(),
-            "-p".into(),
-            "RuntimeMaxSec=2400".into(),
-            "/bin/bash".into(),
-            "-c".into(),
-            r#"[ ! -r "$HOME/tehas/env.sh" ] || . "$HOME/tehas/env.sh"; exec "$@""#.into(),
-            "env-sh".into(),
-        ];
+        self.transient("tehas-index", &["RuntimeMaxSec=2400"], cmd)
+    }
+
+    /// `cmd` started as a transient unit of the user, with the tools and the
+    /// adapter's socket that `env.sh` names, as a cycle's unit has them.
+    pub(super) fn transient(&self, unit: &str, properties: &[&str], cmd: Vec<String>) -> bool {
+        let mut args: Vec<String> = ["--user", "--quiet", "--collect", "--unit", unit]
+            .map(String::from)
+            .to_vec();
+        for p in properties {
+            args.extend(["-p".to_string(), p.to_string()]);
+        }
+        args.extend(
+            [
+                "/bin/bash",
+                "-c",
+                r#"[ ! -r "$HOME/tehas/env.sh" ] || . "$HOME/tehas/env.sh"; exec "$@""#,
+                "env-sh",
+            ]
+            .map(String::from),
+        );
         args.extend(cmd);
         run_quiet(&self.host.systemd_run, &args, None, Duration::from_secs(60)) == Some(0)
     }

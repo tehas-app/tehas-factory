@@ -57,11 +57,153 @@ fn tehas_blocked_alone_from_the_millwright_holds_the_issue_but_does_not_start_it
     );
 }
 
+/// #7 ready by alice, as `more` makes it, on a host of two slots.
+fn ready_seven(
+    name: &str,
+    more: impl FnOnce(tehas_ports::fake::TicketSpec) -> tehas_ports::fake::TicketSpec,
+) -> (World, Stand) {
+    let w = World::new(name);
+    let s = w.serve(ready_two().ticket(7, more));
+    let lines = slot_lines(&s.world, &w);
+    let words: Vec<&str> = lines.iter().map(String::as_str).collect();
+    w.slots(2, &words);
+    pin_ready(&w);
+    (w, s)
+}
+
+/// The issues the poll's report holds, each with its word, text and `clear`,
+/// which `tehas status` prints.
+fn held(w: &World) -> Vec<(u64, String, String, String)> {
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(w.dispatch_json()).unwrap()).unwrap();
+    let list = report["held"].as_array().into_iter().flatten();
+    list.map(|h| tehas_core::hold::Held::parse(h).expect("an entry of the report"))
+        .collect()
+}
+
+/// The entry of #7 that waits for `tickets` it cannot see.
+fn waits(tickets: u64) -> Vec<(u64, String, String, String)> {
+    let (text, clear) = tehas_core::hold::unseen(tickets).unwrap();
+    vec![(7, "unseen-ticket".into(), text, clear.into())]
+}
+
+/// The word the port has for a ticket that cannot be seen is no name: no file
+/// of the poll, no line and no comment shows it.
+fn no_made_up_name(w: &World, s: &Stand, out: &str) {
+    let starts = Home::new(&w.home).state(State::Starts);
+    let starts = fs::read_to_string(starts).unwrap();
+    let report = format!("{:?}", held(w));
+    let said = s.notes_on(7).join("\n");
+    for text in [out, starts.as_str(), report.as_str(), said.as_str()] {
+        lacks(text, "unknown/unknown");
+        lacks(text, "#unknown");
+    }
+}
+
+#[test]
+fn an_epic_whose_open_parts_cannot_be_seen_does_not_start() {
+    let (w, s) = ready_seven("queue-unseen-parts", |t| t.unseen_parts(2));
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "8 ", "{}", r.out);
+    has(&r.out, "skip #7: it is an epic with 2 sub-issues open, and an epic is never started; it waits for 2 tickets that this factory cannot see; somebody who can see them closes them or takes the links away");
+    assert_eq!(held(&w), waits(2));
+    // There is no sub-issue the reader could be sent to.
+    let said = s.notes_on(7).join("\n");
+    lacks(&said, "to one of its sub-issues");
+    no_made_up_name(&w, &s, &r.out);
+}
+
+/// The comment on the epic is the same whatever their number, and has no
+/// digit; the log and the report have the number.
+#[test]
+fn the_comment_on_an_epic_does_not_count_the_tickets_it_cannot_see() {
+    let start = format!("Tehas took `{READY_MARK}` off this issue and started nothing. It has open sub-issues, so it is an epic: a plan, not a change. An epic is never started. ");
+    let label = format!("Apply `{READY_MARK}` to one of its sub-issues instead. ");
+    let waits_for = format!("It waits for tickets that this factory cannot see: somebody who can see them closes them or takes the links away, and then `{READY_MARK}` can be applied again.");
+    for (seen, unseen, next) in [(0, 1, ""), (0, 2, ""), (1, 1, label.as_str())] {
+        let nine = tehas_ports::fake::World::new().key(9);
+        let (w, s) = ready_seven(&format!("queue-unseen-said-{seen}-{unseen}"), |t| {
+            let t = t.unseen_parts(unseen);
+            if seen == 1 {
+                t.part(nine)
+            } else {
+                t
+            }
+        });
+        let _ = s.world.clone().ticket(9, |t| t.title("Nine"));
+        let r = w.poll();
+        assert_eq!(s.notes_on(7), [format!("{start}{next}{waits_for}")]);
+        assert!(!s.notes_on(7)[0].contains(|c: char| c.is_ascii_digit()));
+        assert_eq!(held(&w), waits(unseen as u64), "{}", r.out);
+    }
+}
+
+#[test]
+fn an_open_blocker_that_cannot_be_seen_holds_and_each_counts() {
+    let one = "a blocked-by link holds it: 1 blocker is open; it waits for a ticket that this factory cannot see; somebody who can see it closes it or takes the link away";
+    let two = "a blocked-by link holds it: 2 blockers are open; it waits for 2 tickets that this factory cannot see; somebody who can see them closes them or takes the links away";
+    for (n, line) in [(1, one), (2, two)] {
+        let name = format!("queue-unseen-blockers-{n}");
+        let (w, s) = ready_seven(&name, |t| t.unseen_blockers(n));
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert_eq!(w.started(), "8 ", "{}", r.out);
+        has(&r.out, &format!("wait #7: {line}"));
+        assert_eq!(held(&w), waits(n as u64));
+        no_made_up_name(&w, &s, &r.out);
+    }
+}
+
+/// `tehas status` says it on a poll that comes to no issue too.
+#[test]
+fn a_poll_with_no_room_reports_what_waits_for_a_ticket_it_cannot_see() {
+    let (w, s) = ready_seven("queue-unseen-no-room", |t| t.unseen_blockers(1));
+    for n in [20, 21] {
+        w.hold(n);
+    }
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "", "{}", r.out);
+    assert_eq!(held(&w), waits(1), "{}", r.out);
+    no_made_up_name(&w, &s, &r.out);
+}
+
+/// An adapter that names every blocker and part, or tells of no other: the
+/// lines are the ones they were, and the report holds nothing.
+#[test]
+fn a_blocker_and_a_part_with_a_name_are_said_as_ever() {
+    let nine = |s: &tehas_ports::fake::World| s.key(9);
+    let key = nine(&tehas_ports::fake::World::new());
+    let blocked = key.clone();
+    let (w, s) = ready_seven("queue-seen-blocker", |t| {
+        t.blocker(tehas_ports::Item::Ticket(blocked))
+    });
+    let _ = s.world.clone().ticket(9, |t| t.title("Nine"));
+    let r = w.poll();
+    has(
+        &r.out,
+        "wait #7: a blocked-by link holds it: 1 blocker is open\n",
+    );
+    assert_eq!(held(&w), []);
+    let (w, s) = ready_seven("queue-seen-part", |t| t.part(key));
+    let _ = s.world.clone().ticket(9, |t| t.title("Nine"));
+    let r = w.poll();
+    has(
+        &r.out,
+        "skip #7: it is an epic with 1 sub-issue open, and an epic is never started\n",
+    );
+    assert_eq!(held(&w), []);
+    has(
+        &s.notes_on(7).join("\n"),
+        "to one of its sub-issues instead.",
+    );
+}
+
 // The fault of a minute ago is well inside the ten minutes the poll holds
-// on; one of an hour ago is past the wait, and frees exactly one start,
-// which asks again with its own push check. The record on disk stands while
-// the poll decides: the start whose check passes takes it off, and a
-// refusal writes it fresh, so the hold begins again from that moment.
+// on; one of an hour ago is past the wait, and the poll starts a push probe,
+// which belongs to no issue. The record on disk stands until the probe takes it
+// off or writes it fresh (console/cycle/tests/push_probe.rs).
 
 /// The record of a sandbox that cannot push, as the cycle's push check
 /// writes it: the moment, the bot's login, and the line of the refusal.
@@ -123,115 +265,160 @@ fn a_young_push_fault_starts_nothing() {
         &r.out,
         "holding: the sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot)",
     );
-    lacks(&r.out, "starting #");
+    lacks(&r.out, "start #");
+    lacks(&r.out, "push probe");
+    assert_eq!(w.calls("systemd-run"), "");
     assert_eq!(kept_fault(&w), text, "the poll touches no file");
 }
 
-/// A dry poll on an aged fault names no start and keeps the hold: the
-/// release of the freed start is a thing of polls that start, and the
-/// record on disk stands as it stood, untouched.
+/// What the unit of a push probe is started with.
+const PROBE: &str = "--unit tehas-push-probe";
+
+/// A push probe of an earlier poll ended with this status.
+fn probe_ended(w: &World, rc: &str) {
+    fs::write(Home::new(&w.home).state(State::PushProbeRc), rc).unwrap();
+}
+
 #[test]
-fn a_dry_poll_on_an_aged_fault_names_no_start_and_keeps_the_hold() {
+fn a_dry_poll_on_an_aged_fault_starts_no_probe_and_keeps_the_hold() {
     let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
     let (w, served) = served_world(&ready_two(), "queue-fault-dry", 2);
     pin_ready(&w);
     let text = seed_fault(&w, &at);
+    probe_ended(&w, "78\n");
     let r = w.dispatch(&["--dry-run"]);
     drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "");
-    lacks(
-        &r.out,
-        &format!("starting #7 alone: the sandbox could not push at {at}"),
-    );
-    lacks(&r.out, "starting #");
+    lacks(&r.out, "start #");
+    lacks(&r.out, "push probe");
+    assert_eq!(w.calls("systemd-run"), "");
+    assert!(Home::new(&w.home).state(State::PushProbeRc).exists());
     assert_eq!(kept_fault(&w), text, "the dry poll touches no file");
 }
 
-/// A fault past its wait frees exactly one start of the poll, and not the
-/// second: the rules decide as with no fault, `starts` lets the first
-/// through saying so, and the record on disk stands for that start's own
-/// check. Take the record off afterwards and the second issue starts at
-/// once: it waited on the file alone.
+/// Past its wait a fault costs no issue a start: the poll starts a check that
+/// belongs to none, writes nothing on the site however often it comes, and asks
+/// for no cycle token. The issues go on by themselves once the record is off.
 #[test]
-fn an_aged_push_fault_lets_one_start_ask_again() {
+fn an_aged_push_fault_starts_a_probe_and_no_issue() {
     let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
-    let (w, served) = served_world(&ready_two(), "queue-fault-aged", 2);
+    let world = ready_two();
+    let (w, served) = served_world(&world, "queue-fault-aged", 2);
     pin_ready(&w);
     let text = seed_fault(&w, &at);
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "7 ", "{}", r.out);
-    has(
-        &r.out,
-        &format!(
-            "starting #7 alone: the sandbox could not push at {at}, and this start asks again"
-        ),
-    );
-    assert_eq!(
-        kept_fault(&w),
-        text,
-        "the freed start leaves the record to its own check"
-    );
-    // The start whose check passes takes the file off: nothing else held
-    // #8, so it starts now.
+    for polls in 1..=3 {
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert_eq!(w.started(), "", "{}", r.out);
+        has(
+            &r.out,
+            "push probe: asking the sandbox whether it can push, as tehas-push-probe.service",
+        );
+        has(&r.out, "holding: the sandbox cannot push:");
+        assert_eq!(w.calls("systemd-run").matches(PROBE).count(), polls);
+    }
+    assert!(world.wrote().is_empty(), "{:?}", world.wrote());
+    lacks(&w.calls("tehasbot"), "--cycle");
+    let unit = w.calls("systemd-run");
+    has(&unit, "/bin/tehasbot push-probe");
+    has(&unit, "/bin/tehasbot\" push-probe --clean");
+    has(&unit, "-p RuntimeMaxSec=");
+    lacks(&unit, "ghs_");
+    assert_eq!(kept_fault(&w), text, "the poll touches no file");
     fs::remove_file(Home::new(&w.home).state(State::PushFault)).unwrap();
+    probe_ended(&w, "0\n");
     let r = w.poll();
     drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(
-        w.started(),
-        "7 8 ",
-        "the other issue waited on the file alone"
-    );
+    has(&r.out, "push probe: the sandbox can push");
+    assert_eq!(w.started(), "7 8 ", "{}", r.out);
 }
 
-/// The freed start asks again and is refused: its own check writes the
-/// record fresh, and the next poll holds again. The one start spent itself
-/// and nothing more, and the issue that never ran stays held while the
-/// young file stands.
+/// The unit's own script: the probe's status is kept, and only a push that
+/// works asks for a poll at once. A host that cannot ask would poll without end.
 #[test]
-fn a_start_refused_again_renews_the_hold() {
-    let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
-    let fresh = tehas_core::time::iso(tehas_core::time::now() - 10);
-    let (w, served) = served_world(&ready_two(), "queue-fault-renew", 2);
+fn a_probe_that_ends_asks_for_a_poll_only_when_the_push_works() {
+    for (rc, again) in [(0, true), (3, false), (78, false)] {
+        let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
+        let (w, served) = served_world(&ready_two(), &format!("queue-probe-{rc}"), 2);
+        pin_ready(&w);
+        seed_fault(&w, &at);
+        // The unit, run to its end, with a probe that ends so.
+        tehas_core::testing::write_exe(
+            w.t().join("probe"),
+            format!("#!/bin/sh\necho said $1\nexit {rc}\n"),
+        )
+        .unwrap();
+        w.stub(
+            "systemd-run",
+            r#"while [ "$1" != env-sh ]; do shift; done; shift
+"${@:1:7}" "$T/probe" "${@:9}""#,
+        );
+        let r = w.poll();
+        drop(served);
+        assert_eq!(r.rc, 0, "{}", r.out);
+        let home = Home::new(&w.home);
+        let kept = fs::read_to_string(home.state(State::PushProbeRc)).unwrap();
+        assert_eq!(kept.trim(), rc.to_string());
+        assert_eq!(home.state(State::DispatchAgain).exists(), again, "{rc}");
+        let log = fs::read_to_string(w.home.join("logs/dispatch-push-probe.log")).unwrap();
+        assert_eq!(log, "said push-probe\n");
+    }
+}
+
+/// A probe that was refused wrote the record fresh, so the poll waits again. One
+/// that could not ask left it, so the poll says so and asks again.
+#[test]
+fn a_refused_probe_renews_the_wait_and_one_that_could_not_ask_is_asked_again() {
+    let (w, served) = served_world(&ready_two(), "queue-probe-ends", 2);
     pin_ready(&w);
-    seed_fault(&w, &at);
-    // The started cycle's own push check finds the sandbox still cannot
-    // push and writes the record fresh, as the cycle's check does on a
-    // refusal. The cycle stands on the store while it asks, as on a host.
-    fs::create_dir_all(w.cycles_dir()).unwrap();
-    w.stub(
-        "fake-start",
-        &format!(
-            "flock -w 5 \"$T_CYCLES/$1.lock\" \"$T/store-bin\" cycle-start \"$1\" >>\"$T/calls/cycle-start\" 2>&1 || exit 0\nprintf '%s\\n' '{}' >\"$T_PUSH_FAULT\"",
-            fault(&fresh)
-        ),
-    );
+    let now = tehas_core::time::now();
+    seed_fault(&w, &tehas_core::time::iso(now - 10));
+    probe_ended(&w, "3\n");
     let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "7 ", "{}", r.out);
+    has(&r.out, "push probe: the sandbox cannot push, see ");
+    lacks(&r.out, "asking the sandbox");
+    assert_eq!(w.calls("systemd-run"), "");
+    // Said once.
+    lacks(&w.poll().out, "push probe");
+    seed_fault(&w, &tehas_core::time::iso(now - 3600));
+    probe_ended(&w, "78\n");
+    let r = w.poll();
+    drop(served);
     has(
         &r.out,
-        &format!(
-            "starting #7 alone: the sandbox could not push at {at}, and this start asks again"
-        ),
+        "WARN: the sandbox could not be asked whether it can push, see ",
     );
-    let renewed = format!("{}\n", fault(&fresh));
-    assert_eq!(
-        kept_fault(&w),
-        renewed,
-        "the refusal writes the record fresh"
+    has(&r.out, "asking the sandbox");
+    assert_eq!(w.calls("systemd-run").matches(PROBE).count(), 1);
+    assert_eq!(w.started(), "");
+}
+
+/// A start whose push check was refused left `needs-human-attention` on its
+/// issue. A person's fresh `tehas:ready` starts it again, and the start's
+/// record says it answers that label: the cycle takes it off on that word
+/// (console/cycle/tests/push_refused.rs).
+#[test]
+fn a_fresh_tehas_ready_answers_the_attention_label_of_a_refused_start() {
+    let needs = tehas_ports::Mark::State(tehas_ports::State::NeedsPerson);
+    let site = ready_two().ticket(7, |t| t.mark(needs));
+    let (w, served) = served_world(&site, "queue-refused-again", 2);
+    pin_ready(&w);
+    w.past(
+        7,
+        "alice",
+        "approved",
+        "2026-10-01T00:00:00Z",
+        &["--status", "push-fault"],
     );
     let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    // The renewal holds: the spent start freed no more, and #8, which never
-    // ran, waits on the young file.
-    assert_eq!(w.started(), "7 ", "the renewed fault starts nothing");
-    lacks(&r.out, "starting #");
-    has(&r.out, "holding: the sandbox cannot push:");
-    assert_eq!(kept_fault(&w), renewed, "no poll touches the file");
     drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 8 ", "{}", r.out);
+    let a = w.row(&["approval-current", "7"]);
+    assert_eq!(a["current"]["how"], "approved", "{a}");
+    assert_eq!(a["current"]["input"]["attention"], true, "{a}");
 }
 
 // The open pull requests are asked for in parts: the list, and then the

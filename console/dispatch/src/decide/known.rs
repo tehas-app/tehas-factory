@@ -84,11 +84,14 @@ pub enum Reason {
     /// The issue was read open this poll, and its history says the
     /// question mark came off at `at` and did not go on again.
     QuestionOff { read: ReadOpen, at: String },
+    /// The approval that a turn waited on ended, by the history and the
+    /// comments this poll read.
+    Withdrawn { issue: u64 },
 }
 
 impl Reason {
     /// The word the action and the cycle's note say: `closed`, `merged`,
-    /// `pr-closed`, `aged` or `question-off`.
+    /// `pr-closed`, `aged`, `question-off` or `withdrawn`.
     pub fn word(&self) -> &'static str {
         match self {
             Reason::IssueClosed(_) => "closed",
@@ -96,6 +99,7 @@ impl Reason {
             Reason::ChangeEnded(_) => "pr-closed",
             Reason::Aged { .. } => "aged",
             Reason::QuestionOff { .. } => "question-off",
+            Reason::Withdrawn { .. } => "withdrawn",
         }
     }
 
@@ -104,6 +108,7 @@ impl Reason {
         match self {
             Reason::IssueClosed(r) => Some(r.issue),
             Reason::Aged { read, .. } | Reason::QuestionOff { read, .. } => Some(read.issue),
+            Reason::Withdrawn { issue } => Some(*issue),
             Reason::ChangeEnded(_) => None,
         }
     }

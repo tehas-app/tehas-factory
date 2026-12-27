@@ -1063,7 +1063,7 @@ fn open_on_site(site: Box<dyn tehas_ports::Site>, branch: &str, body: &str) -> O
         },
         Err(e) => Opened {
             out: None,
-            line: Some(not_opened(e.line())),
+            line: Some(not_opened(tehas_adapter_api::caller::said(&e))),
             rc: 1,
         },
     }

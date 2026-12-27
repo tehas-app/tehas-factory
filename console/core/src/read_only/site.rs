@@ -84,6 +84,7 @@ impl Site for Held {
         fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>>;
         fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>>;
         fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>>;
+        fn runs(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Runs + Send>>;
         fn meter(&self) -> Vec<MeterRow>;
         fn mark_name(&self, mark: &Mark) -> String;
         fn marker_text(&self, marker: &Marker) -> String;
@@ -155,6 +156,8 @@ impl Tickets for Reads<dyn Tickets + Send> {
         fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>>;
         fn targets(&mut self, bound: Bound) -> Got<Whole<Target>>;
         fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta>;
+        fn parts_since(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<PartSince>)>;
+        fn label_names(&mut self, bound: Bound) -> Got<LabelNames>;
     }
     pass! {
         fn new_ticket_link(&self, title: &str, text: &str) -> WebLink;
@@ -195,6 +198,7 @@ impl Blueprints for Reads<dyn Blueprints + Send> {
     }
     pass! {
         fn attachments_in(&self, text: &str) -> Got<Vec<Attachment>>;
+        fn untold(&self) -> Vec<Untold>;
     }
 }
 
@@ -234,6 +238,11 @@ impl CodeHost for Reads<dyn CodeHost + Send> {
         fn archive(&mut self, at: &CommitId, limit: u64, into: &mut dyn std::io::Write) -> Did;
         fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta>;
         fn remote(&mut self, access: Access) -> Got<Remote>;
+        fn diff(&mut self, no: ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> Did;
+        fn merge_ways(&mut self) -> Got<MergeWays>;
+    }
+    pass! {
+        fn untold(&self) -> Vec<Untold>;
     }
 }
 
@@ -320,5 +329,90 @@ impl CodeHostWrites for Reads<dyn CodeHost + Send> {
         fn close_change(ChangeNo) -> Did = CloseChange;
         fn merge(ChangeNo, &CommitId, MergeHow) -> Did = Merge;
         fn tag(&TagName, &CommitId) -> Did = Tag;
+        fn set_draft(ChangeNo, bool) -> Did = SetDraft;
+        fn merge_as(ChangeNo, &CommitId, &Branch, MergeHow, Option<&str>, bool) -> Got<Option<Branch>> = MergeAs;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tehas_ports::fake::{FakeSite, World};
+
+    const C: Caller = Caller::new("test.read-only");
+
+    fn held(w: &World) -> Box<dyn Site> {
+        let settings = |name: &str| (name == super::super::NAME).then(|| "1".to_string());
+        held_site(&settings, Box::new(FakeSite::new(w)))
+    }
+
+    #[test]
+    fn a_read_only_site_holds_set_draft_and_merge_as_and_passes_their_reads() {
+        let w = World::new().change(50, "work", |c| c.title("work"));
+        w.put_file("work", "notes.txt", b"words");
+        let head = w.head("work").unwrap();
+        let no = ChangeNo::new(50).unwrap();
+        let mut h = held(&w)
+            .code_host_writes(&Actor::Ours(Scope::Full), C)
+            .unwrap();
+        let (sent, wrote) = (w.sent(), w.wrote().len());
+        let held = Err(Outcome::Refused(Refusal::ReadOnly));
+        assert_eq!(h.set_draft(no, true), held);
+        assert_eq!(
+            h.merge_as(
+                no,
+                &head,
+                &Branch::new("main").unwrap(),
+                MergeHow::Squash,
+                Some("subject"),
+                true
+            ),
+            Err(Outcome::Refused(Refusal::ReadOnly))
+        );
+        assert_eq!(w.sent(), sent);
+        assert_eq!(w.wrote().len(), wrote);
+        let c = h.change(no, ALL_MAX).unwrap().digest;
+        assert!(!c.draft);
+        assert_eq!(c.state, ChangeState::Open);
+        assert_eq!(w.head("work"), Some(head));
+        let mut diff = Vec::new();
+        h.diff(no, 1 << 10, &mut diff).unwrap();
+        assert!(diff.starts_with(b"+++ notes.txt\n"), "{diff:?}");
+        assert!(h.merge_ways().unwrap().squash);
+    }
+
+    #[test]
+    fn a_read_only_site_passes_the_reads_of_the_minor() {
+        let w = World::same_item()
+            .ticket(1, |t| t.title("one"))
+            .untold(&[Untold::Closes])
+            .person("p", "alice");
+        let site = held(&w);
+        let mut t = site.ticket_writes(&Actor::Ours(Scope::Full), C).unwrap();
+        assert!(t.parts_since(&[w.key(1)])[0].1.is_ok());
+        assert!(t.label_names(ALL_MAX).is_ok());
+        let person = Actor::Person(PersonKey::new("p"));
+        let b = site.blueprint_writes(&person, C).unwrap();
+        let c = site.code_host_writes(&person, C).unwrap();
+        assert_eq!(b.untold(), [Untold::Closes]);
+        assert_eq!(c.untold(), [Untold::Closes]);
+    }
+
+    #[test]
+    fn a_read_only_site_passes_the_runs() {
+        let mut run = Run::new(
+            RunId::new(7).unwrap(),
+            CheckStatus::Running,
+            CommitId::new("c".repeat(40)).unwrap(),
+        );
+        run.workflow = "ci".into();
+        let w = World::new().workflow_run(run.clone());
+        let mut h = held(&w).runs(&Actor::Ours(Scope::Read), C).unwrap();
+        let page = h
+            .recent(&RunFilter::default(), std::num::NonZeroU32::MIN)
+            .unwrap();
+        assert_eq!(page.items, [run.clone()]);
+        assert_eq!(h.run(run.id), Ok(run));
+        assert!(w.wrote().is_empty());
     }
 }

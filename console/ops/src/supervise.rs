@@ -10,24 +10,45 @@
 //! systemd reports the unit no longer in the loop. `tehasbot health` runs
 //! the step: an alert is the factory's word to keep, not a fault of the
 //! report, and core runs on whatever the read answers.
+//!
+//! The same step reads the running processes of the adapter host and of the
+//! operator ([`tehas_core::plugin::fences`]) and keeps a second standing
+//! alert while a protection of their units is not in force on one.
 
 use std::env;
 use std::path::{Path, PathBuf};
 
+use tehas_core::features;
+use tehas_core::plugin::fences::{self, Cure, Look, Seen};
 use tehas_core::plugin::gate::{self, Held};
 use tehas_core::plugin::supervise as detection;
+use tehas_core::settings::load;
 
 use crate::host_message::{self, Asked, Message};
 
 /// The id the crash loop alert stands under, one item replaced on each
 /// raise and gone when the loop is over.
 pub const CRASH_LOOP_ID: &str = "plugin-operator-crash-loop";
+/// The id of the alert over the plugin units, and its one line, by who mends
+/// it: root's step, or a person at the host. The messages of a home are
+/// served, so neither says which unit it is or what was seen: `tehas
+/// adapter check` does, on the host. Behind an upstream that check ends 78
+/// also when all is well, so there both send to the units' state and journal.
+pub const UNITS_ID: &str = "plugin-units";
+const UNITS_TEXT: &str = "The plugin units of this host need root's step again: \
+    sudo ./bootstrap.sh plugins <user>. `tehas adapter check` says why.";
+const HOST_TEXT: &str = "The plugin units of this host need a person to look at the host: \
+    `tehas adapter check` says why.";
+const UNITS_TEXT_UPSTREAM: &str = "The plugin units of this host need root's step again: \
+    sudo ./bootstrap.sh plugins <user>. The state and the journal of the \
+    units tehas-* say why.";
+const HOST_TEXT_UPSTREAM: &str =
+    "The plugin units of this host need a person to look at the host: \
+    the state and the journal of the units tehas-* say why.";
 /// The setting naming the instance directory, the one `lib/config.sh`
 /// loads: the record of that path names the unit to ask systemd about.
 const INSTANCE_DIR_ENV: &str = "TEHAS_INSTANCE_DIR";
-/// Where the instance records stand, as the instance's bootstrap writes
-/// them.
-pub(crate) const RECORDS: &str = "/etc/tehas/instances";
+pub(crate) use tehas_core::plugin::supervise::RECORDS;
 
 /// The step against given places: where the instance records stand, which
 /// reader of systemd to ask, the issues gates hold for want of an answer,
@@ -83,8 +104,61 @@ pub fn from_env(home: &Path, systemd: &Path, records: &Path, now: i64) {
         return;
     };
     let instance = PathBuf::from(instance);
+    from_book(home, &instance, records, systemd, now);
+    let looks = fences::looks(records, &instance, systemd, Path::new(fences::PROC));
+    let container = fences::in_container();
+    let upstream = env::var("TEHAS_ADAPTER_UPSTREAM").unwrap_or_default();
+    let place = Place {
+        container,
+        upstream: load::names_upstream(&upstream),
+    };
+    keep_units(home, &looks, features::on("plugins"), place, now);
+}
+
+/// What the alert over the plugin units asks of the host: whether it is a
+/// container, and whether the instance goes through an upstream.
+#[derive(Clone, Copy)]
+struct Place {
+    container: bool,
+    upstream: bool,
+}
+
+/// The standing alert over the protections of the plugin units: written
+/// while one is seen missing, and taken away once none is and every unit
+/// answered, a unit with no process among them, since it has nothing to
+/// protect. Where one did not answer, what stands stands on. True when the
+/// alert was written.
+fn keep_units(home: &Path, looks: &[Look], plugins: bool, place: Place, now: i64) -> bool {
+    let cures: Vec<Cure> = looks
+        .iter()
+        .filter_map(|l| l.seen.cure(plugins, place.container))
+        .collect();
+    if cures.is_empty() {
+        if !looks.is_empty() && looks.iter().all(|l| l.seen != Seen::NoAnswer) {
+            let _ = host_message::run(home, Asked::Clear(UNITS_ID.to_string()), now);
+        }
+        return false;
+    }
+    let message = Message {
+        id: UNITS_ID.to_string(),
+        level: "alert".to_string(),
+        text: match (cures.contains(&Cure::RootsStep), place.upstream) {
+            (true, false) => UNITS_TEXT,
+            (false, false) => HOST_TEXT,
+            (true, true) => UNITS_TEXT_UPSTREAM,
+            (false, true) => HOST_TEXT_UPSTREAM,
+        }
+        .to_string(),
+        link: None,
+        at: String::new(),
+    };
+    host_message::run(home, Asked::Set(message), now) == 0
+}
+
+/// The step of one instance, with the issues the gate's kept book holds.
+fn from_book(home: &Path, instance: &Path, records: &Path, systemd: &Path, now: i64) {
     let (held, _) = gate::read_book_file(home);
-    supervise(home, &instance, records, systemd, &held, now);
+    supervise(home, instance, records, systemd, &held, now);
 }
 
 #[cfg(test)]
@@ -108,10 +182,16 @@ mod tests {
         file
     }
 
+    /// A container whose instance names no upstream.
+    const DIRECT: Place = Place {
+        container: true,
+        upstream: false,
+    };
+
     /// What systemd says of a unit in the loop, at the unit's own limit.
-    const IN_LOOP: &str = "Result=start-limit-hit\nNRestarts=6\nStartLimitBurst=5\n";
+    const IN_LOOP: &str = "ActiveState=failed\nResult=exit-code\nNRestarts=5\nStartLimitBurst=5\n";
     /// What systemd says of a unit that is simply not there.
-    const NOT_LOOP: &str = "Result=success\nNRestarts=0\nStartLimitBurst=5\n";
+    const NOT_LOOP: &str = "ActiveState=active\nResult=success\nNRestarts=0\nStartLimitBurst=5\n";
 
     struct World {
         home: TestDir,
@@ -159,6 +239,179 @@ mod tests {
             held.hold(*issue);
         }
         held
+    }
+
+    /// The alert over the plugin units: it stands while a protection is
+    /// seen missing, and goes when all are seen again or the unit has no
+    /// process. No answer changes nothing.
+    #[test]
+    fn a_missing_protection_keeps_the_alert_until_it_is_mended_or_nothing_runs() {
+        let w = world();
+        let home = w.home.path();
+        let looks = |ad: Seen, op: Seen| {
+            [("tehas-ad", ad), ("tehas-op", op)].map(|(name, seen)| Look {
+                unit: format!("{name}-0a1b2c3d.service"),
+                seen,
+                mounts: None,
+            })
+        };
+        let missing = |named| Seen::Missing {
+            names: vec!["NoNewPrivileges", "PrivateNetwork"],
+            named,
+        };
+        let keep_units =
+            |home: &Path, looks: &[Look], now| keep_units(home, looks, true, DIRECT, now);
+        // Nothing runs: nothing is said.
+        let none = looks(Seen::NotRunning, Seen::NotRunning);
+        assert!(!keep_units(home, &none, NOW));
+        assert!(messages(home).is_empty());
+        for after in [Seen::Held, Seen::NotRunning] {
+            // Missing, beside a unit that holds or gave no answer.
+            for ad in [Seen::Held, Seen::NoAnswer] {
+                assert!(keep_units(home, &looks(ad, missing(false)), NOW));
+            }
+            let list = messages(home);
+            assert_eq!(list.len(), 1, "one message: {list:?}");
+            assert_eq!(
+                (
+                    list[0].id.as_str(),
+                    list[0].level.as_str(),
+                    list[0].text.as_str()
+                ),
+                (UNITS_ID, "alert", UNITS_TEXT)
+            );
+            // No answer lowers nothing; mended, or not running, it goes.
+            assert!(!keep_units(home, &looks(Seen::Held, Seen::NoAnswer), NOW));
+            assert!(!keep_units(home, &[], NOW));
+            assert_eq!(messages(home), list, "what stands stands on");
+            assert!(!keep_units(home, &looks(Seen::Held, after), NOW));
+            assert!(messages(home).is_empty(), "the alert is gone");
+        }
+        // What root's step cannot mend asks for no step of root's.
+        for seen in [missing(true), Seen::Stopped { named: true }] {
+            assert!(keep_units(home, &looks(Seen::Held, seen), NOW));
+            assert_eq!(messages(home)[0].text, HOST_TEXT);
+        }
+        // An adapter host that is down is one, with plugins off too.
+        let refused = looks(Seen::Refused, Seen::NotRunning);
+        assert!(super::keep_units(home, &refused, false, DIRECT, NOW));
+        assert_eq!(messages(home)[0].text, UNITS_TEXT);
+        // An operator that did not start is no alert where plugins are off.
+        let stopped = looks(Seen::Held, Seen::Stopped { named: true });
+        assert!(!super::keep_units(home, &stopped, false, DIRECT, NOW));
+        assert!(messages(home).is_empty());
+    }
+
+    /// `tehasbot health` keeps the alert through the call it makes: an
+    /// operator that ended at its start raises it.
+    #[test]
+    fn the_health_step_itself_keeps_the_alert_over_the_plugin_units() {
+        let w = world();
+        let ask = stub(
+            w.home.path(),
+            SYSTEMCTL_BIN,
+            "case \"$*\" in *MainPID*) echo MainPID=0; echo ExecMainStatus=77 ;; *) exit 1 ;; esac",
+        );
+        env::set_var(INSTANCE_DIR_ENV, &w.instance);
+        env::set_var("TEHAS_PLUGIN", "on");
+        from_env(w.home.path(), &ask, &w.records, NOW);
+        env::remove_var("TEHAS_PLUGIN");
+        env::remove_var(INSTANCE_DIR_ENV);
+        let list = messages(w.home.path());
+        assert_eq!(list.len(), 1, "{list:?}");
+        assert_eq!(
+            (list[0].id.as_str(), list[0].level.as_str()),
+            (UNITS_ID, "alert")
+        );
+    }
+
+    /// The step asks whether this host is a container: root's step is asked
+    /// for an adapter host whose mounts were refused in one alone.
+    #[test]
+    fn the_health_step_asks_for_roots_step_after_refused_mounts_in_a_container_alone() {
+        let w = world();
+        let ask = stub(
+            w.home.path(),
+            SYSTEMCTL_BIN,
+            "case \"$*\" in *tehas-ad-*) echo MainPID=0; echo ExecMainStatus=226 ;; *) exit 1 ;; esac",
+        );
+        let run = w.home.path().join("boot");
+        fs::create_dir_all(run.join("systemd")).expect("the run folder");
+        env::set_var(INSTANCE_DIR_ENV, &w.instance);
+        env::set_var("BOOTSTRAP_RUN", &run);
+        for text in [HOST_TEXT, UNITS_TEXT] {
+            from_env(w.home.path(), &ask, &w.records, NOW);
+            assert_eq!(messages(w.home.path())[0].text, text);
+            fs::write(run.join("systemd/container"), "lxc\n").expect("the mark");
+        }
+        // Behind an upstream the check's status says nothing, so neither
+        // text sends there.
+        for (value, text) in [
+            ("https://adapter.example.org", UNITS_TEXT_UPSTREAM),
+            ("direct", UNITS_TEXT),
+        ] {
+            env::set_var("TEHAS_ADAPTER_UPSTREAM", value);
+            from_env(w.home.path(), &ask, &w.records, NOW);
+            assert_eq!(messages(w.home.path())[0].text, text, "{value}");
+        }
+        env::remove_var("TEHAS_ADAPTER_UPSTREAM");
+        env::remove_var("BOOTSTRAP_RUN");
+        env::remove_var(INSTANCE_DIR_ENV);
+    }
+
+    /// The messages of a home are served, in the health file among others.
+    /// What the alert puts there asks for root's step and names neither a
+    /// unit, its program nor a protection: `tehas adapter check` says
+    /// that, on the host.
+    #[test]
+    fn the_served_words_of_the_alert_name_no_program_and_no_protection() {
+        let w = world();
+        let home = w.home.path();
+        let all = [(false, false), (true, false), (false, true), (true, true)];
+        let served = all.map(|(named, upstream)| {
+            let look = Look {
+                unit: "tehas-op-0a1b2c3d.service".to_string(),
+                seen: Seen::Missing {
+                    names: vec!["NoNewPrivileges", "PrivateNetwork"],
+                    named,
+                },
+                mounts: Some(vec!["ProtectProc"]),
+            };
+            let place = Place {
+                container: true,
+                upstream,
+            };
+            assert!(keep_units(home, &[look], true, place, NOW));
+            host_message::json(&messages(home)).to_lowercase()
+        });
+        assert!(served[0].contains("root's step"), "{}", served[0]);
+        assert!(!served[1].contains("root's step"), "{}", served[1]);
+        assert!(served[2].contains("root's step"), "{}", served[2]);
+        assert!(!served[3].contains("root's step"), "{}", served[3]);
+        for (at, words) in served.iter().enumerate() {
+            assert_eq!(words.contains("adapter check"), at < 2, "{words}");
+            assert_eq!(words.contains("journal"), at >= 2, "{words}");
+        }
+        let served = served.concat();
+        for word in [
+            "tehas-ad",
+            "tehas-op",
+            "tehas-af",
+            "operator",
+            "adapter host",
+            "privilege",
+            "network",
+            "protect",
+            "fence",
+            "force",
+            "container",
+            "nesting",
+            "missing",
+            "without",
+            "0a1b2c3d",
+        ] {
+            assert!(!served.contains(word), "{word}: {served}");
+        }
     }
 
     /// The law of part 1.2: on a detected crash loop the step writes a
@@ -388,6 +641,9 @@ mod tests {
             },
         ];
         gate::write_book(w.home.path(), &entries).expect("the kept book is there");
+        // The one law that goes through the setting: the environment is
+        // the whole process's, so a second one beside it would read this
+        // one's instance or none.
         env::set_var(INSTANCE_DIR_ENV, &w.instance);
         from_env(w.home.path(), &ask, &w.records, NOW);
         env::remove_var(INSTANCE_DIR_ENV);
@@ -414,9 +670,7 @@ mod tests {
         fs::create_dir_all(book.parent().expect("the state directory"))
             .expect("the state directory");
         fs::write(&book, b"{\"held\": [{\"issue\": 40").expect("a torn book stands");
-        env::set_var(INSTANCE_DIR_ENV, &w.instance);
-        from_env(w.home.path(), &ask, &w.records, NOW);
-        env::remove_var(INSTANCE_DIR_ENV);
+        from_book(w.home.path(), &w.instance, &w.records, &ask, NOW);
         let list = messages(w.home.path());
         assert_eq!(list.len(), 1, "the loop is raised: {list:?}");
         assert!(

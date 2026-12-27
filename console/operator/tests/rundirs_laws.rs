@@ -339,8 +339,11 @@ fn start_door(keep: &Path) -> Child {
     fs::create_dir_all(&op).expect("the operator's directory");
     fs::set_permissions(&op, fs::Permissions::from_mode(0o700)).expect("the door's own 0700");
     let listener = UnixListener::bind(&sock).expect("the door's socket");
+    let held = keep.join("process");
+    tehas_core::testing::held_process(&held);
     let door = Command::new(env!("CARGO_BIN_EXE_tehas-operator"))
         .arg("service")
+        .env("TEHAS_TEST_OPERATOR_PROCESS", &held)
         .stdin(Stdio::from(OwnedFd::from(
             listener.try_clone().expect("the law keeps its own end"),
         )))

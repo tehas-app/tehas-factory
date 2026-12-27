@@ -54,6 +54,13 @@ pub mod plan {
     pub const FAILED: u8 = 2;
     /// An image or file the issue links could not be fetched; nothing ran.
     pub const NOT_FETCHED: u8 = 4;
+    /// The issue was closed or held, or its approval taken back, while the
+    /// turn waited for its token; nothing ran.
+    pub const WITHDRAWN: u8 = 6;
+    /// Another planning turn of the issue is running, or the factory was
+    /// held or the issue unread once the turn had waited for its token;
+    /// nothing ran, and the same command may pass later.
+    pub const BUSY: u8 = 75;
 }
 
 /// `tehas config set`.
@@ -61,6 +68,21 @@ pub mod config {
     /// Nothing was written, and the same command may pass later: running
     /// cycles would meet a smaller container ceiling, or instance.env changed
     /// while the command ran.
+    pub const LATER: u8 = 75;
+}
+
+/// `tehas plugin disable` and `tehas plugin remove`.
+pub mod change {
+    /// Nothing was written: nobody said yes, an update is running, or
+    /// instance.env changed while the command ran. The same command may pass
+    /// later.
+    pub const NO_YES: u8 = 75;
+}
+
+/// `tehas plugin take`.
+pub mod take {
+    /// An update or another take is running, or the time was over: nothing
+    /// was kept, and the same command may pass later.
     pub const LATER: u8 = 75;
 }
 

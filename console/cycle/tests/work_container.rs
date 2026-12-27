@@ -607,7 +607,10 @@ fn the_cycles_transcripts_directory_is_its_own_and_is_made_for_it() {
 #[test]
 fn the_cycles_own_state_is_made_beside_its_workspace_and_no_shared_directory_is_mounted() {
     let (w, _) = ran("state");
-    assert_eq!(entries(&w.state, true), "cache memory relay sessions ");
+    assert_eq!(
+        entries(&w.state, true),
+        "cache forge memory relay sessions "
+    );
     let args = cat_calls(&w, "docker.args.");
     lacks(&args, "pi-ensemble");
     lacks(&args, &w.path("home/.pi/agent/sessions").to_string_lossy());
@@ -685,6 +688,26 @@ fn what_one_cycle_wrote_in_its_own_state_is_not_what_the_next_cycle_of_the_issue
 fn exactly_the_documented_variables_are_passed_in() {
     let (w, _) = ran("variables");
     assert_eq!(env_names(&w), want_and(&[]));
+}
+
+/// The marks and the folder by which a program of the host finds the
+/// adapter host's sockets reach no container, and no socket of the host is
+/// named on its command line: only the folder of forge.sock is mounted.
+#[test]
+fn no_mark_and_no_socket_of_the_host_reaches_the_container() {
+    let (w, _) = ran("no-marks");
+    let args = cat_calls(&w, "docker.args.");
+    for word in [
+        "TEHAS_CYCLE_MARK",
+        "TEHAS_DISPATCH_MARK",
+        "TEHAS_ADAPTER_SOCK_DIR",
+        "cycle.sock",
+        "console.sock",
+        "forge.sock",
+    ] {
+        lacks(&args, word);
+    }
+    has(&args, "/run/tehas/forge:ro");
 }
 
 #[test]
@@ -813,7 +836,9 @@ fn two_endpoints(w: &World) {
     let models = json!({"providers": {"test-provider": {"baseUrl": "https://main.test/v1",
         "apiKey": "$TEHAS_MODEL_KEY_MAIN", "backupBaseUrl": "https://fleet.test/v1",
         "backupApiKey": "$TEHAS_MODEL_KEY_FLEET", "models": [{"id": "test-model"}]}}});
-    w.fs("home/.pi/agent/models.json", format!("{models}\n"));
+    for list in ["instance/models.json", "home/.pi/agent/models.json"] {
+        w.fs(list, format!("{models}\n"));
+    }
     w.stub(
         "curl",
         r#"case "$*" in *fleet.test*) echo "{\"data\":[{\"id\":\"test-model\"}]}" ;; *) exit 7 ;; esac"#,
@@ -863,6 +888,27 @@ fn a_token_models_json_names_and_the_host_has_not_set_stops_the_cycle_before_doc
         &r.out,
         "models.json names TEHAS_MODEL_KEY_FLEET and it is not set",
     );
+    assert_eq!(format!("{}{}", w.calls(DOCKER_BIN), w.calls("curl")), "");
+}
+
+/// The instance's list names another main endpoint than the installed one.
+#[test]
+fn a_cycle_stops_before_docker_while_the_installed_list_is_not_the_instance_s() {
+    let w = World::new("model-list-old");
+    two_endpoints(&w);
+    w.env("TEHAS_MODEL_KEY_MAIN", "main-secret");
+    w.env("TEHAS_MODEL_KEY_FLEET", "fleet-secret");
+    let own = fs::read_to_string(w.path("instance/models.json")).unwrap();
+    w.fs(
+        "instance/models.json",
+        own.replace("https://main.test", "https://new.test"),
+    );
+    w.clear_calls();
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "is not the model list of the settings");
+    has(&r.out, "run the install.sh");
+    lacks(&r.out, "secret");
     assert_eq!(format!("{}{}", w.calls(DOCKER_BIN), w.calls("curl")), "");
 }
 
@@ -1423,6 +1469,7 @@ fn the_container_is_given_a_deadline_of_the_wall_clock_and_the_mark_is_the_cycle
 fn caps_lean(w: &World) {
     w.caps_good();
     w.caps_edit(|v| {
+        v["version"] = json!("0.16.0");
         v["verbs"]["work-lean"] = json!({"flags": ["--json", "--timeout"]});
         let f = v["features"].as_object_mut().unwrap();
         f.insert("workLeanResultSchema".into(), json!(5));
@@ -1535,6 +1582,33 @@ fn a_lean_start_on_an_image_with_no_lean_is_78_starts_no_container_and_does_not_
     assert!(w.cycle_args().is_empty());
     assert!(w.preflight_args().is_empty());
     assert!(absent(&w.ws));
+}
+
+#[test]
+fn a_lean_start_on_a_pi_rukas_before_the_lean_floor_parks_as_lean_refused() {
+    let w = lean_on("lean-floor");
+    caps_lean(&w);
+    w.caps_edit(|v| v["version"] = json!("0.15.13"));
+    lean_record(&w);
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "pi-rukas 0.15.13, older than 0.16.0");
+    assert!(cycle_exists(&w, "7.lean-refused"));
+    has(
+        &cycle_file(&w, "7.refused"),
+        "pi-rukas 0.15.13, older than 0.16.0",
+    );
+    assert!(w.cycle_args().is_empty());
+}
+
+#[test]
+fn a_classic_start_on_a_pi_rukas_before_the_lean_floor_runs_work() {
+    let w = lean_on("classic-floor");
+    caps_lean(&w);
+    w.caps_edit(|v| v["version"] = json!("0.15.13"));
+    let r = w.work(&["7", "--driver", "classic"]);
+    ok2(&r);
+    assert_eq!(verb_line(&w), classic(&w, ""));
 }
 
 #[test]

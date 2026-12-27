@@ -243,3 +243,274 @@ fn a_tag_before_without_an_unreleased_section_fails_and_prints_nothing() {
     let e = r.notes("v1.0.0-beta.1").unwrap_err().0;
     assert!(e.contains("at v0.9.0 has no Unreleased section"), "{e}");
 }
+
+/// A section over the limit, whose two actions stand between other items.
+fn long_section() -> String {
+    let filler = "- a change that nobody has to act on\n".repeat(400);
+    format!(
+        "### Changes\n\n{filler}\n{ACTION}\n\n{DO_THIS}\n\n### Known issues\n\n{filler}\n{ACTION}\n\nThen that."
+    )
+}
+
+/// An action with a list, a trailing space, and a code block with a heading in it.
+const DO_THIS: &str = "Set TEHAS_X.  \nThen:\n\n- one\n\n  more of one\n- two\n\n```sh\n### not a heading\n\ntehas update\n```\n\nAnd restart.";
+
+fn link(tag: &str) -> String {
+    format!("The full notes of {tag} are in https://github.com/tehas-app/tehas-factory/blob/{tag}/CHANGELOG.md")
+}
+
+/// The line of a page that leaves the known issues out.
+fn link_known(tag: &str) -> String {
+    let with = format!("notes of {tag}, with the known issues, are");
+    link(tag).replace(&format!("notes of {tag} are"), &with)
+}
+
+#[test]
+fn a_long_page_is_every_action_word_for_word_and_the_link() {
+    let long = long_section();
+    let want = format!("{ACTION}\n\n{DO_THIS}\n\nThen that.\n\n");
+    for tag in ["v1.0.0", "v1.0.0-beta.1"] {
+        assert_eq!(page(long.clone(), tag), want.clone() + &link_known(tag));
+    }
+    // A block left open among the changes hides no action.
+    let open = long.replacen("- a change", "```\n- a change", 1);
+    assert_eq!(page(open, "v1.0.0"), want + &link_known("v1.0.0"));
+    // Without an action the link is all there is to say.
+    let none = "- a change\n".repeat(2000);
+    assert_eq!(page(none, "v1.0.0"), link("v1.0.0"));
+}
+
+/// The known issues stay while the page keeps within the limit with them, the
+/// actions first; else the line says where they are.
+#[test]
+fn a_long_page_keeps_the_known_issues_that_fit_or_says_where_they_are() {
+    let changes = "- a change\n".repeat(2000);
+    let tag = "v1.0.0";
+    let of = |known: &str| {
+        let full = format!("### Changes\n\n{changes}\n{KNOWN}\n\n{known}\n\n{ACTION}\n\nDo it.");
+        page(full, tag)
+    };
+    let kept = |known: &str| format!("{ACTION}\n\nDo it.\n\n{KNOWN}\n\n{known}\n\n{}", link(tag));
+    assert_eq!(of("- slow"), kept("- slow"));
+    let room = PAGE_MAX_BYTES - kept("").len();
+    let known = "k".repeat(room);
+    assert_eq!(of(&known), kept(&known));
+    assert_eq!(of(&known).len(), PAGE_MAX_BYTES);
+    assert_eq!(
+        of(&"k".repeat(room + 1)),
+        format!("{ACTION}\n\nDo it.\n\n{}", link_known(tag))
+    );
+}
+
+#[test]
+fn a_page_up_to_the_limit_is_unchanged() {
+    let start = "### Changes\n\n- ";
+    let end = format!("\n\n{ACTION}\n\nDo it.");
+    // Letters of two bytes, and one of one byte where the number is odd.
+    let of = |len: usize| {
+        let fill = len - start.len() - end.len();
+        let fill = "\u{e9}".repeat(fill / 2) + &"a".repeat(fill % 2);
+        format!("{start}{fill}{end}")
+    };
+    let (at, over) = (of(12_000), of(12_001));
+    assert_eq!((at.len(), over.len()), (12_000, 12_001));
+    assert_eq!(page(at.clone(), "v1.0.0"), at);
+    assert_eq!(
+        page(over, "v1.0.0"),
+        format!("{ACTION}\n\nDo it.\n\n{}", link("v1.0.0"))
+    );
+}
+
+/// A code block is closed by a fence as long as its own, so a shorter one in it
+/// is text, and so is what follows that.
+#[test]
+fn a_shorter_fence_closes_no_longer_one_in_an_action() {
+    let changes = "- a change\n".repeat(2000);
+    for (long, short) in [("````", "```"), ("~~~~~", "~~~")] {
+        let action = format!(
+            "Write this:\n\n{long}md\n{short}\n### not a heading\n{short}\n{long}\n\nThen restart."
+        );
+        let full = format!("### Changes\n\n{changes}\n{ACTION}\n\n{action}\n\n### Other\n\n- x");
+        assert_eq!(
+            page(full, "v1.0.0"),
+            format!("{ACTION}\n\n{action}\n\n{}", link("v1.0.0"))
+        );
+    }
+}
+
+/// A fence with a word after it, inside a block, is text of the block.
+#[test]
+fn a_fence_with_a_word_closes_no_block() {
+    let changes = "- a change\n".repeat(2000);
+    let action = "Write this:\n\n```\n```sh\n### not a heading\n```\n\nThen restart.";
+    let full = format!("### Changes\n\n{changes}\n{ACTION}\n\n{action}\n\n### Other\n\n- x");
+    let want = format!("{ACTION}\n\n{action}\n\n{}", link("v1.0.0"));
+    assert_eq!(page(full, "v1.0.0"), want);
+    let item = "- x\n```\n```sh\n\n- not an item\n```";
+    let one = blocks(&format!(
+        "### Changes\n\n{item}\n- y\n- ```z``` is code\n\n- w"
+    ));
+    assert_eq!(one[1].items, [item, "- y", "- ```z``` is code", "- w"]);
+}
+
+/// The target of a link stands anywhere in a section; a page of a part of it
+/// has the ones that its links name, once.
+#[test]
+fn a_page_has_the_targets_of_its_links() {
+    let changes = "- a change\n".repeat(2000);
+    let given = "[The Guide]: https://example.invalid/g\n[other]: https://example.invalid/o";
+    let full = |action: &str| format!("### Changes\n\n{changes}\n{given}\n\n{ACTION}\n\n{action}");
+    for (action, links) in [
+        (
+            "Read [this][the guide].",
+            "[The Guide]: https://example.invalid/g\n\n",
+        ),
+        (
+            "Read [the guide], [other] things.",
+            "[The Guide]: https://example.invalid/g\n[other]: https://example.invalid/o\n\n",
+        ),
+        ("Read [other].\n\n[Other]: https://example.invalid/2", ""),
+        ("Read the guide.", ""),
+    ] {
+        let want = format!("{ACTION}\n\n{action}\n\n{links}{}", link("v1.0.0"));
+        assert_eq!(page(full(action), "v1.0.0"), want);
+        assert!(action_alone(&want));
+    }
+    // What is new since the tag before keeps the target that was there already.
+    let now = format!("### Changes\n\n- see [other]\n- old\n\n{given}");
+    let new = delta(
+        &now,
+        &format!("### Changes\n\n- old\n\n{given}"),
+        "v1.0.0-beta.1",
+    );
+    assert_eq!(new, format!("New since v1.0.0-beta.1.\n\n### Changes\n\n- see [other]\n\n{ACTION}\n\nNone.\n\n[other]: https://example.invalid/o"));
+}
+
+/// An action under a heading that is not the one of an action is refused by the
+/// line, on a long page and on a short one.
+#[test]
+fn a_heading_that_is_nearly_the_adopter_action_is_refused_and_named() {
+    let r = Repo::new();
+    for heading in [
+        "### Adopter actions",
+        "### Adopter Action",
+        "### adopter action",
+        "## # ADOPTER",
+        "#### Adopter action",
+        "# Adopter action",
+        "###Adopter action",
+        " ### Adopter action",
+        "### Action for adopters",
+        "Adopter action\n---",
+    ] {
+        for changes in ["- a change\n".to_string(), "- a change\n".repeat(2000)] {
+            let section =
+                format!("### Changes\n\n{changes}\n{ACTION}\n\nDo A.\n\n{heading}\n\nDo B.");
+            let line = heading.lines().next().unwrap().trim();
+            assert_eq!(misnamed(&section), Some(line), "{heading}");
+            if heading.starts_with("## ") {
+                continue;
+            }
+            fs::write(
+                r.dir.join("CHANGELOG.md"),
+                format!("## v1.0.0 (2026-01-01)\n\n{section}\n"),
+            )
+            .unwrap();
+            let why = r.notes("v1.0.0").unwrap_err().0;
+            assert!(why.contains(&format!("the heading \"{line}\"")), "{why}");
+        }
+    }
+}
+
+#[test]
+fn a_line_that_is_no_heading_may_name_the_adopter() {
+    for text in [
+        "### Adopter action\n\nWhat the adopter does.",
+        "### Adopter action  \n\nDo it.",
+        "- The adopter reads #1\n- more",
+        "```sh\n# for the adopter\n```",
+        "````\n```\n### Adopter actions\n```\n# adopter\n````",
+        "```\n```sh\n# adopter\n```",
+        "The adopter reads on.\n\n---",
+    ] {
+        assert_eq!(misnamed(text), None, "{text}");
+    }
+    // A block that is closed, or never was one, hides no heading after it.
+    for text in [
+        "```sh\nx\n```\n### Adopter actions",
+        "```x``` is code\n### Adopter actions",
+        "~~~\n```\n~~~\n### Adopter actions",
+        // Nor does one that is left open, a later block beside it or not.
+        "```sh\nx\n### Adopter actions",
+        "```sh\nx\n### Adopter actions\n```sh\ny\n```",
+        "```\nx\n### Adopter actions\n```\ny\n```",
+        "```\nx\n```\n~~~\n### Adopter actions\n```\ny\n```",
+    ] {
+        assert_eq!(misnamed(text), Some("### Adopter actions"), "{text}");
+    }
+}
+
+/// No section of the changelog as it is may be refused.
+#[test]
+fn every_section_of_the_real_changelog_names_its_action_right() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../CHANGELOG.md");
+    let text = fs::read_to_string(file).unwrap();
+    let names = text.lines().filter_map(|l| l.strip_prefix("## "));
+    let mut releases = 0;
+    for name in names {
+        let name = name.split(' ').next().unwrap();
+        releases += usize::from(version::is_tag(name));
+        let section = section(&text, name).unwrap();
+        assert_eq!(misnamed(&section), None, "{name}");
+    }
+    assert!(releases >= 117, "{releases}");
+}
+
+#[test]
+fn an_action_longer_than_the_limit_is_not_cut() {
+    let action = "Do one more thing by hand.\n\n".repeat(1000);
+    let action = action.trim_end();
+    let full = format!("### Changes\n\n- x\n\n{ACTION}\n\n{action}");
+    assert_eq!(
+        page(full, "v1.0.0"),
+        format!("{ACTION}\n\n{action}\n\n{}", link("v1.0.0"))
+    );
+}
+
+/// The section of a final, what is new in a prerelease, and Unreleased, each
+/// read from the file as the script reads them.
+#[test]
+fn the_page_of_a_tag_is_short_and_unreleased_is_whole() {
+    let r = Repo::new();
+    let long = long_section();
+    let none = "# Changelog\n\n## Unreleased\n";
+    r.tag(none, "v0.9.0");
+    r.tag(&format!("{none}\n{long}\n"), "v1.0.0-beta.1");
+    let beta = r.notes("v1.0.0-beta.1").unwrap();
+    assert!(beta.len() < 1000, "{}", beta.len());
+    assert!(beta.contains("Then that."), "{beta}");
+    assert!(beta.ends_with(&link_known("v1.0.0-beta.1")), "{beta}");
+    assert_eq!(r.notes("Unreleased").unwrap(), long);
+    r.tag(
+        &format!("{none}\n## v1.0.0 (2026-01-01)\n\n{long}\n"),
+        "v1.0.0",
+    );
+    assert_eq!(r.notes("v1.0.0").unwrap(), page(long, "v1.0.0"));
+}
+
+#[test]
+fn the_page_of_a_real_long_release_is_its_actions() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../CHANGELOG.md");
+    let a = Args {
+        name: "v2.2.0".into(),
+        file: None,
+    };
+    let full = whole(&a, &file).unwrap();
+    assert!(full.len() > 60_000, "{}", full.len());
+    let (_, action) = full.split_once(&format!("{ACTION}\n\n")).unwrap();
+    let action = action.split("\n### ").next().unwrap().trim_matches('\n');
+    assert_eq!(
+        notes(&a, &file).unwrap(),
+        format!("{ACTION}\n\n{action}\n\n{}", link_known("v2.2.0"))
+    );
+}

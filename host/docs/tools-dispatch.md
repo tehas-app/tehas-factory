@@ -181,10 +181,10 @@ events `ready`, as its approval record is written and at the time that record
 says `tehas:ready` was accepted (`at`), and `started`, once its cycle came up,
 the first time for each issue. Each call may take 5 seconds.
 One that fails or runs out of time is a line `WARN analytics <subcommand>:
-exit N` in the log and changes nothing in the poll. An event is then
-[written by a later call](/analytics#events-that-wait). A dry run, a host with
-`TEHAS_ANALYTICS=off` and a host where the program is not installed make no
-call.
+exit N` in the log and changes nothing in the poll. A planning turn or an
+event is then [written by a later call](/analytics#what-waits), a sample is
+not. A dry run, a host with `TEHAS_ANALYTICS=off` and a host where the program
+is not installed make no call.
 
 What holds cycles back is one `holding:` line: at every dry run, and in the
 log once when its reason changes, with `released: cycles may start again`
@@ -339,14 +339,21 @@ cycle's own result names an outage; a park an earlier version recorded keeps
 its retry. The store says the park owes one retry when the cycle
 was started on an approval (not by hand) and was not itself that retry
 (`park-show --automatic`). When nothing holds cycles back, so the model
-endpoint answers and there is a slot, the poll starts the issue and says on it
-that it does so once. The start rests on the root approval the parked cycle's
-own start used, as that start is on record in the state store, whatever
+endpoint answers and there is a slot, the poll starts the issue and says on it,
+in the comment of the start, that it does so once. The start rests on the root
+approval the parked cycle's own start used, as that start is on record in the state store, whatever
 approval came after it: the row it rests on must hold a proof and be by an
 account the list names now, and the row the poll reads must be the one that
 parked cycle ran on; the account that started the parked cycle must still be
-allowed, the issue must still be open and parked, and nobody else may have
-changed its text since that cycle began. A row that names another
+allowed, and the issue must still be open and parked. Its text must be the
+text that approval recorded, whoever changed it since, as for a refresh and for
+`tehas:finish`, and no account outside the list may have changed its text or its
+title since the approval. Another text spends the retry: the log says `skip #N:
+its retry after a provider outage is not started: its text is not the text
+<account> first approved; it waits for a person`, and tehas says once on the issue
+that `tehas:ready` of a listed account on the issue itself starts it. That is
+so too where the epic of the issue was approved anew since. A text that could not be read
+keeps the retry owed. A row that names another
 cycle than the park keeps the retry owed: the log says `skip #N: its retry
 after a provider outage waits: its approval names a different cycle than its
 park`. A park that rests on no approval on record is spent, and the log says
@@ -508,7 +515,8 @@ already close a ready issue`, where `<why>` begins with the number of a pull
 request that is cut when it is asked for alone. `tehas status` shows it, and
 the word of the hold is `unreadable`. Running cycles and planning turns go
 on. So do refreshes, unless the branch is red or its check ended without saying
-that it passed, which the line then says too. The next poll reads the pull requests again. A call that times out holds
+that it passed, which the line then says too. While the sandbox [cannot push](/troubleshooting#the-sandbox-cannot-push),
+refreshes wait as well, and the line names that and not the pull requests. The next poll reads the pull requests again. A call that times out holds
 the starts the same way, with `the call timed out` as its reason, and is not
 asked a second time in that poll. A call that is refused, or a code host that
 cannot be reached, ends the poll with exit 1.
@@ -595,8 +603,11 @@ the approval record of #N (<the store's word>), not starting a cycle`, exit 1,
 and no label changes.
 Comments that cannot be read are logged as `ERROR: the comments of #N could
 not be read` and stop the start the same way. On a retry with the comments
-the poll lists the issue's comments and the bot's pull requests that name the
-issue, as `tehasbot cycle` finds a cycle's, and their comments: those an
+the poll lists the issue's comments and the bot's pull requests for the
+issue, and their comments. A pull request is the issue's when its branch is
+`feature/issue-N` or `feature/issue-N-...`, or when its branch names no issue
+and its body closes this one: a pull request on the branch of another issue is
+not read, whatever its body closes. Of the comments the retry takes those an
 allowed account wrote between the park question and the answer and nobody
 edited after the answer. Their text, the first 20 cut at 4000 characters each, goes to
 `retry_context` as `{source, by, at, text}`. The pull requests asked for are
@@ -604,5 +615,8 @@ those updated since the issue was created. Comments that
 cannot be read stop the retry: `ERROR: the comments on the pull request of
 #N could not be read`, exit 1, and the answer stands. So does a list of pull
 requests that cannot be read: `ERROR: the list of the bot's pull requests for
-#N could not be read: <reason>`. Only conversation comments
-are read, not review comments or reviews.
+#N could not be read: <reason>`. Of a pull request the retry reads the
+conversation, the reviews and the notes on files. Each comment it takes whose
+time of edit is not that of its writing has a line in the log: `WARN: #N: the
+retry takes a <kind> of <login> whose time of edit is not that of its writing:
+<link>`.

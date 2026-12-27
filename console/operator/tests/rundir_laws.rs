@@ -449,12 +449,12 @@ fn run_dirs_are_0700_and_made_new() {
 // when `/out` still carries what an earlier run wrote there.
 
 /// The probe that writes its marks and answers the gate's allow.
-const PROBE_ALLOW: &[u8] = include_bytes!("rundir_laws/door_probe.wat");
+const PROBE_ALLOW: &str = include_str!("rundir_laws/door_probe.wat");
 /// The probe that fails at once: the run's end is a failure of its own.
-const PROBE_FAIL: &[u8] = include_bytes!("rundir_laws/fail_probe.wat");
+const PROBE_FAIL: &str = include_str!("rundir_laws/fail_probe.wat");
 /// The probe that spins after its head call, so the time limit is what
 /// ends the run.
-const PROBE_SPIN: &[u8] = include_bytes!("rundir_laws/trap_probe.wat");
+const PROBE_SPIN: &str = include_str!("rundir_laws/trap_probe.wat");
 /// The gate's allow, as the probe's driver answers it.
 const ALLOW: &[u8] = br#"{"api":1,"answer":"allow"}"#;
 /// The run's ctx, a gate's own.
@@ -556,15 +556,17 @@ fn open_door(op: &Path) -> (PathBuf, tempfile::TempDir) {
     (path, keep)
 }
 
-/// One ask of the door probe: the plugin's grants, these bytes, this
-/// timeout. The asker's roots carry only what the asker may give.
-fn door_ask(plugin: &str, key: u64, wasm: &[u8], timeout_ms: u64) -> Ask {
+/// One ask of the door probe: the plugin's grants, this text made a
+/// binary component (the audit reads binary, so the law's wat becomes
+/// bytes here, before the ask is built), this timeout. The asker's roots
+/// carry only what the asker may give.
+fn door_ask(plugin: &str, key: u64, wat_text: &str, timeout_ms: u64) -> Ask {
     let mut a = Ask::new(
         plugin.to_string(),
         vec![DoorGrant::Product, DoorGrant::History, DoorGrant::Keep],
         timeout_ms,
         CTX.to_string(),
-        wasm.to_vec(),
+        wat::parse_str(wat_text).expect("the probe is a component"),
     );
     a.key = key;
     a.id = 1;
@@ -828,10 +830,11 @@ fn a_full_refusal_from_the_door_makes_no_run_directories() {
                 Duration::from_secs(30),
             )
         }));
+        let want = at as usize;
+        wait_until(&format!("the held run {at} of four plugins"), || {
+            run_names(&op).len() == want
+        });
     }
-    wait_until("the four held runs of four plugins", || {
-        run_names(&op).len() == 4
-    });
     let standing = run_names(&op);
     let refused = ask_the_door(
         &path,

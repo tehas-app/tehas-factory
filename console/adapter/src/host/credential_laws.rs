@@ -34,7 +34,8 @@ use crate::egress::config::tests::{
 use crate::egress::Way;
 
 use super::pinworld_laws::{
-    held_over, rig, rig_at, staged, tree_reach, Script, BOT, CODE, ORG, REPO as RIG_REPO,
+    held_over, rig, rig_at, serve_holder, staged, tree_reach, Script, BOT, CODE, ORG,
+    REPO as RIG_REPO,
 };
 
 use super::live_calls_lock::{self, Reading};
@@ -53,18 +54,6 @@ const FIVE: [Method; 5] = [
 
 /// The calls the gate's socket refuses: all but the sign-in.
 const REFUSED: [Method; 4] = [Method::App, Method::IsGroup, Method::Mint, Method::AppMade];
-
-/// The staged release, for a law that needs the released component:
-/// where none stands, the law names itself on the error stream and
-/// stands aside. A law that cannot run is never silent
-/// (tehas-app/tehas-industry#3100).
-fn staged_or_skip(law: &str) -> Option<std::path::PathBuf> {
-    let dir = staged();
-    if dir.is_none() {
-        eprintln!("SKIPPED {law}");
-    }
-    dir
-}
 
 /// The desk of a law, over the held adapter: the component of the
 /// asking laws with no routes file beside it, the way out none and no
@@ -137,6 +126,47 @@ fn the_gate_socket_refuses_the_four_credential_calls() {
             method.word()
         );
     }
+}
+
+/// The token the host's supervisor lends its own calls is had on no socket
+/// a container's program or a plugin stands behind: the agent's, the MCP
+/// server's and the plugin gate's each refuse the mint of its scope, over
+/// the wire and before any row is read. The cycle's socket lets the same
+/// frame past the guard, so the refusals are the sockets' own.
+#[test]
+fn the_agent_the_mcp_server_and_the_plugin_gate_are_refused_the_lend() {
+    use tehas_adapter_api::sockets::Serve;
+    let held = Arc::new(held_desk());
+    let (five, agents) = (temp(), temp());
+    let _reading = serve_credentials(&five.0, &held);
+    let listener = sockets::bind_agent(&agents.0).expect("the agent's socket binds");
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let site = FakeSite::new(&World::same_item());
+            serve::answer_agent(stream, &site, &Desk::new(limits().renew));
+        }
+    });
+    let mint = Args {
+        scope: Some(Scope::CycleMerge),
+        name: None,
+        code: None,
+        back: None,
+    };
+    let asked = |dir: &Path, socket: Serve| match raw_end(dir, socket, Method::Mint, &mint) {
+        End::Outcome(why, _) => why,
+        End::Answer(_) => panic!("{socket:?} answered a token"),
+    };
+    for (dir, socket) in [
+        (&agents.0, Serve::Agent),
+        (&five.0, Serve::Caller(Socket::Mcp)),
+        (&five.0, Serve::Caller(Socket::PluginGate)),
+    ] {
+        assert_eq!(asked(dir, socket), Outcome::Forbidden, "{socket:?}");
+    }
+    assert_ne!(
+        asked(&five.0, Serve::Caller(Socket::Cycle)),
+        Outcome::Forbidden
+    );
 }
 
 #[test]
@@ -235,7 +265,7 @@ fn five_reach(group: bool) -> tehas_ports::Reach {
 #[test]
 #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_app_call_ends_at_its_facts_over_the_rig() {
-    let dir = staged().expect("TEHAS_PINWORLD_DIR names the staged release");
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(Method::App, None, None, None, None)
@@ -250,7 +280,7 @@ fn the_app_call_ends_at_its_facts_over_the_rig() {
 #[test]
 #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_group_call_ends_at_its_bool_over_the_rig() {
-    let dir = staged().expect("TEHAS_PINWORLD_DIR names the staged release");
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(Method::IsGroup, None, Some(ORG.to_string()), None, None)
@@ -265,7 +295,7 @@ fn the_group_call_ends_at_its_bool_over_the_rig() {
 #[test]
 #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_mint_call_ends_at_its_token_over_the_rig() {
-    let dir = staged().expect("TEHAS_PINWORLD_DIR names the staged release");
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(Method::Mint, Some(Scope::Files), None, None, None)
@@ -281,7 +311,7 @@ fn the_mint_call_ends_at_its_token_over_the_rig() {
 #[test]
 #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_sign_in_call_ends_at_its_person_over_the_rig() {
-    let dir = staged().expect("TEHAS_PINWORLD_DIR names the staged release");
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(
@@ -302,7 +332,7 @@ fn the_sign_in_call_ends_at_its_person_over_the_rig() {
 #[test]
 #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_made_app_call_ends_at_its_figure_over_the_rig() {
-    let dir = staged().expect("TEHAS_PINWORLD_DIR names the staged release");
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(
@@ -327,7 +357,7 @@ fn the_made_app_call_ends_at_its_figure_over_the_rig() {
 #[test]
 #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_installation_row_names_a_repository_whose_name_holds_a_dot() {
-    let dir = staged().expect("TEHAS_PINWORLD_DIR names the staged release");
+    let dir = staged();
     let repo = "8am/my.app";
     let rig = rig_at(&dir, Script::whole_at(repo), tree_reach(), repo);
     let got = rig
@@ -358,7 +388,7 @@ fn the_installation_row_names_a_repository_whose_name_holds_a_dot() {
 #[test]
 #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn an_entry_that_lacks_the_row_of_one_call_holds_the_adapter() {
-    let dir = staged().expect("TEHAS_PINWORLD_DIR names the staged release");
+    let dir = staged();
     let mut reach = tree_reach();
     reach.exact.retain(|r| r.path != "/users/{group}");
     let why = held_over(&dir, reach, RIG_REPO)
@@ -431,6 +461,217 @@ fn a_component_that_asks_by_a_credentials_word_begins_no_route() {
         seen.all().is_empty(),
         "a credentials word sends nothing to the wire"
     );
+}
+
+/// The headers of an answer that says a limit is used up until `reset`,
+/// or that `left` questions are still to be asked.
+fn limit_headers(left: &str, reset: i64) -> Vec<(String, String)> {
+    vec![
+        ("X-RateLimit-Remaining".to_string(), left.to_string()),
+        ("X-RateLimit-Reset".to_string(), reset.to_string()),
+    ]
+}
+
+/// The laws' provider and rows, reading the headers the shipped entry
+/// reads.
+fn limited_reach() -> tehas_ports::Reach {
+    let mut reach = five_reach(true);
+    reach.headers = tree_reach().headers;
+    reach
+}
+
+/// A mint by a component that asks the installation row, whatever comes
+/// back, and says a limit is used up until the second 7. The wire answers
+/// `status` under `headers`.
+fn mint_told_spent(status: u16, headers: Vec<(String, String)>) -> Result<Item, Outcome> {
+    use super::sent_tests::common::SPENT_UNTIL;
+    use tehas_adapter_api::http::wire::{Fault, Incoming, Outgoing, Wire};
+    struct One(u16, Vec<(String, String)>, Arc<AtomicU32>);
+    impl Wire for One {
+        fn send(&mut self, _: &Outgoing<'_>) -> Result<Incoming, Fault> {
+            self.2.fetch_add(1, Ordering::SeqCst);
+            Ok(Incoming {
+                status: self.0,
+                headers: self.1.clone(),
+                body: br#"{"message":"made up"}"#.to_vec(),
+                peer: None,
+            })
+        }
+        fn upstream(&self) -> bool {
+            false
+        }
+    }
+    assert_eq!(SPENT_UNTIL, 7);
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    let rows = five_rows(true);
+    let row = rows
+        .iter()
+        .find(|r| r.method == "GET" && r.methods.iter().any(|m| m == "credentials.mint"))
+        .expect("the mint's first row");
+    fs::write(&wasm, component(Kind::Spent(row.path.clone()))).expect("the component is written");
+    let mut rt = Runtime::open_plain(&wasm, "i", &[], Some(REPO)).expect("the engine starts");
+    let table = rest_table(&[rest("things.read", "GET", comments(), &[])]);
+    rt.table = Some(Arc::new(
+        load(&table, None, &limited_reach(), Some(REPO)).expect("the table loads"),
+    ));
+    let sent = Arc::new(AtomicU32::new(0));
+    let count = sent.clone();
+    let d = CredentialDesk::new_with_wire(Arc::new(rt), false, move || {
+        Box::new(One(status, headers.clone(), count.clone()))
+    });
+    let desk = Desk::new(limits().renew);
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("the line is paired");
+    desk.attach(ours);
+    desk.open(1, None, None, None, Stamp::default(), None);
+    let caller = std::thread::spawn(|| serve_holder(theirs, "law-assertion", "id", "secret"));
+    let args = Args {
+        scope: Some(Scope::Files),
+        name: None,
+        code: None,
+        back: None,
+    };
+    let end = d.credential(Socket::Cycle, Method::Mint, &args, None, None, &desk);
+    assert_eq!(
+        sent.load(Ordering::SeqCst),
+        1,
+        "the row was asked: {}",
+        d.witness()
+    );
+    drop(d);
+    drop(desk);
+    let _ = caller.join();
+    end
+}
+
+/// A used-up limit reaches the caller of a mint as one, with the time the
+/// site gave: the component says the limit, the host reads it in the answer
+/// too, and the time is the answer's, not the component's.
+#[test]
+fn a_mint_that_meets_a_used_up_limit_ends_with_the_time_the_site_gave() {
+    let reset = super::now_secs() + 900;
+    for status in [403, 429] {
+        let end = mint_told_spent(status, limit_headers("0", reset));
+        let Err(Outcome::Spent { until, .. }) = end else {
+            panic!("{status} ends as the limit it is: {end:?}");
+        };
+        assert_eq!(until, At::new(reset), "{status}");
+    }
+}
+
+/// The time a site gives is held to an hour, and one that is past to a
+/// minute, at the end of the call itself.
+#[test]
+fn a_mint_that_meets_a_limit_with_a_wild_time_ends_with_a_near_one() {
+    for (reset, after) in [(i64::MAX, 3_600), (-1, 60)] {
+        let from = super::now_secs();
+        let end = mint_told_spent(403, limit_headers("0", reset));
+        let to = super::now_secs();
+        let Err(Outcome::Spent { until, .. }) = end else {
+            panic!("{reset} ends as the limit it is: {end:?}");
+        };
+        assert!(
+            (from + after..=to + after).contains(&until.secs()),
+            "{reset}: {until:?} between {from} and {to}"
+        );
+    }
+}
+
+/// A component that says "limit" of an answer that is none gains nothing by
+/// it: the call ends as the disagreement it is, on a success, on a refused
+/// credential, on a plain denial with questions left, and on a denial that
+/// says nothing of a limit or of its time.
+#[test]
+fn a_component_that_makes_up_a_limit_gains_nothing_by_it() {
+    let used_up = || limit_headers("0", 1_797_786_000);
+    for (status, headers) in [
+        (200, used_up()),
+        (401, used_up()),
+        (404, used_up()),
+        (500, used_up()),
+        (403, limit_headers("41", 1_797_786_000)),
+        (403, Vec::new()),
+        (429, Vec::new()),
+        (429, limit_headers("0", 0)[..1].to_vec()),
+    ] {
+        assert_eq!(
+            mint_told_spent(status, headers.clone()),
+            Err(Outcome::Unread(tehas_ports::Unread::Inconsistent)),
+            "{status} {headers:?}"
+        );
+    }
+}
+
+/// The host's reading of a limit is of the last answer alone: a limit that
+/// an earlier request met is gone with the next request, answered or
+/// refused.
+#[test]
+fn a_limit_is_read_of_the_last_answer_alone() {
+    use super::{limit_end, wh};
+    let answer = |status, headers: &[(&str, &str)]| wh::Answer {
+        status,
+        headers: headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        body: Vec::new(),
+    };
+    let left = ("x-ratelimit-remaining", "0");
+    let reset = ("x-ratelimit-reset", "900");
+    for (status, headers, want) in [
+        (403, vec![left, reset], Some(900)),
+        (429, vec![left, reset], Some(900)),
+        (403, vec![("Retry-After", " 30 ")], Some(130)),
+        (
+            403,
+            vec![("x-ratelimit-remaining", "9"), reset, ("retry-after", "30")],
+            Some(130),
+        ),
+        (403, vec![("retry-after", "soon")], None),
+        (403, vec![reset], None),
+        (200, vec![left, reset], None),
+        (401, vec![left, reset], None),
+    ] {
+        assert_eq!(
+            limit_end(&answer(status, &headers), 100),
+            want.map(At::new),
+            "{status} {headers:?}"
+        );
+    }
+    // Asked of the host itself, over a wire that answers 200: a limit of the
+    // request before is gone with an answer, with a request the gate refuses,
+    // and with one that comes too late to be asked at all, a file's too.
+    let table = rest_table(&[rest("things.read", "GET", comments(), &[])]);
+    let things = comments();
+    let asked = |path: &str| wh::Outbound {
+        origin: "api".to_string(),
+        method: "GET".to_string(),
+        path: path.to_string(),
+        args: Vec::new(),
+        query: Vec::new(),
+        headers: Vec::new(),
+        body: None,
+    };
+    for (path, late, sent) in [(things, false, 1), ("/x", false, 0), (things, true, 0)] {
+        let seen = super::loaded_tests::Seen::default();
+        let table = load(&table, None, &five_reach(true), Some(REPO)).expect("the table loads");
+        let mut d = super::loaded_tests::data(Some(table), &seen);
+        let args = given(&[]);
+        d.enter(
+            Some(("tickets.things_read", &args)),
+            At::new(super::now_secs() + 30),
+        );
+        d.late = late;
+        d.limit = Some(At::new(900));
+        let got = wh::Host::request(&mut d, asked(path));
+        assert_eq!(got.is_ok(), sent == 1, "{path} late {late}: {got:?}");
+        assert_eq!(seen.all().len(), sent, "{path} late {late}");
+        assert_eq!(d.limit, None, "{path} late {late}");
+        d.limit = Some(At::new(900));
+        let file = super::shim::Sinks::request_sink(&mut d, asked(path), 1, &mut Vec::new());
+        assert!(file.is_err(), "no row of a file: {file:?}");
+        assert_eq!(d.limit, None, "a file, {path} late {late}");
+    }
 }
 
 /// The host's own wall of the five, held through the host and not the
@@ -631,6 +872,7 @@ fn upstream_rig_asks(
     let desk = Desk::new(limits().renew);
     let stamp = Stamp {
         request: Some([9; 16]),
+        port: None,
         scope: None,
         resolved: vec![(NAME.to_string(), addresses)],
     };
@@ -1096,7 +1338,12 @@ pub(super) fn gateway_words() -> [(&'static str, Outcome, &'static str); 7] {
 
 /// One credential call over the sockets of `socks`, as its caller makes
 /// it, and the whole end with its cause.
-pub(super) fn raw_end(socks: &Path, socket: Socket, method: Method, args: &Args) -> End {
+pub(super) fn raw_end(
+    socks: &Path,
+    socket: impl Into<sockets::Serve>,
+    method: Method,
+    args: &Args,
+) -> End {
     let mut entries = app_frame();
     entries[0].1 = args.item();
     entries.push(("scope".to_string(), Item::Text("files".to_string())));
@@ -1145,11 +1392,9 @@ fn the_two_refusals_of_the_app_end_forbidden_and_no_other_word_does() {
 /// the component's answer, and no /v2/app is asked of anywhere
 /// (tehas-app/tehas-industry#3100).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_direct_path_still_answers_the_app_from_the_component() {
-    let Some(dir) = staged_or_skip("the_direct_path_still_answers_the_app_from_the_component")
-    else {
-        return;
-    };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig.ended(
         "the direct app ends",
@@ -1173,11 +1418,16 @@ fn the_direct_path_still_answers_the_app_from_the_component() {
 /// entered for nothing of it, and the end carries the token with the
 /// answer's project id and name.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_typed_client_walks_the_upstream_row_end_to_end() {
-    let Some(dir) = staged_or_skip("the_typed_client_walks_the_upstream_row_end_to_end") else {
-        return;
-    };
-    let app_body = tehas_ports::APP_ANSWER.replace("acme/web", RIG_REPO);
+    let dir = staged();
+    let app_body = tehas_ports::APP_ANSWER
+        .replace("acme/web", RIG_REPO)
+        .replacen(
+            '{',
+            r#"{"adapter":{"release":"v2.1.0","operations":"ab12"},"#,
+            1,
+        );
     let mint_body = mint_body();
     let fake = fake(
         A,
@@ -1210,6 +1460,7 @@ fn the_typed_client_walks_the_upstream_row_end_to_end() {
         .expect("the App ends at its facts through the socket");
     assert_eq!(facts.account.login.as_str(), "tehas-factory[bot]");
     assert!(facts.here, "the gateway's answer says installed");
+    assert!(facts.container_words, "and that it knows their words");
     let saw = String::from_utf8_lossy(&fake.plain()).to_lowercase();
     assert!(
         saw.starts_with("get /v2/app http/1.1"),
@@ -1390,6 +1641,7 @@ fn each_word_of_a_refused_sign_in_has_its_end() {
             gate_refused: false,
             asked: true,
             out: true,
+            limit: None,
         },
     );
     assert_eq!(direct, Err(Outcome::Forbidden));
@@ -1486,6 +1738,7 @@ fn a_sign_in_that_cannot_leave_ends_unsent() {
         let up = upstream_rig(vec![], RIG_REPO, false);
         let stamp = Stamp {
             request,
+            port: None,
             scope: None,
             resolved: Vec::new(),
         };

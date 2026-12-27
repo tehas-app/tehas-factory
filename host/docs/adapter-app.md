@@ -86,7 +86,12 @@ digits, and a client secret that has the form of a client id; it does not show
 the values. Whether the secret is the app's is not checked, and it is sent
 nowhere: a wrong one shows at the first sign-in. Then setup writes the two
 files, mode 600.
-Remove the file you copied the secret into. Plugins has shipped and
+Remove the file you copied the secret into. To replace a secret, run the same
+with `--force`, then delete the old one under **Client secrets**: it is valid
+until you do, and logs may hold it, which the mask no longer hides
+([what the mask reads](/host#what-the-mask-reads)). Then restart the programs
+that read the secret at their start: `systemctl --user try-restart
+tehas-plugin-gate.service tehas-mcp.service`. Plugins has shipped and
 lifted: the gate reads the two files, so nothing reads them until the
 feature is on and the gate runs. With an upstream named the gate reads the
 client id alone: the industry's gateway holds the client secret and trades
@@ -250,9 +255,8 @@ named stops every command with exit 78; take them out too.
   up, which in 2.2 keeps it, and a first `tehas setup`, which always runs
   before root's `bootstrap.sh plugins` step. Either way one line on
   standard error says why, and for what the app mints in this process:
-  over every repository it is installed on, with every permission it
-  holds, for the host's own token, and for the one repository asked for
-  every other token. While a host token minted that way is kept, each
+  always for the one repository asked, and for the host's own token with every
+  permission the app holds. While a host token minted that way is kept, each
   command that is handed it asks the adapter host once first, where a
   socket directory is set: when the host answers, its token replaces the
   kept one and nothing more is said of it. Where no host takes the call,
@@ -267,9 +271,10 @@ named stops every command with exit 78; take them out too.
   An app without Contents, Issues or Pull requests write is told so by
   name, after a refusal of the host. Each mint holds the
   project's id against the id on record in the state store: an answer that
-  names the token's repository is held by that id; a narrowing's answer
-  that names none is refused and kept by no hand; and the host's own bare
-  ask, where the answer names no repository, reads the repository's id with the
+  names the token's repository is held by that id; the answer to an ask with
+  its permissions that names none is refused and kept by no hand; and the
+  host's own ask, which names no permission, then reads the repository's id
+  with the
   new token itself before anything is kept, only where a record stands. A
   token answered for another project is dropped with exit 78 and the
   project-made-again words, and nothing is kept; with nothing on record a
@@ -298,10 +303,13 @@ named stops every command with exit 78; take them out too.
   upstream when one is named, renewed every 5 minutes
   while the container runs (`tehasbot adapter-token --session`) and kept in
   `~/tehas/state/adapter-session`, read-only, never the key or the app's own
-  token, and the `gh` the plugin brings reads the token there at every call.
+  token, and the plugin's `gh`, where the container has it, reads the token
+  there at every call.
   Neither token can label an issue or comment on one: the issue writes of a
   container are not made with it. A cycle's `gh issue create`, `gh issue edit`
-  and `gh issue comment` go to the host instead, through the cycle's relay
+  and `gh issue comment` go to the host instead: through forge.sock, told
+  below, where `gh` is [tehas-forge](/tools-adapter#tehas-forge), and where it is
+  the plugin's through the cycle's relay
   directory (`<workspace>.state/relay`, `/run/tehas/relay` in the container):
   `tehas work` runs them with the app's token, asked for each one, and only
   with a title, a body and an issue number. A comment goes only on the
@@ -311,8 +319,22 @@ named stops every command with exit 78; take them out too.
   state, another repository, a body over 1 MiB, a link in place of a file,
   a title or body with `<!-- tehas:` in it, in any letter case and with
   any white space after `<!--`, and a title or body that reads as the
-  factory's used-approval mark are refused with the reason. A planning turn
-  and a session have no relay. `tehas work` renews the cycle's token
+  factory's used-approval mark are refused with the reason. A cycle's
+  container may also write them through forge.sock, the socket of the
+  cycle's supervisor (`<workspace>.state/forge`, `/run/tehas/forge` in the
+  container, read-only, with no token in it): the supervisor holds the app's
+  token in its own memory for the cycle's life and lends it to each issue
+  write, or, behind an upstream, holds none and sends the call's scope word
+  instead, and the two roads share one count of 50,
+  a pull request's writes through forge.sock among them, and one set of the
+  issues the cycle created. A planning turn and a session have no relay. They
+  have a forge.sock of their own, served by `tehas plan` and `tehas dev` while
+  the container runs, as the session, with the token of
+  `tehasbot adapter-token --lend`, which no container is given (behind an
+  upstream, a scope word in its place), and its
+  writes held to no rule of the relay's; that of a session on a person's
+  token is served as the person, with the person's own token on either path
+  ([its known limits](/contract#amended-for-23)). `tehas work` renews the cycle's token
   every 5 minutes while the cycle runs. A failed renewal is one line
   in the cycle's work log, never a token, and is tried again after 30 seconds,
   so two failures in a row no longer let the token run out. One renewal
@@ -327,14 +349,23 @@ named stops every command with exit 78; take them out too.
   github.com who it is. The millwright is that same login unless
   `TEHAS_MILLWRIGHT_APP` names a second app, and only a second app's labels
   can start an epic's parts (see [the millwright](/operating#the-millwright)).
-- When a new token finds the app renamed (see
-  [the commands page](/tools-adapter)), the bot's user id in
-  `~/tehas/state/account-ids` is recorded under the new login before
-  `~/tehas/state/github/login` is rewritten; the old pair stays. If that
-  record cannot be written, the old login is kept and the next token tries
-  again. The dispatcher knows the bot's comments by that user id, and by
-  login only when none is recorded, so a question asked before the rename is
-  still found.
+- When a new token finds the app renamed or changed for another one (see
+  [the commands page](/tools-adapter)), github.com is asked for the user id of
+  the new login, which is recorded in `~/tehas/state/account-ids` before
+  `~/tehas/state/github/login` is rewritten; the old pair stays.
+  `~/tehas/state/github/login.app` says which app the login was kept for, and
+  at which address; while it names none, the id is asked at each new token. A
+  recorded id that differs stays, no app is kept for it, and each new token
+  says so again and names `tehas update --accept-id`. Look at the account on
+  GitHub before you accept an id: a name that was given up can be taken by
+  somebody else. When the bot has no pair of its own and its bare
+  name holds another id, nothing is recorded either: the line names both ids
+  and `console ids record`, which asks a person
+  ([accounts by user id](/tools-update#accounts-by-user-id)). A bare name the
+  settings list as an account of that id holds nothing back. If the id cannot
+  be read or written, the kept login stays and the next token tries again. The
+  dispatcher knows the bot's comments by that user id, and by login only when
+  none is recorded, so a question asked before the rename is still found.
 
 No program of the factory starts `gh`, and neither `install.sh` nor
 `bootstrap.sh` puts one on the host. What the dispatcher writes goes through
@@ -347,7 +378,7 @@ it or reads it any more, and the upkeep of the state directory still rotates it.
 
 ## Which tokens are narrowed, and which are not
 
-Two shapes of token come from the same app.
+Three shapes of token come from the same app.
 
 The container's token, the one a cycle's, a planning turn's and a
 session's container is given, is narrowed at the mint: the ask names the
@@ -356,6 +387,11 @@ the adapter hands out a token that cannot write more than the container is
 meant to. The adapter refuses a mint that names a permission the installation
 does not hold, so a container needs the app to hold that table before it
 starts.
+
+The token the supervisor behind forge.sock lends its own calls for a
+container is narrowed the same way: the container's permissions with
+Actions, Checks and Statuses read beside them, held on the host alone
+([tehasbot adapter-token](/tools-adapter#tehasbot-adapter-token)).
 
 The host's own token, the one the host's git, the dispatcher, the cycle
 supervisor and the console act with and `tehas setup` checks, is made
@@ -377,14 +413,14 @@ When no adapter host takes the call, as
 [What tehas does with it](#what-tehas-does-with-it) says, on a host
 updated from 2.1 before its adapter host is set up or at a first
 `tehas setup` before root's `bootstrap.sh plugins` step, the app mints
-the token in this process, as in 2.1, and the host's own token asks
-nothing at the mint: its body is empty and the code host gives it the
-permissions the installation holds, over every repository the app is
-installed on. Its bound is the app itself: the manifest of
+the token in this process, as in 2.1, and the host's own token names the
+repository of `TEHAS_REPO` at the mint and no permission: the code host gives
+it the permissions the installation holds, on that repository alone. The bound
+of its permissions is the app itself: the manifest of
 `tehas setup --new-app` and the owner's acceptance of it, never a list
 pinned at the mint. A host token can still never reach more than the app
-holds, because the installation's own permissions are what answer an
-empty ask.
+holds, because the installation's own permissions are what answer an ask that
+names none.
 
 ## What a container's token may do
 
@@ -405,9 +441,13 @@ requests write for those calls. So a container can rename a label, though it
 cannot apply one to an issue or comment on one with this token. The
 dispatcher does not take a label's name as proof of what it is: it pins each
 granting label, as the next section says. The host token, the app's own, is
-not narrowed like these container tokens. Where the app mints it in this
-process, it also reaches every repository the app is installed on, so
-install the app only where the factory works.
+not narrowed to a table like these container tokens. It reaches the product
+repository alone, whoever mints it. A 2.1 or 2.2 host's own token reaches
+every repository the app is installed on where no adapter host makes it, and
+one kept from such a host does so after its update until it ends, an hour at
+most. So install the app only where the factory works. A plugin in a private repository
+is an exception, with [what it
+costs](/plugins#a-plugin-in-a-private-repository).
 
 ## Label pins
 
@@ -507,8 +547,10 @@ per label. If it cannot be repaired, check on the code host that each granting
 
 ## The relay is a security channel
 
-The relay is the one way a cycle's container reaches the code host's issues with
-more than read access, so it is a host channel and is held to the rule that
+The relay and forge.sock are the two ways a cycle's container reaches the code
+host's issues with more than read access, and one set of rules holds both. The
+plugin's `gh` and `tehas-ask` take the relay, tehas-forge takes forge.sock. The
+relay is a host channel and is held to the rule that
 nothing may widen what a container is given (the mounts and variables of
 `tehas work` are pinned by `console/cycle/tests/work_container.rs`). The container gets a
 directory to leave requests in. It gets no token for it and no way to ask for
@@ -549,10 +591,11 @@ A write that is made answers the cycle's `gh` with its link, as gh prints
 one. A write the adapter refuses or that cannot reach it answers with one line in
 tehas's words, never the adapter's own error text.
 
-A title and a body that pass are posted masked as the console masks a log:
-tokens, keys, passwords, private addresses and the host's names are taken
-out. Every `@` mention gets a zero-width space after the `@`, so a cycle's
-text notifies nobody.
+A title and a body that pass are each masked as one whole text before they are
+posted: tokens, keys, passwords, private addresses and the host's names are
+taken out, within [the limits of the mask](/host#what-the-mask-reads). A value
+of several lines is found whatever line ends the text has. Every `@` mention
+gets a zero-width space after the `@`, so a cycle's text notifies nobody.
 
 The host also takes the marker apart where it quotes an agent's text itself, in
 its own comments and in the plan, so a marker an agent wrote cannot come back

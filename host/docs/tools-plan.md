@@ -10,9 +10,42 @@ description: "One turn of a planning session."
 Runs one turn of a planning session, headless, in the sandbox image. The
 dispatcher calls it. By hand it is useful to see what a turn does.
 
-Run by hand it removes and remakes the workspace that a planning turn of the
-same issue uses, and it does not take the dispatcher's lock, so do not run it
-for an issue whose session the factory is working on.
+A turn removes and remakes the workspace of its issue, so an issue has one
+turn at a time, whoever starts it: a turn holds
+`~/tehas/state/plan-<issue>.json.lock` until it has ended. A second one is
+refused with 75 and one line that says since when the first one runs. It
+touches nothing, and the same command may pass later. While a turn run by hand
+holds the lock the dispatcher starts none for that issue: the issue stays as it
+is, each poll says so, the other issues go on, and a later poll starts the
+turn. A turn on record that has not run yet
+says `planning #<issue> waits` in the log at every poll until it starts; it does
+not start any more once the issue is closed or `tehas:planning` is taken off.
+The lock is free again when the turn ends, however it ends.
+
+An upstream mints a token once a minute for a scope. A turn whose token it
+refuses as busy says so in one line and waits 62 seconds. It keeps the lock of
+its issue meanwhile, and the dispatcher starts no other planning turn. Then it
+looks again, and only after that it asks once more:
+
+- Where the issue was closed, a comment holds it, or `tehas:planning` or
+  `tehas:ready` was taken off, it asks for nothing and ends with 6. So it does
+  where its approval came from an epic, and that one was closed, held or lost
+  `tehas:ready` meanwhile. A person's own label on the issue is past the epic. The
+  dispatcher then ends the session, takes `tehas:planning` off and says so in
+  its log. It adds no label and writes no comment.
+- Where the factory was paused or limited since, or the issue, that epic or
+  the record of the session could not be read, it asks for nothing and ends
+  with 75. The dispatcher runs the same turn
+  at a later poll, once nothing holds it, and nobody has to apply a label again.
+
+Any other refusal, and a second busy, ends the turn with 1 at once.
+
+The container of a turn is stopped at `TEHAS_PLAN_TIMEOUT`, whoever started it.
+Only the dispatcher's unit has a limit over the whole turn. To end a turn run
+by hand that hangs, press Ctrl-C in its terminal; from another one, `fuser -v
+~/tehas/state/plan-<issue>.json.lock` names the process and `kill <pid>` ends
+it, or `kill -9 <pid>` where it does not answer. A container left so is removed
+by the next turn.
 
 `tehas plan` has no script: the console runs the turn
 (`console/src/plan/start.rs`), after `console run` has loaded the settings. A
@@ -83,7 +116,8 @@ no criteria, is checked as it came.
 What the dispatcher writes of a plan goes through the console's mask
 (`tehas_core::mask`) first: the issue's new title and body, the comment that
 ends the session and the comment on an issue a refine replaced. Tokens,
-passwords, private addresses and the host's secret values are replaced, and
+passwords, private addresses and the host's secret values are replaced, but not
+[in every form](/host#what-the-mask-reads), and
 the title is cut at 256 characters, the most github.com takes. The sum a start is
 bound to is taken of the masked text, which is the text the issue holds.
 Any other answer runs `--answer`. The first
@@ -184,15 +218,21 @@ session and says on the issue to apply `tehas:plan` again.
 | Exit | Meaning                                                              |
 | ---- | -------------------------------------------------------------------- |
 | 0    | The turn asked something, drafted a plan, or filed it                |
+| 1    | No token came for the turn; nothing ran                              |
 | 2    | The runner failed, refused the turn or ran out of time, the turn said and asked nothing, its session is gone, or its outcome could not be written down |
 | 4    | With `TEHAS_WORK_IMAGES=on`: a first turn where an image the issue links could not be fetched, or the issue could not be read for them, or a later turn where one its reply links could not be fetched; nothing ran |
+| 6    | The issue, or the epic its approval came from, was closed, held or taken back while the turn waited for its token; nothing ran |
 | 64   | A usage error, no bot token or no git identity; nothing ran          |
+| 75   | Another planning turn of the issue is running, or after the wait for a token the factory was paused or limited, or the issue, its epic or the session's record could not be read; nothing ran, and the same command may pass later |
 | 78   | The instance settings are invalid, `tehas.slice` cannot be used, or the image runs no planning turns; nothing ran |
 
 The container is the one `tehas work` starts, under the name
 `tehas-plan-<issue>`: the same image, the same limits in `tehas.slice`, the
 same mounts, token and settings, from `console/core/src/sandbox.rs`, and no Docker socket,
-SSH keys or `~/.config/tehas`. It works in a workspace of its own,
+SSH keys or `~/.config/tehas`. `tehas plan` serves the container's forge.sock
+itself, in `<name>-plan-<issue>.state/forge` (`/run/tehas/forge` inside,
+read-only), from just before the container starts until it ends, as the
+session ([its known limits](/contract#amended-for-23)). It works in a workspace of its own,
 `~/tehas/work/<name>-plan-<issue>`, made fresh for the turn and removed after
 it, and its cache and memory go in `<name>-plan-<issue>.state` beside it and
 are removed with it. Its transcripts go to

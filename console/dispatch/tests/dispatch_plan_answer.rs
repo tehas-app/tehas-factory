@@ -775,11 +775,7 @@ fn an_outcome_that_could_not_be_posted_is_posted_by_the_next_poll_before_anythin
         "plan-answer",
         &asked(1, "", &["1"]),
         &[planning_record()],
-        &[(
-            Op::Tickets(TicketsOp::Note),
-            Fault::Server { applied: false },
-            0,
-        )],
+        &[(Op::Tickets(TicketsOp::Note), Fault::Unreachable, 0)],
     );
     let r = w.poll();
     drop(served);

@@ -32,6 +32,13 @@ tehas/pi-rukas:release-<version>, so going back to it reuses the image. The
 version current names and the two switched to before it stay on disk, the
 rest are removed with their image tags.
 
+Behind an industry the update first asks it which release it knows. One that
+cannot serve the new version stops the update before the switch: update
+industry first, then the factories behind it. Going back is the other way
+round, factories first, and is not asked about, except from a build of your own
+whose VERSION is no release's tag: that is asked about too, and no flag passes
+it.
+
 From the checkout (TEHAS_UPDATE_FROM=git), for a host that develops tehas: it
 fast-forwards the platform checkout. It changes nothing when the checkout
 has local changes or cannot be fast-forwarded.
@@ -158,8 +165,10 @@ Usage:
   tehas update --accept-id <login>
                            as tehas update, and record the new user id
                            of <login>: a person's word that the account whose
-                           id changed is still the one the settings mean. May
-                           be given more than once.
+                           id changed is still the one the settings mean. Look
+                           at the account on GitHub first: a name that was
+                           given up can be taken by somebody else. May be
+                           given more than once.
   tehas update -h|--help   print this text and exit 0
 
 Exit: 0 updated, or already up to date,
@@ -213,6 +222,8 @@ Exit: 0 updated, or already up to date,
         installs nothing), no console stands
         beside this command, there is no platform checkout, the host has neither one nor ~/tehas/current and
         no TEHAS_UPDATE_FROM, or the release to switch to asks for a setting
-        the instance does not have (nothing is switched). --pending asks for
+        the instance does not have (nothing is switched), or the industry
+        before this host does not know the questions of that release: update
+        industry first (nothing is switched). --pending asks for
         the settings only, and the ids when they are owed: a host with no
         checkout and no current runs it.

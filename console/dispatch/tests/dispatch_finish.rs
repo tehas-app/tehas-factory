@@ -145,13 +145,65 @@ fn a_cycle_of_an_issue_past_the_history_read_is_stopped_for_its_merged_pull_requ
     );
     let r = w.poll();
     drop(served);
-    has(
-        &r.out,
-        "the label history of #9 is past what the board's read holds",
-    );
+    has(&r.out, "the board could not read #9 whole");
     lacks(&r.out, "skip #9");
     has(&r.out, "stop #9: its pull request");
     assert_ne!(w.calls("fake-stop"), "", "{}", r.out);
+}
+
+/// A poll writes no mark on an issue whose cycle still holds its lock. The
+/// poll stops the cycle for its merged pull request and, with `tehas:ready`
+/// on the issue again, starts it anew in the same poll. A cycle that outlives
+/// the stop still writes its own marks: the two look in the journal for each
+/// other's open rows in one step and record their own in the next, so only
+/// the lock keeps them apart.
+#[test]
+fn an_issue_whose_cycle_outlives_its_stop_is_not_marked_by_the_same_poll() {
+    let site = tehas_ports::fake::World::new();
+    let ready = ready_mark(&site);
+    let asked = credited_mark(
+        &site,
+        ready.clone(),
+        "alice",
+        tehas_core::time::now() - 60,
+        READY_PIN,
+    );
+    let world = site.clone().ticket(9, |t| {
+        t.title("Nine").text("Words.").mark(ready).seeded(asked)
+    });
+    let (w, served, _) = host("finish-outlives", &world);
+    // The stop answers and the lock stays held to the end of the poll.
+    running_9(&w);
+    bot_pr(
+        world.clone(),
+        90,
+        ChangeState::Merged {
+            at: At::new(epoch("2099-01-01T00:00:00Z")),
+            by: None,
+            commit: None,
+        },
+        "2099-01-01T00:00:00Z",
+    );
+    let r = w.poll();
+    drop(served);
+    has(&r.out, "stop #9: its pull request");
+    has(
+        &r.out,
+        "WARN: the cycle for #9 still holds its lock after its stop",
+    );
+    let running: Vec<_> = world
+        .wrote()
+        .into_iter()
+        .filter(|x| {
+            matches!(&x.what, tehas_ports::Write::Mark { mark, .. }
+                if *mark == Mark::State(State::Running))
+        })
+        .collect();
+    assert!(
+        running.is_empty(),
+        "the poll marked #9 while its cycle held the lock: {running:?}\n{}",
+        r.out
+    );
 }
 
 #[test]
