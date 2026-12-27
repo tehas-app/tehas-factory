@@ -52,16 +52,16 @@ folder as a plain argument and the libFuzzer flags after `--`, as the
 nightly workflow runs it:
 
 ```
-cargo +nightly-2026-12-11 fuzz run --locked origins corpora/origins -- -max_total_time=1800
-cargo +nightly-2026-12-11 fuzz run --locked grant_paths corpora/grant_paths -- -max_total_time=1800
-cargo +nightly-2026-12-11 fuzz run --locked gate_answer corpora/gate_answer -- -max_total_time=1800
-cargo +nightly-2026-12-11 fuzz run --locked page_js corpora/page_js -- -max_total_time=1800
-cargo +nightly-2026-12-11 fuzz run --locked gate_paths corpora/gate_paths -- -max_total_time=1800
-cargo +stable fuzz run door_ask --corpus corpora/door_ask -max_total_time 3600
-cargo +stable fuzz run fs_open --corpus corpora/fs_open -max_total_time 3600
-cargo +stable fuzz run run_clean --corpus corpora/run_clean -max_total_time 3600
-cargo +stable fuzz run door_serve --corpus corpora/door_serve -max_total_time 3600
-cargo +stable fuzz run day_book --corpus corpora/day_book -max_total_time 3600
+cargo +nightly-2026-12-11 fuzz run --fuzz-dir . origins corpora/origins -- -max_total_time=1800
+cargo +nightly-2026-12-11 fuzz run --fuzz-dir . grant_paths corpora/grant_paths -- -max_total_time=1800
+cargo +nightly-2026-12-11 fuzz run --fuzz-dir . gate_answer corpora/gate_answer -- -max_total_time=1800
+cargo +nightly-2026-12-11 fuzz run --fuzz-dir . page_js corpora/page_js -- -max_total_time=1800
+cargo +nightly-2026-12-11 fuzz run --fuzz-dir . gate_paths corpora/gate_paths -- -max_total_time=1800
+cargo +nightly-2026-12-11 fuzz run --fuzz-dir . door_ask corpora/door_ask -- -max_total_time=3600
+cargo +nightly-2026-12-11 fuzz run --fuzz-dir . fs_open corpora/fs_open -- -max_total_time=3600
+cargo +nightly-2026-12-11 fuzz run --fuzz-dir . run_clean corpora/run_clean -- -max_total_time=3600
+cargo +nightly-2026-12-11 fuzz run --fuzz-dir . door_serve corpora/door_serve -- -max_total_time=3600
+cargo +nightly-2026-12-11 fuzz run --fuzz-dir . day_book corpora/day_book -- -max_total_time=3600
 ```
 
 `-max_total_time=<seconds>` caps one run at that many seconds; the

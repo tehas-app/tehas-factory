@@ -112,7 +112,12 @@ jobs:
           # libFuzzer flags after --. The seconds bound the run, so a
           # parser that goes non-linear ends its job, not the schedule.
           [[ $FUZZ_SECONDS =~ ^[0-9]+$ ]] || { echo "not a number of seconds: $FUZZ_SECONDS" >&2; exit 1; }
-          cargo +"$NIGHTLY" fuzz run --locked "$TARGET" "corpora/$TARGET" -- -max_total_time="$FUZZ_SECONDS"
+          # It looks for its workspace in a folder fuzz/ of this one unless told.
+          # `cargo fuzz run` takes no --locked. The line before it ends the job
+          # where fuzz/Cargo.lock does not fit the manifests, so the build
+          # after it has nothing to change there.
+          cargo +"$NIGHTLY" metadata --locked --format-version 1 >/dev/null
+          cargo +"$NIGHTLY" fuzz run --fuzz-dir . "$TARGET" "corpora/$TARGET" -- -max_total_time="$FUZZ_SECONDS"
       - name: the crashes of the run, if any
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

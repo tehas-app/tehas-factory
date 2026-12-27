@@ -172,20 +172,6 @@ fn named(v: &[(&Event, Change)], rule: Rule) -> (String, String) {
     }
 }
 
-/// The time of the `tehas:plan` a plan's start is credited to: `by` applied it
-/// last, as the events say and not only the session's record, is allowed and
-/// is not the millwright, who may be on the list and is no person. None when
-/// any of that fails, an unknown account included.
-pub fn plan_credit(
-    events: &[Event],
-    by: &str,
-    allowed: &dyn Fn(&str) -> bool,
-    millwright: &dyn Fn(&str) -> bool,
-) -> Option<String> {
-    let (who, at) = label_actor(events, "tehas:plan");
-    (!by.is_empty() && who == by && allowed(by) && !millwright(by)).then_some(at)
-}
-
 /// The newest labeled or unlabeled event of one label.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LabelState {
@@ -797,57 +783,6 @@ mod parse_tests {
         no_stamp.as_object_mut().unwrap().remove("created_at");
         let v = json!([no_stamp]);
         assert_eq!(Events::parse(&v), Events::Read(vec![mallory]));
-    }
-}
-
-#[cfg(test)]
-mod plan_tests {
-    use super::{plan_credit, Event};
-
-    fn event(event: &str, label: &str, actor: &str, at: Option<&str>) -> Event {
-        Event {
-            event: event.into(),
-            label: label.into(),
-            actor: actor.into(),
-            at: at.map(str::to_string),
-        }
-    }
-
-    const T: &str = "2026-10-01T00:00:00Z";
-    const L: &str = "2026-10-01T00:20:00Z";
-
-    fn credit(events: &[Event], by: &str) -> Option<String> {
-        plan_credit(events, by, &|w| w == "alice" || w == "mill", &|w| {
-            w == "mill"
-        })
-    }
-
-    #[test]
-    fn a_plan_is_credited_to_the_allowed_person_the_events_name() {
-        let ev = [event("labeled", "tehas:plan", "alice", Some(T))];
-        assert_eq!(credit(&ev, "alice").as_deref(), Some(T));
-    }
-
-    #[test]
-    fn nobody_else_is_credited() {
-        let alice = [event("labeled", "tehas:plan", "alice", Some(T))];
-        assert_eq!(credit(&alice, "bob"), None);
-        assert_eq!(credit(&alice, ""), None);
-        assert_eq!(credit(&[], "alice"), None);
-        // Allowed, and the millwright all the same.
-        let mill = [event("labeled", "tehas:plan", "mill", Some(T))];
-        assert_eq!(credit(&mill, "mill"), None);
-        // On record, and the events name another account.
-        let bob = [event("labeled", "tehas:plan", "bob", Some(T))];
-        assert_eq!(credit(&bob, "alice"), None);
-        // The last application decides, and a refine is no plan.
-        let later = [
-            event("labeled", "tehas:plan", "alice", Some(T)),
-            event("labeled", "tehas:plan", "bob", Some(L)),
-        ];
-        assert_eq!(credit(&later, "alice"), None);
-        let refine = [event("labeled", "tehas:refine", "alice", Some(T))];
-        assert_eq!(credit(&refine, "alice"), None);
     }
 }
 

@@ -3,6 +3,7 @@
 // shows, which is the same set of words the tool's table reads.
 
 use crate::common;
+use common::described;
 
 use mcp::tools::{list_scoped, Dirs, Output, Scope, ToolError};
 use regex::Regex;
@@ -331,20 +332,6 @@ fn the_schema_describes_the_answer() {
     }
     for k in out["decisions"][0].as_object().unwrap().keys() {
         assert!(item.get(k).is_some(), "decisions[].{k}");
-    }
-    fn described(s: &Value, at: &str) {
-        if let Some(p) = s["properties"].as_object() {
-            for (k, v) in p {
-                assert!(
-                    !v["description"].as_str().unwrap_or("").is_empty(),
-                    "{at}.{k}"
-                );
-                described(v, &format!("{at}.{k}"));
-            }
-        }
-        if s["type"] == "array" {
-            described(&s["items"], &format!("{at}[]"));
-        }
     }
     described(input, "input");
     described(out_schema, "output");

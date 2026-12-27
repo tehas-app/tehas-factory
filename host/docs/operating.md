@@ -3256,8 +3256,13 @@ Three things run there:
   starts: std4 §7 runs the proofs last, so a quicker failure is reported
   first and no proof minute goes to a commit that fails anyway. It is
   two jobs, `proofs (1)` and `proofs (2)`, each on the runner of its own
-  label, side by side, four proofs at a time. The heavy proofs run together
+  label, side by side. The heavy proofs run together
   on the first, which has the memory for it, and all others on the second.
+  On the first the four largest start at once in a run of their own, and the
+  rest run beside them. Each job reads how much memory is free, chooses by it
+  how many proofs it checks at once, and says the number. At the end
+  each job reads what its runs wrote: every proof of its share ran, once, and
+  was successful.
   Each job starts only when Kani lists every proof that the sources name, and
   no other. `.tehas/kani-proofs.txt` has the name of each, and a test of
   `scripts/verify.sh` fails for a proof that is deleted, renamed or added
@@ -3314,8 +3319,8 @@ one, it runs no gate of its own. With none, or only red ones, it starts one
 it; a run already going is waited for. It looks every `TEHAS_GATE_POLL`
 seconds (30) for up to `--gate-wait` minutes (90). A run it waited for that
 fails, or no green run in time, tags nothing and exits 1. The proofs run last
-in the run, so a release that needs them wants a longer bound: 240 covers the
-gate's 90 minutes, the proofs' 90 and an hour of waiting for a runner. A red run
+in the run, so a release that needs them wants a longer bound: 390 covers the
+gate's 90 minutes, the proofs' 240 and an hour of waiting for a runner. A red run
 whose failed jobs were run
 again (`gh run rerun <run> --failed`) and passed is green, and the next
 `tag-release` takes it; while the rerun goes, `tag-release` waits for it
@@ -3407,8 +3412,11 @@ its pi-rukas clone in `~/.cache/tehas-speedlane/repos/pi-rukas` between runs.
 The release gate has two proofs jobs. They ask for `[self-hosted,
 kani-shard-1]` and `[self-hosted, kani-shard-2]`, so register one runner for
 each, on a machine of its own. The heavy proofs run together on shard 1,
-which has the memory for it: give it 100 GiB or more free for the job, and
-shard 2 30 GiB or more. Each needs 8 or more cores, network access to
+which has the memory for it. With 180 GiB or more free, six proofs run beside
+the four largest; with 160 GiB or more, four; with less, all are checked in
+one run, six or four at once, which takes longest, and 100 GiB is the least. Shard 2
+needs less: with 70 GiB or more free it checks eight at once, with less six or
+four, and 30 GiB is the least. Each needs 8 or more cores, network access to
 github.com and the Rust toolchain servers, and an account of its own that
 holds nothing else: no tehas settings, no SSH keys, no gh login. The job
 runs the gated commit's code as that account.

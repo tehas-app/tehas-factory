@@ -2403,8 +2403,7 @@ mod tests {
             .filter(|f| f.shape == Shape::Switch)
             .map(|f| f.setting)
             .collect();
-        // The adapter's selector takes no value yet: the example leaves it
-        // empty.
+        // The example chooses no adapter: it leaves the selector empty.
         let selectors: Vec<&str> = crate::settings::rules::TABLE
             .iter()
             .filter(|s| matches!(s.rule, crate::settings::rules::Rule::Selector))

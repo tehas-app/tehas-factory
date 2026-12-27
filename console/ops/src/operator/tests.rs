@@ -1,23 +1,21 @@
-//! The laws of the branch of a read handle a person waits on: the
-//! operator's site over the console's own caller socket where the plugin
-//! part serves the instance, and the caller's own handle where it does
-//! not. The branch is the drop in `bootstrap.sh plugins` leaves for the
+//! The laws of the settle of the operator's site: the site over the
+//! console's own caller socket where the plugin part serves the instance,
+//! and none where it does not. The branch is the drop in `bootstrap.sh plugins` leaves for the
 //! dispatcher's unit, and the environment's name for the socket directory;
 //! the adapter host's program alone is in every release install and is no
-//! evidence. The counter of the caller's maker pins the rule that the
-//! adapter branch runs no built-in handle, gh runner included.
+//! evidence.
 
-use super::{operator_site_in, operator_tickets};
+use super::operator_site_in;
 use std::num::NonZeroU64;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::serve::{self, Served};
 use tehas_adapter_api::sockets::{Socket, CYCLE_MARK};
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{Actor, Caller, Item, Realm, Scope, Site, Tickets};
+use tehas_ports::{Actor, Caller, Item, Outcome, Realm, Refusal, Scope, Site};
 
 /// A lookup over fixed pairs: what the host's units leave in the
 /// environment for the branch.
@@ -112,27 +110,31 @@ fn world() -> World {
     World::new().ticket(12, |t| t.title("A title").text("Why."))
 }
 
-/// The direct path: no adapter host installed, the caller's maker runs and
-/// its handle is the answer.
+/// `site`, the settle's answer, is the operator's and answers the read of
+/// #12 to `caller`.
+fn answers_the_read(site: Option<Box<dyn Site>>, caller: &'static str) {
+    let site = site.expect("the operator's site stands");
+    let mut handle = site
+        .tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
+        .expect("the operator serves the tickets port");
+    let found = handle.what_is(NonZeroU64::new(12).unwrap());
+    assert!(
+        matches!(found, Ok(Item::Ticket(_))),
+        "the operator answers the read"
+    );
+}
+
+/// No adapter host installed and nothing named: no site to ask.
 #[test]
-fn no_adapter_named_runs_the_callers_maker_alone() {
-    let site = FakeSite::new(&world());
-    let made = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&made);
+fn no_adapter_named_answers_no_site() {
     let home = not_installed();
-    let mut handle = operator_tickets(&lookup(&[]), Some(&home), "start", Ok(None), move || {
-        counter.fetch_add(1, Ordering::Relaxed);
-        site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
-            .ok()
-            .map(|h| h as Box<dyn Tickets>)
-            .expect("the caller's site serves the port")
-    })
-    .expect("the direct path answers a handle");
-    assert!(matches!(
-        handle.what_is(NonZeroU64::new(12).unwrap()),
-        Ok(Item::Ticket(_))
-    ));
-    assert_eq!(made.load(Ordering::Relaxed), 1);
+    assert!(
+        matches!(
+            operator_site_in(&lookup(&[]), Some(&home), Ok(None)),
+            Ok(None)
+        ),
+        "no adapter host is installed"
+    );
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -140,42 +142,27 @@ fn no_adapter_named_runs_the_callers_maker_alone() {
 /// stands in libexec because every release install puts it there, the
 /// person's home holds no drop in and the environment names no socket
 /// directory. That program alone is no evidence of an adapter host: the
-/// start reads GitHub directly, as the poll's callers do, and the caller's
-/// maker runs.
+/// settle answers no site.
 #[test]
 fn a_release_host_that_left_no_drop_in_reads_directly() {
-    let site = FakeSite::new(&world());
-    let made = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&made);
     let home = installed();
     let person = person_home("noplug");
     let pairs = vec![home_pair(&person)];
-    let mut handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
-        counter.fetch_add(1, Ordering::Relaxed);
-        site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
-            .ok()
-            .map(|h| h as Box<dyn Tickets>)
-            .expect("the caller's site serves the port")
-    })
-    .expect("a host without the plugin part reads GitHub directly");
-    assert!(matches!(
-        handle.what_is(NonZeroU64::new(12).unwrap()),
-        Ok(Item::Ticket(_))
-    ));
-    assert_eq!(
-        made.load(Ordering::Relaxed),
-        1,
-        "the direct maker runs where no plugin part serves the instance"
+    assert!(
+        matches!(
+            operator_site_in(&lookup(&pairs), Some(&home), Ok(None)),
+            Ok(None)
+        ),
+        "no plugin part serves the instance"
     );
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&person);
 }
 
 /// The plugin part left its drop in naming a directory on a home that has
-/// no adapter host's program, an install from a checkout: no host stands
-/// where the file points, the poll reads GitHub directly there, and so
-/// does the start. A directory named in a file is no host where no host
-/// is installed: the caller's maker runs and its handle answers.
+/// no adapter host's program, an install from a checkout. A directory named
+/// in a file is no host where no host is installed: the settle answers no
+/// site, though one is served there.
 #[test]
 fn a_drop_in_beside_a_home_without_the_adapter_program_reads_directly() {
     let world = world();
@@ -190,25 +177,12 @@ fn a_drop_in_beside_a_home_without_the_adapter_program_reads_directly() {
     );
     let pairs = vec![home_pair(&person)];
     let home = not_installed();
-    let made = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&made);
-    let site = FakeSite::new(&world);
-    let mut handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
-        counter.fetch_add(1, Ordering::Relaxed);
-        site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
-            .ok()
-            .map(|h| h as Box<dyn Tickets>)
-            .expect("the caller's site serves the port")
-    })
-    .expect("a home without the adapter program reads GitHub directly");
-    assert!(matches!(
-        handle.what_is(NonZeroU64::new(12).unwrap()),
-        Ok(Item::Ticket(_))
-    ));
-    assert_eq!(
-        made.load(Ordering::Relaxed),
-        1,
-        "the caller's maker runs where no adapter program stands in libexec"
+    assert!(
+        matches!(
+            operator_site_in(&lookup(&pairs), Some(&home), Ok(None)),
+            Ok(None)
+        ),
+        "no adapter program stands in libexec"
     );
     drop(served);
     let _ = std::fs::remove_dir_all(&home);
@@ -217,8 +191,7 @@ fn a_drop_in_beside_a_home_without_the_adapter_program_reads_directly() {
 
 /// The plugin part's own evidence: the dispatcher's drop in is there and
 /// its Environment line names the socket directory. With nothing in the
-/// environment the read asks the operator host at that directory, and the
-/// caller's maker never runs.
+/// environment the read asks the operator host at that directory.
 #[test]
 fn a_drop_in_naming_a_directory_asks_the_operator_there() {
     let world = world();
@@ -233,28 +206,9 @@ fn a_drop_in_naming_a_directory_asks_the_operator_there() {
     );
     let pairs = vec![home_pair(&person)];
     let home = installed();
-    let made = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&made);
-    let empty = FakeSite::new(&World::new());
-    let mut handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
-        counter.fetch_add(1, Ordering::Relaxed);
-        empty
-            .tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
-            .ok()
-            .map(|h| h as Box<dyn Tickets>)
-            .expect("the caller's site serves the port")
-    })
-    .expect("the drop in's directory serves the tickets port");
-    let found = handle.what_is(NonZeroU64::new(12).unwrap());
-    assert!(
-        matches!(found, Ok(Item::Ticket(_))),
-        "the operator answers the read at the directory the drop in names"
-    );
-    assert_eq!(
-        made.load(Ordering::Relaxed),
-        0,
-        "the adapter branch makes no built-in handle, gh runner included"
-    );
+    let site = operator_site_in(&lookup(&pairs), Some(&home), Ok(None))
+        .expect("the drop in's directory serves the tickets port");
+    answers_the_read(site, "start");
     drop(served);
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&person);
@@ -265,7 +219,7 @@ fn a_drop_in_naming_a_directory_asks_the_operator_there() {
 /// only spaces. The run is refused by name, and the line names the file
 /// itself and the setting it should hold, with the directory the units
 /// take there, and says which of the two the file is missing, so a person
-/// can fix that file; the caller's maker never runs, gh runner included.
+/// can fix that file.
 #[test]
 fn a_drop_in_that_names_no_usable_directory_is_refused_by_name() {
     for (body, said) in [
@@ -287,18 +241,9 @@ fn a_drop_in_that_names_no_usable_directory_is_refused_by_name() {
         plant_drop_in(&person, body);
         let pairs = vec![home_pair(&person)];
         let home = installed();
-        let made = Arc::new(AtomicU64::new(0));
-        let counter = Arc::clone(&made);
-        let site = FakeSite::new(&World::new());
-        let handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
-            counter.fetch_add(1, Ordering::Relaxed);
-            site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
-                .ok()
-                .map(|h| h as Box<dyn Tickets>)
-                .expect("the caller's site serves the port")
-        });
+        let handle = operator_site_in(&lookup(&pairs), Some(&home), Ok(None));
         let Err(why) = handle else {
-            panic!("a drop in that names no directory answers no handle: {body:?}");
+            panic!("a drop in that names no directory is refused: {body:?}");
         };
         assert!(
             why.contains("tehas-dispatch.service.d/tehas-adapter.conf"),
@@ -320,11 +265,6 @@ fn a_drop_in_that_names_no_usable_directory_is_refused_by_name() {
             !why.contains("unset it"),
             "the line sends the person to the file, not to the environment: {why}"
         );
-        assert_eq!(
-            made.load(Ordering::Relaxed),
-            0,
-            "no gh runner is made behind a drop in that names no directory"
-        );
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&person);
     }
@@ -339,25 +279,15 @@ fn a_drop_in_that_names_no_usable_directory_is_refused_by_name() {
         .expect("the drop in is shut");
     let pairs = vec![home_pair(&person)];
     let home = installed();
-    let made = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&made);
-    let site = FakeSite::new(&World::new());
-    let handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
-        counter.fetch_add(1, Ordering::Relaxed);
-        site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
-            .ok()
-            .map(|h| h as Box<dyn Tickets>)
-            .expect("the caller's site serves the port")
-    });
+    let handle = operator_site_in(&lookup(&pairs), Some(&home), Ok(None));
     let Err(why) = handle else {
-        panic!("a drop in that cannot be read answers no handle");
+        panic!("a drop in that cannot be read is refused");
     };
     assert!(why.contains("cannot be read"), "{why}");
     assert!(
         why.contains(tehas_core::features::ADAPTER_SOCK_VAR),
         "{why}"
     );
-    assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&person);
 }
@@ -384,23 +314,9 @@ fn the_environment_s_value_wins_over_the_drop_in() {
         pair(tehas_adapter_api::operator::SOCK_DIR, ""),
     ];
     let home = installed();
-    let made = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&made);
-    let empty_site = FakeSite::new(&World::new());
-    let mut handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
-        counter.fetch_add(1, Ordering::Relaxed);
-        empty_site
-            .tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
-            .ok()
-            .map(|h| h as Box<dyn Tickets>)
-            .expect("the caller's site serves the port")
-    })
-    .expect("an empty environment value leaves the question to the drop in");
-    assert!(matches!(
-        handle.what_is(NonZeroU64::new(12).unwrap()),
-        Ok(Item::Ticket(_))
-    ));
-    assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
+    let site = operator_site_in(&lookup(&pairs), Some(&home), Ok(None))
+        .expect("an empty environment value leaves the question to the drop in");
+    answers_the_read(site, "start");
     drop(served);
     let _ = std::fs::remove_dir_all(&person);
 
@@ -421,58 +337,25 @@ fn the_environment_s_value_wins_over_the_drop_in() {
             served.dir().to_str().unwrap(),
         ),
     ];
-    let made = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&made);
-    let empty_site = FakeSite::new(&World::new());
-    let mut handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
-        counter.fetch_add(1, Ordering::Relaxed);
-        empty_site
-            .tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
-            .ok()
-            .map(|h| h as Box<dyn Tickets>)
-            .expect("the caller's site serves the port")
-    })
-    .expect("the environment's directory is asked, whatever the drop in says");
-    assert!(matches!(
-        handle.what_is(NonZeroU64::new(12).unwrap()),
-        Ok(Item::Ticket(_))
-    ));
-    assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
+    let site = operator_site_in(&lookup(&pairs), Some(&home), Ok(None))
+        .expect("the environment's directory is asked, whatever the drop in says");
+    answers_the_read(site, "start");
     drop(served);
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&person);
 }
 
 /// The adapter branch: the reads go to the served operator over the
-/// console's caller socket, and the caller's maker never runs.
+/// console's caller socket.
 #[test]
-fn the_adapter_branch_reads_the_operator_and_runs_no_maker() {
+fn the_adapter_branch_reads_the_operator() {
     let world = world();
     let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
     let pairs = adapter(served.dir().to_str().unwrap());
     let home = installed();
-    let made = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&made);
-    let empty = FakeSite::new(&World::new());
-    let mut handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
-        counter.fetch_add(1, Ordering::Relaxed);
-        empty
-            .tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
-            .ok()
-            .map(|h| h as Box<dyn Tickets>)
-            .expect("the caller's site serves the port")
-    })
-    .expect("the operator serves the tickets port");
-    let found = handle.what_is(NonZeroU64::new(12).unwrap());
-    assert!(
-        matches!(found, Ok(Item::Ticket(_))),
-        "the operator answers the read over the socket"
-    );
-    assert_eq!(
-        made.load(Ordering::Relaxed),
-        0,
-        "the adapter branch makes no built-in handle, gh runner included"
-    );
+    let site = operator_site_in(&lookup(&pairs), Some(&home), Ok(None))
+        .expect("the operator serves the tickets port");
+    answers_the_read(site, "start");
     drop(served);
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -580,58 +463,41 @@ fn a_connection_the_host_turned_away_is_asked_once_more() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The adapter branch on a host that serves no tickets port: the reason
-/// says no site serves the tickets port, and the caller's maker never runs,
-/// so the start refuses by name and no gh is asked.
+/// The adapter branch on a host that serves no tickets port: the site
+/// stands and gives no handle of that port, so the caller refuses by name.
 #[test]
 fn an_operator_that_serves_no_tickets_port_answers_no_handle() {
-    let world = world();
-    let served =
-        Served::temp(Arc::new(FakeSite::realm(&world, Realm::CodeHost))).expect("the sockets bind");
+    let served = Served::temp(Arc::new(FakeSite::realm(&world(), Realm::CodeHost)))
+        .expect("the sockets bind");
     let pairs = adapter(served.dir().to_str().unwrap());
     let home = installed();
-    let made = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&made);
-    let site = FakeSite::new(&world);
-    let handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
-        counter.fetch_add(1, Ordering::Relaxed);
-        site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
-            .ok()
-            .map(|h| h as Box<dyn Tickets>)
-            .expect("the caller's site serves the port")
-    });
-    let Err(why) = handle else {
-        panic!("a site with no tickets port answers no handle");
-    };
-    assert!(why.contains("no site serves the tickets port"), "{why}");
-    assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
+    let site = operator_site_in(&lookup(&pairs), Some(&home), Ok(None))
+        .expect("the operator answers")
+        .expect("the operator's site stands");
+    let by = Actor::Ours(Scope::Full);
+    let refused = site.tickets(&by, Caller::new("start")).err();
+    assert_eq!(
+        refused,
+        Some(Outcome::Refused(Refusal::Unsupported)),
+        "the host serves no tickets port"
+    );
+    assert!(site.code_host(&by, Caller::new("start")).is_ok());
     drop(served);
     let _ = std::fs::remove_dir_all(&home);
 }
 
 /// The adapter branch on a host that does not answer at all: the reason is
-/// the host's own down reason, as the poll's preflight prints it, and no gh
-/// runner is made.
+/// the host's own down reason, as the poll's preflight prints it.
 #[test]
 fn an_operator_that_does_not_answer_answers_no_handle() {
     let silent = temp("silent");
     let pairs = adapter(silent.to_str().unwrap());
     let home = installed();
-    let made = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&made);
-    let site = FakeSite::new(&World::new());
-    let handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
-        counter.fetch_add(1, Ordering::Relaxed);
-        site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
-            .ok()
-            .map(|h| h as Box<dyn Tickets>)
-            .expect("the caller's site serves the port")
-    });
+    let handle = operator_site_in(&lookup(&pairs), Some(&home), Ok(None));
     let Err(why) = handle else {
         panic!("a host that does not answer serves no port");
     };
     assert!(why.contains("does not answer"), "{why}");
-    assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
     let _ = std::fs::remove_dir_all(&silent);
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -651,16 +517,7 @@ fn an_empty_socket_directory_on_the_start_refuses_in_its_own_words() {
         pair(tehas_adapter_api::operator::SOCK_DIR, ""),
     ];
     let home = installed();
-    let made = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&made);
-    let site = FakeSite::new(&World::new());
-    let handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
-        counter.fetch_add(1, Ordering::Relaxed);
-        site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
-            .ok()
-            .map(|h| h as Box<dyn Tickets>)
-            .expect("the caller's site serves the port")
-    });
+    let handle = operator_site_in(&lookup(&pairs), Some(&home), Ok(None));
     let Err(why) = handle else {
         panic!("an empty socket directory behind a mute drop in answers no handle");
     };
@@ -680,36 +537,23 @@ fn an_empty_socket_directory_on_the_start_refuses_in_its_own_words() {
         !why.contains("unset it"),
         "the start never tells the person to unset what it needs: {why}"
     );
-    assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
     assert!(path.exists());
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&person);
 }
 
 /// The adapter branch with the project's id on record unreadable: the
-/// reason carries the record's own words, not the site's, and no gh runner
-/// is made. A served host answers, so only the pin can be the reason.
+/// reason carries the record's own words, not the site's. A served host answers, so only the pin can be the reason.
 #[test]
 fn an_unreadable_project_pin_is_said_by_name() {
     let world = world();
     let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
     let pairs = adapter(served.dir().to_str().unwrap());
     let home = installed();
-    let made = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&made);
-    let site = FakeSite::new(&World::new());
-    let handle = operator_tickets(
+    let handle = operator_site_in(
         &lookup(&pairs),
         Some(&home),
-        "start",
         Err("the store did not answer the id".to_string()),
-        move || {
-            counter.fetch_add(1, Ordering::Relaxed);
-            site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
-                .ok()
-                .map(|h| h as Box<dyn Tickets>)
-                .expect("the caller's site serves the port")
-        },
     );
     let Err(why) = handle else {
         panic!("an unreadable project pin answers no handle");
@@ -718,7 +562,6 @@ fn an_unreadable_project_pin_is_said_by_name() {
         why.contains("the store did not answer the id"),
         "the reason carries the record's words: {why}"
     );
-    assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
     drop(served);
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -910,23 +753,9 @@ impl Alone {
     /// this host was asked once for the host row bare: the connect
     /// carries the addresses and the token.
     fn rode(self, caller: &'static str) {
-        let mut handle = operator_tickets(
-            &lookup(&self.pairs),
-            Some(&self.home),
-            caller,
-            Ok(None),
-            || -> Box<dyn Tickets> {
-                panic!("the adapter branch makes no built-in handle, gh runner included")
-            },
-        )
-        .expect("a factory that stands alone is answered by its healthy host");
-        assert!(
-            matches!(
-                handle.what_is(NonZeroU64::new(12).unwrap()),
-                Ok(Item::Ticket(_))
-            ),
-            "a healthy host is not answered unavailable"
-        );
+        let site = operator_site_in(&lookup(&self.pairs), Some(&self.home), Ok(None))
+            .expect("a factory that stands alone is answered by its healthy host");
+        answers_the_read(site, caller);
         let asked = std::fs::read_to_string(&self.record)
             .expect("the connect asked the token command of the host");
         let bin = self.law_home.join("libexec/console");
@@ -1018,7 +847,7 @@ fn the_operator_lender_follows_the_path() {
 /// A plain shell that knows nothing: the factory stands behind an
 /// industry and the shell knows nothing of it. The instance's own file names the
 /// upstream and the environment holds no name: the command refuses with a
-/// sentence of its own, never calls the well host down, runs no gh runner.
+/// sentence of its own, never calls the well host down.
 #[test]
 fn behind_an_industry_the_shell_that_knows_nothing_is_refused_by_name() {
     let w = standing_alone("behind");
@@ -1027,22 +856,7 @@ fn behind_an_industry_the_shell_that_knows_nothing_is_refused_by_name() {
         "TEHAS_REPO=acme/widget\nTEHAS_ADAPTER_UPSTREAM=https://industry.example\n",
     )
     .expect("the file names the industry");
-    let made = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&made);
-    let site = FakeSite::new(&World::new());
-    let handle = operator_tickets(
-        &lookup(&w.pairs),
-        Some(&w.home),
-        "start",
-        Ok(None),
-        move || {
-            counter.fetch_add(1, Ordering::Relaxed);
-            site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
-                .ok()
-                .map(|h| h as Box<dyn Tickets>)
-                .expect("the caller's site serves the port")
-        },
-    );
+    let handle = operator_site_in(&lookup(&w.pairs), Some(&w.home), Ok(None));
     let Err(why) = handle else {
         panic!("a factory behind an industry answered a direct handle");
     };
@@ -1054,11 +868,6 @@ fn behind_an_industry_the_shell_that_knows_nothing_is_refused_by_name() {
     assert!(
         !why.contains("does not answer"),
         "the host is well and is not called down: {why}"
-    );
-    assert_eq!(
-        made.load(Ordering::Relaxed),
-        0,
-        "no gh runner behind a refusal"
     );
     w.down();
 }

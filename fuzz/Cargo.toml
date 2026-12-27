@@ -17,6 +17,10 @@ edition = "2021"
 rust-version = "1.100"
 publish = false
 
+# cargo-fuzz runs no manifest without this mark.
+[package.metadata]
+cargo-fuzz = true
+
 [dependencies]
 # The fuzz harness: the libfuzzer entry the targets bind to.
 libfuzzer-sys = "0.4"

@@ -1185,8 +1185,8 @@ log and asked the adapter for the bot's pull request of the branch that
   change is then either unpushed or pushed without a pull request. The
   commits are in the cycle's workspace, on the local branch
   `lean/issue-<N>` there: `git -C ~/tehas/work/<product>-<N> log
-  lean/issue-<N>` (`feature/issue-<N>-...` for a cycle of before 2.4), then push it and open the pull request by
-  hand, or retry for a fresh cycle.
+  lean/issue-<N>` (`feature/issue-<N>-...` for a cycle of before 2.4), then
+  push it and open the pull request by hand, or retry for a fresh cycle.
 - The step is `-` when the run log has no step for this cycle at all, which is
   what says `tehas work` stopped before it started the container. Read
   `~/tehas/logs/dispatch-work-<N>.log`. A run that stopped for want of a gate is

@@ -1840,7 +1840,7 @@ fn each_job_of_the_release_gate_works_on_the_commit_it_gates() {
     assert!(all.len() >= 7, "{} jobs", all.len());
     // The heavy proofs take more than an hour.
     let proofs = all.iter().find(|(name, _)| name == "proofs").unwrap();
-    assert!(proofs.1.contains("\n    timeout-minutes: 90\n"));
+    assert!(proofs.1.contains("\n    timeout-minutes: 240\n"));
     for (name, job) in all {
         assert!(
             job.contains("      COMMIT: ${{ inputs.commit }}\n"),

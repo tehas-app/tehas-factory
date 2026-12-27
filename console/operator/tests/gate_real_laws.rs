@@ -33,8 +33,10 @@ use tehas_operator::service::{cred_of, Peer, Service};
 use tehas_operator::Operator;
 
 mod door_keeper;
+mod padded;
 mod user_units;
 
+use padded::pad;
 use user_units::Needs;
 
 /// The gate probe: one component of the plugin world that compiles,
@@ -262,47 +264,6 @@ fn the_gate_sends_the_hooks_component_the_door_compiles_drives_and_answers() {
         "the browser's driver stayed on the page: {:?}",
         x.ran
     );
-}
-
-/// Pad `b` to `len` bytes with a component custom section: id 0, its
-/// size in LEB128, a short name, then zeros. The bytes stay the very
-/// component the door compiles; only the pad is added.
-fn pad(b: &mut Vec<u8>, len: usize) {
-    const NAME: &[u8] = b"vet-pad";
-    fn leb(mut n: u64) -> Vec<u8> {
-        let mut out = Vec::new();
-        loop {
-            let mut byte = (n & 0x7f) as u8;
-            n >>= 7;
-            if n != 0 {
-                byte |= 0x80;
-            }
-            out.push(byte);
-            if n == 0 {
-                return out;
-            }
-        }
-    }
-    let name = leb(NAME.len() as u64);
-    for size_len in 1..=5 {
-        // The size covers the name's length, the name and the zeros:
-        // the section content whole, not the zeros alone.
-        let Some(content) = len.checked_sub(b.len() + 1 + size_len) else {
-            continue;
-        };
-        if content < name.len() + NAME.len() {
-            continue;
-        }
-        if leb(content as u64).len() != size_len {
-            continue;
-        }
-        b.push(0);
-        b.extend(leb(content as u64));
-        b.extend(name.clone());
-        b.resize(len, 0);
-        return;
-    }
-    unreachable!("no custom section reaches {len}");
 }
 
 /// The whole road for a componentize-js hook: the probe padded just past

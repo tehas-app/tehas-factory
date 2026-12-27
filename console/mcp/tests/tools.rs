@@ -1,7 +1,7 @@
 // The tools against live files with planted keys that must never come out.
 
 use crate::common;
-use common::SESSIONS_SHAPE;
+use common::{described, key_paths, schema_of, SESSIONS_SHAPE};
 
 use mcp::snapshot::Snapshot;
 use mcp::tools::{list_scoped, Dirs, Output, Scope, ToolError};
@@ -44,34 +44,6 @@ fn copy(name: &str) -> TestDir {
         std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
     }
     dir
-}
-
-fn paths(v: &Value, prefix: &str, out: &mut BTreeSet<String>) {
-    match v {
-        Value::Object(m) => {
-            for (k, x) in m {
-                let p = if prefix.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{prefix}.{k}")
-                };
-                out.insert(p.clone());
-                paths(x, &p, out);
-            }
-        }
-        Value::Array(a) => {
-            for x in a {
-                paths(x, &format!("{prefix}[]"), out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn key_paths(v: &Value) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    paths(v, "", &mut out);
-    out
 }
 
 // The paths an outputSchema names, in the same shape as the paths of an
@@ -125,16 +97,6 @@ fn spec_paths_of(name: &str) -> BTreeSet<String> {
     // call_held adds it to every answer, so it is not in any tool's spec.
     out.insert("api".into());
     out
-}
-
-fn schema_of(name: &str) -> Value {
-    list_scoped(Scope::Full)
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["name"] == name)
-        .unwrap()["outputSchema"]
-        .clone()
 }
 
 const NAMES: [&str; 5] = [
@@ -1123,20 +1085,6 @@ fn inputs_and_outputs_are_described() {
                 !v["description"].as_str().unwrap_or("").is_empty(),
                 "{name} input {k}"
             );
-        }
-        fn described(s: &Value, at: &str) {
-            if let Some(p) = s["properties"].as_object() {
-                for (k, v) in p {
-                    assert!(
-                        !v["description"].as_str().unwrap_or("").is_empty(),
-                        "{at}.{k}"
-                    );
-                    described(v, &format!("{at}.{k}"));
-                }
-            }
-            if s["type"] == "array" {
-                described(&s["items"], &format!("{at}[]"));
-            }
         }
         described(&tool["outputSchema"], name);
     }

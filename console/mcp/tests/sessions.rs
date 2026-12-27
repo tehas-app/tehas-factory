@@ -1,7 +1,7 @@
 // The session tools over a snapshot written by the tests.
 
 use crate::common;
-use common::SESSIONS_SHAPE;
+use common::{key_paths, paths, schema_of, SESSIONS_SHAPE};
 
 use common::{fake_links, seen, seen_links};
 use mcp::sessions::{find, Linker};
@@ -451,34 +451,6 @@ fn links_are_the_code_hosts_and_none_without_a_repo_or_an_item() {
     }
 }
 
-fn paths(v: &Value, prefix: &str, out: &mut BTreeSet<String>) {
-    match v {
-        Value::Object(m) => {
-            for (k, x) in m {
-                let p = if prefix.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{prefix}.{k}")
-                };
-                out.insert(p.clone());
-                paths(x, &p, out);
-            }
-        }
-        Value::Array(a) => {
-            for x in a {
-                paths(x, &format!("{prefix}[]"), out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn key_paths(v: &Value) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    paths(v, "", &mut out);
-    out
-}
-
 // The paths an outputSchema names. An object with additionalProperties is a
 // map: its keys come out as `*`.
 fn schema_paths(s: &Value, prefix: &str, out: &mut BTreeSet<String>) {
@@ -632,16 +604,6 @@ fn a_summary_and_an_attempt_name_fields_of_the_contract() {
     // It is the one field only a full session answers.
     assert!(!mcp::sessions::SUMMARY.contains(&"concurrent"));
     assert!(!mcp::sessions::ATTEMPT_KEYS.contains(&"concurrent"));
-}
-
-fn schema_of(name: &str) -> Value {
-    list_scoped(Scope::Full)
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["name"] == name)
-        .unwrap()["outputSchema"]
-        .clone()
 }
 
 #[test]

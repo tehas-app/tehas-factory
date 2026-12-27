@@ -13,6 +13,7 @@ use tehas_core::driver::{Driver, BY_DEFAULT};
 use tehas_core::events::{EditRecord, Events, RAW_BODY};
 use tehas_core::grammar::MILLWRIGHT;
 use tehas_core::hold::{Held, HELD_ACCOUNT};
+use tehas_core::issue_pull::issue_of_head;
 use tehas_core::outcome::waits_only_for_a_merge;
 use tehas_core::session_credit::{Opened, Record, Root};
 
@@ -1667,10 +1668,11 @@ pub struct BotPr {
 }
 
 impl BotPr {
-    /// A pull request of issue `n`'s own branch. Its body does not count: any
-    /// cycle can write `Fixes #<n>` in a pull request of its own.
+    /// A pull request of issue `n`'s own branch, as [`issue_of_head`] reads
+    /// it. Its body does not count: any cycle can write `Fixes #<n>` in a pull
+    /// request of its own.
     pub fn own_branch(&self, n: u64) -> bool {
-        tehas_core::issue_pull::is_branch_of(&self.head, n)
+        issue_of_head(&self.head) == Some(n)
     }
 }
 

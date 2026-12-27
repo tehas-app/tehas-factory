@@ -795,34 +795,9 @@ mod tests {
     }
 
     use crate::testdir::TestDir;
+    use crate::testing::named_git;
     use std::fs;
     use std::path::{Path, PathBuf};
-
-    /// One command on the repository at `repo`, with no config but its
-    /// own: its standard output, trimmed.
-    fn named_git(repo: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new(crate::testing::GIT_BIN)
-            .arg("-C")
-            .arg(repo)
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-            .output()
-            .expect("the command runs");
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout)
-            .expect("text")
-            .trim()
-            .to_string()
-    }
 
     fn put(repo: &Path, path: &str, text: &str) {
         let p = repo.join(path);

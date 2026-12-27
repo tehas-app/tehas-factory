@@ -1234,6 +1234,7 @@ fn unavailable(why: impl Into<String>) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::named_git;
 
     /// A run's commit, as a full hash.
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1479,32 +1480,6 @@ mod tests {
         assert!(raw_records(b":meta").is_err());
     }
 
-    /// One command on the repository at `repo`, with no config but its
-    /// own: its standard output, trimmed.
-    fn table_git(repo: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new(crate::testing::GIT_BIN)
-            .arg("-C")
-            .arg(repo)
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-            .output()
-            .expect("the command runs");
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout)
-            .expect("text")
-            .trim()
-            .to_string()
-    }
-
     /// A clone of three commits: the first holds `README.md`,
     /// `tehas.toml`, `notes/public.md`, `.env` and, under trees a root
     /// `tehas.toml` leaves out, `secrets/keys.txt` and
@@ -1519,7 +1494,7 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, text).unwrap();
         };
-        table_git(&repo, &["init", "--quiet", "-b", "main"]);
+        named_git(&repo, &["init", "--quiet", "-b", "main"]);
         put("README.md", "one\n");
         put("notes/public.md", "pub\n");
         put("notes/private/plan.md", "p1\n");
@@ -1529,18 +1504,18 @@ mod tests {
             "tehas.toml",
             "[plugin]\nleft-out = [\"secrets\", \"notes/private\"]\n",
         );
-        table_git(&repo, &["add", "-A"]);
-        table_git(&repo, &["commit", "--quiet", "-m", "one"]);
-        let first = table_git(&repo, &["rev-parse", "HEAD"]);
+        named_git(&repo, &["add", "-A"]);
+        named_git(&repo, &["commit", "--quiet", "-m", "one"]);
+        let first = named_git(&repo, &["rev-parse", "HEAD"]);
         put("secrets/keys.txt", "k2\n");
         put("notes/private/plan.md", "p2\n");
-        table_git(&repo, &["add", "-A"]);
-        table_git(&repo, &["commit", "--quiet", "-m", "two"]);
-        let second = table_git(&repo, &["rev-parse", "HEAD"]);
+        named_git(&repo, &["add", "-A"]);
+        named_git(&repo, &["commit", "--quiet", "-m", "two"]);
+        let second = named_git(&repo, &["rev-parse", "HEAD"]);
         put("README.md", "two\n");
-        table_git(&repo, &["add", "-A"]);
-        table_git(&repo, &["commit", "--quiet", "-m", "three"]);
-        let third = table_git(&repo, &["rev-parse", "HEAD"]);
+        named_git(&repo, &["add", "-A"]);
+        named_git(&repo, &["commit", "--quiet", "-m", "three"]);
+        let third = named_git(&repo, &["rev-parse", "HEAD"]);
         (repo, vec![first, second, third])
     }
 

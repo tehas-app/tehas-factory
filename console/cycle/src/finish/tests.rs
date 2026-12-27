@@ -761,18 +761,35 @@ fn a_branch_of_another_issue_is_not_this_issue_s_branch() {
 
 #[test]
 fn a_branch_named_without_a_slug_is_still_the_issue_s() {
-    // The one name lean gives a branch, and the older one with no slug.
-    for (case, branch) in [
-        ("lean-branch", "lean/issue-7"),
-        ("no-slug", "feature/issue-7"),
-    ] {
-        let w = World::new(case);
-        w.kept(branch, &[("a.txt", "x\n")]);
-        let mut h = w.host();
-        let got = finish(&w.plan(), &mut h, &mut w.ports());
-        assert_eq!(got.why, "", "{branch}: {}", got.why);
-        assert!(w.remote_has("finish/issue-7"), "{branch}");
-    }
+    let w = World::new("no-slug");
+    w.kept("feature/issue-7", &[("a.txt", "x\n")]);
+    let mut h = w.host();
+    let got = finish(&w.plan(), &mut h, &mut w.ports());
+    assert_eq!(got.why, "", "{}", got.why);
+    assert!(w.remote_has("finish/issue-7"));
+}
+
+/// A stopped lean cycle left its work on `lean/issue-<n>`, the one name lean
+/// gives a branch.
+#[test]
+fn the_work_of_a_lean_cycle_is_finished_from_its_own_branch() {
+    let w = World::new("lean");
+    w.kept("lean/issue-7", &[("a.txt", "x\n")]);
+    let mut h = w.host();
+    let got = finish(&w.plan(), &mut h, &mut w.ports());
+    assert_eq!(got.why, "", "{}", got.why);
+    assert!(w.remote_has("finish/issue-7"));
+
+    let w = World::new("lean-other");
+    w.kept("lean/issue-70", &[("a.txt", "x\n")]);
+    let mut h = w.host();
+    let got = finish(&w.plan(), &mut h, &mut w.ports());
+    assert!(
+        got.why.contains("holds no branch of issue #7"),
+        "{}",
+        got.why
+    );
+    assert!(!w.remote_has("finish/issue-7"));
 }
 
 #[test]
@@ -1510,11 +1527,6 @@ fn the_issue_s_branch_among_the_names_git_answers() {
     );
     assert_eq!(issue_branch_of("main\nnext\n", 7), None);
     assert_eq!(
-        issue_branch_of("lean/issue-70\nlean/issue-7\nmain\n", 7).as_deref(),
-        Some("lean/issue-7")
-    );
-    assert_eq!(issue_branch_of("lean/issue-70\nlean/issue-7-x\n", 7), None);
-    assert_eq!(
         issue_branch_of("feature/issue-7\n", 7).as_deref(),
         Some("feature/issue-7")
     );
@@ -1528,6 +1540,12 @@ fn the_issue_s_branch_among_the_names_git_answers() {
         "a name ending in a dash is no branch name"
     );
     assert_eq!(issue_branch_of("", 7), None);
+    let lean = "lean/issue-70\nlean/issue-7-x\nx/lean/issue-7\n";
+    assert_eq!(issue_branch_of(lean, 7), None);
+    assert_eq!(
+        issue_branch_of(&format!("{lean}lean/issue-7\nmain\n"), 7).as_deref(),
+        Some("lean/issue-7")
+    );
 }
 
 #[test]

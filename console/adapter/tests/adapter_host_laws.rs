@@ -29,92 +29,12 @@ use tehas_adapter_api::sockets::Socket;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{self as p, Actor, Caller, Depth, Outcome, Scope, Site};
 
+use common::{full, own_uid, temp, test_config, Temp};
+
 const C: Caller = Caller::new("test.adapter");
-
-static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// A temporary directory of a case, removed when the case lets go of it:
-/// the gate runs the workspace's tests in a TMPDIR that must be left empty.
-/// The name stays as short as the counter and the pid allow: a case that
-/// binds sockets puts them directly in it, and the kernel gives a socket
-/// path at most 107 bytes, however long the gate's TMPDIR is.
-struct Temp(PathBuf);
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-impl std::ops::Deref for Temp {
-    type Target = std::path::Path;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-/// The root a socket directory may sit under: the kernel gives a socket
-/// path at most 107 bytes, and the name of the directory and of the
-/// longest socket (fifteen bytes) leave room only under a short root. The
-/// gate's TMPDIR can be longer than that, so where it is, the cases bind
-/// under `/tmp`: a short fixed name, removed by the case as ever.
-fn socket_root() -> PathBuf {
-    let dir = std::env::temp_dir();
-    if dir.as_os_str().len() + 40 < 107 {
-        dir
-    } else {
-        PathBuf::from("/tmp")
-    }
-}
-
-fn temp() -> Temp {
-    let dir = socket_root().join(format!(
-        "ah-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&dir)
-        .expect("a temporary directory");
-    Temp(dir)
-}
-
-fn full() -> Actor {
-    Actor::Ours(Scope::Full)
-}
-
-fn own_uid() -> u32 {
-    rustix::process::getuid().as_raw()
-}
 
 fn passwd() -> String {
     fs::read_to_string("/etc/passwd").expect("the system's passwd reads")
-}
-
-/// The config of a host serving in `sock_dir`, with this very process
-/// standing for the login user and the socket directory's own group
-/// standing for the instance's.
-fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
-    Config {
-        id: id.to_string(),
-        sock_dir: sock_dir.to_path_buf(),
-        component,
-        run: sock_dir.to_path_buf(),
-        peer: Peer::Login {
-            login_uid: own_uid(),
-            login_name: "tehas-user".to_string(),
-            group: format!("tehas-{id}"),
-            group_gid: fs::metadata(sock_dir)
-                .expect("the socket directory answers")
-                .gid(),
-        },
-        group_text: String::new(),
-        repo: None,
-        upstream: None,
-        settings_row: false,
-        agent: None,
-    }
 }
 
 // The peer check of 10.5 and #4346.

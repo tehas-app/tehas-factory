@@ -30,7 +30,7 @@ use super::plan::{body, branch_shaped, title, Finished, Plan};
 use super::Ports;
 use std::path::{Path, PathBuf};
 use tehas_core::accounts::folded;
-use tehas_core::issue_pull::{is_branch_of, names_change};
+use tehas_core::issue_pull::{issue_of_head, names_change};
 use tehas_core::own_changes::{in_parts, Failed};
 use tehas_ports::{
     Access, BlueprintNo, Body, Bound, Branch, ChangeFilter, ChangeStates, NewChange, Outcome, Sent,
@@ -259,7 +259,7 @@ pub fn issue_branch_of(names: &str, n: u64) -> Option<String> {
     names
         .lines()
         .map(str::trim_end)
-        .find(|l| is_branch_of(l, n) && branch_shaped(l))
+        .find(|l| issue_of_head(l) == Some(n) && branch_shaped(l))
         .map(str::to_string)
 }
 

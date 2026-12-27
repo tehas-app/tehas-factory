@@ -16,7 +16,7 @@
   "console/host-feed": 1,
   "console/mcp": 99,
   "console/operator": 2,
-  "console/ops": 1226,
+  "console/ops": 1201,
   "console/plugin": 59,
   "console/plugin-api": 5,
   "console/plugin-gate": 15,
@@ -26,7 +26,7 @@
   "console/store": 73,
   "console/tests": 753,
   "console/xtask": 639,
-  "docs": 104,
+  "docs": 103,
   "docs/adr": 16,
   "docs/supply-chain": 5,
   "fuzz": 1,
@@ -40,18 +40,18 @@
   "lib": 7,
   "preview": 9,
   "scripts": 67,
-  "test": 597,
+  "test": 469,
   "tools": 1
  },
  "total": {
-  "api_path": 1045,
-  "gh_call": 2073,
-  "gh_ident": 1152,
+  "api_path": 1043,
+  "gh_call": 1969,
+  "gh_ident": 1107,
   "graphql": 5191,
   "host": 2081,
-  "name": 5198,
+  "name": 5189,
   "path": 7,
   "token": 1051,
-  "total": 14543
+  "total": 14389
  }
 }
