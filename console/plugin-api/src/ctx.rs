@@ -251,12 +251,21 @@ impl Ctx {
         Ok(ctx)
     }
 
-    /// Whether the run's result may become the shared last good output.
-    /// A press returns only to the pressing load and a run that holds a
-    /// viewer returns only to the view that pressed, so neither is ever
-    /// shared output (floating 6.2 and 6.3).
+    /// Whether the run's result may become the shared last good output:
+    /// a clock run's and a run's by hand, and no other. A press returns
+    /// only to the pressing load and a run that holds a viewer returns only
+    /// to the view that pressed (floating 6.2 and 6.3). A hook, a gate and
+    /// a call answer whoever asked, and a word this host does not know is
+    /// never shared. No arm catches all, so a new trigger has to say.
     pub fn output_is_shared(&self) -> bool {
-        self.trigger != Trigger::Press && self.viewer.is_none()
+        match self.trigger {
+            Trigger::Clock | Trigger::Once => self.viewer.is_none(),
+            Trigger::Press
+            | Trigger::Hook
+            | Trigger::Gate
+            | Trigger::Call
+            | Trigger::Unknown(_) => false,
+        }
     }
 
     /// Reads a context as the schema holds it, or says why not.
