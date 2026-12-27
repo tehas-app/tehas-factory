@@ -18,7 +18,7 @@ use tehas_core::time::{iso, now};
 // The number of logs being sent is one for the process: the tests take turns.
 static TURN: Mutex<()> = Mutex::new(());
 
-fn turn() -> MutexGuard<'static, ()> {
+pub fn turn() -> MutexGuard<'static, ()> {
     TURN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
