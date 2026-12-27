@@ -32,7 +32,7 @@ t_console || t_bad "no console: $t_console_why"
 # tree: what a host has after one run of `user` with nothing to change.
 all_present() {
   t_stub node "echo v$NODE_VERSION"
-  t_stub bun "echo $BUN_VERSION"
+  t_stub bun "case \"\$*\" in *build:aot) touch aot/.built ;; *) echo $BUN_VERSION ;; esac"
   t_stub pi "echo $PI_VERSION"
   t_stub ctx7 "echo $CTX7_VERSION"
   t_stub parallel-cli "echo 'parallel-cli, version $PARALLEL_CLI_VERSION'"
@@ -41,7 +41,7 @@ all_present() {
   t_stub vipune "echo 'vipune $VIPUNE_VERSION'"
   t_stub oo "echo 'oo $OO_VERSION'"
   t_stub codebase-memory-mcp "echo 'codebase-memory-mcp $CBM_VERSION'"
-  t_stub git "case \"\$*\" in *ls-remote*) printf '%s\trefs/tags/v2.0.81\n' $rukas_head ;; *rev-parse*) echo $rukas_head ;; *) echo 'git version 2.53.0' ;; esac"
+  t_stub git "case \"\$*\" in *ls-remote*) printf '%s\trefs/tags/v2.3.81\n' $rukas_head ;; *rev-parse*) echo $rukas_head ;; *) echo 'git version 2.53.0' ;; esac"
   t_stub docker 'echo "Docker version 29.1.3"'
   t_stub loginctl 'echo yes'
   t_stub curl 'echo "curl 8.0.0"'
@@ -52,10 +52,19 @@ all_present() {
   # A download tried again waits for nothing here.
   t_stub sleep
   mkdir -p "$T/home/.pi/agent/extensions"
-  ln -sfn "$T" "$T/home/.pi/agent/extensions/pi-rukas"
+  ln -sfn "$T/home/tehas/repos/pi-rukas/extension/aot" "$T/home/.pi/agent/extensions/pi-rukas"
+  rukas_clone
   mkdir -p "$T/home/tehas/libexec"
   cp "$T_CONSOLE" "$T/home/tehas/libexec/console"
   pin_trees_in_place
+}
+
+# A pi-rukas clone with its bundles built, and no install.sh, as from 2.2.1 on.
+rukas_clone() {
+  local dir=$T/home/tehas/repos/pi-rukas
+  mkdir -p "$dir/.git" "$dir/extension/src" "$dir/extension/aot" "$dir/skill/vipune"
+  printf 'mkdir -p "$PROMPTS_DIR/$1" && cd "$PROMPTS_DIR/$1" && for r in developer explore code-review-specialist; do echo "$r" >"$r.md"; done\n' >"$dir/build.sh"
+  touch "$dir/extension/aot/.built"
 }
 
 # A host that has the tools but not the trees: what an earlier bootstrap left,

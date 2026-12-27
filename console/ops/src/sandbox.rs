@@ -711,14 +711,19 @@ mod tests {
 
     /// pi-rukas's switch for how a child loads the extension (#4245, pi-rukas #2826).
     const CHILD_LOAD: &str = "ENV PI_ENSEMBLE_CHILD_EXTENSION_LOAD=aot";
-    /// The marker of the bundles `aot` loads, written after the last build;
-    /// pi-rukas's `install.sh` builds them but goes on without them.
+    /// The marker of the bundles `aot` loads, written after the last build.
     const BUNDLE_CHECK: &str = "test -f ${PI_ENSEMBLE_DIR}/extension/aot/.built";
     /// Pi discovers the registered extension whatever `--extension` says, so the
     /// registration must name the bundles too, not only the argv (pi-rukas #2826).
     const REGISTRATION: &str =
         "ln -sfn ${PI_ENSEMBLE_DIR}/extension/aot \"$HOME/.pi/agent/extensions/pi-rukas\"";
-    const INSTALL: &str = "./install.sh";
+    /// The steps that make pi-rukas run in the image. It has no installer of
+    /// its own after 2.2.0, and its `pi install` would load it a second time.
+    const STEPS: [&str; 3] = [
+        "bun install --frozen-lockfile",
+        "bash build.sh standard",
+        "bun run build:aot",
+    ];
     /// The name that stands in a package word when the recipe installs
     /// Docker under it: docker.io, docker-ce, docker-cli, podman-docker,
     /// libdocker-dev. Written capitalized so the count of places that run
@@ -802,32 +807,32 @@ mod tests {
             .collect()
     }
 
-    /// The ways a folded command can end with a status other than the
-    /// install's, written beside it: an || or a ; or a single & after it
+    /// The ways a folded command can end with a status other than that of
+    /// one of [`STEPS`], written beside it: an || or a ; or a single & after it
     /// ends the step with another command's status, and a | hands the
     /// status to whatever reads the output. A set +e before it walks an
     /// errexit-free step past a failing install. A && chain keeps the
-    /// install's failure, so it names nothing. What a reading of the text
+    /// step's failure, so it names nothing. What a reading of the text
     /// cannot see, and what review holds: a wrapper of its own that exits
-    /// 0 whatever ./install.sh does.
-    fn install_status_discards(command: &str) -> Vec<String> {
+    /// 0 whatever the step does.
+    fn status_discards(command: &str, step: &str) -> Vec<String> {
         let mut discards = Vec::new();
-        if !command.contains(INSTALL) {
+        let Some(at) = command.rfind(step) else {
             return discards;
-        }
+        };
         if command.contains("set +e") {
-            discards.push(format!("{INSTALL} after a set +e"));
+            discards.push(format!("{step} after a set +e"));
         }
-        let rest = &command[command.rfind(INSTALL).unwrap() + INSTALL.len()..];
+        let rest = &command[at + step.len()..];
         let chars: Vec<char> = rest.chars().collect();
         for (i, c) in chars.iter().enumerate() {
             match c {
-                '|' | ';' => discards.push(format!("{c} after {INSTALL}")),
+                '|' | ';' => discards.push(format!("{c} after {step}")),
                 '&' => {
                     let alone = (i == 0 || chars[i - 1] != '&')
                         && (i + 1 == chars.len() || chars[i + 1] != '&');
                     if alone {
-                        discards.push(format!("& after {INSTALL}"));
+                        discards.push(format!("& after {step}"));
                     }
                 }
                 _ => {}
@@ -839,14 +844,22 @@ mod tests {
     fn install_discards(recipe: &str) -> Vec<String> {
         run_commands(recipe)
             .iter()
-            .flat_map(|command| install_status_discards(command))
+            .flat_map(|command| STEPS.map(|step| status_discards(command, step)))
+            .flatten()
             .collect()
     }
 
     #[test]
     fn the_base_loads_children_from_pi_rukas_bundles_and_fails_the_build_without_them() {
         let recipe = base_recipe();
-        let installed = recipe.find(INSTALL).expect("the base runs install.sh");
+        let runs = run_commands(&recipe).join("\n");
+        for step in STEPS {
+            assert_eq!(runs.matches(step).count(), 1, "{step}");
+        }
+        for gone in ["install.sh", "pi install"] {
+            assert!(!runs.contains(gone), "the base runs {gone}");
+        }
+        let built = recipe.find(STEPS[2]).unwrap();
         let checked = recipe
             .find(BUNDLE_CHECK)
             .expect("the build checks the bundle");
@@ -854,8 +867,8 @@ mod tests {
             .find(REGISTRATION)
             .expect("the base registers pi-rukas as the bundles");
         let set = recipe.find(CHILD_LOAD).expect("the base sets the switch");
-        assert!(installed < checked && checked < registered);
-        assert!(installed < checked && checked < set);
+        assert!(built < checked && checked < registered);
+        assert!(checked < set);
     }
 
     #[test]
@@ -886,27 +899,27 @@ mod tests {
             ),
             (
                 "|| true on the line after the install",
-                "RUN cd /opt/x && ./install.sh \\\n || true\n",
+                "RUN cd /opt/x && bash build.sh standard \\\n || true\n",
             ),
             (
                 "|| : after the install",
-                "RUN cd /opt/x && ./install.sh || :\n",
+                "RUN cd /opt/x && bash build.sh standard || :\n",
             ),
             (
                 "; true after the install",
-                "RUN cd /opt/x && ./install.sh; true\n",
+                "RUN cd /opt/x && bash build.sh standard; true\n",
             ),
             (
                 "set +e before the install",
-                "RUN set +e && cd /opt/x && ./install.sh\n",
+                "RUN set +e && cd /opt/x && bash build.sh standard\n",
             ),
             (
                 "the install piped into tee",
-                "RUN cd /opt/x && ./install.sh | tee /tmp/install.log\n",
+                "RUN cd /opt/x && bash build.sh standard | tee /tmp/install.log\n",
             ),
             (
                 "the install run in the background",
-                "RUN cd /opt/x && ./install.sh &\n",
+                "RUN cd /opt/x && bash build.sh standard &\n",
             ),
         ];
         for (what, hostile) in recipes {
@@ -920,8 +933,11 @@ mod tests {
         // And what must keep passing: an install that ends its step, and a
         // || true that swallows something other than the install.
         assert!(docker_words("RUN apt-get install -y tini\n").is_empty());
-        assert!(install_discards("RUN cd /opt/x && ./install.sh\n").is_empty());
-        assert!(install_discards("RUN cd /opt/x && ./install.sh && rm -rf /tmp/x\n").is_empty());
+        assert!(install_discards("RUN cd /opt/x && bash build.sh standard\n").is_empty());
+        assert!(
+            install_discards("RUN cd /opt/x && bash build.sh standard && rm -rf /tmp/x\n")
+                .is_empty()
+        );
         assert!(install_discards("RUN timeout 300 pi -p warm || true\n").is_empty());
     }
 

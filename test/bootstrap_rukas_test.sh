@@ -13,24 +13,27 @@
 # something to move it to.
 behind_head() {
   t_stub git "case \"\$*\" in
-  *ls-remote*) printf '%s\trefs/tags/v2.0.81\n' $rukas_head ;;
+  *ls-remote*) printf '%s\trefs/tags/v2.3.81\n' $rukas_head ;;
   *rev-parse*) echo $rukas_stub_behind ;;
   *) echo 'git version 2.53.0' ;;
 esac"
 }
 rukas_stub_behind=$(printf '0%.0s' {1..40})
+rukas=$T/home/tehas/repos/pi-rukas skills=$T/home/.pi/agent/skills loads=$T/home/.pi/agent/extensions/pi-rukas
 
 t_case "an existing pi-rukas clone is fetched from the repository in versions.env"
 all_present
 behind_head
-mkdir -p "$T/home/tehas/repos/pi-rukas/.git"
-printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh" && chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
 rm -f "$T"/calls/*
 t_run "$bootstrap user"
 t_contains "$(t_calls git)" "remote set-url origin $PI_RUKAS_REPO"
 
-t_case "pi-rukas behind its newest release is moved to it"
+t_case "pi-rukas behind its newest release is moved to it, and a clone that stays behind stops user, with nothing built or linked after it"
 t_contains "$(t_calls git)" "checkout -q $rukas_head"
+t_eq "$t_rc:$(tail -n 1 <<<"$t_out")" "1:bootstrap: the pi-rukas clone in $rukas is on $rukas_stub_behind, not on $rukas_head"
+t_eq "$(t_calls bun | grep build:aot):$(ls -d "$rukas/dist" "$skills"/* "$loads" 2>/dev/null)" ":"
+t_run "$bootstrap check"
+t_contains "$(grep '^pi-rukas ' <<<"$t_out")" "MISSING"
 
 # The clone is only a copy of upstream, so its fetch takes the tags by force,
 # which is what lets a release tag upstream re-points be taken at all: without
@@ -43,22 +46,17 @@ t_contains "$(t_calls git)" "fetch --tags --force origin"
 # that used to leave nothing behind after the line naming the commit it wanted.
 t_case "a pi-rukas fetch that fails names the step and git's reason"
 all_present
-behind_head
 t_stub git "case \"\$*\" in
   *fetch*) echo 'fatal: the remote did not answer' >&2; exit 128 ;;
-  *ls-remote*) printf '%s\trefs/tags/v2.0.81\n' $rukas_head ;;
+  *ls-remote*) printf '%s\trefs/tags/v2.3.81\n' $rukas_head ;;
   *rev-parse*) echo $rukas_stub_behind ;;
   *) echo 'git version 2.53.0' ;;
 esac"
-mkdir -p "$T/home/tehas/repos/pi-rukas/.git"
-printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh" && chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
 rm -f "$T"/calls/*
 t_run "$bootstrap user"
 t_eq "$t_rc" 1
 t_contains "$t_out" "git fetch --tags --force failed for the pi-rukas clone"
 t_contains "$t_out" "the remote did not answer"
-rm -rf "$T/home/tehas/repos"
-behind_head
 
 # A release pins a commit, and upstream may re-point the tag it came from: then
 # no tag or branch holds it and the fetch of the tags does not bring it. The
@@ -67,13 +65,11 @@ rukas_lost() {
   t_stub git "case \"\$*\" in
   *cat-file*) [ -e \"\$T/fetched-by-id\" ] ;;
   *'fetch -q origin $rukas_head'*) [ -z \"\${BY_ID_FAILS:-}\" ] || { echo 'fatal: not our ref' >&2; exit 128; }; : >\"\$T/fetched-by-id\" ;;
-  *ls-remote*) printf '%s\trefs/tags/v2.0.81\n' $rukas_head ;;
+  *ls-remote*) printf '%s\trefs/tags/v2.3.81\n' $rukas_head ;;
   *checkout*) : >\"\$T/checked-out\" ;;
   *rev-parse*) if [ -e \"\$T/checked-out\" ]; then echo $rukas_head; else echo $rukas_stub_behind; fi ;;
   *) echo 'git version 2.53.0' ;;
 esac"
-  mkdir -p "$T/home/tehas/repos/pi-rukas/.git"
-  printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh" && chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
   rm -f "$T"/calls/* "$T/fetched-by-id" "$T/checked-out"
 }
 
@@ -95,13 +91,10 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "bootstrap: the pi-rukas clone in $T/home/tehas/repos/pi-rukas does not hold $rukas_head, and a fetch of its tags and of the commit by id did not bring it: fatal: not our ref"
 t_lacks "$(t_calls git)" "checkout"
 rm -rf "$T/home/tehas/repos" "$T/fetched-by-id" "$T/checked-out"
-behind_head
 
 t_case "check reports a pi-rukas behind its newest release"
 all_present
 behind_head
-mkdir -p "$T/home/tehas/repos/pi-rukas/.git"
-printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh" && chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
 t_run "$bootstrap check"
 t_eq "$t_rc" 1
 t_contains "$t_out" "$rukas_head"
@@ -114,7 +107,6 @@ t_run "$bootstrap user"
 t_eq "$t_rc" 1
 t_contains "$t_out" "no pi-rukas commit for PI_RUKAS_FOLLOW=$PI_RUKAS_FOLLOW in $PI_RUKAS_REPO"
 t_lacks "$(t_calls git)" "fetch"
-behind_head
 
 t_case "with no console yet the user part leaves pi-rukas for after install.sh"
 all_present
@@ -144,25 +136,46 @@ t_lacks "$(grep '^pi-rukas ' <<<"$t_out")" "DIFFERS"
 all_present
 behind_head
 
-t_case "pi-rukas's installer is not given the sandbox image's name"
-# It would pull that name, fail, and build upstream's image over the tag.
-printf '#!/bin/sh\necho "image=${PI_ENSEMBLE_IMAGE-unset}" >"$T/installer-env"\n' >"$T/home/tehas/repos/pi-rukas/install.sh"
-T_ENV+=(PI_ENSEMBLE_IMAGE=tehas/pi-rukas:uid1000)
-t_run "$bootstrap user"
-T_ENV=(BOOTSTRAP_OS_RELEASE="$T/os-ubuntu" PATH="$T_PATH")
-t_eq "$(cat "$T/installer-env")" "image=unset"
+# A host 2.2.0's installer set up, the clone moved on and not built since. The
+# tree is as 2.2.0 has it, with an installer, and as 2.3.0 has it, with none.
+for shape in v2.2.0 v2.3.0; do
+  t_case "pi-rukas not built from the commit it is on is missing, and user builds it and links it once, on a tree like $shape"
+  all_present
+  rm -f "$rukas/install.sh"
+  [ "$shape" = v2.3.0 ] || install -m 755 /dev/stdin "$rukas/install.sh" <<<$'#!/bin/sh\n: >"$T/installer-ran"'
+  mkdir -p "$skills/own" "$rukas/skill/own" "$rukas/dist/prompts/standard" && : >"$rukas/dist/prompts/standard/gone.md"
+  ln -sfn "$rukas/skill/own" "$skills/own/own" && ln -sfn "$rukas/skill/gone" "$skills/gone" && ln -sfn "$T/bin" "$skills/mine"
+  ln -sfn "$rukas/skill/vipune" "$skills/alias" && ln -sfn "$rukas/skill/vipune" "$skills/own/bee"
+  touch -d '1 hour ago' "$rukas/extension/aot/.built" && : >"$rukas/extension/src/index.ts"
+  t_run "$bootstrap check"
+  t_contains "$(grep '^pi-rukas ' <<<"$t_out")" "MISSING"
+  t_run "$bootstrap user"
+  t_eq "$t_rc:$(ls "$T/installer-ran" 2>/dev/null)" "0:"
+  t_eq "$(cd "$skills" && echo * own/*):$([ -e "$rukas/dist/prompts/standard/gone.md" ] && echo stale)" "alias mine own vipune own/bee:"
+  t_eq "$(readlink "$loads")" "$rukas/extension/aot"
+done
 
-t_case "pi-rukas's installer finds no Docker daemon, so it pulls and builds no image of its own"
-# Its image step, run when docker info answers, takes a floating :latest that
-# tehas never runs. docker here answers DOCKER_HOST as docker does.
-printf '#!/bin/sh\n! docker info >/dev/null 2>&1 || docker pull "${PI_ENSEMBLE_IMAGE:-ghcr.io/trail-openers/pi-rukas:latest}"\n' >"$T/home/tehas/repos/pi-rukas/install.sh"
-t_stub docker 'case "${DOCKER_HOST:-}" in unix://*) [ -S "${DOCKER_HOST#unix://}" ] || exit 1 ;; esac; echo "Docker version 29.1.3"'
-rm -f "$T/calls/docker"
+t_case "a run that stops before it links the skills leaves pi-rukas missing, and the next one finishes it"
+rm "$skills/vipune" && : >"$rukas/extension/src/index.ts"
+t_stub ln 'exit 1'
+t_run "$bootstrap user" && rm "$T/bin/ln" && t_run "$bootstrap check"
+t_contains "$(grep '^pi-rukas ' <<<"$t_out")" "MISSING"
 t_run "$bootstrap user"
-t_contains "$(t_calls docker)" "info"
-t_lacks "$(t_calls docker)" "pull"
-t_stub docker 'echo "Docker version 29.1.3"'
-rm -rf "$T/home/tehas/repos/pi-rukas"
+t_eq "$t_rc:$(readlink "$skills/vipune")" "0:$rukas/skill/vipune"
+
+t_case "a clone without all its prompts, or with files that are not the commit's, stops user each time"
+printf 'exit 0\n' >"$rukas/build.sh"
+t_run "$bootstrap user"
+t_contains "$t_rc $t_out" "did not build in $rukas"
+t_stub git "case \"\$*\" in *ls-remote*) printf '%s\trefs/tags/v2.3.81\n' $rukas_head ;; *rev-parse*) echo $rukas_head ;; *'diff --quiet HEAD') exit 1 ;; esac"
+for _ in 1 2; do rukas_clone && t_run "$bootstrap user"; done
+t_contains "$t_rc $t_out" "files of the pi-rukas clone in $rukas are not those of $rukas_head"
+
+t_case "a folder in the place of the link Pi loads pi-rukas by stops user each time, before the clone is touched"
+rm -f "$loads" "$T"/calls/* && mkdir "$loads"
+for _ in 1 2; do t_run "$bootstrap user" && t_contains "$t_rc $(grep 'is no link' <<<"$t_out")" "1 bootstrap: $loads is no link"; done
+t_lacks "$(t_calls git)" "-C $rukas"
+rm -rf "$rukas" "$skills" "$loads"
 
 # The clone moved without the image is the case health calls behind: an
 # installed host builds it then, and a first bootstrap, with no build.sh yet,
@@ -172,10 +185,9 @@ all_present
 mkdir -p "$T/home/tehas/sandbox"
 printf '#!/bin/sh\necho "$*" >>"$T/build-calls"; exit "${BUILD_RC:-0}"\n' >"$T/home/tehas/sandbox/build.sh"
 chmod +x "$T/home/tehas/sandbox/build.sh"
-rm -f "$T/build-calls"
+rm -f "$T/build-calls" && cp "$T_ROOT/host/versions.env" "$T/home/tehas/versions.env"
 t_run "$bootstrap user"
-t_eq "$t_rc" 0
-t_eq "$(cat "$T/build-calls")" "--if-moved"
+t_eq "$t_rc:$(cat "$T/build-calls")" "0:--if-moved"
 t_contains "$t_out" "bootstrap: user part done"
 
 t_case "an installed home of another release leaves the build to install.sh"
@@ -189,16 +201,8 @@ t_eq "$(test -e "$T/build-calls" && echo there)" ""
 t_contains "$t_out" "the installed tehas is another release; install.sh builds the sandbox image"
 t_contains "$t_out" "bootstrap: user part done"
 
-t_case "an installed home of this release builds as before"
-rm -f "$T/build-calls"
-cp "$T_ROOT/host/versions.env" "$T/home/tehas/versions.env"
-t_run "$bootstrap user"
-t_eq "$t_rc" 0
-t_eq "$(cat "$T/build-calls")" "--if-moved"
-rm -f "$T/home/tehas/versions.env"
-
-t_case "an image that does not follow stops user and says how to try again"
-rm -f "$T/build-calls"
+t_case "an image that does not follow stops user and says how to try again, on a home with no versions.env"
+rm -f "$T/build-calls" "$T/home/tehas/versions.env"
 T_ENV+=(BUILD_RC=1)
 t_run "$bootstrap user"
 T_ENV=(BOOTSTRAP_OS_RELEASE="$T/os-ubuntu" PATH="$T_PATH")
@@ -221,8 +225,6 @@ t_case "the instance's PI_RUKAS_FOLLOW wins over versions.env for the clone"
 all_present
 behind_head
 t_instance "${T_MINIMAL[@]}" "PI_RUKAS_FOLLOW=commit:$rukas_pin"
-mkdir -p "$T/home/tehas/repos/pi-rukas/.git"
-printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh" && chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
 rm -f "$T"/calls/*
 t_run "$bootstrap user"
 t_contains "$t_out" "installing pi-rukas $rukas_pin"
@@ -352,7 +354,7 @@ t_contains "$t_out" "must run as root"
 # the host's clone was made: which fetch gets the clone onto the release.
 
 # A name and a branch of their own, whatever the person running this has set.
-# shellcheck disable=SC2329  # the three cases below call it
+# shellcheck disable=SC2329  # the two cases below call it
 t_git() {
   git -c user.name=t -c user.email=t@example.com -c init.defaultBranch=main "$@"
 }
@@ -360,7 +362,7 @@ t_git() {
 # Under $T/rukas-moved: a bare remote, its upstream, and the host's clone made
 # before upstream moved v0.15.80 to the next commit and tagged v0.15.81 on the
 # one after. The clone holds v0.15.80 where upstream no longer has it.
-# shellcheck disable=SC2329  # the three cases below call it
+# shellcheck disable=SC2329  # the two cases below call it
 rukas_moved() {
   local r=$T/rukas-moved ref
   rm -rf "$r"
@@ -390,15 +392,6 @@ rukas_moved() {
     t_git -C "$r/origin.git" fetch --quiet --force "$r/up" "+$ref:$ref"
   done
 }
-
-t_case "a clone of a remote whose tag moved holds the tag upstream moved"
-rukas_moved
-# The clone was made from the one commit the remote had then, and still has the
-# tag where that left it, with no sign of the release that came after.
-t_eq "$(t_git -C "$T/rukas-moved/host" rev-parse HEAD)" "$(t_git -C "$T/rukas-moved/up" rev-parse "HEAD~2^{commit}")"
-t_eq "$(t_git -C "$T/rukas-moved/host" rev-parse "v0.15.80^{commit}")" "$(t_git -C "$T/rukas-moved/host" rev-parse HEAD)"
-t_eq "$(t_git -C "$T/rukas-moved/up" rev-parse "v0.15.80^{commit}")" "$(t_git -C "$T/rukas-moved/up" rev-parse HEAD~1)"
-t_lacks "$(t_git -C "$T/rukas-moved/host" tag --list)" v0.15.81
 
 # The fetch the script used, the same arguments bar --force: git refuses the
 # moved tag and exits 1, which is the failure that stopped the run.

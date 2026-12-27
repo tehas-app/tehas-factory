@@ -437,7 +437,7 @@ fn the_check_2_1_asks_refuses_a_pi_rukas_the_release_has_no_image_for() {
             let set = if follow.starts_with("release:1") || follow == "release:2.1" {
                 "release:2.2"
             } else {
-                "release:2"
+                "release:2.3"
             };
             has(&holds.out, &format!("set PI_RUKAS_FOLLOW={set},"));
         }
