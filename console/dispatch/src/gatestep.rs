@@ -1073,22 +1073,7 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
             )
         });
     });
-    // The ctx as the run's own schema reads it: the item's number is a
-    // string there, as every issue number is on the wire — the door
-    // reads this ctx whole before it runs a byte, and a number where the
-    // schema says text is no ctx at all.
-    let ctx = json!({"trigger": "gate", "item": {"number": issue.to_string()}}).to_string();
-    let mut a = Ask::new(
-        pin.name.clone(),
-        wire_grants(&grants.words),
-        timeout_ms,
-        ctx,
-        code,
-    );
-    a.key = (now.unsigned_abs() << 8) ^ issue;
-    a.id = 1;
-    a.modules = modules;
-    a.repo = kept_for(pin, &a.grants);
+    let mut a = gate_ask(pin, &grants.words, (issue, now), timeout_ms, code, modules);
     // The records of the entry, when core kept any for these bytes
     // (H5): the ask carries every name the record holds under the
     // key, so the door may deserialize only the one whose
@@ -1145,11 +1130,28 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
     gated
 }
 
-/// The repository the ask names: what a plugin keeps is of its name and this
-/// address. An ask without `keep` has no use for it, and stays the bytes it
-/// was.
-fn kept_for(pin: &Pin, grants: &[Grant]) -> Option<String> {
-    grants.contains(&Grant::Keep).then(|| pin.url.clone())
+/// The ask of one gate run, but for the records of its compile.
+fn gate_ask(
+    pin: &Pin,
+    words: &[String],
+    (issue, now): (u64, i64),
+    timeout_ms: u64,
+    code: Code,
+    modules: Vec<ModuleBytes>,
+) -> Ask {
+    // The ctx as the run's own schema reads it: the item's number is a
+    // string there, as every issue number is on the wire — the door
+    // reads this ctx whole before it runs a byte, and a number where the
+    // schema says text is no ctx at all.
+    let ctx = json!({"trigger": "gate", "item": {"number": issue.to_string()}}).to_string();
+    let mut a = Ask::new(pin.name.clone(), wire_grants(words), timeout_ms, ctx, code);
+    a.key = (now.unsigned_abs() << 8) ^ issue;
+    a.id = 1;
+    a.modules = modules;
+    // What a plugin keeps is of its name and this address. An ask without
+    // `keep` has no use for it, and stays the bytes it was.
+    a.repo = a.grants.contains(&Grant::Keep).then(|| pin.url.clone());
+    a
 }
 
 /// The host's grant words for the pin, as far as the wire can carry them:
@@ -1269,7 +1271,8 @@ mod tests {
         };
         let of = |words: &[&str]| {
             let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-            kept_for(&pin, &wire_grants(&words))
+            let code = Code::Component(Vec::new());
+            gate_ask(&pin, &words, (7, 1), 1000, code, Vec::new()).repo
         };
         assert_eq!(of(&["product", "keep"]), Some(pin.url.clone()));
         assert_eq!(of(&["product"]), None);

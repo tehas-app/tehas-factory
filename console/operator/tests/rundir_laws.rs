@@ -1212,6 +1212,22 @@ fn a_run_that_keeps_files_needs_the_name_of_their_repository() {
         }
         other => panic!("the run was not refused: {other:?}"),
     }
+    // An ask that takes no records has no place for the address. It is
+    // never sent, and one that leaves it out is refused.
+    let mut old = door_ask("law", 3, PROBE_ALLOW, 30_000);
+    old.takes_reports = false;
+    let sent = asked(&old);
+    assert!(matches!(sent, Err(Stopped::Crashed)), "{sent:?}");
+    old.repo = None;
+    match asked(&old) {
+        Err(Stopped::Ended(DoorEnded::Failed(why))) => {
+            assert!(
+                why.contains("does not name the plugin's repository"),
+                "{why}"
+            );
+        }
+        other => panic!("the run was not refused: {other:?}"),
+    }
     a.key = 2;
     a.grants.retain(|g| *g != DoorGrant::Keep);
     let answer = asked(&a);

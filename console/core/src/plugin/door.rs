@@ -36,6 +36,15 @@ pub const KIND_ANSWER: u8 = 2;
 /// from before it answers that this is no ask the door carries.
 pub const KIND_FORGET: u8 = 3;
 
+// What an ask may carry behind its records: a list of additions, each a
+// tag, the length of its value in two bytes and the value. The tags rise,
+// so each stands at most once, and a tag that the reader does not know
+// refuses the ask. An ask with none ends at its records. Tag 2 is kept for
+// an ask that takes the files a run leaves.
+
+/// The address of the plugin's repository ([`Ask::repo`]).
+const ADDED_REPO: u8 = 1;
+
 /// The fixed head of a door frame: version, kind, key, call id and body
 /// length, eighteen bytes, the numbers little endian.
 const HEAD_LEN: usize = 18;
@@ -408,7 +417,7 @@ pub struct Ask {
     /// the plugin's name it names the folder of `/state`. Core sets it from
     /// its own settings and never from what the plugin says. The operator
     /// refuses an ask that grants `keep` and has none: it does not guess
-    /// whose folder it would be. It rides as the addition [`ADD_REPO`].
+    /// whose folder it would be. It is an addition to the ask.
     pub repo: Option<String>,
 }
 
@@ -690,16 +699,17 @@ impl Ask {
         } else if self.takes_reports {
             body.push(0);
         }
-        // The additions ride last, behind the records' tail, which they
-        // need. An ask with none ends where it always did, byte for byte,
-        // and an operator from before them refuses an ask that has one.
-        let tail = body.len();
+        let mut added: Vec<(u8, &[u8])> = Vec::new();
         if let Some(repo) = &self.repo {
-            body.push(ADD_REPO);
-            bounded(&mut body, repo, PATH_MAX)?;
+            added.push((ADDED_REPO, repo.as_bytes()));
         }
-        if body.len() > tail && self.cache.is_empty() && !self.takes_reports {
+        // Behind an ask that ends at its modules they would read as records.
+        if !added.is_empty() && !self.takes_reports {
             return Err(DOOR_REFUSALS[0]);
+        }
+        for (tag, value) in added {
+            body.push(tag);
+            bounded16(&mut body, value, PATH_MAX)?;
         }
         // The body's own bound is the door's reading bound: the code and
         // the modules, each held to the cap, always fit it, so a frame
@@ -791,17 +801,17 @@ impl Ask {
             }
         };
         let mut repo = None;
-        let mut before = 0;
+        let mut last = 0;
         while !r.at_end() {
             let tag = r.u8()?;
-            if tag <= before {
-                return Err(DOOR_REFUSALS[0]);
-            }
-            before = tag;
+            let len = r.count(PATH_MAX)?;
+            let value = r.take(len)?;
             match tag {
-                ADD_REPO => repo = Some(r.address()?),
+                _ if tag <= last => return Err(DOOR_REFUSALS[0]),
+                ADDED_REPO => repo = Some(address(value)?),
                 _ => return Err(DOOR_REFUSALS[0]),
             }
+            last = tag;
         }
         Ok(Ask {
             key: 0,
@@ -822,15 +832,6 @@ impl Ask {
         })
     }
 }
-
-/// What an ask says beyond the shape above rides behind it as additions: a
-/// tag of one byte, the length of the value in two and the value. The tags
-/// rise, so each is there once at most. An unknown one refuses the ask: the
-/// asker would count on something that the operator does not do. Tag 2 is
-/// taken, for an ask that wants the files a run leaves.
-///
-/// This one is the address of [`Ask::repo`].
-const ADD_REPO: u8 = 1;
 
 /// The ask that the operator deletes what one plugin of one repository kept
 /// in `/state`. It names no folder: the operator makes the folder's name from
@@ -1221,6 +1222,15 @@ fn index<const N: usize>(names: &[&'static str; N], why: &'static str) -> Result
         .ok_or(DOOR_REFUSALS[0])
 }
 
+/// The address of a repository, as a pin of the settings may write it.
+fn address(value: &[u8]) -> Result<String, &'static str> {
+    let text = std::str::from_utf8(value).map_err(|_| DOOR_REFUSALS[0])?;
+    match super::repo_spelling(text) {
+        Some(_) => Ok(text.to_string()),
+        None => Err(DOOR_REFUSALS[0]),
+    }
+}
+
 /// A body being read, every length checked against its cap before a byte
 /// of it is taken.
 struct Reader<'a> {
@@ -1284,13 +1294,10 @@ impl<'a> Reader<'a> {
         String::from_utf8(self.take(len)?.to_vec()).map_err(|_| DOOR_REFUSALS[0])
     }
 
-    /// The address of a repository, as a pin of the settings may write it.
+    /// A bounded [`address`].
     fn address(&mut self) -> Result<String, &'static str> {
-        let text = self.text(PATH_MAX)?;
-        match super::repo_spelling(&text) {
-            Some(_) => Ok(text),
-            None => Err(DOOR_REFUSALS[0]),
-        }
+        let len = self.count(PATH_MAX)?;
+        address(self.take(len)?)
     }
 
     fn path(&mut self) -> Result<Option<PathBuf>, &'static str> {
