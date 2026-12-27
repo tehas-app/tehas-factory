@@ -4,7 +4,29 @@
     "fast": "scripts/verify.sh --changed",
     "full": "scripts/verify.sh",
     "test": "scripts/lean-test.sh {file}",
-    "roster": "scripts/lean-roster.sh {dir} {report}"
+    "format": "scripts/lean-format.sh {file}",
+    "roster": "scripts/lean-roster.sh {dir} {report}",
+    "testDirs": [
+      "console/tests",
+      "console/adapter/tests",
+      "console/adapter-api/tests",
+      "console/analytics/tests",
+      "console/core/tests",
+      "console/cycle/tests",
+      "console/dispatch/tests",
+      "console/forge/tests",
+      "console/front/tests",
+      "console/mcp/tests",
+      "console/operator/tests",
+      "console/ops/tests",
+      "console/plugin/tests",
+      "console/plugin-api/tests",
+      "console/plugin-manifest/tests",
+      "console/ports/tests",
+      "console/store/tests",
+      "console/xtask/tests"
+    ],
+    "testGlob": "*.rs"
   },
   "budgets": {
     "build": {

@@ -19,3 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 serde_json = "1"
+
+[dev-dependencies]
+# The scratch folders of the tests.
+tehas-core = { path = "../../core", features = ["mask"] }
