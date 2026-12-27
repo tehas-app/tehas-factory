@@ -19,8 +19,17 @@
 //! surface no longer has fails; a name the surface has and the baseline does
 //! not fails until it is appended to api/surface-2.4.txt, the open list.
 //! A name added to either closed list fails its line-count test. No name
-//! is in two baselines. A second test holds every public command to an
+//! is in two baselines.
+//!
+//! The open list also holds every planned name of a feature still being built
+//! that is listed there from its first alpha on (std5, C15), each on a line of
+//! its own that begins with `# building=<feature> `. It is a comment to every
+//! other reader of the list, so it promises nothing and can go. Here it is
+//! held to what the feature has: its marked commands, its settings, its key in
+//! `flags`, its schemas and its routes in api/openapi.yaml. A second test holds every public command to an
 //! exit table in host/docs/contract.md.
+
+mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -80,6 +89,22 @@ const BUILDING_FIELDS: &[(&str, &str)] = &[
 /// none of their fields is on the surface until it ships. A shipped
 /// feature's open schemas are on [`OPEN`].
 const BUILDING_SCHEMAS: &[(&str, &str)] = &[
+    ("read-cert-make", "read-interface"),
+    ("read-cert-show", "read-interface"),
+    ("read-cert-switch", "read-interface"),
+    ("read-decisions", "read-interface"),
+    ("read-endings", "read-interface"),
+    ("read-events", "read-interface"),
+    ("read-issues", "read-interface"),
+    ("read-key-list", "read-interface"),
+    ("read-key-make", "read-interface"),
+    ("read-key-remove", "read-interface"),
+    ("read-log", "read-interface"),
+    ("read-problem", "read-interface"),
+    ("read-run", "read-interface"),
+    ("read-runs", "read-interface"),
+    ("read-status", "read-interface"),
+    ("read-stop", "read-interface"),
     ("remote-attempt", "remote-runner"),
     ("remote-check-in", "remote-runner"),
     ("remote-hold", "remote-runner"),
@@ -203,6 +228,76 @@ fn marked(what: &str, feature: &str, features: &[Feature]) -> Result<(), String>
     }
 }
 
+/// The mark of a planned name on the open list.
+const PLANNED: &str = "# building=";
+
+/// The planned names of a list and the feature each is marked with.
+fn planned(text: &str) -> Vec<(&str, &str)> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix(PLANNED))
+        .map(|l| {
+            l.split_once(' ')
+                .unwrap_or_else(|| panic!("{PLANNED}{l}: no name"))
+        })
+        .collect()
+}
+
+/// Every name that a building feature will add, from the files that hold it.
+/// The routes are the read interface's, the one feature that has any.
+fn names_of_building(feature: &Feature) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mark = format!(" building={}", feature.name);
+    let marked: String = read("api/commands.txt")
+        .lines()
+        .filter_map(|l| l.strip_suffix(&mark))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    commands_of(&marked, &[], &mut out);
+    out.insert(format!("field api.flags.{}", feature.name));
+    for setting in std::iter::once(&feature.setting).chain(feature.settings) {
+        out.insert(format!("setting {setting}"));
+    }
+    for (object, schema) in schemas() {
+        if BUILDING_SCHEMAS.contains(&(object.as_str(), feature.name)) {
+            let mut paths = BTreeSet::new();
+            every_field(&object, &schema, &mut paths);
+            out.extend(
+                paths
+                    .iter()
+                    .filter(|p| !p.ends_with(".workOrder"))
+                    .map(|p| format!("field {p}")),
+            );
+        }
+    }
+    if feature.name == "read-interface" {
+        routes(&common::openapi(), &mut out);
+    }
+    out
+}
+
+/// `route GET <path>` with its right, its parameters and the schema of its
+/// answer, and `refusal <status> <kind>`, of api/openapi.yaml.
+fn routes(doc: &Value, out: &mut BTreeSet<String>) {
+    for (path, item) in doc["paths"].as_object().expect("paths") {
+        let route = format!("route GET {path}");
+        let get = &item["get"];
+        out.insert(route.clone());
+        let right = get["x-right"].as_str().expect("x-right");
+        out.insert(format!("{route} right {right}"));
+        for one in get["parameters"].as_array().into_iter().flatten() {
+            let name = one["name"].as_str().expect("a parameter's name");
+            out.insert(format!("{route} parameter {name}"));
+        }
+        let schema = &get["responses"]["200"]["content"]["application/json"]["schema"]["$ref"];
+        let answer = schema.as_str().and_then(|r| r.strip_suffix(".schema.json"));
+        out.insert(format!("{route} answer {}", answer.expect("an answer")));
+    }
+    for one in doc["x-refusals"].as_array().expect("x-refusals") {
+        let kind = one["kind"].as_str().expect("kind");
+        out.insert(format!("refusal {} {kind}", one["status"]));
+    }
+}
+
 /// `setting <NAME>` and `role <ROLE>` of api/settings-rules.json.
 fn settings(text: &str, out: &mut BTreeSet<String>) {
     let v: Value = serde_json::from_str(text).expect("api/settings-rules.json");
@@ -323,6 +418,9 @@ fn surface() -> BTreeSet<String> {
             fields(&object, &schema, &mut out);
         }
     }
+    if !building("read-interface") {
+        routes(&common::openapi(), &mut out);
+    }
     out
 }
 
@@ -369,6 +467,66 @@ fn every_public_name_is_in_the_baseline() {
         .filter(|n| !listed.contains(n))
         .collect();
     assert!(new.is_empty(), "{}", append_message(&new));
+}
+
+/// The planned names of the open list are all those of the read interface and
+/// no other, and each is marked while it is building and no longer.
+#[test]
+fn the_planned_names_are_those_of_their_building_feature() {
+    let text = read(OPEN_BASELINE);
+    let planned = planned(&text);
+    let of: BTreeSet<&str> = planned.iter().map(|(f, _)| *f).collect();
+    let listed: BTreeSet<&str> = FEATURES
+        .iter()
+        .filter(|f| f.name == "read-interface" && f.stage == Stage::Building)
+        .map(|f| f.name)
+        .collect();
+    assert_eq!(of, listed, "{OPEN_BASELINE}: the features of its marks");
+    for feature in FEATURES.iter().filter(|f| of.contains(f.name)) {
+        let have: Vec<&str> = planned
+            .iter()
+            .filter(|(f, _)| *f == feature.name)
+            .map(|(_, name)| *name)
+            .collect();
+        let want = names_of_building(feature);
+        let missing: Vec<String> = want
+            .iter()
+            .filter(|n| !have.contains(&n.as_str()))
+            .map(|n| format!("{PLANNED}{} {n}", feature.name))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "{OPEN_BASELINE}: append these lines at its end:\n{}",
+            missing.join("\n")
+        );
+        let stray: Vec<&&str> = have.iter().filter(|n| !want.contains(**n)).collect();
+        assert!(
+            stray.is_empty(),
+            "{OPEN_BASELINE}: planned by nothing: {stray:?}"
+        );
+        assert_eq!(
+            have.len(),
+            want.len(),
+            "{OPEN_BASELINE}: a planned name twice"
+        );
+    }
+}
+
+/// A planned name is no public name: it is not on the surface and in no list.
+#[test]
+fn no_planned_name_is_public() {
+    let (surface, listed) = (surface(), baseline());
+    for (_, name) in planned(&read(OPEN_BASELINE)) {
+        assert!(!surface.contains(name), "{name} is on the surface");
+        assert!(!listed.iter().any(|l| l == name), "{name} is in a baseline");
+    }
+}
+
+#[test]
+fn a_mark_is_read_and_a_comment_or_a_name_is_not() {
+    let text = "# building of it\n# building=x route GET /v1/a right b\nsetting A\n";
+    assert_eq!(planned(text), [("x", "route GET /v1/a right b")]);
+    assert_eq!(rows(text).collect::<Vec<_>>(), ["setting A"]);
 }
 
 /// The api files say what the registry says of each feature's stage: a
@@ -725,8 +883,11 @@ fn the_baseline_lists_each_name_once() {
         assert!(seen.insert(name.clone()), "{name} twice in the baselines");
         let kind = name.split(' ').next().unwrap_or_default();
         assert!(
-            ["command", "flag", "setting", "role", "label", "field", "tool", "variable"]
-                .contains(&kind),
+            [
+                "command", "flag", "setting", "role", "label", "field", "tool", "variable",
+                "route", "refusal",
+            ]
+            .contains(&kind),
             "{name:?} of the baselines is of no kind"
         );
     }

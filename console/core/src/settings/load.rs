@@ -98,6 +98,7 @@ pub(super) const KEPT: &[&str] = &[
     "TEHAS_MCP_KEYS",
     "TEHAS_MCP_DASHBOARD_KEYS",
     "TEHAS_MCP_CHECKOUT",
+    "TEHAS_READ_SERVER",
     "TEHAS_PROC_DIR",
     "TEHAS_SETTINGS_CMD",
     // The adapter host's socket directory, which the operator gives each
@@ -1067,13 +1068,15 @@ fn host_values(vars: &Vars, text: &[u8], file: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The switch of the host, checked already, in the words its reader compares
-/// with: the MCP server reads TEHAS_MCP as `1` or `0`.
+/// The switches of the host, checked already, in the words their readers
+/// compare with: the two servers read theirs as `1` or `0`.
 fn host_switches(vars: &mut Vars) {
-    if let Some(on) = rules::switch(&vars.text("TEHAS_MCP")) {
-        let word = if on { "1" } else { "0" };
-        if vars.text("TEHAS_MCP") != word {
-            vars.set("TEHAS_MCP", word);
+    for name in ["TEHAS_MCP", "TEHAS_READ_SERVER"] {
+        if let Some(on) = rules::switch(&vars.text(name)) {
+            let word = if on { "1" } else { "0" };
+            if vars.text(name) != word {
+                vars.set(name, word);
+            }
         }
     }
 }
@@ -1398,8 +1401,16 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     host_values(vars, &text, &file)?;
     switches(vars);
     host_switches(vars);
-    features::refuse_building(&|name| vars.text(name))
-        .map_err(|why| format!("{why} (see {file})"))?;
+    features::refuse_building(&|name| vars.text(name)).map_err(|why| {
+        // The reason begins with the setting. One of the host stands in its
+        // own file, unless the instance's sets it.
+        let host_set =
+            |s: &&rules::Setting| why.split(' ').next() == Some(s.name) && !assigns(&text, s.name);
+        match HOST.iter().find(host_set) {
+            Some(_) => format!("{why} (see {})", credential_file(vars)),
+            None => format!("{why} (see {file})"),
+        }
+    })?;
     building.map_err(|why| format!("{why} (see {file})"))?;
     // Lean is the only driver since 2.4: the switch has no off state, so a
     // line that says off is a mistake the operator sees, like a retired name.
@@ -1689,6 +1700,26 @@ mod tests {
         let mut vars = start(&[("TEHAS_MCP", "off"), ("TEHAS_MODEL_KEY_X", "")]);
         assert_eq!(load(&mut vars, &mut Fake::with(&[]), "1000"), Ok(()));
         assert_eq!(vars.text("TEHAS_MCP"), "0");
+    }
+
+    /// The switch of the read interface is the host's: off and unset load, and
+    /// on is refused while the feature is building, with the host's file.
+    #[test]
+    fn the_read_server_is_refused_on_and_loads_off() {
+        for off in ["off", "0", ""] {
+            let mut vars = start(&[("TEHAS_READ_SERVER", off)]);
+            assert_eq!(load(&mut vars, &mut Fake::with(&[]), "1000"), Ok(()));
+            let word = if off.is_empty() { "" } else { "0" };
+            assert_eq!(vars.text("TEHAS_READ_SERVER"), word);
+        }
+        assert_eq!(
+            load(
+                &mut start(&[("TEHAS_READ_SERVER", "on")]),
+                &mut Fake::with(&[]),
+                "1000"
+            ),
+            Err("TEHAS_READ_SERVER is on and read-interface is still being built in this release: set it to off or take the line out (see /h/.config/tehas/env)".into())
+        );
     }
 
     #[test]
