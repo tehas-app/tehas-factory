@@ -329,7 +329,12 @@ fn a_lean_end_with_no_cap_that_waits_for_its_merge_is_never_parked_for_its_marks
         let s = w.serve(site(600));
         let r = w.poll();
         assert_eq!(r.rc, 0, "{name}: {}", r.out);
-        assert_eq!(s.marks_of(8), std::slice::from_ref(&mark), "{name}: {}", r.out);
+        assert_eq!(
+            s.marks_of(8),
+            std::slice::from_ref(&mark),
+            "{name}: {}",
+            r.out
+        );
         assert_eq!(r.out.contains("park #8"), mark == ATTENTION, "{name}");
     }
 }
