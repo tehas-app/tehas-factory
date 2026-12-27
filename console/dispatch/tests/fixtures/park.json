@@ -2469,12 +2469,12 @@
     "alice"
    ],
    "body": {
-    "7": "Words."
+    "7": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
    },
    "parked": {
     "7": {
      "reason": "intent-park",
-     "body": "Words."
+     "body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```"
     }
    },
    "expect": {

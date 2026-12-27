@@ -647,8 +647,20 @@ impl Poll<'_> {
             }
             d => d,
         };
-        if !self.raw_ok(n) {
-            return Ok(None);
+        match self.block_there(n, follows) {
+            None => return Ok(None),
+            Some(true) => {}
+            Some(false) => {
+                let why = text::no_spec();
+                self.log(format!(
+                    "skip #{n}: the retry that {by} answered is not started: {why}"
+                ));
+                if !self.dry {
+                    let note = format!("Retry was asked for and nothing was started: {why}. A person writes that block, then answers retry again.");
+                    self.decline(n, ans, Some(&note));
+                }
+                return Ok(None);
+            }
         }
         // Any hold that counts ends the answer as a press of Hold does.
         if let Err(ended) = self.unheld_at(n, &ans.tick.at) {
@@ -998,6 +1010,31 @@ impl Poll<'_> {
                         how: Spend::Outage,
                     });
                     self.outage_text_changed(n);
+                }
+                return Ok(Owed::Held);
+            }
+        }
+        match self.block_there(n, true) {
+            None => return Ok(Owed::Held),
+            Some(true) => {}
+            Some(false) => {
+                self.log(format!(
+                    "skip #{n}: its retry after a provider outage is not started: {}; it waits for a person",
+                    text::no_spec()
+                ));
+                if !self.dry {
+                    self.act(Action::ParkRetry {
+                        issue: n,
+                        how: Spend::Outage,
+                    });
+                    let why = text::no_spec_said(READY);
+                    self.act(Action::Say {
+                        issue: n,
+                        say: format!(
+                            "Tehas did not start this issue again after the provider outage: {why}"
+                        ),
+                        markers: Vec::new(),
+                    });
                 }
                 return Ok(Owed::Held);
             }
@@ -1369,6 +1406,11 @@ impl Poll<'_> {
             }
             d => d,
         };
+        match self.block_there(n, true) {
+            None => return Ok(None),
+            Some(true) => {}
+            Some(false) => return self.refresh_say(n, &format!("spec {at}"), &text::no_spec()),
+        }
         let branch: String = node
             .base_ref
             .chars()

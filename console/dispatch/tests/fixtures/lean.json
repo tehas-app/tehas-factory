@@ -4335,7 +4335,7 @@
    }
   },
   {
-   "case": "TEHAS_DRIVER=lean: a refresh with no label and no pi-spec v1 block follows the old record, which reads lean",
+   "case": "TEHAS_DRIVER=lean: a refresh with no label and no pi-spec v1 block follows the record, which names lean",
    "settings": {
     "TEHAS_MAX_CYCLES": 2,
     "TEHAS_DRIVER": "lean"

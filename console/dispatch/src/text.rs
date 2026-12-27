@@ -61,14 +61,22 @@ pub fn has_spec(body: &str) -> bool {
     tehas_core::plan::spec_block(body).is_some()
 }
 
+/// Why an issue starts no lean for the want of its `pi-spec v1` block.
+pub fn no_spec() -> String {
+    format!("its text holds no `{SPEC_INFO}` block for the lean driver to read: it is not there, or it is not the one block of valid JSON lean needs")
+}
+
 /// What the poll says on an issue it will not start lean for the want of its
 /// `pi-spec v1` block: the reason, and what a person does next. One sentence
 /// for the log and the comment both.
 pub fn no_spec_said(ask: &str) -> String {
+    let why = no_spec();
     if ask == crate::decide::HOST {
-        return format!("its text holds no `{SPEC_INFO}` block for the lean driver to read: it is not there, or it is not the one block of valid JSON lean needs. A person writes that block, and the host approves it again with `tehas start`.");
+        return format!(
+            "{why}. A person writes that block, and the host approves it again with `tehas start`."
+        );
     }
-    format!("its text holds no `{SPEC_INFO}` block for the lean driver to read: it is not there, or it is not the one block of valid JSON lean needs. A person writes that block, and applies `{ask}` again.")
+    format!("{why}. A person writes that block, and applies `{ask}` again.")
 }
 
 /// What a plan's start binds: the title and the body together, without the

@@ -627,8 +627,10 @@ work](/tools-work#tehas-work)).
 - A new lean start also needs a `pi-spec v1` block in the issue's text: one
   fence with that info string, holding valid JSON. With none the poll starts
   nothing, takes `tehas:ready` off and says why once, as for a label from an
-  outside account; a retry runs the driver of the start it follows and asks
-  nothing of the block. Tehas checks only that the block is there and reads as
+  outside account. A retry or a refresh on an approval given before 2.4, which
+  names no driver, needs the block too: with none it starts nothing and the
+  issue says why. One on a record that names lean runs as that record says and
+  asks nothing of the block. Tehas checks only that the block is there and reads as
   JSON; what it holds is the driver's to judge. A plan written over an issue by
   `Update this issue` holds the block pi-rukas assembled for the plan, at the
   top, when the drafted plan opens with one under `## Spec (pi-spec v1)`; any

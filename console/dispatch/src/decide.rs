@@ -2456,11 +2456,9 @@ impl<'a> Poll<'a> {
     /// issue's `pi-spec v1` block, so an issue without one is asked for it
     /// here rather than started and declined by lean: nothing starts, the
     /// labels that asked for the cycle come off, and the reason is said once.
-    /// `tehas:lean` stays on. A start that follows a record on purpose runs the
-    /// driver of that record: a tick, an outage retry and a refresh ask nothing
-    /// new of the body. Only a start
-    /// that asks for a cycle is asked this question, so `ask` is the label
-    /// that asked it and always sits on the issue here.
+    /// `tehas:lean` stays on. Only a start that asks for a cycle comes here, so
+    /// `ask` is the label that asked it and always sits on the issue. A tick,
+    /// an outage retry and a refresh ask [`Poll::block_there`].
     fn spec_ok(&mut self, n: u64, ask: &str, labels: &[String]) -> Step<bool> {
         let body = match self.text(n).raw {
             Raw::Text(b) => b,
@@ -2485,6 +2483,34 @@ impl<'a> Poll<'a> {
             &format!("its text holds no {} block", text::SPEC_INFO),
         );
         Ok(false)
+    }
+
+    /// Whether the text of `n` has the block a lean start needs, for a start
+    /// that goes on from an earlier one, or None while a read of it waits. The
+    /// rule is [`Poll::spec_ok`]'s, and an approval that names no driver, given
+    /// before 2.4, is held to it. Only a start that `follows` a record that
+    /// names lean goes on as that record says.
+    fn block_there(&mut self, n: u64, follows: bool) -> Option<bool> {
+        if !self.raw_ok(n) {
+            return None;
+        }
+        if self.text(n).raw.text().is_some_and(text::has_spec) {
+            return Some(true);
+        }
+        if !follows {
+            return Some(false);
+        }
+        match self.s.issues.get(&n).and_then(|i| i.approval.clone()) {
+            None => {
+                self.need("approval");
+                None
+            }
+            Some(Err(())) => {
+                self.log(format!("wait #{n}: its approval could not be read"));
+                None
+            }
+            Some(Ok(record)) => Some(record.is_some_and(|r| r.names_lean)),
+        }
     }
 
     /// taken_off: who took the driver label `label` off, when an allowed

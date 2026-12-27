@@ -720,7 +720,9 @@ fn world_of(suite: &Value, c: &Value) -> (Value, Value) {
     // account, and a row of the host holds the host's proof. A case that
     // means a row of no proof says so with `"proof": null`. Rows the
     // `approved` shorthand writes already carry their proof. The root a
-    // derived row rests on reads with its own proof.
+    // derived row rests on reads with its own proof. The row names the driver
+    // of its start too, as every claim since 2.4 does: a case that means an
+    // older row says so with `"driver": null`.
     if let Some(issues) = snap.get_mut("issues").and_then(Value::as_object_mut) {
         for (_, i) in issues.iter_mut() {
             if let Some(a) = i.get_mut("approval").and_then(Value::as_object_mut) {
@@ -728,6 +730,7 @@ fn world_of(suite: &Value, c: &Value) -> (Value, Value) {
                     let host = a.get("how").and_then(Value::as_str) == Some("host");
                     a.insert("proof".into(), json!(if host { "host" } else { "event" }));
                 }
+                a.entry("driver").or_insert_with(|| json!("lean"));
                 if let Some(r) = a.get_mut("rests_on").and_then(Value::as_object_mut) {
                     if !r.contains_key("proof") {
                         let host = r.get("how").and_then(Value::as_str) == Some("host");

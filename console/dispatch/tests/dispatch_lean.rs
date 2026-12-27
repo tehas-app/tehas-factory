@@ -5,8 +5,8 @@
 mod common;
 
 use common::{
-    bot_by_login, credited_mark, has, lacks, no_gh_ran, park_body, pins_saved, ready_mark, said_of,
-    served_world, World, READY_MARK, READY_PIN, WORDS,
+    bot_by_login, credited_mark, has, lacks, no_gh_ran, park_body, pins_saved, ready_known,
+    ready_mark, said_of, served_world, World, READY_MARK, READY_PIN, WORDS,
 };
 use tehas_adapter_api::serve::Served;
 use tehas_ports::fake::World as Site;
@@ -139,17 +139,25 @@ fn a_standing_tehas_classic_starts_nothing_and_says_why() {
 /// #7, its tehas:lean from alice, parked on `reason` after a cycle whose record had the input `input`,
 /// its Retry box ticked by alice.
 fn retried(input: &str, reason: &str) -> (Site, World, Served) {
+    retried_on(WORDS, true, input, reason)
+}
+
+/// [`retried`] on an issue whose text is `text`, without tehas:lean where it
+/// is not `labelled`.
+fn retried_on(text: &str, labelled: bool, input: &str, reason: &str) -> (Site, World, Served) {
     let site = Site::new().named("acme/widget");
     ready_mark(&site);
+    ready_known(&site);
     let lean = Mark::Choice(Choice::Lean);
     site.board_id(&lean, &pin(Choice::Lean));
     let chosen = credited_mark(&site, lean.clone(), "alice", AT - 60, &pin(Choice::Lean));
     let site = site.ticket(7, |t| {
-        t.title("Seven")
-            .text(WORDS)
-            .mark(lean)
-            .seeded(chosen)
-            .mark(Mark::State(State::NeedsPerson))
+        let t = t.title("Seven").text(text);
+        let t = match labelled {
+            true => t.mark(lean).seeded(chosen),
+            false => t,
+        };
+        t.mark(Mark::State(State::NeedsPerson))
             .mark(Mark::State(State::Question))
             .note(4001, "tehas-bot", At::new(AT), &park_body(&[" ", " "]))
             .note(4002, "alice", At::new(AT + 3600), "retry")
@@ -185,6 +193,40 @@ fn a_retry_of_a_record_that_names_lean_or_no_driver_runs_lean() {
             r.out
         );
         assert_eq!(w.approval(".driver", 7), "lean", "{input}");
+    }
+}
+
+/// An approval given before 2.4 names no driver, and its retry needs the block
+/// a new start does. A record that names lean goes on as it says.
+#[test]
+fn a_retry_on_an_approval_that_names_no_driver_needs_the_block() {
+    const LEAN: &str = r#"{"links":[],"driver":"lean"}"#;
+    const NONE: &str = r#"{"links":[]}"#;
+    let plain = "Make it fast, with no block.";
+    for labelled in [true, false] {
+        for (text, input, starts) in [
+            (plain, NONE, false),
+            (WORDS, NONE, true),
+            (plain, LEAN, true),
+        ] {
+            let case = format!("{input} {labelled} {text}");
+            let (site, w, _served) = retried_on(text, labelled, input, "failed");
+            let r = w.poll();
+            let want = if starts { "7 " } else { "" };
+            assert_eq!((r.rc, w.started().as_str()), (0, want), "{case}: {}", r.out);
+            let said = said_of(&site, 7);
+            if starts {
+                assert_eq!(w.approval(".driver", 7), "lean", "{case}");
+                continue;
+            }
+            has(&r.out, "skip #7: the retry that alice answered is not started: its text holds no `pi-spec v1` block for the lean driver to read");
+            assert_eq!(said.len(), 1, "{case}: {said:?}");
+            has(&said[0], "Retry was asked for and nothing was started: its text holds no `pi-spec v1` block for the lean driver to read");
+            has(
+                &said[0],
+                "A person writes that block, then answers retry again.",
+            );
+        }
     }
 }
 

@@ -294,11 +294,28 @@ fn store_locked(w: &World, n: u64, args: &[&str]) {
 /// The issue answers as the open issue it is, stopped on the site with its
 /// question 4001 asked.
 fn outage_parked(by: &str, reason: &str) -> (World, Served, tehas_ports::fake::World) {
+    outage_parked_on(common::WORDS, by, reason)
+}
+
+/// [`outage_parked`] on an issue whose text is `text`, as it was approved.
+fn outage_parked_on(
+    text: &str,
+    by: &str,
+    reason: &str,
+) -> (World, Served, tehas_ports::fake::World) {
     let site = tehas_ports::fake::World::new();
+    let ready = common::ready_mark(&site);
+    common::ready_known(&site);
     let s = epoch("2026-01-01T02:00:00Z");
+    let mut given = common::credited_mark(&site, ready, "alice", s - 60, common::READY_PIN);
+    given.event_id = Some(tehas_ports::EventId::new("LE_1"));
+    let mut taken = common::taken_event();
+    taken.at = Some(At::new(s));
     let world = site.ticket(7, |t| {
         t.title("Seven")
-            .text(common::WORDS)
+            .text(text)
+            .seeded(given)
+            .seeded(taken)
             .mark(Mark::State(State::NeedsPerson))
             .mark(Mark::State(State::Question))
             .note(4001, "tehas-bot", At::new(s + 60), &park_body(&[" ", " "]))
@@ -308,12 +325,14 @@ fn outage_parked(by: &str, reason: &str) -> (World, Served, tehas_ports::fake::W
     // bot's own note counts as asked.
     bot_by_login(&w);
     w.env("TEHAS_BOT_LOGIN", "tehas-bot");
+    common::pin_ready(&w);
     w.mesh_curl();
     w.mesh(Some(MESH));
     if by == "-" {
         w.t_started(7, Some(s), &["--by-hand"]);
     } else {
-        w.t_approve(7, by, "approved", s - 60, &[]);
+        let sum = tehas_core::sum::sha256_hex(text.as_bytes());
+        w.t_approve(7, by, "approved", s - 60, &["--body-sha", &sum]);
         w.t_started(7, Some(s), &[]);
     }
     store_locked(
@@ -334,6 +353,38 @@ fn outage_parked(by: &str, reason: &str) -> (World, Served, tehas_ports::fake::W
     );
     w.t_park(7, reason, "4001", &[]);
     (w, served, world)
+}
+
+/// An approval given before 2.4 names no driver, and the retry after an
+/// outage needs the block a new start does.
+#[test]
+fn a_retry_after_an_outage_on_an_approval_that_names_no_driver_needs_the_block() {
+    for (text, starts) in [
+        ("Make it fast, with no block.", false),
+        (common::WORDS, true),
+    ] {
+        let (w, _served, world) = outage_parked_on(text, "alice", "provider-outage");
+        let r = w.poll();
+        let want = if starts { "7 " } else { "" };
+        assert_eq!((r.rc, w.started().as_str()), (0, want), "{}", r.out);
+        if starts {
+            assert_eq!(w.approval(".driver", 7), "lean");
+            continue;
+        }
+        assert_eq!(park_is(&w, ".retries"), "1", "{}", r.out);
+        let why = "its text holds no `pi-spec v1` block for the lean driver to read";
+        has(
+            &r.out,
+            &format!("skip #7: its retry after a provider outage is not started: {why}"),
+        );
+        let said = said_of(&world, 7);
+        assert_eq!(said.len(), 1, "{said:?}");
+        has(
+            &said[0],
+            &format!("Tehas did not start this issue again after the provider outage: {why}"),
+        );
+        has(&said[0], "applies `tehas:ready` again.");
+    }
 }
 
 fn park_is(w: &World, filter: &str) -> String {

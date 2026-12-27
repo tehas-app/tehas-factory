@@ -1229,6 +1229,9 @@ pub struct Approval {
     /// driver: the reader of the record refuses such a start with the 2.2
     /// line rather than call it unknown.
     pub names_classic: bool,
+    /// Its `driver` word is lean's. `driver` is lean for a record that names
+    /// none too, as an approval given before 2.4 does.
+    pub names_lean: bool,
     /// The host's default chose its driver, not a label.
     pub driver_by_default: bool,
     pub rests_on: RestsOn,
@@ -1296,6 +1299,7 @@ impl Approval {
             driver: Driver::of_record(v),
             names_classic: v.get("driver").and_then(Value::as_str)
                 == Some(tehas_core::driver::CLASSIC_WORD),
+            names_lean: v.get("driver").and_then(Value::as_str) == Some(Driver::Lean.word()),
             driver_by_default: v["driver_by"] == BY_DEFAULT,
             rests_on: match v.get("rests_on") {
                 None => RestsOn::Absent,

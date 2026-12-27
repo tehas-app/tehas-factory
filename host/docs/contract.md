@@ -2266,7 +2266,7 @@ command with exit 78 and says to take the line out or set it to on.
 - A start with no driver label runs lean. A start asked for by a label on
   an issue whose text holds no `pi-spec v1` block starts nothing and asks
   for the block; a retry tick and a refresh follow the record of the start
-  they follow.
+  they follow. Where that record names no driver they need the block too.
 - `tehas work --driver lean` runs lean; `--driver classic` is refused with
   the same words, and the flag keeps its name through 2.x.
 - The labels `tehas:lean` and `tehas:classic` stay in the label set, so
@@ -2275,8 +2275,10 @@ command with exit 78 and says to take the line out or set it to on.
   start on it says the lean driver is the only driver since 2.2 and asks a
   person of `TEHAS_ALLOWED_LABELERS` to take the label off. An issue with
   both labels starts nothing.
-- An approval record that names driver `lean` runs lean, and a record of a
-  start approved before 2.2 that names no driver runs lean. A record that
+- An approval record that names driver `lean` runs lean. A record that names
+  no driver is of a start approved before 2.4. A retry or a refresh on it runs
+  lean, by the rule of a new start: without a `pi-spec v1` block in the issue's
+  text it starts nothing, and tehas says so on the issue. A record that
   names driver `classic` runs nothing: `tehas work` stops with exit 78 and
   says the lean driver is the only driver since 2.2 and to raise the
   approval again, and the poll says the same on the issue. The store keeps

@@ -92,7 +92,7 @@ fn park_site_extra(
     world.ticket(7, |t| {
         let t = t
             .title("Faster search")
-            .text("Make it fast.")
+            .text(&common::with_spec("Make it fast."))
             .mark(Mark::State(State::Question))
             .mark(Mark::State(State::NeedsPerson))
             .note(
@@ -618,7 +618,7 @@ fn swapped() -> String {
 fn swapped_world(words: &str) -> tehas_ports::fake::World {
     tehas_ports::fake::World::new().ticket(7, |t| {
         t.title("Faster search")
-            .text("Make it fast.")
+            .text(&common::with_spec("Make it fast."))
             .mark(Mark::State(State::Question))
             .mark(Mark::State(State::NeedsPerson))
             .note(4001, "tehas-bot", At::new(now() - 60), &swapped())

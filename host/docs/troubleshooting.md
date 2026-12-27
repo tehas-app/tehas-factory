@@ -649,6 +649,10 @@ the lean driver to read ``, and no cycle starts. Write that block, and
 apply `tehas:ready` again. The block is the only text pi-rukas's lean driver
 plans from, and its `/plan` writes one; [Choosing the
 driver](/operating#choosing-the-driver) says what the block must look like.
+A retry or a refresh of an issue that was approved before 2.4 says the same
+where the block is missing: an answered retry asks for the block and a new
+answer, the retry after a provider outage for the block and `tehas:ready`, and
+a refresh leaves the conflict to a person.
 
 The caps this factory has posted are explained one by one in the next
 section.

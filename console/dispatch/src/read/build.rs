@@ -896,12 +896,18 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
             .flat_map(|n| [store::Read::Park(*n), store::Read::Approval(*n)]),
     );
     // The driver of a retry is on its record, whichever rule starts it. Only an
-    // issue that carries a label that chooses the driver costs a read.
+    // issue that carries a label that chooses the driver costs a read, and one
+    // that asks a question while its text holds no block for the driver.
     let read = crate::decide::driver_labels();
+    let no_block = |o: &queue_shapes::Open| {
+        let text = o.node.get(tehas_core::events::RAW_BODY);
+        has(&o.labels, "tehas:question")
+            && !text.and_then(Value::as_str).is_some_and(text::has_spec)
+    };
     let lean: Vec<u64> = q
         .open
         .iter()
-        .filter(|o| read.iter().any(|l| has(&o.labels, l)))
+        .filter(|o| read.iter().any(|l| has(&o.labels, l)) || no_block(o))
         .map(|o| o.number)
         .collect();
     want(
