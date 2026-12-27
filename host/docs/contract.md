@@ -674,9 +674,8 @@ the 2.1.0 final, a working upgrade takes the place of the add-only promise.
   renamed, through 2.x. The lean driver ships in 2.4 and is the only
   driver from then on: `TEHAS_DRIVER=lean` loads, `tehas:lean` starts on lean, and
   a line of `TEHAS_LEAN=off` is refused with 78.
-- **The default driver.** Which driver is the default is not contract; a
-  2.x release may make lean the default once it is proven, without a new
-  major.
+- **The default driver.** Which driver is the default is not contract. From
+  2.4 there is one driver, lean.
 - **No levers for older APIs.** 2.x keeps no alias, renamed command,
   deprecated flag or setting that brings back a behaviour of 1.x.
 - **Release repository and key.** The update reads releases from the
