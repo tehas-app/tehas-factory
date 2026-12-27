@@ -48,7 +48,7 @@ signs, so `provider` counts what Yokoten's `outage` counts.
 | --- | --- | --- |
 | 1 | the provider was out: `provider_outage` is 1, or the failure kind is `provider` | `provider` |
 | 2 | the run's end from the industry says `platform` (section 5) | `platform` |
-| 3 | the run's end says `bound`, or the factory names a cap (`cap` is set) | `limit` |
+| 3 | the run's end says `bound`, or the factory names a cap it enforced itself: a time, memory or turns it set | `limit` |
 | 4 | the run's end says `command`, or there is no run's end from the industry, and the factory names a failure kind other than `provider` or `cap` | `model` |
 | 5 | anything else | `unknown` |
 
@@ -56,13 +56,19 @@ The inputs are facts the factory already keeps (`provider_outage`,
 `failure_kind`, `cap`) and one new one, `ended_by`, from the industry.
 A cycle that ran in the factory's own container has no `ended_by`: row 2
 and the `bound` of row 3 never fit, and the word comes from the factory's facts
-alone. Its own stops (`wall-clock`, `stall`, `disk`, `process-limit`,
-`container-killed`, `signal`) are caps, so they are `limit` (but see
-question 2).
+alone.
+
+Which caps are `limit` (ruled, question 2): a cap the runner named, as its
+turns, and tehas's own stops for a bound it set: `wall-clock`, `stall`,
+`disk` and `process-limit`. `container-killed` (a kill tehas did not send)
+and `signal` (a stop signal came to `tehas work`) are caps in the record,
+but the factory did not cause them and cannot say who did, so they do not
+fit row 3 and end `unknown`. This is the port's rule for a 137 alone.
 
 The retry flag follows from the word alone (section 1). It is advice to a
 reader, a person or a program. It starts nothing, and the factory's own
-retry after an outage (`how` = `outage-retry`) does not change.
+retry after an outage (`how` = `outage-retry`) does not change. Every
+`model` fault says no, `tooling` and `setup` included (ruled, question 3).
 
 ## 4. Where the fields sit
 
@@ -74,6 +80,11 @@ table (R1). The outcome and its words do not change.
 | --- | --- | --- |
 | the store's history row of a work cycle | `fault_class`, `retry` | no word |
 | the event `cycle.ended` (`tehas_ports::events::CycleEnded`) | `faultClass`, `retry` | no word |
+
+The trace id is the cycle's `CycleId`, `<blueprint>-<attempt>` (ruled,
+question 1). It is already beside the new fields: `cycle` in `cycle.ended`,
+`issue` and `attempt` in the history row and in `runs`. No new field
+carries it.
 | `runs` in `state/analytics.db` | `fault_class` (one of the five or NULL), `retry` (1, 0 or NULL) | NULL with no word, and on every run from before the columns |
 
 Each is an added, optional field: the 2.x contract grows, nothing in it
@@ -124,24 +135,38 @@ a run was from `provider_outage`, `failure_kind` and `cap` on its own.
 - A copy from before the columns has them NULL. A reader falls back to its
   own rule there.
 
-## 7. Open questions
+Yokoten keeps its own rule for now (ruled, question 5). When `ended_by`
+exists, with `r25-cycle-isolation`, Yokoten decides whether to count by
+`fault_class`. The gap above, a platform end with a failure kind, is the
+reason to decide then.
+
+## 7. Questions, ruled
+
+The owner ruled all five on 2026-12-27, by delegation ("your
+recommendations are my decisions"). The options are kept for the record.
 
 1. **The trace id.** The roadmap item asks for "its trace" and does not
-   fix its form. Candidates: the cycle id the events already carry
+   fix its form. Options: the cycle id the events already carry
    (`CycleId`), or an OpenTelemetry trace id (32 hex characters) that the
-   industry's logs and metrics could share. No field is specified until
-   this is ruled.
+   industry's logs and metrics could share. **Ruled:** `CycleId` now,
+   beside the fault class (section 4). An OpenTelemetry trace id waits
+   until tracing exists, later.
 2. **Caps nobody chose.** The factory names `container-killed` (a kill
    tehas did not send) and `signal` (a stop signal came to `tehas work`)
-   as caps, so row 3 gives `limit`. The port's rule calls a 137 alone
-   `unknown`. Should these two be `unknown` instead? Both are `aborted` in
-   Yokoten either way.
+   as caps, so the first draft of row 3 gave `limit`. The port's rule
+   calls a 137 alone `unknown`. Options: `limit` or `unknown`. **Ruled:**
+   `limit` only when the factory itself enforced a cap it set (a time,
+   memory or turns). A kill or signal it did not cause, or cannot
+   attribute, is `unknown`. Both are `aborted` in Yokoten either way.
 3. **`model` and a retry.** The handed-over plan leaves a retry of a
-   `model` fault to the factory. This page says no. Should some failure
-   kinds, such as `tooling` or `setup`, say yes?
+   `model` fault to the factory. Options: no for every kind, or yes for
+   some, such as `tooling` or `setup`. **Ruled:** no for every `model`
+   fault. A retry flag that loops on a broken setup costs more than it
+   saves.
 4. **The carrier of `ended_by`.** Which command or message brings the
-   run's end from the industry is for `r25-cycle-isolation` to fix. This
-   page fixes only the field and its four words.
+   run's end from the industry. **Ruled:** left to `r25-cycle-isolation`.
+   This page fixes only the field and its four words.
 5. **`versions@4` with a platform word.** Once `ended_by` arrives, should
-   Yokoten count by `fault_class` for its shares, or keep its own rule
-   (section 6)?
+   Yokoten count by `fault_class` for its shares, or keep its own rule?
+   **Ruled:** Yokoten keeps its own rule for now and decides with
+   `r25-cycle-isolation` (section 6).
