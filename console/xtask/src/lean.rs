@@ -625,7 +625,7 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
 
     #[test]
     fn a_module_is_read_with_its_path_and_whoever_may_see_it() {
-        let src = "#[path = \"plan/mod.rs\"]\n// Why.\n#[allow(dead_code)]\nmod plan;\n\
+        let src = "#[path = \"plan/mod.rs\"]\n// Why.\n#[macro_use]\nmod plan;\n\
             pub(crate) mod seen; // so\npub mod open;\nmod inline {\n}\n\
             #[path = \"x.rs\"]\nfn f() {}\nmod after;\n";
         assert_eq!(
