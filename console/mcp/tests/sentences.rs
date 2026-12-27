@@ -8,8 +8,10 @@ use mcp::keys::{parse_keys, Setting};
 use mcp::logs::acquire;
 use mcp::rpc::{handle, Request};
 use mcp::tools::Dirs;
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use tehas_core::home::Home;
 use tehas_core::testdir::TestDir;
 use tehas_core::time::{iso, now};
 
@@ -26,7 +28,7 @@ impl World {
     fn new(name: &str) -> World {
         let root = TestDir::new(&format!("mcp-said-{name}"));
         let dirs = Dirs {
-            live: root.join("live"),
+            live: Home::new(&*root).live_dir(),
             sessions: root.join("mcp"),
             logs: root.join("logs"),
             links: mcp::tools::no_links,
@@ -37,7 +39,13 @@ impl World {
         World { root, dirs }
     }
 
-    fn put(&self, file: &str, text: impl AsRef<[u8]>) -> PathBuf {
+    /// A published file, by its name.
+    fn live(&self, file: &str) -> PathBuf {
+        self.dirs.live.join(file)
+    }
+
+    /// Writes a file, by its path or its place in the world.
+    fn put(&self, file: impl AsRef<Path>, text: impl AsRef<[u8]>) -> PathBuf {
         let path = self.root.join(file);
         clear(&path);
         std::fs::write(&path, text).unwrap();
@@ -45,19 +53,19 @@ impl World {
     }
 
     /// A directory where the file should be: it is there and cannot be read.
-    fn block(&self, file: &str) {
+    fn block(&self, file: impl AsRef<Path>) {
         let path = self.root.join(file);
         clear(&path);
         std::fs::create_dir(path).unwrap();
     }
 
-    fn link(&self, file: &str) {
+    fn link(&self, file: impl AsRef<Path>) {
         let path = self.root.join(file);
         clear(&path);
         std::os::unix::fs::symlink("/dev/null", path).unwrap();
     }
 
-    fn runs(&self, rows: &[Value]) {
+    fn runs(&self, rows: &[String]) {
         let head =
             json!({"api": 1, "days": 30, "generatedAt": iso(now()), "sessions": SESSIONS_SHAPE});
         let lines: String = rows.iter().map(|r| format!("{r}\n")).collect();
@@ -66,7 +74,8 @@ impl World {
 
     /// The tool answers this call with this sentence, and with nothing else.
     #[track_caller]
-    fn says(&self, tool: &str, args: Value, sentence: &str) {
+    fn says(&self, tool: &str, args: impl Serialize, sentence: &str) {
+        let args = json!(args);
         let (status, body) = ask(&self.dirs, tool, &args);
         let want = format!(
             r#"{{"id":1,"jsonrpc":"2.0","result":{{"content":[{{"text":{},"type":"text"}}],"isError":true,"resultType":"complete"}}}}"#,
@@ -81,9 +90,9 @@ impl World {
 
     /// `says` for one tool and many arguments.
     #[track_caller]
-    fn refuses(&self, tool: &str, cases: &[(Value, &str)]) {
+    fn refuses(&self, tool: &str, cases: &[(impl Serialize, &str)]) {
         for (args, sentence) in cases {
-            self.says(tool, args.clone(), sentence);
+            self.says(tool, args, sentence);
         }
     }
 }
@@ -96,7 +105,7 @@ fn clear(path: &Path) {
     }
 }
 
-fn ask(dirs: &Dirs, tool: &str, args: &Value) -> (u16, String) {
+fn ask(dirs: &Dirs, tool: &str, args: &impl Serialize) -> (u16, String) {
     let keys = parse_keys([(&Setting::Full, KEY), (&Setting::Dashboard, "")]).unwrap();
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                       "params": {"name": tool, "arguments": args}})
@@ -114,22 +123,22 @@ fn ask(dirs: &Dirs, tool: &str, args: &Value) -> (u16, String) {
     (r.status, String::from_utf8(r.body).unwrap())
 }
 
-/// One work run of `issue`, started a minute ago.
-fn run(issue: u64, more: Value) -> Value {
+/// The line of one work run of `issue`, started a minute ago, with `more`.
+fn run(issue: u64, more: impl Serialize) -> String {
     let t = now() - 60;
     let mut r = json!({"id": format!("work-{issue}-1792485967"), "kind": "work", "issue": issue,
                        "started": iso(t), "ended": iso(t + 30), "outcome": "merged", "logs": []});
-    for (k, v) in more.as_object().unwrap() {
+    for (k, v) in json!(more).as_object().unwrap() {
         r[k] = v.clone();
     }
-    r
+    r.to_string()
 }
 
 fn log_name(issue: u64, suffix: &str) -> String {
     format!("work-{issue}-{STAMP}{suffix}")
 }
 
-fn logged(issue: u64, word: &str, name: &str) -> Value {
+fn logged(issue: u64, word: &str, name: &str) -> String {
     run(
         issue,
         json!({"logs": [{"word": word, "name": name, "bytes": 1}]}),
@@ -174,10 +183,10 @@ fn a_live_file_that_does_not_answer() {
         ("disk.json", "factory_disk", json!({})),
     ] {
         for f in files {
-            w.put(&format!("live/{f}"), "{}");
+            w.put(w.live(f), "{}");
         }
-        let at = format!("live/{file}");
-        clear(&w.root.join(&at));
+        let at = w.live(file);
+        clear(&at);
         w.says(tool, args.clone(), &format!("{file} not published"));
         w.block(&at);
         w.says(tool, args.clone(), &format!("{file} could not be read"));
@@ -212,12 +221,12 @@ fn a_live_file_beside_the_runs() {
             json!({"id": GONE_ID, "file": "err"}),
         ),
     ] {
-        let at = format!("live/{file}");
+        let at = w.live(file);
         w.block(&at);
         w.says(tool, args.clone(), &format!("{file} could not be read"));
         w.put(&at, "{\"a\":");
         w.says(tool, args, &format!("{file} is not complete JSON"));
-        clear(&w.root.join(&at));
+        clear(&at);
     }
 }
 
@@ -229,7 +238,7 @@ fn a_disk_reading_that_is_none() {
         (r#"{"api":2}"#, "is of another api"),
         (r#"{"api":1}"#, "names no file system"),
     ] {
-        w.put("live/disk.json", text);
+        w.put(w.live("disk.json"), text);
         w.says("factory_disk", json!({}), &format!("disk.json {why}"));
     }
 }
@@ -256,7 +265,7 @@ fn the_arguments_of_the_live_tools() {
     );
     let none = "no running cycle for issue 5";
     for running in [r#"{"cycles":[]}"#, "[]"] {
-        w.put("live/running.json", running);
+        w.put(w.live("running.json"), running);
         w.says("factory_console", json!({"issue": 5}), none);
     }
 }
@@ -451,8 +460,7 @@ fn a_run_of_another_shape() {
         "sessions.jsonl has session work-7-1792485967 that does not match the schema: attempt: a string, not integer",
     );
     // A page that ends at a run without an id has no marker for the next.
-    let mut bare = run(7, json!({}));
-    bare.as_object_mut().unwrap().remove("id");
+    let bare = run(7, json!({"id": null}));
     w.runs(&[bare.clone(), bare]);
     w.says(
         "factory_sessions",

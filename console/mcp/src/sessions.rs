@@ -500,13 +500,10 @@ pub(crate) fn live<T: serde::de::DeserializeOwned + Default>(
     match std::fs::metadata(dirs.live.join(file)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Published {
             read: T::default(),
-            unread: Some(BadSource {
-                file: SourceFile::Live(file),
-                fault: Fault::Missing,
-            }),
+            unread: Some(BadSource::live(file, Fault::Missing)),
         }),
         _ => tools::read(&dirs.live, file).map(|v| Published {
-            unread: tools::not_object(file, &v),
+            unread: (!v.is_object()).then(|| BadSource::live(file, Fault::NotObject)),
             read: serde_json::from_value(v).unwrap_or_default(),
         }),
     }

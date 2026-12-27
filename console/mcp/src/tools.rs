@@ -1131,15 +1131,6 @@ pub(crate) fn read(live: &Path, file: &'static str) -> Result<Value, ReadError> 
     serde_json::from_slice(&bytes).map_err(|_| err(Fault::NotJson))
 }
 
-/// Why a published file that holds JSON of another shape holds nothing of
-/// what was looked for in it.
-pub(crate) fn not_object(file: &'static str, read: &Value) -> Option<BadSource> {
-    (!read.is_object()).then_some(BadSource {
-        file: SourceFile::Live(file),
-        fault: Fault::NotObject,
-    })
-}
-
 /// The tool's own allowlist: the spec its answer is copied with, by the name
 /// the answer gives it. `status`, `issues`, `endings` and `console`
 /// pick with these very values, so the schema test compares the schema with
@@ -1677,7 +1668,11 @@ fn console(live: &Path, asked: &ConsoleArgs) -> Result<ConsoleAnswer, ReadError>
         .into_iter()
         .flatten()
         .find(|c| c["issue"].as_u64() == Some(issue))
-        .ok_or_else(|| Absent::Cycle { issue }.unless(not_object("running.json", &running)))?;
+        .ok_or_else(|| {
+            let other = !running.is_object();
+            let unread = other.then(|| BadSource::live("running.json", Fault::NotObject));
+            Absent::Cycle { issue }.unless(unread)
+        })?;
     // "console" is not in the spec: it comes from the file below.
     let mut answer = ConsoleAnswer {
         issue: scalar_of("issue", cycle),

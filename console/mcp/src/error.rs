@@ -241,6 +241,13 @@ impl Fault {
 }
 
 impl BadSource {
+    pub(crate) fn live(file: &'static str, fault: Fault) -> BadSource {
+        BadSource {
+            file: SourceFile::Live(file),
+            fault,
+        }
+    }
+
     /// What MCP says after the file's name.
     pub fn why(&self) -> String {
         use SourceFile::{Counts, Live, Log, LogDir, RunLog, Runs};
@@ -361,6 +368,7 @@ mod tests {
     use crate::{decisions, events, logs, park, sessions};
     use serde_json::{json, Value};
     use std::path::PathBuf;
+    use tehas_core::home::Home;
     use tehas_core::snapshot::SESSIONS_SHAPE;
     use tehas_core::testdir::TestDir;
     use tehas_core::time::{iso, now};
@@ -368,7 +376,7 @@ mod tests {
     fn world(name: &str) -> (TestDir, Dirs) {
         let root = TestDir::new(&format!("mcp-kind-{name}"));
         let dirs = Dirs {
-            live: root.join("live"),
+            live: Home::new(&*root).live_dir(),
             sessions: root.join("mcp"),
             logs: root.join("logs"),
             links: no_links,
@@ -379,7 +387,7 @@ mod tests {
         (root, dirs)
     }
 
-    fn runs(dirs: &Dirs, rows: &[Value]) -> PathBuf {
+    fn runs(dirs: &Dirs, rows: &[String]) -> PathBuf {
         let path = dirs.sessions.join(crate::snapshot::FILE);
         let head =
             json!({"api": 1, "days": 30, "generatedAt": iso(now()), "sessions": SESSIONS_SHAPE});
@@ -388,20 +396,17 @@ mod tests {
         path
     }
 
-    fn live(dirs: &Dirs, file: &str, v: Value) {
-        std::fs::write(dirs.live.join(file), v.to_string()).unwrap();
+    fn live(dirs: &Dirs, file: &str, text: &str) {
+        std::fs::write(dirs.live.join(file), text).unwrap();
     }
 
-    fn log(dirs: &Dirs, args: Value) -> ReadError {
-        let args = logs::LogArgs::read(&Args::from(args)).unwrap();
+    fn log(dirs: &Dirs, args: impl Into<Args>) -> ReadError {
+        let args = logs::LogArgs::read(&args.into()).unwrap();
         logs::call(dirs, &args).map(|_| ()).unwrap_err()
     }
 
     fn missing(file: &'static str) -> BadSource {
-        BadSource {
-            file: SourceFile::Live(file),
-            fault: Fault::Missing,
-        }
+        BadSource::live(file, Fault::Missing)
     }
 
     // Harm: a reader is told a run is gone for good when the file that keeps
@@ -449,10 +454,7 @@ mod tests {
             id: "work-7-1792485967".into(),
             days: 30,
         };
-        let odd = BadSource {
-            fault: Fault::NotObject,
-            ..missing("running.json")
-        };
+        let odd = BadSource::live("running.json", Fault::NotObject);
         let both = |unread: Option<BadSource>| {
             assert_eq!(
                 log(&dirs, by_issue.clone()),
@@ -461,9 +463,9 @@ mod tests {
             assert_eq!(log(&dirs, by_id.clone()), run.clone().unless(unread));
         };
         both(Some(missing("running.json")));
-        live(&dirs, "running.json", json!([]));
+        live(&dirs, "running.json", "[]");
         both(Some(odd));
-        live(&dirs, "running.json", json!({"cycles": []}));
+        live(&dirs, "running.json", r#"{"cycles": []}"#);
         both(None);
 
         // A running cycle whose folder of logs does not open has no known
@@ -472,7 +474,7 @@ mod tests {
         live(
             &dirs,
             "running.json",
-            json!({"cycles": [{"issue": 7, "running": true, "startedAt": t}]}),
+            &json!({"cycles": [{"issue": 7, "running": true, "startedAt": t}]}).to_string(),
         );
         let none = Absent::Log {
             word: "err",
@@ -503,7 +505,7 @@ mod tests {
                 sessions::issue(&dirs, &args).map(|_| ()).unwrap_err(),
                 story.clone().unless(Some(missing(file)))
             );
-            live(&dirs, file, json!({}));
+            live(&dirs, file, "{}");
         }
         assert_eq!(
             sessions::issue(&dirs, &args).map(|_| ()).unwrap_err(),
@@ -569,6 +571,7 @@ mod tests {
         let run = |issue: u64, kind: &str| {
             json!({"id": format!("work-{issue}-1792485967"), "kind": kind, "issue": issue,
                    "started": iso(now()), "logs": [{"word": "err", "name": name, "bytes": 1}]})
+            .to_string()
         };
         runs(&dirs, &[run(7, "work"), run(8, "other")]);
         let ask = |file: &str, offset: u64| {
