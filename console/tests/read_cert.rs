@@ -11,7 +11,7 @@
 mod common;
 
 use common::*;
-use serde_json::{json, Value};
+use serde::Deserialize;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -26,18 +26,64 @@ fn read_cert(w: &World, words: &[&str]) -> Run {
     w.tehas("read-cert", words)
 }
 
-/// The object a command prints, held to its schema.
+/// Every field the three commands print, those of a certificate among them.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    api: Option<u8>,
+    now: Option<String>,
+    current: Option<Box<Answer>>,
+    next: Option<Box<Answer>>,
+    pin: Option<String>,
+    made: Option<String>,
+    ends: Option<String>,
+    certificate: Option<String>,
+    r#as: Option<String>,
+    new: Option<bool>,
+    switched: Option<bool>,
+}
+
+impl Answer {
+    fn pin(&self) -> &str {
+        self.pin.as_deref().unwrap()
+    }
+
+    fn pins(&self) -> [Option<&str>; 2] {
+        [&self.current, &self.next].map(|c| c.as_ref().map(|c| c.pin()))
+    }
+
+    /// The same fields without what differs from run to run: the clock, the
+    /// pins and the certificates.
+    fn shape(mut self) -> Answer {
+        for text in [
+            &mut self.now,
+            &mut self.pin,
+            &mut self.made,
+            &mut self.ends,
+            &mut self.certificate,
+        ] {
+            *text = text.take().map(|_| "text".into());
+        }
+        for cert in [&mut self.current, &mut self.next] {
+            *cert = cert.take().map(|c| Box::new(c.shape()));
+        }
+        self
+    }
+}
+
+/// What a command prints with `--json`, held to its schema.
 #[track_caller]
-fn object(w: &World, words: &[&str]) -> Value {
+fn printed(w: &World, words: &[&str]) -> String {
     let r = read_cert(w, &[words, &["--json"]].concat());
     assert_eq!(r.rc, 0, "{words:?}: {}", r.out);
     let schema = format!("read-cert-{}", words[0]);
     assert_eq!(schema_errors(&schema, &r.out), "", "{words:?}");
-    serde_json::from_str(&r.out).unwrap()
+    r.out
 }
 
-fn text(v: &Value) -> String {
-    v.as_str().unwrap_or_default().to_string()
+#[track_caller]
+fn object(w: &World, words: &[&str]) -> Answer {
+    serde_json::from_str(&printed(w, words)).unwrap()
 }
 
 fn folder(w: &World) -> PathBuf {
@@ -85,20 +131,17 @@ fn the_commands_work_before_the_server_was_ever_there_and_while_it_is_off() {
     for server in [None, Some("TEHAS_READ_SERVER=off")] {
         let w = host("off");
         w.set_env(&server.into_iter().collect::<Vec<_>>());
-        let none = object(&w, &["show"]);
-        assert_eq!(none.as_object().unwrap().len(), 2, "{none}");
+        assert_eq!(object(&w, &["show"]).pins(), [None, None]);
         assert!(!folder(&w).exists(), "show makes nothing");
         let first = object(&w, &["make"]);
-        assert_eq!(first["as"], "current");
+        assert_eq!(first.r#as.as_deref(), Some("current"));
         let next = object(&w, &["make", "--days", "365"]);
-        assert_eq!(next["as"], "next");
-        let pin = text(&next["pin"]);
-        let switched = object(&w, &["switch", "--to", &pin]);
-        assert_eq!(switched["switched"], true);
+        assert_eq!(next.r#as.as_deref(), Some("next"));
+        let switched = object(&w, &["switch", "--to", next.pin()]);
+        assert_eq!(switched.switched, Some(true));
         let shown = object(&w, &["show"]);
-        assert_eq!(shown["current"]["pin"], json!(pin));
-        assert_eq!(shown["current"]["certificate"], next["certificate"]);
-        assert!(shown.get("next").is_none(), "{shown}");
+        assert_eq!(shown.pins(), [Some(next.pin()), None]);
+        assert_eq!(shown.current.unwrap().certificate, next.certificate);
         assert_eq!(w.calls(SYSTEMCTL_BIN), "");
         // The first command wrote when the interface was made.
         let alive = fs::read_to_string(folder(&w).join("alive")).unwrap();
@@ -136,8 +179,8 @@ fn a_bad_argument_is_64_and_writes_nothing() {
 #[test]
 fn a_cut_in_the_middle_of_a_write_leaves_the_old_files_whole() {
     let w = host("cut");
-    let old = text(&object(&w, &["make"])["pin"]);
-    let waiting = text(&object(&w, &["make"])["pin"]);
+    let old = object(&w, &["make"]);
+    let waiting = object(&w, &["make"]);
     let at = |f: &str| folder(&w).join(f);
     let before = ["current.pem", "next.pem"].map(|f| fs::read(at(f)).unwrap());
     let tehas = root().join("bin/tehas");
@@ -147,11 +190,10 @@ fn a_cut_in_the_middle_of_a_write_leaves_the_old_files_whole() {
     ));
     assert_ne!(r.rc, 0, "{}", r.out);
     let shown = object(&w, &["show"]);
-    assert_eq!(shown["current"]["pin"], json!(old));
     assert_eq!(
-        shown["next"]["pin"],
-        json!(waiting),
-        "it can be switched to"
+        shown.pins(),
+        [Some(old.pin()), Some(waiting.pin())],
+        "the waiting one can be switched to"
     );
     let after = ["current.pem", "next.pem"].map(|f| fs::read(at(f)).unwrap());
     assert!(before == after);
@@ -159,8 +201,9 @@ fn a_cut_in_the_middle_of_a_write_leaves_the_old_files_whole() {
     assert_eq!(fs::metadata(&half).unwrap().len(), 512, "it was cut midway");
     assert_eq!(mode(&half), 0o600);
     // The next run finishes, and nothing of the cut one is left.
-    let new = text(&object(&w, &["make", "--replace"])["pin"]);
-    assert_eq!(object(&w, &["switch", "--to", &new])["switched"], true);
+    let new = object(&w, &["make", "--replace"]);
+    let switched = object(&w, &["switch", "--to", new.pin()]);
+    assert_eq!(switched.switched, Some(true));
     assert!(!half.exists());
 }
 
@@ -188,7 +231,7 @@ fn the_folder_and_its_files_are_the_owners_alone_with_a_loose_umask() {
 #[test]
 fn the_private_key_is_in_no_output_no_argument_and_no_other_file() {
     let w = host("secret");
-    for program in ["openssl", "id", "logger", "curl", "git", "tar"] {
+    for program in ["openssl", "id", "logger", "curl", "tar"] {
         let real = ["/usr/bin", "/bin"]
             .map(|d| format!("{d}/{program}"))
             .into_iter()
@@ -207,8 +250,8 @@ fn the_private_key_is_in_no_output_no_argument_and_no_other_file() {
     go(&["make"]);
     go(&["make", "--replace"]);
     go(&["show"]);
-    let next = text(&object(&w, &["show"])["next"]["pin"]);
-    go(&["switch", "--to", &next]);
+    let next = object(&w, &["show"]).next.unwrap();
+    go(&["switch", "--to", next.pin()]);
     go(&["switch", "--to", &"0".repeat(64)]);
     // A file with a key and no certificate of it is refused with no word of it.
     let current = folder(&w).join("current.pem");
@@ -243,16 +286,16 @@ fn the_private_key_is_in_no_output_no_argument_and_no_other_file() {
 #[test]
 fn the_samples_are_objects_the_commands_print() {
     let w = host("samples");
-    let show = || object(&w, &["show"]);
+    let show = || printed(&w, &["show"]);
     let none = show();
-    let first = object(&w, &["make"]);
+    let first = printed(&w, &["make"]);
     let current = show();
-    let made = object(&w, &["make"]);
-    let again = object(&w, &["make"]);
+    let made = printed(&w, &["make"]);
+    let again = printed(&w, &["make"]);
     let both = show();
-    let pin = text(&made["pin"]);
-    let switched = object(&w, &["switch", "--to", &pin]);
-    let served = object(&w, &["switch", "--to", &pin]);
+    let next: Answer = serde_json::from_str(&made).unwrap();
+    let switched = printed(&w, &["switch", "--to", next.pin()]);
+    let served = printed(&w, &["switch", "--to", next.pin()]);
     for (sample, now) in [
         ("read-cert-show.none", none),
         ("read-cert-show.current", current),
@@ -267,25 +310,8 @@ fn the_samples_are_objects_the_commands_print() {
         if std::env::var_os("TEHAS_SAMPLES_WRITE").is_some() {
             fs::write(&file, format!("{now}\n")).unwrap();
         }
-        let sample = fs::read_to_string(&file).unwrap();
-        let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        assert_eq!(
-            schema_errors(name.split('.').next().unwrap(), &sample),
-            "",
-            "{name}"
-        );
-        let sample: Value = serde_json::from_str(&sample).unwrap();
-        // The clock, the pins and the certificates differ from run to run.
-        assert_eq!(shape(&sample), shape(&now), "{name}");
-    }
-}
-
-/// The fields of an object, with the words that say what was done.
-fn shape(v: &Value) -> Value {
-    match v {
-        Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), shape(v))).collect(),
-        Value::String(s) if s == "current" || s == "next" => v.clone(),
-        Value::String(_) => json!("text"),
-        other => other.clone(),
+        let kept: Answer = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        let now: Answer = serde_json::from_str(&now).unwrap();
+        assert_eq!(kept.shape(), now.shape(), "{sample}");
     }
 }

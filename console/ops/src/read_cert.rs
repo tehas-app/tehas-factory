@@ -24,7 +24,7 @@ mod tests;
 
 pub use cert::Cert;
 
-use serde_json::{json, Map, Value};
+use serde::Serialize;
 use std::path::Path;
 use tehas_core::exit;
 use tehas_core::file::ReadError;
@@ -143,7 +143,12 @@ fn run(folder: &ReadFolder, ask: &Ask, now: i64) -> Result<String, Fail> {
         Verb::Show => {
             let held = served(folder)?;
             if ask.json {
-                shown(&held, now).to_string()
+                line(&ShowObject {
+                    api: 1,
+                    now: time::iso(now),
+                    current: held.current.cert().map(CertObject::of),
+                    next: held.next.cert().map(CertObject::of),
+                })?
             } else {
                 person(&held, now)
             }
@@ -152,7 +157,15 @@ fn run(folder: &ReadFolder, ask: &Ask, now: i64) -> Result<String, Fail> {
             let locked = lock(folder)?;
             let made = make(&locked, *days, *replace, now)?;
             if ask.json {
-                made_object(&made).to_string()
+                line(&MakeObject {
+                    api: 1,
+                    r#as: match made.file {
+                        ReadFile::Current => "current",
+                        _ => "next",
+                    },
+                    new: made.new,
+                    cert: CertObject::of(&made.cert),
+                })?
             } else {
                 made_line(&made, now)
             }
@@ -161,7 +174,11 @@ fn run(folder: &ReadFolder, ask: &Ask, now: i64) -> Result<String, Fail> {
             let locked = lock(folder)?;
             let switched = switch(&locked, to)?;
             if ask.json {
-                json!({"api": 1, "switched": switched, "pin": to}).to_string()
+                line(&SwitchObject {
+                    api: 1,
+                    switched,
+                    pin: to,
+                })?
             } else if switched {
                 format!("switched: the read interface shows {to} from now on")
             } else {
@@ -327,40 +344,56 @@ fn switch(locked: &Locked, to: &str) -> Result<bool, Fail> {
 }
 
 /// A certificate as every object holds it.
-fn cert_object(cert: &Cert) -> Map<String, Value> {
-    [
-        ("pin", json!(cert.pin)),
-        ("made", json!(time::iso(cert.made))),
-        ("ends", json!(time::iso(cert.ends))),
-        ("certificate", json!(cert.text)),
-    ]
-    .map(|(name, value)| (name.to_string(), value))
-    .into_iter()
-    .collect()
+#[derive(Serialize)]
+struct CertObject<'a> {
+    pin: &'a str,
+    made: String,
+    ends: String,
+    certificate: &'a str,
 }
 
-/// `show` for a program: api/read-cert-show.schema.json.
-fn shown(held: &Files, now: i64) -> Value {
-    let mut out = json!({"api": 1, "now": time::iso(now)});
-    for (name, slot) in [("current", &held.current), ("next", &held.next)] {
-        if let Some(cert) = slot.cert() {
-            out[name] = Value::Object(cert_object(cert));
+impl<'a> CertObject<'a> {
+    fn of(cert: &'a Cert) -> CertObject<'a> {
+        CertObject {
+            pin: &cert.pin,
+            made: time::iso(cert.made),
+            ends: time::iso(cert.ends),
+            certificate: &cert.text,
         }
     }
-    out
 }
 
-/// `make` for a program: api/read-cert-make.schema.json.
-fn made_object(made: &Made) -> Value {
-    let mut out = cert_object(&made.cert);
-    out.insert("api".to_string(), json!(1));
-    let place = match made.file {
-        ReadFile::Current => "current",
-        _ => "next",
-    };
-    out.insert("as".to_string(), json!(place));
-    out.insert("new".to_string(), json!(made.new));
-    Value::Object(out)
+/// api/read-cert-show.schema.json.
+#[derive(Serialize)]
+struct ShowObject<'a> {
+    api: u8,
+    now: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current: Option<CertObject<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<CertObject<'a>>,
+}
+
+/// api/read-cert-make.schema.json.
+#[derive(Serialize)]
+struct MakeObject<'a> {
+    api: u8,
+    r#as: &'a str,
+    new: bool,
+    #[serde(flatten)]
+    cert: CertObject<'a>,
+}
+
+/// api/read-cert-switch.schema.json.
+#[derive(Serialize)]
+struct SwitchObject<'a> {
+    api: u8,
+    switched: bool,
+    pin: &'a str,
+}
+
+fn line(object: &impl Serialize) -> Result<String, Fail> {
+    serde_json::to_string(object).map_err(|e| (exit::FAILED, format!("could not print: {e}")))
 }
 
 /// `show` for a person.

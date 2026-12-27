@@ -9,6 +9,8 @@ use rustls::{
     ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore, ServerConfig,
     ServerConnection, SignatureScheme,
 };
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
@@ -27,27 +29,61 @@ fn folder(d: &TestDir) -> ReadFolder {
 }
 
 /// The command as a program runs it, its words and its answer.
-fn say(f: &ReadFolder, now: i64, words: &[&str]) -> Result<Value, Fail> {
+fn say<T: DeserializeOwned>(f: &ReadFolder, now: i64, words: &[&str]) -> Result<T, Fail> {
     let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
     let ask = parse(&words).unwrap();
     assert!(ask.json, "{words:?}");
     run(f, &ask, now).map(|text| serde_json::from_str(&text).unwrap())
 }
 
-fn show(f: &ReadFolder, now: i64) -> Value {
+#[derive(Debug, Deserialize)]
+struct Of {
+    pin: String,
+    made: String,
+    ends: String,
+    certificate: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Shown {
+    current: Option<Of>,
+    next: Option<Of>,
+}
+
+#[derive(Debug, Deserialize)]
+struct New {
+    r#as: String,
+    new: bool,
+    #[serde(flatten)]
+    cert: Of,
+}
+
+#[derive(Debug, Deserialize)]
+struct Switched {
+    switched: bool,
+}
+
+impl Shown {
+    /// The pins of the current one and the next.
+    fn pins(&self) -> [Option<&str>; 2] {
+        [&self.current, &self.next].map(|c| c.as_ref().map(|c| c.pin.as_str()))
+    }
+}
+
+fn show(f: &ReadFolder, now: i64) -> Shown {
     say(f, now, &["show", "--json"]).unwrap()
 }
 
+fn make_with(f: &ReadFolder, now: i64, words: &[&str]) -> New {
+    say(f, now, &[&["make", "--json"], words].concat()).unwrap()
+}
+
 fn made(f: &ReadFolder, now: i64) -> String {
-    text(&say(f, now, &["make", "--json"]).unwrap()["pin"])
+    make_with(f, now, &[]).cert.pin
 }
 
-fn switch_to(f: &ReadFolder, now: i64, to: &str) -> Result<Value, Fail> {
-    say(f, now, &["switch", "--to", to, "--json"])
-}
-
-fn text(v: &Value) -> String {
-    v.as_str().unwrap().to_string()
+fn switch_to(f: &ReadFolder, now: i64, to: &str) -> Result<bool, Fail> {
+    say(f, now, &["switch", "--to", to, "--json"]).map(|s: Switched| s.switched)
 }
 
 fn file(f: &ReadFolder, file: ReadFile) -> Vec<u8> {
@@ -179,12 +215,11 @@ impl Reader {
 
     /// Step 2: the waiting certificate's pin beside the ones it has.
     fn learn_next(&mut self, f: &ReadFolder) {
-        let next = show(f, self.now)["next"].clone();
-        let ends = time::from_iso(next["ends"].as_str().unwrap()).unwrap();
+        let next = show(f, self.now).next.expect("one waits");
+        let ends = time::from_iso(&next.ends).unwrap();
         assert!(ends - self.now > TOO_SOON, "a reader refuses it");
-        let pin = text(&next["pin"]);
-        if !self.pins.contains(&pin) {
-            self.pins.push(pin);
+        if !self.pins.contains(&next.pin) {
+            self.pins.push(next.pin);
         }
     }
 
@@ -193,7 +228,8 @@ impl Reader {
     /// after each.
     fn renew(&mut self, f: &ReadFolder, steps: usize, watch: &mut dyn FnMut(&Reader)) {
         // The current one was learned at step 2: go on at step 4.
-        let current = text(&show(f, self.now)["current"]["pin"]);
+        let shown = show(f, self.now);
+        let current = shown.pins()[0].unwrap();
         let begin = if self.pins.len() == 2 && self.pins[1] == current {
             4
         } else {
@@ -204,14 +240,14 @@ impl Reader {
                 1 => drop(made(f, self.now)),
                 2 => self.learn_next(f),
                 3 => {
-                    let next = text(&show(f, self.now)["next"]["pin"]);
+                    let next = show(f, self.now).next.unwrap().pin;
                     switch_to(f, self.now, &next).unwrap();
                 }
                 4 => self.read(f).unwrap(),
                 _ => {
                     let shown = show(f, self.now);
                     self.pins
-                        .retain(|p| *p == shown["current"]["pin"] || *p == shown["next"]["pin"]);
+                        .retain(|p| shown.pins().contains(&Some(p.as_str())));
                 }
             }
             watch(self);
@@ -250,10 +286,11 @@ fn a_renewal_cut_after_each_step_goes_on_and_every_reader_reads_throughout() {
         assert!(reads >= 10, "{reads}");
 
         let shown = show(&f, now);
-        let new = text(&shown["current"]["pin"]);
+        let [new, next] = shown.pins();
+        let new = new.unwrap();
         assert_ne!(new, old, "cut after step {cut}: nothing was renewed");
         assert_eq!(one.pins, [new], "cut after step {cut}");
-        assert!(shown.get("next").is_none(), "cut after step {cut}");
+        assert_eq!(next, None, "cut after step {cut}");
         let refused = Reader::new(&[&old], now).read(&f).unwrap_err();
         assert!(refused.contains("not trusted"), "{refused}");
     }
@@ -263,21 +300,21 @@ fn a_renewal_cut_after_each_step_goes_on_and_every_reader_reads_throughout() {
 fn each_command_is_safe_to_run_again() {
     let d = TestDir::new("read-cert-again");
     let f = folder(&d);
-    let first = say(&f, NOW, &["make", "--json"]).unwrap();
-    assert_eq!(first["new"], true);
-    assert_eq!(first["as"], "current");
-    let next = say(&f, NOW, &["make", "--json"]).unwrap();
+    let first = make_with(&f, NOW, &[]);
+    assert_eq!((first.r#as.as_str(), first.new), ("current", true));
+    let next = make_with(&f, NOW, &[]);
     let bytes = file(&f, ReadFile::Next);
-    let again = say(&f, NOW + 1, &["make", "--json"]).unwrap();
-    assert_eq!((&next["new"], &again["new"]), (&json!(true), &json!(false)));
-    assert_eq!(next["pin"], again["pin"]);
+    let again = make_with(&f, NOW + 1, &[]);
+    assert_eq!((next.r#as.as_str(), next.new), ("next", true));
+    assert_eq!((again.r#as.as_str(), again.new), ("next", false));
+    assert_eq!(next.cert.pin, again.cert.pin);
     assert_eq!(bytes, file(&f, ReadFile::Next));
 
-    let next = text(&next["pin"]);
-    assert_eq!(switch_to(&f, NOW, &next).unwrap()["switched"], true);
-    assert_eq!(switch_to(&f, NOW, &next).unwrap()["switched"], false);
+    let next = next.cert.pin;
+    assert_eq!(switch_to(&f, NOW, &next), Ok(true));
+    assert_eq!(switch_to(&f, NOW, &next), Ok(false));
     // Any other pin, the old one too, changes nothing.
-    for other in [&text(&first["pin"]), &"0".repeat(64)] {
+    for other in [&first.cert.pin, &"0".repeat(64)] {
         assert_eq!(switch_to(&f, NOW, other).unwrap_err().0, 1);
     }
     assert_eq!(file(&f, ReadFile::Current), bytes);
@@ -306,13 +343,14 @@ fn replace_makes_a_new_waiting_one_whatever_the_age_and_leaves_the_served_one() 
     let f = folder(&d);
     let current = made(&f, NOW);
     let next = made(&f, NOW);
-    let made = say(&f, NOW, &["make", "--replace", "--days", "365", "--json"]).unwrap();
-    assert_ne!(made["pin"], json!(next));
-    assert_eq!((&made["as"], &made["new"]), (&json!("next"), &json!(true)));
-    assert_eq!(made["ends"], json!(time::iso(NOW + 365 * DAY)));
-    let shown = show(&f, NOW);
-    assert_eq!(shown["next"]["pin"], made["pin"]);
-    assert_eq!(shown["current"]["pin"], json!(current));
+    let made = make_with(&f, NOW, &["--replace", "--days", "365"]);
+    assert_ne!(made.cert.pin, next);
+    assert_eq!((made.r#as.as_str(), made.new), ("next", true));
+    assert_eq!(made.cert.ends, time::iso(NOW + 365 * DAY));
+    assert_eq!(
+        show(&f, NOW).pins(),
+        [Some(current.as_str()), Some(made.cert.pin.as_str())]
+    );
 }
 
 /// `show` reads the two files one after the other. A switch between the two
@@ -358,14 +396,14 @@ fn a_broken_served_file_is_said_and_left_and_a_switch_mends_it() {
         format!("{key}{}", &cert[..cert.len() / 2]),
     ] {
         put(&f, ReadFile::Current, bad.as_bytes());
-        let (rc, why) = say(&f, NOW, &["show", "--json"]).unwrap_err();
+        let (rc, why) = say::<Shown>(&f, NOW, &["show", "--json"]).unwrap_err();
         assert_eq!(rc, 1, "{why}");
         assert!(!why.contains("BEGIN"), "{why}");
         assert!(health(d.path(), NOW).reason.is_some());
         let next = made(&f, NOW);
         assert_eq!(file(&f, ReadFile::Current), bad.as_bytes());
         switch_to(&f, NOW, &next).unwrap();
-        assert_eq!(show(&f, NOW)["current"]["pin"], json!(next));
+        assert_eq!(show(&f, NOW).pins()[0], Some(next.as_str()));
     }
 }
 
@@ -377,10 +415,9 @@ fn a_broken_waiting_file_is_replaced() {
     let current = made(&f, NOW);
     put(&f, ReadFile::Next, b"half");
     let shown = show(&f, NOW);
-    assert_eq!(shown["current"]["pin"], json!(current));
-    assert!(shown.get("next").is_none());
+    assert_eq!(shown.pins(), [Some(current.as_str()), None]);
     let next = made(&f, NOW);
-    assert_eq!(show(&f, NOW)["next"]["pin"], json!(next));
+    assert_eq!(show(&f, NOW).pins()[1], Some(next.as_str()));
 }
 
 /// The adapter's fixtures were made by another program, their pins with
@@ -416,10 +453,10 @@ fn openssl(words: &[&str], on: &Path) -> Result<Vec<u8>, String> {
 fn openssl_reads_and_verifies_it() {
     let d = TestDir::new("read-cert-openssl");
     let f = folder(&d);
-    let made = say(&f, NOW, &["make", "--json"]).unwrap();
+    let made = make_with(&f, NOW, &[]).cert;
     let current = f.path(ReadFile::Current);
     let cert = d.join("cert.pem");
-    fs::write(&cert, text(&made["certificate"])).unwrap();
+    fs::write(&cert, &made.certificate).unwrap();
     let verify = |now: i64| {
         let now = now.to_string();
         let mut words = vec!["verify", "-x509_strict", "-check_ss_sig"];
@@ -446,7 +483,7 @@ fn openssl_reads_and_verifies_it() {
     // The public half of the private key in the file is the one that is pinned.
     openssl(&["pkey", "-noout", "-check", "-in"], &current).unwrap();
     let public = openssl(&["pkey", "-pubout", "-outform", "DER", "-in"], &current).unwrap();
-    assert_eq!(json!(sha256_hex(&public)), made["pin"]);
+    assert_eq!(sha256_hex(&public), made.pin);
 }
 
 /// Readers pin the key, so one pin must name one certificate: each that is
@@ -458,22 +495,22 @@ fn no_key_is_signed_twice() {
     let (mut pins, mut keys, mut serials) = (HashSet::new(), HashSet::new(), HashSet::new());
     for round in 0..8 {
         let now = NOW + round * DAY;
-        let made = say(&f, now, &["make", "--replace", "--json"]).unwrap();
-        assert_eq!(made["new"], true);
+        let made = make_with(&f, now, &["--replace"]);
+        assert!(made.new);
         let slot = if round == 0 {
             ReadFile::Current
         } else {
             ReadFile::Next
         };
         let on = f.path(slot);
-        assert!(pins.insert(text(&made["pin"])), "a pin came back");
+        assert!(pins.insert(made.cert.pin.clone()), "a pin came back");
         assert!(keys.insert(openssl(&["pkey", "-in"], &on).unwrap()));
         let serial = openssl(&["x509", "-noout", "-serial", "-in"], &on).unwrap();
         // 16 random bytes in hex, but for zeros in front.
         assert!(serial.len() > "serial=".len() + 24, "{serial:?}");
         assert!(serials.insert(serial));
         if round % 2 == 1 {
-            switch_to(&f, now, &text(&made["pin"])).unwrap();
+            switch_to(&f, now, &made.cert.pin).unwrap();
         }
     }
 }
@@ -485,11 +522,11 @@ fn a_reader_takes_it_until_its_end_and_not_after() {
     for (now, days) in [(NOW, 14), (NOW, 90), (late, 365)] {
         let d = TestDir::new("read-cert-dates");
         let f = folder(&d);
-        let made = say(&f, now, &["make", "--days", &days.to_string(), "--json"]).unwrap();
+        let made = make_with(&f, now, &["--days", &days.to_string()]).cert;
         let ends = now + days * DAY;
-        assert_eq!(made["made"], json!(time::iso(now)));
-        assert_eq!(made["ends"], json!(time::iso(ends)));
-        let pin = text(&made["pin"]);
+        assert_eq!(made.made, time::iso(now));
+        assert_eq!(made.ends, time::iso(ends));
+        let pin = made.pin;
         for good in [now, ends] {
             Reader::new(&[&pin], good).read(&f).unwrap();
         }
