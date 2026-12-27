@@ -74,6 +74,8 @@ struct Schema {
     #[serde(default)]
     properties: BTreeMap<String, Schema>,
     items: Option<Box<Schema>>,
+    #[serde(default)]
+    required: Vec<String>,
     #[serde(rename = "enum", default)]
     words: Vec<Value>,
 }
@@ -174,6 +176,85 @@ fn each_answer_has_the_fields_of_its_tool_but_for_the_named_differences() {
         let mut have = BTreeSet::new();
         paths("", &schema(r.answer), &mut have);
         assert_eq!(have, want, "{} against {}", r.answer, r.tool);
+    }
+}
+
+/// What each route's answer always has, at the top and in the rows a reader
+/// decides on: the maker of the tool's answer gives each of them today.
+const ALWAYS: &[(&str, &str, &str)] = &[
+    ("read-status", "", "api limit paused stale status time"),
+    ("read-status", "limit", "state"),
+    ("read-status", "queue", "building inLine review stopped"),
+    ("read-status", "cycles[]", "issue running"),
+    ("read-events", "", "api events more next"),
+    ("read-events", "events[]", "kind log text"),
+    ("read-decisions", "", "api decisions whole"),
+    (
+        "read-decisions",
+        "decisions[]",
+        "decision issue reason time",
+    ),
+    ("read-runs", "", "api days runs stale"),
+    ("read-runs", "runs[]", "id issue kind started"),
+    ("read-run", "", "api run stale"),
+    ("read-run", "run", "id issue kind logs started"),
+    ("read-run", "run.logs[]", "bytes file"),
+    ("read-log", "", "api file id offset size text"),
+];
+
+/// Each required field is a field of its object, and those that a reader
+/// decides on are required.
+#[test]
+fn what_a_reader_decides_on_is_always_there() {
+    fn walk(at: &str, schema: &Schema, out: &mut BTreeMap<String, String>) {
+        for name in &schema.required {
+            assert!(schema.properties.contains_key(name), "{at}: {name}");
+        }
+        let mut required = schema.required.clone();
+        required.sort();
+        out.insert(at.to_string(), required.join(" "));
+        for (key, sub) in &schema.properties {
+            let path = if at.is_empty() {
+                key.clone()
+            } else {
+                format!("{at}.{key}")
+            };
+            walk(&path, sub, out);
+            if let Some(items) = &sub.items {
+                walk(&format!("{path}[]"), items, out);
+            }
+        }
+    }
+    for (name, at, want) in ALWAYS {
+        let mut required = BTreeMap::new();
+        walk("", &schema(name), &mut required);
+        assert_eq!(required[*at], *want, "{name} {at}");
+    }
+}
+
+/// What the tools print on their fixtures fits the schemas of the routes, with
+/// the names that the routes change.
+#[test]
+fn what_the_tools_print_fits_the_answers_of_the_routes() {
+    for (file, answer) in [
+        ("status", "read-status"),
+        ("issues", "read-issues"),
+        ("endings", "read-endings"),
+        ("decisions", "read-decisions"),
+        ("sessions-list", "read-runs"),
+        ("sessions-one", "read-run"),
+        ("park", "read-stop"),
+    ] {
+        let mut text = read(&format!("console/mcp/tests/fixtures/golden/{file}.json"));
+        let route = ROUTES.iter().find(|r| r.answer == answer).unwrap();
+        if let Some((was, is)) = route.renamed {
+            let (was, is) = (format!("\"{was}\":"), format!("\"{is}\":"));
+            assert!(text.contains(&was), "{file} has no {was}");
+            text = text.replacen(&was, &is, 1);
+        }
+        // A word that this fixture alone has: no writer of the snapshot has it.
+        let text = text.replace("\"file\": \"developer\"", "\"file\": \"console\"");
+        assert_eq!(schema_errors(answer, &text), "", "{file} as {answer}");
     }
 }
 

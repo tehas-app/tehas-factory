@@ -128,6 +128,9 @@ field settings-rules.host[].building
 # building=read-interface field read-cert-make.certificate
 # building=read-interface field read-cert-show.api
 # building=read-interface field read-cert-show.now
+# building=read-interface field read-cert-show.state
+# building=read-interface field read-cert-show.state.word
+# building=read-interface field read-cert-show.state.written
 # building=read-interface field read-cert-show.current
 # building=read-interface field read-cert-show.current.pin
 # building=read-interface field read-cert-show.current.made

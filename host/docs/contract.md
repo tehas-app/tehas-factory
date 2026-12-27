@@ -2997,13 +2997,20 @@ and promise nothing** until the release that ships the feature
   `~/.config/tehas/env`. While the feature is building `on` stops every
   command that loads the settings with exit 78 and names `read-interface`.
 - The port 8083, on the address `TEHAS_HOST_ADDR` names, else the loopback.
-  TLS 1.3 only, and nothing answers over plain HTTP.
+  TLS 1.3 only, and nothing answers over plain HTTP. Every answer, a refusal
+  too, has a `Content-Length` or comes in chunks, so a reader sees one that was
+  cut.
 - The unit `tehas-read.service`, which will run `read serve` of `tehasbot`, and
   the program `tehas-read`.
 - `tehas read-key make`, `list` and `remove`, `tehas read-cert show`, `make` and
   `switch`, and `tehas read confirm`: rows of `api/commands.txt` marked
   `building=read-interface`. The commands need no settings and do not ask
   whether the interface is on.
+- `state` in what `tehas read-cert show --json` prints: whether the time that the
+  server wrote last lets it open its port. `good` and `new` do. `old`, `ahead`
+  and `missing` keep it shut until `tehas read confirm`, and `clock` until the
+  system calls its clock synchronised. A reader that cannot connect asks here
+  whether the port is shut for that.
 - `checks.read` of the health file: `on`, `installed`, `answers`, `ends` and
   `reason`.
 - `api/openapi.yaml`, where each route is marked `x-building`, and the schemas
