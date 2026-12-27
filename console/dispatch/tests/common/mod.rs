@@ -12,6 +12,7 @@
 
 #![allow(dead_code)] // each test file uses a part of this module
 
+pub mod planning;
 pub mod replies;
 pub mod words;
 use serde_json::{json, Value};

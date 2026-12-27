@@ -11,10 +11,10 @@
 //! The poll judges once, after it settles the pins, and the dispatcher's
 //! rules read the verdicts (R1). The old rules this replaced there are gone:
 //! `events::standing_actor`, `events::standing_past_bot` and
-//! `events::sole_application`. `events::label_actor`, `events::plan_credit`,
-//! `events::label_state` and `grant` stay for the readers not moved yet: the
-//! plan's own check in apply, the console's label rule, the cycle's gives,
-//! and the label events that hold rather than grant.
+//! `events::sole_application`. `events::label_actor` and `events::label_state`
+//! stay for the dispatcher's rules that credit nobody: whose mark of a refresh
+//! it is, whether a label is older than a start, and the label events that
+//! hold rather than grant.
 //!
 //! The policies differ from the old rules, and these are the ones taken:
 //!
@@ -34,17 +34,15 @@
 //!   the marks.
 //! - `standing` here needs the issue to carry the label, and refuses an
 //!   application a start used up or one made before the issue was moved
-//!   here; `events` reads none of the three. `last_application` here refuses a transfer;
-//!   `plan_credit` does not. A move is an event no word of tehas names, and
+//!   here; `events` reads none of the three. `last_application` refuses a transfer.
+//!   A move is an event no word of tehas names, and
 //!   no caller asks for those yet, so the transfer rule is dormant: every
 //!   issue reads as moved never. The caller gives
 //!   each issue the mark of the start that used it up, as the store keeps
 //!   it, and an application at or before it is [`Why::Spent`].
-//! - The millwright: `plan_credit` refuses it even when listed. Here it is
-//!   [`Why::Millwright`] in every query, listed or not.
-//! - `plan_credit` takes the login the plan's record names and checks it
-//!   applied the label last; `last_application` returns the credit and the
-//!   caller compares.
+//! - The millwright: [`Why::Millwright`] in every query, listed or not.
+//! - `last_application` returns the credit, and the caller compares it with
+//!   the login the plan's record names.
 //! - `sole_application` reads the events after the plan's time.
 //! - `standing_past_bot`, as `events::standing_past_bot`, reads no consumed
 //!   mark: a start on the epic, such as a plan session, does not take its
@@ -2742,6 +2740,23 @@ mod tests {
         );
 
         let i = issue(&[Plan], vec![off(Plan, "E1", "bob", 100)]);
+        assert_eq!(why(judged(i).last_application(7, Plan)), Some(Why::NoEvent));
+    }
+
+    #[test]
+    fn a_plan_is_credited_to_who_applied_its_label_last() {
+        let last = |login| {
+            let history = vec![on(Plan, "E1", "ann", 100), on(Plan, "E2", login, 200)];
+            judged(issue(&[Plan], history)).last_application(7, Plan)
+        };
+        let c = last("bob");
+        let c = c.credited().expect("credited");
+        assert_eq!((c.by(), c.at()), ("bob", 200));
+        assert_eq!(why(last("eve")), Some(Why::NotAllowed));
+
+        // Another label's application is no plan.
+        let refine = GrantLabel::Refine;
+        let i = issue(&[refine], vec![on(refine, "E1", "ann", 100)]);
         assert_eq!(why(judged(i).last_application(7, Plan)), Some(Why::NoEvent));
     }
 

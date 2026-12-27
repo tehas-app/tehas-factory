@@ -81,35 +81,6 @@ fn site_in(
     }
 }
 
-/// A tickets handle for a read a person waits on, on the branch the
-/// instance holds: the operator's site where `operator_site_in` settles
-/// one, asked as the factory by `caller`; `Err` with the reason when there
-/// is no handle, the refusal in the words `operator_site_in` gives, or the
-/// answer of a site that serves no tickets port. The caller refuses on an
-/// `Err` and asks GitHub no other way. Where `operator_site_in` answers no
-/// site, `direct` is the handle, as on a host before the plugin part and
-/// as the poll reads; on the adapter branch it never runs, so no runner of
-/// gh is made there.
-pub fn operator_tickets(
-    lookup: &dyn Fn(&str) -> Option<String>,
-    home: Option<&std::path::Path>,
-    caller: &'static str,
-    pin: Result<Option<tehas_ports::ProjectId>, String>,
-    direct: impl FnOnce() -> Box<dyn tehas_ports::Tickets>,
-) -> Result<Box<dyn tehas_ports::Tickets>, String> {
-    match operator_site_in(lookup, home, pin)? {
-        // The read asks the operator's site, and the caller's maker of a
-        // gh handle never runs.
-        Some(site) => {
-            use tehas_ports::{Actor, Caller, Scope};
-            site.tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
-                .map(|h| h as Box<dyn tehas_ports::Tickets>)
-                .map_err(|_| "no site serves the tickets port".to_string())
-        }
-        None => Ok(direct()),
-    }
-}
-
 /// The operator's site over the console's own caller socket, or the
 /// cycles' where the cycle that started this command set its mark, or the
 /// dispatcher's where the dispatcher that started it set its own

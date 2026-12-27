@@ -267,18 +267,11 @@ pub fn reads() -> usize {
     page::reads() + HAND.with(Cell::get)
 }
 
-/// `doc` with the import map `map` as its first script, where
-/// `page::import_map_at` places it, the tokenizer of the page's reads
-/// reading the page: just after the `<head>` start tag, or else just
-/// after the doctype and an `<html>` start tag, before any other tag or
-/// text. The browser's policy then names the map by its hash, as any
-/// inline script.
-pub fn with_import_map(doc: &[u8], map: &str) -> Vec<u8> {
-    placed(doc, page::import_map_at(doc), map)
-}
-
-/// `doc` with the import map `map` at `at`, a place
-/// `page::import_map_at` found and [`keep`] kept.
+/// `doc` with the import map `map` as its first script at `at`, the place
+/// `page::import_map_at` found and [`keep`] kept: just after the `<head>`
+/// start tag, or else just after the doctype and an `<html>` start tag,
+/// before any other tag or text. The browser's policy then names the map
+/// by its hash, as any inline script.
 pub fn placed(doc: &[u8], at: usize, map: &str) -> Vec<u8> {
     let at = at.min(doc.len());
     let block = format!("<script type=\"importmap\">{map}</script>");

@@ -1077,7 +1077,8 @@ What to do when it cannot is under [The sandbox cannot push](#the-sandbox-cannot
 
 The work of a parked cycle is not lost. Its commits are in the cycle's own
 workspace, `~/tehas/work/<product>-<N>/.worktrees/issue-<N>-*`, and the
-driver's combined commit is on the local branch `feature/issue-<N>-...` there.
+driver's combined commit is on the local branch `feature/issue-<N>-...` there,
+or on `lean/issue-<N>` after a lean cycle.
 A retry moves that workspace to `<product>-<N>.before-retry`.
 Once the push works, retry.
 
@@ -1176,7 +1177,8 @@ log and asked the adapter for the bot's pull request of the branch that
   change is then either unpushed or pushed without a pull request. The
   commits are in the cycle's workspace, on the local branch
   `feature/issue-<N>-...` there: `git -C ~/tehas/work/<product>-<N> log
-  feature/issue-<N>-...`, then push it and open the pull request by
+  feature/issue-<N>-...` (`lean/issue-<N>` after a lean cycle), then push it
+  and open the pull request by
   hand, or retry for a fresh cycle.
 - The step is `-` when the run log has no step for this cycle at all, which is
   what says `tehas work` stopped before it started the container. Read

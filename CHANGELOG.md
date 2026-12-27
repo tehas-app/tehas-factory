@@ -471,9 +471,12 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - When the newest release is not on `main`, the tagging command says to merge its tag, which also helps where its minor's branch does not hold it. The handbook says that a minor needs its .0 published before `main` takes in the next one, who lets a release branch be made again, and how the mark of the latest release is set by hand.
 - The manual says what a bare 403 does: it is a denial, and a read that gets one is not tried again. The next poll asks again. Three pages said that such a read is tried once more, which has not been so since v2.2.0. Nothing in the program changes.
 - The contract page counts the GitHub calls of an idle poll rightly: 6 by default, 7 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK` and 8 with both. Open issues that ask for nothing add no call, but GitHub counts one request more for each further 25 of them past the first 25. The page said 5, 6 and 7, without the search of the tidy that ends each poll. This is a correction: no call was added, and v2.2.3 makes as many.
-- The release runs the GitHub plugin v2.1.0-rc.1, the first release candidate
+- The release runs the GitHub plugin v2.1.0-rc.2, the second release candidate
   of the plugin for tehas 2.3. The GitHub App needs no new permission since
   v2.3.0-beta.4.
+- The start page, the plugins page and the example `optional.env` say what this release does: `plugins` has shipped and is off by default, the plugin design is specification 2.0.0, and `TEHAS_ADAPTER` reads `off`, `0` and the default adapter's name as unset.
+- Where the factory knows an issue's pull request by its branch, it knows the branch of a lean cycle, `lean/issue-<n>`, too. A poll stops a running lean cycle when a pull request that it opened since it began is merged or closed. `tehas finish` finds the work that a stopped lean cycle left, and refuses while a pull request of the bot or of an allowed account is open on that branch. A retry with the comments does not read the lean pull request of another issue, also when its text closes this issue too.
+- The features page says which values `TEHAS_ADAPTER` takes: `off`, `0` and the default adapter's own plugin name load as unset, and any other value stops every command with 78.
 
 ### Adopter action
 

@@ -40,6 +40,33 @@ pub const UNREACHED: [&str; 3] = ["gh", "docker", GIT_BIN];
 /// imports it from here.
 pub const GIT_BIN: &str = "git";
 
+/// One command on the repository at `repo`, with no config but its
+/// own: its standard output, trimmed.
+#[cfg(test)]
+pub(crate) fn named_git(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new(GIT_BIN)
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+        .output()
+        .expect("the command runs");
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .expect("text")
+        .trim()
+        .to_string()
+}
+
 /// The tests' resolver (`TEHAS_TEST_RESOLVER` of tehas-adapter-api's
 /// names) a test gives every program it starts and every process that
 /// asks the direct path's names itself: each name answers this address of

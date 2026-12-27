@@ -6,6 +6,8 @@
 
 use super::*;
 use std::path::PathBuf;
+use std::process::Command;
+use tehas_core::testing::GIT_BIN;
 
 /// A source repository whose one commit holds `files` and, when given,
 /// a `.gitattributes` of `attributes`, cloned with the `-c` settings of

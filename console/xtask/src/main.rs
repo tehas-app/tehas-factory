@@ -13,7 +13,7 @@
 //!   xtask pins move --root <dir> [--release vX.Y.Z[-beta.N]]
 //!   xtask test --root <dir> [path...]
 //!   xtask kani-shard <kani-list.json> <index> <count>
-//!   xtask kani-ran <kani-list.json> <index> <count> <output of cargo kani>
+//!   xtask kani-ran <kani-list.json> <index> <count> <output of cargo kani>...
 //!   xtask lean-test --root <dir> <file>
 //!   xtask lean-roster --root <dir> --report <file>
 //!   xtask lean-format <file>
@@ -49,8 +49,8 @@
 //! run. test
 //! is scripts/test.sh: src/run.rs. Each check of its pool runs as
 //! `xtask test-task`, a process of this program's own. kani-shard is
-//! the release gate's proofs job, and kani-ran holds what a run of it wrote to
-//! its list, which the gate does not ask yet: src/kani.rs. lean-test and lean-roster are the
+//! the release gate's proofs job, and kani-ran holds what its runs wrote to
+//! its list: src/kani.rs. lean-test and lean-roster are the
 //! test commands of .pi/work.json: src/lean.rs. plugin-types writes
 //! api/tehas.d.ts from api/wit: src/plugin_types.rs. plugin-shapes writes
 //! api/wit/shapes-2.0.0.txt from api/wit, and adapter-shapes writes
@@ -157,7 +157,7 @@ fn main() -> ExitCode {
             eprintln!("       xtask test --root <dir> [path...]");
             eprintln!("       xtask kani-shard <kani-list.json> <index> <count>");
             eprintln!(
-                "       xtask kani-ran <kani-list.json> <index> <count> <output of cargo kani>"
+                "       xtask kani-ran <kani-list.json> <index> <count> <output of cargo kani>..."
             );
             eprintln!("       xtask lean-test --root <dir> <file>");
             eprintln!("       xtask lean-roster --root <dir> --report <file>");
@@ -604,8 +604,18 @@ fn kani_shard(args: &[String]) -> ExitCode {
         .and_then(|(list, tree)| kani::shard(&list, &tree, index, count));
     match names {
         Ok(names) => {
-            for n in names {
-                tehas_core::outln!("{n}");
+            let free = read("/proc/meminfo").ok().and_then(|m| kani::free(&m));
+            let plan = kani::plan(names, free.unwrap_or(0));
+            let free = free.map_or("an unknown amount of".to_string(), |f| {
+                format!("{f} GiB of")
+            });
+            let jobs: Vec<String> = plan.iter().map(|r| r.jobs.to_string()).collect();
+            eprintln!(
+                "xtask: kani-shard: {free} memory free: proofs at once: {}",
+                jobs.join(" and ")
+            );
+            for run in plan {
+                tehas_core::outln!("{} {}", run.jobs, run.names.join(" "));
             }
             ExitCode::SUCCESS
         }
@@ -616,17 +626,23 @@ fn kani_shard(args: &[String]) -> ExitCode {
 fn kani_ran(args: &[String]) -> ExitCode {
     let usage = || {
         eprintln!(
-            "xtask: usage: xtask kani-ran <kani-list.json> <index> <count> <output of cargo kani>"
+            "xtask: usage: xtask kani-ran <kani-list.json> <index> <count> <output of cargo kani>..."
         );
         ExitCode::from(64)
     };
-    let [list, index, count, out] = args else {
+    let [list, index, count, outs @ ..] = args else {
         return usage();
     };
     let (Ok(index), Ok(count)) = (index.parse(), count.parse()) else {
         return usage();
     };
-    let ran = || kani::ran(&read(list)?, &kani_sources()?, index, count, &read(out)?);
+    let ran = || {
+        let outs = outs
+            .iter()
+            .map(|o| read(o))
+            .collect::<Result<Vec<_>, _>>()?;
+        kani::ran(&read(list)?, &kani_sources()?, index, count, &outs)
+    };
     match ran() {
         Ok(n) => {
             tehas_core::outln!("shard {index} of {count}: {n} proofs ran, each SUCCESSFUL");

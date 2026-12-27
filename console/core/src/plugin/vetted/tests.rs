@@ -2600,9 +2600,10 @@ fn a_parse_error_shows_the_file_s_text_escaped_and_cut() {
 }
 
 #[test]
-fn policy_words_parse_and_the_world_minor_answers() {
+fn policy_words_parse() {
     let p = Policy::parse(&plugin_world()).expect("a world and version");
-    assert_eq!(p.world_minor(), format!("{WORLD_PLUGIN}@2.0"));
+    assert_eq!(p.world, WORLD_PLUGIN);
+    assert_eq!((p.major, p.minor, p.patch), (2, 0, 0));
     assert!(Policy::parse(&format!("{TEHAS}:other@2.0.0")).is_none());
     assert!(Policy::parse(&format!("{WORLD_PLUGIN}@2.0")).is_none());
     assert!(Policy::parse(&format!("{WORLD_PLUGIN}@2.0.0.0")).is_none());

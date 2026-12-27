@@ -145,7 +145,7 @@ fn a_path_under_console_selects_the_shell_tests_that_take_a_program() {
         .fake("b_test.sh", "nothing at all")
         .fake("c_test.sh", "the console of a cycle")
         .fake("d_test.sh", "t_attach")
-        .fake("e_test.sh", "t_fake_limits")
+        .fake("e_test.sh", "t_renewer")
         .fake("f_test.sh", "T_ENV+=(TEHAS_CYCLE_FROM=unit)")
         .fake("g_test.sh", "no store or console in its prose");
     // The helpers of test/lib.sh that copy a program in, and the word console/

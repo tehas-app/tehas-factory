@@ -617,24 +617,6 @@ pub mod fake {
                 })
             })
         }
-
-        /// Whether a line was passed the git ref as a whole word: the
-        /// ref itself, its `+` form, the `<ref>/head` of a pull request
-        /// in either form, and each as the source of a fetch refspec.
-        pub fn ran_ref(&self, reference: &str) -> bool {
-            let forms = [
-                reference.to_string(),
-                format!("+{reference}"),
-                format!("{reference}/head"),
-                format!("+{reference}/head"),
-            ];
-            self.ran.iter().any(|l| {
-                l.split_whitespace().any(|word| {
-                    let source = word.split(':').next().unwrap_or(word);
-                    forms.iter().any(|f| source == f)
-                })
-            })
-        }
     }
 
     impl Exec for Fake {

@@ -11,7 +11,6 @@
 use std::fs;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -20,7 +19,6 @@ use std::time::Duration;
 use tehas_core::plugin::channel::serve;
 use tehas_core::plugin::gitcall;
 use tehas_core::plugin::narrow::Rules;
-use tehas_core::testing::GIT_BIN;
 use tehas_operator::{
     add_fs, add_git, add_log, CoreChannel, Exports, Files, Imports, Limits, Operator,
 };
@@ -32,6 +30,10 @@ use tehas_plugin_api::grant::{Grant, Grants, RepoPath, Rev, RunPath, Sha};
 use tehas_plugin_api::host::Host;
 use tehas_plugin_api::port::{Fs, Git, Log};
 use wasmtime::component::Component;
+
+mod clone_git;
+
+use clone_git::git;
 
 /// The port: the operator's real `Files` over a run's own directories,
 /// counting every call that reaches it, so a law can say a refused call
@@ -647,29 +649,6 @@ fn git_clone() -> (tempfile::TempDir, String) {
     git(at, &["commit", "-q", "-m", "The two bytes"]);
     let commit = git(at, &["rev-parse", "HEAD"]);
     (dir, commit)
-}
-
-/// One git command of the clone, as the git laws stand their clone up.
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new(GIT_BIN)
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "Law Author")
-        .env("GIT_AUTHOR_EMAIL", "law@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Law Author")
-        .env("GIT_COMMITTER_EMAIL", "law@example.invalid")
-        .env("GIT_AUTHOR_DATE", "1765000000 +0000")
-        .env("GIT_COMMITTER_DATE", "1765000000 +0000")
-        .output()
-        .expect("the git program runs");
-    assert!(out.status.success(), "{args:?}: {out:?}");
-    String::from_utf8(out.stdout)
-        .expect("text")
-        .trim()
-        .to_string()
 }
 
 /// A channel whose end is the core's own, the git harness the git laws

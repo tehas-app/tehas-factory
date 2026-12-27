@@ -84,7 +84,13 @@ pub fn origins(bytes: &[u8]) {
             "{}",
             page.origin
         );
-        assert!(!page.origin.contains("localhost"), "{}", page.origin);
+        let host = page.origin["https://".len()..].split(':').next();
+        let host = host.unwrap_or_default().trim_end_matches('.');
+        assert!(
+            host != "localhost" && !host.ends_with(".localhost"),
+            "{}",
+            page.origin
+        );
     }
 }
 

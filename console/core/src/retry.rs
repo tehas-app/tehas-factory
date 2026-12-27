@@ -95,20 +95,6 @@ pub fn again_in_time<T>(mut ask: impl FnMut() -> tehas_ports::Got<T>) -> tehas_p
     }
 }
 
-/// Why a run of asks stopped: the answer it kept, or the bound, the clock or
-/// the budget that refused the retry a rule asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stopped {
-    /// The answer the rule kept: nothing more was owed the call.
-    Answered,
-    /// A retry was asked for and the call had already made all its attempts.
-    AtCap,
-    /// A retry was asked for and no clock could measure the wait for it.
-    NoClock,
-    /// A retry was asked for and the `Budget` of the poll was spent.
-    NoBudget,
-}
-
 /// The retries one run pays for, whatever the order of its asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {

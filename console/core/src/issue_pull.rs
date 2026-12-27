@@ -4,9 +4,9 @@
 
 use serde_json::Value;
 
-/// A pull request is the issue's when its head is the issue's branch,
-/// `feature/issue-<n>` or `feature/issue-<n>-<slug>`, or its body closes the
-/// issue. The head is GitHub's answer and is only compared, never handed to git.
+/// A pull request is the issue's when its head is the issue's branch
+/// ([`issue_of_head`]), or its body closes the issue. The head is GitHub's
+/// answer and is only compared, never handed to git.
 pub fn names_issue(pr: &Value, issue: u64) -> bool {
     names_change(
         pr.get("headRefName").and_then(Value::as_str).unwrap_or(""),
@@ -18,15 +18,17 @@ pub fn names_issue(pr: &Value, issue: u64) -> bool {
 /// [`names_issue`] of a change as the ports give it: its head branch, and its
 /// body when it was read.
 pub fn names_change(head: &str, body: Option<&str>, issue: u64) -> bool {
-    let branch = format!("feature/issue-{issue}");
-    let named = head == branch || head.starts_with(&format!("{branch}-"));
-    named || body.is_some_and(|b| closes_issue(b, issue))
+    issue_of_head(head) == Some(issue) || body.is_some_and(|b| closes_issue(b, issue))
 }
 
-/// The issue whose branch `head` is, `feature/issue-<n>` or
-/// `feature/issue-<n>-<slug>`. None for a head that names no issue.
+/// The issue whose branch `head` is: `feature/issue-<n>` or
+/// `feature/issue-<n>-<slug>`, and `lean/issue-<n>` of a lean cycle, which
+/// takes no slug. None for a head that names no issue.
 pub fn issue_of_head(head: &str) -> Option<u64> {
-    let n = head.strip_prefix("feature/issue-")?.split('-').next()?;
+    let n = match head.strip_prefix("lean/issue-") {
+        Some(n) => n,
+        None => head.strip_prefix("feature/issue-")?.split('-').next()?,
+    };
     let number = !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit());
     n.parse().ok().filter(|_| number)
 }
@@ -202,6 +204,11 @@ mod tests {
             ("feature/issue-7", None, true),
             ("feature/issue-7-abc", None, true),
             ("feature/issue-7-a+b", None, true),
+            ("lean/issue-7", None, true),
+            ("lean/issue-70", None, false),
+            // Lean gives its branch no slug, so this is a person's own name.
+            ("lean/issue-7-x", None, false),
+            ("x/lean/issue-7", None, false),
             ("anything", Some("Fixes #7."), true),
             ("anything", Some("Resolved #7"), true),
             ("anything", Some("fixes:#7"), true),
@@ -235,6 +242,11 @@ mod tests {
             ("feature/issue-x", "Fixes #7", true),
             ("feature/issue-07", "Fixes #7", true),
             ("feature/issue-7x", "", false),
+            ("lean/issue-7", "Fixes #9", true),
+            ("lean/issue-9", "Fixes #7", false),
+            ("lean/issue-70", "Fixes #7", false),
+            ("lean/issue-07", "Fixes #7", true),
+            ("lean/issue-9-x", "Fixes #7", true),
             ("anything", "Fixes #7", true),
             ("anything", "see #7", false),
         ] {
@@ -252,6 +264,8 @@ mod tests {
             ("feature/issue-7-abc", ""),
             ("feature/issue-7-a+b", ""),
             ("feature/issue-70", ""),
+            ("lean/issue-7", ""),
+            ("lean/issue-70", ""),
             ("x", "Fixes #7."),
             ("x", "Fixes #7"),
             ("x", "Resolved #7"),
