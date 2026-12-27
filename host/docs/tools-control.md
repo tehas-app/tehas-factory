@@ -430,7 +430,9 @@ plugin taken out of `TEHAS_PLUGINS` loses its directory.
 `enable` writes `instance.env` after one yes and turns a plugin on from the
 address of its repository ([Turn one on](/plugins#turn-one-on)). `disable` and
 `remove` write it after one yes and turn the plugin
-off at once ([Turn one off](/plugins#turn-one-off)). `update` writes it after
+off at once ([Turn one off](/plugins#turn-one-off)). `remove` also deletes the
+data the plugin keeps for itself on this host, and says so before it asks.
+`update` writes it after
 one yes and moves a plugin to another version ([Move one to another
 version](/plugins#move-one-to-another-version)). [Their
 statuses](/contract#tehas-plugin).

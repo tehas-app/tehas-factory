@@ -37,8 +37,9 @@ const BARE: [(&str, usize); 5] = [
     ("console/core/src/settings/load.rs", 1),
     // The folder a refused file is in, named and asked for its owner.
     ("console/ops/src/update/findings.rs", 2),
-    // The instance directory, for its annexes and its vouched set.
-    ("console/ops/src/plugin.rs", 2),
+    // The instance directory, for its annexes and its vouched set, and to
+    // find the door of the instance's operator.
+    ("console/ops/src/plugin.rs", 3),
     // The two folders made and named, and the instance's kept for the steps.
     ("console/ops/src/setup.rs", 9),
     // The folder named and asked for its mode.
