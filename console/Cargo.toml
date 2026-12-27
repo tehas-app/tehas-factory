@@ -11,10 +11,11 @@
 # the adapters' world in adapter-api/, the plugins' operator in
 # operator/, the plugins' gate in plugin-gate/,
 # the manifest's reader in plugin-manifest/, the ports' types in ports/,
-# and the development tasks behind scripts/ in xtask/ as well.
+# and the development tasks behind scripts/ in xtask/, with lean's test
+# commands apart in xtask/lean/, as well.
 [workspace]
-members = ["adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "forge", "forge-supervise", "front", "host-feed", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "plugin-manifest", "ports", "store", "xtask"]
-default-members = [".", "adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "forge", "forge-supervise", "front", "host-feed", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "plugin-manifest", "ports", "store", "xtask"]
+members = ["adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "forge", "forge-supervise", "front", "host-feed", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "plugin-manifest", "ports", "store", "xtask", "xtask/lean"]
+default-members = [".", "adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "forge", "forge-supervise", "front", "host-feed", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "plugin-manifest", "ports", "store", "xtask", "xtask/lean"]
 
 [workspace.package]
 # The toolchain floor for the workspace: the version host/versions.env

@@ -2,7 +2,7 @@
 # Run every test target of the workspace in a checkout and write a JUnit
 # report of each test, for pi-rukas's lean driver: the verify.roster of
 # .pi/work.json. Lean runs it at a run's head and at its base and compares
-# the two. `xtask lean-roster` (console/xtask/src/lean.rs).
+# the two. `tehas-lean lean-roster` (console/xtask/lean/src/lean.rs).
 #
 #   scripts/lean-roster.sh <checkout> <report>
 #
@@ -19,5 +19,5 @@ set -uo pipefail
   exit 64
 }
 root=$(cd "$1" && pwd) || exit 2
-exec cargo run --quiet --locked --manifest-path "$root/console/Cargo.toml" -p tehas-xtask -- \
+exec cargo run --quiet --locked --manifest-path "$root/console/Cargo.toml" -p tehas-lean -- \
   lean-roster --root "$root" --report "$2"

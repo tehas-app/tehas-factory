@@ -33,6 +33,7 @@ const LAYERS: &[&[&str]] = &[
     &["tehas-plugin"],
     &["tehas-adapter", "tehas-plugin-gate", "console"],
     // The repository's own tools, which nothing that ships depends on.
+    &["tehas-lean"],
     &["tehas-xtask"],
 ];
 

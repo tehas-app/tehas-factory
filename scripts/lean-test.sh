@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run one test target's file, for pi-rukas's lean driver: the
-# verify.test of .pi/work.json. `xtask lean-test` (console/xtask/src/lean.rs).
+# verify.test of .pi/work.json. `tehas-lean lean-test` (console/xtask/lean/src/lean.rs).
 #
 #   scripts/lean-test.sh <file>
 #
@@ -18,5 +18,5 @@ root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
   echo "usage: scripts/lean-test.sh <file>" >&2
   exit 64
 }
-exec cargo run --quiet --locked --manifest-path "$root/console/Cargo.toml" -p tehas-xtask -- \
+exec cargo run --quiet --locked --manifest-path "$root/console/Cargo.toml" -p tehas-lean -- \
   lean-test --root "$root" "$1"

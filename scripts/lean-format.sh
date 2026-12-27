@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Format one Rust file in place for pi-rukas's lean driver: the verify.format
-# of .pi/work.json. `xtask lean-format` (console/xtask/src/lean.rs).
+# of .pi/work.json. `tehas-lean lean-format` (console/xtask/lean/src/lean.rs).
 #
 #   scripts/lean-format.sh <file>
 #
@@ -12,5 +12,5 @@ set -uo pipefail
   exit 64
 }
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
-exec cargo run --quiet --locked --offline --manifest-path "$root/console/Cargo.toml" -p tehas-xtask -- \
+exec cargo run --quiet --locked --offline --manifest-path "$root/console/Cargo.toml" -p tehas-lean -- \
   lean-format "$1"
