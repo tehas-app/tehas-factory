@@ -484,7 +484,10 @@ fn the_samples_of_a_plugin_views_messages_fit_their_schemas() {
         ("plugin-view-ready", &["sample"]),
         ("plugin-view-context", &["sample", "industry"]),
         ("plugin-view-press", &["sample"]),
-        ("plugin-view-output", &["sample", "empty", "nested"]),
+        (
+            "plugin-view-output",
+            &["sample", "empty", "nested", "too-large"],
+        ),
         ("plugin-view-answer", &["result", "refused"]),
         ("plugin-view-error", &["sample"]),
         ("plugin-view-request", &["sample", "upload"]),
@@ -575,6 +578,18 @@ fn the_samples_of_a_plugin_views_messages_fit_their_schemas() {
     let mut at = api("plugin-view-output.sample.json");
     at["run"]["at"] = json!("yesterday");
     assert!(!fits(&at, &output));
+    for (field, bad) in [
+        ("of", json!(0)),
+        ("of", json!("2")),
+        ("files", json!([{"name": "a.txt"}])),
+        ("files", json!([{"name": "a.txt", "bytes": -1}])),
+        ("files", json!([{"name": 1, "bytes": 1}])),
+        ("files", json!(vec![json!({"name": "a", "bytes": 1}); 201])),
+    ] {
+        let mut left = api("plugin-view-output.too-large.json");
+        left["too_large"][field] = bad.clone();
+        assert!(!fits(&left, &output), "too_large.{field} {bad}");
+    }
 }
 
 /// The host's context on ready is closed, with exactly its six fields and

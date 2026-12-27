@@ -47,6 +47,9 @@ export const RELAY_CALLS = 8;
 export const RELAY_STREAMS = 4;
 // The most bytes of an output or an answer, as JSON text.
 export const HOST_MAX = 1048576;
+// The most files `too_large` names, and the most bytes of them as JSON text.
+export const LEFT_OUT_MAX = 200;
+export const LEFT_OUT_BYTES = 262144;
 // The deepest a view's message nests arrays and objects.
 export const DEPTH_MAX = 32;
 // A confirm takes a click only after half a second in which the page heard
@@ -158,7 +161,7 @@ const HEARD = ["pointerdown", "pointerup", "click", "blur", "focus", "scroll"];
  */
 /**
  * The output the page gives the element: the last run, or null, and its files.
- * @typedef {{ run: { id: string, at: string } | null, files: Record<string, string> }} Output
+ * @typedef {{ run: { id: string, at: string } | null, files: Record<string, string>, too_large?: object }} Output
  */
 /**
  * A view's message the element takes, or why it refused one.
@@ -357,6 +360,19 @@ export function isReady(data) {
 }
 
 /**
+ * What an output past HOST_MAX leaves out: whole entries, the largest first.
+ * @param {Record<string, string>} files
+ */
+function leftOut(files) {
+  const all = Object.entries(files)
+    .map(([name, t]) => ({ name, bytes: new TextEncoder().encode(t).length }))
+    .sort((a, b) => b.bytes - a.bytes);
+  const left = all.slice(0, LEFT_OUT_MAX);
+  while (measure(left, LEFT_OUT_BYTES) > LEFT_OUT_BYTES) left.pop();
+  return { of: all.length, files: left };
+}
+
+/**
  * The page's output as the element sends it, or null when it is not one.
  * @param {unknown} out
  * @returns {Output | null}
@@ -370,7 +386,9 @@ function readOutput(out) {
   }
   if (!plain(files) || !Object.values(files).every((t) => typeof t === "string")) return null;
   const read = /** @type {Output} */ ({ run, files });
-  return measure({ type: "output", v: VERSION, ...read, next: "0".repeat(32) }, HOST_MAX) >>> 0 > HOST_MAX ? null : read; // -1
+  const bytes = measure({ type: "output", v: VERSION, ...read, next: "0".repeat(32) }, HOST_MAX);
+  if (bytes < 0 || (bytes > HOST_MAX && !run)) return null;
+  return bytes > HOST_MAX ? { run: read.run, files: {}, too_large: leftOut(read.files) } : read;
 }
 
 /**
@@ -603,7 +621,7 @@ class PluginView extends HTMLElement {
   /**
    * The plugin's last output, sent to the view now when it is ready and on
    * each ready after. False, and nothing sent, when it is not an output
-   * (a draft never comes this way) or is over HOST_MAX.
+   * (a draft never comes this way) or is over HOST_MAX with no run.
    * @param {unknown} out
    * @returns {boolean}
    */
@@ -1053,7 +1071,7 @@ class PluginView extends HTMLElement {
   #push(load) {
     const next = nonce();
     load.nonce = next;
-    load.port.postMessage({ type: "output", v: VERSION, run: this.#output.run, files: this.#output.files, next });
+    load.port.postMessage({ type: "output", v: VERSION, ...this.#output, next });
   }
 
   /**

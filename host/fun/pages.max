@@ -63,7 +63,11 @@
 # The adapter route rename lengthened the nav links these pages print:
 # granted by name on 2026-12-18 in the pull request, the markup and style
 # from 31427 to 31429.
-page dashboard 129437 31429
+# A view is told of an output that is too large, with the names and sizes of
+# its largest files: approved by the owner on 2026-12-27, the script from
+# 129437 to 140000. It is 130176 bytes today, plugin-view.js 42986 of it;
+# the rest is room for the next pieces of this feature.
+page dashboard 140000 31429
 # The same lengthening reaches the manual: granted by name on 2026-12-18
 # in the pull request, the markup and style from 23627 to 23629.
 page manual 0 23629

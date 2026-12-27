@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-view-output.schema.json",
   "title": "The host's output",
-  "description": "The last run's output, sent by the host element on each ready and after each run, with the nonce the next press uses. At most 1048576 bytes as JSON. A message from the host element to the view, on the load's port. Fields may be added in a later release: a view ignores a field it does not know, and reads a type or an error code it does not know as a refusal. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it, and test/kit_view_channel_test.mjs holds the element of host/fun/kit/plugin-view.js to them.",
+  "description": "The last run's output, sent by the host element on each ready and after each run, with the nonce the next press uses. At most 1048576 bytes as JSON: an output past that comes with its run, no files and too_large. A message from the host element to the view, on the load's port. Fields may be added in a later release: a view ignores a field it does not know, and reads a type or an error code it does not know as a refusal. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it, and test/kit_view_channel_test.mjs holds the element of host/fun/kit/plugin-view.js to them.",
   "type": "object",
   "required": [
     "type",
@@ -45,7 +45,45 @@
       "additionalProperties": {
         "type": "string"
       },
-      "description": "The output's files, keyed by each file's name relative to the run's out folder, with no leading /, no /out/ prefix, no .. step and folder names separated by /, so every name stays inside the out folder; the run's /out/_tehas is left out. Each value is the file's text."
+      "description": "The output's files, keyed by each file's name relative to the run's out folder, with no leading /, no /out/ prefix, no .. step and folder names separated by /, so every name stays inside the out folder; the run's /out/_tehas is left out. Each value is the file's text. Empty when too_large is there."
+    },
+    "too_large": {
+      "type": "object",
+      "required": [
+        "of",
+        "files"
+      ],
+      "description": "There only when the output was past the message's limit, so files is empty: what was left out.",
+      "properties": {
+        "of": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How many files the output has, those the list does not name among them."
+        },
+        "files": {
+          "type": "array",
+          "maxItems": 200,
+          "description": "The largest files, the largest first: at most 200, and at most 262144 bytes of this list as JSON. Smaller files past either limit are not named, and a name is never cut.",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "bytes"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The file's name, as a key of files would be. It is text, not markup."
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "The size of the file's text in UTF-8, not of its JSON."
+              }
+            }
+          }
+        }
+      }
     },
     "next": {
       "type": "string",
