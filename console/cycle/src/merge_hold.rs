@@ -33,14 +33,18 @@ const READS: Duration = Duration::from_secs(20);
 /// The name the reads are asked by.
 const CALLER: &str = "merge";
 
-/// The accounts whose word counts, and whether a program manages the host, on
-/// which hold comments count.
+/// The accounts whose word counts, and which hold comments do. On a host that
+/// a program manages they all count. On any other the issue's own count, while
+/// a comment may approve one.
 #[derive(Clone, Debug)]
 pub struct Who {
     pub allowed: String,
     pub bot: String,
     pub millwright: String,
     pub managed: bool,
+    /// `TEHAS_COMMENT_APPROVAL` is on. A value that is no switch's is off, as
+    /// where a start reads it.
+    pub comment_approval: bool,
 }
 
 impl Who {
@@ -52,6 +56,8 @@ impl Who {
             bot: accounts::bot(home).0,
             millwright: var("TEHAS_MILLWRIGHT_LOGIN"),
             managed: tehas_core::settings::managed(var),
+            comment_approval: tehas_core::settings::rules::switch(&var("TEHAS_COMMENT_APPROVAL"))
+                .unwrap_or(false),
         }
     }
 }
@@ -126,12 +132,15 @@ impl Work {
             .collect();
         let (mut credits, _) = judged_all(&mut *tickets, &self.home, &issues, &KINDS, approvers);
         let from = stands(&credits, n, parent, &rests).map_err(ended)?;
-        if !who.managed {
-            return Ok(());
-        }
-
         let since = rests.since;
         let site: Got<Box<dyn Site>> = Ok(Box::new(site));
+        if !who.managed {
+            if who.comment_approval {
+                unheld(&mut *tickets, &site, CALLER, n, since, &mut credits)
+                    .map_err(|e| ended((n, e)))?;
+            }
+            return Ok(());
+        }
         // The comments of the issue and of the epic its approval came from:
         // each look asks for those the next one needs.
         let mut known = false;

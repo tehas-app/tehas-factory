@@ -642,6 +642,11 @@ fn begun(added: &Added) -> Site {
 
 /// The home of the second attempt on issue 7, on an approval of its own.
 fn begun_home(name: &str) -> World {
+    begun_by(name, "event")
+}
+
+/// [`begun_home`] on an approval whose proof is `proof`.
+fn begun_by(name: &str, proof: &str) -> World {
     let w = home(name);
     let pins = tehas_core::home::Home::new(&w.home).state(tehas_core::home::State::LabelPins);
     std::fs::write(
@@ -650,7 +655,7 @@ fn begun_home(name: &str) -> World {
     )
     .expect("written");
     let given = u64::try_from(ago(GIVEN).secs()).expect("after 1970");
-    let ids = |id| ["--event-id", id, "--label-id", "LA_ready"];
+    let ids = |id| ["--event-id", id, "--label-id", "LA_ready", "--proof", proof];
     w.approve("alice", "approved", given - 600, &ids("LE_one"));
     w.store_locked(&["cycle-start", "7"]);
     w.store_locked(&["cycle-end", "7", "--attempt", "1", "--status", "failed"]);
@@ -660,8 +665,12 @@ fn begun_home(name: &str) -> World {
     w
 }
 
-/// The look a cycle has, on `site`.
+/// The look a cycle has, on `site`, where no comment approves an issue.
 fn real_look(w: &World, site: Arc<dyn p::Site>, managed: bool) -> Look {
+    look_where(w, site, managed, false)
+}
+
+fn look_where(w: &World, site: Arc<dyn p::Site>, managed: bool, comment_approval: bool) -> Look {
     merge_hold::look(Work {
         issue: 7,
         attempt: 2,
@@ -672,6 +681,7 @@ fn real_look(w: &World, site: Arc<dyn p::Site>, managed: bool) -> Look {
             bot: "tehas-bot[bot]".to_string(),
             millwright: String::new(),
             managed,
+            comment_approval,
         },
     })
 }
@@ -806,6 +816,61 @@ fn a_hold_comment_leaves_the_pull_request_open() {
         let end = cycle_asks(&w, &world, Arc::new(FakeSite::new(&world)), true);
         stays_open(case, &w, &world, &end);
     }
+}
+
+/// On a host that no program manages, a comment holds the issue it is on where
+/// a comment may approve one, as at a start.
+#[test]
+fn where_a_comment_approves_a_hold_comment_leaves_the_pull_request_open() {
+    let on_issue = Added {
+        issue: |t| t.note(70, "alice", ago(60), HOLD),
+        ..NOTHING
+    };
+    let elsewhere = Added {
+        epic: |t| t.note(50, "alice", ago(60), HOLD),
+        change: |c| c.talk(90, "alice", ago(60), HOLD),
+        ..NOTHING
+    };
+    let held_by = "a comment by alice holds #7";
+    // [the case, what is on the site, comment approval, why it is not merged]
+    let cases = [
+        ("held", &on_issue, true, Some(held_by)),
+        ("no hold", &NOTHING, true, None),
+        ("on the epic and the pull request", &elsewhere, true, None),
+        ("comment approval off", &on_issue, false, None),
+    ];
+    for (case, added, comment_approval, why) in cases {
+        for proof in ["comment", "event"] {
+            let case = format!("{case}, started by {proof}");
+            let w = begun_by("merge-by-comment", proof);
+            let world = begun(added);
+            let site = Arc::new(FakeSite::new(&world));
+            let look = look_where(&w, site.clone(), false, comment_approval);
+            let said = look(nine(), Instant::now() + Duration::from_secs(30));
+            assert_eq!(said.err().as_deref(), why, "{case}");
+            let stand = Stand::looking(&w, site, cycle(), Some(look));
+            let end = stand.asks(merge_as(&world));
+            if why.is_some() {
+                stays_open(&case, &w, &world, &end);
+            } else {
+                assert!(made(&end), "{case}: {end:?}");
+                assert_eq!(merges(&world), 1, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn where_a_comment_approves_unread_comments_leave_the_pull_request_open() {
+    let w = begun_by("merge-comments-unread", "comment");
+    let world = begun(&NOTHING);
+    let comments = Op::Blueprints(BlueprintsOp::Comments);
+    let look = Faulty::new(FakeSite::new(&world)).on(comments, Fault::Timeout);
+    let look = look_where(&w, Arc::new(look), false, true);
+    let site = Arc::new(FakeSite::new(&world));
+    let stand = Stand::looking(&w, site, cycle(), Some(look));
+    let end = stand.asks(merge_as(&world));
+    stays_open("unread", &w, &world, &end);
 }
 
 #[test]
