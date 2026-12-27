@@ -261,17 +261,9 @@ pub const PUSH_FAULT: &str = crate::home::State::PushFault.relative();
 /// in: one probe at a time, and a killed one leaves nothing without a name.
 pub const PUSH_PROBE: &str = "tehas-push-probe";
 
-/// A line of git's with the host's secrets replaced. The mask is a feature of
-/// `tehas_core`: a build without it masks nothing.
-#[cfg(feature = "mask")]
+/// A line of git's with the host's secrets replaced.
 pub fn mask_line(line: &str) -> String {
     crate::mask::mask(line)
-}
-
-/// The line as it stands where the build holds no mask.
-#[cfg(not(feature = "mask"))]
-pub fn mask_line(line: &str) -> String {
-    line.to_string()
 }
 
 /// The record of a push fault: when it was found, the bot whose token was
@@ -1548,7 +1540,6 @@ mod tests {
 
     /// The fault's record: the time as the ISO of the second given, the login as
     /// given, and git's line with the host's secrets replaced.
-    #[cfg(feature = "mask")]
     #[test]
     fn the_push_fault_record_names_its_time_its_login_and_a_masked_line() {
         let doc = push_fault_record(
