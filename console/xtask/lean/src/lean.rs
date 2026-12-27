@@ -5,13 +5,16 @@
 //! submitted test before lean freezes it.
 //!
 //! Lean freezes tests as files, so only a file that is a test target of its
-//! own counts. Each target runs on its own: cargo prints which target runs on
-//! stderr and the results on stdout, so one run per target is what ties a
-//! result to its target.
+//! own counts. The roster builds every target in one `cargo test`, which runs
+//! them one after another through src/program.rs: it keeps each program's
+//! output apart, which ties a result to its target.
 
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use crate::{program, workspace};
 
 /// A test target: `cargo test -p <package> --test <target>` runs `file`.
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -143,11 +146,10 @@ fn shared_target(root: &Path) -> Option<std::path::PathBuf> {
     Some(common.parent()?.join("console/target"))
 }
 
-fn cargo_test(root: &Path, t: &Target) -> Command {
+fn cargo_test(root: &Path) -> Command {
     let mut c = Command::new("cargo");
     c.args(["test", "--locked", "--offline", "--manifest-path"])
         .arg(root.join("console/Cargo.toml"))
-        .args(["-p", &t.package, "--test", &t.target])
         .current_dir(root);
     if let Some(dir) = shared_target(root) {
         c.env("CARGO_TARGET_DIR", dir);
@@ -190,7 +192,10 @@ pub fn run_test(root: &Path, all: &[Target], file: &str) -> u8 {
         );
         return 1;
     }
-    match cargo_test(root, t).status() {
+    match cargo_test(root)
+        .args(["-p", &t.package, "--test", &t.target])
+        .status()
+    {
         Ok(s) => s.code().map_or(1, |c| u8::try_from(c).unwrap_or(1)),
         Err(e) => {
             eprintln!("lean-test: cargo: {e}");
@@ -199,22 +204,143 @@ pub fn run_test(root: &Path, all: &[Target], file: &str) -> u8 {
     }
 }
 
+/// How long one test program of a roster may run, in seconds.
+pub const LIMIT: u64 = 1200;
+
+/// What `cargo test` built, each by its source.
+#[derive(Default)]
+struct Build {
+    programs: HashMap<PathBuf, PathBuf>,
+    /// False when one did not build: cargo then ran none.
+    whole: bool,
+}
+
+/// One `cargo test` over `args`, each program run through src/program.rs into
+/// `dir`. A failed build's errors go to stderr.
+fn run_all(root: &Path, dir: &Path, limit: u64, args: &[&str]) -> std::io::Result<Build> {
+    let runner = [
+        dir.join("runner").display().to_string(),
+        program::COMMAND.to_string(),
+        dir.display().to_string(),
+        limit.to_string(),
+    ];
+    // An argument and not a variable, which the tests' own cargo would take.
+    let runner = format!("target.'cfg(all())'.runner={runner:?}");
+    let out = cargo_test(root)
+        .args(["--no-fail-fast", "--message-format=json-render-diagnostics"])
+        .args(["--config", &runner])
+        .args(args)
+        .output()?;
+    let build = read_build(&String::from_utf8_lossy(&out.stdout));
+    if !build.whole {
+        eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+    }
+    Ok(build)
+}
+
+/// Cargo's messages, a JSON object on each line.
+fn read_build(messages: &str) -> Build {
+    let mut build = Build::default();
+    for line in messages.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if v["reason"] == "build-finished" {
+            build.whole = v["success"] == true;
+        }
+        if let (Some(src), Some(program)) =
+            (v["target"]["src_path"].as_str(), v["executable"].as_str())
+        {
+            build.programs.insert(src.into(), program.into());
+        }
+    }
+    build
+}
+
+/// Build all targets in one go and run them, one after another. Gives the
+/// program of each target that built, by the target's file.
+fn run_built(
+    root: &Path,
+    all: &[Target],
+    dir: &Path,
+    limit: u64,
+) -> std::io::Result<HashMap<String, PathBuf>> {
+    // Cargo may replace this very program when it builds the workspace.
+    std::fs::copy(std::env::current_exe()?, dir.join("runner"))?;
+    let build = run_all(root, dir, limit, &["--workspace", "--test", "*"])?;
+    let mut programs = HashMap::new();
+    let mut add = |build: &Build| {
+        for t in all {
+            if let Some(p) = build.programs.get(&root.join(&t.file)) {
+                programs.insert(t.file.clone(), p.clone());
+            }
+        }
+    };
+    add(&build);
+    if build.whole {
+        return Ok(programs);
+    }
+    // Cargo ran nothing. The good ones run now, in the same build. Cargo
+    // builds a package's commands for its tests, so they must have built too.
+    let commands = workspace::cargo_metadata(root)
+        .and_then(|json| workspace::commands(&json))
+        .unwrap_or_default();
+    let built = |src: &Path| build.programs.contains_key(src);
+    let (good, broken): (Vec<&Target>, Vec<&Target>) = all.iter().partition(|t| {
+        built(&root.join(&t.file))
+            && commands
+                .iter()
+                .all(|(package, src)| *package != t.package || built(src))
+    });
+    // --test takes a name in every package, so a target that shares its name
+    // with a broken one runs by its package.
+    let (twins, alone): (Vec<&Target>, Vec<&Target>) = good
+        .into_iter()
+        .partition(|t| broken.iter().any(|b| b.target == t.target));
+    let names: BTreeSet<&str> = alone.iter().map(|t| t.target.as_str()).collect();
+    if !names.is_empty() {
+        let mut args = vec!["--workspace"];
+        args.extend(names.iter().flat_map(|n| ["--test", n]));
+        add(&run_all(root, dir, limit, &args)?);
+    }
+    for t in twins {
+        let args = ["-p", &t.package, "--test", &t.target];
+        add(&run_all(root, dir, limit, &args)?);
+    }
+    Ok(programs)
+}
+
 /// `lean-roster`: run every target and write the report. 0 when every test
 /// passed, 1 when one failed or a target did not build, 2 when a built target
 /// failed with no failing test or the report could not be written: lean
-/// reads that as a broken bench, not a verdict.
-pub fn run_roster(root: &Path, all: &[Target], report_to: &Path) -> u8 {
+/// reads that as a broken bench, not a verdict. A program that runs longer
+/// than `limit` seconds is ended, and its unfinished tests failed.
+pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limit: u64) -> u8 {
+    let dir = std::env::temp_dir().join(format!("lean-roster-{}", std::process::id()));
+    let status = std::fs::create_dir(&dir)
+        .and_then(|()| run_built(root, all, &dir, limit))
+        .map(|programs| write_report(all, &programs, &dir, report_to));
+    let _ = std::fs::remove_dir_all(&dir);
+    status.unwrap_or_else(|e| {
+        eprintln!("lean-roster: {e}");
+        2
+    })
+}
+
+fn write_report(
+    all: &[Target],
+    programs: &HashMap<String, PathBuf>,
+    dir: &Path,
+    report_to: &Path,
+) -> u8 {
     let mut runs = Vec::new();
     let mut status = 0;
     for t in all {
-        let out = match cargo_test(root, t).output() {
-            Ok(o) => o,
-            Err(e) => {
-                eprintln!("lean-roster: cargo: {e}");
-                return 2;
-            }
-        };
-        let stdout = String::from_utf8_lossy(&out.stdout);
+        let out = programs
+            .get(&t.file)
+            .map(|p| program::left(dir, p))
+            .unwrap_or_default();
+        let stdout = out.stdout;
         let mut cases = cases(&stdout);
         let ok = built(&stdout);
         cases.insert(
@@ -227,19 +353,15 @@ pub fn run_roster(root: &Path, all: &[Target], report_to: &Path) -> u8 {
         if !ok {
             eprintln!(
                 "lean-roster: {}::{} did not build\n{}",
-                t.package,
-                t.target,
-                String::from_utf8_lossy(&out.stderr)
+                t.package, t.target, out.stderr
             );
         }
         if cases.iter().any(|c| c.outcome == Outcome::Failed) {
             status = status.max(1);
-        } else if !out.status.success() {
+        } else if !out.ok {
             eprintln!(
                 "lean-roster: {}::{} failed with no failing test\n{}",
-                t.package,
-                t.target,
-                String::from_utf8_lossy(&out.stderr)
+                t.package, t.target, out.stderr
             );
             status = 2;
         }
