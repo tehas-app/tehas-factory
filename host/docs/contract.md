@@ -2599,7 +2599,7 @@ and no `building` mark.
   is `{on, installed}`, with `reason` when it is not installed. The
   dispatcher, the cycle supervisor, the MCP server and the plugins' gate
   take their ports from the adapter host only where it is installed and
-  the host's own units give them its socket directory. The GitHub plugin
+  the host's own units give them its socket directory. GitHub Plugin
   serves a factory through the adapter host: the units give its callers the
   socket directory wherever the adapter host's unit stands (`bootstrap.sh
   plugins <user>` writes each caller's drop in with it). Once given,
