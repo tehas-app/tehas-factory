@@ -3,7 +3,7 @@
 
     python3 -I fuzz/make_corpora.py        # from the repository root
 
-It writes the seeds of three corpora, and only these three:
+It writes the seeds of four corpora, and only these four:
 
   corpora/door_ask/   whole door frames for `tehas_operator::fuzz::door_ask`.
                       The codec is `console/core/src/plugin/door.rs`: an
@@ -46,12 +46,21 @@ It writes the seeds of three corpora, and only these three:
                       a byte past the map, a cut body, a non-minimal head,
                       a port no port is, and a map that is not one.
 
+  corpora/manifest_read/ plugins' manifests for
+                      `tehas_plugin_manifest::fuzz::manifest_read`. The
+                      reader is `console/plugin-manifest/src/manifest.rs`.
+                      A name's front says the verdict, and the crate's
+                      corpus test holds it: `ok-` reads as a repository's
+                      own file, `annex-` as a file in the package of the
+                      annex `sample` at 1.2, `bad-` as neither.
+
 Other corpora under `corpora/` are handcrafted or minimised by a campaign
 and are not written here. Run the fixed corpora as ordinary tests with:
 
     cd console && cargo test --locked -p tehas-operator corpora
 """
 
+import json
 import struct
 import sys
 from pathlib import Path
@@ -60,6 +69,7 @@ HERE = Path(__file__).resolve().parent
 DOOR_DIR = HERE / "corpora" / "door_ask"
 LINK_DIR = HERE / "corpora" / "link_join"
 FORGE_DIR = HERE / "corpora" / "forge_frame"
+MANIFEST_DIR = HERE / "corpora" / "manifest_read"
 
 # The door's own caps, from console/core/src/plugin/door.rs.
 VERSION = 2
@@ -442,10 +452,104 @@ def write_forge():
     return inventory
 
 
+def manifest(*without, **fields):
+    """A manifest of the least fields, with `fields` set over them."""
+    m = {"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
+         "asks": ["product"]}
+    m.update(fields)
+    return json.dumps({k: v for k, v in m.items() if k not in without}).encode()
+
+
+SHA256 = "0" * 64
+VIEW = {"id": "map", "entry": "dist/view/map.html", "open": "dock"}
+MANIFEST_ADAPTER = {
+    "name": "relay", "kind": "adapter", "runtime": "component", "asks": ["http"],
+    "adapter": {"world": "tehas:adapter@1.0.0", "component": "dist/wasm/relay.wasm",
+                "realms": ["code-host", "issues"], "ports": ["https"], "credential": "token"},
+}
+
+MANIFEST_SEEDS = [
+    ("ok-least.json", "reads: the required fields alone", manifest),
+    ("ok-driver.json", "reads: a driver, an action with arguments and a hook",
+     lambda: manifest(
+         driver="dist/driver/main.js", timeout=300,
+         asks=["model:2000000", "action:refresh", "hook:after:change.offered"],
+         actions={"refresh": {"label": "Refresh", "args": {
+             "type": "object", "properties": {"why": {"type": "string", "maxLength": 200}},
+             "required": ["why"], "additionalProperties": False}}},
+         hooks=[{"at": "hook:after:change.offered", "entry": "dist/hook/change.js"}])),
+    ("ok-views.json", "reads: a view in a group, a skill and a version line",
+     lambda: manifest(
+         version="0.3.1", requires={"tehas": "2.1", "sample": "0.4"}, solid="1.8.1",
+         asks=["view:map", "skill:grill"], skills=["skills/grill/SKILL.md"],
+         groups=[{"id": "plans", "title": "Plans", "area": "top", "order": 10}],
+         views=[dict(VIEW, group="plans", order=20)])),
+    ("ok-modules.json", "reads: modules, a library and an origin",
+     lambda: manifest(
+         wasm={"engine": {"path": "dist/wasm/engine.wasm", "source": "src/engine/",
+                          "recipe": {"tool": "componentize-js", "at": 0.23}}},
+         view_wasm={"main": {"path": "dist/view/wasm/main.wasm"}},
+         vendor={"ms": {"version": "2.1.3", "upstream": "npm:ms@2.1.3",
+                        "files": {"index.js": SHA256}}},
+         origins={"api": {"url": "https://api.example.test", "credential": False,
+                          "methods": ["GET"], "body": "bounded(65536)"}})),
+    ("ok-adapter.json", "reads: an adapter", lambda: manifest(**MANIFEST_ADAPTER)),
+    ("ok-clock.json", "reads: times of the day", lambda: manifest(asks=["clock:mon-fri@06:30"])),
+    ("annex-claim.json", "reads under its annex: the claim, a repository and a commit",
+     lambda: manifest(requires={"annex": {"sample": "1.2"}}, version="1.2.3",
+                      repo_id="42", commit="a" * 40)),
+    ("bad-annex-release.json", "refused: a claim of another release",
+     lambda: manifest(requires={"annex": {"sample": "1.3"}})),
+    ("bad-annex-two.json", "refused: a claim of two annexes",
+     lambda: manifest(requires={"annex": {"sample": "1.2", "other": "1.2"}})),
+    ("bad-empty.json", "refused: no bytes", lambda: b""),
+    ("bad-cut.json", "refused: JSON cut short", lambda: manifest()[:-9]),
+    ("bad-list.json", "refused: a list, not an object", lambda: b"[" + manifest() + b"]"),
+    ("bad-utf8.json", "refused: a label that is no UTF-8",
+     lambda: manifest().replace(b"Floorplan", b"\xff\xfe")),
+    ("bad-deep.json", "refused: nested past the parser's depth",
+     lambda: manifest()[:-1] + b', "wasm": ' + b"[" * 200 + b"]" * 200 + b"}"),
+    ("bad-major.json", "refused: manifest version 1", lambda: manifest(plugin=1)),
+    ("bad-missing.json", "refused: no label", lambda: manifest("label")),
+    ("bad-field.json", "refused: a field that does not print, unknown",
+     lambda: manifest(**{"a\u202e\n\u0007b": 1})),
+    ("bad-label-line.json", "refused: a line break in the label",
+     lambda: manifest(label="Floor\nplan")),
+    ("bad-ask.json", "refused: an ask that is no grant", lambda: manifest(asks=["root:all"])),
+    ("bad-ask-twice.json", "refused: an ask twice",
+     lambda: manifest(asks=["product", "product"])),
+    ("bad-path-out.json", "refused: a driver outside dist/",
+     lambda: manifest(driver="dist/../main.js", timeout=1)),
+    ("bad-skill-out.json", "refused: a skill outside skills/",
+     lambda: manifest(asks=["skill:grill"], skills=["skills/../grill/SKILL.md"])),
+    ("bad-group-ring.json", "refused: two groups in each other",
+     lambda: manifest(
+         asks=["view:map"], views=[dict(VIEW, group="a")],
+         groups=[{"id": "a", "title": "A", "area": "top", "order": 1, "group": "b"},
+                 {"id": "b", "title": "B", "area": "top", "order": 1, "group": "a"}])),
+    ("bad-origin-address.json", "refused: an origin that is an address",
+     lambda: manifest(origins={"api": {"url": "https://127.0.0.1", "credential": False,
+                                       "methods": ["GET"], "body": "none"}})),
+    ("bad-adapter-driver.json", "refused: an adapter with a driver",
+     lambda: manifest(driver="dist/driver/main.js", timeout=1, **MANIFEST_ADAPTER)),
+    ("bad-number.json", "refused: seconds past 64 bits",
+     lambda: manifest(driver="dist/driver/main.js", timeout=10 ** 30)),
+]
+
+
+def write_manifest():
+    inventory = []
+    for name, why, make in MANIFEST_SEEDS:
+        (MANIFEST_DIR / name).write_bytes(make())
+        inventory.append((name, why))
+    return inventory
+
+
 def main():
     if not DOOR_DIR.is_dir() or not LINK_DIR.is_dir():
         sys.exit("run from the repository: fuzz/corpora/{door_ask,link_join} must exist")
     FORGE_DIR.mkdir(exist_ok=True)
+    MANIFEST_DIR.mkdir(exist_ok=True)
     print("door_ask:")
     for name, kind in write_door():
         print("  %-32s %s" % (name, kind))
@@ -454,6 +558,9 @@ def main():
         print("  %-32s %s" % (name, kind))
     print("forge_frame:")
     for name, kind in write_forge():
+        print("  %-32s %s" % (name, kind))
+    print("manifest_read:")
+    for name, kind in write_manifest():
         print("  %-32s %s" % (name, kind))
 
 
