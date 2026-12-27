@@ -5,9 +5,10 @@
 //! The parse is compiled-neutral: [`Kit::check_program`] reads a
 //! program's bytes, [`Kit::check_names`] the entry's `kit_names`.
 
+use super::shown;
 use super::vetted::is_kit_name;
-use super::{is_url, shown};
 use crate::grammar::is_hex;
+use crate::settings::plugins::is_url;
 use serde::Deserialize;
 
 /// The most bytes `kit.json` may be.

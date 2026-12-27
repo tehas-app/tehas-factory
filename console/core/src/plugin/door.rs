@@ -24,6 +24,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::plugin::gate::{self, Gated, NoAnswer, Reply};
+pub use crate::settings::plugins::{
+    component_max_of, COMPONENT_MAX, COMPONENT_MAX_MAX, COMPONENT_MAX_MIN,
+};
 
 /// The one version of the door's own frame. A frame of any other is
 /// refused.
@@ -65,40 +68,6 @@ pub const fn body_max(component_max: usize) -> usize {
 
 /// The body bound of the default component cap.
 const BODY_MAX: usize = body_max(COMPONENT_MAX);
-
-/// The largest component the door compiles when the instance names no
-/// other: the default of `TEHAS_PLUGIN_COMPONENT_MAX`. Past the cap the
-/// ask is refused. A 12 MB componentize-js driver leaves room under
-/// 32 MiB that 16 MiB did not (the probes of 2026-12-16).
-pub const COMPONENT_MAX: usize = 32 << 20;
-
-/// The least and the greatest `TEHAS_PLUGIN_COMPONENT_MAX` may name. The
-/// least is a run's own module bound; the greatest is what the vetting
-/// of a dist module holds a component to (`tehas_ops::plugin`), so the
-/// door never caps lower than the factory already does above it.
-pub const COMPONENT_MAX_MIN: usize = 1 << 20;
-pub const COMPONENT_MAX_MAX: usize = 64 << 20;
-
-/// The component cap the setting's text names: `Some` a whole number of
-/// mebibytes within [`COMPONENT_MAX_MIN`] and [`COMPONENT_MAX_MAX`],
-/// `None` for text that names no cap. The empty text is the instance
-/// leaving the setting out: the default, not a refusal.
-pub fn component_max_of(text: &str) -> Option<usize> {
-    if text.is_empty() {
-        return Some(COMPONENT_MAX);
-    }
-    // Digits alone, no sign and no leading zero: the grammar of "a
-    // whole number". The parse below would take "+33554432" and
-    // "033554432" as the same number written otherwise; the setting
-    // names one grammar, and anything else names no cap.
-    if text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let bytes = text.parse::<usize>().ok()?;
-    ((COMPONENT_MAX_MIN..=COMPONENT_MAX_MAX).contains(&bytes)
-        && bytes.is_multiple_of(COMPONENT_MAX_MIN))
-    .then_some(bytes)
-}
 
 /// The most files of a script one ask carries.
 pub const FILES_MAX: usize = 1024;

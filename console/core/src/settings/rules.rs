@@ -5,6 +5,7 @@
 //! The reasons are the words an operator reads and tests match, so a change
 //! to one is a change to behaviour.
 
+use super::plugins;
 use crate::grammar::all_digits;
 use tehas_plugin_manifest::caps;
 use tehas_plugin_manifest::shapes::{all, class};
@@ -148,16 +149,16 @@ pub enum Rule {
     /// Whole seconds from 0 to the bound: 0 refuses at once.
     Seconds(u64),
     /// `<name>=<url>@<commit>` entries, or with a version's tag in place of
-    /// the commit, [`crate::plugin::entries_of`].
+    /// the commit, [`plugins::entries_of`].
     Plugins,
-    /// Plugin names, the names [`crate::plugin::entries_of`] gives, one space
+    /// Plugin names, the names [`plugins::entries_of`] gives, one space
     /// apart: TEHAS_PLUGINS_OFF.
     PluginOff,
     /// A commit and its grants, [`caps::grants`].
     PluginGrants,
     /// The door's component cap: a whole number of bytes that is a whole
     /// number of mebibytes, from 1 MiB to 64 MiB, read by
-    /// [`crate::plugin::door::component_max_of`].
+    /// [`plugins::component_max_of`].
     ComponentMax,
     /// Slots at once: the count grammar of [`is_count`], 0 included.
     Slots,
@@ -693,11 +694,11 @@ fn verdict(rule: Rule, v: &str) -> Result<(), String> {
         ),
         // The bound of the count is TEHAS_PLUGINS_MAX, not the rule: the
         // load holds it, in plugins_together, where both lines are read.
-        Rule::Plugins => crate::plugin::entries_of(v, usize::MAX).map(|_| ()),
-        Rule::PluginOff => crate::plugin::off_list(v).map(|_| ()),
+        Rule::Plugins => plugins::entries_of(v, usize::MAX).map(|_| ()),
+        Rule::PluginOff => plugins::off_list(v).map(|_| ()),
         Rule::PluginGrants => caps::grants(v).map(|_| ()),
         Rule::ComponentMax => refuse(
-            !v.is_empty() && crate::plugin::door::component_max_of(v).is_some(),
+            !v.is_empty() && plugins::component_max_of(v).is_some(),
             COMPONENT_MAX_WHY,
         ),
         Rule::GateAddress => refuse(gate_address(v), GATE_WHY),

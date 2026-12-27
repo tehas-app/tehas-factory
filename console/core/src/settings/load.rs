@@ -28,8 +28,8 @@
 //! - Nothing falls back to a project: a setting with no generic default stays
 //!   unset until a command requires it.
 
-use super::renamed;
 use super::rules::{self, When, HOST, ROLES, SWITCH_WORDS, TABLE};
+use super::{plugins, renamed};
 use crate::features;
 use crate::home::State;
 use crate::kept::{self, Folder, Kept};
@@ -1146,14 +1146,13 @@ fn plugin_origins(vars: &mut Vars, file: &str) -> Result<(), String> {
 /// The plugin settings that mean something only together. Each line has
 /// passed its rule.
 fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
-    let pins =
-        crate::plugin::entries_of(&vars.text("TEHAS_PLUGINS"), usize::MAX).unwrap_or_default();
+    let pins = plugins::entries_of(&vars.text("TEHAS_PLUGINS"), usize::MAX).unwrap_or_default();
     // The bound of the count is the instance's: at TEHAS_PLUGINS_MAX the
     // lines load, one over them they do not, and the reason names the setting.
     let max = vars
         .text("TEHAS_PLUGINS_MAX")
         .parse()
-        .unwrap_or(crate::plugin::MAX_DEFAULT);
+        .unwrap_or(plugins::MAX_DEFAULT);
     if pins.len() > max {
         return Err(format!(
             "TEHAS_PLUGINS names {} plugins, more than the {max} of TEHAS_PLUGINS_MAX (see {file})",
@@ -1162,7 +1161,7 @@ fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
     }
     // A disabled name must be a plugin of the pins: turning off a thing the
     // factory does not have is a line an operator meant for another name.
-    for name in crate::plugin::off_list(&vars.text("TEHAS_PLUGINS_OFF")).unwrap_or_default() {
+    for name in plugins::off_list(&vars.text("TEHAS_PLUGINS_OFF")).unwrap_or_default() {
         if !pins.iter().any(|p| p.name == name) {
             return Err(format!(
                 "TEHAS_PLUGINS_OFF names {name}, which TEHAS_PLUGINS does not name: take the name out of TEHAS_PLUGINS_OFF or add the plugin to TEHAS_PLUGINS (see {file})"
@@ -1201,8 +1200,8 @@ fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
         ));
     }
     let one_level = vars.text("TEHAS_EDGE_ONE_LEVEL") == "1";
-    let names = crate::plugin::edge_names(&pins, &domain, one_level);
-    if let Some(name) = crate::plugin::twice(&names) {
+    let names = plugins::edge_names(&pins, &domain, one_level);
+    if let Some(name) = plugins::twice(&names) {
         return Err(format!(
             "two plugins would be served at {name}: rename one in TEHAS_PLUGINS (see {file})"
         ));
