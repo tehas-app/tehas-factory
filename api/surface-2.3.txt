@@ -124,3 +124,8 @@ flag gh run list --json
 flag gh run list --limit
 command gh run view
 flag gh run view --json
+field plugin-view-output.too_large
+field plugin-view-output.too_large.files
+field plugin-view-output.too_large.files[].bytes
+field plugin-view-output.too_large.files[].name
+field plugin-view-output.too_large.of
