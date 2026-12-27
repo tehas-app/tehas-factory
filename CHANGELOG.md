@@ -469,6 +469,11 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - A release's page and its section of the changelog are read as github.com shows them: a line such as "```sh" inside a code block does not end the block, a line that starts with "## " inside one does not end the section, and a short page has the targets of its links wherever they stand in the section. When the prerelease of another minor stops a tag, the tagging command also says what to do with a minor that is given up.
 - A heading that is nearly "### Adopter action" is refused by name also when a code block above it was left open.
 - When the newest release is not on `main`, the tagging command says to merge its tag, which also helps where its minor's branch does not hold it. The handbook says that a minor needs its .0 published before `main` takes in the next one, who lets a release branch be made again, and how the mark of the latest release is set by hand.
+- The manual says what a bare 403 does: it is a denial, and a read that gets one is not tried again. The next poll asks again. Three pages said that such a read is tried once more, which has not been so since v2.2.0. Nothing in the program changes.
+- The contract page counts the GitHub calls of an idle poll rightly: 6 by default, 7 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK` and 8 with both. Open issues that ask for nothing add no call, but GitHub counts one request more for each further 25 of them past the first 25. The page said 5, 6 and 7, without the search of the tidy that ends each poll. This is a correction: no call was added, and v2.2.3 makes as many.
+- The release runs the GitHub plugin v2.1.0-rc.1, the first release candidate
+  of the plugin for tehas 2.3. The GitHub App needs no new permission since
+  v2.3.0-beta.4.
 
 ### Adopter action
 
@@ -479,7 +484,7 @@ sets `PI_RUKAS_FOLLOW` to an older line takes that setting out.
 
 Run `sudo ./bootstrap.sh plugins <user>` again: it adds the operator's socket and its directory. No release carries the operator's program yet, so both units are skipped until one does.
 
-On a host that names an upstream, the App needs read on Actions, Checks and Commit statuses, and its installation must have accepted them: without one of the three the upstream refuses every call that goes as `cycle-lend` (tehas-app/tehas-factory#5821).
+On a host that names an upstream, the App needs read on Actions, Checks and Commit statuses, and its installation must have accepted them: without one of the three a cycle can read no checks and no runs and cannot merge, and all else goes on (tehas-app/tehas-factory#5821).
 
 - Who is concerned: a host with `TEHAS_MILLWRIGHT_EPICS=on` and a second app as the millwright (`TEHAS_MILLWRIGHT_APP`), where the millwright plans, files or opens again parts of an epic. Any other host has nothing to do.
 - What to do: once a part has its plan, read it and apply `tehas:ready` to that part. To approve all the parts of an epic as they stand, apply `tehas:ready` to the epic again; the millwright then applies its own label to the parts as before.
@@ -546,6 +551,14 @@ industry that does not know this version, no cycle starts, and tehas says so on
 the issue or in its log. A factory without an industry is not concerned.
 
 - Behind an industry: update the industry first, then the factories behind it. To go back, take the factories back first, then the industry. The update to this version does not ask yet: the version that a host runs is the one that asks, so the first update that does is the one after this.
+
+- A host that shares its GitHub rate limit with other tools plans for these numbers.
+
+Behind an industry, stay on the version you run now until a release of
+tehas-industry names v2.3.0-rc.1. Upgrade the industry first, then the factory.
+With an industry that does not know this version, no cycle starts, and tehas
+says so on the issue or in its log. A factory without an industry is not
+concerned.
 
 ## v2.2.3 (2026-12-25)
 
