@@ -87,7 +87,8 @@ fn repo_name(src: &mut Sources) -> Option<String> {
 pub fn fill(src: &Sources, snap: &mut Value, needs: &[&str]) -> bool {
     let mut read = false;
     if needs.contains(&"images") && snap.get("images").is_none() {
-        snap["images"] = models::images(&src.models, &src.endpoint.0, &src.endpoint.1);
+        let (url, key) = &src.endpoint;
+        snap["images"] = models::images(&src.models, url, key, &models::server());
         read = true;
     }
     if needs.contains(&"continues") && snap.get("continues").is_none() {
@@ -778,7 +779,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     }
     s["running"] = Value::Array(running.clone());
     s["slice"] = host::slice(home, &locks);
-    let (endpoint, url, key) = models::endpoint(&src.models);
+    let (endpoint, url, key) = models::endpoint(&src.models, &models::server());
     s["endpoint"] = endpoint;
     src.endpoint = (url, key);
     let work_dir = std::env::var("TEHAS_WORK_DIR").unwrap_or_default();
