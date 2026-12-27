@@ -2343,7 +2343,7 @@ fn lean_start(f: &Facts) -> bool {
 
 /// The driver the approval this start used chose, and whether the host's
 /// default chose it rather than a label; None when it is not read. A row that
-/// names no driver is read lean, as `Driver::of_record` says: since 2.2 every
+/// names no driver is read lean, as `Driver::of_record` says: since 2.4 every
 /// start names its driver, so an unnamed row is an old one.
 /// Whether the row of the start this report speaks of names the driver that
 /// was. Only the history readers ask: the reader of starts refuses that word.

@@ -671,8 +671,8 @@ the 2.1.0 final, a working upgrade takes the place of the add-only promise.
   takes both the old and the new name through 2.x.
 - **Driver labels and settings.** The labels `tehas:lean` and `tehas:classic`
   and the words `lean` and `classic` of `TEHAS_DRIVER` are kept, not
-  renamed, through 2.x. The lean driver ships in 2.2 and has been the only
-  driver since: `TEHAS_DRIVER=lean` loads, `tehas:lean` starts on lean, and
+  renamed, through 2.x. The lean driver ships in 2.4 and is the only
+  driver from then on: `TEHAS_DRIVER=lean` loads, `tehas:lean` starts on lean, and
   a line of `TEHAS_LEAN=off` is refused with 78.
 - **The default driver.** Which driver is the default is not contract; a
   2.x release may make lean the default once it is proven, without a new
@@ -2253,7 +2253,7 @@ What each registered feature leaves visible while its flag is off:
 
 ### lean
 
-Shipped in 2.2, and on: the lean driver has been the only driver since 2.2
+Shipped in 2.4, and on: the lean driver has been the only driver since 2.4
 (T13). The switch has no off state: a line of `TEHAS_LEAN=off` stops every
 command with exit 78 and says to take the line out or set it to on.
 
@@ -2261,7 +2261,7 @@ command with exit 78 and says to take the line out or set it to on.
   `features`.
 - `TEHAS_DRIVER` loads with an empty value or with `lean`; a line of
   `classic` stops every command with exit 78 and says the lean driver is
-  the only driver since 2.2: take the line out or set it to lean. The word
+  the only driver since 2.4: take the line out or set it to lean. The word
   stays in the rules file as an inert name through 2.x.
 - A start with no driver label runs lean. A start asked for by a label on
   an issue whose text holds no `pi-spec v1` block starts nothing and asks
@@ -2272,7 +2272,7 @@ command with exit 78 and says to take the line out or set it to on.
 - The labels `tehas:lean` and `tehas:classic` stay in the label set, so
   `tehas labels` does not remove them. `tehas:lean` from an allowed account
   starts the issue on lean. `tehas:classic` starts nothing: a poll asked to
-  start on it says the lean driver is the only driver since 2.2 and asks a
+  start on it says the lean driver is the only driver since 2.4 and asks a
   person of `TEHAS_ALLOWED_LABELERS` to take the label off. An issue with
   both labels starts nothing.
 - An approval record that names driver `lean` runs lean. A record that names
@@ -2280,7 +2280,7 @@ command with exit 78 and says to take the line out or set it to on.
   lean, by the rule of a new start: without a `pi-spec v1` block in the issue's
   text it starts nothing, and tehas says so on the issue. A record that
   names driver `classic` runs nothing: `tehas work` stops with exit 78 and
-  says the lean driver is the only driver since 2.2 and to raise the
+  says the lean driver is the only driver since 2.4 and to raise the
   approval again, and the poll says the same on the issue. The store keeps
   the word in old records, and history and analytics keep reading it.
 - No command, no `--json` field, no MCP tool.

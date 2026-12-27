@@ -796,7 +796,7 @@ fn approval_record_input_file_usage() {
     .contains("--input-file is not taken with --undo"));
 }
 
-/// The driver lives in the inputs, so no schema changes: since 2.2 every
+/// The driver lives in the inputs, so no schema changes: since 2.4 every
 /// start names one, and the store answers a row that names none as it always
 /// has. Readers take an unnamed row as lean.
 #[test]

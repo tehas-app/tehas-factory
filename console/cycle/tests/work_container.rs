@@ -1495,7 +1495,7 @@ fn driver(name: &str) -> World {
     w
 }
 
-/// lean on by the switch, as a release instance has it since 2.2.
+/// lean on by the switch, as a release instance has it since 2.4.
 fn lean_on(name: &str) -> World {
     let w = driver(name);
     w.minimal(&[ALIAS, "TEHAS_LEAN=on"]);
@@ -1513,7 +1513,7 @@ fn cidfile_calls(w: &World) -> usize {
     count_lines(&w.calls(DOCKER_BIN), |l| l.contains("--cidfile"))
 }
 
-// Lean ships in 2.2: the switch is on with the line left out, and a line
+// Lean ships in 2.4: the switch is on with the line left out, and a line
 // that says off stops the load with 78 before any start, classic included.
 #[test]
 fn with_the_setting_unset_driver_lean_runs_work_lean() {
@@ -1542,7 +1542,7 @@ fn tehas_lean_off_is_78_starts_no_container_and_names_the_only_driver() {
     assert_eq!(r.rc, 78, "{}", r.out);
     has(
         &r.out,
-        "TEHAS_LEAN is off and lean has been the only driver since 2.2: take the line out or set it to on",
+        "TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out or set it to on",
     );
     assert!(w.cycle_args().is_empty());
     assert_eq!(cidfile_calls(&w), 0);
@@ -1560,7 +1560,7 @@ fn an_approval_that_names_driver_classic_is_refused_and_starts_nothing() {
     assert_eq!(r.rc, 78, "{}", r.out);
     has(
         &r.out,
-        "the approval of #7 names driver classic and lean has been the only driver since 2.2: raise the approval again, not starting a cycle",
+        "the approval of #7 names driver classic and lean has been the only driver since 2.4: raise the approval again, not starting a cycle",
     );
     assert!(w.cycle_args().is_empty());
     assert_eq!(cidfile_calls(&w), 0);
@@ -1615,7 +1615,7 @@ fn driver_classic_is_64_and_starts_nothing() {
     assert_eq!(r.rc, 64, "{}", r.out);
     has(
         &r.out,
-        "--driver is classic and lean has been the only driver since 2.2: take --driver out or pass --driver lean",
+        "--driver is classic and lean has been the only driver since 2.4: take --driver out or pass --driver lean",
     );
     assert_eq!(w.calls(DOCKER_BIN), "");
 }

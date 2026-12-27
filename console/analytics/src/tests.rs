@@ -2652,12 +2652,12 @@ fn a_run_stores_the_driver_its_approval_bound_and_nothing_else() {
     }
 }
 
-/// The ledger keeps the rows of the releases before 2.2. A row whose driver
+/// The ledger keeps the rows of the releases before 2.4. A row whose driver
 /// word is `classic` is kept by the CHECK, read back and counted with the
 /// rest, refused by nothing, so no later cleanup may take that word from the
 /// CHECK. A row that names no driver word keeps none of its own, and the
 /// record of a start that names none reads as lean, as every reader of a
-/// record has read it since 2.2.
+/// record has read it since 2.4.
 #[test]
 fn a_classic_history_row_is_read_and_counted_and_a_row_naming_no_driver_reads_lean() {
     let home = scratch("driver-history");

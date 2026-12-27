@@ -358,7 +358,7 @@ pub const TABLE: &[Setting] = &[
         Rule::OneOf(&["classic", "lean"], "expected classic or lean"),
         "lean",
     ),
-    // On since 2.2, the only driver: the load refuses a line of `off`.
+    // On since 2.4, the only driver: the load refuses a line of `off`.
     always("TEHAS_LEAN", SWITCH, "1"),
     always("TEHAS_READ_ONLY", SWITCH, "0"),
     always("TEHAS_CYCLE_MERGE", SWITCH, "0"),

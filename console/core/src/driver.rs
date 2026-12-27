@@ -1,7 +1,7 @@
 //! The driver a cycle runs. One type for `tehas work --driver`, `TEHAS_DRIVER`,
 //! the `driver` of an approval record, the label that chooses a driver for one
 //! issue and the runner's verb, so these cannot drift apart. Lean has been
-//! the only driver since 2.2; the old driver keeps its name in the rules file,
+//! the only driver since 2.4; the old driver keeps its name in the rules file,
 //! the contract and the labels as an inert word, refused wherever it is read.
 
 use serde_json::Value;
@@ -12,7 +12,7 @@ pub const BY_DEFAULT: &str = "default";
 
 /// The word of the driver that was, kept through 2.x as an inert name in the
 /// rules file and the usage. A `TEHAS_DRIVER` line, a `--driver` flag or a
-/// record that names it is refused with the 2.2 line: it names no driver.
+/// record that names it is refused with the line that lean is the only driver.
 pub const CLASSIC_WORD: &str = "classic";
 
 /// The label that carried that word, kept as an inert name through 2.x: the
@@ -74,13 +74,13 @@ impl Driver {
         Driver::Lean
     }
 
-    /// The driver a record binds: since 2.2 a record that names none is
+    /// The driver a record binds: since 2.4 a record that names none is
     /// lean, and so is a record that is no object. Lean is the only driver,
-    /// and every 2.2 start writes its driver: a record that names none is an
+    /// and every start since 2.4 writes its driver: a record that names none is an
     /// old one, and old records run lean now. None for one this tehas does
     /// not know, and for the inert [`CLASSIC_WORD`] too: a record that names
     /// the old driver runs nothing, and the reader of the record refuses it
-    /// with the 2.2 line.
+    /// with that line.
     pub fn of_record(record: &Value) -> Option<Driver> {
         match record.get("driver") {
             None | Some(Value::Null) | Some(Value::Bool(false)) => Some(Driver::Lean),
@@ -137,10 +137,10 @@ mod tests {
             Some(Driver::Lean)
         );
         // The old driver's word is inert: a record that names it runs
-        // nothing, and the reader of the record refuses it with the 2.2 line.
+        // nothing, and the reader of the record refuses it with the line of the only driver.
         assert_eq!(Driver::of_record(&json!({"driver": CLASSIC_WORD})), None);
-        // A record that names none is one from before 2.2 wrote drivers:
-        // it runs lean now, the owner's ruling for 2.2.
+        // A record that names none is of a start from before 2.4, when
+        // each start began to name its driver: it runs lean now.
         for no in [
             json!({}),
             json!({"driver": null}),

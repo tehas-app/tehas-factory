@@ -636,7 +636,7 @@ The comment says `` `tehas:lean` was applied by `<login>`, an account that may
 not choose the driver in this factory ``.
 The same holds for a `tehas:lean` that another account took off. A standing
 `tehas:classic` starts nothing on its own: the comment says the lean driver
-is the only driver since 2.2 and asks an account named in
+is the only driver since 2.4 and asks an account named in
 `TEHAS_ALLOWED_LABELERS` to take the label off, and a comment that the issue
 carries both `tehas:lean` and `tehas:classic` asks for `tehas:classic` to
 come off.
@@ -709,8 +709,8 @@ case it is:
 | What it says | Why | What to do |
 | --- | --- | --- |
 | `tehas work: --driver takes lean or classic, not <word>` (exit 64) | `--driver` by hand was given a word that is neither `lean` nor `classic`. With no word at all it prints its usage, also exit 64 | Run it again with `--driver lean`, or without the flag |
-| `tehas work: --driver is classic and lean has been the only driver since 2.2: take --driver out or pass --driver lean` (exit 64) | `--driver` was given the word of the old driver. The word is kept as an inert name and names no driver | Run it again with `--driver lean`, or without the flag |
-| `tehas work: the approval of #<N> names driver classic and lean has been the only driver since 2.2: raise the approval again, not starting a cycle` (exit 78) | The start's approval record names the old driver: it was approved on a tehas from before 2.2 | An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` again; the start then runs lean |
+| `tehas work: --driver is classic and lean has been the only driver since 2.4: take --driver out or pass --driver lean` (exit 64) | `--driver` was given the word of the old driver. The word is kept as an inert name and names no driver | Run it again with `--driver lean`, or without the flag |
+| `tehas work: the approval of #<N> names driver classic and lean has been the only driver since 2.4: raise the approval again, not starting a cycle` (exit 78) | The start's approval record names the old driver: it was approved on a tehas from before 2.2 | An account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` again; the start then runs lean |
 | `tehas work: the approval of #<N> names a driver this tehas does not know, not starting a cycle` (exit 78) | The start's approval record holds a `driver` this tehas does not know: it was written by a newer tehas, or by hand | Update tehas, or apply `tehas:ready` again for a new approval |
 | `tehas work: <image> does not support what this cycle is given, not starting a cycle:` then `(driver lean, work-lean)` (exit 78) | The sandbox image's pi-rukas cannot run `work-lean` as this start asks. The lines below name each flag, input or feature it lacks. A refresh (`--continue-pr`) is refused here when the image does not list it for `work-lean`. A line that ends `(tehas passed it, and work-lean never takes it: a fault of tehas, not of the image)` names a flag tehas should not have passed | Rebuild the sandbox image on a newer pi-rukas. For a refresh, start a fresh cycle instead. For a line that names a fault of tehas, update tehas. See [the park table](#the-cycle-parked-needs-human-attention) |
 
@@ -1086,7 +1086,7 @@ What to do when it cannot is under [The sandbox cannot push](#the-sandbox-cannot
 The work of a parked cycle is not lost. Its commits are in the cycle's own
 workspace, `~/tehas/work/<product>-<N>/.worktrees/issue-<N>-*`, and the
 driver's combined commit is on the local branch `lean/issue-<N>` there
-(`feature/issue-<N>-...` for a cycle of before 2.2).
+(`feature/issue-<N>-...` for a cycle of before 2.4).
 A retry moves that workspace to `<product>-<N>.before-retry`.
 Once the push works, retry.
 
@@ -1185,7 +1185,7 @@ log and asked the adapter for the bot's pull request of the branch that
   change is then either unpushed or pushed without a pull request. The
   commits are in the cycle's workspace, on the local branch
   `lean/issue-<N>` there: `git -C ~/tehas/work/<product>-<N> log
-  lean/issue-<N>` (`feature/issue-<N>-...` for a cycle of before 2.2), then push it and open the pull request by
+  lean/issue-<N>` (`feature/issue-<N>-...` for a cycle of before 2.4), then push it and open the pull request by
   hand, or retry for a fresh cycle.
 - The step is `-` when the run log has no step for this cycle at all, which is
   what says `tehas work` stopped before it started the container. Read

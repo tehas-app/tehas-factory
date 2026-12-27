@@ -1226,8 +1226,8 @@ pub struct Approval {
     /// [`Driver::of_record`] of it.
     pub driver: Option<Driver>,
     /// Its `driver` word is the old driver's, which `of_record` reads as no
-    /// driver: the reader of the record refuses such a start with the 2.2
-    /// line rather than call it unknown.
+    /// driver: the reader of the record refuses such a start with a
+    /// line of its own rather than call it unknown.
     pub names_classic: bool,
     /// Its `driver` word is lean's. `driver` is lean for a record that names
     /// none too, as an approval given before 2.4 does.

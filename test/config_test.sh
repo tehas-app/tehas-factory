@@ -657,14 +657,14 @@ for pair in "|lean" "TEHAS_DRIVER=|lean"; do
   t_run "$load; echo rc=\$? \"[\$TEHAS_DRIVER]\""
   t_eq "$t_out" "rc=0 [${pair#*|}]"
 done
-# lean ships in 2.2: a lean default loads with no switch line at all.
+# lean ships in 2.4: a lean default loads with no switch line at all.
 t_instance "${T_MINIMAL[@]}" TEHAS_DRIVER=lean
 t_run "$load; echo rc=\$? \"[\$TEHAS_DRIVER] [\${TEHAS_LEAN:-unset}]\""
 t_eq "$t_out" "rc=0 [lean] [1]"
 # A line of classic is refused: the word stays as an inert name.
 t_instance "${T_MINIMAL[@]}" TEHAS_DRIVER=classic
 t_run "$load; echo rc=\$?"
-t_contains "$t_out" "tehas: TEHAS_DRIVER is classic and lean has been the only driver since 2.2: take the line out or set it to lean"
+t_contains "$t_out" "tehas: TEHAS_DRIVER is classic and lean has been the only driver since 2.4: take the line out or set it to lean"
 t_contains "$t_out" "rc=78"
 
 t_case "lean is on with the line left out, and only a line of off stops every command"
@@ -673,7 +673,7 @@ t_run "$load; echo rc=\$? \"[\$TEHAS_LEAN]\""
 t_eq "$t_out" "rc=0 [1]"
 t_instance "${T_MINIMAL[@]}" TEHAS_LEAN=off
 t_run "$load; echo rc=\$?"
-t_contains "$t_out" "tehas: TEHAS_LEAN is off and lean has been the only driver since 2.2: take the line out or set it to on"
+t_contains "$t_out" "tehas: TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out or set it to on"
 t_contains "$t_out" "rc=78"
 t_instance "${T_MINIMAL[@]}"
 

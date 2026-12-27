@@ -332,7 +332,7 @@ enum Choice {
 }
 
 impl Choice {
-    /// Every start names its driver in its record: since 2.2 a start with no
+    /// Every start names its driver in its record: since 2.4 a start with no
     /// driver on record is not to exist, and readers still read an old
     /// unnamed row as lean. A lean start takes `needs-human-attention` off
     /// with its other labels: work-lean has no restart that would clear it
@@ -383,7 +383,7 @@ enum Planned {
 /// starts nothing, and the issue says why. With `record_classic` the record a
 /// following start stands on names the old driver, and with `unknown_record`
 /// it names a driver word this tehas does not know: neither runs, and the
-/// record is refused with the 2.2 line like every other ask for classic.
+/// record is refused with a line like every other ask for classic.
 struct Stranger {
     who: String,
     off: bool,
@@ -425,7 +425,7 @@ impl Stranger {
     }
 
     /// An allowed account applied `tehas:classic`, which asks for the driver
-    /// that was: refused since 2.2, the label staying on so the issue says
+    /// that was: refused since 2.4, the label staying on so the issue says
     /// why nothing starts.
     fn classic_asked() -> Stranger {
         Stranger {
@@ -471,7 +471,7 @@ impl Stranger {
             return format!("`{LEAN}` asks for the lean driver, which `TEHAS_LEAN` is off for in this instance, and there is no other driver to run in its place. An account named in `TEHAS_ALLOWED_LABELERS` takes `{LEAN}` off");
         }
         if self.both {
-            return format!("it carries both `{LEAN}` and `{CLASSIC}`; `{CLASSIC}` asks for the driver that was, which has been refused since 2.2, and there is no second driver to choose. An account named in `TEHAS_ALLOWED_LABELERS` takes `{CLASSIC}` off");
+            return format!("it carries both `{LEAN}` and `{CLASSIC}`; `{CLASSIC}` asks for the driver that was, which has been refused since 2.4, and there is no second driver to choose. An account named in `TEHAS_ALLOWED_LABELERS` takes `{CLASSIC}` off");
         }
         if self.record_classic || self.unknown_record {
             let names = if self.record_classic {
@@ -482,15 +482,15 @@ impl Stranger {
             } else {
                 "a driver this tehas does not know".to_string()
             };
-            return format!("the approval on record for this issue names {names}, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` raises the approval again");
+            return format!("the approval on record for this issue names {names}, and the lean driver is the only driver since 2.4. An account named in `TEHAS_ALLOWED_LABELERS` raises the approval again");
         }
         if self.classic {
-            return format!("`{CLASSIC}` asks for the classic driver, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `{CLASSIC}` off");
+            return format!("`{CLASSIC}` asks for the classic driver, and the lean driver is the only driver since 2.4. An account named in `TEHAS_ALLOWED_LABELERS` takes `{CLASSIC}` off");
         }
         let label = self.label;
         let what = if self.off { "taken off" } else { "applied" };
         if label == CLASSIC {
-            return format!("`{label}` was {what} by `{}`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `{CLASSIC}` off", self.who);
+            return format!("`{label}` was {what} by `{}`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.4. An account named in `TEHAS_ALLOWED_LABELERS` takes `{CLASSIC}` off", self.who);
         }
         format!("`{label}` was {what} by `{}`, an account that may not choose the driver in this factory, and nothing starts on it. An account named in `TEHAS_ALLOWED_LABELERS` applies `{label}` again", self.who)
     }
@@ -500,16 +500,16 @@ impl Stranger {
         if self.building {
             format!("{LEAN} asks for lean, which TEHAS_LEAN is off for")
         } else if self.both {
-            format!("it carries both {LEAN} and {CLASSIC}; {CLASSIC} has been refused since 2.2")
+            format!("it carries both {LEAN} and {CLASSIC}; {CLASSIC} has been refused since 2.4")
         } else if self.record_classic {
             format!(
-                "the approval on record names driver {classic}, which has been refused since 2.2",
+                "the approval on record names driver {classic}, which has been refused since 2.4",
                 classic = tehas_core::driver::CLASSIC_WORD
             )
         } else if self.unknown_record {
             "the approval on record names a driver this tehas does not know".to_string()
         } else if self.classic {
-            format!("{CLASSIC} asks for the classic driver, which has been refused since 2.2")
+            format!("{CLASSIC} asks for the classic driver, which has been refused since 2.4")
         } else {
             format!("{} is not an allowed account's", self.label)
         }
@@ -2316,7 +2316,7 @@ impl<'a> Poll<'a> {
             // A record that names lean runs lean, and so does an old one that
             // names none. A record that names the old driver, or a word this
             // tehas does not know, is refused with the line: the record door
-            // closed in 2.2 too. A standing `tehas:lean` chose it; under
+            // is closed too. A standing `tehas:lean` chose it; under
             // `tehas:classic` it is chosen as the record says.
             Some(Ok(Some(r))) if r.driver == Some(Driver::Lean) => Ok(Choice::Run(
                 Driver::Lean,
@@ -2535,13 +2535,13 @@ impl<'a> Poll<'a> {
         if s.building {
             self.log(format!("skip #{n}: {LEAN} asks for the lean driver, which TEHAS_LEAN is off for; nothing starts until it comes off"));
         } else if s.both {
-            self.log(format!("skip #{n}: it carries both {LEAN} and {CLASSIC}; {CLASSIC} has been refused since 2.2, so nothing starts until it comes off"));
+            self.log(format!("skip #{n}: it carries both {LEAN} and {CLASSIC}; {CLASSIC} has been refused since 2.4, so nothing starts until it comes off"));
         } else if s.record_classic {
-            self.log(format!("skip #{n}: the approval on record names driver {classic}, which has been refused since 2.2; nothing starts until the approval is raised again", classic = tehas_core::driver::CLASSIC_WORD));
+            self.log(format!("skip #{n}: the approval on record names driver {classic}, which has been refused since 2.4; nothing starts until the approval is raised again", classic = tehas_core::driver::CLASSIC_WORD));
         } else if s.unknown_record {
             self.log(format!("skip #{n}: the approval on record names a driver this tehas does not know; nothing starts until the approval is raised again"));
         } else if s.classic {
-            self.log(format!("skip #{n}: {CLASSIC} asks for the classic driver, which has been refused since 2.2; nothing starts until it comes off"));
+            self.log(format!("skip #{n}: {CLASSIC} asks for the classic driver, which has been refused since 2.4; nothing starts until it comes off"));
         } else if s.off {
             let (who, label) = (&s.who, s.label);
             self.log(format!(

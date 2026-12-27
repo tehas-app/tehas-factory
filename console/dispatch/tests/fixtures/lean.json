@@ -358,7 +358,7 @@
     "actions": [
      {
       "issue": 7,
-      "say": "Retry was asked for and nothing was started: the approval on record for this issue names a driver this tehas does not know, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` raises the approval again, then answers retry again.",
+      "say": "Retry was asked for and nothing was started: the approval on record for this issue names a driver this tehas does not know, and the lean driver is the only driver since 2.4. An account named in `TEHAS_ALLOWED_LABELERS` raises the approval again, then answers retry again.",
       "markers": [
        {
         "type": "Declined",
@@ -539,7 +539,7 @@
    "picked": [],
    "nothing": true,
    "log": [
-    "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.2, and no answer of the retry box starts it"
+    "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.4, and no answer of the retry box starts it"
    ]
   },
   "after": {
@@ -595,7 +595,7 @@
    "picked": [],
    "nothing": true,
    "log": [
-    "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.2, and no answer of the retry box starts it"
+    "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.4, and no answer of the retry box starts it"
    ]
   },
   "after": {
@@ -2896,7 +2896,7 @@
     "exit": 0,
     "picked": [],
     "log": [
-     "skip #7: tehas:classic asks for the classic driver, which has been refused since 2.2; nothing starts until it comes off"
+     "skip #7: tehas:classic asks for the classic driver, which has been refused since 2.4; nothing starts until it comes off"
     ],
     "actions": [
      {
@@ -2904,7 +2904,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` asks for the classic driver, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` asks for the classic driver, and the lean driver is the only driver since 2.4. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -2947,7 +2947,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.4. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -3014,7 +3014,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was taken off by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was taken off by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.4. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -3113,7 +3113,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was taken off by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was taken off by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.4. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -3151,7 +3151,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.4. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -3287,7 +3287,7 @@
     "exit": 0,
     "picked": [],
     "log": [
-     "skip #7: it carries both tehas:lean and tehas:classic; tehas:classic has been refused since 2.2, so nothing starts until it comes off"
+     "skip #7: it carries both tehas:lean and tehas:classic; tehas:classic has been refused since 2.4, so nothing starts until it comes off"
     ],
     "actions": [
      {
@@ -3295,7 +3295,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: it carries both `tehas:lean` and `tehas:classic`; `tehas:classic` asks for the driver that was, which has been refused since 2.2, and there is no second driver to choose. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: it carries both `tehas:lean` and `tehas:classic`; `tehas:classic` asks for the driver that was, which has been refused since 2.4, and there is no second driver to choose. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -3357,7 +3357,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.4. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -3633,7 +3633,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.2, and no answer of the retry box starts it"
+     "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.4, and no answer of the retry box starts it"
     ]
    },
    "after": {
@@ -3684,7 +3684,7 @@
     "exit": 0,
     "picked": [],
     "log": [
-     "skip #7: tehas:classic asks for the classic driver, which has been refused since 2.2; nothing starts until it comes off"
+     "skip #7: tehas:classic asks for the classic driver, which has been refused since 2.4; nothing starts until it comes off"
     ],
     "actions": [
      {
@@ -3697,7 +3697,7 @@
         }
        }
       ],
-      "say": "Retry was asked for and nothing was started: `tehas:classic` asks for the classic driver, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then answers retry again."
+      "say": "Retry was asked for and nothing was started: `tehas:classic` asks for the classic driver, and the lean driver is the only driver since 2.4. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then answers retry again."
      }
     ],
     "no_actions": [
@@ -3836,7 +3836,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.2, and no answer of the retry box starts it"
+     "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.4, and no answer of the retry box starts it"
     ]
    },
    "after": {
@@ -4153,7 +4153,7 @@
     "exit": 0,
     "picked": [],
     "log": [
-     "skip #7: tehas:classic asks for the classic driver, which has been refused since 2.2; nothing starts until it comes off"
+     "skip #7: tehas:classic asks for the classic driver, which has been refused since 2.4; nothing starts until it comes off"
     ],
     "actions": [
      {
@@ -4161,7 +4161,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` asks for the classic driver, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` asks for the classic driver, and the lean driver is the only driver since 2.4. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [
@@ -4591,7 +4591,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.2. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: `tehas:classic` was applied by `mallory`, an account that may not choose the driver in this factory, and the lean driver is the only driver since 2.4. An account named in `TEHAS_ALLOWED_LABELERS` takes `tehas:classic` off, then applies `tehas:ready`."
      }
     ],
     "no_actions": [

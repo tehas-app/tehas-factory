@@ -18,11 +18,11 @@ The container's command is pi-rukas's one-shot runner,
 A restart passes the runner no extra flag: every cycle is a fresh clone, with
 no finished run for `--restart` to replace, and the dispatcher takes `needs-human-attention` off a
 restart itself. The flag keeps its name and marks the start as a restart.
-The driver is lean, the only driver since 2.2, the one every approval record
+The driver is lean, the only driver since 2.4, the one every approval record
 binds (see [Choosing the driver](/operating#choosing-the-driver)).
 `--driver` keeps its name too: `--driver lean` is the word, a word of
 `classic` is refused with the line that the lean driver has been the only
-driver since 2.2, and any other word is exit 64. A line of
+driver since 2.4, and any other word is exit 64. A line of
 `TEHAS_LEAN=off` stops every command with 78. The runner is given
 `TEHAS_WORK_TIMEOUT` in whole minutes and stops itself there; a runner that
 has not stopped `TEHAS_WORK_GRACE` seconds (300) later is stopped with

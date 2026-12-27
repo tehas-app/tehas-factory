@@ -82,7 +82,7 @@ fn tehas_lean_off_stops_the_poll_with_78_before_it_asks_the_site() {
     assert_eq!(r.rc, 78, "{}", r.out);
     has(
         &r.out,
-        "TEHAS_LEAN is off and lean has been the only driver since 2.2: take the line out or set it to on",
+        "TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out or set it to on",
     );
     assert!(site.wrote().is_empty(), "{:?}", site.wrote());
     assert_eq!(w.started(), "");
@@ -129,11 +129,11 @@ fn a_standing_tehas_classic_starts_nothing_and_says_why() {
     let (w, _served) = host(&site);
     let r = w.poll();
     assert_eq!((r.rc, w.started().as_str()), (0, ""), "{}", r.out);
-    has(&r.out, "skip #7: tehas:classic asks for the classic driver, which has been refused since 2.2; nothing starts until it comes off");
+    has(&r.out, "skip #7: tehas:classic asks for the classic driver, which has been refused since 2.4; nothing starts until it comes off");
     assert!(!still_asked(&site), "{:?}", site.wrote());
     let said = said_of(&site, 7);
     assert_eq!(said.len(), 1, "{said:?}");
-    has(&said[0], "`tehas:classic` asks for the classic driver, and the lean driver is the only driver since 2.2");
+    has(&said[0], "`tehas:classic` asks for the classic driver, and the lean driver is the only driver since 2.4");
 }
 
 /// #7, its tehas:lean from alice, parked on `reason` after a cycle whose record had the input `input`,
@@ -235,7 +235,7 @@ fn a_retry_of_a_record_that_names_the_old_driver_starts_nothing_and_says_why() {
     let (site, w, _served) = retried(r#"{"links":[],"driver":"classic"}"#, "failed");
     let r = w.poll();
     assert_eq!((r.rc, w.started().as_str()), (0, ""), "{}", r.out);
-    has(&r.out, "skip #7: the approval on record names driver classic, which has been refused since 2.2; nothing starts until the approval is raised again");
+    has(&r.out, "skip #7: the approval on record names driver classic, which has been refused since 2.4; nothing starts until the approval is raised again");
     has(
         &said_of(&site, 7).join("\n"),
         "the approval on record for this issue names driver `classic`",
@@ -247,6 +247,6 @@ fn a_retry_on_the_park_of_a_refused_lean_start_waits() {
     let (site, w, _served) = retried(r#"{"links":[],"driver":"lean"}"#, "lean-refused");
     let r = w.poll();
     assert_eq!((r.rc, w.started().as_str()), (0, ""), "{}", r.out);
-    has(&r.out, "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.2");
+    has(&r.out, "wait #7: a retry was answered on the park of a lean start this tehas cannot run; the lean driver is the only driver since 2.4");
     assert!(said_of(&site, 7).is_empty(), "{:?}", said_of(&site, 7));
 }

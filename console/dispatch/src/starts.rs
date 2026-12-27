@@ -123,19 +123,19 @@ mod tests {
                 code::SPEC,
             ),
             (
-                "skip #8: it carries both tehas:lean and tehas:classic; tehas:classic has been refused since 2.2, so nothing starts until it comes off",
+                "skip #8: it carries both tehas:lean and tehas:classic; tehas:classic has been refused since 2.4, so nothing starts until it comes off",
                 code::DRIVER,
             ),
             (
                 &format!(
-                    "skip #8: {} asks for the classic driver, which has been refused since 2.2; nothing starts until it comes off",
+                    "skip #8: {} asks for the classic driver, which has been refused since 2.4; nothing starts until it comes off",
                     tehas_core::driver::CLASSIC_LABEL
                 ),
                 code::DRIVER,
             ),
             (
                 &format!(
-                    "skip #8: the approval on record names driver {classic}, which has been refused since 2.2; nothing starts until the approval is raised again",
+                    "skip #8: the approval on record names driver {classic}, which has been refused since 2.4; nothing starts until the approval is raised again",
                     classic = tehas_core::driver::CLASSIC_WORD
                 ),
                 code::DRIVER,

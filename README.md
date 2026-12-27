@@ -124,7 +124,7 @@ test on a host before 2.0.0, not for production; stay on a 1.4.x release
 until 2.0.0. The
 [features page](host/docs/features.md) says for each part whether it was seen
 working on a host, covered by tests only, or not built. A part still being
-built, such as the lean driver, is off in a release.
+built, such as work orders, is off in a release.
 
 A running preview of every pull request has been seen working on the example
 instance, but not every part of it yet. One thing tehas does not do: serve

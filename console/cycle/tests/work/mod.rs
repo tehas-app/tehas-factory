@@ -1239,10 +1239,10 @@ impl World {
         self.rewrite_driver();
     }
 
-    /// The record door, closed since 2.2: an approval of #7 whose record names
+    /// The record door, closed since 2.4: an approval of #7 whose record names
     /// the driver that was, and every later approval of the case names it
     /// too. The only start that reads such a record is the refusal, which
-    /// says the 2.2 line and starts nothing. The stub answers the issue
+    /// says that line and starts nothing. The stub answers the issue
     /// with the body the approval holds the hash of, so the read of the
     /// text holds its words to the record.
     pub fn classic_record(&self) {
@@ -1908,7 +1908,7 @@ impl World {
     /// label and a millwright (t_approve).
     pub fn approve(&self, n: u64, by: &str, how: &str, at: i64, extra: &[&str]) {
         // The closed door: while a case pins the old driver, the row names
-        // it in its input, the way every 2.2 start's row names one. An
+        // it in its input, the way every start's row names one. An
         // input file given by the case is rewritten in place; without one
         // the row gets a file of its own.
         let pin_path = if self.classic_pin.get() && !extra.contains(&"--input-file") {

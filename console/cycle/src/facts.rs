@@ -431,7 +431,7 @@ impl Facts {
         Ok(self)
     }
 
-    /// Whether the cycle's approval bound the lean driver: since 2.2 every
+    /// Whether the cycle's approval bound the lean driver: since 2.4 every
     /// start writes its driver with the approval's inputs, and a record that
     /// names none is an old one, which runs lean now. The copy of the
     /// driver's record is kept for a lean run alone.
@@ -803,7 +803,7 @@ mod tests {
             facts_of(&v.to_string()).approved_lean()
         };
         // The answer of `approval-current`: the row of the latest start under
-        // `current`, its inputs under `input`. A 2.2 row names its driver; an
+        // `current`, its inputs under `input`. A row since 2.4 names its driver; an
         // older row that names none reads lean.
         let current = |driver: Option<&str>| {
             let input = match driver {

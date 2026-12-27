@@ -424,7 +424,7 @@ pub const FEATURES: &[Feature] = &[
         programs: &[],
         units: &[],
     },
-    // Ships in 2.2, and on: the only driver since then. A line of
+    // Ships in 2.4, and on: the only driver since then. A line of
     // `TEHAS_LEAN=off` is refused by the load, not by this registry. It
     // stands after the three features 2.1 ships so that its word follows
     // theirs at the end of `features`, which is only added to.
@@ -1181,7 +1181,7 @@ mod tests {
             test_features_in(&vars(&[(TEST_VAR, " ")]), true, false),
             None
         );
-        // Plugins has lifted and lean ships in 2.2: naming either names no
+        // Plugins has lifted and lean ships in 2.4: naming either names no
         // feature a release does not turn on, so only the building feature
         // is listed.
         assert_eq!(
@@ -2122,7 +2122,7 @@ mod tests {
     #[test]
     fn a_part_that_needs_a_feature_names_it_and_its_switch() {
         let what = "TEHAS_DRIVER=lean";
-        // Lean ships in 2.2: its switch says the word, test variable or not.
+        // Lean ships in 2.4: its switch says the word, test variable or not.
         assert_eq!(needs("lean", what, &vars(&[("TEHAS_LEAN", "on")])), Ok(()));
         assert_eq!(needs("lean", what, &vars(&[("TEHAS_LEAN", "1")])), Ok(()));
         assert_eq!(

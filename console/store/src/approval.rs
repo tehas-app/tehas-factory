@@ -71,7 +71,7 @@ pub const MILLWRIGHT: &str = tehas_core::grammar::MILLWRIGHT;
 /// The keys `--input-file` may hold: what the cycle is given with the
 /// approval. Each list is a JSON array and `refresh_of` an object or null;
 /// the readers check the entries. `driver` names the word of a start's
-/// driver: since 2.2 every start writes one, and a row that names none is
+/// driver: since 2.4 every start writes one, and a row that names none is
 /// from before it existed, which readers take as lean. The old driver's word
 /// is still accepted here and refused by the reader of starts. `driver_by` is written
 /// only when it is `BY_DEFAULT`: the host's default chose lean, and no label

@@ -171,7 +171,7 @@ pub struct Recorded {
 /// the release's one driver answers: lean. A record that names no driver is
 /// an old row, from before every start wrote its driver: those, and no record
 /// at all, run lean. A record that names the old driver runs nothing: it is
-/// refused with the 2.2 line, the way the settings line, the flag and the
+/// refused with the line of the only driver, the way the settings line, the flag and the
 /// label are.
 pub fn record(
     home: &Path,
@@ -194,7 +194,7 @@ pub fn record(
             let _ = fs::remove_file(f);
         }
         eprintln!(
-            "tehas work: the approval of #{n} names driver {classic} and lean has been the only driver since 2.2: raise the approval again, not starting a cycle"
+            "tehas work: the approval of #{n} names driver {classic} and lean has been the only driver since 2.4: raise the approval again, not starting a cycle"
         );
         return Err(78);
     }

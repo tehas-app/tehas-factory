@@ -354,7 +354,7 @@ fn json_flags_names_every_registered_feature_lean_on_and_the_building_ones_off()
     installed(&w, "v0.8.0+cb6912a");
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    // Lean ships in 2.2 and its switch is on with the line left out, so the
+    // Lean ships in 2.4 and its switch is on with the line left out, so the
     // host of the minimal instance reports it on, and its word is in features.
     assert_eq!(
         jq(".flags", &r.out),
@@ -420,7 +420,7 @@ fn tehas_lean_off_is_refused_with_78_and_names_the_only_driver() {
     assert_eq!(r.rc, 78, "{}", r.out);
     has(
         &r.out,
-        "TEHAS_LEAN is off and lean has been the only driver since 2.2",
+        "TEHAS_LEAN is off and lean has been the only driver since 2.4",
     );
 }
 

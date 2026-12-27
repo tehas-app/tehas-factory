@@ -556,7 +556,7 @@ of the issue's title held the same way (line ends dropped), and as the start's
 inputs `links`, the links to the code host's attachment storage in that body, and
 `driver` when the start [chose lean](/operating#choosing-the-driver), with
 `driver_by` `default` when the host's default chose it and no `tehas:lean` did.
-A record with no `driver` is read as lean, the only driver since 2.2; a
+A record with no `driver` is read as lean, the only driver since 2.4; a
 record that names the old driver runs nothing and asks for the approval to be
 raised again. The record keeps a proof too: `event` for a
 start a label event credits, `comment` for a start an approval comment credits

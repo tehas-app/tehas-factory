@@ -47,7 +47,7 @@ mod tests {
         ("tehas:lean", "a choice of driver, not a state of work"),
         (
             "tehas:classic",
-            "an inert name since 2.2: it starts nothing, and the poll reads it only to refuse it",
+            "an inert name since 2.4: it starts nothing, and the poll reads it only to refuse it",
         ),
         ("tehas:blocked", "the label this list decides the force of"),
         ("epic", "a kind of issue, not a state of work"),

@@ -339,7 +339,7 @@ fn a_building_features_setting_the_baseline_never_had_stays_out() {
     assert!(building_setting("TEHAS_WORK_ORDERS"));
     assert!(!building_setting("TEHAS_REPO"));
     assert!(!surface().contains("setting TEHAS_WORK_ORDERS"));
-    // Lean shipped in 2.2: its setting is on the surface and in the baseline.
+    // Lean ships in 2.4: its setting is on the surface and in the baseline.
     assert!(!building_setting("TEHAS_LEAN"));
     assert!(surface().contains("setting TEHAS_LEAN"));
     assert!(baseline().contains(&"setting TEHAS_LEAN".to_string()));

@@ -424,8 +424,8 @@ With `TEHAS_SIZE_MAX_FILES` set on the instance, an issue whose own body names m
 | `tehas:question`        | The factory asked something       | Reply in a comment with one of the choices it lists, or in a planning session in your own words |
 | `tehas:improvement`     | Filed by the factory, a proposal  | Read it; apply `tehas:ready` if it should be built |
 | `tehas:millwright-escalated` | The millwright left it to a person | Read the millwright's note; decide, or take the label off to hand it back |
-| `tehas:lean`            | The label that names the lean driver, the only driver since 2.2. An allowed account's application binds it in the start's record. See [Choosing the driver](#choosing-the-driver) | Nothing to do: every start runs lean, with or without it |
-| `tehas:classic`         | A request for the driver that was, refused since 2.2: nothing starts while it stands. See [Choosing the driver](#choosing-the-driver) | An account named in `TEHAS_ALLOWED_LABELERS` takes it off |
+| `tehas:lean`            | The label that names the lean driver, the only driver since 2.4. An allowed account's application binds it in the start's record. See [Choosing the driver](#choosing-the-driver) | Nothing to do: every start runs lean, with or without it |
+| `tehas:classic`         | A request for the driver that was, refused since 2.4: nothing starts while it stands. See [Choosing the driver](#choosing-the-driver) | An account named in `TEHAS_ALLOWED_LABELERS` takes it off |
 | `tehas:blocked`         | Started once every blocker it names is closed | Close the blockers; swap it for `tehas:ready` to start it now |
 | `tehas:refreshing`      | On a pull request: a [refresh](#refreshes) works on it | Do not merge or push to it now; it comes off when the cycle ends |
 | `tehas:finish`          | Asks the factory to open the draft pull request of a stopped cycle. See [Finishing a stopped cycle](#finishing-a-stopped-cycle) | Wait: the next poll takes it off and comments with the URL or why not |
@@ -539,15 +539,15 @@ does. See [Commands](/tools).
 
 ### Choosing the driver
 
-The lean driver ships in 2.2 and is on (`lean` in
+The lean driver ships in 2.4 and is on (`lean` in
 [`tehas api --json`](/api#tehas-api) `flags`). It has been the only driver
-since 2.2, so the switch has no off state: a line of `TEHAS_LEAN=off` stops
+since 2.4, so the switch has no off state: a line of `TEHAS_LEAN=off` stops
 every command with 78 and says to take the line out or set it to on.
 Every start runs lean, by the host's default or by a person's label. The
 words of the old driver keep their names and ask for nothing: a line of
 `TEHAS_DRIVER=classic`, a `tehas:classic` label, `tehas work --driver
 classic` and an approval record that names driver `classic` each get the same
-answer, that the lean driver has been the only driver since 2.2, and each
+answer, that the lean driver has been the only driver since 2.4, and each
 says what to do instead. The rest of this section is how the driver is
 chosen.
 
@@ -556,7 +556,7 @@ A cycle runs on the lean driver. A person does not choose between drivers:
 
 `TEHAS_DRIVER` in the instance keeps its name. An empty value and `lean`
 load, and every start runs lean; a line of `classic` stops every command with
-78 and says the lean driver has been the only driver since 2.2: take the line
+78 and says the lean driver has been the only driver since 2.4: take the line
 out or set it to `lean`. An approved start with no driver label runs lean
 when the issue's text holds a `pi-spec v1` block (the same check as below:
 one fence of valid JSON); with none the poll starts nothing and asks for the
@@ -566,16 +566,15 @@ its text holds a pi-spec v1 block`. A person's label keeps its name too:
 driver in the start's record, and the rules below hold for it.
 `tehas:classic` starts nothing: the poll takes `tehas:ready` off, says why
 once in a comment, that `` `tehas:classic` asks for the classic driver, and
-the lean driver is the only driver since 2.2 `` and that an account named in
+the lean driver is the only driver since 2.4 `` and that an account named in
 `TEHAS_ALLOWED_LABELERS` takes the label off, and the log says `skip #N:
-tehas:classic asks for the classic driver, which has been refused since 2.2;
+tehas:classic asks for the classic driver, which has been refused since 2.4;
 nothing starts until it comes off`. An issue that carries both labels starts
 nothing: the poll takes `tehas:ready` off, says why once, and an allowed
 account takes `tehas:classic` off. Each approval record binds the driver its
-start ran: since 2.2 that is lean, and a record that names none is read as
-lean. A record that names `classic`, as a start approved before 2.2 can,
-runs nothing: `tehas work` stops with 78 and says the lean driver has been
-the only driver since 2.2 and to raise the approval again, and the poll says
+start ran: since 2.4 that is lean, and a record that names none is read as
+lean. A record that names `classic` runs nothing: `tehas work` stops with 78 and says the lean driver has been
+the only driver since 2.4 and to raise the approval again, and the poll says
 the same on the issue. Old records stay readable as history: the store keeps
 the word, and the history and analytics readers read it.
 
@@ -616,7 +615,7 @@ work](/tools-work#tehas-work)).
   own lean start: tehas keeps no memory of a repository that cannot run lean.
 - A retry answered on the park of a start the image could not run as asked
   starts nothing: the poll logs that the lean driver is the only driver since
-  2.2 and that no answer of the retry box starts it, and the answer stands.
+  2.4 and that no answer of the retry box starts it, and the answer stands.
   The park names what to do instead: rebuild the sandbox image on a pi-rukas
   that supports it, then apply `tehas:ready` again.
 - A start takes `needs-human-attention` off with its other labels: the
@@ -3123,7 +3122,7 @@ most stop every command with 78; the exceptions are noted:
 **Settings that changed.**
 
 - `TEHAS_DRIVER` keeps its name: an empty value and `lean` load, and every
-  start runs the lean driver, the only driver since 2.2. A line of `classic`
+  start runs the lean driver, the only driver since 2.4. A line of `classic`
   stops every command with 78: take the line out or set it to `lean` before
   updating.
 - `TEHAS_ENERGY` in `~/.config/tehas/env` takes `on`, `off`, `1` or `0` like
@@ -3147,7 +3146,7 @@ most stop every command with 78; the exceptions are noted:
 - `cross-project` is no longer used. It stays on the code host until you delete it.
 - `tehas:improvement` stays, described as filed by the factory.
 - `tehas:classic` is new; `tehas labels` makes it.
-- `tehas:lean` names the lean driver, the only driver since 2.2; every start
+- `tehas:lean` names the lean driver, the only driver since 2.4; every start
   runs lean with or without it. `tehas:classic` is kept as an inert name and
   starts nothing: the poll says why once and an account named in
   `TEHAS_ALLOWED_LABELERS` takes it off. An issue with both labels starts
