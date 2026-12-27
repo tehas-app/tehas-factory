@@ -114,8 +114,10 @@ impl Work {
             ..ChangeFilter::default()
         };
         let listed = code.changes(&filter, ALL_MAX).map_err(|o| unread(pr, &o))?;
-        let [found] = listed.items() else {
-            return Err(format!("what #{pr} carries could not be read"));
+        // An answer about another pull request says nothing of this one.
+        let found = match listed.items() {
+            [one] if one.no == change => one,
+            _ => return Err(format!("what #{pr} carries could not be read")),
         };
         carried.push((pr, found.marks.clone()));
         for (on, marks) in &carried {

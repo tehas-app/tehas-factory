@@ -923,6 +923,174 @@ fn an_answer_that_cannot_be_read_leaves_the_pull_request_open() {
     stays_open("no look", &w, &world, &stand.asks(merge_as(&world)));
 }
 
+/// A site that answers for change 8 when it is asked for another one.
+struct Misread(Arc<dyn p::Site>);
+
+struct MisreadCode(Box<dyn p::CodeHost + Send>);
+
+/// What the look does not ask of the site.
+fn unasked<T>() -> p::Got<T> {
+    Err(Outcome::Refused(p::Refusal::Unsupported))
+}
+
+impl p::Site for Misread {
+    fn realms(&self) -> &[p::Realm] {
+        self.0.realms()
+    }
+    fn tickets(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Tickets + Send>> {
+        self.0.tickets(by, c)
+    }
+    fn ticket_writes(&self, _: &p::Actor, _: p::Caller) -> p::Got<Box<dyn p::TicketWrites + Send>> {
+        unasked()
+    }
+    fn blueprints(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Blueprints + Send>> {
+        self.0.blueprints(by, c)
+    }
+    fn blueprint_writes(
+        &self,
+        _: &p::Actor,
+        _: p::Caller,
+    ) -> p::Got<Box<dyn p::BlueprintWrites + Send>> {
+        unasked()
+    }
+    fn code_host(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::CodeHost + Send>> {
+        Ok(Box::new(MisreadCode(self.0.code_host(by, c)?)))
+    }
+    fn code_host_writes(
+        &self,
+        _: &p::Actor,
+        _: p::Caller,
+    ) -> p::Got<Box<dyn p::CodeHostWrites + Send>> {
+        unasked()
+    }
+    fn identity(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Identity + Send>> {
+        self.0.identity(by, c)
+    }
+    fn board(&self, _: &p::Actor, _: p::Caller) -> p::Got<Box<dyn p::Board + Send>> {
+        unasked()
+    }
+    fn meter(&self) -> Vec<p::MeterRow> {
+        self.0.meter()
+    }
+    fn mark_name(&self, mark: &p::Mark) -> String {
+        self.0.mark_name(mark)
+    }
+    fn read_names(&self, text: &str) -> p::Got<Vec<p::Named>> {
+        self.0.read_names(text)
+    }
+    fn read_page(&self, page: &p::SitePage) -> p::Got<Option<p::WebLink>> {
+        self.0.read_page(page)
+    }
+    fn until(&self, until: At) -> Arc<dyn p::Site> {
+        Arc::new(Misread(self.0.until(until)))
+    }
+}
+
+impl p::Reports for MisreadCode {
+    fn take_reports(&mut self) -> p::Got<Vec<p::Report>> {
+        self.0.take_reports()
+    }
+}
+
+impl p::Cites for MisreadCode {
+    fn cite(&self, what: &p::Cite) -> String {
+        self.0.cite(what)
+    }
+    fn link(&self, what: &p::Cite) -> Option<p::WebLink> {
+        self.0.link(what)
+    }
+}
+
+impl p::CodeHost for MisreadCode {
+    fn changes(
+        &mut self,
+        filter: &p::ChangeFilter,
+        bound: p::Bound,
+    ) -> p::Got<p::Whole<p::ChangeDigest>> {
+        let other = p::ChangeFilter {
+            numbers: vec![p::ChangeNo::new(8).expect("no zero")],
+            ..filter.clone()
+        };
+        self.0.changes(&other, bound)
+    }
+    fn conversation(&mut self, no: p::ChangeNo, bound: p::Bound) -> p::Got<p::Whole<p::Comment>> {
+        self.0.conversation(no, bound)
+    }
+    fn facts(&mut self) -> p::Got<p::Facts> {
+        unasked()
+    }
+    fn branch(&mut self, _: &p::Branch) -> p::Got<Option<p::CommitId>> {
+        unasked()
+    }
+    fn file(&mut self, _: &p::RepoPath, _: &p::Rev, _: u64) -> p::Got<Vec<u8>> {
+        unasked()
+    }
+    fn change(&mut self, _: p::ChangeNo, _: p::Bound) -> p::Got<p::Change> {
+        unasked()
+    }
+    fn changed_files(&mut self, _: p::ChangeNo, _: p::Bound) -> p::Got<p::Whole<p::ChangedFile>> {
+        unasked()
+    }
+    fn activity(&mut self, _: p::ChangeNo, _: p::Window) -> p::Got<p::Took<p::ChangeEvent>> {
+        unasked()
+    }
+    fn checks(&mut self, _: &p::CommitId, _: Option<&str>) -> p::Got<p::Checks> {
+        unasked()
+    }
+    fn tags(&mut self, _: p::Bound) -> p::Got<p::Whole<p::Tag>> {
+        unasked()
+    }
+    fn recent_tags(&mut self, _: std::num::NonZeroU32) -> p::Got<p::Took<p::Tag>> {
+        unasked()
+    }
+    fn resolve_tag(&mut self, _: &p::TagName) -> p::Got<p::CommitId> {
+        unasked()
+    }
+    fn releases(&mut self, _: p::Bound) -> p::Got<p::Whole<p::Release>> {
+        unasked()
+    }
+    fn recent_releases(&mut self, _: std::num::NonZeroU32) -> p::Got<p::Took<p::Release>> {
+        unasked()
+    }
+    fn latest_release(&mut self) -> p::Got<Option<p::Release>> {
+        unasked()
+    }
+    fn release(&mut self, _: &p::TagName) -> p::Got<p::Release> {
+        unasked()
+    }
+    fn download(
+        &mut self,
+        _: &p::TagName,
+        _: &p::FileName,
+        _: u64,
+        _: &mut dyn std::io::Write,
+    ) -> p::Did {
+        unasked()
+    }
+    fn archive(&mut self, _: &p::CommitId, _: u64, _: &mut dyn std::io::Write) -> p::Did {
+        unasked()
+    }
+    fn delta(&mut self, _: Option<&p::Cursor>, _: p::Bound) -> p::Got<p::ChangeDelta> {
+        unasked()
+    }
+    fn remote(&mut self, _: p::Access) -> p::Got<p::Remote> {
+        unasked()
+    }
+}
+
+#[test]
+fn an_answer_about_another_pull_request_leaves_this_one_open() {
+    let w = begun_home("merge-other-number");
+    let world = begun(&NOTHING).change(8, "feature/other", |c| c.title("other"));
+    let fake: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
+    let look = real_look(&w, Arc::new(Misread(fake.clone())), false);
+    let said = look(nine(), Instant::now() + Duration::from_secs(30));
+    assert_eq!(said, Err("what #9 carries could not be read".to_string()));
+    let stand = Stand::looking(&w, fake, cycle(), Some(look));
+    let end = stand.asks(merge_as(&world));
+    stays_open("another number", &w, &world, &end);
+}
+
 /// The look is made anew for each merge asked: once the hold is lifted, the
 /// next merge asked goes through.
 #[test]
