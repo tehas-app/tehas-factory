@@ -788,12 +788,12 @@ pub fn cycle_run(c: &CycleRun) -> Vec<String> {
 /// What the one run of the coding agent that resolves a conflict is started
 /// from.
 pub struct ResolveRun<'a> {
-    /// The limits and then the security options of the slice.
-    pub held: &'a [String],
+    pub name: &'a str,
+    pub cid_file: &'a str,
+    pub limits: &'a [String],
+    pub security: &'a [String],
     pub user: &'a str,
     pub network: &'a [String],
-    /// The variables of the model endpoints' tokens, by name.
-    pub tokens: &'a [String],
     /// The path of the merge in the container, and the directory it is.
     pub tree: &'a str,
     pub host: &'a str,
@@ -809,16 +809,21 @@ pub struct ResolveRun<'a> {
 }
 
 /// The container that resolves a conflict. It is given the text of a merge and
-/// no git, no GitHub token and no shell: the tree is mounted read only and each
+/// no git, no token and no shell. Not the model's key either: the agent's read
+/// tool is Pi's own process, so it reads every variable and every file Pi does.
+/// The text of a merge can ask it to write what it read into a file: the tree is mounted read only and each
 /// file that conflicts is mounted over it, so the kernel refuses a write to any
 /// other, whatever the agent was told by the text it read. Project files that
 /// would instruct the agent are left unread: one side of them is the request's.
 pub fn resolve_run(c: &ResolveRun) -> Vec<String> {
     let pi = "/home/vscode/.pi/agent";
-    let mut w = words(&["docker", "run", NEVER_PULL, "--rm", "--init"]);
-    w.extend_from_slice(c.held);
+    let mut w = words(&[
+        "docker", "run", NEVER_PULL, "--rm", "--init", "--name", c.name,
+    ]);
+    w.extend(words(&["--cidfile", c.cid_file]));
+    w.extend_from_slice(c.limits);
+    w.extend_from_slice(c.security);
     w.extend(words(&["--user", c.user, "-e", "HOME=/home/vscode"]));
-    w.extend(pair("-e", c.tokens.to_vec()));
     w.extend_from_slice(c.network);
     let bind = |file: &str, only: &str| {
         let (src, dst) = (format!("{}{file}", c.host), format!("{}{file}", c.tree));
@@ -1640,10 +1645,12 @@ mod tests {
     fn the_run_that_resolves_a_conflict_writes_its_files_alone() {
         let one = |w: &str| vec![w.to_string()];
         let run = resolve_run(&ResolveRun {
-            held: &one("--memory=1g"),
+            name: "tehas-work-7",
+            cid_file: "/c/7.cid",
+            limits: &one("--memory=1g"),
+            security: &one("--cap-drop=ALL"),
             user: "1:1",
             network: &one("--network=n"),
-            tokens: &one("TEHAS_MODEL_KEY_MAIN"),
             tree: "/w",
             host: "/h",
             files: &one("src/a b.rs"),
@@ -1657,8 +1664,8 @@ mod tests {
         assert_eq!(run[0], crate::testing::DOCKER_BIN);
         assert_eq!(
             run[1..].join(" "),
-            "run --pull=never --rm --init --memory=1g --user 1:1 \
-             -e HOME=/home/vscode -e TEHAS_MODEL_KEY_MAIN --network=n -w /w \
+            "run --pull=never --rm --init --name tehas-work-7 --cidfile /c/7.cid \
+             --memory=1g --cap-drop=ALL --user 1:1 -e HOME=/home/vscode --network=n -w /w \
              --mount type=bind,src=/h,dst=/w,readonly \
              --mount type=bind,src=/h/src/a b.rs,dst=/w/src/a b.rs \
              -v /s/models.json:/home/vscode/.pi/agent/models.json:ro \

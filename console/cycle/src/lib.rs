@@ -28,6 +28,7 @@
 
 pub mod after;
 pub mod apply;
+mod attended;
 pub mod caps;
 pub mod clock;
 pub mod conflict;
@@ -59,6 +60,7 @@ pub mod resolve;
 pub mod runner;
 pub mod sandbox;
 pub mod scratch;
+mod spelled;
 pub mod start;
 pub mod supervise;
 mod tells;

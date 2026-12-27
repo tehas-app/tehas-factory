@@ -29,6 +29,8 @@ pub const MOST_HUNKS: usize = 30;
 pub struct Sides {
     pub ids: [Option<String>; 3],
     odd: bool,
+    /// Whether one of them can be run.
+    runs: bool,
 }
 
 impl Sides {
@@ -59,6 +61,7 @@ pub fn unmerged(text: &str) -> Option<BTreeMap<String, Sides>> {
         let sides = out.entry(path.to_string()).or_default();
         sides.ids[side] = Some(id.to_string());
         sides.odd |= !matches!(mode, "100644" | "100755");
+        sides.runs |= mode == "100755";
     }
     Some(out)
 }
@@ -90,20 +93,64 @@ fn gate_file(path: &str) -> bool {
     )
 }
 
+/// Whether a path tells a build, a package manager or a tool what to run: the
+/// next gate would do what the agent wrote there before a person has read it.
+/// A lock file is one too, since it names where code is fetched from, and a
+/// model cannot work out a checksum.
+fn runs_code(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    let (folders, name) = path.rsplit_once('/').unwrap_or(("", &path));
+    let (stem, end) = name.split_once('.').unwrap_or((name, ""));
+    let last = name.rsplit_once('.').map_or("", |(_, end)| end);
+    folders.split('/').any(|f| {
+        matches!(
+            f,
+            ".cargo" | ".husky" | ".claude" | ".vscode" | ".devcontainer" | ".circleci" | ".gitlab"
+        )
+    }) || matches!(
+        stem,
+        "dockerfile" | "containerfile" | "makefile" | "gnumakefile" | "jenkinsfile" | "justfile"
+    ) || matches!(last, "sh" | "bash" | "mk" | "dockerfile")
+        || matches!(
+            (stem, end),
+            ("build", "rs")
+                | ("cargo", "toml" | "lock")
+                | ("rust-toolchain", _)
+                | ("package", "json")
+                | ("package-lock" | "npm-shrinkwrap", "json")
+                | ("yarn" | "bun", "lock" | "lockb")
+                | ("pnpm-lock", "yaml")
+                | ("bunfig", "toml")
+                | ("cmakelists", "txt")
+                | ("setup" | "conftest", "py")
+                | ("pyproject", "toml")
+                | ("compose" | "docker-compose", "yml" | "yaml")
+        )
+        || matches!(
+            name,
+            ".npmrc" | ".yarnrc" | ".yarnrc.yml" | ".envrc" | ".pre-commit-config.yaml"
+        )
+}
+
 /// Whether a path is a changelog. Two of the thirty conflicts the resolver was
 /// measured on ended wrong with nothing to notice it, and both were there: a
 /// paragraph lost, an entry left under a version already released.
 fn changelog(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or("");
-    name.eq_ignore_ascii_case("CHANGELOG.md")
+    let name = path.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+    let (stem, end) = name.split_once('.').unwrap_or((&name, ""));
+    matches!(stem, "changelog" | "changes" | "history") && matches!(end, "" | "md" | "txt" | "rst")
 }
 
 /// Whether a path can be named to docker as a mount, and to the agent on a line
-/// of its own.
+/// of its own that shows what it is.
 fn nameable(path: &str) -> bool {
     !path
         .chars()
-        .any(|c| c.is_control() || matches!(c, ',' | '"'))
+        .any(|c| matches!(c, ',' | '"') || tehas_core::text::to_space(c) || !shown(c))
+}
+
+fn shown(c: char) -> bool {
+    !c.is_control() && !tehas_core::text::hidden(c)
 }
 
 /// Whether a line is a marker of the resolver's merge.
@@ -114,12 +161,77 @@ fn marker(line: &str) -> bool {
     })
 }
 
-/// The hunks of a conflicted text.
+/// Whether a text of a side holds a marker of the resolver's as its own line:
+/// the places that conflict could not be told from it.
+pub fn holds_marker(text: &str) -> bool {
+    text.lines().any(marker)
+}
+
+/// The text of a conflicted file outside its hunks, in its order: one piece
+/// before the first, one after each. None when the markers do not stand as git
+/// writes them.
+fn outside(text: &str) -> Option<Vec<&str>> {
+    // The markers of a hunk, in order.
+    const TURN: [char; 4] = ['<', '|', '=', '>'];
+    let (mut pieces, mut from, mut at, mut next) = (vec![], 0, 0, 0);
+    for line in text.split_inclusive('\n') {
+        let end = at + line.len();
+        if marker(line.trim_end_matches('\n')) {
+            if !line.starts_with(TURN[next]) {
+                return None;
+            }
+            match next {
+                0 => pieces.push(&text[from..at]),
+                3 => from = end,
+                _ => {}
+            }
+            next = (next + 1) % TURN.len();
+        }
+        at = end;
+    }
+    pieces.push(&text[from..]);
+    (next == 0).then_some(pieces)
+}
+
+/// The hunks of a conflicted text, 0 when it has none that can be read.
 pub fn hunks(text: &str) -> usize {
-    let open = "<".repeat(MARK);
-    text.lines()
-        .filter(|l| marker(l) && l.starts_with(&open))
-        .count()
+    outside(text).map_or(0, |pieces| pieces.len() - 1)
+}
+
+/// Whether `done` is the conflicted text `marked` with nothing but its hunks
+/// replaced: each piece outside them stands there byte for byte, as whole
+/// lines, in its order.
+///
+/// A right merge sometimes needs a line beside a hunk, an import that both sides
+/// brought for one. That is refused too and waits for a person: a bound of some
+/// lines around a hunk would be room for a change nobody asked for, and git's
+/// `--diff3` already leaves in the hunk what both sides changed alike at its
+/// edges.
+fn only_hunks_changed(marked: &str, done: &str) -> bool {
+    let Some(pieces) = outside(marked) else {
+        return false;
+    };
+    let (Some((first, rest)), true) = (pieces.split_first(), pieces.len() > 1) else {
+        return false;
+    };
+    let Some((last, middle)) = rest.split_last() else {
+        return false;
+    };
+    let starts_line = |at: usize| at == 0 || done.as_bytes()[at - 1] == b'\n';
+    if !done.starts_with(first) || !done.ends_with(last) {
+        return false;
+    }
+    let end = done.len() - last.len();
+    let mut at = first.len();
+    // The first place a piece fits leaves the most room for those after it.
+    for piece in middle {
+        let mut places = done[at..].match_indices(piece).map(|(n, _)| at + n);
+        match places.find(|n| starts_line(*n)) {
+            Some(n) => at = n + piece.len(),
+            None => return false,
+        }
+    }
+    at <= end && (last.is_empty() || starts_line(end))
 }
 
 /// Why a conflict waits for a person, None when the resolver takes it. `files`
@@ -143,6 +255,9 @@ pub fn refuse(
         if gate_file(path) {
             return Some("a file that cycles are judged by conflicts".into());
         }
+        if runs_code(path) || sides.runs {
+            return Some("a file that a build or a gate runs conflicts".into());
+        }
         if changelog(path) {
             return Some("the changelog conflicts, and no check would notice a lost entry".into());
         }
@@ -160,6 +275,9 @@ pub fn refuse(
         let Some(text) = text(path) else {
             return Some("a file that is no text conflicts".into());
         };
+        if text.starts_with("#!") {
+            return Some("a file that a build or a gate runs conflicts".into());
+        }
         match hunks(&text) {
             0 => return Some("a conflict has no place in its file".into()),
             n => count += n,
@@ -170,31 +288,36 @@ pub fn refuse(
 
 /// Whether the agent's merge may stand, Err with the reason when not. `git` is
 /// the tree git's own merge wrote, `done` the tree after the run, `files` the
-/// paths that conflicted, and `text` reads one of them after the run.
+/// paths that conflicted, each with the marked text the run was given, and `text`
+/// reads one of them after the run.
 ///
 /// Every other path must be git's merge, mode and bytes. A conflicted one must
-/// still be there, an ordinary file of the same mode, with no marker left.
+/// still be there, an ordinary file of the same mode, with no marker left and
+/// nothing changed outside its hunks.
 pub fn check(
     git: &BTreeMap<String, String>,
     done: &BTreeMap<String, String>,
-    files: &BTreeSet<String>,
+    files: &BTreeMap<String, String>,
     text: impl Fn(&str) -> Option<String>,
 ) -> Result<(), String> {
     let paths: BTreeSet<&String> = git.keys().chain(done.keys()).collect();
-    for path in paths.into_iter().filter(|p| !files.contains(*p)) {
+    for path in paths.into_iter().filter(|p| !files.contains_key(*p)) {
         if git.get(path) != done.get(path) {
             return Err("a file that did not conflict was changed".into());
         }
     }
     let mode = |e: Option<&String>| e.and_then(|e| e.split(' ').next()).map(str::to_string);
-    for path in files {
+    for (path, marked) in files {
         let after = mode(done.get(path)).ok_or("a file that conflicted is gone")?;
         if mode(git.get(path)) != Some(after) {
             return Err("a file that conflicted changed its kind".into());
         }
         let text = text(path).ok_or("a file that conflicted is no text now")?;
-        if text.lines().any(marker) {
+        if holds_marker(&text) {
             return Err("a conflict marker is left".into());
+        }
+        if !only_hunks_changed(marked, &text) {
+            return Err("a line outside the places that conflict was changed".into());
         }
     }
     Ok(())
@@ -257,6 +380,24 @@ mod tests {
             ),
             ("docs/AGENTS.md", "100644", &[1, 2, 3], "judged by"),
             ("docs/CHANGELOG.md", "100644", &[1, 2, 3], "the changelog"),
+            ("Changes.md", "100644", &[1, 2, 3], "the changelog"),
+            ("a/HISTORY.md", "100644", &[1, 2, 3], "the changelog"),
+            ("CHANGES", "100644", &[1, 2, 3], "the changelog"),
+            ("a/build.rs", "100644", &[1, 2, 3], "a gate runs"),
+            ("a/Cargo.toml", "100644", &[1, 2, 3], "a gate runs"),
+            ("Cargo.lock", "100644", &[1, 2, 3], "a gate runs"),
+            ("ui/package.json", "100644", &[1, 2, 3], "a gate runs"),
+            ("package-lock.json", "100644", &[1, 2, 3], "a gate runs"),
+            ("makefile", "100644", &[1, 2, 3], "a gate runs"),
+            ("rules.mk", "100644", &[1, 2, 3], "a gate runs"),
+            ("a/Dockerfile", "100644", &[1, 2, 3], "a gate runs"),
+            ("base.Dockerfile", "100644", &[1, 2, 3], "a gate runs"),
+            ("Dockerfile.dev", "100644", &[1, 2, 3], "a gate runs"),
+            ("test/a_test.sh", "100644", &[1, 2, 3], "a gate runs"),
+            ("a/.cargo/config.toml", "100644", &[1, 2, 3], "a gate runs"),
+            ("bin/tool", "100755", &[1, 2, 3], "a gate runs"),
+            ("a\u{202e}b.rs", "100644", &[1, 2, 3], "a comma"),
+            ("a\u{2028}b.rs", "100644", &[1, 2, 3], "a comma"),
             ("a,b.rs", "100644", &[1, 2, 3], "a comma"),
             ("a\nb.rs", "100644", &[1, 2, 3], "a comma"),
             ("lib", "120000", &[1, 2, 3], "a link"),
@@ -271,11 +412,24 @@ mod tests {
             // The reason reaches a comment, and a path is the request's text.
             assert!(!said.contains(path), "{said}");
         }
+        for path in [
+            "src/changes.rs",
+            "changelog.d/7.md",
+            "docs/build.md",
+            "a b.rs",
+        ] {
+            let i = index(path, "100644", &[1, 2, 3]);
+            assert_eq!(refused(&i, &conflict(1)), None, "{path}");
+        }
         let one = unmerged(&index("a.bin", "100644", &[1, 2, 3])).unwrap();
         assert!(refuse(&one, |_| None).unwrap().contains("no text"));
         assert!(refuse(&one, |_| Some("x\n".into()))
             .unwrap()
             .contains("no place"));
+        let script = format!("#!/bin/sh\n{}", conflict(1));
+        assert!(refuse(&one, |_| Some(script.clone()))
+            .unwrap()
+            .contains("a gate runs"));
         assert!(refuse(&BTreeMap::new(), |_| None).is_some());
     }
 
@@ -326,33 +480,44 @@ mod tests {
 
     #[test]
     fn only_the_files_that_conflicted_may_differ_from_git_s_own_merge() {
-        let files = BTreeSet::from(["a".to_string()]);
+        let files = BTreeMap::from([("a".to_string(), conflict(1))]);
         let git = tree(&[("a", "100644", "1"), ("b", "100644", "2")]);
         let after = |t: &[File], text: Option<&str>| {
             check(&git, &tree(t), &files, |_| text.map(String::from))
         };
         let b = ("b", "100644", "2");
-        assert_eq!(after(&[("a", "100644", "9"), b], Some("ok\n")), Ok(()));
+        assert_eq!(
+            after(&[("a", "100644", "9"), b], Some("top\nok\nend\n")),
+            Ok(())
+        );
         let marked = conflict(1);
         let bad: [(&[File], Option<&str>, &str); 7] = [
             (
                 &[("a", "100644", "9"), ("b", "100644", "3")],
-                Some("ok"),
+                Some("top\nok\nend\n"),
                 "did not conflict",
             ),
             (
                 &[("a", "100644", "9"), ("b", "100755", "2")],
-                Some("ok"),
+                Some("top\nok\nend\n"),
                 "did not conflict",
             ),
-            (&[("a", "100644", "9")], Some("ok"), "did not conflict"),
+            (
+                &[("a", "100644", "9")],
+                Some("top\nok\nend\n"),
+                "did not conflict",
+            ),
             (
                 &[("a", "100644", "9"), b, ("c", "100644", "4")],
-                Some("ok"),
+                Some("top\nok\nend\n"),
                 "did not conflict",
             ),
-            (&[b], Some("ok"), "is gone"),
-            (&[("a", "120000", "9"), b], Some("ok"), "its kind"),
+            (&[b], Some("top\nok\nend\n"), "is gone"),
+            (
+                &[("a", "120000", "9"), b],
+                Some("top\nok\nend\n"),
+                "its kind",
+            ),
             (&[("a", "100644", "9"), b], Some(&marked), "marker is left"),
         ];
         for (t, text, why) in bad {
@@ -360,5 +525,43 @@ mod tests {
             assert!(said.contains(why), "{t:?}: {said}");
         }
         assert!(after(&[("a", "100644", "9"), b], None).is_err());
+    }
+
+    #[test]
+    fn a_change_outside_a_hunk_is_seen() {
+        // Two hunks with "mid" between them.
+        let one = conflict(1);
+        let hunk = one.strip_prefix("top\n").unwrap().strip_suffix("end\n");
+        let marked = format!("top\n{0}mid\n{0}end\n", hunk.unwrap());
+        assert_eq!(hunks(&marked), 2);
+        for good in [
+            "top\nx\nmid\ny\nend\n",
+            "top\nmid\nend\n",
+            "top\nmid\nx\nmid\nend\n",
+        ] {
+            assert!(only_hunks_changed(&marked, good), "{good}");
+        }
+        for bad in [
+            "Top\nx\nmid\ny\nend\n",
+            "new\ntop\nx\nmid\ny\nend\n",
+            "top\nx\ny\nend\n",
+            "top\nx\nmid \ny\nend\n",
+            "top\nx\nnot mid\ny\nend\n",
+            "top\nx\nmid\nthe end\n",
+            "top\nx\nmid\ny\nend\nnew\n",
+            "top\nx\nmid\ny\nend",
+            "top\nx\nmid\r\ny\nend\n",
+            "top\nend\n",
+            "",
+        ] {
+            assert!(!only_hunks_changed(&marked, bad), "{bad}");
+        }
+        // A hunk at each edge of the file has nothing around it.
+        assert!(only_hunks_changed(hunk.unwrap(), "x"));
+        assert!(!only_hunks_changed("no hunk\n", "no hunk\n"));
+        // Markers out of their order are no hunks.
+        let odd = format!("{}\n{}", "=".repeat(MARK), conflict(1));
+        assert_eq!(hunks(&odd), 0);
+        assert!(!only_hunks_changed(&odd, "top\nend\n"));
     }
 }
