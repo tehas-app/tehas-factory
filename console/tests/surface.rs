@@ -29,7 +29,7 @@
 //! `flags`, its schemas and its routes in api/openapi.yaml. A second test holds every public command to an
 //! exit table in host/docs/contract.md.
 
-mod common;
+mod openapi;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -270,14 +270,15 @@ fn names_of_building(feature: &Feature) -> BTreeSet<String> {
         }
     }
     if feature.name == "read-interface" {
-        routes(&common::openapi(), &mut out);
+        routes(&mut out);
     }
     out
 }
 
 /// `route GET <path>` with its right, its parameters and the schema of its
 /// answer, and `refusal <status> <kind>`, of api/openapi.yaml.
-fn routes(doc: &Value, out: &mut BTreeSet<String>) {
+fn routes(out: &mut BTreeSet<String>) {
+    let doc: Value = serde_json::from_str(&openapi::text()).expect("api/openapi.yaml");
     for (path, item) in doc["paths"].as_object().expect("paths") {
         let route = format!("route GET {path}");
         let get = &item["get"];
@@ -419,7 +420,7 @@ fn surface() -> BTreeSet<String> {
         }
     }
     if !building("read-interface") {
-        routes(&common::openapi(), &mut out);
+        routes(&mut out);
     }
     out
 }
