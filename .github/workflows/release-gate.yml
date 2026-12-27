@@ -507,9 +507,9 @@ jobs:
     needs: [verify, adapter, image, build, names, properties]
     if: inputs.proofs
     runs-on: [self-hosted, "kani-shard-${{ matrix.shard }}"]
-    # Shard 1 took 51 minutes on 2026-12-24, and the heavy proofs added since
-    # take about 11 more, four at a time.
-    timeout-minutes: 90
+    # Shard 1 took 51 minutes on 2026-12-24. On 2026-12-27 one of its proofs
+    # alone ran for more than 45, so the limit leaves room for several such.
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:

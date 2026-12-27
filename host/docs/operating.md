@@ -3256,8 +3256,8 @@ one, it runs no gate of its own. With none, or only red ones, it starts one
 it; a run already going is waited for. It looks every `TEHAS_GATE_POLL`
 seconds (30) for up to `--gate-wait` minutes (90). A run it waited for that
 fails, or no green run in time, tags nothing and exits 1. The proofs run last
-in the run, so a release that needs them wants a longer bound: 240 covers the
-gate's 90 minutes, the proofs' 90 and an hour of waiting for a runner. A red run
+in the run, so a release that needs them wants a longer bound: 390 covers the
+gate's 90 minutes, the proofs' 240 and an hour of waiting for a runner. A red run
 whose failed jobs were run
 again (`gh run rerun <run> --failed`) and passed is green, and the next
 `tag-release` takes it; while the rerun goes, `tag-release` waits for it
