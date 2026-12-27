@@ -370,7 +370,7 @@ function readOutput(out) {
   }
   if (!plain(files) || !Object.values(files).every((t) => typeof t === "string")) return null;
   const read = /** @type {Output} */ ({ run, files });
-  return measure({ type: "output", v: VERSION, ...read, next: "0".repeat(32) }, HOST_MAX) > HOST_MAX ? null : read;
+  return measure({ type: "output", v: VERSION, ...read, next: "0".repeat(32) }, HOST_MAX) >>> 0 > HOST_MAX ? null : read; // -1
 }
 
 /**

@@ -929,6 +929,17 @@ test("an output past 1 MiB is refused, and an answer past it is a failure", asyn
   done(v);
 });
 
+test("an output that is no plain data is refused", async () => {
+  const v = view();
+  await ready(v);
+  const count = v.got.length;
+  const run = { id: "a-1", at: "2026-12-07T10:15:04Z" };
+  assert.equal(v.el.output({ run, files: JSON.parse('{"a.txt":"x","__proto__":"y"}') }), false);
+  await settle();
+  assert.equal(v.got.length, count);
+  done(v);
+});
+
 test("an output's files keys reach the view unchanged, a nested name among them", async () => {
   const v = view();
   await ready(v);
