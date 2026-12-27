@@ -35,6 +35,7 @@ use crate::home::State;
 use crate::kept::{self, Folder, Kept};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use tehas_plugin_manifest::caps;
 
 /// The names of the two families the environment may give: the home, the
 /// instance directory, the tests' hooks, the poll's word to tehasbot status
@@ -1119,7 +1120,7 @@ fn workarounds(vars: &Vars, file: &str) -> Result<(), String> {
 /// Each grants line of the family TEHAS_PLUGIN_GRANTS_<NAME> against its
 /// rule. An empty line is not a setting: the name goes.
 fn plugin_grants(vars: &mut Vars, file: &str) -> Result<(), String> {
-    for name in vars.prefixed(crate::plugin::GRANTS) {
+    for name in vars.prefixed(caps::GRANTS) {
         if !has(vars, &name) {
             vars.unset(name.as_bytes());
             continue;
@@ -1169,21 +1170,18 @@ fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
         }
     }
     let mut web: Option<(String, String)> = None;
-    for name in vars.prefixed(crate::plugin::GRANTS) {
-        let Some(pin) = pins
-            .iter()
-            .find(|p| crate::plugin::grants_setting(&p.name) == name)
-        else {
+    for name in vars.prefixed(caps::GRANTS) {
+        let Some(pin) = pins.iter().find(|p| caps::grants_setting(&p.name) == name) else {
             return Err(format!(
                 "{name} names no plugin of TEHAS_PLUGINS: a grants line is TEHAS_PLUGIN_GRANTS_ and the plugin's name in upper case (see {file})"
             ));
         };
-        let grants = crate::plugin::grants(&vars.text(&name))
+        let grants = caps::grants(&vars.text(&name))
             .map_err(|why| format!("{name} is not valid: {why} (see {file})"))?;
         let shown = grants
             .caps
             .iter()
-            .find(|c| matches!(c, crate::plugin::Cap::View | crate::plugin::Cap::Action(_)));
+            .find(|c| matches!(c, caps::Cap::View | caps::Cap::Action(_)));
         if let (None, Some(cap)) = (&web, shown) {
             web = Some((pin.name.clone(), cap.ask()));
         }
@@ -3976,8 +3974,8 @@ mod tests {
                 let role = ["PI_ENSEMBLE_MODEL_", "PI_ENSEMBLE_PROVIDER_"]
                     .iter()
                     .any(|p| name.strip_prefix(p).is_some_and(|r| ROLES.contains(&r)));
-                let family = name.starts_with(crate::plugin::GRANTS)
-                    || name.starts_with(rules::PLUGIN_ORIGINS);
+                let family =
+                    name.starts_with(caps::GRANTS) || name.starts_with(rules::PLUGIN_ORIGINS);
                 !(in_table(name) || role || family || RULED_ELSEWHERE.contains(&name.as_str()))
             })
             .collect();

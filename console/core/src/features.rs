@@ -597,7 +597,7 @@ pub fn adapter_installed_in(lookup: &dyn Fn(&str) -> Option<String>, home: Optio
 /// The adapter plugin a `TEHAS_ADAPTER` value names, a value of the planned
 /// pin form `plugin:<name>@<commit>`: the plugin's name and its whole
 /// commit, `None` for any other value. The name follows the plugins'
-/// grammar ([`crate::plugin::is_name`]) and the commit is 40 lower-case hex
+/// grammar ([`tehas_plugin_manifest::caps::is_name`]) and the commit is 40 lower-case hex
 /// digits ([`crate::grammar::commit_id`]). The selector's rule is the owner
 /// of what the load takes, and today it takes the release's default name
 /// alone: this parse is the pin form the wiring beside the rule reads to
@@ -605,7 +605,7 @@ pub fn adapter_installed_in(lookup: &dyn Fn(&str) -> Option<String>, home: Optio
 pub fn adapter_named(value: &str) -> Option<(String, String)> {
     let body = value.strip_prefix("plugin:")?;
     let (name, commit) = body.split_once('@')?;
-    if !crate::plugin::is_name(name) || !crate::grammar::commit_id(commit) {
+    if !tehas_plugin_manifest::caps::is_name(name) || !crate::grammar::commit_id(commit) {
         return None;
     }
     Some((name.to_string(), commit.to_string()))

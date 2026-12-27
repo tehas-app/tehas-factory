@@ -105,7 +105,11 @@ pub enum Holder<'a> {
 
 /// What an update says when it reads from the former name.
 pub fn moved(repo: &str, holder: Holder) -> Option<String> {
-    moved_on(repo, holder, &crate::plugin::hosts::shipped().listed())
+    moved_on(
+        repo,
+        holder,
+        &tehas_plugin_manifest::hosts::shipped().listed(),
+    )
 }
 
 /// [`moved`], with the hosts the release's file names as `hosts`: the old
@@ -198,7 +202,10 @@ mod tests {
     fn a_second_host_in_the_file_keeps_the_redirect_out_of_the_notice() {
         // The shipped file names one host, so the word above keeps the
         // redirect; with a second host the release may answer elsewhere.
-        assert_eq!(crate::plugin::hosts::shipped().listed(), ["github.com"]);
+        assert_eq!(
+            tehas_plugin_manifest::hosts::shipped().listed(),
+            ["github.com"]
+        );
         let said = moved_on(
             "tehas-app/tehas",
             Holder::Setting,

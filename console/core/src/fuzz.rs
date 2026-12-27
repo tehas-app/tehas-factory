@@ -40,7 +40,7 @@ const FAULTS: [&str; 10] = [
 /// browser origin of a name, never an address.
 pub fn origins(bytes: &[u8]) {
     let text = String::from_utf8_lossy(bytes);
-    let fault = crate::plugin::manifest::origin_fault(&text);
+    let fault = tehas_plugin_manifest::manifest::origin_fault(&text);
     match fault {
         Some(fault) => assert!(FAULTS.contains(&fault), "unknown fault {fault:?}"),
         None => {
@@ -66,7 +66,7 @@ pub fn origins(bytes: &[u8]) {
         }
     }
     assert_eq!(
-        crate::plugin::manifest::origin_fault(&text).is_some(),
+        tehas_plugin_manifest::manifest::origin_fault(&text).is_some(),
         fault.is_some(),
         "the same text read twice answered twice"
     );
@@ -75,7 +75,7 @@ pub fn origins(bytes: &[u8]) {
     // reads is an origin as a browser writes it, printable ASCII with no
     // character an attribute could end at, and never the machine's own.
     let word = format!("frame:ab={text}");
-    if let Ok(page) = crate::plugin::grant::frame_page(&word, "tehas.test") {
+    if let Ok(page) = tehas_plugin_manifest::grant::frame_page(&word, "tehas.test") {
         assert!(page.origin.starts_with("https://"), "{}", page.origin);
         assert!(
             page.origin

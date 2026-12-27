@@ -135,7 +135,7 @@ fn entry_pairs(hosts: &[String]) -> Vec<String> {
     }
     hosts
         .iter()
-        .filter(|h| crate::plugin::vetted::is_container_host(h))
+        .filter(|h| tehas_plugin_manifest::shapes::is_container_host(h))
         .map(|h| format!("{h}:443"))
         .collect()
 }

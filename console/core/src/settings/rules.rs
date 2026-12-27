@@ -6,6 +6,7 @@
 //! to one is a change to behaviour.
 
 use crate::grammar::all_digits;
+use tehas_plugin_manifest::caps;
 use tehas_plugin_manifest::shapes::{all, class};
 pub use tehas_plugin_manifest::shapes::{is_count, is_repo};
 
@@ -152,7 +153,7 @@ pub enum Rule {
     /// Plugin names, the names [`crate::plugin::entries_of`] gives, one space
     /// apart: TEHAS_PLUGINS_OFF.
     PluginOff,
-    /// A commit and its grants, [`crate::plugin::grants`].
+    /// A commit and its grants, [`caps::grants`].
     PluginGrants,
     /// The door's component cap: a whole number of bytes that is a whole
     /// number of mebibytes, from 1 MiB to 64 MiB, read by
@@ -560,7 +561,7 @@ fn rule_of(name: &str) -> Option<Rule> {
     if name.starts_with(MODEL_KEY) {
         return Some(Rule::Token);
     }
-    if name.starts_with(crate::plugin::GRANTS) {
+    if name.starts_with(caps::GRANTS) {
         return Some(Rule::PluginGrants);
     }
     // The origins family takes its rule like the grants family, so
@@ -694,7 +695,7 @@ fn verdict(rule: Rule, v: &str) -> Result<(), String> {
         // load holds it, in plugins_together, where both lines are read.
         Rule::Plugins => crate::plugin::entries_of(v, usize::MAX).map(|_| ()),
         Rule::PluginOff => crate::plugin::off_list(v).map(|_| ()),
-        Rule::PluginGrants => crate::plugin::grants(v).map(|_| ()),
+        Rule::PluginGrants => caps::grants(v).map(|_| ()),
         Rule::ComponentMax => refuse(
             !v.is_empty() && crate::plugin::door::component_max_of(v).is_some(),
             COMPONENT_MAX_WHY,

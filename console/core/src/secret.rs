@@ -10,7 +10,7 @@
 //! a JWT ends: an entry may add to what is hidden, never take from it.
 
 use crate::plugin::token_shapes;
-use crate::plugin::vetted::{TokenRest, TokenShape};
+use tehas_plugin_manifest::shapes::{TokenRest, TokenShape};
 
 /// The words a setting's name holds, in any case, when its value is a secret.
 pub const NAME_WORDS: [&str; 6] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "KEY", "CREDENTIAL"];
@@ -887,7 +887,6 @@ fn hide_with(s: &str, entry: Option<&[TokenShape]>) -> String {
 mod tests {
     use super::*;
     use crate::plugin::token_shapes_of;
-    use crate::plugin::vetted::TokenRest;
 
     const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
 
