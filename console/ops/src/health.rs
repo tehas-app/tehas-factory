@@ -111,6 +111,8 @@ struct Given {
     /// The whole answer of `store poll-idle`: what the idle polls measured.
     poll_idle: Option<String>,
     mcp: Option<String>,
+    /// `checks.read` and, when a person should look, the line of `output`.
+    read: Option<(J, Option<String>)>,
     /// TEHAS_MANAGER_VERSION: the program that manages this factory.
     manager: Option<String>,
     /// TEHAS_MANAGER_NAME: what that program calls itself.
@@ -130,6 +132,8 @@ struct Settings {
     on: String,
     addr: String,
     port: u16,
+    /// `TEHAS_READ_SERVER`: whether the read interface is on.
+    read: bool,
     manager: Option<String>,
     manager_name: Option<String>,
     tested: Option<Tested>,
@@ -143,6 +147,7 @@ impl Settings {
             on: var("TEHAS_MCP"),
             addr: var("TEHAS_HOST_ADDR"),
             port: crate::mcp::PORT,
+            read: tehas_core::features::on("read-interface"),
             manager: env::var("TEHAS_MANAGER_VERSION").ok(),
             manager_name: env::var("TEHAS_MANAGER_NAME").ok(),
             tested: tested(),
@@ -179,6 +184,23 @@ fn mcp_check(l: &Liveness) -> J {
         Liveness::Answers => on(true, true, None),
         Liveness::Silent(why) => on(true, false, Some(why)),
     }
+}
+
+/// `checks.read`: `{on}` of a read interface that is off, else when its
+/// certificate ends and why a person should look at it.
+fn read_check(home: &Path, on: bool, now: i64) -> (J, Option<String>) {
+    if !on {
+        return (obj(vec![("on", J::Bool(false))]), None);
+    }
+    let cert = crate::read_cert::health(home, now);
+    let mut o = vec![("on", J::Bool(true))];
+    if let Some(ends) = cert.ends {
+        o.push(("ends", J::Str(time::iso(ends))));
+    }
+    if let Some(why) = &cert.reason {
+        o.push(("reason", J::str(why.as_str())));
+    }
+    (obj(o), cert.reason)
 }
 
 /// What a run asks of the store. `PlanShow` and `Publish` stop the run with
@@ -396,6 +418,7 @@ fn checks(home: &Path, budget: &str, systemctl: &Path, settings: &Settings) -> R
         poll_budget,
         poll_idle: idle.map(|v| v.to_string()),
         mcp: Some(mcp_check(&mcp).dump()),
+        read: Some(read_check(home, settings.read, time::now())),
         manager: settings.manager.clone(),
         manager_name: settings.manager_name.clone(),
         test_features: settings.tested.clone(),
@@ -614,6 +637,7 @@ mod run_tests {
                     on: String::new(),
                     addr: String::new(),
                     port: 0,
+                    read: false,
                     manager: None,
                     manager_name: None,
                     tested: None,
@@ -986,6 +1010,7 @@ mod run_tests {
             on: "1".into(),
             addr: "127.0.0.1".into(),
             port,
+            read: false,
             manager: None,
             manager_name: None,
             tested: None,
@@ -1986,6 +2011,9 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     let ticket_lists = (mcp.get("on").is_true() && !mcp_silent)
         .then(|| ticket_lists_line(home, now))
         .flatten();
+    // It warns and never fails: the factory works without its readers.
+    let (read_interface, read_line) = g.read.clone().unzip();
+    let read_line = read_line.flatten();
     // The cleaner's record of its last upkeep, which is what makes the backup.
     let upkeep = match read(&Home::new(home).state(State::Upkeep)) {
         Some(u) if matches!(u.get("ok"), J::Bool(_)) => obj(vec![
@@ -2123,6 +2151,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         || over_budget
         || !unlinked.is_empty()
         || mcp_silent
+        || read_line.is_some()
         || ticket_lists.is_some()
         || github_out
         || held_line.is_some()
@@ -2260,6 +2289,8 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
             "The MCP server does not answer: {}.",
             mcp.get("reason").text()
         )
+    } else if let Some(line) = read_line {
+        format!("The read interface: {line}.")
     } else if messages_unreadable {
         format!("The host messages cannot be read: {HOST_MESSAGES_FILE}")
     } else if !unlinked.is_empty() {
@@ -2398,6 +2429,10 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     // Only when the host has one, so a health file of any other host is as it was.
     if !push_fault.is_null() {
         checks.push(("pushFault", push_fault));
+    }
+    // Only where a run looked at it.
+    if let Some(r) = read_interface {
+        checks.push(("read", r));
     }
     if let Some(i) = manager_check {
         checks.push(("manager", i));
@@ -3853,6 +3888,56 @@ mod tests {
             h.report(&Given::default()).at(&["checks", "poll_cost"]),
             &J::Null
         );
+    }
+
+    /// The harm: a person is called to a factory whose work is not broken.
+    /// `fail` is what `tehas status` ends 3 for.
+    #[test]
+    fn a_certificate_near_its_end_or_past_it_warns_and_never_fails() {
+        const DAY: i64 = 86_400;
+        let h = home("read-cert");
+        let root = h.at().root().to_path_buf();
+        let at = |now: i64| {
+            let r = h.report(&Given {
+                read: Some(read_check(&root, true, now)),
+                ..Given::default()
+            });
+            (said(&r), r.at(&["checks", "read"]).dump())
+        };
+        let (none, check) = at(NOW);
+        assert_eq!(none.0, "warn");
+        assert_eq!(
+            check,
+            r#"{"on":true,"reason":"there is no certificate: run tehas read-cert make"}"#
+        );
+        crate::read_cert::plant(&root, NOW);
+        let ((status, line), check) = at(NOW + 72 * DAY - 1);
+        assert_eq!(status, "pass", "{line}");
+        assert_eq!(check, r#"{"on":true,"ends":"2027-01-15T14:00:20Z"}"#);
+        let ends = "2027-01-15T14:00:20Z";
+        assert_eq!(
+            at(NOW + 72 * DAY).0,
+            (
+                "warn".into(),
+                format!("The read interface: the certificate ends at {ends}: renew it (tehas help read-cert).")
+            ),
+            "a fifth of the life is left"
+        );
+        assert_eq!(
+            at(NOW + 90 * DAY).0,
+            (
+                "warn".into(),
+                format!("The read interface: the certificate ended at {ends} and readers refuse it: renew it (tehas help read-cert).")
+            )
+        );
+        // Off: nothing is looked at.
+        let off = Given {
+            read: Some(read_check(&root, false, NOW + 90 * DAY)),
+            ..Given::default()
+        };
+        let r = h.report(&off);
+        assert_eq!(r.at(&["checks", "read"]).dump(), r#"{"on":false}"#);
+        assert_eq!(said(&r).0, "pass");
     }
 
     #[test]

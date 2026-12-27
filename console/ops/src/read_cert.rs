@@ -1,0 +1,451 @@
+//! `tehas read-cert`: the certificate the read interface shows, and its
+//! renewal. What each command does for a person is in
+//! console/src/usage/read-cert.txt.
+//!
+//!   console tehas read-cert show [--json]
+//!   console tehas read-cert make [--days N] [--replace] [--json]
+//!   console tehas read-cert switch --to <pin> [--json]
+//!
+//! `current.pem` is served and `next.pem` waits. A reader learns the pin of
+//! the waiting one before the switch, so whatever a cut leaves behind, the
+//! served certificate is one that the reader trusts. The commands hold no
+//! state of their own: each looks at the two files and does what is missing.
+//!
+//! The private key goes from [`cert::make`] into its file. A [`Cert`], which
+//! is all the rest of this module sees, does not hold it, and it is given to
+//! no other program.
+//!
+//! Exit: 0 done; 1 refused or failed; 64 usage; 75 another command holds the
+//! folder; 78 no home is named.
+
+mod cert;
+#[cfg(test)]
+mod tests;
+
+pub use cert::Cert;
+
+use serde_json::{json, Map, Value};
+use std::path::Path;
+use tehas_core::exit;
+use tehas_core::file::ReadError;
+use tehas_core::home::Home;
+use tehas_core::read_folder::{LockError, Locked, ReadFile, ReadFolder, LOCK_WAIT};
+use tehas_core::time;
+
+const USAGE: &str =
+    "usage: tehas read-cert show [--json] | make [--days N] [--replace] [--json] | switch --to <pin> [--json]";
+/// The life of a certificate in days, when none is given and at its bounds.
+const DAYS: i64 = 90;
+const DAYS_LEAST: i64 = 14;
+const DAYS_MOST: i64 = 365;
+/// A file of one key and one certificate is about 1 KiB.
+const FILE_BOUND: u64 = 64 << 10;
+
+/// The exit status and the line that says why.
+type Fail = (u8, String);
+
+#[derive(Debug, PartialEq, Eq)]
+enum Verb {
+    Show,
+    Make { days: i64, replace: bool },
+    Switch { to: String },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ask {
+    verb: Verb,
+    json: bool,
+}
+
+/// The words of the command, or 64 with the reason and the usage.
+pub fn words(given: &[String]) -> Result<Ask, u8> {
+    parse(given).map_err(|why| {
+        if !why.is_empty() {
+            eprintln!("tehas read-cert: {why}");
+        }
+        eprintln!("{USAGE}");
+        exit::USAGE
+    })
+}
+
+fn parse(given: &[String]) -> Result<Ask, String> {
+    let (verb, rest) = given.split_first().ok_or("")?;
+    let (mut json, mut replace, mut days, mut to) = (false, false, None, None);
+    let mut rest = rest.iter();
+    while let Some(word) = rest.next() {
+        let again = match (verb.as_str(), word.as_str()) {
+            (_, "--json") => std::mem::replace(&mut json, true),
+            ("make", "--replace") => std::mem::replace(&mut replace, true),
+            ("make", "--days") => days.replace(a_life(rest.next())?).is_some(),
+            ("switch", "--to") => to.replace(a_pin(rest.next())?).is_some(),
+            _ => return Err(String::new()),
+        };
+        if again {
+            return Err(format!("{word} is given twice"));
+        }
+    }
+    let verb = match verb.as_str() {
+        "show" => Verb::Show,
+        "make" => Verb::Make {
+            days: days.unwrap_or(DAYS),
+            replace,
+        },
+        "switch" => Verb::Switch { to: to.ok_or("")? },
+        _ => return Err(String::new()),
+    };
+    Ok(Ask { verb, json })
+}
+
+fn a_life(word: Option<&String>) -> Result<i64, String> {
+    word.filter(|w| w.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|w| w.parse().ok())
+        .filter(|days| (DAYS_LEAST..=DAYS_MOST).contains(days))
+        .ok_or_else(|| format!("--days is a number from {DAYS_LEAST} to {DAYS_MOST}"))
+}
+
+fn a_pin(word: Option<&String>) -> Result<String, String> {
+    word.filter(|w| w.len() == 64 && w.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .cloned()
+        .ok_or_else(|| "--to is a pin: 64 lower-case hexadecimal digits".to_string())
+}
+
+pub fn main(given: &[String]) -> u8 {
+    let ask = match words(given) {
+        Ok(ask) => ask,
+        Err(rc) => return rc,
+    };
+    let Some(home) = home() else {
+        eprintln!("tehas read-cert: neither TEHAS_HOME nor HOME is set");
+        return exit::SETTINGS;
+    };
+    match run(&ReadFolder::of(&home), &ask, time::now()) {
+        Ok(text) => {
+            tehas_core::outln!("{text}");
+            exit::OK
+        }
+        Err((rc, why)) => {
+            eprintln!("tehas read-cert: {why}");
+            rc
+        }
+    }
+}
+
+/// The home, as `tehas status` finds it: no settings are loaded, so what they
+/// hold cannot keep a person from changing a lost certificate.
+fn home() -> Option<Home> {
+    let user = || std::env::var_os("HOME").filter(|h| !h.is_empty());
+    Home::from_env().or_else(|| user().map(|h| Home::new(Path::new(&h).join("tehas"))))
+}
+
+/// What the command prints.
+fn run(folder: &ReadFolder, ask: &Ask, now: i64) -> Result<String, Fail> {
+    Ok(match &ask.verb {
+        Verb::Show => {
+            let held = served(folder)?;
+            if ask.json {
+                shown(&held, now).to_string()
+            } else {
+                person(&held, now)
+            }
+        }
+        Verb::Make { days, replace } => {
+            let locked = lock(folder)?;
+            let made = make(&locked, *days, *replace, now)?;
+            if ask.json {
+                made_object(&made).to_string()
+            } else {
+                made_line(&made, now)
+            }
+        }
+        Verb::Switch { to } => {
+            let locked = lock(folder)?;
+            let switched = switch(&locked, to)?;
+            if ask.json {
+                json!({"api": 1, "switched": switched, "pin": to}).to_string()
+            } else if switched {
+                format!("switched: the read interface shows {to} from now on")
+            } else {
+                format!("nothing to do: {to} is the current certificate already")
+            }
+        }
+    })
+}
+
+fn lock(folder: &ReadFolder) -> Result<Locked<'_>, Fail> {
+    folder.lock(LOCK_WAIT).map_err(|e| match e {
+        LockError::Busy => (
+            exit::read::BUSY,
+            "another command is changing the read interface's files: try again".to_string(),
+        ),
+        LockError::Io(e) => (
+            exit::FAILED,
+            format!("could not lock the read interface's files: {e}"),
+        ),
+    })
+}
+
+/// One of the two files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Slot {
+    Absent,
+    /// It is there and no server could use it.
+    Broken,
+    Holds(Cert),
+}
+
+impl Slot {
+    fn cert(&self) -> Option<&Cert> {
+        match self {
+            Slot::Holds(cert) => Some(cert),
+            Slot::Absent | Slot::Broken => None,
+        }
+    }
+}
+
+/// The two files as they stand.
+struct Files {
+    current: Slot,
+    next: Slot,
+}
+
+fn slot(folder: &ReadFolder, file: ReadFile) -> Result<Slot, Fail> {
+    match folder.read(file, FILE_BOUND) {
+        Ok(None) => Ok(Slot::Absent),
+        Ok(Some(bytes)) => Ok(cert::read(&bytes).map_or(Slot::Broken, Slot::Holds)),
+        Err(ReadError::Io(e)) => Err((
+            exit::FAILED,
+            format!("could not read {}: {e}", folder.path(file).display()),
+        )),
+        Err(_) => Ok(Slot::Broken),
+    }
+}
+
+/// `next` is read first. `show` holds no lock, and a switch between the two
+/// reads then shows the new certificate in both places; the other way round it
+/// would show it in neither, and a reader would drop the pin that is served.
+fn files_by(mut slot: impl FnMut(ReadFile) -> Result<Slot, Fail>) -> Result<Files, Fail> {
+    let next = slot(ReadFile::Next)?;
+    let current = slot(ReadFile::Current)?;
+    let twice = next.cert().is_some() && next == current;
+    Ok(Files {
+        next: if twice { Slot::Absent } else { next },
+        current,
+    })
+}
+
+fn files(folder: &ReadFolder) -> Result<Files, Fail> {
+    files_by(|file| slot(folder, file))
+}
+
+/// The two files for `show`, which readers compare their pins with. One that
+/// cannot be used as the served certificate is an error and not an empty
+/// place, or every reader would drop the pin it holds.
+fn served(folder: &ReadFolder) -> Result<Files, Fail> {
+    let held = files(folder)?;
+    if held.current == Slot::Broken {
+        return Err((
+            exit::FAILED,
+            format!(
+                "{} is no private key with its certificate: put it back, or make a new one (tehas read-cert make) and switch to it",
+                folder.path(ReadFile::Current).display()
+            ),
+        ));
+    }
+    Ok(held)
+}
+
+/// What `make` gives.
+struct Made {
+    cert: Cert,
+    /// Which file it is in.
+    file: ReadFile,
+    /// Made by this run, and not given again.
+    new: bool,
+}
+
+/// The first certificate, or the one that waits for the switch. A waiting one
+/// is given again, so a renewal that was cut off goes on with the pin that
+/// readers may know already. One past half its life is replaced, because
+/// readers would soon refuse it.
+fn make(locked: &Locked, days: i64, replace: bool, now: i64) -> Result<Made, Fail> {
+    let folder = locked.folder();
+    let held = files(folder)?;
+    let file = match held.current {
+        Slot::Absent => ReadFile::Current,
+        _ => ReadFile::Next,
+    };
+    if let (ReadFile::Next, false, Slot::Holds(cert)) = (file, replace, held.next) {
+        if cert.young(now) {
+            return Ok(Made {
+                cert,
+                file,
+                new: false,
+            });
+        }
+    }
+    let failed = |why| (exit::FAILED, why);
+    let bytes = cert::make(now, days).map_err(failed)?;
+    let cert = cert::read(&bytes)
+        .ok_or_else(|| failed("the certificate that was made does not read".to_string()))?;
+    locked
+        .first_alive(now)
+        .and_then(|_| locked.write(file, &bytes))
+        .map_err(|e| {
+            let path = folder.path(file);
+            failed(format!("could not write {}: {e}", path.display()))
+        })?;
+    Ok(Made {
+        cert,
+        file,
+        new: true,
+    })
+}
+
+/// Whether the waiting certificate became the current one; false when `to` is
+/// current already.
+fn switch(locked: &Locked, to: &str) -> Result<bool, Fail> {
+    let folder = locked.folder();
+    let held = files(folder)?;
+    let is = |slot: &Slot| slot.cert().is_some_and(|c| c.pin == to);
+    if is(&held.current) {
+        return Ok(false);
+    }
+    let failed = |why| (exit::FAILED, why);
+    if !is(&held.next) {
+        return Err(failed(
+            "no waiting certificate has this pin, nothing was changed: tehas read-cert show gives the pins"
+                .to_string(),
+        ));
+    }
+    locked
+        .rename(ReadFile::Next, ReadFile::Current)
+        .map_err(|e| {
+            let path = folder.path(ReadFile::Next);
+            failed(format!("could not rename {}: {e}", path.display()))
+        })?;
+    Ok(true)
+}
+
+/// A certificate as every object holds it.
+fn cert_object(cert: &Cert) -> Map<String, Value> {
+    [
+        ("pin", json!(cert.pin)),
+        ("made", json!(time::iso(cert.made))),
+        ("ends", json!(time::iso(cert.ends))),
+        ("certificate", json!(cert.text)),
+    ]
+    .map(|(name, value)| (name.to_string(), value))
+    .into_iter()
+    .collect()
+}
+
+/// `show` for a program: api/read-cert-show.schema.json.
+fn shown(held: &Files, now: i64) -> Value {
+    let mut out = json!({"api": 1, "now": time::iso(now)});
+    for (name, slot) in [("current", &held.current), ("next", &held.next)] {
+        if let Some(cert) = slot.cert() {
+            out[name] = Value::Object(cert_object(cert));
+        }
+    }
+    out
+}
+
+/// `make` for a program: api/read-cert-make.schema.json.
+fn made_object(made: &Made) -> Value {
+    let mut out = cert_object(&made.cert);
+    out.insert("api".to_string(), json!(1));
+    let place = match made.file {
+        ReadFile::Current => "current",
+        _ => "next",
+    };
+    out.insert("as".to_string(), json!(place));
+    out.insert("new".to_string(), json!(made.new));
+    Value::Object(out)
+}
+
+/// `show` for a person.
+fn person(held: &Files, now: i64) -> String {
+    let mut out = format!("now      {}", time::iso(now));
+    for (name, slot) in [("current", &held.current), ("next", &held.next)] {
+        let said = match slot {
+            Slot::Holds(c) => format!(
+                "{}\n         made {}, {} {}\n{}",
+                c.pin,
+                time::iso(c.made),
+                if c.ended(now) { "ended" } else { "ends" },
+                time::iso(c.ends),
+                c.text.trim_end()
+            ),
+            Slot::Absent => "none".to_string(),
+            Slot::Broken => "cannot be used: tehas read-cert make replaces it".to_string(),
+        };
+        out.push_str(&format!("\n{name:<8} {said}"));
+    }
+    out
+}
+
+fn made_line(made: &Made, now: i64) -> String {
+    let pin = &made.cert.pin;
+    let what = if made.new { "made" } else { "waiting already" };
+    let days = (made.cert.ends - now) / 86_400;
+    let then = match made.file {
+        ReadFile::Current => {
+            "It is the current certificate: give the pin to each reader.".to_string()
+        }
+        _ => format!("Give the pin to each reader, then: tehas read-cert switch --to {pin}"),
+    };
+    format!(
+        "{what}: {pin}\nends {}, in {days} days\n{then}",
+        time::iso(made.cert.ends)
+    )
+}
+
+/// What the health file says of the served certificate.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Health {
+    /// When it ends, Unix seconds; None when there is none to read.
+    pub ends: Option<i64>,
+    /// Why a person should look. Never a reason to call the factory failed:
+    /// it takes work without a reader.
+    pub reason: Option<String>,
+}
+
+/// The served certificate of `home` at `now`. The warning comes when a fifth
+/// of the life is left; a reader renews at a third, so a renewal that goes
+/// well never shows.
+pub fn health(home: &Path, now: i64) -> Health {
+    let slot = match slot(&ReadFolder::of(&Home::new(home)), ReadFile::Current) {
+        Ok(slot) => slot,
+        Err((_, why)) => {
+            return Health {
+                ends: None,
+                reason: Some(why),
+            }
+        }
+    };
+    let ends = slot.cert().map(|c| c.ends);
+    let reason = match &slot {
+        Slot::Absent => Some("there is no certificate: run tehas read-cert make".to_string()),
+        Slot::Broken => Some(
+            "the certificate's file cannot be used: run tehas read-cert make and switch to the new one"
+                .to_string(),
+        ),
+        Slot::Holds(c) if c.ended(now) => Some(format!(
+            "the certificate ended at {} and readers refuse it: renew it (tehas help read-cert)",
+            time::iso(c.ends)
+        )),
+        Slot::Holds(c) if c.at_most(5, now) => Some(format!(
+            "the certificate ends at {}: renew it (tehas help read-cert)",
+            time::iso(c.ends)
+        )),
+        Slot::Holds(_) => None,
+    };
+    Health { ends, reason }
+}
+
+/// The first certificate of `home`, made at `now`, for the tests of others.
+#[cfg(test)]
+pub fn plant(home: &Path, now: i64) {
+    let folder = ReadFolder::of(&Home::new(home));
+    make(&lock(&folder).unwrap(), DAYS, false, now).unwrap();
+}

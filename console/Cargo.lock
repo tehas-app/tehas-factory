@@ -4397,7 +4397,9 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "libc",
+ "ring",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4407,6 +4409,7 @@ dependencies = [
  "tehas-cycle",
  "tehas-dispatch",
  "tehas-ports",
+ "x509-cert",
  "zlib-rs",
 ]
 

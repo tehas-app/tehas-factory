@@ -168,8 +168,8 @@
 //! output cannot be written, 2 usage.
 
 use tehas_ops::{
-    account, clean, disk, edge, freeze, github, health, holds, host_message, ids, mcp, rukas,
-    sandbox, settings, setup, shipped, slice, stop, store, tidy, update,
+    account, clean, disk, edge, freeze, github, health, holds, host_message, ids, mcp, read_cert,
+    rukas, sandbox, settings, setup, shipped, slice, stop, store, tidy, update,
 };
 mod answer;
 mod api;

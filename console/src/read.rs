@@ -1,5 +1,5 @@
-//! `tehas read confirm`, `tehas read-cert` and `tehas read-key`: the commands
-//! of the read interface, still being built. Their names are planned and
+//! `tehas read confirm` and `tehas read-key`: commands of the read interface
+//! that are still being built. Their names are planned and
 //! nothing of them works yet: each stops with 78.
 
 use tehas_core::exit;

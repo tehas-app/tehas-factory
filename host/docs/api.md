@@ -1436,7 +1436,9 @@ file: `state/tehas.db` in the tar is a copy the store made of itself, so what
 is still in its write-ahead log is in it, and neither `tehas.db-wal` nor
 `tehas.db-shm` is packed. Nothing from `logs/`, `work/` or `~/.config/tehas`
 is, and neither is `state/github`, the live token: the target mints its own,
-and `unpack` keeps the one it has.
+and `unpack` keeps the one it has. `read/` and `read-log/`, the keys, the
+certificate and the kept log of the read interface, stay behind too: the new
+machine makes its own certificate and has no keys.
 
 `pack` refuses, with exit 1 and nothing on standard output, while a cycle or a
 planning turn runs (it names the issue, read from the state store), when the
@@ -1493,6 +1495,40 @@ under `ssh` is `~/tehas/tmp` when `.bashrc` is read and `/tmp` when it is not.
 Neither makes a call to the adapter, Docker or the network. Exit 0 when done; 1 on a
 refusal or a failure, said on standard error; 64 on a bad argument; 78 without
 an instance, a release or a state store that can be used.
+
+## tehas read-cert
+
+```
+tehas read-cert show [--json]
+tehas read-cert make [--days N] [--replace] [--json]
+tehas read-cert switch --to <pin> [--json]
+```
+
+The certificate of the read interface, which is being built. The factory signs
+it itself, and a reader accepts it by its pin and by nothing else. The three
+work before the read server was ever started and while it is off. `tehas help
+read-cert` says how a renewal goes.
+
+With `--json` each prints one object: `api/read-cert-show.schema.json`,
+`api/read-cert-make.schema.json` and `api/read-cert-switch.schema.json`. Every
+time is UTC in whole seconds, like `2026-12-27T22:30:00Z`.
+
+| Field | Meaning |
+| --- | --- |
+| `now` | From `show`: the factory's time |
+| `current` | From `show`: the certificate that is served, left out when none was made yet |
+| `next` | From `show`: the certificate that waits for `switch`, left out when there is none |
+| `pin` | The SHA-256 of the certificate's public key (its SubjectPublicKeyInfo), 64 lower-case hexadecimal digits |
+| `made`, `ends` | When its life begins and ends |
+| `certificate` | The public certificate as PEM, X.509 v3. The private key is never printed |
+| `as` | From `make`: `current` for the first certificate, `next` for one that waits |
+| `new` | From `make`: false when that one was waiting already and nothing was made |
+| `switched` | From `switch`: false when that one was served already |
+
+Each certificate has a private key of its own, so one pin names one
+certificate. `make` gives a waiting certificate again while at least half of
+its life is left. `show` that cannot read `current` prints no object and exits
+1: a reader keeps its pins then.
 
 ## tehas state check
 
