@@ -38,7 +38,19 @@ pub(crate) fn declared(
     get: &dyn Fn(&str) -> String,
     name: &str,
 ) -> Result<Ready, String> {
-    ready_by(prepare::read_manifest, x, home, get, name)
+    ready_by(copy_of, x, home, get, name)
+}
+
+/// The manifest of a commit that `tehas update` read, so what keeps it from
+/// being read now is the copy. The words are our own: git's name a folder of
+/// the host, and a page may show them.
+fn copy_of(x: &mut dyn Exec, home: &Path, name: &str, commit: &str) -> Result<Reading, Unread> {
+    prepare::read_manifest(x, home, name, commit).map_err(|why| match why {
+        Unread::No(_) => {
+            Unread::No("this host's copy of it is missing or damaged: run tehas update".into())
+        }
+        other => other,
+    })
 }
 
 fn ready_by(

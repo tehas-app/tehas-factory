@@ -14,10 +14,6 @@ use tehas_core::text::coded;
 /// The most characters of why a plugin is left out.
 const WHY_MAX: usize = 500;
 
-/// How a view of a manifest of number 2 is drawn, which that number does
-/// not say.
-const COMPONENT: &str = "component";
-
 /// One view as a page takes it.
 #[derive(Debug, PartialEq, Eq)]
 struct Entry {
@@ -142,7 +138,7 @@ impl Entry {
             ("id", J::str(&v.id)),
             // A view of number 2 has no label of its own.
             ("label", J::str(&v.id)),
-            ("method", J::str(COMPONENT)),
+            ("method", J::str(v.method())),
             ("open", J::str(v.open.word())),
             ("reads", or_null(self.uses.reads.as_ref(), reads)),
             ("acts", J::Arr(self.uses.acts.iter().map(act).collect())),
@@ -167,11 +163,12 @@ impl Entry {
         };
         let acts = names(self.uses.acts.iter().map(|a| &a.of).collect());
         format!(
-            "{}/{}\t{}\t{}\t{COMPONENT}\t{}\t{}\treads: {reads}\tacts: {acts}",
+            "{}/{}\t{}\t{}\t{}\t{}\t{}\treads: {reads}\tacts: {acts}",
             self.plugin,
             self.view.id,
             label(&self.plugin_label, &self.plugin),
             self.view.id,
+            self.view.method(),
             self.view.open.word(),
             if self.menu {
                 "in the menu"
@@ -224,7 +221,7 @@ impl Listing {
 
 #[cfg(test)]
 mod tests {
-    use super::super::exec::fake::Fake;
+    use super::super::exec::fake::{fails, Fake};
     use super::super::prepare::{self, tests::commit_files};
     use super::*;
     use serde_json::{json, Value};
@@ -494,6 +491,27 @@ mod tests {
             let said = left[0]["why"].as_str().unwrap();
             assert!(said.contains(why), "{name}: {said}");
             assert!(said.chars().count() <= WHY_MAX, "{name}: {said}");
+        }
+    }
+
+    /// git's own words name a folder of the host, which a page may show to
+    /// whoever reads the list.
+    #[test]
+    fn a_copy_that_is_gone_or_damaged_is_told_in_words_of_our_own() {
+        let git = "fatal: cannot change to '/home/acme/tehas/plugins/example/repo'";
+        for (what, line) in [
+            ("gone", format!("ls-tree -z {OTHER}")),
+            ("damaged", format!("cat-file blob {OTHER}")),
+        ] {
+            let mut w = ready_world("copy");
+            w.pin("example", OTHER, OTHER, GRANTS);
+            w.stands("example", OTHER, &manifest("example"));
+            w.x.on(&line, fails(git));
+            let text = w.json();
+            assert_eq!(ids(&text), ["hoststats/wide", "hoststats/host"], "{what}");
+            let got: Value = read(&text);
+            let left = json!([{"plugin": "example", "why": "this host's copy of it is missing or damaged: run tehas update"}]);
+            assert_eq!(got["left_out"], left, "{what}");
         }
     }
 
