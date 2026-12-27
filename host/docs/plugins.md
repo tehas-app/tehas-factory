@@ -302,8 +302,7 @@ plugin of the same name from another repository never reads it, and neither
 does the same plugin when its address is written another way, but for the case
 of the host's name, `:443` and a slash at the end. Another version from the
 same repository reads it. A plugin that you take out of `TEHAS_PLUGINS` by hand
-leaves its data on the host. A gate's run has no such data yet: its ask does
-not name the repository.
+leaves its data on the host.
 
 Neither asks a repository, so a slow network does not hold them up. A plugin
 that needs the one you turn off is weighed again at the next `tehas update`.

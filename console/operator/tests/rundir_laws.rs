@@ -1184,23 +1184,37 @@ fn a_folder_of_the_old_name_is_left_alone() {
     assert!(!old.join("saw.txt").exists());
 }
 
-/// A run whose ask names no repository, as a gate's does not, has no
-/// `/state`, and makes no folder there.
+/// An ask that grants `keep` and names no repository is refused with why,
+/// and makes no folder. Without the grant, or in a run whose login takes it
+/// away, the address is not missed.
 #[test]
-fn a_run_of_no_named_repository_keeps_nothing() {
+fn a_run_that_keeps_files_needs_the_name_of_their_repository() {
     let (_keep, op) = var();
     let (path, _door) = open_door(&op);
+    let asked = |a: &Ask| {
+        ask_the_door(
+            &path,
+            a,
+            vec![Script::Say],
+            &Release::new(),
+            Arc::new(Mutex::new(Vec::new())),
+            Duration::from_secs(30),
+        )
+    };
     let mut a = door_ask("law", 1, PROBE_ALLOW, 30_000);
     a.repo = None;
-    let answer = ask_the_door(
-        &path,
-        &a,
-        vec![Script::Say],
-        &Release::new(),
-        Arc::new(Mutex::new(Vec::new())),
-        Duration::from_secs(30),
-    );
-    // The probe passes over the write that is refused it, and answers.
+    match asked(&a) {
+        Err(Stopped::Ended(DoorEnded::Failed(why))) => {
+            assert!(
+                why.contains("does not name the plugin's repository"),
+                "{why}"
+            );
+        }
+        other => panic!("the run was not refused: {other:?}"),
+    }
+    a.key = 2;
+    a.grants.retain(|g| *g != DoorGrant::Keep);
+    let answer = asked(&a);
     assert!(allowed(&answer), "the run did not answer: {answer:?}");
     assert!(!op.join(KEPT).exists(), "a folder of nobody's was made");
 }

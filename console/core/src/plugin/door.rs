@@ -406,9 +406,9 @@ pub struct Ask {
     pub takes_reports: bool,
     /// The address of the plugin's repository, as the settings pin it: with
     /// the plugin's name it names the folder of `/state`. Core sets it from
-    /// its own settings and never from what the plugin says. A run of an ask
-    /// with none has no `/state`: the operator does not guess whose folder
-    /// it would be.
+    /// its own settings and never from what the plugin says. The operator
+    /// refuses an ask that grants `keep` and has none: it does not guess
+    /// whose folder it would be. It rides as the addition [`ADD_REPO`].
     pub repo: Option<String>,
 }
 
@@ -690,15 +690,16 @@ impl Ask {
         } else if self.takes_reports {
             body.push(0);
         }
-        // The address rides last, behind the records' tail. An ask with
-        // none ends where it always did, byte for byte, and an operator
-        // from before it refuses an ask that has one: it would open the
-        // folder of another repository's plugin.
+        // The additions ride last, behind the records' tail, which they
+        // need. An ask with none ends where it always did, byte for byte,
+        // and an operator from before them refuses an ask that has one.
+        let tail = body.len();
         if let Some(repo) = &self.repo {
-            if self.cache.is_empty() && !self.takes_reports {
-                return Err(DOOR_REFUSALS[0]);
-            }
+            body.push(ADD_REPO);
             bounded(&mut body, repo, PATH_MAX)?;
+        }
+        if body.len() > tail && self.cache.is_empty() && !self.takes_reports {
+            return Err(DOOR_REFUSALS[0]);
         }
         // The body's own bound is the door's reading bound: the code and
         // the modules, each held to the cap, always fit it, so a frame
@@ -789,9 +790,18 @@ impl Ask {
                 _ => return Err(DOOR_REFUSALS[0]),
             }
         };
-        let repo = if r.at_end() { None } else { Some(r.address()?) };
-        if !r.at_end() {
-            return Err(DOOR_REFUSALS[0]);
+        let mut repo = None;
+        let mut before = 0;
+        while !r.at_end() {
+            let tag = r.u8()?;
+            if tag <= before {
+                return Err(DOOR_REFUSALS[0]);
+            }
+            before = tag;
+            match tag {
+                ADD_REPO => repo = Some(r.address()?),
+                _ => return Err(DOOR_REFUSALS[0]),
+            }
         }
         Ok(Ask {
             key: 0,
@@ -812,6 +822,15 @@ impl Ask {
         })
     }
 }
+
+/// What an ask says beyond the shape above rides behind it as additions: a
+/// tag of one byte, the length of the value in two and the value. The tags
+/// rise, so each is there once at most. An unknown one refuses the ask: the
+/// asker would count on something that the operator does not do. Tag 2 is
+/// taken, for an ask that wants the files a run leaves.
+///
+/// This one is the address of [`Ask::repo`].
+const ADD_REPO: u8 = 1;
 
 /// The ask that the operator deletes what one plugin of one repository kept
 /// in `/state`. It names no folder: the operator makes the folder's name from
@@ -1741,7 +1760,7 @@ mod tests {
         );
     }
 
-    /// An ask carries the address of the plugin's repository last, and reads
+    /// An ask carries the address of the plugin's repository, and reads
     /// back with it. A text that is no address of the settings is no ask, and
     /// neither is an address where the records' tail is missing.
     #[test]
@@ -1765,6 +1784,33 @@ mod tests {
         a.repo = Some("https://github.com/acme/map".to_string());
         a.takes_reports = false;
         assert!(a.encode().is_err());
+    }
+
+    /// The bytes of the additions: each once, by rising tag, each whole, and
+    /// none that this wire does not know.
+    #[test]
+    fn an_asks_additions_are_known_once_and_in_order() {
+        let plain = law_ask(5).encode().expect("a frame")[HEAD_LEN..].to_vec();
+        let mut a = law_ask(5);
+        a.repo = Some("https://h/x".to_string());
+        let one: &[u8] = b"\x01\x0b\x00https://h/x";
+        let whole = a.encode().expect("a frame");
+        assert_eq!(whole[HEAD_LEN..], [&plain, one].concat());
+        let reads = |add: &[u8]| Ask::decode(&[&plain, add].concat()).is_ok();
+        assert!(reads(b"") && reads(one));
+        for bad in [
+            &b"\x00\x00\x00"[..],
+            b"\x02\x00\x00",
+            b"\xff\x00\x00",
+            b"\x01",
+            b"\x01\x0b",
+            b"\x01\x0c\x00https://h/x",
+            b"\x01\x0a\x00https://h/x",
+        ] {
+            assert!(!reads(bad), "{bad:?}");
+            assert!(!reads(&[one, bad].concat()), "{bad:?} behind the address");
+        }
+        assert!(!reads(&[one, one].concat()));
     }
 
     /// The ask to forget rides whole within its own bound, and nothing but a

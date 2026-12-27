@@ -1088,6 +1088,7 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
     a.key = (now.unsigned_abs() << 8) ^ issue;
     a.id = 1;
     a.modules = modules;
+    a.repo = kept_for(pin, &a.grants);
     // The records of the entry, when core kept any for these bytes
     // (H5): the ask carries every name the record holds under the
     // key, so the door may deserialize only the one whose
@@ -1142,6 +1143,13 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
     let _ = end.shutdown(Shutdown::Both);
     let _ = served.join();
     gated
+}
+
+/// The repository the ask names: what a plugin keeps is of its name and this
+/// address. An ask without `keep` has no use for it, and stays the bytes it
+/// was.
+fn kept_for(pin: &Pin, grants: &[Grant]) -> Option<String> {
+    grants.contains(&Grant::Keep).then(|| pin.url.clone())
 }
 
 /// The host's grant words for the pin, as far as the wire can carry them:
@@ -1245,4 +1253,26 @@ pub fn said(step: &GateStep) -> Vec<String> {
         lines.push(format!("skipped: {w}"));
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No setting grants `keep` yet, so this law stands below the settings.
+    #[test]
+    fn an_ask_names_the_repository_only_where_the_plugin_may_keep_files() {
+        let pin = Pin {
+            name: "guard".to_string(),
+            url: "https://law.example/guard".to_string(),
+            commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+        };
+        let of = |words: &[&str]| {
+            let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+            kept_for(&pin, &wire_grants(&words))
+        };
+        assert_eq!(of(&["product", "keep"]), Some(pin.url.clone()));
+        assert_eq!(of(&["product"]), None);
+        assert_eq!(of(&[]), None);
+    }
 }

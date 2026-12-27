@@ -160,8 +160,8 @@ def ask_frame(plugin, grants, timeout, ctx, roots, code, modules, key=7, ident=9
     body += code
     body += modules_body(modules, module_count)
     if repo is not None:
-        # The empty tail of the records, and the repository behind it.
-        body += b"\x00" + text16(repo)
+        # The empty tail of the records, and the addition of the address.
+        body += b"\x00\x01" + text16(repo)
     return head(KIND_ASK, key, ident, len(body)) + body
 
 

@@ -914,6 +914,11 @@ impl Service {
         // What the ask grants is not all a run may have: one that holds a
         // login has no `keep` and no `model`.
         let grants = grants.for_ctx(&ctx);
+        if grants.keeps() && ask.repo.is_none() {
+            return Err(failed(wasmtime::Error::msg(
+                "the ask grants keep and does not name the plugin's repository, so its files have no folder",
+            )));
+        }
         let compiled;
         let mut stored = None;
         let mut wasi = None;
