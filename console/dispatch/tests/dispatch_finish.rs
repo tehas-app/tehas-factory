@@ -154,6 +154,53 @@ fn a_cycle_of_an_issue_past_the_history_read_is_stopped_for_its_merged_pull_requ
     assert_ne!(w.calls("fake-stop"), "", "{}", r.out);
 }
 
+/// A running refresh whose own pull request ends meanwhile. That one is older
+/// than the refresh, and the rule counts the pull requests made since the cycle
+/// began: its merge or its close stops nothing, and the refresh runs to its own
+/// end. The issue that a merge closes stops it.
+#[test]
+fn a_running_refresh_is_stopped_by_its_closed_issue_and_not_by_its_ended_pull_request() {
+    let now = tehas_core::time::now();
+    let merged = || ChangeState::Merged {
+        at: At::new(now),
+        by: None,
+        commit: None,
+    };
+    for (name, state, issue_closed) in [
+        ("merged", merged(), false),
+        ("closed", ChangeState::Closed { at: At::new(now) }, false),
+        ("merged-and-done", merged(), true),
+    ] {
+        let world = tehas_ports::fake::World::new().ticket(9, |t| {
+            let t = t
+                .title("Nine")
+                .text(common::WORDS)
+                .mark(Mark::State(State::Running));
+            match issue_closed {
+                true => t.closed(tehas_ports::CloseReason::Done),
+                false => t,
+            }
+        });
+        let (w, served, _) = host(&format!("finish-refresh-{name}"), &world);
+        w.stub("fake-stop", "");
+        w.env("TEHAS_CYCLE_STOP_CMD", "fake-stop");
+        let head = "a".repeat(40);
+        let of = ["--refresh-pr", "90", "--refresh-head", &head];
+        w.t_approve(9, "alice", "refresh", now - 600, &of);
+        w.t_started(9, None, &[]);
+        w.hold(9);
+        let world = bot_pr(world, 90, state, "2026-10-01T00:00:00Z");
+        world.set_now(At::new(now));
+        let r = w.poll();
+        drop(served);
+        assert_eq!(r.rc, 0, "{name}: {}", r.out);
+        let stopped = r.out.contains("stop #9: its issue is closed");
+        assert_eq!(stopped, issue_closed, "{name}: {}", r.out);
+        assert_eq!(r.out.contains("stop #9"), stopped, "{name}: {}", r.out);
+        assert_eq!(!w.calls("fake-stop").is_empty(), stopped, "{name}");
+    }
+}
+
 /// A poll writes no mark on an issue whose cycle still holds its lock. The
 /// poll stops the cycle for its merged pull request and, with `tehas:ready`
 /// on the issue again, starts it anew in the same poll. A cycle that outlives
