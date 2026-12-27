@@ -7,8 +7,8 @@
 #   scripts/lean-roster.sh <checkout> <report>
 #
 # Exit: 0 every test passed, 1 a test failed or a target did not build, 2 a
-# built target failed with no failing test or the report could not be
-# written, 64 usage.
+# built target failed with no failing test, the crates of the lock could not
+# be fetched, or the report could not be written, 64 usage.
 set -uo pipefail
 
 # Not --offline: a cycle container starts with an empty cargo registry
@@ -19,5 +19,7 @@ set -uo pipefail
   exit 64
 }
 root=$(cd "$1" && pwd) || exit 2
+# The checkout's own folder: see cargo_test in console/xtask/lean/src/lean.rs.
+export CARGO_TARGET_DIR=$root/console/target
 exec cargo run --quiet --locked --manifest-path "$root/console/Cargo.toml" -p tehas-lean -- \
   lean-roster --root "$root" --report "$2"

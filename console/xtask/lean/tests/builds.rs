@@ -1,0 +1,193 @@
+//! What `tehas-lean lean-test` and `lean-roster` build, on a small workspace
+//! of its own: never another tree's or an older text's build.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use tehas_core::testdir::TestDir;
+
+const FILE: &str = "console/tests/says.rs";
+
+fn write(root: &Path, file: &str, text: &str) {
+    let at = root.join(file);
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    fs::write(at, text).unwrap();
+}
+
+/// A checkout at `head` whose one test passes when `says()` is "right".
+fn workspace(name: &str, says: &str) -> TestDir {
+    let d = TestDir::new(&format!("lean-builds-{name}"));
+    for (file, text) in [
+        (
+            "head/console/Cargo.toml",
+            "[package]\nname = \"small\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        ),
+        (
+            "head/console/Cargo.lock",
+            "version = 4\n\n[[package]]\nname = \"small\"\nversion = \"0.1.0\"\n",
+        ),
+        ("head/.gitignore", "target\n"),
+        ("head/console/src/lib.rs", &lib(says)),
+        (&format!("head/{FILE}"), &test("right")),
+    ] {
+        write(&d, file, text);
+    }
+    d
+}
+
+fn lib(says: &str) -> String {
+    format!("pub fn says() -> &'static str {{\n    \"{says}\"\n}}\n")
+}
+
+fn test(wants: &str) -> String {
+    format!("#[test]\nfn it_says() {{\n    assert_eq!(small::says(), \"{wants}\");\n}}\n")
+}
+
+/// `tehas-lean <command> --root <root>`, with no target folder given.
+fn lean(root: &Path, command: &str) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_tehas-lean"));
+    c.args([command, "--root"])
+        .arg(root)
+        .env_remove("CARGO_TARGET_DIR");
+    c
+}
+
+fn ran(c: &mut Command) -> (Option<i32>, String) {
+    let out = c.output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    (out.status.code(), said.into_owned())
+}
+
+fn roster(root: &Path) -> Command {
+    let mut c = lean(root, "lean-roster");
+    c.arg("--report").arg(root.join("report.xml"));
+    c
+}
+
+/// Lean runs the roster at the head, at the base in a linked worktree, and at
+/// the head again after a mend: its statuses, for a head and a base that say
+/// `head` and `base`. The head is not changed between its two runs.
+fn head_base_head(name: &str, head: &str, base: &str, shared: bool) -> [Option<i32>; 3] {
+    let d = workspace(name, base);
+    let at = d.join("head");
+    let git = |args: &[&str]| {
+        let mut c = Command::new("git");
+        c.args(["-c", "user.name=t", "-c", "user.email=t@example.com"]);
+        assert_eq!(ran(c.args(args).current_dir(&at)).0, Some(0), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "base"]);
+    write(&at, "console/src/lib.rs", &lib(head));
+    let run = |root: &Path| {
+        let mut c = roster(root);
+        if shared {
+            c.env("CARGO_TARGET_DIR", d.join("shared"));
+        }
+        ran(&mut c).0
+    };
+    let first = run(&at);
+    git(&["worktree", "add", "-q", "--detach", "../base", "HEAD"]);
+    [first, run(&d.join("base")), run(&at)]
+}
+
+#[test]
+fn a_green_head_stays_green_after_the_run_of_a_red_base() {
+    for shared in [false, true] {
+        let got = head_base_head("green", "right", "wrong", shared);
+        assert_eq!(got, [Some(0), Some(1), Some(0)], "shared: {shared}");
+    }
+}
+
+#[test]
+fn a_red_head_stays_red_after_the_run_of_a_green_base() {
+    for shared in [false, true] {
+        let got = head_base_head("red", "wrong", "right", shared);
+        assert_eq!(got, [Some(1), Some(0), Some(1)], "shared: {shared}");
+    }
+}
+
+/// The same of a file that tests share, whose readers `lean-test` runs.
+#[test]
+fn a_shared_file_put_back_with_its_old_time_is_the_one_that_is_read() {
+    const SHARED: &str = "console/tests/common/mod.rs";
+    let reads = "mod common;\n#[test]\nfn it_says() {\n    \
+                 assert_eq!(small::says(), common::WANTS);\n}\n";
+    let wants = |w: &str| format!("pub const WANTS: &str = \"{w}\";\n");
+    let d = workspace("shared", "right");
+    let at = d.join("head");
+    write(&at, FILE, reads);
+    write(&at, SHARED, &wants("right"));
+    let time = fs::metadata(at.join(SHARED)).unwrap().modified().unwrap();
+    assert_eq!(ran(&mut roster(&at)).0, Some(0), "before");
+    write(&at, SHARED, &wants("wrong"));
+    let (code, said) = ran(lean(&at, "lean-test").arg(SHARED));
+    assert_eq!(code, Some(1), "{said}");
+    write(&at, SHARED, &wants("right"));
+    let file = fs::File::options().append(true).open(at.join(SHARED));
+    file.unwrap().set_modified(time).unwrap();
+    assert_eq!(ran(&mut roster(&at)).0, Some(0), "put back");
+}
+
+/// Lean writes the base's text of an edited test, runs `lean-test` on it, and
+/// puts the head's text back with the time the file had.
+#[test]
+fn a_test_put_back_with_its_old_time_is_the_one_that_runs() {
+    for (name, head, older, want) in [
+        ("back-green", "right", "wrong", 0),
+        ("back-red", "wrong", "right", 1),
+    ] {
+        let d = workspace(name, "right");
+        let at = d.join("head");
+        write(&at, FILE, &test(head));
+        let time = fs::metadata(at.join(FILE)).unwrap().modified().unwrap();
+        assert_eq!(ran(&mut roster(&at)).0, Some(want), "{name}: before");
+        write(&at, FILE, &test(older));
+        let (code, _) = ran(lean(&at, "lean-test").arg(FILE));
+        assert_eq!(code == Some(0), want != 0, "{name}: the older text");
+        write(&at, FILE, &test(head));
+        let file = fs::File::options().append(true).open(at.join(FILE));
+        file.unwrap().set_modified(time).unwrap();
+        assert_eq!(ran(&mut roster(&at)).0, Some(want), "{name}: put back");
+    }
+}
+
+/// Lean kills the whole process group of a `lean-test` that takes too long.
+#[test]
+fn a_test_killed_and_put_back_is_built_again() {
+    use std::os::unix::process::CommandExt as _;
+    let d = workspace("killed", "right");
+    let at = d.join("head");
+    let time = fs::metadata(at.join(FILE)).unwrap().modified().unwrap();
+    assert_eq!(ran(&mut roster(&at)).0, Some(0), "before");
+    let runs = at.join("runs");
+    let hangs = format!(
+        "#[test]\nfn it_hangs() {{\n    std::fs::write({runs:?}, \"\").unwrap();\n    \
+         loop {{ std::thread::park() }}\n}}\n"
+    );
+    write(&at, FILE, &hangs);
+    let mut one = lean(&at, "lean-test");
+    let mut one = one.arg(FILE).process_group(0).spawn().unwrap();
+    let mut left = 600;
+    while !runs.exists() {
+        left -= 1;
+        assert!(left > 0, "the test does not start");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let group = format!("-{}", one.id());
+    assert_eq!(
+        ran(Command::new("kill").args(["-KILL", "--", &group])).0,
+        Some(0)
+    );
+    one.wait().unwrap();
+    // What removes the program is woken by the kill and not waited for by lean.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    write(&at, FILE, &test("right"));
+    let file = fs::File::options().append(true).open(at.join(FILE));
+    file.unwrap().set_modified(time).unwrap();
+    assert_eq!(
+        ran(roster(&at).args(["--limit", "5"])).0,
+        Some(0),
+        "put back"
+    );
+}

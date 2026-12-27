@@ -51,7 +51,6 @@ fn lean_test(root: &Path, file: &str) -> (Option<i32>, String) {
         .args(["lean-test", "--root"])
         .arg(root)
         .arg(file)
-        .env("CARGO_TARGET_DIR", root.join("target"))
         .output()
         .unwrap();
     (

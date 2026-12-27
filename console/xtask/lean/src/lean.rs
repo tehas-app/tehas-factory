@@ -25,11 +25,13 @@
 //! built file beside it, so no run of theirs says anything of the source.
 
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 
-use crate::{program, workspace};
+use crate::program::{self, Left};
+use crate::workspace;
 
 /// A test target: `cargo test -p <package> --test <target>` runs `file`.
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -243,33 +245,16 @@ pub fn built(stdout: &str) -> bool {
         .any(|l| l.trim_start().starts_with("running "))
 }
 
-/// The target directory of the checkout whose `.git` this tree shares, so
-/// that lean's run at the base, in a fresh worktree, builds on the head's
-/// build. None when `CARGO_TARGET_DIR` is set or git cannot say.
-fn shared_target(root: &Path) -> Option<PathBuf> {
-    if std::env::var_os("CARGO_TARGET_DIR").is_some() {
-        return None;
-    }
-    let out = Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(root)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let common = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
-    Some(common.parent()?.join("console/target"))
-}
-
+/// Builds in the checkout's own folder, whatever `CARGO_TARGET_DIR` says.
+/// Lean runs the roster at the head and in a worktree of the base, and cargo
+/// tells what to build again by file times alone: in one folder it would take
+/// the base's build for the head's, which has older files.
 fn cargo_test(root: &Path) -> Command {
     let mut c = Command::new("cargo");
     c.args(["test", "--locked", "--offline", "--manifest-path"])
         .arg(root.join("console/Cargo.toml"))
+        .env("CARGO_TARGET_DIR", root.join("console/target"))
         .current_dir(root);
-    if let Some(dir) = shared_target(root) {
-        c.env("CARGO_TARGET_DIR", dir);
-    }
     c
 }
 
@@ -296,7 +281,7 @@ pub fn run_test(root: &Path, all: &[Target], file: &str) -> u8 {
                 eprintln!("lean-test: {e}, and none reads it");
                 return 64;
             }
-            return run_readers(root, &readers, file);
+            return run_readers(root, all, &readers, file);
         }
     };
     let path = root.join(file);
@@ -312,16 +297,76 @@ pub fn run_test(root: &Path, all: &[Target], file: &str) -> u8 {
         );
         return 1;
     }
-    match cargo_test(root)
-        .args(["-p", &t.package, "--test", &t.target])
-        .status()
-    {
+    let one = ["-p", &t.package, "--test", &t.target];
+    let built = cargo_test(root)
+        .args(one)
+        .args(["--no-run", "--message-format=json-render-diagnostics"])
+        .stderr(Stdio::inherit())
+        .output();
+    let build = match built {
+        Ok(o) => read_build(&String::from_utf8_lossy(&o.stdout)),
+        Err(e) => {
+            eprintln!("lean-test: cargo: {e}");
+            return 1;
+        }
+    };
+    let forgets = match Forgets::after(build.programs.values()) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("lean-test: could not run: {e}");
+            return 2;
+        }
+    };
+    let status = cargo_test(root).args(one).status();
+    drop(forgets);
+    match status {
         Ok(s) => s.code().map_or(1, |c| u8::try_from(c).unwrap_or(1)),
         Err(e) => {
             eprintln!("lean-test: cargo: {e}");
             1
         }
     }
+}
+
+/// Removes test programs once they ran, so that cargo builds them again. Lean
+/// writes the base's text of an edited test, runs it, and puts the head's back
+/// with its old file time, by which cargo would take the base's program for
+/// the head's. A process outside of lean's group does it when this one ends,
+/// as lean kills the group of a run that takes too long.
+struct Forgets(Child);
+
+/// The command of that process: `tehas-lean forget <program>...`.
+pub const FORGET: &str = "forget";
+
+impl Forgets {
+    fn after<'a>(programs: impl Iterator<Item = &'a PathBuf>) -> std::io::Result<Forgets> {
+        use std::os::unix::process::CommandExt as _;
+        // This very program, also when cargo has just built another.
+        Command::new("/proc/self/exe")
+            .arg(FORGET)
+            .args(programs)
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(Forgets)
+    }
+}
+
+impl Drop for Forgets {
+    fn drop(&mut self) {
+        // Closes its standard input first.
+        let _ = self.0.wait();
+    }
+}
+
+/// `forget`: removes each of `programs` when the standard input ends, which it
+/// does with the process that holds its other end.
+pub fn run_forget(programs: &[OsString]) -> u8 {
+    let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+    let gone = programs.iter().all(|p| std::fs::remove_file(p).is_ok());
+    u8::from(!gone)
 }
 
 /// What the run of a target that reads a shared file says of that file.
@@ -345,69 +390,110 @@ pub fn reader(ok: bool, stdout: &str, stderr: &str) -> Reader {
     }
 }
 
-/// `lean-test` of a shared file: run each target that reads it. 0 when none of
-/// them failed, 1 when one did.
-fn run_readers(root: &Path, readers: &[&Target], file: &str) -> u8 {
-    let mut status = 0;
-    for t in readers {
-        let out = match cargo_test(root)
-            .args(["-p", &t.package, "--test", &t.target])
-            .output()
-        {
-            Ok(o) => o,
-            Err(e) => {
-                eprintln!("lean-test: cargo: {e}");
-                return 1;
-            }
-        };
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let name = format!("{}::{}", t.package, t.target);
-        match reader(out.status.success(), &stdout, &stderr) {
-            Reader::Passed => eprintln!("lean-test: {name} passes with {file}"),
-            Reader::NotBuilt => {
-                eprintln!("lean-test: {name} does not build with {file}, so it does not count");
-            }
-            Reader::Failed => {
-                eprintln!("lean-test: {name} fails with {file}\n{stdout}\n{stderr}");
-                status = 1;
+/// `lean-test` of a shared file: run each target that reads it, built in one
+/// go. 0 when none of them failed, 1 when one did.
+fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> u8 {
+    let packages: BTreeSet<&str> = readers.iter().map(|t| t.package.as_str()).collect();
+    let names: BTreeSet<&str> = readers.iter().map(|t| t.target.as_str()).collect();
+    // --test takes a name in every package.
+    let asked: Vec<&Target> = all
+        .iter()
+        .filter(|t| packages.contains(&*t.package) && names.contains(&*t.target))
+        .collect();
+    let scope: Vec<&str> = packages.iter().flat_map(|p| ["-p", *p]).collect();
+    let said = in_folder(|dir| {
+        let build = build(root, dir, &scope, &tests(&names))?;
+        let forgets = Forgets::after(build.programs.values())?;
+        run(root, &asked, dir, LIMIT, &scope, &tests(&names), &build)?;
+        let mut status = 0;
+        for t in readers {
+            let name = format!("{}::{}", t.package, t.target);
+            let left = build.left(root, dir, t);
+            // Cargo names each target it could not compile.
+            let own = format!(
+                "error: could not compile `{}` (test \"{}\")",
+                t.package, t.target
+            );
+            let verdict = match left {
+                Some(left) => (reader(left.ok, &left.stdout, &left.stderr), left),
+                None if build.stderr.contains(&own) => (Reader::NotBuilt, Left::default()),
+                None => {
+                    let one = ["-p", &t.package, "--test", &t.target];
+                    let out = cargo_test(root).args(one).output()?;
+                    let left = Left {
+                        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                        ok: out.status.success(),
+                    };
+                    (reader(left.ok, &left.stdout, &left.stderr), left)
+                }
+            };
+            match verdict {
+                (Reader::Passed, _) => eprintln!("lean-test: {name} passes with {file}"),
+                (Reader::NotBuilt, _) => {
+                    eprintln!("lean-test: {name} does not build with {file}, so it does not count");
+                }
+                (Reader::Failed, left) => {
+                    let (stdout, stderr) = (left.stdout, left.stderr);
+                    eprintln!("lean-test: {name} fails with {file}\n{stdout}\n{stderr}");
+                    status = 1;
+                }
             }
         }
-    }
-    status
+        drop(forgets);
+        Ok(status)
+    });
+    said.unwrap_or_else(|e| {
+        eprintln!("lean-test: {e}");
+        1
+    })
+}
+
+fn tests<'a>(names: &BTreeSet<&'a str>) -> Vec<&'a str> {
+    names.iter().flat_map(|n| ["--test", *n]).collect()
+}
+
+/// `f` with a new folder for what the programs leave, removed after it.
+fn in_folder<T>(f: impl FnOnce(&Path) -> std::io::Result<T>) -> std::io::Result<T> {
+    let dir = std::env::temp_dir().join(format!("tehas-lean-{}", std::process::id()));
+    std::fs::create_dir(&dir)?;
+    let done = f(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    done
 }
 
 /// How long one test program of a roster may run, in seconds.
 pub const LIMIT: u64 = 1200;
 
-/// What `cargo test` built, each by its source.
+/// What cargo built.
 #[derive(Default)]
 struct Build {
+    /// Each program by its source.
     programs: HashMap<PathBuf, PathBuf>,
-    /// False when one did not build: cargo then ran none.
+    /// False when one did not build.
     whole: bool,
+    stderr: String,
 }
 
-/// One `cargo test` over `args`, each program run through src/program.rs into
-/// `dir`. A failed build's errors go to stderr.
-fn run_all(root: &Path, dir: &Path, limit: u64, args: &[&str]) -> std::io::Result<Build> {
-    let runner = [
-        dir.join("runner").display().to_string(),
-        program::COMMAND.to_string(),
-        dir.display().to_string(),
-        limit.to_string(),
-    ];
-    // An argument and not a variable, which the tests' own cargo would take.
-    let runner = format!("target.'cfg(all())'.runner={runner:?}");
-    let out = cargo_test(root)
-        .args(["--no-fail-fast", "--message-format=json-render-diagnostics"])
-        .args(["--config", &runner])
-        .args(args)
-        .output()?;
-    let build = read_build(&String::from_utf8_lossy(&out.stdout));
-    if !build.whole {
-        eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+impl Build {
+    /// What the program of `t` left in `dir`, when it ran.
+    fn left(&self, root: &Path, dir: &Path, t: &Target) -> Option<Left> {
+        program::left(dir, self.programs.get(&root.join(&t.file))?)
     }
+}
+
+/// Builds the targets that `scope` and `tests` name, all that it can.
+fn build(root: &Path, dir: &Path, scope: &[&str], tests: &[&str]) -> std::io::Result<Build> {
+    // Cargo may replace this very program when it builds the workspace.
+    std::fs::copy(std::env::current_exe()?, dir.join("runner"))?;
+    let out = cargo_test(root)
+        .args(["--no-run", "--no-fail-fast"])
+        .arg("--message-format=json-render-diagnostics")
+        .args(scope)
+        .args(tests)
+        .output()?;
+    let mut build = read_build(&String::from_utf8_lossy(&out.stdout));
+    build.stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     Ok(build)
 }
 
@@ -430,36 +516,43 @@ fn read_build(messages: &str) -> Build {
     build
 }
 
-/// Build all targets in one go and run them, one after another. Gives the
-/// program of each target that built, by the target's file.
-fn run_built(
+/// Runs the programs of `asked`, which `scope` and `tests` name, one after
+/// another: cargo hands each to src/program.rs, which leaves its output in
+/// `dir`. Cargo runs none while one of them does not build.
+fn run(
     root: &Path,
-    all: &[Target],
+    asked: &[&Target],
     dir: &Path,
     limit: u64,
-) -> std::io::Result<HashMap<String, PathBuf>> {
-    // Cargo may replace this very program when it builds the workspace.
-    std::fs::copy(std::env::current_exe()?, dir.join("runner"))?;
-    let build = run_all(root, dir, limit, &["--workspace", "--test", "*"])?;
-    let mut programs = HashMap::new();
-    let mut add = |build: &Build| {
-        for t in all {
-            if let Some(p) = build.programs.get(&root.join(&t.file)) {
-                programs.insert(t.file.clone(), p.clone());
-            }
-        }
+    scope: &[&str],
+    tests: &[&str],
+    build: &Build,
+) -> std::io::Result<()> {
+    let runner = [
+        dir.join("runner").display().to_string(),
+        program::COMMAND.to_string(),
+        dir.display().to_string(),
+        limit.to_string(),
+    ];
+    // An argument and not a variable, which the tests' own cargo would take.
+    let runner = format!("target.'cfg(all())'.runner={runner:?}");
+    let run = |scope: &[&str], tests: &[&str]| {
+        cargo_test(root)
+            .args(["--no-fail-fast", "--config", &runner])
+            .args(scope)
+            .args(tests)
+            .output()
     };
-    add(&build);
     if build.whole {
-        return Ok(programs);
+        return run(scope, tests).map(|_| ());
     }
-    // Cargo ran nothing. The good ones run now, in the same build. Cargo
-    // builds a package's commands for its tests, so they must have built too.
+    // Cargo builds a package's commands for its tests, so a target is good
+    // when they have built too.
     let commands = workspace::cargo_metadata(root)
         .and_then(|json| workspace::commands(&json))
         .unwrap_or_default();
     let built = |src: &Path| build.programs.contains_key(src);
-    let (good, broken): (Vec<&Target>, Vec<&Target>) = all.iter().partition(|t| {
+    let (good, broken): (Vec<&Target>, Vec<&Target>) = asked.iter().copied().partition(|t| {
         built(&root.join(&t.file))
             && commands
                 .iter()
@@ -472,15 +565,12 @@ fn run_built(
         .partition(|t| broken.iter().any(|b| b.target == t.target));
     let names: BTreeSet<&str> = alone.iter().map(|t| t.target.as_str()).collect();
     if !names.is_empty() {
-        let mut args = vec!["--workspace"];
-        args.extend(names.iter().flat_map(|n| ["--test", n]));
-        add(&run_all(root, dir, limit, &args)?);
+        run(scope, &self::tests(&names))?;
     }
     for t in twins {
-        let args = ["-p", &t.package, "--test", &t.target];
-        add(&run_all(root, dir, limit, &args)?);
+        run(&["-p", &t.package], &["--test", &t.target])?;
     }
-    Ok(programs)
+    Ok(())
 }
 
 /// `lean-roster`: run every target and write the report. 0 when every test
@@ -489,30 +579,27 @@ fn run_built(
 /// reads that as a broken bench, not a verdict. A program that runs longer
 /// than `limit` seconds is ended, and its unfinished tests failed.
 pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limit: u64) -> u8 {
-    let dir = std::env::temp_dir().join(format!("lean-roster-{}", std::process::id()));
-    let status = std::fs::create_dir(&dir)
-        .and_then(|()| run_built(root, all, &dir, limit))
-        .map(|programs| write_report(all, &programs, &dir, report_to));
-    let _ = std::fs::remove_dir_all(&dir);
+    let (scope, tests) = (["--workspace"], ["--test", "*"]);
+    let status = in_folder(|dir| {
+        let build = build(root, dir, &scope, &tests)?;
+        if !build.whole {
+            eprintln!("{}", build.stderr);
+        }
+        let asked: Vec<&Target> = all.iter().collect();
+        run(root, &asked, dir, limit, &scope, &tests, &build)?;
+        Ok(write_report(root, all, &build, dir, report_to))
+    });
     status.unwrap_or_else(|e| {
         eprintln!("lean-roster: {e}");
         2
     })
 }
 
-fn write_report(
-    all: &[Target],
-    programs: &HashMap<String, PathBuf>,
-    dir: &Path,
-    report_to: &Path,
-) -> u8 {
+fn write_report(root: &Path, all: &[Target], build: &Build, dir: &Path, report_to: &Path) -> u8 {
     let mut runs = Vec::new();
     let mut status = 0;
     for t in all {
-        let out = programs
-            .get(&t.file)
-            .map(|p| program::left(dir, p))
-            .unwrap_or_default();
+        let out = build.left(root, dir, t).unwrap_or_default();
         let stdout = out.stdout;
         let mut cases = cases(&stdout);
         let ok = built(&stdout);
@@ -567,7 +654,6 @@ pub fn name_stdin(stderr: &str, file: &str) -> String {
 /// formatted, 1 rustfmt refused it (its errors on stderr, naming the file).
 pub fn run_format(file: &Path) -> u8 {
     use std::io::Write as _;
-    use std::process::Stdio;
     let src = match std::fs::read(file) {
         Ok(b) => b,
         Err(e) => {

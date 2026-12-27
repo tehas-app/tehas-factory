@@ -70,7 +70,6 @@ impl Tree {
         let mut c = Command::new(env!("CARGO_BIN_EXE_tehas-lean"));
         c.args([command, "--root"])
             .arg(&self.0)
-            .env("CARGO_TARGET_DIR", self.0.join("target"))
             .env("PATH", self.path());
         c
     }
@@ -177,7 +176,7 @@ fn a_clean_workspace_is_built_in_one_go_and_every_test_named_but_the_ignored() {
         ]
     );
     assert_eq!(code, Some(0));
-    assert_eq!(t.builds(), 1, "one build for all");
+    assert_eq!(t.builds(), 2, "one build and one run for all");
 }
 
 #[test]

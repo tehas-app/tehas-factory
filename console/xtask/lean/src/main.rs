@@ -6,7 +6,8 @@
 //!   tehas-lean lean-roster --root <dir> --report <file> [--limit <seconds>]
 //!   tehas-lean lean-format <file>
 //!
-//! lean-roster has cargo run each test program as `tehas-lean run-program`.
+//! lean-roster has cargo run each test program as `tehas-lean run-program`,
+//! and lean-test has `tehas-lean forget` remove the programs it ran.
 //!
 //! Exit: what the command says; 2 the workspace's crates could not be fetched; 64 a command or an argument it does not know.
 
@@ -22,6 +23,9 @@ fn main() -> ExitCode {
     let os: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if os.first().is_some_and(|a| a == program::COMMAND) {
         return ExitCode::from(program::run(&os[1..]));
+    }
+    if os.first().is_some_and(|a| a == lean::FORGET) {
+        return ExitCode::from(lean::run_forget(&os[1..]));
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {

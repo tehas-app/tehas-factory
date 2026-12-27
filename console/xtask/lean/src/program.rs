@@ -21,7 +21,7 @@ pub const COMMAND: &str = "run-program";
 pub struct Left {
     pub stdout: String,
     pub stderr: String,
-    /// Whether it ended with 0. False for a program that never ran.
+    /// Whether it ended with 0.
     pub ok: bool,
 }
 
@@ -32,13 +32,14 @@ fn file(dir: &Path, program: &Path, end: &str) -> PathBuf {
     dir.join(name)
 }
 
-pub fn left(dir: &Path, program: &Path) -> Left {
+/// None for a program that did not run.
+pub fn left(dir: &Path, program: &Path) -> Option<Left> {
     let read = |end| fs::read(file(dir, program, end)).unwrap_or_default();
-    Left {
+    file(dir, program, ".out").is_file().then(|| Left {
         stdout: String::from_utf8_lossy(&read(".out")).into_owned(),
         stderr: String::from_utf8_lossy(&read(".err")).into_owned(),
         ok: read(".end") == b"0",
-    }
+    })
 }
 
 /// `run-program`: the program's own status, 1 for one ended at its limit.
