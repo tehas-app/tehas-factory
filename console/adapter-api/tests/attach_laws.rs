@@ -125,7 +125,6 @@ fn issue(at: &Path, pictures: &[(&str, Vec<u8>)]) -> (Result<(), String>, PathBu
             data: "",
         },
         &Program(Children::new("attach-under-law")),
-        None,
         &|name| match name {
             "TEHAS_TEST_FEATURES" => Some("adapter".to_string()),
             "TEHAS_ADAPTER_SOCK_DIR" => Some(given.clone()),

@@ -279,7 +279,6 @@ fn issue_verb(args: &[String]) {
     let why = take::issue_entry(
         &run,
         &net,
-        None,
         &tehas_core::features::env_lookup,
         home.as_deref(),
         &operator_site,

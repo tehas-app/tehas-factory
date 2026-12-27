@@ -2158,14 +2158,9 @@ fn the_entry_asks_as_its_own_caller_with_read_scope_alone() {
         pair(tehas_core::features::ADAPTER_SOCK_VAR, "/run/under-law"),
         pair("HOME", person.to_str().unwrap()),
     ];
-    issue_entry(
-        &run,
-        &net,
-        None,
-        &fixed(&pairs),
-        Some(&home),
-        &|_l, _h, _d| Ok(Box::new(faulty.clone()) as Box<dyn Site>),
-    )
+    issue_entry(&run, &net, &fixed(&pairs), Some(&home), &|_l, _h, _d| {
+        Ok(Box::new(faulty.clone()) as Box<dyn Site>)
+    })
     .expect("the served site answers the read");
     let asked = faulty.asked();
     assert!(!asked.is_empty(), "the read asked the site");
@@ -2280,7 +2275,6 @@ fn entry_of_an_unfetched_file<S: Site + Clone + 'static>(
     let got = issue_entry(
         &run,
         &net,
-        None,
         &fixed(&pairs),
         Some(&home),
         &move |_l, _h, _d| Ok(Box::new(site.clone()) as Box<dyn Site>),
@@ -2474,28 +2468,8 @@ fn adapter_home(d: &TestDir, name: &str) -> std::path::PathBuf {
     home
 }
 
-/// The `gh` stub of an entry case: its body answers the read, and its run
-/// touches `marker` so a law can say whether the tool ever stood up.
-fn logging_gh(d: &TestDir, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-    let marker = d.join("gh-ran");
-    let gh = d.join("gh");
-    tehas_core::testing::write_exe(
-        &gh,
-        format!(
-            "#!/bin/sh\ntouch '{}'\nprintf '%s' '{}'\n",
-            marker.display(),
-            body
-        ),
-    )
-    .unwrap();
-    (gh, marker)
-}
-
-/// The answer of the tool as GitHub holds the member's issue.
-const MEMBER_ANSWER: &str = r#"{"body":"See https://github.com/user-attachments/files/1/a.png","author_association":"MEMBER"}"#;
-
 #[test]
-fn a_served_entry_asks_the_tickets_port_and_never_the_tool() {
+fn a_served_entry_asks_the_tickets_port() {
     let (d, base) = scratch();
     let home = adapter_home(&d, "served-home");
     let person = d.join("person-served");
@@ -2515,11 +2489,9 @@ fn a_served_entry_asks_the_tickets_port_and_never_the_tool() {
         pair(tehas_core::features::ADAPTER_SOCK_VAR, "/run/under-law"),
         pair("HOME", person.to_str().unwrap()),
     ];
-    let (gh, marker) = logging_gh(&d, MEMBER_ANSWER);
     let got = issue_entry(
         &run,
         &net,
-        Some(&gh.to_string_lossy()),
         &fixed(&pairs),
         Some(&home),
         &|_lookup, _home, sock_dir| {
@@ -2534,14 +2506,10 @@ fn a_served_entry_asks_the_tickets_port_and_never_the_tool() {
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     took_the_named_file(&net, m["images"][0]["link"].as_str().unwrap());
-    assert!(
-        !marker.exists(),
-        "a served checker starts no process of the tool"
-    );
 }
 
 #[test]
-fn a_refused_operator_refuses_by_name_and_starts_no_tool() {
+fn a_refused_operator_refuses_by_name() {
     let (d, base) = scratch();
     let home = adapter_home(&d, "down-home");
     let person = d.join("person-down");
@@ -2555,11 +2523,9 @@ fn a_refused_operator_refuses_by_name_and_starts_no_tool() {
         pair(tehas_core::features::ADAPTER_SOCK_VAR, "/run/under-law"),
         pair("HOME", person.to_str().unwrap()),
     ];
-    let (gh, marker) = logging_gh(&d, MEMBER_ANSWER);
     let got = issue_entry(
         &run,
         &net,
-        Some(&gh.to_string_lossy()),
         &fixed(&pairs),
         Some(&home),
         &|_lookup, _home, _dir| Err("the adapter host is down: no answer".to_string()),
@@ -2572,10 +2538,6 @@ fn a_refused_operator_refuses_by_name_and_starts_no_tool() {
     assert!(
         !Path::new(&dir).join("manifest.json").exists(),
         "nothing was made"
-    );
-    assert!(
-        !marker.exists(),
-        "a refusal asks GitHub no other way: no tool stood up"
     );
 }
 
@@ -2597,11 +2559,9 @@ fn a_drop_in_that_names_no_socket_directory_refuses_by_name() {
         pair(tehas_core::features::TEST_VAR, "adapter"),
         pair("HOME", person.to_str().unwrap()),
     ];
-    let (gh, marker) = logging_gh(&d, MEMBER_ANSWER);
     let got = issue_entry(
         &run,
         &net,
-        Some(&gh.to_string_lossy()),
         &fixed(&pairs),
         Some(&home),
         &|_lookup, _home, _dir| unreachable!("no directory was settled, so no host is asked"),
@@ -2611,31 +2571,23 @@ fn a_drop_in_that_names_no_socket_directory_refuses_by_name() {
         why.contains("names no TEHAS_ADAPTER_SOCK_DIR"),
         "the refusal is the drop in's own words: {why}"
     );
-    assert!(!marker.exists(), "the refusal sends no reader of its own");
 }
 
 #[test]
 fn unserved_the_entry_refuses_a_read_the_caller_cannot_carry() {
-    let (d, base) = scratch();
+    let (_d, base) = scratch();
     let dir = format!("{base}/images");
     let net = Fake::default();
     let mut run = run_of(&dir, "", "");
     run.approved = "host";
-    let (gh, marker) = logging_gh(&d, MEMBER_ANSWER);
-    let got = issue_entry(
-        &run,
-        &net,
-        Some(&gh.to_string_lossy()),
-        &fixed(&[]),
-        None,
-        &|_lookup, _home, _dir| unreachable!("the direct path asks no operator"),
-    );
+    let got = issue_entry(&run, &net, &fixed(&[]), None, &|_lookup, _home, _dir| {
+        unreachable!("the direct path asks no operator")
+    });
     assert_eq!(
         got,
         Err("the issue could not be read for its images".to_string()),
         "no answer and no operator: the read is refused"
     );
-    assert!(!marker.exists(), "the refused read starts no tool");
 }
 
 #[test]
@@ -2652,11 +2604,9 @@ fn an_installed_host_with_no_directory_named_refuses_the_read() {
         pair(tehas_core::features::TEST_VAR, "adapter"),
         pair("HOME", person.to_str().unwrap()),
     ];
-    let (gh, marker) = logging_gh(&d, MEMBER_ANSWER);
     let got = issue_entry(
         &run,
         &net,
-        Some(&gh.to_string_lossy()),
         &fixed(&pairs),
         Some(&home),
         &|_lookup, _home, _dir| unreachable!("no directory was settled, so no host is asked"),
@@ -2665,10 +2615,6 @@ fn an_installed_host_with_no_directory_named_refuses_the_read() {
         got,
         Err("the issue could not be read for its images".to_string()),
         "with the plugin part never run, the refusal says no answer was had"
-    );
-    assert!(
-        !marker.exists(),
-        "the read went to no tool, and to no operator either"
     );
 }
 
