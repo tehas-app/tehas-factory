@@ -849,11 +849,14 @@ impl Service {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(Stopped::Refused)?,
         );
-        let _ctx = Ctx::read(&ask.ctx).map_err(|why| {
+        let ctx = Ctx::read(&ask.ctx).map_err(|why| {
             failed(wasmtime::Error::msg(format!(
                 "the ctx is no ctx of this api: {why}"
             )))
         })?;
+        // What the ask grants is not all a run may have: one that holds a
+        // login has no `keep` and no `model`.
+        let grants = grants.for_ctx(&ctx);
         let compiled;
         let mut stored = None;
         let mut wasi = None;
