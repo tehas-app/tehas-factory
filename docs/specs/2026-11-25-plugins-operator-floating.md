@@ -507,9 +507,8 @@ rules stay in the normative file.
 - **`ctx`**, the argument to `run(ctx)`, is an object (part 1) and carries
   what `/run/context.json` carried, with `trigger`.
 - **`feed:advisories`, a new input.** tehas fetches advisory data for the
-  product's locked packages, as it does for the other `feed:` inputs, and
-  writes it for the plugin to read with `fs.read`. The plugin has no
-  network. It comes with guard's pull request. From the release of the
+  product's locked packages and writes it for the plugin to read with
+  `fs.read`. The plugin has no network. It comes with guard's pull request. From the release of the
   managing system that drops its patrol until guard's advisories check
   lands on a factory, no patrol runs. That's a known
   gap, not a failure.
@@ -557,7 +556,8 @@ rules stay in the normative file.
 
   | Crate | Under 2.0.0 |
   | --- | --- |
-  | `attach`, `mesh-feed`, `host-feed` | Stay in core and make a grant's input (`files:`, `feed:mesh`, `feed:host`). The plugin reads it with `fs.read`. No host function |
+  | `attach` | Stays in core and makes a grant's input (`files:`). The plugin reads it with `fs.read`. No host function |
+  | The mesh read and the cut of `tehas top`'s snapshot | Left core with nothing kept (tehas-app/tehas-factory#5994). Their inputs, `feed:mesh` and `feed:host`, were never built, and tehas-app/tehas-factory#3309 drops them. The grant `feed:<name>` and the path `/feed/<name>.json` stay, for `feed:advisories` |
   | The wiki's renderer and collector, and the words of an image's description | Left core with nothing kept (#5636). The wiki plugin's own module holds its check, keep and render code, and reads the product's history through `git.*`. The given plugin holds the description's rules. Core has no Markdown renderer and no host function for one (#3413 is closed) |
   | `review-render` (review only) | Move to the plugin. The Rust code lives in the plugin's own `src/` and is built to its `dist/wasm/` from there, for `wasm32-unknown-unknown`, and called through `wasm.load`. They must reach "rebuilt from source: matches". One owner (R1), no JS copy, no copy left in core |
 
