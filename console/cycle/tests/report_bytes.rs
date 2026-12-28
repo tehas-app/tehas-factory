@@ -14,45 +14,74 @@
 
 mod common;
 
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::fmt::Write as _;
 use std::fs;
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use tehas_core::sum::sha256_hex;
 use tehas_cycle::report::{last_attempts, report, to_json, Given};
 use tehas_cycle::Facts;
 
-/// One thing changed in the facts of a cycle.
-type Change = (&'static str, fn(&mut Value));
+/// The fields of a pull request as the code host's list gives them.
+const CREATED: &str = "createdAt";
+const DRAFT: &str = "isDraft";
 
-fn file(f: &mut Value, name: &str, text: &str) {
+/// The facts of one cycle, as they were recorded and then changed.
+#[derive(Clone)]
+struct Cycle(Value);
+
+impl Deref for Cycle {
+    type Target = Value;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Cycle {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+/// The fields of a JSON object.
+fn fields(of: impl Serialize) -> Vec<(String, impl Serialize)> {
+    let of = serde_json::to_value(of).unwrap();
+    of.as_object().unwrap().clone().into_iter().collect()
+}
+
+/// One thing changed in the facts of a cycle.
+type Change = (&'static str, fn(&mut Cycle));
+
+fn file(f: &mut Cycle, name: &str, text: &str) {
     f["files"][name] = json!(text);
 }
 
 /// The entry of the issue in the runner's result, with these fields.
-fn entry(f: &mut Value, fields: Value) {
+fn entry(f: &mut Cycle, new: impl Serialize) {
     let text = f["files"]["result.json"].as_str().unwrap_or("");
     let mut result: Value = serde_json::from_str(text).unwrap_or(Value::Null);
     if !result["issues"][0].is_object() {
         result = json!({"schemaVersion": 5, "issues": [
             {"issue": f["issue"], "status": "handoff", "branch": "feature/x"}]});
     }
-    for (k, v) in fields.as_object().unwrap() {
-        result["issues"][0][k] = v.clone();
+    for (k, v) in fields(new) {
+        result["issues"][0][k] = json!(v);
     }
     file(f, "result.json", &result.to_string());
 }
 
-fn progress(f: &mut Value, fields: Value) {
+fn progress(f: &mut Cycle, new: impl Serialize) {
     let text = f["files"]["progress.json"].as_str().unwrap_or("");
     let mut p: Value = serde_json::from_str(text).unwrap_or(json!({"roles": [], "reason": ""}));
-    for (k, v) in fields.as_object().unwrap() {
-        p[k] = v.clone();
+    for (k, v) in fields(new) {
+        p[k] = json!(v);
     }
     file(f, "progress.json", &p.to_string());
 }
 
-fn failure(f: &mut Value, kind: &str) {
+fn failure(f: &mut Cycle, kind: &str) {
     progress(
         f,
         json!({"reason": "It broke.", "reviewHeld": false, "failure":
@@ -61,37 +90,37 @@ fn failure(f: &mut Value, kind: &str) {
 }
 
 /// The issue's pull requests on the branch, each `(number, state, draft)`.
-fn prs(f: &mut Value, all: &[(u64, &str, bool)]) {
+fn prs(f: &mut Cycle, all: &[(u64, &str, bool)]) {
     let at = tehas_core::time::iso(f["started"].as_i64().unwrap() + 5);
     let issue = f["issue"].clone();
     f["github"]["prs"] = all
         .iter()
         .map(|(n, state, draft)| {
             json!({"url": format!("https://fake.test/acme/widget/c/{n}"), "number": n,
-                   "state": state, "isDraft": draft, "title": "x", "createdAt": at,
+                   "state": state, DRAFT: draft, "title": "x", CREATED: at,
                    "body": format!("Fixes #{issue}"), "headCommit": "abc"})
         })
         .collect();
 }
 
-fn approval(f: &mut Value, fields: Value) {
+fn approval(f: &mut Cycle, new: impl Serialize) {
     let mut current = json!({"used_by": f["start"]["attempt"], "how": "approved", "input": {}});
-    for (k, v) in fields.as_object().unwrap() {
-        current[k] = v.clone();
+    for (k, v) in fields(new) {
+        current[k] = json!(v);
     }
     f["approval"] = json!({"current": current, "rests_on": {"by": "bob", "at": 1750000000}});
 }
 
-fn lean(f: &mut Value) {
+fn lean(f: &mut Cycle) {
     approval(f, json!({"input": {"driver": "lean"}}));
     file(f, "runner_exit", "11\n");
 }
 
-fn no_result(f: &mut Value) {
+fn no_result(f: &mut Cycle) {
     f["files"].as_object_mut().unwrap().remove("result.json");
 }
 
-fn refused(f: &mut Value, rc: i64) {
+fn refused(f: &mut Cycle, rc: i64) {
     no_result(f);
     f["files"].as_object_mut().unwrap().remove("runner_exit");
     f["rc"] = json!(rc);
@@ -400,7 +429,7 @@ const CHANGES: &[Change] = &[
         f["start"]["how"] = json!("refresh");
         approval(f, json!({"how": "refresh", "refresh_pr": 9}));
         prs(f, &[(9, "MERGED", false)]);
-        f["github"]["prs"][0]["createdAt"] = json!("2020-01-01T00:00:00Z");
+        f["github"]["prs"][0][CREATED] = json!("2020-01-01T00:00:00Z");
     }),
     ("a refused refresh", |f| {
         refused(f, 4);
@@ -463,7 +492,7 @@ const CHANGES: &[Change] = &[
     }),
     ("a merged pull request of an earlier start", |f| {
         prs(f, &[(9, "MERGED", false)]);
-        f["github"]["prs"][0]["createdAt"] = json!("2020-01-01T00:00:00Z");
+        f["github"]["prs"][0][CREATED] = json!("2020-01-01T00:00:00Z");
     }),
     ("an open pull request beside a merged one", |f| {
         prs(f, &[(8, "MERGED", false), (9, "OPEN", false)]);
@@ -488,8 +517,8 @@ const CHANGES: &[Change] = &[
 
 /// The report of these facts, whole: every field of it, and every wording of
 /// its writes, before and after the read of the last attempt.
-fn whole(facts: &Value) -> (String, &'static str) {
-    let mut f = Facts::from_json(facts).unwrap();
+fn whole(facts: &Cycle) -> (String, &'static str) {
+    let mut f = Facts::from_json(&facts.0).unwrap();
     f.site = common::fixture_site();
     let mut gh = Given(facts["github"].clone());
     let mut r = report(&f, &mut gh);
@@ -502,18 +531,18 @@ fn whole(facts: &Value) -> (String, &'static str) {
 #[test]
 fn the_whole_report_of_many_cycles_is_these_bytes() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let mut cases: Vec<Value> = vec![];
+    let mut cases: Vec<Cycle> = vec![];
     for suite in [
         "crash", "handoff", "park", "record", "result", "start", "stop",
     ] {
         let text = fs::read_to_string(dir.join(format!("{suite}.json"))).unwrap();
         let all: Vec<Value> = serde_json::from_str(&text).unwrap();
-        cases.extend(all.into_iter().map(|c| c["facts"].clone()));
+        cases.extend(all.into_iter().map(|c| Cycle(c["facts"].clone())));
     }
     let out = std::env::var_os("REPORT_BYTES_OUT");
     let mut sums = String::new();
     let mut arms = std::collections::BTreeSet::new();
-    let mut sum = |name: &str, of: &mut dyn Iterator<Item = Value>| {
+    let mut sum = |name: &str, of: &mut dyn Iterator<Item = Cycle>| {
         let mut text = String::new();
         for (i, facts) in of.enumerate() {
             let (said, arm) = whole(&facts);

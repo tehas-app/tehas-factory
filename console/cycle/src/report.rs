@@ -1454,13 +1454,11 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         } else if cap.is_empty() {
             why = " The result names no cap, so it is not taken for a pull request that waits only for a merge.".into();
         }
-        let of_pr = pulls.all.iter().find(|p| pulls::url_of(p) == pr);
-        let checks = match of_pr.filter(|_| cap == CI_CAP) {
-            Some(p) => {
-                r.asked.push("checks".into());
-                checks_said(ask.checks(p["headCommit"].as_str().unwrap_or_default()))
-            }
-            None => String::new(),
+        let checks = if cap == CI_CAP {
+            r.asked.push("checks".into());
+            checks_said(ask.checks(&pulls.head))
+        } else {
+            String::new()
         };
         r.arm = "handoff-parked";
         parked_now = true;
@@ -1696,7 +1694,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             r.files.push(k.to_string());
         }
     }
-    r.history = record::history(f, &stop, &end);
+    record::history(f, &stop, &end, &mut r);
     r.analytics = record::analytics(f, &counts, &image);
     r.pr_number = number_of(&pulls.numbers, &end.pr);
     if !end.pr.is_empty() && r.pr_number.is_none() {

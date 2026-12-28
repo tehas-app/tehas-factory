@@ -2,7 +2,7 @@
 //! its line of history, the arguments of the analytics and what follows the
 //! end. Each is made from what the phases before it found.
 
-use super::{number_of, Counts, Notes, Pulls, Stop};
+use super::{number_of, Counts, Notes, Pulls, Report, Stop};
 use crate::after::{After, Ended};
 use crate::facts::Facts;
 use serde_json::{json, Map, Value};
@@ -70,8 +70,8 @@ pub(super) fn end_call(
     }))
 }
 
-/// The line of history, without its time.
-pub(super) fn history(f: &Facts, stop: &Stop, end: &End) -> Value {
+/// The line of history, without its time, in the report.
+pub(super) fn history(f: &Facts, stop: &Stop, end: &End, r: &mut Report) {
     let mut h = Map::new();
     h.insert("started".into(), json!(f.started));
     h.insert("rc".into(), json!(end.rc));
@@ -94,7 +94,7 @@ pub(super) fn history(f: &Facts, stop: &Stop, end: &End) -> Value {
             h.insert(k.into(), json!(val));
         }
     }
-    Value::Object(h)
+    r.history = Value::Object(h);
 }
 
 /// The arguments of the analytics: the image on record, with the pi-rukas
