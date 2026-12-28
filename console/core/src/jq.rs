@@ -6,6 +6,7 @@
 
 use serde_json::Value;
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::fmt::Write;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,20 +55,28 @@ impl J {
     }
 
     pub fn parse(text: &str) -> Option<J> {
-        J::read(text, false)
+        J::read(text, false, usize::MAX)
     }
 
     /// [`J::parse`] of a text that names no field of an object twice, None for
     /// one that does: one reader takes the first and another the last.
     pub fn parse_once(text: &str) -> Option<J> {
-        J::read(text, true)
+        J::read(text, true, usize::MAX)
     }
 
-    fn read(text: &str, once: bool) -> Option<J> {
+    /// [`J::parse_once`] of a text of at most `most` values, those within
+    /// another counted too: for a text of someone else, whose values take many
+    /// times the room of its bytes.
+    pub fn parse_once_within(text: &str, most: usize) -> Option<J> {
+        J::read(text, true, most)
+    }
+
+    fn read(text: &str, once: bool, most: usize) -> Option<J> {
         let mut p = Parser {
             b: text.as_bytes(),
             i: 0,
             once,
+            left: most,
         };
         p.white();
         let v = p.value(0)?;
@@ -347,11 +356,17 @@ fn quote(s: &str, out: &mut String) {
 // Deeper than this is not a file the factory wrote.
 const DEPTH: usize = 256;
 
+// An object of more fields than this looks its names up in a map, so the time
+// grows with the text and not with its square.
+const FEW: usize = 16;
+
 struct Parser<'a> {
     b: &'a [u8],
     i: usize,
     /// Whether a field named twice is no text of this.
     once: bool,
+    /// How many values may still come.
+    left: usize,
 }
 
 impl Parser<'_> {
@@ -371,6 +386,7 @@ impl Parser<'_> {
         if depth > DEPTH {
             return None;
         }
+        self.left = self.left.checked_sub(1)?;
         match *self.b.get(self.i)? {
             b'n' => self.eat(b"null").map(|_| J::Null),
             b't' => self.eat(b"true").map(|_| J::Bool(true)),
@@ -396,6 +412,7 @@ impl Parser<'_> {
             b'{' => {
                 self.i += 1;
                 let mut fields: Vec<(String, J)> = Vec::new();
+                let mut places: HashMap<String, usize> = HashMap::new();
                 self.white();
                 if self.eat(b"}").is_some() {
                     return Some(J::Obj(fields));
@@ -409,10 +426,24 @@ impl Parser<'_> {
                     let v = self.value(depth + 1)?;
                     // A key written twice keeps its first place and its last
                     // value, as jq keeps it.
-                    match fields.iter_mut().find(|(k, _)| *k == key) {
+                    let place = if fields.len() < FEW {
+                        fields.iter().position(|(k, _)| *k == key)
+                    } else {
+                        if places.is_empty() {
+                            let names = fields.iter().map(|(k, _)| k.clone());
+                            places = names.zip(0..).collect();
+                        }
+                        places.get(&key).copied()
+                    };
+                    match place {
                         Some(_) if self.once => return None,
-                        Some(field) => field.1 = v,
-                        None => fields.push((key, v)),
+                        Some(at) => fields[at].1 = v,
+                        None => {
+                            if !places.is_empty() {
+                                places.insert(key.clone(), fields.len());
+                            }
+                            fields.push((key, v));
+                        }
                     }
                     self.white();
                     if self.eat(b",").is_none() {
@@ -539,6 +570,53 @@ mod tests {
     fn a_key_written_twice_keeps_its_place_and_last_value() {
         let v = J::parse(r#"{"a":1,"b":2,"a":3}"#).unwrap();
         assert_eq!(v.dump(), r#"{"a":3,"b":2}"#);
+    }
+
+    /// An object of `n` fields, the last of them `more`.
+    fn wide(n: usize, more: &str) -> String {
+        let fields: String = (1..n).map(|i| format!(r#""{i:06}":{i},"#)).collect();
+        format!("{{{fields}{more}}}")
+    }
+
+    #[test]
+    fn a_name_is_found_again_in_an_object_of_any_size() {
+        for n in [2, FEW - 1, FEW, FEW + 1, FEW + 2, 1000] {
+            let text = wide(n, r#""x":1"#);
+            assert_eq!(J::parse_once(&text).unwrap().dump(), text, "{n}");
+            for twice in [1, n / 2, n - 1].map(|i| i.max(1)) {
+                let text = wide(n, &format!(r#""{twice:06}":"last""#));
+                assert_eq!(J::parse_once(&text), None, "{twice} of {n}");
+                let read = J::parse(&text).unwrap();
+                assert_eq!(read.len(), n - 1);
+                let J::Obj(fields) = read else { panic!() };
+                assert_eq!(fields[twice - 1], (format!("{twice:06}"), J::str("last")));
+            }
+        }
+    }
+
+    #[test]
+    fn the_time_for_many_fields_grows_with_their_number() {
+        let time = |n: usize| {
+            let text = wide(n, r#""x":1"#);
+            let one = || {
+                let began = std::time::Instant::now();
+                assert!(J::parse_once(&text).is_some());
+                began.elapsed()
+            };
+            (0..5).map(|_| one()).min().unwrap()
+        };
+        let (few, many) = (time(4_000), time(32_000));
+        // Eight times the fields: eight times the time, and not sixty-four.
+        assert!(many < few * 24, "{few:?} {many:?}");
+    }
+
+    #[test]
+    fn the_values_of_a_text_are_counted() {
+        // The object, the list, its three and the text.
+        let text = r#"{"a":[1,{},null],"b":"c"}"#;
+        assert!(J::parse_once_within(text, 6).is_some());
+        assert_eq!(J::parse_once_within(text, 5), None);
+        assert_eq!(J::parse_once_within("[]", 0), None);
     }
 
     #[test]
