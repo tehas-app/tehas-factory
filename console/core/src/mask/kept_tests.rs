@@ -427,9 +427,8 @@ fn a_models_file_that_is_no_json_is_named_and_a_file_without_secrets_is_not() {
 fn a_models_file_that_the_mask_cannot_read_is_named() {
     let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
     for more in ["1e999", "\"\\ud83d\"", &deep, "1"] {
-        let text = format!(
-            "{{\"x\": {more}, \"providers\": {{\"p\": {{\"apiKey\": \"{SECRET}\"}}}}}}"
-        );
+        let text =
+            format!("{{\"x\": {more}, \"providers\": {{\"p\": {{\"apiKey\": \"{SECRET}\"}}}}}}");
         let home = home(&[(kept::MODELS, &text)]);
         let is_held = !kept_secrets(&home).values.is_empty();
         let is_named = !unreadable_of(&home).is_empty();
