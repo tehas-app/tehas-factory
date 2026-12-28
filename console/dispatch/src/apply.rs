@@ -339,6 +339,15 @@ fn strings(a: &Value, k: &str) -> Vec<String> {
         .collect()
 }
 
+/// The comment `body` on `ticket`, with our markers beside it.
+fn note(ticket: TicketKey, body: &str, markers: Vec<tehas_ports::Marker>) -> Write {
+    Write::TicketNote {
+        ticket,
+        body: Body::Text(body.to_string()),
+        markers,
+    }
+}
+
 impl Writer {
     pub fn apply(&mut self, actions: &[Value]) -> Applied {
         let mut out = Applied::default();
@@ -883,12 +892,7 @@ impl Writer {
             self.unposted += 1;
             return None;
         }
-        let note = Write::TicketNote {
-            ticket,
-            body: Body::Text(body.to_string()),
-            markers,
-        };
-        match self.send(n, &note) {
+        match self.send(n, &note(ticket, body, markers)) {
             Wrote::Done(id) => return Some(id),
             Wrote::Failed(_) => log.push(format!("WARN: comment on #{n} failed")),
             Wrote::Unknown(why, _) => log.extend(Self::unknown(n, "comment", &why)),
