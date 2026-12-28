@@ -133,15 +133,16 @@ fn listing(dir: &str) -> Vec<String> {
 // --- Moved from test/attachments_test.sh --------------------------------------
 
 /// Links that would leave an attachment folder once a dot part is read.
+/// Each has the name of an image, so nothing but the list keeps it out.
 const OUTSIDE_FOLDER: [&str; 8] = [
-    "https://github.com/o/r/files/1/../../raw/main/notes.json",
-    "https://github.com/o/r/files/1/./x/../../../raw/main/notes.json",
-    "https://github.com/user-attachments/files/../../o/r/raw/main/notes.json",
-    "https://github.com/o/r/files/1/%2e%2e/%2E%2E/raw/main/notes.json",
-    "https://github.com/o/r/files/1/.%2e/.%2E/raw/main/notes.json",
-    "https://github.com/o/r/files/1/a%2f..%2f..%2fraw/notes.json",
-    "https://github.com/o/r/files/1/..?/notes.json",
-    "https://github.com/o/../files/1/notes.json",
+    "https://github.com/o/r/files/1/../../raw/main/notes.png",
+    "https://github.com/o/r/files/1/./x/../../../raw/main/notes.png",
+    "https://github.com/user-attachments/files/../../o/r/raw/main/notes.png",
+    "https://github.com/o/r/files/1/%2e%2e/%2E%2E/raw/main/notes.png",
+    "https://github.com/o/r/files/1/.%2e/.%2E/raw/main/notes.png",
+    "https://github.com/o/r/files/1/a%2f..%2f..%2fraw/notes.png",
+    "https://github.com/o/r/files/1/..?/notes.png",
+    "https://github.com/o/../files/1/notes.png",
 ];
 
 /// No link of an outside folder is ever fetched, and an approval record
