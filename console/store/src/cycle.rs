@@ -12,6 +12,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tehas_core::grammar::ending_status;
+use tehas_core::outcome;
 use tehas_core::secret::secret;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -826,7 +827,19 @@ fn judge(path: &Path, bound: u64) -> Judged {
 fn end_report(home: &Path, issue: i64, attempt: i64, r: &Report, now: i64) -> Result<String, Fail> {
     let result = r.result.as_deref().map(|p| judge(p, RESULT_BOUND));
     let progress = r.progress.as_deref().map(|p| judge(p, PROGRESS_BOUND));
-    let end_reason = tehas_core::outcome::end_reason(&r.status);
+    let end_reason = outcome::end_reason(&r.status);
+    let fault = outcome::fault(
+        &outcome::Line {
+            outcome: Some(&r.status),
+            status: r.rc.filter(|rc| *rc >= 0),
+            change: r.pr.is_some(),
+            parked: r.parked,
+            failure_kind: r.failure_kind.as_deref(),
+        },
+        r.cap.as_deref(),
+        r.provider,
+        None,
+    );
     verbs::write(home, |c| {
         let row = row(c, issue)?.ok_or_else(|| refuse("nocycle", issue, "no cycle on record"))?;
         if row.attempt != attempt {
@@ -952,9 +965,9 @@ fn end_report(home: &Path, issue: i64, attempt: i64, r: &Report, now: i64) -> Re
             // The heartbeat just written holds where the step it ended in was.
             "INSERT INTO cycle_history (issue, attempt, at, status, step, by_account, how, pr,
                started_at, rc, cap, park_reason, failure_kind, failure_cause, provider, parked,
-               step_number, step_total, round, recorded_at, signalled)
+               step_number, step_total, round, recorded_at, signalled, fault_class, retry)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-               h.step_number, h.step_total, h.round, ?3, ?17
+               h.step_number, h.step_total, h.round, ?3, ?17, ?18, ?19
              FROM (SELECT 1) LEFT JOIN heartbeats h ON h.issue = ?1 AND h.at = ?3
                AND h.step IS ?5",
             params![
@@ -974,7 +987,9 @@ fn end_report(home: &Path, issue: i64, attempt: i64, r: &Report, now: i64) -> Re
                 r.failure_cause,
                 r.provider,
                 r.parked,
-                r.signalled
+                r.signalled,
+                fault.map(|f| f.class.as_str()),
+                fault.map(|f| f.retry)
             ],
         )
         .q()?;
@@ -1151,10 +1166,16 @@ impl<'a> Line<'a> {
 /// `tehas stop`, a lost cycle. `at` is the end, `now` when the line is
 /// written. The newest 50 lines of the issue by write order are kept.
 fn history_line(c: &Connection, issue: i64, row: &Row, l: &Line, now: i64) -> Result<(), Fail> {
+    let end = outcome::Line {
+        outcome: Some(l.status),
+        status: l.rc,
+        ..outcome::Line::default()
+    };
+    let fault = outcome::fault(&end, None, false, None);
     c.execute(
         "INSERT INTO cycle_history (issue, attempt, at, status, by_account, how, started_at, rc,
-           recorded_at, reported)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)",
+           recorded_at, reported, fault_class, retry)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?11)",
         params![
             issue,
             row.attempt,
@@ -1164,7 +1185,9 @@ fn history_line(c: &Connection, issue: i64, row: &Row, l: &Line, now: i64) -> Re
             row.how,
             row.started_at,
             l.rc,
-            now
+            now,
+            fault.map(|f| f.class.as_str()),
+            fault.map(|f| f.retry)
         ],
     )
     .q()?;

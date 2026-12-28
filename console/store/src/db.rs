@@ -19,7 +19,7 @@ use tehas_core::home::{Home, State};
 use crate::live;
 
 /// PRAGMA user_version of the schema in schema.sql.
-pub const SCHEMA_VERSION: i64 = 38;
+pub const SCHEMA_VERSION: i64 = 39;
 pub const SCHEMA: &str = include_str!("schema.sql");
 
 /// The five tables schemas 15 to 28 held for outsource, which 2.0 dropped:
@@ -399,6 +399,15 @@ pub const STEP_38: &str = "
 ALTER TABLE planning ADD COLUMN event_id TEXT;
 ALTER TABLE planning ADD COLUMN epic_issue INTEGER;
 ALTER TABLE planning_answers ADD COLUMN at INTEGER;
+";
+
+/// The step from 38 to 39: a line of history says whose fault its end was and
+/// whether a retry may help. A line of before says neither: nothing is worked
+/// out afterwards.
+pub const STEP_39: &str = "
+ALTER TABLE cycle_history ADD COLUMN fault_class TEXT
+  CHECK (fault_class IN ('model','provider','limit','platform','unknown'));
+ALTER TABLE cycle_history ADD COLUMN retry INTEGER CHECK (retry IN (0, 1));
 ";
 
 /// The step from 29 to 30 (docs/specs/2026-11-22-events.md, T11.2), in the
@@ -1590,6 +1599,9 @@ pub(crate) const STEPS: &[(i64, Step)] = &[
     // A store at 37 is one this binary wrote before a planning session kept
     // what it was opened on.
     (38, |c| step(c, 38, STEP_38)),
+    // A store at 38 is one this binary wrote before a line of history said
+    // whose fault its end was.
+    (39, |c| step(c, 39, STEP_39)),
 ];
 
 /// One schema step to `to`, in one transaction with `meta.schema` and
