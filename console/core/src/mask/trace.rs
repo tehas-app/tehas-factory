@@ -20,6 +20,7 @@ struct Cut {
 }
 
 /// The text of a stretch of the raw text, as the passes left it so far.
+#[derive(Clone)]
 pub(super) struct Trace {
     text: String,
     // In order and apart. Between them the text is as it came.
@@ -42,6 +43,7 @@ impl Trace {
         &self.text
     }
 
+    #[cfg(test)]
     pub(super) fn into_text(self) -> String {
         self.text
     }
@@ -55,7 +57,8 @@ impl Trace {
             Some(cut) if r.end <= cut.at.end => cut.of.end,
             _ => self.place(after, r.end),
         };
-        start..end
+        // An empty piece stands behind what is left out at its place.
+        start..end.max(start)
     }
 
     // The raw place of `at`, with `cut` the first that ends behind it.
@@ -80,18 +83,28 @@ impl Trace {
         self.push_part(next, 0..next.text.len());
     }
 
-    /// A piece of `other` after this text.
+    /// A piece of `other` after this text. What was left out of the raw text
+    /// at either end of the piece goes with it.
     fn push_part(&mut self, other: &Trace, r: Range<usize>) {
+        let left_out = |c: &Cut, at: usize| c.at.is_empty() && c.at.start == at;
+        let before = |c: &Cut| c.at.end <= r.start && !left_out(c, r.start);
+        let first = other.cuts.partition_point(before);
         if self.text.is_empty() && self.cuts.is_empty() {
-            self.from = other.raw(&(r.start..r.start)).start;
+            let cut = other.cuts.get(first).filter(|c| left_out(c, r.start));
+            self.from =
+                cut.map_or_else(|| other.raw(&(r.start..r.start)).start, |cut| cut.of.start);
         }
         let start = self.text.len();
         self.text.push_str(&other.text[r.clone()]);
-        let first = other.cuts.partition_point(|c| c.at.end <= r.start);
         for cut in other.cuts[first..]
             .iter()
-            .take_while(|c| c.at.start < r.end)
+            .take_while(|c| c.at.start < r.end || left_out(c, r.end))
         {
+            // Nothing is left out twice, before an empty cut and behind it.
+            let twice = |last: &Cut| last.of.end >= cut.of.end;
+            if cut.at.is_empty() && self.cuts.last().is_some_and(twice) {
+                continue;
+            }
             let from = cut.at.start.max(r.start) - r.start;
             let to = cut.at.end.min(r.end) - r.start;
             self.cuts.push(Cut {
@@ -151,7 +164,7 @@ impl Trace {
         let mut from = 0;
         for cut in &next.cuts {
             // Two pieces of one cut stand for the same stretch.
-            if from < cut.of.start {
+            if from <= cut.of.start {
                 out.push_part(self, from..cut.of.start);
             }
             let text = &next.text[cut.at.clone()];
@@ -161,6 +174,11 @@ impl Trace {
         out.push_part(self, from..self.text.len());
         debug_assert_eq!(out.text, next.text);
         out
+    }
+
+    /// Each of the stretches left out. They hide nothing.
+    pub(super) fn leave_out(&mut self, places: Vec<Range<usize>>) {
+        self.write(places.into_iter().map(|r| (r, "", true)));
     }
 
     /// A marker inside one of `places`, which are in order and apart, is
@@ -203,7 +221,7 @@ impl Trace {
         let markers: Vec<&Range<usize>> = self
             .cuts
             .iter()
-            .filter(|c| c.marker)
+            .filter(|c| c.marker && !c.at.is_empty())
             .map(|c| &c.of)
             .collect();
         for r in more {
@@ -241,5 +259,49 @@ impl Trace {
         }
         out.push_str(&raw[pos..]);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Trace;
+
+    /// A stretch left out moves no place, wherever the text beside it is cut.
+    #[test]
+    fn a_stretch_left_out_moves_no_place() {
+        let raw = "-ab-cd-ef-";
+        let without = || {
+            let mut text = Trace::of(raw, 0);
+            text.leave_out(vec![0..1, 3..4, 6..7, 9..10]);
+            assert_eq!(text.text(), "abcdef");
+            text
+        };
+        for (edits, places, want) in [
+            ([(0..2, "*"), (2..4, "+")], [1..3, 4..6], "*+ef"),
+            ([(0..2, "*"), (4..6, "+")], [1..3, 7..9], "*cd+"),
+            ([(1..3, "*"), (5..6, "+")], [2..5, 8..9], "a*de+"),
+        ] {
+            let mut text = without();
+            text.replace(&edits);
+            // The same as the passes on a text of its own make them.
+            let mut next = Trace::of("abcdef", 0);
+            next.replace(&edits);
+            for text in [text, without().then(&next)] {
+                assert_eq!(text.places().collect::<Vec<_>>(), places);
+                assert_eq!(text.clone().hiding(raw, vec![0..0; 1]), want);
+                assert_eq!(text.hiding(raw, vec![0..10; 1]), "***");
+            }
+        }
+        // An edit of nothing, as a key's header with no body behind it is one.
+        let edits = [(2..2, "*"), (6..6, "+")];
+        let mut text = without();
+        text.replace(&edits);
+        let mut next = Trace::of("abcdef", 0);
+        next.replace(&edits);
+        for text in [text, without().then(&next)] {
+            assert_eq!(text.text(), "ab*cdef+");
+            assert_eq!(text.places().collect::<Vec<_>>(), [4..4, 10..10]);
+            assert_eq!(text.hiding(raw, vec![0..0; 1]), "ab*cdef+");
+        }
     }
 }

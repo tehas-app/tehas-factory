@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use tehas_core::home::{Home, Live, State};
 use tehas_core::testdir::TestDir;
+use tehas_core::testing::shows_no_more;
 
 const DAY: i64 = 86_400;
 
@@ -1227,6 +1228,28 @@ fn law_texts() -> Vec<String> {
     out
 }
 
+/// What the masks of a cause write for a hidden part, beside stars, and what a
+/// later mask leaves of it.
+const NAMES: [&str; 10] = [
+    "[***]",
+    "[private key]",
+    "[private address]",
+    "[private name]",
+    "[jwt]",
+    "[host]",
+    "[address]",
+    " key]",
+    " address]",
+    " name]",
+];
+
+/// A line as the masks of a cause alone leave it.
+fn masks_alone(line: &str) -> String {
+    let mut line = tehas_core::mask::MaskedLine::of(line);
+    run::in_one_line(&mut line);
+    line.text().to_string()
+}
+
 /// A cause shows nothing that masking its joined line alone hides: the masks
 /// that read the text as it came only add to that one.
 #[test]
@@ -1261,11 +1284,17 @@ fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
-        let (new, old) = (run::cause(&text), run::in_one_line(&line));
+        let (new, old) = (run::cause(&text), masks_alone(&line));
         // Each word stands in the old line as often, alone or inside another.
         let more = |w: &&String| new.matches(w.as_str()).count() > old.matches(w.as_str()).count();
         if let Some(w) = words(&new).iter().find(more) {
             broken.push(format!("{w} of {text:?}\n  new {new:?}\n  old {old:?}"));
+        }
+        // And it shows none of them at another place.
+        let read = |s: &str| s.replace(tehas_core::mask::is_format, "");
+        let (line, new, old) = (read(&line), read(&new), read(&old));
+        if new.chars().count() < 200 && !shows_no_more(&line, &new, &old, &NAMES) {
+            broken.push(format!("{text:?}\n  new {new:?}\n  old {old:?}"));
         }
     }
     assert!(

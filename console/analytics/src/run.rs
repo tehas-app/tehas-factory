@@ -74,7 +74,7 @@ use std::time::UNIX_EPOCH;
 use tehas_core::cycle_notes::Note;
 use tehas_core::grammar::is_hex;
 use tehas_core::home::{Home, State};
-use tehas_core::mask;
+use tehas_core::mask::{self, MaskedLine};
 use tehas_core::outcome::{end, fault, Line};
 use tehas_core::time::days_from_civil;
 
@@ -1126,29 +1126,31 @@ pub fn cause(c: &str) -> String {
 }
 
 /// The masks of a cause that is one line already.
-pub(crate) fn in_one_line(line: &str) -> String {
-    let s = PRIVATE_KEY.replace_all(line, "[private key]");
-    let s = API_KEY.replace_all(&s, "${1}${2}${3}${4}***");
-    let s = JWT.replace_all(&s, "[jwt]");
-    let s = mask::mask_as_given(&s);
-    let s = URL_HOST.replace_all(&s, "${1}[host]");
-    let s = USER_AT_HOST.replace_all(&s, "[address]");
-    let s = IPV4.replace_all(&s, "[address]");
-    let s = IPV6.replace_all(&s, |m: &regex::Captures| {
-        if is_ipv6(&m[0]) {
-            "[address]".to_string()
-        } else {
-            m[0].to_string()
+pub(crate) fn in_one_line(line: &mut MaskedLine) {
+    let all = |_: &str| true;
+    hide(line, &PRIVATE_KEY, "[private key]", all);
+    hide(line, &API_KEY, "***", all);
+    hide(line, &JWT, "[jwt]", all);
+    line.mask();
+    hide(line, &URL_HOST, "[host]", all);
+    hide(line, &USER_AT_HOST, "[address]", all);
+    hide(line, &IPV4, "[address]", all);
+    hide(line, &IPV6, "[address]", is_ipv6);
+    hide(line, &HOST_NAME, "[host]", is_host);
+}
+
+/// Hides behind `name` each match that `is` takes. What the groups of the
+/// pattern hold stands in front of the hidden part and is kept.
+fn hide(line: &mut MaskedLine, pattern: &Regex, name: &str, is: impl Fn(&str) -> bool) {
+    let mut places = Vec::new();
+    for found in pattern.captures_iter(line.text()) {
+        let whole = found.get_match();
+        if is(whole.as_str()) {
+            let kept = found.iter().skip(1).flatten().map(|group| group.end());
+            places.push((kept.max().unwrap_or(whole.start())..whole.end(), name));
         }
-    });
-    let s = HOST_NAME.replace_all(&s, |m: &regex::Captures| {
-        if is_host(&m[0]) {
-            "[host]".to_string()
-        } else {
-            m[0].to_string()
-        }
-    });
-    s.into_owned()
+    }
+    line.hide(&places);
 }
 
 /// The number of a pull request from its address, .../pull/<n>.

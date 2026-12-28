@@ -15,8 +15,7 @@
 //! what one of them knows its own find by. So they also run on the line with
 //! nothing hidden before them, and a word shown more often than there is
 //! hidden too. What they hide of that line stays hidden at its place, a sign
-//! as well as a word. The masks of a program give a line and no places, so what
-//! they hide is told by its words.
+//! as well as a word.
 //!
 //! The mask also holds a value of several lines in other forms than it was
 //! given in. What only such a form finds is hidden beside all that, at its
@@ -114,28 +113,59 @@ pub fn one_line(text: &str, most: usize) -> String {
     masked_by(held(), text, most)
 }
 
-/// The same for a program with masks of its own: `masks` gives a line as they
-/// all leave it, [`super::mask_as_given`] among them.
-pub fn one_line_by(text: &str, most: usize, masks: &dyn Fn(&str) -> String) -> String {
+/// The same for a program with masks of its own: `masks` hides on a line all
+/// that they hide, [`MaskedLine::mask`] among them. Nothing is shown at a place
+/// that `masks` alone hide.
+pub fn one_line_by(text: &str, most: usize, masks: &dyn Fn(&mut MaskedLine)) -> String {
     by_masks(held(), text, most, masks)
 }
 
-fn by_masks(held: Held, text: &str, most: usize, masks: &dyn Fn(&str) -> String) -> String {
-    let masks = |line: &str| {
-        #[cfg(test)]
-        tests::passed(line.len());
-        masks(line)
-    };
-    let Some(Kept { text, given, .. }) = kept(held, text, most) else {
-        return "***".to_string();
-    };
-    let line = Form::by(text, |c| Some(ONE_LINE(c)));
-    let plain = masks(&line.text);
-    if given.is_empty() {
-        return plain;
+fn by_masks(held: Held, text: &str, most: usize, masks: &dyn Fn(&mut MaskedLine)) -> String {
+    let read = |c| Some(ONE_LINE(c));
+    hidden_by(held, text, most, &read, &|trace| {
+        let mut line = MaskedLine { held, trace };
+        masks(&mut line);
+        line.trace
+    })
+}
+
+/// A line on its way through the masks of a program. It keeps the places that
+/// each of them hid.
+pub struct MaskedLine<'a> {
+    held: Held<'a>,
+    trace: Trace,
+}
+
+impl MaskedLine<'_> {
+    /// A line as it came.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn of(line: &str) -> MaskedLine<'static> {
+        MaskedLine {
+            held: held(),
+            trace: Trace::of(line, 0),
+        }
     }
-    let hidden = masks(&with_stars(&line.text, &line.places(&given)));
-    with_stars(&hidden, &shown_more(&hidden, &plain))
+
+    /// The line as the masks left it so far.
+    pub fn text(&self) -> &str {
+        self.trace.text()
+    }
+
+    /// Hides each stretch of the line behind the name beside it. They are in
+    /// order and apart.
+    pub fn hide(&mut self, places: &[(Range<usize>, &str)]) {
+        self.trace.replace(places);
+    }
+
+    /// Hides what [`super::mask`] hides on a line, without the characters that
+    /// it does not read.
+    pub fn mask(&mut self) {
+        let chars = self.text().char_indices();
+        let unread = chars.filter(|(_, c)| is_format(*c));
+        let unread = unread.map(|(at, c)| at..at + c.len_utf8()).collect();
+        self.trace.leave_out(unread);
+        self.trace = masked_line(self.held, &self.trace);
+    }
 }
 
 /// The first `most` characters of a text of several lines, masked the same way,
@@ -184,31 +214,49 @@ fn masked_by(held: Held, text: &str, most: usize) -> String {
 }
 
 fn line_by(held: Held, text: &str, most: usize, show: Show) -> String {
+    let read = |c| Some(show(c)).filter(|c| !is_format(*c));
+    hidden_by(held, text, most, &read, &|line| masked_line(held, &line))
+}
+
+/// A line as the mask leaves it.
+fn masked_line(held: Held, line: &Trace) -> Trace {
+    match traced(held.values, held.sums, line.text(), false) {
+        Some((masked, _)) => line.then(&masked),
+        None => {
+            let mut out = line.clone();
+            out.replace(&[(0..line.text().len(), UNBUILT)]);
+            out
+        }
+    }
+}
+
+/// The kept part of a text, each character as `read` has it, without what
+/// `masks` hide of it and without every value in any form.
+fn hidden_by(
+    held: Held,
+    text: &str,
+    most: usize,
+    read: &dyn Fn(char) -> Option<char>,
+    masks: &dyn Fn(Trace) -> Trace,
+) -> String {
     let Some(Kept { text, given, forms }) = kept(held, text, most) else {
         return "***".to_string();
     };
-    // The line as the mask reads it.
-    let line = Form::by(text, |c| Some(show(c)).filter(|c| !is_format(*c)));
-    let masks = |line: &Trace| {
+    // The line as the masks read it.
+    let line = Form::by(text, read);
+    let masks = |line: Trace| {
         #[cfg(test)]
         tests::passed(line.text().len());
-        match traced(held.values, held.sums, line.text(), false) {
-            Some((masked, _)) => line.then(&masked),
-            None => {
-                let mut out = Trace::of(line.text(), 0);
-                out.replace(&[(0..line.text().len(), UNBUILT)]);
-                out
-            }
-        }
+        masks(line)
     };
     let plain = Trace::of(&line.text, 0);
-    let mut out = masks(&plain);
+    let mut out = masks(plain.clone());
     let mut beside = line.places(&forms);
     if !given.is_empty() {
         let by_masks: Vec<_> = out.places().collect();
         let mut hidden = plain;
         hidden.replace(&starred(line.places(&given)));
-        let hidden = masks(&hidden);
+        let hidden = masks(hidden);
         let more = shown_more(hidden.text(), out.text());
         out = hidden;
         // What the masks hide here too is not hidden once more.
@@ -234,6 +282,7 @@ fn starred(places: Vec<Range<usize>>) -> Vec<(Range<usize>, &'static str)> {
 }
 
 /// `text` with each of the places as `***`, which are in order and apart.
+#[cfg(test)]
 fn with_stars(text: &str, places: &[Range<usize>]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
@@ -551,6 +600,7 @@ pub(super) fn masked_ways(
         longest,
     };
     let most = 4000;
+    let mask = |line: &mut MaskedLine| line.mask();
     let any: fn(char) -> bool = |_| true;
     let no_blank: fn(char) -> bool = |c| c != ' ';
     let (given, forms) = hidden(held, text);
@@ -571,6 +621,12 @@ pub(super) fn masked_ways(
     let word = word_by(held, text, no_blank, most).expect("a word");
     vec![
         made("one_line", ONE_LINE, any, masked_by(held, text, most)),
+        made(
+            "one_line_by",
+            ONE_LINE,
+            any,
+            by_masks(held, text, most, &mask),
+        ),
         made("line_by", LINES, any, line_by(held, text, most, LINES)),
         made("text", LINES, any, text_by(held, text, most)),
         made("word", ONE_LINE, no_blank, word),

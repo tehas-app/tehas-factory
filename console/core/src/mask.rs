@@ -36,7 +36,7 @@ mod trace;
 mod whole;
 
 pub use read::mask_stream;
-pub use whole::{one_line, one_line_by, text, word, WITHHELD};
+pub use whole::{one_line, one_line_by, text, word, MaskedLine, WITHHELD};
 
 #[cfg(test)]
 mod block_tests;
@@ -105,19 +105,6 @@ fn without_format(s: &str) -> String {
 
 pub fn mask(s: &str) -> String {
     mask_with(&ENV_SECRETS.whole, s)
-}
-
-/// [`mask`] by the values as they were given alone, for the masks that a program
-/// gives to [`one_line_by`].
-pub fn mask_as_given(s: &str) -> String {
-    as_given(&ENV_SECRETS.whole, SUMS.get(), s)
-}
-
-fn as_given(values: &Values, sums: Option<&sums::Sums>, s: &str) -> String {
-    match traced(values, sums, &without_format(s), false) {
-        Some((out, _)) => out.into_text(),
-        None => UNBUILT.to_string(),
-    }
 }
 
 // What mask() answers when the secret values could not be made into a mask:
