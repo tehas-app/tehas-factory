@@ -1080,6 +1080,12 @@ pub fn call(dirs: &Dirs, name: &str, args: &Args) -> Result<Output, ToolError> {
 /// is written. Crate-private: a request reaches it only past
 /// `Authenticated::may_call`.
 pub(crate) fn call_held(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogGuard>), ToolError> {
+    Ok(answer(dirs, call)?)
+}
+
+/// The one answer to a call, for both doors: the tools give its refusal as a
+/// sentence ([`ToolError`]), the read interface by its kind.
+pub(crate) fn answer(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogGuard>), ReadError> {
     let name = call.name();
     let live = dirs.live.as_path();
     let mut out: Map<String, Value> = match call {
@@ -1496,7 +1502,7 @@ pub struct IssuesArgs {
 }
 
 impl IssuesArgs {
-    fn read(args: &Args) -> Result<Self, ReadError> {
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
         let stage = match args.get("stage") {
             Arg::Absent => None,
             Arg::Text(s) if STAGES.contains(&s) => Some(s.to_string()),

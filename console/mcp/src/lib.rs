@@ -1,6 +1,7 @@
 //! A read-only MCP server over the files a factory publishes under live/,
 //! the sessions snapshot, the outcomes counts and the logs, the dispatcher's
-//! and refresh's own logs among them.
+//! and refresh's own logs among them. `read` is the read interface, which
+//! gives the same facts over HTTPS by a program of its own.
 
 pub mod args;
 pub mod conform;
@@ -16,6 +17,7 @@ pub mod logs;
 pub mod outcomes;
 pub mod outcomes_schema;
 pub mod park;
+pub mod read;
 pub mod rpc;
 pub mod sessions;
 pub mod snapshot;
