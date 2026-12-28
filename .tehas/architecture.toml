@@ -177,8 +177,6 @@ files = ["console/**/*.rs"]
 allowed = [
   # only the 404 of tehas's own docs server for /host; a GitHub status read here must not hide behind this
   "console/tests/host_bridge.rs",
-  # only the answers of the factory's own viiwork mesh in `judge` and its tests: the mesh feed's own contract, asked by no GitHub token; a GitHub status read here must not hide behind this
-  "console/mesh-feed/src/lib.rs",
   # its 401 and 201 are the clamped test's terminal columns and rows, not GitHub's statuses; a GitHub status read here must not hide behind this
   "console/src/top.rs",
   # only a fake gh's stderr, in gh's own words; no status is read here
@@ -195,8 +193,6 @@ files = ["console/**/*.rs"]
 allowed = [
   # only the 404 of tehas's own docs server for /host; a GitHub status read here must not hide behind this
   "console/tests/host_bridge.rs",
-  # only the answers of the factory's own viiwork mesh in `judge` and its tests: the mesh feed's own contract, asked by no GitHub token; a GitHub status read here must not hide behind this
-  "console/mesh-feed/src/lib.rs",
   # its 401 and 201 are the clamped test's terminal columns and rows, not GitHub's statuses; a GitHub status read here must not hide behind this
   "console/src/top.rs",
   # only a fake gh's stderr, in gh's own words; no status is read here
