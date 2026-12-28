@@ -584,7 +584,7 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
         cargo.args(["--no-run", "--no-fail-fast"]);
         let build = build(cargo, dir, &scope, &tests)?;
         mark.built(&build)?;
-        run(root, &asked, dir, Limits::here(), &scope, &tests, &build)?;
+        run(root, &asked, dir, Limits::here(), &build)?;
         let (mut status, mut failed) = (0, false);
         for t in readers {
             let name = format!("{}::{}", t.package, t.target);
@@ -718,7 +718,12 @@ fn read_build(messages: &str) -> Build {
     build
 }
 
-/// Runs the programs of `asked`, which `scope` and `tests` name, some at once:
+/// The targets that start before the others: the program that takes longest
+/// alone, by far, would otherwise end long after the rest. One that is no
+/// longer here changes nothing.
+const FIRST: &[&str] = &["dispatch_taken_off"];
+
+/// Runs the programs of `asked`, some at once, those of [`FIRST`] before the rest:
 /// cargo hands each to src/program.rs, which leaves its output in `dir`. Cargo
 /// runs none while one of them does not build. Gives the folder their `TMPDIR`
 /// was.
@@ -727,11 +732,9 @@ fn run(
     asked: &[&Target],
     dir: &Path,
     limits: Limits,
-    scope: &[&str],
-    tests: &[&str],
     build: &Build,
 ) -> std::io::Result<Scratch> {
-    let scratch = Scratch::new(root, &std::env::temp_dir())?;
+    let scratch = Scratch::new(&std::env::temp_dir())?;
     let runner = [
         dir.join("runner").display().to_string(),
         program::COMMAND.to_string(),
@@ -749,16 +752,14 @@ fn run(
             .env("TMPDIR", scratch.dir())
             .output()
     };
-    if build.whole {
-        run(scope, tests)?;
-        program::wait(dir, limits.at_once)?;
-        return Ok(scratch);
-    }
     // Cargo builds a package's commands for its tests, so a target is good
     // when they have built too.
-    let commands = workspace::cargo_metadata(root)
-        .and_then(|json| workspace::commands(&json))
-        .unwrap_or_default();
+    let commands = match build.whole {
+        true => Vec::new(),
+        false => workspace::cargo_metadata(root)
+            .and_then(|json| workspace::commands(&json))
+            .unwrap_or_default(),
+    };
     let built = |src: &Path| build.programs.contains_key(src);
     let (good, broken): (Vec<&Target>, Vec<&Target>) = asked.iter().copied().partition(|t| {
         built(&root.join(&t.file))
@@ -771,14 +772,21 @@ fn run(
     let (twins, alone): (Vec<&Target>, Vec<&Target>) = good
         .into_iter()
         .partition(|t| broken.iter().any(|b| b.target == t.target));
-    let names: BTreeSet<&str> = alone.iter().map(|t| t.target.as_str()).collect();
-    if !names.is_empty() {
-        run(scope, &self::tests(&names))?;
-    }
-    for t in twins {
-        run(&["-p", &t.package], &["--test", &t.target])?;
+    let names = |first: bool| -> BTreeSet<&str> {
+        let names = alone.iter().map(|t| t.target.as_str());
+        names.filter(|n| FIRST.contains(n) == first).collect()
+    };
+    for names in [names(true), names(false)] {
+        if !names.is_empty() {
+            run(&["--workspace"], &tests(&names))?;
+        }
     }
     program::wait(dir, limits.at_once)?;
+    for t in twins {
+        // Built with other features: nothing else may run from the folder.
+        run(&["-p", &t.package], &["--test", &t.target])?;
+        program::wait(dir, limits.at_once)?;
+    }
     Ok(scratch)
 }
 
@@ -802,7 +810,7 @@ pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits)
         }
         let built = begun.elapsed().as_secs();
         let asked: Vec<&Target> = all.iter().collect();
-        let scratch = run(root, &asked, dir, limits, &scope, &tests, &build)?;
+        let scratch = run(root, &asked, dir, limits, &build)?;
         eprintln!(
             "lean-roster: built in {built} s, ran in {} s, {} programs at once",
             begun.elapsed().as_secs() - built,

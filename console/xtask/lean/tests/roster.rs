@@ -313,13 +313,11 @@ fn a_program_that_hangs_is_ended_and_its_unfinished_tests_are_red() {
     assert_eq!(code, Some(1));
 }
 
-/// Beside the build, so that a test links the programs, and empty after.
 #[test]
-fn the_tests_scratch_is_beside_the_build_and_what_stays_in_it_is_red() {
+fn what_stays_in_the_tests_scratch_is_red() {
     let keeps = "#[test]\nfn keeps() {\n    \
                  let dir = std::env::temp_dir();\n    \
-                 std::fs::create_dir(dir.join(\"kept-by-a-test\")).unwrap();\n    \
-                 std::fs::hard_link(env!(\"CARGO_BIN_EXE_a\"), dir.join(\"linked\")).unwrap();\n}\n";
+                 std::fs::create_dir(dir.join(\"kept-by-a-test\")).unwrap();\n}\n";
     let t = Tree::new("leaves", &[("a/tests/keeps.rs", keeps)]);
     let report = t.0.join("report.xml");
     let (code, said) = ran(t.lean("lean-roster").arg("--report").arg(&report));
@@ -334,8 +332,6 @@ fn the_tests_scratch_is_beside_the_build_and_what_stays_in_it_is_red() {
     );
     assert_eq!(code, Some(1));
     assert!(said.contains("kept-by-a-test"), "{said}");
-    let mut left = fs::read_dir(t.0.join("console/target")).unwrap();
-    assert!(!left.any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".t")));
 }
 
 #[test]
