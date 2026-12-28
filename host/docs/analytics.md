@@ -13,8 +13,7 @@ server reads the runs of the last 30 days and the outcomes of the year from
 it.
 
 This is about how the factory works, not about the product: nothing in it says
-what changed in which file. It is not the visitor analytics of
-`TEHAS_SITE_ANALYTICS_SRC`, which counts visits to the pages.
+what changed in which file, and nobody's visit to the pages is counted.
 
 ## What is recorded, and when
 

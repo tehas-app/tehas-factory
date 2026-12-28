@@ -390,12 +390,12 @@ stop it with 78. Adopter action: none.
 
 ## Amended for 2.4
 
-Amended 2026-12-28. 2.4 takes the second look of the site out, the screen of
-`tehas top`, and approving a start with a comment. The settings `TEHAS_DESIGN`
-and `TEHAS_COMMENT_APPROVAL` stay accepted until 3.0 with any value: a load
-warns of the line once and drops it (`IGNORED` in
-`console/core/src/settings/load.rs`), and nothing reads it but the look of an
-update named below. Their rows have left
+Amended 2026-12-28. 2.4 takes the second look of the site out, its listing by
+search engines and its count of visitors, the screen of `tehas top`, and
+approving a start with a comment. The six settings named below stay accepted
+until 3.0 with any value: a load warns of the line once and drops it (`IGNORED`
+in `console/core/src/settings/load.rs`), and nothing reads one but the look of
+an update at `TEHAS_COMMENT_APPROVAL`, named below. Their rows have left
 `api/settings-rules.json`, and their names stand in `api/frozen-2.x.txt`,
 as do the names of the three labels below.
 
@@ -411,6 +411,18 @@ as do the names of the three labels below.
   ([a comment approves no start](/operating#a-comment-approves-no-start)).
   Adopter action: put `tehas:ready` on each issue that tehas names, and take
   `TEHAS_COMMENT_APPROVAL` out of `instance.env` once that update has finished.
+- **The pages always ask search engines not to list them.**
+  `TEHAS_SITE_INDEXING=on` let them. The answer of a factory that had it off is
+  the only one now: `noindex` on every answer, a `/robots.txt` that disallows
+  everything, and no `/sitemap.xml`.
+  Adopter action: a site that is to be listed needs a site of its own before
+  the update to 2.4. Take `TEHAS_SITE_INDEXING` out of `instance.env` after it.
+- **The site counts no visitors.** `TEHAS_SITE_ANALYTICS_SRC`,
+  `TEHAS_SITE_ANALYTICS_NAME` and `TEHAS_SITE_ANALYTICS_COOKIE` put a script of
+  another site in every page. No page loads one. `tehas analytics`, the
+  factory's own runs, is unchanged.
+  Adopter action: a site that is to count visitors needs a site of its own
+  before the update to 2.4. Take the three out of `instance.env` after it.
 - **`tehas top` shows nothing any more.** The command and its flags stay valid
   until 3.0. Its [exit statuses](#tehas-top) name what shows the same.
   Adopter action: take `tehas top` out of your scripts.

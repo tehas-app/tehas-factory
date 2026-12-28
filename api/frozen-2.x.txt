@@ -40,3 +40,7 @@ label tehas:refine	from 2.4 it starts nothing, and an open issue that carries it
 label tehas:refined	from 2.4 nothing sets it or reads it, tehas labels does not make it, and one on an issue stays; the name goes in 3.0
 label tehas:replaced	from 2.4 nothing sets it or reads it, tehas labels does not make it, and one on an issue stays; the name goes in 3.0
 setting TEHAS_COMMENT_APPROVAL	it turned approving with a comment on or off; from 2.4 it is ignored with any value and a comment approves no start; the load warns once and drops a line of it; the name goes in 3.0
+setting TEHAS_SITE_INDEXING	it let search engines list the pages; from 2.4 the pages always ask them not to, the load warns once and drops a line of it; the name goes in 3.0
+setting TEHAS_SITE_ANALYTICS_SRC	it named the script that every page loaded to count visits; no page loads one from 2.4, the load warns once and drops a line of it; the name goes in 3.0
+setting TEHAS_SITE_ANALYTICS_NAME	it named the site to the script of TEHAS_SITE_ANALYTICS_SRC; no page loads one from 2.4, the load warns once and drops a line of it; the name goes in 3.0
+setting TEHAS_SITE_ANALYTICS_COOKIE	it let the script of TEHAS_SITE_ANALYTICS_SRC set a lasting cookie; no page loads one from 2.4, the load warns once and drops a line of it; the name goes in 3.0

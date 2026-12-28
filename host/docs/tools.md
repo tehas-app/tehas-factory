@@ -146,12 +146,13 @@ one of such a feature's own settings.
 | `PI_ENSEMBLE_MODEL_<ROLE>`      | `PI_ENSEMBLE_SUBAGENT_MODEL`             | Model for one role: `EXPLORE`, `DEVELOPER`, `ADVERSARIAL_DEVELOPER`, `CODE_REVIEW_SPECIALIST` (the six lens reviewers) or `OPS`. Another name is refused. See [A model per role](/host#a-model-per-role) |
 | `PI_ENSEMBLE_PROVIDER_<ROLE>`   | `PI_ENSEMBLE_SUBAGENT_PROVIDER`          | Its provider. Refused without the role's model                  |
 | `TEHAS_HOST_ADDR`               | `127.0.0.1`                              | Address the docs server and the edge router bind to             |
-| `TEHAS_SITE_INDEXING`                | `off`                                    | `on` lets search engines index the dashboard and the manual      |
+| `TEHAS_SITE_INDEXING`           | ignored                                  | It let search engines list the pages. Ignored from 2.4 with any value: the pages always ask them not to, see [Search engines](/host#search-engines). Take the line out. Goes in 3.0 |
 | `TEHAS_SITE_CONSOLE`                 | `off`                                    | `on` serves the live console of each running cycle under `/live/` to anyone who can reach the site. `off` answers 404 for those files and the console panels of the site stay empty; the site has no sign-in. A full key of [the MCP server](/mcp-server) reads the console either way. Anything but `on`, `off`, `1` or `0` stops every command with 78. See [The live console on the site](/host#the-live-console-on-the-site) |
-| `TEHAS_SITE_ANALYTICS_SRC`, `_NAME`  | empty                                    | Optional. The https address of a visitor analytics script and the site name it reports under. Both set: every page loads it |
-| `TEHAS_SITE_ANALYTICS_COOKIE`        | `off`                                    | `on` adds `data-cookie="true"` to that script tag                |
+| `TEHAS_SITE_ANALYTICS_SRC`      | ignored                                  | It named a script that counted visits to the pages. Ignored from 2.4 with any value: no page loads one. Take the line out. Goes in 3.0 |
+| `TEHAS_SITE_ANALYTICS_NAME`     | ignored                                  | It named the site that script counted visits under. Ignored from 2.4 with any value. Take the line out. Goes in 3.0 |
+| `TEHAS_SITE_ANALYTICS_COOKIE`   | ignored                                  | It let that script set a lasting cookie. Ignored from 2.4 with any value. Take the line out. Goes in 3.0 |
 | `TEHAS_DESIGN`                  | ignored                                  | It named the look of the site, `beesknees26` or `pixel`. Ignored from 2.4 with any value: the site has [one design](/host#the-look-of-the-site). Take the line out. Goes in 3.0 |
-| `TEHAS_ANALYTICS`               | `on`                                     | The factory's own analytics, not the visitor analytics above: 365 days of runs, issue events and poll samples in `~/tehas/state/analytics.db`. `off` stops every write and leaves the file as it is. Anything but `on` or `off` stops every command with 78 |
+| `TEHAS_ANALYTICS`               | `on`                                     | The factory's own analytics: 365 days of runs, issue events and poll samples in `~/tehas/state/analytics.db`. `off` stops every write and leaves the file as it is. Anything but `on` or `off` stops every command with 78 |
 | `TEHAS_DOMAIN`                  | none                                     | The domain the edge's names are made under, as `tehas.app`: `uat-<pr>.` for a preview, `item-<issue>.` for an item's page |
 | `TEHAS_EDGE_ONE_LEVEL`          | `off`                                    | `on` names the edge one level under `TEHAS_DOMAIN`'s parent, for a domain that is itself a subdomain: with `demo.example.org`, `uat-<pr>-demo.example.org`, and `item-<issue>-demo.example.org`. The notice and the dashboard say these names; the proxy maps each onto the router's `<label>.<domain>`. See [Previews on the internet](/edge#a-domain-that-is-itself-a-subdomain). Refused unless `TEHAS_DOMAIN` has three labels or more |
 | `TEHAS_PREVIEWS`                | `off`                                    | `on` builds a preview of every open pull request whose branch is in the product repository and that an owner, member or collaborator opened. Needs `TEHAS_DOMAIN` |
@@ -325,9 +326,8 @@ and `PI_ENSEMBLE_POLICY_JUDGE` among them. tehas sets neither, and setting one
 is a person's decision on the instance, never something a cycle can do for
 itself.
 
-The example instance sets `TEHAS_ADAPTER_APP_ID`, `TEHAS_HOST_ADDR`,
-`PI_ENSEMBLE_HOST_ALIASES`, and, because it is public, `TEHAS_SITE_INDEXING` and the
-analytics settings. It leaves the rest at the defaults.
+The example instance sets `TEHAS_ADAPTER_APP_ID`, `TEHAS_HOST_ADDR` and
+`PI_ENSEMBLE_HOST_ALIASES`. It leaves the rest at the defaults.
 
 There is no CPU or memory budget to set. The limit around every sandbox
 container is one systemd slice on the host, `/etc/systemd/system/tehas.slice`,

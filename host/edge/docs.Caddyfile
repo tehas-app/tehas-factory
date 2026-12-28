@@ -7,11 +7,10 @@
 }
 :8080 {
     root * /srv/docs
-    # Search engines stay out unless the instance sets TEHAS_SITE_INDEXING=1. The
-    # pages and robots.txt read the same setting. The live data and the
-    # Markdown copies of the pages, one by one or all in llms-full.txt, are
-    # never indexed.
-    @unlisted expression `"{$TEHAS_SITE_INDEXING:0}" != "1"`
+    # Every answer asks search engines not to list it, and so do the pages and
+    # robots.txt. The live data and the Markdown copies of the pages, one by one
+    # or all in llms-full.txt, say it in one word.
+    @unlisted path *
     header @unlisted X-Robots-Tag "noindex, nofollow"
     @data path /live/* /health /healthz *.md /llms-full.txt
     header @data X-Robots-Tag "noindex"
@@ -123,12 +122,12 @@
             file_server
         }
         # For agents: the entry point. A template, so its links are absolute
-        # from the request and no host name is kept in the file. robots.txt and
-        # the sitemap are for the same reason, and to follow TEHAS_SITE_INDEXING.
-        @llms path /llms.txt /llms-full.txt /robots.txt /sitemap.xml
+        # from the request and no host name is kept in the file. robots.txt is a
+        # plain file beside it.
+        @llms path /llms.txt /llms-full.txt /robots.txt
         handle @llms {
             templates {
-                mime text/plain text/xml
+                mime text/plain
             }
             file_server
         }
