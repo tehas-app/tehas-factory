@@ -3,7 +3,8 @@
 //! meant.
 //!
 //! They are the variables of this program whose names say so, the files of the
-//! factory's own folder ([`kept::FILES`]) and the tokens under `state/`. A file
+//! factory's own folder ([`kept::FILES`]), the tokens under `state/` and the
+//! private keys of the read interface under `read/`. A file
 //! that is there and cannot be read is named in the log of the cycle: the search
 //! does not know what it holds.
 
@@ -13,6 +14,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::kept::{self, Holds};
+use tehas_core::read_folder::{ReadFile, ReadFolder};
 use tehas_core::{env_file, file, secret, settings};
 
 /// The longest file of a secret that is read.
@@ -61,6 +63,13 @@ pub fn secrets(from: &Places) -> Result<Secrets, String> {
         let token = folder.join("token");
         if let Some(text) = all.text(&token) {
             all.one(&token.display().to_string(), &text, true)?;
+        }
+    }
+    let read = ReadFolder::of(&home);
+    for file in [ReadFile::Current, ReadFile::Next] {
+        let path = read.path(file);
+        if let Some(text) = all.text(&path) {
+            all.beside_a_certificate(&path, &text)?;
         }
     }
     for what in &all.unread {
@@ -164,6 +173,27 @@ impl Gathered {
             // The list of the run is searched for by who writes it anew.
             Holds::Models | Holds::Nothing(_) => Ok(()),
         }
+    }
+
+    /// The private keys of a file that holds a certificate too. The certificate
+    /// is shown to whoever connects, so it is not looked for.
+    fn beside_a_certificate(&mut self, path: &Path, text: &str) -> Result<(), String> {
+        let is = |line: &str, edge: &str| {
+            let line = line.trim();
+            line.starts_with(edge) && line.ends_with("PRIVATE KEY-----")
+        };
+        let (mut lines, mut found) = (text.lines(), false);
+        while let Some(first) = lines.find(|l| is(l, "-----BEGIN ")) {
+            let body = lines.by_ref().take_while(|l| !is(l, "-----END "));
+            let block: Vec<&str> = [first].into_iter().chain(body).collect();
+            self.one(&path.display().to_string(), &block.join("\n"), true)?;
+            found = true;
+        }
+        if !found {
+            self.unread
+                .push(format!("{} holds no private key", path.display()));
+        }
+        Ok(())
     }
 
     /// One secret of `whose`, a private key without its first and last line. A
@@ -375,6 +405,62 @@ mod tests {
         ] {
             assert!(!all.stand_in(text), "{text}");
         }
+    }
+
+    #[test]
+    fn the_read_interface_s_private_keys_are_known_and_its_certificates_not() {
+        let d = TestDir::new("held-read");
+        let factory = d.join("tehas");
+        let folder = ReadFolder::of(&Home::new(&factory));
+        fs::create_dir_all(folder.dir()).unwrap();
+        let block = |kind: &str, what: &str| {
+            let line = |n| format!("{what}{n}").repeat(6);
+            let body: Vec<String> = (0..4).map(line).collect();
+            let text = format!(
+                "-----BEGIN {kind}-----\n{}\n-----END {kind}-----\n",
+                body.join("\n")
+            );
+            (body, text)
+        };
+        let known = || {
+            secrets(&Places {
+                vars: &[],
+                account: Path::new("/nonexistent"),
+                factory: &factory,
+            })
+        };
+        // With no file yet nothing is wrong.
+        assert!(known().is_ok());
+        let (cert, cert_text) = block("CERTIFICATE", "MadeUpCert");
+        let mut keys = vec![];
+        for (file, kind, what, first) in [
+            (ReadFile::Current, "PRIVATE KEY", "OfNow", true),
+            (ReadFile::Next, "EC PRIVATE KEY", "OfThen", false),
+        ] {
+            let (key, text) = block(kind, what);
+            let text = match first {
+                true => format!("{cert_text}{text}"),
+                false => format!("{text}{cert_text}").replace('\n', " \r\n"),
+            };
+            fs::write(folder.path(file), text).unwrap();
+            keys.push(key);
+        }
+        fs::write(
+            folder.path(ReadFile::Keys),
+            r#"{"hash":"MadeUpHash0123456789"}"#,
+        )
+        .unwrap();
+        let all = known().unwrap();
+        for key in &keys {
+            assert!(all.stand_in(&key[2]) && all.stand_in(&key[1..].join("\n")));
+        }
+        assert!(!all.stand_in(&cert_text) && !all.stand_in(&cert[2]));
+        assert!(!all.stand_in("MadeUpHash0123456789"));
+        // One with no key in it is told.
+        let mut one = Gathered::default();
+        one.beside_a_certificate(Path::new("/a/next.pem"), &cert_text)
+            .unwrap();
+        assert_eq!(one.unread, ["/a/next.pem holds no private key"]);
     }
 
     #[test]
