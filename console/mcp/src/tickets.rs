@@ -109,10 +109,8 @@ impl Call {
             return Err(format!("{k} is not an argument of {name}"));
         }
         if name == ONE {
-            let number = tools::issue_arg(&args.get("number")).map_err(|e| match e {
-                tools::ToolError::BadArgs(why) => why.replace("issue", "number"),
-                _ => "number is an integer from 1 to 999999999".to_string(),
-            })?;
+            let number =
+                tools::issue_arg("number", &args.get("number")).map_err(|e| e.to_string())?;
             return Ok(Call::One { number });
         }
         let grep = args

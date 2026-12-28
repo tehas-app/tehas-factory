@@ -6,8 +6,9 @@
 //! tool would not serve one if it did.
 
 use crate::args::{Arg, Args};
+use crate::error::{self, Fault, ReadError, SourceFile};
 use crate::snapshot::{Fact, Loose, Scalar};
-use crate::tools::{self, bad, word, Dirs, ToolError};
+use crate::tools::{self, word, Dirs};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -27,7 +28,7 @@ const OUTCOMES: i64 = OUTCOMES_SHAPE;
 /// answers with. The writer holds the figure: it is the retention it applies.
 const DAY: i64 = 86_400;
 /// The name of the file, which the header of the file itself repeats.
-const FILE: &str = "outcomes.jsonl";
+pub(crate) const FILE: &str = "outcomes.jsonl";
 /// A day the tool has not heard of for this long is a day the host has not
 /// written the file: the writer runs once a day, so a late hour is no stale.
 const FILE_STALE_SECS: i64 = 2 * 86_400;
@@ -82,8 +83,8 @@ pub static BOUND: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?$").unwrap()
 });
 
-fn bound(args: &Args, key: &str) -> Result<Option<i64>, ToolError> {
-    let why = || bad(&format!("{key} is YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ"));
+fn bound(args: &Args, key: &'static str) -> Result<Option<i64>, ReadError> {
+    let why = || error::value(key, "is YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ");
     match args.get(key) {
         Arg::Absent => Ok(None),
         Arg::Text(s) if BOUND.is_match(s) => seconds(s).map(Some).ok_or_else(why),
@@ -109,37 +110,28 @@ pub struct File_ {
     path: PathBuf,
 }
 
-fn bad_file(why: &str) -> ToolError {
-    ToolError::File {
-        file: FILE.into(),
-        why: why.into(),
-    }
+fn bad(fault: Fault) -> ReadError {
+    SourceFile::Counts.bad(fault)
 }
 
 impl File_ {
     /// Reads and checks the header only; the entries are read when asked for.
-    pub fn open(dir: &Path, now: i64) -> Result<File_, ToolError> {
+    pub fn open(dir: &Path, now: i64) -> Result<File_, ReadError> {
         let path = dir.join(FILE);
-        let f = File::open(&path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                bad_file("not written")
-            } else {
-                bad_file("could not be read")
-            }
-        })?;
+        let f = File::open(&path).map_err(|e| bad(Fault::opening(e)))?;
         let mut first = String::new();
         // The header is read under the crate's bound: a first line of more
         // than it is refused, never buffered, and the answer is the fixed one
         // that names no path and no content.
         BufReader::new(f.take(READ_BOUND + 1))
             .read_line(&mut first)
-            .map_err(|_| bad_file("could not be read"))?;
+            .map_err(|_| bad(Fault::Unreadable))?;
         if first.len() as u64 > READ_BOUND {
-            return Err(bad_file("could not be read"));
+            return Err(bad(Fault::LongHeader));
         }
-        let head: Value = serde_json::from_str(&first).map_err(|_| bad_file("has no header"))?;
+        let head: Value = serde_json::from_str(&first).map_err(|_| bad(Fault::NoHeader))?;
         if head["api"] != API {
-            return Err(bad_file("has a header of another api"));
+            return Err(bad(Fault::OtherApi));
         }
         // The header says what the file holds, as the snapshot's does: the
         // reach of its counts, and the shape of its entries. A reader that
@@ -148,26 +140,26 @@ impl File_ {
         let days = head["days"]
             .as_i64()
             .filter(|d| *d >= 1)
-            .ok_or_else(|| bad_file("has a header without days"))?;
+            .ok_or_else(|| bad(Fault::NoDays))?;
         if head["outcomes"] != OUTCOMES {
-            return Err(bad_file("has a header of another shape"));
+            return Err(bad(Fault::OtherShape));
         }
         // The header names the file it was written for. A reader that does not
         // check it would serve an old or foreign file as if it were the counts.
         if head["file"] != FILE {
-            return Err(bad_file("has a header for another file"));
+            return Err(bad(Fault::OtherFile));
         }
         let by = head["by"]
             .as_str()
             .filter(|b| BYS.contains(b))
-            .ok_or_else(|| bad_file("has a header without a grouping"))?
+            .ok_or_else(|| bad(Fault::NoGrouping))?
             .to_string();
         // A header of another type for the time is no header: the stale flag
         // is the tool's answer to "did the host stop writing", and a time it
         // cannot read would make that answer default to yes.
         let generated_at = head["generatedAt"]
             .as_str()
-            .ok_or_else(|| bad_file("has a header without a time"))?
+            .ok_or_else(|| bad(Fault::NoTime))?
             .to_string();
         let stale = file_stale(&generated_at, now);
         Ok(File_ {
@@ -349,14 +341,14 @@ pub struct OutcomesArgs {
 }
 
 impl OutcomesArgs {
-    pub(crate) fn read(args: &Args) -> Result<Self, ToolError> {
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
         let by = match args.get("by") {
             Arg::Absent => "version",
             Arg::Text(s) => BYS
                 .into_iter()
                 .find(|b| *b == s)
-                .ok_or_else(|| bad(&format!("by is one of {}", BYS.join(", "))))?,
-            _ => return Err(bad(&format!("by is one of {}", BYS.join(", ")))),
+                .ok_or_else(|| error::one_of("by", &BYS))?,
+            _ => return Err(error::one_of("by", &BYS)),
         };
         let tehas = word(args, "tehasVersion")?;
         let rukas = word(args, "rukasVersion")?;
@@ -372,7 +364,7 @@ impl OutcomesArgs {
     }
 }
 
-pub(crate) fn call(dirs: &Dirs, asked: &OutcomesArgs) -> Result<OutcomesAnswer, ToolError> {
+pub(crate) fn call(dirs: &Dirs, asked: &OutcomesArgs) -> Result<OutcomesAnswer, ReadError> {
     let OutcomesArgs {
         by,
         tehas,
@@ -387,10 +379,10 @@ pub(crate) fn call(dirs: &Dirs, asked: &OutcomesArgs) -> Result<OutcomesAnswer, 
     // argument that asks for the other cannot be answered from it, so it says
     // so rather than answering with nothing.
     if file.by != by {
-        return Err(bad(&format!(
-            "the host writes its counts grouped by {}, not {by}",
-            file.by
-        )));
+        return Err(ReadError::OtherGrouping {
+            has: file.by,
+            asked: by,
+        });
     }
     let windowed = file.by == "week" && (since.is_some() || until.is_some());
     let entries: Vec<EntryAnswer> = file
