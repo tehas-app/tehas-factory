@@ -301,12 +301,18 @@ impl Writer {
                     more.push(self.waits_said(n, *waits));
                 }
             }
+            // Before the answer: a text of a person's could fold away what
+            // stands behind it.
+            let mut more = match more.is_empty() {
+                true => more,
+                false => vec![hold_said(more.join("\n\n"))],
+            };
             if !answer.is_empty() && answer != end.answer {
                 more.push(format!("This answer came while the planning session ended, and no turn used it:\n\n{answer}"));
                 end.answer = answer;
             }
             if !more.is_empty() {
-                end.say = Some(hold_said(more.join("\n\n")));
+                end.say = Some(more.join("\n\n"));
                 if !self.ending_said(n, &mut end, log) {
                     return false;
                 }

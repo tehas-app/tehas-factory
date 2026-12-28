@@ -562,6 +562,27 @@ fn an_answer_that_comes_after_the_comment_was_kept_is_told() {
     assert!(closed(&t));
 }
 
+/// What tehas says of a label it takes off stands before a late answer, which
+/// could fold away what is behind it.
+#[test]
+fn a_late_answer_stands_behind_all_that_tehas_says() {
+    let mut t = world();
+    plan_row(&t, waiting());
+    t.fail("store", "plan-end 7 --close");
+    poll(&mut t);
+    nothing_fails(&t);
+    let known = json!({"api": 1, "verb": "question-known", "ok": true, "known": true,
+        "answer": {"text": "<details>Use the new index."}});
+    fs::write(t.dir.join("known"), known.to_string()).unwrap();
+    carries_since(&mut t, &[(READY, None)]);
+    poll(&mut t);
+    let said = comments(&t).pop().unwrap();
+    let at = |what: &str| said.find(what).expect(what);
+    assert!(said.starts_with(&format!("Tehas took `{READY}` off this issue as well.")));
+    assert!(at(&hold()) < at("This answer came while"), "{said}");
+    assert!(closed(&t));
+}
+
 /// What it filed was to close this issue, which is open: a person is told.
 #[test]
 fn an_issue_that_was_to_be_closed_and_was_not_is_said() {

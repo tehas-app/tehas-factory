@@ -1806,8 +1806,8 @@ comment names each: to start a cycle, apply `tehas:ready`. That label also lifts
 
 What still waits on the issue to go on by itself does not go on either, and the
 comment names what there is. A start again after an outage and a refresh may be
-given up earlier, by a poll while the session's turn runs: then the log alone
-says so. What the comment names:
+given up earlier, by a poll while the session's turn runs: the comment does not
+name that one, the log does. What the comment names:
 
 - the start again after an outage of the model's provider: apply `tehas:ready`;
 - a refresh of its pull request that was asked for: ask again with
