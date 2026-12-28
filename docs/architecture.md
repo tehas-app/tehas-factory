@@ -243,7 +243,7 @@ One crate holds plumbing of the features 2.0 took out of core (T14, T16) for
 the plugins that bring those features back
 (`docs/specs/2026-11-22-plugin-lab.md`,
 `docs/specs/2026-11-22-plugin-surfaces-2.1.md`). The cycles use it too. A
-dead-code pass leaves it alone, the parts only a plugin needs among them.
+dead-code pass leaves the crate in place.
 
 | Crate | Kept for |
 | --- | --- |
