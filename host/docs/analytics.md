@@ -247,8 +247,10 @@ longer had the session, `refused` when no turn ran, and `failed` otherwise.
 
 ### run_steps
 
-The steps of a run, from the result's `steps`, else from the `step-started`
-lines of the runner's progress log.
+The steps of a run, with their times, in the order they ran: of a lean run from
+the driver's own record, else from the result's `steps`, else from the
+`step-started` lines of the runner's progress log. A time the record does not
+hold is NULL, and a step that never ended has no `seconds`.
 
 | Column | Source | Since |
 | --- | --- | --- |

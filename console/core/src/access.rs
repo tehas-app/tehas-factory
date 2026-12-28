@@ -1,7 +1,7 @@
 //! Who has access to the factory's repository, one check for the plugins'
 //! gate and for a call of a tool with `--login`
 //! (docs/specs/2026-11-21-plugins-web.md, "Who gets in"). What is asked of
-//! the code host is behind [`GitHub`], which the tests stub and two
+//! the code host is behind [`AccessSource`], which the tests stub and two
 //! callers answer: a call's `--login` through the adapter's access
 //! questions of the adapter host, with the installation token, and the
 //! plugins' gate through the ports' `Site` (`tehas_plugin::gate::ports`),
@@ -66,7 +66,7 @@ pub enum Permission {
 /// What [`check`] asks of GitHub, each failure an outcome of the ports. The
 /// two access questions, and nothing of a person's sign-in: who a sign-in is
 /// belongs to the adapter's `Identity::signed_in`.
-pub trait GitHub: Send + Sync {
+pub trait AccessSource: Send + Sync {
     /// `GET /repos/{repo}/collaborators/{login}/permission` with the
     /// installation token, the level read as `Identity::standing` reads it.
     fn permission(&self, login: &str) -> Got<Permission>;
@@ -87,7 +87,12 @@ pub struct Verdict {
 /// is at least `access`. On a public repository read and triage let no one
 /// in, since every account has them. Err: GitHub could not say, which a
 /// caller takes as a refusal.
-pub fn check(gh: &dyn GitHub, access: Level, login: &str, id: Option<&AccountId>) -> Got<Verdict> {
+pub fn check(
+    gh: &dyn AccessSource,
+    access: Level,
+    login: &str,
+    id: Option<&AccountId>,
+) -> Got<Verdict> {
     if access <= Level::Triage && gh.public()? {
         return Ok(Verdict {
             user: None,
@@ -127,7 +132,7 @@ mod tests {
         pub asked: Mutex<u32>,
     }
 
-    impl GitHub for Stub {
+    impl AccessSource for Stub {
         fn permission(&self, _: &str) -> Got<Permission> {
             *self.asked.lock().unwrap() += 1;
             match self.level.clone()? {

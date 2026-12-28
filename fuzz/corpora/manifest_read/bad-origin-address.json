@@ -1,0 +1,1 @@
+{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan", "asks": ["product"], "origins": {"api": {"url": "https://127.0.0.1", "credential": false, "methods": ["GET"], "body": "none"}}}
