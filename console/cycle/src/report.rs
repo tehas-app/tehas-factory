@@ -23,9 +23,11 @@ use tehas_ports::{BlueprintNo, Mark, Marker, MarkerWord, Overall, ParkMarker, Sh
 
 mod notes;
 mod pulls;
+mod stop;
 
 use notes::{is_secs, Notes};
 use pulls::Pulls;
+use stop::{Counts, Stop};
 
 /// What a report asks GitHub, as the bash asks it: each with its tries and
 /// bounds, which are the caller's.
@@ -811,11 +813,11 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         }
     };
     let pr_state = said.pr_state.clone();
-    let mut park_reason = v(&cut(
+    let park_reason = v(&cut(
         &kept(&said.park_reason, |c| c.is_ascii_lowercase() || c == '-'),
         40,
     ));
-    let mut cap = v(&cut(
+    let cap = v(&cut(
         &kept(&said.cap, |c| {
             c.is_ascii_alphanumeric() || "_.:-".contains(c)
         }),
@@ -938,14 +940,17 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             "0".to_string()
         }
     };
-    let kills = count("oom");
+    let counts = Counts {
+        kills: count("oom"),
+        forks: count("forks"),
+        pids: pids_limit(f.file("forks").text().unwrap_or("")),
+    };
+    let Counts { kills, forks, pids } = &counts;
     let mut killed = String::new();
     if kills != "0" {
         killed = format!(" {kills} processes were killed for memory in its container.");
     }
     killed += &comments_said(f);
-    let forks = count("forks");
-    let pids = pids_limit(f.file("forks").text().unwrap_or(""));
     let (mut image_id, mut image_rukas) = (String::new(), String::new());
     match &f.record {
         Ok(rec) => (image_id, image_rukas) = record_image(rec, f.attempt),
@@ -954,70 +959,34 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             format!("the record of #{issue} could not be read for its image ({word})"),
         ),
     }
-    let s60 = |s: &str| s.parse::<i64>().unwrap_or(0) / 60;
-    if stalled_secs != "0" {
-        if ["running", "unknown", "interrupted"].contains(&status.as_str()) {
-            status = "stalled".into();
-        }
-        killed += &format!(
-            " None of its logs changed for {} min at step `{step}`, so tehas stopped it before its time limit.",
-            s60(stalled_secs)
-        );
-    }
-    // The time limit, from the one read of the timed file above.
-    if timed_secs != "0" {
-        if ["running", "unknown", "interrupted"].contains(&status.as_str()) {
-            status = "timeout".into();
-        }
-        if step == "-" && !timed_step.is_empty() {
-            step = timed_step.clone();
-            step_from = "timed";
-        }
-        if timed_by == "runner" {
-            killed += &format!(
-                " It reached its time limit of {} min at step `{step}`, and the runner stopped there.",
-                s60(timed_secs)
-            );
-        } else {
-            killed += &format!(
-                " It ran past its time limit of {} min at step `{step}`, and the runner did not stop on its own, so tehas stopped it.",
-                s60(timed_secs)
-            );
-        }
-    }
-    let mib = |b: u64| b >> 20;
-    let disk_why = disk.as_ref().map(|(word, n, _)| match word.as_str() {
-        "cap" => format!(
-            "its scratch held {} MiB, over TEHAS_SCRATCH_MAX of {} MiB",
-            mib(n[0]),
-            mib(n[1])
-        ),
-        _ => format!(
-            "the scratch's disk had {} MiB free, under TEHAS_CYCLE_STOP_FREE of {} MiB, and its scratch was the largest there ({} MiB)",
-            mib(n[1]),
-            mib(n[2]),
-            mib(n[0])
-        ),
-    });
-    if let Some(why) = &disk_why {
-        if ["running", "unknown", "interrupted"].contains(&status.as_str()) {
-            status = "stopped".into();
-        }
-        if step == "-" && !disk_step.is_empty() {
-            step = disk_step.to_string();
-            step_from = "disk";
-        }
-        killed += &format!(" At step `{step}` {why}, so tehas stopped it.");
-    }
-    if let Some((by, at)) = stopped {
-        killed += &format!(" A person stopped it with `tehas stop` ({by}, at {at}).");
-    }
-    if forks != "0" {
-        killed += &format!(
-            " Its container reached its {} (`--pids-limit`, which follows `TEHAS_MAX_CYCLES` and `TEHAS_SLICE_CONTAINERS`) and {forks} starts of a process were refused: what the cycle ran after that may not have run.",
-            limit_of(&pids)
-        );
-    }
+    let [review_held, reason, failure_from, failure_kind, failure_role, failure_cause] =
+        runner::progress_fields(progress);
+    let provider = failure_from == "result" && failure_kind == "provider";
+    let mut stop = Stop {
+        status,
+        step,
+        step_from,
+        killed,
+        cap,
+        reason,
+        park_reason,
+        failure_kind,
+        failure_cause,
+        provider,
+    };
+    stop::stopped(&notes, &counts, &mut stop);
+    let Stop {
+        mut status,
+        step,
+        step_from,
+        killed,
+        mut cap,
+        mut reason,
+        mut park_reason,
+        failure_kind,
+        failure_cause,
+        provider,
+    } = stop;
     let mut branch = result_branch;
     if !(runner::branch_of(issue, &branch) || re(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$", &branch)) {
         branch.clear();
@@ -1029,9 +998,6 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     if branch.is_empty() && lean {
         branch = format!("lean/issue-{issue}");
     }
-    let [review_held, mut reason, failure_from, failure_kind, failure_role, failure_cause] =
-        runner::progress_fields(progress);
-    let provider = failure_from == "result" && failure_kind == "provider";
     let lean_kind = (lean && failure_from == "result")
         .then(|| LeanKind::of(&failure_kind))
         .flatten();
@@ -1057,8 +1023,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         own = "stall";
         stop_why =
             format!("tehas work stopped the container when no log changed for {stalled_secs}s");
-    } else if let Some(why) = disk_why
-        .as_ref()
+    } else if let Some(why) = notes
+        .disk_why()
         .filter(|_| cap.is_empty() || status == "stopped")
     {
         own = "disk";
@@ -1120,7 +1086,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         reason = runner::cut_reason(
             &format!(
                 "its container reached its {} (--pids-limit, which follows TEHAS_MAX_CYCLES and TEHAS_SLICE_CONTAINERS) and refused {forks} starts of a process{in_flight}{tail}",
-                limit_of(&pids)
+                limit_of(pids)
             ),
         );
     }

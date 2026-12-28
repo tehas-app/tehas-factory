@@ -30,6 +30,26 @@ pub(super) struct Notes {
     pub(super) stopped: Option<(String, String)>,
 }
 
+impl Notes {
+    /// Why tehas stopped the cycle for the disk, in words.
+    pub(super) fn disk_why(&self) -> Option<String> {
+        let mib = |b: u64| b >> 20;
+        self.disk.as_ref().map(|(word, n, _)| match word.as_str() {
+            "cap" => format!(
+                "its scratch held {} MiB, over TEHAS_SCRATCH_MAX of {} MiB",
+                mib(n[0]),
+                mib(n[1])
+            ),
+            _ => format!(
+                "the scratch's disk had {} MiB free, under TEHAS_CYCLE_STOP_FREE of {} MiB, and its scratch was the largest there ({} MiB)",
+                mib(n[1]),
+                mib(n[2]),
+                mib(n[0])
+            ),
+        })
+    }
+}
+
 /// The notes of `f`. What cannot be read of them is said in `log`: of a
 /// container that never started only for a cycle with no result.
 pub(super) fn read(f: &Facts, no_result: bool, log: &mut Vec<String>) -> Notes {
