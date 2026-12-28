@@ -10,7 +10,7 @@
 //! connection. All that follows, both ways, is the client's TLS as bytes.
 
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::time::Duration;
 
 /// The port on the host.
@@ -68,6 +68,17 @@ impl Caller {
 
     pub fn address(self) -> IpAddr {
         self.0
+    }
+
+    /// What one machine has for itself, and is counted by: an IPv4 address, a
+    /// /64 of IPv6.
+    pub fn network(self) -> IpAddr {
+        match self.0 {
+            IpAddr::V4(address) => IpAddr::V4(address),
+            IpAddr::V6(address) => {
+                Ipv6Addr::from_bits(address.to_bits() & (u128::MAX << 64)).into()
+            }
+        }
     }
 
     /// The line: `from <address>`, spaces, and a line break as its last byte.
@@ -132,6 +143,17 @@ mod tests {
         let mapped = caller("::ffff:192.0.2.7");
         assert!(mapped == caller("192.0.2.7"));
         assert_eq!(mapped.line(), line_of("from 192.0.2.7"));
+    }
+
+    // Harm: one machine takes as many places as it has addresses.
+    #[test]
+    fn a_machine_is_counted_by_its_ipv4_address_or_its_64() {
+        let network = |text| caller(text).network();
+        assert_eq!(network("192.0.2.7"), network("::ffff:192.0.2.7"));
+        assert_ne!(network("192.0.2.7"), network("192.0.2.8"));
+        let one = network("2001:db8:0:1::7");
+        assert_eq!(one, network("2001:db8:0:1:ffff:ffff:ffff:ffff"));
+        assert_ne!(one, network("2001:db8:0:2::7"));
     }
 
     #[test]
