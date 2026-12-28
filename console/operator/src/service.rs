@@ -1753,6 +1753,70 @@ mod tests {
         (service, keep)
     }
 
+    /// The ask to forget `law` of one repository, as the door reads it.
+    fn law_forget() -> door::Forget {
+        door::Forget {
+            key: 7,
+            id: 1,
+            plugin: "law".to_string(),
+            repo: "https://github.com/acme/law".to_string(),
+        }
+    }
+
+    /// A run has its plugin's place before it opens the kept files, so the
+    /// place alone holds a forget back.
+    #[test]
+    fn a_run_that_has_opened_nothing_yet_holds_the_forget_back() {
+        let (service, _keep) = law_service();
+        let f = law_forget();
+        let kept = RunDirs::plugin_state(&service.op, &f.plugin, &f.repo).expect("it opens");
+        let place = service.take_plugin("law").expect("the place is free");
+        assert!(matches!(service.forget(&f), Answer::Full));
+        assert!(kept.exists());
+        let _other = service.take_plugin("other").expect("another plugin's");
+        drop(place);
+        assert!(matches!(service.forget(&f), Answer::Returned(b) if b.is_empty()));
+        assert!(!kept.exists());
+        assert!(service.take_plugin("law").is_some(), "the place is back");
+    }
+
+    /// While a forget is at work no run of the plugin gets its place: it would
+    /// find a part of its files, or lose what it writes.
+    #[test]
+    fn a_forget_at_work_has_the_plugins_place() {
+        let (service, _keep) = law_service();
+        let f = law_forget();
+        let kept = RunDirs::plugin_state(&service.op, &f.plugin, &f.repo).expect("it opens");
+        // Enough of them that the deleting is seen at work.
+        for n in 0..4000 {
+            fs::write(kept.join(n.to_string()), b"").expect("a file");
+        }
+        let aside = service
+            .op
+            .join(FORGOTTEN)
+            .join(kept.file_name().expect("its name"));
+        let refused = std::thread::scope(|s| {
+            let work = s.spawn(|| service.forget(&f));
+            let mut refused = 0;
+            while !work.is_finished() {
+                if !aside.exists() {
+                    continue;
+                }
+                match service.take_plugin("law") {
+                    None => refused += 1,
+                    // The forget may have ended since the look above.
+                    Some(_place) => assert!(!aside.exists(), "a run would start under it"),
+                }
+            }
+            let done = work.join().expect("the forget ends");
+            assert!(matches!(done, Answer::Returned(b) if b.is_empty()));
+            refused
+        });
+        assert!(refused > 0, "the forget was never seen at work");
+        assert!(!kept.exists() && !aside.exists());
+        assert!(service.take_plugin("law").is_some(), "the place is back");
+    }
+
     /// The byte and the descriptor of a gift out, the way an asker sends
     /// its channel: one data byte with the descriptor as `SCM_RIGHTS`.
     fn gift(stream: &UnixStream, fd: BorrowedFd<'_>) {
