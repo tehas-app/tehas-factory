@@ -791,11 +791,11 @@ fn read_build(messages: &str) -> Build {
 /// nothing.
 const FIRST: &[&str] = &["dispatch_taken_off"];
 
-/// Runs the programs of `asked`: those of laws on time alone, one test after
-/// another, then the others, some at once, those of [`FIRST`] before the rest.
-/// Cargo hands each to src/program.rs, which leaves its output in `dir`. Cargo
-/// runs none while one of them does not build. Gives the folder their `TMPDIR`
-/// was, and how many ran at once.
+/// Runs the programs of `asked`: those of laws on time alone, one program and
+/// one test after another, then the others, some at once, those of [`FIRST`]
+/// before the rest. Cargo hands each to src/program.rs, which leaves its output
+/// in `dir`. Cargo runs none while one of them does not build. Gives the folder
+/// their `TMPDIR` was, and how many ran at once.
 fn run(
     root: &Path,
     asked: &[&Target],
@@ -806,16 +806,16 @@ fn run(
     let scratch = Scratch::new(&std::env::temp_dir())?;
     let places = places::now(limits.at_once, scratch.dir());
     let at_once = places.at_once;
-    let runner = [
-        dir.join("runner").display().to_string(),
-        program::COMMAND.to_string(),
-        dir.display().to_string(),
-        limits.seconds.to_string(),
-        at_once.to_string(),
-    ];
-    // An argument and not a variable, which the tests' own cargo would take.
-    let runner = format!("target.'cfg(all())'.runner={runner:?}");
-    let run = |scope: &[&str], tests: &[&str], threads: Option<usize>| {
+    let run = |scope: &[&str], tests: &[&str], threads: Option<usize>, at_once: usize| {
+        let runner = [
+            dir.join("runner").display().to_string(),
+            program::COMMAND.to_string(),
+            dir.display().to_string(),
+            limits.seconds.to_string(),
+            at_once.to_string(),
+        ];
+        // An argument and not a variable, which the tests' own cargo would take.
+        let runner = format!("target.'cfg(all())'.runner={runner:?}");
         let mut cargo = cargo_test(root);
         cargo
             .args(["--no-fail-fast", "--config", &runner])
@@ -854,12 +854,13 @@ fn run(
         .filter(|n| !laws.contains(n))
         .partition(|n| FIRST.contains(n));
     if !timed.is_empty() {
-        run(&["--workspace"], &tests(&timed), Some(1))?;
+        // One place: each program waits until the one before it has ended.
+        run(&["--workspace"], &tests(&timed), Some(1), 1)?;
         program::wait(dir, at_once)?;
     }
     for (names, threads) in [(first, Some(at_once)), (rest, None)] {
         if !names.is_empty() {
-            run(&["--workspace"], &tests(&names), threads)?;
+            run(&["--workspace"], &tests(&names), threads, at_once)?;
         }
     }
     program::wait(dir, at_once)?;
@@ -874,7 +875,7 @@ fn run(
             .output()?;
         let own = read_build(&String::from_utf8_lossy(&out.stdout));
         build.programs.extend(own.programs);
-        run(&scope, &tests, None)?;
+        run(&scope, &tests, None, at_once)?;
         program::wait(dir, at_once)?;
     }
     Ok((scratch, places))

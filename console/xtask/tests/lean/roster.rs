@@ -523,6 +523,8 @@ fn timed_laws_run_alone_and_the_longest_starts_before_the_rest() {
     for (file, what) in [
         ("a/tests/ok.rs", "r"),
         ("a/tests/graphql_laws.rs", "t"),
+        ("a/tests/page_bound.rs", "p"),
+        ("b/tests/gate_bound.rs", "g"),
         ("b/tests/dispatch_taken_off.rs", "f"),
     ] {
         t.write(&format!("console/{file}"), &notes(what, &t.0));
@@ -546,7 +548,10 @@ fn timed_laws_run_alone_and_the_longest_starts_before_the_rest() {
     let time: f64 = time.split('"').next().unwrap().parse().unwrap();
     assert!((0.6..20.0).contains(&time), "{suite}");
     let log = fs::read_to_string(t.0.join("log")).unwrap();
-    assert!(log.starts_with("t<t>t<t>t<t>f<"), "{log}");
+    // Three programs of three laws, and no law begins before the last has ended.
+    let laws = log.split_at(log.find("f<").unwrap()).0;
+    let one_by_one = "t<t>".repeat(3) + &"p<p>".repeat(3) + &"g<g>".repeat(3);
+    assert_eq!(laws, one_by_one, "{log}");
     // The rest runs beside the longest, so each by its own notes.
     let of = |what: char| -> String {
         let notes: Vec<char> = log.chars().collect();
