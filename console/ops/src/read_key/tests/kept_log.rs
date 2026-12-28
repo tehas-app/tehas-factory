@@ -341,6 +341,48 @@ fn an_old_list_learns_what_was_taken_out() {
     assert_eq!(ask(&f, &other, T), Err(Refusal::NoSource));
 }
 
+/// No list and a log with keys that nobody took out: a removal was cut off, and
+/// an old list would open them. It is said until every key is out.
+#[test]
+fn a_list_that_is_gone_is_said_while_the_log_has_keys() {
+    let d = TestDir::new("key-gone");
+    let (f, home) = (folder(&d), Home::new(d.path()));
+    assert_eq!(health(&home), Health::default(), "a new home");
+    made(&f, T, "north", 90);
+    fs::remove_file(f.path(ReadFile::Keys)).unwrap();
+    let said = health(&home).reason.unwrap();
+    assert!(
+        said.contains("1 key that no line calls taken out"),
+        "{said}"
+    );
+    assert!(said.contains("tehas read-key remove --all"), "{said}");
+    remove(&f, T, None).unwrap();
+    assert_eq!(health(&home), Health::default());
+    fs::remove_file(f.path(ReadFile::Keys)).unwrap();
+    assert_eq!(health(&home), Health::default(), "every key is out");
+}
+
+/// A log that cannot be put aside: no key goes, and the words say so.
+#[test]
+fn a_log_that_cannot_be_put_aside_leaves_the_keys_and_says_so() {
+    let d = TestDir::new("key-fixed");
+    let f = folder(&d);
+    let one = made(&f, T, "north", 90);
+    let mode = |p: &std::path::Path, m| {
+        fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(&at_log(&f), 0o644);
+    mode(f.log_dir(), 0o500);
+    let gone = remove(&f, T, None);
+    mode(f.log_dir(), 0o700);
+    let Stop(rc, why) = gone.unwrap_err();
+    assert!(
+        rc == 1 && why.contains("no key is taken out and each opens"),
+        "{why}"
+    );
+    assert_eq!(ask(&f, &one, T), Ok(()));
+}
+
 /// While the list cannot be replaced, `list` and the health run call no key
 /// refused that a request would still be answered for.
 #[test]

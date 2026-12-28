@@ -19,7 +19,8 @@
 mod log;
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
+use std::path::PathBuf;
 
 use log::{compare, shuts, Line, Log};
 use serde::Serialize;
@@ -216,6 +217,21 @@ fn ways_on(folder: &ReadFolder, fault: Option<&ReadError>) -> String {
         log_fault(folder, fault),
         CLOSED.step
     )
+}
+
+/// That there is no list though the log has keys that were not taken out: a
+/// `remove --all` was cut off on a full disk, or the list was lost.
+fn list_gone(folder: &ReadFolder, log: Option<&Log>) -> Option<String> {
+    let count = log?.standing().count();
+    (count > 0).then(|| {
+        format!(
+            "there is no {}, and {} has {} that no line calls taken out, which an old list that is put back can open. Take them out: {}",
+            at_keys(folder),
+            at_log(folder),
+            keys(count),
+            CLOSED.step
+        )
+    })
 }
 
 /// That a key opens which should not: the disk is full, or the list cannot be
@@ -420,10 +436,13 @@ struct Listed {
 }
 
 fn list(folder: &ReadFolder, clock: &Clock) -> Result<Listed, Stop> {
-    let store = read_keys::load(folder)
-        .map_err(|Unreadable| unreadable(folder))?
-        .unwrap_or_default();
+    let found = read_keys::load(folder).map_err(|Unreadable| unreadable(folder))?;
+    let is_gone = found.is_none();
+    let store = found.unwrap_or_default();
     let log = Log::read(folder);
+    if let Some(why) = list_gone(folder, log.as_ref().ok()).filter(|_| is_gone) {
+        eprintln!("tehas read-key: {why}");
+    }
     let is_out = |item: &Item| log.as_ref().is_ok_and(|log| log.is_removed(item));
     let should_shut = shuts(&store, log.as_ref().ok());
     // It was read before it is written down, so this answer still shows a key
@@ -553,8 +572,8 @@ pub struct Health {
 /// The keys of `home` as they stand. It writes nothing.
 pub fn health(home: &Home) -> Health {
     let folder = ReadFolder::of(home);
-    let mut store = match read_keys::load(&folder) {
-        Ok(store) => store.unwrap_or_default(),
+    let (is_gone, mut store) = match read_keys::load(&folder) {
+        Ok(store) => (store.is_none(), store.unwrap_or_default()),
         Err(Unreadable) => {
             return Health {
                 closed: None,
@@ -576,6 +595,7 @@ pub fn health(home: &Home) -> Health {
             still_opens(&folder),
             ways_on(&folder, fault)
         )),
+        (false, _) if is_gone => list_gone(&folder, log.as_ref().ok()),
         (false, _) => (again > 0).then(|| still_opens(&folder)),
     };
     Health {
@@ -617,6 +637,26 @@ struct Removed {
 /// the list knows, so none is used again and no list of before opens anything.
 /// It goes on a full disk too: the list itself is taken away then.
 fn remove(folder: &ReadFolder, now: i64, id: Option<&str>) -> Result<Removed, Stop> {
+    let mut aside = None;
+    let done = take_out(folder, now, id, &mut aside);
+    // After the keys: words that cannot be written must leave none standing.
+    if let Some(path) = aside {
+        let (at, path) = (at_log(folder), path.display());
+        let _ = writeln!(
+            io::stderr(),
+            "tehas read-key: {at} could not be read and is kept as {path}"
+        );
+    }
+    done
+}
+
+/// [`remove`]; `aside` is where a log that cannot be read is kept.
+fn take_out(
+    folder: &ReadFolder,
+    now: i64,
+    id: Option<&str>,
+    aside: &mut Option<PathBuf>,
+) -> Result<Removed, Stop> {
     let locked = locked(folder)?;
     let (mut store, unreadable_list) = match read_keys::load(folder) {
         Ok(store) => (store.unwrap_or_default(), false),
@@ -628,17 +668,13 @@ fn remove(folder: &ReadFolder, now: i64, id: Option<&str>) -> Result<Removed, St
     let mut anew = false;
     if let (true, Err(fault)) = (all, &log) {
         let fault = log_fault(folder, Some(fault));
-        let aside = locked.put_aside(LogFile::Keys, now).map_err(|e| {
+        let path = locked.put_aside(LogFile::Keys, now).map_err(|e| {
             Stop(
                 exit::FAILED,
-                format!("{fault}. It could not be put aside, so nothing was changed: {e}"),
+                format!("{fault}. It could not be put aside safely, so no key is taken out and each opens what it did before. Mend that and run the command again: {e}"),
             )
         })?;
-        eprintln!(
-            "tehas read-key: {} could not be read and is kept as {}",
-            at_log(folder),
-            aside.display()
-        );
+        *aside = Some(path);
         (log, anew) = (Ok(Log::default()), true);
     }
     let goes = |i: &Item| all || i.label().id.as_deref() == id;

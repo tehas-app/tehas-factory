@@ -282,6 +282,43 @@ fn with_no_room_at_all_remove_all_shuts_every_key() {
     );
 }
 
+/// With no room and a log that cannot be read, the list alone knows which ids
+/// are used up. It is not taken away, and the command says that the key opens.
+#[test]
+fn with_no_room_the_list_stays_when_it_alone_knows_the_ids() {
+    let h = Host::new("read-key-alone");
+    let made = h.tehas(&[], &[&MAKE[..], &["--json"]].concat());
+    let made = json(&made, "read-key-make");
+    let list = h.home.join("read/keys.json");
+    let old = fs::read_to_string(&list).unwrap();
+    let log = h.home.join("read-log/keys.log");
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+    let (rc, said) = h.tight(0, &["read-key", "remove", "--all"]);
+    assert_eq!(rc, Some(1), "{said}");
+    assert!(said.contains("the key still opens"), "{said}");
+    assert!(said.contains("is kept as"), "{said}");
+    assert_eq!(fs::read_to_string(&list).unwrap(), old);
+    let again = h.tehas(&[], &["read-key", "remove", "--all"]);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert!(fs::read_to_string(&log).unwrap().contains(&made.id));
+}
+
+/// Words that cannot be written stop no removal.
+#[test]
+fn remove_all_goes_through_when_nobody_can_be_told() {
+    let h = Host::new("read-key-mute");
+    let made = h.tehas(&[], &[&MAKE[..], &["--json"]].concat());
+    let header = format!("Bearer {}", json(&made, "read-key-make").key);
+    let log = h.home.join("read-log/keys.log");
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+    let full = fs::OpenOptions::new().write(true).open("/dev/full");
+    let mut c = h.command(&[], &["read-key", "remove", "--all"]);
+    let out = c.stderr(full.unwrap()).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let asked = check(&h.folder(), Some(&header), now()).map(|_| ());
+    assert_eq!(asked, Err(Refusal::NoKey));
+}
+
 /// A key that `list` cannot shut is not called shut, and the command fails.
 #[test]
 fn list_fails_while_a_removed_key_still_opens() {
