@@ -834,9 +834,9 @@ fn take_out(
         if let Some(e) = saved.err().filter(|_| !no_list || written.is_ok()) {
             let Stop(rc, why) = unwritten(&at_keys(folder), &e);
             let still = if no_list {
-                "every key is shut now: there is no list, and the log has the line of each key taken out, so none is left to take out. A new key can be made when the list can be written"
+                shut(id, log.as_ref().ok(), true)
             } else {
-                "the key still opens what it did. Make room or mend what is wrong, and run the command again"
+                "the key still opens what it did. Make room or mend what is wrong, and run the command again".into()
             };
             return Err(Stop(rc, format!("{still}: {why}")));
         }
@@ -844,9 +844,9 @@ fn take_out(
     tell_put_back(folder, compared.put_back);
     written.map_err(|Stop(rc, why)| {
         let done = if no_list {
-            "every key is shut now: there is no list. But the log has no line yet that they are taken out, so an old list that is put back can open them. Make room or mend what is wrong, and run the command again"
+            shut(id, log.as_ref().ok(), false)
         } else {
-            "the keys are taken out, but their lines are not in the log. Mend that and run the command again"
+            "the keys are taken out, but their lines are not in the log. Mend that and run the command again".into()
         };
         Stop(rc, format!("{done}: {why}"))
     })?;
@@ -860,6 +860,41 @@ fn take_out(
                 || log.is_ok_and(|log| log.knows(id))
         }),
     })
+}
+
+/// That every key is shut, as there is no list and none can be written, and what
+/// is left to do. `log` has the lines of this removal when they are `written`.
+/// A removal by `id` speaks for that key alone: the others that an old list
+/// would open are counted, and None of `log` is one that cannot be read.
+fn shut(id: Option<&str>, log: Option<&Log>, written: bool) -> String {
+    let ids = log.map_or(Vec::new(), |log| log.unlisted(&Store::default()));
+    let left = ids.iter().filter(|other| Some(**other) != id).count();
+    let others = format!(
+        "{} more can still be opened by an old list. Put the newest keys.json back with mode 0600 when there is room, which keeps what was not taken out, or take every key out: {}",
+        keys(left),
+        CLOSED.step
+    );
+    let rest = match (id, written) {
+        (Some(id), true) if left > 0 => {
+            let own = if log.is_some_and(|log| log.knows(id)) {
+                format!("The log has the line that {id} is taken out")
+            } else {
+                format!("The log has no key {id}")
+            };
+            format!(". {own}, and {others}")
+        }
+        (_, true) => ", and the log has the line of each key taken out, so none is left to take out. A new key can be made when the list can be written".into(),
+        (Some(id), false) => {
+            let own = format!(". But the line that {id} is taken out could not be written, so an old list that is put back can open it. Make room or mend what is wrong, and run the command again");
+            if left > 0 {
+                format!("{own}. That takes out {id} alone. After it, {others}")
+            } else {
+                own
+            }
+        }
+        (None, false) => ". But the log has no line yet that they are taken out, so an old list that is put back can open them. Make room or mend what is wrong, and run the command again".into(),
+    };
+    format!("every key is shut now: there is no list{rest}")
 }
 
 fn write_lines(locked: &Locked, log: &mut Log, lines: &[Line]) -> Result<(), Stop> {

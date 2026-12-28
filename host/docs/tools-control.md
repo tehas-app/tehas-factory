@@ -772,7 +772,10 @@ not hold it. It opens nothing, but an older `keys.json` that is put back would o
 It is left when `remove --all` or `make` was cut off, or when `keys.json` was lost or came
 back from an older day. `list` and the health run say it until the key is out:
 
-- When there is no `keys.json`, run `tehas read-key remove --all`.
+- When there is no `keys.json`, put its newest copy back with mode 0600, or run
+  `tehas read-key remove --all`. The copy keeps the good keys: `keys.log` takes out again
+  those that were taken out since, and `list` then names those that were made since. When
+  more than `keys.json` came from the copy, or you have none, run `remove --all`.
 - When there is one, run `tehas read-key remove <id>` for each id that they name. The keys
   that `list` shows go on working.
 
@@ -786,7 +789,9 @@ the key still opens: make room and run it again. For a stolen key run
 `tehas read-key remove --all`: it shuts every key even then, by taking the list
 away, unless `keys.log` cannot be read or has lost lines too. While there is no
 room it ends with 1 each time and says that every key is shut. Run it once more
-when there is room, or an old list that is put back could open its keys.
+when there is room, or an old list that is put back could open its keys. With
+`keys.json` gone and no room for a new one, `remove <id>` says the same, and how many
+other keys an old list could still open: it takes out its own key alone.
 
 There can be 64 keys. `make` takes out those that ended more than 30 days ago.
 A key that a command or the health run finds ended is written down as ended and
