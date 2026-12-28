@@ -48,7 +48,7 @@ pub(crate) const UNITS: &[&str] = &[
 ];
 
 /// The unit of the read interface's server.
-const READ_UNIT: &str = "tehas-read.service";
+pub(super) const READ_UNIT: &str = "tehas-read.service";
 
 /// The programs a long-running unit runs, and that unit.
 const SERVERS: &[(&str, &str)] = &[

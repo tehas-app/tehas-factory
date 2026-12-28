@@ -2494,6 +2494,20 @@ commands above as far as `tehas state check`, run `tehas update --to <version>`
 again, and only then start the units. What was recorded after the copy was made
 is not in it, so there is no way back that keeps it.
 
+**Going back from 2.4 to a 2.3**, stop the server of the read interface first,
+where it runs. 2.3 knows neither its unit nor its command, and would leave its port
+open:
+
+```
+systemctl --user disable --now tehas-read.service
+```
+
+`tehas update --to <version>` does this itself before it installs a version without
+the unit, and installs nothing when it does not work. A checkout that a person
+moves back does not. `~/tehas/read` stays. Before the unit is started again on a
+later 2.4, run the steps for a return from 2.3 under
+[tehas read-cert](/tools-control#tehas-read-cert).
+
 **Going back from 2.3 to a 2.2**, also take away two kinds of file that 2.3 keeps
 beside the store. Do it after `tehas state check` has read the older copy, and
 before `tehas update --to`, with the units still stopped:
