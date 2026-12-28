@@ -60,7 +60,7 @@
 "console/ops/src/plugin/vet.rs" = { count = 1, why = "a vetted program is run to be vetted" }
 "console/ops/src/rukas.rs" = { count = 2, why = "rukas' checks on a run road, and git behind them" }
 "console/ops/src/settings.rs" = { count = 2, why = "bash and nproc answer what a settings step asks" }
-"console/ops/src/setup.rs" = { count = 6, why = "the setup's steps and their stty, the factory's git among them, the curl of the served read, and the child host of the adapter for the App's credentials, for the labels and for the person in TEHAS_ASSIGNEE" }
+"console/ops/src/setup.rs" = { count = 5, why = "the setup's steps and their stty, the factory's git among them, and the child host of the adapter for the App's credentials, for the labels and for the person in TEHAS_ASSIGNEE" }
 "console/ops/src/stop.rs" = { count = 3, why = "timeout bounds the commands of a stop, so a hung docker or fuser cannot keep a cycle from being ended" }
 "console/ops/src/store.rs" = { count = 1, why = "timeout bounds a store's call" }
 "console/ops/src/update/checkout.rs" = { count = 2, why = "git and bash bring an update's checkout" }
