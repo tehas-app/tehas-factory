@@ -244,7 +244,8 @@ fn plain_http_and_tls_1_2_get_an_alert_and_no_http() {
 // Harm: a client that sends a little at a time holds its place for ever.
 #[test]
 fn a_connection_without_a_good_key_is_closed_when_its_time_is_over() {
-    let door = Door::open("time", Duration::from_millis(400), IO_TIMEOUT);
+    // A good key would give it ten minutes more.
+    let door = Door::open("time", Duration::from_millis(400), LONG * 10);
     let key = door.world.key(1, &[Right::Status]);
     let mut silent = door.client("192.0.2.1");
     let mut tls = door.tls("192.0.2.1");
@@ -260,6 +261,11 @@ fn a_connection_without_a_good_key_is_closed_when_its_time_is_over() {
     assert!(sent < head.len(), "all of it was taken");
     assert!(rest(&mut tls).is_err(), "it was answered");
     assert_eq!(silent.read(&mut [0; 9]).unwrap(), 0);
+    // One that has its refusal and does not end has no more time either.
+    let mut refused = door.tls("192.0.2.1");
+    if send(&mut refused, "GET / HTTP/1.1\r\nHost: a").is_ok() {
+        wait_until_closed(&refused.sock);
+    }
     door.wait_until(0);
     door.shut();
 }
