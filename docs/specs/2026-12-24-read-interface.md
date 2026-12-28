@@ -604,8 +604,12 @@ store against it, and the server's part on the host does so once a minute:
   still opens: make room and run it again.** `list` does not call such a key removed, and
   ends 1 too when the removal has its line in the log. The way for a stolen key on a full
   disk is `tehas read-key remove --all`: when the store cannot be replaced it is taken away,
-  which needs no room and shuts every key, whatever became of the log. If there is still no room after that, the command ends 1, the second time and each time
-  after it too, while the log has a key that it does not call taken out. It says that every key is shut. While the log has not got the lines of the
+  which needs no room and shuts every key, whatever became of the log and its folder. That
+  needs no lock either, as no command can write where none can be had. A removal that was
+  stopped looks at the store that is there and says whether a key still opens; it opens one
+  only where nothing can be changed in `~/tehas/read` itself. If there is still no room after
+  that, the command ends 1, the second time and each time after it too, while the log cannot
+  be written or has a key that it does not call taken out. While the log has not got the lines of the
   removals it says that too, and to make room and run it again, as an old store that is put
   back before that could open its keys. With the store lost and no room for one,
   `remove <id>` says that every key is shut too. It speaks for its own key alone, says how
