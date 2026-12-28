@@ -86,6 +86,13 @@ pub mod take {
     pub const LATER: u8 = 75;
 }
 
+/// `tehas read-key`, `tehas read-cert` and `tehas read confirm`.
+pub mod read {
+    /// Another command held the lock of the read interface's folder for too
+    /// long: nothing was written, and the same command may pass later.
+    pub const BUSY: u8 = 75;
+}
+
 /// `console ids record`.
 pub mod ids {
     /// With an upstream named, no token could be minted through it: the

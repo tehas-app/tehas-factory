@@ -387,7 +387,10 @@ fn bad_ids() {
     }
     let env = Env::new("badids", Some("a/b"), &[]);
     let snap = Snapshot::open(&env.dirs.sessions, now()).unwrap();
-    assert!(matches!(find(&snap, "../x"), Err(ToolError::BadArgs(_))));
+    assert!(matches!(
+        find(&snap, "../x").map_err(ToolError::from),
+        Err(ToolError::BadArgs(_))
+    ));
 }
 
 #[test]
@@ -1761,7 +1764,7 @@ fn a_sessions_file_of_the_old_shape_is_refused_by_name() {
         ),
     )
     .unwrap();
-    match Snapshot::open(&snap, now()).err() {
+    match Snapshot::open(&snap, now()).err().map(ToolError::from) {
         Some(ToolError::File { file, why }) => {
             assert_eq!(file, "sessions.jsonl");
             assert!(why.contains("another shape"), "{why}");

@@ -28,6 +28,23 @@ pub fn secret_name(name: &str) -> bool {
     NAME_WORDS.iter().any(|w| name.contains(w))
 }
 
+/// How a key of the read interface begins: `tehasr_<id>_<secret>`. The key is
+/// kept nowhere, so its shape is all that the mask can find it by.
+pub const READ_KEY_PREFIX: &str = "tehasr_";
+
+/// Whether a key of the read interface starts at the start of `t`: the prefix,
+/// the eight hexadecimal digits of its id, a `_` and one more byte of a key at
+/// least. A key that was cut is hidden as a whole one is.
+fn read_key(t: &[u8]) -> bool {
+    t.strip_prefix(READ_KEY_PREFIX.as_bytes())
+        .is_some_and(|rest| {
+            rest.len() > 9
+                && rest[..8].iter().all(u8::is_ascii_hexdigit)
+                && rest[8] == b'_'
+                && base64url(rest[9])
+        })
+}
+
 fn run_of(b: &[u8], from: usize, keep: impl Fn(u8) -> bool) -> usize {
     b.get(from..)
         .map_or(0, |t| t.iter().take_while(|&&c| keep(c)).count())
@@ -574,8 +591,8 @@ fn entry_token_end(
 }
 
 /// The token of a shape that is no adapter's that starts at each place of `b`
-/// from `from`: a provider key (`sk-`), a Slack token, an AWS key id, a JWT
-/// and a private key block. The runs they rest on are read once for the whole
+/// from `from`: a provider key (`sk-`), a Slack token, an AWS key id, a key of
+/// the read interface, a JWT and a private key block. The runs they rest on are read once for the whole
 /// text, from its end back.
 fn host_tokens(b: &[u8], from: usize) -> Vec<Option<(usize, usize)>> {
     let word = runs(b, from, base64url);
@@ -586,7 +603,7 @@ fn host_tokens(b: &[u8], from: usize) -> Vec<Option<(usize, usize)>> {
     let token = |keep: usize, n: usize, least: usize| (n >= least).then_some((keep, keep + n));
     let at = |i: usize| {
         // Asked at every byte of a log: the first byte alone turns most away.
-        if !b"sxAe-".contains(&b[i]) {
+        if !b"sxAet-".contains(&b[i]) {
             return None;
         }
         let t = &b[i..];
@@ -598,6 +615,10 @@ fn host_tokens(b: &[u8], from: usize) -> Vec<Option<(usize, usize)>> {
         }
         if t.starts_with(b"AKIA") {
             return token(i + 4, run(&aws, i + 4), 16);
+        }
+        if read_key(t) {
+            let keep = i + READ_KEY_PREFIX.len();
+            return token(keep, run(&word, keep), 1);
         }
         if t.starts_with(b"eyJ") {
             // A header and a payload, each a JSON object in base64url, and
@@ -684,7 +705,7 @@ impl Words<'_> {
         for c in 0..=255u8 {
             held[usize::from(c)] = base64url(c) || c == b'.';
         }
-        for c in *b"sxAe" {
+        for c in *b"sxAet" {
             first[usize::from(c)] = true;
         }
         for shape in entry {
@@ -716,6 +737,8 @@ impl Words<'_> {
             Some(3)
         } else if t.starts_with(b"AKIA") {
             Some(4)
+        } else if read_key(t) {
+            Some(READ_KEY_PREFIX.len())
         } else {
             slack.then_some(5)
         };
@@ -847,6 +870,39 @@ mod tests {
     use crate::plugin::vetted::TokenRest;
 
     const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
+
+    /// A key of the read interface is hidden from its prefix on, wherever it
+    /// stands and also when it was cut. A word that only begins alike stays.
+    #[test]
+    fn a_key_of_the_read_interface_is_hidden_whole_and_cut() {
+        let secret = "aB3_-".repeat(9)[..43].to_string();
+        let key = format!("tehasr_0a1b2c3d_{secret}");
+        for (text, hidden) in [
+            (format!("key {key} end"), "key tehasr_*** end"),
+            (format!("{{\"key\":\"{key}\"}}"), "{\"key\":\"tehasr_***\"}"),
+            (format!("Bearer {key}, sent"), "Bearer tehasr_***, sent"),
+            (format!("x{key}"), "xtehasr_***"),
+            (format!("cut {}", &key[..30]), "cut tehasr_***"),
+            (format!("cut {}", &key[..17]), "cut tehasr_***"),
+            (format!("{key} {key}"), "tehasr_*** tehasr_***"),
+        ] {
+            assert!(secret_in(&text), "{text}");
+            assert_eq!(hide(&text), hidden);
+            assert!(!secret_in(&hide(&text)), "{hidden}");
+        }
+        for word in [
+            "tehasr_",
+            "tehasr_0a1b2c3d",
+            "tehasr_0a1b2c3d_",
+            "tehasr_<id>_<secret>",
+        ] {
+            assert_eq!(hide(word), word);
+        }
+    }
+
+    fn secret_in(text: &str) -> bool {
+        super::secret(text.as_bytes())
+    }
 
     #[test]
     fn the_shapes_are_seen() {

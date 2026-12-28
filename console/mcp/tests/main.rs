@@ -1,5 +1,5 @@
-// The MCP server's integration tests as one binary: ten modules, the tests'
-// names unchanged. Each file is linked as a module of this one instead of as a
+// The MCP server's integration tests as one binary, one module per file, the
+// tests' names unchanged. Each file is linked as a module of this one instead of as a
 // test target of its own, so the workspace links one copy of the test harness
 // and the server's code rather than nine (issue #1116).
 //
@@ -18,6 +18,7 @@ mod mask_bot_email;
 mod outcomes;
 mod park;
 mod rpc;
+mod sentences;
 mod serve;
 mod sessions;
 mod tickets;

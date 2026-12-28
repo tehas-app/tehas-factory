@@ -23,7 +23,8 @@
         "lean": {"type": "boolean"},
         "work-orders": {"type": "boolean"},
         "remote-runner": {"type": "boolean"},
-        "adapter-egress": {"type": "boolean"}
+        "adapter-egress": {"type": "boolean"},
+        "read-interface": {"type": "boolean"}
       }
     },
     "millwright": {"type": ["string", "null"], "minLength": 1},

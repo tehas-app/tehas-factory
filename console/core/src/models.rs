@@ -17,6 +17,8 @@
 //! install.sh asks for the check of the keys with the rest of its findings
 //! (`console update findings`), from the console it builds first.
 
+pub mod plain;
+
 use crate::jq::J;
 use crate::kept;
 use serde_json::Value;

@@ -12,6 +12,7 @@
 //! workspace a cycle's container wrote (see [`super::run`]). The pins of
 //! [`PINS`] stay on every call as a second guard.
 
+use crate::host_git::PINS;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -27,17 +28,6 @@ pub const GRACE: Duration = Duration::from_secs(10);
 /// How much of one stream a call may say: what a run reads is a name, a count
 /// and a URL. A stream past this is read to its end and dropped.
 const KEPT: u64 = 1 << 16;
-
-/// What every call of git is pinned to: no hooks and no fsmonitor. The run's
-/// repository has neither, and the workspace is never asked of; the pins are a
-/// second guard should a call ever be pointed at a tree the container wrote.
-/// They are `args` and not the environment, so a case can see a run gave them.
-const PINS: [&str; 4] = [
-    "-c",
-    "core.hooksPath=/dev/null",
-    "-c",
-    "core.fsmonitor=false",
-];
 
 /// `ETXTBSY`, the kernel's answer to a `posix_spawn` of a file that some process
 /// still holds open for writing: a program cannot be execed while a writer of it

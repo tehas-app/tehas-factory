@@ -150,8 +150,15 @@ pub fn conflicts(tree: &str, branch: &str, head: &str) -> Judged {
 /// git under a bound of time, with nothing to read: `wait` is `timeout`, or what
 /// a test puts in its place.
 pub(crate) fn bounded_git(wait: &str) -> Command {
+    git_behind(wait, WAIT, &[])
+}
+
+/// git under `wait` for `seconds`, behind the words of a program that runs it,
+/// with nothing to read.
+pub(crate) fn git_behind(wait: &str, seconds: &str, front: &[&str]) -> Command {
     let mut cmd = Command::new(wait);
-    cmd.args(["-k", "10", WAIT, "git"]).stdin(Stdio::null());
+    cmd.args(["-k", "10", seconds]).args(front).arg("git");
+    cmd.stdin(Stdio::null());
     cmd
 }
 
