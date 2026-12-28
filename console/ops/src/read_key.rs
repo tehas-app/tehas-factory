@@ -191,7 +191,7 @@ fn log_fault(folder: &ReadFolder, fault: Option<&ReadError>) -> String {
     let why = match fault {
         None => "is missing or has lost lines, so it may have lost that a key was taken out. Put no copy of it back: a key that was taken out since could open again".into(),
         Some(ReadError::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied => {
-            format!("cannot be read: {e}. If it is the whole file and nobody else has changed it, give it back to this account with mode 0600 (chmod 600). If not, no key is to be trusted")
+            format!("cannot be read: {e}. If it is the whole file and nobody else has changed it, give it back to this account with mode 0600 (chmod 600), and its folder with mode 0700 (chmod 700). If not, no key is to be trusted")
         }
         Some(ReadError::Io(e)) => format!("cannot be read: {e}"),
         Some(ReadError::NotRegular) => "cannot be read: a folder, a link or something else that is no plain file stands in its place. Move that away".into(),
@@ -767,8 +767,7 @@ fn take_out(
     };
     let all = id.is_none();
     let mut log = Log::read(folder);
-    // A log that cannot vouch for the list, a missing one too, begins anew.
-    let mut anew = all && shuts(&store, log.as_ref().ok());
+    let mut anew = false;
     if let (true, Err(fault)) = (all, &log) {
         let fault = log_fault(folder, Some(fault));
         let path = locked.put_aside(LogFile::Keys, now).map_err(|e| {
@@ -828,10 +827,9 @@ fn take_out(
     let compared = compare(&mut store, log.as_ref().ok());
     if !out.is_empty() || unreadable_list || opens || compared.is_changed() {
         let mut saved = read_keys::save(&locked, &store);
-        // To take a file away needs no room, and no list is no key. But what the
-        // list alone knows must be in the log first.
-        let is_safe = all && (written.is_ok() || !anew);
-        no_list = saved.is_err() && (no_list || (is_safe && locked.remove_keys().is_ok()));
+        // To take a file away needs no room, and no list is no key. An old list
+        // opens nothing either, beside a log that has not its keys.
+        no_list = saved.is_err() && (no_list || (all && locked.remove_keys().is_ok()));
         if let (true, Ok(log)) = (no_list, &mut log) {
             if written.is_err() {
                 written = write_lines(&locked, log, &lines);
