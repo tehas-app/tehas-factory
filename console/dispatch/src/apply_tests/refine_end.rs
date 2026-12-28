@@ -790,6 +790,36 @@ fn a_label_comes_off_when_the_time_of_the_comment_is_not_known() {
     }
 }
 
+/// Where the comment gives no time, the second one names a label by the time it
+/// was put on. A person who puts it on again after that keeps it. One whose
+/// time shows only later could be either: it comes off, and that is told.
+#[test]
+fn a_label_put_on_again_after_the_second_comment_stays() {
+    let now = tehas_core::time::now();
+    for (first, stays) in [(Some(now - 60), true), (None, false)] {
+        let mut t = world();
+        plan_row(&t, waiting());
+        t.fail("store", "plan-end 7 --close");
+        poll(&mut t);
+        // The comment is gone from the site.
+        reads_from(&mut t, &site_with(None, &[(READY, first)]));
+        for _ in 0..2 {
+            poll(&mut t);
+            assert_eq!(comments(&t).len(), 2, "{first:?}");
+        }
+        let before = t.writes().len();
+        nothing_fails(&t);
+        reads_from(&mut t, &site_with(None, &[(READY, Some(now + 60))]));
+        let a = poll(&mut t);
+        let w = t.writes()[before..].to_vec();
+        assert_eq!(!w.contains(&marked(7, READY, false)), stays, "{w:?}");
+        assert!(closed(&t), "{first:?}: {w:?}");
+        assert_eq!(comments(&t).len(), if stays { 2 } else { 3 }, "{first:?}");
+        let said = a.log.iter().any(|l| l.contains("so it stays"));
+        assert_eq!(said, stays, "{:?}", a.log);
+    }
+}
+
 /// While the comment cannot be read, an end tried again takes nothing off and
 /// the open session holds every start. It goes on once the comment reads. With
 /// no label to judge by it, it is not read.

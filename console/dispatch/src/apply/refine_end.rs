@@ -50,8 +50,9 @@ struct Ending {
     /// the comments name.
     labels: Vec<String>,
     hosts: Vec<i64>,
-    /// The labels a second comment named.
-    again: Vec<String>,
+    /// The labels a second comment named, each with the site's time it was put
+    /// on at, None where the record did not show one.
+    again: Vec<(String, Option<i64>)>,
     /// What waited on the issue to go on by itself, as the comments name it.
     waits: Vec<Waits>,
     /// The answer to its question that the comments hold, as they hold it.
@@ -416,14 +417,19 @@ impl Writer {
         let mut late = Vec::new();
         let mut stay = Vec::new();
         for (label, at) in std::mem::take(labels).into_iter().zip(times) {
-            let newer = at.zip(made).map(|(at, made)| at > made);
+            // Where the first comment gives no time, one put on again since the
+            // second named it is newer by the site's times of both.
+            let told = end.again.iter().rev().find(|(l, _)| *l == label);
+            let told = told.map(|(_, at)| *at);
+            let since = made.or(told.flatten());
+            let newer = at.zip(since).map(|(at, since)| at > since);
             if newer == Some(true) {
                 stay.push(label);
                 continue;
             }
             let known = newer.is_some() && end.labels.contains(&label);
-            if !known && !end.again.contains(&label) {
-                late.push(label.clone());
+            if !known && told != Some(at) {
+                late.push((label.clone(), at));
             }
             labels.push(label);
         }
@@ -441,7 +447,8 @@ impl Writer {
         if late.is_empty() && unnamed.is_empty() {
             return Some(None);
         }
-        let off = named(&late, !unnamed.is_empty());
+        let names: Vec<String> = late.iter().map(|(l, _)| l.clone()).collect();
+        let off = named(&names, !unnamed.is_empty());
         end.again.extend(late);
         end.hosts.extend(unnamed);
         Some(Some(format!("Tehas took {off} off this issue as well. It was put on before the comment on the end of the planning session was made, or the record of this issue does not show that it came later, so no cycle starts by it. To start one, {TO_START}")))
