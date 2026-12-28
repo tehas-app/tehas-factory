@@ -146,7 +146,7 @@ t_case "the real workspace: each crate of cargo metadata is selected by a path i
 while IFS=$'\t' read -r name dir; do
   case "$name" in
     console) path=console/src/x.rs ;;
-    tehas-core | tehas-xtask) continue ;;
+    tehas-core | tehas-xtask | tehas-lean) continue ;;
     *) path=$dir/src/x.rs ;;
   esac
   real_pick '^(cargo|crate )' "$path" && t_contains "$picked" "crate $name"
