@@ -24,7 +24,7 @@ use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
 use crate::grammar::is_hex;
-use crate::read_folder::{Locked, ReadFile, ReadFolder};
+use crate::read_folder::{sum_of, Before, Locked, ReadFile, ReadFolder};
 pub use crate::secret::READ_KEY_PREFIX as PREFIX;
 use crate::time::{from_iso, iso};
 
@@ -275,6 +275,9 @@ pub struct Store {
     pub removed: BTreeSet<String>,
     /// The id of each key taken out whose line could not be written yet.
     pub owed: BTreeSet<String>,
+    /// The list that this one was read from or last written as: [`save`] puts
+    /// it in the place of no other.
+    pub before: Before,
 }
 
 /// The store is there and cannot be read: not a plain file, too long, or not
@@ -301,11 +304,13 @@ pub fn load(folder: &ReadFolder) -> Result<Option<Store>, Unreadable> {
         closed: file.closed,
         removed: file.removed,
         owed: file.owed,
+        before: Before::Bytes(sum_of(&bytes)),
     }))
 }
 
-/// Write the store whole. An entry that is not known goes back as it was.
-pub fn save(locked: &Locked, store: &Store) -> io::Result<()> {
+/// Write the store whole, over the list that it was read from alone. An entry
+/// that is not known goes back as it was.
+pub fn save(locked: &Locked, store: &mut Store) -> io::Result<()> {
     let file = File {
         version: VERSION,
         closed: store.closed,
@@ -321,7 +326,9 @@ pub fn save(locked: &Locked, store: &Store) -> io::Result<()> {
             "the list of keys is too long",
         ));
     }
-    locked.write(ReadFile::Keys, text.as_bytes())
+    locked.replace_keys(text.as_bytes(), &store.before)?;
+    store.before = Before::Bytes(sum_of(text.as_bytes()));
+    Ok(())
 }
 
 /// Write down as ended every key of `items` whose end has passed at `now`.
@@ -571,11 +578,12 @@ mod tests {
     }
 
     fn store(f: &ReadFolder, items: impl Into<Vec<Item>>) {
-        let store = Store {
+        let mut store = Store {
             items: items.into(),
+            before: Before::Any,
             ..Store::default()
         };
-        save(&f.lock(Duration::ZERO).unwrap(), &store).unwrap();
+        save(&f.lock(Duration::ZERO).unwrap(), &mut store).unwrap();
     }
 
     fn write(f: &ReadFolder, text: &str) {
@@ -825,7 +833,7 @@ mod tests {
         for closed in [true, false] {
             let mut kept = load(&f).unwrap().unwrap();
             kept.closed = closed;
-            save(&f.lock(Duration::ZERO).unwrap(), &kept).unwrap();
+            save(&f.lock(Duration::ZERO).unwrap(), &mut kept).unwrap();
             assert_eq!(load(&f).unwrap().unwrap().closed, closed);
             let refused = check(&f, Some(&header), T).err();
             assert_eq!(refused, closed.then_some(Refusal::NoSource));
@@ -862,5 +870,89 @@ mod tests {
         for (a, b) in [("ab", "aB"), ("ab", "a"), ("a", "ab"), ("", "a")] {
             assert!(!same(a.as_bytes(), b.as_bytes()));
         }
+    }
+
+    /// The harm: a command that had read the list, and was stopped, wrote it
+    /// back with its old keys after every key was taken away. At each moment of
+    /// its write: before its new file is there, once it is, and between its last
+    /// look at the list and the rename.
+    #[test]
+    fn no_command_brings_a_list_back_that_was_taken_away() {
+        use std::cell::Cell;
+        for moment in 0..=2 {
+            for has_old in [true, false] {
+                let d = TestDir::new("keys-back");
+                let f = ReadFolder::of(&Home::new(d.path()));
+                let locked = f.lock(Duration::ZERO).unwrap();
+                let one = |n: u8| make([n; 4], [n; 32], "north", &[Right::Logs], (0, 99)).unwrap();
+                if has_old {
+                    let mut store = Store::default();
+                    store.items.push(one(1).0);
+                    save(&locked, &mut store).unwrap();
+                }
+                let mut store = load(&f).unwrap().unwrap_or_default();
+                store.items.push(one(2).0);
+                if moment == 0 {
+                    f.remove_keys().unwrap();
+                } else {
+                    let (remover, looks) = (f.clone(), Cell::new(0));
+                    crate::file::in_progress::watch(move |_| {
+                        looks.set(looks.get() + 1);
+                        if looks.get() == moment {
+                            remover.remove_keys().unwrap();
+                        }
+                    });
+                }
+                let saved = save(&locked, &mut store);
+                crate::file::in_progress::watch(|_| {});
+                let opens = |n: u8| {
+                    let header = format!("Bearer {}", one(n).1);
+                    check(&f, Some(&header), 1).is_ok()
+                };
+                assert!(!opens(1), "moment {moment}: the old key opens");
+                // A list that was never there can be written: no old key is in it.
+                let is_first = moment == 0 && !has_old;
+                assert_eq!(saved.is_ok(), is_first, "moment {moment}, {has_old}");
+                assert_eq!(opens(2), is_first, "moment {moment}, {has_old}");
+            }
+        }
+    }
+
+    /// The harm: the rename of a stopped command comes between the first removal
+    /// of the list and the sweep.
+    #[test]
+    fn a_list_that_comes_while_all_are_taken_away_goes_too() {
+        let d = TestDir::new("keys-between");
+        let f = ReadFolder::of(&Home::new(d.path()));
+        let (item, header) = key(1, &Right::ALL);
+        store(&f, [item]);
+        let new = f.dir().join("keys.json.5.new");
+        std::fs::copy(f.path(ReadFile::Keys), &new).unwrap();
+        crate::file::in_progress::watch(move |list| std::fs::rename(&new, list).unwrap());
+        f.remove_keys().unwrap();
+        assert_eq!(check(&f, Some(&header), T).err(), Some(Refusal::NoKey));
+        assert!(!f.path(ReadFile::Keys).exists());
+    }
+
+    /// Two commands that both think that they have the lock, as one can whose
+    /// folder was swapped: the later one writes nothing over the other's list.
+    #[test]
+    fn a_list_goes_over_the_one_that_was_read_alone() {
+        let d = TestDir::new("keys-two");
+        let f = ReadFolder::of(&Home::new(d.path()));
+        let locked = f.lock(Duration::ZERO).unwrap();
+        let key = |n: u8| make([n; 4], [n; 32], "north", &[Right::Logs], (0, 99)).unwrap();
+        let mut late = load(&f).unwrap().unwrap_or_default();
+        let mut store = Store::default();
+        store.items.push(key(1).0);
+        save(&locked, &mut store).unwrap();
+        // One command may write twice.
+        store.items.push(key(2).0);
+        save(&locked, &mut store).unwrap();
+        late.items.push(key(3).0);
+        assert!(save(&locked, &mut late).is_err());
+        assert_eq!(load(&f).unwrap().unwrap().items.len(), 2);
+        let left = std::fs::read_dir(f.dir()).unwrap().count();
+        assert_eq!(left, 1, "no file in progress is left");
     }
 }
