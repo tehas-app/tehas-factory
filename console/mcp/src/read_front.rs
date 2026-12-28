@@ -289,6 +289,8 @@ struct Pair {
     answer_ended: bool,
     /// The client was told that the answer has ended.
     told: bool,
+    /// Both directions of the client have ended, and what it sent is thrown away.
+    unasked: bool,
     /// Since when the server's end is closed whole.
     closed: Option<Instant>,
 }
@@ -311,7 +313,8 @@ impl Pair {
 
     fn of_client(&self) -> PollFlags {
         let mut wanted = PollFlags::empty();
-        if !self.client_ended && (self.question.is_empty() || self.closed.is_some()) {
+        let is_asked = self.closed.is_none() && !self.unasked;
+        if !self.client_ended && (self.question.is_empty() || !is_asked) {
             wanted |= PollFlags::IN;
         }
         if !self.answer.is_empty() {
@@ -337,7 +340,10 @@ impl Pair {
         }
         // Read and thrown away once nobody asks for it: a close with bytes
         // unread makes the kernel drop what the client has not taken yet.
-        if self.closed.is_some() || self.question.drain(&mut self.server) {
+        // One that has ended both ways is told of at every look, and what it
+        // still asks is of no use to a server that has answered.
+        self.unasked |= self.told && client.contains(PollFlags::HUP);
+        if self.closed.is_some() || self.unasked || self.question.drain(&mut self.server) {
             self.question.drop_all();
         }
         if self.answer.drain(&mut self.client) {
@@ -349,9 +355,7 @@ impl Pair {
             }
             self.told = true;
         }
-        // One that has closed both ways is told of at every look. What it has
-        // asked still is of no use to a server that has answered.
-        if self.told && (self.client_ended || client.contains(PollFlags::HUP)) {
+        if self.told && self.client_ended {
             return Some(Over::Whole);
         }
         self.closed
@@ -629,6 +633,7 @@ impl Front {
             client_ended: false,
             answer_ended: false,
             told: false,
+            unasked: false,
             closed: None,
         });
     }

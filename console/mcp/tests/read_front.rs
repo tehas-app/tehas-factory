@@ -646,6 +646,36 @@ fn a_client_that_is_gone_after_the_answer_keeps_nothing_busy() {
     assert!(used < Duration::from_millis(300), "{used:?} of a second");
 }
 
+/// The harm: a client that sent more than its question, ended its direction and
+/// still reads loses the end of an answer that the server sent whole.
+#[test]
+fn a_client_that_sent_much_and_ended_its_direction_gets_every_byte() {
+    for size in [300, 250_000, 300_000] {
+        let mut front = front("much");
+        let mut server = front.door();
+        let mut client = client_from(HOME, front.port(), Some(4096));
+        line_at(&mut server);
+        client.write_all(&vec![b'x'; size]).unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        thread::sleep(QUIET);
+        let sent = numbered(40_000);
+        let mut got = Vec::new();
+        thread::scope(|s| {
+            // As the read server: the answer, its end, and only then the rest.
+            s.spawn(|| {
+                server.read_exact(&mut [0; 300]).unwrap();
+                server.write_all(&sent).unwrap();
+                server.shutdown(Shutdown::Write).unwrap();
+                thread::sleep(Duration::from_millis(50));
+                let _ = io::copy(&mut server, &mut io::sink());
+            });
+            thread::sleep(QUIET);
+            client.read_to_end(&mut got).unwrap();
+        });
+        assert!(got == sent, "{size}: {} of {} bytes", got.len(), sent.len());
+    }
+}
+
 /// The harm: bytes of the container that no client asked for stand before the
 /// answer of the next one.
 #[test]

@@ -138,6 +138,33 @@ fn a_status_says_what_it_could_not_read() {
     );
 }
 
+// Harm: a client is built on a sample that the server never sends.
+#[test]
+fn a_status_with_a_part_left_out_is_its_sample() {
+    let world = World::new("samples");
+    let key = world.key(1, &[Right::Status]);
+    let live = |file: &str| world.factory.dirs.live.join(file);
+    let read = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let whole = read(include_str!("../../../../../api/read-status.empty.json"));
+    let put = |file: &str, v: Value| std::fs::write(live(file), v.to_string()).unwrap();
+    put("status.json", whole.clone());
+    let health = |queue: &Value| {
+        let mut health = whole.clone();
+        health["checks"] = json!({"limit": whole["limit"], "cycles": [], "queue": queue});
+        put("health.json", health);
+        let got = ask(&world, &get("/v1/status", &key));
+        assert_eq!(got.status, 200, "{got:?}");
+        read(&got.body)
+    };
+    std::fs::remove_file(live("dispatch.json")).unwrap();
+    std::fs::write(live("running.json"), "{").unwrap();
+    let no_cycles = include_str!("../../../../../api/read-status.no-cycles.json");
+    assert_eq!(health(&whole["queue"]), read(no_cycles));
+    std::fs::remove_file(live("running.json")).unwrap();
+    let no_queue = include_str!("../../../../../api/read-status.no-queue.json");
+    assert_eq!(health(&Value::Null), read(no_queue));
+}
+
 // Harm: the two doors tell a reader two things of one factory.
 #[test]
 fn each_route_gives_the_facts_of_its_tool() {
