@@ -251,7 +251,7 @@ fn a_question_that_was_not_posted_is_in_the_comment() {
         let out = json!({"session": "s-1", "text": "I read the code.", "question": question});
         left(&t, &out.to_string());
         poll(&mut t);
-        assert_eq!(over(&t), format!("{ENDED}\n\nI read the code.\n\nIt asked this as well, and an answer to it is not read any more:\n\n{says}"));
+        assert_eq!(over(&t), format!("{ENDED}\n\nThe last words of the session:\n\nI read the code.\n\nIt asked this as well, and an answer to it is not read any more:\n\n{says}"));
     }
 }
 
@@ -330,6 +330,7 @@ fn a_comment_of_every_long_text_is_one_a_site_takes() {
         for sentence in [
             "The plan it drafted follows and was not filed. To use it, copy it into a new issue or into this one. Its end is cut in this comment.",
             &format!("Tehas took `{READY}` off this issue, so no cycle starts by the end of this session. To start one, an account named in `TEHAS_ALLOWED_LABELERS` applies `{READY}`."),
+            "\n\nThe last words of the session:\n\n",
             "\n\nIt asked this as well, and an answer to it is not read any more:\n\n",
             "\n\nThe last answer whose turn did not finish:\n\n",
         ] {
@@ -1008,7 +1009,9 @@ fn an_end_tried_again_waits_for_the_time_of_its_comment() {
         let w = t.writes()[before..].to_vec();
         assert!(!w.iter().any(|c| c.starts_with("send ")), "{w:?}");
         let line = "WARN: the comment on the end of the planning session of #7 could not be read";
-        assert!(a.log.iter().any(|l| l.starts_with(line)), "{:?}", a.log);
+        let told = a.log.iter().find(|l| l.starts_with(line)).expect(line);
+        let out = format!("take `{READY}` off the issue or delete that comment");
+        assert!(told.ends_with(&out), "{told}");
         reads_from(&mut t, &site);
         poll(&mut t);
         let w = t.writes()[before..].to_vec();
@@ -1112,6 +1115,43 @@ fn an_end_that_could_not_be_said_leaves_the_session_open() {
     assert!(!t.writes().iter().any(|c| noted(c, None)));
 }
 
+/// An issue that is not there is told of once a session and not at each poll.
+/// The session stays open, and what its last turn left stays as it was.
+#[test]
+fn an_issue_that_cannot_be_read_is_told_of_once() {
+    for out in [None, Some(json!({"session": "s-1", "text": "Read this."}))] {
+        let mut t = world();
+        let mut row = waiting();
+        row["comment_id"] = Value::Null;
+        plan_row(&t, row);
+        if let Some(out) = &out {
+            left(&t, &out.to_string());
+        }
+        reads_from(&mut t, &tehas_ports::fake::World::new());
+        let logs = [poll(&mut t).log, poll(&mut t).log];
+        let line = "WARN: the labels of #7 could not be read, so its session is not ended yet";
+        assert_eq!(logs.concat(), [line]);
+        assert!(!closed(&t));
+        carries(&mut t, &[]);
+        poll(&mut t);
+        assert_eq!(over(&t).contains("Read this."), out.is_some());
+    }
+}
+
+/// An outcome that does not read is left as it is: the line comes again.
+#[test]
+fn an_outcome_that_does_not_read_is_kept_while_the_issue_is_not_read() {
+    let mut t = world();
+    plan_row(&t, waiting());
+    left(&t, "not json");
+    reads_from(&mut t, &tehas_ports::fake::World::new());
+    for _ in 0..2 {
+        assert_eq!(poll(&mut t).log.len(), 1);
+    }
+    let out = Home::new(&t.w.home).plan_file(7, ".out");
+    assert_eq!(fs::read_to_string(out).unwrap(), "not json");
+}
+
 /// The comment is kept before it goes, and with nothing kept no comment goes.
 /// One that did not go is made to the letter by the next poll; where it cannot
 /// be kept that it went, it is made once more.
@@ -1183,7 +1223,7 @@ fn a_turn_that_ended_well_says_its_words_and_asks_nothing() {
     turn_ended(&t, 7, "0", out);
     let a = t.apply(json!([{"plan_collect": 7}]));
     assert!(a.log.contains(&"done planning #7 turn=2 rc=0".to_string()));
-    assert_eq!(over(&t), format!("{ENDED}\n\nThe plan it drafted follows and was not filed. To use it, copy it into a new issue or into this one.\n\n{plan}"));
+    assert_eq!(over(&t), format!("{ENDED}\n\nThe plan it drafted follows and was not filed. To use it, copy it into a new issue or into this one.\n\nThe last words of the session:\n\n{plan}"));
     let w = t.writes();
     assert!(w.iter().any(|c| c.starts_with("store plan-end 7 --turn 2")));
     assert!(!the_record(&t).exists());

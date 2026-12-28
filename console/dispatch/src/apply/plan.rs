@@ -1157,6 +1157,7 @@ impl Writer {
                 ));
                 return true;
             }
+            None if s(&show, "/planning/label") == REFINE => return self.refine_unread(n, log),
             None => {
                 log.push(format!(
                     "WARN: the state of #{n} could not be read before its planning turn was posted; the next poll tries again"

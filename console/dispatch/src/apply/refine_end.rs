@@ -30,6 +30,9 @@ const LINKS_MAX: usize = 4_000;
 /// How long the comment may be: a site takes 65,536 characters.
 const SAY_MAX: usize = 62_000;
 
+/// The key of the outcome that keeps that [`Writer::refine_unread`] said its line.
+const UNREAD: &str = "unread_said";
+
 /// How a start is made once the session is over.
 pub(super) const TO_START: &str =
     "an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready`.";
@@ -201,13 +204,32 @@ impl Writer {
         match self.digest(n) {
             Some(now) if matches!(now.state, TicketState::Closed(_)) => false,
             Some(now) => self.refine_end(n, &now, &left, log),
-            None => {
-                log.push(format!(
-                    "WARN: the labels of #{n} could not be read, so its session is not ended yet"
-                ));
-                false
-            }
+            None => self.refine_unread(n, log),
         }
+    }
+
+    /// The end of the session of `n` waits, for its issue could not be read:
+    /// said once a session. The last turn's outcome keeps that it was said, and
+    /// one that does not read is left as it is.
+    pub(super) fn refine_unread(&self, n: u64, log: &mut Vec<String>) -> bool {
+        let at = self.st(n, ".out");
+        let mut doc = match read_regular(&at, READ_BOUND) {
+            Ok((bytes, _)) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(_) if at.symlink_metadata().is_err() => json!({}),
+            Err(_) => Value::Null,
+        };
+        if doc.get(UNREAD) == Some(&json!(true)) {
+            return false;
+        }
+        log.push(format!(
+            "WARN: the labels of #{n} could not be read, so its session is not ended yet"
+        ));
+        if doc.is_object() {
+            doc[UNREAD] = json!(true);
+            let doc = format!("{doc}\n");
+            let _ = write_atomic(&at, doc.as_bytes(), 0o644, &Temp::Predictable);
+        }
+        false
     }
 
     /// What the session of `n` left, None where it is no session of
@@ -447,7 +469,7 @@ impl Writer {
             false => self.put_on(n, labels, log)?,
         };
         let made = match times.iter().any(Option::is_some) {
-            true => self.ending_made(n, end.comment.as_deref(), log)?,
+            true => self.ending_made(n, end.comment.as_deref(), labels, log)?,
             false => None,
         };
         let mut late = Vec::new();
@@ -492,11 +514,13 @@ impl Writer {
 
     /// When the first comment of the ending of `n`, of this `id`, was made, by
     /// the site's clock. None for one that the site does not have or give, and
-    /// for no id; no answer where it could not be read now.
+    /// for no id; no answer where it could not be read now. `labels` are what
+    /// waits for it.
     fn ending_made(
         &mut self,
         n: u64,
         id: Option<&str>,
+        labels: &[String],
         log: &mut Vec<String>,
     ) -> Option<Option<i64>> {
         let Some(id) = id.map(CommentId::new) else {
@@ -509,8 +533,9 @@ impl Writer {
             Err(Outcome::NotFound | Outcome::Refused(_)) => Some(None),
             Err(o) => {
                 log.push(format!(
-                    "WARN: the comment on the end of the planning session of #{n} could not be read ({}), so its session is not ended yet",
-                    tehas_adapter_api::caller::said_briefly(&o)
+                    "WARN: the comment on the end of the planning session of #{n} could not be read ({}), so its session is not ended yet; if this stays so, take {} off the issue or delete that comment",
+                    tehas_adapter_api::caller::said_briefly(&o),
+                    named(labels, false)
                 ));
                 None
             }
@@ -626,7 +651,8 @@ impl Writer {
                 false => "",
             };
             if !turn.is_empty() {
-                texts.push(quote("", turn, TURN_TEXT_MAX, "the text"));
+                let lead = "The last words of the session:\n\n";
+                texts.push(quote(lead, turn, TURN_TEXT_MAX, "the text"));
             }
             if left.filed.is_empty() {
                 if let Some(draft) = self.refine_draft(n, left.began, turn) {
