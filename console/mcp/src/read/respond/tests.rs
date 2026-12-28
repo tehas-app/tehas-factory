@@ -48,6 +48,19 @@ fn good(route: Route) -> String {
     route.address().replace("{n}", "7")
 }
 
+/// The specification's rights, written out: the server's own table is what is
+/// tested here.
+fn right_of(route: Route) -> Right {
+    match route {
+        Route::Status => Right::Status,
+        Route::Issues => Right::Status,
+        Route::Endings => Right::Status,
+        Route::Events => Right::Events,
+        Route::Decisions => Right::Events,
+        Route::Stop => Right::Runs,
+    }
+}
+
 // Harm: a key reads what it was not given, or its refusal tells a fact.
 #[test]
 fn each_route_opens_by_its_own_right_and_by_no_other() {
@@ -57,12 +70,13 @@ fn each_route_opens_by_its_own_right_and_by_no_other() {
         let others: Vec<Right> = Right::ALL.into_iter().filter(|r| *r != right).collect();
         let others = world.key(n as u8 + 10, &others);
         for route in Route::ALL {
-            let refused = Got::is(Refusal::NoRight(route.right()));
+            let own = right_of(route);
+            let refused = Got::is(Refusal::NoRight(own));
             let (by_one, by_others) = (
                 ask(&world, &get(&good(route), &one)),
                 ask(&world, &get(&good(route), &others)),
             );
-            let (opens, shut) = if route.right() == right {
+            let (opens, shut) = if own == right {
                 (by_one, by_others)
             } else {
                 (by_others, by_one)
