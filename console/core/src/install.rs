@@ -58,7 +58,7 @@ const KINDS: &[&[(&str, &str, &str)]] = &[
 ];
 
 /// The files those installs and the builds of the same ecosystems start from.
-const MANIFESTS: [&str; 9] = [
+const MANIFESTS: [&str; 8] = [
     "package.json",
     "bunfig.toml",
     "npm-shrinkwrap.json",
@@ -67,12 +67,16 @@ const MANIFESTS: [&str; 9] = [
     "go.mod",
     "Gemfile",
     "composer.json",
-    "requirements.txt",
 ];
 
 /// Whether a file of this name, in any case, says what an install fetches or
 /// runs: a lockfile an install is made for, or a manifest.
 pub fn decides(name: &str) -> bool {
+    // pip's lists are named as a project likes: requirements-dev.txt.
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("requirements") && lower.ends_with(".txt") {
+        return true;
+    }
     let locks = KINDS.iter().flat_map(|kind| kind.iter().map(|k| k.0));
     locks
         .chain(MANIFESTS)

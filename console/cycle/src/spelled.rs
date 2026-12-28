@@ -161,19 +161,54 @@ impl Secrets {
         self.whole.entry(first).or_default().insert(spelled);
     }
 
-    /// Whether `text` holds one of them.
-    pub fn stand_in(&self, text: &str) -> bool {
-        [text.as_bytes().to_vec(), percent_decoded(text.as_bytes())]
-            .iter()
-            .any(|t| self.hit(&squash(t)))
+    /// How often they stand in a text, as far as `most`: a count that grows with
+    /// each, for a text that may have been there before. `go_on` is asked every so
+    /// often, and an error of it ends the search.
+    pub fn times<E>(
+        &self,
+        text: &Read,
+        most: usize,
+        go_on: &dyn Fn() -> Result<(), E>,
+    ) -> Result<usize, E> {
+        let mut found = 0;
+        for form in &text.0 {
+            for (at, first) in form.windows(SHORTEST).enumerate() {
+                if at % LOOK == 0 {
+                    go_on()?;
+                }
+                let piece = form.get(at..at + PIECE);
+                let whole = self.whole.get(first);
+                let hit = piece.is_some_and(|p| self.pieces.contains(p))
+                    || whole.is_some_and(|of| of.iter().any(|s| form[at..].starts_with(s)));
+                found += usize::from(hit);
+                if found == most {
+                    return Ok(found);
+                }
+            }
+        }
+        Ok(found)
     }
+}
 
-    fn hit(&self, text: &[u8]) -> bool {
-        text.windows(PIECE).any(|w| self.pieces.contains(w))
-            || text.windows(SHORTEST).enumerate().any(|(at, first)| {
-                let of = self.whole.get(first);
-                of.is_some_and(|of| of.iter().any(|s| text[at..].starts_with(s)))
-            })
+/// How many signs are searched between two questions whether to go on.
+const LOOK: usize = 1 << 16;
+
+/// A text as it is searched: squashed, as it is and with its percent signs
+/// decoded.
+pub struct Read([Vec<u8>; 2]);
+
+impl Read {
+    pub fn new(text: &str) -> Read {
+        let bytes = text.as_bytes();
+        Read([squash(bytes), squash(&percent_decoded(bytes))])
+    }
+}
+
+#[cfg(test)]
+impl Secrets {
+    pub fn stand_in(&self, text: &str) -> bool {
+        let on = || Ok::<(), ()>(());
+        self.times(&Read::new(text), 1, &on) == Ok(1)
     }
 }
 
@@ -284,6 +319,24 @@ mod tests {
             assert_eq!(s.stand_in(text), long, "{text}");
         }
         assert!(s.stand_in("made-up-0123456789"));
+    }
+
+    #[test]
+    fn eight_signs_are_enough_and_seven_are_not() {
+        let mut s = Secrets::default();
+        assert!(!s.key("a1b2c3d"));
+        assert!(s.key("a1b2c3d4"));
+        assert!(s.stand_in("it is a1b2-c3d4"));
+        assert!(!s.stand_in("it is a1b2c3d5"));
+        let times = |text: &str| s.times(&Read::new(text), 99, &|| Ok::<(), ()>(()));
+        // Each text is read in two forms.
+        assert_eq!(times("a1b2c3d4"), Ok(2));
+        assert_eq!(times("a1b2c3d4 and a1b2c3d4, a1b2c3d"), Ok(4));
+        // An error of the question ends the search.
+        assert_eq!(
+            s.times(&Read::new("a long text"), 1, &|| Err("over")),
+            Err("over")
+        );
     }
 
     #[test]

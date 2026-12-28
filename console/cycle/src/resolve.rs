@@ -115,7 +115,7 @@ const RUN_FOLDERS: [&str; 9] = [
 ];
 
 /// File names, up to their first dot, that a build or a tool runs from.
-const RUN_STEMS: [&str; 15] = [
+const RUN_STEMS: [&str; 13] = [
     "dockerfile",
     "containerfile",
     "makefile",
@@ -128,8 +128,6 @@ const RUN_STEMS: [&str; 15] = [
     "gruntfile",
     "lefthook",
     "rust-toolchain",
-    "compose",
-    "docker-compose",
     "gradlew",
 ];
 
@@ -204,7 +202,9 @@ fn runs_code(path: &str) -> bool {
     let last = name.rsplit_once('.').map_or("", |(_, end)| end);
     let script = matches!(last, "js" | "cjs" | "mjs" | "ts" | "cts" | "mts");
     // `vite.config.ts` and `.eslintrc.cjs` are run by the tool they set.
-    let set_by_script = script && (name.contains(".config.") || name.contains("rc."));
+    let own = name.starts_with('.') && name.contains("rc.");
+    let set_by_script = script && (name.contains(".config.") || own);
+    let compose = matches!(stem, "compose" | "docker-compose") && matches!(last, "yml" | "yaml");
     folders
         .split('/')
         // A drop-in of a unit of systemd stands in `<unit>.d`.
@@ -214,6 +214,7 @@ fn runs_code(path: &str) -> bool {
         || RUN_NAMES.contains(&name)
         || (name.contains('.') && RUN_ENDS.contains(&last))
         || set_by_script
+        || compose
 }
 
 /// Whether a file is a script by its first line, which says what runs it.
@@ -256,9 +257,10 @@ fn changelog(path: &str) -> bool {
 /// Whether a path can be named to docker as a mount, and to the agent on a line
 /// of its own that shows what it is.
 fn nameable(path: &str) -> bool {
-    !path
-        .chars()
-        .any(|c| matches!(c, ',' | '"') || tehas_core::text::to_space(c) || !shown(c))
+    !path.ends_with(' ')
+        && !path
+            .chars()
+            .any(|c| matches!(c, ',' | '"') || tehas_core::text::to_space(c) || !shown(c))
 }
 
 fn shown(c: char) -> bool {
@@ -267,6 +269,10 @@ fn shown(c: char) -> bool {
 
 /// Whether a line is a marker of the resolver's merge.
 fn marker(line: &str) -> bool {
+    // Nearly every line of a long text ends here.
+    if line.len() < MARK {
+        return false;
+    }
     ["<", "|", "=", ">"].iter().any(|c| {
         line.strip_prefix(&c.repeat(MARK))
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ') || rest == "\r")
@@ -336,16 +342,17 @@ fn only_hunks_changed(marked: &str, done: &str) -> bool {
     let end = done.len() - last.len();
     let mut at = first.len();
     // The first line a piece fits at leaves the most room for those after it.
+    // Every piece ends its line, so `at` is always the start of one, and the
+    // search is for the piece behind a line end: one pass over the text for all.
     for piece in middle {
-        let mut line = at;
-        loop {
-            if starts_line(line) && done[line..].starts_with(piece) {
-                break at = line + piece.len();
-            }
-            match done[line..].find('\n') {
-                Some(n) => line += n + 1,
-                None => return false,
-            }
+        if at == 0 && done.starts_with(piece) {
+            at = piece.len();
+            continue;
+        }
+        let from = at.saturating_sub(1);
+        match done[from..].find(&format!("\n{piece}")) {
+            Some(n) => at = from + n + 1 + piece.len(),
+            None => return false,
         }
     }
     at <= end && (last.is_empty() || starts_line(end))
@@ -380,7 +387,7 @@ pub fn refuse(
         }
         if !nameable(path) {
             return Some(
-                "a file with a comma, a quote or a control character in its name conflicts".into(),
+                "a file with a comma, a quote, a control character or a space at the end of its name conflicts".into(),
             );
         }
         if sides.odd {
@@ -519,6 +526,7 @@ mod tests {
             ("docs/CODEOWNERS", "100644", &[1, 2, 3], "judged by"),
             ("a/SKILL.md", "100644", &[1, 2, 3], "judged by"),
             (".lfsconfig", "100644", &[1, 2, 3], "judged by"),
+            ("docs/a.md ", "100644", &[1, 2, 3], "a space at the end"),
             ("a\u{202e}b.rs", "100644", &[1, 2, 3], "a comma"),
             ("a\u{2028}b.rs", "100644", &[1, 2, 3], "a comma"),
             ("a,b.rs", "100644", &[1, 2, 3], "a comma"),
@@ -551,6 +559,10 @@ mod tests {
             "lefthook.yml",
             ".husky/pre-push",
             "vite.config.ts",
+            "compose.yml",
+            "docker-compose.dev.yaml",
+            "requirements.txt",
+            "requirements-dev.txt",
             "a/jest.config.mjs",
             ".eslintrc.cjs",
             "units/a.service",
@@ -577,6 +589,11 @@ mod tests {
         for path in [
             "src/path.rs",
             "docs/service",
+            "src/compose.rs",
+            "src/grpc.ts",
+            "src/src.ts",
+            "src/arc.old.ts",
+            "docs/requirements.md",
             "tools/a.py",
             "web/a.js",
             "test/a_tests.rs",
@@ -753,6 +770,18 @@ mod tests {
         }
         let one_blank = "def a():\n    return 2\n\ndef c():\n    return 1\n";
         assert!(!only_hunks_changed(&marked, one_blank));
+        // A long piece that nearly fits at every line, as an attacker sets it.
+        let lines = "\n".repeat(400_000);
+        let (near, piece) = (format!("{lines}y\n"), format!("{lines}x\n"));
+        let marked = format!("top\n{0}{piece}{0}end\n", hunk.unwrap());
+        let began = std::time::Instant::now();
+        let good = format!("top\n{near}{piece}end\n");
+        assert!(only_hunks_changed(&marked, &good));
+        assert!(!only_hunks_changed(
+            &marked,
+            &format!("top\n{near}{near}end\n")
+        ));
+        assert!(began.elapsed().as_millis() < 1500, "{:?}", began.elapsed());
         // A hunk at each edge of the file has nothing around it.
         assert!(only_hunks_changed(hunk.unwrap(), "x"));
         assert!(!only_hunks_changed("no hunk\n", "no hunk\n"));

@@ -3,6 +3,17 @@
 //! them, a header, a key, a name of a field nobody knew, is not in the new one,
 //! and its texts come back apart, to be looked for in what the agent leaves.
 //!
+//! Written through as they stand are the host and the port of the endpoint, the
+//! parts of its path that `PATH_WORDS` and a version make, and the id of the
+//! model: a key that stands in one of these is given to the agent. Numbers, ids
+//! and names of models are in no list of what was left out, since they are in
+//! ordinary text; a field's name and what is taken from a variable or a command
+//! are not there either.
+//!
+//! What was left out, of the other providers too, is searched for whole: a piece
+//! of it is not found, but for a long part of an address behind its host and a
+//! long word behind a space (`spelled` of the cycle).
+//!
 //! A list that cannot be written anew without a key, or that does not say it
 //! needs none, is refused with a reason.
 
@@ -124,13 +135,20 @@ const TRIES: [&[&str]; 7] = [
     &["retry", "provider", "maxRetryDelayMs"],
 ];
 
-/// Every text of `of`, at any depth, but the names of variables.
+/// Every text of `of`, at any depth, that can be a secret: none of a variable or
+/// a command, no number, and no id or name.
 fn texts(of: &J, into: &mut Vec<String>) {
     match of {
         J::Str(s) if !s.starts_with(['$', '!']) => into.push(s.clone()),
-        J::Num(n) => into.push(n.clone()),
         J::Arr(list) => list.iter().for_each(|v| texts(v, into)),
-        J::Obj(fields) => fields.iter().for_each(|(_, v)| texts(v, into)),
+        J::Obj(fields) => {
+            for (name, value) in fields {
+                let shown = matches!(name.as_str(), "id" | "name") && value.as_str().is_some();
+                if !shown {
+                    texts(value, into);
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -177,8 +195,18 @@ fn plain_address(url: &str) -> Result<(), &'static str> {
         return Err("the address of the model's endpoint has an account or a query in it, which can be a key");
     }
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let sign = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']');
-    if host.is_empty() || !host.bytes().all(sign) {
+    // A port is digits, behind a name, an address or an IPv6 one in brackets.
+    let (name, port) = match host.rsplit_once(':') {
+        Some((name, port)) if !port.contains(']') => (name, port),
+        _ => (host, "80"),
+    };
+    let sign = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-');
+    let named = match name.strip_prefix('[').and_then(|n| n.strip_suffix(']')) {
+        Some(six) => six.parse::<std::net::Ipv6Addr>().is_ok(),
+        None => !name.is_empty() && name.bytes().all(sign),
+    };
+    let ported = (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit());
+    if !named || !ported {
         return Err("the address of the model's endpoint names no host");
     }
     let version = |part: &str| {
@@ -346,7 +374,17 @@ mod tests {
             let left = format!("{KEY}{left}");
             assert!(made.left_out.contains(&left), "{left}");
         }
-        assert!(!made.left_out.iter().any(|s| s.contains("TEHAS_MODEL_KEY")));
+        // A variable, a number, an id and a name are none of them.
+        for no in [
+            "$TEHAS_MODEL_KEY_MAIN",
+            "m2",
+            "other",
+            "Shown",
+            "A name",
+            "1000",
+        ] {
+            assert!(!made.left_out.contains(&no.to_string()), "{no}");
+        }
         // The one provider with the model is found without its name.
         assert!(models(&text, "", "m").is_ok());
     }
@@ -381,6 +419,9 @@ mod tests {
             (url(&format!("http://m/{KEY}/v1")), "the path"),
             (url("file:///a"), "no http"),
             (url("http:///v1"), "no host"),
+            (url(&format!("http://m:{KEY}/v1")), "no host"),
+            (url("http://m:/v1"), "no host"),
+            (url("http://[made-up]/v1"), "no host"),
             (with(&OPEN.replace("openai-completions", "mine")), "no API"),
             (list("{}"), "does not name"),
             ("{}".into(), "no providers"),
@@ -395,6 +436,15 @@ mod tests {
         let on_model =
             format!(r#"{{{OPEN}, "models": [{{"id": "m", "headers": {{"X-A": "b"}}}}]}}"#);
         assert!(why(&list(&on_model)).contains("a header"));
+        // The address of the model itself is the one that is judged.
+        let own = |u: &str| {
+            let model = format!(r#"{{"id": "m", "baseUrl": "{u}"}}"#);
+            list(&format!(r#"{{{OPEN}, "models": [{model}]}}"#))
+        };
+        assert!(why(&own(&format!("http://m2/v1?key={KEY}"))).contains("a query"));
+        let made = models(&own("http://m2/v1"), "p", "m").ok().unwrap();
+        assert!(made.text.contains("http://m2/v1") && !made.text.contains("m:8080"));
+        assert_eq!(why(&url("http://[::1]:8080/v1")), "taken");
         assert!(models(&with(OPEN), "q", "m").is_err());
         assert!(models(&with(OPEN), "p", "other").is_err());
         let two = r#"{"providers": {"p": {"models": [{"id": "m"}]},

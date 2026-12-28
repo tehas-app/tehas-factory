@@ -30,6 +30,7 @@ pub struct Places<'a> {
 #[derive(Default)]
 struct Gathered {
     secrets: Secrets,
+    /// What the search does not know, each in words.
     unread: Vec<String>,
 }
 
@@ -37,6 +38,14 @@ struct Gathered {
 /// never a value: one that is too short is found in any text, so nothing could
 /// be said of the result.
 pub fn secrets(from: &Places) -> Result<Secrets, String> {
+    // Without them every file is one that is not there.
+    for (name, at) in [("HOME", from.account), ("TEHAS_HOME", from.factory)] {
+        if !at.is_absolute() {
+            return Err(format!(
+                "{name} is no absolute path, so the secrets of this host are not known"
+            ));
+        }
+    }
     let mut all = Gathered::default();
     for (name, value) in from.vars {
         all.setting(name, value)?;
@@ -51,31 +60,53 @@ pub fn secrets(from: &Places) -> Result<Secrets, String> {
     for folder in folders.chain(logins) {
         let token = folder.join("token");
         if let Some(text) = all.text(&token) {
-            all.one(&token.display().to_string(), &text)?;
+            all.one(&token.display().to_string(), &text, true)?;
         }
     }
     for what in &all.unread {
-        eprintln!(
-            "tehas work: {what} cannot be read, so what a model leaves is not searched for what it holds"
-        );
+        eprintln!("tehas work: {what}, so what a model leaves is not searched for it");
     }
     Ok(all.secrets)
 }
 
-/// Whether a variable's name says that its value is a secret. The last two are
-/// names the mask's rule does not know.
-fn secret_name(name: &str) -> bool {
+/// Whether `name` has one of `words` between its underscores.
+fn has_word(name: &str, words: &[&str]) -> bool {
     let upper = name.to_ascii_uppercase();
-    // How long something waits for a token is no token.
-    !upper.ends_with("_WAIT")
-        && (secret::secret_name(name) || upper.ends_with("_PAT") || upper.ends_with("_AUTH"))
+    upper.split('_').any(|w| words.contains(&w))
 }
 
-/// Whether the value of `name` is the path of a file and not the secret.
+/// Whether a variable is a secret by its name and value. The names with PAT and
+/// AUTH the mask's rule does not know.
+fn is_secret(name: &str, value: &str) -> bool {
+    // How many tokens, or how long something waits for one, is no token.
+    let counts = has_word(name, &["BUDGET", "LIMIT", "COUNT", "WAIT"])
+        && value.bytes().all(|b| b.is_ascii_digit());
+    !counts && (secret::secret_name(name) || has_word(name, &["PAT", "AUTH"]))
+}
+
+/// Whether a value of this name can only be a secret, so a short one stops the
+/// run. A name that holds KEY or TOKEN in another word, KEYBOARD for one, can be
+/// anything, and a short value of it is told in the log.
+fn is_surely_secret(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    has_word(name, &["KEY", "KEYS", "TOKEN", "TOKENS"])
+        || ["SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"]
+            .iter()
+            .any(|w| upper.contains(w))
+}
+
+/// Whether the value of `name` is the path of a file and not the secret. A model
+/// key is a key, whatever it looks like.
 fn is_path(name: &str, value: &str) -> bool {
+    if name.starts_with(settings::rules::MODEL_KEY) {
+        return false;
+    }
     let last = value.rsplit('/').next().unwrap_or("");
     settings::rules::holds_path(name)
-        || (value.starts_with('/') && (last.contains('.') || Path::new(value).exists()))
+        || (value.starts_with('/')
+            && (last.contains('.')
+                || has_word(name, &["DIR", "FILE", "PATH", "HOME"])
+                || Path::new(value).exists()))
 }
 
 /// The password in the address `value`, `scheme://name:password@host`.
@@ -89,16 +120,20 @@ fn password(value: &str) -> Option<&str> {
 impl Gathered {
     fn setting(&mut self, name: &str, value: &str) -> Result<(), String> {
         let value = value.trim();
-        if !secret_name(name) {
+        if !is_secret(name, value) {
             return match password(value).filter(|p| !p.is_empty()) {
-                Some(p) => self.one(name, p),
+                Some(p) => self.one(name, p, true),
                 None => Ok(()),
             };
         }
         if is_path(name, value) {
             let path = PathBuf::from(value);
+            if !path.exists() {
+                let gone = format!("the file that {name} names is not there");
+                self.unread.push(gone);
+            }
             return match self.text(&path) {
-                Some(text) => self.one(name, &text),
+                Some(text) => self.one(name, &text, true),
                 None => Ok(()),
             };
         }
@@ -107,11 +142,11 @@ impl Gathered {
         if upper.ends_with("KEYS") || upper.ends_with("TOKENS") {
             let parts = value.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';'));
             for part in parts.filter(|p| !p.is_empty()) {
-                self.one(name, part)?;
+                self.one(name, part, true)?;
             }
             return Ok(());
         }
-        self.one(name, value)
+        self.one(name, value, is_surely_secret(name))
     }
 
     fn kept(&mut self, row: kept::Kept, path: &Path) -> Result<(), String> {
@@ -122,7 +157,7 @@ impl Gathered {
             return Ok(());
         };
         match row.holds() {
-            Holds::Value | Holds::Block => self.one(row.name(), &text),
+            Holds::Value | Holds::Block => self.one(row.name(), &text, true),
             Holds::Lines => env_file::assigned(&text)
                 .iter()
                 .try_for_each(|(name, value)| self.setting(name, value)),
@@ -131,8 +166,9 @@ impl Gathered {
         }
     }
 
-    /// One secret of `whose`, a private key without its first and last line.
-    fn one(&mut self, whose: &str, value: &str) -> Result<(), String> {
+    /// One secret of `whose`, a private key without its first and last line. A
+    /// short one stops the run where it is surely a secret.
+    fn one(&mut self, whose: &str, value: &str, sure: bool) -> Result<(), String> {
         let value = value.trim();
         if value.is_empty() {
             return Ok(());
@@ -141,9 +177,15 @@ impl Gathered {
             true => self.secrets.private_key(value),
             false => self.secrets.key(value),
         };
-        known.then_some(()).ok_or_else(|| {
-            format!("the secret of {whose} is too short to be looked for in what a model leaves")
-        })
+        if known {
+            return Ok(());
+        }
+        let short = format!("the value of {whose} is too short to be looked for");
+        if sure {
+            return Err(format!("{short} in what a model leaves"));
+        }
+        self.unread.push(short);
+        Ok(())
     }
 
     /// What a file holds, None when there is none.
@@ -156,7 +198,8 @@ impl Gathered {
             Err(_) => {
                 let gone = fs::metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound);
                 if !gone {
-                    self.unread.push(path.display().to_string());
+                    self.unread
+                        .push(format!("{} cannot be read", path.display()));
                 }
                 None
             }
@@ -220,6 +263,46 @@ mod tests {
         }
         assert!(of(&[("X_KEYS", "one-long-enough short")]).is_err());
         assert!(of(&[("GH_TOKEN", ""), ("TEHAS_DEV_TOKEN_WAIT", "5")]).is_ok());
+        for (name, value) in [
+            ("PI_ENSEMBLE_TOKEN_BUDGET_OPS", "200000"),
+            ("X_KEY_LIMIT", "12"),
+            ("X_TOKEN_COUNT", "3"),
+            ("SOME_KEYBOARD_LAYOUT", "us"),
+            ("KEYTIMEOUT", "1"),
+        ] {
+            assert!(of(&[(name, value)]).is_ok(), "{name}");
+        }
+        // Digits alone are what makes it a number, and a long one is searched.
+        assert!(of(&[("X_KEY_LIMIT", "a-1")]).is_err());
+        assert!(of(&[("MYTOKEN", KEY)]).unwrap().stand_in(KEY));
+        // One that is not surely a secret is told in the log.
+        let mut all = Gathered::default();
+        all.setting("SOME_KEYBOARD_LAYOUT", "us").unwrap();
+        assert!(all.unread[0].contains("SOME_KEYBOARD_LAYOUT"));
+    }
+
+    #[test]
+    fn a_model_key_that_looks_like_a_path_is_a_key() {
+        let key = "/made/up.0123456789abcdef";
+        let all = of(&[("TEHAS_MODEL_KEY_A", key)]).unwrap();
+        assert!(all.stand_in(key));
+    }
+
+    #[test]
+    fn a_host_without_its_homes_is_no_host_without_secrets() {
+        let here = Path::new("/nonexistent");
+        for (account, factory, name) in [
+            (Path::new(""), here, "HOME"),
+            (here, Path::new(""), "TEHAS_HOME"),
+            (here, Path::new("tehas"), "TEHAS_HOME"),
+        ] {
+            let why = secrets(&Places {
+                vars: &[],
+                account,
+                factory,
+            });
+            assert!(why.err().unwrap().starts_with(name), "{name}");
+        }
     }
 
     #[test]
@@ -302,6 +385,13 @@ mod tests {
         assert!(all.unread.is_empty());
         fs::write(d.join("large"), vec![b'x'; LONGEST as usize + 1]).unwrap();
         assert_eq!(all.text(&d.join("large")), None);
-        assert_eq!(all.unread, [d.join("large").display().to_string()]);
+        let large = format!("{} cannot be read", d.join("large").display());
+        assert_eq!(all.unread, [large]);
+        // A path that leads nowhere is told by its variable.
+        all.unread.clear();
+        all.setting("A_KEY", "/nonexistent/a.pem").unwrap();
+        all.setting("A_TOKEN_FILE", "/nonexistent/a").unwrap();
+        let told = |name: &str| format!("the file that {name} names is not there");
+        assert_eq!(all.unread, [told("A_KEY"), told("A_TOKEN_FILE")]);
     }
 }

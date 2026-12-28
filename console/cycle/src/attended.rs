@@ -8,7 +8,7 @@
 //! start of the issue remove what stands under it.
 
 use std::fs;
-use std::io::{BufReader, PipeReader, PipeWriter};
+use std::io::{BufReader, PipeReader, PipeWriter, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -23,6 +23,9 @@ const CLIENT: Duration = Duration::from_secs(5);
 
 /// How long what the run said may take to be written once its client is gone.
 const LOG: Duration = Duration::from_secs(10);
+
+/// The most of what the run says that is kept, in bytes.
+const MOST_LOG: u64 = 4 << 20;
 
 /// The seconds one removal may take, how often it is asked, and how long in all
 /// of a docker that does not answer.
@@ -79,8 +82,13 @@ impl Attended<'_> {
             .map_err(|e| format!("the container could not be started: {e}"))?;
         let (wrote, written) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut log = log;
-            let _ = tehas_core::mask::mask_stream(&mut BufReader::new(said), &mut log);
+            let (mut said, mut log) = (said, log);
+            let mut first = BufReader::new(said.by_ref().take(MOST_LOG));
+            let _ = tehas_core::mask::mask_stream(&mut first, &mut log);
+            // The rest is read, so the run does not wait on a full pipe.
+            if std::io::copy(&mut said, &mut std::io::sink()).is_ok_and(|n| n > 0) {
+                let _ = writeln!(log, "\ntehas work: the run said more, which is not kept");
+            }
             let _ = wrote.send(());
         });
         let end = self.watched(&mut client);
@@ -290,5 +298,15 @@ pub(crate) mod tests {
         let log = fs::read_to_string(d.join("log")).unwrap();
         assert!(log.contains("it is ") && log.contains("and "), "{log}");
         assert!(!log.contains(secret), "{log}");
+    }
+
+    #[test]
+    fn what_the_run_says_is_kept_up_to_a_bound() {
+        let d = TestDir::new("attended");
+        let no = AtomicBool::new(false);
+        let body = format!("yes made-up | head -c {} ;;", 3 * MOST_LOG);
+        assert_eq!(ran(d.path(), &body, LONG, &no), Ok(End::Exit(0)));
+        let size = fs::metadata(d.join("log")).unwrap().len();
+        assert!((MOST_LOG / 2..MOST_LOG + 100).contains(&size), "{size}");
     }
 }

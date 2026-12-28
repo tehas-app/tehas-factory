@@ -18,17 +18,24 @@
 //! The repository is never mounted and the host runs no git in the directory:
 //! what comes back from the run is the text of the files that conflicted. git
 //! writes the tree to the disk of the host, so every call has the pins of
-//! `host_git`, no attribute of the request names a program, and a tree is counted
-//! before it is written.
+//! `host_git`, and no attribute of the request names a program.
+//!
+//! What the host does about one pull request has two bounds. What is written is
+//! counted before the first of it: both sides before git merges them, since a
+//! merge writes no more objects than their files and folders are, and the result
+//! with the marked texts before it is laid out. And all of it, from the first
+//! look at the sides to the commit, has [`JUDGEMENT`], whatever takes the time:
+//! the search for renames, a long file, the names of the project. A merge past
+//! either waits for a person. The run of the agent has a time of its own.
 //!
 //! The directory of the merge goes with the value that names it, whatever ends
 //! the merge.
 
 use crate::attended::{Attended, End};
 use crate::held::{self, Places};
-use crate::host_git::{self, NoTree};
+use crate::host_git::{self, Halt, NoTree, Pace};
 use crate::resolve::{self, Sides, MARK};
-use crate::spelled::Secrets;
+use crate::spelled::{Read, Secrets};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,6 +48,10 @@ use tehas_core::sandbox::{self, ResolveRun};
 /// The seconds of the agent's run: the longest of the thirty measured took under
 /// six minutes.
 pub const RUN_WAIT: u64 = 900;
+
+/// The time the host takes for one pull request, without the run. The slowest of
+/// 140 past conflicts of this project was laid out in under a second.
+pub const JUDGEMENT: Duration = Duration::from_secs(120);
 
 /// The most subjects of one side the agent is shown, and their length.
 const SUBJECTS: &str = "-15";
@@ -103,12 +114,43 @@ pub struct Laid {
     theirs: String,
     /// Each file that conflicts, with its marked text.
     files: BTreeMap<String, String>,
+    /// What is left of [`JUDGEMENT`].
+    left: Duration,
+}
+
+/// The repository of the host, and the time that is left for it.
+struct Git<'a> {
+    repo: &'a Path,
+    pace: Pace<'a>,
+}
+
+impl<'a> Git<'a> {
+    fn new(repo: &'a Path, left: Duration, stop: &'a AtomicBool) -> Git<'a> {
+        Git {
+            repo,
+            pace: Pace::new(left, stop),
+        }
+    }
+
+    /// Whether to go on.
+    fn check(&self) -> Result<(), No> {
+        self.pace.check().map_err(|halt| match halt {
+            Halt::Stopped => No::Stopped,
+            Halt::Late => No::Person(format!(
+                "the host did not judge the merge within {}s",
+                JUDGEMENT.as_secs()
+            )),
+        })
+    }
 }
 
 /// A merge whose run ended well, its container gone.
 pub struct Asked {
     laid: Laid,
     secrets: Secrets,
+    /// The texts of the host's files of Pi that the run was not given. They can be
+    /// ordinary words, so one counts only where the run added it.
+    texts: Vec<Secrets>,
 }
 
 /// The line of the merge commit that says a model resolved it. It goes wherever
@@ -134,6 +176,8 @@ pub fn by_model(repo: &Path, base: &str, head: &str) -> Result<bool, No> {
     {
         return Err(No::Host("a side of the range is no commit".into()));
     }
+    let stop = AtomicBool::new(false);
+    let repo = &Git::new(repo, JUDGEMENT, &stop);
     let shallow = said(repo, None, &["rev-parse", "--is-shallow-repository"])?;
     if shallow.trim_ascii() != b"false" {
         return Err(No::Host(
@@ -162,9 +206,9 @@ fn verb<'a>(args: &[&'a str]) -> &'a str {
     ""
 }
 
-/// git in `repo`, with an index of its own when given one: what it printed and
+/// git in the repository, with an index of its own when given one: what it printed and
 /// its exit status, which the caller judges.
-fn git(repo: &Path, index: Option<&Path>, args: &[&str]) -> Result<(i32, Vec<u8>), No> {
+fn git(repo: &Git, index: Option<&Path>, args: &[&str]) -> Result<(i32, Vec<u8>), No> {
     match git_within(repo, index, None, args, MOST_ANSWER)? {
         Some(said) => Ok(said),
         None => Err(No::Person(
@@ -176,18 +220,18 @@ fn git(repo: &Path, index: Option<&Path>, args: &[&str]) -> Result<(i32, Vec<u8>
 /// [`git`] with the file it reads from, when it has one, and a bound of its own:
 /// None when it says more than `most` bytes.
 fn git_within(
-    repo: &Path,
+    repo: &Git,
     index: Option<&Path>,
     input: Option<&Path>,
     args: &[&str],
     most: u64,
 ) -> Result<Option<(i32, Vec<u8>)>, No> {
     let verb = verb(args);
-    let mut cmd = crate::conflict::bounded_git("timeout");
-    cmd.args(host_git::PINS)
-        .args(host_git::NO_ATTRIBUTES)
-        .args(["--no-replace-objects", "--literal-pathspecs", "-C"])
-        .arg(repo)
+    repo.check()?;
+    let mut cmd = repo.pace.git();
+    cmd.args(host_git::NO_ATTRIBUTES)
+        .args(["--literal-pathspecs", "-C"])
+        .arg(repo.repo)
         .args(args);
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);
@@ -197,6 +241,8 @@ fn git_within(
     }
     let said = host_git::answered(cmd, most)
         .map_err(|e| No::Host(format!("git {verb} could not be asked: {e}")))?;
+    // One that was ended by the time says so, whatever its status is.
+    repo.check()?;
     let Some(said) = said else {
         return Ok(None);
     };
@@ -205,6 +251,10 @@ fn git_within(
         // quote them, since they name the request's own files.
         for line in first(&said.err) {
             eprintln!("tehas work: git {verb}: {line}");
+        }
+        // Its own word for the bound of `host_git`.
+        if String::from_utf8_lossy(&said.err).contains("ut of memory") {
+            return Err(No::Person("git needs too much memory for the merge".into()));
         }
     }
     Ok(Some((said.rc, said.out)))
@@ -218,7 +268,7 @@ fn first(err: &[u8]) -> Vec<String> {
 }
 
 /// What git printed, when it ended well.
-fn said(repo: &Path, index: Option<&Path>, args: &[&str]) -> Result<Vec<u8>, No> {
+fn said(repo: &Git, index: Option<&Path>, args: &[&str]) -> Result<Vec<u8>, No> {
     match git(repo, index, args)? {
         (0, out) => Ok(out),
         (rc, _) => Err(ended(args, rc)),
@@ -250,7 +300,7 @@ fn io(what: &str) -> impl Fn(std::io::Error) -> No + '_ {
 /// A file as the merge leaves it, its conflicts between markers of [`MARK`]
 /// characters and the text both sides started from among them. None when a side
 /// is no text.
-fn marked(repo: &Path, dir: &Place, sides: &Sides) -> Result<Option<String>, No> {
+fn marked(repo: &Git, dir: &Place, sides: &Sides) -> Result<Option<String>, No> {
     let mut names = vec![];
     for (name, side) in ["base", "ours", "theirs"].iter().zip(&sides.ids) {
         let file = dir.join(name);
@@ -291,17 +341,20 @@ fn marked(repo: &Path, dir: &Place, sides: &Sides) -> Result<Option<String>, No>
     }
 }
 
-/// Whether a tree may be written out.
-fn fits(repo: &Path, tree: &str) -> Result<(), No> {
-    host_git::fits(repo, tree).map_err(|why| match why {
-        NoTree::Large(why) => No::Person(format!("the merge is too large: {why}")),
+/// Whether a tree may be written out, with `beside` bytes more. `what` it is
+/// begins the reason.
+fn fits(repo: &Git, what: &str, tree: &str, beside: u64) -> Result<(), No> {
+    let fits = host_git::fits(repo.repo, tree, beside, &repo.pace);
+    repo.check()?;
+    fits.map_err(|why| match why {
+        NoTree::Large(why) => No::Person(format!("{what} is too large: {why}")),
         NoTree::Unread => No::Host("the tree of the merge could not be listed".into()),
     })
 }
 
 /// The entries of `paths` in a tree or a commit.
 fn listed<'a>(
-    repo: &Path,
+    repo: &Git,
     tree: &'a str,
     paths: impl Iterator<Item = &'a String>,
 ) -> Result<BTreeMap<String, String>, No> {
@@ -314,7 +367,7 @@ fn listed<'a>(
 }
 
 /// The paths two trees differ at, one name each: a renamed file is two.
-fn differ(repo: &Path, from: &str, to: &str) -> Result<BTreeSet<Vec<u8>>, No> {
+fn differ(repo: &Git, from: &str, to: &str) -> Result<BTreeSet<Vec<u8>>, No> {
     let words = [
         "diff-tree",
         "-r",
@@ -333,7 +386,7 @@ fn differ(repo: &Path, from: &str, to: &str) -> Result<BTreeSet<Vec<u8>>, No> {
 /// to be merged so: `-merge`, `binary`, or a driver of the project's own. git was
 /// asked without the attributes, so it merged those files as any other.
 fn merged_against_its_word(
-    repo: &Path,
+    repo: &Git,
     dir: &Place,
     tree: &str,
     sides: [&str; 2],
@@ -387,8 +440,19 @@ fn told(out: &str) -> Option<(&str, &str, &str)> {
 }
 
 /// Merge the commit `theirs` into `ours` and lay the result out in `dir`, which
-/// is made here. `repo` is written objects only.
-pub fn lay(repo: &Path, ours: &str, theirs: &str, dir: &Path) -> Result<Laid, No> {
+/// is made here. `repo` is written objects only. `stop` is the flag a signal to
+/// the cycle sets.
+pub fn lay(
+    repo: &Path,
+    ours: &str,
+    theirs: &str,
+    dir: &Path,
+    stop: &AtomicBool,
+) -> Result<Laid, No> {
+    lay_within(&Git::new(repo, JUDGEMENT, stop), ours, theirs, dir)
+}
+
+fn lay_within(repo: &Git, ours: &str, theirs: &str, dir: &Path) -> Result<Laid, No> {
     if ![ours, theirs]
         .iter()
         .all(|c| tehas_core::grammar::commit_id(c))
@@ -397,13 +461,13 @@ pub fn lay(repo: &Path, ours: &str, theirs: &str, dir: &Path) -> Result<Laid, No
     }
     let own = said(repo, None, &["rev-parse", "--git-path", "info/attributes"])?;
     let own = String::from_utf8_lossy(&own).trim_end().to_string();
-    if host_git::own_attributes(repo.join(own)) {
+    if host_git::own_attributes(repo.repo.join(own)) {
         return Err(No::Host(
             "the repository of the host has attributes of its own, which can name programs".into(),
         ));
     }
-    fits(repo, ours)?;
-    fits(repo, theirs)?;
+    fits(repo, "the project", ours, 0)?;
+    fits(repo, "the project", theirs, 0)?;
     let words = ["merge-tree", "--write-tree", "-z", "--messages"];
     let (rc, out) = git(repo, None, &[&words[..], &[ours, theirs]].concat())?;
     match rc {
@@ -424,6 +488,7 @@ pub fn lay(repo: &Path, ours: &str, theirs: &str, dir: &Path) -> Result<Laid, No
     let mut texts = BTreeMap::new();
     if files.len() <= resolve::MOST_FILES {
         for (path, sides) in files.iter().filter(|(_, s)| s.both()) {
+            repo.check()?;
             if let Some(text) = marked(repo, &dir, sides)? {
                 texts.insert(path.clone(), text);
             }
@@ -456,7 +521,8 @@ pub fn lay(repo: &Path, ours: &str, theirs: &str, dir: &Path) -> Result<Laid, No
         ));
     }
 
-    fits(repo, &tree)?;
+    let marked = texts.values().map(|t| t.len() as u64).sum();
+    fits(repo, "the merge", &tree, marked)?;
     let work = dir.join("tree");
     fs::create_dir(&work).map_err(io("the directory of the merge could not be made"))?;
     let index = dir.join("index");
@@ -475,6 +541,7 @@ pub fn lay(repo: &Path, ours: &str, theirs: &str, dir: &Path) -> Result<Laid, No
         ours: ours.to_string(),
         theirs: theirs.to_string(),
         files: texts,
+        left: repo.pace.left(),
     })
 }
 
@@ -486,7 +553,7 @@ impl Laid {
 
     /// What one side did to the files: the subjects of its commits that the
     /// other does not hold.
-    fn subjects(&self, repo: &Path, from: &str, to: &str) -> Result<String, No> {
+    fn subjects(&self, repo: &Git, from: &str, to: &str) -> Result<String, No> {
         let range = format!("{from}..{to}");
         let files = self.files();
         let mut words = vec!["log", "--no-merges", "--format=%s", SUBJECTS, &range, "--"];
@@ -508,7 +575,7 @@ impl Laid {
     /// What the agent is asked. The words are those the resolver was measured
     /// with, but for the line on what stands outside the places that conflict:
     /// it allowed a change there that the merge needs, and `check` allows none.
-    pub fn brief(&self, repo: &Path) -> Result<String, No> {
+    fn brief(&self, repo: &Git) -> Result<String, No> {
         let files: Vec<String> = self.files.keys().map(|f| format!("- {f}")).collect();
         Ok(format!(
             "Git could not merge two branches of this project. Finish the merge by editing the files that conflict, and only those:
@@ -568,7 +635,7 @@ When you are done, say in one or two sentences what you kept.",
     }
 
     fn ask_within(
-        self,
+        mut self,
         repo: &Path,
         with: &With,
         stop: &AtomicBool,
@@ -579,9 +646,14 @@ When you are done, say in one or two sentences what you kept.",
         sandbox::shape(with.limits, with.security)
             .map_err(|_| No::Host("the limits of the run are not those of a cycle".into()))?;
         let (models, settings) = with.plain_files()?;
-        let mut secrets = held::secrets(places).map_err(No::Host)?;
+        let secrets = held::secrets(places).map_err(No::Host)?;
         let left_out = models.left_out.iter().chain(&settings.left_out);
-        left_out.for_each(|text| secrets.literal(text));
+        let texts = left_out.map(|text| {
+            let mut one = Secrets::default();
+            one.literal(text);
+            one
+        });
+        let texts: Vec<Secrets> = texts.collect();
         let written = |name: &str, text: &str| {
             let at = self.dir.join(name);
             fs::write(&at, text).map_err(io("a file of the run could not be written"))?;
@@ -589,7 +661,9 @@ When you are done, say in one or two sentences what you kept.",
         };
         let models = written("models.json", &models.text)?;
         let settings = written("settings.json", &settings.text)?;
-        let brief = self.brief(repo)?;
+        let git = Git::new(repo, self.left, stop);
+        let brief = self.brief(&git)?;
+        self.left = git.pace.left();
         let words = sandbox::resolve_run(&ResolveRun {
             name: with.name,
             cid_file: with.cid_file,
@@ -618,6 +692,7 @@ When you are done, say in one or two sentences what you kept.",
             End::Exit(0) => Ok(Asked {
                 laid: self,
                 secrets,
+                texts,
             }),
             End::Exit(rc) => Err(No::Host(format!("the run of the agent ended with {rc}"))),
             End::Late => Err(No::Person(format!(
@@ -638,40 +713,58 @@ When you are done, say in one or two sentences what you kept.",
         }
         text(fs::read(&file).ok()?)
     }
-
-    /// What the run left, before anything of it is written to the repository.
-    /// Every file is searched before one of them is refused for another reason.
-    fn left(&self, secrets: &Secrets) -> Result<BTreeMap<String, String>, No> {
-        let read: Vec<(&String, Option<String>)> = self
-            .files
-            .iter()
-            .map(|(path, marked)| (path, self.read(path, marked)))
-            .collect();
-        for (path, text) in &read {
-            if text.as_ref().is_some_and(|t| secrets.stand_in(t)) {
-                return Err(No::Secret(path.to_string()));
-            }
-        }
-        read.into_iter()
-            .map(|(path, text)| Some((path.clone(), text?)))
-            .collect::<Option<_>>()
-            .ok_or_else(|| No::Person("the model left a file that cannot be read".into()))
-    }
 }
 
 impl Asked {
+    /// What the run left, before anything of it is written to the repository.
+    /// Every file is searched before one of them is refused for another reason.
+    fn left(&self, repo: &Git) -> Result<BTreeMap<String, String>, No> {
+        let laid = &self.laid;
+        let (mut texts, mut unread) = (BTreeMap::new(), false);
+        let go_on = || repo.check();
+        for (path, marked) in &laid.files {
+            repo.check()?;
+            let Some(text) = laid.read(path, marked) else {
+                unread = true;
+                continue;
+            };
+            let (now, before) = (Read::new(&text), Read::new(marked));
+            let mut found = self.secrets.times(&now, 1, &go_on)? > 0;
+            for one in &self.texts {
+                let times = one.times(&now, usize::MAX, &go_on)?;
+                found |= times > 0 && times > one.times(&before, times, &go_on)?;
+            }
+            if found {
+                return Err(No::Secret(path.clone()));
+            }
+            texts.insert(path.clone(), text);
+        }
+        if unread {
+            return Err(No::Person(
+                "the model left a file that cannot be read".into(),
+            ));
+        }
+        Ok(texts)
+    }
+
     /// The merge commit of what the run left, by `who` (a name and an address).
     /// Only the files that conflicted are read back, once: what is searched is
     /// what is judged and committed.
-    pub fn finish(&self, repo: &Path, who: (&str, &str)) -> Result<Resolved, No> {
-        self.laid.commit(repo, who, self.laid.left(&self.secrets)?)
+    pub fn finish(
+        &self,
+        repo: &Path,
+        who: (&str, &str),
+        stop: &AtomicBool,
+    ) -> Result<Resolved, No> {
+        let git = Git::new(repo, self.laid.left, stop);
+        self.laid.commit(&git, who, self.left(&git)?)
     }
 }
 
 impl Laid {
     fn commit(
         &self,
-        repo: &Path,
+        repo: &Git,
         who: (&str, &str),
         texts: BTreeMap<String, String>,
     ) -> Result<Resolved, No> {
@@ -708,8 +801,14 @@ impl Laid {
                 done.extend(listed(repo, &tree, [&name].into_iter())?);
             }
         }
-        resolve::check(&git_tree, &done, &laid.files, |p| texts.get(p).cloned())
-            .map_err(No::Person)?;
+        // The judgement asks for each file in turn: a file that is not given ends
+        // it, and then the pace says why.
+        let judged = resolve::check(&git_tree, &done, &laid.files, |p| {
+            repo.check().ok()?;
+            texts.get(p).cloned()
+        });
+        repo.check()?;
+        judged.map_err(No::Person)?;
         let (name, mail) = (
             format!("user.name={}", who.0),
             format!("user.email={}", who.1),
@@ -822,6 +921,9 @@ mod tests {
     use tehas_core::testdir::TestDir;
     use tehas_core::testing::GIT_BIN;
 
+    /// No stop comes.
+    static NO: AtomicBool = AtomicBool::new(false);
+
     const WHO: (&str, &str) = ("bot", "bot@example.invalid");
 
     fn run(dir: &Path, args: &[&str]) -> String {
@@ -895,7 +997,7 @@ mod tests {
 
         fn lay(&self) -> Result<Laid, No> {
             let dir = self.dir.path().join("laid");
-            lay(&self.repo(), &self.ours, &self.theirs, &dir)
+            lay(&self.repo(), &self.ours, &self.theirs, &dir, &NO)
         }
 
         /// A file of the merge laid out.
@@ -963,8 +1065,8 @@ mod tests {
         fn finished(&self, path: &str, text: &str) -> Result<Resolved, No> {
             fs::write(self.dir.path().join("new"), text).unwrap();
             let body = format!("cat new >'laid/tree/{path}'; rm up ;;");
-            let asked = self.asked(&body, LONG, &AtomicBool::new(false)).unwrap();
-            asked.finish(&self.repo(), WHO)
+            let asked = self.asked(&body, LONG, &NO).unwrap();
+            asked.finish(&self.repo(), WHO, &NO)
         }
 
         /// The objects of the repository.
@@ -1002,7 +1104,7 @@ mod tests {
         // The text both started from is there, and the agent needs it.
         assert!(shown.contains("\nold\n"), "{shown}");
         assert!(!laid.dir.join("tree/.git").exists());
-        let brief = laid.brief(&r.repo()).unwrap();
+        let brief = laid.brief(&Git::new(&r.repo(), JUDGEMENT, &NO)).unwrap();
         for part in [
             "- src/a b.rs",
             "- the request's own change",
@@ -1029,9 +1131,9 @@ mod tests {
         let r = ordinary();
         let body =
             "cd laid/tree; printf 'top\\nend\\n' >'src/a b.rs'; echo changed >keep; echo n >new ;;";
-        let asked = r.asked(body, LONG, &AtomicBool::new(false)).unwrap();
+        let asked = r.asked(body, LONG, &NO).unwrap();
         assert_eq!(fs::read_to_string(r.file("keep")).unwrap(), "changed\n");
-        let made = asked.finish(&r.repo(), WHO).unwrap().commit;
+        let made = asked.finish(&r.repo(), WHO, &NO).unwrap().commit;
         let names = run(&r.repo(), &["ls-tree", "-r", "--name-only", &made]);
         assert!(!names.contains("new"), "{names}");
         let kept = run(&r.repo(), &["show", &format!("{made}:keep")]);
@@ -1041,8 +1143,8 @@ mod tests {
     #[test]
     fn a_merge_the_model_did_not_finish_is_no_commit() {
         let r = ordinary();
-        let laid = r.asked("true ;;", LONG, &AtomicBool::new(false)).unwrap();
-        let no = |why: &str| match laid.finish(&r.repo(), WHO) {
+        let laid = r.asked("true ;;", LONG, &NO).unwrap();
+        let no = |why: &str| match laid.finish(&r.repo(), WHO, &NO) {
             Err(No::Person(said)) => assert!(said.contains(why), "{said}"),
             other => panic!("{why}: {other:?}"),
         };
@@ -1060,7 +1162,7 @@ mod tests {
         // The same text in the file itself is a merge.
         fs::remove_file(&file).unwrap();
         fs::copy(&other, &file).unwrap();
-        assert!(laid.finish(&r.repo(), WHO).is_ok());
+        assert!(laid.finish(&r.repo(), WHO, &NO).is_ok());
     }
 
     #[test]
@@ -1105,10 +1207,9 @@ mod tests {
 
     #[test]
     fn a_run_that_did_not_end_well_gives_nothing_to_finish() {
-        let no = AtomicBool::new(false);
         let up = |r: &Repo| r.dir.path().join("up").exists();
         let r = ordinary();
-        let ended = r.asked("exit 3 ;;", LONG, &no).err();
+        let ended = r.asked("exit 3 ;;", LONG, &NO).err();
         assert_eq!(
             ended,
             Some(No::Host("the run of the agent ended with 3".into()))
@@ -1116,7 +1217,7 @@ mod tests {
         assert!(!up(&r));
 
         let r = ordinary();
-        let late = r.asked(LASTS, 1000, &no).err();
+        let late = r.asked(LASTS, 1000, &NO).err();
         assert_eq!(
             late,
             Some(No::Person("the model did not end within 1s".into()))
@@ -1144,7 +1245,7 @@ mod tests {
     #[test]
     fn the_run_is_named_and_limited_as_a_cycle_and_given_no_key() {
         let r = ordinary();
-        r.asked("true ;;", LONG, &AtomicBool::new(false)).unwrap();
+        r.asked("true ;;", LONG, &NO).unwrap();
         let calls = fs::read_to_string(r.dir.path().join("calls")).unwrap();
         let cid = r.dir.path().join("7.cid");
         for part in [
@@ -1168,7 +1269,7 @@ mod tests {
             ("made-up", "written in it"),
         ] {
             let r = ordinary();
-            match r.asked_of(key, "true ;;", LONG, &AtomicBool::new(false)) {
+            match r.asked_of(key, "true ;;", LONG, &NO) {
                 Err(No::Host(said)) => assert!(said.contains(why), "{key}: {said}"),
                 _ => panic!("{key} started a run"),
             }
@@ -1177,7 +1278,7 @@ mod tests {
         // Nor does a run start with other limits than a cycle's.
         let mut r = ordinary();
         r.limits = "--memory 64g";
-        let no = r.asked("true ;;", LONG, &AtomicBool::new(false)).err();
+        let no = r.asked("true ;;", LONG, &NO).err();
         assert!(matches!(no, Some(No::Host(why)) if why.contains("limits")));
         assert!(!r.dir.path().join("calls").exists());
     }
@@ -1277,63 +1378,203 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_tree_of_many_bytes_is_not_written_out() {
-        // Some kilobytes of objects, more than the most a tree may be.
-        let zero = vec![b'0'; 32 << 20];
-        let names: Vec<String> = (0..17).map(|n| format!("z{n}")).collect();
-        let mut ours: Vec<(&str, &[u8])> = names.iter().map(|n| (&n[..], &zero[..])).collect();
-        ours.push(("a", b"top\nours\nend\n"));
-        let r = Repo::new(
-            &[("a", b"top\nold\nend\n")],
-            &ours,
-            &[("a", b"top\ntheirs\nend\n")],
-        );
-        person(r.lay(), "more than 512 MiB");
-        assert!(!r.dir.path().join("laid").exists());
-    }
-
-    #[test]
-    fn a_tree_of_many_files_is_not_written_out() {
-        let r = ordinary();
-        let repo = r.repo();
-        // Ten names a folder, five deep: a hundred thousand files of six trees.
-        let given = |words: &[&str], text: &str| {
-            let list = r.dir.path().join("list");
+    impl Repo {
+        /// What git prints for `args`, given `text`.
+        fn given(&self, args: &[&str], text: &[u8]) -> String {
+            let list = self.dir.path().join("list");
             fs::write(&list, text).unwrap();
             let out = Command::new(GIT_BIN)
                 .arg("-C")
-                .arg(&repo)
-                .args(words)
+                .arg(self.repo())
+                .args(args)
                 .stdin(fs::File::open(&list).unwrap())
                 .output()
                 .unwrap();
             assert!(out.status.success(), "{out:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_string()
-        };
-        let mut below = given(&["hash-object", "-w", "--stdin"], "x\n");
-        let mut kind = "100644 blob";
-        for _ in 0..5 {
-            let list: String = (0..10).map(|n| format!("{kind} {below}\tn{n}\n")).collect();
-            below = given(&["mktree"], &list);
-            kind = "040000 tree";
         }
-        let top = run(&repo, &["ls-tree", &r.ours]);
-        let top = given(&["mktree"], &format!("{top}\n{kind} {below}\tzz\n"));
-        let ours = run(&repo, &["commit-tree", &top, "-p", &r.ours, "-m", "many"]);
-        let laid = r.dir.path().join("laid");
-        person(lay(&repo, &ours, &r.theirs, &laid), "more than 50000 files");
+
+        /// A commit over `of` that has these entries of `git mktree` as well.
+        fn grown(&self, of: &str, entries: &str) -> String {
+            let top = run(&self.repo(), &["ls-tree", of]);
+            let tree = self.given(&["mktree"], format!("{top}\n{entries}").as_bytes());
+            run(
+                &self.repo(),
+                &["commit-tree", &tree, "-p", of, "-m", "grown"],
+            )
+        }
+
+        fn lay_of(&self, ours: &str, theirs: &str) -> Result<Laid, No> {
+            let laid = self.dir.path().join("laid");
+            let got = lay(&self.repo(), ours, theirs, &laid, &NO);
+            assert_eq!(laid.exists(), got.is_ok());
+            got
+        }
+    }
+
+    #[test]
+    fn a_tree_of_many_bytes_is_not_written_out() {
+        let r = ordinary();
+        // One object of some kilobytes under many names.
+        let blob = r.given(&["hash-object", "-w", "--stdin"], &vec![b'0'; 32 << 20]);
+        let list = |name: &str, n: usize| -> String {
+            let one = |n| format!("100644 blob {blob}\t{name}{n}\n");
+            (0..n).map(one).collect()
+        };
+        // Each side alone, and two that are too large together.
+        let ours = r.grown(&r.ours, &list("x", 17));
+        person(
+            r.lay_of(&ours, &r.theirs),
+            "the project is too large: it is more than 512",
+        );
+        let theirs = r.grown(&r.theirs, &list("y", 17));
+        person(
+            r.lay_of(&r.ours, &theirs),
+            "the project is too large: it is more than 512",
+        );
+        let ours = r.grown(&r.ours, &list("x", 9));
+        let theirs = r.grown(&r.theirs, &list("y", 9));
+        person(
+            r.lay_of(&ours, &theirs),
+            "the merge is too large: it is more than 512",
+        );
+    }
+
+    #[test]
+    fn a_tree_of_many_entries_is_not_written_out() {
+        let r = ordinary();
+        let blob = r.given(&["hash-object", "-w", "--stdin"], b"x\n");
+        let empty = r.given(&["mktree"], b"");
+        let file = format!("100644 blob {blob}\tf\n");
+        // Ten names a folder, five deep: a hundred thousand entries of six trees.
+        // Then the same of folders alone, which a listing of files leaves out.
+        for last in [
+            format!("100644 blob {blob}"),
+            format!("040000 tree {empty}"),
+        ] {
+            let mut below = last;
+            for _ in 0..5 {
+                let list: String = (0..10).map(|n| format!("{below}\tn{n}\n")).collect();
+                below = format!("040000 tree {}", r.given(&["mktree"], list.as_bytes()));
+            }
+            let ours = r.grown(&r.ours, &format!("{below}\tzz\n"));
+            person(
+                r.lay_of(&ours, &r.theirs),
+                "more than 50000 files and folders",
+            );
+        }
+        // Two thousand files, each in thirty folders of its own.
+        let deep = |depth: usize| {
+            let mut below = file.clone();
+            for _ in 0..depth {
+                below = format!(
+                    "040000 tree {}\td\n",
+                    r.given(&["mktree"], below.as_bytes())
+                );
+            }
+            below
+        };
+        let below = deep(30).replace("\td\n", "");
+        let list: String = (0..2000).map(|n| format!("{below}\tn{n}\n")).collect();
+        let ours = r.grown(&r.ours, &list);
+        person(
+            r.lay_of(&ours, &r.theirs),
+            "more than 50000 files and folders",
+        );
+        // One that is only deep.
+        let ours = r.grown(&r.ours, &deep(900));
+        person(r.lay_of(&ours, &r.theirs), "parts");
+    }
+
+    #[test]
+    fn one_time_and_one_stop_hold_for_the_whole_judgement() {
+        let r = ordinary();
+        let (repo, laid) = (r.repo(), r.dir.path().join("laid"));
+        let late = "did not judge the merge within";
+        let over = Git::new(&repo, Duration::ZERO, &NO);
+        person(lay_within(&over, &r.ours, &r.theirs, &laid), late);
+        let stop = AtomicBool::new(true);
+        let got = lay(&repo, &r.ours, &r.theirs, &laid, &stop);
+        assert!(matches!(got, Err(No::Stopped)));
         assert!(!laid.exists());
+        // What laying it out took is not there for the rest.
+        let fresh = r.lay().unwrap();
+        assert!(fresh.left < JUDGEMENT);
+        drop(fresh);
+        let mut asked = r.asked("true ;;", LONG, &NO).unwrap();
+        assert!(asked.laid.left < JUDGEMENT);
+        assert_eq!(asked.finish(&repo, WHO, &stop).unwrap_err(), No::Stopped);
+        asked.laid.left = Duration::ZERO;
+        match asked.finish(&repo, WHO, &NO) {
+            Err(No::Person(why)) => assert!(why.contains(late), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_long_file_is_judged_in_time() {
+        // Two hunks with a long piece between them that nearly fits at each line.
+        let e = "\n".repeat(400_000);
+        let text = |a: &str, b: &str| format!("top\n{a}\n{e}x\n{b}\nend\n");
+        let ours = text(&format!("a1\n{e}y"), "b1");
+        let r = Repo::new(
+            &[("f", text("a", "b").as_bytes())],
+            &[("f", ours.as_bytes())],
+            &[("f", text("a2", "b2").as_bytes())],
+        );
+        let asked = r.asked("true ;;", LONG, &NO).unwrap();
+        fs::write(r.file("f"), &ours).unwrap();
+        let began = std::time::Instant::now();
+        let _ = asked.finish(&r.repo(), WHO, &NO).unwrap();
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_merge_that_needs_much_memory_waits_for_a_person() {
+        let r = ordinary();
+        let repo = r.repo();
+        let git = Git::new(&repo, JUDGEMENT, &NO);
+        // git in the words it has for the end of its memory.
+        let alias = "alias.much=!echo 'fatal: Out of memory, malloc failed' >&2; exit 128";
+        let got = said(&git, None, &["-c", alias, "much"]);
+        assert!(matches!(got, Err(No::Person(why)) if why.contains("memory")));
+    }
+
+    #[test]
+    fn a_text_of_the_model_list_counts_where_the_run_added_it() {
+        // The note of the list stands in the project already.
+        let line = |side: &str| format!("top\n{NOTE} {side}\nend\n");
+        let r = Repo::new(
+            &[("a", line("old").as_bytes())],
+            &[("a", line("ours").as_bytes())],
+            &[("a", line("theirs").as_bytes())],
+        );
+        assert!(r.finished("a", &line("both")).is_ok());
+        // Three times are in the marked text, and four are not.
+        let more = format!("top\n{}end\n", format!("{NOTE}\n").repeat(4));
+        assert_eq!(r.finished("a", &more).unwrap_err(), No::Secret("a".into()));
+        // A secret of the environment has no such exception.
+        let line = |side: &str| format!("top\n{OTHER} {side}\nend\n");
+        let r = Repo::new(
+            &[("a", line("old").as_bytes())],
+            &[("a", line("ours").as_bytes())],
+            &[("a", line("theirs").as_bytes())],
+        );
+        let no = r.finished("a", &line("both")).unwrap_err();
+        assert_eq!(no, No::Secret("a".into()));
     }
 
     #[test]
     fn the_directory_goes_with_what_ends_the_merge() {
-        let no = AtomicBool::new(false);
         let r = ordinary();
         let laid = r.dir.path().join("laid");
         drop(r.lay().unwrap());
         assert!(!laid.exists());
-        assert!(r.asked("exit 3 ;;", LONG, &no).is_err());
+        assert!(r.asked("exit 3 ;;", LONG, &NO).is_err());
         assert!(!laid.exists());
         assert!(r.finished(FILE, KEY).is_err());
         assert!(!laid.exists());
@@ -1371,12 +1612,16 @@ mod tests {
         ] {
             run(&repo, &["config", name, &program]);
         }
+        // One for each merge that no attribute names.
+        run(&repo, &["config", "merge.default", "probe"]);
+        run(&repo, &["config", "gpg.program", "/nonexistent"]);
+        run(&repo, &["config", "log.showSignature", "true"]);
         run(&repo, &["config", "core.autocrlf", "true"]);
         let hook = repo.join(".git/hooks/post-index-change");
         fs::create_dir_all(hook.parent().unwrap()).unwrap();
         tehas_core::testing::write_exe(&hook, format!("#!/bin/sh\n{program}\n")).unwrap();
         let laid = r.dir.path().join("laid");
-        let laid = lay(&repo, &ours, &r.theirs, &laid);
+        let laid = lay(&repo, &ours, &r.theirs, &laid, &NO);
         // The project names a driver for the file that conflicts.
         person(laid, "does not merge by its lines");
         assert!(!ran.exists(), "a program of the host's config ran");
@@ -1399,7 +1644,7 @@ mod tests {
         );
         let ours = run(&repo, &["rev-parse", "HEAD"]);
         let _ = fs::remove_file(&ran);
-        let laid = lay(&repo, &ours, &r.theirs, &r.dir.path().join("laid")).unwrap();
+        let laid = lay(&repo, &ours, &r.theirs, &r.dir.path().join("laid"), &NO).unwrap();
         assert_eq!(fs::read(r.file("wide")).unwrap(), b"\0x\0\n");
         assert_eq!(fs::read(r.file("crlf")).unwrap(), b"one\ntwo\n");
         // The text is hashed as it is: with the host's line ends for one it
@@ -1408,8 +1653,9 @@ mod tests {
         let asked = Asked {
             laid,
             secrets: Secrets::default(),
+            texts: vec![],
         };
-        let made = asked.finish(&repo, WHO).unwrap().commit;
+        let made = asked.finish(&repo, WHO, &NO).unwrap().commit;
         let size = run(&repo, &["cat-file", "-s", &format!("{made}:a")]);
         assert_eq!(size, "14");
         assert!(!ran.exists(), "a program of the host's config ran");
@@ -1481,7 +1727,7 @@ mod tests {
         }
         run(&repo, &["commit", "-q", "-m", "split"]);
         let theirs = run(&repo, &["rev-parse", "HEAD"]);
-        let got = lay(&repo, &r.ours, &theirs, &r.dir.path().join("laid"));
+        let got = lay(&repo, &r.ours, &theirs, &r.dir.path().join("laid"), &NO);
         person(got, "in the lines of no file");
     }
 
@@ -1513,7 +1759,7 @@ mod tests {
             run(&r.repo(), &["rm", "-q", "a"]);
             run(&r.repo(), &["commit", "-q", "-m", "rename"]);
             let ours = run(&r.repo(), &["rev-parse", "HEAD"]);
-            let got = lay(&r.repo(), &ours, &r.theirs, &r.dir.path().join("laid"));
+            let got = lay(&r.repo(), &ours, &r.theirs, &r.dir.path().join("laid"), &NO);
             person(got, why);
         }
     }
@@ -1549,13 +1795,11 @@ mod tests {
             &[("a", b"top\ntheirs\nend\n"), ("b", b"top\ntheirs\nend\n")],
         );
         // The first file is refused for another reason, after the search.
-        for first in ["top\nend\n", "nothing of it\n"] {
-            let body = format!(
-                "cd laid/tree; printf '{}' >a; printf 'top\\n{KEY}\\nend\\n' >b ;;",
-                first.replace('\n', "\\n")
-            );
-            let asked = r.asked(&body, LONG, &AtomicBool::new(false)).unwrap();
-            let no = asked.finish(&r.repo(), WHO).unwrap_err();
+        for first in ["top\\nend\\n", "nothing of it\\n", "\\000"] {
+            let body =
+                format!("cd laid/tree; printf '{first}' >a; printf 'top\\n{KEY}\\nend\\n' >b ;;");
+            let asked = r.asked(&body, LONG, &NO).unwrap();
+            let no = asked.finish(&r.repo(), WHO, &NO).unwrap_err();
             assert_eq!(no, No::Secret("b".into()));
         }
     }
@@ -1567,9 +1811,16 @@ mod tests {
         fs::write(r.file(FILE), "top\nsearched\nend\n").unwrap();
         let mut secrets = Secrets::default();
         assert!(secrets.key(KEY));
-        let texts = laid.left(&secrets).unwrap();
+        let repo = r.repo();
+        let git = Git::new(&repo, JUDGEMENT, &NO);
+        let asked = Asked {
+            laid,
+            secrets,
+            texts: vec![],
+        };
+        let texts = asked.left(&git).unwrap();
         fs::write(r.file(FILE), format!("top\n{KEY}\nend\n")).unwrap();
-        let made = laid.commit(&r.repo(), WHO, texts).unwrap().commit;
+        let made = asked.laid.commit(&git, WHO, texts).unwrap().commit;
         let text = run(&r.repo(), &["show", &format!("{made}:{FILE}")]);
         assert_eq!(text, "top\nsearched\nend");
     }
@@ -1578,7 +1829,7 @@ mod tests {
     fn the_host_s_own_files_of_pi_are_not_given() {
         let r = ordinary();
         let body = "cat laid/models.json laid/settings.json ;;";
-        let asked = r.asked(body, LONG, &AtomicBool::new(false)).unwrap();
+        let asked = r.asked(body, LONG, &NO).unwrap();
         let log = fs::read_to_string(r.dir.path().join("log")).unwrap();
         assert!(
             log.contains("http://m/v1") && log.contains("maxRetries"),
