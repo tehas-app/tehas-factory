@@ -27,7 +27,7 @@ mod stop;
 
 use notes::{is_secs, Notes};
 use pulls::Pulls;
-use stop::{Counts, Stop};
+use stop::{CapFrom, Counts, Stop};
 
 /// What a report asks GitHub, as the bash asks it: each with its tries and
 /// bounds, which are the caller's.
@@ -845,10 +845,10 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     let Notes {
         nostart,
         stalled: (stalled_secs, stalled_step),
-        timed: (timed_secs, timed_by, timed_step),
+        timed: (timed_secs, _, timed_step),
         signal,
         disk,
-        stopped,
+        ..
     } = &notes;
     let read_log_steps = no_result && watched && progress_seen;
     let disk_step = disk.as_ref().map_or("", |d| d.2.as_str());
@@ -945,7 +945,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         forks: count("forks"),
         pids: pids_limit(f.file("forks").text().unwrap_or("")),
     };
-    let Counts { kills, forks, pids } = &counts;
+    let Counts { kills, forks, .. } = &counts;
     let mut killed = String::new();
     if kills != "0" {
         killed = format!(" {kills} processes were killed for memory in its container.");
@@ -975,18 +975,6 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         provider,
     };
     stop::stopped(&notes, &counts, &mut stop);
-    let Stop {
-        mut status,
-        step,
-        step_from,
-        killed,
-        mut cap,
-        mut reason,
-        mut park_reason,
-        failure_kind,
-        failure_cause,
-        provider,
-    } = stop;
     let mut branch = result_branch;
     if !(runner::branch_of(issue, &branch) || re(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$", &branch)) {
         branch.clear();
@@ -999,122 +987,21 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         branch = format!("lean/issue-{issue}");
     }
     let lean_kind = (lean && failure_from == "result")
-        .then(|| LeanKind::of(&failure_kind))
+        .then(|| LeanKind::of(&stop.failure_kind))
         .flatten();
-    // A stop of tehas's own is its own cap.
-    let mut own = "";
-    let mut stop_why = String::new();
-    if let Some(rc) = nostart.as_ref().filter(|_| no_result) {
-        own = "runner-never-started";
-        let ended = if rc.is_empty() {
-            "with an exit status that could not be read".to_string()
-        } else {
-            format!("with the exit status {rc}")
-        };
-        stop_why = format!("the container ended {ended} and wrote no line of its stream, so the driver wrote no event and no step started");
-    } else if timed_secs != "0" && (cap.is_empty() || status == "timeout") {
-        own = "wall-clock";
-        stop_why = if timed_by == "runner" {
-            format!("the cycle reached its time limit, TEHAS_WORK_TIMEOUT={timed_secs}s, at step {step}")
-        } else {
-            format!("tehas work stopped the container at the time limit of {timed_secs}s")
-        };
-    } else if stalled_secs != "0" && (cap.is_empty() || status == "stalled") {
-        own = "stall";
-        stop_why =
-            format!("tehas work stopped the container when no log changed for {stalled_secs}s");
-    } else if let Some(why) = notes
-        .disk_why()
-        .filter(|_| cap.is_empty() || status == "stopped")
-    {
-        own = "disk";
-        stop_why = format!("tehas work stopped the container: {why}");
-    } else if let Some((by, at)) = stopped.as_ref().filter(|_| cap.is_empty()) {
-        let tail = if reason.is_empty() {
-            String::new()
-        } else {
-            format!("; {reason}")
-        };
-        reason = runner::cut_reason(&format!(
-            "tehas stop ended the cycle, run by {by} at {at}, step {step} in flight{tail}"
-        ));
-    } else if let Some((name, _)) = signal.as_ref().filter(|_| {
-        cap.is_empty() && ["running", "unknown", "interrupted"].contains(&status.as_str())
-    }) {
-        own = "signal";
-        stop_why = if name.is_empty() {
-            "a stop signal came to tehas work and it stopped the container".to_string()
-        } else {
-            format!("SIG{name} came to tehas work and it stopped the container")
-        };
-    }
-    if !own.is_empty() {
-        if !((own == "wall-clock" && timed_by == "runner") || own == "runner-never-started") {
-            stop_why += &format!(", step {step} in flight");
-        }
-        if !cap.is_empty() {
-            stop_why += &format!("; the runner had named the cap {cap}");
-        }
-        let tail = if reason.is_empty() {
-            String::new()
-        } else {
-            format!("; {reason}")
-        };
-        reason = runner::cut_reason(&format!("{stop_why}{tail}"));
-        cap = own.to_string();
-    }
-    // #1411: refused starts of a process are the cause of a stop that names
-    // none. A cap the run had, and a person's stop, come first.
-    let process_limit = cap.is_empty() && forks != "0" && stopped.is_none();
-    if process_limit {
-        let at = kept(&step, |c| c.is_ascii_alphanumeric() || "_.-".contains(c));
-        cap = if at.is_empty() || at == "-" {
-            "process-limit".to_string()
-        } else {
-            cut(&format!("process-limit:{at}"), 80)
-        };
-        let tail = if reason.is_empty() {
-            String::new()
-        } else {
-            format!("; {reason}")
-        };
-        let in_flight = if step == "-" {
-            String::new()
-        } else {
-            format!(", step {step} in flight")
-        };
-        reason = runner::cut_reason(
-            &format!(
-                "its container reached its {} (--pids-limit, which follows TEHAS_MAX_CYCLES and TEHAS_SLICE_CONTAINERS) and refused {forks} starts of a process{in_flight}{tail}",
-                limit_of(pids)
-            ),
-        );
-    }
-    // A container killed from outside the cycle, out of memory or by a kill
-    // nobody here sent, with no cap of its own: the kill is its end.
-    let container_killed =
-        cap.is_empty() && status == "killed" && stopped.is_none() && !process_limit;
-    if container_killed {
-        cap = "container-killed".into();
-        let in_flight = if step == "-" {
-            String::new()
-        } else {
-            format!(", step {step} in flight")
-        };
-        let memory = if kills == "0" {
-            "no process in it was counted as killed for memory".to_string()
-        } else {
-            format!("{kills} processes in it were killed for memory")
-        };
-        let tail = if reason.is_empty() {
-            String::new()
-        } else {
-            format!("; {reason}")
-        };
-        reason = runner::cut_reason(&format!(
-            "the container was killed with the exit status 137 and tehas did not stop it{in_flight}; {memory}{tail}"
-        ));
-    }
+    let cap_from = stop::own_cap(&notes, &counts, &mut stop, no_result);
+    let Stop {
+        mut status,
+        step,
+        step_from,
+        killed,
+        cap,
+        reason,
+        mut park_reason,
+        failure_kind,
+        failure_cause,
+        provider,
+    } = stop;
     if let Some((bad, of)) = unparsed(progress) {
         warn(
             &mut r,
@@ -1159,7 +1046,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     let mut why = String::new();
     if OWN_CAPS.contains(&cap.as_str()) {
         why = format!(" tehas stopped the cycle: the cap `{cap}`.");
-    } else if process_limit || container_killed {
+    } else if cap_from == CapFrom::Container {
         why = format!(" Its cause is recorded as the cap `{cap}`.");
     } else if !cap.is_empty() {
         let pr_why = if park_reason.is_empty() {
@@ -1172,7 +1059,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     if cap == "deadline" {
         why += " It reached its deadline before the time limit and started no new step.";
     }
-    if own.is_empty()
+    if cap_from != CapFrom::Tehas
         && failure_from == "result"
         && !failure_kind.is_empty()
         && failure_kind != "cap"
