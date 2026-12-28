@@ -15,7 +15,7 @@ pub struct Scratch(PathBuf);
 impl Scratch {
     /// By a short name: a socket's path under it holds 107 bytes.
     pub fn new(temp: &Path) -> std::io::Result<Scratch> {
-        forget_the_dead(temp)?;
+        forget_the_dead(temp, ".t")?;
         let dir = temp.join(format!(".t{}", std::process::id()));
         fs::create_dir(&dir)?;
         Ok(Scratch(dir))
@@ -46,13 +46,14 @@ impl Drop for Scratch {
     }
 }
 
-/// Removes the scratch folders in `temp` of processes that are gone: lean
-/// kills a roster that takes too long, and a tmpfs is memory.
-fn forget_the_dead(temp: &Path) -> std::io::Result<()> {
+/// Removes the folders in `temp` named by `prefix` and the pid of a process
+/// that is gone: lean kills a command that takes too long, and a tmpfs is
+/// memory.
+pub fn forget_the_dead(temp: &Path, prefix: &str) -> std::io::Result<()> {
     for e in fs::read_dir(temp)? {
         let e = e?;
         let name = e.file_name();
-        let pid = name.to_str().and_then(|n| n.strip_prefix(".t"));
+        let pid = name.to_str().and_then(|n| n.strip_prefix(prefix));
         let Some(pid) = pid.and_then(|p| p.parse::<u32>().ok()) else {
             continue;
         };

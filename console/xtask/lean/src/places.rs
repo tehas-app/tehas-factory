@@ -26,13 +26,18 @@ pub struct Places {
 /// `asked` is a person's number, which counts as it is.
 pub fn now(asked: Option<usize>, temp: &Path) -> Places {
     let cpus = std::thread::available_parallelism().map_or(1, usize::from);
-    let memory = free_memory(Path::new("/proc"), Path::new("/sys/fs/cgroup"));
+    let groups = Path::new("/sys/fs/cgroup");
+    let memory = free_memory(Path::new("/proc"), groups);
     match asked {
         Some(at_once) => Places {
             at_once,
             why: "as asked".into(),
         },
-        None => places(cpus, memory, free_room(temp)),
+        None => {
+            let mut places = places(cpus, memory, free_room(temp));
+            places.why += ceiling_unknown(groups);
+            places
+        }
     }
 }
 
@@ -61,6 +66,15 @@ fn places(cpus: usize, memory: Option<u64>, room: Option<u64>) -> Places {
             words(memory, bounds[0]),
             words(room, bounds[1])
         ),
+    }
+}
+
+/// The words for a machine whose control groups are not those of cgroup v2:
+/// their files have other names, which are not read here.
+fn ceiling_unknown(groups: &Path) -> &'static str {
+    match groups.join("cgroup.controllers").exists() {
+        true => "",
+        false => ", a container's own memory ceiling not known (no cgroup v2)",
     }
 }
 
@@ -189,6 +203,15 @@ mod tests {
         put("cg/memory.max", &format!("{GIB}\n"));
         put("cg/memory.current", "0\n");
         assert_eq!(free(), Some(GIB));
+    }
+
+    #[test]
+    fn a_machine_without_cgroup_v2_has_its_ceiling_called_unknown() {
+        let d = TestDir::new("lean-cgroup");
+        std::fs::create_dir(d.join("memory")).unwrap();
+        assert!(ceiling_unknown(&d).contains("not known"));
+        std::fs::write(d.join("cgroup.controllers"), "memory\n").unwrap();
+        assert_eq!(ceiling_unknown(&d), "");
     }
 
     #[test]

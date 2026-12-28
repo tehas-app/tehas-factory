@@ -252,7 +252,10 @@ fn a_program_that_ends_badly_with_no_failing_test_is_no_verdict() {
         &[
             (
                 "a/tests/ends.rs",
-                "#[test]\nfn ends() { std::process::exit(3) }\n",
+                "extern \"C\" {\n    fn atexit(f: extern \"C\" fn()) -> i32;\n    \
+                 fn _exit(code: i32) -> !;\n}\n\
+                 extern \"C\" fn three() { unsafe { _exit(3) } }\n\
+                 #[test]\nfn passes() { unsafe { atexit(three) }; }\n",
             ),
             ("b/tests/ok.rs", PASSES),
         ],
@@ -263,6 +266,7 @@ fn a_program_that_ends_badly_with_no_failing_test_is_no_verdict() {
         [
             "a::ends (build) true",
             "a::ends (tests) true",
+            "a::ends passes true",
             "b::ok (build) true",
             "b::ok (tests) true",
             "b::ok passes true"
@@ -300,7 +304,7 @@ fn a_program_that_hangs_is_ended_and_its_unfinished_tests_are_red() {
         named(&fs::read_to_string(&report).unwrap()),
         [
             "a::hangs (build) true",
-            "a::hangs (tests) true",
+            "a::hangs (tests) false",
             "a::hangs early true",
             "a::hangs hangs false",
             "a::hangs late false",
@@ -331,6 +335,24 @@ fn what_stays_in_the_tests_scratch_is_red() {
         ]
     );
     assert_eq!(code, Some(1));
+    assert!(said.contains("kept-by-a-test"), "{said}");
+}
+
+/// A test that is red may be so for what it left, and nothing says it is not.
+#[test]
+fn what_stays_beside_a_red_test_is_not_called_gone() {
+    let text = "#[test]\nfn red() {\n    \
+                std::fs::write(std::env::temp_dir().join(\"kept-by-a-test\"), \"\").unwrap();\n    \
+                panic!()\n}\n";
+    let t = Tree::new("both", &[("a/tests/red.rs", text)]);
+    let report = t.0.join("report.xml");
+    let (code, said) = ran(t.lean("lean-roster").arg("--report").arg(&report));
+    assert_eq!(code, Some(1));
+    let tests = named(&fs::read_to_string(&report).unwrap());
+    assert!(
+        tests.contains(&"lean-roster::scratch (nothing left) false".to_string()),
+        "{tests:?}"
+    );
     assert!(said.contains("kept-by-a-test"), "{said}");
 }
 
@@ -527,6 +549,105 @@ fn timed_laws_run_alone_and_the_longest_starts_before_the_rest() {
     assert!(of('r').starts_with("<<>"), "{log}");
 }
 
+/// Lean leaves the base out when the head's roster is green, so a test that
+/// has no verdict must not be passed over.
+#[test]
+fn a_program_that_ends_before_its_tests_are_done_is_red() {
+    let ends = "#[test]\nfn a_ends() { std::process::exit(0) }\n#[test]\nfn b_red() { panic!() }\n";
+    // Between a test's name and its verdict, or before the name.
+    let child = "#[test]\nfn says() {\n    \
+                 std::process::Command::new(\"printf\").arg(\"hi\").status().unwrap();\n}\n\
+                 #[test]\nfn z() {}\n";
+    let last = "#[test]\nfn ends() {\n    \
+                std::process::Command::new(\"printf\").arg(\"test ends ... ok\\n\").status().unwrap();\n    \
+                std::process::exit(0)\n}\n";
+    let t = Tree::new(
+        "short",
+        &[
+            ("a/tests/ends.rs", ends),
+            ("a/tests/child.rs", child),
+            ("b/tests/last.rs", last),
+            ("b/tests/ok.rs", PASSES),
+        ],
+    );
+    for threads in ["1", "4"] {
+        let report = t.0.join("report.xml");
+        let mut c = t.lean("lean-roster");
+        c.arg("--report").arg(&report);
+        let (code, said) = ran(c.env("RUST_TEST_THREADS", threads));
+        assert_eq!(code, Some(1), "{threads}");
+        let tests = named(&fs::read_to_string(&report).unwrap());
+        for program in ["a::ends", "a::child", "b::last"] {
+            let red = format!("{program} (tests) false");
+            assert!(tests.contains(&red), "{threads}: {tests:?}");
+        }
+        assert!(
+            tests.contains(&"b::ok (tests) true".to_string()),
+            "{tests:?}"
+        );
+        assert!(said.contains("a::ends names 2 tests and gave"), "{said}");
+        assert!(
+            said.contains("b::last ended before its last line"),
+            "{said}"
+        );
+    }
+    for (file, code) in [
+        ("a/tests/ends.rs", 1),
+        ("a/tests/child.rs", 1),
+        ("b/tests/ok.rs", 0),
+    ] {
+        let file = format!("console/{file}");
+        let (ended, said) = ran(t.lean("lean-test").arg(&file).env("RUST_TEST_THREADS", "1"));
+        assert_eq!(ended, Some(code), "{file}");
+        assert!(
+            code == 0 || said.contains(&format!("lean-test: {file}: ")),
+            "{said}"
+        );
+    }
+}
+
+/// What a red test prints is shown after the verdicts, and may look like some.
+#[test]
+fn the_words_of_a_red_test_are_no_verdicts() {
+    let red = "#[test]\nfn red() { println!(\"test inner ... ok\"); panic!() }\n";
+    let (code, tests) = Tree::new("inner", &[("a/tests/red.rs", red)]).roster();
+    let all = [
+        "a::red (build) true",
+        "a::red (tests) true",
+        "a::red red false",
+    ];
+    assert_eq!((code, &*tests), (Some(1), &all.map(String::from)[..]));
+}
+
+/// As this very crate's: cargo gives the path of such a target with its `..`.
+#[test]
+fn a_target_beside_its_package_is_run_like_any_other() {
+    let t = Tree::new(
+        "beside",
+        &[("tests/of-a/far.rs", RED), ("b/tests/ok.rs", PASSES)],
+    );
+    let at = t.0.join("console/a/Cargo.toml");
+    let text = fs::read_to_string(&at).unwrap();
+    let far = "[[bin]]\nname = \"a\"\npath = \"../bins/a.rs\"\n\
+               [[test]]\nname = \"far\"\npath = \"../tests/of-a/far.rs\"\n";
+    fs::write(&at, text + far).unwrap();
+    t.write("console/bins/a.rs", "fn main() {}\n");
+    let far = |tests: &[String]| -> Vec<String> {
+        let own = tests.iter().filter(|t| t.starts_with("a::"));
+        own.cloned().collect()
+    };
+    let want = [
+        "a::far (build) true",
+        "a::far (tests) true",
+        "a::far fails false",
+        "a::far passes true",
+    ];
+    assert_eq!(far(&t.roster().1), want);
+    // Beside a program that does not build, where each command must have.
+    t.write("console/b/tests/broken.rs", BROKEN);
+    assert_eq!(far(&t.roster().1), want);
+}
+
 /// Lean shows what the roster writes to standard error, and nothing of cargo's.
 #[test]
 fn the_words_of_a_failed_test_are_on_standard_error() {
@@ -625,4 +746,83 @@ fn two_programs_run_at_once_and_no_more_than_asked() {
         let words = format!("{at_once} programs at once (as asked)");
         assert!(said.contains(&words), "{said}");
     }
+}
+
+/// The program of a target whose name a broken one has too is built by its
+/// package, with other features. Lean puts the shared file's older text back,
+/// and then the newer one with its old time.
+#[test]
+fn a_target_run_by_its_package_is_built_again_after_an_older_text() {
+    const SHARED: &str = "console/a/tests/common/mod.rs";
+    let reads = "mod common;\n#[test]\nfn it() { assert_eq!(common::W, 1) }\n";
+    let t = Tree::new(
+        "older",
+        &[
+            ("a/tests/twin.rs", reads),
+            ("b/tests/twin.rs", BROKEN),
+            ("a/src/lib.rs", ""),
+        ],
+    );
+    for (p, more) in [
+        ("a", "[features]\nmask = []\n"),
+        (
+            "b",
+            "[dependencies]\na = { path = \"../a\", features = [\"mask\"] }\n",
+        ),
+    ] {
+        let at = t.0.join(format!("console/{p}/Cargo.toml"));
+        fs::write(&at, fs::read_to_string(&at).unwrap() + more).unwrap();
+    }
+    let lock = t.0.join("console/Cargo.lock");
+    let b = "name = \"b\"\nversion = \"0.1.0\"\n";
+    let text = fs::read_to_string(&lock).unwrap();
+    let with = format!("{b}dependencies = [\n \"a\",\n]\n");
+    fs::write(&lock, text.replace(b, &with)).unwrap();
+
+    t.write(SHARED, "pub const W: u8 = 2;\n");
+    let time = fs::metadata(t.0.join(SHARED)).unwrap().modified().unwrap();
+    let red = "a::twin it false".to_string();
+    assert!(t.roster().1.contains(&red), "the newer text is red");
+    t.write(SHARED, "pub const W: u8 = 1;\n");
+    let (code, said) = ran(t.lean("lean-test").arg(SHARED));
+    assert_eq!(code, Some(0), "{said}");
+    t.write(SHARED, "pub const W: u8 = 2;\n");
+    let file = fs::File::options().append(true).open(t.0.join(SHARED));
+    file.unwrap().set_modified(time).unwrap();
+    let (_, tests) = t.roster();
+    assert!(tests.contains(&red), "of the older text: {tests:?}");
+}
+
+/// A `lean-test` of this crate's own files builds the very program that runs,
+/// and one that is killed leaves it in the mark.
+#[test]
+fn a_mark_that_names_the_running_program_stops_nothing() {
+    let t = Tree::new("own", &[("a/tests/ok.rs", PASSES)]);
+    let own = t.0.join("console/target/debug/tehas-lean");
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_tehas-lean"), &own).unwrap();
+    let mark = format!("program {}\n", own.display());
+    t.write("console/target/lean-test.mark", &mark);
+    let mut c = Command::new(&own);
+    c.args(["lean-roster", "--root"]).arg(&t.0);
+    c.arg("--report").arg(t.0.join("report.xml"));
+    let (code, said) = ran(c.env("PATH", t.path()));
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!own.exists(), "the mark is cleared");
+}
+
+/// Lean kills a command that takes too long, and a tmpfs is memory.
+#[test]
+fn the_folder_of_a_killed_command_goes_with_the_next_one() {
+    let t = Tree::new("dead", &[("a/tests/ok.rs", PASSES)]);
+    let temp = t.0.join("temp");
+    // Above the largest pid Linux gives.
+    fs::create_dir_all(temp.join("tehas-lean-4999999/in")).unwrap();
+    fs::create_dir_all(temp.join("tehas-lean-other")).unwrap();
+    let mut c = t.lean("lean-roster");
+    c.arg("--report").arg(t.0.join("report.xml"));
+    assert_eq!(ran(c.env("TMPDIR", &temp)).0, Some(0));
+    let left = fs::read_dir(&temp).unwrap();
+    let left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, ["tehas-lean-other"]);
 }

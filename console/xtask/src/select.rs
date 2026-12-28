@@ -153,8 +153,15 @@ fn crate_of<'a>(crates: &'a Crates, p: &str) -> Option<&'a String> {
     if rest.starts_with("src/") || rest.starts_with("tests/") {
         return crates.at.get("console");
     }
-    let (first, _) = rest.split_once('/')?;
-    crates.at.get(&format!("console/{first}"))
+    let mut parts = rest.split('/');
+    let (first, second, third) = (parts.next()?, parts.next()?, parts.next());
+    // A crate in another's folder, with its tests in that one's tests/.
+    let inner = match (second, third) {
+        ("tests", Some(inner)) => inner,
+        _ => second,
+    };
+    let at = |dir: String| crates.at.get(&dir);
+    at(format!("console/{first}/{inner}")).or_else(|| at(format!("console/{first}")))
 }
 
 /// Whether the list of the Kani proofs names one in the crate of the path `p`

@@ -404,6 +404,24 @@ fn a_crate_of_the_list_of_programs_that_is_gone_selects_the_whole_workspace() {
     );
 }
 
+/// As tehas-lean, whose tests stand in a folder of tehas-xtask's.
+#[test]
+fn a_crate_in_anothers_folder_is_selected_for_its_own_files_and_tests() {
+    let t = Tree::new();
+    let more = WORKSPACE.replace(
+        r#"  {"name": "attach","#,
+        r#"  {"name": "outer", "manifest_path": "/w/outer/Cargo.toml", "dependencies": []},
+  {"name": "inner", "manifest_path": "/w/outer/in/Cargo.toml", "dependencies": []},
+  {"name": "attach","#,
+    );
+    let pick = |p: &str| t.pick_with(&[p], Some(&more));
+    assert_eq!(pick("console/outer/in/src/a.rs"), "crate inner");
+    assert_eq!(pick("console/outer/tests/in/a.rs"), "crate inner");
+    for p in ["src/a.rs", "tests/a.rs", "tests/graph/a.rs", "in.rs"] {
+        assert_eq!(pick(&format!("console/outer/{p}")), "crate outer", "{p}");
+    }
+}
+
 #[test]
 fn a_crate_with_a_kani_proof_selects_the_tests_that_hold_the_list_of_them() {
     let t = Tree::new();

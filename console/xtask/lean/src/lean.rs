@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use crate::places::{self, Places};
 use crate::program::{self, Left};
-use crate::scratch::Scratch;
+use crate::scratch::{self, Scratch};
 use crate::timed;
 use crate::workspace;
 
@@ -170,10 +170,11 @@ pub struct Case {
     pub outcome: Outcome,
 }
 
-/// The `test <name> ... ok|FAILED|ignored` lines of one target's run.
+/// The `test <name> ... ok|FAILED|ignored` lines of one target's run, up to
+/// what its failed tests wrote.
 pub fn cases(stdout: &str) -> Vec<Case> {
     let mut out = Vec::new();
-    for line in stdout.lines() {
+    for line in stdout.lines().take_while(|l| *l != "failures:") {
         let Some(rest) = line.trim().strip_prefix("test ") else {
             continue;
         };
@@ -257,10 +258,22 @@ pub fn built(stdout: &str) -> bool {
     named(stdout).is_some()
 }
 
-/// The name of the test that stands for a target having tests, in every
-/// checkout alike, as [`BUILD`]. A program that names none is red: a file that
-/// a missing feature empties would pass unseen. One whose tests are all
-/// ignored passes, as its source gives each of them that mark.
+/// What a program that came to its tests leaves without a word, whatever it
+/// ended with: a test that ends the process with 0 takes the others with it.
+/// A verdict whose line a child of the test wrote into is missing too.
+fn missing(stdout: &str) -> Option<String> {
+    let (named, verdicts) = (named(stdout)?, cases(stdout).len());
+    if verdicts != named {
+        return Some(format!("names {named} tests and gave {verdicts} verdicts"));
+    }
+    let last = stdout.lines().any(|l| l.starts_with("test result: "));
+    (!last).then(|| "ended before its last line".to_string())
+}
+
+/// The name of the test that stands for a target having tests, each with a
+/// verdict, in every checkout alike, as [`BUILD`]. A program that names none
+/// is red: a file that a missing feature empties would pass unseen. One whose
+/// tests are all ignored passes, as its source gives each of them that mark.
 pub const TESTS: &str = "(tests)";
 
 /// The programs that may name no test, as `<package>::<target>`, each with why.
@@ -368,14 +381,16 @@ fn selection<'a>(all: &[Target], t: &'a Target) -> Vec<&'a str> {
 
 fn run_marked(root: &Path, all: &[Target], t: &Target) -> std::io::Result<u8> {
     let one = selection(all, t);
-    let mark = Mark::begin(root, &BTreeSet::from([t.package.as_str()]))?;
+    let packages = BTreeSet::from([t.package.as_str()]);
+    let mark = Mark::begin(root, &packages)?;
     let built = cargo_test(root)
         .args(&one)
         // On past an error, so that every program it makes is in the messages.
         .args(["--no-run", "--no-fail-fast"])
         .arg("--message-format=json-render-diagnostics")
         .output()?;
-    mark.built(&read_build(&String::from_utf8_lossy(&built.stdout)))?;
+    let build = read_build(&String::from_utf8_lossy(&built.stdout));
+    mark.built(&build, &packages)?;
     let listed = cargo_test(root)
         .args(&one)
         .args(["--", "--list"])
@@ -390,7 +405,28 @@ fn run_marked(root: &Path, all: &[Target], t: &Target) -> std::io::Result<u8> {
     } else {
         eprint!("{}", String::from_utf8_lossy(&built.stderr));
         match built.status.success() {
-            true => cargo_test(root).args(&one).status()?,
+            true => {
+                // A file and no pipe, which a child left behind would hold.
+                let (status, said) = in_folder(|dir| {
+                    let out = dir.join("out");
+                    let mut cargo = cargo_test(root);
+                    let status = cargo.args(&one).stdout(File::create(&out)?).status()?;
+                    Ok((status, std::fs::read(out)?))
+                })?;
+                std::io::stdout().write_all(&said)?;
+                let said = String::from_utf8_lossy(&said);
+                let missing = missing(&said).or_else(|| {
+                    let none = named(&said).is_none();
+                    none.then(|| "ended before its tests".to_string())
+                });
+                if let (true, Some(why)) = (status.success(), missing) {
+                    // With the file's name: a red test to lean.
+                    eprintln!("lean-test: {}: {why}", t.file);
+                    mark.clear()?;
+                    return Ok(1);
+                }
+                status
+            }
             false => built.status,
         }
     };
@@ -430,9 +466,13 @@ impl<'a> Mark<'a> {
         Ok(mark)
     }
 
-    fn built(&self, build: &Build) -> std::io::Result<()> {
+    /// What was built. After a build that is not whole, programs are built
+    /// again by their package, under names not known yet: then the packages stay.
+    fn built(&self, build: &Build, packages: &BTreeSet<&str>) -> std::io::Result<()> {
         let programs = build.programs.values();
-        self.write(programs.map(|p| format!("{PROGRAM}{}", p.display())))
+        let programs = programs.map(|p| format!("{PROGRAM}{}", p.display()));
+        let packages = packages.iter().filter(|_| !build.whole);
+        self.write(programs.chain(packages.map(|p| format!("{PACKAGE}{p}"))))
     }
 
     /// In one step: a kill leaves the old lines or the new ones.
@@ -560,9 +600,10 @@ pub enum Reader {
 }
 
 /// [`Reader`] of a finished `cargo test`. Only a compile error is
-/// [`Reader::NotBuilt`]: cargo that could not start its work is a failure.
+/// [`Reader::NotBuilt`]: cargo that could not start its work is a failure, and
+/// so is a test with no verdict.
 pub fn reader(ok: bool, stdout: &str, stderr: &str) -> Reader {
-    if ok {
+    if ok && built(stdout) && missing(stdout).is_none() {
         Reader::Passed
     } else if !built(stdout) && stderr.contains("error: could not compile ") {
         Reader::NotBuilt
@@ -584,9 +625,9 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
         let mark = Mark::begin(root, &packages)?;
         let mut cargo = cargo_test(root);
         cargo.args(["--no-run", "--no-fail-fast"]);
-        let build = build(cargo, dir, &scope, &tests)?;
-        mark.built(&build)?;
-        run(root, &asked, dir, Limits::default(), &build)?;
+        let mut build = build(cargo, dir, &scope, &tests)?;
+        mark.built(&build, &packages)?;
+        run(root, &asked, dir, Limits::default(), &mut build)?;
         let (mut status, mut failed) = (0, false);
         for t in readers {
             let name = format!("{}::{}", t.package, t.target);
@@ -621,7 +662,8 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
                 }
                 (Reader::Failed, left) => {
                     let (stdout, stderr) = (left.stdout, left.stderr);
-                    eprintln!("lean-test: {name} fails with {file}\n{stdout}\n{stderr}");
+                    let why = missing(&stdout).map_or(String::new(), |why| format!(": it {why}"));
+                    eprintln!("lean-test: {name} fails with {file}{why}\n{stdout}\n{stderr}");
                     failed = true;
                 }
             }
@@ -641,7 +683,10 @@ fn tests<'a>(names: &BTreeSet<&'a str>) -> Vec<&'a str> {
 
 /// `f` with a new folder for what the programs leave, removed after it.
 fn in_folder<T>(f: impl FnOnce(&Path) -> std::io::Result<T>) -> std::io::Result<T> {
-    let dir = std::env::temp_dir().join(format!("tehas-lean-{}", std::process::id()));
+    const NAME: &str = "tehas-lean-";
+    let temp = std::env::temp_dir();
+    scratch::forget_the_dead(&temp, NAME)?;
+    let dir = temp.join(format!("{NAME}{}", std::process::id()));
     std::fs::create_dir(&dir)?;
     let done = f(&dir);
     let _ = std::fs::remove_dir_all(&dir);
@@ -687,8 +732,9 @@ impl Build {
 /// Builds the targets that `scope` and `tests` name with `cargo`, all that it
 /// can.
 fn build(mut cargo: Command, dir: &Path, scope: &[&str], tests: &[&str]) -> std::io::Result<Build> {
-    // Cargo may replace this very program when it builds the workspace.
-    std::fs::copy(std::env::current_exe()?, dir.join("runner"))?;
+    // Cargo may replace this very program when it builds the workspace, and
+    // the mark of a killed run may have had it removed: by its process.
+    std::fs::copy("/proc/self/exe", dir.join("runner"))?;
     let out = cargo
         .arg("--message-format=json-render-diagnostics")
         .args(scope)
@@ -712,7 +758,9 @@ fn read_build(messages: &str) -> Build {
         if let (Some(src), Some(program)) =
             (v["target"]["src_path"].as_str(), v["executable"].as_str())
         {
-            build.programs.insert(src.into(), program.into());
+            build
+                .programs
+                .insert(workspace::plain(src).into(), program.into());
         }
     }
     build
@@ -734,7 +782,7 @@ fn run(
     asked: &[&Target],
     dir: &Path,
     limits: Limits,
-    build: &Build,
+    build: &mut Build,
 ) -> std::io::Result<(Scratch, Places)> {
     let scratch = Scratch::new(&std::env::temp_dir())?;
     let places = places::now(limits.at_once, scratch.dir());
@@ -797,8 +845,17 @@ fn run(
     }
     program::wait(dir, at_once)?;
     for t in twins {
-        // Built with other features: nothing else may run from the folder.
-        run(&["-p", &t.package], &["--test", &t.target], None)?;
+        // Built with other features: nothing else may run from the folder, and
+        // the program has a name of its own.
+        let (scope, tests) = (["-p", &*t.package], ["--test", &*t.target]);
+        let out = cargo_test(root)
+            .args(["--no-run", "--message-format=json-render-diagnostics"])
+            .args(scope)
+            .args(tests)
+            .output()?;
+        let own = read_build(&String::from_utf8_lossy(&out.stdout));
+        build.programs.extend(own.programs);
+        run(&scope, &tests, None)?;
         program::wait(dir, at_once)?;
     }
     Ok((scratch, places))
@@ -824,8 +881,8 @@ fn settle(root: &Path, all: &[Target]) -> std::io::Result<()> {
 }
 
 /// `lean-roster`: run every target and write the report. 0 when every test
-/// passed, 1 when one failed or a target did not build, 2 when a built target
-/// failed with no failing test or the report could not be written: lean
+/// passed, 1 when one failed or has no verdict or a target did not build, 2
+/// when a built target failed with no failing test or the report could not be written: lean
 /// reads that as a broken bench, not a verdict. A program that runs longer
 /// than its limit is ended, and its unfinished tests failed.
 pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits) -> u8 {
@@ -838,13 +895,13 @@ pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits)
         // folder the others run from.
         let mut cargo = cargo(root, "build");
         cargo.args(["--bins", "--keep-going"]);
-        let build = build(cargo, dir, &scope, &tests)?;
+        let mut build = build(cargo, dir, &scope, &tests)?;
         if !build.whole {
             eprintln!("{}", build.stderr);
         }
         let built = begun.elapsed().as_secs();
         let asked: Vec<&Target> = all.iter().collect();
-        let (scratch, places) = run(root, &asked, dir, limits, &build)?;
+        let (scratch, places) = run(root, &asked, dir, limits, &mut build)?;
         eprintln!(
             "lean-roster: built in {built} s, ran in {} s, {} programs at once ({})",
             begun.elapsed().as_secs() - built,
@@ -867,7 +924,7 @@ pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits)
 }
 
 /// The suite and the name of the test that stands for the tests' scratch
-/// folder, in every checkout alike: empty after a run in which nothing failed.
+/// folder, in every checkout alike: empty after the run.
 const SCRATCH: (&str, &str) = ("lean-roster", "scratch");
 const EMPTY: &str = "(nothing left)";
 
@@ -902,11 +959,15 @@ fn write_report(
         if let Some(n) = named(&stdout) {
             let program = format!("{}::{}", t.package, t.target);
             let listed = NO_TESTS.iter().any(|(p, _)| *p == program);
-            let tests = has_tests(n, listed);
+            let mut tests = has_tests(n, listed);
             if tests.outcome == Outcome::Failed {
                 eprintln!(
                     "lean-roster: {program} names {n} tests, listed as one of none: {listed}"
                 );
+            }
+            if let Some(why) = missing(&stdout) {
+                eprintln!("lean-roster: {program} {why}\n{}", out.stderr);
+                tests.outcome = Outcome::Failed;
             }
             cases.insert(1, tests);
         }
@@ -934,12 +995,12 @@ fn write_report(
         runs.push((t, vec![has_tests(1, true)]));
         status = status.max(1);
     }
-    // A test that failed or was ended may have left what it held.
-    let leak = status == 0 && !left.is_empty();
+    // A test that failed or was ended may have left it: red beside red.
+    let leak = !left.is_empty();
     if leak {
         let left = left.join("\n");
         eprintln!("lean-roster: the tests left in their TMPDIR:\n{left}");
-        status = 1;
+        status = status.max(1);
     }
     let scratch = Target {
         package: SCRATCH.0.into(),
@@ -1137,6 +1198,20 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
         }];
         assert!(report(&[(t("p", "a", "f"), broken)])
             .contains("<testcase classname=\"p::a\" name=\"(build)\"><failure"));
+    }
+
+    #[test]
+    fn a_program_gives_each_test_a_verdict_and_a_last_line() {
+        assert_eq!(missing(OUT), None);
+        assert_eq!(missing("error[E0425]"), None, "it did not build");
+        let lost = OUT.replace("test a_poll_reads ... ok", "test a_poll_reads ... hiok");
+        assert!(missing(&lost).unwrap().contains("3 tests and gave 2"));
+        let more = OUT.replace("test slow", "test of_a_child ... ok\ntest slow");
+        assert!(missing(&more).unwrap().contains("3 tests and gave 4"));
+        let short = OUT.split("test result").next().unwrap();
+        assert!(missing(short).unwrap().contains("last line"));
+        assert_eq!(reader(true, short, ""), Reader::Failed);
+        assert_eq!(reader(true, "", ""), Reader::Failed);
     }
 
     #[test]

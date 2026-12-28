@@ -65,7 +65,7 @@ pub fn test_targets(json: &str) -> Option<Vec<(String, String, String)>> {
 
 /// `path` without its `x/..`: a target may lie beside its package's folder, and
 /// cargo gives its path as the manifest writes it.
-fn plain(path: &str) -> String {
+pub fn plain(path: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
@@ -92,7 +92,8 @@ pub fn commands(json: &str) -> Option<Vec<(String, PathBuf)>> {
         for t in pkg["targets"].as_array()? {
             if t["kind"].as_array()?.iter().any(|k| k == "bin") && t["required-features"].is_null()
             {
-                out.push((pkg["name"].as_str()?.into(), t["src_path"].as_str()?.into()));
+                let src = plain(t["src_path"].as_str()?);
+                out.push((pkg["name"].as_str()?.into(), src.into()));
             }
         }
     }
@@ -123,7 +124,7 @@ mod tests {
           {"name": "a", "kind": ["lib"], "src_path": "/w/a/src/lib.rs"},
           {"name": "asked", "kind": ["bin"], "src_path": "/w/a/src/bin/asked.rs",
            "required-features": ["more"]},
-          {"name": "a", "kind": ["bin"], "src_path": "/w/a/src/main.rs"}]}]}"#;
+          {"name": "a", "kind": ["bin"], "src_path": "/w/a/in/../src/main.rs"}]}]}"#;
         assert_eq!(
             commands(json).unwrap(),
             [("a".to_string(), "/w/a/src/main.rs".into())]
