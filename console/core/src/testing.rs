@@ -178,7 +178,7 @@ fn install(from: &Path, to: &Path) -> io::Result<()> {
 /// (`crate::plugin::apart`). Its `main` is the test harness's, so it is
 /// asked before that. The programs cargo builds beside the tests ask in
 /// their own `main` and are left to it.
-#[cfg(feature = "mask")]
+#[cfg(feature = "parsers")]
 #[used]
 #[link_section = ".init_array"]
 static READER: extern "C" fn() = {

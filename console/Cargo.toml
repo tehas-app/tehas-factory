@@ -46,7 +46,9 @@ serde_json = "1"
 signal-hook = "0.3"
 # The state store, called in this process (ops/src/store.rs).
 store = { path = "store" }
-tehas-core = { path = "core", features = ["mask"] }
+# `parsers`: main.rs is itself the reader of plugin code it starts
+# (tehas_core::plugin::apart).
+tehas-core = { path = "core", features = ["parsers"] }
 tehas-cycle = { path = "cycle" }
 # forge.sock of a planning turn and of a dev session, served in this
 # process while the container runs (src/forge.rs).

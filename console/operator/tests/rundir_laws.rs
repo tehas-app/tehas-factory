@@ -1334,6 +1334,45 @@ fn a_plugin_that_runs_is_not_forgotten_under_its_run() {
     assert!(!mine.exists());
 }
 
+/// A call past its deadline is given up and its run goes on, so the run can
+/// answer and end while the call is at work. The kept files are not deleted
+/// under it: the answer is busy until the call has ended.
+#[test]
+fn a_call_that_outlives_its_run_holds_the_forget_back() {
+    let (_keep, op) = var();
+    let (path, _door) = open_door(&op);
+    let mine = RunDirs::plugin_state(&op, "law", REPO).expect("it opens");
+    fs::write(mine.join("mark"), b"mine").expect("a file");
+    let release = Release::new();
+    let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    let ended = ask_the_door(
+        &path,
+        &door_ask("law", 1, PROBE_ALLOW, 1_000),
+        vec![Script::Hold],
+        &release,
+        seen.clone(),
+        Duration::from_secs(30),
+    );
+    assert!(allowed(&ended), "{ended:?}");
+    assert_eq!(seen.lock().unwrap_or_else(PoisonError::into_inner).len(), 1);
+    // The run gives its place back soon after its answer, so one busy answer
+    // could be the place's. Over a second it is the call's.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(1) {
+        let busy = forget(&path, "law", REPO);
+        assert!(
+            matches!(busy, Err(Stopped::Ended(DoorEnded::Full))),
+            "{busy:?} after {:?}",
+            start.elapsed()
+        );
+        assert!(mine.join("mark").exists());
+        thread::sleep(Duration::from_millis(20));
+    }
+    release.go();
+    wait_until("the call has ended", || forget(&path, "law", REPO).is_ok());
+    assert!(!mine.exists());
+}
+
 /// What a stop halfway left is no run's to read, does not stand in the way of
 /// the next files, and goes with the next ask.
 #[test]

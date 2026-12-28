@@ -8,12 +8,12 @@
 //! `gitcall`, `modelcall`) read the clone with fixed git commands, through
 //! `exec`, and ask the model only through the curl their caller hands in.
 
-#[cfg(feature = "mask")]
+#[cfg(feature = "parsers")]
 pub mod apart;
 pub mod cache;
 pub mod channel;
 pub mod day;
-#[cfg(feature = "mask")]
+#[cfg(feature = "parsers")]
 pub mod dist;
 pub mod door;
 pub mod draft;
@@ -28,7 +28,7 @@ pub mod gitcall;
 pub mod kit;
 pub mod modelcall;
 pub mod narrow;
-#[cfg(feature = "mask")]
+#[cfg(feature = "parsers")]
 pub mod page;
 pub mod requires;
 pub mod run;
@@ -44,9 +44,9 @@ pub mod vetted;
 
 use std::sync::OnceLock;
 pub use tehas_plugin_manifest::caps::*;
-use tehas_plugin_manifest::shown::{is_key, printed, quoted, shown, Keep};
 #[cfg(test)]
-use tehas_plugin_manifest::shown::{unruly, SHOWN_MAX};
+use tehas_plugin_manifest::shown::unruly;
+use tehas_plugin_manifest::shown::{is_key, printed, quoted, shown, Keep};
 pub use tehas_plugin_manifest::{grant, hosts, manifest, needs, params, review};
 
 /// The default of TEHAS_PLUGINS_MAX: how many plugins a factory may have.

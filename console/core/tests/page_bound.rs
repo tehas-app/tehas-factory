@@ -2,12 +2,12 @@
 //! is bounded: each shape the sixth and seventh reviews found slow or
 //! large, and their mixes, is vetted on a thread of the default 2 MiB
 //! stack in under 1 s in a release build (`cargo test --release -p
-//! tehas-core --features mask --test page_bound`) and in under 256 MiB
+//! tehas-core --features parsers --test page_bound`) and in under 256 MiB
 //! more than the test held before. A debug build is held to the memory
 //! bound and to 7 seconds. A page of NUL bytes, an error of the
 //! tokenizer each, is refused with the first 16 errors and a count of
 //! the rest.
-#![cfg(feature = "mask")]
+#![cfg(feature = "parsers")]
 
 mod bound;
 

@@ -3,7 +3,6 @@
 //! again with the line and no home, as the MCP server's container has none.
 //! The mask reads the home once for the run, so the test stands alone in its
 //! own binary. The value is made up.
-#![cfg(feature = "mask")]
 
 use tehas_core::testdir::TestDir;
 
