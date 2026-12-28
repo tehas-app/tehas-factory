@@ -60,8 +60,8 @@ const DRAFTED_REFINE: &str = "Reply `1` (Update this issue) to make the plan, pr
 /// It is `4` because the question lists it after the end of the session,
 /// which is `3`: the number a person knows as the end must stay the end.
 const DRAFTED_REFINE_CLOSE: &str = "Reply `1` (Update this issue) to make the plan, proposals included, this issue's text, `2` (File as a new issue) to file it as its own issue, `4` (File as a new issue and close this one) to file it and close this issue, or reply in your own words to change it.";
-/// What a drafted plan the check refuses is asked, around the rule it failed.
 const TAKE_ALL_THE_SAME: &str = "You can take the plan all the same, or reply to change it first.";
+/// What a drafted plan the check refuses is asked, around the rule it failed.
 const WITHHELD: &str = "Tehas does not offer this plan as the text of an issue";
 const WITHHELD_NEXT: &str =
     "Reply to change the plan, and the next turn drafts it again, or end the session.";

@@ -440,24 +440,13 @@ mod tests {
     #[test]
     fn no_folder_of_this_repository_is_called_tests_for_a_part_of_its_name() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut open = vec![String::new()];
-        let (mut folders, mut files) = (Vec::new(), Vec::new());
-        while let Some(dir) = open.pop() {
-            for e in std::fs::read_dir(root.join(&dir)).unwrap() {
-                let e = e.unwrap();
-                let name = e.file_name().to_string_lossy().into_owned();
-                if [".git", "target", "node_modules"].contains(&name.as_str()) {
-                    continue;
-                }
-                let path = format!("{dir}{name}");
-                if e.file_type().unwrap().is_dir() {
-                    open.push(format!("{path}/"));
-                    folders.push(path);
-                } else {
-                    files.push(path);
-                }
-            }
-        }
+        // What git tracks: a run beside this one makes and removes files here.
+        let listed = crate::testing::named_git(&root, &["ls-files"]);
+        let files: Vec<&str> = listed.lines().collect();
+        let folders: std::collections::BTreeSet<String> = files
+            .iter()
+            .flat_map(|f| f.match_indices('/').map(|(i, _)| f[..i].to_string()))
+            .collect();
         let inside = |p: &str| p.split('/').any(is_test_folder);
         for folder in &folders {
             let want = inside(folder) && !folder.starts_with("docs/");
@@ -471,7 +460,7 @@ mod tests {
             assert!(own.iter().any(|w| base.contains(w)), "{file}");
         }
         for seen in ["console/core/src/mask/block_tests", "test", "docs/specs"] {
-            assert!(folders.iter().any(|f| f == seen), "{seen}");
+            assert!(folders.contains(seen), "{seen}");
         }
     }
 
