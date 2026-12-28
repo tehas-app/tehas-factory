@@ -74,7 +74,9 @@ seconds and durations are seconds, as integers, except `runner_ms` and
 `run_roles.ms`, which are milliseconds.
 
 `PRAGMA user_version` is the schema version, today 8. Within one version
-columns are only added. A change of a column's meaning, or a column removed,
+columns are only added: 2.4 added `runs.fault_class` and `runs.retry` within
+8, and a file of schema 8 without them gets them the first time it is opened,
+NULL on every run there. A change of a column's meaning, or a column removed,
 raises the version. Schema 5 removed `samples.watts`, which nothing writes
 since energy use left core in 2.0. Schema 6 removes `runs.contractor_id`:
 outsource was dropped in 2.0, and no release ever wrote a value there.
@@ -218,6 +220,8 @@ call; one that a caller killed during the call leaves is removed by
 | `driver` | The driver the start's approval bound: `classic` or `lean`. NULL where the approval holds no driver or another word, on every run from before the column, and on a planning turn. NULL reads as classic | 3 |
 | `tool_calls`, `tool_errors` | The result's `usage.toolCalls` and `usage.toolErrors`: the tool calls the run's children started, a codemode script's nested calls included, and those that ended in an error. NULL where the result has none: a pi-rukas before v0.14.66 (`features.usageTools`), a result that could not count them, a planning turn | 4 |
 | `result_driver` | The result's `driver`: the engine that ran the issue, `classic` or `lean`, beside `driver`, the one the approval bound. NULL where the result names none or another word | 4 |
+| `fault_class` | Whose fault the end was: `model`, `provider`, `limit`, `platform` or `unknown`, by the table of [the factory API](/api#whose-fault-it-was) from the run's own columns. Every `failed` run has one, a `handoff` or `parked` run only `provider`. NULL on any other end, on a planning turn and on every run from before the column. Nothing gives `platform` yet | 8 |
+| `retry` | 1 when a retry may help (`provider`, `platform`), 0 when not. Advice to a reader: it starts nothing. NULL where `fault_class` is | 8 |
 
 The `driver` column holds `classic` rows from releases before 2.4, when
 classic was a driver. Those rows are read as history, and the CHECK that

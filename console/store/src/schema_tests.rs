@@ -114,6 +114,7 @@ fn step_sql(to: i64) -> &'static str {
         36 => db::STEP_36,
         37 => db::STEP_37,
         38 => db::STEP_38,
+        39 => db::STEP_39,
         _ => unreachable!("no step to {to}"),
     }
 }
@@ -255,13 +256,13 @@ fn columns(c: &Connection, table: &str) -> Vec<String> {
 }
 
 #[test]
-fn init_writes_schema_38() {
-    assert_eq!(db::SCHEMA_VERSION, 38);
+fn init_writes_schema_39() {
+    assert_eq!(db::SCHEMA_VERSION, 39);
     let home = home("schema-33");
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 38);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 39);
     assert_eq!(
         one::<String>(&home, "SELECT value FROM meta WHERE key = 'schema'"),
-        "38"
+        "39"
     );
     // Schema 38: what a planning session was opened on, last of the row after
     // the polls a waiting turn has waited of schema 37, and when an answer came.
@@ -299,10 +300,17 @@ fn init_writes_schema_38() {
     assert!(how.iter().any(|c| c.contains("'approved'")), "{how:?}");
     assert!(how.iter().all(|c| !c.contains("'label'")), "{how:?}");
     let history = columns(&conn(&home), "cycle_history");
-    // Schema 31: whether a report wrote the line.
+    // Schema 31: whether a report wrote the line. Schema 39: whose fault its
+    // end was.
     assert_eq!(
-        history[history.len() - 3..],
-        ["recorded_at", "signalled", "reported"]
+        history[history.len() - 5..],
+        [
+            "recorded_at",
+            "signalled",
+            "reported",
+            "fault_class",
+            "retry"
+        ]
     );
     assert_eq!(
         columns(&conn(&home), "questions"),
@@ -1556,8 +1564,8 @@ fn the_step_to_34_adds_the_approvals_form_null_on_every_row() {
     assert!(kept >= 2, "{kept}");
     let rows = host_rows(&conn(&home));
     migrate(&home).unwrap();
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 38);
-    assert_eq!(db::SCHEMA_VERSION, 38);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 39);
+    assert_eq!(db::SCHEMA_VERSION, 39);
     assert_eq!(host_rows(&conn(&home)), rows);
     assert_eq!(count(&home, "approvals WHERE body_form IS NULL"), kept);
     assert!(columns(&conn(&home), "approvals").contains(&"body_form".to_string()));
@@ -1609,7 +1617,7 @@ fn the_step_to_35_reads_null_proof_on_every_old_row() {
     assert!(kept >= 2, "{kept}");
     let rows = host_rows(&conn(&home));
     migrate(&home).unwrap();
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 38);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 39);
     assert_eq!(host_rows(&conn(&home)), rows);
     for column in [
         "event_id",
@@ -2044,6 +2052,41 @@ fn the_step_to_38_guesses_nothing_of_an_open_session() {
     same_shape_as_init(&home, &conn(&made), "37");
 }
 
+/// The step to 39 from a store at 38 with an end that failed: every row is
+/// kept, none says whose fault its end was, and the reader leaves it out.
+#[test]
+fn the_step_to_39_says_nothing_of_the_ends_of_before() {
+    let home = at("step-39", 38);
+    let c = conn(&home);
+    c.execute_batch(
+        "INSERT INTO cycle_history (issue, attempt, at, status, started_at, rc, failure_kind)
+           VALUES (77, 1, 9, 'aborted', 5, 20, 'verify-failed');",
+    )
+    .unwrap();
+    drop(c);
+    let before = rows(&conn(&home));
+    migrate(&home).unwrap();
+    assert_eq!(rows(&conn(&home)), before);
+    let lines = count(&home, "cycle_history");
+    assert_eq!(
+        count(
+            &home,
+            "cycle_history WHERE fault_class IS NULL AND retry IS NULL"
+        ),
+        lines
+    );
+    let said = crate::verbs_tests::ok(&home, &["history-show", "77"]);
+    assert_eq!(said["rows"][0]["failure_kind"], "verify-failed");
+    assert!(said["rows"][0].get("fault_class").is_none(), "{said}");
+    let c = conn(&home);
+    for bad in ["fault_class = 'tooling'", "retry = 2"] {
+        let sql = format!("UPDATE cycle_history SET {bad} WHERE issue = 77");
+        assert!(c.execute(&sql, []).is_err(), "{bad}");
+    }
+    let made = crate::verbs_tests::home("step-39-shape");
+    same_shape_as_init(&home, &conn(&made), "38");
+}
+
 /// The copy put back is an ordinary 35, and so are the 36 and 37 of a store
 /// that never met that alpha.
 #[test]
@@ -2055,7 +2098,7 @@ fn an_ordinary_35_36_and_37_come_to_this_schema_as_before() {
         execute(&home, &Verb::Check, NOW).unwrap();
         rehearse(&home, &Home::new(home.path()).state(State::Backups)).unwrap();
         let said: serde_json::Value = serde_json::from_str(&migrate(&home).unwrap()).unwrap();
-        assert_eq!((&said["from"], &said["to"]), (&schema.into(), &38.into()));
+        assert_eq!((&said["from"], &said["to"]), (&schema.into(), &39.into()));
         assert_eq!(rows(&conn(&home)), before);
         assert!(columns(&conn(&home), "poll_cost").contains(&"adapter".to_string()));
         same_shape_as_init(&home, &conn(&made), &format!("schema {schema}"));

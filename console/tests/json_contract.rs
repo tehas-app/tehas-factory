@@ -1395,14 +1395,25 @@ fn a_work_order_fits_a_run_and_one_of_another_shape_does_not() {
     }
 }
 
+/// But for whose fault an end was, which an export does not say yet.
 #[test]
-fn the_runs_of_an_export_are_the_runs_of_history() {
+fn the_runs_of_an_export_are_the_runs_of_history_without_the_fault() {
     let export: serde_json::Value = serde_json::from_str(&schema_text("export")).unwrap();
-    let history: serde_json::Value = serde_json::from_str(&schema_text("history")).unwrap();
+    let mut history: serde_json::Value = serde_json::from_str(&schema_text("history")).unwrap();
+    let fields = history["properties"]["runs"]["items"]["properties"]
+        .as_object_mut()
+        .unwrap();
+    for field in ["faultClass", "retry"] {
+        assert!(fields.remove(field).is_some(), "{field}");
+    }
     assert_eq!(export["properties"]["runs"], history["properties"]["runs"]);
+    let left = jq(
+        "del(.runs[].faultClass, .runs[].retry)",
+        &sample_text("history", "sample"),
+    );
     assert_eq!(
         json_at(&sample_text("export", "sample"), "/runs"),
-        json_at(&sample_text("history", "sample"), "/runs")
+        json_at(&left, "/runs")
     );
 }
 
