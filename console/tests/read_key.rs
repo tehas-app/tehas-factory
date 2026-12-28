@@ -282,6 +282,40 @@ fn with_no_room_at_all_remove_all_shuts_every_key() {
     );
 }
 
+/// The harm: on a disk that is still full a second `remove --all` said that the
+/// key still opens, with the list away and every key shut. One key was taken out
+/// before, so the log has something to teach a list that cannot be written.
+#[test]
+fn with_no_room_a_second_remove_all_does_not_say_that_a_key_opens() {
+    let h = Host::new("read-key-twice");
+    let make = || {
+        let made = h.tehas(&[], &[&MAKE[..], &["--json"]].concat());
+        json(&made, "read-key-make")
+    };
+    let (before, made) = (make(), make());
+    let gone = h.tehas(&[], &["read-key", "remove", &before.id]);
+    assert!(gone.status.success());
+    let header = format!("Bearer {}", made.key);
+    for words in [
+        &["read-key", "remove", "--all"][..],
+        &["read-key", "remove", "--all"],
+        &["read-key", "remove", &made.id],
+        &["read-key", "remove", "--all"],
+    ] {
+        let (rc, said) = h.tight(0, words);
+        assert_eq!(rc, Some(1), "{said}");
+        for part in ["every key is shut now", "keys.log", "run the command again"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(!said.contains("still opens"), "{said}");
+        assert!(!h.home.join("read/keys.json").exists());
+        let asked = check(&h.folder(), Some(&header), now()).map(|_| ());
+        assert_eq!(asked, Err(Refusal::NoKey));
+    }
+    let done = h.tehas(&[], &["read-key", "remove", "--all"]);
+    assert!(done.status.success(), "{}", text(&done.stderr));
+}
+
 /// With no room and a log that cannot be read, the list alone knows which ids
 /// are used up. It is not taken away, and the command says that the key opens.
 #[test]

@@ -592,9 +592,15 @@ fn with_no_room_for_one_more_id_remove_all_still_shuts_every_key() {
     let Stop(rc, why) = remove(&f, T, Some(&keys[0].id)).unwrap_err();
     assert!(rc == 1 && why.contains("the key still opens"), "{why}");
     assert_eq!(opens(), [true, true], "as it says");
-    let Stop(rc, why) = remove(&f, T, None).unwrap_err();
-    assert!(rc == 1 && why.contains("every key is shut now"), "{why}");
-    assert_eq!(opens(), [false, false]);
+    // Again and again: the list is away, and the log has every line.
+    for _ in 0..3 {
+        let Stop(rc, why) = remove(&f, T, None).unwrap_err();
+        assert!(rc == 1 && why.contains("every key is shut now"), "{why}");
+        assert!(why.contains("the list of keys is too long"), "{why}");
+        assert!(!why.contains("run the command again"), "{why}");
+        assert_eq!(opens(), [false, false]);
+        assert!(!f.path(ReadFile::Keys).exists());
+    }
     let stop = make(&f, &at(T), &mut system_random, ("a", ALL, 1));
     assert_eq!(stop.map(|m| m.id).unwrap_err().0, exit::FAILED);
 }

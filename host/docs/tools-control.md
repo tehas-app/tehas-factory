@@ -784,7 +784,8 @@ An id is never used twice. A name is free again at once.
 **On a full disk** a removal may fail. The command then ends with 1 and says that
 the key still opens: make room and run it again. For a stolen key run
 `tehas read-key remove --all`: it shuts every key even then, by taking the list
-away, unless `keys.log` cannot be read or has lost lines too. Run it once more
+away, unless `keys.log` cannot be read or has lost lines too. While there is no
+room it ends with 1 each time and says that every key is shut. Run it once more
 when there is room, or an old list that is put back could open its keys.
 
 There can be 64 keys. `make` takes out those that ended more than 30 days ago.

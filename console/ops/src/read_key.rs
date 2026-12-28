@@ -745,8 +745,13 @@ fn take_out(
     aside: &mut Option<PathBuf>,
 ) -> Result<Removed, Stop> {
     let locked = locked(folder)?;
+    // Whether no list stands there: then no key opens, whatever else fails.
+    let mut no_list = false;
     let (mut store, unreadable_list) = match read_keys::load(folder) {
-        Ok(store) => (store.unwrap_or_default(), false),
+        Ok(store) => {
+            no_list = store.is_none();
+            (store.unwrap_or_default(), false)
+        }
         Err(Unreadable) if id.is_none() => (Store::default(), true),
         Err(Unreadable) => return Err(unreadable(folder)),
     };
@@ -815,29 +820,34 @@ fn take_out(
         // To take a file away needs no room, and no list is no key. But what the
         // list alone knows must be in the log first.
         let is_safe = all && (written.is_ok() || !anew);
-        let is_away = saved.is_err() && is_safe && locked.remove_keys().is_ok();
-        if let (true, Ok(log)) = (is_away, &mut log) {
+        no_list = saved.is_err() && (no_list || (is_safe && locked.remove_keys().is_ok()));
+        if let (true, Ok(log)) = (no_list, &mut log) {
             if written.is_err() {
                 written = write_lines(&locked, log, &lines);
                 store.closed &= written.is_err();
                 log.teach(&mut store);
             }
             saved = read_keys::save(&locked, &store);
+            no_list = saved.is_err();
         }
-        saved.map_err(|e| {
+        // With no list and no lines the lines are what a person must know of.
+        if let Some(e) = saved.err().filter(|_| !no_list || written.is_ok()) {
             let Stop(rc, why) = unwritten(&at_keys(folder), &e);
-            let still = if is_away {
-                "every key is shut now: the list could not be emptied and is taken away. Make room and run the command again, or an old list that is put back can open its keys"
+            let still = if no_list {
+                "every key is shut now: there is no list, and the log has the line of each key taken out, so none is left to take out. A new key can be made when the list can be written"
             } else {
                 "the key still opens what it did. Make room or mend what is wrong, and run the command again"
             };
-            Stop(rc, format!("{still}: {why}"))
-        })?;
+            return Err(Stop(rc, format!("{still}: {why}")));
+        }
     }
     tell_put_back(folder, compared.put_back);
     written.map_err(|Stop(rc, why)| {
-        let done =
-            "the keys are taken out, but their lines are not in the log. Mend that and run the command again";
+        let done = if no_list {
+            "every key is shut now: there is no list. But the log has no line yet that they are taken out, so an old list that is put back can open them. Make room or mend what is wrong, and run the command again"
+        } else {
+            "the keys are taken out, but their lines are not in the log. Mend that and run the command again"
+        };
         Stop(rc, format!("{done}: {why}"))
     })?;
     Ok(Removed {

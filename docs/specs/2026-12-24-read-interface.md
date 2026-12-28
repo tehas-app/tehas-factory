@@ -596,8 +596,10 @@ store against it, and the server's part on the host does so once a minute:
   ends 1 too when the removal has its line in the log. The way for a stolen key on a full
   disk is `tehas read-key remove --all`: when the store cannot be replaced it is taken away,
   which needs no room and shuts every key, unless the log cannot be read or has lost lines
-  too. If there is still no room after that, the command ends 1 and says that every key is
-  shut and to run it again, as an old store that is put back before that could open its keys.
+  too. If there is still no room after that, the command ends 1, the second time and each time
+  after it too. It says that every key is shut. While the log has not got the lines of the
+  removals it says that too, and to make room and run it again, as an old store that is put
+  back before that could open its keys.
 - **A first key** finds no store, or one with no key. The log is judged only against a store
   that holds keys, so a new home is not closed. If the log had lost lines, a line `empty`
   goes before the new key's, and no key of before it is good. A log that cannot be read closes
@@ -620,7 +622,8 @@ store against it, and the server's part on the host does so once a minute:
 put back while it runs can open for up to a minute. After some 65,000 keys taken out the
 store has no room for one more id. No key can then be made, and one alone cannot be taken
 out: the command ends 1 and the key still opens. `remove --all` still shuts every key, by
-taking the store away, and ends 1.
+taking the store away, and ends 1 each time. It says that every key is shut and that the log
+has each line, so no second run is needed.
 
 The store has at most 64 keys, ended ones among them. `make` takes out keys that
 ended more than 30 days ago, on the same condition as below for the clock, so
