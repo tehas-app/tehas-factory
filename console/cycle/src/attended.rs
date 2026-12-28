@@ -175,13 +175,14 @@ pub(crate) mod tests {
     use tehas_core::testdir::TestDir;
 
     /// A docker that holds one container as the file `up`: `run` makes it, writes
-    /// the calls to `calls` and does `body`; `rm` removes it. With a file `later`
-    /// the container is made once, after docker has said that there is none.
+    /// the calls to `calls` and does `body`; `rm` removes it. For each line of a
+    /// file `later` the container is made once more, after docker has said that
+    /// there is none.
     pub(crate) fn docker(dir: &Path, body: &str) -> PathBuf {
         let at = dir.join("docker-stub");
         let here = dir.display();
         let text = format!(
-            "#!/bin/sh\ncd '{here}' || exit 9\nprintf '%s\\n' \"$*\" >>calls\ncase \"$1\" in\nrm)\n  [ ! -e stuck ] || exit 1\n  if [ -e up ]; then rm up; echo \"$3\"; else echo 'No such container' >&2; if [ -e later ]; then rm later; : >up; fi; fi ;;\nrun)\n  : >up\n  {body}\nesac\n"
+            "#!/bin/sh\ncd '{here}' || exit 9\nprintf '%s\\n' \"$*\" >>calls\ncase \"$1\" in\nrm)\n  [ ! -e stuck ] || exit 1\n  if [ -e up ]; then rm up; echo \"$3\"; else echo 'No such container' >&2; if [ -s later ]; then sed -i 1d later; : >up; fi; fi ;;\nrun)\n  : >up\n  {body}\nesac\n"
         );
         tehas_core::testing::write_exe(&at, text).unwrap();
         at
@@ -258,9 +259,9 @@ pub(crate) mod tests {
         let d = TestDir::new("attended");
         let no = AtomicBool::new(false);
         // The client of a late run asks for one more as it goes.
-        let body = "while [ -e up ]; do sleep 0.05; done; : >later ;;";
+        let body = "while [ -e up ]; do sleep 0.05; done; printf 'a\\nb\\n' >later ;;";
         assert_eq!(ran(d.path(), body, 300, &no), Ok(End::Late));
-        assert!(!d.join("later").exists(), "it was asked again");
+        assert_eq!(fs::read_to_string(d.join("later")).unwrap(), "");
         assert!(!d.join("up").exists());
     }
 
