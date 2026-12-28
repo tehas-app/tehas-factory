@@ -11,7 +11,7 @@ use rusqlite::types::Value as Sql;
 use rusqlite::Connection;
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tehas_core::home::{Home, State};
 
 /// The store each tagged release writes, by the schema it is at. 2.0
@@ -607,6 +607,114 @@ fn the_step_that_drops_outsource_takes_its_tables_and_keeps_every_other_row() {
     assert_eq!(count(&home, "meta"), meta);
     assert_eq!(host_rows(&conn(&home)), before);
     same_shape_as_init(&home, &conn(&made), "the schema before the drop");
+}
+
+/// Two migrates of one store that both read the old version: whichever waits
+/// at a step finds it done and goes on, and both end well.
+#[test]
+fn two_migrates_at_once_both_end_well() {
+    let home = release("migrate-twice", db::OLDEST);
+    let file = db::path(&home);
+    let before = host_rows(&conn(&home));
+    let both = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        let runs: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut c = db::open_write(&file).unwrap();
+                    both.wait();
+                    db::migrate(&mut c, &file, db::OLDEST, NOW, &settings())
+                })
+            })
+            .collect();
+        for run in runs {
+            assert_eq!(run.join().unwrap().map_err(|e| e.detail()), Ok(()));
+        }
+    });
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), db::SCHEMA_VERSION);
+    assert_eq!(host_rows(&conn(&home)), before);
+    same_shape_as_init(&home, &conn(&self::home("migrate-once")), "two at once");
+}
+
+/// The copies in `dir` whose name says `from`, each with the schema it holds.
+fn copies_of(dir: &Path, from: i64) -> Vec<(PathBuf, i64)> {
+    let mut all: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_str().unwrap();
+            name.starts_with(&format!("tehas-{from}-")) && name.ends_with(".db")
+        })
+        .map(|p| {
+            let c = Connection::open(&p).unwrap();
+            let held = c.query_row("PRAGMA user_version", [], |r| r.get(0));
+            (p, held.unwrap())
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+/// Backups asked for in one second, all at once: each has a file of its own.
+#[test]
+fn backups_of_one_second_never_share_a_name() {
+    let home = release("backups-at-once", db::OLDEST);
+    let dir = home.join("copies");
+    fs::create_dir(&dir).unwrap();
+    let all = std::sync::Barrier::new(8);
+    std::thread::scope(|s| {
+        let runs: Vec<_> = (0..8)
+            .map(|_| {
+                s.spawn(|| {
+                    let c = db::open_write(&db::path(&home)).unwrap();
+                    all.wait();
+                    db::backup(&c, &dir, db::OLDEST, NOW).map(|_| ())
+                })
+            })
+            .collect();
+        for run in runs {
+            assert_eq!(run.join().unwrap().map_err(|e| e.detail()), Ok(()));
+        }
+    });
+    let copies = copies_of(&dir, db::OLDEST);
+    assert_eq!(copies.len(), 8, "{copies:?}");
+    assert!(copies.iter().all(|(_, held)| *held == db::OLDEST));
+}
+
+/// A copy named for the schema a store came from is what a person goes back
+/// to. Where another migrate has moved the store on before the copy was made,
+/// no copy stays under that name.
+#[test]
+fn a_copy_named_for_the_old_schema_holds_it_or_is_not_kept() {
+    let home = release("copy-too-late", db::OLDEST);
+    let file = db::path(&home);
+    let dir = home.join("copies");
+    fs::create_dir(&dir).unwrap();
+    let mut c = db::open_write(&file).unwrap();
+    crate::keep_the_old(&c, &dir, db::OLDEST, NOW).unwrap();
+    assert_eq!(copies_of(&dir, db::OLDEST).len(), 1);
+    db::migrate(&mut c, &file, db::OLDEST, NOW, &settings()).unwrap();
+    crate::keep_the_old(&c, &dir, db::OLDEST, NOW + 1).unwrap();
+    let copies = copies_of(&dir, db::OLDEST);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(copies[0].1, db::OLDEST);
+}
+
+/// A step passes over a schema it or a later step of this binary made, and no
+/// other: one below its own start, or one a later release made, is refused.
+#[test]
+fn a_step_refuses_a_schema_it_does_not_know() {
+    let (_, first) = db::STEPS[0];
+    let (_, second) = db::STEPS[1];
+    let home = release("step-order", db::OLDEST);
+    assert!(second(&mut conn(&home)).is_err());
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), db::OLDEST);
+    let later = db::SCHEMA_VERSION + 1;
+    conn(&home)
+        .pragma_update(None, "user_version", later)
+        .unwrap();
+    assert!(first(&mut conn(&home)).is_err());
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), later);
 }
 
 #[test]

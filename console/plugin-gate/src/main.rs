@@ -499,7 +499,7 @@ mod tests {
     use tehas_adapter_api::serve::{answer_credentials, Served};
     use tehas_adapter_api::sockets::{bind, opened_port, serves, Port, Socket, WORLD_PORTS};
     use tehas_adapter_api::words::Keys;
-    use tehas_core::access::{GitHub as _, Permission};
+    use tehas_core::access::{AccessSource as _, Permission};
     use tehas_core::kept::{self, Kept};
     use tehas_core::plugin::{CLIENT_ID_FILE, CLIENT_SECRET_FILE};
     use tehas_plugin::gate::Exchange;

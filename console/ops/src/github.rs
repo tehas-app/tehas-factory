@@ -8416,7 +8416,10 @@ mod tests {
                 false => fs::hard_link(&first, at.join("net/dev")).unwrap(),
             }
         };
+        // The names are the whole process's: the lock of `against` keeps the
+        // other tests that set them out while they stand.
         let run = || {
+            let _held = API.lock().unwrap_or_else(|e| e.into_inner());
             with_vars(
                 &[
                     ("TEHAS_INSTANCE_DIR", Some(&instance)),

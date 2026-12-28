@@ -16,6 +16,7 @@
 /fuzz/fuzz_targets/graphql_operation.rs linguist-generated
 /fuzz/fuzz_targets/link_join.rs linguist-generated
 /fuzz/fuzz_targets/log_lines.rs linguist-generated
+/fuzz/fuzz_targets/manifest_read.rs linguist-generated
 /fuzz/fuzz_targets/model_chat.rs linguist-generated
 /fuzz/fuzz_targets/origins.rs linguist-generated
 /fuzz/fuzz_targets/page_js.rs linguist-generated

@@ -5,8 +5,8 @@
 # and answers through the board port of the site its wiring holds; the laws
 # that serve a site and answer the asks of --pr stand in Rust
 # (console/dispatch/tests/dispatch_refresh.rs). No case here calls the
-# provider: the gh stub only records and fails, so a run that reached for
-# it would be seen.
+# provider: a run that reached for gh finds the one of test/lib.sh that no
+# stub stands in for, and its case fails.
 # shellcheck disable=SC2016  # snippets are expanded by the shell under test
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
@@ -21,10 +21,6 @@ cp "$T_CONSOLE" "$(dirname "$T_DISPATCH")/console"
 refresh="$(dirname "$T_DISPATCH")/../bin/tehas refresh"
 alias_refresh="$(dirname "$T_DISPATCH")/../bin/tehasbot refresh"
 dir=$T/home/tehas/state/refresh
-
-# The command runs no provider: a gh that records its call and fails, so a
-# run that reached for one is seen and stopped. (t_stub records the call.)
-t_stub gh 'exit 1'
 
 # requests: the request files there are, one name a line.
 requests() { find "$dir" -name '*.json' -printf '%f\n' 2>/dev/null | sort; }
@@ -43,7 +39,6 @@ reset
 t_run "$refresh"
 t_eq "$t_rc" 64
 t_contains "$t_out" "tehas refresh: --pr takes the number of one pull request"
-t_eq "$(t_calls gh)" ""
 t_eq "$(written)" 0
 
 t_case "a home laid down under the old library name loads it with a notice"
@@ -58,7 +53,6 @@ t_case "an unknown argument is refused with 64, and --help answers"
 reset
 t_run "$refresh --now"
 t_eq "$t_rc" 64
-t_eq "$(t_calls gh)" ""
 t_run "$refresh --help"
 t_eq "$t_rc" 0
 t_contains "$t_out" "tehas refresh"
@@ -95,11 +89,9 @@ reset
 t_instance
 t_run "$refresh --pr 50"
 t_eq "$t_rc" 78
-t_eq "$(t_calls gh)" ""
 t_eq "$(requests)" ""
 t_run "TEHAS_REPO=acme/widget $T_DISPATCH refresh --pr 50"
 t_eq "$t_rc" 78
-t_eq "$(t_calls gh)" ""
 t_eq "$(written)" 0
 
 t_case "with no adapter installed the ask is refused with 78 and writes nothing"
@@ -110,7 +102,6 @@ t_run "$refresh --pr 50"
 t_eq "$t_rc" 78
 t_contains "$t_out" "refresh has no site"
 t_eq "$(requests)" ""
-t_eq "$(t_calls gh)" ""
 
 t_case "--pr without a number above 0 is refused with 64 and calls nothing"
 reset
@@ -118,7 +109,6 @@ for args in "--pr 0" "--pr x" "--pr" "--pr 50 51" "--pr 50 --jsn" "--json --pr 5
   t_run "$refresh $args"
   t_eq "$args $t_rc" "$args 64"
 done
-t_eq "$(t_calls gh)" ""
 t_eq "$(requests)" ""
 
 t_case "refresh --help names --pr N and exit 3"
@@ -136,6 +126,5 @@ t_run "$alias_refresh"
 t_eq "$t_rc" 64
 t_run "$alias_refresh --now"
 t_eq "$t_rc" 64
-t_eq "$(t_calls gh)" ""
 
 t_done

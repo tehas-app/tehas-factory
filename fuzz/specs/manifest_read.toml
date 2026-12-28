@@ -1,0 +1,3 @@
+crate = "tehas_plugin_manifest"
+doc = ["A plugin's manifest, read as a repository's own file and as a file in an annex package: what reads is whole, and a refusal prints (#3352)."]
+name = "manifest_read"
