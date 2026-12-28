@@ -68,7 +68,7 @@ fn script(which: &str, command: &str) -> Option<&'static str> {
 
 /// The verbs of `tehas`. work and index are tehas-cycle's, which takes their
 /// lock (src/run.rs).
-const VERBS: [&str; 41] = [
+const VERBS: [&str; 44] = [
     "work",
     "index",
     "dispatch",
@@ -103,6 +103,9 @@ const VERBS: [&str; 41] = [
     "adapter",
     "plugin",
     "remote",
+    "read",
+    "read-cert",
+    "read-key",
     "wake",
     "blockers",
     "answer",
@@ -149,6 +152,9 @@ fn tehas(words: &[String]) -> Go {
             Go::Verb
         }
         "mcp" if word(1) != Some("serve") => Go::Verb,
+        // The keys and the certificate of the read interface: files of the
+        // home alone, so a key can be taken out whatever the settings hold.
+        "read" | "read-cert" | "read-key" => Go::Verb,
         // A plugin author's folder, on any machine: no instance settings.
         "plugin" if matches!(word(1), Some("check" | "test")) => Go::Verb,
         c => script("tehas", c).map_or(Go::Run, Go::Script),
@@ -905,7 +911,15 @@ mod tests {
             marked.push((r.command.as_str(), name));
         }
         marked.dedup();
-        assert_eq!(marked, [("remote", "remote-runner")]);
+        assert_eq!(
+            marked,
+            [
+                ("read", "read-interface"),
+                ("read-cert", "read-interface"),
+                ("read-key", "read-interface"),
+                ("remote", "remote-runner"),
+            ]
+        );
         let plugins = FEATURES.iter().find(|f| f.name == "plugins").unwrap();
         assert_eq!(plugins.stage, Stage::Shipped, "plugins has shipped");
         assert!(
@@ -984,8 +998,8 @@ mod tests {
         // output, those of plugins that no public row prints: its manifest's,
         // its ctx and its view's messages,
         // and an adapter's route table and persisted operations; the work order id that the outputs
-        // above name by its pattern; those of the runner commands, still
-        // being built; the vetted list, its signers and the hosts the
+        // above name by its pattern; those of the runner commands and of the
+        // read interface with its commands, still being built; the vetted list, its signers and the hosts the
         // release names for plugin distribution.
         named.extend([
             "work-order",
@@ -1006,6 +1020,22 @@ mod tests {
             "plugin-view-request",
             "plugin-view-response",
             "plugin-view-subscribe",
+            "read-cert-make",
+            "read-cert-show",
+            "read-cert-switch",
+            "read-decisions",
+            "read-endings",
+            "read-events",
+            "read-issues",
+            "read-key-list",
+            "read-key-make",
+            "read-key-remove",
+            "read-log",
+            "read-problem",
+            "read-run",
+            "read-runs",
+            "read-status",
+            "read-stop",
             "remote-attempt",
             "remote-check-in",
             "remote-hold",

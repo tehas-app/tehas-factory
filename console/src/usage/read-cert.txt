@@ -1,0 +1,52 @@
+tehas read-cert: see, make and renew the certificate of the read interface.
+
+The factory makes its own key and certificate. A reader learns the pin, the
+SHA-256 of the certificate's public key, over the command channel and accepts
+no other certificate. The private key stays in ~/tehas/read, which only the
+factory's user can open and which tehas state pack leaves at home. No command
+prints it.
+
+show gives the factory's time, the current certificate and the next one, each
+with its pin, when it was made, when it ends and its public text. It also says
+when the server would keep its port shut, because the time it wrote last is not
+of a moment ago. Then a person who knows that the machine was only stopped says
+tehas read confirm. show itself writes nothing.
+
+make makes the first certificate. When there is one already it makes the next,
+which waits and is not served yet. A waiting one is given again, unchanged, as
+long as it has half of its life left; an older one is replaced. --replace
+makes a new one whatever the age. --days is its life, 14 to 365 days, 90 when
+not given. Each has a new private key.
+
+switch puts the next certificate in the place of the current one, and only the
+one with the pin that is named. The server needs no restart. A pin that is
+current already changes nothing.
+
+To renew: make, then have every reader learn the next pin (show), then switch.
+Readers trust both until they have seen the new one. Each command is safe to
+run again, so a renewal that was cut off is begun again from the start. The
+factory never renews by itself, because it cannot tell who has learned the new
+pin; the health file warns when a fifth of the life is left.
+
+When others may know the private key, and after a restore, a copy of the
+machine or a return from 2.3: first tehas read-key remove --all, then make
+--replace, then switch, and only then a person has each reader learn the new
+pin and gives it a new key.
+
+They work before the read server was ever started, and while it is off. --json
+prints one object. show: {"api":1,"now":...,"state":{"word":...,"written":...},
+"current":{"pin":...,"made":...,"ends":...,"certificate":...},"next":{...}},
+what is not there left out. The word is good, new, old, ahead, missing or
+clock, and only good and new let the port open. make: the four fields of the
+certificate it gives, "as", which is current or next, and "new", false when it
+was waiting already. switch: "pin" and "switched", false when that one was
+current already.
+
+Usage: tehas read-cert show [--json]
+       tehas read-cert make [--days N] [--replace] [--json]
+       tehas read-cert switch --to <pin> [--json]
+
+Exit: 0 done, or nothing was left to do; 1 no waiting certificate has the pin,
+a file could not be read or written, or show finds a current certificate that
+cannot be used; 64 a bad argument; 75 another command holds the folder, and the
+same command may pass later; 78 no home is named.

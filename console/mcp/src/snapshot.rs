@@ -9,14 +9,16 @@
 //! schema names for that key, because the answer check is what refuses such a
 //! row and a reader must not answer as if the key were not there.
 
-use crate::tools::{ToolError, STALE_SECS};
+use crate::error::{Absent, BadSource, Fault, ReadError, SourceFile};
+use crate::tools::STALE_SECS;
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Split};
+use std::iter::Skip;
 use std::path::{Path, PathBuf};
 use tehas_core::file::READ_BOUND;
 use tehas_core::snapshot::{API, SESSIONS_SHAPE};
@@ -398,48 +400,39 @@ pub struct Snapshot {
     now: i64,
 }
 
-fn bad(why: &str) -> ToolError {
-    ToolError::File {
-        file: FILE.into(),
-        why: why.into(),
-    }
+fn bad(fault: Fault) -> ReadError {
+    SourceFile::Runs.bad(fault)
 }
 
 impl Snapshot {
     /// Reads and checks the header only.
-    pub fn open(dir: &Path, now: i64) -> Result<Snapshot, ToolError> {
+    pub fn open(dir: &Path, now: i64) -> Result<Snapshot, ReadError> {
         let path = dir.join(FILE);
-        let f = File::open(&path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                bad("not written")
-            } else {
-                bad("could not be read")
-            }
-        })?;
+        let f = File::open(&path).map_err(|e| bad(Fault::opening(e)))?;
         let mut first = String::new();
         // The header is read under the crate's bound: a first line of more
         // than it is refused, never buffered, and the answer is the fixed one
         // that names no path and no content.
         BufReader::new(f.take(READ_BOUND + 1))
             .read_line(&mut first)
-            .map_err(|_| bad("could not be read"))?;
+            .map_err(|_| bad(Fault::Unreadable))?;
         if first.len() as u64 > READ_BOUND {
-            return Err(bad("could not be read"));
+            return Err(bad(Fault::LongHeader));
         }
-        let head: Value = serde_json::from_str(&first).map_err(|_| bad("has no header"))?;
+        let head: Value = serde_json::from_str(&first).map_err(|_| bad(Fault::NoHeader))?;
         if head["api"] != API {
-            return Err(bad("has a header of another api"));
+            return Err(bad(Fault::OtherApi));
         }
         // The shape number says which release wrote the lines: 1.4.x named
         // the pull request `pr` and 2.x `change`, so a stale file of the old
         // shape is refused by name instead of answered without its links.
         if head["sessions"] != SESSIONS_SHAPE {
-            return Err(bad("has a header of another shape: run tehas update, or analytics sessions, to rewrite it"));
+            return Err(bad(Fault::OtherShape));
         }
         let days = head["days"]
             .as_i64()
             .filter(|d| *d >= 1)
-            .ok_or_else(|| bad("has a header without days"))?;
+            .ok_or_else(|| bad(Fault::NoDays))?;
         let generated_at = head["generatedAt"].as_str().unwrap_or("").to_string();
         let stale = from_iso(&generated_at).is_none_or(|t| now - t > STALE_SECS);
         Ok(Snapshot {
@@ -453,21 +446,61 @@ impl Snapshot {
 
     /// The sessions within the window, one line read at a time. A line that is
     /// not a JSON object, or has no time in the window, is skipped. A read
-    /// error ends the sessions.
-    pub fn sessions(&self) -> impl Iterator<Item = Session> {
-        let from = self.now - self.days * 86400;
-        File::open(&self.path)
-            .ok()
-            .into_iter()
-            // Bytes, not lines of text: a line that is not UTF-8 is skipped
-            // like any other bad line instead of ending the reading.
-            .flat_map(|f| BufReader::new(f).split(b'\n').skip(1))
-            .map_while(Result::ok)
-            .filter_map(|l| Session::from_line(&l))
-            .filter(move |s| {
+    /// error ends the sessions, and `Sessions::lacks` tells it.
+    pub fn sessions(&self) -> Sessions {
+        // Bytes, not lines of text: a line that is not UTF-8 is skipped
+        // like any other bad line instead of ending the reading.
+        let (lines, unread) = match File::open(&self.path) {
+            Ok(f) => (Some(BufReader::new(f).split(b'\n').skip(1)), None),
+            Err(e) => (None, Some(Fault::opening(e))),
+        };
+        Sessions {
+            lines,
+            from: self.now - self.days * 86400,
+            unread,
+        }
+    }
+}
+
+/// The sessions of a snapshot, as `Snapshot::sessions` reads them.
+pub struct Sessions {
+    lines: Option<Skip<Split<BufReader<File>>>>,
+    from: i64,
+    /// What ended the reading before the end of the file.
+    unread: Option<Fault>,
+}
+
+impl Sessions {
+    /// The refusal that `what` was not among the sessions read so far.
+    pub(crate) fn lacks(&self, what: Absent) -> ReadError {
+        what.unless(self.unread.clone().map(|fault| BadSource {
+            file: SourceFile::Runs,
+            fault,
+        }))
+    }
+}
+
+impl Iterator for Sessions {
+    type Item = Session;
+
+    fn next(&mut self) -> Option<Session> {
+        loop {
+            let line = match self.lines.as_mut()?.next()? {
+                Ok(line) => line,
+                Err(_) => {
+                    self.lines = None;
+                    self.unread = Some(Fault::Unreadable);
+                    return None;
+                }
+            };
+            let session = Session::from_line(&line).filter(|s| {
                 s.text("started")
                     .and_then(from_iso)
-                    .is_some_and(|t| t >= from)
-            })
+                    .is_some_and(|t| t >= self.from)
+            });
+            if session.is_some() {
+                return session;
+            }
+        }
     }
 }
