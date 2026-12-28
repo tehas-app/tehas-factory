@@ -18,6 +18,7 @@ use std::process::Command;
 use std::sync::Once;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use tehas_core::features::TEST_VAR;
 use tehas_core::home::Socket;
 use tehas_core::read_front::{Caller, LINE, SOCKET};
 use tehas_core::testing::write_exe;
@@ -71,7 +72,15 @@ impl Host {
         host.front(FRONT);
         let pins = format!("CADDY_VERSION=2.8.4\nCADDY_DIGEST={}\n", digest());
         host.0.home_file("versions.env", &pins);
+        // The interface is still being built: a test names it.
+        host.0.env(TEST_VAR, "read-interface");
+        host.switch("on");
         host
+    }
+
+    /// `TEHAS_READ_SERVER` for the runs from here on.
+    fn switch(&self, word: &str) {
+        self.0.env("TEHAS_READ_SERVER", word);
     }
 
     fn at(&self, name: &str) -> PathBuf {
@@ -214,6 +223,43 @@ fn the_secret_values_reach_the_container_as_sums_by_name_and_are_counted() {
         lacks(&words, secret);
         lacks(&run.out, secret);
     }
+}
+
+// --- the setting ---------------------------------------------------------------
+
+/// The harm: a factory that was only updated has a new port open, or one that
+/// was switched off keeps it.
+#[test]
+fn it_is_off_unless_told_and_takes_away_a_container_that_was_left() {
+    let host = Host::new("read-serve-off");
+    for off in ["", "off", "0"] {
+        host.switch(off);
+        let run = host.serve();
+        assert_eq!((run.rc, run.out.as_str()), (0, ""), "{off:?}");
+        assert_eq!(host.seen("order"), "rm\n", "{off:?}");
+    }
+    assert!(!host.0.home.join("read").exists());
+    host.switch("1");
+    host.starts();
+}
+
+#[test]
+fn a_word_that_is_no_switch_is_78_and_named() {
+    let host = Host::new("read-serve-word");
+    host.switch("yes");
+    host.refuses(78, "TEHAS_READ_SERVER");
+}
+
+/// The harm: an update takes the port of a gate that worked, or a server that
+/// never comes up is started again every five seconds.
+#[test]
+fn a_gate_on_the_port_keeps_it_and_both_settings_are_named() {
+    let host = Host::new("read-serve-gate");
+    host.0.minimal(&["TEHAS_PLUGIN_GATE_ADDR=127.0.0.1:8083"]);
+    host.refuses(78, "TEHAS_READ_SERVER is on and TEHAS_PLUGIN_GATE_ADDR");
+    assert_eq!(host.seen("order"), "", "docker was asked");
+    host.0.minimal(&["TEHAS_PLUGIN_GATE_ADDR=127.0.0.1:8095"]);
+    host.starts();
 }
 
 // --- what it refuses ---------------------------------------------------------
@@ -477,4 +523,78 @@ fn a_port_that_is_taken_is_78_and_starts_no_container() {
     };
     assert_eq!(both.start().join().unwrap(), 78);
     assert!(!both.host.at("run.pid").exists());
+}
+
+// --- both real parts --------------------------------------------------------------
+
+/// `run` starts the container's program as this process, with the folders of
+/// its mounts in their places in the arguments. The rest is [`DOCKER`]'s.
+const RUNS_IT: &str = r#"case "$1" in
+info) echo 2 ;;
+run)
+  mounts=() given=("$@")
+  for ((i = 0; i < ${#given[@]}; i++)); do
+    [ "${given[i]}" != -v ] || mounts+=("${given[i + 1]}")
+    [ "${given[i]}" != serve ] || break
+  done
+  words=()
+  for word in "${given[@]:i}"; do
+    if [ "$word" = /tehas ]; then word=$T/home/tehas; fi
+    for mount in "${mounts[@]}"; do
+      IFS=: read -r from to _ <<<"$mount"
+      if [[ $word == "$to"/* ]]; then word=$from${word#"$to"}; fi
+    done
+    words+=("$word")
+  done
+  exec env -i TEHAS_MCP_MASK="$TEHAS_MCP_MASK" "$(cat "$T/program")" "${words[@]}" ;;
+esac"#;
+
+/// What an HTTPS client gets, and the status on a line of its own.
+fn ask(more: &[&str]) -> String {
+    let out = Command::new("curl")
+        .args(["-sSk", "--noproxy", "*", "--max-time", "20"])
+        .args(["-w", "\n%{http_code}"])
+        .args(more)
+        .output()
+        .unwrap();
+    let said = [out.stdout, out.stderr].concat();
+    String::from_utf8_lossy(&said).into_owned()
+}
+
+/// The whole of it in a new folder, through the command and both real programs:
+/// it has a certificate and no key, opens its port and knows nobody. The harm:
+/// the first start waits for a key, or without one lets everyone read.
+#[test]
+fn in_a_new_folder_with_no_key_it_starts_and_refuses_everything() {
+    let host = Host::of(World::short());
+    let program = front_binary().display().to_string();
+    host.0.stub(DOCKER_BIN, RUNS_IT);
+    fs::write(host.at("program"), &program).unwrap();
+    // The command names the interface's own port. A test never opens that one.
+    let (_kept, at) = own_port();
+    host.front(&format!(
+        "echo $$ >\"$T/front.pid\"\n[ \"$3\" = 127.0.0.1:8083 ] || exit 99\nexec '{program}' \"${{@:1:2}}\" {at} \"${{@:4}}\""
+    ));
+    let made = host.0.tehas("read-cert", &["make"]);
+    assert_eq!(made.rc, 0, "{}", made.out);
+    let front = host.at("front.pid");
+    let asked = thread::spawn(move || {
+        until("the open port", || TcpStream::connect(at).ok());
+        let key = format!("Authorization: Bearer {}", "k".repeat(43));
+        let mut said = Vec::new();
+        for route in ["status", "issues", "nothing"] {
+            let url = format!("https://{at}/v1/{route}");
+            said.extend([ask(&[&url]), ask(&["-H", &key, &url])]);
+        }
+        kill(&fs::read_to_string(front).unwrap());
+        said
+    });
+    let run = host.serve();
+    for said in asked.join().unwrap() {
+        assert!(said.ends_with("\n401"), "{said}\n{}", run.out);
+        has(&said, "no-key");
+    }
+    assert_eq!(run.rc, 1, "{}", run.out);
+    assert!(refuses(at));
+    assert!(!host.0.home.join("read/keys.json").exists());
 }

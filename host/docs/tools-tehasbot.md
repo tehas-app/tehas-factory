@@ -39,7 +39,7 @@ tehasbot github-writes         # refused with exit 1: the operator adapter makes
 tehasbot adapter-writes        # refused with exit 1: no command keeps a list of the writes of the day
 tehasbot mcp serve            # the read-only MCP server; what tehas-mcp.service runs
 tehasbot mcp fetch            # fetch its shared checkout; what tehas-mcp-fetch@.service runs
-tehasbot read serve           # the read interface's server; still being built, no unit runs it yet
+tehasbot read serve           # the read interface's server, still being built
 tehasbot plugin-gate          # the gate of the plugins' views; what tehas-plugin-gate.service runs
 ```
 
@@ -439,8 +439,16 @@ call.
 ## tehasbot read serve
 
 The server of the read interface, which is still being built
-([what it leaves visible](/contract#read-interface)): no release installs its
-program and no unit runs it yet.
+([what it leaves visible](/contract#read-interface)): a release that builds it
+refuses `TEHAS_READ_SERVER=on` in every command. No unit runs the command yet.
+
+While the setting is off or unset, the command removes a container left running,
+starts nothing and exits 0, so the unit stays stopped. When
+`TEHAS_PLUGIN_GATE_ADDR` names port 8083, the plugins' gate keeps that port: the
+command ends with 78 and names both settings. Give the gate another port.
+
+It needs a certificate ([tehas read-cert](/tools-control#tehas-read-cert)) and no key:
+without one the server refuses every request.
 
 It starts two parts of `~/tehas/libexec/tehas-read` and stays while both run. One
 is on the host. It has port 8083 on `TEHAS_HOST_ADDR` (the loopback address without
@@ -462,6 +470,7 @@ pipe, which a read-only mount does not close. It names the file.
 
 | Exit | Meaning |
 | ---- | ------- |
+| 0    | `TEHAS_READ_SERVER` is off |
 | 1    | One of the two parts ended, or something that a new start can mend: Docker does not answer, or the program is not installed |
 | 64   | Another word than `serve` |
-| 78   | A new start does not mend it: a setting, an address in `TEHAS_HOST_ADDR` that is a name, a file of secrets that cannot be read, a socket or a pipe in a folder, a port that is taken, or a 78 of either part |
+| 78   | A new start does not mend it: a setting, the plugins' gate on port 8083, an address in `TEHAS_HOST_ADDR` that is a name, a file of secrets that cannot be read, a socket or a pipe in a folder, a port that is taken, or a 78 of either part |
