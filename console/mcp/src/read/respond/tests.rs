@@ -414,3 +414,67 @@ fn a_date_is_as_http_writes_it() {
     assert_eq!(date(0), "Thu, 01 Jan 1970 00:00:00 GMT");
     assert_eq!(date(1_792_567_680), "Wed, 21 Oct 2026 07:28:00 GMT");
 }
+
+/// A sample of api/, as a reader's tests have it.
+fn sample(name: &str) -> Value {
+    let api = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api");
+    let text = std::fs::read_to_string(api.join(format!("{name}.json"))).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+// Harm: a reader is built on a sample that no factory answers.
+#[test]
+fn the_samples_of_a_factory_with_nothing_to_tell_are_its_answers() {
+    let world = World::new("empty");
+    let key = world.key(1, &Right::ALL);
+    let dirs = &world.factory.dirs;
+    let t = "2026-10-20T08:46:04Z";
+    let checks = json!({"limit": {"state": "none"}, "cycles": [], "plans": [], "failed": [],
+        "queue": {"time": t, "inLine": 0, "building": 0, "review": 0, "stopped": 0}});
+    let health = json!({"status": "pass", "time": t, "output": "Idle.", "checks": checks});
+    let status = json!({"generatedAt": t, "repo": "acme/widget", "paused": false, "planning": 0,
+        "queued": [], "running": [], "awaiting": [], "stopped": [], "completed": []});
+    let ends = json!([]);
+    for file in std::fs::read_dir(&dirs.live).unwrap() {
+        std::fs::remove_file(file.unwrap().path()).unwrap();
+    }
+    for (file, text) in [
+        ("health.json", &health),
+        ("status.json", &status),
+        ("endings.json", &ends),
+    ] {
+        std::fs::write(dirs.live.join(file), text.to_string()).unwrap();
+    }
+    for log in ["dispatch.log", "refresh.log"] {
+        std::fs::remove_file(dirs.logs.join(log)).unwrap();
+    }
+    let head = json!({"api": 1, "days": 36_500, "generatedAt": t,
+        "sessions": tehas_core::snapshot::SESSIONS_SHAPE});
+    let run = json!({"id": "work-7-1792485967", "kind": "work", "issue": 7,
+        "started": "2026-10-20T08:46:07Z", "outcome": "refused"});
+    let runs = dirs.sessions.join(crate::snapshot::FILE);
+    std::fs::write(runs, format!("{head}\n{run}\n")).unwrap();
+    for route in Route::ALL {
+        let got = ask(&world, &get(&good(route), &key));
+        assert_eq!(got.status, 200, "{route:?} {got:?}");
+        let got: Value = serde_json::from_str(&got.body).unwrap();
+        assert_eq!(
+            got,
+            sample(&format!("{}.empty", route.schema())),
+            "{route:?}"
+        );
+    }
+}
+
+// The full samples of the other routes are what their tools print
+// (console/tests/read_contract.rs).
+#[test]
+fn the_full_sample_of_the_events_is_what_the_route_answers() {
+    let world = World::new("events");
+    let key = world.key(1, &Right::ALL);
+    let got = ask(&world, &get("/v1/events?limit=6", &key));
+    let mut got: Value = serde_json::from_str(&got.body).unwrap();
+    // It holds the numbers of this test's own files.
+    got["next"] = json!("1.4711.13206.0.5f0c7a1e9b3d2468.4712.901.0.a1b2c3d4e5f60718");
+    assert_eq!(got, sample("read-events.sample"));
+}
