@@ -36,6 +36,31 @@
         }
       }
     },
+    "unlisted": {
+      "description": "There only while the kept log of the keys has a key that no line calls taken out and the list does not hold. No such key opens anything, but an older list that is put back can open it, so a person takes it out. It says nothing against the keys of the list: each is what its state says. It is left out while closed is there, whose step takes out these keys too. A reader goes by the word and shows a sentence of its own, never the text of step as it came.",
+      "type": "object",
+      "required": [
+        "word",
+        "step"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "word": {
+          "description": "Why, from a fixed list. list-lost: there is no list at all, because it was lost or a removal was cut off on a full disk. list-short: there is a list, and it does not hold every such key. A reader who meets a word it does not know has a person look.",
+          "enum": [
+            "list-lost",
+            "list-short"
+          ]
+        },
+        "step": {
+          "description": "The command that a person runs on the factory's host after looking, for the word beside it. In place of <id> goes the id of each such key: tehas read-key list names them on standard error.",
+          "enum": [
+            "tehas read-key remove --all",
+            "tehas read-key remove <id>"
+          ]
+        }
+      }
+    },
     "keys": {
       "description": "The keys, in the order they were made.",
       "type": "array",
