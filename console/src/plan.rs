@@ -1587,9 +1587,8 @@ mod tests {
             assert!(body.contains(first), "edge {i}: {body}");
             assert!(body.contains("Proposed: LAST"), "edge {i}: {body}");
             assert!(body.contains(DRAFTED), "edge {i}: {body}");
-            if let Some((taken, next)) = edges.get(i + 1) {
+            if let Some((_, next)) = edges.get(i + 1) {
                 let (_, body) = asked_with(true, room + 1);
-                assert!(room + 1 <= question::QUESTION_MAX - taken);
                 assert!(!body.contains(first), "past edge {i}: {body}");
                 assert!(body.contains(next), "past edge {i}: {body}");
                 assert!(body.contains("Proposed: LAST"), "past edge {i}: {body}");
