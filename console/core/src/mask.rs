@@ -1804,6 +1804,12 @@ fn summed(held: Held, salt: &[u8; 16]) -> String {
     sums::line(&held.whole, &held.lines, salt)
 }
 
+/// How many values a line of sums_line hides everywhere. One that JSON writes
+/// in another way counts for each of the two.
+pub fn values_in(line: &str) -> usize {
+    sums::values_in(line)
+}
+
 /// The same for values a caller brings, through the same bound.
 pub fn sums_line_of(values: &[String], salt: &[u8; 16]) -> String {
     summed(secret_list(std::iter::empty(), values), salt)
