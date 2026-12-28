@@ -274,6 +274,8 @@ fn a_mark_removes_a_program_of_the_target_folder_and_nothing_else() {
         "package gone".into(),
         "package --workspace".into(),
         "package small --workspace".into(),
+        // Which cargo clean takes for the package.
+        "package small@0.1.0".into(),
         // A right line does nothing beside a wrong one.
         format!("program {}\nv", own.display()),
     ] {
@@ -296,6 +298,33 @@ fn a_mark_removes_a_program_of_the_target_folder_and_nothing_else() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The run that lean killed may have been of the only test of its package.
+#[test]
+fn a_mark_names_a_package_that_has_no_test_left() {
+    let d = workspace("last", "right");
+    let at = d.join("head");
+    fs::remove_file(at.join(FILE)).unwrap();
+    write(&at, MARK, "package small\n");
+    let (code, said) = ran(&mut roster(&at));
+    assert!(!at.join(MARK).exists(), "{code:?} {said}");
+}
+
+#[test]
+fn no_file_of_the_mark_is_written_through_a_link() {
+    let d = workspace("through", "right");
+    let at = d.join("head");
+    fs::create_dir_all(at.join("console/target")).unwrap();
+    for name in ["lean-test.mark.new", "lean.lock"] {
+        write(&d, name, "kept");
+        symlink(d.join(name), at.join("console/target").join(name)).unwrap();
+    }
+    let (code, said) = ran(lean(&at, "lean-test").arg(FILE));
+    assert_eq!(code, Some(0), "{said}");
+    for name in ["lean-test.mark.new", "lean.lock"] {
+        assert_eq!(fs::read_to_string(d.join(name)).unwrap(), "kept", "{name}");
+    }
 }
 
 #[test]

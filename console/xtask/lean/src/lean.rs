@@ -27,7 +27,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs::{File, TryLockError};
-use std::io::{Error, ErrorKind};
+use std::io::{Error, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -382,7 +382,7 @@ fn run_marked(root: &Path, all: &[Target], t: &Target) -> std::io::Result<u8> {
         // Without the file's name, which cargo's words hold: lean would read a
         // red test, and this is no word on the code.
         eprintln!("lean-test: the program names no test, so it proves nothing");
-        mark.clear(all)?;
+        mark.clear()?;
         return Ok(2);
     } else {
         eprint!("{}", String::from_utf8_lossy(&built.stderr));
@@ -391,7 +391,7 @@ fn run_marked(root: &Path, all: &[Target], t: &Target) -> std::io::Result<u8> {
             false => built.status,
         }
     };
-    mark.clear(all)?;
+    mark.clear()?;
     Ok(status.code().map_or(1, |c| u8::try_from(c).unwrap_or(1)))
 }
 
@@ -435,12 +435,18 @@ impl<'a> Mark<'a> {
     /// In one step: a kill leaves the old lines or the new ones.
     fn write(&self, lines: impl Iterator<Item = String>) -> std::io::Result<()> {
         let new = self.root.join("console/target/lean-test.mark.new");
-        std::fs::write(&new, lines.map(|l| l + "\n").collect::<String>())?;
+        // Made anew: a link that stands there would be written through.
+        match std::fs::remove_file(&new) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            done => done?,
+        }
+        let text: String = lines.map(|l| l + "\n").collect();
+        File::create_new(&new)?.write_all(text.as_bytes())?;
         std::fs::rename(new, mark_file(self.root))
     }
 
-    fn clear(self, all: &[Target]) -> std::io::Result<()> {
-        clear(self.root, all)
+    fn clear(self) -> std::io::Result<()> {
+        clear(self.root)
     }
 }
 
@@ -449,14 +455,15 @@ const WAIT: Duration = Duration::from_secs(60);
 
 /// The target folder for one lean command alone, cleared of what a killed
 /// `lean-test` left. Held until the file is dropped or the process ends.
-pub fn hold(root: &Path, all: &[Target]) -> std::io::Result<File> {
-    hold_within(root, all, WAIT)
+pub fn hold(root: &Path) -> std::io::Result<File> {
+    hold_within(root, WAIT)
 }
 
-fn hold_within(root: &Path, all: &[Target], wait: Duration) -> std::io::Result<File> {
+fn hold_within(root: &Path, wait: Duration) -> std::io::Result<File> {
     std::fs::create_dir_all(root.join("console/target"))?;
     let at = root.join("console/target/lean.lock");
-    let lock = File::create(&at)?;
+    // As it is, never emptied: it may be a link.
+    let lock = File::options().append(true).create(true).open(&at)?;
     let begun = Instant::now();
     while let Err(e) = lock.try_lock() {
         match e {
@@ -468,20 +475,23 @@ fn hold_within(root: &Path, all: &[Target], wait: Duration) -> std::io::Result<F
             TryLockError::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
         }
     }
-    clear(root, all)?;
+    clear(root)?;
     Ok(lock)
 }
 
 /// Removes what the mark names, then the mark. It stays when that fails, and
 /// nothing may be built then.
-fn clear(root: &Path, all: &[Target]) -> std::io::Result<()> {
+fn clear(root: &Path) -> std::io::Result<()> {
     let mark = mark_file(root);
     let text = match std::fs::read_to_string(&mark) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         text => text?,
     };
     let target = root.join("console/target").canonicalize()?;
-    let lines: Option<Vec<Line>> = text.lines().map(|l| line(l, &target, all)).collect();
+    let packages = workspace::cargo_metadata(root)
+        .and_then(|json| workspace::packages(&json))
+        .ok_or_else(|| Error::other("cargo metadata failed"))?;
+    let lines: Option<Vec<Line>> = text.lines().map(|l| line(l, &target, &packages)).collect();
     let cleared = match lines {
         Some(lines) => lines.iter().try_for_each(|l| l.clear(root)),
         None => Err(Error::other(
@@ -504,9 +514,9 @@ enum Line<'a> {
 
 /// A program by its absolute path whose real folder lies in `target`, or a
 /// package of the workspace. Nothing else is a line.
-fn line<'a>(line: &'a str, target: &Path, all: &[Target]) -> Option<Line<'a>> {
+fn line<'a>(line: &'a str, target: &Path, packages: &[String]) -> Option<Line<'a>> {
     if let Some(package) = line.strip_prefix(PACKAGE) {
-        let known = all.iter().any(|t| t.package == package);
+        let known = packages.iter().any(|p| p == package);
         return known.then_some(Line::Package(package));
     }
     let program = Path::new(line.strip_prefix(PROGRAM)?);
@@ -613,7 +623,7 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
                 }
             }
         }
-        mark.clear(all)?;
+        mark.clear()?;
         Ok(if failed { 1 } else { status })
     });
     said.unwrap_or_else(|e| {
@@ -870,7 +880,6 @@ pub fn name_stdin(stderr: &str, file: &str) -> String {
 /// has not written yet still formats, and no other file is written. 0
 /// formatted, 1 rustfmt refused it (its errors on stderr, naming the file).
 pub fn run_format(file: &Path) -> u8 {
-    use std::io::Write as _;
     let src = match std::fs::read(file) {
         Ok(b) => b,
         Err(e) => {
@@ -1057,13 +1066,13 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
     #[test]
     fn a_second_command_waits_for_the_folder_and_not_for_ever() {
         let d = TestDir::new("lean-hold");
-        let held = hold(&d, &all()).unwrap();
+        let held = hold(&d).unwrap();
         let begun = Instant::now();
-        let why = hold_within(&d, &all(), Duration::from_millis(200)).unwrap_err();
+        let why = hold_within(&d, Duration::from_millis(200)).unwrap_err();
         assert!(why.to_string().contains("lean.lock"), "{why}");
         assert!(begun.elapsed() >= Duration::from_millis(200));
         drop(held);
-        hold_within(&d, &all(), Duration::ZERO).unwrap();
+        hold_within(&d, Duration::ZERO).unwrap();
     }
 
     #[test]

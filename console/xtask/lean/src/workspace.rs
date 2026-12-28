@@ -63,6 +63,13 @@ pub fn test_targets(json: &str) -> Option<Vec<(String, String, String)>> {
     Some(out)
 }
 
+/// The name of each package of the workspace, from `cargo_metadata`'s output.
+pub fn packages(json: &str) -> Option<Vec<String>> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let names = v["packages"].as_array()?.iter();
+    names.map(|p| Some(p["name"].as_str()?.into())).collect()
+}
+
 /// The package and the source of each command of the workspace that cargo
 /// builds with no feature asked for, from `cargo_metadata`'s output.
 pub fn commands(json: &str) -> Option<Vec<(String, PathBuf)>> {
