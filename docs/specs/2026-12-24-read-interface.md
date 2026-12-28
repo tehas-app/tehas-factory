@@ -1,6 +1,6 @@
 # Spec: the factory's read interface
 
-**Status**: proposed, 2026-12-24. For release 2.4. Nothing here is built.
+**Status**: proposed, 2026-12-24. For release 2.4, and built in parts: no release has it yet.
 Read once for correctness and three times for security. All readings are taken in.
 Tracked as tehas-app/tehas-factory#5936.
 
@@ -481,7 +481,7 @@ unknown.
 | 413 | `log-too-large` | This log is too large to serve. | |
 | 429 | `too-many` | This key has too many requests open. | |
 | 431 | `head-too-large` | The request's headers are too large. | |
-| 503 | `no-source` | The factory's file with this answer is missing or cannot be read. | `source` |
+| 503 | `no-source` | The factory's file with this answer is missing or cannot be read, or the answer made from it does not fit its schema. | `source` |
 | 503 | `busy` | The factory is busy. Try again in a few seconds. | |
 
 - `405` has `Allow: GET`. `401` has `WWW-Authenticate: Bearer`. `busy` and

@@ -1,7 +1,7 @@
 // factory_park over a snapshot and a logs dir written by the tests.
 
 use crate::common;
-use common::{schema_paths, SESSIONS_SHAPE};
+use common::{described, schema_paths, SESSIONS_SHAPE};
 
 use mcp::tools::{list_scoped, Dirs, Output, Scope, ToolError};
 use serde_json::{json, Value};
@@ -448,6 +448,7 @@ fn the_answer_is_its_schema() {
         .expect("factory_park is listed");
     assert_eq!(tool["inputSchema"]["required"], json!(["issue"]));
     assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+    described(&tool["outputSchema"], "factory_park");
     let mut want = BTreeSet::new();
     schema_paths(&tool["outputSchema"], "", &mut want);
     let mut s = parked(now() - 3600);
