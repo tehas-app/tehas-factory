@@ -54,7 +54,8 @@ const NOBODY_FOR: Duration = Duration::from_secs(1);
 /// descriptors or memory.
 const REST: Duration = Duration::from_millis(100);
 /// How long the kernel may offer the last bytes to a client that takes none,
-/// once both directions have ended and its place is given back.
+/// once both directions have ended and its place is given back. At most the
+/// age of the connection longer.
 const LAST_BYTES: Duration = Duration::from_secs(10);
 const MINUTE: Duration = Duration::from_secs(60);
 const BACKLOG: i32 = 128;
@@ -360,7 +361,11 @@ impl Pair {
     fn end(self, over: Over) {
         let _ = match over {
             Over::Whole => {
-                sockopt::set_tcp_user_timeout(&self.client, LAST_BYTES.as_millis() as u32)
+                // The kernel may count from when the client first had no room,
+                // also for one that has read all the time since.
+                let within = self.since.elapsed() + LAST_BYTES;
+                let within = u32::try_from(within.as_millis()).unwrap_or(u32::MAX);
+                sockopt::set_tcp_user_timeout(&self.client, within)
             }
             Over::Broken | Over::Late => {
                 sockopt::set_socket_linger(&self.client, Some(Duration::ZERO))

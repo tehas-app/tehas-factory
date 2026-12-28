@@ -100,7 +100,9 @@ fn until<T>(what: &str, mut seen: impl FnMut() -> Option<T>) -> T {
 
 /// A connection of the server that waits.
 fn door(dir: &Path) -> UnixStream {
-    let stream = UnixStream::connect(dir.join(SOCKET)).unwrap();
+    // Its name is there a moment before it listens.
+    let connect = || UnixStream::connect(dir.join(SOCKET)).ok();
+    let stream = until("the front's socket", connect);
     stream.set_read_timeout(Some(COMES)).unwrap();
     stream.set_write_timeout(Some(COMES)).unwrap();
     stream
@@ -293,9 +295,9 @@ fn three_megabytes_go_through_whole_each_way() {
 }
 
 /// The harm: a slow reader gets a part of an answer that the server has sent
-/// whole. 400,000 bytes at 40,000 a second, and little room at the client, or
-/// all of them are on their way before a wrong clock of 2 s has run out.
-fn a_slow_reader(name: &str, ends_first: bool) {
+/// whole. 40,000 bytes a second, and little room at the client, or all of them
+/// are on their way before a wrong clock has run out.
+fn a_slow_reader(name: &str, bytes: usize, ends_first: bool) {
     let mut front = front(name);
     let mut server = front.door();
     let mut client = client_from(HOME, front.port(), Some(16 * 1024));
@@ -305,7 +307,7 @@ fn a_slow_reader(name: &str, ends_first: bool) {
     if ends_first {
         client.shutdown(Shutdown::Write).unwrap();
     }
-    let sent = numbered(400_000);
+    let sent = numbered(bytes);
     let answer = sent.clone();
     let serving = thread::spawn(move || {
         server.read_exact(&mut [0; 3]).unwrap();
@@ -331,12 +333,14 @@ fn a_slow_reader(name: &str, ends_first: bool) {
 
 #[test]
 fn a_slow_reader_gets_every_byte() {
-    a_slow_reader("slow", false);
+    a_slow_reader("slow", 400_000, false);
 }
 
+/// It takes longer than the kernel may offer the last bytes, and the front has
+/// closed its end when they are still on their way.
 #[test]
 fn a_slow_reader_that_ended_its_own_direction_gets_every_byte() {
-    a_slow_reader("slow-ended", true);
+    a_slow_reader("slow-ended", 640_000, true);
 }
 
 /// The harm: a reader that stands still for a moment loses the rest of an
