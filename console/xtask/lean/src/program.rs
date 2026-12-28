@@ -67,7 +67,7 @@ pub fn hand_over(args: &[OsString]) -> u8 {
     let handed = place(Path::new(dir), at_once).and_then(|place| {
         // The folder and the variables are cargo's, and the process group is
         // lean's, which it ends as a whole.
-        Command::new(std::env::current_exe()?)
+        Command::new("/proc/self/exe")
             .arg(WATCH)
             .args([dir, seconds])
             .args(program)

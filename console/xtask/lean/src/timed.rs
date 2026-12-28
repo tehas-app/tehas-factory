@@ -24,6 +24,21 @@ pub const LAWS: &[Law] = &[
         name: "secret::tests::a_long_run_of_token_starts_is_read_in_time",
     },
     Law {
+        package: "tehas-core",
+        target: None,
+        name: "plugin::vetted::tests::a_large_list_merges_and_checks_in_n_log_n",
+    },
+    Law {
+        package: "tehas-core",
+        target: Some("page_bound"),
+        name: "every_page_at_the_cap_is_vetted_in_bounded_time_and_memory",
+    },
+    Law {
+        package: "tehas-adapter",
+        target: None,
+        name: "host::answer_tests::a_closer_of_fifty_thousand_keys_is_settled_within_two_seconds",
+    },
+    Law {
         package: "tehas-adapter-api",
         target: None,
         name: "lend::tests::a_full_watch_reads_a_large_answer_in_one_pass",
@@ -37,6 +52,11 @@ pub const LAWS: &[Law] = &[
         package: "tehas-adapter-api",
         target: Some("graphql_laws"),
         name: "a_text_of_many_searches_of_distinct_variables_is_made_in_bounded_time",
+    },
+    Law {
+        package: "tehas-plugin",
+        target: Some("gate_bound"),
+        name: "every_page_at_the_cap_is_kept_in_bounded_time_and_memory",
     },
 ];
 
@@ -176,8 +196,11 @@ mod tests {
             target: "graphql_laws".into(),
             file: String::new(),
         };
+        let of: Vec<usize> = (0..LAWS.len())
+            .filter(|at| LAWS[*at].target == Some("graphql_laws"))
+            .collect();
         let case = Case {
-            name: LAWS[2].name.into(),
+            name: LAWS[of[0]].name.into(),
             outcome: Outcome::Failed,
         };
         let said = said(&[(target, vec![case])]);
@@ -190,7 +213,7 @@ mod tests {
             );
         }
         assert!(lines[0].ends_with("not in a roster") && lines[1].ends_with("not in a roster"));
-        assert!(lines[2].ends_with(": FAILED"), "{said}");
-        assert!(lines[3].ends_with(": did not run"), "{said}");
+        assert!(lines[of[0]].ends_with(": FAILED"), "{said}");
+        assert!(lines[of[1]].ends_with(": did not run"), "{said}");
     }
 }
