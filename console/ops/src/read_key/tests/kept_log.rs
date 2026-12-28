@@ -64,6 +64,47 @@ fn a_key_that_came_back_is_listed_as_removed_once() {
     assert_eq!(state(&f, &lost), "not listed");
 }
 
+/// The samples of api/ of a closed list are what `list` prints: one with a key
+/// that came back, one that the log cannot vouch for and one that has ended,
+/// and one whose last key was taken out by its id.
+#[test]
+fn the_samples_of_a_closed_list_are_what_is_printed() {
+    let sample = |text: &str| -> serde_json::Value { serde_json::from_str(text).unwrap() };
+    let d = TestDir::new("key-closed-samples");
+    let f = folder(&d);
+    let two = &[Right::Status, Right::Events][..];
+    for (id, name, rights, now) in [
+        ([0x0a, 0x1b, 0x2c, 0x3d], "industry-1", two, T),
+        ([0x4e; 4], "industry-1", two, T),
+        ([0x5f; 4], "dashboard", &two[..1], T - 100 * DAY),
+    ] {
+        let mut bytes = |b: &mut [u8]| {
+            b.copy_from_slice(&id.repeat(8)[..b.len()]);
+            Ok(())
+        };
+        make(&f, &at(now), &mut bytes, (name, rights, 90)).unwrap();
+    }
+    let old = stored(&f);
+    remove(&f, T, Some("0a1b2c3d")).unwrap();
+    put(&f, &old);
+    let text = fs::read_to_string(at_log(&f)).unwrap();
+    fs::write(at_log(&f), text + "{\"id\":").unwrap();
+    let print = || serde_json::to_value(list(&f, &at(T)).unwrap()).unwrap();
+    assert_eq!(
+        print(),
+        sample(include_str!("../../../../../api/read-key-list.closed.json"))
+    );
+    for id in ["4e4e4e4e", "5f5f5f5f"] {
+        remove(&f, T, Some(id)).unwrap();
+    }
+    assert_eq!(
+        print(),
+        sample(include_str!(
+            "../../../../../api/read-key-list.emptied.json"
+        ))
+    );
+}
+
 /// One way in which the log is lost, its lines as they were given.
 type Loss = fn(&std::path::Path, &[&str]);
 

@@ -263,6 +263,30 @@ fn the_health_run_closes_the_keys_when_their_log_is_lost() {
     assert_eq!(check(&f, Some(&header), now()), Err(Refusal::NoSource));
 }
 
+/// Each word of a state and of `closed` that the schema has is one that `list`
+/// prints, and it tells a reader what a word that it does not know means.
+#[test]
+fn a_closed_list_fits_its_schema() {
+    let h = Host::new("read-key-schema");
+    assert!(h.tehas(&[], &MAKE).status.success());
+    fs::remove_file(h.home.join("read-log/keys.log")).unwrap();
+    let out = h.tehas(&[], &["read-key", "list", "--json"]);
+    let listed = json(&out, "read-key-list");
+    assert_eq!(listed.keys[0].state.as_deref(), Some("closed"));
+    let said = text(&out.stderr);
+    assert!(said.contains("tehas read-key remove --all"), "{said}");
+    let schema = common::root().join("api/read-key-list.schema.json");
+    let schema: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(schema).unwrap()).unwrap();
+    let state = &schema["properties"]["keys"]["items"]["properties"]["state"];
+    assert_eq!(
+        state["enum"],
+        serde_json::json!(["good", "ended", "unknown", "removed", "closed"])
+    );
+    let told = state["description"].as_str().unwrap();
+    assert!(told.contains("does not know takes the key as not good"));
+}
+
 /// An id that is not there is no error, and the answer says where it looked
 /// and whether the id was ever one of this home.
 #[test]
