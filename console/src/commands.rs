@@ -27,6 +27,9 @@
 //!   console tehas dev <arguments>
 //!   console tehas dev-login "Name <email>" [-- <pi arguments>]
 //!   console tehas plugin [--json]
+//!   console tehas read-key make|list|remove ...
+//!   console tehas read-cert show|make|switch ...
+//!   console tehas read confirm
 //!   console tehas remote offers|take|download|token|check-in|result|stopped ...
 //!   console tehas|tehasbot mcp serve|key
 //!   console tehasbot health
@@ -48,8 +51,8 @@
 
 use crate::{
     answer, api, blockers, clean, console, dev, disk, epics, export, freeze, github, health,
-    history, holds, host_message, labels, mcp, order, preview, question, queue, remote, start,
-    state, status, stop, top, wake,
+    history, holds, host_message, labels, mcp, order, preview, question, queue, read, read_cert,
+    remote, start, state, status, stop, top, wake,
 };
 use std::env;
 use std::os::unix::process::ExitStatusExt;
@@ -238,6 +241,9 @@ pub fn tehas(given: &[String]) -> u8 {
         // The verbs that need no settings; the others come by `run`.
         "plugin" => plugin(rest, "", "bash"),
         "host-message" => host_message::main(rest),
+        "read-cert" => read_cert::main(rest),
+        "read-key" => tehas_ops::read_key::main(rest),
+        "read" => read::planned(&given[0]),
         "remote" => remote::main(rest),
         "resume" => holds::resume(rest),
         "drain" => holds::drain(rest),
@@ -515,6 +521,9 @@ pub fn text(command: &str) -> Option<&'static str> {
         "preview" => include_str!("usage/preview.txt"),
         // The dispatcher's own text, which `tehasbot refresh --help` prints.
         "refresh" => include_str!("../dispatch/src/usage/refresh.txt"),
+        "read" => include_str!("usage/read.txt"),
+        "read-cert" => include_str!("usage/read-cert.txt"),
+        "read-key" => include_str!("usage/read-key.txt"),
         "remote" => include_str!("usage/remote.txt"),
         "resume" => include_str!("usage/resume.txt"),
         "setup" => include_str!("usage/setup.txt"),

@@ -54,7 +54,7 @@ t_contains "$t_out" "Installed:    OK"
 t_case "a real run notes a slice that differs or is missing, and installs no slice"
 t_run "$install"
 t_eq "$t_rc" 0
-t_contains "$(grep -A3 "^note: $T/etc/systemd/system/tehas.slice differs from host/slice/tehas.slice in this checkout. Root's step:" <<<"$t_out")" " && sudo /opt/tehas/bootstrap.sh slice"
+t_step "$(grep -A3 "^note: $T/etc/systemd/system/tehas.slice differs from host/slice/tehas.slice in this checkout. Root's step:" <<<"$t_out")" slice
 rm "$T/etc/systemd/system/tehas.slice"
 t_run "$install"
 t_eq "$t_rc" 0

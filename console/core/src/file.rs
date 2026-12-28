@@ -199,7 +199,7 @@ fn predictable(path: &Path) -> io::Result<PathBuf> {
 /// rule of the flags' own `owned_regular`, so a name planted under one of them
 /// is never taken away. `id -u`, as the console's account module asks: core
 /// keeps no dependency for the number, and AGENTS.md allows no `unsafe`.
-fn own_uid() -> Option<u32> {
+pub(crate) fn own_uid() -> Option<u32> {
     static UID: OnceLock<Option<u32>> = OnceLock::new();
     *UID.get_or_init(|| {
         let out = Command::new("id")

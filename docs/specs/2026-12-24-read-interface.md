@@ -52,12 +52,15 @@ The reasons for a server of its own, and not a second port of `tehas-mcp`:
 - In 3.0 the removal is a deletion, not a rebuild.
 
 **How it is run.** As `tehas-mcp` is run today (`console/ops/src/mcp.rs:215`):
-a read-only container, no capabilities, no new privileges, 256 MB, 64
-processes, the login user's ids. It has no network, a limit on its processor time
+a read-only container, no capabilities, no new privileges, 256 MB, the login user's
+ids. It may have 128 processes and not 64, because each of its 80 connections has a
+thread. It has no network, a limit on its processor time
 and a bound on its log, see below. The unit's command is
 `tehasbot read serve`. The container gets the program file, the four folders of this
 table and two folders with one socket each, which are described below. All are read
-only:
+only. That does not close a socket or a named pipe that lies in one of them: the container
+can connect to the one and write into the other. So none of the four may hold one, and
+`tehasbot read serve` ends with 78 and names it when it finds one at the start:
 
 | Folder on the host | What it is for |
 | --- | --- |
@@ -91,6 +94,12 @@ described next. It can open no connection to the host's own ports, a model endpo
 another container, the local network or the internet. The end-to-end run holds this and
 is red when any connection is accepted.
 
+Docker's own seccomp and AppArmor profiles stay in force. The test of the pinned
+arguments fails on `seccomp=unconfined`, on `apparmor=unconfined`, on `--privileged` and
+on an added capability. A vsock is no part of a network that `--network none` takes away,
+and on a rented machine it can lead to that machine's own host. Docker's seccomp profile
+is what refuses it, so the end-to-end run also tries to make a socket of family 40.
+
 **The part on the host.** Someone must listen on port 8083 and bring the connections
 into the container. That is a small program of its own, `tehas-read front`, on the host
 beside the container:
@@ -98,7 +107,14 @@ beside the container:
 - **It copies bytes.** It never passes a connection itself, its descriptor, into the
   container. A connection made on the host stays in the host's network wherever it is
   passed, and someone who took over the container could connect it anew to a port of the
-  host. (This is known of Linux and was not tried here.) TLS is not opened by this part.
+  host. (The trial did it, from a container without a network.) TLS is not opened by this
+  part.
+- **Nobody can take its connections from it.** Whoever is connected to a unix socket can
+  ask the kernel for a handle on the process at the other end. With that handle the
+  container could copy the descriptors of this part, its listening port among them,
+  because both run as the same user. Seccomp, AppArmor and Yama each refuse that. This part
+  does not lean on them: before it opens a socket it tells the kernel that it may not be
+  traced (`PR_SET_DUMPABLE` 0).
 - **It listens on both sides.** It opens the port and one unix socket, in a folder of
   mode 0700 that holds this socket alone. The container gets that folder read only and
   connects from the inside, one connection for each that it is ready to serve. The
@@ -106,21 +122,32 @@ beside the container:
   takes the new connection first and then makes room for it. Never the other way
   round: in a folder that the container may write, it could put a link to
   another socket in the place of its own. The part asks for the uid at the other end
-  and takes the factory's user only.
+  and takes the factory's user only. It keeps at most 32 connections of the container
+  waiting and closes each further one at once. It takes at most 32 new ones before it
+  looks at its other work again, so a container that connects without end does not stop it.
 - **It is small.** It runs as the factory's user, because nothing else is there without
   root. It opens no file, holds no key, takes no word from a client and looks at no byte
   that it copies.
 - **It says the caller's address.** Before the first byte it gives the server one fixed
   line with it. The server believes that line from this socket only, uses it for the
   strangers' pool, and never writes it to a log.
-- **It has 64 places**, more than the 48 of the server, so the server decides who goes. The
-  spare ones that wait do not count. If all 64 are taken, those that are closing go
+- **It has 128 places**, more than the 80 of the server, so the server decides who goes. The
+  spare ones that wait do not count. If all 128 are taken, those that are closing go
   first, and only then the oldest connection of the address that holds the most. When no
   connection of the container waits, a new one is closed at once and not queued.
 - **It holds little.** The buffer is 64 KiB each way, so a slow reader meets the server's
-  time limit and fills no memory here. The unit has a bound on memory.
-- **It ends with the other side.** When one side of a connection closes, the other is
-  closed within 2 s.
+  time limit and fills no memory here. The unit has a bound on memory, and one on processor
+  time, half of one processor. In the trial 1000 new connections a second took a twentieth
+  of one.
+- **The server decides when a connection is over.** When it has written its answer it ends
+  its own direction only, and waits for the client's end inside the same time limit. Then
+  it closes. This part passes the end of the answer on when all of the answer has gone out.
+  When the server has closed the connection whole, or is gone, the client's side is closed
+  within 2 s, and what it has not taken by then is dropped. This part looks for that also
+  while it cannot write to the client. A client that ends its own direction after its
+  question still gets its answer: that end starts no clock, and the server's limit alone
+  decides. So a place at the server is held no longer than the server's limit, and one here
+  no longer than that and 2 s.
 - **It writes counts only**, one line a minute.
 
 **One unit for all.** `tehasbot read serve` makes the checks of this page, starts the
@@ -129,6 +156,13 @@ access log" and "An old state is noticed"). If the container or the part on the 
 ends, the other is ended too, the open connections and the port are closed, and systemd
 starts all of it again. A 78 is passed on and is not started again. The health check
 asks through port 8083, so it sees every part.
+
+The container belongs to Docker and not to the unit. When the unit's own process is killed
+hard, nobody ends the container for it. So the server ends by itself when it could not
+connect to the socket of the part on the host for 3 s, that part asks the kernel to end it
+with its parent, and each start first removes a container of this name that was left. A
+container that stands still (`docker pause`) ends nothing and keeps the port open without an
+answer. Only the health check sees that.
 
 **Processor time.** At most two processors, and at most half of the host's, by
 `--cpus`. On a host with two processors that is one.
@@ -360,7 +394,7 @@ others. Here two things are counted apart:
 | Request line and headers | 8 KiB | the same, `console/mcp/src/http.rs:18` |
 | Request body | none; one is refused | |
 | From the connection to a good key: handshake, headers, key | 5 s in all | 10 s for the request, `console/mcp/src/http.rs:19` |
-| Connections that have shown no good key yet | 16, in a pool of their own | none of their own |
+| Connections that have shown no good key yet | 32, in a pool of their own, and 16 more kept for addresses that have shown a good key | none of their own |
 | Sending the answer | 10 s, and one more for each 128 KiB | the same, `console/mcp/src/http.rs:22` |
 | Connections with a good key at once | 32 | 32 in all, `console/mcp/src/main.rs:61` |
 | Connections of one key at once | 8 | new |
@@ -371,19 +405,37 @@ others. Here two things are counted apart:
 The limit for one key is what keeps a single reader from taking every place. It
 counts from the moment the key is known.
 
-**Strangers have a pool of their own.** A connection starts among the 16 that have
+**Strangers have a pool of their own.** A connection starts among the 32 that have
 shown no good key. It has 5 s in all, for the handshake, the headers and the answer
 when the key is refused. A finished handshake gives it no more time. When the pool is
 full, room is made for the new one: of the address that holds the most places, the
 oldest connection is closed. Addresses of IPv6 are counted by /64, because one machine
 has a whole /64 of them. So one container or one machine that floods pushes out only
-itself. Only with a good key does a connection take one of the 32 places. So idle
-connections never keep a reader out.
+itself. Only with a good key does a connection take one of the 32 places for readers. So
+idle connections never keep a reader out.
 
-**The limit of this.** A flood from many addresses, or one that comes through the same
-forwarder as the readers, can still keep readers out while it lasts. With 16 places and a
-handshake of 20 ms, some 800 new connections a second are enough. That number is an
-estimate and was not measured. The factory's work goes on, and nothing is read by it.
+**A reader that has read before has places kept.** Counting addresses does not stop someone
+who has many: a /48 of IPv6, which anyone can get, holds 65,536 networks of /64. So the
+server remembers the last 64 addresses from which a good key came, an IPv6 one by its /64.
+A connection from one of them starts among 16 places of its own, with the same 5 s and the
+same way of making room. Strangers from elsewhere cannot take one. An address opens nothing:
+the key is asked for all the same. The list is in memory only, is never written to a log,
+and is empty after a start.
+
+**The limit of this.** From the moment its connection is taken, a reader needs one round trip
+to show its key. The oldest goes first, so N places bear N new connections in each round
+trip:
+
+| Round trip | 32 places, a reader not seen before | 16 places, a flood from the reader's own address |
+| --- | --- | --- |
+| 20 ms | 1600 a second | 800 a second |
+| 80 ms | 400 a second | 200 a second |
+| 200 ms | 160 a second | 80 a second |
+
+Above that a reader not seen before can be kept out while the flood lasts, and so can one
+that shares its address with the flood, such as behind the same forwarder or a proxy. What the
+processor bears is a second limit, for everyone. The factory's work goes on, and nothing is
+read by the flood.
 
 A stranger need not come from the internet. By default a work container can connect
 to the host's own ports (`host/docs/host.md`, "Where a container may connect"). The
@@ -396,6 +448,10 @@ costs little beside the industry's one event read every 30 s for each factory
 
 Every answer has `Cache-Control: no-store` and `Date`. The date lets a reader
 see that the two clocks differ.
+
+Every answer, a refusal too, has a `Content-Length` and is never sent in chunks: the server
+has it whole before it sends the first byte. A reader that gets fewer bytes takes the read as
+failed and uses nothing of it. So a cut never looks like the end.
 
 ## Refusals
 
@@ -443,10 +499,11 @@ unknown.
   The key comes early, so a stranger learns nothing about the routes.
 - A connection that has shown no good key in 5 s, or has to make room in a full pool, is
   closed with no answer. An answer in plain text would break "HTTPS only". The reader
-  sees a failed connection and tries again. A connection with a good key that finds
+  sees a failed connection and tries again after 1 s, five times at most, before it says
+  that the read failed. A connection with a good key that finds
   all 32 places taken gets `busy`.
-- Something that speaks plain HTTP to the port gets a closed connection, and no
-  redirect. A redirect would teach a reader to send its key in the clear.
+- Something that speaks plain HTTP to the port gets a closed connection, with at most the
+  few bytes of a TLS alert before it, and no redirect. A redirect would teach a reader to send its key in the clear.
 
 **The shared code must say the kind first.** Today its functions give an error as a
 sentence. No run, no log, no stop, past the end and busy are all one type,
@@ -626,16 +683,22 @@ off first.
 ## The certificate
 
 **What it is.** A certificate the factory signs itself, with an ECDSA P-256 key.
-It is made on the host with `openssl`, which every factory has
-(`bootstrap.sh:96`). Its name is always `tehas-read`. It lasts 90 days when not
+It is made on the host by the command itself, with the libraries `aws_lc_rs` and
+`x509-cert`, which stand in the lock file already. No `openssl` program is run: so
+the private key never leaves the program that makes it but for its own file, no
+temporary file holds it for another program, there is no second program to trust, and
+no new library comes. Its name is always `tehas-read`. It lasts 90 days when not
 given, at least 14 and at most 365.
 
 The server speaks TLS 1.3 only, with HTTP/1.1, no session tickets and no early
-data. All readers are new, so nothing older is needed.
+data. All readers are new, so nothing older is needed. The keys are exchanged by
+X25519MLKEM768, X25519 or P-256, in this order, and by nothing else. The program names the
+three itself and does not take the library's own list, which can change with an update.
+The first of them keeps traffic that is recorded today closed to a later quantum computer.
 
 **Where the private key is.** In `~/tehas/read/`, in the same file as its
 certificate. The folder has mode 0700 and the file 0600 from its first byte on. The
-private key never stands in an argument of `openssl`. The server sees the folder
+private key never stands in an argument of a program. The server sees the folder
 read only. It cannot write there, so it makes no key and no certificate. The
 commands on the host do.
 
@@ -658,9 +721,13 @@ form for the upstream's pins (`host/docs/contract.md:2687`).
 - A reader holds one or two pins for each factory.
 - It accepts a connection only when the server's public key matches a pin and the
   handshake proves that the server holds the private key.
-- It refuses a certificate whose end has passed, by its own clock.
-- It does not check the name, the start date or any authority. The pin says more
-  than all three.
+- With each pin it keeps the `ends` that `read-cert show` gave for it, and refuses a pin
+  whose end has passed, by its own clock. The date inside the certificate it is shown does
+  not count: someone with a stolen private key can sign a new certificate for the same key
+  with any date. Each certificate has a key of its own, so a pin has one end. If `show` ever
+  gives a later one for a pin that the reader holds, it keeps the earlier.
+- It does not check the name, the dates or any authority of the certificate it is shown. The
+  pin says more than all of them.
 - It sends no key before the certificate is accepted.
 - When the pin is wrong it stops reading and says why, with the pin it saw and the
   pins it holds. **It never takes a new pin by itself.** A person tells it to learn
@@ -686,6 +753,15 @@ tehas read confirm
 `show` gives the factory's time as `now`, and `current` and `next`, each with
 `pin`, `made`, `ends` and the public certificate as text. It never shows a
 private key.
+
+It also gives `state`, one word, and `alive`, the time last written, when there is one. The
+word is judged by the same function as the start of the server (see "An old state is
+noticed"): `good`, `new` for a folder with no key, no certificate and no time, `old`, `ahead`,
+`missing`, or `clock` while the system does not call its clock synchronised. `show` writes
+nothing by it. A reader may show the word to a person and say since when the factory stood.
+**It never runs `tehas read confirm` by itself**, and it asks which of the two it was, because
+a machine that was only off and one that was restored look the same here. Neither the word
+nor the time goes into an answer over HTTPS or onto the public health page.
 
 There are two files, `current.pem` and `next.pem`. Each holds the private key
 and its certificate together, so one rename moves both.
@@ -1016,7 +1092,10 @@ does not count.
 
 | Test | The harm | Seen red when |
 | --- | --- | --- |
-| **Strangers on all places.** Two cases: 50 connections a second from many addresses, and 1000 a second from one other address, some idle and some after a finished handshake. A reader with a key gets a whole, right answer within 10 s, asking again if it must. Above that the text promises nothing, see "The limit of this" | anyone who reaches the port hides the factory from its owner | strangers and readers share one pool, a full pool turns the new one away, or the address is not looked at |
+| **Strangers on all places.** Half of them are idle, half finish their handshake, and none ends by itself. The delay is one of the network, in a network namespace of the test's own, and not a wait in the client. Three cases for 20 s each: (1) 100 connections a second from as many addresses, round trip 200 ms, a reader not seen before. (2) 1000 a second from one other address, 80 ms, a reader not seen before. (3) 1000 a second from as many addresses, 80 ms, a reader that has read once before the flood. The reader reads once a second and asks again 1 s after a failure. In each case at least 19 of 20 reads are whole and right at the first try. A test that only wants an answer within 10 s stays green without the guard | anyone who reaches the port hides the factory from its owner | (1) there are 16 places, strangers and readers share one pool, or a full pool turns the new one away; (2) the address is not looked at; (3) no places are kept |
+| **An honest slow reader is not cut.** 300,000 bytes are read at 40,000 a second, inside the server's limit, once by a client that keeps its own direction open and once by one that ends it after its question. Both get every byte. A client that reads nothing has lost its place at the part on the host 2 s after the server's limit | slow readers get half an answer, or one that reads nothing holds a place for ever | the server closes whole as soon as it has written; the client's end starts the 2 s; the part on the host does not look for the server's end while it cannot write |
+| **The part on the host cannot be opened from inside.** A program in a container with seccomp and AppArmor off asks for the handle of the process at the other end of the socket and tries to copy its descriptors. The part on the host allows any tracer for the test, as on a host without Yama. It gets none | whoever takes over the container takes the port, or a connection of the host's network | the part on the host does not close itself to tracing |
+| **A container that connects without end.** It opens 900 connections to the part on the host and always more. The part holds 32 of them, and a reader's connection already open goes on | the part on the host runs out of descriptors, or serves nobody | the number of waiting ones has no bound |
 | **The impostor gets no key.** A server with the lost certificate stands in the factory's place. Two things are looked at: what it received, and what a key it got is worth. A reader with no pin for it sends no `Authorization` header. A reader that still trusts the old pin loses it at its next comparison and sends no header after that. A key caught before gets 401 at the factory | a stolen private key turns into stolen reads | the reader sends its key before it checks the pin, never compares its pins, or the keys are not removed first |
 | **The modes of the files.** `~/tehas/read` and `~/tehas/read-log` are 0700 and each file in them 0600, also while it is being written and with a loose umask | another account on the host reads the private key or the hashes | a file is made first and closed afterwards |
 | **`read/` is left out of the pack.** `tehas state pack` with a full `~/tehas/read` gives a tar without any file or any byte of a key from it | the private key and the keys travel to another machine | `read` is added to the folders of the pack |
@@ -1085,6 +1164,8 @@ connection goes through as bytes, that a program in the container can reach noth
 two sockets, that a client which stops reading holds its place no longer than the server's
 time limit, that the port closes when either part is killed, and what rate of new
 connections it bears. The security reader sees the result before more is built on it.
+It was made on 27 December 2026 and its changes are taken into this page. No real network, no
+real unit and not the adapter's real socket were part of it.
 
 **Every planned name is written down from the first alpha** (std5, C15). From
 `v2.4.0-alpha.1` on, the contract, the schemas, `api/openapi.yaml`,
@@ -1107,9 +1188,12 @@ public, and a change to the sentence that an industry reaches a factory "only
 through the factory API, its settings, its events and the host bridge", which
 leaves this interface out.
 
-`ring` is the suggested cryptography for the server's TLS. The program is built
-static, and `ring` is already in the lock file (`console/Cargo.lock:3480`). The
-building ticket confirms that it builds.
+The server's TLS is `rustls` with its `aws_lc_rs` provider, as the adapter has it
+(`console/adapter/Cargo.toml:43`). It is not the `ring` provider: rustls 0.23.48 of 3 December
+2026 marks that one as deprecated, because it has no key exchange that stands against a
+quantum computer. This is said of the provider and not of the crate `ring`. A small static
+server with each of them was built for this page: `aws_lc_rs` makes the program some 2 MB
+larger, needs `musl-gcc`, which `install.sh` asks for already, and no `cmake`.
 
 ## For the security reader
 
@@ -1127,8 +1211,8 @@ questions of the security reading. It adds no rule.
   is the same as MCP's.
 - **The part on the host**, which copies every connection. It sees no more than anyone on the
   way, because TLS stays closed in it.
-- **Docker's walls around the container, `openssl` on the host and the TLS library**
-  in the program.
+- **Docker's walls around the container, the TLS library** in the program, **and the two
+  libraries that make the certificate** on the host.
 - **The two clocks**, for the end of keys and certificates.
 - **Each reader**, to keep its key secret and to check the pin before it sends it.
 
@@ -1195,11 +1279,12 @@ file warns, then the certificate ends and reading stops. The factory works on.
   read and masked for everybody, and the place goes round by key, so each other key has
   its turn. Memory, processes and processor time are bounded by the container. Its lines
   in the log are bounded by the minute and by the day. Removing the key ends it.
-- *Without a key:* it stays among the 16 places for strangers, for 5 s at most, and is
+- *Without a key:* it stays among the 32 places for strangers, for 5 s at most, and is
   closed first when its address holds the most of them. It takes no place of a reader and
-  writes one counted line a minute. It reads nothing. A flood of some 800 connections a
-  second, from many addresses or through the readers' own forwarder, still keeps readers out
-  while it lasts. That is a limit of this design. The number is an estimate.
+  writes one counted line a minute. It reads nothing. A flood from many addresses can still
+  keep out a reader that has not read before, and a flood through the readers' own forwarder
+  any reader, while it lasts. That is a limit of this design. The rates are in "The limit of
+  this".
 - In both cases MCP, the commands and the factory's work go on, since the read
   server is a program of its own.
 
@@ -1221,9 +1306,10 @@ the key is in the store and 90 days after.
    and 90 days after, inside a bound in size.
 2. **The container has two processors at most, and at most half of the host's.** The
    place for masking goes round by key.
-3. **Strangers have 16 places of their own**, 5 s in all until the key. When they are
+3. **Strangers have 32 places of their own**, 5 s in all until the key. When they are
    full, the oldest one of the address that holds the most is closed. They never take one
-   of the 32.
+   of the 32 for readers, nor one of the 16 that are kept for addresses that have shown a good
+   key.
 4. **MCP and the read server each have a socket and a place of their own at the
    adapter.**
 5. **No reader takes a new pin without a person**, but in a renewal that it began
