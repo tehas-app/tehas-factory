@@ -119,7 +119,7 @@ fn starts_by_label(case: &str, w: &World, world: &Fake) {
 /// Issue 7 with alice's comment and the label of `who` under it, on a host with
 /// room and on one with none.
 #[track_caller]
-fn waits_and_is_told_once(who: &str) {
+fn waits_and_is_told_once(who: &'static str) {
     for room in [true, false] {
         let case = format!("{who} {room}");
         let world = site(From::Label, &[], &[(who, 700, true)]);
