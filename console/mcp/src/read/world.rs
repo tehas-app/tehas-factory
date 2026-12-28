@@ -58,7 +58,7 @@ impl World {
             .unwrap()
             .unwrap_or_default();
         store.items.push(item);
-        read_keys::save(&locked, &store).unwrap();
+        read_keys::save(&locked, &mut store).unwrap();
         key
     }
 
@@ -72,7 +72,7 @@ impl World {
         let mut store = read_keys::load(&self.factory.keys).unwrap().unwrap();
         let id = format!("{n:02x}").repeat(4);
         store.items.retain(|i| i.key().is_none_or(|k| k.id != id));
-        read_keys::save(&locked, &store).unwrap();
+        read_keys::save(&locked, &mut store).unwrap();
     }
 }
 

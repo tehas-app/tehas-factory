@@ -63,7 +63,7 @@ impl Host {
         let (item, key) = made.unwrap();
         let mut store = read_keys::Store::default();
         store.items.push(item);
-        read_keys::save(&self.read.lock(LONG).unwrap(), &store).unwrap();
+        read_keys::save(&self.read.lock(LONG).unwrap(), &mut store).unwrap();
         key
     }
 
