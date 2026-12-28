@@ -28,8 +28,8 @@ use serde_json::{json, Value};
 use std::io::Read;
 use std::path::Path;
 use tehas_core::plan::{
-    checked, clip_plan, holds_whole, later_parts, made, refusal_document, text_of, APPLY_READY,
-    CLIP, FILE_AND_CLOSE, SPEC_INFO,
+    checked, clip_plan, holds_whole, later_parts, made, refusal_document, text_of, text_over,
+    APPLY_READY, CLIP, FILE_AND_CLOSE, SPEC_INFO,
 };
 use tehas_core::question;
 
@@ -239,6 +239,13 @@ pub fn outcome(
                     "",
                 ));
             }
+            // The block the issue would hold: the runner's, or else the one of
+            // the request. Said first, so a cut of a long question keeps it.
+            let brief = std::fs::read(keep.join("brief.md")).unwrap_or_default();
+            let was = json!({"body": String::from_utf8_lossy(&brief)});
+            let warned = tehas_core::lean_says::warning(&text_over(&draft, &was).1)
+                .map(|w| format!("{w}\n\nYou can take the plan all the same, or reply to change it first.\n\n"))
+                .unwrap_or_default();
             let mut options = vec![
                 json!({"label": tehas_core::plan::UPDATE, "description": "make the plan above the text of this issue"}),
             ];
@@ -265,7 +272,7 @@ pub fn outcome(
             }
             std::fs::write(keep.join("draft.json"), format!("{draft}\n"))
                 .map_err(|_| "the drafted plan could not be kept".to_string())?;
-            (text, json!({"question": open + tick, "options": options}))
+            (text, json!({"question": warned + &open + tick, "options": options}))
         }
         11 if qs.len() == 1 => (said, ask(asked[0].clone())),
         11 if qs.len() > 1 => (
@@ -1482,6 +1489,53 @@ mod tests {
         let body = v["update"]["body"].as_str().unwrap();
         assert_eq!(body, spec);
         assert_eq!(tehas_core::plan::spec_block(body).unwrap(), RUNNER_BLOCK);
+    }
+
+    const ASKS_A_TEST: &str =
+        r#"{"criteria": [{"id": "AC1", "text": "A test in a/tests/b.rs shows it."}]}"#;
+
+    /// What lean cannot deliver of the block stands in the question, before a
+    /// person takes the plan, and the plan is offered as ever.
+    #[test]
+    fn a_drafted_block_that_asks_for_a_test_lean_takes_back_is_said_with_the_offer() {
+        let k = keep();
+        let spec =
+            assembled("## Outcome\n\nFast.").replace("{\n  \"problem\": \"fast\"\n}", ASKS_A_TEST);
+        let v = parsed(&outcome(12, "abc", &k, &shown(&spec), false, false).unwrap());
+        let asked = v["question"]["question"].as_str().unwrap();
+        assert!(
+            asked.starts_with("The lean driver cannot deliver all of the `pi-spec v1` block as it is written:\n\n- AC1 asks for a test at `a/tests/b.rs`."),
+            "{asked}"
+        );
+        assert!(
+            asked.ends_with(&format!(
+                "\n\nYou can take the plan all the same, or reply to change it first.\n\n{DRAFTED}"
+            )),
+            "{asked}"
+        );
+        assert_eq!(v["question"]["options"][0]["label"], "Update this issue");
+        assert_eq!(v["clear"], true);
+        assert!(
+            !v["text"].as_str().unwrap().contains("cannot deliver"),
+            "{v}"
+        );
+    }
+
+    /// A plan with no block of its own keeps the issue's, so that one is read.
+    #[test]
+    fn a_draft_with_no_block_is_judged_by_the_one_the_issue_keeps() {
+        let k = keep();
+        std::fs::write(
+            k.join("brief.md"),
+            format!("# Fast\n\n```pi-spec v1\n{ASKS_A_TEST}\n```\n"),
+        )
+        .unwrap();
+        let v = parsed(&outcome(12, "abc", &k, CLEAR, false, false).unwrap());
+        let asked = v["question"]["question"].as_str().unwrap();
+        assert!(
+            asked.contains("- AC1 asks for a test at `a/tests/b.rs`."),
+            "{asked}"
+        );
     }
 
     /// A `pi-spec v1` fence in the drafted prose below the runner's block is

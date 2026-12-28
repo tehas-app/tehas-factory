@@ -90,10 +90,12 @@ for the rest. Give it:
 - one outcome, small enough for one pull request,
 - a `## Acceptance criteria` section with checkable items,
 - the files or area involved, if you know them,
-- the test file and the manual page the change will touch,
+- the manual page the change will touch, and a test only beside the source: the
+  lean driver [takes back](/new-project#the-spec-block-lean-needs) what a run
+  writes in a test file,
 - an `Out of scope` section naming the nearby files it must not touch.
 
-Name the tests and the pages even when they seem obvious: the plan fences the
+Name the pages even when they seem obvious: the plan fences the
 work to what the issue names, and a cycle that changes a file outside the
 fence parks with `verify-failed:develop` (see
 [Troubleshooting](/troubleshooting)). A deliverable that creates a file that
@@ -1411,7 +1413,9 @@ dispatcher's log says so.
    planner's proposals, and the comment after it holds the question and its
    choices, among them **Update this issue**. Reply with its number to take
    it, or in your own words to change the plan, and
-   the next turn drafts it again. Every turn of a session works on the
+   the next turn drafts it again. Where the plan's `pi-spec v1` block asks for
+   something [lean cannot deliver](/new-project#the-spec-block-lean-needs), the
+   question says so first, one line for each criterion. Every turn of a session works on the
    commit the session started on.
 
    The planner opens each plan with a form of its own: the lines
@@ -1752,8 +1756,9 @@ as a `tehas:ready` cycle start does.
 Every planning session, `tehas:plan` and `tehas:refine` alike, gives the
 planner the issue brief, `~/tehas/lib/issue-brief.md`, after the issue's
 text. It says what a plan must be, since it may become the issue's own text:
-grounded in the code first, its files by exact path, a named test file for
-each acceptance criterion, what is out of scope, decisions and not options,
+grounded in the code first, its files by exact path, acceptance criteria that
+say what can be seen to happen and ask for a test only beside the source, what
+is out of scope, decisions and not options,
 nothing under `.github/` or `.pi/`, and no inventory of the request. Its title
 starts with its classification as a conventional-commit type, `feat:`, `fix:`,
 `chore:`, `docs:`, `test:` or `refactor:`, keeping one the request already
@@ -1776,7 +1781,7 @@ block.
 the issue's text and the issue brief, the planner is given the refine brief,
 `~/tehas/lib/refine-brief.md`. It tells the planner to plan the request into
 one issue that a single `/work` cycle finishes: one behaviour change, about one
-or two code files and one test file. When the refine brief is missing or
+or two code files with their tests beside the source. When the refine brief is missing or
 cannot be read, no session starts and the dispatcher logs an ERROR line that
 names it; the next poll tries again. A session files one issue, so for a
 larger request the planner files

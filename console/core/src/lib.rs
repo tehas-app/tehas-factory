@@ -52,6 +52,7 @@ pub mod jq;
 pub mod kept;
 pub mod kinds;
 pub mod label_pins;
+pub mod lean_says;
 pub mod ledger;
 pub mod limit;
 pub mod lock;
