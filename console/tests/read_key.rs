@@ -765,11 +765,11 @@ fn plant(f: &ReadFolder, dates: (i64, i64)) -> String {
         id: item.label().id.clone().unwrap(),
     };
     locked.append_log(&[line]).unwrap();
-    let store = Store {
+    let mut store = Store {
         items: vec![item],
         ..Store::default()
     };
-    read_keys::save(&locked, &store).unwrap();
+    read_keys::save(&locked, &mut store).unwrap();
     let alive = alive_text(now());
     locked.write(ReadFile::Alive, alive.as_bytes()).unwrap();
     format!("Bearer {key}")

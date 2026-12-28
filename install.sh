@@ -1163,7 +1163,7 @@ if [ "$check" != 1 ]; then
   carry_rc=0
   (export "${!TEHAS_@}"; exec "$loaded_console" update carry) || carry_rc=$?
   if [ "$carry_rc" != 0 ]; then
-    echo "tehas: the pause of the old control issue is not carried (status $carry_rc); nothing was installed, no unit is started; tehas update runs the carry again" >&2
+    echo "tehas: what the old settings left on this host is not carried (status $carry_rc); nothing was installed, no unit is started; tehas update runs the carry again" >&2
     exit "$carry_rc"
   fi
   for i in "${!program_puts[@]}"; do

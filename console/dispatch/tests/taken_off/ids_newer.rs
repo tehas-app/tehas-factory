@@ -201,9 +201,15 @@ fn a_hold_edited_by_nobody_named_ends_the_choice_before_it() {
 fn a_blocked_marker_edited_by_nobody_named_holds() {
     let word = tehas_core::credit::GrantLabel::Blocked.name();
     for edit in EDITS {
-        let world = site_with(&[Mark::Act(Act::Block)], From::Comment, &[600], &[]);
+        let world = site_with(&[Mark::Act(Act::Block)], From::Label, &[], &[]);
         let now = tehas_core::time::now();
-        let held = credited_mark(&world, Mark::Act(Act::Block), MILL, now - 100, BLOCKED_PIN);
+        let held = credited_mark(
+            &world,
+            Mark::Act(Act::Block),
+            "alice",
+            now - 100,
+            BLOCKED_PIN,
+        );
         let marker = format!("<!-- {word} by=12 -->");
         let world = world
             .ticket(7, |t| t.seeded(held))
@@ -213,7 +219,7 @@ fn a_blocked_marker_edited_by_nobody_named_holds() {
             });
         says(&world, ("alice", Id::Recorded), 95, &marker);
         says_edited(&world, 90, &marker, edit);
-        let (w, _served) = host(&world, From::Comment);
+        let (w, _served) = host(&world, From::Label);
         pins_saved(&w, &[(READY, READY_PIN), (word, BLOCKED_PIN)]);
         let out = w.poll().out;
         assert_eq!(w.started() == "7 ", is_named(edit), "{edit:?}: {out}");

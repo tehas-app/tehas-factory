@@ -14,6 +14,9 @@ use tehas_adapter_api::serve::Served;
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
 use tehas_ports::{Act, At, Mark, State};
 
+/// The label of the old planning sessions.
+const REFINED_BY: &str = "tehas:refine";
+
 /// The lines of every note the served fake took on issue 7.
 fn said_lines(site: &tehas_ports::fake::World) -> Vec<String> {
     said_of(site, 7)
@@ -547,7 +550,7 @@ fn an_open_session_of_tehas_refine_ends_at_the_first_poll_and_starts_nothing() {
             w.t_plan(
                 7,
                 json!({"turns": 1, "options": ["Update this issue", "File as a new issue"],
-                    "comment": 4001, "label": "tehas:refine", "auto": auto}),
+                    "comment": 4001, "label": REFINED_BY, "auto": auto}),
             );
             let mut out = String::new();
             for poll in 1..=3 {
@@ -881,5 +884,52 @@ fn a_press_in_the_workshop_is_no_answer_to_a_turn_that_broke_off() {
         assert_eq!(r.rc, 0, "{said}: {}", r.out);
         assert_eq!(w.plan_calls().is_empty(), press, "{said}: {}", r.out);
         assert_eq!(w.rec_open(), "open", "{said}: {}", r.out);
+    }
+}
+
+/// The answer to the first comment of an end was lost, and a person puts the
+/// label on after that comment, by the site's clock: it stays, as it does
+/// where the answer came.
+#[test]
+fn a_label_after_an_end_whose_comment_got_no_answer_stays() {
+    for (case, op, fault) in [
+        ("the labels failed", TicketsOp::Unmark, Fault::Forbidden),
+        (
+            "the answer was lost",
+            TicketsOp::Note,
+            Fault::TimeoutMaybe { applied: true },
+        ),
+    ] {
+        let row = json!({"turns": 1, "options": ["Update this issue", "File as a new issue"],
+            "comment": 4001, "label": REFINED_BY});
+        let (w, served, world) = served_faulty(
+            "plan-answer",
+            &asked(1, "", &[]),
+            &[row],
+            &[(Op::Tickets(op), fault, 0)],
+        );
+        let now = tehas_core::time::now();
+        world.set_now(At::new(now));
+        let ready = Mark::Act(Act::Approve);
+        let first = w.poll();
+        drop(served);
+        assert_eq!(said_of(&world, 7).len(), 1, "{case}: {}", first.out);
+        let given = credited_mark(&world, ready.clone(), "alice", now + 30, READY_PIN);
+        world.board_id(&ready, READY_PIN);
+        let world = world.ticket(7, |t| {
+            t.title("Faster search")
+                .text("Make it fast.")
+                .mark(ready.clone())
+                .seeded(given)
+        });
+        world.set_now(At::new(now + 60));
+        let before = writes(&world);
+        let _served = common::re_serve(&w, &world);
+        let next = w.poll();
+        let off = world.wrote().into_iter().skip(before).any(|entry| {
+            matches!(&entry.what, tehas_ports::Write::Unmark { mark, .. } if *mark == ready)
+        });
+        assert!(!off, "{case}: {}", next.out);
+        assert_eq!(said_of(&world, 7).len(), 1, "{case}: {}", next.out);
     }
 }

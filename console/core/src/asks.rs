@@ -1,6 +1,7 @@
 //! What a comment asks of the dispatcher by its text alone: the approval
 //! of a start, the blockers of a `tehas:blocked`, the retry of a park. The
-//! dispatcher reads each with the functions named here, and forge.sock's
+//! dispatcher reads each with the functions named here, the approval in a
+//! release before 2.4 alone, and forge.sock's
 //! supervisor refuses, by the same ones, a comment of a dev session on a
 //! person's own login that holds one: the person is on the list, and the
 //! dispatcher could not tell who typed it.
@@ -12,7 +13,8 @@ use crate::question::asks_retry;
 /// What a comment's text could start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asks {
-    /// The line that approves a start, or a marker that names blockers.
+    /// The line that approves a start on a release before 2.4, refused until
+    /// 3.0 for a host that runs one, or a marker that names blockers.
     Start,
     /// A retry's word or label and nothing more.
     Retry,

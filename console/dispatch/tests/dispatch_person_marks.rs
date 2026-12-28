@@ -16,10 +16,9 @@ fn rewrite() -> String {
     format!("The plan, as the text.\n\n{SPEC_BLOCK}")
 }
 
-/// The settings that change what a label or a comment may start.
-const SETTINGS: [&[&str]; 4] = [
+/// The settings that change what a label may start.
+const SETTINGS: [&[&str]; 3] = [
     &[],
-    &["TEHAS_COMMENT_APPROVAL=on"],
     &["TEHAS_WORK_IMAGES=1", "TEHAS_SIZE_MAX_FILES=1"],
     &[
         "TEHAS_MILLWRIGHT_APP=mill[bot]",

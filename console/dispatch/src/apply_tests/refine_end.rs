@@ -8,6 +8,13 @@ const ENDED: &str = "Tehas ended this planning session of `tehas:refine`: the la
 const IN_COMMENT: &str = "The plan it drafted is in an earlier comment on this issue and was not filed. To use it, copy it into a new issue or into this one.";
 const FILED: &str = "https://fake.test/example-owner/example-product/t/9";
 
+/// What a text that asks for the label says of a hold comment.
+fn hold() -> String {
+    format!(
+        "If a hold comment holds this issue too, `{READY}` lifts that hold: look for one first."
+    )
+}
+
 /// A session on record that waits for the answer to its question.
 fn waiting() -> Value {
     json!({"turns": 1, "session": "s-1", "label": REFINE, "by": "alice", "comment_id": 4001,
@@ -31,13 +38,32 @@ fn carries(t: &mut World, labels: &[&str]) {
 /// Issue 7 with `labels`, each put on at the time beside it, if its record
 /// shows one.
 fn carries_since(t: &mut World, labels: &[(&str, Option<i64>)]) {
+    reads_from(t, &site_with(None, labels));
+}
+
+/// The site of [`carries_since`], with the first comment of an ending on the
+/// issue where it was made at `said`, by the site's clock.
+fn site_with(said: Option<i64>, labels: &[(&str, Option<i64>)]) -> tehas_ports::fake::World {
     use tehas_ports::{At, Happened};
-    reads_issue(t, 7, |i| {
+    open_issues().ticket(7, |i| {
+        let i = match said {
+            Some(at) => i.note(4001, "tehas-bot", At::new(at), ENDED),
+            None => i,
+        };
         labels.iter().fold(i, |i, (l, at)| {
             let i = i.mark(mark(l));
             let Some(at) = at else { return i };
             i.event(Happened::Marked(mark(l)), Some("alice"), Some(At::new(*at)))
         })
+    })
+}
+
+/// The world's reads of the ports, from `site`.
+fn reads_site(t: &mut World, site: &impl tehas_ports::Site) {
+    let writes = t.w.ports.take().unwrap().writes;
+    t.w.ports = Some(Handles {
+        writes,
+        ..site_handles(site)
     });
 }
 
@@ -125,7 +151,7 @@ fn what_would_start_a_cycle_comes_off_and_is_named() {
         {"issue": 7, "at": 990}, {"issue": 8, "at": 991}]});
     fs::write(t.dir.join("hosts"), hosts.to_string()).unwrap();
     t.apply(json!([{"plan_post": 7}]));
-    assert_eq!(over(&t), format!("{ENDED}\n\nTehas took `tehas:ready` and `tehas:blocked` and the approval of `tehas start` off this issue, so no cycle starts by the end of this session. To start one, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready`."));
+    assert_eq!(over(&t), format!("{ENDED}\n\nTehas took `tehas:ready` and `tehas:blocked` and the approval of `tehas start` off this issue, so no cycle starts by the end of this session. To start one, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready`.\n\n{}", hold()));
     let w = t.writes();
     assert!(changed(
         &w,
@@ -361,7 +387,7 @@ fn an_owed_start_after_an_outage_is_spent_before_the_session_closes() {
         let said = comments(&t);
         let sent_twice = usize::from(fails.contains("TicketNote"));
         assert_eq!(said.len(), 1 + sent_twice, "{fails}: {said:?}");
-        let want = format!("{ENDED}\n\n{RETRY}{READY}`.");
+        let want = format!("{ENDED}\n\n{RETRY}{READY}`.\n\n{}", hold());
         assert!(said.iter().all(|s| *s == want), "{fails}: {said:?}");
         let w = t.writes();
         assert!(closed(&t), "{fails}: {w:?}");
@@ -428,7 +454,7 @@ fn still(t: &World) -> [bool; 3] {
 /// What the comments say of each of the four, in their order.
 const GIVEN_UP: [&str; 4] = [
     RETRY,
-    "A refresh of pull request #50 was asked for and waited. It is not made any more. To have it made, ask again on the host: `tehas refresh --pr 50`.",
+    "A refresh of pull request #50 was asked for and waited. It is not made any more. To have it made, ask again on the host: `tehas refresh --pr 50`. None is made on an approval by a comment: there a person resolves the conflict.",
     "Tehas does not finish that cycle by itself. To have it finished, write a comment that starts with the millwright's finish marker for this issue, the reason after it, and apply `",
     "The question that the last cycle of this issue left is not asked any more.",
 ];
@@ -465,6 +491,8 @@ fn what_waited_is_given_up_before_the_mark_goes_on_and_is_named() {
         for given_up in GIVEN_UP {
             assert!(said[0].contains(given_up), "{fails}: {given_up}: {said:?}");
         }
+        // Two of them ask for the label, and its warning stands once.
+        assert_eq!(said[0].matches(&hold()).count(), 1, "{fails}: {said:?}");
     }
 }
 
@@ -531,6 +559,27 @@ fn an_answer_that_comes_after_the_comment_was_kept_is_told() {
     let said = comments(&t);
     let late = "This answer came while the planning session ended, and no turn used it:\n\nUse the new index.";
     assert_eq!(said, [ENDED, ENDED, late]);
+    assert!(closed(&t));
+}
+
+/// What tehas says of a label it takes off stands before a late answer, which
+/// could fold away what is behind it.
+#[test]
+fn a_late_answer_stands_behind_all_that_tehas_says() {
+    let mut t = world();
+    plan_row(&t, waiting());
+    t.fail("store", "plan-end 7 --close");
+    poll(&mut t);
+    nothing_fails(&t);
+    let known = json!({"api": 1, "verb": "question-known", "ok": true, "known": true,
+        "answer": {"text": "<details>Use the new index."}});
+    fs::write(t.dir.join("known"), known.to_string()).unwrap();
+    carries_since(&mut t, &[(READY, None)]);
+    poll(&mut t);
+    let said = comments(&t).pop().unwrap();
+    let at = |what: &str| said.find(what).expect(what);
+    assert!(said.starts_with(&format!("Tehas took `{READY}` off this issue as well.")));
+    assert!(at(&hold()) < at("This answer came while"), "{said}");
     assert!(closed(&t));
 }
 
@@ -603,18 +652,20 @@ fn an_answer_that_no_turn_used_is_in_the_comment() {
 /// comment is not said twice.
 #[test]
 fn an_end_that_stopped_half_way_goes_on_and_says_nothing_twice() {
-    let before = tehas_core::time::now() - 100;
+    let now = tehas_core::time::now();
+    let label = [(READY, Some(now - 100))];
     for (program, fails) in [
         ("store", "plan-end 7 --close"),
         ("send", r#"{"type":"Unmark""#),
     ] {
         let mut t = world();
         plan_row(&t, waiting());
-        carries_since(&mut t, &[(READY, Some(before))]);
+        carries_since(&mut t, &label);
         t.fail(program, fails);
         poll(&mut t);
         assert!(!t.w.asked_again || program == "store");
         nothing_fails(&t);
+        reads_from(&mut t, &site_with(Some(now), &label));
         poll(&mut t);
         assert!(over(&t).contains("`tehas:ready`"), "{program}");
     }
@@ -638,38 +689,331 @@ fn a_poll_killed_around_the_comment_never_leaves_it_out() {
         fs::remove_dir_all(t.dir.join("works/tehas-work-plan-7.keep")).unwrap();
         poll(&mut t);
         let said = comments(&t);
-        let want = format!("{ENDED}\n\n{IN_COMMENT}\n\nTehas took `{READY}` off this issue, so no cycle starts by the end of this session. To start one, an account named in `TEHAS_ALLOWED_LABELERS` applies `{READY}`.");
+        let want = format!("{ENDED}\n\n{IN_COMMENT}\n\nTehas took `{READY}` off this issue, so no cycle starts by the end of this session. To start one, an account named in `TEHAS_ALLOWED_LABELERS` applies `{READY}`.\n\n{}", hold());
         assert_eq!(said[..times], vec![want; times], "{stops}: {said:?}");
         assert!(closed(&t), "{stops}");
     }
 }
 
+/// The first comment is on the issue and the poll does not know it: its answer
+/// was lost, or the poll was killed before it kept the answer. The next one
+/// finds it there, says nothing twice, and leaves on what a person gave since:
+/// an edit of the comment does not make it younger. A label of the very second
+/// of the comment is not newer.
+#[test]
+fn what_a_person_gave_after_a_comment_whose_answer_was_lost_stays() {
+    use tehas_ports::{At, Happened};
+    for lost in ["maybe", "stops-after"] {
+        for (after, edited, stays) in [(1, None, true), (30, Some(60), true), (0, None, false)] {
+            let case = format!("{lost}, {after} s after, edited {edited:?}");
+            let mut t = world();
+            plan_row(&t, waiting());
+            t.fail("send", &format!(r#"{{"type":"TicketNote"|{lost}"#));
+            match lost {
+                "maybe" => drop(poll(&mut t)),
+                _ => killed(&mut t),
+            }
+            nothing_fails(&t);
+            let said = comments(&t);
+            assert_eq!(said.len(), 1, "{case}");
+            // The try was a while ago.
+            let now = tehas_core::time::now() - 600;
+            let out = Home::new(&t.w.home).plan_file(7, ".out");
+            let mut kept: Value = serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+            kept["over"]["tried"] = json!(now);
+            fs::write(&out, kept.to_string()).unwrap();
+            let site = open_issues().ticket(7, |i| {
+                let i = match edited {
+                    Some(on) => i.note_edited(
+                        4001,
+                        tehas_ports::fake::FACTORY,
+                        At::new(now),
+                        At::new(now + on),
+                        &said[0],
+                    ),
+                    None => i.note(4001, tehas_ports::fake::FACTORY, At::new(now), &said[0]),
+                };
+                let put_on = Some(At::new(now + after));
+                i.mark(mark(READY))
+                    .event(Happened::Marked(mark(READY)), Some("alice"), put_on)
+            });
+            reads_from(&mut t, &site);
+            approved_on_the_host(&t, &[now + after]);
+            let before = t.writes().len();
+            let a = poll(&mut t);
+            let w = t.writes()[before..].to_vec();
+            assert!(closed(&t), "{case}: {w:?} {:?}", a.log);
+            assert_eq!(
+                !w.contains(&marked(7, READY, false)),
+                stays,
+                "{case}: {w:?}"
+            );
+            let undone = w.iter().any(|c| c.contains(" --undo "));
+            assert_eq!(!undone, stays, "{case}: {w:?}");
+            let again = comments(&t)[1..].to_vec();
+            assert_eq!(again.is_empty(), stays, "{case}: {again:?}");
+            assert!(!again.contains(&said[0]), "{case}");
+        }
+    }
+}
+
+/// A refresh that a person asked for after the comment stays, whether the poll
+/// knew of its comment or finds it only now. One from before goes, and is told.
+#[test]
+fn a_refresh_asked_for_after_the_comment_stays_when_its_answer_was_lost() {
+    use tehas_ports::At;
+    for fails in [r#"{"type":"Unmark""#, r#"{"type":"TicketNote"|stops-after"#] {
+        for (ago, stays) in [(300, true), (900, false)] {
+            let case = format!("{fails}, asked {ago} s ago");
+            let mut t = world();
+            plan_row(&t, waiting());
+            t.fail("send", fails);
+            let known = !fails.ends_with("stops-after");
+            match known {
+                true => drop(poll(&mut t)),
+                false => killed(&mut t),
+            }
+            nothing_fails(&t);
+            let said = comments(&t);
+            assert_eq!(said.len(), 1, "{case}");
+            // The comment was made ten minutes ago.
+            let at = tehas_core::time::now() - 600;
+            let out = Home::new(&t.w.home).plan_file(7, ".out");
+            let mut kept: Value = serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+            kept["over"]["tried"] = json!(at);
+            if known {
+                kept["over"]["said"] = json!(at);
+            }
+            fs::write(&out, kept.to_string()).unwrap();
+            let site = open_issues().ticket(7, |i| {
+                i.note(4001, tehas_ports::fake::FACTORY, At::new(at), &said[0])
+            });
+            reads_from(&mut t, &site);
+            asked_refresh(&t, ago);
+            let a = poll(&mut t);
+            assert!(closed(&t), "{case}: {:?}", a.log);
+            let there = Home::new(&t.w.home).refresh_request(7).exists();
+            assert_eq!(there, stays, "{case}: {:?}", a.log);
+            assert_eq!(comments(&t).len(), if stays { 1 } else { 2 }, "{case}");
+        }
+    }
+}
+
+/// While the issue cannot be read, a comment that may be there is not said
+/// again and nothing comes off.
+#[test]
+fn a_comment_whose_answer_was_lost_waits_for_the_read_of_the_issue() {
+    use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op};
+    let mut t = world();
+    plan_row(&t, waiting());
+    t.fail("send", r#"{"type":"TicketNote"|stops-after"#);
+    killed(&mut t);
+    nothing_fails(&t);
+    let comments_read = Op::Blueprints(BlueprintsOp::Comments);
+    let site = FakeSite::new(&site_with(None, &[(READY, None)]));
+    reads_site(
+        &mut t,
+        &Faulty::new(site).on(comments_read, Fault::Unreachable),
+    );
+    let before = t.writes().len();
+    poll(&mut t);
+    let w = t.writes()[before..].to_vec();
+    assert!(!w.iter().any(|c| c.starts_with("send ")), "{w:?}");
+    assert!(!closed(&t));
+}
+
 /// An end that is tried again takes off what its comment named and no more: a
-/// label and an approval that a person gave after the comment stay.
+/// label and an approval that a person gave after the comment stay. The label
+/// is newer by the site's clock, wherever the host's stands beside it.
 #[test]
 fn an_end_tried_again_leaves_what_a_person_gave_after_the_comment() {
     let now = tehas_core::time::now();
-    for named in [true, false] {
+    for (named, site) in [
+        (true, now),
+        (false, now),
+        (true, now - 600),
+        (false, now - 600),
+        (true, now + 600),
+    ] {
+        let case = format!("named {named}, the site's clock {} on", site - now);
         let mut t = world();
         plan_row(&t, waiting());
         if named {
-            carries_since(&mut t, &[(READY, Some(now - 100))]);
+            carries_since(&mut t, &[(READY, Some(site - 100))]);
         }
         approved_on_the_host(&t, &[990]);
         t.fail("store", "plan-end 7 --close");
         poll(&mut t);
         nothing_fails(&t);
         let before = t.writes().len();
-        carries_since(&mut t, &[(READY, Some(now + 60))]);
+        let label = [(READY, Some(site + 60))];
+        reads_from(&mut t, &site_with(Some(site), &label));
         approved_on_the_host(&t, &[now + 60]);
         let a = poll(&mut t);
         let w = t.writes()[before..].to_vec();
-        assert!(!w.contains(&marked(7, READY, false)), "{named}: {w:?}");
-        assert!(!w.iter().any(|c| c.contains(" --undo ")), "{named}: {w:?}");
-        assert!(closed(&t), "{named}: {w:?}");
-        assert_eq!(comments(&t).len(), 1, "{named}");
+        assert!(!w.contains(&marked(7, READY, false)), "{case}: {w:?}");
+        assert!(!w.iter().any(|c| c.contains(" --undo ")), "{case}: {w:?}");
+        assert!(closed(&t), "{case}: {w:?}");
+        assert_eq!(comments(&t).len(), 1, "{case}");
         let stays = format!("planning #7: `{READY}` and the approval of `tehas start` came after the comment that ends its session, so it stays");
-        assert!(a.log.contains(&stays), "{:?}", a.log);
+        assert!(a.log.contains(&stays), "{case}: {:?}", a.log);
+    }
+}
+
+/// With the host's clock behind the site's, a poll that stops between the
+/// comment and the labels leaves none on that was there before the comment:
+/// not the one it names, nor one it does not, which a second comment names.
+/// The first comment stays the one that counts for the polls after it.
+#[test]
+fn a_label_from_before_the_comment_comes_off_when_the_host_clock_is_behind() {
+    let site = tehas_core::time::now() + 600;
+    let named = (READY, Some(site - 100));
+    let unnamed = (crate::decide::BLOCKED, Some(site - 5));
+    let mut t = world();
+    plan_row(&t, waiting());
+    carries_since(&mut t, &[named]);
+    t.fail("send", r#"{"type":"Mark"|stops-before"#);
+    killed(&mut t);
+    nothing_fails(&t);
+    assert_eq!(comments(&t).len(), 1);
+    reads_from(&mut t, &site_with(Some(site), &[named, unnamed]));
+    t.fail("store", "plan-end 7 --close");
+    let a = poll(&mut t);
+    let w = t.writes();
+    for (label, _) in [named, unnamed] {
+        assert!(
+            w.contains(&marked(7, label, false)),
+            "{label}: {:?} {w:?}",
+            a.log
+        );
+    }
+    let said = comments(&t);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains(&format!("Tehas took `{READY}` off this issue, so")));
+    let late = format!("Tehas took `{}` off this issue as well.", unnamed.0);
+    assert!(said[1].starts_with(&late), "{said:?}");
+    nothing_fails(&t);
+    let newer = [(READY, Some(site + 60))];
+    reads_from(&mut t, &site_with(Some(site), &newer));
+    poll(&mut t);
+    let since = t.writes()[w.len()..].to_vec();
+    assert!(!since.contains(&marked(7, READY, false)), "{since:?}");
+    assert_eq!(comments(&t).len(), 2);
+    assert!(closed(&t), "{since:?}");
+}
+
+/// Where nothing shows when the comment was made, nothing shows a label to be
+/// newer: it comes off, and that is told once. So it is when the comment is
+/// gone, when the site refuses to read it, and for an ending that names none.
+#[test]
+fn a_label_comes_off_when_the_time_of_the_comment_is_not_known() {
+    use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op};
+    let now = tehas_core::time::now();
+    for case in ["gone", "refused", "no id"] {
+        let mut t = world();
+        plan_row(&t, waiting());
+        carries_since(&mut t, &[(READY, Some(now - 100))]);
+        t.fail("store", "plan-end 7 --close");
+        poll(&mut t);
+        let before = t.writes().len();
+        let said = (case != "gone").then_some(now);
+        let site = site_with(said, &[(READY, Some(now + 60))]);
+        reads_from(&mut t, &site);
+        if case == "refused" {
+            let refusal = Fault::Refused(tehas_ports::Refusal::Unsupported);
+            let by_id = Op::Blueprints(BlueprintsOp::CommentsById);
+            reads_site(
+                &mut t,
+                &Faulty::new(FakeSite::new(&site)).on(by_id, refusal),
+            );
+        }
+        if case == "no id" {
+            let out = Home::new(&t.w.home).plan_file(7, ".out");
+            let mut kept: Value = serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+            let over = kept["over"].as_object_mut().unwrap();
+            assert_eq!(over.remove("comment"), Some(json!("4001")));
+            fs::write(&out, kept.to_string()).unwrap();
+        }
+        poll(&mut t);
+        nothing_fails(&t);
+        poll(&mut t);
+        let w = t.writes()[before..].to_vec();
+        assert!(w.contains(&marked(7, READY, false)), "{case}: {w:?}");
+        assert!(closed(&t), "{case}: {w:?}");
+        let said = comments(&t);
+        assert_eq!(said.len(), 2, "{case}: {said:?}");
+        let late = format!("Tehas took `{READY}` off this issue as well.");
+        assert!(said[1].starts_with(&late), "{case}: {said:?}");
+    }
+}
+
+/// Where the comment gives no time, the second one names a label by the time it
+/// was put on. A person who puts it on again after that keeps it. One whose
+/// time shows only later could be either: it comes off, and that is told.
+#[test]
+fn a_label_put_on_again_after_the_second_comment_stays() {
+    let now = tehas_core::time::now();
+    for (first, stays) in [(Some(now - 60), true), (None, false)] {
+        let mut t = world();
+        plan_row(&t, waiting());
+        t.fail("store", "plan-end 7 --close");
+        poll(&mut t);
+        // The comment is gone from the site.
+        reads_from(&mut t, &site_with(None, &[(READY, first)]));
+        for _ in 0..2 {
+            poll(&mut t);
+            assert_eq!(comments(&t).len(), 2, "{first:?}");
+        }
+        let before = t.writes().len();
+        nothing_fails(&t);
+        reads_from(&mut t, &site_with(None, &[(READY, Some(now + 60))]));
+        let a = poll(&mut t);
+        let w = t.writes()[before..].to_vec();
+        assert_eq!(!w.contains(&marked(7, READY, false)), stays, "{w:?}");
+        assert!(closed(&t), "{first:?}: {w:?}");
+        assert_eq!(comments(&t).len(), if stays { 2 } else { 3 }, "{first:?}");
+        let said = a.log.iter().any(|l| l.contains("so it stays"));
+        assert_eq!(said, stays, "{:?}", a.log);
+    }
+}
+
+/// While the comment cannot be read, an end tried again takes nothing off and
+/// the open session holds every start. It goes on once the comment reads. With
+/// no label to judge by it, it is not read.
+#[test]
+fn an_end_tried_again_waits_for_the_time_of_its_comment() {
+    use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op};
+    let now = tehas_core::time::now();
+    let by_id = Op::Blueprints(BlueprintsOp::CommentsById);
+    for (labels, waits) in [
+        (vec![(READY, Some(now + 60))], true),
+        (vec![(READY, None)], false),
+        (vec![], false),
+    ] {
+        let mut t = world();
+        plan_row(&t, waiting());
+        t.fail("send", r#"{"type":"Unmark""#);
+        poll(&mut t);
+        nothing_fails(&t);
+        let site = site_with(Some(now), &labels);
+        let faulty = Faulty::new(FakeSite::new(&site)).on(by_id, Fault::Unreachable);
+        reads_site(&mut t, &faulty);
+        let before = t.writes().len();
+        let a = poll(&mut t);
+        assert_eq!(faulty.calls(by_id), u32::from(waits), "{labels:?}");
+        assert_eq!(closed(&t), !waits, "{labels:?}: {:?}", a.log);
+        if !waits {
+            continue;
+        }
+        let w = t.writes()[before..].to_vec();
+        assert!(!w.iter().any(|c| c.starts_with("send ")), "{w:?}");
+        let line = "WARN: the comment on the end of the planning session of #7 could not be read";
+        assert!(a.log.iter().any(|l| l.starts_with(line)), "{:?}", a.log);
+        reads_from(&mut t, &site);
+        poll(&mut t);
+        let w = t.writes()[before..].to_vec();
+        assert!(closed(&t), "{w:?}");
+        assert!(!w.contains(&marked(7, READY, false)), "{w:?}");
     }
 }
 
@@ -690,7 +1034,7 @@ fn an_approval_that_is_not_shown_to_be_newer_comes_off_and_is_told() {
         t.fail("send", r#"{"type":"TicketNote""#);
         poll(&mut t);
         nothing_fails(&t);
-        carries_since(&mut t, &[(label, at)]);
+        reads_from(&mut t, &site_with(Some(now), &[(label, at)]));
         approved_on_the_host(&t, &[now - 5]);
         t.fail("send", r#"{"type":"Unmark""#);
         let before = comments(&t).len();
@@ -732,11 +1076,7 @@ fn an_end_tried_again_waits_for_the_record_of_the_labels() {
         let site = open_issues().ticket(7, |i| i.mark(mark(READY)));
         let faulty = tehas_ports::fake::Faulty::new(tehas_ports::fake::FakeSite::new(&site))
             .on(Op::Tickets(TicketsOp::History), fault);
-        let writes = t.w.ports.take().unwrap().writes;
-        t.w.ports = Some(Handles {
-            writes,
-            ..site_handles(&faulty)
-        });
+        reads_site(&mut t, &faulty);
         let before = t.writes().len();
         let a = poll(&mut t);
         let off = t.writes()[before..].contains(&marked(7, READY, false));

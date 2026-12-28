@@ -29,7 +29,9 @@ use tehas_core::clock;
 use tehas_core::exit;
 use tehas_core::file::ReadError;
 use tehas_core::home::Home;
-use tehas_core::read_folder::{LockError, Locked, LogFile, ReadFolder, Standing, LOCK_WAIT};
+use tehas_core::read_folder::{
+    Before, LockError, Locked, LogFile, ReadFolder, Standing, LOCK_WAIT,
+};
 use tehas_core::read_keys::{
     self, is_id, is_name, Item, Key, Label, Right, Store, Unreadable, MOST,
 };
@@ -353,7 +355,7 @@ fn locked(folder: &ReadFolder) -> Result<Locked<'_>, Stop> {
     folder.lock(LOCK_WAIT).map_err(|e| match e {
         LockError::Busy => Stop(
             exit::read::BUSY,
-            "another command holds the lock of the folder; nothing was written, try again".into(),
+            "another command holds the lock of the folder, so this one wrote nothing. Try again, and end that command if it does not end by itself".into(),
         ),
         LockError::Io(e) => Stop(
             exit::FAILED,
@@ -400,7 +402,7 @@ fn make(
     };
     let compared = compare(&mut store, log.as_ref().ok());
     if is_paid || compared.is_changed() {
-        read_keys::save(&locked, &store).map_err(|e| unwritten(&at_keys(folder), &e))?;
+        read_keys::save(&locked, &mut store).map_err(|e| unwritten(&at_keys(folder), &e))?;
     }
     tell_put_back(folder, compared.put_back);
     let mut log = match log {
@@ -469,7 +471,7 @@ fn make(
     lines.into_iter().for_each(|l| log.add(l));
     items.push(item);
     log.teach(&mut store);
-    if let Err(e) = read_keys::save(&locked, &store) {
+    if let Err(e) = read_keys::save(&locked, &mut store) {
         let _ = locked.append_log(&[line.removed(now)]);
         return Err(unwritten(&at_keys(folder), &e));
     }
@@ -616,7 +618,7 @@ fn settle(folder: &ReadFolder, clock: &Clock) -> Result<usize, Stop> {
     });
     let (is_changed, put_back) = look(&mut store, log.as_ref())?;
     if is_changed || is_paid {
-        read_keys::save(&locked, &store).map_err(failed)?;
+        read_keys::save(&locked, &mut store).map_err(failed)?;
     }
     Ok(put_back)
 }
@@ -707,12 +709,13 @@ pub fn health(home: &Home) -> Health {
 #[cfg(test)]
 pub fn plant_closed(home: &std::path::Path) {
     let folder = ReadFolder::of(&Home::new(home));
-    let store = Store {
+    let mut store = Store {
         closed: true,
         removed: ["0a1b2c3d".to_string()].into(),
+        before: Before::Any,
         ..Store::default()
     };
-    read_keys::save(&locked(&folder).unwrap(), &store).unwrap();
+    read_keys::save(&locked(&folder).unwrap(), &mut store).unwrap();
 }
 
 #[derive(Debug, Serialize)]
@@ -773,20 +776,19 @@ fn still_opens_one(folder: &ReadFolder, now: i64, id: Option<&str>) -> bool {
 }
 
 /// What is true of the keys after a removal that was stopped, as it is found
-/// and not as it was meant. When every key was to go and one still opens, the
-/// list is taken away here, also where no lock can be had.
+/// and not as it was meant. When every key was to go the list is taken away
+/// here, also where no lock can be had and where no key opens at the moment: a
+/// list that stays opens its keys again when a mode or a clock is mended.
 fn became(folder: &ReadFolder, now: i64, id: Option<&str>) -> String {
-    let mut opens = still_opens_one(folder, now, id);
-    if opens && id.is_none() {
-        let _ = folder.remove_keys();
-        opens = still_opens_one(folder, now, id);
-    }
+    let is_away = id.is_none() && folder.remove_keys().is_ok();
+    let opens = still_opens_one(folder, now, id);
     let again = "Make room or mend what is wrong, and run the command again";
     match (id, opens) {
-        (None, false) => format!("every key is shut now. But the log may have no line that they are taken out, so an old list that is put back can open them. {again}"),
         (None, true) => format!("a key still opens what it did, and the list of keys could not be taken away. {again}"),
+        (None, false) if is_away => format!("every key is shut now. But the log may have no line that they are taken out, so an old list that is put back can open them. {again}"),
+        (None, false) => format!("no key opens anything as things are, but the list of keys could not be taken away, and what it has opens again when that is mended. {again} at once"),
         (Some(_), true) => format!("the key still opens what it did. {again}. To shut every key at once: {}", CLOSED.step),
-        (Some(id), false) => format!("the key {id} opens nothing now, but it is not taken out. {again}"),
+        (Some(id), false) => format!("the key {id} opens nothing as things are, but the command could not do its work. {again}"),
     }
 }
 
@@ -797,10 +799,7 @@ fn take_out(
     id: Option<&str>,
     aside: &mut Option<PathBuf>,
 ) -> Result<Removed, Failed> {
-    let locked = locked(folder).map_err(|stop| match stop {
-        Stop(exit::read::BUSY, _) => Failed::Told(stop),
-        _ => Failed::Untold(stop),
-    })?;
+    let locked = locked(folder).map_err(Failed::Untold)?;
     // Whether no list stands there: then no key opens, whatever else fails.
     let mut no_list = false;
     let (mut store, unreadable_list) = match read_keys::load(folder) {
@@ -824,6 +823,10 @@ fn take_out(
         })?;
         *aside = Some(path);
         (log, anew) = (Ok(Log::default()), true);
+    }
+    if all {
+        // A list without a key opens nothing, whatever it takes the place of.
+        store.before = Before::Any;
     }
     let goes = |i: &Item| all || i.label().id.as_deref() == id;
     let items = std::mem::take(&mut store.items);
@@ -872,7 +875,7 @@ fn take_out(
     let opens = all && written.is_ok() && std::mem::take(&mut store.closed);
     let compared = compare(&mut store, log.as_ref().ok());
     if !out.is_empty() || unreadable_list || opens || compared.is_changed() {
-        let mut saved = read_keys::save(&locked, &store);
+        let mut saved = read_keys::save(&locked, &mut store);
         // To take a file away needs no room, and no list is no key. An old list
         // opens nothing either, beside a log that has not its keys.
         no_list = saved.is_err() && (no_list || (all && locked.remove_keys().is_ok()));
@@ -882,7 +885,7 @@ fn take_out(
                 store.closed &= written.is_err();
                 log.teach(&mut store);
             }
-            saved = read_keys::save(&locked, &store);
+            saved = read_keys::save(&locked, &mut store);
             no_list = saved.is_err();
         }
         // With no list and no lines the lines are what a person must know of.

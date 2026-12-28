@@ -789,7 +789,9 @@ No id that `keys.log` or `keys.json` knows is used again. A name is free again a
 **On a full disk** a removal may fail. The command then ends with 1 and says that
 the key still opens: make room and run it again. For a stolen key run
 `tehas read-key remove --all`: it shuts every key even then, by taking the list
-away, whatever became of `keys.log` and its folder. Only where nothing can be
+away, whatever became of `keys.log` and its folder. It does so too when another command
+holds the lock and does not end: it waits ten seconds, ends with 75 and says that
+every key is shut. End that command then, and run it again. Only where nothing can be
 changed in `~/tehas/read` itself does a key go on opening, and the command says
 so. While there is no room and `keys.log` cannot be written or still has a key
 that was not taken out, it ends with 1 each time and says that every key is

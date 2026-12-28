@@ -188,19 +188,12 @@ fn start_on_record(home: &Path, issue: u64, events: &Dispatcher) -> Result<Value
                     ));
                     return Err(77);
                 };
-                // A row, or the root it rests on, whose proof is an approval
-                // comment starts a cycle only while the instance has comment
-                // approval on now, read as gives.rs reads it: a row recorded
-                // while it was on is no approval once it is off.
-                let comment_approval = tehas_core::settings::rules::switch(
-                    &std::env::var("TEHAS_COMMENT_APPROVAL").unwrap_or_default(),
-                )
-                .unwrap_or(false);
+                // No start rests on a comment: neither the row nor its root.
                 let comment =
                     |r: &Value| r["proof"].as_str() == Some(tehas_core::approval::PROOF_COMMENT);
-                if (comment(row) || comment(root)) && !comment_approval {
+                if comment(row) || comment(root) {
                     log(&format!(
-                        "refuse #{n}: the approval on record is a comment, and comment approval is off"
+                        "refuse #{n}: the approval on record is a comment, which starts no cycle"
                     ));
                     return Err(77);
                 }
