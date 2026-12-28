@@ -52,6 +52,14 @@ fn progress(f: &mut Value, fields: Value) {
     file(f, "progress.json", &p.to_string());
 }
 
+fn failure(f: &mut Value, kind: &str) {
+    progress(
+        f,
+        json!({"reason": "It broke.", "reviewHeld": false, "failure":
+            {"kind": kind, "step": "develop", "role": "builder", "cause": "exit", "message": "It broke."}}),
+    );
+}
+
 /// The issue's pull requests on the branch, each `(number, state, draft)`.
 fn prs(f: &mut Value, all: &[(u64, &str, bool)]) {
     let at = tehas_core::time::iso(f["started"].as_i64().unwrap() + 5);
@@ -66,8 +74,27 @@ fn prs(f: &mut Value, all: &[(u64, &str, bool)]) {
         .collect();
 }
 
+fn approval(f: &mut Value, fields: Value) {
+    let mut current = json!({"used_by": f["start"]["attempt"], "how": "approved", "input": {}});
+    for (k, v) in fields.as_object().unwrap() {
+        current[k] = v.clone();
+    }
+    f["approval"] = json!({"current": current, "rests_on": {"by": "bob", "at": 1750000000}});
+}
+
+fn lean(f: &mut Value) {
+    approval(f, json!({"input": {"driver": "lean"}}));
+    file(f, "runner_exit", "11\n");
+}
+
 fn no_result(f: &mut Value) {
     f["files"].as_object_mut().unwrap().remove("result.json");
+}
+
+fn refused(f: &mut Value, rc: i64) {
+    no_result(f);
+    f["files"].as_object_mut().unwrap().remove("runner_exit");
+    f["rc"] = json!(rc);
 }
 
 const CHANGES: &[Change] = &[
@@ -224,11 +251,244 @@ const CHANGES: &[Change] = &[
         file(f, "done", "quiet\n")
     }),
     ("a closed issue", |f| file(f, "done", "closed\n")),
+    ("a provider's failure", |f| failure(f, "provider")),
+    ("a tool's failure", |f| failure(f, "tool")),
+    ("pull requests not read", |f| {
+        f["github"]["prs"] = Value::Null
+    }),
+    ("no pull request", |f| prs(f, &[])),
+    ("an open pull request", |f| prs(f, &[(9, "OPEN", false)])),
+    ("a draft", |f| prs(f, &[(9, "OPEN", true)])),
+    ("a merged pull request", |f| {
+        prs(f, &[(8, "CLOSED", false), (9, "MERGED", false)])
+    }),
+    ("a merged pull request and a merged status", |f| {
+        f["rc"] = json!(0);
+        entry(f, json!({"status": "merged"}));
+        prs(f, &[(9, "MERGED", false)]);
+    }),
+    ("a closed pull request", |f| prs(f, &[(9, "CLOSED", false)])),
+    ("another issue's pull request", |f| {
+        prs(f, &[(9, "OPEN", false)]);
+        f["github"]["prs"][0]["body"] = json!("Fixes #99");
+    }),
+    ("a pull request with no number", |f| {
+        prs(f, &[(9, "OPEN", false)]);
+        f["github"]["prs"][0]["number"] = Value::Null;
+    }),
+    ("a wait for a merge", |f| {
+        f["rc"] = json!(10);
+        entry(
+            f,
+            json!({"status": "handoff", "cap": "awaiting-human-merge"}),
+        );
+        progress(f, json!({"reviewHeld": false}));
+        prs(f, &[(9, "OPEN", false)]);
+        f["github"]["attention"] = json!(false);
+    }),
+    ("a wait for a merge with the labels not read", |f| {
+        f["rc"] = json!(10);
+        entry(
+            f,
+            json!({"status": "handoff", "cap": "awaiting-human-merge"}),
+        );
+        progress(f, json!({"reviewHeld": false}));
+        prs(f, &[(9, "OPEN", false)]);
+        f["github"]["attention"] = Value::Null;
+    }),
+    ("a held review", |f| {
+        f["rc"] = json!(11);
+        entry(
+            f,
+            json!({"status": "handoff", "cap": "awaiting-human-merge"}),
+        );
+        progress(f, json!({"reviewHeld": true}));
+        prs(f, &[(9, "OPEN", false)]);
+    }),
+    ("a stop at the checks", |f| {
+        f["rc"] = json!(10);
+        entry(f, json!({"status": "handoff", "cap": "ci-retry"}));
+        prs(f, &[(9, "OPEN", false)]);
+        f["github"]["checks"] = json!("none");
+    }),
+    ("a lean draft", |f| {
+        f["rc"] = json!(10);
+        lean(f);
+        entry(
+            f,
+            json!({"status": "handoff", "cap": "awaiting-human-merge"}),
+        );
+        prs(f, &[(9, "OPEN", true)]);
+    }),
+    ("a lean pull request not ready", |f| {
+        f["rc"] = json!(10);
+        lean(f);
+        entry(
+            f,
+            json!({"status": "handoff", "cap": "awaiting-human-merge"}),
+        );
+        prs(f, &[(9, "OPEN", false)]);
+    }),
+    ("a lean setup", |f| {
+        f["rc"] = json!(10);
+        lean(f);
+        entry(f, json!({"status": "aborted"}));
+        failure(f, "setup");
+        prs(f, &[]);
+    }),
+    ("a lean issue with no spec", |f| {
+        f["rc"] = json!(11);
+        lean(f);
+        entry(f, json!({"status": "aborted"}));
+        failure(f, "no-spec");
+        prs(f, &[]);
+    }),
+    ("a lean issue not ready", |f| {
+        f["rc"] = json!(11);
+        lean(f);
+        entry(
+            f,
+            json!({"status": "aborted", "handoff": {"body": "Rule 3.", "channel": "forge"}}),
+        );
+        prs(f, &[]);
+    }),
+    ("a lean test gap", |f| {
+        f["rc"] = json!(10);
+        lean(f);
+        no_result(f);
+        failure(f, "red-test-gap");
+        prs(f, &[]);
+    }),
+    ("a refused start", |f| refused(f, 4)),
+    ("a refused start of nobody", |f| {
+        refused(f, 4);
+        f["start"]["by"] = json!("");
+        f["start"]["approval_at"] = Value::Null;
+    }),
+    ("a refused start for changed files", |f| {
+        refused(f, 4);
+        file(f, "plugin-files-changed", "x");
+    }),
+    ("a refused lean start", |f| {
+        refused(f, 78);
+        file(f, "lean-refused", "");
+        file(f, "refused", "caps-lacking\nlean 2\n");
+    }),
+    ("a refused lean start by default", |f| {
+        refused(f, 78);
+        f["driver_default"] = json!("lean");
+        file(f, "lean-refused", "");
+    }),
+    ("a lean start that was given what lean never takes", |f| {
+        refused(f, 78);
+        file(f, "lean-refused", "");
+        file(f, "refused", "caps-lacking\nnever-taken --x\n");
+    }),
+    ("a step of tehas work that failed", |f| refused(f, 78)),
+    ("a step of tehas work that failed by name", |f| {
+        refused(f, 78);
+        file(f, "refused", "install-failed 7\n");
+    }),
+    ("a sandbox that cannot push", |f| refused(f, 3)),
+    ("a refresh that cannot push", |f| {
+        refused(f, 3);
+        f["start"]["how"] = json!("refresh");
+        f["start"]["attention"] = json!(true);
+        approval(f, json!({"how": "refresh", "refresh_pr": 9}));
+    }),
+    ("a refresh", |f| {
+        f["start"]["how"] = json!("refresh");
+        approval(f, json!({"how": "refresh", "refresh_pr": 9}));
+        prs(f, &[(9, "MERGED", false)]);
+        f["github"]["prs"][0]["createdAt"] = json!("2020-01-01T00:00:00Z");
+    }),
+    ("a refused refresh", |f| {
+        refused(f, 4);
+        f["start"]["how"] = json!("refresh");
+        approval(f, json!({"how": "refresh", "refresh_pr": 9}));
+    }),
+    ("a refresh that conflicts", |f| {
+        refused(f, 78);
+        f["start"]["how"] = json!("refresh");
+        file(
+            f,
+            "refresh-conflict",
+            r#"{"pr": 9, "branch": "main", "paths": ["src/a.rs"], "more": 2}"#,
+        );
+    }),
+    ("an approval not read", |f| {
+        f["approval"] = json!({"error": "busy"})
+    }),
+    ("a record not read", |f| {
+        f["record"] = json!({"error": "busy"})
+    }),
+    ("an image on record", |f| {
+        f["record"]["cycle"]["image"] = json!(format!("sha256:{}", "a".repeat(64)));
+        f["record"]["cycle"]["rukas_commit"] = json!("abcdef1234");
+        f["image_built"] = json!("2026-10-01T00:00:00Z");
+    }),
+    ("a comments retry", |f| {
+        approval(f, json!({"how": "answer", "input": {"retry_context": [1]}}));
+        file(f, "comments", "native\n");
+        entry(
+            f,
+            json!({"comments": {"read": true, "count": 4, "dropped": 1}}),
+        );
+    }),
+    ("a workspace marked", |f| {
+        f["workspaces_marked"] = json!(true);
+        f["workdir_dir"] = json!(false);
+        f["before_retry_dir"] = json!(true);
+    }),
+    ("the same park again", |f| {
+        f["rc"] = json!(20);
+        entry(
+            f,
+            json!({"status": "aborted", "failedStep": "develop", "cap": "budget"}),
+        );
+        progress(f, json!({"reason": "", "failure": null}));
+        prs(f, &[]);
+        f["history"] = json!({"rows": [{"kind": "cycle", "parked": true, "step": "develop", "cap": "budget"}]});
+    }),
+    ("a failed step and a later last one", |f| {
+        entry(
+            f,
+            json!({"failedStep": "review", "steps": [{"step": "commit"}]}),
+        );
+    }),
+    ("a person's stop after refused starts", |f| {
+        no_result(f);
+        file(f, "forks", "12\n512\n");
+        file(f, "stopped", "1760000000 alice\n");
+    }),
+    ("a merged pull request of an earlier start", |f| {
+        prs(f, &[(9, "MERGED", false)]);
+        f["github"]["prs"][0]["createdAt"] = json!("2020-01-01T00:00:00Z");
+    }),
+    ("an open pull request beside a merged one", |f| {
+        prs(f, &[(8, "MERGED", false), (9, "OPEN", false)]);
+    }),
+    ("a lean draft said to be ready", |f| {
+        f["rc"] = json!(10);
+        lean(f);
+        entry(
+            f,
+            json!({"status": "handoff", "cap": "awaiting-human-merge", "prState": "ready"}),
+        );
+        progress(f, json!({"reviewHeld": false}));
+        prs(f, &[(9, "OPEN", true)]);
+        f["github"]["attention"] = json!(false);
+    }),
+    ("a refused start with a closed pull request", |f| {
+        f["rc"] = json!(4);
+        entry(f, json!({"status": "running", "branch": "feature/x"}));
+        prs(f, &[(9, "CLOSED", false)]);
+    }),
 ];
 
 /// The report of these facts, whole: every field of it, and every wording of
 /// its writes, before and after the read of the last attempt.
-fn whole(facts: &Value) -> String {
+fn whole(facts: &Value) -> (String, &'static str) {
     let mut f = Facts::from_json(facts).unwrap();
     f.site = common::fixture_site();
     let mut gh = Given(facts["github"].clone());
@@ -236,7 +496,7 @@ fn whole(facts: &Value) -> String {
     let mut out = format!("{r:#?}\n{:#}\n", to_json(&r, f.issue));
     last_attempts(&mut r, &f, &mut gh);
     writeln!(out, "{:#}", to_json(&r, f.issue)).unwrap();
-    out
+    (out, r.arm)
 }
 
 #[test]
@@ -252,10 +512,13 @@ fn the_whole_report_of_many_cycles_is_these_bytes() {
     }
     let out = std::env::var_os("REPORT_BYTES_OUT");
     let mut sums = String::new();
+    let mut arms = std::collections::BTreeSet::new();
     let mut sum = |name: &str, of: &mut dyn Iterator<Item = Value>| {
         let mut text = String::new();
         for (i, facts) in of.enumerate() {
-            writeln!(text, "== {name}, {i}\n{}", whole(&facts)).unwrap();
+            let (said, arm) = whole(&facts);
+            arms.insert(arm);
+            writeln!(text, "== {name}, {i}\n{said}").unwrap();
         }
         writeln!(sums, "{} {name}", sha256_hex(text.as_bytes())).unwrap();
         if let Some(to) = &out {
@@ -277,6 +540,25 @@ fn the_whole_report_of_many_cycles_is_these_bytes() {
     }
     if let Some(to) = &out {
         fs::write(Path::new(to).join("report-bytes.txt"), &sums).unwrap();
+    }
+    for arm in [
+        "awaiting-merge",
+        "died-with-pr",
+        "handoff-parked",
+        "issue-closed",
+        "merged",
+        "merged-claimed",
+        "merged-outside",
+        "never-ran",
+        "not-ready",
+        "parked",
+        "pr-closed",
+        "provider",
+        "prs-unread",
+        "push-fault",
+        "refresh-conflict",
+    ] {
+        assert!(arms.contains(arm), "no cycle here ends in the arm {arm}");
     }
     let held = include_str!("fixtures/report-bytes.txt");
     let moved: Vec<&str> = sums
