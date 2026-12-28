@@ -481,7 +481,7 @@ unknown.
 | 413 | `log-too-large` | This log is too large to serve. | |
 | 429 | `too-many` | This key has too many requests open. | |
 | 431 | `head-too-large` | The request's headers are too large. | |
-| 503 | `no-source` | The factory's file with this answer is missing or cannot be read, or the answer made from it does not fit its schema. | `source` |
+| 503 | `no-source` | The factory's file with this answer is missing or cannot be read. | `source` |
 | 503 | `busy` | The factory is busy. Try again in a few seconds. | |
 
 - `405` has `Allow: GET`. `401` has `WWW-Authenticate: Bearer`. `busy` and
@@ -493,6 +493,8 @@ unknown.
   was sent is not repeated, because a key could stand there.
 - A body of any length is refused with `bad-request`. A `Content-Length` of 0 is no
   body.
+- `no-source` is also the refusal where the answer made from the file does not fit its
+  schema: a reader is never sent one that it could take wrongly.
 - `source` is a word: `live`, `runs`, `logs`, `keys` or `read-log`. It is never a file's
   address on the host.
 - A missing key, a wrong one and a removed one all get `no-key`. Nobody learns
