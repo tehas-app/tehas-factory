@@ -154,6 +154,38 @@ fn a_start_from_the_unit_refuses_a_refresh_over_a_comment_row() {
     assert_eq!(starts(&w), before);
 }
 
+/// A start from the unit asks the proof of the row a derived one rests on.
+#[test]
+fn a_start_from_the_unit_asks_the_proof_of_the_first_row() {
+    for how in ["refresh", "millwright"] {
+        for (proof, starts) in [("'event'", true), ("NULL", false)] {
+            let mut w = World::new("start-first-proof");
+            deny_gh(&w);
+            w.env("TEHAS_CYCLE_FROM", "unit");
+            started_on(&w, "alice", "approved");
+            let changed = rusqlite::Connection::open(Home::new(&w.home).state(State::StoreDb))
+                .unwrap()
+                .execute(&format!("UPDATE approvals SET proof = {proof}"), [])
+                .unwrap();
+            assert_eq!(changed, 1);
+            let extra = if how == "refresh" { REFRESH } else { &[] };
+            w.approve("alice", how, 1_760_000_000, extra);
+            let before = w.attempt();
+            let r = w.run7();
+            assert_eq!(w.attempt() != before, starts, "{how} {proof}: {}", r.out);
+            if starts {
+                continue;
+            }
+            assert_eq!(r.rc, 77, "{how}: {}", r.out);
+            has(
+                &r.out,
+                "refuse #7: the approval on record rests on one with no proof a start may rest on",
+            );
+            nothing_ran(&w);
+        }
+    }
+}
+
 /// A derived row with no root on record rests on nothing a person gave: it
 /// starts nothing.
 #[test]
