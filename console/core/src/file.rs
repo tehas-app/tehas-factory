@@ -242,6 +242,8 @@ fn temp_name(path: &Path, seed: u64) -> PathBuf {
 /// removed and the error returned.
 pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32, temp: &Temp) -> io::Result<()> {
     let (tmp, mut f) = temp_path(path, temp, mode)?;
+    #[cfg(test)]
+    in_progress::look(&tmp);
     let mut done = f
         .write_all(bytes)
         .and_then(|()| f.flush())
@@ -249,6 +251,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32, temp: &Temp) -> io::Re
     // A file made by create_new has the mode asked for masked by the umask,
     // which a service may widen.
     done = done.and(fs::set_permissions(&tmp, Permissions::from_mode(mode)));
+    #[cfg(test)]
+    in_progress::look(&tmp);
     done = done.and_then(|()| fs::rename(&tmp, path));
     if let Err(e) = done {
         let _ = fs::remove_file(&tmp);
@@ -282,6 +286,33 @@ pub fn fresh(
         }
     }
     Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// A test's look at the file in progress of [`write_atomic`] while the write
+/// stands still: as it is made, and just before it takes its name.
+#[cfg(test)]
+pub(crate) mod in_progress {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    type Look = Box<dyn FnMut(&Path)>;
+
+    thread_local! {
+        static LOOK: RefCell<Option<Look>> = const { RefCell::new(None) };
+    }
+
+    /// `look` is called for each write of this thread from now on.
+    pub(crate) fn watch(look: impl FnMut(&Path) + 'static) {
+        LOOK.set(Some(Box::new(look)));
+    }
+
+    pub(super) fn look(tmp: &Path) {
+        LOOK.with_borrow_mut(|look| {
+            if let Some(look) = look {
+                look(tmp);
+            }
+        });
+    }
 }
 
 // SQLite names a database's side files by appending to its name.
