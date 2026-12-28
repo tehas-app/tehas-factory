@@ -51,6 +51,8 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Sequence
+from typing import TypedDict, cast
 
 GATE_PATHS = [
     "api/plugins-blessed*",
@@ -99,15 +101,44 @@ class Unreadable(Exception):
     """An answer the code host could not give, so a rule is not shown to hold."""
 
 
+class RefName(TypedDict, total=False):
+    include: list[str] | None
+    exclude: list[str] | None
+
+
+class Conditions(TypedDict, total=False):
+    ref_name: RefName | None
+    paths: object
+
+
+class Parameters(TypedDict, total=False):
+    required_status_checks: list[object] | None
+
+
+class Rule(TypedDict, total=False):
+    type: str
+    parameters: Parameters | None
+
+
+class Ruleset(TypedDict, total=False):
+    """The members of a ruleset this check reads, as GitHub documents them."""
+
+    name: str | None
+    enforcement: object
+    conditions: Conditions | None
+    rules: list[Rule]
+    bypass_actors: object
+
+
 class Source:
     """Reads the code host, or the fixtures of a test run."""
 
-    def __init__(self, base_url, fixtures, token):
+    def __init__(self, base_url: str, fixtures: str | None, token: str | None) -> None:
         self.base_url = base_url.rstrip("/")
         self.fixtures = fixtures
         self.token = token
 
-    def request(self, path, params):
+    def request(self, path: str, params: dict[str, int] | None) -> urllib.request.Request:
         url = self.base_url + path
         if params:
             url += "?" + "&".join(f"{k}={v}" for k, v in sorted(params.items()))
@@ -118,7 +149,7 @@ class Source:
             req.add_unredirected_header("Authorization", f"Bearer {self.token}")
         return req
 
-    def get(self, path, params=None):
+    def get(self, path: str, params: dict[str, int] | None = None) -> object:
         if self.fixtures:
             name = path.strip("/").replace("/", "_") + ".json"
             try:
@@ -136,7 +167,8 @@ class Source:
             raise Unreadable(f"{req.full_url}: {e}") from e
 
 
-def paths_include(ruleset):
+# An object: a condition that is no table comes back as it was read.
+def paths_include(ruleset: Ruleset) -> object:
     """The path patterns a ruleset limits itself to, as a list or None.
 
     None means the ruleset is whole-branch: it says nothing about paths.
@@ -162,12 +194,12 @@ def paths_include(ruleset):
     return paths or ["<untrusted path condition>"]
 
 
-def ref_name(ruleset):
+def ref_name(ruleset: Ruleset) -> RefName:
     """A ruleset's ref condition, include and exclude."""
     return (ruleset.get("conditions") or {}).get("ref_name") or {}
 
 
-def refs_include(ruleset):
+def refs_include(ruleset: Ruleset) -> list[str]:
     """The refs a ruleset names, or nothing when an exclude may take the
     default branch back out: a ruleset that excludes what it includes
     protects nothing, and must not count as the protection of main."""
@@ -177,7 +209,7 @@ def refs_include(ruleset):
     return cond.get("include") or []
 
 
-def rule_of(ruleset, kind):
+def rule_of(ruleset: Ruleset, kind: str) -> Rule | None:
     for r in ruleset.get("rules") or []:
         if r.get("type") == kind:
             return r
@@ -191,7 +223,7 @@ OWNER = re.compile(
 )
 
 
-def codeowners_entries(path):
+def codeowners_entries(path: str) -> list[tuple[str, list[str]]]:
     """The CODEOWNERS lines as (pattern, owners) pairs, in file order.
 
     A pattern with no owner is kept: GitHub reads it as "no owner". An
@@ -215,7 +247,7 @@ def codeowners_entries(path):
     return entries
 
 
-def pattern_regex(pattern):
+def pattern_regex(pattern: str) -> re.Pattern[str]:
     """A CODEOWNERS pattern as a regular expression over a path.
 
     The gitignore rules GitHub uses: a slash at the start or in the middle
@@ -246,7 +278,7 @@ def pattern_regex(pattern):
     return re.compile("^" + ("" if anchored else "(?:.*/)?") + out + tail + "$")
 
 
-def gate_samples(gate, root):
+def gate_samples(gate: str, root: str) -> list[str]:
     """Paths a gate pattern stands for, to ask CODEOWNERS about: for a glob,
     its stem, stem.json and every file of the checkout it covers; for a gate
     ending in `/`, the gate and every file under it in the checkout."""
@@ -279,7 +311,7 @@ def gate_samples(gate, root):
     return samples
 
 
-def gate_owner_fails(entries, root):
+def gate_owner_fails(entries: list[tuple[str, list[str]]], root: str) -> list[str]:
     """Every gate path whose last matching line is not its own owned line."""
     fails = []
     compiled = [(pat, own, pattern_regex(pat)) for pat, own in entries]
@@ -302,16 +334,16 @@ def gate_owner_fails(entries, root):
     return fails
 
 
-def gate_owners(entries, gate):
+def gate_owners(entries: list[tuple[str, list[str]]], gate: str) -> list[str]:
     """The owners of a gate path's own line, the last one if repeated."""
-    owners = []
+    owners: list[str] = []
     for pat, own in entries:
         if pat == gate:
             owners = own
     return owners
 
 
-def well_formed(ruleset, rid):
+def well_formed(ruleset: dict[str, object], rid: object) -> None:
     """Refuse a ruleset whose rules or conditions are not the shapes read."""
     rules = ruleset.get("rules", [])
     if not isinstance(rules, list) or not all(isinstance(r, dict) for r in rules):
@@ -325,14 +357,14 @@ def well_formed(ruleset, rid):
         raise Unreadable(f"ruleset {rid}: its conditions are not an object")
 
 
-def check(settings, source, root, checked=None):
+def check(settings: argparse.Namespace, source: Source, root: str, checked: list[str | None] | None = None) -> list[str]:
     """Return every failed check as one line of text.
 
     With --bypass, the names of the rulesets checked go into `checked`."""
     fails = []
     repo = settings.repo
     try:
-        info = source.get(f"/repos/{repo}")
+        info = cast("dict[str, str]", source.get(f"/repos/{repo}"))
         branch = info["default_branch"]
         branch_refs = [f"refs/heads/{branch}", "~DEFAULT_BRANCH"]
 
@@ -357,7 +389,7 @@ def check(settings, source, root, checked=None):
                 raise Unreadable(f"ruleset {item['id']} is not an object")
             well_formed(full, item["id"])
             full.setdefault("name", item.get("name"))
-            rulesets.append(full)
+            rulesets.append(cast("Ruleset", full))
     except (Unreadable, KeyError, TypeError, AttributeError) as e:
         return [f"the rules cannot be read: {e}"]
 
@@ -371,7 +403,7 @@ def check(settings, source, root, checked=None):
             why = f" (a ref exclude, which this check does not read, keeps out: {excluded})"
         fails.append(f"no branch ruleset covers the default branch {branch!r}{why}")
 
-    def bypass_free(r, who):
+    def bypass_free(r: Ruleset, who: str) -> None:
         actors = r.get("bypass_actors")
         if "bypass_actors" not in r or not isinstance(actors, list):
             # The answer did not name the list at all: a check that
@@ -399,7 +431,7 @@ def check(settings, source, root, checked=None):
         fails.append(f"no active whole-branch ruleset on the default branch (found: {[r.get('name') for r in mine]})")
 
     if wide:
-        union = set()
+        union: set[str | None] = set()
         checks_seen = set()
         for r in wide:
             union.update(x.get("type") for x in r.get("rules") or [])
@@ -441,7 +473,7 @@ def check(settings, source, root, checked=None):
     return fails
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     ap.add_argument("--base-url", default="https://api.github.com")
@@ -456,7 +488,7 @@ def main(argv=None):
         print(f"fail  a token is sent only over https, not to {args.base_url}")
         return 1
     source = Source(args.base_url, args.fixtures, token)
-    checked = []
+    checked: list[str | None] = []
     fails = check(args, source, ".", checked)
     for line in fails:
         print(f"fail  {line}")
