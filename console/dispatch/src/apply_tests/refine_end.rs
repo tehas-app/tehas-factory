@@ -757,6 +757,48 @@ fn what_a_person_gave_after_a_comment_whose_answer_was_lost_stays() {
     }
 }
 
+/// A refresh that a person asked for after the comment stays, whether the poll
+/// knew of its comment or finds it only now. One from before goes, and is told.
+#[test]
+fn a_refresh_asked_for_after_the_comment_stays_when_its_answer_was_lost() {
+    use tehas_ports::At;
+    for fails in [r#"{"type":"Unmark""#, r#"{"type":"TicketNote"|stops-after"#] {
+        for (ago, stays) in [(300, true), (900, false)] {
+            let case = format!("{fails}, asked {ago} s ago");
+            let mut t = world();
+            plan_row(&t, waiting());
+            t.fail("send", fails);
+            let known = !fails.ends_with("stops-after");
+            match known {
+                true => drop(poll(&mut t)),
+                false => killed(&mut t),
+            }
+            nothing_fails(&t);
+            let said = comments(&t);
+            assert_eq!(said.len(), 1, "{case}");
+            // The comment was made ten minutes ago.
+            let at = tehas_core::time::now() - 600;
+            let out = Home::new(&t.w.home).plan_file(7, ".out");
+            let mut kept: Value = serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+            kept["over"]["tried"] = json!(at);
+            if known {
+                kept["over"]["said"] = json!(at);
+            }
+            fs::write(&out, kept.to_string()).unwrap();
+            let site = open_issues().ticket(7, |i| {
+                i.note(4001, tehas_ports::fake::FACTORY, At::new(at), &said[0])
+            });
+            reads_from(&mut t, &site);
+            asked_refresh(&t, ago);
+            let a = poll(&mut t);
+            assert!(closed(&t), "{case}: {:?}", a.log);
+            let there = Home::new(&t.w.home).refresh_request(7).exists();
+            assert_eq!(there, stays, "{case}: {:?}", a.log);
+            assert_eq!(comments(&t).len(), if stays { 1 } else { 2 }, "{case}");
+        }
+    }
+}
+
 /// While the issue cannot be read, a comment that may be there is not said
 /// again and nothing comes off.
 #[test]

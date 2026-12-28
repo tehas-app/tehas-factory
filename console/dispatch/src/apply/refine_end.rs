@@ -282,17 +282,21 @@ impl Writer {
         let Some(mut hosts) = self.host_approvals(n, log) else {
             return false;
         };
-        let said = left.over.as_ref().and_then(|end| end.said);
+        // The comment first: what came after it is told by when it was made.
+        let mut over = left.over.clone();
+        if let Some(end) = &mut over {
+            if !self.ending_said(n, end, log) {
+                return false;
+            }
+        }
+        let said = over.as_ref().and_then(|end| end.said);
         let Some(waits) = self.waits_on(n, said.unwrap_or(i64::MAX), log) else {
             return false;
         };
         let Some(answer) = self.refine_answer(n, left, log) else {
             return false;
         };
-        if let Some(mut end) = left.over.clone() {
-            if !self.ending_said(n, &mut end, log) {
-                return false;
-            }
+        if let Some(mut end) = over {
             let Some(late) = self.ending_late(n, &mut end, &mut labels, &mut hosts, log) else {
                 return false;
             };

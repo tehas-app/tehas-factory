@@ -1840,7 +1840,10 @@ half way, the next poll goes on with it. What you gave after the comment then
 stays. A label or an approval that came before the comment and is not named in
 it, or a label whose time the issue's record does not show, comes off too, and a
 second comment names it. Where that record never shows the time, a label you put
-on again after the second comment can come off once more with no comment. So
+on again after the second comment can come off once more with no comment. Where
+the code host's answer to the comment was lost and this host's clock is more
+than a minute ahead of the code host's, tehas does not find its comment and
+makes it once more: a label put on between the two comes off then. So
 look at the issue when `needs-human-attention` is on it: if `tehas:ready` is
 gone, apply it again, and it starts the issue as on any other.
 
