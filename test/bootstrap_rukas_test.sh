@@ -13,7 +13,7 @@
 # something to move it to.
 behind_head() {
   t_stub git "case \"\$*\" in
-  *ls-remote*) printf '%s\trefs/tags/v2.3.81\n' $rukas_head ;;
+  *ls-remote*) printf '%s\trefs/tags/v3.0.81\n' $rukas_head ;;
   *rev-parse*) echo $rukas_stub_behind ;;
   *) echo 'git version 2.53.0' ;;
 esac"
@@ -48,7 +48,7 @@ t_case "a pi-rukas fetch that fails names the step and git's reason"
 all_present
 t_stub git "case \"\$*\" in
   *fetch*) echo 'fatal: the remote did not answer' >&2; exit 128 ;;
-  *ls-remote*) printf '%s\trefs/tags/v2.3.81\n' $rukas_head ;;
+  *ls-remote*) printf '%s\trefs/tags/v3.0.81\n' $rukas_head ;;
   *rev-parse*) echo $rukas_stub_behind ;;
   *) echo 'git version 2.53.0' ;;
 esac"
@@ -65,7 +65,7 @@ rukas_lost() {
   t_stub git "case \"\$*\" in
   *cat-file*) [ -e \"\$T/fetched-by-id\" ] ;;
   *'fetch -q origin $rukas_head'*) [ -z \"\${BY_ID_FAILS:-}\" ] || { echo 'fatal: not our ref' >&2; exit 128; }; : >\"\$T/fetched-by-id\" ;;
-  *ls-remote*) printf '%s\trefs/tags/v2.3.81\n' $rukas_head ;;
+  *ls-remote*) printf '%s\trefs/tags/v3.0.81\n' $rukas_head ;;
   *checkout*) : >\"\$T/checked-out\" ;;
   *rev-parse*) if [ -e \"\$T/checked-out\" ]; then echo $rukas_head; else echo $rukas_stub_behind; fi ;;
   *) echo 'git version 2.53.0' ;;
@@ -137,12 +137,12 @@ all_present
 behind_head
 
 # A host 2.2.0's installer set up, the clone moved on and not built since. The
-# tree is as 2.2.0 has it, with an installer, and as 2.3.0 has it, with none.
-for shape in v2.2.0 v2.3.0; do
+# tree is as 2.2.0 has it, with an installer, and as 3.0.0 has it, with none.
+for shape in v2.2.0 v3.0.0; do
   t_case "pi-rukas not built from the commit it is on is missing, and user builds it and links it once, on a tree like $shape"
   all_present
   rm -f "$rukas/install.sh"
-  [ "$shape" = v2.3.0 ] || install -m 755 /dev/stdin "$rukas/install.sh" <<<$'#!/bin/sh\n: >"$T/installer-ran"'
+  [ "$shape" = v3.0.0 ] || install -m 755 /dev/stdin "$rukas/install.sh" <<<$'#!/bin/sh\n: >"$T/installer-ran"'
   mkdir -p "$skills/own" "$rukas/skill/own" "$rukas/dist/prompts/standard" && : >"$rukas/dist/prompts/standard/gone.md"
   ln -sfn "$rukas/skill/own" "$skills/own/own" && ln -sfn "$rukas/skill/gone" "$skills/gone" && ln -sfn "$T/bin" "$skills/mine"
   ln -sfn "$rukas/skill/vipune" "$skills/alias" && ln -sfn "$rukas/skill/vipune" "$skills/own/bee"
@@ -167,7 +167,7 @@ t_case "a clone without all its prompts, or with files that are not the commit's
 printf 'exit 0\n' >"$rukas/build.sh"
 t_run "$bootstrap user"
 t_contains "$t_rc $t_out" "did not build in $rukas"
-t_stub git "case \"\$*\" in *ls-remote*) printf '%s\trefs/tags/v2.3.81\n' $rukas_head ;; *rev-parse*) echo $rukas_head ;; *'diff --quiet HEAD') exit 1 ;; esac"
+t_stub git "case \"\$*\" in *ls-remote*) printf '%s\trefs/tags/v3.0.81\n' $rukas_head ;; *rev-parse*) echo $rukas_head ;; *'diff --quiet HEAD') exit 1 ;; esac"
 for _ in 1 2; do rukas_clone && t_run "$bootstrap user"; done
 t_contains "$t_rc $t_out" "files of the pi-rukas clone in $rukas are not those of $rukas_head"
 

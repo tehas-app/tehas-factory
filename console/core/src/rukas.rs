@@ -75,8 +75,8 @@ pub struct Lines {
 /// ready (host/docs/contract.md, the pi-rukas row of the update contract).
 pub const LINES: Lines = Lines {
     floor: (2, 2),
-    end: (3, 0),
-    follow: "release:2.3",
+    end: (4, 0),
+    follow: "release:3.0",
 };
 
 /// The lines of a release before 2.4. From 2.1 the image runs the verb
@@ -324,8 +324,8 @@ mod tests {
             ("release:2.1", Reach::Below),
             ("release:2.2", Reach::Taken),
             ("release:2.3", Reach::Taken),
-            ("release:3", Reach::Past),
-            ("release:3.0", Reach::Past),
+            ("release:3", Reach::Taken),
+            ("release:4.0", Reach::Past),
             ("release", Reach::Past),
             ("branch:main", Reach::Taken),
             ("commit:abc", Reach::Taken),
