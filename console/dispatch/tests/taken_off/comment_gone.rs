@@ -116,27 +116,41 @@ fn starts_by_label(case: &str, w: &World, world: &Fake) {
     assert_eq!(w.started(), "7 ", "{case}: {out}");
 }
 
-/// Issue 7 with alice's comment and the label of another account under it, on
-/// a host with room and on one with none.
-#[test]
-fn an_issue_that_waits_on_a_comment_is_told_once_what_it_wants() {
-    for who in [MILL, "carol", FACTORY] {
-        for room in [true, false] {
-            let case = format!("{who} {room}");
-            let world = site(From::Label, &[], &[(who, 700, true)]);
-            approved(&world);
-            let (w, _served) = host(&world, From::Label);
-            updated(&w, 300);
-            if !room {
-                w.limit(0, true, "", "industry: nothing waiting");
-            }
-            told_once(&case, &w, &world, "Tehas starts nothing on this issue", 0);
-            if !room {
-                std::fs::remove_file(w.limit_file()).unwrap();
-            }
-            starts_by_label(&case, &w, &world);
+/// Issue 7 with alice's comment and the label of `who` under it, on a host with
+/// room and on one with none.
+#[track_caller]
+fn waits_and_is_told_once(who: &str) {
+    for room in [true, false] {
+        let case = format!("{who} {room}");
+        let world = site(From::Label, &[], &[(who, 700, true)]);
+        approved(&world);
+        let (w, _served) = host(&world, From::Label);
+        updated(&w, 300);
+        if !room {
+            w.limit(0, true, "", "industry: nothing waiting");
         }
+        told_once(&case, &w, &world, "Tehas starts nothing on this issue", 0);
+        if !room {
+            std::fs::remove_file(w.limit_file()).unwrap();
+        }
+        starts_by_label(&case, &w, &world);
     }
+}
+
+// One test for each account: every case polls some fifteen times.
+#[test]
+fn an_issue_the_millwright_labelled_is_told_once_what_it_wants() {
+    waits_and_is_told_once(MILL);
+}
+
+#[test]
+fn an_issue_a_stranger_labelled_is_told_once_what_it_wants() {
+    waits_and_is_told_once("carol");
+}
+
+#[test]
+fn an_issue_the_factory_labelled_is_told_once_what_it_wants() {
+    waits_and_is_told_once(FACTORY);
 }
 
 /// So is one that carries `tehas:blocked`, its blocker closed.
