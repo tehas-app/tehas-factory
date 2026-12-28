@@ -223,8 +223,8 @@ impl Why {
 }
 
 /// The checks of a blueprint's posted texts: no marker, then no used
-/// approval mark. Only the factory posts a used mark: one from a cycle,
-/// posted as the bot, would spend a person's approval.
+/// approval mark. A release before 2.4 posts a used mark: until 3.0 one from a
+/// cycle, posted as the bot, would spend a person's approval there.
 fn checked(texts: &[Option<&str>]) -> Result<(), Why> {
     let texts = || texts.iter().flatten();
     if texts().any(|t| has_marker(t)) {

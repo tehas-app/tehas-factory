@@ -167,6 +167,10 @@ const PROTOLAB: &str = "the Protolab was removed in 2.0";
 /// instance may drop the line at once.
 const REMOVED: &str = "remove it from the instance";
 
+/// The closing clause for a name the first update reads once
+/// (console/ops/src/update/carry.rs): what waited on it is told then.
+const REMOVED_AFTER: &str = "remove it from the instance once an update has finished";
+
 /// The one name whose line must stay a little longer: the update's carry of
 /// a live pause reads it once, on the first update that finishes without
 /// error (it writes `state/pause-carried`). Deleting the line before that
@@ -288,6 +292,11 @@ pub(super) const IGNORED: &[(&str, &str, &str)] = &[
         "TEHAS_DESIGN",
         "the site has one design since 2.4",
         REMOVED,
+    ),
+    (
+        "TEHAS_COMMENT_APPROVAL",
+        "from 2.4 a comment approves no start: an account named in TEHAS_ALLOWED_LABELERS applies tehas:ready",
+        REMOVED_AFTER,
     ),
 ];
 
@@ -1349,9 +1358,9 @@ fn last(vars: &mut Vars) {
     }
 }
 
-/// tehas_load. Err is the line for standard error, without its `tehas: `.
-/// `vars` holds what the load had done either way.
-pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), String> {
+/// The opening of a load: `vars` as instance.env leaves them, run by its shell,
+/// before any name is judged or dropped. The file and its text.
+fn run_instance(vars: &mut Vars, host: &mut dyn Host) -> Result<(String, Vec<u8>), String> {
     or_default(vars, "TEHAS_HOME", format!("{}/tehas", vars.text("HOME")));
     let instance = instance_dir(vars, host);
     let dir = instance.bare_path().display().to_string();
@@ -1373,6 +1382,25 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     if !sourced.ok {
         return Err(format!("{file} could not be read as shell"));
     }
+    Ok((file, text))
+}
+
+/// What instance.env gives `name`, a name of `IGNORED` too: the load's own
+/// opening, ended before the load drops a name. None where the file leaves it
+/// unset or empty. For the update alone, which reads a setting that went.
+pub fn given_by_instance(
+    vars: &mut Vars,
+    host: &mut dyn Host,
+    name: &str,
+) -> Result<Option<String>, String> {
+    run_instance(vars, host)?;
+    Ok(Some(vars.text(name)).filter(|value| !value.is_empty()))
+}
+
+/// tehas_load. Err is the line for standard error, without its `tehas: `.
+/// `vars` holds what the load had done either way.
+pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), String> {
+    let (file, text) = run_instance(vars, host)?;
     carried_settings(vars, &mut |line| host.warn(line));
     role_models(vars, &file)?;
     tokens(vars, host, &text, &file)?;
@@ -3994,6 +4022,46 @@ mod tests {
         }
     }
 
+    /// Any value loads: each is named in one line and leaves no setting.
+    #[test]
+    fn a_line_of_the_comment_approval_loads_warns_once_and_is_not_read() {
+        for value in ["on", "off", "1", "0", "maybe", "'a b'", ""] {
+            let mut vars = start(&[]);
+            let mut host = Fake::with(&[&format!("TEHAS_COMMENT_APPROVAL={value}")]);
+            assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()), "{value}");
+            assert_eq!(
+                host.warned,
+                ["TEHAS_COMMENT_APPROVAL is no longer read: from 2.4 a comment approves no start: an account named in TEHAS_ALLOWED_LABELERS applies tehas:ready; remove it from the instance once an update has finished"],
+                "{value}"
+            );
+            assert!(!vars.is_set("TEHAS_COMMENT_APPROVAL"), "{value}");
+        }
+    }
+
+    /// The update is given the value of a name the load drops, with no warning;
+    /// a file that gives none, or that no shell reads, gives none.
+    #[test]
+    fn a_dropped_name_is_given_to_the_update_before_the_load_drops_it() {
+        let name = "TEHAS_COMMENT_APPROVAL";
+        for (line, want) in [
+            ("TEHAS_COMMENT_APPROVAL=on", Some("on")),
+            ("TEHAS_COMMENT_APPROVAL=", None),
+            ("TEHAS_DESIGN=pixel", None),
+        ] {
+            let mut host = Fake::with(&[line]);
+            let got = given_by_instance(&mut start(&[]), &mut host, name);
+            assert_eq!(got, Ok(want.map(str::to_string)), "{line}");
+            assert!(host.warned.is_empty(), "{line}: {:?}", host.warned);
+        }
+        // The environment's own is swept, as at every load.
+        let mut vars = start(&[(name, "on")]);
+        let got = given_by_instance(&mut vars, &mut Fake::with(&[]), name);
+        assert_eq!(got, Ok(None));
+        let mut host = Fake::with(&["TEHAS_COMMENT_APPROVAL=on"]);
+        host.ok = false;
+        assert!(given_by_instance(&mut start(&[]), &mut host, name).is_err());
+    }
+
     /// The danger the words hold off: a host that deletes the line before
     /// the update that writes the carry's marker carries no pause the label
     /// made, and cycles start again. The warning must tell the operator to
@@ -4169,8 +4237,12 @@ mod tests {
         assert_eq!((instance, host), (101, 10));
         // What 2.x dropped of v1.4.0's is all of IGNORED: a name on it that
         // v1.4.0 never read would be a warning for a line no config holds.
+        // The one name beside them came with 2.0 and is ignored from 2.4.
+        let later = "TEHAS_COMMENT_APPROVAL";
+        assert!(ignored(later) && !dropped.contains(&later));
         dropped.sort_unstable();
         let mut all: Vec<&str> = IGNORED.iter().map(|(n, _, _)| *n).collect();
+        all.retain(|n| *n != later);
         all.sort_unstable();
         assert_eq!(dropped, all);
     }

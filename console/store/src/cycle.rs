@@ -41,6 +41,7 @@ pub enum Call {
     Show {
         issue: Option<i64>,
     },
+    Started,
     SettingsView {
         issue: i64,
         want: Option<i64>,
@@ -137,6 +138,7 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
                     issue: a.target("--running")?,
                 })
             }),
+        "cycles-started" => Args::parse("cycles-started", rest, &[], false).map(|_| Call::Started),
         "settings-view" => Args::parse("settings-view", rest, &[("--attempt", Kind::Value)], true)
             .and_then(|a| {
                 Ok(Call::SettingsView {
@@ -343,6 +345,7 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
             _ => end_short(home, *issue, *attempt, end, now),
         },
         Call::Show { issue } => show(home, *issue, now),
+        Call::Started => started(home),
         Call::SettingsView { issue, want } => settings_view(home, *issue, *want),
         Call::Note { issue, said_for } => note(home, *issue, said_for, now),
         Call::StopAsked { issue, said_only } => stop_asked(home, *issue, *said_only, now),
@@ -547,6 +550,14 @@ fn start(
                     "unapproved",
                     issue,
                     "an approval with no proof cannot start a cycle",
+                ));
+            }
+            // A row of the word `comment`, its own or its root's, starts none.
+            if a.4.as_deref() == Some(tehas_core::approval::PROOF_COMMENT) {
+                return Err(refuse(
+                    "unapproved",
+                    issue,
+                    "an approval by a comment starts no cycle",
                 ));
             }
             Some(a)
@@ -1282,6 +1293,23 @@ fn show(home: &Path, issue: Option<i64>, now: i64) -> Result<String, Fail> {
         }
         pairs.push(("cycles", list(&entries)));
         Ok(line("cycle-show", &pairs))
+    })
+}
+
+/// `cycles-started`: the issues that had a start, lowest first.
+fn started(home: &Path) -> Result<String, Fail> {
+    verbs::look(home, |c| {
+        let mut q = c.prepare("SELECT issue FROM cycles ORDER BY issue").q()?;
+        let issues = q
+            .query_map([], |r| r.get::<_, i64>(0))
+            .q()?
+            .collect::<Result<Vec<_>, _>>()
+            .q()?;
+        let issues: Vec<String> = issues.iter().map(i64::to_string).collect();
+        Ok(line(
+            "cycles-started",
+            &[("issues", format!("[{}]", issues.join(",")))],
+        ))
     })
 }
 

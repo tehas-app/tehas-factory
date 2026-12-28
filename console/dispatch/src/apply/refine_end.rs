@@ -5,6 +5,7 @@
 use super::refine_waits::Waits;
 use super::{text, word, Writer};
 use crate::decide::refine_gone::{INSTEAD, REFINE};
+use crate::decide::READY;
 use crate::read::queue_shapes::{PLANNING, QUESTION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -32,6 +33,15 @@ const SAY_MAX: usize = 62_000;
 /// How a start is made once the session is over.
 pub(super) const TO_START: &str =
     "an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready`.";
+
+/// `words`, and where they ask for that label what it does to a
+/// hold comment: said once, however often they ask.
+fn hold_said(words: String) -> String {
+    match words.contains(TO_START) {
+        true => format!("{words}\n\nIf a hold comment holds this issue too, `{READY}` lifts that hold: look for one first."),
+        false => words,
+    }
+}
 
 /// The ending as the turn's outcome keeps it, under `over`, from before the
 /// comment goes until the session is closed: a poll that stops anywhere
@@ -291,6 +301,12 @@ impl Writer {
                     more.push(self.waits_said(n, *waits));
                 }
             }
+            // Before the answer: a text of a person's could fold away what
+            // stands behind it.
+            let mut more = match more.is_empty() {
+                true => more,
+                false => vec![hold_said(more.join("\n\n"))],
+            };
             if !answer.is_empty() && answer != end.answer {
                 more.push(format!("This answer came while the planning session ended, and no turn used it:\n\n{answer}"));
                 end.answer = answer;
@@ -627,6 +643,7 @@ impl Writer {
             off += "\n\n";
             off += &self.waits_said(n, *waits);
         }
+        let off = hold_said(off);
 
         // The sentences are never cut: the texts share the room they leave.
         let wants: Vec<usize> = texts.iter().map(Quote::wants).collect();

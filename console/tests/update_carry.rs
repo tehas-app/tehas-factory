@@ -719,3 +719,326 @@ fn pending_runs_no_follow_up_until_the_carry_has_had_its_one() {
     );
     assert_eq!(h.owed_steps(), "renew-dashboard --now");
 }
+
+/// Puts `script` in the home as its installed console.
+fn installs(h: &Host, script: &str) {
+    let console = h.home.join("libexec/console");
+    fs::create_dir_all(console.parent().unwrap()).unwrap();
+    tehas_core::testing::write_exe(&console, script).unwrap();
+}
+
+/// The console of a release before 2.4, as far as the carry asks it.
+const READS_IT: &str = "#!/bin/sh\n\
+    [ \"$*\" = 'settings words TEHAS_COMMENT_APPROVAL' ] || exit 64\necho 'on off 1 0'\n";
+
+/// The same of a release of 1.x, which knows no such setting.
+const OF_1X: &str = "#!/bin/sh\n\
+    [ \"$*\" = 'settings words TEHAS_SPEC_PIPE' ] || exit 1\necho 'on off 1 0'\n";
+
+/// A host whose instance has `line`, the state store there or not, the console
+/// of a release before 2.4 installed, and `current` at the release named.
+fn updating(name: &str, line: &str, store: bool, current: Option<&str>) -> Host {
+    let mut h = Host::new(name);
+    let mut lines = MINIMAL.to_vec();
+    lines.push(line);
+    h.instance_with(&lines);
+    let home = Home::new(&h.home);
+    fs::create_dir_all(home.state_dir()).unwrap();
+    fs::write(marker(&h), "").unwrap();
+    installs(&h, READS_IT);
+    if store {
+        fs::write(home.state(State::StoreDb), "").unwrap();
+    }
+    if let Some(version) = current {
+        let release = h.home.join("releases").join(version);
+        fs::create_dir_all(&release).unwrap();
+        fs::write(release.join("VERSION"), format!("{version}\n")).unwrap();
+        let link = h.home.join("current");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&release, link).unwrap();
+    }
+    h
+}
+
+/// What `state/approval-comments` holds after a carry.
+fn ended(h: &Host) -> String {
+    let r = h.sh(&format!("exec '{}' update carry", h.console().display()));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    fs::read_to_string(Home::new(&h.home).state(State::CommentsEnded)).unwrap()
+}
+
+/// The record that a comment approves no start holds the time where the setting
+/// was on, and `none` where the load says that it was off or not set.
+#[test]
+fn an_update_records_when_the_comment_approval_ended_only_where_it_was_on() {
+    let now = || {
+        let since = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap();
+        since.as_secs() as i64
+    };
+    for (i, (line, store, time)) in [
+        ("TEHAS_COMMENT_APPROVAL=on", true, true),
+        ("TEHAS_COMMENT_APPROVAL='1'", true, true),
+        ("TEHAS_COMMENT_APPROVAL=on", false, true),
+        ("TEHAS_COMMENT_APPROVAL=off", true, false),
+        ("TEHAS_COMMENT_APPROVAL=0", true, false),
+        ("TEHAS_COMMENT_APPROVAL=", true, false),
+        ("#TEHAS_COMMENT_APPROVAL=on", true, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let h = updating(&format!("ended-{i}"), line, store, Some("v2.3.0"));
+        let before = now();
+        let said = ended(&h);
+        match time {
+            true => {
+                let at: i64 = said.trim_end().parse().unwrap();
+                assert!((before..=now()).contains(&at), "{line} {store}: {said}");
+            }
+            false => assert_eq!(said, "none\n", "{line} {store}"),
+        }
+    }
+}
+
+/// The setting on gives a time at every update that finds it on, over a time
+/// too: a host that went back to a release that reads the setting has issues of
+/// that while to tell. Off, a time stays and so does `none`. `tehas update`
+/// moves `current` before the carry, so what it names says nothing here.
+#[test]
+fn a_record_gets_a_new_time_where_the_comment_approval_is_on() {
+    for (i, current) in ["v2.4.0", "v2.3.4"].into_iter().enumerate() {
+        for (k, (line, was)) in [
+            ("TEHAS_COMMENT_APPROVAL=on", "100\n"),
+            ("TEHAS_COMMENT_APPROVAL=on", "none\n"),
+            ("TEHAS_COMMENT_APPROVAL=on", ""),
+            ("TEHAS_COMMENT_APPROVAL=off", "100\n"),
+            ("TEHAS_COMMENT_APPROVAL=off", "none\n"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let h = updating(&format!("ended-again-{i}-{k}"), line, true, Some(current));
+            fs::write(Home::new(&h.home).state(State::CommentsEnded), was).unwrap();
+            for update in 1..=2 {
+                let said = ended(&h);
+                match line.ends_with("=on") {
+                    true => assert!(said.trim_end().parse::<i64>().unwrap() > 100, "{said}"),
+                    false => assert_eq!(said, was, "{current} {line} {update}"),
+                }
+            }
+        }
+    }
+}
+
+/// With no record and the setting off, `none` is written at an update from a
+/// release that reads the setting, and at none from a later one: what a lost
+/// record said is not known. The update says so and names the manual. The line
+/// put back for one update settles it.
+#[test]
+fn a_lost_record_is_no_none_at_an_update_from_a_release_of_after() {
+    let lost = "When the record is missing";
+    for (i, line) in ["# no line", "TEHAS_COMMENT_APPROVAL=off"]
+        .into_iter()
+        .enumerate()
+    {
+        for (k, installed) in ["this release", "silent", "gone"].into_iter().enumerate() {
+            let mut h = updating(&format!("ended-lost-{i}-{k}"), line, true, Some("v2.3.4"));
+            let history = Home::new(&h.home).state(State::ReleaseHistory);
+            fs::write(history, "v2.3.4\n").unwrap();
+            let console = h.home.join("libexec/console");
+            match installed {
+                "this release" => {
+                    let own = h.console().display();
+                    installs(&h, &format!("#!/bin/sh\nexec '{own}' \"$@\"\n"));
+                }
+                "silent" => installs(&h, "#!/bin/sh\nexit 0\n"),
+                _ => fs::remove_file(&console).unwrap(),
+            }
+            for update in 1..=2 {
+                let (absent, out) = carried_without_a_record(&h);
+                assert!(absent, "{line} {installed} {update}: {out}");
+                has(&out, lost);
+            }
+            h.instance_with(&[MINIMAL, &["TEHAS_COMMENT_APPROVAL=on"]].concat());
+            assert!(ended(&h).trim_end().parse::<i64>().is_ok(), "{installed}");
+            h.instance();
+            assert!(ended(&h).trim_end().parse::<i64>().is_ok(), "{installed}");
+        }
+    }
+}
+
+/// A release of 1.x never let a comment approve a start, so an update straight
+/// from one is the first to ask, and says nothing of a lost record.
+#[test]
+fn an_update_from_a_release_with_no_such_setting_writes_none() {
+    let h = updating("ended-1x", "# no line", true, None);
+    installs(&h, OF_1X);
+    let r = h.sh(&format!("exec '{}' update carry", h.console().display()));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&r.out, "When the record is missing");
+    assert_eq!(ended(&h), "none\n");
+}
+
+/// An instance file that cannot be read stops the update before a program is
+/// copied, and no record is made of what it did not say.
+#[test]
+fn an_instance_that_cannot_be_read_ends_the_carry_with_69_and_no_record() {
+    let h = updating("ended-unread", "TEHAS_COMMENT_APPROVAL=on", true, None);
+    let file = h.home.join("../../instance/instance.env");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = h.sh(&format!("exec '{}' update carry", h.console().display()));
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(r.rc, 69, "{}", r.out);
+    has(&r.out, "no instance.env in");
+    assert!(!Home::new(&h.home).state(State::CommentsEnded).exists());
+}
+
+/// `console update carry` with 0, and whether it left the record out.
+fn carried_without_a_record(h: &Host) -> (bool, String) {
+    let r = h.sh(&format!("exec '{}' update carry", h.console().display()));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let record = Home::new(&h.home).state(State::CommentsEnded);
+    (!record.exists(), r.out)
+}
+
+/// The record holds what the load gives the setting, which runs instance.env:
+/// every way a shell sets it counts, in a file that this one sources too, and
+/// what stands in the environment alone does not.
+#[test]
+fn the_record_holds_what_the_load_gives_the_comment_approval() {
+    let private = ". \"$TEHAS_INSTANCE_DIR/private.env\"";
+    for (i, (lines, sourced, on)) in [
+        (private, "TEHAS_COMMENT_APPROVAL=on\n", true),
+        (private, "TEHAS_COMMENT_APPROVAL=off\n", false),
+        (
+            "export TEHAS_MILLWRIGHT_EPICS=on TEHAS_COMMENT_APPROVAL=on",
+            "",
+            true,
+        ),
+        ("TEHAS_COMMENT_APPROVAL=on;", "", true),
+        ("SWITCH=on\nTEHAS_COMMENT_APPROVAL=$SWITCH", "", true),
+        (": \"${TEHAS_COMMENT_APPROVAL:=off}\"", "", false),
+        (
+            "TEHAS_COMMENT_APPROVAL=on\nunset TEHAS_COMMENT_APPROVAL",
+            "",
+            false,
+        ),
+        ("NOTE='TEHAS_COMMENT_APPROVAL=on'", "", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let h = updating(&format!("ended-load-{i}"), lines, true, None);
+        fs::write(h.instance_dir().join("private.env"), sourced).unwrap();
+        let r = h.sh(&format!(
+            "export TEHAS_COMMENT_APPROVAL=on; exec '{}' update carry",
+            h.console().display()
+        ));
+        assert_eq!(r.rc, 0, "{lines} {sourced}: {}", r.out);
+        let said = ended(&h);
+        assert_eq!(said != "none\n", on, "{lines} {sourced}: {said}");
+    }
+}
+
+/// A byte that is no text elsewhere in the file hides nothing.
+#[test]
+fn a_byte_that_is_no_text_hides_no_comment_approval() {
+    let h = updating("ended-byte", "# a note", true, None);
+    let file = h.instance_dir().join("instance.env");
+    let mut bytes = fs::read(&file).unwrap();
+    bytes.extend(b"NOTE='\xff'\nTEHAS_COMMENT_APPROVAL=on\n");
+    fs::write(&file, bytes).unwrap();
+    assert!(ended(&h).trim_end().parse::<i64>().is_ok());
+}
+
+/// Where the load is not certain that the setting is off or not set, no `none`
+/// is written and one that stands goes. The run says why, shows no value, and
+/// goes on. The next update that is certain writes the record.
+#[test]
+fn a_comment_approval_that_is_not_certain_leaves_no_none() {
+    for (i, (line, why)) in [
+        (
+            "TEHAS_COMMENT_APPROVAL=perhaps",
+            "it holds neither on nor off",
+        ),
+        (
+            ". \"$TEHAS_INSTANCE_DIR/gone.env\"\nTEHAS_MAX_CYCLES=1",
+            "the shell complained",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for was in [None, Some("none\n")] {
+            let name = format!("ended-unsure-{i}-{}", was.is_some());
+            let mut h = updating(&name, line, true, None);
+            let record = Home::new(&h.home).state(State::CommentsEnded);
+            if let Some(text) = was {
+                fs::write(&record, text).unwrap();
+            }
+            let (absent, out) = carried_without_a_record(&h);
+            assert!(absent, "{line} {was:?}: {out}");
+            has(&out, why);
+            lacks(&out, "perhaps");
+            h.instance();
+            assert_eq!(ended(&h), "none\n", "{line} {was:?}");
+        }
+    }
+}
+
+/// A load that fails ends the carry with 69 and leaves the record as it was.
+#[test]
+fn a_load_that_fails_ends_the_carry_with_69_and_writes_no_record() {
+    for (i, line) in ["false", "exit 0", "if"].into_iter().enumerate() {
+        let h = updating(&format!("ended-load-fails-{i}"), line, true, None);
+        let r = h.sh(&format!("exec '{}' update carry", h.console().display()));
+        assert_eq!(r.rc, 69, "{line}: {}", r.out);
+        has(&r.out, "could not be read as shell");
+        assert!(!Home::new(&h.home).state(State::CommentsEnded).exists());
+    }
+}
+
+/// A new host, with no state yet, has `none` from its first install, so nothing
+/// tells it of a setting it never had.
+#[test]
+fn a_new_host_has_none_from_its_first_install() {
+    let mut h = Host::new("ended-new");
+    h.instance();
+    let _ = fs::remove_dir_all(Home::new(&h.home).state_dir());
+    assert_eq!(ended(&h), "none\n");
+}
+
+/// An update that stops between the load and the write leaves what was there,
+/// and the next one writes the record: a `none` of an earlier run gives way.
+#[test]
+fn an_update_that_stops_before_the_record_is_written_is_healed_by_the_next() {
+    for was in [None, Some("none\n")] {
+        let name = format!("ended-stopped-{}", was.is_some());
+        let h = updating(&name, "TEHAS_COMMENT_APPROVAL=on", true, None);
+        let home = Home::new(&h.home);
+        let record = home.state(State::CommentsEnded);
+        if let Some(text) = was {
+            fs::write(&record, text).unwrap();
+        }
+        fs::set_permissions(home.state_dir(), fs::Permissions::from_mode(0o500)).unwrap();
+        let r = h.sh(&format!("exec '{}' update carry", h.console().display()));
+        fs::set_permissions(home.state_dir(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(r.rc, 69, "{was:?}: {}", r.out);
+        assert_eq!(fs::read_to_string(&record).ok().as_deref(), was);
+        assert!(ended(&h).trim_end().parse::<i64>().is_ok(), "{was:?}");
+    }
+}
+
+/// A record that cannot be written stops the update before a program is
+/// copied: the next one would find the line gone and tell nobody.
+#[test]
+fn a_record_of_the_comment_approval_that_cannot_be_written_ends_the_carry_with_69() {
+    let h = updating("ended-unwritten", "TEHAS_COMMENT_APPROVAL=on", true, None);
+    let state = Home::new(&h.home).state_dir();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o500)).unwrap();
+    let r = h.sh(&format!("exec '{}' update carry", h.console().display()));
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(r.rc, 69, "{}", r.out);
+    has(&r.out, "could not write");
+    has(&r.out, "approval-comments");
+}

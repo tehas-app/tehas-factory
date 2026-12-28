@@ -169,9 +169,11 @@ word:
   own, by the names the instance gives them, in any case, and of any name
   that begins with `tehas:`. Only `tehas:finish` passes, which starts no
   cycle by itself. Labels that are not tehas's pass.
-- `person-start`: a comment, on an issue or a pull request, that has the
-  form of [an approval](/operating#approving-with-a-comment), whether or not
-  that setting is on, or that holds the opening of a `tehas:blocked` marker.
+- `person-start`: a comment, on an issue or a pull request, that holds the
+  opening of a `tehas:blocked` marker, or that is the one line `Start #<number>
+  on <sum>`, whatever number and sum it names. No release from 2.4 on starts
+  anything on that line; it is refused until 3.0 because a host on an older one
+  may.
 - `person-retry`: a comment whose whole text is `retry`, `retry-text` or the
   label of one of the two.
 
@@ -388,11 +390,13 @@ stop it with 78. Adopter action: none.
 
 ## Amended for 2.4
 
-Amended 2026-12-28. 2.4 takes the second look of the site out, and the screen
-of `tehas top`. The setting `TEHAS_DESIGN` stays accepted until 3.0 with any
-value: a load warns of the line once and drops it, and nothing reads it
-(`IGNORED` in `console/core/src/settings/load.rs`). Its row has left
-`api/settings-rules.json`, and its name stands in `api/frozen-2.x.txt`,
+Amended 2026-12-28. 2.4 takes the second look of the site out, the screen of
+`tehas top`, and approving a start with a comment. The settings `TEHAS_DESIGN`
+and `TEHAS_COMMENT_APPROVAL` stay accepted until 3.0 with any value: a load
+warns of the line once and drops it (`IGNORED` in
+`console/core/src/settings/load.rs`), and nothing reads it but the look of an
+update named below. Their rows have left
+`api/settings-rules.json`, and their names stand in `api/frozen-2.x.txt`,
 as do the names of the three labels below.
 
 - **The site has one design.** `TEHAS_DESIGN` chose between two looks,
@@ -400,6 +404,13 @@ as do the names of the three labels below.
   `fun/theme-pixel.css`, `fun/factory.svg` and `fun/share.png`; every page is
   drawn in `beesknees26`.
   Adopter action: take `TEHAS_DESIGN` out of `instance.env`.
+- **A comment approves no start.** `TEHAS_COMMENT_APPROVAL=on` let an account of
+  `TEHAS_ALLOWED_LABELERS` approve one with a comment. `tehas:ready` from such
+  an account and `tehas start` approve one, as before. A `tehas update` to 2.4
+  or later reads the setting, to know which issues to tell
+  ([a comment approves no start](/operating#a-comment-approves-no-start)).
+  Adopter action: put `tehas:ready` on each issue that tehas names, and take
+  `TEHAS_COMMENT_APPROVAL` out of `instance.env` once that update has finished.
 - **`tehas top` shows nothing any more.** The command and its flags stay valid
   until 3.0. Its [exit statuses](#tehas-top) name what shows the same.
   Adopter action: take `tehas top` out of your scripts.
@@ -527,13 +538,16 @@ begins `<!-- industry:hold` and the name ends there, whatever comes after it;
 two programs read it: the industry's workshop, which shows the issue as held,
 and the dispatcher, for which it ends an older approval, so that
 [nothing begins on the issue](/operating#a-hold-comment) until a person puts
-`tehas:ready` on it: no start on an approval comment, an epic, a finished plan
+`tehas:ready` on it: no start on an epic, a finished plan
 or `tehas start`, no planning on the epic's approval, no retry or
 refresh, and no answer of the millwright. For both programs it counts from an
 account that may approve, from any app, and from any other account that has
 triage rights or more on the repository. The dispatcher asks an issue for one
-only on a host that a program manages; on any other host one counts where the
-issue's comments were read for an approval.
+only on a host that a program manages; on any other host one counts on an issue
+that carries `tehas:ready` or `tehas:blocked`, and on the issue of a cycle that
+is about to merge its own pull request, unless `state/approval-comments` says
+`none`: the first install, or the update from a release before 2.4, found
+`TEHAS_COMMENT_APPROVAL` off or not set, or a person wrote it.
 
 ## What is frozen and how
 

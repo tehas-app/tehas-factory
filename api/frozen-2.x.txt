@@ -39,3 +39,4 @@ setting TEHAS_DESIGN	it named the look of the site, beesknees26 or pixel; the si
 label tehas:refine	from 2.4 it starts nothing, and an open issue that carries it is told so once: tehas:plan plans an issue; while it is on an issue no cycle starts there by tehas:ready, tehas:blocked or tehas start, and none is started again after an outage of the model's provider, until a person takes it off; an answered retry of a park, a refresh and tehas:finish go on; the name goes in 3.0
 label tehas:refined	from 2.4 nothing sets it or reads it, tehas labels does not make it, and one on an issue stays; the name goes in 3.0
 label tehas:replaced	from 2.4 nothing sets it or reads it, tehas labels does not make it, and one on an issue stays; the name goes in 3.0
+setting TEHAS_COMMENT_APPROVAL	it turned approving with a comment on or off; from 2.4 it is ignored with any value and a comment approves no start; the load warns once and drops a line of it; the name goes in 3.0

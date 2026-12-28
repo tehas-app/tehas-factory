@@ -812,6 +812,48 @@ fn a_label_change_whose_reread_cannot_be_read_ends_the_poll() {
     assert!(t.writes().is_empty());
 }
 
+/// A label that is to come off as it was read stays where it went on or off
+/// since, or where its history cannot be read again.
+#[test]
+fn a_label_that_went_since_it_was_read_does_not_come_off() {
+    let ready = mark(READY);
+    let turn = |on: bool| {
+        let what = match on {
+            true => tehas_ports::Happened::Marked(ready.clone()),
+            false => tehas_ports::Happened::Unmarked(ready.clone()),
+        };
+        tehas_ports::TicketEvent::new(what)
+    };
+    let mut a = json!({"issue": 7, "remove": [READY], "fail": "WARN: failed",
+        "as_read": {"label": READY, "turns": 1}});
+    for (turns, off) in [(1, true), (3, false)] {
+        let mut t = world();
+        let site = open_issues().ticket(7, |i| {
+            (0..turns).fold(i.mark(ready.clone()), |i, k| i.seeded(turn(k % 2 == 0)))
+        });
+        reads_from(&mut t, &site);
+        let done = t.apply(json!([a]));
+        assert_eq!(
+            t.writes().len(),
+            usize::from(off),
+            "{turns}: {:?}",
+            done.log
+        );
+        let left = done.log.iter().any(|l| l.contains("so it stays"));
+        assert_eq!(left, !off, "{turns}: {:?}", done.log);
+    }
+    let mut t = world();
+    reads_faulty(&mut t, tehas_ports::fake::TicketsOp::History);
+    a["say"] = json!("Tehas took it off.");
+    let done = t.apply(json!([a]));
+    assert!(t.writes().is_empty(), "{:?}", done.log);
+    assert!(
+        done.log[0].contains("could not be read again"),
+        "{:?}",
+        done.log
+    );
+}
+
 /// A label word no mark has is refused at the send, never sent as a raw
 /// label.
 #[test]
@@ -1663,10 +1705,6 @@ enum PlanProof {
     Unread,
     /// The issue's labels were not read whole: the list may be missing one.
     NoLabels,
-    /// No application, the factory's ready label, and alice's approval
-    /// comment `C_7` at `READY_AT`; whether she took the ready label off
-    /// after it.
-    Commented(bool),
 }
 
 fn credits() -> tehas_core::credit::Credits {
@@ -1743,16 +1781,6 @@ fn credits_with(f: PlanProof) -> tehas_core::credit::Credits {
                     PlanProof::None => {
                         took(vec![event(ready, "alice", format!("LE_{n}"), READY_AT)])
                     }
-                    PlanProof::Commented(off) => {
-                        let id = |what: &str| format!("LE_{what}");
-                        let mut gone = event(ready, "alice", id("off"), READY_AT + 5);
-                        gone.what = Happened::Unmarked(ready.clone());
-                        let mut v = vec![event(ready, "bot", id("bot"), READY_AT + 10)];
-                        if *off {
-                            v.insert(0, gone);
-                        }
-                        took(v)
-                    }
                     PlanProof::Unread => Err(tehas_ports::Outcome::Unread(
                         tehas_ports::Unread::Inconsistent,
                     )),
@@ -1772,23 +1800,6 @@ fn credits_with(f: PlanProof) -> tehas_core::credit::Credits {
     ));
     let carried_ready = [ready.clone()];
     let carried_blocked = [blocked.clone()];
-    let approves = matches!(f, PlanProof::Commented(_)).then(|| {
-        let mut c = tehas_ports::Comment::new(
-            tehas_ports::CommentId::new("C_7"),
-            At::new(READY_AT),
-            tehas_ports::Revision::new("r"),
-            tehas_ports::WebLink::new("https://site.example/i/7").unwrap(),
-        );
-        c.author = event(ready, "alice", String::new(), READY_AT).by;
-        c.body = format!("Start #7 on {}", "a".repeat(64));
-        tehas_core::credit::Approves {
-            comments: Ok(Whole::new(vec![c])),
-            sum: "a".repeat(64),
-            used: Some(Default::default()),
-            last_start: None,
-            capped: false,
-        }
-    });
     let reads: Vec<IssueRead> = histories
         .iter()
         .map(|(n, history)| IssueRead {
@@ -1800,7 +1811,6 @@ fn credits_with(f: PlanProof) -> tehas_core::credit::Credits {
             },
             history,
             consumed: Consumed::Never,
-            approve: approves.as_ref().filter(|_| *n == 7),
             board: None,
         })
         .collect();
@@ -2235,27 +2245,6 @@ fn a_claim_refuses_an_event_its_start_was_not_decided_on() {
         "skip #7: this poll read no credit of an approval, so nothing starts"
     );
     assert!(records(&t).is_empty());
-}
-
-/// The claim of a start on an approval comment takes the comment's id, and
-/// refuses once the ready label came off the issue after the comment.
-#[test]
-fn a_claim_on_a_comment_refuses_once_the_ready_label_came_off_after_it() {
-    for off in [false, true] {
-        let mut t = world();
-        t.w.credits = Some(credits_with(PlanProof::Commented(off)));
-        let mut st = start_of(7, "approved");
-        st["credit"] = json!({"kind": "start", "issue": 7, "event_id": "C_7"});
-        let a = t.apply(json!([st]));
-        let rec = records(&t);
-        if off {
-            assert!(rec.is_empty(), "{rec:?}");
-            assert_eq!(a.log[1], "skip #7: its approval is not credited now: its ready label was taken off after its approval comment, which ended that approval, so nothing starts");
-        } else {
-            assert_eq!(rec.len(), 1, "{:?}", a.log);
-            assert!(rec[0].contains("--event-id C_7"), "{}", rec[0]);
-        }
-    }
 }
 
 /// A label start whose time cannot be read records nothing: now() is no

@@ -18,8 +18,8 @@ pub enum Action {
         key: String,
         say: String,
     },
-    /// The comment-approval reply, said once for the issue and the
-    /// refusal: state/approval/<n>.said holds the key last told.
+    /// What an issue wants to start, said once: state/approval/<n>.said
+    /// holds the key last told.
     ApprovalSaid {
         issue: u64,
         key: String,
@@ -234,6 +234,9 @@ pub struct LabelChange {
     pub log: Option<String>,
     /// The label read again just before the change.
     pub reread: Option<String>,
+    /// A label, and how often it had gone on or off when the poll read it: read
+    /// again just before the change, which is not made where it went since.
+    pub as_read: Option<(String, usize)>,
     /// The line logged once that read says the change is still due.
     pub first: Option<String>,
     /// The question this change answers: its id and who answered.
@@ -250,6 +253,7 @@ impl LabelChange {
             say: None,
             log: None,
             reread: None,
+            as_read: None,
             first: None,
             answered: None,
         }
@@ -267,6 +271,11 @@ impl LabelChange {
 
     pub fn log(mut self, log: impl Into<String>) -> Self {
         self.log = Some(log.into());
+        self
+    }
+
+    pub fn as_read(mut self, label: &str, turns: usize) -> Self {
+        self.as_read = Some((label.to_string(), turns));
         self
     }
 
@@ -463,6 +472,9 @@ impl From<&Action> for Value {
                     if let Some(v) = v {
                         put(k, json!(v));
                     }
+                }
+                if let Some((label, turns)) = &l.as_read {
+                    put("as_read", json!({"label": label, "turns": turns}));
                 }
                 if let Some((id, by)) = &l.answered {
                     put("answered", json!({"id": id, "by": by}));
