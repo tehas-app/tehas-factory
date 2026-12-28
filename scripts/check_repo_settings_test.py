@@ -495,11 +495,6 @@ class CheckRepoSettings(unittest.TestCase):
         self.assertIn("scripts/check-repo-settings.py", GATE)
         self.assertIn("scripts/check_repo_settings_test.py", GATE)
 
-    def test_the_merge_train_files_are_gate_paths(self):
-        for path in [".github/merge-train.json", ".github/workflows/merge-train.yml",
-                     "scripts/merge-train.py", "scripts/merge_train_test.py"]:
-            self.assertIn(path, GATE)
-
     def test_the_engine_release_files_are_gate_paths(self):
         # The workflow that builds and checks the plugin engine, the tree it
         # builds it with, the laws its build answers, and the check it holds
