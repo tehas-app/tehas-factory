@@ -76,11 +76,12 @@ pub fn warning(body: &str) -> Option<String> {
         .filter(|p| TAKES_TESTS_BACK && taken_back(p) && !named.contains(p))
         .collect();
     if let Some(first) = paths.first() {
-        let more = match paths.len() {
-            1 => String::new(),
-            n => format!(" and {} more", n - 1),
+        let place = match (plain(first), paths.len()) {
+            (None, _) => String::new(),
+            (Some(p), 1) => format!(" in {p}"),
+            (Some(p), n) => format!(" in {p} and {} more", n - 1),
         };
-        lines.push(format!("- The scope names tests{}{more}: changes to them will be taken back, and where the issue cannot be done without them it ends with a person. Take them out of the scope, or change them yourself.", in_path(first)));
+        lines.push(format!("- The scope names tests{place}: changes to them will be taken back, and where the issue cannot be done without them it ends with a person. Take them out of the scope, or change them yourself."));
     }
     if lines.is_empty() {
         return None;
@@ -120,10 +121,6 @@ fn at(place: &str) -> String {
         Some(p) => format!("at {p}"),
         None => "in a tests folder".to_string(),
     }
-}
-
-fn in_path(path: &str) -> String {
-    plain(path).map_or_else(String::new, |p| format!(" in {p}"))
 }
 
 /// Where a criterion asks for a test that is taken back: the path, or nothing
@@ -430,6 +427,17 @@ mod tests {
     }
 
     #[test]
+    fn a_criterion_that_is_manual_too_reads_as_two_sentences() {
+        let c = json!({"id": "AC1", "text": "A test in tests/a.rs shows it.", "verify": "manual"});
+        let said = warning(&block(&json!({"criteria": [c]}))).unwrap();
+        assert!(said.contains("- AC1 asks for a test at `tests/a.rs`. "));
+        assert!(
+            said.contains(" beside the source. It is also `manual`: "),
+            "{said}"
+        );
+    }
+
+    #[test]
     fn a_size_too_large_is_said_however_many_criteria_are_named() {
         let c = json!({"id": "AC1", "text": "It looks right.", "verify": "manual"});
         let said = warning(&block(&json!({"criteria": vec![c; 9], "size": "L"}))).unwrap();
@@ -465,10 +473,6 @@ mod tests {
             ))
             .unwrap();
             assert!(said.contains("- Criterion 1 "), "{said}");
-            assert!(
-                said.contains(" beside the source. It is also `manual`: "),
-                "{said}"
-            );
             for mark in ["<!--", "@", "```", "\u{202e}", "](", "# x"] {
                 assert!(!said.contains(mark), "{mark}: {said}");
             }
