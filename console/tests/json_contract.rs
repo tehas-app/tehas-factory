@@ -1771,7 +1771,7 @@ fn history_world(w: &World, name: &str) {
     // line of that kind. Its turn began with the minute the park of #12
     // ended, so the two lines of the listing name a turn that ran while the
     // cycle of the issue before it ran.
-    let refine = label_of("Act::Refine");
+    let refine = "tehas:refine";
     w.plan_end(
         7,
         HISTORY_END + 300,

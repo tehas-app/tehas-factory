@@ -189,8 +189,6 @@ fn main() {
             }
         }
     }
-    // The poll's own libexec, which the refine brief's path is named by.
-    env["libexec"] = json!(tehas_dispatch::poll::here(Path::new(&home)));
     let settings = Settings::parse(&env);
     // The operator's site is settled here, before the poll runs and before
     // its wiring resolves the assignee: with the adapter host installed, the

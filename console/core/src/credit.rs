@@ -61,7 +61,6 @@ use crate::label_pins::{Record, Unreadable, GRANTING};
 pub enum GrantLabel {
     Ready,
     Plan,
-    Refine,
     Finish,
     Blocked,
     Lean,
@@ -73,7 +72,6 @@ impl GrantLabel {
     const ALL: [GrantLabel; GRANTING.len()] = [
         GrantLabel::Ready,
         GrantLabel::Plan,
-        GrantLabel::Refine,
         GrantLabel::Finish,
         GrantLabel::Blocked,
         GrantLabel::Lean,
@@ -2755,8 +2753,8 @@ mod tests {
         assert_eq!(why(last("eve")), Some(Why::NotAllowed));
 
         // Another label's application is no plan.
-        let refine = GrantLabel::Refine;
-        let i = issue(&[refine], vec![on(refine, "E1", "ann", 100)]);
+        let finish = GrantLabel::Finish;
+        let i = issue(&[finish], vec![on(finish, "E1", "ann", 100)]);
         assert_eq!(why(judged(i).last_application(7, Plan)), Some(Why::NoEvent));
     }
 

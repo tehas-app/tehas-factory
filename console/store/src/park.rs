@@ -32,11 +32,9 @@ pub enum Call {
         question: Option<(i64, String)>,
         cleaned: Cleaned,
     },
-    /// With no issue, the parks owed a start (`--automatic`) or a refine
-    /// (`--refine`).
+    /// With no issue, the parks owed a start (`--automatic`).
     Show {
         issue: Option<i64>,
-        refine: bool,
     },
     Retry {
         issue: i64,
@@ -80,18 +78,8 @@ pub enum Call {
 /// single call prints, so a batch and a call made alone answer alike.
 pub fn read_park_show(rest: &[String]) -> Option<Result<i64, String>> {
     Some(
-        Args::parse(
-            "park-show",
-            rest,
-            &[("--automatic", Kind::Switch), ("--refine", Kind::Switch)],
-            true,
-        )
-        .and_then(|a| {
-            let refine = a.has("--refine");
-            if refine && a.has("--automatic") {
-                return Err(a.usage("--refine", "is not taken with --automatic"));
-            }
-            a.target(if refine { "--refine" } else { "--automatic" })?
+        Args::parse("park-show", rest, &[("--automatic", Kind::Switch)], true).and_then(|a| {
+            a.target("--automatic")?
                 .ok_or_else(|| a.usage("<issue>", "or --automatic is required"))
         }),
     )
@@ -114,22 +102,12 @@ pub fn read_question_known(rest: &[String]) -> Option<Result<(i64, i64), String>
 pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
     Some(match name {
         "park" => park_args(rest),
-        "park-show" => Args::parse(
-            "park-show",
-            rest,
-            &[("--automatic", Kind::Switch), ("--refine", Kind::Switch)],
-            true,
-        )
-        .and_then(|a| {
-            let refine = a.has("--refine");
-            if refine && a.has("--automatic") {
-                return Err(a.usage("--refine", "is not taken with --automatic"));
-            }
-            Ok(Call::Show {
-                issue: a.target(if refine { "--refine" } else { "--automatic" })?,
-                refine,
-            })
-        }),
+        "park-show" => Args::parse("park-show", rest, &[("--automatic", Kind::Switch)], true)
+            .and_then(|a| {
+                Ok(Call::Show {
+                    issue: a.target("--automatic")?,
+                })
+            }),
         "park-retry" => Args::parse("park-retry", rest, &[], true)
             .and_then(|a| Ok(Call::Retry { issue: a.issue()? })),
         "park-told" => Args::parse("park-told", rest, &[], true)
@@ -271,7 +249,7 @@ fn answered_args(rest: &[String]) -> Result<Call, String> {
 pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
     match call {
         Call::Park { .. } => park(home, call, now),
-        Call::Show { issue, refine } => verbs::look(home, |c| show(c, *issue, *refine)),
+        Call::Show { issue } => verbs::look(home, |c| show(c, *issue)),
         Call::Retry { issue } => retry(home, *issue),
         Call::Told { issue } => told(home, *issue, now),
         Call::Asked {
@@ -305,14 +283,10 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
 /// The SELECT of a current park: the cycle's attempt joined in, `automatic`
 /// derived, the park question on record, when the hold was told, the body
 /// the parked attempt's approval bound (null for a run with none), the park
-/// reason and the cap its end gave, the form of that approval's sum, and
-/// `refine` derived: an intent park as
-/// underspecified or too-large, of a cycle a label or a retry started, on an
-/// issue that never had a planning session, whose one start no start has spent.
+/// reason and the cap its end gave, and the form of that approval's sum.
 ///
 /// `PARK_NAMES` names these columns and `current` reads three of them by
-/// position, so a new column goes next to the two from the history row and
-/// `refine` stays last: `row_json` pairs a name with the column of its own
+/// position, so a new column goes last: `row_json` pairs a name with the column of its own
 /// index, so a name given in the wrong place is read off the wrong column.
 const PARK_SELECT: &str = "SELECT p.issue, p.attempt, p.at, p.reason, p.step, p.pr, p.retries,
     c.started_at, c.started_by,
@@ -327,17 +301,12 @@ const PARK_SELECT: &str = "SELECT p.issue, p.attempt, p.at, p.reason, p.step, p.
     h.park_reason,
     h.cap,
     (SELECT a.body_form FROM approvals a WHERE a.issue = p.issue AND a.used_by = p.attempt
-      ORDER BY a.used_at DESC, a.at DESC LIMIT 1),
-    (p.reason = 'intent-park' AND h.park_reason IN ('underspecified', 'too-large')
-      AND p.retries = 0 AND c.how IN ('approved', 'outage-retry', 'host', 'answer', 'reply')
-      AND c.started_by IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM planning g WHERE g.issue = p.issue)
-      AND NOT EXISTS (SELECT 1 FROM plan_history g WHERE g.issue = p.issue))
+      ORDER BY a.used_at DESC, a.at DESC LIMIT 1)
   FROM parks p JOIN cycles c ON c.issue = p.issue AND c.attempt = p.attempt
   LEFT JOIN cycle_history h ON h.id = (SELECT max(e.id) FROM cycle_history e
     WHERE e.issue = p.issue AND e.attempt = p.attempt)";
 
-const PARK_NAMES: [&str; 17] = [
+const PARK_NAMES: [&str; 16] = [
     "issue",
     "attempt",
     "at",
@@ -354,7 +323,6 @@ const PARK_NAMES: [&str; 17] = [
     "park_reason",
     "cap",
     "body_form",
-    "refine?",
 ];
 
 /// The current park, with the answer `tehas answer` gave to its question on
@@ -536,11 +504,9 @@ fn park(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
     })
 }
 
-/// `park-show <issue>`, or the parks owed a start (`--automatic`) or a refine
-/// (`--refine`). The single call reads it through `verbs::look`; `verbs::look_many`
+/// `park-show <issue>`, or the parks owed a start (`--automatic`). The single call reads it through `verbs::look`; `verbs::look_many`
 /// hands it the connection of the batch.
-pub(crate) fn show(c: &Connection, issue: Option<i64>, refine: bool) -> Result<String, Fail> {
-    let owed = if refine { "refine" } else { "automatic" };
+pub(crate) fn show(c: &Connection, issue: Option<i64>) -> Result<String, Fail> {
     match issue {
         Some(issue) => Ok(line("park-show", &[("park", park_json(c, issue)?)])),
         None => {
@@ -552,7 +518,7 @@ pub(crate) fn show(c: &Connection, issue: Option<i64>, refine: bool) -> Result<S
                 .q()?;
             let parks: Vec<String> = rows
                 .iter()
-                .filter(|p| p.iter().any(|(k, v)| *k == owed && v == "true"))
+                .filter(|p| p.iter().any(|(k, v)| *k == "automatic" && v == "true"))
                 .map(|p| obj(p))
                 .collect();
             Ok(line("park-show", &[("parks", list(&parks))]))

@@ -150,14 +150,10 @@ fn a_cycle_whose_token_may_not_write_issues_changes_no_label() {
 }
 
 #[test]
-fn a_planning_turn_updates_the_issue_and_files_its_plan() {
+fn a_planning_turn_updates_the_issue() {
     let w = installed("copy-plan");
     let session = "3f2a9c1e-0000-4000-8000-000000000001";
-    let body = format!(
-        "## Spec\n\nCount them.\n\n<!-- pi-rukas:provenance v1 plan-session={session} -->\n"
-    );
-    let draft = serde_json::json!({"title": "Count the parts", "spec": "Count them.",
-                                   "shown": {"title": "Count the parts", "body": body}});
+    let draft = serde_json::json!({"title": "Count the parts", "spec": "Count them."});
     w.fs("keep/draft.json", draft.to_string());
     w.fs("keep/exit", "12\n");
     let turn = |choice: &str| {
@@ -176,7 +172,6 @@ fn a_planning_turn_updates_the_issue_and_files_its_plan() {
         w.read("out.json")
     };
     has(&turn("Update this issue"), "\"update\"");
-    has(&turn("File as a new issue"), "\"filed\"");
     let filed = |w: &&Write| matches!(w, Write::OpenBlueprint(_));
-    assert_eq!(w.site_wrote().iter().filter(filed).count(), 1);
+    assert_eq!(w.site_wrote().iter().filter(filed).count(), 0);
 }

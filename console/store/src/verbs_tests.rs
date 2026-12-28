@@ -377,8 +377,8 @@ fn every_64_names_the_flag_and_an_enumerated_word() {
             "usage plan-end: --outcome is not one of finished, failed, interrupted, not-started, not-readable, lost: \"done\"",
         ),
         (
-            &["plan-begin", "1", "--by", "a", "--label", "tehas:ready", "--brief-file", "/b"][..],
-            "usage plan-begin: --label is not one of tehas:plan, tehas:refine: \"tehas:ready\"",
+            &["plan-begin", "1", "--by", "a", "--label", "tehas:refine", "--brief-file", "/b"][..],
+            "usage plan-begin: --label is not one of tehas:plan: \"tehas:refine\"",
         ),
         (
             &["question-asked", "1", "--id", "5", "--kind", "both"][..],

@@ -713,7 +713,7 @@ fn after_a_park(from: From, park: (&str, &str), turns: &[Turn], past: u32) -> (W
 
 /// The names of the labels that approve a start.
 const READY: &str = tehas_core::label_pins::GRANTING[0];
-const BLOCKED: &str = tehas_core::label_pins::GRANTING[4];
+const BLOCKED: &str = tehas_core::label_pins::GRANTING[3];
 
 /// The factory's own login is gone from this host.
 fn login_gone(w: &World) {
@@ -816,9 +816,6 @@ fn parked_in(
     let world = more(world);
     let (w, served) = host(&world, from);
     pins_saved(&w, &[(READY, READY_PIN), (BLOCKED, BLOCKED_PIN)]);
-    let brief = w.home.join("lib/refine-brief.md");
-    std::fs::create_dir_all(brief.parent().unwrap()).unwrap();
-    std::fs::write(&brief, "Refine it.\n").unwrap();
     let at = (now - 600).to_string();
     let sum = wsum();
     let mut row = vec!["approval-record", "7", "--at", &at, "--by", "alice"];
@@ -895,28 +892,16 @@ fn a_retry_after_an_outage_waits_while_a_removal_could_not_be_read() {
     }
 }
 
-const VAGUE: (&str, &str) = (
-    "--status parked --cap intent-park --park-reason underspecified",
-    "intent-park",
-);
-
-/// What an approval rests on, for both of the starts that follow a park with
-/// no act of a person: whether each goes, is spent, and what is said.
+/// What an approval rests on, for the start that follows a park with no act
+/// of a person: whether it goes, is spent, and what is said.
 #[track_caller]
 fn goes(root: &str, blocked: &[Turn], turns: &[Turn], said: Option<&str>, spent: u64) {
-    for park in [OUTAGE, VAGUE] {
-        let (w, n, out) = parked_on(From::Epic, root, blocked, park, turns, 0, true);
-        let ran = w.started() == "7 " || w.plan_calls().contains('7');
-        assert_eq!(
-            ran,
-            said.is_none(),
-            "{} {blocked:?} {turns:?}: {out}",
-            park.1
-        );
-        assert_eq!(n, spent, "{} {blocked:?} {turns:?}: {out}", park.1);
-        if let Some(said) = said {
-            has(&out, said);
-        }
+    let (w, n, out) = parked_on(From::Epic, root, blocked, OUTAGE, turns, 0, true);
+    let ran = w.started() == "7 ";
+    assert_eq!(ran, said.is_none(), "{blocked:?} {turns:?}: {out}");
+    assert_eq!(n, spent, "{blocked:?} {turns:?}: {out}");
+    if let Some(said) = said {
+        has(&out, said);
     }
 }
 
@@ -995,13 +980,11 @@ fn a_poll_that_does_not_know_its_own_login_ends_no_approval() {
     let error = "ERROR: the bot's own login could not be read";
     let ours = [(MILL, 400, true), (FACTORY, 300, false)];
     for from in [From::Epic, From::Comment] {
-        for park in [OUTAGE, VAGUE] {
-            let (w, spent, out) = parked_on(from, READY, &[], park, &ours, 0, false);
-            assert_eq!(w.started(), "", "{from:?} {}: {out}", park.1);
-            assert_eq!(w.plan_calls(), "", "{from:?} {}: {out}", park.1);
-            assert_eq!(spent, 0, "{from:?} {}: {out}", park.1);
-            has(&out, error);
-        }
+        let (w, spent, out) = parked_on(from, READY, &[], OUTAGE, &ours, 0, false);
+        assert_eq!(w.started(), "", "{from:?}: {out}");
+        assert_eq!(w.plan_calls(), "", "{from:?}: {out}");
+        assert_eq!(spent, 0, "{from:?}: {out}");
+        has(&out, error);
         let turns = [&ours[..], &[(MILL, 200, true)]].concat();
         let world = site(from, &[600], &turns);
         let (w, _served) = host(&world, from);
@@ -1017,39 +1000,6 @@ fn a_poll_that_does_not_know_its_own_login_ends_no_approval() {
             "{from:?}: {}",
             r.out
         );
-    }
-}
-
-/// The one planning session that a cycle parked as underspecified is owed.
-#[test]
-fn a_refine_of_a_park_starts_nothing_once_a_person_took_the_label_off() {
-    for from in [From::Epic, From::Comment] {
-        for (turns, stands) in TURNS {
-            let (w, spent, out) = after_a_park(from, VAGUE, turns, 0);
-            let planned = w.plan_calls().contains('7');
-            assert_eq!(planned, stands, "{from:?} {turns:?}: {out}");
-            assert_eq!(spent, 1, "{from:?} {turns:?}: {out}");
-            let said = out.matches("was taken off by").count();
-            assert_eq!(said, usize::from(!stands), "{from:?} {turns:?}: {out}");
-            assert_eq!(w.started(), "", "{from:?} {turns:?}: {out}");
-        }
-    }
-}
-
-/// A removal with no time, or a history that was not read whole, leaves the
-/// refine owed.
-#[test]
-fn a_refine_of_a_park_waits_while_a_removal_could_not_be_read() {
-    let past = 2 * (tehas_ports::ALL_MAX.get() + 1);
-    let no_time = [("alice", NO_TIME, false)];
-    let waits = "skip #7: its refine waits: whether";
-    for from in [From::Epic, From::Comment] {
-        for (turns, past, line) in [(&no_time[..], 0, waits), (&[], past, "skip #7: ")] {
-            let (w, spent, out) = after_a_park(from, VAGUE, turns, past);
-            assert_eq!(w.plan_calls(), "", "{from:?}: {out}");
-            assert_eq!(spent, 0, "{from:?}: {out}");
-            has(&out, line);
-        }
     }
 }
 

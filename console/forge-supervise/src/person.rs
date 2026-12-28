@@ -30,11 +30,9 @@ use tehas_ports::{
 
 use crate::wire::Cause;
 
-/// The factory's marks a person's session may set and take off. Neither
-/// starts a cycle: a refining session always asks before it files, and a
-/// finish opens a stopped cycle's draft. A mark that is added to the
-/// factory later is refused until it is put here.
-pub const MAY: [Mark; 2] = [Mark::Act(Act::Refine), Mark::Act(Act::Finish)];
+/// The factory's marks a person's session may set and take off. A mark of the
+/// factory's that is not here is refused, one that is added later too.
+pub const MAY: [Mark; 1] = [Mark::Act(Act::Finish)];
 
 /// What a write is judged by before it is sent.
 #[derive(Clone, Debug, PartialEq, Eq)]

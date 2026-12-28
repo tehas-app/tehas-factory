@@ -464,6 +464,12 @@ impl Home {
         self.state(State::Approval).join(format!("{issue}.said"))
     }
 
+    /// `state/approval/<issue>.refine`: there once the issue was told what
+    /// `tehas:refine` does.
+    pub fn refine_said(&self, issue: u64) -> PathBuf {
+        self.state(State::Approval).join(format!("{issue}.refine"))
+    }
+
     /// `state/dev/<name>.lock`, what `tehas dev` holds for a clone's session.
     pub fn dev_lock(&self, name: &str) -> PathBuf {
         self.state_dir().join("dev").join(format!("{name}.lock"))
@@ -694,6 +700,7 @@ mod tests {
         assert_eq!(at(h().refresh_request(7)), "/h/state/refresh/7.json");
         assert_eq!(at(h().refresh_said(7)), "/h/state/refresh/7.said");
         assert_eq!(at(h().approval_said(7)), "/h/state/approval/7.said");
+        assert_eq!(at(h().refine_said(7)), "/h/state/approval/7.refine");
     }
 
     #[test]

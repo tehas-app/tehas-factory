@@ -88,7 +88,6 @@ fn table_rows() -> usize {
 const GRANTING: &[&str] = &[
     "Act::Approve",
     "Act::Plan",
-    "Act::Refine",
     "Act::Finish",
     "Act::Block",
     "Choice::Lean",
@@ -134,8 +133,38 @@ fn it_needs_only_the_repository_and_makes_every_label_of_the_table_there() {
         );
         has(&pinned, &format!("{name}\t{}", site_id(word)));
     }
-    assert_eq!(pinned.lines().count(), 7);
+    assert_eq!(pinned.lines().count(), 6);
     lacks(&pinned, &label_of("State::Running"));
+}
+
+/// The three labels of the frozen list that no table makes: a run makes and
+/// pins none of them, and takes none off the issue that carries it.
+#[test]
+fn it_makes_no_label_of_a_refine_and_takes_none_off() {
+    let of_a_refine = ["tehas:refine", "tehas:refined", "tehas:replaced"];
+    for there in [false, true] {
+        let (w, world) = host("refine");
+        if there {
+            world.clone().ticket(7, |t| {
+                (of_a_refine.iter())
+                    .fold(t, |t, m| t.mark(Mark::Project(MarkName::new(*m).unwrap())))
+            });
+        }
+        let r = labels(&w, &[]);
+        assert_eq!(r.rc, 0, "{}", r.out);
+        let made: Vec<String> = (world.wrote().into_iter())
+            .map(|x| match x.what {
+                tehas_ports::Write::EnsureMark(spec) => spec.name.as_str().to_string(),
+                other => panic!("no write but a label of the table: {other:?}"),
+            })
+            .collect();
+        assert!(made.contains(&label_of("Act::Plan")), "{made:?}");
+        for name in of_a_refine {
+            assert!(!made.iter().any(|m| m == name), "{name}: {made:?}");
+            lacks(&r.out, name);
+            lacks(&pins_text(&w), name);
+        }
+    }
 }
 
 #[test]
@@ -222,7 +251,7 @@ fn once_the_pins_exist_a_label_this_run_made_is_pinned() {
             site_id("Act::Plan")
         ),
     );
-    assert_eq!(pins_text(&w).lines().count(), 7);
+    assert_eq!(pins_text(&w).lines().count(), 6);
 }
 
 /// The pins of every granting label but the blocked one, to the ids the
@@ -269,7 +298,7 @@ fn a_label_there_with_no_pin_is_pinned_when_the_site_says_it_was_made_with_a_pin
             site_id("Act::Block")
         ),
     );
-    assert_eq!(pins_text(&w).lines().count(), 7);
+    assert_eq!(pins_text(&w).lines().count(), 6);
 }
 
 #[test]
@@ -307,7 +336,7 @@ fn a_label_that_cannot_be_made_is_named_and_the_rest_are_still_made() {
             label_of("Act::Approve")
         ),
     );
-    assert_eq!(pins_text(&w).lines().count(), 7);
+    assert_eq!(pins_text(&w).lines().count(), 6);
     w.no_gh_ran();
 }
 
@@ -357,7 +386,7 @@ fn with_an_upstream_named_it_makes_no_label_and_pins_the_ones_there() {
         let name = label_of(word);
         has(&pinned, &format!("{name}\t{}", site_id(word)));
     }
-    assert_eq!(pinned.lines().count(), 7);
+    assert_eq!(pinned.lines().count(), 6);
 }
 
 /// The pins were made while the blocked label was missing. The industry
@@ -399,7 +428,7 @@ fn with_an_upstream_named_a_label_the_industry_made_just_before_is_pinned() {
                     site_id("Act::Block")
                 ),
             );
-            assert_eq!(pins_text(&w).lines().count(), 7);
+            assert_eq!(pins_text(&w).lines().count(), 6);
         } else {
             has(
                 &r.out,

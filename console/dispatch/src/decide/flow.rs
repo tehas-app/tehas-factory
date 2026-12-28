@@ -5,14 +5,13 @@
 
 /// The labels of a flow: an issue carrying one of them is doing something of
 /// its own, so a `tehas:blocked` beside it holds nothing.
-pub(crate) const IN_FLOW: [&str; 7] = [
+pub(crate) const IN_FLOW: [&str; 6] = [
     "tehas:running",
     "tehas:awaiting-merge",
     "tehas:question",
     "tehas:planning",
     "tehas:refreshing",
     "tehas:plan",
-    "tehas:refine",
 ];
 
 /// Whether the labels put an issue in a flow of its own, where a
@@ -31,15 +30,13 @@ mod tests {
 
     /// The labels of the table that are not a flow, each with why. Together
     /// with `IN_FLOW` they are the whole table, and no name is in both.
-    const NOT_IN_FLOW: [(&str, &str); 12] = [
+    const NOT_IN_FLOW: [(&str, &str); 10] = [
         ("tehas:ready", "asks for a start, is not one"),
         ("tehas:shipped", "the mark of a merge, given by the bot"),
         (
             "needs-human-attention",
             "a person's to take off once they have read the handoff",
         ),
-        ("tehas:replaced", "a record: the issue a refine filed"),
-        ("tehas:refined", "a record: later parts are planned by hand"),
         (
             "tehas:millwright-escalated",
             "a record: the millwright left it to a person",
@@ -119,12 +116,12 @@ mod tests {
     fn a_flow_label_the_table_lost_or_a_name_on_both_sides_is_refused() {
         let table: String = THE_TABLE
             .lines()
-            .filter(|line| !line.starts_with("tehas:refine\t"))
+            .filter(|line| !line.starts_with("tehas:plan\t"))
             .map(|line| format!("{line}\n"))
             .collect();
         assert_eq!(
             split_faults(&table, &IN_FLOW, &not_in_flow()),
-            ["tehas:refine: not in the table"]
+            ["tehas:plan: not in the table"]
         );
         let mut both = IN_FLOW.to_vec();
         both.push("tehas:ready");

@@ -1439,6 +1439,22 @@ impl World {
         self.store_must(&end, Some(e), Some(&end_lock));
     }
 
+    /// Sets `label` and `auto` on the row of the open session of issue `n`: no
+    /// verb of the store writes such a row.
+    pub fn session_was(&self, n: u64, label: &str, auto: bool) {
+        let db = tehas_core::home::Home::new(&self.home)
+            .state_dir()
+            .join("tehas.db");
+        let changed = rusqlite::Connection::open(db)
+            .unwrap()
+            .execute(
+                "UPDATE planning SET label = ?2, auto = ?3 WHERE issue = ?1",
+                rusqlite::params![n as i64, label, auto],
+            )
+            .unwrap();
+        assert_eq!(changed, 1, "no planning session of #{n} on record");
+    }
+
     /// The end at epoch `e` of the first planning turn of issue `n` on the
     /// store, as the dispatcher records it (t_plan_end). `fields` is a JSON
     /// object: `started` [e - 60], `by` [alice], `label` [the plan's],
@@ -1452,21 +1468,20 @@ impl World {
         let brief = self.t.join("plan-brief.md");
         fs::write(&brief, "# Faster search\n").unwrap();
         let n_s = n.to_string();
-        let mut begin = vec![
+        let begin = [
             "plan-begin".to_string(),
             n_s.clone(),
             "--by".into(),
             text("by").unwrap_or_else(|| "alice".into()),
             "--label".into(),
-            text("label").unwrap_or_else(|| label_of("Act::Plan")),
+            label_of("Act::Plan"),
             "--brief-file".into(),
             brief.to_string_lossy().into_owned(),
         ];
-        if x["auto"] == Value::Bool(true) {
-            begin.push("--auto".into());
-        }
         let begin: Vec<&str> = begin.iter().map(String::as_str).collect();
         self.store_must(&begin, Some(started), None);
+        let label = text("label").unwrap_or_else(|| label_of("Act::Plan"));
+        self.session_was(n, &label, x["auto"] == Value::Bool(true));
         let outcome = text("status").unwrap_or_else(|| "finished".into());
         let mut end = vec![
             "plan-end".to_string(),
@@ -1715,7 +1730,6 @@ pub fn typed_mark(word: &str) -> Option<Mark> {
     Some(match typ.as_str() {
         "Act::Approve" => Mark::Act(Act::Approve),
         "Act::Plan" => Mark::Act(Act::Plan),
-        "Act::Refine" => Mark::Act(Act::Refine),
         "Act::Finish" => Mark::Act(Act::Finish),
         "Act::Block" => Mark::Act(Act::Block),
         "Act::Pause" => Mark::Act(Act::Pause),
@@ -1725,8 +1739,6 @@ pub fn typed_mark(word: &str) -> Option<Mark> {
         "State::Shipped" => Mark::State(State::Shipped),
         "State::NeedsPerson" => Mark::State(State::NeedsPerson),
         "State::Question" => Mark::State(State::Question),
-        "State::Replaced" => Mark::State(State::Replaced),
-        "State::Refined" => Mark::State(State::Refined),
         "State::Escalated" => Mark::State(State::Escalated),
         "State::Refreshing" => Mark::State(State::Refreshing),
         "State::Proposal" => Mark::State(State::Proposal),

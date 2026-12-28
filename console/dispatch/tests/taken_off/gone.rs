@@ -57,39 +57,32 @@ fn a_part_of_an_epic_without_its_label_waits_for_a_person() {
 fn what_a_park_is_owed_waits_while_its_epic_is_without_its_label() {
     for closed in [false, true] {
         for managed in [false, true] {
-            for park in [OUTAGE, VAGUE] {
-                // A label on the part itself is a start of its own, which an
-                // unchanged text holds after a park for its text.
-                for (told, back) in [
-                    (false, None),
-                    (true, None),
-                    (false, Some(5)),
-                    (false, Some(7)),
-                ] {
-                    if back == Some(7) && park == VAGUE {
-                        continue;
+            for (told, back) in [
+                (false, None),
+                (true, None),
+                (false, Some(5)),
+                (false, Some(7)),
+            ] {
+                let more = |w| {
+                    let w = bare(w, told);
+                    let w = if closed { close_epic(w) } else { w };
+                    if let Some(on) = back {
+                        again(&w, on, 200);
                     }
-                    let more = |w| {
-                        let w = bare(w, told);
-                        let w = if closed { close_epic(w) } else { w };
-                        if let Some(on) = back {
-                            again(&w, on, 200);
-                        }
-                        w
-                    };
-                    let (w, _served, _) =
-                        parked_in(From::Epic, (READY, None), &[], park, &[], 0, more);
-                    if managed {
-                        manage(&w);
-                    }
-                    let out = w.poll().out;
-                    let case = format!("{closed} {managed} {} {told} {back:?}: {out}", park.1);
-                    let ran = w.started() == "7 " || w.plan_calls().contains('7');
-                    assert_eq!(ran, back.is_some(), "{case}");
-                    assert_eq!(spent(&w), u64::from(told || back.is_some()), "{case}");
-                    let doubt = "its epic #5: it does not carry the label";
-                    assert_eq!(out.contains(doubt), !told && !ran, "{case}");
+                    w
+                };
+                let (w, _served, _) =
+                    parked_in(From::Epic, (READY, None), &[], OUTAGE, &[], 0, more);
+                if managed {
+                    manage(&w);
                 }
+                let out = w.poll().out;
+                let case = format!("{closed} {managed} {told} {back:?}: {out}");
+                let ran = w.started() == "7 ";
+                assert_eq!(ran, back.is_some(), "{case}");
+                assert_eq!(spent(&w), u64::from(told || back.is_some()), "{case}");
+                let doubt = "its epic #5: it does not carry the label";
+                assert_eq!(out.contains(doubt), !told && !ran, "{case}");
             }
         }
     }
@@ -190,7 +183,7 @@ fn the_millwright_s_planning_label_waits_on_a_part_without_its_own_label() {
     has(&out, &format!("{READY} by an allowed account"));
     again(&world, 7, 50);
     let out = w.poll().out;
-    let ran = w.started() == "7 " || w.plan_calls().contains('7');
+    let ran = w.started() == "7 ";
     assert!(ran, "{out}");
 }
 

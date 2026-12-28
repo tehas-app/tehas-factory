@@ -104,7 +104,7 @@ const NOT_BARE: [&str; 27] = [
 
 /// The roads: the file, the write, how many there are in it, and what holds an
 /// agent's words there.
-const ROADS: [(&str, &str, usize, &str); 27] = [
+const ROADS: [(&str, &str, usize, &str); 26] = [
     ("core/src/label_pins/site.rs", "MarkSpec", 1, "the factory's own labels"),
     ("cycle/src/apply.rs", "TicketNote", 2, "the report's words, what an agent wrote of them masked in runner.rs as it is read, and the question's, masked in core question"),
     ("cycle/src/apply.rs", "EditTicket", 1, "a marker alone; the steps and the paths its note names are masked in last_attempt.rs"),
@@ -128,7 +128,6 @@ const ROADS: [(&str, &str, usize, &str); 27] = [
     ("forge/src/gh/label_writes.rs", "MarkSpec", 1, "in the container: it goes through forge.sock, rules::told"),
     ("forge/src/gh/pr_writes.rs", "NewChange", 1, "in the container: it goes through forge.sock, rules::told"),
     ("src/notice.rs", ".edit_change", 1, "the body as the site has it, and the factory's own notice"),
-    ("src/plan/file.rs", "NewBlueprint", 1, "the plan a person was shown, masked as it was drafted"),
     ("src/plan/start.rs", ".note", 1, "the factory's words on a planning session"),
     ("src/product.rs", "NewChange", 1, "the factory's words, for a person's command"),
     ("xtask/src/tag.rs", "NewChange", 1, "a person's release tool, on that person's own account"),

@@ -21,12 +21,10 @@ use tehas_core::events::{Events, RAW_BODY};
 /// `console/ops/src/stop.rs` and `console/ops/src/tidy.rs` name it in their commands: a rename has to reach this constant and those sites. The test below ties it to the guard's exemption; the queue's read asks for it through the ports, as `Mark::State(State::Running)`.
 pub const RUNNING: &str = "tehas:running";
 
-/// The marks that ask for a plan, and for a refinement of the plan already
-/// made. `host/labels.tsv` is where they are created and described; the
-/// rules and the laws of the planning take the words from here. A rename
-/// has to reach the table and these two lines.
+/// The mark that asks for a plan. `host/labels.tsv` is where it is created
+/// and described; the rules and the laws of the planning take the word from
+/// here. A rename has to reach the table and this line.
 pub const PLAN: &str = "tehas:plan";
-pub const REFINE: &str = "tehas:refine";
 
 /// The mark a planning turn carries while it runs, and the mark its posted
 /// question leaves behind. `host/labels.tsv` is where they are created and
@@ -125,8 +123,7 @@ pub fn events(node: &Value) -> Value {
 /// Guarding it would spend a paginated read on every running issue on every
 /// poll, and no start is decided from it: a candidate carrying the mark is left
 /// out of the ready list. What a start does rest on is read of `tehas:ready`,
-/// `tehas:blocked`, `tehas:plan`, `tehas:refine` and
-/// `tehas:lean` and `tehas:classic` only, and the exemption reaches no other label - an issue carrying the mark beside a
+/// `tehas:blocked`, `tehas:plan`, `tehas:lean` and `tehas:classic` only, and the exemption reaches no other label - an issue carrying the mark beside a
 /// person's label is still guarded by that one.
 ///
 /// The exemption is not a waiver of the page's own shape. A node the page

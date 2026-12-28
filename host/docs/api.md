@@ -887,8 +887,7 @@ choices for them. Read only: it reads the state store and nothing else.
 Tested only, not yet seen on a host.
 
 A planning question offers its options, numbered from 1 as its comment lists
-them, and the end of the session after them; a refine draft's **File as a new
-issue and close this one** stands after the end, as `option:4`. A stop offers the choices it was asked
+them, and the end of the session after them. A stop offers the choices it was asked
 with. A stop asked before the store kept its choices (schema 25) lists all
 three, and the poll refuses an answer its comment does not offer. A reply in
 words (`tehas answer --text`) is not listed: a planning question always
@@ -1253,10 +1252,10 @@ status, `outcome` what it reported, and the rest are the fields of the line:
 the step and cap it stopped at, why it was parked, the failure the millwright named,
 whether its provider was asked, the pull request, and who asked for it and how
 (`hand` for a cycle run by hand, which names no account).
-A planning turn has `turn`, its number in the session, `label`, the label that
-started its session (`tehas:plan` or `tehas:refine`), `auto`, true for a
-refine the factory started on its own when a cycle parked as underspecified or
-too-large, and `filed`, the issues the turn filed, when it filed any. Its `outcome` is `finished`, `failed`,
+A planning turn has `turn`, its number in the session, `label`, the label its
+session has on record (`tehas:plan`, or `tehas:refine` in an older record),
+`auto`, true in some older records, and `filed`, the issues the turn filed,
+when it filed any. Its `outcome` is `finished`, `failed`,
 `interrupted`, `not-started`, `not-readable`, or `lost` for a turn whose
 session pi-rukas no longer had; `status` is there when the turn's unit left an
 exit status. A field the line does not have is left out,
@@ -1304,11 +1303,11 @@ schema names it, under `runs` for a field of a line.
 | `runs.change` | The number of the change a work line names, so a program reads no address; `pr` is its address. With the feature `cycle-ids` |
 | `runs.by` | Who asked for it. Left out for a cycle run by hand, which names no account |
 | `runs.how` | How it was asked for: `approved` (a label an allowed account applied), `refresh`, `outage-retry`, `millwright`, `host` ([`tehas start`](#tehas-start)), `reply` (a retry a person's reply answered), `answer` (a retry answered through [`tehas answer`](#tehas-answer)) or `hand`. A retry ticked before 2.0 was recorded `retry-tick`: the step of the state store to schema 27 rewrites it to `reply` in `state/tehas.db` (cycles, approvals and the cycle history), and analytics rewrites it in `runs.how` of `state/analytics.db` each time it opens the file. A start approved by a label was recorded `label` before 2.0: the state store's step to schema 30 rewrites it to `approved` there, and the analytics' step to schema 7 in `runs.how` |
-| `runs.label` | The label that started the turn's session, `tehas:plan` or `tehas:refine`. A field of a plan line |
+| `runs.label` | The label the turn's session has on record: `tehas:plan`, or `tehas:refine` in an older record. A field of a plan line |
 | `runs.recorded` | When the line was written, on a work line written after its end: a lost cycle's, whose `ended` is when it was last heard from, written by the next start or by the poll. Its place in the cursor's order is when it was written, so `--after` lists it once, after the lines written before it |
 | `runs.workOrder` | The work order a work line's cycle served, given by the program that ordered the work, as `api/work-order.schema.json` says. The feature `work-orders` is still being built and nothing fills it yet, so it is left out |
 | `runs.signalled` | `true` on a work line when a signal stopped the cycle; left out otherwise |
-| `runs.auto` | `true` for a refine the factory started on its own when a cycle parked as underspecified or too-large. Left out otherwise. A field of a plan line |
+| `runs.auto` | `true` in some older records. Left out otherwise. A field of a plan line |
 | `runs.filed` | The issues the turn filed, when it filed any. A field of a plan line |
 
 ### The end word
@@ -2057,13 +2056,10 @@ limit: the same limit set again keeps its `set` and raises nothing, and a
 clear of a limit that was there raises the change keyed on `observed`,
 with the state `none`. The dispatcher raises `ticket.acted` of the act of
 an allowed account it records: the approval that starts a cycle, the
-start of a planning session asked by `tehas:plan` or `tehas:refine` (the
-poll's own refine is the factory asking, not a person, and raises
-nothing), and a person's finish ask once its label came off; each is
+start of a planning session asked by `tehas:plan`, and a person's finish ask once its label came off; each is
 keyed on the moment the account's label event names. The dispatcher
-raises `ticket.closed` of a close its write landed, as the close of a
-planning issue that was replaced. A close the site did not answer is not
-recorded as landed and raises nothing until the settle rules say it did.
+closes no ticket. It raises `ticket.closed` of a close on record that got
+no answer, once the settle rules say it landed.
 The cycle raises `change.merged` of the history line its report ended
 `merged` and did not park: tehas does not merge changes itself, a person
 does, and the report's line is the record of the merge; a line that says

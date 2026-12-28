@@ -1077,7 +1077,6 @@ mod tests {
             "--brief",
             "--comment",
             "--keep",
-            "--kind",
             "--out",
             "--session",
         ];

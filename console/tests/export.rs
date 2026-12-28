@@ -429,7 +429,6 @@ fn a_turn_whose_session_a_later_plan_replaced_has_no_plan_json_the_new_session_i
         r#"{"kind":"plan","rc":0,"status":"finished","turn":1,"by":"alice"}"#,
     );
     let brief = brief_again(&w);
-    let refine = label_of("Act::Refine");
     let r = w.store_at(
         T0 + 600,
         &[
@@ -438,7 +437,7 @@ fn a_turn_whose_session_a_later_plan_replaced_has_no_plan_json_the_new_session_i
             "--by",
             "bob",
             "--label",
-            &refine,
+            &label_of("Act::Plan"),
             "--brief-file",
             &brief,
         ],

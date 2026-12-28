@@ -324,7 +324,7 @@ impl HistoryTable {
 /// The DELETE of one history table, as `pruned` runs it. What goes is a row of
 /// an issue whose cycle ended before `?1`, and never the row a reader is asking
 /// about: `history-show` lists the last row of each table, and `park-show`'s
-/// `PARK_SELECT` takes `park_reason` and its `refine` from the parked attempt's
+/// `PARK_SELECT` takes `park_reason` from the parked attempt's
 /// newest cycle history row. `upkeep_tests` prunes each of those stores and
 /// reads them back, so a keep-rule that stops holding is a failing test there.
 /// Rows are told apart by `at` and `id`, the order the writers and their

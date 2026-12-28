@@ -167,8 +167,8 @@ word:
 
 - `person-mark`: `mark`, `unmark` and `ensure-mark` of a label of tehas's
   own, by the names the instance gives them, in any case, and of any name
-  that begins with `tehas:`. Only `tehas:refine` and `tehas:finish` pass,
-  which start no cycle by themselves. Labels that are not tehas's pass.
+  that begins with `tehas:`. Only `tehas:finish` passes, which starts no
+  cycle by itself. Labels that are not tehas's pass.
 - `person-start`: a comment, on an issue or a pull request, that has the
   form of [an approval](/operating#approving-with-a-comment), whether or not
   that setting is on, or that holds the opening of a `tehas:blocked` marker.
@@ -288,9 +288,7 @@ Known limits of forge.sock in 2.3:
   person set `tehas:plan`, a comment of the session steers that plan, and
   [a plan without open points](/operating#a-plan-with-no-open-points) is then
   built. A merge, or an edit of a pull request that no longer names an issue
-  it closes, can end what held a start the person had approved. So can
-  `tehas:refine`: where its plan is filed as a new issue and the old one is
-  closed, an approved issue that waited for the old one starts.
+  it closes, can end what held a start the person had approved.
 - A call of a person's session holds one place of the console's socket while
   it runs, the kept one where that is free. A person's command that asks in
   that moment takes a shared place, and is refused where all 13 are taken.
@@ -387,6 +385,33 @@ was built before act, and nothing else does. Its `--yes` does not answer for
 those other plugins, nor for an ask that was not granted before. The same marks
 stop it with 78. Adopter action: none.
 
+## Amended for 2.4
+
+Amended 2026-12-28. The names of the three labels stand in `api/frozen-2.x.txt`.
+
+- **`tehas:refine` starts nothing.** The labels `tehas:refine`,
+  `tehas:refined` and `tehas:replaced` stay valid until 3.0 and have left
+  `host/labels.tsv`: no session starts by one, `tehas setup` and `tehas labels`
+  make none, and tehas takes none off. An open issue with `tehas:refine` is
+  told so once. While the label is on an issue, [no cycle starts
+  there](/operating#an-issue-that-carries-tehasrefine) by `tehas:ready`,
+  `tehas:blocked` or `tehas start`, and none is started again after an outage
+  of the model's provider. An answered retry of a park, a refresh and
+  `tehas:finish` go on. A cycle that parks as
+  `underspecified` or `too-large` waits for a person. A planning question has
+  no choice **File as a new issue**. `ticket.acted` names no `Refine`, and the
+  dispatcher closes no issue, so `ticket.closed` comes only of a close on
+  record that got no answer; the schemas of both events are as
+  they were. An open planning session that is not one of `tehas:plan` ends once
+  its running turn is over, with one comment that says what is left of it. A
+  session on a person's login may set and take off `tehas:finish` and no other
+  label of tehas's (`person-mark`).
+  Records that name the label, `auto` or `refined` are read.
+  Adopter action: apply `tehas:plan` to plan an issue, split one that is too
+  large, take `tehas:refine` off each issue that tehas names, answer or end
+  your open planning sessions before the update, and stop each program that
+  sets `tehas:refine` or answers **File as a new issue**.
+
 ## Public and internal
 
 Public:
@@ -467,15 +492,14 @@ opened again after the approval, by anyone, has lost it: no sub-issue gets its
 first start or a planning session from it until a person applies `tehas:ready`
 to the epic again. `tehas:ready` taken off the epic, by any account but the
 factory's own, ends that approval for the sub-issues that ran already too: [no
-retry, refine or refresh begins on them](/operating#the-millwright), nor a
+retry or refresh begins on them](/operating#the-millwright), nor a
 finish that no person asked for, and no planning turn that waited or answer of
 the millwright goes on, until a person applies the label again, to the epic, as
 they stand then, or to the sub-issue. A planning session that a person's own
 label on the sub-issue opened does not ask for it. One that the millwright's
 label opened asks the epic its issue was under when it opened; one opened by a
-release that kept no record of that asks the epic its issue is under now. One
-the factory opened for a park asks what the approval of the parked cycle came
-from. A known limit in 2.3: tehas does not see when an issue was linked to an
+release that kept no record of that asks the epic its issue is under now.
+A known limit in 2.3: tehas does not see when an issue was linked to an
 epic. An issue written before the approval, and open and unchanged since, that
 is linked to the epic after it starts once the millwright sets `tehas:ready` on
 it. Such an issue may be one an agent filed as tehas and no person has read.
@@ -486,7 +510,7 @@ two programs read it: the industry's workshop, which shows the issue as held,
 and the dispatcher, for which it ends an older approval, so that
 [nothing begins on the issue](/operating#a-hold-comment) until a person puts
 `tehas:ready` on it: no start on an approval comment, an epic, a finished plan
-or `tehas start`, no planning on the epic's approval, no retry, refine or
+or `tehas start`, no planning on the epic's approval, no retry or
 refresh, and no answer of the millwright. For both programs it counts from an
 account that may approve, from any app, and from any other account that has
 triage rights or more on the repository. The dispatcher asks an issue for one

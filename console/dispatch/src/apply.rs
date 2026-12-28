@@ -18,6 +18,7 @@ mod owed;
 mod park_ask;
 mod plan;
 mod probe;
+mod refine_end;
 mod settle;
 pub mod start;
 mod stop;
@@ -62,9 +63,6 @@ pub struct Writer {
     pub host: start::Host,
     /// Set by an action that ends the poll.
     pub ended: Option<i32>,
-    /// A refine's park, spent by the turn that follows once its brief is
-    /// written.
-    pub spend: Option<u64>,
     /// Set by a turn: the status command runs after it, as after a start.
     pub status_due: bool,
     /// The poll changed the queue, so its end refreshes the status and takes
@@ -114,7 +112,7 @@ pub struct Writer {
     pub say_now: Option<fn(&str)>,
     /// The planning sessions this poll ended that leave their issue as it
     /// was: the demand counts what they held out (`decide::demand_after`). A
-    /// session that replaced or closed its issue is not one.
+    /// session of `tehas:refine` leaves nothing that starts and is not one.
     pub plans_ended: Vec<u64>,
     /// A session ended this poll and asked for the poll after it.
     pub asked_again: bool,
@@ -444,6 +442,8 @@ impl Writer {
             if !key.is_empty() && self.say(n, text(a, "say"), log) {
                 self.record_approval_said(n, key, log);
             }
+        } else if let (Some(n), Some(_)) = (n, a.get("refine_said")) {
+            self.say_refine(n, text(a, "say"), log);
         } else if let (Some(n), Some(_)) = (n, a.get("park_told")) {
             if self.say(n, text(a, "say"), log) {
                 self.record_told(n, log);
@@ -579,7 +579,9 @@ impl Writer {
             // action: nothing of it was journaled, on either refusal route
             // (the clear route keeps before it says), so the next poll repeats
             // it whole, which is what the keep waiting for it is for.
-            self.plan_post(n, log);
+            if !self.refine_post(n, log) {
+                self.plan_post(n, log);
+            }
         } else if let Some(n) = a.get("plan_close").and_then(Value::as_u64) {
             // A session is closed on the reason this poll read: its issue
             // closed, read again here, its question mark taken off, or the
@@ -637,9 +639,7 @@ impl Writer {
                 self.ended = Some(rc);
             }
         } else if let Some(n) = a.get("park_retry").and_then(Value::as_u64) {
-            if !self.park_retry(n, a, log) {
-                return false;
-            }
+            self.park_retry(n, log);
         } else if let Some(n) = a.get("plan_end").and_then(Value::as_u64) {
             self.plan_end(n, text(a, "say"), false, false, log);
         } else {
@@ -1369,6 +1369,24 @@ impl Writer {
             let _ = std::fs::create_dir_all(dir);
         }
         self.write_said(&path, key, log);
+    }
+
+    /// Tells `n` once what `tehas:refine` does. The record that it was told is
+    /// made first: with none no comment goes, so no poll says it again. It is
+    /// taken back when the comment did not go, so a later poll tells it.
+    fn say_refine(&mut self, n: u64, say: &str, log: &mut Vec<String>) {
+        let path = Home::new(&self.home).refine_said(n);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match std::fs::File::create_new(&path) {
+            Ok(_) if !self.say(n, say, log) => drop(std::fs::remove_file(&path)),
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => log.push(format!(
+                "WARN: could not write {} ({e}), so #{n} is told nothing",
+                path.display()
+            )),
+            _ => {}
+        }
     }
 
     fn write_said(&self, path: &Path, key: &str, log: &mut Vec<String>) {
