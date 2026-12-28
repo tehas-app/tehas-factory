@@ -2561,7 +2561,7 @@ Both are live in core: the edge routes `item-<n>.<domain>` to
 | Kept | Where | For |
 | --- | --- | --- |
 | The edge's static serving of an item at `item-<n>.<domain>`, from `~/tehas/items` | `host/edge/router.Caddyfile` | the lab plugin |
-| Fetch, limits, sniff, zip unpack and manifest | `console/attach` | the lab and `given` plugins |
+| Fetch, limits, sniff and manifest | `console/attach` | the lab and `given` plugins |
 
 ### adapter
 

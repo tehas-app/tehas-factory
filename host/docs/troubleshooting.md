@@ -335,7 +335,7 @@ Run `tehas dispatch --dry-run` and read what it prints.
   dispatcher started no container: the cycle would have been given no image and
   no word of the gap, and would have parked after a full explore with the park
   looking like a problem with the issue's premise. Nothing on the issue changed
-  and no label was touched, so the queue is as it was. Attach the file, or write
+  and no label was touched, so the queue is as it was. Attach the image, or write
   out in words what it shows and remove the line, and the next poll starts the
   cycle. `TEHAS_WORK_IMAGES` makes no difference: with the setting off the
   instance gives a cycle no attachments at all, which is the same gap. The
