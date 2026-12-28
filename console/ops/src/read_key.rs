@@ -875,6 +875,11 @@ fn take_out(
     let opens = all && written.is_ok() && std::mem::take(&mut store.closed);
     let compared = compare(&mut store, log.as_ref().ok());
     if !out.is_empty() || unreadable_list || opens || compared.is_changed() {
+        // Every key goes by the removal that no other writer undoes, and the list
+        // without a key comes after it.
+        if all && locked.remove_keys().is_ok() {
+            store.before = Before::None;
+        }
         let mut saved = read_keys::save(&locked, &mut store);
         // To take a file away needs no room, and no list is no key. An old list
         // opens nothing either, beside a log that has not its keys.

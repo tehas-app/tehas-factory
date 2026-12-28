@@ -929,10 +929,46 @@ mod tests {
         store(&f, [item]);
         let new = f.dir().join("keys.json.5.new");
         std::fs::copy(f.path(ReadFile::Keys), &new).unwrap();
-        crate::file::in_progress::watch(move |list| std::fs::rename(&new, list).unwrap());
+        crate::file::in_progress::watch(move |list| drop(std::fs::rename(&new, list)));
         f.remove_keys().unwrap();
         assert_eq!(check(&f, Some(&header), T).err(), Some(Refusal::NoKey));
         assert!(!f.path(ReadFile::Keys).exists());
+    }
+
+    /// The harm: the list that came back in between was read by one more command,
+    /// which makes its new file after the sweep and renames it at the end.
+    #[test]
+    fn a_removal_goes_on_until_a_whole_round_finds_nothing() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let d = TestDir::new("keys-rounds");
+        let f = ReadFolder::of(&Home::new(d.path()));
+        let (item, header) = key(1, &Right::ALL);
+        store(&f, [item]);
+        let list = f.path(ReadFile::Keys);
+        let old = std::fs::read(&list).unwrap();
+        let (first, second) = (
+            f.dir().join("keys.json.5.new"),
+            f.dir().join("keys.json.6.new"),
+        );
+        std::fs::write(&first, &old).unwrap();
+        let rounds = Rc::new(Cell::new(0));
+        let (seen, late) = (Rc::clone(&rounds), second.clone());
+        crate::file::in_progress::watch(move |list| {
+            seen.set(seen.get() + 1);
+            match seen.get() {
+                1 => std::fs::rename(&first, list).unwrap(),
+                2 => std::fs::write(&late, &old).unwrap(),
+                _ => {}
+            }
+        });
+        f.remove_keys().unwrap();
+        assert_eq!(rounds.get(), 3);
+        assert!(
+            std::fs::rename(&second, &list).is_err(),
+            "it can be renamed"
+        );
+        assert_eq!(check(&f, Some(&header), T).err(), Some(Refusal::NoKey));
     }
 
     /// Two commands that both think that they have the lock, as one can whose

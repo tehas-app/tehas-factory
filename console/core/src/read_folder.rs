@@ -43,6 +43,8 @@ pub const ALIVE_AHEAD: i64 = 300;
 
 /// The bound of a file of `read-log/` that is read whole.
 const LOG_BOUND: u64 = 64 << 20;
+/// How many rounds a removal of the list goes while others write one.
+const REMOVE_ROUNDS: u32 = 1000;
 /// How often a file is looked at that is replaced each time.
 const READ_TRIES: u32 = 16;
 /// How long apart the lock is tried.
@@ -278,24 +280,36 @@ impl ReadFolder {
     /// new file first, looks at the list then, and renames last. So one that saw
     /// the list before the first removal here has its new file there already:
     /// the sweep takes that, and the rename finds nothing, or the rename came
-    /// before, and the second removal takes the list.
+    /// before, and the second removal takes the list. A list that came so may
+    /// have been read by one more command. So a round that found anything is
+    /// followed by another: after one that found nothing no file is left that a
+    /// command could still rename, and no list that it could have looked at.
     pub fn remove_keys(&self) -> io::Result<()> {
         own_dir_whatever_mode(&self.dir)?;
         let path = self.path(ReadFile::Keys);
-        let gone = |done: io::Result<()>| match done {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+        // Whether there was one.
+        let take = || match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
         };
-        gone(fs::remove_file(&path))?;
-        #[cfg(test)]
-        crate::file::in_progress::look(&path);
-        self.sweep_new_keys()?;
-        gone(fs::remove_file(&path))?;
-        File::open(&self.dir)?.sync_all()
+        for _ in 0..REMOVE_ROUNDS {
+            let first = take()?;
+            #[cfg(test)]
+            crate::file::in_progress::look(&path);
+            let swept = self.sweep_new_keys()?;
+            let last = take()?;
+            if !(first || swept || last) {
+                return File::open(&self.dir)?.sync_all();
+            }
+        }
+        Err(io::Error::other("a new list comes again and again"))
     }
 
-    /// Delete each new list that a command had not put in its place.
-    fn sweep_new_keys(&self) -> io::Result<()> {
+    /// Delete each new list that a command had not put in its place. Whether there
+    /// was one.
+    fn sweep_new_keys(&self) -> io::Result<bool> {
+        let mut found = false;
         let start = format!("{}.", ReadFile::Keys.name());
         for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
@@ -304,13 +318,14 @@ impl ReadFolder {
                 .to_str()
                 .is_some_and(|n| n.starts_with(&start) && n.ends_with(".new"));
             if is_new && !entry.file_type()?.is_dir() {
+                found = true;
                 match fs::remove_file(entry.path()) {
                     Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
                     _ => {}
                 }
             }
         }
-        Ok(())
+        Ok(found)
     }
 
     /// The text of a file of `read-log/`, empty when there is none.
