@@ -149,6 +149,7 @@
 # must parse: the release carries each inside its signed tarball, and a
 # chain run of another repository reads the adapter's default entries and
 # the blessed list from a release alone.
+# A final is refused unless api/adapter/component.pin and api/plugins-default name finals too.
 #
 # The tag gate of the RipHub plan reads the rest of the head's tree before it tags, by the
 # stage it has chosen: a beta, a release candidate and a final are refused without the fixture

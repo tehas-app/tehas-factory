@@ -1,6 +1,6 @@
 {
  "packages": {
-  "(root files)": 33,
+  "(root files)": 32,
   ".pi": 1,
   ".tehas": 95,
   "api": 287,
@@ -31,7 +31,7 @@
   "docs/supply-chain": 5,
   "fuzz": 1,
   "host": 15,
-  "host/docs": 603,
+  "host/docs": 602,
   "host/fun": 3,
   "host/release": 8,
   "host/sandbox": 45,
@@ -48,10 +48,10 @@
   "gh_call": 1969,
   "gh_ident": 1107,
   "graphql": 5191,
-  "host": 2081,
-  "name": 5189,
+  "host": 2079,
+  "name": 5187,
   "path": 7,
   "token": 1051,
-  "total": 14389
+  "total": 14387
  }
 }

@@ -17,6 +17,4 @@ workflow, after a person approves the run.
 
 ## Supported versions
 
-2.0 gets security fixes. tehas 1.4.x and tehas-obeya 0.6.x get security fixes
-only for 30 days after the trio's finals, then support ends. The trio is the
-2.0.0 release of tehas, tehas-industry and tehas-obeya.
+2.3 and 2.2 get security fixes. 2.2 gets them until 2.4.0 is out.
