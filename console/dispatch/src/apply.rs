@@ -1006,7 +1006,7 @@ impl Writer {
         let same = turns == Some(now as u64);
         if !same {
             log.push(format!(
-                "skip #{n}: {label} went on or off since this poll read it, so it stays until the next poll"
+                "skip #{n}: the history of {label} is not the one this poll decided on, so it stays until the next poll"
             ));
         }
         same

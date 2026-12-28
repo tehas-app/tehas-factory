@@ -237,8 +237,8 @@ the setting was on:
 
 An issue that was told is not told again, whoever comments on it, edits it, or
 puts a label on it that approves nothing: such a `tehas:ready` comes off with a
-line in the log alone. One that went on or off while the poll ran stays for the
-next poll. The notice names a hold comment that stands on the issue, for the
+line in the log alone. One whose history is not the one that the poll decided on,
+as when it went on or off while the poll ran, stays for the next poll. The notice names a hold comment that stands on the issue, for the
 label it asks for lifts that hold.
 
 The record says which of these an approval rests on: a row of how `approved`
@@ -256,12 +256,15 @@ A state folder that is lost, or put back from an older copy, may take
 `state/approval-comments` with it. An update to 2.4 or later cannot tell then
 whether people held issues by a comment on this host. It writes nothing and says
 so, and hold comments go on counting. The same goes for an update that was not
-certain of the setting. A person settles it, in one of two ways:
+certain of the setting. A home made new counts as a first install, so where
+people hold issues by comments, put the line of the first way below in
+`instance.env` before that install. A person settles it, in one of two ways:
 
 - Somebody may hold an issue here by a comment: put `TEHAS_COMMENT_APPROVAL=on`
   in `instance.env`, run `tehas update`, and take the line out again. The holds
   stay. It lets no comment approve anything.
-- Nobody ever did, or no such hold is to count any more:
+- Nobody ever did, or no such hold is to count any more: write `none` in the
+  file that the log names. For a factory in `~/tehas`, as its user:
 
   ```
   echo none >~/tehas/state/approval-comments

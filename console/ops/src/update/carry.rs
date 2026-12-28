@@ -492,11 +492,16 @@ fn write_marker(marker: &Path) -> Result<(), String> {
 /// The setting that let a comment approve a start before 2.4.
 const COMMENTS: &str = "TEHAS_COMMENT_APPROVAL";
 
+/// A setting that every release of 1.x reads and none of 2.x: those never let a
+/// comment approve a start.
+const OF_1X: &str = "TEHAS_SPEC_PIPE";
+
 /// How long the installed console may take to name the words of a setting.
 const WORDS_LIMIT: u32 = 10;
 
 /// Whether this host is asked for [`COMMENTS`] for the first time: it has no
-/// tehas yet, or the console it has is of a release that reads the setting. The
+/// tehas yet, or the console it has is of a release that reads the setting, or
+/// of one from before there was such a setting ([`OF_1X`]). The
 /// installed programs are asked and not the state: `current` and the history
 /// name the new release already, and a state folder may be put back from any
 /// time. Whatever cannot be told is no.
@@ -506,10 +511,12 @@ fn first_asked(home: &Path) -> bool {
     if absent(&console) {
         return absent(&home.join("env.sh")) && absent(&Home::new(home).state(State::StoreDb));
     }
-    let mut ask = timed(WORDS_LIMIT, &console);
-    ask.args(["settings", "words", COMMENTS]);
-    let (rc, words) = output(ask.stdin(Stdio::null()).stderr(Stdio::null()));
-    rc == 0 && !words.is_empty()
+    [COMMENTS, OF_1X].into_iter().any(|name| {
+        let mut ask = timed(WORDS_LIMIT, &console);
+        ask.args(["settings", "words", name]);
+        let (rc, words) = output(ask.stdin(Stdio::null()).stderr(Stdio::null()));
+        rc == 0 && !words.is_empty()
+    })
 }
 
 /// Writes `State::CommentsEnded`: the time where [`COMMENTS`] is on, at every

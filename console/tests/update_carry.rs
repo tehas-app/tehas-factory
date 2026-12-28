@@ -731,6 +731,10 @@ fn installs(h: &Host, script: &str) {
 const READS_IT: &str = "#!/bin/sh\n\
     [ \"$*\" = 'settings words TEHAS_COMMENT_APPROVAL' ] || exit 64\necho 'on off 1 0'\n";
 
+/// The same of a release of 1.x, which knows no such setting.
+const OF_1X: &str = "#!/bin/sh\n\
+    [ \"$*\" = 'settings words TEHAS_SPEC_PIPE' ] || exit 1\necho 'on off 1 0'\n";
+
 /// A host whose instance has `line`, the state store there or not, the console
 /// of a release before 2.4 installed, and `current` at the release named.
 fn updating(name: &str, line: &str, store: bool, current: Option<&str>) -> Host {
@@ -861,6 +865,18 @@ fn a_lost_record_is_no_none_at_an_update_from_a_release_of_after() {
             assert!(ended(&h).trim_end().parse::<i64>().is_ok(), "{installed}");
         }
     }
+}
+
+/// A release of 1.x never let a comment approve a start, so an update straight
+/// from one is the first to ask, and says nothing of a lost record.
+#[test]
+fn an_update_from_a_release_with_no_such_setting_writes_none() {
+    let h = updating("ended-1x", "# no line", true, None);
+    installs(&h, OF_1X);
+    let r = h.sh(&format!("exec '{}' update carry", h.console().display()));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&r.out, "When the record is missing");
+    assert_eq!(ended(&h), "none\n");
 }
 
 /// An instance file that cannot be read stops the update before a program is

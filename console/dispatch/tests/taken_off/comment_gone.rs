@@ -209,8 +209,8 @@ fn a_label_or_an_epic_starts_an_issue_on_an_updated_host() {
 /// could not be read it says that there may be one.
 #[test]
 fn the_notice_names_a_hold_comment_that_the_label_would_lift() {
-    let holds = "A hold comment on this issue holds it as well";
-    let may = "If a hold comment holds this issue too";
+    let holds = "A hold comment on this issue holds it as well, and the same label lifts that hold: read the comment first.";
+    let may = "If a hold comment holds this issue too, the same label lifts that hold: look for one first.";
     for (held, unread, want) in [(true, false, holds), (false, false, ""), (true, true, may)] {
         for room in [true, false] {
             let world = site(From::Label, &[], &[(MILL, 700, true)]);
@@ -276,7 +276,7 @@ fn a_label_put_on_while_the_poll_runs_does_not_come_off_with_the_old_one() {
     assert!(w.off(7, ready.clone()), "{out}");
     let (w, _served, _, out) = polled(Some(last));
     assert!(!w.off(7, ready), "{out}");
-    has(&out, "went on or off since this poll read it, so it stays");
+    has(&out, "is not the one this poll decided on, so it stays");
     let out = w.poll().out;
     assert_eq!(w.started(), "7 ", "{out}");
 }
