@@ -10,7 +10,7 @@
 //! line.
 
 use crate::after::{After, Ended};
-use crate::facts::{first_bytes, line, two_lines, words, Facts, File};
+use crate::facts::{first_bytes, line, words, Facts, File};
 use crate::last_attempt;
 use crate::loose::Node;
 use crate::runner::{self, cut, kept, names_issue};
@@ -20,6 +20,10 @@ use tehas_core::question::{close_open_fence, q_clean, q_render, Kind};
 use tehas_core::text::disarm;
 use tehas_core::verb::{EndByReport, Verb};
 use tehas_ports::{BlueprintNo, Mark, Marker, MarkerWord, Overall, ParkMarker, Sha256, State};
+
+mod notes;
+
+use notes::{is_secs, Notes};
 
 /// What a report asks GitHub, as the bash asks it: each with its tries and
 /// bounds, which are the caller's.
@@ -833,148 +837,22 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         }
     }
     let watched = f.file("runner_exit").text().is_some();
-    // The note of a container that never started. A regular file that could
-    // not be read is still the note, with its status not known. A link or a
-    // text out of shape is no note, and is said.
-    let mut nostart_rc = String::new();
-    let mut nostart_seen = false;
-    match f.file("nostart") {
-        File::Text(t) => {
-            nostart_rc = words(t, Some(100)).first().cloned().unwrap_or_default();
-            if re(r"^[1-9][0-9]{0,2}$", &nostart_rc) {
-                nostart_seen = true;
-            } else {
-                nostart_rc.clear();
-                if no_result {
-                    warn(
-                        &mut r,
-                        format!("the note of #{issue} that its container never started holds no exit status of 1 to 999, so it is not read"),
-                    );
-                }
-            }
-        }
-        File::Link if no_result => warn(
-            &mut r,
-            format!(
-                "the note of #{issue} that its container never started is a link, it is not read"
-            ),
-        ),
-        File::Unreadable if no_result => {
-            nostart_seen = true;
-            warn(
-                &mut r,
-                format!("the note of #{issue} that its container never started could not be read, so its exit status is not known"),
-            );
-        }
-        _ => {}
-    }
+    let notes = notes::read(f, no_result, &mut r.log);
+    let Notes {
+        nostart,
+        stalled: (stalled_secs, stalled_step),
+        timed: (timed_secs, timed_by, timed_step),
+        signal,
+        disk,
+        stopped,
+    } = &notes;
     let read_log_steps = no_result && watched && progress_seen;
-    // The two stop files of tehas work, each read ONCE: its seconds go with
-    // its step, so the step below and the stop below cannot disagree. A first
-    // word that is no count of seconds is no stop there and here, so neither
-    // the step nor the stop of that file counts.
-    let secs = |s: &str| re(r"^(0|[1-9][0-9]{0,8})$", s);
-    // A stop file that is there but unusable is said: it is the only account of
-    // why tehas stopped the container.
-    for (name, what) in [
-        ("stalled", "stall"),
-        ("timed", "time limit"),
-        ("stopped", "tehas stop"),
-    ] {
-        if f.file(name) == &File::Unreadable {
-            warn(
-                &mut r,
-                format!("the {what} note of #{issue} could not be read, so a stop for it is not recorded"),
-            );
-        }
-    }
-    let stalled = match f.file("stalled").text() {
-        Some(t) => {
-            let (a, b) = two_lines(t);
-            let at = cut(
-                &kept(&b, |c| c.is_ascii_alphanumeric() || "_.-".contains(c)),
-                40,
-            );
-            if !secs(&a) {
-                warn(
-                    &mut r,
-                    format!("the stall note of #{issue} holds no count of seconds, so the stall is not recorded"),
-                );
-                ("0".to_string(), String::new())
-            } else {
-                let s = if at.is_empty() || at == "-" {
-                    String::new()
-                } else {
-                    at
-                };
-                (a, s)
-            }
-        }
-        None => ("0".into(), String::new()),
-    };
-    let timed = match f.file("timed").text() {
-        Some(t) => {
-            let ws = words(t, Some(200));
-            let n = ws.first().cloned().unwrap_or_default();
-            let by = ws.get(1).cloned().unwrap_or_default();
-            let at = ws.get(2).cloned().unwrap_or_default();
-            if !secs(&n) {
-                warn(
-                    &mut r,
-                    format!("the time limit note of #{issue} holds no count of seconds, so the stop is not recorded"),
-                );
-                ("0".to_string(), String::new(), String::new())
-            } else {
-                let s = if re(r"^[A-Za-z0-9_.:-]{1,40}$", &at) && at != "-" {
-                    at
-                } else {
-                    String::new()
-                };
-                (n, by, s)
-            }
-        }
-        None => ("0".into(), String::new(), String::new()),
-    };
-    // The signal note: the signal's name, or - when not known, and the step.
-    let signal = f.file("signal").text().map(|t| {
-        let ws = words(t, Some(200));
-        let word = |i: usize| ws.get(i).cloned().unwrap_or_default();
-        let (name, at) = (word(0), word(1));
-        let name = if re(r"^(TERM|INT|HUP)$", &name) {
-            name
-        } else {
-            String::new()
-        };
-        let at = if re(r"^[A-Za-z0-9_.:-]{1,40}$", &at) && at != "-" {
-            at
-        } else {
-            String::new()
-        };
-        (name, at)
-    });
-    // The disk stop (src/scratch.rs): `cap <held> <max>` or
-    // `floor <held> <free> <floor>`, then the step in flight.
-    let disk: Option<(String, Vec<u64>, String)> = f.file("disk").text().and_then(|t| {
-        let (a, b) = two_lines(t);
-        let ws: Vec<&str> = a.split(' ').collect();
-        let figures: Option<Vec<u64>> = ws.iter().skip(1).map(|w| w.parse().ok()).collect();
-        let figures = figures?;
-        let shaped = matches!((ws[0], figures.len()), ("cap", 2) | ("floor", 3));
-        let at = cut(
-            &kept(&b, |c| c.is_ascii_alphanumeric() || "_.-".contains(c)),
-            40,
-        );
-        let at = if at == "-" { String::new() } else { at };
-        shaped.then(|| (ws[0].to_string(), figures, at))
-    });
-    let (stalled_secs, stalled_step) = &stalled;
-    let (timed_secs, timed_by, timed_step) = &timed;
     let disk_step = disk.as_ref().map_or("", |d| d.2.as_str());
     let mut step_wanted = step == "-";
     if !disk_step.is_empty() {
         step_wanted = false;
     }
-    if nostart_seen {
+    if nostart.is_some() {
         step_wanted = false;
     }
     if !stalled_step.is_empty() || !timed_step.is_empty() {
@@ -1029,7 +907,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     if step == "-" {
         step_from = "result";
     }
-    if nostart_seen && no_result {
+    if nostart.is_some() && no_result {
         step = "no-step".into();
         step_from = "nostart";
     }
@@ -1037,7 +915,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         step = stalled_step.clone();
         step_from = "stalled";
     }
-    if let Some((_, at)) = &signal {
+    if let Some((_, at)) = signal {
         if step == "-" && !at.is_empty() {
             step = at.clone();
             step_from = "signal";
@@ -1052,7 +930,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             .text()
             .map(|t| first_bytes(t, 16))
             .unwrap_or_default();
-        if secs(&n) {
+        if is_secs(&n) {
             n
         } else {
             "0".to_string()
@@ -1129,29 +1007,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         }
         killed += &format!(" At step `{step}` {why}, so tehas stopped it.");
     }
-    // The marker of `tehas stop`.
-    let mut stopped_by = String::new();
-    let mut stopped_at_shown = String::new();
-    let mut stopped_by_person = false;
-    if let Some(t) = f.file("stopped").text() {
-        let ws = words(t, Some(200));
-        let at = ws.first().cloned().unwrap_or_default();
-        stopped_by = ws.get(1).cloned().unwrap_or_default();
-        if !re(r"^[A-Za-z0-9._-]{1,64}$", &stopped_by) {
-            stopped_by.clear();
-        }
-        if re(r"^(0|[1-9][0-9]{0,9})$", &at) {
-            stopped_at_shown = iso(at.parse().unwrap_or(0));
-        }
-    }
-    if !stopped_at_shown.is_empty() {
-        if stopped_by.is_empty() {
-            stopped_by = "name not recorded".into();
-        }
-        stopped_by_person = true;
-        killed += &format!(
-            " A person stopped it with `tehas stop` ({stopped_by}, at {stopped_at_shown})."
-        );
+    if let Some((by, at)) = stopped {
+        killed += &format!(" A person stopped it with `tehas stop` ({by}, at {at}).");
     }
     if forks != "0" {
         killed += &format!(
@@ -1179,12 +1036,12 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     // A stop of tehas's own is its own cap.
     let mut own = "";
     let mut stop_why = String::new();
-    if nostart_seen && no_result {
+    if let Some(rc) = nostart.as_ref().filter(|_| no_result) {
         own = "runner-never-started";
-        let ended = if nostart_rc.is_empty() {
+        let ended = if rc.is_empty() {
             "with an exit status that could not be read".to_string()
         } else {
-            format!("with the exit status {nostart_rc}")
+            format!("with the exit status {rc}")
         };
         stop_why = format!("the container ended {ended} and wrote no line of its stream, so the driver wrote no event and no step started");
     } else if timed_secs != "0" && (cap.is_empty() || status == "timeout") {
@@ -1204,15 +1061,15 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     {
         own = "disk";
         stop_why = format!("tehas work stopped the container: {why}");
-    } else if stopped_by_person && cap.is_empty() {
+    } else if let Some((by, at)) = stopped.as_ref().filter(|_| cap.is_empty()) {
         let tail = if reason.is_empty() {
             String::new()
         } else {
             format!("; {reason}")
         };
-        reason = runner::cut_reason(
-            &format!("tehas stop ended the cycle, run by {stopped_by} at {stopped_at_shown}, step {step} in flight{tail}"),
-        );
+        reason = runner::cut_reason(&format!(
+            "tehas stop ended the cycle, run by {by} at {at}, step {step} in flight{tail}"
+        ));
     } else if let Some((name, _)) = signal.as_ref().filter(|_| {
         cap.is_empty() && ["running", "unknown", "interrupted"].contains(&status.as_str())
     }) {
@@ -1240,7 +1097,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     }
     // #1411: refused starts of a process are the cause of a stop that names
     // none. A cap the run had, and a person's stop, come first.
-    let process_limit = cap.is_empty() && forks != "0" && !stopped_by_person;
+    let process_limit = cap.is_empty() && forks != "0" && stopped.is_none();
     if process_limit {
         let at = kept(&step, |c| c.is_ascii_alphanumeric() || "_.-".contains(c));
         cap = if at.is_empty() || at == "-" {
@@ -1268,7 +1125,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     // A container killed from outside the cycle, out of memory or by a kill
     // nobody here sent, with no cap of its own: the kill is its end.
     let container_killed =
-        cap.is_empty() && status == "killed" && !stopped_by_person && !process_limit;
+        cap.is_empty() && status == "killed" && stopped.is_none() && !process_limit;
     if container_killed {
         cap = "container-killed".into();
         let in_flight = if step == "-" {
