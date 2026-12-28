@@ -13,7 +13,7 @@ use crate::after::{After, Ended};
 use crate::facts::{first_bytes, line, words, Facts, File};
 use crate::last_attempt;
 use crate::loose::Node;
-use crate::runner::{self, cut, kept, names_issue};
+use crate::runner::{self, cut, kept};
 use serde_json::{json, Map, Value};
 use tehas_core::driver::Driver;
 use tehas_core::question::{close_open_fence, q_clean, q_render, Kind};
@@ -22,8 +22,10 @@ use tehas_core::verb::{EndByReport, Verb};
 use tehas_ports::{BlueprintNo, Mark, Marker, MarkerWord, Overall, ParkMarker, Sha256, State};
 
 mod notes;
+mod pulls;
 
 use notes::{is_secs, Notes};
+use pulls::Pulls;
 
 /// What a report asks GitHub, as the bash asks it: each with its tries and
 /// bounds, which are the caller's.
@@ -1160,97 +1162,15 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             format!("the progress of #{issue} could not be read, so its rows are not summed into the totals"),
         );
     }
-    // The bot's pull requests on the branch.
-    let mut prs: Vec<Value> = vec![];
-    let mut unread = false;
-    if !branch.is_empty() {
-        r.asked.push(format!("prs {branch}"));
-        match ask.prs(&branch) {
-            Some(p) => prs = p,
-            None => {
-                unread = true;
-                warn(
-                    &mut r,
-                    format!(
-                        "the pull requests of {} could not be read",
-                        said_branch(&branch)
-                    ),
-                );
-            }
-        }
-    }
-    // An open pull request is the branch's live one whoever opened it: a
-    // refresh or a later attempt pushes to it. A merged or closed one speaks
-    // for this cycle only if this start opened it, or it is the pull request
-    // this refresh was approved for (#1747).
-    let refresh_of = approval_used(f)
-        .map(refresh_pr_of)
-        .and_then(|x| match x {
-            Value::Number(n) => Some(n.to_string()),
-            Value::String(s) => Some(s),
-            _ => None,
-        })
-        .filter(|n| re(r"^[1-9][0-9]{0,9}$", n))
-        .unwrap_or_default();
-    let url_of = |p: &Value| v(p.get("url").and_then(Value::as_str).unwrap_or(""));
-    // The numbers of the list's pull requests are the ones their digests
-    // carried: the port gave each entry its own number, so the report asks
-    // the site nothing for a number and a failed call cannot lose one.
-    let read: Vec<(String, Option<u64>)> = prs
-        .iter()
-        .map(|p| (url_of(p), p.get("number").and_then(Value::as_u64)))
-        .collect();
-    let number_is = |p: &Value, n: &str| {
-        p.get("number")
-            .and_then(Value::as_u64)
-            .is_some_and(|no| no.to_string() == n)
-    };
-    let takes = |p: &Value, st: &str| {
-        p.is_object()
-            && text(p, "state").to_ascii_uppercase() == st
-            && names_issue(p, issue)
-            && (st == "OPEN" || opened_at_or_after(p, f.started) || number_is(p, &refresh_of))
-            && p.get("url")
-                .and_then(Value::as_str)
-                .is_some_and(|u| re(r"^https://[A-Za-z0-9./_-]+$", u))
-    };
-    let taken = |st: &'static str| prs.iter().filter(move |p| takes(p, st));
-    let mut pr = taken("OPEN").next().map(url_of).unwrap_or_default();
-    let pr_draft = !pr.is_empty()
-        && prs.iter().any(|p| {
-            p.get("url").and_then(Value::as_str) == Some(pr.as_str())
-                && p.get("isDraft").and_then(Value::as_bool) == Some(true)
-        });
-    // An open pull request wins. A merged or closed one speaks only with no
-    // open one, and only the newest of them: an older merge or close is not
-    // the branch's end.
-    let created = |p: &&Value| tehas_core::time::from_iso_jq(&text(p, CREATED));
-    // Of two as new, the merged one: the last of the greatest.
-    let newest = taken("CLOSED")
-        .chain(taken("MERGED"))
-        .max_by_key(created)
-        .filter(|_| pr.is_empty());
-    let ended_in = |st: &str| {
-        newest
-            .filter(|p| text(p, "state").to_ascii_uppercase() == st)
-            .map(url_of)
-            .unwrap_or_default()
-    };
-    let merged_pr = ended_in("MERGED");
-    let closed_pr = ended_in("CLOSED");
-    let mine: Vec<bool> = prs
-        .iter()
-        .filter(|p| p.is_object())
-        .map(|p| names_issue(p, issue))
-        .collect();
-    let foreign = if mine.iter().any(|m| !m) && !mine.iter().any(|m| *m) {
-        format!(
-            " The branch `{}` has a pull request of the bot that does not name this issue, so it is not taken as this cycle's.",
-            said_branch(&branch)
-        )
-    } else {
-        String::new()
-    };
+    let pulls = pulls::read(f, &branch, ask, &mut r);
+    let Pulls {
+        unread,
+        merged: merged_pr,
+        closed: closed_pr,
+        foreign,
+        ..
+    } = &pulls;
+    let mut pr = pulls.open.clone();
 
     let mut summary = format!("status `{status}`, last step `{step}`, {mins} min");
     if step != "-" {
@@ -1425,7 +1345,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             attempt: f.attempt.to_string(),
             reason: why,
             step: (!step.is_empty()).then(|| step.to_string()),
-            pr: number_of(&read, pr).map(|n| n.to_string()),
+            pr: number_of(&pulls.numbers, pr).map(|n| n.to_string()),
         }
     };
     let park = |call: Verb, text: String, auto: String| {
@@ -1601,7 +1521,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
                 format!("Tehas started no cycle: {fault}, and nothing of it ran. Once the push works again, a person applies `tehas:ready` to this issue once more; {log_where}.{s}")
             }));
         }
-    } else if unread && !no_push {
+    } else if *unread && !no_push {
         r.arm = "prs-unread";
         parked_now = true;
         r.actions.push(park(park_args("", &cap, &status, &step, &pr), format!(
@@ -1625,7 +1545,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         && !pr.is_empty()
         && tehas_core::outcome::waits_only_for_a_merge(&cap)
         && review_held == "false"
-        && !(lean && (pr_draft || pr_state != "ready"))
+        && !(lean && (pulls.draft || pr_state != "ready"))
         && {
             r.asked.push("attention".into());
             match ask.attention() {
@@ -1668,7 +1588,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         } else {
             ""
         };
-        if lean && pr_draft {
+        if lean && pulls.draft {
             why = format!(
                 " Lean left its pull request a draft, so it does not wait only for a merge.{why}"
             );
@@ -1677,7 +1597,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         } else if cap.is_empty() {
             why = " The result names no cap, so it is not taken for a pull request that waits only for a merge.".into();
         }
-        let of_pr = prs.iter().find(|p| url_of(p) == pr);
+        let of_pr = pulls.all.iter().find(|p| pulls::url_of(p) == pr);
         let checks = match of_pr.filter(|_| cap == CI_CAP) {
             Some(p) => {
                 r.asked.push("checks".into());
@@ -1756,8 +1676,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         let stopped = if pr.is_empty() {
             "without a pull request".to_string()
         } else {
-            let n = number_of(&read, &pr);
-            let draft = if pr_draft { " (draft)" } else { "" };
+            let n = number_of(&pulls.numbers, &pr);
+            let draft = if pulls.draft { " (draft)" } else { "" };
             match n {
                 Some(n) => format!("with pull request #{n} open{draft}"),
                 None => format!("with its pull request open{draft}"),
@@ -1912,7 +1832,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         stalled: (stalled_secs != "0").then(|| stalled_secs.clone()),
         timed: timed_secs != "0",
         branch: (!branch.is_empty()).then(|| branch.clone()),
-        pr: number_of(&read, &pr).map(|n| n.to_string()),
+        pr: number_of(&pulls.numbers, &pr).map(|n| n.to_string()),
         result: None,
         progress: None,
         cap: (!cap.is_empty()).then(|| cap.clone()),
@@ -1970,7 +1890,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         "--forks".into(),
         forks.clone(),
     ]);
-    r.pr_number = number_of(&read, &pr);
+    r.pr_number = number_of(&pulls.numbers, &pr);
     if !pr.is_empty() && r.pr_number.is_none() {
         // The digest of the list carries no number for this pull request:
         // the report says so once and asks the site nothing.
