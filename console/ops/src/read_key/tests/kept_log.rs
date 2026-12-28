@@ -367,10 +367,9 @@ fn a_list_that_is_gone_is_said_while_the_log_has_keys() {
     assert_eq!(health(&home), Health::default(), "every key is out");
 }
 
-/// What `list --json` says of keys that the log alone has.
-fn unlisted(f: &ReadFolder) -> serde_json::Value {
-    let listed = serde_json::to_value(list(f, &at(T)).unwrap()).unwrap();
-    listed["unlisted"].clone()
+/// What `list` says of keys that the log alone has.
+fn unlisted(f: &ReadFolder) -> Option<Sign> {
+    list(f, &at(T)).unwrap().unlisted
 }
 
 /// The harm: the list is gone, a new key is made in place of the second
@@ -397,8 +396,7 @@ fn a_key_that_the_log_alone_has_is_said_until_it_is_out() {
             assert!(why.contains(part), "{part}: {why}");
         }
         assert!(!why.contains(&new.id) && !why.contains("--all"), "{why}");
-        assert_eq!(unlisted(&f)["word"], "list-short");
-        assert_eq!(unlisted(&f)["step"], "tehas read-key remove <id>");
+        assert_eq!(unlisted(&f), Some(LIST_SHORT));
         assert!(settle_here(&home), "the other keys go on");
         assert_eq!(ask(&f, &new, T), Ok(()));
     }
@@ -406,7 +404,7 @@ fn a_key_that_the_log_alone_has_is_said_until_it_is_out() {
     let gone = remove(&f, T, Some(&lost.id)).unwrap();
     assert_eq!(gone.removed.len(), 1, "it is told as taken out");
     assert_eq!(health(&home), Health::default());
-    assert!(unlisted(&f).is_null());
+    assert_eq!(unlisted(&f), None);
     assert_eq!(ask(&f, &new, T), Ok(()));
     put(&f, &old);
     settle(&f, &at(T)).unwrap();
@@ -435,7 +433,7 @@ fn what_is_ordinary_is_not_said_as_a_key_that_the_log_alone_has() {
         // Twice: `list` writes down what it finds.
         for _ in 0..2 {
             assert_eq!(health(&Home::new(d.path())), Health::default(), "{how}");
-            assert!(unlisted(f).is_null(), "{how}");
+            assert_eq!(unlisted(f), None, "{how}");
         }
     };
     let d = TestDir::new("key-quiet");
@@ -524,7 +522,7 @@ fn a_key_that_is_being_made_is_not_called_lost() {
             std::thread::sleep(Duration::from_millis(700));
             read_keys::save(&locked, &store).unwrap();
             drop(locked);
-            assert!(listed.join().unwrap().is_null(), "first: {first}");
+            assert_eq!(listed.join().unwrap(), None, "first: {first}");
             assert_eq!(said.join().unwrap(), Health::default(), "first: {first}");
         });
     }
@@ -540,11 +538,11 @@ fn while_another_command_works_no_key_is_called_lost() {
     std::thread::scope(|s| {
         let listed = s.spawn(|| unlisted(&f));
         let said = s.spawn(|| health(&home));
-        assert!(listed.join().unwrap().is_null());
+        assert_eq!(listed.join().unwrap(), None);
         assert_eq!(said.join().unwrap(), Health::default());
     });
     drop(locked);
-    assert_eq!(unlisted(&f)["word"], "list-lost", "that make was cut off");
+    assert_eq!(unlisted(&f), Some(LIST_LOST), "that make was cut off");
     assert!(health(&home).reason.is_some());
 }
 
