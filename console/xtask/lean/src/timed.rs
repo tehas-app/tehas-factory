@@ -61,7 +61,8 @@ pub const LAWS: &[Law] = &[
     Law {
         package: "tehas-mcp",
         target: None,
-        name: "read::serve::tests::the_server_ends_when_its_socket_is_gone_and_not_when_it_comes_back",
+        name:
+            "read::serve::tests::the_server_ends_when_its_socket_is_gone_and_not_when_it_comes_back",
     },
 ];
 
