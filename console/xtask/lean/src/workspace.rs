@@ -50,7 +50,7 @@ pub fn test_targets(json: &str) -> Option<Vec<(String, String, String)>> {
             if !t.get("kind")?.as_array()?.iter().any(|k| k == "test") {
                 continue;
             }
-            let src = t.get("src_path")?.as_str()?;
+            let src = plain(t.get("src_path")?.as_str()?);
             let rel = src.strip_prefix(root)?.trim_start_matches('/');
             out.push((
                 package.to_string(),
@@ -61,6 +61,19 @@ pub fn test_targets(json: &str) -> Option<Vec<(String, String, String)>> {
     }
     out.sort_by(|a, b| a.2.cmp(&b.2));
     Some(out)
+}
+
+/// `path` without its `x/..`: a target may lie beside its package's folder, and
+/// cargo gives its path as the manifest writes it.
+fn plain(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            ".." => drop(out.pop()),
+            part => out.push(part),
+        }
+    }
+    out.join("/")
 }
 
 /// The name of each package of the workspace, from `cargo_metadata`'s output.
@@ -123,7 +136,7 @@ mod tests {
         let json = r#"{"workspace_root": "/w", "packages": [
           {"name": "tehas-mcp", "targets": [
             {"name": "tehas-mcp", "kind": ["lib"], "src_path": "/w/mcp/src/lib.rs"},
-            {"name": "mcp", "kind": ["test"], "src_path": "/w/mcp/tests/mcp.rs"}]},
+            {"name": "mcp", "kind": ["test"], "src_path": "/w/mcp/in/../tests/mcp.rs"}]},
           {"name": "console", "targets": [
             {"name": "surface", "kind": ["test"], "src_path": "/w/tests/surface.rs"},
             {"name": "console", "kind": ["bin"], "src_path": "/w/src/main.rs"}]}]}"#;

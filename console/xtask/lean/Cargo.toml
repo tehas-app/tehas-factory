@@ -17,6 +17,20 @@ path = "src/lib.rs"
 name = "tehas-lean"
 path = "src/main.rs"
 
+# Lean takes a file for a test only in a folder that verify.testDirs of
+# .pi/work.json names, and console/xtask/tests is one.
+[[test]]
+name = "roster"
+path = "../tests/lean/roster.rs"
+
+[[test]]
+name = "builds"
+path = "../tests/lean/builds.rs"
+
+[[test]]
+name = "shared"
+path = "../tests/lean/shared.rs"
+
 [dependencies]
 # The limit of open files and the free room of a file system (src/files.rs,
 # src/places.rs), for which the standard library has no call.
