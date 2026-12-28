@@ -593,10 +593,11 @@ store against it, and the server's part on the host does so once a minute:
   bring the key back.
 - **On a full disk the removal may fail; the command then ends with 1 and says that the key
   still opens: make room and run it again.** `list` does not call such a key removed, and
-  ends 1 too. The way for a stolen key on a full disk is `tehas read-key remove --all`: when
-  the store cannot be replaced it is taken away, which needs no room and shuts every key. If
-  there is still no room after that, the command ends 1 and says that every key is shut and
-  to run it again, as an old store that is put back before that could open its keys.
+  ends 1 too when the removal has its line in the log. The way for a stolen key on a full
+  disk is `tehas read-key remove --all`: when the store cannot be replaced it is taken away,
+  which needs no room and shuts every key, unless the log cannot be read or has lost lines
+  too. If there is still no room after that, the command ends 1 and says that every key is
+  shut and to run it again, as an old store that is put back before that could open its keys.
 - **A first key** finds no store, or one with no key. The log is judged only against a store
   that holds keys, so a new home is not closed. If the log had lost lines, a line `empty`
   goes before the new key's, and no key of before it is good. A log that cannot be read closes
@@ -604,7 +605,8 @@ store against it, and the server's part on the host does so once a minute:
 
 *What it misses:* an old store together with an old log, which is a restore of the home (see
 "An old state is noticed"). And the server does not see the log, so an old store that is
-put back while it runs can open for up to a minute.
+put back while it runs can open for up to a minute. After some 65,000 keys taken out the
+store has no room for one more id: no key can then be made or taken out.
 
 The store has at most 64 keys, ended ones among them. `make` takes out keys that
 ended more than 30 days ago, on the same condition as below for the clock, so
