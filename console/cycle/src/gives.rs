@@ -1813,7 +1813,9 @@ printf '{"api":1,"ok":true,"verb":"%s"}\n' "$1"
     /// marks its own process before anything else, so every start that
     /// passes the environment on passes the mark, and the only starts
     /// that close their environment are the checker's two, which set the
-    /// mark again after the close (the law above). Nothing outside the
+    /// mark again after the close (the law above), and the model port's
+    /// curl, which rides no socket of the host and must not have the keys
+    /// of this process. Nothing outside the
     /// laws takes the mark away from a start or from the process. Each
     /// file of the crate is read up to its laws.
     #[test]
@@ -1873,7 +1875,11 @@ printf '{"api":1,"ok":true,"verb":"%s"}\n' "$1"
         }
         assert_eq!(
             closed,
-            ["gives.rs: attach_env::close(", "gives.rs: _closed_env("],
+            [
+                "gives.rs: attach_env::close(",
+                "gives.rs: _closed_env(",
+                "model_port.rs: env_clear(",
+            ],
             "a start closes its environment, and the mark with it"
         );
         assert!(unmarked.is_empty(), "the mark is taken away: {unmarked:?}");
