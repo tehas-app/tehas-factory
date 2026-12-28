@@ -16,8 +16,8 @@ use tehas_core::plan::{clip_plan, text_of, CLIP};
 use tehas_core::question::{close_open_fence, q_clean, QUESTION_MAX, TURN_TEXT_MAX};
 use tehas_core::verb::{Plans, Verb};
 use tehas_ports::{
-    At, Body, Bound, CommentId, Happened, HappenedKind, Outcome, TicketDigest, TicketState, Unread,
-    Window, Write, ALL_MAX,
+    At, Bound, CommentId, Happened, HappenedKind, Outcome, TicketDigest, TicketState, Unread,
+    Window, ALL_MAX,
 };
 
 /// The labels that start a cycle.
@@ -421,11 +421,7 @@ impl Writer {
         let (Some(ticket), Some(bound)) = (super::ticket(n), Bound::new(100)) else {
             return Some(None);
         };
-        let note = Write::TicketNote {
-            ticket: ticket.clone(),
-            body: Body::Text(say.to_string()),
-            markers: Vec::new(),
-        };
+        let note = super::note(ticket.clone(), say, Vec::new());
         let (h, since) = (self.ports.as_mut()?, At::new(tried));
         if rules::read(&note, h, since, bound)? != Found::Landed {
             return Some(None);
