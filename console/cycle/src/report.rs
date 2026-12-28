@@ -9,18 +9,30 @@
 //! tests/fixtures holds the bash's reports, traced, and each is checked line by
 //! line.
 
-use crate::after::{After, Ended};
-use crate::facts::{first_bytes, line, two_lines, words, Facts, File};
+use crate::after::After;
+use crate::facts::{first_bytes, line, words, Facts, File};
 use crate::last_attempt;
 use crate::loose::Node;
 use crate::run_word::RunWord;
-use crate::runner::{self, cut, kept, names_issue};
-use serde_json::{json, Map, Value};
+use crate::runner::{self, cut, kept};
+use serde_json::{json, Value};
 use tehas_core::driver::{Driver, BY_DEFAULT};
 use tehas_core::question::{close_open_fence, q_clean, q_render, Kind};
 use tehas_core::text::disarm;
-use tehas_core::verb::{EndByReport, Verb};
+use tehas_core::verb::Verb;
 use tehas_ports::{BlueprintNo, Mark, Marker, MarkerWord, Overall, ParkMarker, Sha256, State};
+
+mod never_ran;
+mod notes;
+mod pulls;
+mod record;
+mod stop;
+mod workspace;
+
+use notes::{is_secs, Notes};
+use pulls::Pulls;
+use record::End;
+use stop::{CapFrom, Counts, Stop};
 
 /// What a report asks GitHub, as the bash asks it: each with its tries and
 /// bounds, which are the caller's.
@@ -215,8 +227,6 @@ pub struct Park {
     pub comments: bool,
     pub say: String,
     pub edit: Option<String>,
-    /// The host's line above the boxes of its question.
-    pub lead: String,
 }
 
 impl Park {
@@ -265,7 +275,7 @@ impl Park {
         let out = json!({"text": text, "question": null, "marker": self.marker,
                          "park": self.park_marker, "retry": !self.no_retry,
                          "comments": self.comments});
-        let body = q_render(Kind::Park, issue, 1, &out, &self.lead);
+        let body = q_render(Kind::Park, issue, 1, &out, "");
         (text, body)
     }
 
@@ -660,7 +670,6 @@ fn repeats(f: &Facts, sig: &str, step: &str) -> bool {
         ) == sig
 }
 
-/// The report of a cycle that ended.
 /// The image on the record of this attempt and the pi-rukas commit of its
 /// label, each empty when it is not there or of another shape.
 pub fn record_image(rec: &Value, attempt: u64) -> (String, String) {
@@ -832,6 +841,7 @@ impl LeanKind {
     }
 }
 
+/// The report of a cycle that ended.
 pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     let mut r = Report::default();
     let issue = f.issue;
@@ -896,8 +906,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     };
     let pr_state = said.pr_state.clone();
     let kebab = |c: char| c.is_ascii_lowercase() || c == '-';
-    let mut park_reason = v(&runner::word(&said.park_reason, kebab, 40));
-    let mut cap = v(&runner::word(&said.cap, in_cap, 80));
+    let park_reason = v(&runner::word(&said.park_reason, kebab, 40));
+    let cap = v(&runner::word(&said.cap, in_cap, 80));
     if status.is_empty() {
         status = "unknown".into();
     }
@@ -916,141 +926,21 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         }
     }
     let watched = f.file("runner_exit").text().is_some();
-    // The note of a container that never started. A regular file that could
-    // not be read is still the note, with its status not known. A link or a
-    // text out of shape is no note, and is said.
-    let mut nostart_rc = String::new();
-    let mut nostart_seen = false;
-    match f.file("nostart") {
-        File::Text(t) => {
-            nostart_rc = words(t, Some(100)).first().cloned().unwrap_or_default();
-            if re(r"^[1-9][0-9]{0,2}$", &nostart_rc) {
-                nostart_seen = true;
-            } else {
-                nostart_rc.clear();
-                if no_result {
-                    warn(
-                        &mut r,
-                        format!("the note of #{issue} that its container never started holds no exit status of 1 to 999, so it is not read"),
-                    );
-                }
-            }
-        }
-        File::Link if no_result => warn(
-            &mut r,
-            format!(
-                "the note of #{issue} that its container never started is a link, it is not read"
-            ),
-        ),
-        File::Unreadable if no_result => {
-            nostart_seen = true;
-            warn(
-                &mut r,
-                format!("the note of #{issue} that its container never started could not be read, so its exit status is not known"),
-            );
-        }
-        _ => {}
-    }
+    let notes = notes::read(f, no_result, &mut r.log);
+    let Notes {
+        nostart,
+        stalled: (_, stalled_step),
+        timed: (.., timed_step),
+        signal,
+        disk,
+        ..
+    } = &notes;
     let read_log_steps = no_result && watched && progress_seen;
-    // The two stop files of tehas work, each read ONCE: its seconds go with
-    // its step, so the step below and the stop below cannot disagree. A first
-    // word that is no count of seconds is no stop there and here, so neither
-    // the step nor the stop of that file counts.
-    let secs = |s: &str| re(r"^(0|[1-9][0-9]{0,8})$", s);
-    // A stop file that is there but unusable is said: it is the only account of
-    // why tehas stopped the container.
-    for (name, what) in [
-        ("stalled", "stall"),
-        ("timed", "time limit"),
-        ("stopped", "tehas stop"),
-    ] {
-        if f.file(name) == &File::Unreadable {
-            warn(
-                &mut r,
-                format!("the {what} note of #{issue} could not be read, so a stop for it is not recorded"),
-            );
-        }
-    }
-    let stalled = match f.file("stalled").text() {
-        Some(t) => {
-            let (a, b) = two_lines(t);
-            let at = RunWord::from(&*b);
-            if !secs(&a) {
-                warn(
-                    &mut r,
-                    format!("the stall note of #{issue} holds no count of seconds, so the stall is not recorded"),
-                );
-                ("0".to_string(), RunWord::default())
-            } else {
-                let s = if at.is_empty() || at == "-" {
-                    RunWord::default()
-                } else {
-                    at
-                };
-                (a, s)
-            }
-        }
-        None => ("0".into(), RunWord::default()),
-    };
-    let timed = match f.file("timed").text() {
-        Some(t) => {
-            let ws = words(t, Some(200));
-            let n = ws.first().cloned().unwrap_or_default();
-            let by = ws.get(1).cloned().unwrap_or_default();
-            let at = ws.get(2).cloned().unwrap_or_default();
-            if !secs(&n) {
-                warn(
-                    &mut r,
-                    format!("the time limit note of #{issue} holds no count of seconds, so the stop is not recorded"),
-                );
-                ("0".to_string(), String::new(), RunWord::default())
-            } else {
-                let s = if re(r"^[A-Za-z0-9_.:-]{1,40}$", &at) && at != "-" {
-                    RunWord::from(&*at)
-                } else {
-                    RunWord::default()
-                };
-                (n, by, s)
-            }
-        }
-        None => ("0".into(), String::new(), RunWord::default()),
-    };
-    // The signal note: the signal's name, or - when not known, and the step.
-    let signal = f.file("signal").text().map(|t| {
-        let ws = words(t, Some(200));
-        let word = |i: usize| ws.get(i).cloned().unwrap_or_default();
-        let (name, at) = (word(0), word(1));
-        let name = if re(r"^(TERM|INT|HUP)$", &name) {
-            name
-        } else {
-            String::new()
-        };
-        let at = if re(r"^[A-Za-z0-9_.:-]{1,40}$", &at) && at != "-" {
-            RunWord::from(&*at)
-        } else {
-            RunWord::default()
-        };
-        (name, at)
-    });
-    // The disk stop (src/scratch.rs): `cap <held> <max>` or
-    // `floor <held> <free> <floor>`, then the step in flight.
-    let disk: Option<(String, Vec<u64>, RunWord)> = f.file("disk").text().and_then(|t| {
-        let (a, b) = two_lines(t);
-        let ws: Vec<&str> = a.split(' ').collect();
-        let figures: Option<Vec<u64>> = ws.iter().skip(1).map(|w| w.parse().ok()).collect();
-        let figures = figures?;
-        let shaped = matches!((ws[0], figures.len()), ("cap", 2) | ("floor", 3));
-        let at = Some(RunWord::from(&*b)).filter(|at| *at != "-");
-        shaped.then(|| (ws[0].to_string(), figures, at.unwrap_or_default()))
-    });
-    let (stalled_secs, stalled_step) = &stalled;
-    let (timed_secs, timed_by, timed_step) = &timed;
-    let disk_step = disk.as_ref().map(|d| d.2.clone()).unwrap_or_default();
     let mut step_wanted = step == "-";
-    if !disk_step.is_empty() {
+    if disk.as_ref().is_some_and(|(.., at)| !at.is_empty()) {
         step_wanted = false;
     }
-    if nostart_seen {
+    if nostart.is_some() {
         step_wanted = false;
     }
     if !stalled_step.is_empty() || !timed_step.is_empty() {
@@ -1105,7 +995,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     if step == "-" {
         step_from = "result";
     }
-    if nostart_seen && no_result {
+    if nostart.is_some() && no_result {
         step = "no-step".into();
         step_from = "nostart";
     }
@@ -1113,7 +1003,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         step = stalled_step.clone();
         step_from = "stalled";
     }
-    if let Some((_, at)) = &signal {
+    if let Some((_, at)) = signal {
         if step == "-" && !at.is_empty() {
             step = at.clone();
             step_from = "signal";
@@ -1128,113 +1018,49 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             .text()
             .map(|t| first_bytes(t, 16))
             .unwrap_or_default();
-        if secs(&n) {
+        if is_secs(&n) {
             n
         } else {
             "0".to_string()
         }
     };
-    let kills = count("oom");
+    let counts = Counts {
+        kills: count("oom"),
+        forks: count("forks"),
+        pids: pids_limit(f.file("forks").text().unwrap_or("")),
+        runner_exit: watched.then_some(runner_rc),
+        host_saw: work_status == "killed",
+    };
+    let Counts { kills, forks, .. } = &counts;
     let mut killed = String::new();
     if kills != "0" {
         killed = format!(" {kills} processes were killed for memory in its container.");
     }
     killed += &comments_said(f);
-    let forks = count("forks");
-    let pids = pids_limit(f.file("forks").text().unwrap_or(""));
-    let (mut image_id, mut image_rukas) = (String::new(), String::new());
+    let mut image = (String::new(), String::new());
     match &f.record {
-        Ok(rec) => (image_id, image_rukas) = record_image(rec, f.attempt),
+        Ok(rec) => image = record_image(rec, f.attempt),
         Err(word) => warn(
             &mut r,
             format!("the record of #{issue} could not be read for its image ({word})"),
         ),
     }
-    let s60 = |s: &str| s.parse::<i64>().unwrap_or(0) / 60;
-    if stalled_secs != "0" {
-        if ["running", "unknown", "interrupted"].contains(&&*status) {
-            status = "stalled".into();
-        }
-        killed += &format!(
-            " None of its logs changed for {} min at step `{step}`, so tehas stopped it before its time limit.",
-            s60(stalled_secs)
-        );
-    }
-    // The time limit, from the one read of the timed file above.
-    if timed_secs != "0" {
-        if ["running", "unknown", "interrupted"].contains(&&*status) {
-            status = "timeout".into();
-        }
-        if step == "-" && !timed_step.is_empty() {
-            step = timed_step.clone();
-            step_from = "timed";
-        }
-        if timed_by == "runner" {
-            killed += &format!(
-                " It reached its time limit of {} min at step `{step}`, and the runner stopped there.",
-                s60(timed_secs)
-            );
-        } else {
-            killed += &format!(
-                " It ran past its time limit of {} min at step `{step}`, and the runner did not stop on its own, so tehas stopped it.",
-                s60(timed_secs)
-            );
-        }
-    }
-    let mib = |b: u64| b >> 20;
-    let disk_why = disk.as_ref().map(|(word, n, _)| match word.as_str() {
-        "cap" => format!(
-            "its scratch held {} MiB, over TEHAS_SCRATCH_MAX of {} MiB",
-            mib(n[0]),
-            mib(n[1])
-        ),
-        _ => format!(
-            "the scratch's disk had {} MiB free, under TEHAS_CYCLE_STOP_FREE of {} MiB, and its scratch was the largest there ({} MiB)",
-            mib(n[1]),
-            mib(n[2]),
-            mib(n[0])
-        ),
-    });
-    if let Some(why) = &disk_why {
-        if ["running", "unknown", "interrupted"].contains(&&*status) {
-            status = "stopped".into();
-        }
-        if step == "-" && !disk_step.is_empty() {
-            step = disk_step.clone();
-            step_from = "disk";
-        }
-        killed += &format!(" At step `{step}` {why}, so tehas stopped it.");
-    }
-    // The marker of `tehas stop`.
-    let mut stopped_by = String::new();
-    let mut stopped_at_shown = String::new();
-    let mut stopped_by_person = false;
-    if let Some(t) = f.file("stopped").text() {
-        let ws = words(t, Some(200));
-        let at = ws.first().cloned().unwrap_or_default();
-        stopped_by = ws.get(1).cloned().unwrap_or_default();
-        if !re(r"^[A-Za-z0-9._-]{1,64}$", &stopped_by) {
-            stopped_by.clear();
-        }
-        if re(r"^(0|[1-9][0-9]{0,9})$", &at) {
-            stopped_at_shown = iso(at.parse().unwrap_or(0));
-        }
-    }
-    if !stopped_at_shown.is_empty() {
-        if stopped_by.is_empty() {
-            stopped_by = "name not recorded".into();
-        }
-        stopped_by_person = true;
-        killed += &format!(
-            " A person stopped it with `tehas stop` ({stopped_by}, at {stopped_at_shown})."
-        );
-    }
-    if forks != "0" {
-        killed += &format!(
-            " Its container reached its {} (`--pids-limit`, which follows `TEHAS_MAX_CYCLES` and `TEHAS_SLICE_CONTAINERS`) and {forks} starts of a process were refused: what the cycle ran after that may not have run.",
-            limit_of(&pids)
-        );
-    }
+    let [review_held, reason, failure_from, failure_kind, failure_role, failure_cause] =
+        runner::progress_fields(progress);
+    let provider = failure_from == "result" && failure_kind == "provider";
+    let mut stop = Stop {
+        status,
+        step,
+        step_from,
+        killed,
+        cap,
+        reason,
+        park_reason,
+        failure_kind,
+        failure_cause,
+        provider,
+    };
+    stop::stopped(&notes, &counts, &mut stop);
     let mut branch = result_branch;
     if !(runner::branch_of(issue, &branch) || re(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$", &branch)) {
         branch.clear();
@@ -1246,127 +1072,23 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     if branch.is_empty() && lean {
         branch = format!("lean/issue-{issue}");
     }
-    let [review_held, mut reason, failure_from, failure_kind, failure_role, failure_cause] =
-        runner::progress_fields(progress);
-    let provider = failure_from == "result" && failure_kind == "provider";
     let lean_kind = (lean && failure_from == "result")
-        .then(|| LeanKind::of(&failure_kind))
+        .then(|| LeanKind::of(&stop.failure_kind))
         .flatten();
-    // A stop of tehas's own is its own cap.
-    let mut own = "";
-    let mut stop_why = String::new();
-    if nostart_seen && no_result {
-        own = "runner-never-started";
-        let ended = if nostart_rc.is_empty() {
-            "with an exit status that could not be read".to_string()
-        } else {
-            format!("with the exit status {nostart_rc}")
-        };
-        stop_why = format!("the container ended {ended} and wrote no line of its stream, so the driver wrote no event and no step started");
-    } else if timed_secs != "0" && (cap.is_empty() || status == "timeout") {
-        own = "wall-clock";
-        stop_why = if timed_by == "runner" {
-            format!("the cycle reached its time limit, TEHAS_WORK_TIMEOUT={timed_secs}s, at step {step}")
-        } else {
-            format!("tehas work stopped the container at the time limit of {timed_secs}s")
-        };
-    } else if stalled_secs != "0" && (cap.is_empty() || status == "stalled") {
-        own = "stall";
-        stop_why =
-            format!("tehas work stopped the container when no log changed for {stalled_secs}s");
-    } else if let Some(why) = disk_why
-        .as_ref()
-        .filter(|_| cap.is_empty() || status == "stopped")
-    {
-        own = "disk";
-        stop_why = format!("tehas work stopped the container: {why}");
-    } else if stopped_by_person && cap.is_empty() {
-        let tail = if reason.is_empty() {
-            String::new()
-        } else {
-            format!("; {reason}")
-        };
-        reason = runner::cut_reason(
-            &format!("tehas stop ended the cycle, run by {stopped_by} at {stopped_at_shown}, step {step} in flight{tail}"),
-        );
-    } else if let Some((name, _)) = signal
-        .as_ref()
-        .filter(|_| cap.is_empty() && ["running", "unknown", "interrupted"].contains(&&*status))
-    {
-        own = "signal";
-        stop_why = if name.is_empty() {
-            "a stop signal came to tehas work and it stopped the container".to_string()
-        } else {
-            format!("SIG{name} came to tehas work and it stopped the container")
-        };
-    }
-    if !own.is_empty() {
-        if !((own == "wall-clock" && timed_by == "runner") || own == "runner-never-started") {
-            stop_why += &format!(", step {step} in flight");
-        }
-        if !cap.is_empty() {
-            stop_why += &format!("; the runner had named the cap {cap}");
-        }
-        let tail = if reason.is_empty() {
-            String::new()
-        } else {
-            format!("; {reason}")
-        };
-        reason = runner::cut_reason(&format!("{stop_why}{tail}"));
-        cap = own.to_string();
-    }
-    // #1411: refused starts of a process are the cause of a stop that names
-    // none. A cap the run had, and a person's stop, come first.
-    let process_limit = cap.is_empty() && forks != "0" && !stopped_by_person;
-    if process_limit {
-        let own = "process-limit";
-        cap = if step == "-" {
-            own.to_string()
-        } else {
-            format!("{own}:{step}")
-        };
-        let tail = if reason.is_empty() {
-            String::new()
-        } else {
-            format!("; {reason}")
-        };
-        let in_flight = if step == "-" {
-            String::new()
-        } else {
-            format!(", step {step} in flight")
-        };
-        reason = runner::cut_reason(
-            &format!(
-                "its container reached its {} (--pids-limit, which follows TEHAS_MAX_CYCLES and TEHAS_SLICE_CONTAINERS) and refused {forks} starts of a process{in_flight}{tail}",
-                limit_of(&pids)
-            ),
-        );
-    }
-    // A container killed from outside the cycle, out of memory or by a kill
-    // nobody here sent, with no cap of its own: the kill is its end.
-    let container_killed =
-        cap.is_empty() && status == "killed" && !stopped_by_person && !process_limit;
-    if container_killed {
-        cap = "container-killed".into();
-        let in_flight = if step == "-" {
-            String::new()
-        } else {
-            format!(", step {step} in flight")
-        };
-        let memory = if kills == "0" {
-            "no process in it was counted as killed for memory".to_string()
-        } else {
-            format!("{kills} processes in it were killed for memory")
-        };
-        let tail = if reason.is_empty() {
-            String::new()
-        } else {
-            format!("; {reason}")
-        };
-        reason = runner::cut_reason(&format!(
-            "the container was killed with the exit status 137 and tehas did not stop it{in_flight}; {memory}{tail}"
-        ));
-    }
+    let cap_from = stop::own_cap(&notes, &counts, &mut stop, no_result);
+    let Stop {
+        step,
+        step_from,
+        killed,
+        cap,
+        reason,
+        failure_kind,
+        failure_cause,
+        ..
+    } = &stop;
+    let provider = stop.provider;
+    let mut status = stop.status.clone();
+    let mut park_reason = stop.park_reason.clone();
     if let Some((bad, of)) = unparsed(progress) {
         warn(
             &mut r,
@@ -1380,101 +1102,19 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             format!("the progress of #{issue} could not be read, so its rows are not summed into the totals"),
         );
     }
-    // The bot's pull requests on the branch.
-    let mut prs: Vec<Value> = vec![];
-    let mut unread = false;
-    if !branch.is_empty() {
-        r.asked.push(format!("prs {branch}"));
-        match ask.prs(&branch) {
-            Some(p) => prs = p,
-            None => {
-                unread = true;
-                warn(
-                    &mut r,
-                    format!(
-                        "the pull requests of {} could not be read",
-                        said_branch(&branch)
-                    ),
-                );
-            }
-        }
-    }
-    // An open pull request is the branch's live one whoever opened it: a
-    // refresh or a later attempt pushes to it. A merged or closed one speaks
-    // for this cycle only if this start opened it, or it is the pull request
-    // this refresh was approved for (#1747).
-    let refresh_of = approval_used(f)
-        .map(refresh_pr_of)
-        .and_then(|x| match x {
-            Value::Number(n) => Some(n.to_string()),
-            Value::String(s) => Some(s),
-            _ => None,
-        })
-        .filter(|n| re(r"^[1-9][0-9]{0,9}$", n))
-        .unwrap_or_default();
-    let url_of = |p: &Value| v(p.get("url").and_then(Value::as_str).unwrap_or(""));
-    // The numbers of the list's pull requests are the ones their digests
-    // carried: the port gave each entry its own number, so the report asks
-    // the site nothing for a number and a failed call cannot lose one.
-    let read: Vec<(String, Option<u64>)> = prs
-        .iter()
-        .map(|p| (url_of(p), p.get("number").and_then(Value::as_u64)))
-        .collect();
-    let number_is = |p: &Value, n: &str| {
-        p.get("number")
-            .and_then(Value::as_u64)
-            .is_some_and(|no| no.to_string() == n)
-    };
-    let takes = |p: &Value, st: &str| {
-        p.is_object()
-            && text(p, "state").to_ascii_uppercase() == st
-            && names_issue(p, issue)
-            && (st == "OPEN" || opened_at_or_after(p, f.started) || number_is(p, &refresh_of))
-            && p.get("url")
-                .and_then(Value::as_str)
-                .is_some_and(|u| re(r"^https://[A-Za-z0-9./_-]+$", u))
-    };
-    let taken = |st: &'static str| prs.iter().filter(move |p| takes(p, st));
-    let mut pr = taken("OPEN").next().map(url_of).unwrap_or_default();
-    let pr_draft = !pr.is_empty()
-        && prs.iter().any(|p| {
-            p.get("url").and_then(Value::as_str) == Some(pr.as_str())
-                && p.get("isDraft").and_then(Value::as_bool) == Some(true)
-        });
-    // An open pull request wins. A merged or closed one speaks only with no
-    // open one, and only the newest of them: an older merge or close is not
-    // the branch's end.
-    let created = |p: &&Value| tehas_core::time::from_iso_jq(&text(p, CREATED));
-    // Of two as new, the merged one: the last of the greatest.
-    let newest = taken("CLOSED")
-        .chain(taken("MERGED"))
-        .max_by_key(created)
-        .filter(|_| pr.is_empty());
-    let ended_in = |st: &str| {
-        newest
-            .filter(|p| text(p, "state").to_ascii_uppercase() == st)
-            .map(url_of)
-            .unwrap_or_default()
-    };
-    let merged_pr = ended_in("MERGED");
-    let closed_pr = ended_in("CLOSED");
-    let mine: Vec<bool> = prs
-        .iter()
-        .filter(|p| p.is_object())
-        .map(|p| names_issue(p, issue))
-        .collect();
-    let foreign = if mine.iter().any(|m| !m) && !mine.iter().any(|m| *m) {
-        format!(
-            " The branch `{}` has a pull request of the bot that does not name this issue, so it is not taken as this cycle's.",
-            said_branch(&branch)
-        )
-    } else {
-        String::new()
-    };
+    let pulls = pulls::read(f, &branch, ask, &mut r);
+    let Pulls {
+        unread,
+        merged: merged_pr,
+        closed: closed_pr,
+        foreign,
+        ..
+    } = &pulls;
+    let mut pr = pulls.open.clone();
 
     let mut summary = format!("status `{status}`, last step `{step}`, {mins} min");
-    if step != "-" {
-        match step_from {
+    if *step != "-" {
+        match *step_from {
             "log" => {
                 summary = format!("status `{status}`, last step `{step}` read from its run log, {mins} min")
             }
@@ -1493,7 +1133,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     let mut why = String::new();
     if OWN_CAPS.contains(&cap.as_str()) {
         why = format!(" tehas stopped the cycle: the cap `{cap}`.");
-    } else if process_limit || container_killed {
+    } else if cap_from == CapFrom::Container {
         why = format!(" Its cause is recorded as the cap `{cap}`.");
     } else if !cap.is_empty() {
         let pr_why = if park_reason.is_empty() {
@@ -1511,7 +1151,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     if cap == "deadline" {
         why += " It reached its deadline before the time limit and started no new step.";
     }
-    if own.is_empty()
+    if cap_from != CapFrom::Tehas
         && failure_from == "result"
         && !failure_kind.is_empty()
         && failure_kind != "cap"
@@ -1602,32 +1242,31 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         && closed_pr.is_empty();
     let pm = park_marker(
         issue,
-        &step,
-        &cap,
+        step,
+        cap,
         &park_reason,
-        &failure_kind,
-        &failure_cause,
+        failure_kind,
+        failure_cause,
         provider,
     );
     let typed = park_typed(
         issue,
-        &step,
-        &cap,
+        step,
+        cap,
         &park_reason,
-        &failure_kind,
-        &failure_cause,
+        failure_kind,
+        failure_cause,
         provider,
     );
-    let sig =
-        tehas_core::question::park_sig(&step, &cap, &park_reason, &failure_kind, &failure_cause);
+    let sig = tehas_core::question::park_sig(step, cap, &park_reason, failure_kind, failure_cause);
     let base = Park {
         handoff: handoff.clone(),
         usage: usage.clone(),
         marker: marker.clone(),
         park_marker: pm,
         park: typed,
-        repeat: if !provider && repeats(f, &sig, &step) {
-            repeat_line(&step, &cap)
+        repeat: if !provider && repeats(f, &sig, step) {
+            repeat_line(step, cap)
         } else {
             String::new()
         },
@@ -1650,7 +1289,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             attempt: f.attempt.to_string(),
             reason: why,
             step: (!step.is_empty()).then(|| step.to_string()),
-            pr: number_of(&read, pr).map(|n| n.to_string()),
+            pr: number_of(&pulls.numbers, pr).map(|n| n.to_string()),
         }
     };
     let park = |call: Verb, text: String, auto: String| {
@@ -1679,44 +1318,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         let end = if no_result { "" } else { ".result.json" };
         log_where += &format!(", and what its driver said is in `~/tehas/logs/{log}{end}` there");
     }
-    let mut kept_at = if f.workdir_dir {
-        f.workdir.clone()
-    } else if f.before_retry_dir {
-        format!("{}.before-retry", f.workdir)
-    } else {
-        String::new()
-    };
-    if !f.home.is_empty() {
-        if let Some(rest) = kept_at.strip_prefix(&format!("{}/", f.home)) {
-            kept_at = format!("~/{rest}");
-        }
-    }
-    let kept_said = if kept_at.is_empty() {
-        "This cycle left no workspace on this host".to_string()
-    } else {
-        format!("The workspace is kept at `{kept_at}`")
-    };
-    let parent = f
-        .workdir
-        .rsplit_once('/')
-        .map(|(p, _)| p.to_string())
-        .unwrap_or_default();
-    // A cycle that ran elsewhere has no workspace here to remove or warn of.
-    let tidy = Action::Tidy {
-        remove: if f.workspaces_marked {
-            vec![f.workdir.clone(), format!("{}.before-retry", f.workdir)]
-        } else {
-            vec![]
-        },
-        warn: if f.workspaces_marked || f.workdir.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "WARN: {parent} is not marked by tehas work, leaving the workspace {}",
-                f.workdir
-            )
-        },
-    };
+    let kept_said = workspace::kept(f);
+    let tidy = workspace::tidy(f);
     let mut rc = f.rc;
     // A refresh lean finished answers 0 with a handoff: it merged the base
     // into the pull request, ran its checks and pushed. Nothing landed, and
@@ -1732,7 +1335,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         && cap.is_empty()
         && failure_from == "result"
         && failure_kind == "verify")
-        .then(|| Protected::of(&reason))
+        .then(|| Protected::of(reason))
         .flatten();
     // The word the end of a start that never ran carries. The park's reason and
     // the summary keep the status below, unless tehas has its own word for the
@@ -1741,7 +1344,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     // tehas work refused the start: with 4, or with 78 and its note on lean.
     let lean_refused = rc == 78 && matches!(f.file("lean-refused"), File::Text(_));
     let never_started = rc == 4 || lean_refused;
-    let files_changed = rc == 4 && matches!(f.file(crate::gives::FILES_CHANGED), File::Text(_));
+    let files_changed = never_ran::files_changed(f);
     // tehas work's 78 for a refresh whose pull request conflicts.
     let conflicted = match f.file(crate::conflict::NOTE) {
         File::Text(t) if rc == 78 && !never_started => crate::conflict::said(t),
@@ -1799,6 +1402,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         format!(" Its branch has an open pull request: {pr}")
     };
 
+    // One `if` on purpose: an arm counts only since the ones before it did not,
+    // so their order is the logic and stays in one place.
     if !merged_pr.is_empty() {
         r.actions.push(running());
         if rc == 0 && status == "merged" {
@@ -1847,10 +1452,10 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
                 format!("Tehas started no cycle: {fault}, and nothing of it ran. Once the push works again, a person applies `tehas:ready` to this issue once more; {log_where}.{s}")
             }));
         }
-    } else if unread && !no_push {
+    } else if *unread && !no_push {
         r.arm = "prs-unread";
         parked_now = true;
-        r.actions.push(park(park_args("", &cap, &status, &step, &pr), format!(
+        r.actions.push(park(park_args("", cap, &status, step, &pr), format!(
             "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `{}` ({summary}, runner exit {runner_rc}). Look for one on the code host before you retry. {kept_said}; {log_where}.{killed}",
             said_branch(&branch)
         ), String::new()));
@@ -1862,17 +1467,17 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         } else {
             branch.clone()
         };
-        r.actions.push(park(park_args("", &cap, &status, &step, &pr), format!(
+        r.actions.push(park(park_args("", cap, &status, step, &pr), format!(
             "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `{}` ({summary}). Nothing was removed; {log_where}.{killed}{open_pr}{foreign}",
             said_branch(&b)
         ), String::new()));
     } else if (continued
         || ((rc == 10 || rc == 11)
             && status == "handoff"
-            && (tehas_core::outcome::waits_only_for_a_merge(&cap) || protected.is_some())
+            && (tehas_core::outcome::waits_only_for_a_merge(cap) || protected.is_some())
             && review_held == "false"))
         && !pr.is_empty()
-        && !(lean && (pr_draft || (pr_state != "ready" && protected.is_none())))
+        && !(lean && (pulls.draft || (pr_state != "ready" && protected.is_none())))
         && {
             r.asked.push("attention".into());
             match ask.attention() {
@@ -1919,16 +1524,16 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         });
         r.actions.push(tidy);
     } else if (continued || ((rc == 10 || rc == 11) && status == "handoff")) && !pr.is_empty() {
-        let held = if review_held == "true" && tehas_core::outcome::waits_only_for_a_merge(&cap) {
+        let held = if review_held == "true" && tehas_core::outcome::waits_only_for_a_merge(cap) {
             " Its review ran out of rounds with findings still open, so it is not waiting only for a merge."
-        } else if review_held.is_empty() && tehas_core::outcome::waits_only_for_a_merge(&cap) {
+        } else if review_held.is_empty() && tehas_core::outcome::waits_only_for_a_merge(cap) {
             let s = " Its progress does not say whether its review left findings open, so it is not taken for a pull request that waits only for a merge.";
             warn(&mut r, format!("the progress of #{issue} does not say whether its review held findings, so its pull request is not said to wait only for a merge"));
             s
         } else {
             ""
         };
-        if lean && pr_draft {
+        if lean && pulls.draft {
             why = format!(
                 " Lean left its pull request a draft, so it does not wait only for a merge.{why}"
             );
@@ -1937,17 +1542,15 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         } else if cap.is_empty() && !continued {
             why = " The result names no cap, so it is not taken for a pull request that waits only for a merge.".into();
         }
-        let of_pr = prs.iter().find(|p| url_of(p) == pr);
-        let checks = match of_pr.filter(|_| cap == CI_CAP) {
-            Some(p) => {
-                r.asked.push("checks".into());
-                checks_said(ask.checks(p["headCommit"].as_str().unwrap_or_default()))
-            }
-            None => String::new(),
+        let checks = if cap == CI_CAP {
+            r.asked.push("checks".into());
+            checks_said(ask.checks(&pulls.head))
+        } else {
+            String::new()
         };
         r.arm = "handoff-parked";
         parked_now = true;
-        r.actions.push(park(park_args("", &cap, &status, &step, &pr), format!(
+        r.actions.push(park(park_args("", cap, &status, step, &pr), format!(
             "Tehas cycle handed off with its pull request open: {summary} (runner exit {runner_rc}).{why}{held}{checks} Read the pull request before you retry: {pr}. {kept_said}; {log_where}.{killed}{foreign}"
         ), String::new()));
     } else if done_why == "closed" {
@@ -1980,7 +1583,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         r.arm = "not-ready";
         parked_now = true;
         let setting = LeanKind::Setup.said();
-        r.actions.push(park(park_args("not-ready", &cap, &status, &step, &pr), format!(
+        r.actions.push(park(park_args("not-ready", cap, &status, step, &pr), format!(
             "Tehas cycle stopped: lean stopped on the repository's setup, not on this issue ({summary}, runner exit {runner_rc}). The issue's text is fine.{setting} A person makes the change: a cycle never changes `.pi/`. See [the lean driver's settings]({LEAN_SETTINGS_DOC}), then retry. {kept_said}; {log_where}.{killed}"
         ), String::new()));
     } else if lean && rc == 11 && status == "aborted" {
@@ -2003,7 +1606,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             format!("Tehas cycle stopped: lean found this issue not ready to build from ({summary}, runner exit {runner_rc}).{fix}{rules} {kept_said}; {log_where}.{killed}")
         };
         r.actions.push(park(
-            park_args("not-ready", &cap, &status, &step, &pr),
+            park_args("not-ready", cap, &status, step, &pr),
             said,
             String::new(),
         ));
@@ -2016,8 +1619,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         let stopped = if pr.is_empty() {
             "without a pull request".to_string()
         } else {
-            let n = number_of(&read, &pr);
-            let draft = if pr_draft { " (draft)" } else { "" };
+            let n = number_of(&pulls.numbers, &pr);
+            let draft = if pulls.draft { " (draft)" } else { "" };
             match n {
                 Some(n) => format!("with pull request #{n} open{draft}"),
                 None => format!("with its pull request open{draft}"),
@@ -2052,7 +1655,6 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             "Tehas cycle stopped {stopped}: {stopped_how}.{refused_said}{why}{handoff_said} {kept_said}; {log_where}.{killed}{open_pr}{foreign}"
         );
         let mut park_why = "";
-        let lead = String::new();
         r.arm = "parked";
         if never_started {
             r.arm = "never-ran";
@@ -2066,46 +1668,15 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             // the status below, unless tehas has its own word for the refusal,
             // which wins. The poll holds a non-run by its reason.
             end_status = "refused".into();
-            let (mut by, mut epoch) = (f.start_by.clone(), f.approval_at.clone());
-            match f.start_how.as_str() {
-                "refresh" => {
-                    by = base_by.clone();
-                    epoch = base_at.clone();
-                }
-                "outage-retry" => epoch.clear(),
-                _ => {}
-            }
-            if !re(r"^[A-Za-z0-9-]{1,39}$", &by) {
-                by.clear();
-            }
-            let at = epoch.parse::<i64>().ok().map(iso).unwrap_or_default();
-            let said = if !by.is_empty() && !at.is_empty() {
-                format!(" @{by} approved this start at {at}; tehas keeps no record of an approval that started nothing, so a fresh `tehas:ready` asks for another start.")
-            } else if !by.is_empty() {
-                format!(" @{by} approved this start; tehas keeps no record of an approval that started nothing, so a fresh `tehas:ready` asks for another start.")
-            } else {
-                " No approval of this start is recorded on this host: a fresh `tehas:ready` is needed.".to_string()
-            };
-            parked = format!("Tehas started no cycle: tehas work refused the start before its runner ran (runner exit {runner_rc}). It refuses one, for example, when the issue changed after its approval, when the approval or the issue cannot be read, or when an image or file the issue links cannot be given to the cycle. Nothing of it ran: no workspace, no container, no step, no usage.{said} The comment before this one names it; {log_where}.");
-            if rc != 4 && refused.as_ref().is_some_and(|r| r.fault) {
-                // Tehas passed what work-lean never takes: no image and no
-                // label fixes that, so the park asks for neither. Its reason is
-                // no lean refusal, so a Retry is not held for the label.
-                let said = refused.as_ref().map_or("", |r| r.said.as_str());
-                let verb = Driver::Lean.verb();
-                parked = format!("Tehas started no cycle: this start's driver is `lean`, and tehas gave `{verb}` what it never takes (runner exit {runner_rc}). This is a fault in tehas, not in the issue or the sandbox image, and nothing of it ran. {said} Update tehas to a release that fixes it, then retry; {log_where}.");
-            } else if rc != 4 {
-                let lacks = refused
-                    .as_ref()
-                    .map_or("The log names what the image lacks.", |r| r.said.as_str());
-                // The image cannot run the one driver as this start asks:
-                // nothing else starts in its place, so the park asks for the
-                // image to be rebuilt and the start asked for again.
-                parked = format!("Tehas started no cycle: this start's driver is `lean`, and the sandbox image cannot run it as this start asks (runner exit {runner_rc}), and nothing of it ran. {lacks} Rebuild the sandbox image on a pi-rukas that supports this, then apply `tehas:ready` again; {log_where}.");
-                park_why = tehas_core::question::LEAN_REFUSED;
-            } else if files_changed {
-                park_why = crate::gives::FILES_CHANGED;
-            }
+            let said = never_ran::words(
+                f,
+                refused.as_ref(),
+                (&base_by, &base_at),
+                runner_rc,
+                &log_where,
+            );
+            parked = said.text;
+            park_why = said.reason;
         } else if let Some(said) = &conflicted {
             r.arm = "refresh-conflict";
             park_why = crate::conflict::NOTE;
@@ -2123,15 +1694,11 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             parked += " Only the cycle's own result names the outage, so tehas does not start it again on its own: it waits for a person.";
         }
         parked_now = true;
-        let mut p = park(
-            park_args(park_why, &cap, &status, &step, &pr),
+        r.actions.push(park(
+            park_args(park_why, cap, &status, step, &pr),
             parked,
             String::new(),
-        );
-        if let Action::Park(b) = &mut p {
-            b.lead = lead;
-        }
-        r.actions.push(p);
+        ));
     }
     if !refreshed.is_empty() {
         r.actions.push(Action::RefreshOff {
@@ -2155,81 +1722,32 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     {
         parked_now = true;
     }
-    // The end on the cycle's record. The paths of the result and the progress
-    // are the caller's to add, for each of `files`, when it records the end.
-    r.end = Some(Verb::CycleEndByReport(Box::new(EndByReport {
-        issue,
-        attempt: f.attempt.to_string(),
+    let end = End {
+        rc,
         status: said_status.to_string(),
-        step: step.to_string(),
-        rc: rc.to_string(),
-        oom: kills.clone(),
-        forks: forks.clone(),
-        runner_exit: watched.then(|| runner_rc.to_string()),
-        host_saw: work_status == "killed",
-        stalled: (stalled_secs != "0").then(|| stalled_secs.clone()),
-        timed: timed_secs != "0",
-        branch: (!branch.is_empty()).then(|| branch.clone()),
-        pr: number_of(&read, &pr).map(|n| n.to_string()),
-        result: None,
-        progress: None,
-        cap: (!cap.is_empty()).then(|| cap.clone()),
-        park_reason: (!park_reason.is_empty()).then(|| park_reason.clone()),
-        failure_kind: (!failure_kind.is_empty()).then(|| failure_kind.clone()),
-        failure_cause: (!failure_cause.is_empty()).then(|| failure_cause.clone()),
-        provider,
+        pr,
+        park_reason,
         parked: parked_now,
-        // A signal stopped the cycle: its line of history says so (T11.3).
         never_ran,
-        signalled: f.signalled,
-    })));
+        // The writes say whether one of them carried it.
+        handoff_delivered: if lean_posted {
+            Some(true)
+        } else {
+            (!handoff.is_empty()).then_some(false)
+        },
+    };
+    r.end = Some(record::end_call(
+        f, &notes, &counts, &stop, &pulls, &end, &branch,
+    ));
     for (k, name) in [("result", "result.json"), ("progress", "progress.json")] {
         if matches!(f.file(name), File::Text(_) | File::Link) {
             r.files.push(k.to_string());
         }
     }
-    let mut h = Map::new();
-    h.insert("started".into(), json!(f.started));
-    h.insert("rc".into(), json!(rc));
-    for (k, val) in [
-        ("status", said_status),
-        ("step", &step),
-        ("cap", &cap),
-        ("park_reason", &park_reason),
-        ("failure_kind", &failure_kind),
-        ("failure_cause", &failure_cause),
-    ] {
-        if !val.is_empty() {
-            h.insert(k.into(), json!(val));
-        }
-    }
-    h.insert("provider".into(), json!(provider));
-    h.insert("parked".into(), json!(parked_now));
-    for (k, val) in [("pr", &pr), ("by", &f.start_by), ("how", &f.start_how)] {
-        if !val.is_empty() {
-            h.insert(k.into(), json!(val));
-        }
-    }
-    r.history = Value::Object(h);
-    if !image_id.is_empty() {
-        r.analytics.extend(["--image".into(), image_id.clone()]);
-        if !f.image_built.is_empty() {
-            r.analytics
-                .extend(["--image-built".into(), f.image_built.clone()]);
-        }
-    }
-    if !image_rukas.is_empty() {
-        r.analytics
-            .extend(["--rukas-image".into(), image_rukas.clone()]);
-    }
-    r.analytics.extend([
-        "--oom".into(),
-        kills.clone(),
-        "--forks".into(),
-        forks.clone(),
-    ]);
-    r.pr_number = number_of(&read, &pr);
-    if !pr.is_empty() && r.pr_number.is_none() {
+    record::history(f, &stop, &end, &mut r);
+    r.analytics = record::analytics(f, &counts, &image);
+    r.pr_number = number_of(&pulls.numbers, &end.pr);
+    if !end.pr.is_empty() && r.pr_number.is_none() {
         // The digest of the list carries no number for this pull request:
         // the report says so once and asks the site nothing.
         warn(
@@ -2237,39 +1755,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             "the pull request number is not in the digest".to_string(),
         );
     }
-    r.after = After {
-        ended: Ended {
-            issue,
-            started: f.started,
-            rc,
-            status: said_status.to_string(),
-            step: step.to_string(),
-            pr: pr.clone(),
-            kills: kills.clone(),
-            image: image_id.clone(),
-            rukas: image_rukas.clone(),
-            cap: cap.clone(),
-            reason: reason.clone(),
-            // The writes say whether one of them carried it.
-            handoff_delivered: if lean_posted {
-                Some(true)
-            } else {
-                (!handoff.is_empty()).then_some(false)
-            },
-        },
-        attempt: f.attempt,
-        park_reason,
-        failure_kind,
-        failure_cause,
-        provider,
-        parked: parked_now,
-        by: f.start_by.clone(),
-        how: f.start_how.clone(),
-        image_built: f.image_built.clone(),
-        forks: forks.clone(),
-        signalled: f.signalled,
-        ..After::default()
-    };
+    r.after = record::after(f, &counts, &stop, &end, &image);
     r.status_run = !f.signalled;
     r
 }

@@ -3185,6 +3185,54 @@ fn a_kept_lean_record_gives_a_lean_run_its_steps() {
     assert_eq!(names(&r), stream);
 }
 
+// The driver writes a step's start and end in Unix milliseconds, and no end
+// for one that never ended.
+#[test]
+fn a_lean_runs_steps_keep_their_times() {
+    let home = scratch("lean-times");
+    let started = secs("2026-10-18T10:16:39Z");
+    cycle(
+        &home,
+        "headless-316134e",
+        started,
+        json!({"at": iso(started + 400), "started": started, "rc": 10, "status": "handoff"}),
+    );
+    let approval = json!({"at": iso(started - 90), "how": "approved", "driver": "lean"});
+    fact(&home, 7, "approval", approval);
+    let at = |s: i64| (started + s) * 1000 + 250;
+    put_at(
+        h(&home).cycle_note(7, "lean-state.json"),
+        &json!({"schema": 1, "issue": 7, "steps": [
+            {"state": "verify", "startedAt": at(5), "endedAt": at(65)},
+            {"state": "build", "startedAt": at(65), "endedAt": at(305)},
+            {"state": "verify", "startedAt": at(305), "endedAt": at(305) + 900},
+            {"state": "review"},
+            {"state": "ci", "startedAt": "soon", "endedAt": -1},
+            {"state": "publish", "startedAt": at(310)},
+        ]})
+        .to_string(),
+    );
+    let r = run::read(&home, 7, &given(&home, 7)).unwrap();
+    let step = |step: &str, round, from: Option<i64>, to: Option<i64>, seconds| run::Step {
+        step: step.into(),
+        round,
+        started: from.map(|s| started + s),
+        ended: to.map(|s| started + s),
+        seconds,
+    };
+    assert_eq!(
+        r.steps,
+        [
+            step("verify", 1, Some(5), Some(65), Some(60)),
+            step("build", 1, Some(65), Some(305), Some(240)),
+            step("verify", 2, Some(305), Some(306), Some(0)),
+            step("review", 1, None, None, None),
+            step("ci", 1, None, None, None),
+            step("publish", 1, Some(310), None, None),
+        ]
+    );
+}
+
 // The live files of one poll, as tehasbot status and tehas-dispatch write
 // them, at `at`, and the energy file a 1.4 host left, which no sample reads.
 fn live(home: &Path, at: i64, why: &str, limit_room: Option<i64>) {
