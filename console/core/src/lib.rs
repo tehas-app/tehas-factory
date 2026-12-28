@@ -18,6 +18,7 @@ pub mod disk;
 pub mod driver;
 pub mod egress;
 pub mod end_fault;
+pub mod entries;
 pub mod env_file;
 pub mod events;
 pub mod exit;

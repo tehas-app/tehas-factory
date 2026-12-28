@@ -13,6 +13,7 @@
 //! no real key, no network, no clock.
 
 use super::*;
+use crate::entries::is_label;
 
 /// The bare prefix of a third world that is neither of the two. The
 /// policy-world words come from the reader's own constants, not a second

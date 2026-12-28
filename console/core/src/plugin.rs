@@ -41,12 +41,12 @@ pub mod verdict;
 pub mod version_pin;
 pub mod vetted;
 
+pub use crate::entries::adapter_label;
 pub use crate::run_word as run;
 pub use crate::settings::plugins::{
     edge_names, entries_of, off_list, pinned_of, repo_spelling, twice, At, Entry, Pin, Pinned,
     MAX_DEFAULT, SECRET_WORDS,
 };
-use std::sync::OnceLock;
 pub use tehas_plugin_manifest::caps::*;
 #[cfg(test)]
 use tehas_plugin_manifest::shown::unruly;
@@ -79,57 +79,6 @@ pub fn callback_url(domain: &str, one_level: bool) -> String {
         "https://{}/_auth/callback",
         crate::settings::edge_name("plugins", domain, one_level)
     )
-}
-
-/// The release's own default entries, `api/plugins-default`, compiled
-/// in: install.sh installs no api/, so a program has no copy of them
-/// to read.
-const DEFAULT_ENTRIES: &[u8] = include_bytes!("../../../api/plugins-default");
-
-/// The name of the release's adapter plugin as a person knows it: the
-/// `label` of the release's default entry, compiled in, so it answers
-/// before any host runs. The answer is the entry's own label under the
-/// reader's rule, held on first call: this file keeps no word of its
-/// own and asks no host and no socket, so it is there in setup, in a
-/// failure and on a page. It is a name, never a comparison: nothing
-/// branches on its value. An entry with no usable label answers
-/// nothing: the call is refused with the reader's reason words, since
-/// the host's take and the vetting tool refuse such an entry and no
-/// fallback word stands in.
-pub fn adapter_label() -> &'static str {
-    static LABEL: OnceLock<String> = OnceLock::new();
-    LABEL
-        .get_or_init(|| {
-            vetted::default_adapter_label(DEFAULT_ENTRIES).unwrap_or_else(|why| panic!("{why}"))
-        })
-        .as_str()
-}
-
-/// The shapes of the adapters' tokens in the release's default entries,
-/// held on first call. None where the entries cannot be read, which a
-/// reader takes as "any text may hold one", never as "no shapes". It does
-/// not panic as [`adapter_label`] does: the mask asks it, and a mask that
-/// panicked once would panic on every line after.
-pub(crate) fn token_shapes() -> Option<&'static [vetted::TokenShape]> {
-    static SHAPES: OnceLock<Option<Vec<vetted::TokenShape>>> = OnceLock::new();
-    SHAPES
-        .get_or_init(|| token_shapes_of(DEFAULT_ENTRIES))
-        .as_deref()
-}
-
-/// The token shapes of every adapter entry in `bytes`, whatever its state
-/// or its pin: a token outlives both. None when the entries do not parse,
-/// when none is an adapter's, or when an adapter's names no shapes.
-pub(crate) fn token_shapes_of(bytes: &[u8]) -> Option<Vec<vetted::TokenShape>> {
-    let shapes = vetted::parse_defaults(bytes)
-        .ok()?
-        .entries
-        .into_iter()
-        .filter(|d| vetted::policy_is_adapter(&d.entry.policy))
-        .map(|d| d.entry.token_shapes)
-        .collect::<Option<Vec<_>>>()?
-        .concat();
-    (!shapes.is_empty()).then_some(shapes)
 }
 
 #[cfg(test)]
@@ -463,40 +412,5 @@ mod tests {
         assert_eq!(twice(&edge_names(&p, "demo.example.org", true)), None);
         let same = ["a".to_string(), "b".to_string(), "a".to_string()];
         assert_eq!(twice(&same), Some("a"));
-    }
-
-    /// The adapter's label for people's words is the compiled default
-    /// entry's own label and nothing else: the answer is read over the
-    /// compiled bytes, so it is the entry's label when the entry names
-    /// a usable one, and the reader's own refusal, naming the entry,
-    /// when it names none. There is no word of this file in the answer.
-    #[test]
-    fn the_label_is_the_shipped_entry_s() {
-        let read =
-            vetted::parse_defaults(DEFAULT_ENTRIES).expect("the shipped default entries read");
-        let entries: Vec<&vetted::DefaultEntry> = read
-            .entries
-            .iter()
-            .filter(|d| vetted::policy_is_adapter(&d.entry.policy))
-            .collect();
-        assert_eq!(
-            entries.len(),
-            1,
-            "the compiled file gives one adapter entry"
-        );
-        match vetted::default_adapter_label(DEFAULT_ENTRIES) {
-            Ok(label) => assert_eq!(
-                Some(label.as_str()),
-                entries[0].entry.label.as_deref(),
-                "the answer is the compiled entry's own label"
-            ),
-            Err(why) => {
-                assert!(
-                    entries[0].entry.label.is_none(),
-                    "only an entry with no label is refused: {why}"
-                );
-                assert!(why.contains("names no label"), "{why}");
-            }
-        }
     }
 }

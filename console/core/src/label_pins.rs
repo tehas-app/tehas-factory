@@ -80,7 +80,7 @@ impl std::fmt::Display for Unreadable {
             f,
             "the label pins in {FILE} cannot be read ({}): no granting label counts until they can. Make {FILE} a regular file, readable by tehas, of <name><tab><id> lines; or, after checking the tehas labels on {}, remove it and run tehas labels to pin them again",
             self.0,
-            crate::plugin::adapter_label(),
+            crate::entries::adapter_label(),
         )
     }
 }

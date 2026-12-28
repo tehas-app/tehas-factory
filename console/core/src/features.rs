@@ -157,7 +157,7 @@ impl AdapterPin {
 /// The one plugin name the release's default entries hold: the file names
 /// the adapter's plugin, and the code carries none of its own. None when
 /// the entries name no plugin or name two, as none is then singled out.
-fn sole_plugin(read: &crate::plugin::vetted::Defaults) -> Option<String> {
+fn sole_plugin(read: &crate::entries::Defaults) -> Option<String> {
     let mut names: Vec<&str> = read.entries.iter().map(|d| d.plugin.as_str()).collect();
     names.sort_unstable();
     names.dedup();
@@ -173,7 +173,7 @@ fn sole_plugin(read: &crate::plugin::vetted::Defaults) -> Option<String> {
 pub fn release_adapter_plugin(defaults: &[u8], pin: &str) -> Result<String, String> {
     let pinned = AdapterPin::parse(pin)
         .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
-    let read = crate::plugin::vetted::parse_defaults(defaults)
+    let read = crate::entries::parse_defaults(defaults)
         .map_err(|why| format!("the release's default entries do not read: {why}"))?;
     adapter_plugin(&read, &pinned)
 }
@@ -185,9 +185,9 @@ pub fn release_adapter_plugin(defaults: &[u8], pin: &str) -> Result<String, Stri
 pub(crate) fn entry_hosts(defaults: &[u8], pin: &str) -> Result<Vec<String>, String> {
     let pinned = AdapterPin::parse(pin)
         .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
-    let read = crate::plugin::vetted::parse_defaults(defaults)
+    let read = crate::entries::parse_defaults(defaults)
         .map_err(|why| format!("the release's default entries do not read: {why}"))?;
-    let one = crate::plugin::vetted::default_adapter(&read, &pinned)
+    let one = crate::entries::default_adapter(&read, &pinned)
         .map_err(|why| format!("the release's adapter entry is held: {why}"))?;
     let hosts: Vec<String> = one
         .entry
@@ -214,11 +214,8 @@ pub fn release_entry_hosts() -> Result<Vec<String>, String> {
 }
 
 /// [`release_adapter_plugin`] over entries and a pin already read.
-fn adapter_plugin(
-    read: &crate::plugin::vetted::Defaults,
-    pinned: &AdapterPin,
-) -> Result<String, String> {
-    crate::plugin::vetted::default_adapter(read, pinned)
+fn adapter_plugin(read: &crate::entries::Defaults, pinned: &AdapterPin) -> Result<String, String> {
+    crate::entries::default_adapter(read, pinned)
         .map(|d| d.plugin.clone())
         .or_else(|why| {
             sole_plugin(read).ok_or(format!(
@@ -282,7 +279,7 @@ pub fn release_entry(
 ) -> Result<crate::plugin::vetted::Entry, String> {
     let pinned = AdapterPin::parse(pin)
         .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
-    let read = crate::plugin::vetted::parse_defaults(defaults)
+    let read = crate::entries::parse_defaults(defaults)
         .map_err(|why| format!("the release's default entries do not read: {why}"))?;
     // The plugin is named by the entries, never by this code, so the holds
     // below keep their words for a file that names no adapter at all.
@@ -2561,10 +2558,9 @@ mod tests {
     fn the_entry_hosts_are_the_origins_of_the_checked_entry() {
         let hosts = entry_hosts(SHIPPED_DEFAULTS, SHIPPED_PIN)
             .expect("the release's entry names its origins");
-        let read =
-            crate::plugin::vetted::parse_defaults(SHIPPED_DEFAULTS).expect("the entries read");
+        let read = crate::entries::parse_defaults(SHIPPED_DEFAULTS).expect("the entries read");
         let pinned = AdapterPin::parse(SHIPPED_PIN).expect("the pin reads");
-        let one = crate::plugin::vetted::default_adapter(&read, &pinned)
+        let one = crate::entries::default_adapter(&read, &pinned)
             .expect("the release's default entries name their adapter");
         let origins = one
             .entry
