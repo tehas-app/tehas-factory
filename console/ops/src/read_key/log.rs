@@ -163,6 +163,11 @@ impl Log {
         self.last.contains_key(id)
     }
 
+    /// Whether a line of it does not read.
+    pub fn is_torn(&self) -> bool {
+        self.torn
+    }
+
     /// Whether it has lost a line that `store` or the log itself still shows.
     pub fn is_short(&self, store: &Store) -> bool {
         self.torn || !store.removed.is_subset(&self.removed)
