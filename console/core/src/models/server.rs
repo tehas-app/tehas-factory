@@ -32,13 +32,15 @@ where
     }
 }
 
+// `-g` in both requests: a bracket or a brace in an address is that sign, and
+// no range of addresses.
 impl<F> ModelServer for CurlModels<F>
 where
     F: Fn(&[String], &str, Duration) -> Result<String, NoAnswer>,
 {
     fn offered(&self, at: &ModelEndpoint) -> Result<Vec<String>, NoModels> {
         let config = config(at, "/models").ok_or(NoModels::Silent)?;
-        let args = ["-fsS", "-K", "-", "-m", &self.seconds.to_string()].map(String::from);
+        let args = ["-fsS", "-g", "-K", "-", "-m", &self.seconds.to_string()].map(String::from);
         let out = (self.run)(&args, &config, Duration::from_secs(self.seconds + 5))
             .map_err(|e| why(&e))?;
         let list: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
@@ -47,7 +49,8 @@ where
                 .iter()
                 .filter_map(|x| x.get("id")?.as_str().map(String::from))
                 .collect()),
-            _ => Err(NoModels::Empty),
+            Some(_) => Err(NoModels::Empty),
+            None => Err(NoModels::NoList),
         }
     }
 
@@ -64,6 +67,7 @@ where
         );
         let args = [
             "-fsS",
+            "-g",
             "-K",
             "-",
             "-m",
@@ -103,6 +107,9 @@ fn why(e: &NoAnswer) -> NoModels {
                 status => NoModels::Refused(status),
             }
         }
+        NoAnswer::Failed(Some(3), _) => NoModels::BadAddress,
+        NoAnswer::Failed(Some(6), _) => NoModels::NoHost,
+        NoAnswer::Failed(Some(7), _) => NoModels::NoConnection,
         NoAnswer::Failed(Some(28), _) => NoModels::Late,
         NoAnswer::Failed(..) => NoModels::Silent,
     }
@@ -124,12 +131,24 @@ mod tests {
         let at = ModelEndpoint::new("http://m/v1", "k");
         assert_eq!(server.offered(&at).unwrap(), ["a", "b"]);
         let (args, input, limit) = seen.take().remove(0);
-        assert_eq!(args, "-fsS -K - -m 10");
+        assert_eq!(args, "-fsS -g -K - -m 10");
         assert_eq!(
             input,
             format!("url = \"http://m/v1/models\"\n{}", auth("k"))
         );
         assert_eq!(limit, Duration::from_secs(15));
+    }
+
+    #[test]
+    fn an_answer_that_is_no_list_is_not_an_empty_one() {
+        let end = |out: &str| {
+            CurlModels::new(|_: &[String], _: &str, _| Ok(out.to_string()))
+                .offered(&ModelEndpoint::new("http://m/v1", ""))
+        };
+        assert_eq!(end(r#"{"data":[]}"#), Err(NoModels::Empty));
+        for out in ["", "<html></html>", "{}", r#"{"data":null}"#, "[]"] {
+            assert_eq!(end(out), Err(NoModels::NoList), "{out}");
+        }
     }
 
     #[test]
@@ -167,7 +186,7 @@ mod tests {
         let held = |token: &str| server.offered(&ModelEndpoint::holding("http://m/v1", token));
         assert!(held(r#"a"b\"#).is_ok());
         let (args, input, limit) = seen.take().remove(0);
-        assert_eq!(args, "-fsS -K - -m 30");
+        assert_eq!(args, "-fsS -g -K - -m 30");
         assert_eq!(
             input,
             "url = \"http://m/v1/models\"\nheader = \"Authorization: Bearer a\\\"b\\\\\"\n"
@@ -191,7 +210,10 @@ mod tests {
         ));
         assert_eq!(failed(Some(22), ""), NoModels::Refused(None));
         assert_eq!(failed(Some(28), "curl: (28) timed out"), NoModels::Late);
-        assert_eq!(failed(Some(7), "curl: (7) refused"), NoModels::Silent);
+        assert_eq!(failed(Some(3), "curl: (3) bad"), NoModels::BadAddress);
+        assert_eq!(failed(Some(6), "curl: (6) no host"), NoModels::NoHost);
+        assert_eq!(failed(Some(7), "curl: (7) no"), NoModels::NoConnection);
+        assert_eq!(failed(Some(60), "curl: (60) no"), NoModels::Silent);
         assert_eq!(failed(None, ""), NoModels::Silent);
         assert_eq!(why(&NoAnswer::NotRun), NoModels::NotAsked);
     }

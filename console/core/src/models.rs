@@ -86,7 +86,7 @@ fn why(e: NoModels) -> String {
             format!("refused the request with HTTP {code:03}")
         }
         NoModels::Refused(None) => "refused the request".into(),
-        NoModels::Empty => "offers no models".into(),
+        NoModels::Empty | NoModels::NoList => "offers no models".into(),
         // A reason of a later port reads as the widest one.
         _ => "does not answer".into(),
     }

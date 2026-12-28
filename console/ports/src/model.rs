@@ -81,12 +81,20 @@ pub enum NoModels {
     KeyRefused(u16),
     /// The server has nothing at the address, with this HTTP status.
     NotThere(u16),
+    /// The address cannot be read as one.
+    BadAddress,
+    /// The host of the address is not known.
+    NoHost,
+    /// Nothing accepts a connection at the address.
+    NoConnection,
     /// No answer in the time it was given.
     Late,
-    /// No answer at all.
+    /// No answer, for another reason.
     Silent,
     /// It answered, and offers no model.
     Empty,
+    /// It answered with something that is no list of models.
+    NoList,
 }
 
 /// The server the agents' models answer from.
