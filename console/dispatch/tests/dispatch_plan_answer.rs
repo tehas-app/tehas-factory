@@ -14,6 +14,9 @@ use tehas_adapter_api::serve::Served;
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
 use tehas_ports::{Act, At, Mark, State};
 
+/// The label of the old planning sessions.
+const REFINED_BY: &str = "tehas:refine";
+
 /// The lines of every note the served fake took on issue 7.
 fn said_lines(site: &tehas_ports::fake::World) -> Vec<String> {
     said_of(site, 7)
@@ -547,7 +550,7 @@ fn an_open_session_of_tehas_refine_ends_at_the_first_poll_and_starts_nothing() {
             w.t_plan(
                 7,
                 json!({"turns": 1, "options": ["Update this issue", "File as a new issue"],
-                    "comment": 4001, "label": "tehas:refine", "auto": auto}),
+                    "comment": 4001, "label": REFINED_BY, "auto": auto}),
             );
             let mut out = String::new();
             for poll in 1..=3 {
@@ -898,7 +901,7 @@ fn a_label_after_an_end_whose_comment_got_no_answer_stays() {
         ),
     ] {
         let row = json!({"turns": 1, "options": ["Update this issue", "File as a new issue"],
-            "comment": 4001, "label": "tehas:refine"});
+            "comment": 4001, "label": REFINED_BY});
         let (w, served, world) = served_faulty(
             "plan-answer",
             &asked(1, "", &[]),
