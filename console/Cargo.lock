@@ -87,7 +87,6 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 name = "attach"
 version = "0.1.0"
 dependencies = [
- "flate2",
  "regex",
  "serde",
  "serde_json",
@@ -4346,13 +4345,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tehas-host-feed"
-version = "0.1.0"
-dependencies = [
- "tehas-core",
-]
-
-[[package]]
 name = "tehas-mcp"
 version = "0.1.0"
 dependencies = [
@@ -4365,13 +4357,6 @@ dependencies = [
  "tehas-adapter-api",
  "tehas-core",
  "tehas-ports",
-]
-
-[[package]]
-name = "tehas-mesh-feed"
-version = "0.1.0"
-dependencies = [
- "tehas-core",
 ]
 
 [[package]]

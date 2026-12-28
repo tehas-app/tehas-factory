@@ -25,13 +25,14 @@ An idea goes to the factory when it is ready for implementation, which
 means:
 
 - the issue body has a good description, written as in step 1 below,
-- reference material is attached where it helps: images, or a zip of a
-  prototype built elsewhere,
+- reference images are attached where they help: png, jpg, webp or gif, which
+  a cycle is given with `TEHAS_WORK_IMAGES=on`. Any other file is left out, so
+  what it shows goes into the text of the issue,
 - no line of it says a file goes there. A body left with `SCREENSHOT GOES
   HERE`, or `IMAGE_GOES_HERE`, where the picture should be, is a handover that
   stopped short: the dispatcher holds such an issue and says so in one line of
   `logs/dispatch.log` rather than spend a cycle on something no container was
-  given. Attach the file, or write out what it shows, and then label.
+  given. Attach the image, or write out what it shows, and then label.
 - someone applies `tehas:ready`, as in step 2.
 
 ## Attachments
@@ -713,7 +714,7 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
   for an approval, or for a required check that has not reported. Lean calls
   that a draft and does not say which it is; tehas puts the issue in
   `tehas:awaiting-merge` too, and the comment names both and says that lean
-  stopped before its last run of the full gate. From pi-rukas 2.3 on lean asks
+  stopped before its last run of the full gate. From pi-rukas 2.2.1 on lean asks
   GitHub which checks the branch requires. The `gh` of a cycle does not answer
   that yet, so the comment says that lean could not read them, also when only an
   approval is missing. Look on the pull request: approve it if every required
@@ -1519,8 +1520,8 @@ rules, once at its start. The bot says what it fetched, which it left out, and w
 them. If one cannot be fetched, no session starts and the bot says so, except
 in a private repository: the code host gives the factory no file there, so
 the link is left out with that reason and the session starts. A reply
-can carry a picture or a file too: the next turn adds what the reply links to
-the session's images, by the same rules and limits, and tells the agent their
+can carry an image too: the next turn adds the images the reply links to
+the session's, by the same rules and limits, and tells the agent their
 names. What it leaves out the bot says. If one cannot be fetched, the turn
 does not run, and the bot says so; reply again to run it. The planning agent
 is shown the images when the sandbox image's label says its pi-rukas reads
@@ -2072,7 +2073,7 @@ exits 78.
   gap, and would spend its explore on a premise it cannot see. The log says
   `hold #N: its text says <the words> and links no attachment, so the cycle
   would be given none`; the issue keeps every label it has and gets no comment,
-  because what is left to do is the owner's: attach the file, or write out what
+  because what is left to do is the owner's: attach the image, or write out what
   it shows. A planning turn is not held by it, and neither is an answered retry or a
   refresh held by anything else about it.
 - No cycle while the code index is rebuilt. On a host where no cycle runs and
