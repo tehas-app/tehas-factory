@@ -33,11 +33,11 @@ fn run_of(b: &[u8], from: usize, keep: impl Fn(u8) -> bool) -> usize {
         .map_or(0, |t| t.iter().take_while(|&&c| keep(c)).count())
 }
 
-fn alnum(c: u8) -> bool {
+const fn alnum(c: u8) -> bool {
     c.is_ascii_alphanumeric()
 }
 
-fn base64url(c: u8) -> bool {
+const fn base64url(c: u8) -> bool {
     alnum(c) || c == b'_' || c == b'-'
 }
 
@@ -668,6 +668,28 @@ fn tokens_with(b: &[u8], entry: &[TokenShape]) -> Vec<(usize, usize, usize)> {
 /// word and no table is longer than this.
 const WORD_MOST: usize = 1 << 16;
 
+/// The bytes a token of the host's own shapes holds, and a dot. Made once: a
+/// log's lines are each a scan, and a short one costs less than its table.
+const HOST_HELD: [bool; 256] = {
+    let mut held = [false; 256];
+    let mut c = 0;
+    while c < held.len() {
+        held[c] = base64url(c as u8) || c as u8 == b'.';
+        c += 1;
+    }
+    held
+};
+
+/// The first bytes of the prefixes of the host's own shapes.
+const HOST_FIRST: [bool; 256] = {
+    let mut first = [false; 256];
+    first[b's' as usize] = true;
+    first[b'x' as usize] = true;
+    first[b'A' as usize] = true;
+    first[b'e' as usize] = true;
+    first
+};
+
 /// The bytes of a word: what a token of any shape holds, its prefix too; the
 /// first bytes of the prefixes; and the provider keys, asked word by word.
 struct Words<'a> {
@@ -679,14 +701,8 @@ struct Words<'a> {
 
 impl Words<'_> {
     fn of(entry: &[TokenShape]) -> Words<'_> {
-        let mut held = [false; 256];
-        let mut first = [false; 256];
-        for c in 0..=255u8 {
-            held[usize::from(c)] = base64url(c) || c == b'.';
-        }
-        for c in *b"sxAe" {
-            first[usize::from(c)] = true;
-        }
+        let mut held = HOST_HELD;
+        let mut first = HOST_FIRST;
         for shape in entry {
             for c in shape.prefix.bytes() {
                 held[usize::from(c)] = true;

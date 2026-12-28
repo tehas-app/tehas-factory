@@ -40,6 +40,8 @@ pub use whole::{one_line, one_line_by, text, word, WITHHELD};
 mod block_tests;
 #[cfg(test)]
 mod kept_tests;
+#[cfg(test)]
+mod short_tests;
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a pattern of the mask is not a regular expression")
@@ -177,14 +179,38 @@ fn hide_sums(sums: &sums::Sums, s: &str, lines: bool) -> String {
 fn shapes(s: &str) -> String {
     // The shapes of a token are the store's check's own: one list.
     let s = crate::secret::hide(s);
-    let s = URL_PASSWORD.replace_all(&s, "${1}***@");
-    let s = SECRET_ASSIGNMENT.replace_all(&s, "${1}***");
-    let s = KEYED_SECRET.replace_all(&s, "${1}***");
-    let s = BEARER.replace_all(&s, "${1}***");
-    let s = PRIVATE_IPV4.replace_all(&s, private_address);
-    let s = PRIVATE_IPV6.replace_all(&s, private_address);
-    let s = TAILNET_NAME.replace_all(&s, "[private name]");
+    let s = replaced(&URL_PASSWORD, b"@", &s, "${1}***@");
+    let s = replaced(&SECRET_ASSIGNMENT, b"=", &s, "${1}***");
+    let s = replaced(&KEYED_SECRET, b":=", &s, "${1}***");
+    let s = replaced(&BEARER, b" \t", &s, "${1}***");
+    let s = replaced(&PRIVATE_IPV4, b".", &s, private_address);
+    let s = replaced(&PRIVATE_IPV6, b":", &s, private_address);
+    let s = replaced(&TAILNET_NAME, b".", &s, "[private name]");
     hide(PRIVATE.get().and_then(Option::as_ref), &s)
+}
+
+#[cfg(test)]
+thread_local! {
+    // The searches of the patterns of the shapes on this thread.
+    static SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// `s` with each match of `pattern` written as `by`. Every match holds one of
+// the bytes of `needs`, so a text without them is not searched: on a short
+// line the search costs far more than the line.
+fn replaced<'t>(
+    pattern: &Regex,
+    needs: &[u8],
+    s: &'t str,
+    by: impl regex::Replacer,
+) -> std::borrow::Cow<'t, str> {
+    if s.bytes().any(|c| needs.contains(&c)) {
+        #[cfg(test)]
+        SEARCHES.with(|n| n.set(n.get() + 1));
+        pattern.replace_all(s, by)
+    } else {
+        s.into()
+    }
 }
 
 /// Each key block of `s` hidden as the key block rule hides it, its header
