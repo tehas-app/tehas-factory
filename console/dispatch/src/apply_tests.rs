@@ -9975,6 +9975,9 @@ fn an_outcome_over_the_read_bound_reads_as_no_outcome() {
 #[path = "apply_tests/refine_end.rs"]
 mod refine_end;
 
+#[path = "apply_tests/notice.rs"]
+mod notice;
+
 #[path = "apply_tests/owed.rs"]
 mod owed_polls;
 

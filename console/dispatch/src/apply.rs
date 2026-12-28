@@ -36,12 +36,12 @@ use std::time::Duration;
 use tehas_core::call;
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::{Home, State};
-use tehas_core::journal::{Journal, Journaled, Wrote};
+use tehas_core::journal::{settle as rules, Found, Journal, Journaled, Wrote};
 use tehas_core::poll_cost::Writes;
 use tehas_core::verb::{End, Verb};
 use tehas_ports::{
-    Body, ChangeNo, Happened, HappenedKind, NoBlobs, Outcome, Receipt, Refusal, TicketKey, Window,
-    Write, ALL_MAX,
+    At, Body, Bound, ChangeNo, Happened, HappenedKind, NoBlobs, Outcome, Receipt, Refusal,
+    TicketKey, Window, Write, ALL_MAX,
 };
 
 /// The calls of one poll's writes.
@@ -310,6 +310,10 @@ fn ticket(n: u64) -> Option<TicketKey> {
 /// The longest key kept in <n>.said: the writer here and the reader in
 /// read/build.rs both cut the file at this length.
 pub const SAID_MAX: usize = 200;
+
+/// What the record of a notice begins with while its comment is tried, before the
+/// time of the try.
+const TRIED: &str = "tried ";
 
 /// What a re-ask carries (#2782), read off its action.
 struct Reask<'a> {
@@ -1390,22 +1394,62 @@ impl Writer {
         self.write_said(&said_file(&self.home, n), key, log);
     }
 
-    /// Tells `n` once what its approval wants. The record that it was told is
-    /// made first: with none no comment goes, so no poll says it again. It is
-    /// taken back when the comment did not go, so a later poll tells it.
+    /// Tells `n` once what its approval wants. The record of the try, with its
+    /// time, is made first: with none no comment goes. That it was told is on
+    /// record only after the comment went. A poll that finds a try looks for its
+    /// comment before it says it again, for that poll can have ended anywhere.
     fn say_approval(&mut self, n: u64, key: &str, say: &str, log: &mut Vec<String>) {
         let path = Home::new(&self.home).approval_said(n);
-        let before = std::fs::read(&path).ok();
+        let before = std::fs::read_to_string(&path).ok();
+        let tried =
+            (before.as_deref()).and_then(|was| was.strip_prefix(TRIED)?.trim().parse::<i64>().ok());
+        if let Some(tried) = tried {
+            match self.said_since(n, say, tried) {
+                Some(Some(_)) => {
+                    self.write_said(&path, key, log);
+                    return;
+                }
+                Some(None) => {}
+                None => {
+                    log.push(format!(
+                        "WARN: whether #{n} was told what its approval wants could not be read; the next poll tries again"
+                    ));
+                    return;
+                }
+            }
+        }
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if !self.write_said(&path, key, log) || self.say(n, say, log) {
+        let since = tried.unwrap_or_else(tehas_core::time::now);
+        if !self.write_said(&path, &format!("{TRIED}{since}"), log) {
             return;
         }
-        let _ = match before {
-            Some(was) => std::fs::write(&path, was),
-            None => std::fs::remove_file(&path),
+        if self.say(n, say, log) {
+            self.write_said(&path, key, log);
+        }
+    }
+
+    /// The comment `say` of ours on `n`, where a try since `tried` made it: its
+    /// id and when that was, which by this host's clock is between the try and
+    /// now. Some(None) where the issue does not have it, or no read can tell;
+    /// None where it could not be read now.
+    fn said_since(&mut self, n: u64, say: &str, tried: i64) -> Option<Option<(String, i64)>> {
+        let (Some(ticket), Some(bound)) = (ticket(n), Bound::new(100)) else {
+            return Some(None);
         };
+        let made = note(ticket.clone(), say, Vec::new());
+        let (h, since) = (self.ports.as_mut()?, At::new(tried));
+        if rules::read(&made, h, since, bound)? != Found::Landed {
+            return Some(None);
+        }
+        let notes = rules::notes(&ticket, h, bound)?;
+        let Some(id) = rules::landed_id(&made, &notes, since).flatten() else {
+            return Some(None);
+        };
+        let at = notes.iter().find(|c| c.id.as_str() == id)?.created.secs();
+        let now = tehas_core::time::now();
+        Some(Some((id, at.clamp(tried.min(now), now))))
     }
 
     /// Tells `n` once what `tehas:refine` does. The record that it was told is

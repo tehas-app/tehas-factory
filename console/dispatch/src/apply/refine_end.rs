@@ -11,13 +11,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::UNIX_EPOCH;
 use tehas_core::file::{read_regular, write_atomic, Temp, READ_BOUND};
-use tehas_core::journal::{settle as rules, Found};
 use tehas_core::plan::{clip_plan, text_of, CLIP};
 use tehas_core::question::{close_open_fence, q_clean, QUESTION_MAX, TURN_TEXT_MAX};
 use tehas_core::verb::{Plans, Verb};
 use tehas_ports::{
-    At, Bound, CommentId, Happened, HappenedKind, Outcome, TicketDigest, TicketState, Unread,
-    Window, ALL_MAX,
+    CommentId, Happened, HappenedKind, Outcome, TicketDigest, TicketState, Unread, Window, ALL_MAX,
 };
 
 /// The labels that start a cycle.
@@ -378,7 +376,7 @@ impl Writer {
         };
         let first = end.said.is_none();
         let found = match end.tried.filter(|_| first) {
-            Some(tried) => self.ending_found(n, &say, tried),
+            Some(tried) => self.said_since(n, &say, tried),
             None => Some(None),
         };
         let made = match found {
@@ -411,28 +409,6 @@ impl Writer {
             ));
         }
         kept
-    }
-
-    /// The first comment of the ending of `n`, whose text is `say`, where a try
-    /// since `tried` made it: its id and when that was, which by this host's
-    /// clock is between the try and now. Some(None) where the issue does not
-    /// have it, or no read can tell; None where it could not be read now.
-    fn ending_found(&mut self, n: u64, say: &str, tried: i64) -> Option<Option<(String, i64)>> {
-        let (Some(ticket), Some(bound)) = (super::ticket(n), Bound::new(100)) else {
-            return Some(None);
-        };
-        let note = super::note(ticket.clone(), say, Vec::new());
-        let (h, since) = (self.ports.as_mut()?, At::new(tried));
-        if rules::read(&note, h, since, bound)? != Found::Landed {
-            return Some(None);
-        }
-        let notes = rules::notes(&ticket, h, bound)?;
-        let Some(id) = rules::landed_id(&note, &notes, since).flatten() else {
-            return Some(None);
-        };
-        let made = notes.iter().find(|c| c.id.as_str() == id)?.created.secs();
-        let now = tehas_core::time::now();
-        Some(Some((id, made.clamp(tried.min(now), now))))
     }
 
     /// Keeps `end` beside what the last turn left.
