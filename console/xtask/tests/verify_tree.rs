@@ -137,7 +137,7 @@ fn unread(d: &TestDir, tree: &Path, why: &str) {
 fn a_checkout_with_a_broken_index_at_the_start_fails_the_gate() {
     let (d, tree) = checkout("broken", "");
     fs::write(tree.join(".git/index"), "no index of git's\n").unwrap();
-    unread(&d, &tree, "index file corrupt");
+    unread(&d, &tree, ".git/index: index file smaller than expected");
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn a_broken_checkout_that_begins_above_the_gate_s_folder_fails_the_gate() {
     fs::create_dir(&below).unwrap();
     fs::rename(tree.join("scripts"), below.join("scripts")).unwrap();
     fs::write(tree.join(".git/index"), "no index of git's\n").unwrap();
-    unread(&d, &below, "index file corrupt");
+    unread(&d, &below, ".git/index: index file smaller than expected");
 }
 
 #[test]
