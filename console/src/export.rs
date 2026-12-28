@@ -200,13 +200,19 @@ pub fn main(given: &[String]) -> u8 {
     if let Some(line) = said {
         eprintln!("{line}");
     }
-    let listing = match history::listing(&home, &query, &reads) {
+    let mut listing = match history::listing(&home, &query, &reads) {
         Ok(listing) => listing,
         Err(no) => {
             eprintln!("{}", no.said);
             return no.rc;
         }
     };
+    // Whose fault an end was is no field of an export yet.
+    for run in &mut listing.runs {
+        if let J::Obj(fields) = run {
+            fields.retain(|(name, _)| name != "faultClass" && name != "retry");
+        }
+    }
     let names = mask::host_names(&file, &git_global("user.email"));
     if let Err(e) = mask::set_private(&names) {
         eprintln!("{e}");
