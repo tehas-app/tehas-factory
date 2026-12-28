@@ -251,6 +251,14 @@ impl ReadFolder {
         standing(self.written(), now, is_used, synchronised)
     }
 
+    /// Take the list of keys away, so that no key is good. It needs no room and
+    /// no lock: [`Locked::remove_keys`] is for who has one, and this for a
+    /// folder where none can be had, in which no command writes either.
+    pub fn remove_keys(&self) -> io::Result<()> {
+        fs::remove_file(self.path(ReadFile::Keys))?;
+        File::open(&self.dir)?.sync_all()
+    }
+
     /// The text of a file of `read-log/`, empty when there is none.
     pub fn read_log(&self, file: LogFile) -> Result<String, ReadError> {
         let bytes = read_own(&self.log, file.name(), LOG_BOUND)?.unwrap_or_default();
@@ -398,8 +406,7 @@ impl Locked<'_> {
 
     /// Take the list of keys away, so that no key is good. It needs no room.
     pub fn remove_keys(&self) -> io::Result<()> {
-        fs::remove_file(self.folder.path(ReadFile::Keys))?;
-        self.sync()
+        self.folder.remove_keys()
     }
 
     /// Put what stands in the place of `file` aside, whatever it is, under a

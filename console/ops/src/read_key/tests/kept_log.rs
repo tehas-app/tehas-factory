@@ -395,7 +395,13 @@ fn a_key_that_the_log_alone_has_is_said_until_it_is_out() {
         for part in ["1 key", "tehas read-key remove <id>", &lost.id] {
             assert!(why.contains(part), "{part}: {why}");
         }
-        assert!(!why.contains(&new.id) && !why.contains("--all"), "{why}");
+        assert!(!why.contains(&new.id), "{why}");
+        // To take every key out is for one case alone, and is said last.
+        let (first, _) = why.split_once("If a removal had ended with 1").unwrap();
+        assert!(
+            first.contains(&lost.id) && !first.contains("--all"),
+            "{why}"
+        );
         assert_eq!(unlisted(&f), Some(LIST_SHORT));
         assert!(settle_here(&home), "the other keys go on");
         assert_eq!(ask(&f, &new, T), Ok(()));
@@ -609,25 +615,94 @@ fn with_no_room_for_one_more_id_remove_all_still_shuts_every_key() {
     assert_eq!(stop.map(|m| m.id).unwrap_err().0, exit::FAILED);
 }
 
-/// A log that cannot be put aside: no key goes, and the words say so.
+/// The harm: a stolen key opened, for `remove --all` stopped before it came to
+/// the list. Whatever is wrong with the folders, the words say what a request
+/// finds, and every key is shut where the list can be taken away at all.
 #[test]
-fn a_log_that_cannot_be_put_aside_leaves_the_keys_and_says_so() {
-    let d = TestDir::new("key-fixed");
-    let f = folder(&d);
-    let one = made(&f, T, "north", 90);
+fn whatever_stops_a_removal_its_words_say_what_the_keys_do() {
+    use std::os::unix::fs::symlink;
     let mode = |p: &std::path::Path, m| {
         fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
     };
-    mode(&at_log(&f), 0o644);
-    mode(f.log_dir(), 0o500);
-    let gone = remove(&f, T, None);
-    mode(f.log_dir(), 0o700);
-    let Stop(rc, why) = gone.unwrap_err();
-    assert!(
-        rc == 1 && why.contains("no key is taken out and each opens"),
-        "{why}"
-    );
-    assert_eq!(ask(&f, &one, T), Ok(()));
+    let cases = [
+        "no log folder, no room",
+        "a log folder that others can open",
+        "a link for the log folder",
+        "a file for the log folder",
+        "a folder for the lock",
+        "a log that cannot be put aside",
+        "a folder for the list",
+        "a list folder that others can open",
+        "nothing can be written",
+    ];
+    for how in cases {
+        for all in [true, false] {
+            let d = TestDir::new("key-stop");
+            let f = folder(&d);
+            let one = made(&f, T, "north", 90);
+            let away = d.join("away");
+            match how {
+                "no log folder, no room" | "nothing can be written" => {
+                    fs::remove_dir_all(f.log_dir()).unwrap();
+                    if how == "nothing can be written" {
+                        mode(f.dir(), 0o500);
+                    }
+                    mode(f.dir().parent().unwrap(), 0o500);
+                }
+                "a log folder that others can open" => mode(f.log_dir(), 0o755),
+                "a link for the log folder" => {
+                    fs::rename(f.log_dir(), &away).unwrap();
+                    symlink(&away, f.log_dir()).unwrap();
+                }
+                "a file for the log folder" => {
+                    fs::remove_dir_all(f.log_dir()).unwrap();
+                    fs::write(f.log_dir(), "").unwrap();
+                }
+                "a folder for the lock" => {
+                    fs::remove_file(f.log_dir().join("lock")).unwrap();
+                    fs::create_dir(f.log_dir().join("lock")).unwrap();
+                }
+                "a log that cannot be put aside" => {
+                    mode(&at_log(&f), 0o644);
+                    mode(f.log_dir(), 0o500);
+                }
+                "a folder for the list" => {
+                    fs::remove_file(f.path(ReadFile::Keys)).unwrap();
+                    fs::create_dir(f.path(ReadFile::Keys)).unwrap();
+                }
+                _ => mode(f.dir(), 0o755),
+            }
+            let how = format!("{how}, all {all}");
+            let id = (!all).then_some(&*one.id);
+            let stop = remove(&f, T, id).map(|gone| gone.removed);
+            let opens = ask(&f, &one, T).is_ok();
+            let Stop(rc, why) = stop.expect_err(&how);
+            assert_eq!(rc, exit::FAILED, "{how}: {why}");
+            assert_eq!(
+                why.contains("still opens what it did"),
+                opens,
+                "{how}: {why}"
+            );
+            if all {
+                let is_stuck = how.starts_with("nothing");
+                assert_eq!(opens, is_stuck, "{how}: {why}");
+                assert_eq!(
+                    why.contains("every key is shut now"),
+                    !is_stuck,
+                    "{how}: {why}"
+                );
+            } else if opens {
+                assert!(why.contains("read-key remove --all"), "{how}: {why}");
+            }
+            mode(f.dir().parent().unwrap(), 0o700);
+            if f.dir().is_dir() {
+                mode(f.dir(), 0o700);
+            }
+            if f.log_dir().is_dir() {
+                mode(f.log_dir(), 0o700);
+            }
+        }
+    }
 }
 
 /// While the list cannot be replaced, `list` and the health run call no key
