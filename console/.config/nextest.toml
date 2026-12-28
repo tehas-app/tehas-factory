@@ -16,12 +16,18 @@ timed-laws = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = """
-(package(tehas-core) & test(=secret::tests::a_long_run_of_token_starts_is_read_in_time))
+(package(tehas-core) & (
+    test(=secret::tests::a_long_run_of_token_starts_is_read_in_time)
+    | test(=plugin::vetted::tests::a_large_list_merges_and_checks_in_n_log_n)
+    | test(=every_page_at_the_cap_is_vetted_in_bounded_time_and_memory)
+))
+| (package(tehas-adapter) & test(=host::answer_tests::a_closer_of_fifty_thousand_keys_is_settled_within_two_seconds))
 | (package(tehas-adapter-api) & (
     test(=lend::tests::a_full_watch_reads_a_large_answer_in_one_pass)
     | test(=a_text_of_many_nested_searches_is_made_and_held_in_bounded_time)
     | test(=a_text_of_many_searches_of_distinct_variables_is_made_in_bounded_time)
 ))
+| (package(tehas-plugin) & test(=every_page_at_the_cap_is_kept_in_bounded_time_and_memory))
 """
 test-group = "timed-laws"
 
