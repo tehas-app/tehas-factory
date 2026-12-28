@@ -1570,30 +1570,41 @@ no setting turns it on.
 The text of a merge comes from a pull request and can tell the agent what to
 do, so its container is given less than a cycle's:
 
-- no GitHub token, no git and no shell, and the files of the merge read-only but
-  for those that conflict;
+- no GitHub token and no tool that runs git or a shell, and the files of the
+  merge read-only but for those that conflict;
 - no key of a model. A cycle's container has the keys in its environment; this
   one has none, in no variable and in no file;
 - no network at all, `TEHAS_EGRESS` set or not. Its one way out is a socket to
   the program on the host that started it. That program asks the run's model,
   with the key, and passes the answer on.
 
-Through the socket the run reaches one model at one address and nothing else.
+Through the socket the run reaches one model at one address. A request may hold
+the fields that Pi sends for the provider's API and only tools that the agent
+runs itself, so it can name no other model and no search or tool of the
+supplier's. What the supplier does with the text of the messages is the
+supplier's to keep: a message can hold the address of a picture, and some
+suppliers fetch it.
+
 It may send at most 300 requests, two at once, each of at most 8 MiB, and use
-512 MiB in all, for at most 15 minutes. A run that needs more ends there, and
-its pull request waits for a person. When the endpoint refuses a request, the
+512 MiB in all, for at most 15 minutes. The result of a run that needs more is
+not used, and its pull request waits for a person. When the endpoint refuses a request, the
 agent is told the status and none of the endpoint's words. A run whose model
 sends the key back counts as failed, and what it left is not used.
 
 It works with a provider whose `api` in models.json is `openai-completions`,
 `openai-responses`, `anthropic-messages` or `google-generative-ai`, and whose
 `apiKey` is `$TEHAS_MODEL_KEY_<NAME>` or a word such as `unused`. Before a
-container starts it refuses any other `api`, a `headers` field, a key written
-in the file or made by a command, the token of a sign-in, and an endpoint that
+container starts it refuses any other `api`, a field that asks for another
+header or a sign-in (`headers`, `authHeader`, `oauth`), a key written in the
+file or made by a command, a key with a blank at an end, the token of a
+sign-in, and an endpoint that
 `PI_ENSEMBLE_HOST_ALIASES` names as `host-gateway`. It says which setting is the
 reason and never its value.
 
-An `https://` endpoint is checked against the certificates the host trusts.
+The host asks with its own `curl`, without the variables of its environment. So
+a host that reaches the endpoint only through a proxy, or trusts it only by a
+certificate file, that a variable names is not served. An `https://` endpoint
+is checked against the certificates the host trusts.
 With a key and a `baseUrl` on plain `http://`, its key can be read on the
 network, as a cycle's can today. The run is served, and its log says so once.
 

@@ -91,7 +91,7 @@ const PATH_WORDS: [&str; 12] = [
 
 const NUMBERS: [&str; 2] = ["contextWindow", "maxTokens"];
 
-const SAMPLING: [&str; 8] = [
+pub const SAMPLING: [&str; 8] = [
     "temperature",
     "top_p",
     "top_k",
@@ -271,6 +271,40 @@ fn chosen<'a>(
     }
 }
 
+fn id_of(model: &J) -> &str {
+    model.get("id").as_str().unwrap_or("")
+}
+
+/// Err when `of`, a provider or a model, has a field that asks for another
+/// header or another sign-in than its key: the run is served with the key alone,
+/// and the endpoint would refuse it.
+fn unsigned(of: &J) -> Result<(), &'static str> {
+    let J::Obj(fields) = of else {
+        return Ok(());
+    };
+    for (name, value) in fields {
+        let low = name.to_ascii_lowercase();
+        let asks = ["header", "auth"].iter().any(|w| low.contains(w));
+        let none = match value {
+            J::Null | J::Bool(false) => true,
+            J::Str(_) | J::Arr(_) | J::Obj(_) => value.is_empty(),
+            _ => false,
+        };
+        if !asks || none {
+            continue;
+        }
+        return Err(match name.as_str() {
+            "headers" => {
+                "the model's endpoint is asked with headers of its own, which can be a key"
+            }
+            "authHeader" => "the model's endpoint asks for its key by authHeader, which a run is not served with",
+            "oauth" => "the model's endpoint has a sign-in, oauth, which a run is not served with",
+            _ => "the model list has a field for a header or a sign-in that is not known",
+        });
+    }
+    Ok(())
+}
+
 /// A models.json with the one provider and the one model of a run, and a word
 /// in the place of a key, and the endpoint the host asks for the run. The list
 /// names [`MODEL_AT`] as its address. The host's own stands in the path: Pi
@@ -283,12 +317,8 @@ pub fn models(text: &str, provider: &str, model: &str) -> Result<(Plain, Endpoin
         return Err("the model list has no providers");
     };
     let (name, provider, model) = chosen(list, provider, model)?;
-    if [provider, model]
-        .iter()
-        .any(|of| !of.get("headers").is_empty())
-    {
-        return Err("the model's endpoint is asked with headers of its own, which can be a key");
-    }
+    let own = provider.get("modelOverrides").get(id_of(model));
+    [provider, model, own].into_iter().try_for_each(unsigned)?;
     let key =
         match provider.get("apiKey").as_str() {
             Some(key) if super::names_a_token(key) => Some(super::variable(key).to_string()),
@@ -496,6 +526,26 @@ mod tests {
         let on_model =
             format!(r#"{{{OPEN}, "models": [{{"id": "m", "headers": {{"X-A": "b"}}}}]}}"#);
         assert!(why(&list(&on_model)).contains("headers"));
+        for (field, part) in [
+            (r#""authHeader": true"#, "authHeader"),
+            (r#""oauth": "radius""#, "oauth"),
+            (r#""extraHeaders": {"a": "b"}"#, "not known"),
+            (r#""xAuth": "made-up-value""#, "not known"),
+            (
+                r#""modelOverrides": {"m": {"headers": {"a": "b"}}}"#,
+                "headers",
+            ),
+        ] {
+            let said = why(&more(field));
+            assert!(said.contains(part) && !said.contains("made-up"), "{said}");
+        }
+        for field in [
+            r#""authHeader": false"#,
+            r#""headers": {}"#,
+            r#""modelOverrides": {"other": {"headers": {"a": "b"}}}"#,
+        ] {
+            assert_eq!(why(&more(field)), "taken", "{field}");
+        }
         // The address of the model itself is the one that is judged.
         let own = |u: &str| {
             let model = format!(r#"{{"id": "m", "baseUrl": "{u}"}}"#);

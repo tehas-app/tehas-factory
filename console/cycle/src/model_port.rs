@@ -6,9 +6,10 @@
 //! Nothing a client sends is passed on. A request is one POST to one path with
 //! the run's model in it; it is read whole and written anew, with the address,
 //! the host and the key of the host's settings. Two headers of Anthropic's are
-//! taken over, in plain characters, and no other. curl asks the endpoint: its
+//! taken over, in plain characters, and no other, and of the body the fields
+//! that Pi sends for the API ([`fields`]). curl asks the endpoint: its
 //! address and the key go to its standard input, never to its command line, its
-//! environment holds the PATH alone, and it follows no redirect.
+//! environment is empty, and it follows no redirect.
 //!
 //! An answer passes only as 200, of a type that is known, and piece by piece. It
 //! is searched for the key on the way. Of any other answer the client is told
@@ -25,6 +26,7 @@
 //! one line of counts.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -37,8 +39,9 @@ use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use tehas_core::file;
 use tehas_core::jq::J;
-use tehas_core::models::plain::{Api, Endpoint};
+use tehas_core::models::plain::{Api, Endpoint, SAMPLING};
 use tehas_core::sandbox::{self, MODEL_SOCKET};
 use tehas_forge_supervise::start;
 
@@ -60,7 +63,10 @@ struct Limits {
     at_once: usize,
     requests: usize,
     head: usize,
+    /// As it is sent and as it is written anew.
     body: usize,
+    /// The values in a body: each takes many times its bytes while it is read.
+    values: usize,
     answer: u64,
     /// Of all bodies and answers together.
     all: u64,
@@ -77,6 +83,7 @@ const LIMITS: Limits = Limits {
     requests: 300,
     head: 16 << 10,
     body: 8 << 20,
+    values: 100_000,
     answer: 16 << 20,
     all: 512 << 20,
     head_wait: Duration::from_secs(10),
@@ -164,6 +171,9 @@ impl Upstream {
         if let Some(name) = &to.key {
             let key = value.filter(|v| !v.is_empty());
             let key = key.ok_or_else(|| format!("{name} is not set, and the model needs it"))?;
+            if key.trim() != key {
+                return Err(format!("{name} has a blank at an end"));
+            }
             if to.api == Api::Anthropic && key.contains("sk-ant-oat") {
                 return Err(format!(
                     "{name} holds the token of a sign-in, and the run is served with a key alone"
@@ -289,11 +299,96 @@ fn asked(head: &[u8], to: &Upstream) -> Result<Asked, No> {
     Ok(Asked { length, pass })
 }
 
+/// The fields of a body that Pi 1.10 can send for each API with the list of
+/// models a run is given, beside `model` and, for OpenAI's two, [`SAMPLING`].
+/// They are few, and each is written out in one function of Pi's. None names
+/// another model, another supplier, a tool the supplier runs or a text it
+/// fetches; a later Pi that sends another is refused, and the log says why.
+fn fields(api: Api) -> &'static [&'static str] {
+    match api {
+        Api::Completions => &[
+            "messages",
+            "stream",
+            "stream_options",
+            "store",
+            "prompt_cache_key",
+            "prompt_cache_retention",
+            "max_tokens",
+            "max_completion_tokens",
+            "tools",
+            "tool_stream",
+            "tool_choice",
+            "reasoning",
+            "reasoning_effort",
+            "thinking",
+            "enable_thinking",
+            "chat_template_kwargs",
+            "chat_template_args",
+            "thinking_token_budget",
+            "thinking_budget",
+            "thinking_budget_tokens",
+        ],
+        Api::Responses => &[
+            "input",
+            "stream",
+            "store",
+            "prompt_cache_key",
+            "prompt_cache_retention",
+            "prompt_cache_options",
+            "max_output_tokens",
+            "tools",
+            "tool_choice",
+            "reasoning",
+            "include",
+        ],
+        Api::Anthropic => &[
+            "messages",
+            "system",
+            "stream",
+            "max_tokens",
+            "temperature",
+            "tools",
+            "tool_choice",
+            "thinking",
+            "output_config",
+            "metadata",
+            "thread",
+        ],
+        Api::Google => &[
+            "contents",
+            "systemInstruction",
+            "tools",
+            "toolConfig",
+            "generationConfig",
+        ],
+    }
+}
+
+/// Whether the client itself runs `tool`. The other kinds are the supplier's: it
+/// searches the web, runs code or asks another server.
+fn is_own(tool: &J, api: Api) -> bool {
+    let J::Obj(entries) = tool else {
+        return false;
+    };
+    let kind = tool.get("type");
+    match api {
+        Api::Completions | Api::Responses => matches!(kind.as_str(), Some("function" | "custom")),
+        Api::Anthropic => kind.is_null() || kind.as_str() == Some("custom"),
+        Api::Google => entries.iter().all(|(k, _)| k == "functionDeclarations"),
+    }
+}
+
 /// The body of a request, written anew.
-fn body(bytes: &[u8], to: &Upstream) -> Result<String, No> {
+fn body(bytes: &[u8], to: &Upstream, values: usize) -> Result<String, No> {
     let text = std::str::from_utf8(bytes).ok();
-    let json = text.and_then(J::parse_once);
-    let Some(json @ J::Obj(_)) = json else {
+    let json = text.and_then(|t| J::parse_once_within(t, values));
+    let Some(json) = json else {
+        return Err(No::Say(
+            WRONG,
+            "a body that is no JSON or has too many values",
+        ));
+    };
+    let J::Obj(entries) = &json else {
         return Err(No::Say(WRONG, "a body that is no object of JSON"));
     };
     let model = json.get("model");
@@ -301,6 +396,22 @@ fn body(bytes: &[u8], to: &Upstream) -> Result<String, No> {
     let named = model.as_str() == Some(&to.model) || (to.api == Api::Google && model.is_null());
     if !named {
         return Err(No::Say(DENIED, "another model than the run's"));
+    }
+    let samples = matches!(to.api, Api::Completions | Api::Responses);
+    let known = |name: &str| {
+        name == "model" || fields(to.api).contains(&name) || (samples && SAMPLING.contains(&name))
+    };
+    if !entries.iter().all(|(name, _)| known(name)) {
+        return Err(No::Say(DENIED, "a field that no run sends"));
+    }
+    let tools = json.get("tools");
+    let own = match tools {
+        J::Null => true,
+        J::Arr(tools) => tools.iter().all(|tool| is_own(tool, to.api)),
+        _ => false,
+    };
+    if !own {
+        return Err(No::Say(DENIED, "a tool that the supplier runs"));
     }
     Ok(json.dump())
 }
@@ -377,11 +488,16 @@ struct Told {
 struct Shared {
     to: Upstream,
     limits: Limits,
+    curl: PathBuf,
     /// The folder of the bodies, which no container is given.
     bodies: PathBuf,
     ends: Instant,
     stop: AtomicBool,
     leaked: AtomicBool,
+    /// The run needed more than a bound of its size.
+    spent: AtomicBool,
+    /// Held while a body is read into values: one at a time.
+    reading: Mutex<()>,
     connections: AtomicUsize,
     at_once: AtomicUsize,
     told: Mutex<Told>,
@@ -494,7 +610,7 @@ impl Client<'_> {
     /// The body of `length` bytes, of which `body` is the start.
     fn body(&mut self, mut body: Vec<u8>, length: usize) -> Result<Vec<u8>, No> {
         if length > self.shared.limits.body {
-            return Err(No::Say(DENIED, "a body that is too long"));
+            return Err(No::Say(DENIED, self.shared.over("a body that is too long")));
         }
         let until = Instant::now() + self.shared.limits.body_wait;
         let mut piece = [0; PIECE];
@@ -528,12 +644,18 @@ impl Shared {
         Ok(())
     }
 
+    /// `why`, a bound of the run's size that it went over.
+    fn over(&self, why: &'static str) -> &'static str {
+        self.spent.store(true, Ordering::SeqCst);
+        why
+    }
+
     /// Add `n` bytes to those of the run.
     fn count(&self, n: usize) -> Result<(), &'static str> {
         let mut told = self.told();
         told.bytes += n as u64;
         if told.bytes > self.limits.all {
-            return Err("more bytes than a run may use");
+            return Err(self.over("more bytes than a run may use"));
         }
         Ok(())
     }
@@ -598,7 +720,18 @@ impl Shared {
         let (head, rest) = client.head()?;
         let asked = asked(&head, &self.to)?;
         let bytes = client.body(rest, asked.length)?;
-        let body = body(&bytes, &self.to)?;
+        let body = {
+            let _one = self.reading.lock().unwrap_or_else(|e| e.into_inner());
+            self.go_on()?;
+            let body = body(&bytes, &self.to, self.limits.values)?;
+            drop(bytes);
+            // A character can be written in more bytes than it came in.
+            if body.len() > self.limits.body {
+                return Err(No::Say(DENIED, self.over("a body that is too long")));
+            }
+            body
+        };
+        self.go_on()?;
         let _place = Slot::take(&self.at_once, self.limits.at_once)
             .ok_or(No::Say(BUSY, "more requests at once than a run may have"))?;
         if self.leaked.load(Ordering::SeqCst) {
@@ -607,7 +740,10 @@ impl Shared {
         let n = {
             let mut told = self.told();
             if told.requests >= self.limits.requests {
-                return Err(No::Say(DENIED, "more requests than a run may have"));
+                return Err(No::Say(
+                    DENIED,
+                    self.over("more requests than a run may have"),
+                ));
             }
             told.requests += 1;
             told.requests
@@ -630,6 +766,8 @@ impl Shared {
         for (option, value) in more.chain([("data-binary", format!("@{}", kept.0.display()))]) {
             lines += &line(option, &value).ok_or(No::Say(WRONG, "a line that is no header"))?;
         }
+        // The last look before the key goes out.
+        self.go_on()?;
         self.ask(client, &lines)
     }
 
@@ -640,13 +778,12 @@ impl Shared {
         let left = self.ends.saturating_duration_since(Instant::now());
         // The head has a stream of its own, since what stands behind a body, a
         // trailer, would come with the body otherwise.
-        let mut child = Command::new("curl")
+        let mut child = Command::new(&self.curl)
             .args(["-q", "-s", "-N", "-K", "-", "-D", "/dev/stderr"])
             .args(["--http1.1", "--globoff", "--noproxy", "*"])
             .args(["--proto", self.to.proto])
             .args(["-m", &(left.as_secs() + 1).to_string()])
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -704,7 +841,7 @@ impl Shared {
             while let Some(piece) = self.next(&pieces, client)? {
                 long += piece.len() as u64;
                 if long > self.limits.answer {
-                    return Err(No::Cut("an answer that is too long"));
+                    return Err(No::Cut(self.over("an answer that is too long")));
                 }
                 self.count(piece.len()).map_err(No::Cut)?;
                 let Some(good) = search.push(&piece) else {
@@ -752,6 +889,8 @@ pub struct Port {
 pub struct Ended {
     /// The key of the model was in an answer. The result of the run is not used.
     pub leaked: bool,
+    /// It needed more than a run may use, so it did not get to its end.
+    pub spent: bool,
     /// The line for the log.
     pub said: String,
 }
@@ -772,7 +911,8 @@ impl Port {
         aliases: &str,
         wait: Duration,
     ) -> Result<Port, String> {
-        Port::start_within(dir, to, key, aliases, wait, LIMITS)
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        Port::start_within(dir, to, key, aliases, wait, LIMITS, &path)
     }
 
     fn start_within(
@@ -782,7 +922,12 @@ impl Port {
         aliases: &str,
         wait: Duration,
         limits: Limits,
+        path: &OsStr,
     ) -> Result<Port, String> {
+        let mut curls = std::env::split_paths(path).map(|d| d.join("curl"));
+        let curl = curls
+            .find(|c| c.is_absolute() && file::runnable(c))
+            .ok_or("the host has no curl, which asks the model for the run")?;
         let upstream = Upstream::new(to, key, aliases)?;
         if let Some(open) = readable(to)? {
             eprintln!("tehas work: {open}");
@@ -797,10 +942,13 @@ impl Port {
         let shared = Arc::new(Shared {
             to: upstream,
             limits,
+            curl,
             bodies,
             ends: Instant::now() + wait,
             stop: AtomicBool::new(false),
             leaked: AtomicBool::new(false),
+            spent: AtomicBool::new(false),
+            reading: Mutex::default(),
             connections: AtomicUsize::new(0),
             at_once: AtomicUsize::new(0),
             told: Mutex::default(),
@@ -827,6 +975,7 @@ impl Port {
         }
         Ended {
             leaked: self.shared.leaked.load(Ordering::SeqCst),
+            spent: self.shared.spent.load(Ordering::SeqCst),
             said,
         }
     }

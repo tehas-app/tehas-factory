@@ -64,8 +64,12 @@ impl Stand {
 
     fn port(&self, dir: &Path, limits: Limits) -> Port {
         let to = self.endpoint(Api::Completions, "/v1");
-        Port::start_within(dir, &to, Some(KEY), "", LONG, limits).unwrap()
+        Port::start_within(dir, &to, Some(KEY), "", LONG, limits, &path()).unwrap()
     }
+}
+
+fn path() -> std::ffi::OsString {
+    std::env::var_os("PATH").unwrap()
 }
 
 fn request_of(stream: &mut TcpStream) -> String {
@@ -177,7 +181,7 @@ fn a_request_is_written_anew_for_each_api() {
             "{own}Authorization: Bearer unused\r\nx-api-key: unused\r\nx-goog-api-key: unused\r\n\
              cookie: a=b\r\nx-other: c\r\nanthropic-other: d\r\n"
         );
-        let body = r#"{ "model": "m", "n": 1.50 }"#;
+        let body = r#"{ "model": "m", "tools": [ ] }"#;
         let got = told(
             &d,
             &post(&format!("/{}{base}{path}", stand.at), &more, body),
@@ -198,7 +202,7 @@ fn a_request_is_written_anew_for_each_api() {
             [format!(
                 "POST {base}{path} HTTP/1.1\r\nHost: {}\r\n{agent}\r\nAccept: */*\r\n\
                  Content-Type: application/json\r\n{key}{KEY}\r\n{own}\
-                 Content-Length: 22\r\n\r\n{{\"model\":\"m\",\"n\":1.50}}",
+                 Content-Length: 24\r\n\r\n{{\"model\":\"m\",\"tools\":[]}}",
                 stand.at
             )],
             "{api:?}"
@@ -251,6 +255,20 @@ fn what_cannot_be_served_is_named_before_a_start() {
     assert!(no(&to(Api::Completions), Some(""), "").contains(NAME));
     let token = "sk-ant-oat01-made-up";
     assert!(no(&to(Api::Anthropic), Some(token), "").contains(NAME));
+    for (key, api) in [
+        (format!("{KEY} "), Api::Completions),
+        (format!(" {KEY}"), Api::Google),
+        (format!("{KEY}\u{a0}"), Api::Anthropic),
+    ] {
+        let said = no(&to(api), Some(&key), "");
+        assert!(said.contains(NAME) && said.contains("blank"), "{said}");
+    }
+    for path in ["", "/nonexistent", "."] {
+        let to = to(Api::Completions);
+        let made = Port::start_within(&d, &to, Some(KEY), "", LONG, LIMITS, OsStr::new(path));
+        assert!(made.err().unwrap().contains("no curl"));
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0);
+    }
     let host = Endpoint {
         host: "M.example".into(),
         ..to(Api::Completions)
@@ -573,6 +591,53 @@ fn a_head_and_a_body_may_be_as_long_as_their_bounds() {
         assert_eq!(got.ends_with(DONE), good, "{got}");
         assert_eq!(starts(&got, DENIED), !good, "{got}");
     }
+    // The length a client says counts, though a blank is not written anew.
+    let d = TestDir::short();
+    let limits = Limits {
+        body: BODY.len(),
+        ..LIMITS
+    };
+    let port = stand.port(&d, limits);
+    let got = told(&d, &post(&stand.path(), "", &format!("{BODY} ")));
+    assert!(starts(&got, DENIED) && port.end().spent, "{got}");
+    // Nor is a body longer than its bound when it is written anew: this
+    // character comes in one byte and goes out in six.
+    let grows = r#"{"model":"m","input":"D"}"#;
+    let to = Endpoint {
+        api: Api::Responses,
+        ..stand.endpoint(Api::Responses, "/v1")
+    };
+    let ask = post(
+        &format!("/{}/v1/responses", stand.at),
+        "",
+        &grows.replace('D', "\u{7f}"),
+    );
+    for (less, good) in [(0, true), (1, false)] {
+        let d = TestDir::short();
+        let limits = Limits {
+            body: grows.len() + 5 - less,
+            ..LIMITS
+        };
+        let port = Port::start_within(&d, &to, Some(KEY), "", LONG, limits, &path()).unwrap();
+        let got = told(&d, &ask);
+        assert_eq!(got.ends_with(DONE), good, "{got}");
+        assert_eq!(starts(&got, DENIED), !good, "{got}");
+        assert_eq!(port.end().spent, !good);
+        let sent = stand.seen().pop().unwrap();
+        assert!(
+            !good || sent.ends_with(&grows.replace('D', "\\u007f")),
+            "{sent}"
+        );
+    }
+    // The object, its model, the list and what is in it.
+    let ask = post(&stand.path(), "", r#"{"model":"m","messages":[0,0]}"#);
+    for (values, good) in [(5, true), (4, false)] {
+        let d = TestDir::short();
+        let _port = stand.port(&d, Limits { values, ..LIMITS });
+        let got = told(&d, &ask);
+        assert_eq!(got.ends_with(DONE), good, "{got}");
+        assert_eq!(starts(&got, WRONG), !good, "{got}");
+    }
     // A head without an end is not read for ever.
     let d = TestDir::short();
     let _port = stand.port(&d, LIMITS);
@@ -633,7 +698,127 @@ fn the_bounds_are_those_the_manual_says() {
     assert!(words.contains("its key can be read on the network"));
     assert_eq!((LIMITS.connections, LIMITS.at_once), (4, 2));
     assert_eq!((LIMITS.head, LIMITS.body), (16 * 1024, 8 * 1024 * 1024));
+    assert_eq!(LIMITS.values, 100_000);
     assert_eq!((LIMITS.answer, LIMITS.all), (16 << 20, 512 << 20));
+}
+
+#[test]
+fn a_body_holds_the_fields_of_its_api_and_no_tool_of_the_supplier_s() {
+    let stand = Stand::says("");
+    let of = |api, more: &str| {
+        let to = Upstream::new(&stand.endpoint(api, ""), Some(KEY), "").unwrap();
+        let text = format!(r#"{{"model":"m",{more}}}"#);
+        body(text.as_bytes(), &to, LIMITS.values).map_err(|no| match no {
+            No::Say(DENIED, why) => why,
+            no => panic!("{no:?}"),
+        })
+    };
+    use Api::*;
+    for api in [Completions, Responses, Anthropic, Google] {
+        for name in fields(api).iter().filter(|n| **n != "tools") {
+            assert!(of(api, &format!(r#""{name}":1"#)).is_ok(), "{name}");
+        }
+        let sampled = of(api, r#""repetition_penalty":1"#).is_ok();
+        assert_eq!(sampled, matches!(api, Completions | Responses));
+        for name in [
+            "models",
+            "fallbacks",
+            "fallback_model",
+            "route",
+            "provider",
+            "providerOptions",
+            "plugins",
+            "web_search_options",
+            "mcp_servers",
+            "container",
+            "background",
+            "previous_response_id",
+            "conversation",
+            "prompt",
+            "service_tier",
+            "serviceTier",
+            "cachedContent",
+            "Messages",
+            "model ",
+        ] {
+            let no = of(api, &format!(r#""{name}":["other"]"#)).unwrap_err();
+            assert_eq!(no, "a field that no run sends", "{name}");
+        }
+    }
+    let function = r#"{"type":"function","name":"read"}"#;
+    let plain = r#"{"name":"read","input_schema":{}}"#;
+    let google = r#"{"functionDeclarations":[]}"#;
+    for (api, own) in [
+        (Completions, function),
+        (Responses, function),
+        (Anthropic, plain),
+        (Google, google),
+    ] {
+        assert!(of(api, &format!(r#""tools":[{own},{own}]"#)).is_ok());
+        for other in [
+            r#"{"type":"web_search_20250305","name":"web_search"}"#,
+            r#"{"type":"mcp","server_url":"https://h"}"#,
+            r#"{"type":"code_interpreter"}"#,
+            r#"{"googleSearch":{},"type":"x"}"#,
+            r#"{"functionDeclarations":[],"urlContext":{},"type":"x"}"#,
+            r#""web_search""#,
+        ] {
+            let no = of(api, &format!(r#""tools":[{own},{other}]"#)).unwrap_err();
+            assert_eq!(no, "a tool that the supplier runs", "{api:?} {other}");
+        }
+        assert!(of(api, r#""tools":{"a":1}"#).is_err());
+    }
+}
+
+#[test]
+fn a_body_of_many_values_does_not_outlive_the_run() {
+    let d = TestDir::short();
+    let stand = Stand::says(plain("x"));
+    let port = stand.port(&d, LIMITS);
+    // As many fields as fit, and as many as may be.
+    let wide = |most: usize| {
+        let mut body = String::from(r#"{"model":"m","messages":{"a":0"#);
+        for n in 0..most {
+            if body.len() + 20 > LIMITS.body {
+                break;
+            }
+            body += &format!(r#","{n:06x}":0"#);
+        }
+        body + "}}"
+    };
+    let many = post(&stand.path(), "", &wide(usize::MAX));
+    let most = post(&stand.path(), "", &wide(LIMITS.values - 4));
+    assert!(starts(&told(&d, &many), WRONG));
+    assert!(told(&d, &most).ends_with(DONE));
+    let mut held: Vec<_> = (0..4).map(|_| connect(&d)).collect();
+    for (n, c) in held.iter_mut().enumerate() {
+        let ask = if n % 2 == 0 { &many } else { &most };
+        c.write_all(ask.as_bytes()).unwrap();
+    }
+    let shared = Arc::downgrade(&port.shared);
+    port.end();
+    // Every thread was joined: none holds what they share.
+    assert_eq!(shared.strong_count(), 0);
+}
+
+#[test]
+fn a_body_is_read_alone_and_nothing_is_asked_after_the_stop() {
+    let d = TestDir::short();
+    let stand = Stand::says(plain("x"));
+    let port = stand.port(&d, LIMITS);
+    let ask = post(&stand.path(), "", BODY);
+    for stop in [false, true] {
+        let before = stand.seen().len();
+        let one = port.shared.reading.lock().unwrap();
+        let mut c = connect(&d);
+        c.write_all(ask.as_bytes()).unwrap();
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(stand.seen().len(), before);
+        port.shared.stop.store(stop, Ordering::SeqCst);
+        drop(one);
+        assert_eq!(rest(&mut c).ends_with(DONE), !stop);
+        assert_eq!(stand.seen().len(), before + usize::from(!stop));
+    }
 }
 
 /// An endpoint that answers once `go` is set.
@@ -813,9 +998,7 @@ fn a_request_s_key_and_body_are_where_only_the_host_reads_them() {
             !words.contains("insecure") && !words.contains("-k\0"),
             "{words}"
         );
-        assert!(env
-            .split('\0')
-            .all(|v| v.is_empty() || v.starts_with("PATH=")));
+        assert_eq!(env, "");
     }
     assert!(curls > 0);
     let began = Instant::now();

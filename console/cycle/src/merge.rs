@@ -745,7 +745,14 @@ When you are done, say in one or two sentences what you kept.",
                 "the model's endpoint sent the key back, so the run is not used".into(),
             ));
         }
-        match end.map_err(No::Host)? {
+        let end = end.map_err(No::Host)?;
+        // However the agent ended, it did not get to its end.
+        if port.spent && end != End::Stopped {
+            return Err(No::Person(
+                "the run needed more of its model than one run may use".into(),
+            ));
+        }
+        match end {
             End::Exit(0) => Ok(Asked {
                 laid: self,
                 secrets,
@@ -1999,6 +2006,28 @@ mod tests {
     }
 
     #[test]
+    fn a_model_without_a_key_is_asked_without_one_and_its_merge_is_searched() {
+        for back in ["both", OTHER, NOTE, KEY] {
+            let mut r = ordinary();
+            let (url, seen) = endpoint(format!("top\n{back}\nend\n"));
+            r.url = url;
+            let asked = r.asked(&asks(&r.url), LONG, &NO).unwrap();
+            let sent = seen.recv().unwrap().to_lowercase();
+            assert!(
+                !sent.contains("authorization") && !sent.contains("unused"),
+                "{sent}"
+            );
+            match asked.finish(&r.repo(), WHO, &NO) {
+                Ok(_) => assert_eq!(back, "both"),
+                Err(no) => {
+                    assert_eq!(no, No::Secret(FILE.into()), "{back}");
+                    assert_ne!(back, "both");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_run_whose_model_sent_the_key_back_is_not_used() {
         let mut r = ordinary();
         // What reaches the file is a good merge: the key is behind it.
@@ -2016,6 +2045,30 @@ mod tests {
             _ => panic!("the run was used"),
         }
         assert!(!r.dir.path().join("laid").exists());
+    }
+
+    #[test]
+    fn a_run_past_a_bound_of_its_model_waits_for_a_person() {
+        let mut r = ordinary();
+        let (url, seen) = endpoint("top\nboth\nend\n".into());
+        r.url = url;
+        // One request that is longer than one may be, and then a good end.
+        let first = format!(
+            "head -c 9000000 /dev/zero | tr '\\0' a >long; \
+             curl -q -s --unix-socket laid/model/model.sock --data-binary @long \
+             http://127.0.0.1:8080/{}/chat/completions >/dev/null; ",
+            r.url.strip_prefix("http://").unwrap()
+        );
+        for (first, ends) in [(first.as_str(), "exit 0"), (first.as_str(), "exit 1")] {
+            let body = format!("{first}{}", asks(&r.url).replace("exit 0", ends));
+            match r.asked(&body, LONG, &NO) {
+                Err(No::Person(why)) => assert!(why.contains("more of its model"), "{why}"),
+                Err(no) => panic!("{no:?}"),
+                Ok(_) => panic!("the run was used"),
+            }
+            let _ = seen.recv().unwrap();
+        }
+        assert!(r.asked(&asks(&r.url), LONG, &NO).is_ok());
     }
 
     #[test]

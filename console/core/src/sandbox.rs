@@ -833,8 +833,8 @@ const PROXIES: [&str; 5] = [
     "NO_PROXY",
 ];
 
-/// The container that resolves a conflict. It is given the text of a merge and
-/// no git, no token and no shell, and no network: its one way out is a socket to
+/// The container that resolves a conflict. It is given the text of a merge, no
+/// token, no tool that runs git or a shell, and no network: its one way out is a socket to
 /// the host, which asks the one model for it. The model's key stays there: the
 /// agent's read tool is Pi's own process, so it reads every variable and every
 /// file Pi does.
