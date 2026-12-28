@@ -599,6 +599,48 @@ mod tests {
         assert_eq!(fs::read_dir(dir(&home)).unwrap().count(), 0);
     }
 
+    /// A run kept before a run had a fault class is written as it was: a
+    /// word is not worked out for it afterwards. A newer one keeps its word.
+    #[test]
+    fn a_kept_run_has_the_fault_class_its_file_holds() {
+        let home = home("fault");
+        let conn = open(&home);
+        let failed = |issue| Run {
+            outcome: Some("failed".to_string()),
+            failure_kind: Some("verify-failed".to_string()),
+            ..ended_run(issue)
+        };
+        let new = Run {
+            fault_class: Some("model".to_string()),
+            retry: Some(false),
+            ..failed(8)
+        };
+        let before = text(&work(failed(7))).replace(r#""fault_class":null,"retry":null,"#, "");
+        assert!(!before.contains("fault_class"), "{before}");
+        put(&home, &run_name(Duration::ZERO), before.as_bytes());
+        write_kept(&home, &conn).unwrap();
+        for fact in [work(new), turn(9, NOW)] {
+            keep(&home, &fact).unwrap();
+            write_kept(&home, &conn).unwrap();
+        }
+        let mut q = conn
+            .prepare("SELECT issue, fault_class, retry FROM runs ORDER BY issue")
+            .unwrap();
+        let rows: Vec<(i64, Option<String>, Option<bool>)> = q
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (7, None, None),
+                (8, Some("model".to_string()), Some(false)),
+                (9, None, None)
+            ]
+        );
+    }
+
     #[test]
     fn a_folder_that_was_wider_is_made_private() {
         let home = home("wider");

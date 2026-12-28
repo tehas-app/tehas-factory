@@ -1285,6 +1285,8 @@ schema names it, under `runs` for a field of a line.
 | `runs.status` | Its exit status; left out when the unit left no readable one, as a stopped or lost cycle leaves none |
 | `runs.outcome` | What it reported: for a cycle the status of its end, for a turn `finished`, `failed`, `interrupted`, `not-started`, `not-readable` or `lost` |
 | `runs.end` | The word a program decides on, on a work line, one of a closed set: `offered` (it left an open change and did not park), `merged`, `handoff`, `parked`, `failed`, `refused` or `stopped`. It comes from `outcome`, `status`, `change`, `parked` and `failureKind` by the table of [the end word](#the-end-word); `outcome` keeps the store's status word. A new word is a major change. With the feature `cycle-ids` |
+| `runs.faultClass` | Whose fault the end was, on a work line: `model`, `provider`, `limit`, `platform` or `unknown`, a closed set, by the table of [whose fault it was](#whose-fault-it-was). The same as in `cycle.ended`. Left out where the end has no such word and on a line from before 2.4 |
+| `runs.retry` | `true` when a retry may help, `false` when not. There when `runs.faultClass` is. It is advice to a reader and starts nothing |
 | `runs.turn` | The turn's number in its session, from 1. A field of a plan line |
 | `runs.progress` | Where the step a cycle ended in was, as its driver reported it. Driver-specific and may change in a minor release. Left out when nothing of it is known. A field of a work line |
 | `runs.progress.step` | The step a cycle ended in |
@@ -1356,7 +1358,7 @@ the directory.
 | --- | --- |
 | `api` | The API version, 1 |
 | `version` | The layout of the export directory, 1 |
-| `runs` | The lines copied, each as [`tehas history --json`](#tehas-history) prints it |
+| `runs` | The lines copied, each as [`tehas history --json`](#tehas-history) prints it, without `faultClass` and `retry` |
 | `next` | The cursor to keep: the last line's `cursor`, or the one given to `--after` when nothing was copied |
 | `to` | The directory written, an absolute name |
 
@@ -1365,7 +1367,7 @@ the directory.
 
 The copy a person reads afterwards. For every line `tehas history` gives after
 `CURSOR`, it writes `<dir>/cycles/<cursor>/`: the cycle's `result.json`, its
-`logs/`, its agents' `transcripts/`, and `history.json`, the line as `tehas history` publishes it. A planning turn brings
+`logs/`, its agents' `transcripts/`, and `history.json`, the line as in `runs`. A planning turn brings
 `plan.json` and no cycle files: the session as the state store has it now
 (`plan-show`), with `issue`, `session`, `turns`, `options`, `pending`,
 `pending_outcome`, `failed`, `running`, `started_at`, `comment_id`, `lost`,
@@ -2096,7 +2098,8 @@ events is 2.1.
 {"api": 1, "event": "cycle.ended", "when": "after", "key": "12-3",
  "at": "2026-11-22T13:20:00Z",
  "data": {"cycle": "12-3", "blueprint": 12, "started": "2026-11-22T11:20:00Z",
-          "ended": "2026-11-22T13:20:00Z", "end": "failed", "outcome": "failed",
+          "ended": "2026-11-22T13:20:00Z", "end": "failed",
+          "faultClass": "model", "retry": false, "outcome": "failed",
           "status": 10, "parked": true, "change": 9}}
 ```
 
@@ -2139,6 +2142,8 @@ sample with it: nothing fills it yet.
 | `how`, `by` | `cycle.started`, the gate | What started it, and who; `by` is left out for a cycle run by hand |
 | `ended`, `recorded` | `cycle.ended` | When it ended, and when a line written later than that was written |
 | `end` | `cycle.ended`, `cycle.parked`, `change.offered` | The end word: `offered`, `merged`, `handoff`, `parked`, `failed`, `refused` or `stopped`. A parked cycle ends `handoff`, `parked`, `failed` or `refused` |
+| `faultClass` | `cycle.ended` | Whose fault the end was, one of a closed set, by the table of [whose fault it was](#whose-fault-it-was). From 2.4 |
+| `retry` | `cycle.ended` | `true` when a retry may help, `false` when not. There when `faultClass` is. It is advice to a reader and starts nothing. From 2.4 |
 | `outcome`, `status`, `parked`, `signalled`, `change` | `cycle.ended` | As the history line prints them |
 | `at` | `cycle.parked`, `change.offered`, the ticket names, `change.merged` | When the fact happened |
 | `step`, `cap`, `parkReason`, `failureKind`, `failureCause`, `provider`, `repeat`, `change` | `cycle.parked` | As the history line prints them; `step` is its `progress.step` |
@@ -2150,6 +2155,43 @@ sample with it: nothing fills it yet.
 | `reason` | `ticket.closed` | `Done`, `NotPlanned`, or `{"Duplicate": <ticket>}` |
 | `change` | `change.offered`, `change.merged` | The change's number |
 | `workOrder` | the cycle names, `question.asked`, `change.offered`, `change.merged`, the gate | The work order it serves, given by the program that ordered the work, as `api/work-order.schema.json` says. The feature `work-orders` is still being built and nothing fills it yet, so it is left out; each such name has a sample with it, `.wo.json` |
+
+### Whose fault it was
+
+`faultClass` of `cycle.ended`, and of a work line of
+[`tehas history --json`](#tehas-history), says whose fault the end was, and
+`retry` whether a retry may help. `end` and `outcome` keep their words beside them.
+
+| `faultClass` | Whose fault | `retry` |
+| --- | --- | --- |
+| `model` | The model's work failed | `false` |
+| `provider` | The model's supplier was out | `true` |
+| `limit` | A limit the cycle was given ended it | `false` |
+| `platform` | The platform ended the run, lost it, or failed a step for it | `true` |
+| `unknown` | None of the others can be shown | `false` |
+
+An end `failed` always has a word. `handoff` and `parked` have only
+`provider`, when the provider was out. Every other end has none, and then both
+fields are left out, as on the end of a cycle from before 2.4. The first row
+that matches decides:
+
+| # | When | Word |
+| --- | --- | --- |
+| 1 | the model's provider was out, or the failure kind is `provider` | `provider` |
+| 2 | the platform ended the run | `platform` |
+| 3 | the run's own bound ended it, or the cap is one of the list below, with or without `:<step>` after it | `limit` |
+| 4 | the line has another failure kind than `cap` | `model` |
+| 5 | anything else, as a lost cycle | `unknown` |
+
+The caps of row 3 are `wall-clock`, `stall`, `disk`, `process-limit`, `turns`,
+`deadline`, `child-timeout`, `spawn-backstop`, `verify-timeout`,
+`lens-review-timeout`, `plan-timeout`, `dependency-timeout` and
+`token-budget`. No other cap is a limit: `container-killed` and `signal` are
+not, for tehas did not cause the kill or the signal and cannot say who did,
+nor is `round-cap`, for the work kept having faults.
+
+Nothing tells tehas yet who ended a run, so row 2 and the bound of row 3 never
+match and no cycle ends with `platform`.
 
 ### Gates
 

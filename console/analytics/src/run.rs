@@ -75,7 +75,7 @@ use tehas_core::cycle_notes::Note;
 use tehas_core::grammar::is_hex;
 use tehas_core::home::{Home, State};
 use tehas_core::mask;
-use tehas_core::outcome::{end, Line};
+use tehas_core::outcome::{end, fault, Line};
 use tehas_core::time::days_from_civil;
 
 // A file bigger than this is not read: none that tehas writes comes near it.
@@ -112,6 +112,10 @@ pub struct Run {
     pub seconds: Option<i64>,
     pub queue_wait: Option<i64>,
     pub outcome: Option<String>,
+    /// Whose fault the end was and whether a retry may help, None for an end
+    /// with no such word.
+    pub fault_class: Option<String>,
+    pub retry: Option<bool>,
     pub status: Option<String>,
     pub exit_code: Option<i64>,
     pub last_step: Option<String>,
@@ -615,7 +619,13 @@ pub fn read(home: &Path, issue: i64, given: &Given) -> Result<Run, String> {
         }
     }
 
-    run.outcome = Some(end(&run.line(parked)).to_string());
+    let line = run.line(parked);
+    let outcome = end(&line).to_string();
+    let provider = run.provider_outage == Some(true);
+    let fault = fault(&line, run.cap.as_deref(), provider, None);
+    run.outcome = Some(outcome);
+    run.fault_class = fault.map(|f| f.class.as_str().to_string());
+    run.retry = fault.map(|f| f.retry);
     Ok(run)
 }
 
@@ -752,10 +762,10 @@ pub fn insert(tx: &Connection, run: &Run) -> rusqlite::Result<()> {
            tehas_commit, rukas_version, rukas_commit, image, input, output, cache_read,
            cache_write, turns, dispatches, oom_kills, forks_refused, concurrent,
            runner_ms, result_schema, gate_runs, gate_ms, driver, tool_calls, tool_errors,
-           result_driver)
+           result_driver, fault_class, retry)
          VALUES (?1, 'work', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
            ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32,
-           ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43)",
+           ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45)",
         params![
             run.id,
             run.issue,
@@ -800,6 +810,8 @@ pub fn insert(tx: &Connection, run: &Run) -> rusqlite::Result<()> {
             run.tool_calls,
             run.tool_errors,
             run.result_driver,
+            run.fault_class,
+            run.retry,
         ],
     )?;
     crate::db::image_built(tx, run.image.as_deref(), run.image_built)?;
