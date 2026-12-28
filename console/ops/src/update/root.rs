@@ -180,7 +180,7 @@ pub(crate) fn upstream_off(now: Option<String>, to: &str) -> String {
     let get = |name: &str| std::env::var(name).unwrap_or_default();
     let setting = get("TEHAS_RELEASE_REPO");
     let project = release::repo_of(&setting);
-    let stands = copy_of(Path::new("/"), Path::new(PLACE), 0, project);
+    let stands = on_this_machine(project);
     let address = hosts::shipped().address_of(project);
     upstream_off_at(&stands, address, now, to, &crate::account::name(), &get)
 }
@@ -246,7 +246,7 @@ fn step(root: &Path, get: &dyn Fn(&str) -> String, part: &str, after: Option<Str
     let setting = get("TEHAS_RELEASE_REPO");
     let project = release::repo_of(&setting);
     let address = hosts::shipped().address_of(project);
-    let stands = copy_of(Path::new("/"), Path::new(PLACE), 0, project);
+    let stands = on_this_machine(project);
     worded(&stands, address, tree::named(root), &run_of(part), after)
 }
 
@@ -356,6 +356,21 @@ fn copy_of(base: &Path, place: &Path, owner: u32, project: &str) -> Stands {
         },
         stands => stands,
     }
+}
+
+/// What stands at the one place of root's copy, on the machine of this run.
+#[cfg(not(test))]
+fn on_this_machine(project: &str) -> Stands {
+    copy_of(Path::new("/"), Path::new(PLACE), 0, project)
+}
+
+/// The unit tests of this crate word the step for a machine with no copy, and
+/// not for the one they run on: the work image of a cycle has a folder there.
+/// A test of another copy hands it in; that a program asks its machine is held
+/// by the whole runs of console/tests/update.rs.
+#[cfg(test)]
+fn on_this_machine(_: &str) -> Stands {
+    Stands::Nothing
 }
 
 /// Whether `place` is a clone with its own objects, from this project or from
@@ -714,6 +729,28 @@ mod tests {
         assert_eq!(seen(), Some(true));
         fs::remove_file(d.0.join(".git/config")).unwrap();
         assert_eq!(seen(), Some(false), "no copy of git's");
+    }
+
+    /// The work image of a cycle has such a folder, for tehas-forge. A clone
+    /// into it would end with a fault and so would a fetch, so neither is
+    /// printed, and the line names the folder.
+    #[test]
+    fn a_folder_that_is_no_clone_is_named_and_no_command_is_printed_for_it() {
+        let (_d, base, me) = copy("root-no-clone");
+        let place = base.join("tehas");
+        fs::remove_dir_all(place.join(".git")).unwrap();
+        let seen = || copy_of(&base, &place, me, "acme/tehas");
+        let why = format!(
+            "{} is not seen to be a clone of acme/tehas with its own objects",
+            place.display()
+        );
+        assert_eq!(seen(), Stands::NotRoots(why.clone()));
+        assert_eq!(
+            lines(&seen()),
+            [format!("  no command is printed: {why}. Root runs only a copy that comes from where the releases do and that no other account can change: put that right as root, then ask again")]
+        );
+        fs::remove_dir_all(&place).unwrap();
+        assert_eq!(seen(), Stands::Nothing);
     }
 
     /// Root's clone under a umask of 077 is 0700 and root's: closed to the
