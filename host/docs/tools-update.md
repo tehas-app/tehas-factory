@@ -113,7 +113,9 @@ so do this on the old version, before `tehas update`:
 2. **Give each issue you want worked on its spec block.** Lean plans from a
    `pi-spec v1` block in the issue's text and starts nothing without one; the
    issue then says what is missing. `/plan` of pi-rukas writes the block, and
-   so does a plan written over the issue. [Choosing the
+   so does a plan written over the issue. Ask in it for no test in a tests
+   folder: lean takes such a test back, and [the spec block lean
+   needs](/new-project#the-spec-block-lean-needs) says what to ask for. [Choosing the
    driver](/operating#choosing-the-driver) says what it looks like.
 3. **Look at the approvals that stand.** An approval given on the old version
    names no driver. When something goes on from it after the update, a retry

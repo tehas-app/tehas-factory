@@ -37,5 +37,9 @@ fn the_issue_brief_which_every_session_is_given_asks_for_a_plan_grounded_in_the_
     );
     has(&brief, "Keep a type the    request's title already has.");
     has(&brief, "no inventory of the request");
+    // It asks for no test the lean driver takes back.
+    has(&brief, "So ask for      no test there");
+    assert!(!brief.contains("naming the test file"));
+    assert!(!lib_text("refine-brief.md").contains("one test file"));
     assert!(text.len() < 4000, "{}", text.len());
 }

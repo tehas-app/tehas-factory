@@ -28,8 +28,8 @@ use serde_json::{json, Value};
 use std::io::Read;
 use std::path::Path;
 use tehas_core::plan::{
-    checked, clip_plan, holds_whole, later_parts, made, refusal_document, text_of, APPLY_READY,
-    CLIP, FILE_AND_CLOSE, SPEC_INFO,
+    checked, clip_plan, holds_whole, later_parts, made, refusal_document, text_of, text_over,
+    APPLY_READY, CLIP, FILE_AND_CLOSE, SPEC_INFO,
 };
 use tehas_core::question;
 
@@ -60,6 +60,7 @@ const DRAFTED_REFINE: &str = "Reply `1` (Update this issue) to make the plan, pr
 /// It is `4` because the question lists it after the end of the session,
 /// which is `3`: the number a person knows as the end must stay the end.
 const DRAFTED_REFINE_CLOSE: &str = "Reply `1` (Update this issue) to make the plan, proposals included, this issue's text, `2` (File as a new issue) to file it as its own issue, `4` (File as a new issue and close this one) to file it and close this issue, or reply in your own words to change it.";
+const TAKE_ALL_THE_SAME: &str = "You can take the plan all the same, or reply to change it first.";
 /// What a drafted plan the check refuses is asked, around the rule it failed.
 const WITHHELD: &str = "Tehas does not offer this plan as the text of an issue";
 const WITHHELD_NEXT: &str =
@@ -239,6 +240,11 @@ pub fn outcome(
                     "",
                 ));
             }
+            // The block the issue would hold: the runner's, or else the one of
+            // the request.
+            let brief = std::fs::read(keep.join("brief.md")).unwrap_or_default();
+            let was = json!({"body": String::from_utf8_lossy(&brief)});
+            let warning = tehas_core::lean_says::warning(&text_over(&draft, &was).1);
             let mut options = vec![
                 json!({"label": tehas_core::plan::UPDATE, "description": "make the plan above the text of this issue"}),
             ];
@@ -265,7 +271,7 @@ pub fn outcome(
             }
             std::fs::write(keep.join("draft.json"), format!("{draft}\n"))
                 .map_err(|_| "the drafted plan could not be kept".to_string())?;
-            (text, json!({"question": open + tick, "options": options}))
+            (text, json!({"question": warned(warning, open + tick), "options": options}))
         }
         11 if qs.len() == 1 => (said, ask(asked[0].clone())),
         11 if qs.len() > 1 => (
@@ -282,6 +288,20 @@ pub fn outcome(
         return Err("the turn said and asked nothing".into());
     }
     Ok(document(session, &text, &question, &filed, more))
+}
+
+/// The question with what lean cannot deliver of the block before it. The
+/// planner's open points and the answers come first: where the comment would
+/// cut them for the warning, one sentence stands in for it, or nothing.
+fn warned(warning: Option<String>, asked: String) -> String {
+    let Some(warning) = warning else {
+        return asked;
+    };
+    [warning.as_str(), tehas_core::lean_says::SHORT]
+        .iter()
+        .map(|w| format!("{w}\n\n{TAKE_ALL_THE_SAME}\n\n{asked}"))
+        .find(|q| question::question_fits(q))
+        .unwrap_or(asked)
 }
 
 /// The filing answers of a refine draft's offer, put after the update: the
@@ -1482,6 +1502,116 @@ mod tests {
         let body = v["update"]["body"].as_str().unwrap();
         assert_eq!(body, spec);
         assert_eq!(tehas_core::plan::spec_block(body).unwrap(), RUNNER_BLOCK);
+    }
+
+    const ASKS_A_TEST: &str =
+        r#"{"criteria": [{"id": "AC1", "text": "A test in a/tests/b.rs shows it."}]}"#;
+
+    /// What lean cannot deliver of the block stands in the question, before a
+    /// person takes the plan, and the plan is offered as ever.
+    #[test]
+    fn a_drafted_block_that_asks_for_a_test_lean_takes_back_is_said_with_the_offer() {
+        let k = keep();
+        let spec =
+            assembled("## Outcome\n\nFast.").replace("{\n  \"problem\": \"fast\"\n}", ASKS_A_TEST);
+        let v = parsed(&outcome(12, "abc", &k, &shown(&spec), false, false).unwrap());
+        let asked = v["question"]["question"].as_str().unwrap();
+        assert!(
+            asked.starts_with("The lean driver cannot deliver all of the `pi-spec v1` block as it is written:\n\n- AC1 asks for a test at `a/tests/b.rs`."),
+            "{asked}"
+        );
+        assert!(
+            asked.ends_with(&format!(
+                "\n\nYou can take the plan all the same, or reply to change it first.\n\n{DRAFTED}"
+            )),
+            "{asked}"
+        );
+        assert_eq!(v["question"]["options"][0]["label"], "Update this issue");
+        assert_eq!(v["clear"], true);
+        assert!(
+            !v["text"].as_str().unwrap().contains("cannot deliver"),
+            "{v}"
+        );
+    }
+
+    /// The comment of a question whose block asks for five tests lean takes
+    /// back, or for none, with an open point of `more` characters at its end.
+    fn asked_with(tests: bool, more: usize) -> (String, String) {
+        let k = keep();
+        let text = if tests {
+            "A test in console/dispatch/tests/dispatch_lean.rs shows it."
+        } else {
+            "It is so."
+        };
+        let criteria: Vec<Value> = (1..=5)
+            .map(|i| json!({"id": format!("AC{i}"), "text": text, "verify": "test"}))
+            .collect();
+        let block = json!({ "criteria": criteria }).to_string();
+        let spec =
+            assembled("## Outcome\n\nFast.").replace("{\n  \"problem\": \"fast\"\n}", &block);
+        let mut d: Value = serde_json::from_str(&shown(&spec)).unwrap();
+        // The mention is one character longer in the comment than here.
+        d["questions"] = json!([{"question": format!("Ask @alice? {}", "x".repeat(more)), "resolution": "LAST"}]);
+        let v = parsed(&outcome(12, "abc", &k, &d.to_string(), false, false).unwrap());
+        let asked = v["question"]["question"].as_str().unwrap().to_string();
+        (
+            asked,
+            question::q_render(question::Kind::Plan, 7, 1, &v, ""),
+        )
+    }
+
+    /// The warning gives way to the open points: at each edge of the bound the
+    /// comment holds the whole question, first with the lines, then with one
+    /// sentence, then with no warning.
+    #[test]
+    fn a_warning_never_pushes_an_open_point_out_of_the_question() {
+        let size = |tests| {
+            question::q_clean(&asked_with(tests, 1).0, 40_000)
+                .chars()
+                .count()
+                - 1
+        };
+        let short = format!(
+            "{}\n\n{TAKE_ALL_THE_SAME}\n\n",
+            tehas_core::lean_says::SHORT
+        );
+        let bare = size(false);
+        let edges = [
+            (size(true), "- AC5 asks for a test at "),
+            (bare + short.chars().count(), tehas_core::lean_says::SHORT),
+            (bare, "Open points, "),
+        ];
+        for (i, (taken, first)) in edges.iter().enumerate() {
+            let room = question::QUESTION_MAX - taken;
+            let (_, body) = asked_with(true, room);
+            assert!(body.contains(first), "edge {i}: {body}");
+            assert!(body.contains("Proposed: LAST"), "edge {i}: {body}");
+            assert!(body.contains(DRAFTED), "edge {i}: {body}");
+            if let Some((_, next)) = edges.get(i + 1) {
+                let (_, body) = asked_with(true, room + 1);
+                assert!(!body.contains(first), "past edge {i}: {body}");
+                assert!(body.contains(next), "past edge {i}: {body}");
+                assert!(body.contains("Proposed: LAST"), "past edge {i}: {body}");
+                assert!(body.contains(DRAFTED), "past edge {i}: {body}");
+            }
+        }
+    }
+
+    /// A plan with no block of its own keeps the issue's, so that one is read.
+    #[test]
+    fn a_draft_with_no_block_is_judged_by_the_one_the_issue_keeps() {
+        let k = keep();
+        std::fs::write(
+            k.join("brief.md"),
+            format!("# Fast\n\n```pi-spec v1\n{ASKS_A_TEST}\n```\n"),
+        )
+        .unwrap();
+        let v = parsed(&outcome(12, "abc", &k, CLEAR, false, false).unwrap());
+        let asked = v["question"]["question"].as_str().unwrap();
+        assert!(
+            asked.contains("- AC1 asks for a test at `a/tests/b.rs`."),
+            "{asked}"
+        );
     }
 
     /// A `pi-spec v1` fence in the drafted prose below the runner's block is

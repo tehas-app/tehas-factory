@@ -55,7 +55,7 @@ factory.
    this factory serves. Issues go there.
 2. Write an issue with one outcome small enough for one pull request, a
    `## Acceptance criteria` section with checkable items, and the files or area
-   involved, the test file and the manual page included: the plan fences the
+   involved, the manual page included: the plan fences the
    work to what the issue names. The cycle reads the issue's title and body.
    A picture or a file attached to the issue does not reach its model today:
    put what it shows in words.
