@@ -30,8 +30,8 @@ pin; the health file warns when a fifth of the life is left.
 
 When others may know the private key, and after a restore, a copy of the
 machine or a return from 2.3: first tehas read-key remove --all, then make
---replace, then switch, and only then a person has each reader learn the new
-pin and gives it a new key.
+--replace, then switch, then tehas read confirm, and only then a person has
+each reader learn the new pin and gives it a new key.
 
 They work before the read server was ever started, and while it is off. --json
 prints one object. show: {"api":1,"now":...,"state":{"word":...,"written":...},

@@ -343,3 +343,36 @@ fn the_samples_are_objects_the_commands_print() {
         assert_eq!(kept.shape(), now.shape(), "{sample}");
     }
 }
+
+/// `tehas read confirm` loads no settings, so it works while the interface is
+/// off and whatever they hold.
+#[test]
+fn confirm_needs_no_settings_and_shows_no_word_that_it_refuses() {
+    let w = host("confirm");
+    w.env("TEHAS_READ_SERVER", "off");
+    object(&w, &["make"]);
+    let folder = folder(&w);
+    let old = tehas_core::read_folder::alive_text(tehas_core::time::now() - 7200);
+    fs::write(folder.join("alive"), &old).unwrap();
+    for words in [
+        &[][..],
+        &["serve"],
+        &["confirm", "--json"],
+        &["confirm", "Zq7Zq7"],
+    ] {
+        let r = w.tehas("read", words);
+        assert_eq!(r.rc, 64, "{words:?}: {}", r.out);
+        lacks(&r.out, "Zq7");
+        assert_eq!(fs::read_to_string(folder.join("alive")).unwrap(), old);
+    }
+    let before = object(&w, &["show"]);
+    assert_eq!(before.state.unwrap().word, "old");
+    let r = w.tehas("read", &["confirm"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let shown = object(&w, &["show"]);
+    has(&r.out, shown.pins()[0].unwrap());
+    assert_eq!(shown.state.unwrap().word, "good");
+    for line in key_lines(&w) {
+        lacks(&r.out, &line);
+    }
+}

@@ -19,6 +19,7 @@
 //! folder; 78 no home is named.
 
 mod cert;
+pub mod confirm;
 #[cfg(test)]
 mod tests;
 

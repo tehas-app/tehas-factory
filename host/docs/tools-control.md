@@ -805,7 +805,7 @@ that is far ahead ends no key for good.
 | File | What it holds |
 | --- | --- |
 | `~/tehas/read/keys.json` | The id, the name, the rights, the dates and the hash of each key. A folder of mode 0700 and a file of 0600; the command refuses the folder when others can open it |
-| `~/tehas/read/alive` | The time, written with the first key |
+| `~/tehas/read/alive` | The time: written with the first key or certificate, then once a minute by the server while it runs, and by `tehas read confirm` |
 | `~/tehas/read-log/keys.log` | A line of JSON for each key made, and one more when it was taken out: id, name, rights, `made`, `ends`, `removed`. So a loss that is noticed late can still be traced. Each line is written before the list changes. Do not shorten the file: without the line of a removal the keys are closed |
 
 With `--json` each prints one object: `api/read-key-make.schema.json` has
@@ -830,9 +830,8 @@ tehas read confirm
 ```
 
 The certificate of the read interface, which is still being built
-([what it leaves visible](/contract#read-interface)). The three `read-cert`
-commands work, also while the interface is off; `tehas read confirm`, the word
-that a machine was only switched off, still exits 78.
+([what it leaves visible](/contract#read-interface)). The commands work also
+while the interface is off.
 
 - **`show`** gives the pin and the dates of the certificate that is served and of
   the one that waits, and never a private key.
@@ -840,6 +839,14 @@ that a machine was only switched off, still exits 78.
   one is given again. `--replace` makes a new one in its place; if none is served,
   the new one is served and none is left waiting.
 - **`switch --to <pin>`** puts the waiting one in the place of the served one.
+- **`tehas read confirm`** says that this machine was only switched off. The server
+  writes the time to `~/tehas/read/alive` once a minute, and keeps its port shut when
+  that is more than an hour old, more than five minutes ahead or gone while there are
+  keys or a certificate. `confirm` writes the time anew and nothing else, and prints
+  the last time, the number of keys and the certificate that it confirms. Then start
+  the server. It cannot see that a home was restored. It refuses, with 1, where the
+  files show that a step below is not done, and while the system does not call its
+  clock synchronised (`timedatectl`).
 
 A renewal: `make`, let each reader learn the new pin, then `switch`.
 
@@ -851,6 +858,7 @@ reader the new pin and a new key:
 tehas read-key remove --all
 tehas read-cert make --replace
 tehas read-cert switch --to <the pin that make gave>
+tehas read confirm
 ```
 
 ## tehas remote
