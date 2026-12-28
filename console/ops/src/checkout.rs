@@ -4,10 +4,10 @@
 //! `tehas-mcp-fetch.socket` starts it when the server, at a client's
 //! handshake, connects to the socket. It fetches `origin` and moves the
 //! checkout's branch forward to its upstream, never a merge or a reset, with
-//! no hook run. At most one fetch a minute, and one at a time: a request in
-//! that minute, or while another runs, does nothing. Each fetch leaves its
-//! report in `~/tehas/mcp/checkout.json`, which the server gives with every
-//! git answer.
+//! no hook and no file system monitor run. At most one fetch a minute, and
+//! one at a time: a request in that minute, or while another runs, does
+//! nothing. Each fetch leaves its report in `~/tehas/mcp/checkout.json`, which
+//! the server gives with every git answer.
 //!
 //! Exit: 0 fetched, nothing to do, or a fetch ran a moment ago; 1 the fetch
 //! or the move failed, which the report says; 78 TEHAS_MCP_CHECKOUT is
@@ -70,8 +70,8 @@ fn last(report: &Path) -> Option<i64> {
     time::from_iso(v["time"].as_str()?)
 }
 
-/// The fetch and the move. Hooks are off for both, so nothing the
-/// checkout's own directory holds is run.
+/// The fetch and the move, with the checkout's hooks and its file system
+/// monitor off for both.
 fn steps(dir: &Path) -> Done {
     let git = |args: &[&str]| {
         let mut all = vec![
@@ -79,6 +79,8 @@ fn steps(dir: &Path) -> Done {
             dir.display().to_string(),
             "-c".to_string(),
             "core.hooksPath=/dev/null".to_string(),
+            "-c".to_string(),
+            "core.fsmonitor=false".to_string(),
         ];
         all.extend(args.iter().map(|a| a.to_string()));
         call::run("git", &all, BOUND)
@@ -247,6 +249,21 @@ mod tests {
         commit(&t.join("up"), "three");
         assert!(matches!(fetch(&home, &clone, 1000), Done::Fetched(_)));
         assert!(!marker.exists(), "a hook of the checkout ran");
+    }
+
+    #[test]
+    fn no_file_system_monitor_of_the_checkout_is_run() {
+        let (t, home, clone) = setup("ops-checkout-monitor");
+        let marker = t.join("ran");
+        let monitor = format!("touch {}; false", marker.display());
+        git(&clone, &["config", "core.fsmonitor", &monitor]);
+        // git itself runs it.
+        git(&clone, &["status", "--porcelain"]);
+        assert!(marker.exists(), "the fixture's monitor does not run");
+        fs::remove_file(&marker).unwrap();
+        let new = commit(&t.join("up"), "two");
+        assert_eq!(fetch(&home, &clone, 1000), Done::Fetched(new));
+        assert!(!marker.exists(), "the checkout's monitor ran");
     }
 
     #[test]

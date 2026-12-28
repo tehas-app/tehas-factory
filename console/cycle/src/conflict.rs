@@ -20,6 +20,7 @@
 //! stops the refresh with 78: an unjudged refresh is the run this note exists
 //! to prevent (#2227).
 
+use crate::runner;
 use serde_json::{json, Value};
 use std::process::{Command, Stdio};
 use tehas_core::text::{disarm, masked};
@@ -288,11 +289,10 @@ pub fn note(pr: u64, branch: &str, paths: &[String]) -> String {
 /// A path as a park names it: masked before it is cut, in backticks, with nothing that could close
 /// them or start a new line.
 fn quoted(p: &str) -> String {
-    let clean: String = masked(p)
-        .chars()
-        .filter(|c| !c.is_control() && *c != '`')
-        .take(200)
-        .collect();
+    let keep: fn(char) -> bool = |c| !c.is_control() && c != '`';
+    let clean = runner::agreed(p, keep, 200, &|p, most| {
+        runner::cut(&runner::kept(&masked(p), keep), most)
+    });
     // A path is the pull request's own text.
     format!("`{}`", disarm(&clean))
 }
@@ -744,6 +744,23 @@ mod tests {
         let path = format!("{}/ghp_{}", "x".repeat(190), "Q".repeat(36));
         let said = said(&note(7, "main", &[path])).unwrap();
         assert!(said.contains("/ghp_***`"), "{said}");
+    }
+
+    /// What is hidden of a path is hidden whole.
+    #[test]
+    fn a_value_is_not_in_a_path_in_part() {
+        let token = format!("ghp_{}", "QUJDwxyz".repeat(4));
+        for at in 5..token.len() {
+            let (a, b) = token.split_at(at);
+            for lead in [0, 160, 180] {
+                let path = format!("docs/{}/{a}`{b}/a.md", "x".repeat(lead));
+                let said = said(&note(7, "main", &[path])).unwrap();
+                assert!(!said.contains("QUJD"), "{at} {lead}: {said}");
+            }
+        }
+        let plain = "docs/a file (1), \"two\" & *three*.md";
+        let said = said(&note(7, "main", &[plain.to_string()])).unwrap();
+        assert!(said.contains(&format!("`{plain}`")), "{said}");
     }
 
     #[test]

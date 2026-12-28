@@ -18,14 +18,82 @@
 //! a cycle whose lock is held is that cycle's own, and is left alone.
 
 use super::{looked_key, text, word, Looked, Writer};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tehas_core::home::{Home, State};
 use tehas_core::journal::settle::{self as rules, Settles, Told};
-use tehas_core::journal::Found as Settled;
+use tehas_core::journal::{Found as Settled, Hold};
 use tehas_core::lock::{probe, Probe};
 use tehas_core::owed::{self, Known};
 use tehas_core::verb::Verb;
 use tehas_ports::{At, Bound, Write};
+
+/// An open row of the journal as it holds a write, by its fields of
+/// `journal-open`.
+#[derive(Deserialize)]
+pub(super) struct OpenRow {
+    id: u64,
+    intended_at: i64,
+    attempted_at: Option<i64>,
+    #[serde(default)]
+    evidence: Evidence,
+    #[serde(default)]
+    args: Args,
+}
+
+#[derive(Default, Deserialize)]
+struct Evidence {
+    ended: Option<i64>,
+}
+
+#[derive(Default, Deserialize)]
+struct Args {
+    #[serde(default)]
+    repo: String,
+    write: Option<Sent>,
+}
+
+/// A row's write, or one this release does not read.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Sent {
+    Write(Box<Write>),
+    Unread(serde::de::IgnoredAny),
+}
+
+impl OpenRow {
+    /// The row and the end of its call, the store's own answer of it.
+    fn hold(&self) -> Hold {
+        let began = self.attempted_at.unwrap_or(self.intended_at);
+        Hold {
+            row: self.id,
+            ended: rules::ended_of(began, self.evidence.ended),
+        }
+    }
+
+    /// Whether it holds `write` in `repo`, by the store's rule
+    /// (`journal-record`).
+    fn holds(&self, repo: &str, write: &Write) -> bool {
+        let earlier = match &self.args.write {
+            Some(Sent::Write(earlier)) => earlier,
+            Some(Sent::Unread(_)) | None => return false,
+        };
+        self.args.repo == repo && tehas_core::journal::waits_for(write, earlier)
+    }
+}
+
+/// The row of `open` that holds `write` in `repo`; of several, the one whose
+/// call ends last.
+pub(super) fn holder(open: &[OpenRow], repo: &str, write: &Write) -> Option<Hold> {
+    let rows = open.iter().filter(|r| r.holds(repo, write));
+    rows.map(OpenRow::hold).max_by_key(|h| h.ended)
+}
+
+/// The name of a row in `state/journal-waits`: its id and the end of its call,
+/// for the ids come again once an older store is put back.
+pub(super) fn named(row: &Hold) -> String {
+    format!("{}/{}", row.row, row.ended)
+}
 
 /// How a fresh read settles one action.
 enum Found {
@@ -214,17 +282,17 @@ impl Writer {
         let waits = Home::new(&self.home).state(State::JournalWaits);
         self.waited = std::fs::read_to_string(&waits).unwrap_or_default();
         // What was said of a row that is still open stays said.
-        let ids: Vec<String> = open
+        let rows: Vec<String> = open
             .iter()
-            .filter_map(|a| positive(a, "id"))
-            .map(|id| id.to_string())
+            .filter_map(|a| OpenRow::deserialize(a).ok())
+            .map(|r| named(&r.hold()))
             .collect();
         self.waits = self
             .waited
             .lines()
             .filter(|l| {
                 let row = l.split_once(' ').map(|(row, _)| row);
-                row.is_some_and(|row| ids.iter().any(|id| id == row))
+                row.is_some_and(|row| rows.iter().any(|r| r == row))
             })
             .map(|l| format!("{l}\n"))
             .collect();
@@ -409,12 +477,15 @@ impl Writer {
                     continue;
                 }
                 Found::Early { left, .. } => {
-                    if !self.waited.lines().any(|l| l == id) {
+                    let name = OpenRow::deserialize(&a)
+                        .map(|r| named(&r.hold()))
+                        .unwrap_or_default();
+                    if !self.waited.lines().any(|l| l == name) {
                         log.push(format!(
                             "journal: {what} got no answer and may still land: it stays open until a poll reads it {left}s from now or later"
                         ));
                     }
-                    self.waits.push_str(&format!("{id}\n"));
+                    self.waits.push_str(&format!("{name}\n"));
                     continue;
                 }
             };
@@ -492,12 +563,12 @@ impl Writer {
         }
     }
 
-    /// When the call of row `id` ended. A time further off than a call takes
+    /// When the call of `row` ended. A time further off than a call takes
     /// was stamped by a clock that was ahead: the call may then run as long
     /// from the first poll that saw it, and the row waits no longer.
-    fn ended_seen(&mut self, id: u64, ended: i64) -> i64 {
-        let now = tehas_core::time::now();
-        let ahead = format!("{id} ahead ");
+    fn ended_seen(&mut self, row: &Hold) -> i64 {
+        let (now, ended) = (tehas_core::time::now(), row.ended);
+        let ahead = format!("{} ahead ", named(row));
         let seen = self
             .waits
             .lines()
@@ -670,7 +741,10 @@ impl Writer {
     fn found(&mut self, write: &Value, row: &Value, attempted: u64) -> Found {
         let said = row.pointer("/evidence/ended").and_then(Value::as_i64);
         let ended = rules::ended_of(attempted as i64, said);
-        let ended = self.ended_seen(positive(row, "id").unwrap_or_default(), ended);
+        let ended = self.ended_seen(&Hold {
+            row: positive(row, "id").unwrap_or_default(),
+            ended,
+        });
         let settles = Settles::of(ended, self.settle_seconds);
         let again = row.get("again") == Some(&Value::Bool(true));
         match serde_json::from_value::<Write>(write.clone()) {

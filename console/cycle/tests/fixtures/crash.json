@@ -98,7 +98,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=handoff step=featureissue-7-install-sh-checks-instanc minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -106,7 +106,7 @@
     "--status",
     "handoff",
     "--step",
-    "feature/issue-7-install-sh-checks-instance-env",
+    "featureissue-7-install-sh-checks-instanc",
     "--rc",
     "2",
     "--oom",
@@ -131,7 +131,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `featureissue-7-install-sh-checks-instanc` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-093921.jsonl` there."
     ]
    ]
   }
@@ -235,7 +235,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=handoff step=featureissue-7-install-sh-checks-instanc minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -243,7 +243,7 @@
     "--status",
     "handoff",
     "--step",
-    "feature/issue-7-install-sh-checks-instance-env",
+    "featureissue-7-install-sh-checks-instanc",
     "--rc",
     "2",
     "--oom",
@@ -268,7 +268,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `featureissue-7-install-sh-checks-instanc` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-093926.jsonl` there."
     ]
    ]
   }
@@ -370,7 +370,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=unknown step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=none oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=unknown step=featureissue-7-install-sh-checks-instanc minutes=0 pr=none oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -378,7 +378,7 @@
     "--status",
     "unknown",
     "--step",
-    "feature/issue-7-install-sh-checks-instance-env",
+    "featureissue-7-install-sh-checks-instanc",
     "--rc",
     "2",
     "--oom",
@@ -398,7 +398,7 @@
     "--reason",
     "unknown",
     "--step",
-    "feature/issue-7-install-sh-checks-instance-env"
+    "featureissue-7-install-sh-checks-instanc"
    ],
    "log": [
     "WARN: the result of #7 holds nothing, so its step is read from its run log"
@@ -410,7 +410,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped without a pull request: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=featureissue-7-install-sh-checks-instanc kind= provider=0 sig=227a1980dec6a7313b8793fd6fa2e307511f8e1f4fd3fdb85250b8a3fc700146 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped without a pull request: status `unknown`, last step `featureissue-7-install-sh-checks-instanc` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-093929.jsonl` there.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=featureissue-7-install-sh-checks-instanc kind= provider=0 sig=227a1980dec6a7313b8793fd6fa2e307511f8e1f4fd3fdb85250b8a3fc700146 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -518,7 +518,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=0 status=merged step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=0 status=merged step=featureissue-7-install-sh-checks-instanc minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -526,7 +526,7 @@
     "--status",
     "merged",
     "--step",
-    "feature/issue-7-install-sh-checks-instance-env",
+    "featureissue-7-install-sh-checks-instanc",
     "--rc",
     "0",
     "--oom",
@@ -551,7 +551,7 @@
     ],
     [
      "comment",
-     "Tehas cycle ended: its pull request https://fake.test/acme/widget/c/9 was merged while the cycle ran (last step `feature/issue-7-install-sh-checks-instance-env`, 0 min, runner exit 134). Nothing more is needed here. The workspace is kept at `~/tehas/work/widget-7`."
+     "Tehas cycle ended: its pull request https://fake.test/acme/widget/c/9 was merged while the cycle ran (last step `featureissue-7-install-sh-checks-instanc`, 0 min, runner exit 134). Nothing more is needed here. The workspace is kept at `~/tehas/work/widget-7`."
     ]
    ]
   }
@@ -655,7 +655,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=unknown step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=none oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=unknown step=featureissue-7-install-sh-checks-instanc minutes=0 pr=none oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -663,7 +663,7 @@
     "--status",
     "unknown",
     "--step",
-    "feature/issue-7-install-sh-checks-instance-env",
+    "featureissue-7-install-sh-checks-instanc",
     "--rc",
     "2",
     "--oom",
@@ -687,7 +687,7 @@
     ],
     [
      "comment",
-     "Tehas cycle stopped: its pull request https://fake.test/acme/widget/c/347 was closed without being merged (status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min, runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. To retry, apply `tehas:ready`."
+     "Tehas cycle stopped: its pull request https://fake.test/acme/widget/c/347 was closed without being merged (status `unknown`, last step `featureissue-7-install-sh-checks-instanc` read from its run log, 0 min, runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-093941.jsonl` there. To retry, apply `tehas:ready`."
     ]
    ]
   }
@@ -825,7 +825,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped without a pull request: status `unknown`, last step `develop` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped without a pull request: status `unknown`, last step `develop` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-093945.jsonl` there.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -967,7 +967,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped without a pull request: status `unknown`, last step `lens-review` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=lens-review kind= provider=0 sig=8559a4b19e27520670ffb3263d52bca0139acfd7f13440584b5704bea75acf5f -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped without a pull request: status `unknown`, last step `lens-review` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-093951.jsonl` there.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=lens-review kind= provider=0 sig=8559a4b19e27520670ffb3263d52bca0139acfd7f13440584b5704bea75acf5f -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -1082,7 +1082,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=unknown step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=none oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=unknown step=featureissue-7-install-sh-checks-instanc minutes=0 pr=none oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1090,7 +1090,7 @@
     "--status",
     "unknown",
     "--step",
-    "feature/issue-7-install-sh-checks-instance-env",
+    "featureissue-7-install-sh-checks-instanc",
     "--rc",
     "2",
     "--oom",
@@ -1110,7 +1110,7 @@
     "--reason",
     "unknown",
     "--step",
-    "feature/issue-7-install-sh-checks-instance-env"
+    "featureissue-7-install-sh-checks-instanc"
    ],
    "log": [
     "WARN: the result of #7 holds nothing, so its step is read from its run log"
@@ -1122,7 +1122,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped without a pull request: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. The branch `feature/issue-7-install-sh-checks-instance-env` has a pull request of the bot that does not name this issue, so it is not taken as this cycle's.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=featureissue-7-install-sh-checks-instanc kind= provider=0 sig=227a1980dec6a7313b8793fd6fa2e307511f8e1f4fd3fdb85250b8a3fc700146 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped without a pull request: status `unknown`, last step `featureissue-7-install-sh-checks-instanc` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-093958.jsonl` there. The branch `feature/issue-7-install-sh-checks-instance-env` has a pull request of the bot that does not name this issue, so it is not taken as this cycle's.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=featureissue-7-install-sh-checks-instanc kind= provider=0 sig=227a1980dec6a7313b8793fd6fa2e307511f8e1f4fd3fdb85250b8a3fc700146 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -1264,7 +1264,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped without a pull request: status `unknown`, last step `commit-pr` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=commit-pr kind= provider=0 sig=dd89f8445ad582d93b571556a98fdcb24cc7d1a90e4b31363e6ec72fc64eff13 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped without a pull request: status `unknown`, last step `commit-pr` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-094004.jsonl` there.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=commit-pr kind= provider=0 sig=dd89f8445ad582d93b571556a98fdcb24cc7d1a90e4b31363e6ec72fc64eff13 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -1370,7 +1370,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=unknown step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=none oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=unknown step=featureissue-7-install-sh-checks-instanc minutes=0 pr=none oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1378,7 +1378,7 @@
     "--status",
     "unknown",
     "--step",
-    "feature/issue-7-install-sh-checks-instance-env",
+    "featureissue-7-install-sh-checks-instanc",
     "--rc",
     "2",
     "--oom",
@@ -1398,7 +1398,7 @@
     "--reason",
     "unknown",
     "--step",
-    "feature/issue-7-install-sh-checks-instance-env"
+    "featureissue-7-install-sh-checks-instanc"
    ],
    "log": [
     "WARN: the result of #7 holds nothing, so its step is read from its run log",
@@ -1411,7 +1411,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `feature/issue-7-install-sh-checks-instance-env` (status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min, runner exit 134). Look for one on the code host before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=featureissue-7-install-sh-checks-instanc kind= provider=0 sig=227a1980dec6a7313b8793fd6fa2e307511f8e1f4fd3fdb85250b8a3fc700146 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `feature/issue-7-install-sh-checks-instance-env` (status `unknown`, last step `featureissue-7-install-sh-checks-instanc` read from its run log, 0 min, runner exit 134). Look for one on the code host before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-094010.jsonl` there.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=featureissue-7-install-sh-checks-instanc kind= provider=0 sig=227a1980dec6a7313b8793fd6fa2e307511f8e1f4fd3fdb85250b8a3fc700146 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -1553,7 +1553,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped without a pull request: status `unknown`, last step `-`, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step= kind= provider=0 sig=7e45afdeccfc3eb5505b1de691f6392e508199ca4275e92c42fdb17d51ad87ec -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped without a pull request: status `unknown`, last step `-`, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-094015.jsonl` there.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step= kind= provider=0 sig=7e45afdeccfc3eb5505b1de691f6392e508199ca4275e92c42fdb17d51ad87ec -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -1956,7 +1956,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=137 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=137 status=handoff step=featureissue-7-install-sh-checks-instanc minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1964,7 +1964,7 @@
     "--status",
     "handoff",
     "--step",
-    "feature/issue-7-install-sh-checks-instance-env",
+    "featureissue-7-install-sh-checks-instanc",
     "--rc",
     "137",
     "--oom",
@@ -1993,7 +1993,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `killed`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 137). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `killed`, last step `featureissue-7-install-sh-checks-instanc` read from its run log, 0 min (runner exit 137). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-094031.jsonl` there."
     ]
    ]
   }
@@ -2136,7 +2136,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped without a pull request: status `killed`, last step `develop` read from its run log, 0 min (runner exit 137). Its cause is recorded as the cap `container-killed`. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=b35b4d3655647bcea61331e9ed1555eeb1b6899368211610ea5664fee62b323c -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped without a pull request: status `killed`, last step `develop` read from its run log, 0 min (runner exit 137). Its cause is recorded as the cap `container-killed`. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-094036.jsonl` there.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=b35b4d3655647bcea61331e9ed1555eeb1b6899368211610ea5664fee62b323c -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -2244,7 +2244,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=handoff step=featureissue-7-install-sh-checks-instanc minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -2252,7 +2252,7 @@
     "--status",
     "handoff",
     "--step",
-    "feature/issue-7-install-sh-checks-instance-env",
+    "featureissue-7-install-sh-checks-instanc",
     "--rc",
     "2",
     "--oom",
@@ -2277,7 +2277,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `featureissue-7-install-sh-checks-instanc` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-094044.jsonl` there."
     ]
    ]
   }
@@ -2381,7 +2381,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=handoff step=featureissue-7-install-sh-checks-instanc minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -2389,7 +2389,7 @@
     "--status",
     "handoff",
     "--step",
-    "feature/issue-7-install-sh-checks-instance-env",
+    "featureissue-7-install-sh-checks-instanc",
     "--rc",
     "2",
     "--oom",
@@ -2414,7 +2414,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `featureissue-7-install-sh-checks-instanc` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-094048.jsonl` there."
     ]
    ]
   }
@@ -2656,7 +2656,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=handoff step=featureissue-7-install-sh-checks-instanc minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -2664,7 +2664,7 @@
     "--status",
     "handoff",
     "--step",
-    "feature/issue-7-install-sh-checks-instance-env",
+    "featureissue-7-install-sh-checks-instanc",
     "--rc",
     "2",
     "--oom",
@@ -2689,7 +2689,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `featureissue-7-install-sh-checks-instanc` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-094101.jsonl` there."
     ]
    ]
   }
@@ -2827,7 +2827,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped without a pull request: status `unknown`, last step `commit-pr` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=commit-pr kind= provider=0 sig=dd89f8445ad582d93b571556a98fdcb24cc7d1a90e4b31363e6ec72fc64eff13 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped without a pull request: status `unknown`, last step `commit-pr` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-094106.jsonl` there.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=commit-pr kind= provider=0 sig=dd89f8445ad582d93b571556a98fdcb24cc7d1a90e4b31363e6ec72fc64eff13 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -2973,7 +2973,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped without a pull request: status `timeout`, last step `timed-step` tehas work saw in flight, 0 min (runner exit 2). tehas stopped the cycle: the cap `wall-clock`. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. It reached its time limit of 60 min at step `timed-step`, and the runner stopped there.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=timed-step kind= provider=0 sig=e746b3216632689b84c50c04e3856a3d5b5bb95f5b42ffc0511f51f1775d88db -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped without a pull request: status `timeout`, last step `timed-step` tehas work saw in flight, 0 min (runner exit 2). tehas stopped the cycle: the cap `wall-clock`. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-094112.jsonl` there. It reached its time limit of 60 min at step `timed-step`, and the runner stopped there.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=timed-step kind= provider=0 sig=e746b3216632689b84c50c04e3856a3d5b5bb95f5b42ffc0511f51f1775d88db -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -3231,7 +3231,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=unknown step=feature/issue-7-installed minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=unknown step=featureissue-7-installed minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -3239,7 +3239,7 @@
     "--status",
     "unknown",
     "--step",
-    "feature/issue-7-installed",
+    "featureissue-7-installed",
     "--rc",
     "2",
     "--oom",
@@ -3261,7 +3261,7 @@
     "--reason",
     "unknown",
     "--step",
-    "feature/issue-7-installed",
+    "featureissue-7-installed",
     "--pr",
     "347"
    ],
@@ -3275,7 +3275,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped with pull request #347 open: status `unknown`, last step `feature/issue-7-installed` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://fake.test/acme/widget/c/347\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=featureissue-7-installed kind= provider=0 sig=6b2d2c5a801d70c6fedc75335f986ddb50a13ca41dd596cb24a65643f13ea4e6 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped with pull request #347 open: status `unknown`, last step `featureissue-7-installed` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`, and what its driver said is in `~/tehas/logs/work-7-261101-094123.jsonl` there. Its branch has an open pull request: https://fake.test/acme/widget/c/347\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=featureissue-7-installed kind= provider=0 sig=6b2d2c5a801d70c6fedc75335f986ddb50a13ca41dd596cb24a65643f13ea4e6 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",

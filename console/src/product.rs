@@ -1000,13 +1000,6 @@ impl<'a> Ask<'a> {
     }
 }
 
-/// The line of an open with no site standing, in the words the dispatcher's
-/// poll says: what failed, and that the cure is to stand up the operator site
-/// of the adapter host. The open runs through it and asks for no process.
-const OPEN_NO_SITE: &str = "no site serves the code host writes: stand up the \
-    operator site of the adapter host, the install of the plugin's host for \
-    this instance, and the open of the proposal runs through it";
-
 /// The open of the proposal's pull request, the one place that decides who
 /// answers it: the operator's site where the adapter serves the ports, and a
 /// refusal on either answer that gives none. The settle is asked once, before
@@ -1022,7 +1015,10 @@ fn open_proposal(branch: &str, body: &str, ask: &Ask<'_>) -> Opened {
         },
         crate::wiring::Settled::Direct => Opened {
             out: None,
-            line: Some(format!("tehas init-product: {OPEN_NO_SITE}")),
+            line: Some(format!(
+                "tehas init-product: {}",
+                tehas_core::features::no_site("the code host writes")
+            )),
             rc: 78,
         },
     }
@@ -1644,11 +1640,14 @@ mod tests {
         let line = opened.line.unwrap_or_default();
         assert_eq!(
             line,
-            format!("tehas init-product: {OPEN_NO_SITE}"),
+            format!(
+                "tehas init-product: {}",
+                tehas_core::features::no_site("the code host writes")
+            ),
             "the refusal does not say what failed and what to do in the poll's frame"
         );
         assert!(
-            line.contains("stand up the operator site of the adapter host"),
+            line.contains("sudo /opt/tehas/bootstrap.sh plugins <user>"),
             "the refusal names no cure: {line}"
         );
         assert!(

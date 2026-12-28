@@ -11,6 +11,8 @@
 //! empty. reviewHeld is a stable cap-hit that ended the review on its round cap
 //! and sent the cycle on to ci, so its findings were left open. It always
 //! comes from the progress lines, whatever `from` says of roles and failure.
+//! reason is as [`crate::runner::reason`] leaves it, and reasonJudged says so:
+//! a summary without it is an older release's, whose reason is not masked yet.
 //! `from` is `result`, `progress` when there is no result (no file, or a file
 //! with nothing but white space in it, as a runner that printed nothing leaves
 //! the container's stdout), or `bad-result` when the file has something in it
@@ -236,12 +238,6 @@ fn is_number(v: &J, n: f64) -> bool {
     matches!(v, J::Num(l) if l.parse::<f64>() == Ok(n))
 }
 
-/// The reason as one masked line. Longer than a reader keeps, so a reader
-/// still sees that it was cut.
-fn reason_line(why: &str) -> String {
-    runner::line(why, runner::in_reason, 2 * runner::REASON_MOST)
-}
-
 /// A word of the runner's, masked before it is filtered.
 fn plain(v: &J) -> J {
     J::Str(match v {
@@ -340,11 +336,14 @@ pub fn summary(ndjson: &Path, result: Option<(&Path, u64)>) -> String {
     };
     let mut fields = vec![
         ("roles", roles),
-        ("reason", J::Str(reason_line(&why))),
+        ("reason", J::Str(runner::reason(&why))),
         ("failure", fail),
         ("reviewHeld", J::Bool(lines.review_held)),
         ("from", from(word)),
     ];
+    if !why.is_empty() {
+        fields.push(("reasonJudged", J::Bool(true)));
+    }
     if bad > 0 {
         let count = |n: usize| J::int(n as i64);
         fields.push((
@@ -519,7 +518,7 @@ mod tests {
                 r#"{"roles":[{"role":"zed","dispatches":1,"turns":2,"input":3,"output":4,"cacheRead":5},"#,
                 r#"{"role":"ab","dispatches":0,"turns":0,"input":0,"output":0,"cacheRead":0}],"#,
                 r#""reason":"m","failure":{"kind":"provider","step":"develop","role":"r","cause":"c:1"},"#,
-                r#""reviewHeld":false,"from":{"roles":"result","failure":"result"}}"#
+                r#""reviewHeld":false,"from":{"roles":"result","failure":"result"},"reasonJudged":true}"#
             )
         );
     }

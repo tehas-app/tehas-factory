@@ -32,7 +32,7 @@ use oxc_span::{GetSpan, SourceType, Span};
 use super::js::{line_of, TEHAS};
 
 /// The most files one entry may reach.
-const FILES_MAX: usize = 256;
+pub(crate) const FILES_MAX: usize = 256;
 
 /// The prefix of every name the joining writes. A file that holds it
 /// anywhere is refused, so no name of a plugin's is ever one of these.

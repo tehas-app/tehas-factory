@@ -20,6 +20,10 @@ use tehas_ports::Write;
 pub struct Owed {
     /// The cycle that wrote it.
     pub attempt: u64,
+    /// When that cycle started, as the store has it. None where the record
+    /// was not read, and in a note of 2.3.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<i64>,
     /// The note, a `TicketNote` or a `CommentChange`.
     pub note: Write,
     /// When it was first sent.
@@ -36,6 +40,24 @@ pub struct Owed {
     /// Since when each poll was refused it, or read whole and could not tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tried_since: Option<i64>,
+}
+
+impl Owed {
+    /// Whether another cycle than the one on record, which has the same number
+    /// and started at `started`, wrote this note: the numbers of an issue come
+    /// again once an older store is put back.
+    ///
+    /// The start tells it whatever a clock did. A note that names none has
+    /// its own time alone, and a clock put back while its cycle ran gives a
+    /// true note a time before the start. A clock is not put back by more
+    /// than [`PUT_BACK`] then, so up to that the note is kept: an old one is
+    /// said once too often rather than a true one lost.
+    pub fn of_another(&self, started: i64) -> bool {
+        match self.started {
+            Some(own) => own != started,
+            None => started.saturating_sub(self.since) > PUT_BACK,
+        }
+    }
 }
 
 /// How the last send of a note ended.
@@ -55,6 +77,9 @@ pub struct Known {
 /// How long a note is tried that the site refuses, or that no read can tell
 /// of: a day, in seconds.
 pub const TRIED: i64 = 86_400;
+
+/// The most a clock is taken to be put back while a cycle runs, in seconds.
+const PUT_BACK: i64 = 86_400;
 
 pub fn path(home: &Path, issue: u64) -> PathBuf {
     Home::new(home).cycle_note(issue, Note::Owed)
@@ -123,6 +148,29 @@ mod tests {
     use crate::testdir::TestDir;
     use std::os::unix::fs::PermissionsExt;
 
+    /// A note names its cycle by its start, whatever a clock did since. One of
+    /// 2.3.0 has its own time alone: it is another's only more than a day
+    /// before the start.
+    #[test]
+    fn a_note_is_of_the_cycle_whose_start_it_names() {
+        let of = |started: Option<i64>, since: i64| {
+            let mut v = serde_json::json!({"attempt": 2, "note": Write::Prepare,
+                "since": since, "ended": since});
+            if let Some(at) = started {
+                v["started"] = at.into();
+            }
+            serde_json::from_value::<Owed>(v).unwrap()
+        };
+        for since in [0, 999_999, 1_000_000, 1_000_001] {
+            assert!(!of(Some(1_000_000), since).of_another(1_000_000), "{since}");
+            assert!(of(Some(999_999), since).of_another(1_000_000), "{since}");
+        }
+        for (before, another) in [(-5, false), (0, false), (86_400, false), (86_401, true)] {
+            let note = of(None, 1_000_000 - before);
+            assert_eq!(note.of_another(1_000_000), another, "{before}");
+        }
+    }
+
     #[test]
     fn owed_notes_come_back_whole_and_are_their_owners_alone() {
         let d = TestDir::new("owed");
@@ -130,6 +178,7 @@ mod tests {
         assert_eq!(read(d.path(), 7), Ok(vec![]));
         let one = Owed {
             attempt: 2,
+            started: Some(5),
             note: Write::TicketNote {
                 ticket: tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(7).unwrap()),
                 body: tehas_ports::Body::Text("The cycle stopped.".into()),

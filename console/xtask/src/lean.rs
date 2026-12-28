@@ -10,8 +10,9 @@
 //! result to its target.
 
 use std::fmt::Write as _;
-use std::path::Path;
-use std::process::Command;
+use std::io::{Error, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// A test target: `cargo test -p <package> --test <target>` runs `file`.
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -124,34 +125,22 @@ pub fn built(stdout: &str) -> bool {
         .any(|l| l.trim_start().starts_with("running "))
 }
 
-/// The target directory of the checkout whose `.git` this tree shares, so
-/// that lean's run at the base, in a fresh worktree, builds on the head's
-/// build. None when `CARGO_TARGET_DIR` is set or git cannot say.
-fn shared_target(root: &Path) -> Option<std::path::PathBuf> {
-    if std::env::var_os("CARGO_TARGET_DIR").is_some() {
-        return None;
-    }
-    let out = Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(root)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let common = std::path::PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
-    Some(common.parent()?.join("console/target"))
+/// Builds in the checkout's own folder, whatever `CARGO_TARGET_DIR` says.
+/// Lean runs the roster at the head and in a worktree of the base, and cargo
+/// tells what to build again by file times alone: in one folder it would take
+/// the base's build for the head's, which has older files.
+fn cargo(root: &Path, command: &str) -> Command {
+    let mut c = Command::new("cargo");
+    c.args([command, "--locked", "--offline", "--manifest-path"])
+        .arg(root.join("console/Cargo.toml"))
+        .env("CARGO_TARGET_DIR", root.join("console/target"))
+        .current_dir(root);
+    c
 }
 
 fn cargo_test(root: &Path, t: &Target) -> Command {
-    let mut c = Command::new("cargo");
-    c.args(["test", "--locked", "--offline", "--manifest-path"])
-        .arg(root.join("console/Cargo.toml"))
-        .args(["-p", &t.package, "--test", &t.target])
-        .current_dir(root);
-    if let Some(dir) = shared_target(root) {
-        c.env("CARGO_TARGET_DIR", dir);
-    }
+    let mut c = cargo(root, "test");
+    c.args(["-p", &t.package, "--test", &t.target]);
     c
 }
 
@@ -190,11 +179,149 @@ pub fn run_test(root: &Path, all: &[Target], file: &str) -> u8 {
         );
         return 1;
     }
-    match cargo_test(root, t).status() {
-        Ok(s) => s.code().map_or(1, |c| u8::try_from(c).unwrap_or(1)),
-        Err(e) => {
-            eprintln!("lean-test: cargo: {e}");
-            1
+    run_marked(root, all, t).unwrap_or_else(|e| {
+        eprintln!("lean-test: could not run: {e}");
+        2
+    })
+}
+
+fn run_marked(root: &Path, all: &[Target], t: &Target) -> std::io::Result<u8> {
+    let mark = Mark::begin(root, &t.package)?;
+    let built = cargo_test(root, t)
+        // On past an error, so that every program it makes is in the messages.
+        .args(["--no-run", "--no-fail-fast"])
+        .arg("--message-format=json-render-diagnostics")
+        .stderr(Stdio::inherit())
+        .output()?;
+    mark.built(&built.stdout)?;
+    let status = if built.status.success() {
+        cargo_test(root, t).status()?
+    } else {
+        built.status
+    };
+    mark.clear(all)?;
+    Ok(status.code().map_or(1, |c| u8::try_from(c).unwrap_or(1)))
+}
+
+/// The programs of a `lean-test`, named in the target folder until they are
+/// removed. Lean writes the base's text of an edited test, runs it, and puts
+/// the head's back with its old file time, by which cargo would take the
+/// base's program for the head's. So each program is removed after its run, or
+/// after a build that fails elsewhere in the package, and lean may kill that run at any moment: `lean-test` and `lean-roster`
+/// clear what a run before them left, before they build.
+///
+/// What is left: in the gate of a killed run lean goes on to `verify.fast` and
+/// `verify.full`, and scripts/verify.sh reads no mark. It can then be red on
+/// the older test, which costs a fix round for nothing. That gate is never
+/// green, as lean could not judge the killed run.
+struct Mark<'a> {
+    root: &'a Path,
+}
+
+/// A line of the mark: a package whose build began, or a program it built.
+const PACKAGE: &str = "package ";
+const PROGRAM: &str = "program ";
+
+fn mark_file(root: &Path) -> PathBuf {
+    root.join("console/target/lean-test.mark")
+}
+
+impl<'a> Mark<'a> {
+    /// Before the build, when no program has a name yet.
+    fn begin(root: &'a Path, package: &str) -> std::io::Result<Mark<'a>> {
+        std::fs::create_dir_all(root.join("console/target"))?;
+        let mark = Mark { root };
+        mark.write(&[format!("{PACKAGE}{package}")])?;
+        Ok(mark)
+    }
+
+    /// With cargo's messages of the build, a JSON object on each line.
+    fn built(&self, messages: &[u8]) -> std::io::Result<()> {
+        let programs: Vec<String> = String::from_utf8_lossy(messages)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v["target"]["kind"][0] == "test")
+            .filter_map(|v| Some(format!("{PROGRAM}{}", v["executable"].as_str()?)))
+            .collect();
+        self.write(&programs)
+    }
+
+    /// In one step: a kill leaves the old lines or the new ones.
+    fn write(&self, lines: &[String]) -> std::io::Result<()> {
+        let new = self.root.join("console/target/lean-test.mark.new");
+        std::fs::write(
+            &new,
+            lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+        )?;
+        std::fs::rename(new, mark_file(self.root))
+    }
+
+    fn clear(self, all: &[Target]) -> std::io::Result<()> {
+        clear(self.root, all)
+    }
+}
+
+/// Removes what the mark names, then the mark. It stays when that fails, and
+/// nothing may be built then.
+pub fn clear(root: &Path, all: &[Target]) -> std::io::Result<()> {
+    let mark = mark_file(root);
+    let text = match std::fs::read_to_string(&mark) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        text => text?,
+    };
+    let target = root.join("console/target").canonicalize()?;
+    let lines: Option<Vec<Line>> = text.lines().map(|l| line(l, &target, all)).collect();
+    let cleared = match lines {
+        Some(lines) => lines.iter().try_for_each(|l| l.clear(root)),
+        None => Err(Error::other(
+            "it holds a line that lean-test does not write",
+        )),
+    };
+    cleared
+        .and_then(|()| std::fs::remove_file(&mark))
+        .map_err(|e| {
+            let mark = mark.display();
+            Error::other(format!("cannot clear {mark}, a person may delete it: {e}"))
+        })
+}
+
+/// What a line of the mark may have removed.
+enum Line<'a> {
+    Program(&'a Path),
+    Package(&'a str),
+}
+
+/// A program by its absolute path whose real folder lies in `target`, or a
+/// package of the workspace. Nothing else is a line.
+fn line<'a>(line: &'a str, target: &Path, all: &[Target]) -> Option<Line<'a>> {
+    if let Some(package) = line.strip_prefix(PACKAGE) {
+        let known = all.iter().any(|t| t.package == package);
+        return known.then_some(Line::Package(package));
+    }
+    let program = Path::new(line.strip_prefix(PROGRAM)?);
+    // The folder may be gone, with the program: then the nearest one there is.
+    let folder = program
+        .ancestors()
+        .skip(1)
+        .find_map(|d| d.canonicalize().ok())?;
+    (program.is_absolute() && folder.starts_with(target)).then_some(Line::Program(program))
+}
+
+impl Line<'_> {
+    fn clear(&self, root: &Path) -> std::io::Result<()> {
+        match self {
+            Line::Program(program) => match std::fs::remove_file(program) {
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+                done => done,
+            },
+            Line::Package(package) => {
+                let out = cargo(root, "clean").args(["-p", package]).output()?;
+                let why = String::from_utf8_lossy(&out.stderr);
+                match out.status.success() {
+                    true => Ok(()),
+                    false => Err(Error::other(format!("cargo clean -p {package}: {why}"))),
+                }
+            }
         }
     }
 }
@@ -277,7 +404,6 @@ pub fn name_stdin(stderr: &str, file: &str) -> String {
 /// formatted, 1 rustfmt refused it (its errors on stderr, naming the file).
 pub fn run_format(file: &Path) -> u8 {
     use std::io::Write as _;
-    use std::process::Stdio;
     let src = match std::fs::read(file) {
         Ok(b) => b,
         Err(e) => {

@@ -1103,7 +1103,8 @@ host, such as commits on worktrees that were never pushed, is moved to
 was kept for ends, whatever its end: merged, handed off or parked. Only the latest stopped
 attempt is kept: a second retry replaces it, unless the attempt before cloned
 no workspace, which leaves the older copy beside the new one. Recover what you
-need from a stopped cycle before you retry twice. Nothing is kept for ever: the
+need from a stopped cycle before you retry twice, and
+[fetch it, do not work inside it](/troubleshooting#taking-work-out-of-a-kept-workspace). Nothing is kept for ever: the
 dispatcher's poll removes an issue's kept workspaces at once when the issue's
 own read that poll says it is closed, since a closed issue never resumes, but
 never in the poll that stops its cycle. Otherwise they go once the issue was
@@ -2411,13 +2412,16 @@ rm -f ~/tehas/state/cycles/*.owed.json ~/tehas/state/journal-waits
 ```
 
 `<issue>.owed.json` holds a comment or a question of that issue whose sending got
-no answer: 2.3 looks for it and sends it again. 2.2 does not read it. Left there,
-it can be taken, after a later update to 2.3, for one of a newer cycle: an old
-comment or question comes up on the issue, and an old reply to it can start a
-cycle. What is lost with it is a text that may never have reached the code host,
-so look at the issues that `ls` names. `journal-waits` holds what the last poll said
-of the writes it waits for. Without it a poll says a line once more, or waits
-longer. Where 2.3 goes on with its own store, leave both alone.
+no answer: 2.3 looks for it and sends it again. 2.2 does not read it. From 2.3.1
+on a comment is kept with the start of its cycle, and a poll drops one of another
+cycle, so what 2.3.1 left there does no harm after a later update. 2.3.0 kept no
+start and compares none. Its file, or any file after a later update to 2.3.0
+itself, can be taken for one of a newer cycle: an old comment or question comes
+up on the issue, and an old reply to it can start a cycle. So take the files away
+in any case. What is lost with one is a text that may never have reached the code
+host, so look at the issues that `ls` names. `journal-waits` holds what the last
+poll said of the writes it waits for. Without it a poll says a line once more, or
+waits longer. Where 2.3 goes on with its own store, leave both alone.
 
 **A factory behind an upstream** is taken below 2.2 by its industry, and
 `tehas update --to` refuses to do it there: the steps are under

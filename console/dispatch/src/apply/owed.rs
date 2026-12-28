@@ -88,11 +88,7 @@ impl Writer {
         if self.open_unread {
             return;
         }
-        let attempt = self
-            .calls
-            .store(&Verb::CycleShow { issue: n })
-            .ok()
-            .and_then(|v| v.pointer("/cycle/attempt")?.as_u64());
+        let (attempt, started) = self.cycle_on_record(n);
         let read = ticket(n).and_then(|key| {
             let h = self.ports.as_mut()?;
             Some(h.tickets.several(std::slice::from_ref(&key)).pop()?.1)
@@ -123,7 +119,12 @@ impl Writer {
         while i < notes.len() {
             let over = match &marks {
                 None => Some("the issue is closed"),
-                Some(_) if notes[i].attempt != attempt => Some("a newer cycle has started"),
+                Some(_)
+                    if notes[i].attempt != attempt
+                        || started.is_some_and(|at| notes[i].of_another(at)) =>
+                {
+                    Some("a newer cycle has started")
+                }
                 Some(m) if notes[i].offers.is_some() && !parked(m) => {
                     Some("the issue is no longer parked")
                 }
@@ -410,15 +411,25 @@ impl Writer {
         }
     }
 
+    /// The attempt of `n`'s last cycle and when it started, as the store has
+    /// them.
+    fn cycle_on_record(&mut self, n: u64) -> (Option<u64>, Option<i64>) {
+        let shown = self.calls.store(&Verb::CycleShow { issue: n });
+        let cycle = shown.ok().and_then(|v| v.get("cycle").cloned());
+        let of = |k: &str| cycle.as_ref()?.get(k)?.as_i64();
+        let attempt = of("attempt").and_then(|a| a.try_into().ok());
+        (attempt, of("started_at"))
+    }
+
     /// Leaves the question of `n`'s park, whose answer was lost, to the polls
     /// after this one. False when it could not be kept.
     pub(super) fn owe_question(&mut self, n: u64, note: &Write, since: i64, offers: &str) -> bool {
-        let shown = self.calls.store(&Verb::CycleShow { issue: n }).ok();
-        let Some(attempt) = shown.and_then(|v| v.pointer("/cycle/attempt")?.as_u64()) else {
+        let (Some(attempt), started) = self.cycle_on_record(n) else {
             return false;
         };
         let one = Owed {
             attempt,
+            started,
             note: note.clone(),
             since,
             ended: rules::ended_of(tehas_core::time::now(), None),

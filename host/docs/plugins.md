@@ -576,9 +576,9 @@ else:
   which can run out of time too. The grants go, with a lower number of tokens
   you gave, and so does the plugin's folder with what its last run made. Its
   runs stay. You answer for the grants anew. `tehas update` says that the
-  plugin is not known now. At the commit it was read at before, it stays as it
-  was, on or off. One whose pin moved is off until it was read, and
-  `tehas update` ends with 1: cycle starts may be held for it, and
+  plugin is not known now, and ends with 1. At the commit it was read at
+  before, the plugin stays as it was, on or off. One whose pin moved is off
+  until it was read: cycle starts may be held for it, and
   `tehas plugin disable <name>` lets them go on. It fetches nothing after its
   300 seconds. A plugin that needs one that is not known is not known either.
 - `tehas plugin enable` and `update` write nothing where their review runs out
