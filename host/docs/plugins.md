@@ -930,6 +930,38 @@ It reads the version fields of a version 2 manifest too, each optional:
   `{id, title, area, order}` and an optional parent `group`. A group named
   must be one of the manifest's, and a menu is two levels at most.
 
+### What the schema does not say
+
+`api/plugin-manifest.schema.json` refuses most of what a host refuses. Some
+rules only the reader holds, so run `tehas plugin check` too. Among them:
+
+- An ask is a word this release knows, and its value keeps to the word's
+  grammar: a `live:` name, an `every:` period, a `clock:` day and time.
+- The `clock:` words together name at most 24 times a day.
+- Each action, view, hook and skill has its ask.
+- Two views have not one id or one entry.
+- A `group` is one of the manifest's `groups`, two levels at most and in one
+  area.
+- An adapter's `git_root` is on the host of one of its `origins`.
+- A whole number is written with no point: `2`, not `2.0`, which is the same
+  number to a schema.
+
+The refused manifests in `api/fixtures/manifest/invalid/` show it one by one:
+`cases.json` has the reader's reasons for each, and whether the schema refuses
+it or cannot say.
+
+Two things about an adapter's manifest the reader and the schema both let
+through, though they are of no use:
+
+- An adapter has no `driver`, `views`, `groups`, `actions`, `skills`, `hooks`,
+  `solid` or `view_wasm`. An `actions`, `skills`, `hooks` or `view_wasm` that
+  is empty is let through all the same.
+- `adapter.world` is three numbers, `tehas:adapter@3.1.0`. A pre-release or
+  build part behind them is let through here, but no entry of the signed list
+  can have one.
+
+Leave both out of a new manifest.
+
 ### A plugin embedded in an annex
 
 An annex may carry its own plugins, each in a root `plugin/<name>/` of
