@@ -55,6 +55,23 @@ impl Host {
         c
     }
 
+    /// The command while no file can grow past `kib` KiB: its status and its
+    /// words for a person.
+    fn tight(&self, kib: u32, words: &[&str]) -> (Option<i32>, String) {
+        let run = self.command(&[], words);
+        let script = format!("trap '' XFSZ; ulimit -f {kib}; exec \"$@\"");
+        let mut c = Command::new("bash");
+        c.args(["-c", &script, "bash"])
+            .arg(run.get_program())
+            .args(run.get_args())
+            .env_clear();
+        for (name, value) in run.get_envs() {
+            c.env(name, value.unwrap());
+        }
+        let out = c.output().unwrap();
+        (out.status.code(), text(&out.stderr))
+    }
+
     fn folder(&self) -> ReadFolder {
         ReadFolder::of(&Home::new(&self.home))
     }
@@ -206,19 +223,7 @@ fn on_a_full_disk_a_key_goes_and_none_is_made() {
     let pad = "x".repeat(1020 - full.len() - frame);
     full.push_str(&format!("{{\"name\":\"{pad}\"}}\n"));
     fs::write(&log, &full).unwrap();
-    let tight = |words: &[&str]| {
-        let run = h.command(&[], words);
-        let mut c = Command::new("bash");
-        c.args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$@\"", "bash"])
-            .arg(run.get_program())
-            .args(run.get_args())
-            .env_clear();
-        for (name, value) in run.get_envs() {
-            c.env(name, value.unwrap());
-        }
-        let out = c.output().unwrap();
-        (out.status.code(), text(&out.stderr))
-    };
+    let tight = |words: &[&str]| h.tight(1, words);
     let (rc, said) = tight(&MAKE);
     assert_eq!(rc, Some(1), "{said}");
     assert_eq!(fs::read_to_string(&list).unwrap(), old);
@@ -241,6 +246,60 @@ fn on_a_full_disk_a_key_goes_and_none_is_made() {
         Err(Refusal::NoKey),
         "the old list brings nothing back"
     );
+}
+
+/// A disk with no room at all: a stolen key goes with `remove --all`, because
+/// to take the list away needs none. With room again the next run ends it.
+#[test]
+fn with_no_room_at_all_remove_all_shuts_every_key() {
+    let h = Host::new("read-key-none");
+    let made = h.tehas(&[], &[&MAKE[..], &["--json"]].concat());
+    let made = json(&made, "read-key-make");
+    let header = format!("Bearer {}", made.key);
+    let ask = || check(&h.folder(), Some(&header), now()).map(|_| ());
+    let list = h.home.join("read/keys.json");
+    let old = fs::read_to_string(&list).unwrap();
+
+    let (rc, said) = h.tight(0, &["read-key", "remove", &made.id]);
+    assert_eq!(rc, Some(1), "{said}");
+    assert!(said.contains("the key still opens"), "{said}");
+    assert_eq!(ask(), Ok(()), "as it says");
+
+    let (rc, said) = h.tight(0, &["read-key", "remove", "--all"]);
+    assert_eq!(rc, Some(1), "{said}");
+    assert!(said.contains("every key is shut now"), "{said}");
+    assert!(said.contains("run the command again"), "{said}");
+    assert_eq!(ask(), Err(Refusal::NoKey));
+
+    let again = h.tehas(&[], &["read-key", "remove", "--all"]);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    fs::write(&list, old).unwrap();
+    assert!(h.tehas(&[], &["read-key", "list"]).status.success());
+    assert_eq!(
+        ask(),
+        Err(Refusal::NoKey),
+        "the old list brings nothing back"
+    );
+}
+
+/// A key that `list` cannot shut is not called shut, and the command fails.
+#[test]
+fn list_fails_while_a_removed_key_still_opens() {
+    let h = Host::new("read-key-stuck");
+    let made = h.tehas(&[], &[&MAKE[..], &["--json"]].concat());
+    let id = json(&made, "read-key-make").id;
+    let mode = |m| {
+        let read = h.home.join("read");
+        fs::set_permissions(read, fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o500);
+    let gone = h.tehas(&[], &["read-key", "remove", &id]);
+    let listed = h.tehas(&[], &["read-key", "list", "--json"]);
+    mode(0o700);
+    assert_eq!(gone.status.code(), Some(1));
+    assert_eq!(listed.status.code(), Some(1));
+    assert!(text(&listed.stdout).contains("\"state\":\"good\""));
+    assert!(text(&listed.stderr).contains("still opens"));
 }
 
 /// The run of the host that nobody types says that the keys are closed, with

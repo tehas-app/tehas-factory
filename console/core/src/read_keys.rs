@@ -13,6 +13,7 @@
 //! is not known could be a limit on every key, so the store then counts as one
 //! that cannot be read, and that opens nothing.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::hint::black_box;
 use std::io;
@@ -218,7 +219,9 @@ fn name_if<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> 
 
 impl Item {
     fn found(raw: Box<RawValue>) -> Item {
-        let key = Key::read(raw.get());
+        let key = Some(raw.get())
+            .filter(|raw| is_object(raw.as_bytes()))
+            .and_then(Key::read);
         let label = serde_json::from_str(raw.get()).unwrap_or_default();
         Item { raw, key, label }
     }
@@ -243,13 +246,17 @@ struct File {
     version: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     closed: bool,
-    #[serde(default, skip_serializing_if = "is_none")]
-    removals: usize,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    removed: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    owed: BTreeSet<String>,
     keys: Vec<Box<RawValue>>,
 }
 
-fn is_none(count: &usize) -> bool {
-    *count == 0
+/// Whether a JSON text is an object. A list would be read by its order, and
+/// its id would not be found where every other entry has it.
+fn is_object(text: &[u8]) -> bool {
+    text.trim_ascii_start().starts_with(b"{")
 }
 
 /// The keys, as the store has them.
@@ -262,9 +269,12 @@ pub struct Store {
     /// [`check`] runs where that log is not. A release that does not know the
     /// field cannot read the store, which opens nothing either.
     pub closed: bool,
-    /// How many keys the log called taken out when this was written. A log
-    /// that names fewer has lost a line, also when it was cut between two.
-    pub removals: usize,
+    /// The id of each key that the log called taken out. A log that lacks one
+    /// has lost a line, also when it was cut between two, and a log that is
+    /// begun anew learns from here which ids are used up.
+    pub removed: BTreeSet<String>,
+    /// The id of each key taken out whose line could not be written yet.
+    pub owed: BTreeSet<String>,
 }
 
 /// The store is there and cannot be read: not a plain file, too long, or not
@@ -278,14 +288,19 @@ pub fn load(folder: &ReadFolder) -> Result<Option<Store>, Unreadable> {
     let Some(bytes) = folder.read(ReadFile::Keys, BOUND).map_err(|_| Unreadable)? else {
         return Ok(None);
     };
+    if !is_object(&bytes) {
+        return Err(Unreadable);
+    }
     let file: File = serde_json::from_slice(&bytes).map_err(|_| Unreadable)?;
-    if file.version != VERSION {
+    let mut ids = file.removed.iter().chain(&file.owed);
+    if file.version != VERSION || !ids.all(|id| is_id(id)) {
         return Err(Unreadable);
     }
     Ok(Some(Store {
         items: file.keys.into_iter().map(Item::found).collect(),
         closed: file.closed,
-        removals: file.removals,
+        removed: file.removed,
+        owed: file.owed,
     }))
 }
 
@@ -294,7 +309,8 @@ pub fn save(locked: &Locked, store: &Store) -> io::Result<()> {
     let file = File {
         version: VERSION,
         closed: store.closed,
-        removals: store.removals,
+        removed: store.removed.clone(),
+        owed: store.owed.clone(),
         keys: store.items.iter().map(|i| i.raw.clone()).collect(),
     };
     let mut text = serde_json::to_string_pretty(&file)?;
@@ -665,6 +681,19 @@ mod tests {
             assert!(good.contains(from), "{from}");
             good.replacen(from, to, 1)
         };
+        // The same values in their order and without their names.
+        let v: serde_json::Value = serde_json::from_str(&good).unwrap();
+        let of = |name: &str| v[name].clone();
+        let as_list = serde_json::json!([
+            of("id"),
+            of("name"),
+            of("rights"),
+            of("made"),
+            of("ends"),
+            of("sha256"),
+            false
+        ]);
+        let as_list = as_list.to_string();
         for bad in [
             bent("{", r#"{"from":"192.0.2.7", "limit" : 1.50,"#),
             bent(r#"["status"]"#, r#"["status","tickets"]"#),
@@ -675,6 +704,7 @@ mod tests {
             bent("}", r#","ended":null}"#),
             bent("}", r#","id":"01010101"}"#),
             bent(r#""sha256":""#, r#""sha256":"0"#),
+            as_list,
         ] {
             write(&f, &format!(r#"{{"version":1,"keys":[{bad}]}}"#));
             assert_eq!(check(&f, Some(&header), T), Err(Refusal::NoKey), "{bad}");

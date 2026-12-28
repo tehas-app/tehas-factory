@@ -7,9 +7,9 @@
 //! the umask is. A folder or a file that is a link, another account's or open
 //! to others is refused and not mended: what stood open may have been read, or
 //! written by another. A read asks this as well as the lock, so no key is good
-//! in a store that the commands refuse. A file is written under another name, is on the disk before it is renamed, and the
-//! folder is on the disk after it, so a reader sees the old one or the new one
-//! and a cut leaves one of the two.
+//! in a store that the commands refuse. A file is written under another name, is
+//! on the disk before it is renamed, and the folder is on the disk after it, so a
+//! reader sees the old one or the new one and a cut leaves one of the two.
 //!
 //! Only who holds the lock can write ([`Locked`]). It is one lock for the keys
 //! and the certificate.
@@ -394,6 +394,31 @@ impl Locked<'_> {
             return Err(e);
         }
         File::open(&self.folder.log)?.sync_all()
+    }
+
+    /// Take the list of keys away, so that no key is good. It needs no room.
+    pub fn remove_keys(&self) -> io::Result<()> {
+        fs::remove_file(self.folder.path(ReadFile::Keys))?;
+        self.sync()
+    }
+
+    /// Put what stands in the place of `file` aside, whatever it is, under a
+    /// name that holds the time `now` and is no other's. Nothing is deleted.
+    pub fn put_aside(&self, file: LogFile, now: i64) -> io::Result<PathBuf> {
+        let time = crate::time::iso(now).replace(['-', ':'], "");
+        for count in 0..1000 {
+            let name = format!("{}.aside-{time}-{count}", file.name());
+            let aside = self.folder.log.join(name);
+            match fs::symlink_metadata(&aside) {
+                Ok(_) => continue,
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            fs::rename(self.folder.log.join(file.name()), &aside)?;
+            File::open(&self.folder.log)?.sync_all()?;
+            return Ok(aside);
+        }
+        Err(ErrorKind::AlreadyExists.into())
     }
 
     fn sync(&self) -> io::Result<()> {

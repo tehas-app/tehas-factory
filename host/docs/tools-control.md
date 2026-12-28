@@ -760,10 +760,20 @@ program. The commands take an id, which is no secret.
 **A key that was taken out never works again.** `keys.log` decides that. Each
 command and the health run hold the list against it, so an old `keys.json` that is
 put back alone brings no key back. If `keys.log` is missing, damaged, cut or cannot be
-read while there are keys, **no key is good**: `list` shows them as `closed`, and
-`list` and the health run say so. Look why. Then put the whole file back, or run
-`tehas read-key remove --all` and make new keys. An id is never used twice. A name
-is free again at once.
+read, **no key is good**: `list` shows the keys as `closed`, and `list` and the
+health run say why. Then do one of two things:
+
+- Put the whole file back, with mode 0600 (`chmod 600`).
+- Run `tehas read-key remove --all` and make new keys. A file that cannot be read,
+  or what else stands in its place, is kept beside it as `keys.log.aside-<time>-<number>`.
+
+An id is never used twice. A name is free again at once.
+
+**On a full disk** a removal may fail. The command then ends with 1 and says that
+the key still opens: make room and run it again. For a stolen key run
+`tehas read-key remove --all`: it shuts every key even then, by taking the list
+away. Run it once more when there is room, or an old list that is put back could
+open its keys.
 
 There can be 64 keys. `make` takes out those that ended more than 30 days ago.
 A key that a command or the health run finds ended is written down as ended and

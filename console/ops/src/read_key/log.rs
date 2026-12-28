@@ -5,14 +5,14 @@
 //!
 //! - a key that a line calls taken out is never good again;
 //! - a key of the list with no line of its making says that the log has lost
-//!   lines. So does a line that does not read, and so do fewer keys taken out
-//!   than the list has counted. What else is lost is not known, so no key of
-//!   the list can be trusted.
+//!   lines. So does a line that does not read, and so does an id that the list
+//!   knows as taken out and the log does not. What else is lost is not known,
+//!   so no key of the list can be trusted.
 //!
 //! A home whose first key is being made has a log and no list yet, or neither.
 //! The log is judged only against a list that holds keys, so a new home is
-//! never shut. A list that was shut stays so when its last key goes, until a
-//! person has run `remove --all`.
+//! never shut. A list that was shut stays so when its last key goes, until the
+//! log is whole or a person has run `remove --all`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -125,6 +125,10 @@ impl Log {
             self.made.clear();
         }
         let Some(id) = line.id.clone() else { return };
+        if !is_id(&id) {
+            self.torn = true;
+            return;
+        }
         if line.removed.is_some() {
             self.removed.insert(id.clone());
         } else {
@@ -133,9 +137,26 @@ impl Log {
         self.last.insert(id, line);
     }
 
-    /// How many keys it calls taken out.
-    pub fn removals(&self) -> usize {
-        self.removed.len()
+    /// The line that the key `id` was taken out, with what is known of it.
+    pub fn removal(&self, id: &str, now: i64) -> Line {
+        let bare = || Line {
+            id: Some(id.to_string()),
+            ..Line::default()
+        };
+        let known = self.last.get(id).cloned();
+        known.unwrap_or_else(bare).removed(now)
+    }
+
+    /// The ids that `store` has as taken out and no line of this does.
+    pub fn lacks<'a>(&'a self, store: &'a Store) -> impl Iterator<Item = &'a String> {
+        let ids = store.removed.union(&store.owed);
+        ids.filter(|id| !self.removed.contains(*id))
+    }
+
+    /// Put down in `store` each key that this calls taken out.
+    pub fn teach(&self, store: &mut Store) {
+        store.removed.extend(self.removed.iter().cloned());
+        store.owed.retain(|id| !self.removed.contains(id));
     }
 
     pub fn knows(&self, id: &str) -> bool {
@@ -144,7 +165,7 @@ impl Log {
 
     /// Whether it has lost a line that `store` or the log itself still shows.
     pub fn is_short(&self, store: &Store) -> bool {
-        self.torn || self.removals() < store.removals
+        self.torn || !store.removed.is_subset(&self.removed)
     }
 
     pub fn is_removed(&self, item: &Item) -> bool {
@@ -160,22 +181,20 @@ impl Log {
     }
 
     fn vouches_for(&self, item: &Item) -> bool {
-        // An entry that shows no id is one that no release accepts.
+        // An entry that shows no id is not known whole, so it opens nothing.
         let id = item.label().id.as_deref();
         id.is_none_or(|id| self.made.contains(id))
     }
 }
 
-/// Whether no key of `store` is good: it has keys that are not called taken out
-/// and `log` cannot vouch for them. None is a log that cannot be read. With no
-/// such key it stays as it was.
+/// Whether no key of `store` is good: `log` cannot be read, which is None, or
+/// there are keys that it does not call taken out and cannot vouch for. With no
+/// such key a list that is shut stays so until the log is whole.
 pub(super) fn shuts(store: &Store, log: Option<&Log>) -> bool {
-    let is_out = |i: &Item| log.is_some_and(|log| log.is_removed(i));
-    let mut kept = store.items.iter().filter(|i| !is_out(i)).peekable();
-    if kept.peek().is_none() {
-        return store.closed;
-    }
-    log.is_none_or(|log| log.is_short(store) || !kept.all(|i| log.vouches_for(i)))
+    let Some(log) = log else { return true };
+    let mut kept = store.items.iter().filter(|i| !log.is_removed(i)).peekable();
+    let is_asked = store.closed || kept.peek().is_some();
+    (is_asked && log.is_short(store)) || !kept.all(|i| log.vouches_for(i))
 }
 
 /// What [`compare`] changed in the list.
@@ -184,7 +203,7 @@ pub(super) struct Compared {
     /// How many keys were in the list again that the log calls taken out.
     pub put_back: usize,
     /// Whether the list is closed now and was open, or the other way round, or
-    /// has a higher count of the keys taken out.
+    /// has learned of a key taken out.
     turned: bool,
 }
 
@@ -195,20 +214,18 @@ impl Compared {
 }
 
 /// Hold the list against the log: a key that was taken out goes again, and the
-/// list is closed or open as [`shuts`] has it. The count of the keys taken out
-/// goes up with the log and never down with it.
+/// list is closed or open as [`shuts`] has it. What the list knows of keys taken
+/// out grows with the log and never shrinks with it.
 pub(super) fn compare(store: &mut Store, log: Option<&Log>) -> Compared {
-    let was = (store.closed, store.removals);
+    let was = (store.closed, store.removed.len(), store.owed.len());
     store.closed = shuts(store, log);
     let count = store.items.len();
     if let Some(log) = log {
         store.items.retain(|i| !log.is_removed(i));
-        if !store.closed {
-            store.removals = store.removals.max(log.removals());
-        }
+        log.teach(store);
     }
     Compared {
         put_back: count - store.items.len(),
-        turned: was != (store.closed, store.removals),
+        turned: was != (store.closed, store.removed.len(), store.owed.len()),
     }
 }

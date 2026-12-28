@@ -1,7 +1,7 @@
 //! That a key taken out never works again: the kept log against the list.
 
 use super::*;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
 
 /// What looks at the list while nobody asks for a key of it.
 fn look(f: &ReadFolder, by: &str) {
@@ -43,7 +43,7 @@ fn an_old_list_put_back_alone_brings_no_key_back() {
         put(&f, &old);
         let said = health(&Home::new(d.path()));
         assert_eq!(said.closed, None);
-        assert!(said.reason.unwrap().contains("calls taken out"));
+        assert!(said.reason.unwrap().contains("calls it taken out"));
         look(&f, by);
         assert_eq!(ask(&f, &lost, T), Err(Refusal::NoKey), "{by}");
         assert_eq!(ask(&f, &other, T), Ok(()), "{by}");
@@ -108,7 +108,7 @@ fn the_samples_of_a_closed_list_are_what_is_printed() {
 /// One way in which the log is lost, its lines as they were given.
 type Loss = fn(&std::path::Path, &[&str]);
 
-const LOSSES: [(&str, Loss); 9] = [
+const LOSSES: [(&str, Loss); 11] = [
     ("missing", |p, _| fs::remove_file(p).unwrap()),
     ("empty", |p, _| fs::write(p, "").unwrap()),
     ("cut in a line", |p, l| {
@@ -130,10 +130,39 @@ const LOSSES: [(&str, Loss); 9] = [
         fs::remove_file(p).unwrap();
         fs::create_dir(p).unwrap();
     }),
+    ("a link", |p, _| {
+        let away = p.with_file_name("away");
+        fs::rename(p, &away).unwrap();
+        symlink(away, p).unwrap();
+    }),
+    ("too large", |p, _| {
+        let log = fs::OpenOptions::new().write(true).open(p).unwrap();
+        log.set_len((64 << 20) + 1).unwrap();
+    }),
     ("open to others", |p, _| {
         fs::set_permissions(p, fs::Permissions::from_mode(0o644)).unwrap();
     }),
 ];
+
+/// What a person is told of a log that cannot be read; None of one that reads
+/// and has lost lines.
+fn told_of(how: &str) -> Option<&'static str> {
+    match how {
+        "open to others" => Some("mode 0600 (chmod 600)"),
+        "a folder" | "a link" => Some("Move that away"),
+        "too large" => Some("larger than 64 MiB"),
+        _ => None,
+    }
+}
+
+/// The names beside keys.log that a command put there.
+fn asides(f: &ReadFolder) -> Vec<std::path::PathBuf> {
+    let names = fs::read_dir(f.log_dir()).unwrap();
+    let paths = names.map(|e| e.unwrap().path());
+    paths
+        .filter(|p| p.to_str().unwrap().contains("keys.log.aside-"))
+        .collect()
+}
 
 /// While the log cannot say which keys were taken out none is good, and every
 /// place says so with the command to use. The whole log put back opens them.
@@ -147,11 +176,12 @@ fn with_a_log_that_has_lost_lines_no_key_is_good() {
         let log = fs::read_to_string(at_log(&f)).unwrap();
         lose(&at_log(&f), &log.lines().collect::<Vec<_>>());
 
+        assert!(!settle_here(&home), "{how}: the port stays shut");
         let said = health(&home);
         assert_eq!(said.closed, Some(CLOSED), "{how}");
         let why = said.reason.unwrap();
         assert!(why.contains("tehas read-key remove --all"), "{why}");
-        assert!(!settle_here(&home), "{how}: the port stays shut");
+        assert!(why.contains(told_of(how).unwrap_or("lost lines")), "{why}");
         assert_eq!(ask(&f, &other, T), Err(Refusal::NoSource), "{how}");
         let listed = serde_json::to_value(list(&f, &at(T)).unwrap()).unwrap();
         assert_eq!(listed["closed"]["word"], "log-lost", "{how}");
@@ -165,7 +195,9 @@ fn with_a_log_that_has_lost_lines_no_key_is_good() {
             "{how}: {why}"
         );
 
-        let _ = fs::remove_dir(at_log(&f));
+        if fs::remove_dir(at_log(&f)).is_err() {
+            let _ = fs::remove_file(at_log(&f));
+        }
         fs::write(at_log(&f), &log).unwrap();
         fs::set_permissions(at_log(&f), fs::Permissions::from_mode(0o600)).unwrap();
         settle(&f, &at(T)).unwrap();
@@ -173,8 +205,9 @@ fn with_a_log_that_has_lost_lines_no_key_is_good() {
     }
 }
 
-/// A person has looked: every key goes, a new one works, and no list of
-/// before opens anything.
+/// A person does what `list` says and nothing more: every key goes, a new one
+/// works, no list of before opens anything and no id is used again. A log that
+/// could not be read is kept as it was.
 #[test]
 fn after_remove_all_a_new_key_works_and_no_list_of_before_does() {
     for (how, lose) in LOSSES {
@@ -186,19 +219,46 @@ fn after_remove_all_a_new_key_works_and_no_list_of_before_does() {
         remove(&f, T, Some(&before.id)).unwrap();
         let log = fs::read_to_string(at_log(&f)).unwrap();
         lose(&at_log(&f), &log.lines().collect::<Vec<_>>());
-        settle(&f, &at(T)).unwrap();
-        // One key less does not open the rest, however many go one by one.
-        if remove(&f, T, Some(&other.id)).is_ok() {
-            let stop = make(&f, &at(T), &mut system_random, ("a", ALL, 1));
-            assert_eq!(stop.map(|m| m.id).unwrap_err().0, 1, "{how}");
+        let found = fs::symlink_metadata(at_log(&f)).map(|m| (m.len(), m.permissions().mode()));
+
+        let step = list(&f, &at(T)).unwrap().closed.unwrap().step;
+        assert_eq!(step, "tehas read-key remove --all");
+        remove(&f, T, None).unwrap();
+
+        let aside = asides(&f);
+        assert_eq!(aside.len(), usize::from(told_of(how).is_some()), "{how}");
+        for path in aside {
+            let kept = fs::symlink_metadata(&path).unwrap();
+            assert_eq!(
+                (kept.len(), kept.permissions().mode()),
+                *found.as_ref().unwrap()
+            );
+            assert!(
+                lines(&f)[0].empty.is_some(),
+                "{how}: how the new log begins"
+            );
         }
-        if remove(&f, T, None).is_err() {
-            // What stands in the log's place has to go first.
-            let _ = fs::remove_dir(at_log(&f));
-            let _ = fs::remove_file(at_log(&f));
-            remove(&f, T, None).unwrap();
-        }
-        let new = made(&f, T, "north", 90);
+        assert!(list(&f, &at(T)).unwrap().closed.is_none(), "{how}");
+        assert_eq!(health(&Home::new(d.path())), Health::default());
+
+        // The ids of both keys come up again before a free one.
+        let mut ids = [&before.id, &other.id].map(|id| u32::from_str_radix(id, 16).unwrap());
+        ids.sort_unstable();
+        let mut turns = ids.into_iter().chain(1..);
+        let mut random = |b: &mut [u8]| {
+            let next = turns.next().unwrap().to_be_bytes();
+            b.copy_from_slice(&next.repeat(8)[..b.len()]);
+            Ok(())
+        };
+        let mut bytes = |b: &mut [u8]| {
+            if b.len() == 4 {
+                random(b)
+            } else {
+                system_random(b)
+            }
+        };
+        let new = make(&f, &at(T), &mut bytes, ("north", ALL, 90)).unwrap();
+        assert_eq!(new.id, "00000001", "{how}");
         settle(&f, &at(T)).unwrap();
         assert_eq!(ask(&f, &new, T), Ok(()), "{how}");
         put(&f, &old);
@@ -206,6 +266,95 @@ fn after_remove_all_a_new_key_works_and_no_list_of_before_does() {
         for key in [&before, &other] {
             assert!(ask(&f, key, T).is_err(), "{how}: an old key opens");
         }
+    }
+}
+
+/// With a log that cannot be read a key that goes by its id leaves the list
+/// closed, and each place goes on saying so when it was the last one.
+#[test]
+fn a_log_that_cannot_be_read_keeps_the_list_closed_when_the_last_key_goes() {
+    for (how, lose) in LOSSES {
+        let Some(told) = told_of(how) else { continue };
+        let d = TestDir::new("key-last");
+        let (f, home) = (folder(&d), Home::new(d.path()));
+        let one = made(&f, T, "north", 90);
+        lose(&at_log(&f), &["", "", ""]);
+        for _ in 0..2 {
+            let Stop(rc, why) = remove(&f, T, Some(&one.id)).unwrap_err();
+            assert!(rc == 1 && why.contains(told), "{how}: {why}");
+            assert!(list(&f, &at(T)).unwrap().closed.is_some(), "{how}");
+            let said = health(&home);
+            assert!(said.closed.is_some() && said.reason.unwrap().contains(told));
+        }
+        remove(&f, T, None).unwrap();
+        made(&f, T, "north", 90);
+    }
+}
+
+/// The line that a removal could not write is written by whatever looks next.
+#[test]
+fn an_owed_line_is_written_by_the_next_look() {
+    for by in ["list", "health", "make", "remove"] {
+        let d = TestDir::new("key-owed");
+        let f = folder(&d);
+        let (lost, other) = (made(&f, T, "north", 90), made(&f, T, "south", 90));
+        let old = stored(&f);
+        let mode = |m| fs::set_permissions(at_log(&f), fs::Permissions::from_mode(m)).unwrap();
+        mode(0o644);
+        remove(&f, T, Some(&lost.id)).unwrap_err();
+        mode(0o600);
+        look(&f, by);
+        put(&f, &old);
+        settle(&f, &at(T)).unwrap();
+        assert_eq!(ask(&f, &lost, T), Err(Refusal::NoKey), "{by}");
+        assert_eq!(ask(&f, &other, T), Ok(()), "{by}");
+    }
+}
+
+/// An old list knows less of what was taken out. The look that finds it teaches
+/// it, so that a log cut after that is still noticed.
+#[test]
+fn an_old_list_learns_what_was_taken_out() {
+    let d = TestDir::new("key-learns");
+    let f = folder(&d);
+    let (lost, other) = (made(&f, T, "north", 90), made(&f, T, "south", 90));
+    let old = stored(&f);
+    let made_lines = fs::read_to_string(at_log(&f)).unwrap();
+    remove(&f, T, Some(&lost.id)).unwrap();
+    put(&f, &old);
+    settle(&f, &at(T)).unwrap();
+    assert_eq!(ask(&f, &other, T), Ok(()));
+    fs::write(at_log(&f), made_lines).unwrap();
+    settle(&f, &at(T)).unwrap();
+    assert_eq!(ask(&f, &other, T), Err(Refusal::NoSource));
+}
+
+/// While the list cannot be replaced, `list` and the health run call no key
+/// refused that a request would still be answered for.
+#[test]
+fn what_still_opens_is_not_called_removed_or_closed() {
+    for lost_log in [false, true] {
+        let d = TestDir::new("key-stuck");
+        let f = folder(&d);
+        let one = made(&f, T, "north", 90);
+        let mode = |m| fs::set_permissions(f.dir(), fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        if lost_log {
+            fs::remove_file(at_log(&f)).unwrap();
+        } else {
+            remove(&f, T, Some(&one.id)).unwrap_err();
+        }
+        let listed = list(&f, &at(T)).unwrap();
+        let said = health(&Home::new(d.path()));
+        mode(0o700);
+        assert_eq!(ask(&f, &one, T), Ok(()));
+        assert_eq!(listed.keys[0].state, "good");
+        assert!(listed.closed.is_none() && said.closed.is_none());
+        for why in [listed.still_open, said.reason] {
+            assert!(why.unwrap().contains("still opens"));
+        }
+        assert!(list(&f, &at(T)).unwrap().still_open.is_none());
+        assert!(ask(&f, &one, T).is_err());
     }
 }
 
