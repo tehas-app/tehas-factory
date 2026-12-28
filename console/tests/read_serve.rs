@@ -333,6 +333,45 @@ impl Host {
         let header = format!("Bearer {key}");
         read_keys::check(&self.read(), Some(&header), now()).is_ok()
     }
+
+    /// Whether a line of a private key of the folder stands in `text`.
+    fn shows_a_private_key(&self, text: &str) -> bool {
+        let file = fs::read_to_string(self.read().path(ReadFile::Current)).unwrap();
+        let key = file.split("-----END PRIVATE KEY").next().unwrap();
+        let mut lines = key.lines().skip(1).filter(|l| l.len() > 16).peekable();
+        assert!(lines.peek().is_some());
+        lines.any(|line| text.contains(line)) || text.contains("PRIVATE KEY")
+    }
+}
+
+/// The harm: a factory that is switched on before it has a key does not start,
+/// or has a key that nobody made.
+#[test]
+fn a_new_factory_starts_with_a_certificate_and_no_key() {
+    let host = Host::new("read-serve-first");
+    let run = host.starts();
+    has(&run.out, "the read interface's first certificate is made");
+    let current = fs::read(host.read().path(ReadFile::Current)).unwrap();
+    assert!(!host.shows_a_private_key(&run.out));
+    assert!(!host.shows_a_private_key(&host.seen("run.words")));
+    assert!(!host.read().path(ReadFile::Keys).exists());
+    has(&host.done("read-key", &["list"]), "no keys");
+    // It is made once.
+    lacks(&host.starts().out, "first certificate");
+    let again = fs::read(host.read().path(ReadFile::Current)).unwrap();
+    assert!(current == again, "the certificate was made anew");
+}
+
+/// The harm: every reader is locked out without a word.
+#[test]
+fn a_broken_certificate_is_78_and_stays_as_it_is() {
+    let host = Host::new("read-serve-broken");
+    host.starts();
+    let path = host.read().path(ReadFile::Current);
+    let half = fs::read(&path).unwrap()[..200].to_vec();
+    fs::write(&path, &half).unwrap();
+    host.refuses(78, "make a new one (tehas read-cert make)");
+    assert!(fs::read(&path).unwrap() == half);
 }
 
 /// The harm: a machine that was restored takes old keys before a person has
@@ -525,8 +564,11 @@ struct Both {
 
 impl Both {
     fn new() -> Both {
-        let host = Host::of(World::short());
-        host.0.stub(DOCKER_BIN, STAYS);
+        Both::of(Host::of(World::short()), STAYS)
+    }
+
+    fn of(host: Host, docker: &str) -> Both {
+        host.0.stub(DOCKER_BIN, docker);
         host.front(&format!(
             "echo $$ >\"$T/front.pid\"\nexec '{}' \"$@\"",
             front_binary().display()
@@ -552,7 +594,7 @@ impl Both {
             digest: digest(),
             cpus: "1".to_string(),
             private: vec![],
-            sums: "none".to_string(),
+            sums: tehas_core::mask::sums_line_of(&[], &[7; 16]),
         };
         let docker = self.host.at("bin").join(DOCKER_BIN).display().to_string();
         let at = self.at;
@@ -623,4 +665,73 @@ fn a_port_that_is_taken_is_78_and_starts_no_container() {
     };
     assert_eq!(both.start().join().unwrap(), 78);
     assert!(!both.host.at("run.pid").exists());
+}
+
+// --- the whole of it, but for docker -----------------------------------------------
+
+/// The container's stand-in is the real server, on the same home.
+const SERVES: &str = r#"#!/bin/bash
+case "$1" in
+rm) if [ -s "$T/run.pid" ]; then kill -KILL "$(cat "$T/run.pid")" 2>/dev/null; fi ;;
+run)
+  echo $$ >"$T/run.pid"
+  exec "$(cat "$T/server")" serve --home "$(cat "$T/home.name")" --front "$(cat "$T/door.name")" ;;
+esac"#;
+
+/// The answer to a request, by curl, empty without one. The header goes to it
+/// on its input.
+fn answer_of(at: SocketAddr, header: Option<&str>) -> String {
+    let mut curl = Command::new("curl")
+        .args(["-q", "-s", "-k", "--noproxy", "*", "--max-time", "10"])
+        .args(["-K", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut asked = format!("url = \"https://{at}/v1/status\"\n");
+    if let Some(header) = header {
+        asked.push_str(&format!("header = \"Authorization: Bearer {header}\"\n"));
+    }
+    let mut input = curl.stdin.take().unwrap();
+    input.write_all(asked.as_bytes()).unwrap();
+    drop(input);
+    let out = curl.wait_with_output().unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// The harm: a factory that was only just switched on answers someone.
+#[test]
+fn a_new_factory_refuses_every_request_until_a_key_is_made() {
+    let host = Host::of(World::short());
+    host.starts();
+    let texts = [
+        ("server", front_binary()),
+        ("home.name", host.0.home.clone()),
+        ("door.name", host.door().join(SOCKET)),
+    ];
+    for (name, path) in texts {
+        fs::write(host.at(name), path.display().to_string()).unwrap();
+    }
+    let both = Both::of(host, SERVES);
+    let run = both.start();
+    let refusal = include_str!("../../api/read-problem.no-key.json");
+    let refusal: serde_json::Value = serde_json::from_str(refusal).unwrap();
+    let is_refused = |header: Option<&str>| {
+        let answer: serde_json::Value =
+            serde_json::from_str(&answer_of(both.at, header)).unwrap_or_default();
+        answer == refusal
+    };
+    until("the first answer", || is_refused(None).then_some(()));
+    let nobodys = format!("{}0a1b2c3d_{}", read_keys::PREFIX, "x".repeat(43));
+    for header in ["", "x", &nobodys] {
+        assert!(is_refused(Some(header)));
+    }
+    // So the refusal is not what every request gets.
+    let words = ["make", "--name", "north", "--rights", "status", "--json"];
+    let made = both.host.done("read-key", &words);
+    let (_, key) = made.split_once("\"key\":\"").unwrap();
+    let answer = answer_of(both.at, key.split('"').next());
+    assert!(!answer.is_empty() && !answer.contains("no-key"));
+    kill(&both.host.seen("run.pid"));
+    assert_eq!(run.join().unwrap(), 1);
 }

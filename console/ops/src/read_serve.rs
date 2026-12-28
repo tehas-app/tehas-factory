@@ -29,10 +29,11 @@ use rustix::event::{poll, PollFd, PollFlags};
 use rustix::process::{pidfd_open, Pid, PidfdFlags};
 use tehas_core::exit;
 use tehas_core::home::{Home, Socket};
+use tehas_core::read_folder::ReadFolder;
 use tehas_core::read_front::{MOUNT, PORT, SOCKET};
-use tehas_core::{mask, sandbox, settings};
+use tehas_core::{mask, sandbox, settings, time};
 
-use crate::mcp;
+use crate::{mcp, read_cert};
 use look::{Clock, Looks};
 
 const NAME: &str = "tehas-read";
@@ -377,9 +378,17 @@ fn passed(parts: [Option<u8>; 2]) -> u8 {
     }
 }
 
-/// What comes before the port: the look.
-fn ready(looks: &mut Looks) -> Result<(), Refused> {
-    looks.opens().map_err(unusable)
+/// What comes before the port: the look, and then the first certificate. An old
+/// state is seen before anything is written.
+fn ready(home: &str, looks: &mut Looks) -> Result<(), Refused> {
+    looks.opens().map_err(unusable)?;
+    let folder = ReadFolder::of(&Home::new(home));
+    if let Some(pin) = read_cert::first(&folder, time::now())? {
+        say(&format!(
+            "the read interface's first certificate is made: give its pin to each reader, {pin}"
+        ));
+    }
+    Ok(())
 }
 
 /// Start both parts, wait until one ends, and end the other.
@@ -457,7 +466,7 @@ fn serve() -> u8 {
     let mut looks = Looks::of(&home, Clock::of_host());
     let prepared = listen(&set("TEHAS_HOST_ADDR")).and_then(|at| {
         let made = prepare(&home, docker)?;
-        ready(&mut looks)?;
+        ready(&home, &mut looks)?;
         Ok((made, at))
     });
     match prepared {

@@ -835,7 +835,8 @@ while the interface is off.
 
 - **`show`** gives the pin and the dates of the certificate that is served and of
   the one that waits, and never a private key.
-- **`make`** makes the first certificate, or one that waits beside it. A waiting
+- **`make`** makes the first certificate, or one that waits beside it. The server
+  makes the first one itself when it starts and there is none. A waiting
   one is given again. `--replace` makes a new one in its place; if none is served,
   the new one is served and none is left waiting.
 - **`switch --to <pin>`** puts the waiting one in the place of the served one.

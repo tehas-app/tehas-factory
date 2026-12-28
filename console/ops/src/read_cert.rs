@@ -392,6 +392,34 @@ fn make(locked: &Locked, days: i64, replace: bool, now: i64) -> Result<Made, Fai
     })
 }
 
+/// The first certificate, for the start of the server: made when there is none
+/// and none waits, as `make` makes it. Its pin when it was made now.
+///
+/// One that is there and cannot be used stays as it is, and so does one that
+/// waits without a current one: a new one in its place would lock the readers
+/// out without a word.
+pub(crate) fn first(folder: &ReadFolder, now: i64) -> Result<Option<String>, Fail> {
+    let locked = lock(folder)?;
+    // A new start mends neither a file that cannot be read nor a broken one.
+    let shut = |why| (exit::SETTINGS, format!("the port stays shut: {why}"));
+    let held = files(folder).map_err(|(_, why)| shut(why))?;
+    let current = folder.path(ReadFile::Current);
+    match (held.current, held.next) {
+        (Slot::Holds(_), _) => Ok(None),
+        (Slot::Absent, Slot::Absent) => {
+            make(&locked, DAYS, false, now).map(|made| Some(made.cert.pin))
+        }
+        (Slot::Broken, _) => Err(shut(format!(
+            "{} is no private key with its certificate, and a new one in its place would lock the readers out. Put it back, or make a new one (tehas read-cert make), give its pin to each reader and switch to it",
+            current.display()
+        ))),
+        (Slot::Absent, _) => Err(shut(format!(
+            "there is no {}, though a certificate waits. Switch to that one (tehas read-cert show has its pin), or make a new one (tehas read-cert make --replace) and give its pin to each reader",
+            current.display()
+        ))),
+    }
+}
+
 /// Whether the waiting certificate became the current one; false when `to` is
 /// current already.
 fn switch(locked: &Locked, to: &str) -> Result<bool, Fail> {

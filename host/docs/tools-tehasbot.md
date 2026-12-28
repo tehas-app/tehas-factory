@@ -469,9 +469,11 @@ Before the port opens it looks at the state of the interface:
   restore the steps there come before that.
 - The keys must be ones that `keys.log` vouches for. `tehas read-key list` says what is
   wrong with them and what to do.
+- When there is no certificate it makes the first one and prints its pin. One that is
+  there and cannot be used stays as it is, and the port stays shut.
 
 | Exit | Meaning |
 | ---- | ------- |
 | 1    | One of the two parts ended, or something that a new start can mend: Docker does not answer, or the program is not installed |
 | 64   | Another word than `serve` |
-| 78   | A new start does not mend it: a setting, an address in `TEHAS_HOST_ADDR` that is a name, a file of secrets that cannot be read, a socket or a pipe in a folder, a port that is taken, a state or keys that keep the port shut, or a 78 of either part |
+| 78   | A new start does not mend it: a setting, an address in `TEHAS_HOST_ADDR` that is a name, a file of secrets that cannot be read, a socket or a pipe in a folder, a port that is taken, a state, keys or a certificate that keep the port shut, or a 78 of either part |
