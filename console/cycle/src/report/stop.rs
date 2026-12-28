@@ -12,6 +12,10 @@ pub(super) struct Counts {
     /// refused them where it is known.
     pub(super) forks: String,
     pub(super) pids: Option<String>,
+    /// The runner's own status, where tehas work saw it end.
+    pub(super) runner_exit: Option<i64>,
+    /// Tehas work saw the container killed.
+    pub(super) host_saw: bool,
 }
 
 /// How the run stands, in the order the phases set it, since a later one
@@ -22,7 +26,8 @@ pub(super) struct Counts {
 ///    outside the runner, and adds to `killed`.
 /// 3. [`own_cap`] sets `cap` and `reason` for an end the runner gave no cap.
 ///
-/// After that the arms of the report alone write `status`.
+/// After that it is only read: the arms of the report write the status of the
+/// record's [`End`](super::record::End).
 pub(super) struct Stop {
     pub(super) status: String,
     /// The last step, "-" for none known, and what it was read from.
@@ -133,7 +138,9 @@ pub(super) fn own_cap(notes: &Notes, counts: &Counts, stop: &mut Stop, no_result
         stopped,
         ..
     } = notes;
-    let Counts { kills, forks, pids } = counts;
+    let Counts {
+        kills, forks, pids, ..
+    } = counts;
     let Stop {
         status,
         step,

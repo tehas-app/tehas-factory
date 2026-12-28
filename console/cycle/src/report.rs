@@ -9,24 +9,26 @@
 //! tests/fixtures holds the bash's reports, traced, and each is checked line by
 //! line.
 
-use crate::after::{After, Ended};
+use crate::after::After;
 use crate::facts::{first_bytes, line, words, Facts, File};
 use crate::last_attempt;
 use crate::loose::Node;
 use crate::runner::{self, cut, kept};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use tehas_core::driver::Driver;
 use tehas_core::question::{close_open_fence, q_clean, q_render, Kind};
 use tehas_core::text::disarm;
-use tehas_core::verb::{EndByReport, Verb};
+use tehas_core::verb::Verb;
 use tehas_ports::{BlueprintNo, Mark, Marker, MarkerWord, Overall, ParkMarker, Sha256, State};
 
 mod notes;
 mod pulls;
+mod record;
 mod stop;
 
 use notes::{is_secs, Notes};
 use pulls::Pulls;
+use record::End;
 use stop::{CapFrom, Counts, Stop};
 
 /// What a report asks GitHub, as the bash asks it: each with its tries and
@@ -844,8 +846,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     let notes = notes::read(f, no_result, &mut r.log);
     let Notes {
         nostart,
-        stalled: (stalled_secs, stalled_step),
-        timed: (timed_secs, _, timed_step),
+        stalled: (_, stalled_step),
+        timed: (.., timed_step),
         signal,
         disk,
         ..
@@ -944,6 +946,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         kills: count("oom"),
         forks: count("forks"),
         pids: pids_limit(f.file("forks").text().unwrap_or("")),
+        runner_exit: watched.then_some(runner_rc),
+        host_saw: work_status == "killed",
     };
     let Counts { kills, forks, .. } = &counts;
     let mut killed = String::new();
@@ -951,9 +955,9 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         killed = format!(" {kills} processes were killed for memory in its container.");
     }
     killed += &comments_said(f);
-    let (mut image_id, mut image_rukas) = (String::new(), String::new());
+    let mut image = (String::new(), String::new());
     match &f.record {
-        Ok(rec) => (image_id, image_rukas) = record_image(rec, f.attempt),
+        Ok(rec) => image = record_image(rec, f.attempt),
         Err(word) => warn(
             &mut r,
             format!("the record of #{issue} could not be read for its image ({word})"),
@@ -991,17 +995,18 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         .flatten();
     let cap_from = stop::own_cap(&notes, &counts, &mut stop, no_result);
     let Stop {
-        mut status,
         step,
         step_from,
         killed,
         cap,
         reason,
-        mut park_reason,
         failure_kind,
         failure_cause,
-        provider,
-    } = stop;
+        ..
+    } = &stop;
+    let provider = stop.provider;
+    let mut status = stop.status.clone();
+    let mut park_reason = stop.park_reason.clone();
     if let Some((bad, of)) = unparsed(progress) {
         warn(
             &mut r,
@@ -1027,7 +1032,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
 
     let mut summary = format!("status `{status}`, last step `{step}`, {mins} min");
     if step != "-" {
-        match step_from {
+        match *step_from {
             "log" => {
                 summary = format!("status `{status}`, last step `{step}` read from its run log, {mins} min")
             }
@@ -1150,32 +1155,31 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         && closed_pr.is_empty();
     let pm = park_marker(
         issue,
-        &step,
-        &cap,
+        step,
+        cap,
         &park_reason,
-        &failure_kind,
-        &failure_cause,
+        failure_kind,
+        failure_cause,
         provider,
     );
     let typed = park_typed(
         issue,
-        &step,
-        &cap,
+        step,
+        cap,
         &park_reason,
-        &failure_kind,
-        &failure_cause,
+        failure_kind,
+        failure_cause,
         provider,
     );
-    let sig =
-        tehas_core::question::park_sig(&step, &cap, &park_reason, &failure_kind, &failure_cause);
+    let sig = tehas_core::question::park_sig(step, cap, &park_reason, failure_kind, failure_cause);
     let base = Park {
         handoff: handoff.clone(),
         usage: usage.clone(),
         marker: marker.clone(),
         park_marker: pm,
         park: typed,
-        repeat: if !provider && repeats(f, &sig, &step) {
-            repeat_line(&step, &cap)
+        repeat: if !provider && repeats(f, &sig, step) {
+            repeat_line(step, cap)
         } else {
             String::new()
         },
@@ -1377,7 +1381,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     } else if *unread && !no_push {
         r.arm = "prs-unread";
         parked_now = true;
-        r.actions.push(park(park_args("", &cap, &status, &step, &pr), format!(
+        r.actions.push(park(park_args("", cap, &status, step, &pr), format!(
             "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `{}` ({summary}, runner exit {runner_rc}). Look for one on the code host before you retry. {kept_said}; {log_where}.{killed}",
             said_branch(&branch)
         ), String::new()));
@@ -1389,14 +1393,14 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         } else {
             branch.clone()
         };
-        r.actions.push(park(park_args("", &cap, &status, &step, &pr), format!(
+        r.actions.push(park(park_args("", cap, &status, step, &pr), format!(
             "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `{}` ({summary}). Nothing was removed; {log_where}.{killed}{open_pr}{foreign}",
             said_branch(&b)
         ), String::new()));
     } else if (rc == 10 || rc == 11)
         && status == "handoff"
         && !pr.is_empty()
-        && tehas_core::outcome::waits_only_for_a_merge(&cap)
+        && tehas_core::outcome::waits_only_for_a_merge(cap)
         && review_held == "false"
         && !(lean && (pulls.draft || pr_state != "ready"))
         && {
@@ -1432,9 +1436,9 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         });
         r.actions.push(tidy);
     } else if (rc == 10 || rc == 11) && status == "handoff" && !pr.is_empty() {
-        let held = if review_held == "true" && tehas_core::outcome::waits_only_for_a_merge(&cap) {
+        let held = if review_held == "true" && tehas_core::outcome::waits_only_for_a_merge(cap) {
             " Its review ran out of rounds with findings still open, so it is not waiting only for a merge."
-        } else if review_held.is_empty() && tehas_core::outcome::waits_only_for_a_merge(&cap) {
+        } else if review_held.is_empty() && tehas_core::outcome::waits_only_for_a_merge(cap) {
             let s = " Its progress does not say whether its review left findings open, so it is not taken for a pull request that waits only for a merge.";
             warn(&mut r, format!("the progress of #{issue} does not say whether its review held findings, so its pull request is not said to wait only for a merge"));
             s
@@ -1460,7 +1464,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         };
         r.arm = "handoff-parked";
         parked_now = true;
-        r.actions.push(park(park_args("", &cap, &status, &step, &pr), format!(
+        r.actions.push(park(park_args("", cap, &status, step, &pr), format!(
             "Tehas cycle handed off with its pull request open: {summary} (runner exit {runner_rc}).{why}{held}{checks} Read the pull request before you retry: {pr}. {kept_said}; {log_where}.{killed}{foreign}"
         ), String::new()));
     } else if done_why == "closed" {
@@ -1493,7 +1497,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         r.arm = "not-ready";
         parked_now = true;
         let setting = LeanKind::Setup.said();
-        r.actions.push(park(park_args("not-ready", &cap, &status, &step, &pr), format!(
+        r.actions.push(park(park_args("not-ready", cap, &status, step, &pr), format!(
             "Tehas cycle stopped: lean stopped on the repository's setup, not on this issue ({summary}, runner exit {runner_rc}). The issue's text is fine.{setting} A person makes the change: a cycle never changes `.pi/`. See [the lean driver's settings]({LEAN_SETTINGS_DOC}), then retry. {kept_said}; {log_where}.{killed}"
         ), String::new()));
     } else if lean && rc == 11 && status == "aborted" {
@@ -1516,7 +1520,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             format!("Tehas cycle stopped: lean found this issue not ready to build from ({summary}, runner exit {runner_rc}).{fix}{rules} {kept_said}; {log_where}.{killed}")
         };
         r.actions.push(park(
-            park_args("not-ready", &cap, &status, &step, &pr),
+            park_args("not-ready", cap, &status, step, &pr),
             said,
             String::new(),
         ));
@@ -1639,7 +1643,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         }
         parked_now = true;
         let mut p = park(
-            park_args(park_why, &cap, &status, &step, &pr),
+            park_args(park_why, cap, &status, step, &pr),
             parked,
             String::new(),
         );
@@ -1670,81 +1674,32 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     {
         parked_now = true;
     }
-    // The end on the cycle's record. The paths of the result and the progress
-    // are the caller's to add, for each of `files`, when it records the end.
-    r.end = Some(Verb::CycleEndByReport(Box::new(EndByReport {
-        issue,
-        attempt: f.attempt.to_string(),
-        status: said_status.to_string(),
-        step: step.clone(),
-        rc: rc.to_string(),
-        oom: kills.clone(),
-        forks: forks.clone(),
-        runner_exit: watched.then(|| runner_rc.to_string()),
-        host_saw: work_status == "killed",
-        stalled: (stalled_secs != "0").then(|| stalled_secs.clone()),
-        timed: timed_secs != "0",
-        branch: (!branch.is_empty()).then(|| branch.clone()),
-        pr: number_of(&pulls.numbers, &pr).map(|n| n.to_string()),
-        result: None,
-        progress: None,
-        cap: (!cap.is_empty()).then(|| cap.clone()),
-        park_reason: (!park_reason.is_empty()).then(|| park_reason.clone()),
-        failure_kind: (!failure_kind.is_empty()).then(|| failure_kind.clone()),
-        failure_cause: (!failure_cause.is_empty()).then(|| failure_cause.clone()),
-        provider,
+    let end = End {
+        rc,
+        status: said_status.clone(),
+        pr,
+        park_reason,
         parked: parked_now,
-        // A signal stopped the cycle: its line of history says so (T11.3).
         never_ran,
-        signalled: f.signalled,
-    })));
+        // The writes say whether one of them carried it.
+        handoff_delivered: if lean_posted {
+            Some(true)
+        } else {
+            (!handoff.is_empty()).then_some(false)
+        },
+    };
+    r.end = Some(record::end_call(
+        f, &notes, &counts, &stop, &pulls, &end, &branch,
+    ));
     for (k, name) in [("result", "result.json"), ("progress", "progress.json")] {
         if matches!(f.file(name), File::Text(_) | File::Link) {
             r.files.push(k.to_string());
         }
     }
-    let mut h = Map::new();
-    h.insert("started".into(), json!(f.started));
-    h.insert("rc".into(), json!(rc));
-    for (k, val) in [
-        ("status", said_status.as_str()),
-        ("step", &step),
-        ("cap", &cap),
-        ("park_reason", &park_reason),
-        ("failure_kind", &failure_kind),
-        ("failure_cause", &failure_cause),
-    ] {
-        if !val.is_empty() {
-            h.insert(k.into(), json!(val));
-        }
-    }
-    h.insert("provider".into(), json!(provider));
-    h.insert("parked".into(), json!(parked_now));
-    for (k, val) in [("pr", &pr), ("by", &f.start_by), ("how", &f.start_how)] {
-        if !val.is_empty() {
-            h.insert(k.into(), json!(val));
-        }
-    }
-    r.history = Value::Object(h);
-    if !image_id.is_empty() {
-        r.analytics.extend(["--image".into(), image_id.clone()]);
-        if !f.image_built.is_empty() {
-            r.analytics
-                .extend(["--image-built".into(), f.image_built.clone()]);
-        }
-    }
-    if !image_rukas.is_empty() {
-        r.analytics
-            .extend(["--rukas-image".into(), image_rukas.clone()]);
-    }
-    r.analytics.extend([
-        "--oom".into(),
-        kills.clone(),
-        "--forks".into(),
-        forks.clone(),
-    ]);
-    r.pr_number = number_of(&pulls.numbers, &pr);
-    if !pr.is_empty() && r.pr_number.is_none() {
+    r.history = record::history(f, &stop, &end);
+    r.analytics = record::analytics(f, &counts, &image);
+    r.pr_number = number_of(&pulls.numbers, &end.pr);
+    if !end.pr.is_empty() && r.pr_number.is_none() {
         // The digest of the list carries no number for this pull request:
         // the report says so once and asks the site nothing.
         warn(
@@ -1752,39 +1707,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             "the pull request number is not in the digest".to_string(),
         );
     }
-    r.after = After {
-        ended: Ended {
-            issue,
-            started: f.started,
-            rc,
-            status: said_status.clone(),
-            step: step.clone(),
-            pr: pr.clone(),
-            kills: kills.clone(),
-            image: image_id.clone(),
-            rukas: image_rukas.clone(),
-            cap: cap.clone(),
-            reason: reason.clone(),
-            // The writes say whether one of them carried it.
-            handoff_delivered: if lean_posted {
-                Some(true)
-            } else {
-                (!handoff.is_empty()).then_some(false)
-            },
-        },
-        attempt: f.attempt,
-        park_reason,
-        failure_kind,
-        failure_cause,
-        provider,
-        parked: parked_now,
-        by: f.start_by.clone(),
-        how: f.start_how.clone(),
-        image_built: f.image_built.clone(),
-        forks: forks.clone(),
-        signalled: f.signalled,
-        ..After::default()
-    };
+    r.after = record::after(f, &counts, &stop, &end, &image);
     r.status_run = !f.signalled;
     r
 }
