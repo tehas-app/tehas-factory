@@ -40,7 +40,7 @@ testing = []
 
 [dependencies]
 # What a gate makes of a run that ended with no answer (part 1.2).
-tehas-core = { path = "../core", features = ["mask"] }
+tehas-core = { path = "../core", features = ["parsers"] }
 # The world's named errors (a host call past its deadline is `timeout`).
 tehas-plugin-api = { path = "../plugin-api" }
 # The name a plugin's manifest gives itself, read before the manifest's

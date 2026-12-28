@@ -27,7 +27,7 @@ serde_json = "1"
 sha2 = "0.10"
 # The state store, called in this process (src/store.rs).
 store = { path = "../store" }
-tehas-core = { path = "../core", features = ["mask"] }
+tehas-core = { path = "../core", features = ["parsers"] }
 tehas-cycle = { path = "../cycle" }
 # The dispatcher of the events `tehas stop` raises (src/stop.rs).
 tehas-ports = { path = "../ports" }

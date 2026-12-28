@@ -1,8 +1,7 @@
 # What the console, analytics, the MCP server and the store share: the mask,
 # the clock and civil dates, the read of a host file, the host's models.json,
 # the one lock probe, the argument grammars and the slow notices a cycle's record keeps. A library
-# member of the workspace in ../Cargo.toml. The mask, and the questions with
-# the park signature, are a feature.
+# member of the workspace in ../Cargo.toml.
 [package]
 name = "tehas-core"
 version = "0.1.0"
@@ -15,8 +14,9 @@ name = "tehas_core"
 path = "src/lib.rs"
 
 [features]
-mask = [
-    "dep:regex",
+# The readers of a plugin's page, sheets and code, and the parsers they are
+# made of: `plugin::dist`, `plugin::page` and `plugin::apart` alone.
+parsers = [
     "dep:html5ever",
     "dep:oxc_allocator",
     "dep:oxc_ast",
@@ -33,10 +33,10 @@ mask = [
 testing = []
 # The fuzz surface (#3352): one default-off feature opens the
 # `#[doc(hidden)]` fuzz bodies of src/fuzz.rs, which the fuzz workspace and
-# the fixed-corpus tests drive. It asks for `mask`: the page reader and the
-# JavaScript reader of vetting are what it reads, and those are the mask's.
+# the fixed-corpus tests drive. It asks for `parsers`: the page reader and the
+# JavaScript reader of vetting are what it reads.
 # A production build gains no new public surface.
-fuzzing = ["mask"]
+fuzzing = ["parsers"]
 # The verification of the signed vetted list (plugin spec 2.0.0 part 4,
 # tehas-app/tehas-factory#3302): the reader and the rules of 4.1 build
 # without it, and only the adapter of src/plugin/vetted/verify.rs names
@@ -58,7 +58,8 @@ vetted-list = [
 ]
 
 [dependencies]
-regex = { version = "1", optional = true }
+# The patterns of the mask, of a question and of an answer's size.
+regex = "1"
 # The tokenizer and the tree builder of the WHATWG HTML standard, which a
 # plugin's pages are read with (src/plugin/page.rs), by vetting and by the
 # gate's policy.
@@ -88,9 +89,9 @@ serde_json = { version = "1", features = ["raw_value"] }
 # the left out paths of its plugin table (src/plugin/narrow.rs).
 toml = { version = "1.2.2", default-features = false, features = ["parse", "serde"] }
 # The sha256 of bytes (src/sum.rs). The rules of the signed list take a
-# digest over the candidate bytes they hand the verifier, and those rules
-# build without the mask (tehas-app/tehas-factory#4792), so the helper and
-# its crate are always built, never held behind a feature.
+# digest over the candidate bytes they hand the verifier
+# (tehas-app/tehas-factory#4792), so the helper and its crate are always
+# built, never held behind a feature.
 sha2 = "0.10"
 # The headings and HTML of a plugin's skill as CommonMark reads them
 # (src/plugin/skill.rs), with no feature: only the parser.
@@ -130,9 +131,6 @@ sigstore-crypto = { version = "=0.18.0", default-features = false, features = ["
 [dev-dependencies]
 # The rule of a copied text, which each reader's tests hold it to.
 tehas-plugin-manifest = { path = "../plugin-manifest", features = ["testing"] }
-# The patterns of api/plugin-manifest.schema.json, which the manifest's tests
-# hold the reader to.
-regex = "1"
 # A second reader of CommonMark, which the skill's tests hold the text a
 # chat gets to (src/plugin/skill.rs), with no feature. Tests only: a build
 # for shipping leaves it out.

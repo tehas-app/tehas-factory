@@ -55,7 +55,7 @@ sha2 = "0.10"
 # serve::Served answers the caller from the ports' fake in the tests, over the
 # server's own caller socket.
 tehas-adapter-api = { path = "../adapter-api" }
-tehas-core = { path = "../core", features = ["mask"] }
+tehas-core = { path = "../core" }
 tehas-ports = { path = "../ports" }
 
 [dev-dependencies]

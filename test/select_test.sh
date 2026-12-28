@@ -165,8 +165,7 @@ done < <(real_crates | jq -r '.workspace_root as $r | .packages[] |
 # set; its agent config law, which answers the agent's environment; its confine
 # laws, which fence themselves under a marker word; its record law, which writes
 # the record of served calls; the token asker's finding laws, which stand in the
-# law's own folder and name the program beside it, behind the mask feature that
-# builds the asker; the operator site's session laws, which hold the site and
+# law's own folder and name the program beside it; the operator site's session laws, which hold the site and
 # read the environment; the entry's package laws, which hold the staged package
 # and stub the host's reads; the laws of the judged store, which move the
 # version; the update way's law, which updates a plain host, and the one of the
