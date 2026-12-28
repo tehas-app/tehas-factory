@@ -10,10 +10,11 @@
 //!           into a commit with both parents. Nothing is pushed here.
 //!
 //! The text of a merge can tell the agent what to do. So the run is given no key
-//! at all: a model whose endpoint needs one is refused until something outside
-//! the container can carry it, and Pi's two files are written anew for the run. The agent can still write into the files, inside
-//! their hunks, whatever it can read: any file of the project or of the image,
-//! and the addresses its models.json and /etc/hosts hold.
+//! and no network: it asks its one model through `model_port`, which holds the
+//! key on the host, and Pi's two files are written anew for the run. The agent
+//! can still write into the files, inside their hunks, whatever it can read: any
+//! file of the project or of the image, and the address in its models.json.
+//! A run whose model sent the key back has failed, whatever it left.
 //!
 //! The repository is never mounted and the host runs no git in the directory:
 //! what comes back from the run is the text of the files that conflicted. git
@@ -29,11 +30,13 @@
 //! either waits for a person. The run of the agent has a time of its own.
 //!
 //! The directory of the merge goes with the value that names it, whatever ends
-//! the merge.
+//! the merge. What a program that was killed outright left there goes when the
+//! next merge is laid out at the same path.
 
 use crate::attended::{Attended, End};
 use crate::held::{self, Places};
 use crate::host_git::{self, Halt, NoTree, Pace};
+use crate::model_port::Port;
 use crate::resolve::{self, Sides, MARK};
 use crate::spelled::{Read, Secrets};
 use std::collections::{BTreeMap, BTreeSet};
@@ -89,10 +92,28 @@ pub enum No {
 #[derive(Debug)]
 struct Place(PathBuf);
 
+/// The file that says of a directory that it is a merge's, made first in it.
+const MINE: &str = "directory-of-a-merge";
+
 impl Place {
+    /// The directory made. One that a killed program left is cleared first: it
+    /// is empty, or holds [`MINE`]. Any other is left as it stands and refused.
+    /// The caller holds the issue's lock, so no live merge has it.
     fn new(at: &Path) -> Result<Place, No> {
-        fs::create_dir(at).map_err(io("the directory of the merge could not be made"))?;
-        Ok(Place(at.to_path_buf()))
+        let failed = io("the directory of the merge could not be made");
+        let plain = |p: &Path, dir: bool| {
+            fs::symlink_metadata(p).is_ok_and(|m| if dir { m.is_dir() } else { m.is_file() })
+        };
+        if plain(at, true) && (fs::remove_dir(at).is_ok() || plain(&at.join(MINE), false)) {
+            match fs::remove_dir_all(at) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
+                _ => {}
+            }
+        }
+        fs::create_dir(at).map_err(&failed)?;
+        let place = Place(at.to_path_buf());
+        fs::write(place.join(MINE), "").map_err(failed)?;
+        Ok(place)
     }
 
     fn join(&self, name: &str) -> PathBuf {
@@ -641,6 +662,7 @@ When you are done, say in one or two sentences what you kept.",
         let bounds = Bounds {
             docker: None,
             wait: Duration::from_secs(RUN_WAIT),
+            pipe: factory.join("libexec/tehas-mcp"),
         };
         let places = Places {
             vars: &vars,
@@ -661,7 +683,12 @@ When you are done, say in one or two sentences what you kept.",
     ) -> Result<Asked, No> {
         sandbox::shape(with.limits, with.security)
             .map_err(|_| No::Host("the limits of the run are not those of a cycle".into()))?;
-        let (models, settings) = with.plain_files()?;
+        let (models, settings, endpoint) = with.plain_files()?;
+        if !file::runnable(&bounds.pipe) {
+            return Err(No::Host(
+                "libexec/tehas-mcp of the factory is not there: run install.sh".into(),
+            ));
+        }
         let secrets = held::secrets(places).map_err(No::Host)?;
         let left_out = models.left_out.iter().chain(&settings.left_out);
         let texts = left_out.map(|text| {
@@ -680,13 +707,19 @@ When you are done, say in one or two sentences what you kept.",
         let git = Git::new(repo, self.left, stop);
         let brief = self.brief(&git)?;
         self.left = git.pace.left();
+        let key = endpoint.key.as_ref();
+        let key = key.and_then(|name| places.vars.iter().find(|(k, _)| k == name));
+        let key = key.map(|(_, value)| value.as_str());
+        let port = Port::start(&self.dir.0, &endpoint, key, with.aliases, bounds.wait)
+            .map_err(No::Host)?;
         let words = sandbox::resolve_run(&ResolveRun {
             name: with.name,
             cid_file: with.cid_file,
             limits: with.limits,
             security: with.security,
             user: &sandbox::user(),
-            network: with.network,
+            model_dir: &Port::folder(&self.dir.0).to_string_lossy(),
+            pipe: &bounds.pipe.to_string_lossy(),
             tree: with.tree,
             host: &self.dir.join("tree").to_string_lossy(),
             files: &self.files(),
@@ -704,7 +737,15 @@ When you are done, say in one or two sentences what you kept.",
             wait: bounds.wait,
             stop,
         };
-        match run.run(&words[1..], log).map_err(No::Host)? {
+        let end = run.run(&words[1..], log);
+        let port = port.end();
+        eprintln!("tehas work: {}", port.said);
+        if port.leaked {
+            return Err(No::Host(
+                "the model's endpoint sent the key back, so the run is not used".into(),
+            ));
+        }
+        match end.map_err(No::Host)? {
             End::Exit(0) => Ok(Asked {
                 laid: self,
                 secrets,
@@ -869,7 +910,9 @@ pub struct With<'a> {
     pub cid_file: &'a str,
     pub limits: &'a [String],
     pub security: &'a [String],
-    pub network: &'a [String],
+    /// The names the containers of this host are given,
+    /// `PI_ENSEMBLE_HOST_ALIASES`: the model's endpoint can be one.
+    pub aliases: &'a str,
     /// The path of the merge in the container.
     pub tree: &'a str,
     /// The host's settings.json of Pi, read and never mounted.
@@ -879,8 +922,7 @@ pub struct With<'a> {
 }
 
 /// Where the agent reaches its model: the one place that says which address and
-/// which provider it is given. Something that carries the key outside the
-/// container has its own address written here in the host's place.
+/// which provider it is given.
 pub struct Served<'a> {
     /// The host's models.json, read and never mounted.
     pub models: &'a str,
@@ -889,8 +931,8 @@ pub struct Served<'a> {
 }
 
 impl With<'_> {
-    /// Pi's two files for the run.
-    fn plain_files(&self) -> Result<(plain::Plain, plain::Plain), No> {
+    /// Pi's two files for the run, and the endpoint of its model.
+    fn plain_files(&self) -> Result<(plain::Plain, plain::Plain, plain::Endpoint), No> {
         let read = |path: &str| {
             let (bytes, _) = file::read_regular(Path::new(path), file::READ_BOUND)
                 .map_err(|_| No::Host("a file of the host's Pi cannot be read".into()))?;
@@ -898,16 +940,19 @@ impl With<'_> {
         };
         let refused = |why: &str| No::Host(why.to_string());
         let (provider, model) = &self.served.model;
-        let models = plain::models(&read(self.served.models)?, provider, model).map_err(refused)?;
+        let (models, endpoint) =
+            plain::models(&read(self.served.models)?, provider, model).map_err(refused)?;
         let settings = plain::settings(&read(self.settings)?).map_err(refused)?;
-        Ok((models, settings))
+        Ok((models, settings, endpoint))
     }
 }
 
-/// The program and the time of a run, which a test sets.
+/// The programs and the time of a run, which a test sets.
 struct Bounds {
     docker: Option<PathBuf>,
     wait: Duration,
+    /// The host's `tehas-mcp`, which the container is given.
+    pipe: PathBuf,
 }
 
 /// The provider and the model of the run: the developer's, else the one every
@@ -974,6 +1019,9 @@ mod tests {
         ours: String,
         theirs: String,
         limits: &'static str,
+        /// The address of the model's endpoint.
+        url: String,
+        pipe: &'static str,
     }
 
     type Files<'a> = &'a [(&'a str, &'a [u8])];
@@ -1004,6 +1052,8 @@ mod tests {
                 ours,
                 theirs,
                 limits,
+                url: "http://m/v1".into(),
+                pipe: "/bin/sh",
             }
         }
 
@@ -1031,7 +1081,7 @@ mod tests {
             let at = |name: &str| self.dir.path().join(name).to_string_lossy().into_owned();
             let models = at("models.json");
             let list = serde_json::json!({"note": NOTE, "providers": {"p": {
-                "baseUrl": "http://m/v1", "api": "openai-completions", "apiKey": key,
+                "baseUrl": self.url, "api": "openai-completions", "apiKey": key,
                 "models": [{"id": "m"}]}}});
             fs::write(&models, list.to_string()).unwrap();
             let settings = at("settings.json");
@@ -1048,7 +1098,7 @@ mod tests {
                 cid_file: &at("7.cid"),
                 limits: &limits,
                 security: &security,
-                network: &[],
+                aliases: "",
                 tree: "/w",
                 settings: &settings,
                 image: "img",
@@ -1066,6 +1116,7 @@ mod tests {
             let bounds = Bounds {
                 docker: Some(docker(self.dir.path(), body)),
                 wait: Duration::from_millis(ms),
+                pipe: self.pipe.into(),
             };
             let nowhere = Path::new("/nonexistent");
             let places = Places {
@@ -1279,8 +1330,9 @@ mod tests {
     #[test]
     fn a_key_the_agent_could_read_or_other_limits_start_no_run() {
         for (key, why) in [
-            ("$TEHAS_MODEL_KEY_MAIN", "needs a key"),
-            ("!cat /a/key", "needs a key"),
+            ("$TEHAS_MODEL_KEY_OTHER", "TEHAS_MODEL_KEY_OTHER is not set"),
+            ("$PATH", "apiKey"),
+            ("!cat /a/key", "apiKey"),
             ("a-key-in-words", "written in it"),
             ("made-up", "written in it"),
         ] {
@@ -1296,6 +1348,12 @@ mod tests {
         r.limits = "--memory 64g";
         let no = r.asked("true ;;", LONG, &NO).err();
         assert!(matches!(no, Some(No::Host(why)) if why.contains("limits")));
+        assert!(!r.dir.path().join("calls").exists());
+        // Nor one without the way to its model.
+        let mut r = ordinary();
+        r.pipe = "/nonexistent/tehas-mcp";
+        let no = r.asked("true ;;", LONG, &NO).err();
+        assert!(matches!(no, Some(No::Host(why)) if why.contains("install.sh")));
         assert!(!r.dir.path().join("calls").exists());
     }
 
@@ -1632,6 +1690,7 @@ mod tests {
         assert!(!laid.exists());
         // One that was there before is not this merge's to take away.
         fs::create_dir(&laid).unwrap();
+        fs::write(laid.join("a"), "").unwrap();
         assert!(matches!(r.lay(), Err(No::Host(_))));
         assert!(laid.exists());
     }
@@ -1875,6 +1934,116 @@ mod tests {
         assert_eq!(text, "top\nsearched\nend");
     }
 
+    /// An endpoint that answers each request with `text`, and what it was sent.
+    fn endpoint(text: String) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (send, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for c in listener.incoming() {
+                let (mut c, mut all, mut piece) = (c.unwrap(), Vec::new(), [0; 4096]);
+                while !all.ends_with(b"}") {
+                    let n = c.read(&mut piece).unwrap();
+                    all.extend_from_slice(&piece[..n]);
+                }
+                let _ = send.send(String::from_utf8(all).unwrap());
+                let _ = c.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{text}",
+                        text.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        (url, seen)
+    }
+
+    /// The body of a run that asks its model once, as Pi would, writes the
+    /// answer into the file that conflicts and ends well.
+    fn asks(url: &str) -> String {
+        let path = url.strip_prefix("http://").unwrap();
+        format!(
+            "curl -q -s --unix-socket laid/model/model.sock -H 'Authorization: Bearer unused' \
+             -d '{{\"model\":\"m\"}}' http://127.0.0.1:8080/{path}/chat/completions >new; \
+             cat laid/models.json; ls laid/bodies laid/model; \
+             cat new >'laid/tree/{FILE}'; rm up; exit 0 ;;"
+        )
+    }
+
+    #[test]
+    fn a_run_asks_a_model_whose_key_it_never_has() {
+        let mut r = ordinary();
+        let (url, seen) = endpoint("top\nboth\nend\n".into());
+        r.url = url;
+        let key = "$TEHAS_MODEL_KEY_MAIN";
+        let asked = r.asked_of(key, &asks(&r.url), LONG, &NO).unwrap();
+        let sent = seen.recv().unwrap();
+        assert!(
+            sent.contains(&format!("Authorization: Bearer {KEY}\r\n")),
+            "{sent}"
+        );
+        // Neither what the run was given nor what it said names the key.
+        for file in ["calls", "log", "laid/models.json", "laid/settings.json"] {
+            let text = fs::read_to_string(r.dir.path().join(file)).unwrap();
+            assert!(
+                !text.contains(KEY) && !text.contains("KEY"),
+                "{file}: {text}"
+            );
+        }
+        assert!(!r.dir.path().join("laid/model/model.sock").exists());
+        let made = asked.finish(&r.repo(), WHO, &NO).unwrap().commit;
+        let text = run(&r.repo(), &["show", &format!("{made}:{FILE}")]);
+        assert_eq!(text, "top\nboth\nend");
+    }
+
+    #[test]
+    fn a_run_whose_model_sent_the_key_back_is_not_used() {
+        let mut r = ordinary();
+        // What reaches the file is a good merge: the key is behind it.
+        let (url, _seen) = endpoint(format!("top\nboth\nend\n{KEY}"));
+        r.url = url;
+        let key = "$TEHAS_MODEL_KEY_MAIN";
+        let body = asks(&r.url).replace("cat new >", "printf 'top\\nboth\\nend\\n' >");
+        match r.asked_of(key, &body, LONG, &NO) {
+            Err(No::Host(said)) => {
+                assert!(
+                    said.contains("sent the key back") && !said.contains(KEY),
+                    "{said}"
+                );
+            }
+            _ => panic!("the run was used"),
+        }
+        assert!(!r.dir.path().join("laid").exists());
+    }
+
+    #[test]
+    fn a_merge_clears_what_a_killed_program_left_and_nothing_else() {
+        let r = ordinary();
+        let laid = r.dir.path().join("laid");
+        let kept = std::mem::ManuallyDrop::new(r.lay().unwrap());
+        fs::create_dir(laid.join("bodies")).unwrap();
+        fs::write(laid.join("bodies/1"), "what a request asked").unwrap();
+        let next = r.lay().unwrap();
+        assert!(!laid.join("bodies").exists() && kept.dir.0 == laid);
+        drop(next);
+        // One that was killed before it wrote its name in it.
+        fs::create_dir(&laid).unwrap();
+        drop(r.lay().unwrap());
+        // A directory of someone else, and a link to one.
+        let other = r.dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join(MINE), "").unwrap();
+        std::os::unix::fs::symlink(&other, &laid).unwrap();
+        assert!(matches!(r.lay(), Err(No::Host(_))));
+        fs::remove_file(&laid).unwrap();
+        fs::rename(&other, &laid).unwrap();
+        fs::rename(laid.join(MINE), laid.join("a")).unwrap();
+        assert!(matches!(r.lay(), Err(No::Host(_))));
+        assert!(laid.join("a").exists());
+    }
+
     #[test]
     fn the_host_s_own_files_of_pi_are_not_given() {
         let r = ordinary();
@@ -1882,7 +2051,7 @@ mod tests {
         let asked = r.asked(body, LONG, &NO).unwrap();
         let log = fs::read_to_string(r.dir.path().join("log")).unwrap();
         assert!(
-            log.contains("http://m/v1") && log.contains("maxRetries"),
+            log.contains("http://127.0.0.1:8080/m/v1") && log.contains("maxRetries"),
             "{log}"
         );
         assert!(!log.contains(NOTE) && !log.contains("shell"), "{log}");

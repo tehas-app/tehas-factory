@@ -38,6 +38,7 @@
 "console/cycle/src/host.rs" = { count = 1, why = "timeout bounds a host's call" }
 "console/cycle/src/index.rs" = { count = 7, why = "mktemp and git keep a cycle's index" }
 "console/cycle/src/main.rs" = { count = 1, why = "the cycle's entry execs a program of the instance's root" }
+"console/cycle/src/model_port.rs" = { count = 1, why = "curl asks the one model for the run that resolves a conflict: the key goes to its standard input, never to its command line or into the container" }
 "console/cycle/src/prepare.rs" = { count = 9, why = "git and timeout ready a work tree" }
 "console/cycle/src/renew.rs" = { count = 1, why = "the cycle's token renewer runs its token program again for the life of a cycle, so the token a container reads never runs out" }
 "console/cycle/src/sandbox.rs" = { count = 1, why = "timeout and sh run a cycle's steps confined" }
@@ -49,6 +50,7 @@
 "console/dispatch/src/read/run.rs" = { count = 1, why = "the dispatcher's one import of core's run roads, in a group and given on to its modules: the store, the tehas programs beside it and the host's own tools ride them" }
 "console/front/src/main.rs" = { count = 1, why = "the front execs the program it was given" }
 "console/host-feed/src/lib.rs" = { count = 1, why = "a host feed's program is asked, with grace, on a run road" }
+"console/mcp/src/model_pipe.rs" = { count = 1, why = "inside the container of the run that resolves a conflict: it starts the container's own agent and leads its requests to the host's socket" }
 "console/mesh-feed/src/lib.rs" = { count = 1, why = "curl fetches a mesh feed" }
 "console/ops/src/account.rs" = { count = 1, why = "id names the account's owner" }
 "console/ops/src/checkout.rs" = { count = 1, why = "git brings a checkout on a run road" }

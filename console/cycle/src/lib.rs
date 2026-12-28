@@ -50,6 +50,7 @@ pub mod loose;
 pub mod merge;
 pub mod merge_hold;
 pub mod merges;
+pub mod model_port;
 pub mod pin;
 pub mod prepare;
 pub mod progress;
