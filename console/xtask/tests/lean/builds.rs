@@ -4,7 +4,7 @@
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt as _};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use tehas_core::testdir::TestDir;
 
@@ -165,7 +165,9 @@ fn a_test_put_back_with_its_old_time_is_the_one_that_runs() {
 /// Kills `c` once `sign` is there, as lean does: with its process group.
 fn kill_at(c: &mut Command, sign: &Path) {
     use std::os::unix::process::CommandExt as _;
-    let mut c = c.process_group(0).spawn().unwrap();
+    // Its verdicts are none of this program's.
+    let c = c.process_group(0).stdout(Stdio::null());
+    let mut c = c.spawn().unwrap();
     let begun = Instant::now();
     while !sign.exists() && begun.elapsed() < Duration::from_secs(60) {
         std::thread::sleep(Duration::from_millis(20));
@@ -368,8 +370,11 @@ fn two_lean_commands_in_one_checkout_run_one_after_the_other() {
          let _ = std::fs::remove_file({busy:?});\n}}\n"
     );
     write(&at, FILE, &alone);
-    let first = lean(&at, "lean-test").arg(FILE).spawn().unwrap();
-    let second = lean(&at, "lean-test").arg(FILE).spawn().unwrap();
+    let start = || {
+        let mut c = lean(&at, "lean-test");
+        c.arg(FILE).stdout(Stdio::null()).spawn().unwrap()
+    };
+    let (first, second) = (start(), start());
     let (code, said) = ran(&mut roster(&at));
     assert_eq!(code, Some(0), "{said}");
     for mut one in [first, second] {

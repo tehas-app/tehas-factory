@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::lean::cases;
+use crate::lean::{cases, is};
 
 /// The command cargo runs a test program with:
 /// `tehas-lean run-program <dir> <seconds> <at once> <program> [argument...]`.
@@ -23,6 +23,8 @@ pub struct Left {
     pub stderr: String,
     /// Whether it ended with 0.
     pub ok: bool,
+    /// Its tests by its own list, the ignored ones too.
+    pub tests: Vec<String>,
 }
 
 fn file(dir: &Path, program: &Path, end: &str) -> PathBuf {
@@ -39,6 +41,7 @@ pub fn left(dir: &Path, program: &Path) -> Option<Left> {
         stdout: String::from_utf8_lossy(&read(".out")).into_owned(),
         stderr: String::from_utf8_lossy(&read(".err")).into_owned(),
         ok: read(".end") == b"0",
+        tests: listed_in(&read(".list")),
     })
 }
 
@@ -114,6 +117,8 @@ pub fn watch(args: &[OsString]) -> u8 {
 }
 
 fn watched(dir: &Path, seconds: u64, program: &Path, args: &[OsString]) -> std::io::Result<u8> {
+    let list = Command::new(program).arg("--list").output()?;
+    fs::write(file(dir, program, ".list"), list.stdout)?;
     let mut stdout = File::create(file(dir, program, ".out"))?;
     let mut stderr = File::create(file(dir, program, ".err"))?;
     let mut child = Command::new(program)
@@ -160,10 +165,7 @@ fn unfinished(program: &Path, said: &str) -> std::io::Result<Vec<String>> {
     let ignored = listed(program, &["--ignored".as_ref()])?;
     let done = cases(said);
     let mut all = listed(program, &[])?;
-    all.retain(|t| {
-        let panics = format!("{t} - should panic");
-        !ignored.contains(t) && !done.iter().any(|c| c.name == *t || c.name == panics)
-    });
+    all.retain(|t| !ignored.contains(t) && !done.iter().any(|c| is(&c.name, t)));
     Ok(all)
 }
 

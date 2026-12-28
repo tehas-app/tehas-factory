@@ -559,7 +559,7 @@ fn a_program_that_ends_before_its_tests_are_done_is_red() {
                  std::process::Command::new(\"printf\").arg(\"hi\").status().unwrap();\n}\n\
                  #[test]\nfn z() {}\n";
     let last = "#[test]\nfn ends() {\n    \
-                std::process::Command::new(\"printf\").arg(\"test ends ... ok\\n\").status().unwrap();\n    \
+                std::process::Command::new(\"printf\").arg(\"\\ntest ends ... ok\\n\").status().unwrap();\n    \
                 std::process::exit(0)\n}\n";
     let t = Tree::new(
         "short",
@@ -585,7 +585,10 @@ fn a_program_that_ends_before_its_tests_are_done_is_red() {
             tests.contains(&"b::ok (tests) true".to_string()),
             "{tests:?}"
         );
-        assert!(said.contains("a::ends names 2 tests and gave"), "{said}");
+        assert!(
+            said.contains("a::ends names 2 tests and gave no verdict of 2: a_ends, b_red"),
+            "{said}"
+        );
         assert!(
             said.contains("b::last ended before its last line"),
             "{said}"
@@ -604,6 +607,30 @@ fn a_program_that_ends_before_its_tests_are_done_is_red() {
             "{said}"
         );
     }
+}
+
+/// As the tests of this crate, whose children are test programs too.
+#[test]
+fn a_verdict_that_a_child_writes_is_none_of_the_program_s() {
+    let text = "#[test]\nfn own() {\n    \
+                std::process::Command::new(\"printf\").arg(\"\\ntest inner ... ok\\n\")\n        \
+                .status().unwrap();\n}\n#[test]\nfn z() {}\n";
+    let t = Tree::new("foreign", &[("a/tests/own.rs", text)]);
+    let report = t.0.join("report.xml");
+    let mut c = t.lean("lean-roster");
+    c.arg("--report").arg(&report);
+    let (code, said) = ran(c.env("RUST_TEST_THREADS", "2"));
+    assert_eq!(code, Some(0), "{said}");
+    let all = [
+        "a::own (build) true",
+        "a::own (tests) true",
+        "a::own own true",
+        "a::own z true",
+    ];
+    let mut tests = named(&fs::read_to_string(&report).unwrap());
+    tests.retain(|t| t.starts_with("a::"));
+    tests.sort();
+    assert_eq!(tests, all);
 }
 
 /// What a red test prints is shown after the verdicts, and may look like some.

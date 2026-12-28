@@ -258,13 +258,25 @@ pub fn built(stdout: &str) -> bool {
     named(stdout).is_some()
 }
 
+/// Whether a verdict's name is that of the test `listed`.
+pub fn is(verdict: &str, listed: &str) -> bool {
+    verdict.strip_suffix(" - should panic").unwrap_or(verdict) == listed
+}
+
 /// What a program that came to its tests leaves without a word, whatever it
 /// ended with: a test that ends the process with 0 takes the others with it.
-/// A verdict whose line a child of the test wrote into is missing too.
-fn missing(stdout: &str) -> Option<String> {
-    let (named, verdicts) = (named(stdout)?, cases(stdout).len());
-    if verdicts != named {
-        return Some(format!("names {named} tests and gave {verdicts} verdicts"));
+/// A verdict whose line a child of the test wrote into is missing too. `listed`
+/// are the tests of the program by its own list, since a child may write lines
+/// that look like verdicts.
+fn missing(stdout: &str, listed: &[String]) -> Option<String> {
+    let (named, cases) = (named(stdout)?, cases(stdout));
+    let mut lost = listed.to_vec();
+    lost.retain(|t| !cases.iter().any(|c| is(&c.name, t)));
+    if named != listed.len() || !lost.is_empty() {
+        let (n, some) = (lost.len(), lost[..lost.len().min(5)].join(", "));
+        return Some(format!(
+            "names {named} tests and gave no verdict of {n}: {some}"
+        ));
     }
     let last = stdout.lines().any(|l| l.starts_with("test result: "));
     (!last).then(|| "ended before its last line".to_string())
@@ -395,8 +407,8 @@ fn run_marked(root: &Path, all: &[Target], t: &Target) -> std::io::Result<u8> {
         .args(&one)
         .args(["--", "--list"])
         .output()?;
-    let none = program::listed_in(&listed.stdout).is_empty();
-    let status = if built.status.success() && listed.status.success() && none {
+    let names = program::listed_in(&listed.stdout);
+    let status = if built.status.success() && listed.status.success() && names.is_empty() {
         // Without the file's name, which cargo's words hold: lean would read a
         // red test, and this is no word on the code.
         eprintln!("lean-test: the program names no test, so it proves nothing");
@@ -415,7 +427,7 @@ fn run_marked(root: &Path, all: &[Target], t: &Target) -> std::io::Result<u8> {
                 })?;
                 std::io::stdout().write_all(&said)?;
                 let said = String::from_utf8_lossy(&said);
-                let missing = missing(&said).or_else(|| {
+                let missing = missing(&said, &names).or_else(|| {
                     let none = named(&said).is_none();
                     none.then(|| "ended before its tests".to_string())
                 });
@@ -602,8 +614,9 @@ pub enum Reader {
 /// [`Reader`] of a finished `cargo test`. Only a compile error is
 /// [`Reader::NotBuilt`]: cargo that could not start its work is a failure, and
 /// so is a test with no verdict.
-pub fn reader(ok: bool, stdout: &str, stderr: &str) -> Reader {
-    if ok && built(stdout) && missing(stdout).is_none() {
+pub fn reader(left: &Left) -> Reader {
+    let (stdout, stderr) = (&left.stdout, &left.stderr);
+    if left.ok && built(stdout) && missing(stdout, &left.tests).is_none() {
         Reader::Passed
     } else if !built(stdout) && stderr.contains("error: could not compile ") {
         Reader::NotBuilt
@@ -638,17 +651,19 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
                 t.package, t.target
             );
             let verdict = match left {
-                Some(left) => (reader(left.ok, &left.stdout, &left.stderr), left),
+                Some(left) => (reader(&left), left),
                 None if build.stderr.contains(&own) => (Reader::NotBuilt, Left::default()),
                 None => {
                     let one = selection(all, t);
-                    let out = cargo_test(root).args(one).output()?;
+                    let out = cargo_test(root).args(&one).output()?;
+                    let list = cargo_test(root).args(one).args(["--", "--list"]).output()?;
                     let left = Left {
+                        tests: program::listed_in(&list.stdout),
                         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
                         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
                         ok: out.status.success(),
                     };
-                    (reader(left.ok, &left.stdout, &left.stderr), left)
+                    (reader(&left), left)
                 }
             };
             match verdict {
@@ -662,7 +677,8 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
                 }
                 (Reader::Failed, left) => {
                     let (stdout, stderr) = (left.stdout, left.stderr);
-                    let why = missing(&stdout).map_or(String::new(), |why| format!(": it {why}"));
+                    let why = missing(&stdout, &left.tests)
+                        .map_or(String::new(), |why| format!(": it {why}"));
                     eprintln!("lean-test: {name} fails with {file}{why}\n{stdout}\n{stderr}");
                     failed = true;
                 }
@@ -942,6 +958,8 @@ fn write_report(
         let out = build.left(root, dir, t).unwrap_or_default();
         let stdout = out.stdout;
         let mut cases = cases(&stdout);
+        // Not what a child wrote.
+        cases.retain(|c| out.tests.iter().any(|t| is(&c.name, t)));
         let ok = built(&stdout);
         cases.insert(
             0,
@@ -965,7 +983,7 @@ fn write_report(
                     "lean-roster: {program} names {n} tests, listed as one of none: {listed}"
                 );
             }
-            if let Some(why) = missing(&stdout) {
+            if let Some(why) = missing(&stdout, &out.tests) {
                 eprintln!("lean-roster: {program} {why}\n{}", out.stderr);
                 tests.outcome = Outcome::Failed;
             }
@@ -1200,18 +1218,37 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
             .contains("<testcase classname=\"p::a\" name=\"(build)\"><failure"));
     }
 
+    fn left(ok: bool, stdout: &str, stderr: &str) -> Left {
+        Left {
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            ok,
+            tests: ["a_poll_reads", "a_poll_fails", "slow"]
+                .map(String::from)
+                .into(),
+        }
+    }
+
     #[test]
     fn a_program_gives_each_test_a_verdict_and_a_last_line() {
-        assert_eq!(missing(OUT), None);
-        assert_eq!(missing("error[E0425]"), None, "it did not build");
+        let tests = left(true, "", "").tests;
+        assert_eq!(missing(OUT, &tests), None);
+        assert_eq!(missing("error[E0425]", &tests), None, "it did not build");
         let lost = OUT.replace("test a_poll_reads ... ok", "test a_poll_reads ... hiok");
-        assert!(missing(&lost).unwrap().contains("3 tests and gave 2"));
+        // With the lines of a child, which make up the number.
+        let more = lost.replace("test slow", "test of_a_child ... ok\ntest slow");
+        for text in [&lost, &more] {
+            let why = missing(text, &tests).unwrap();
+            assert!(why.ends_with("no verdict of 1: a_poll_reads"), "{why}");
+        }
         let more = OUT.replace("test slow", "test of_a_child ... ok\ntest slow");
-        assert!(missing(&more).unwrap().contains("3 tests and gave 4"));
+        assert_eq!(missing(&more, &tests), None);
+        assert!(missing(OUT, &tests[1..]).is_some(), "not the list of it");
         let short = OUT.split("test result").next().unwrap();
-        assert!(missing(short).unwrap().contains("last line"));
-        assert_eq!(reader(true, short, ""), Reader::Failed);
-        assert_eq!(reader(true, "", ""), Reader::Failed);
+        assert!(missing(short, &tests).unwrap().contains("last line"));
+        for text in [short, ""] {
+            assert_eq!(reader(&left(true, text, "")), Reader::Failed);
+        }
     }
 
     #[test]
@@ -1359,11 +1396,11 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
     fn a_reader_that_does_not_compile_is_no_failure_and_any_other_red_is_one() {
         let compile = "error[E0425]: cannot find function `x`\n\
             error: could not compile `tehas-dispatch` (test \"poll\") due to 1 previous error\n";
-        assert_eq!(reader(true, OUT, ""), Reader::Passed);
-        assert_eq!(reader(false, "", compile), Reader::NotBuilt);
-        assert_eq!(reader(false, OUT, ""), Reader::Failed);
+        assert_eq!(reader(&left(true, OUT, "")), Reader::Passed);
+        assert_eq!(reader(&left(false, "", compile)), Reader::NotBuilt);
+        assert_eq!(reader(&left(false, OUT, "")), Reader::Failed);
         for none in ["", "error: no matching package named `serde` found\n"] {
-            assert_eq!(reader(false, "", none), Reader::Failed, "{none}");
+            assert_eq!(reader(&left(false, "", none)), Reader::Failed, "{none}");
         }
     }
 
