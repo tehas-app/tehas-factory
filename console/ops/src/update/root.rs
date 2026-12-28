@@ -284,7 +284,7 @@ fn worded(
             return format!("  sudo chmod -R go+rX {PLACE}\n  then run the same command again for the rest of the step: {PLACE} is closed to this account, as a strict umask of root's leaves it, so where it was cloned from cannot be seen")
         }
         Stands::NotRoots(why) => {
-            return format!("  no command is printed: {why}. Root runs only a copy that comes from where the releases do and that no other account can change: put that right as root, then ask again")
+            return format!("  no command is printed: {why}. Root runs only a copy that comes from where the releases do and that no other account can change: put that right as root, or move the copy away and start with the clone, then ask again")
         }
     };
     // Never left out: the part of an older version takes away files this one
@@ -731,6 +731,34 @@ mod tests {
         assert_eq!(seen(), Some(false), "no copy of git's");
     }
 
+    /// The answer of the unit tests stands in no program: cargo sets `test` for
+    /// a test build alone, and outside it the one body asks the machine, which
+    /// both callers go through. Held in the source, since a program shows
+    /// nothing of it: the other body has no words and a release no symbols.
+    #[test]
+    fn a_program_asks_its_machine_and_the_answer_of_the_tests_is_in_none() {
+        let source = include_str!("root.rs");
+        let (shipped, _) = source
+            .split_once("\n#[cfg(test)]\nmod tests {\n")
+            .expect("the tests are a module at the end");
+        let asks = "#[cfg(not(test))]\nfn on_this_machine(project: &str) -> Stands {\n    copy_of(Path::new(\"/\"), Path::new(PLACE), 0, project)\n}\n";
+        let answers =
+            "#[cfg(test)]\nfn on_this_machine(_: &str) -> Stands {\n    Stands::Nothing\n}\n";
+        for (text, times) in [
+            (asks, 1),
+            (answers, 1),
+            ("fn on_this_machine(", 2),
+            ("= on_this_machine(project);", 2),
+            ("cfg(", 2),
+            ("cfg!(", 0),
+            ("cfg_attr(", 0),
+            // No other way to the folder than `asks`.
+            ("Path::new(PLACE)", 1),
+        ] {
+            assert_eq!(shipped.matches(text).count(), times, "{text}");
+        }
+    }
+
     /// The work image of a cycle has such a folder, for tehas-forge. A clone
     /// into it would end with a fault and so would a fetch, so neither is
     /// printed, and the line names the folder.
@@ -747,7 +775,7 @@ mod tests {
         assert_eq!(seen(), Stands::NotRoots(why.clone()));
         assert_eq!(
             lines(&seen()),
-            [format!("  no command is printed: {why}. Root runs only a copy that comes from where the releases do and that no other account can change: put that right as root, then ask again")]
+            [format!("  no command is printed: {why}. Root runs only a copy that comes from where the releases do and that no other account can change: put that right as root, or move the copy away and start with the clone, then ask again")]
         );
         fs::remove_dir_all(&place).unwrap();
         assert_eq!(seen(), Stands::Nothing);
