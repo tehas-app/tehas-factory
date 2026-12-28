@@ -19,6 +19,7 @@
 //! folder; 78 no home is named.
 
 mod cert;
+pub mod confirm;
 #[cfg(test)]
 mod tests;
 
@@ -154,10 +155,7 @@ fn run(
     Ok(match &ask.verb {
         Verb::Show => {
             let held = served(folder)?;
-            let state = State {
-                standing: folder.standing(now, synchronised()),
-                written: folder.written(),
-            };
+            let state = State::of(folder, now, synchronised());
             if ask.json {
                 line(&ShowObject {
                     api: 1,
@@ -290,12 +288,23 @@ fn served(folder: &ReadFolder) -> Result<Files, Fail> {
 
 /// Whether the server would open its port on this folder, judged by the rule
 /// of its start. Nothing is written: a fresh time would hide an old state.
-struct State {
+pub(crate) struct State {
     standing: Standing,
     written: Written,
 }
 
 impl State {
+    pub(crate) fn of(folder: &ReadFolder, now: i64, synchronised: bool) -> State {
+        State {
+            standing: folder.standing(now, synchronised),
+            written: folder.written(),
+        }
+    }
+
+    pub(crate) fn standing(&self) -> Standing {
+        self.standing
+    }
+
     fn at(&self) -> Option<i64> {
         match self.written {
             Written::At(t) => Some(t),
@@ -304,7 +313,7 @@ impl State {
     }
 
     /// Why the port would stay shut and what a person does about it.
-    fn shut(&self) -> Option<String> {
+    pub(crate) fn shut(&self) -> Option<String> {
         let at = self.at().map(time::iso).unwrap_or_default();
         let why =
             match self.standing {
@@ -381,6 +390,34 @@ fn make(locked: &Locked, days: i64, replace: bool, now: i64) -> Result<Made, Fai
         file,
         new: true,
     })
+}
+
+/// The first certificate, for the start of the server: made when there is none
+/// and none waits, as `make` makes it. Its pin when it was made now.
+///
+/// One that is there and cannot be used stays as it is, and so does one that
+/// waits without a current one: a new one in its place would lock the readers
+/// out without a word.
+pub(crate) fn first(folder: &ReadFolder, now: i64) -> Result<Option<String>, Fail> {
+    let locked = lock(folder)?;
+    // A new start mends neither a file that cannot be read nor a broken one.
+    let shut = |why| (exit::SETTINGS, format!("the port stays shut: {why}"));
+    let held = files(folder).map_err(|(_, why)| shut(why))?;
+    let current = folder.path(ReadFile::Current);
+    match (held.current, held.next) {
+        (Slot::Holds(_), _) => Ok(None),
+        (Slot::Absent, Slot::Absent) => {
+            make(&locked, DAYS, false, now).map(|made| Some(made.cert.pin))
+        }
+        (Slot::Broken, _) => Err(shut(format!(
+            "{} is no private key with its certificate, and a new one in its place would lock the readers out. Put it back, or make a new one (tehas read-cert make), give its pin to each reader and switch to it",
+            current.display()
+        ))),
+        (Slot::Absent, _) => Err(shut(format!(
+            "there is no {}, though a certificate waits. Switch to that one (tehas read-cert show has its pin), or make a new one (tehas read-cert make --replace) and give its pin to each reader",
+            current.display()
+        ))),
+    }
 }
 
 /// Whether the waiting certificate became the current one; false when `to` is
