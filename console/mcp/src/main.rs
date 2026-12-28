@@ -47,6 +47,12 @@
 //!
 //! The egress proxy of the sandbox containers instead (mcp::egress), with the
 //! same exit statuses.
+//!
+//!   tehas-mcp model-pipe --socket <path> -- <program> [<argument>]...
+//!
+//! What leads a container's Pi to the host's end of its model instead
+//! (mcp::model_pipe). It ends with the program's status; 78 when the arguments
+//! are wrong, 1 when it cannot listen or start the program.
 
 use mcp::keys::{parse_keys, Keys, Setting};
 use mcp::tools::{Dirs, Links};
@@ -128,10 +134,34 @@ fn egress(args: &[String]) -> ! {
     std::process::exit(1);
 }
 
+/// `tehas-mcp model-pipe`: mcp::model_pipe, until its program ends.
+fn model_pipe(args: &[String]) -> ! {
+    let fail = |rc: i32, why: String| -> ! {
+        eprintln!("tehas-mcp model-pipe: {why}");
+        std::process::exit(rc);
+    };
+    let Some((socket, program)) = mcp::model_pipe::parse(args) else {
+        fail(
+            78,
+            "usage: tehas-mcp model-pipe --socket <path> -- <program> [<argument>]...".into(),
+        );
+    };
+    let at = tehas_core::sandbox::MODEL_AT;
+    let listener =
+        TcpListener::bind(at).unwrap_or_else(|e| fail(1, format!("cannot listen on {at}: {e}")));
+    match mcp::model_pipe::run(listener, &socket, program) {
+        Ok(rc) => std::process::exit(rc),
+        Err(e) => fail(1, format!("cannot start {}: {e}", program[0])),
+    }
+}
+
 fn main() {
     let all: Vec<String> = std::env::args().skip(1).collect();
     if all.first().map(String::as_str) == Some("egress") {
         egress(&all[1..]);
+    }
+    if all.first().map(String::as_str) == Some("model-pipe") {
+        model_pipe(&all[1..]);
     }
     let mut args = all.into_iter();
     let (mut live, mut sessions, mut logs) = (None, None, None);

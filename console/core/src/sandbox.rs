@@ -161,6 +161,17 @@ pub const FORGE_DIR: &str = "/run/tehas/forge";
 /// the host, `<state>/forge`.
 pub const FORGE_SOCKET: &str = "forge.sock";
 
+/// The folder of the socket through which the run that resolves a conflict
+/// asks its model, and the socket's name in it. The host holds the other end,
+/// and the key.
+pub const MODEL_DIR: &str = "/run/tehas/model";
+pub const MODEL_SOCKET: &str = "model.sock";
+
+/// The address in that container that leads to the socket: Pi speaks TCP alone.
+/// It is on the container's own loopback, and the container has no other
+/// network.
+pub const MODEL_AT: &str = "127.0.0.1:8080";
+
 /// Where the image names the release its tehas-forge is of, in the words of
 /// `docs/version.txt` on the host that built it (host/sandbox/build.sh).
 pub const FORGE_RELEASE: &str = "/opt/tehas/forge/version.txt";
@@ -793,7 +804,10 @@ pub struct ResolveRun<'a> {
     pub limits: &'a [String],
     pub security: &'a [String],
     pub user: &'a str,
-    pub network: &'a [String],
+    /// The host's folder of [`MODEL_SOCKET`], and its `tehas-mcp`, whose verb
+    /// `model-pipe` leads from [`MODEL_AT`] to it.
+    pub model_dir: &'a str,
+    pub pipe: &'a str,
     /// The path of the merge in the container, and the directory it is.
     pub tree: &'a str,
     pub host: &'a str,
@@ -820,8 +834,10 @@ const PROXIES: [&str; 5] = [
 ];
 
 /// The container that resolves a conflict. It is given the text of a merge and
-/// no git, no token and no shell. Not the model's key either: the agent's read
-/// tool is Pi's own process, so it reads every variable and every file Pi does.
+/// no git, no token and no shell, and no network: its one way out is a socket to
+/// the host, which asks the one model for it. The model's key stays there: the
+/// agent's read tool is Pi's own process, so it reads every variable and every
+/// file Pi does.
 /// The text of a merge can ask it to write what it read into a file: the tree is mounted read only and each
 /// file that conflicts is mounted over it, so the kernel refuses a write to any
 /// other, whatever the agent was told by the text it read. Project files that
@@ -837,12 +853,11 @@ pub fn resolve_run(c: &ResolveRun) -> Vec<String> {
     w.extend(words(&["--user", c.user, "-e", "HOME=/home/vscode"]));
     // Docker's client gives every container the proxies of its own settings,
     // an account in their addresses too, but for a name that is given here.
-    // The network's own come after these and stand.
     let empty = PROXIES
         .iter()
         .flat_map(|n| [n.to_string(), n.to_lowercase()]);
     w.extend(pair("-e", empty.map(|n| format!("{n}=")).collect()));
-    w.extend_from_slice(c.network);
+    w.extend(words(&["--network", "none"]));
     let bind = |file: &str, only: &str| {
         let (src, dst) = (format!("{}{file}", c.host), format!("{}{file}", c.tree));
         format!("type=bind,src={src},dst={dst}{only}")
@@ -856,9 +871,13 @@ pub fn resolve_run(c: &ResolveRun) -> Vec<String> {
         vec![
             format!("{}:{pi}/models.json:ro", c.models),
             format!("{}:{pi}/settings.json:ro", c.settings),
+            format!("{}:{MODEL_DIR}:ro", c.model_dir),
+            format!("{}:/tehas-mcp:ro", c.pipe),
         ],
     ));
-    w.extend(words(&["--entrypoint", "pi", c.image]));
+    w.extend(words(&["--entrypoint", "/tehas-mcp", c.image]));
+    let socket = format!("{MODEL_DIR}/{MODEL_SOCKET}");
+    w.extend(words(&["model-pipe", "--socket", &socket, "--", "pi"]));
     w.extend(words(&[
         "--print",
         "--no-session",
@@ -1668,7 +1687,8 @@ mod tests {
             limits: &one("--memory=1g"),
             security: &one("--cap-drop=ALL"),
             user: "1:1",
-            network: &one("--network=n"),
+            model_dir: "/s/model",
+            pipe: "/t/tehas-mcp",
             tree: "/w",
             host: "/h",
             files: &one("src/a b.rs"),
@@ -1686,12 +1706,14 @@ mod tests {
              --memory=1g --cap-drop=ALL --user 1:1 -e HOME=/home/vscode \
              -e HTTP_PROXY= -e http_proxy= -e HTTPS_PROXY= -e https_proxy= \
              -e FTP_PROXY= -e ftp_proxy= -e ALL_PROXY= -e all_proxy= \
-             -e NO_PROXY= -e no_proxy= --network=n -w /w \
+             -e NO_PROXY= -e no_proxy= --network none -w /w \
              --mount type=bind,src=/h,dst=/w,readonly \
              --mount type=bind,src=/h/src/a b.rs,dst=/w/src/a b.rs \
              -v /s/models.json:/home/vscode/.pi/agent/models.json:ro \
              -v /a/settings.json:/home/vscode/.pi/agent/settings.json:ro \
-             --entrypoint pi img --print --no-session --no-extensions --no-mcp \
+             -v /s/model:/run/tehas/model:ro -v /t/tehas-mcp:/tehas-mcp:ro \
+             --entrypoint /tehas-mcp img model-pipe \
+             --socket /run/tehas/model/model.sock -- pi --print --no-session --no-extensions --no-mcp \
              --no-skills --no-prompt-templates --no-themes --no-context-files \
              --no-approve --offline --tools read,edit,grep,find,ls \
              --provider p --model m -- --do it"

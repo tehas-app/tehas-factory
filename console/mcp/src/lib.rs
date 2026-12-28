@@ -12,6 +12,7 @@ pub mod git;
 pub mod http;
 pub mod keys;
 pub mod logs;
+pub mod model_pipe;
 pub mod outcomes;
 pub mod outcomes_schema;
 pub mod park;
