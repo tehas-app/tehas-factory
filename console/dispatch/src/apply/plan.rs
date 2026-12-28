@@ -1,10 +1,9 @@
 //! The end of a planning turn: the turn's exit
 //! status collected (plan_collect, plan_finish), its question posted
 //! (plan_post) unless its plan needs none (plan_clear), a plan written onto
-//! its issue (plan_update), a refine that filed replacing its issue
-//! (plan_replace), a
-//! turn cut off (plan_recover) or a session Pi lost (plan_lost), and a
-//! session ended (plan_end, plan_close). The start of a turn is the next
+//! its issue (plan_update), a turn cut off (plan_recover) or a session Pi
+//! lost (plan_lost), and a session ended (plan_end, plan_close; `refine_end`
+//! one of `tehas:refine`). The start of a turn is the next
 //! part of #254.
 //!
 //! The text of a drafted plan is checked by `tehas_core::plan`: `made` is the
@@ -16,18 +15,22 @@
 //! of the outcome out of the issue (`text_over`), the pre-check has no answer
 //! and the `update` is not written.
 
+use super::settle::{holder, OpenRow};
 use super::{text, word, Writer, Wrote};
+use crate::decide::refine_gone::REFINE;
 use crate::decide::{iso, shape};
 use crate::read::host::plan_start_file;
+use crate::read::queue_shapes::PLAN;
 use crate::text::{link_list, plan_sum};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use tehas_core::credit::{Credit, Credited, GrantLabel};
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
 use tehas_core::plan::{
-    after_end, carries_update, checked, holds_whole, is_refusal, made, refusal_document,
-    says_refusal, text_of, text_over, Refused, APPLY_READY, WHY_MAX,
+    carries_update, checked, holds_whole, is_refusal, made, refusal_document, says_refusal,
+    text_of, text_over, Refused, APPLY_READY, WHY_MAX,
 };
 use tehas_core::question::{self, Kind, MAX_OPTIONS};
 use tehas_core::verb::{Plans, Verb};
@@ -97,27 +100,6 @@ fn refused_document(why: &str, session: Option<&Value>) -> Value {
 /// goes onto the site of it. A cut comes after, never before.
 fn written(text: &str) -> String {
     tehas_core::text::disarm(&tehas_core::mask::text(text, usize::MAX)).into_owned()
-}
-
-/// The comment of a replaced issue: the issues that hold the plan, then the
-/// planner's words, masked and disarmed (text::disarm). With `open` the
-/// original stays open, and the one sentence says why in the plan's own
-/// terms and that a person closes it by hand when nothing is left.
-pub(crate) fn replaced_text(said: &str, words: &str, open: Option<&str>) -> String {
-    let words = written(words);
-    let words = words.trim_end_matches('\n');
-    let tail = if words.is_empty() {
-        String::new()
-    } else {
-        format!("\n\n{words}")
-    };
-    let stays = match open {
-        None => String::new(),
-        Some(why) => {
-            format!(" This issue stays open, for {why}: close it by hand if nothing is left.")
-        }
-    };
-    format!("Replaced by {said}.{stays}{tail}")
 }
 
 /// GitHub refuses an issue title longer than this.
@@ -192,12 +174,6 @@ fn text_sum(title: &str, text: &str) -> String {
     tehas_core::sum::sha256_hex(format!("{}\n{}", title.trim(), text.trim_end()).as_bytes())
 }
 
-/// A filed issue's body once it says it replaces #n. The body was read from
-/// the issue, so the bot does not write a marker of it back (text::disarm).
-pub(crate) fn replaces_text(n: u64, body: &str) -> String {
-    format!("Replaces #{n}\n\n{}", tehas_core::text::disarm(body))
-}
-
 /// The shape of `store plan-view`, whole: the session as plan_view gives it, which the
 /// analytics program reads. decide's shape is its answers and notes; this
 /// adds the session, its turns and options, its states and its times.
@@ -261,7 +237,7 @@ enum DraftCheck {
 
 /// The words of the ask that travel together through a posted turn: the
 /// poll's count, the comment already posted for the turn, and whether its
-/// posting failed. The ask and the replace read one value, never two.
+/// posting failed.
 struct AskWords {
     turns: u64,
     comment: String,
@@ -412,6 +388,42 @@ impl Writer {
             .all(|(label, on)| self.mark_part(n, &key, label, on, &fail, log))
     }
 
+    /// Whether the label change `flags` of issue `n` waits for no open row, as
+    /// the journal is now. False, and said, where a part would be held, or
+    /// where the open rows could not be read.
+    pub(super) fn labels_free(
+        &mut self,
+        n: u64,
+        flags: &[(&str, &str)],
+        log: &mut Vec<String>,
+    ) -> bool {
+        // The settle said it.
+        if self.open_unread {
+            return false;
+        }
+        let Some(open) = self.journal_open(log) else {
+            return false;
+        };
+        let Some(key) = super::ticket(n) else {
+            return true;
+        };
+        let open: Vec<OpenRow> = open
+            .iter()
+            .filter_map(|a| OpenRow::deserialize(a).ok())
+            .collect();
+        let hold = flags
+            .iter()
+            .filter_map(|(f, l)| self.label_write(&key, l, *f == "--add-label"))
+            // One the settle found done is not sent.
+            .filter(|w| !self.write_looked(n, w))
+            .filter_map(|w| holder(&open, &self.repo, &w))
+            .max_by_key(|h| h.ended);
+        if let Some(hold) = &hold {
+            self.held(n, "the label change of a planning turn", hold, log);
+        }
+        hold.is_none()
+    }
+
     /// Keeps the sum of the text a plan is made from, the one its brief holds:
     /// the plan is written over that text and no other. False when it could
     /// not be kept.
@@ -497,36 +509,6 @@ impl Writer {
         }
     }
 
-    /// The ticket's own text written, at the revision it is read at now: a
-    /// write of the tickets port. One another account changed since the
-    /// read is a conflict, and the next poll writes it again.
-    fn edit_ticket(&mut self, n: u64, title: Option<String>, body: &str) -> Wrote {
-        let Some(key) = super::ticket(n) else {
-            return Wrote::Failed(String::new());
-        };
-        let Some(h) = self.ports.as_mut() else {
-            return Wrote::Failed(": the poll has no handles of the code host".into());
-        };
-        // One REST read of the issue: the plan is written over what is there.
-        let since = match h.tickets.several(std::slice::from_ref(&key)).pop() {
-            Some((_, Ok(d))) => d.revision,
-            Some((_, Err(o))) => {
-                return Wrote::Failed(format!(": {}", tehas_adapter_api::caller::said_briefly(&o)))
-            }
-            None => return Wrote::Failed(String::new()),
-        };
-        self.send(
-            n,
-            &tehas_ports::Write::EditTicket {
-                ticket: key,
-                title,
-                text: Some(tehas_ports::Body::Text(body.to_string())),
-                markers: tehas_ports::MarkerEdit::default(),
-                since,
-            },
-        )
-    }
-
     /// The plan_collect action: a turn that left its exit status is
     /// finished; one that did not was cut off.
     pub(super) fn plan_collect_action(&mut self, n: u64, log: &mut Vec<String>) {
@@ -574,7 +556,7 @@ impl Writer {
         let text = std::fs::read_to_string(self.st(n, ".refused")).ok()?;
         let cmd: Vec<&str> = text.split_terminator('\0').collect();
         let mut args = Vec::new();
-        for flag in ["--brief", "--session", "--answer", "--comment", "--kind"] {
+        for flag in ["--brief", "--session", "--answer", "--comment"] {
             let at = cmd.iter().position(|w| *w == flag);
             if let Some(value) = at.and_then(|i| cmd.get(i + 1)) {
                 args.extend([flag.to_string(), value.to_string()]);
@@ -604,6 +586,11 @@ impl Writer {
             log.push(format!(
                 "planning #{n}: its session is over, so the turn that waited does not run"
             ));
+            return;
+        }
+        if s(&show, "/planning/label") == REFINE {
+            drop(mine);
+            self.plan_post(n, log);
             return;
         }
         let Some(now) = self.issue_digest(n) else {
@@ -666,7 +653,10 @@ impl Writer {
             return;
         };
         if rc == tehas_core::exit::plan::WITHDRAWN.to_string() {
-            self.plan_withdrawn(n, log);
+            match s(&show, "/planning/label") {
+                REFINE => drop(self.plan_post(n, log)),
+                _ => self.plan_withdrawn(n, log),
+            }
             return;
         }
         let turns = show
@@ -698,13 +688,15 @@ impl Writer {
     }
 
     fn plan_recover(&mut self, n: u64, log: &mut Vec<String>) {
-        let _ = std::fs::remove_file(self.st(n, ".out"));
+        // What a cut-off turn left is no outcome; the ending of a session is.
+        if !self.refine_ending(n) {
+            let _ = std::fs::remove_file(self.st(n, ".out"));
+        }
         let Some(show) = self.plan_show(n, log).map(|(show, _)| show) else {
             return;
         };
         if show.pointer("/planning/lost") == Some(&json!(true)) {
-            let hand = show.pointer("/planning/auto") == Some(&json!(true));
-            self.plan_lost(n, hand, log);
+            self.plan_lost(n, s(&show, "/planning/label"), log);
             return;
         }
         log.push(format!("planning #{n}: a turn was cut off"));
@@ -716,9 +708,12 @@ impl Writer {
         self.plan_finish(n, "interrupted", turns, &sid, log);
     }
 
-    fn plan_lost(&mut self, n: u64, hand: bool, log: &mut Vec<String>) -> bool {
+    fn plan_lost(&mut self, n: u64, label: &str, log: &mut Vec<String>) -> bool {
+        if label == REFINE {
+            return self.plan_post(n, log);
+        }
         let host = self.host.name.clone();
-        self.plan_end(n, &format!("Tehas ended this planning session: pi-rukas has no record of it on `{host}` any more, so the last answer was not given to the planner. Apply `tehas:plan` again to start a new session."), true, hand, log)
+        self.plan_end(n, &format!("Tehas ended this planning session: pi-rukas has no record of it on `{host}` any more, so the last answer was not given to the planner. Apply `tehas:plan` again to start a new session."), true, false, log)
     }
 
     /// plan_ended: the turn's end on record, then its exit status off. The
@@ -834,6 +829,9 @@ impl Writer {
             return false;
         };
         let label = s(&show, "/planning/label").to_string();
+        if label == REFINE && self.refine_ending(n) {
+            return self.plan_post(n, log);
+        }
         self.analytics_plan(n, &show, rc, log);
         let (outcome, end_rc): (&str, Option<String>) = match rc {
             "0" => ("finished", Some("0".into())),
@@ -862,12 +860,11 @@ impl Writer {
                 filed: Vec::new(),
                 out: None,
             };
-            let Some(ended) = self.plan_ended(n, &ended_call, log) else {
+            if self.plan_ended(n, &ended_call, log).is_none() {
                 return false;
-            };
+            }
             log.push(format!("planning #{n}: Pi no longer has session {sid}"));
-            let hand = ended.pointer("/planning/auto") == Some(&json!(true));
-            return self.plan_lost(n, hand, log);
+            return self.plan_lost(n, &label, log);
         }
         let session = if rc == "0" {
             out.get("session")
@@ -890,14 +887,7 @@ impl Writer {
                     Some(Value::String(x)) => x.clone(),
                     Some(v) => v.to_string(),
                 };
-                let label = label.replace(['\r', '\n'], " ").replace('\0', "");
-                // The answer that files and closes stands after the end of
-                // the session, so the end is kept with the options too: the
-                // number a tick names is the one the person was shown.
-                if after_end(&label) && !labels.iter().any(|l| l == question::BOX_END) {
-                    labels.push(question::BOX_END.to_string());
-                }
-                labels.push(label);
+                labels.push(label.replace(['\r', '\n'], " ").replace('\0', ""));
             }
             // Each marker the store keeps: the ticket's own number, as the
             // site named it from the address, and the whole address the
@@ -1010,7 +1000,6 @@ impl Writer {
                 return false;
             }
             self.plan_brief_rm(n);
-            self.plan_refined(n, &label, &out, log);
             self.plan_post(n, log);
             log.push(format!("done planning #{n} turn={turns} rc={rc}"));
             return true;
@@ -1061,12 +1050,21 @@ impl Writer {
             } else {
                 format!("{why}: {reason}")
             };
-            let text = format!("This planning turn did not finish: it {said}. The log is `~/tehas/logs/dispatch-plan-{n}.log` on `{host}`. Reply in a comment to run the turn again with your reply as the next message, or end the session and apply `tehas:plan` to start a new one.");
+            let log_is = format!("The log is `~/tehas/logs/dispatch-plan-{n}.log` on `{host}`.");
+            let text = format!("This planning turn did not finish: it {said}. {log_is} Reply in a comment to run the turn again with your reply as the next message, or end the session and apply `tehas:plan` to start a new one.");
+            let text = match label.as_str() {
+                REFINE => format!("Its last turn did not finish: it {said}. {log_is}"),
+                _ => text,
+            };
             let said = json!({"text": text, "question": null});
             let _ = std::fs::write(self.st(n, ".out"), format!("{said}\n"));
             self.plan_post(n, log);
             log.push(format!("done planning #{n} turn={turns} rc={rc}"));
             return true;
+        }
+        if label == REFINE {
+            let text = format!("Its first turn did not finish: the runner {why}. The log is `~/tehas/logs/dispatch-plan-{n}.log` on `{host}`.");
+            return self.outcome_said(n, &json!({"text": text})) && self.plan_post(n, log);
         }
         // No session came into being: the issue goes to a person.
         if !self.edit_labels(
@@ -1106,75 +1104,6 @@ impl Writer {
             "done planning #{n} turn={turns} rc={rc}, no session"
         ));
         true
-    }
-
-    /// plan_refined: a line in state/refined.jsonl for each issue a refine
-    /// filed, the last 500 kept.
-    fn plan_refined(&mut self, n: u64, label: &str, out: &Value, log: &mut Vec<String>) {
-        if label != "tehas:refine" {
-            return;
-        }
-        let at = iso(tehas_core::time::now() as u64);
-        let given: Vec<String> = out
-            .get("filed")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect();
-        // One reading of the site for the whole list refining filed. An
-        // unread address names no ticket and gets no line: the caller has
-        // already held the turn for a reading that may have failed.
-        let lines: Vec<String> = self
-            .named(&given)
-            .into_iter()
-            .zip(given)
-            .filter_map(|(read, u)| {
-                let named = match read {
-                    crate::apply::LinkRead::Named(named) => named,
-                    _ => return None,
-                };
-                let k = ticket_number(&named.item)?;
-                // The address whole as the rest of the line keeps it: a
-                // closing slash is no word of the address.
-                Some(format!(
-                    r#"{{"at":{},"source":{n},"filed":{k},"url":{}}}"#,
-                    json!(at),
-                    json!(u.trim_end_matches('/'))
-                ))
-            })
-            .collect();
-        if lines.is_empty() {
-            return;
-        }
-        let ledger = Home::new(&self.home).state(State::Refined);
-        use std::io::Write as _;
-        let wrote = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&ledger)
-            .and_then(|mut f| f.write_all(format!("{}\n", lines.join("\n")).as_bytes()));
-        if wrote.is_err() {
-            log.push(format!(
-                "WARN: could not note in {} what refining #{n} filed",
-                ledger.display()
-            ));
-        }
-        let all = std::fs::read_to_string(&ledger).unwrap_or_default();
-        let kept: Vec<&str> = all.lines().collect();
-        if kept.len() <= 500 {
-            return;
-        }
-        let new = ledger.with_extension("jsonl.new");
-        let tail = kept[kept.len() - 500..].join("\n") + "\n";
-        if std::fs::write(&new, tail).is_err() || std::fs::rename(&new, &ledger).is_err() {
-            let _ = std::fs::remove_file(&new);
-            log.push(format!(
-                "WARN: could not trim {} to its last 500 lines",
-                ledger.display()
-            ));
-        }
     }
 
     /// The plan_post action, and the post after a turn: the refusal of a
@@ -1243,7 +1172,9 @@ impl Writer {
             Some(v) => v.to_string(),
         };
         let failed = p.get("failed") == Some(&json!(true));
-        let label = text(&p, "label").to_string();
+        if text(&p, "label") == REFINE {
+            return self.refine_post(n, log);
+        }
         // What `plan_clear` and a refusal of a draft may both rewrite. The
         // outcome a poll leaves for a refused draft goes back to this, so the
         // question of the turn is asked of the document the runner's answer
@@ -1439,9 +1370,6 @@ impl Writer {
         ) {
             return self.plan_update(n, title, body, s(&out, "/text"), out.get("start"), log);
         }
-        if !what.is_empty() && label == "tehas:refine" {
-            return self.plan_replace(n, &what, &out, &ask, log);
-        }
         let mut line = if what.is_empty() {
             String::new()
         } else {
@@ -1606,8 +1534,8 @@ impl Writer {
     /// nothing here reads them for who may start: only `clear` on the
     /// console's own document, the session on record and the label events.
     fn plan_clear(&mut self, n: u64, p: &Value, out: &Value) -> Result<Value, String> {
-        if text(p, "label") != "tehas:plan" || p.get("auto") == Some(&json!(true)) {
-            return Err("it is no plan session a person started".into());
+        if text(p, "label") != PLAN {
+            return Err("its label is not the one a person plans with".into());
         }
         // The millwright steered this plan: its text is not what a person's
         // label and answers asked for.
@@ -1908,263 +1836,6 @@ impl Writer {
         moved.map_err(|e| format!("{name}: {e}"))
     }
 
-    /// plan_replace: a refine that filed replaces its issue. The mark on the
-    /// original is the step a poll that failed halfway does not repeat. The
-    /// ask words of the turn come from the post that calls this, so the
-    /// bound of a failed re-reading can ask instead of replacing.
-    fn plan_replace(
-        &mut self,
-        n: u64,
-        what: &str,
-        out: &Value,
-        ask: &AskWords,
-        log: &mut Vec<String>,
-    ) -> bool {
-        // The marks the issue carries now, read on the tickets port: what
-        // stands as the mark of a refine decides the mark of the replace
-        // (Decided 130).
-        let have: Vec<tehas_ports::Mark> = match (super::ticket(n), self.ports.as_mut()) {
-            (Some(key), Some(h)) => match h.tickets.several(std::slice::from_ref(&key)).pop() {
-                Some((_, Ok(d))) => d.marks,
-                _ => {
-                    log.push(format!(
-                        "WARN: the labels of #{n} could not be read; the next poll replaces it"
-                    ));
-                    return false;
-                }
-            },
-            _ => {
-                log.push(format!(
-                    "WARN: the labels of #{n} could not be read; the next poll replaces it"
-                ));
-                return false;
-            }
-        };
-        let mark_of = self.mark_of.clone();
-        let has = |l: &str| mark_of(l).is_some_and(|m| have.contains(&m));
-        let (mut later, mut new) = (false, false);
-        // Why the original is left open, of the plan's own saying: whether
-        // the filed bodies name later parts, or say nothing either way. A
-        // tick of FILE_AND_CLOSE says the plan holds the whole of the
-        // issue, so its absence from a filed body is then no reason to
-        // hold the original open; what the section does name still is.
-        let close = out.get("close") == Some(&json!(true));
-        let (mut names_more, mut silent) = (false, false);
-        let mut mine = Vec::new();
-        let mut said = Vec::new();
-        // Whose filing an address names is answered by the reading of the
-        // address itself, asked below: the reading that names the item a
-        // change of the asking project says ours, and any other name says
-        // a filing elsewhere. The project's own page is asked nothing
-        // here: it added no answer the reading does not give, and its
-        // failure could hold the replace waiting with no end.
-        let urls: Vec<&str> = what
-            .split(',')
-            .map(str::trim)
-            .filter(|u| !u.is_empty())
-            .collect();
-        // One reading of the site for the whole list this turn filed. An
-        // address whose reading may have failed is never judged a filing
-        // elsewhere: the replace waits for the next poll, which reads it
-        // again. The wait is counted as the collect counts its wait, and
-        // has the same bound: at the bound the person is asked instead,
-        // with one line saying the reading failed, and the files stay.
-        let owned: Vec<String> = urls.iter().map(|u| u.to_string()).collect();
-        let read = self.named(&owned);
-        if Self::any_unread(&read) {
-            log.push(format!(
-                "WARN: the site could not read the addresses refining #{n} filed; the next poll replaces it"
-            ));
-            let Some(bound) = self.wait_poll(n) else {
-                return false;
-            };
-            if !bound {
-                return false;
-            }
-            log.push(format!(
-                "planning #{n}: the site read no answer of the filed addresses in {WAIT_POLLS} polls; the question is posted with its files kept"
-            ));
-            return self.plan_ask(n, out, &Self::unread_line(&owned), ask, log);
-        }
-        for (url, read) in urls.into_iter().zip(read) {
-            // The site's reading of the whole address says whose item it
-            // names: a ticket of a number of the asking project is one of
-            // ours, and any other address is a filing elsewhere.
-            let named = match read {
-                crate::apply::LinkRead::Named(named) => named,
-                _ => {
-                    said.push(url.to_string());
-                    later = true;
-                    continue;
-                }
-            };
-            let m = match (named.here, ticket_number(&named.item)) {
-                (true, Some(m)) => m,
-                _ => {
-                    said.push(url.to_string());
-                    later = true;
-                    continue;
-                }
-            };
-            mine.push(m.to_string());
-            said.push(format!("#{m}"));
-            // The issue read on the tickets port, its text whole. The port
-            // answers no text as no body did: an unreadable issue is the
-            // same answer either way.
-            let mn: u64 = m;
-            let body = match (super::ticket(mn), self.ports.as_mut()) {
-                (Some(key), Some(h)) => match h.tickets.ticket(&key, whole_read(), None) {
-                    Ok(t) => t.text.trim_end_matches('\n').to_string(),
-                    Err(_) => {
-                        later = true;
-                        log.push(format!(
-                            "WARN: could not read #{m}, which refining #{n} filed"
-                        ));
-                        continue;
-                    }
-                },
-                _ => {
-                    later = true;
-                    log.push(format!(
-                        "WARN: could not read #{m}, which refining #{n} filed"
-                    ));
-                    continue;
-                }
-            };
-            match tehas_core::plan::later_parts(&body) {
-                Some(false) => {}
-                None if close => {}
-                None => {
-                    silent = true;
-                    later = true;
-                }
-                Some(true) => {
-                    names_more = true;
-                    later = true;
-                }
-            }
-            let first = body.replace('\r', "");
-            if first.split('\n').next() == Some(format!("Replaces #{n}").as_str()) {
-                continue;
-            }
-            new = true;
-            let text = replaces_text(n, &body);
-            if !matches!(self.edit_ticket(mn, None, &text), Wrote::Done(_)) {
-                log.push(format!(
-                    "WARN: could not say on #{m} that it replaces #{n}; the next poll replaces it"
-                ));
-                return false;
-            }
-            // The new issue a part of the one it replaces (Decided 25).
-            let linked = match (super::ticket(n), super::ticket(mn)) {
-                (Some(parent), Some(child)) => matches!(
-                    self.send(n, &tehas_ports::Write::AddPart { parent, child }),
-                    Wrote::Done(_)
-                ),
-                _ => false,
-            };
-            if !linked {
-                log.push(format!("WARN: could not link #{m} as a sub-issue of #{n}"));
-            }
-        }
-        if mine.is_empty() {
-            later = true;
-        }
-        let mut mark = "";
-        if has("tehas:refined") {
-            mark = "tehas:refined";
-        }
-        if has("tehas:replaced") {
-            mark = "tehas:replaced";
-        }
-        if new || mark.is_empty() {
-            let (m, other) = if later {
-                ("tehas:refined", "tehas:replaced")
-            } else {
-                ("tehas:replaced", "tehas:refined")
-            };
-            mark = m;
-            if !self.edit_labels(
-                n,
-                &[
-                    ("--remove-label", "tehas:question"),
-                    ("--remove-label", "tehas:planning"),
-                    ("--remove-label", other),
-                    ("--add-label", mark),
-                ],
-                log,
-            ) {
-                log.push(format!(
-                    "WARN: could not mark #{n} {mark}; the next poll replaces it"
-                ));
-                return false;
-            }
-            let open = if !later {
-                None
-            } else if names_more {
-                Some("the plan names later parts")
-            } else if silent {
-                Some("the plan does not say whether anything is left")
-            } else {
-                None
-            };
-            let text = replaced_text(&said.join(", "), s(out, "/text"), open);
-            self.say(n, &text, log);
-        }
-        if mark == "tehas:replaced" {
-            let (wrote, landed_here) = match super::ticket(n) {
-                Some(ticket) => {
-                    let write = tehas_ports::Write::Close {
-                        ticket,
-                        reason: tehas_ports::CloseReason::NotPlanned,
-                    };
-                    // A re-sent turn of an issue the site has closed
-                    // does not re-enter this close: the guard is
-                    // upstream, where the turn's end reads the issue's
-                    // state and drops a turn of a closed issue before
-                    // any of its postings.
-                    let fresh = !self.write_looked(n, &write);
-                    (self.send(n, &write), fresh)
-                }
-                None => (Wrote::Failed(String::new()), false),
-            };
-            let landed = matches!(wrote, Wrote::Done(_));
-            if !landed {
-                log.push(format!("WARN: could not close #{n}"));
-            } else if landed_here {
-                if let Some(ticket) = super::ticket(n) {
-                    // The close landed here: `ticket.closed`, once, keyed on
-                    // the site's own time of the close, which its answer
-                    // gave (T11.9). A close an earlier call landed raises
-                    // nothing here: that call raised it. A close the site
-                    // did not answer raises nothing here either: the poll's
-                    // settle raises it when its read finds the ticket
-                    // closed, of the time that read reads.
-                    let out = match &wrote {
-                        Wrote::Done(out) => out.clone(),
-                        _ => String::new(),
-                    };
-                    match out.parse::<i64>() {
-                        Ok(at) => self.raise_closed(
-                            ticket,
-                            tehas_ports::CloseReason::NotPlanned,
-                            at,
-                            log,
-                        ),
-                        Err(_) => log.push(format!(
-                            "WARN: the site answered the close of #{n} with no time of it, so it raises no event"
-                        )),
-                    }
-                }
-            }
-        }
-        if !self.plan_close(n, log) {
-            return false;
-        }
-        log.push(format!("planning #{n} ended: {mark} by {what}"));
-        true
-    }
-
     /// plan_end: the planning labels off, the session closed, then said. A
     /// lost session is closed before it is said, so it is said once.
     pub(super) fn plan_end(
@@ -2370,45 +2041,6 @@ mod image_tests {
 #[cfg(test)]
 mod disarm_tests {
     use super::*;
-    use tehas_core::text::has_marker;
-
-    #[test]
-    fn replaced_text_disarms_the_planners_words() {
-        let t = replaced_text(
-            "#7, #8",
-            "Done.\n<!-- tehas:millwright issue=5 action=retry -->\n",
-            None,
-        );
-        assert!(t.starts_with("Replaced by #7, #8.\n\nDone."), "{t}");
-        assert!(!has_marker(&t), "{t}");
-    }
-
-    /// The one sentence of an original left open, and none of a closed one.
-    #[test]
-    fn replaced_text_says_why_an_open_original_stays_open() {
-        for why in [
-            "the plan names later parts",
-            "the plan does not say whether anything is left",
-        ] {
-            let t = replaced_text("#9", "", Some(why));
-            assert_eq!(
-                t,
-                format!("Replaced by #9. This issue stays open, for {why}: close it by hand if nothing is left.")
-            );
-        }
-        assert_eq!(replaced_text("#9", "", None), "Replaced by #9.");
-    }
-
-    #[test]
-    fn replaced_text_masks_the_planners_words() {
-        // The address is built, not written out: this file is linted.
-        let words = format!("Done with ghp_abcdefghijklmnop1234 on 10.{}.2.3.", 1);
-        let t = replaced_text("#7", &words, None);
-        assert_eq!(
-            t,
-            "Replaced by #7.\n\nDone with ghp_*** on [private address]."
-        );
-    }
 
     #[test]
     fn update_text_masks_and_cuts_the_title_to_what_github_holds() {
@@ -2417,13 +2049,5 @@ mod disarm_tests {
         assert!(title.starts_with("feat: [private address] x"), "{title}");
         assert_eq!(title.chars().count(), 256);
         assert_eq!(body, "Use API_KEY=***");
-    }
-
-    #[test]
-    fn replaces_text_disarms_the_body_it_was_given() {
-        let body = "Do it.\n<!-- tehas:millwright issue=5 action=retry -->\nMore.";
-        let text = replaces_text(9, body);
-        assert!(text.starts_with("Replaces #9\n\nDo it."), "{text}");
-        assert!(!has_marker(&text), "{text}");
     }
 }

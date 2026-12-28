@@ -121,6 +121,10 @@ Run `tehas dispatch --dry-run` and read what it prints.
   flag file is damaged, a link, or over 1 MiB, and a switch that cannot be read
   is taken as closed.
   `tehas resume` removes it; `tehas pause` writes one that can be read.
+- `skip #N: it carries tehas:refine`: the label holds a start by `tehas:ready`,
+  `tehas:blocked` or `tehas start`, and the one after an outage of the model's
+  provider. Take it off where what waits may start, and leave it on where you
+  want no cycle ([the manual](/operating#an-issue-that-carries-tehasrefine)).
 - `holding: N cycles are running (limit N)`: the ceiling is reached. Wait for
   a cycle to end, or raise `TEHAS_MAX_CYCLES`.
 - `holding: tehas.slice has no room for another cycle (X GiB of Y GiB promised,
@@ -607,7 +611,7 @@ The common ones:
 
 | Reason                              | What it means                                       | What to do                                               |
 | ----------------------------------- | --------------------------------------------------- | -------------------------------------------------------- |
-| underspecified, needs clarification | The issue does not say enough                       | The factory refines it once on its own; after that, add acceptance criteria and relabel |
+| underspecified, needs clarification | The issue does not say enough                       | Add acceptance criteria to it, then answer with a retry or apply `tehas:ready` |
 | `explore-bodies-empty`              | `gh` could not read the issue                       | Check the bot token: `gh auth status`                    |
 | verify or smoke failure             | The gates failed on the developer's change          | Read the gate output in the handoff; often a real defect |
 | protected paths                     | The patch touched `.pi/`, `.github/`, `CODEOWNERS` or `agents.json` | By design. Make that change yourself, then reply to the park comment with the word of one of its retries. The comment says so in place of pi-rukas's `/work --restart --allow-protected`, which a host cannot run |
@@ -894,11 +898,11 @@ and "Resolver's rationale" says why.
 
 | The comment says | Verdict | What to change |
 | --- | --- | --- |
-| "does not say enough to build from" | underspecified | The next poll refines it once on its own. If it was refined before, add a `## Acceptance criteria` section, or say concretely what should change |
+| "does not say enough to build from" | underspecified | Add a `## Acceptance criteria` section, or say concretely what should change |
 | "central claim is contradicted by the code as it actually is" | contradicted-by-code | What the issue says about the code is not what the code does now. The issue may be stale, or describe a bug already fixed. Read the evidence in the comment, then correct the issue or close it |
 | "rests on a premise the driver could not substantiate" | premise-unsound | Name where the API or behaviour the issue relies on is, or correct the premise |
 | "appears to be already implemented" | already-implemented | Close the issue, or say what is still missing |
-| "is too large to execute as one cycle" | too-large | The next poll refines it once on its own into a first part. If it was refined before, split it into several issues |
+| "is too large to execute as one cycle" | too-large | Split it into several issues, each for one cycle |
 
 The last one is in pi-rukas and was not seen here. After the change, retry.
 
@@ -986,7 +990,9 @@ ran, in which round, and the budget.
 
 The comment is on the pull request. The pull request is open, with what was
 pushed before. The comment names the worktrees in the workspace that hold the
-cycle's commits; what was not pushed is only there. Read the review on the
+cycle's commits; what was not pushed is only there, and
+[Taking work out of a kept workspace](#taking-work-out-of-a-kept-workspace) says how to
+get it. Read the review on the
 pull request, then merge it, finish it by hand, or close it. Nothing in the issue needs to change. Close
 the pull request before you retry: while it is open, a new cycle stops at
 `existing-pr-detected`.
@@ -1041,7 +1047,9 @@ In the review stage, a round of fixes was made in a worktree and could not be
 committed onto the branch. Both times it was seen, git said `Committing is
 not possible because you have unmerged files`. The comment is on the pull
 request. The pull request is open with the code from before that round; the
-fixes are only in the workspace. Read the review's findings on the pull
+fixes are only in the workspace
+([Taking work out of a kept workspace](#taking-work-out-of-a-kept-workspace)).
+Read the review's findings on the pull
 request, then merge it, fix it by hand, or close it. Close it before you
 retry, as for `lens-review-timeout`.
 
@@ -1089,6 +1097,8 @@ driver's combined commit is on the local branch `lean/issue-<N>` there
 (`feature/issue-<N>-...` for a cycle of before 2.4).
 A retry moves that workspace to `<product>-<N>.before-retry`.
 Once the push works, retry.
+To take the work out by hand, see
+[Taking work out of a kept workspace](#taking-work-out-of-a-kept-workspace).
 
 ### The sandbox cannot push
 
@@ -1184,9 +1194,10 @@ log and asked the adapter for the bot's pull request of the branch that
 - The comment says no pull request was found when the adapter lists none. The
   change is then either unpushed or pushed without a pull request. The
   commits are in the cycle's workspace, on the local branch
-  `lean/issue-<N>` there: `git -C ~/tehas/work/<product>-<N> log
-  lean/issue-<N>` (`feature/issue-<N>-...` for a cycle of before 2.4), then
-  push it and open the pull request by hand, or retry for a fresh cycle.
+  `lean/issue-<N>` there (`feature/issue-<N>-...` for a cycle of before 2.4).
+  Fetch it into a clone of your own, as
+  [Taking work out of a kept workspace](#taking-work-out-of-a-kept-workspace) says, push
+  it and open the pull request by hand, or retry for a fresh cycle.
 - The step is `-` when the run log has no step for this cycle at all, which is
   what says `tehas work` stopped before it started the container. Read
   `~/tehas/logs/dispatch-work-<N>.log`. A run that stopped for want of a gate is
@@ -1246,6 +1257,36 @@ The hold says which way the call failed:
 
 If the call works on the host but agents cannot reach the endpoint, its host
 name does not resolve inside the sandbox: add it to `PI_ENSEMBLE_HOST_ALIASES`.
+
+## Taking work out of a kept workspace
+
+A stopped cycle's workspace stays on the host as `~/tehas/work/<name>-<issue>`,
+and the one before a retry as `~/tehas/work/<name>-<issue>.before-retry`. The
+cycle's container wrote it, and it can have left settings there that git would
+obey. So do not work inside it: run no git command there, and do not enter it
+with a shell or an editor that shows git's state.
+
+Fetch the branch into a clone of your own instead, on the host, as the user that
+runs tehas:
+
+```
+cd <your own clone>
+git fetch origin
+git ls-remote --heads ~/tehas/work/<name>-<issue>                 # its branches
+git fetch ~/tehas/work/<name>-<issue> <branch>:issue-<issue>
+git log issue-<issue>
+git diff --stat origin/<default branch>...issue-<issue>
+```
+
+Do not leave out `git fetch origin`. The workspace holds the last commits only,
+and where your clone lacks the one the cycle started from, git takes nothing,
+says `shallow roots are not allowed to be updated` and still ends with 0.
+
+Then work in your clone. Read all of the branch before you push it, every file
+and not the messages alone: it can hold things that are not the cycle's work.
+Then push it with `git push origin issue-<issue>` and open the pull request by
+hand. What was never committed is only in the files of the workspace. Read those with a program that
+does not ask git, such as `less`.
 
 ## A sandbox build stopped partway
 
@@ -1615,8 +1656,8 @@ the newest ones win. Close one, or raise the setting in `instance.env`.
 request that had a state keeps it, and a new one has none. The bare
 clone `~/tehas/preview/repo.git` could not fetch from the product's origin.
 It is tried again at every run. The git message is in
-`~/tehas/logs/preview-<pr>.log`. Check that `git -C ~/tehas/preview/repo.git
-ls-remote origin` answers.
+`~/tehas/logs/preview-<pr>.log`. Check that `git --git-dir
+~/tehas/preview/repo.git ls-remote origin` answers.
 
 **The log says `the network tehas-previews does not keep the host out
 (<reason>); nothing was built`.** A preview runs the pull request's own code,

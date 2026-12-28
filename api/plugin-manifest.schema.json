@@ -646,7 +646,7 @@
       "properties": {
         "world": {
           "type": "string",
-          "pattern": "^tehas:adapter@[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][\\s\\S]*)?$",
+          "pattern": "^tehas:adapter@[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$",
           "maxLength": 46,
           "description": "The adapter world, such as \"tehas:adapter@2.0.0\" (spec 10.1, :1339; part 10.2). SPEC GAP: the interface-name form is read off the example; the spec states no grammar. Three numbers, at most 32 characters after the @. The manifest's reader takes a pre-release or build part behind them, so this pattern takes it too; an entry of the signed list does not (#5801)."
         },

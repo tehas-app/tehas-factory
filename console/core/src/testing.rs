@@ -173,6 +173,32 @@ fn install(from: &Path, to: &Path) -> io::Result<()> {
     )))
 }
 
+/// A test program reads a plugin's code in a process apart as the shipped
+/// programs do, and is itself the reader it starts
+/// (`crate::plugin::apart`). Its `main` is the test harness's, so it is
+/// asked before that. The programs cargo builds beside the tests ask in
+/// their own `main` and are left to it.
+#[cfg(feature = "mask")]
+#[used]
+#[link_section = ".init_array"]
+static READER: extern "C" fn() = {
+    extern "C" fn reader() {
+        // `<crate>-<16 hex digits>`, as cargo names a test program alone. The
+        // kernel says after it that the file is gone, where it is.
+        let harness = std::env::current_exe().is_ok_and(|exe| {
+            let name = exe.file_name().map(|n| n.to_string_lossy().into_owned());
+            name.as_deref()
+                .map(|n| n.trim_end_matches(" (deleted)"))
+                .and_then(|n| n.rsplit_once('-'))
+                .is_some_and(|(_, id)| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        });
+        if let Some(rc) = harness.then(crate::plugin::apart::asked).flatten() {
+            std::process::exit(rc.into());
+        }
+    }
+    reader
+};
+
 /// The kernel's folder of a process whose protections hold, made at `at`: a
 /// network of its own with a host's fallback tunnel in it. For a law that
 /// starts the operator's program, which looks at itself before it serves,

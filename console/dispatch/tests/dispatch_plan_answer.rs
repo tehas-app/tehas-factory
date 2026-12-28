@@ -523,92 +523,114 @@ fn a_later_turn_whose_session_pi_rukas_no_longer_has_ends_the_session_and_says_t
     no_pinned_tool_ran(&w);
 }
 
+/// An open session of `tehas:refine` that waits for its answer, whatever the
+/// answer is, or none yet. The first poll ends it with one comment and
+/// hands the issue to a person. It is no session of `tehas:plan`, no turn runs,
+/// and no cycle starts, then or later.
 #[test]
-fn a_refine_the_poll_started_on_its_own_hands_the_issue_back_when_it_ends_without_a_plan() {
-    // A refine the poll started on its own hands the issue to a person when
-    // it ends: the limit, then a lost session, then a label-started refine,
-    // which ends as a plan does. Each round asks with a question of its own.
-    let (w, served, world) = planning("plan-answer", &asked(2, "", &["1"]));
-    slots_plus(&w, &world, 1, &["TEHAS_PLAN_MAX_TURNS=2"]);
-    w.t_plan(
-        7,
-        json!({"turns": 2, "options": ["Adopt all", "Change some"], "comment": 4001,
-            "label": "tehas:refine", "auto": true}),
-    );
-    let r = w.poll();
-    drop(served);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(
-        &said_of(&world, 7).join("\n"),
-        "reached its limit of 2 turns",
-    );
-    assert!(
-        w.changes(
-            7,
-            &[
-                Off(Mark::Act(Act::Plan)),
-                On(Mark::State(State::NeedsPerson))
-            ]
-        ),
-        "{:?}",
-        w.writes_of(7)
-    );
-    assert_eq!(w.rec_open(), "none");
+fn an_open_session_of_tehas_refine_ends_at_the_first_poll_and_starts_nothing() {
+    for auto in [false, true] {
+        for reply in [
+            &[][..],
+            &["2"],
+            &["1"],
+            &["End this planning session"],
+            &["Keep the old index."],
+        ] {
+            let case = format!("{auto} {reply:?}");
+            let (w, served, world) = planning("plan-answer", &asked(1, "", reply));
+            let ready = Mark::Act(Act::Approve);
+            let at = tehas_core::time::now() - 20;
+            let given = credited_mark(&world, ready.clone(), "alice", at, READY_PIN);
+            world.board_id(&ready, READY_PIN);
+            let world = world.ticket(7, |t| t.mark(ready).seeded(given));
+            w.t_plan(
+                7,
+                json!({"turns": 1, "options": ["Update this issue", "File as a new issue"],
+                    "comment": 4001, "label": "tehas:refine", "auto": auto}),
+            );
+            let mut out = String::new();
+            for poll in 1..=3 {
+                let r = w.poll();
+                assert_eq!(r.rc, 0, "{case}, poll {poll}: {}", r.out);
+                out += &r.out;
+            }
+            drop(served);
+            assert_eq!(w.rec_open(), "none", "{case}: {out}");
+            assert_eq!(w.plan_calls(), "", "{case}: {out}");
+            assert_eq!(w.started(), "", "{case}: {out}");
+            let said = said_of(&world, 7);
+            let ended = "Tehas ended this planning session of `tehas:refine`";
+            let new = said.iter().filter(|b| b.contains(ended)).count();
+            assert_eq!(new, 1, "{case}: {said:?} {out}");
+            let expect = [
+                On(Mark::State(State::NeedsPerson)),
+                Off(Mark::Act(Act::Approve)),
+                Off(Mark::State(State::Question)),
+            ];
+            assert!(w.changes(7, &expect), "{case}: {:?}", w.writes_of(7));
+            no_pinned_tool_ran(&w);
+        }
+    }
+}
 
-    let world = asking_world(&asked(1, "", &["1"]));
-    let served = common::re_serve(&w, &world);
-    // No turn limit for this round: the session is to end by the lost
-    // answer, not by the limit.
-    slots_plus(&w, &world, 1, &[]);
-    w.t_plan(
-        7,
-        json!({"session": "abc-123", "turns": 1, "options": ["Adopt all", "Change some"],
-            "comment": 4001, "label": "tehas:refine", "auto": true}),
-    );
-    w.fx("plan-fails", "{\"session\":\"abc-123\",\"lost\":true}\n");
-    let r = w.poll();
-    drop(served);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(
-        &said_of(&world, 7).join("\n"),
-        "pi-rukas has no record of it on",
-    );
-    assert!(
-        w.changes(
-            7,
-            &[
-                Off(Mark::Act(Act::Plan)),
-                On(Mark::State(State::NeedsPerson))
-            ]
-        ),
-        "{:?}",
-        w.writes_of(7)
-    );
-
-    // A refine a label started ends as a plan does.
-    let world = asking_world(&asked(2, "", &["1"]));
-    let served = common::re_serve(&w, &world);
-    slots_plus(&w, &world, 1, &["TEHAS_PLAN_MAX_TURNS=2"]);
-    w.t_plan(
-        7,
-        json!({"turns": 2, "options": ["Adopt all", "Change some"], "comment": 4001,
-            "label": "tehas:refine"}),
-    );
-    let r = w.poll();
-    drop(served);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert!(
-        w.changes(
-            7,
-            &[
-                Off(Mark::Act(Act::Plan)),
-                Off(Mark::State(State::NeedsPerson))
-            ]
-        ),
-        "{:?}",
-        w.writes_of(7)
-    );
-    no_pinned_tool_ran(&w);
+/// A choice to file the plan, given before the update as a reply or by `tehas
+/// answer` and not carried out: the first poll ends the session. Nothing is
+/// filed, closed or written on the issue, no turn and no cycle starts, and the
+/// one comment says that the plan was not filed and where it is.
+#[test]
+fn a_choice_to_file_that_waited_files_and_closes_nothing_and_is_told_so() {
+    use tehas_ports::Write;
+    let options = [
+        "Update this issue",
+        "File as a new issue",
+        "End this planning session",
+        "File as a new issue and close this one",
+    ];
+    let listed: String = (options.iter().enumerate())
+        .map(|(i, o)| format!("{}. {o}: what it leads to\n", i + 1))
+        .collect();
+    let body = format!("Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n{listed}\nOnly an answer from an account that may authorise work counts.\n\n{}", tehas_core::question::question_marker("plan", 7, 1));
+    let label = table_mark_name(&Mark::Act(Act::Refine));
+    for (reply, host) in [
+        (Some("2"), None),
+        (Some("4"), None),
+        (Some(options[3]), None),
+        (None, Some("2")),
+        (None, Some("4")),
+    ] {
+        let case = format!("{reply:?} {host:?}");
+        let now = tehas_core::time::now();
+        let mut notes = vec![(4001, "tehas-bot".to_string(), now - 60, body.clone())];
+        notes.extend(reply.map(|r| (4002, "alice".to_string(), now - 30, r.to_string())));
+        let row = json!({"turns": 1, "options": options, "comment": 4001, "label": label});
+        let (w, served, world) = served_state("plan-answer", &notes, &[row]);
+        fs::create_dir_all(w.keep()).unwrap();
+        let draft = json!({"title": "Faster search", "spec": "Do it."});
+        fs::write(w.keep().join("draft.json"), draft.to_string()).unwrap();
+        if let Some(k) = host {
+            let given = ["answer-record", "7", "--by", "alice", "--choice", "option"];
+            w.store_must(&[&given[..], &["--option", k]].concat(), None, None);
+        }
+        let out = w.poll().out + &w.poll().out;
+        drop(served);
+        assert_eq!(w.rec_open(), "none", "{case}: {out}");
+        assert_eq!(w.plan_calls(), "", "{case}: {out}");
+        assert_eq!(w.started(), "", "{case}: {out}");
+        let changed = world.wrote().into_iter().filter(|e| {
+            !matches!(
+                e.what,
+                Write::TicketNote { .. } | Write::Mark { .. } | Write::Unmark { .. }
+            )
+        });
+        assert_eq!(changed.count(), 0, "{case}: {out}");
+        let said = said_new(
+            &world,
+            "The plan it drafted is in an earlier comment on this issue and was not filed.",
+            0,
+        );
+        assert_eq!(said, 1, "{case}: {:?} {out}", said_of(&world, 7));
+    }
 }
 
 #[test]

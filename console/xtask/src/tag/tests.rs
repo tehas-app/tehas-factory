@@ -876,15 +876,88 @@ fn a_final_refuses_a_default_entry_naming_a_plugin_alpha() {
     assert_eq!(r.tags(), "v0.1.0");
 }
 
-#[test]
-fn a_final_tags_a_pin_and_entry_naming_a_plugin_beta() {
+/// A changelog that names the patch and the minor after v0.1.0.
+const FINALS_NAMED: &str = "## Unreleased\n\n## v0.2.0 (2026-11-19)\n\n### Changes\n\n- x\n\n### Adopter action\n\nSet X.\n\n## v0.1.1 (2026-11-19)\n\n### Changes\n\n- x\n\n### Adopter action\n\nSet X.\n";
+
+/// A remote whose head names these two plugin releases, the pin's and the
+/// default entry's. The clone that tags still has the fixture's own files.
+fn standing_on(pin: &str, entry: &str) -> Remote {
     let r = Remote::new();
-    r.write("up/api/adapter/component.pin", &pin_at("v2.0.0-beta.3"));
-    r.write("up/api/plugins-default", &defaults_at("2.0.0-beta.3"));
-    r.commit("the plugin's beta");
-    r.changelog("## Unreleased\n\n## v0.2.0 (2026-11-19)\n\n### Changes\n\n- x\n\n### Adopter action\n\nSet X.\n");
-    assert_eq!(r.tag(&["--minor", "--message", "by hand"]).0, 0);
-    assert_eq!(r.tags(), "v0.1.0 v0.2.0");
+    r.write("up/api/adapter/component.pin", &pin_at(pin));
+    r.write("up/api/plugins-default", &defaults_at(entry));
+    r.commit("the plugin's release");
+    r.changelog(FINALS_NAMED);
+    r
+}
+
+/// A patch and a minor final are both refused with `want`, dry or not, and
+/// nothing is tagged or proposed.
+#[track_caller]
+fn no_final(r: &Remote, want: &str) {
+    for part in ["--patch", "--minor"] {
+        for v in [vec![part], vec![part, "--dry-run"]] {
+            let (status, heard) = r.tag(&v);
+            assert_eq!(status, 1, "{v:?}: {heard}");
+            says(&heard, want);
+            says(&heard, "; nothing was tagged");
+            assert!(!heard.contains("would tag"), "{v:?}: {heard}");
+            assert_eq!(r.tags(), "v0.1.0", "{v:?}");
+            assert!(r.opened().is_empty(), "{v:?}");
+        }
+    }
+}
+
+#[test]
+fn a_final_refuses_a_pin_that_names_no_final_of_the_plugin() {
+    for named in ["v2.1.0-rc.2", "v2.1.0-beta.3"] {
+        no_final(
+            &standing_on(named, "2.1.0"),
+            &format!("tag-release: api/adapter/component.pin names the plugin release {named}, which is not a final, and a final ships only a final of the plugin: publish the plugin's final and name it in api/adapter/component.pin and api/plugins-default first; nothing was tagged"),
+        );
+    }
+}
+
+#[test]
+fn a_final_refuses_a_default_entry_that_names_no_final_of_the_plugin() {
+    for named in ["2.1.0-rc.2", "2.1.0-beta.3"] {
+        no_final(
+            &standing_on("v2.1.0", named),
+            &format!("tag-release: api/plugins-default names the plugin release {named}, which is not a final, and a final ships only a final of the plugin: publish the plugin's final and name it in api/adapter/component.pin and api/plugins-default first; nothing was tagged"),
+        );
+    }
+}
+
+#[test]
+fn a_final_refuses_a_pin_or_an_entry_it_cannot_read() {
+    for file in ["api/adapter/component.pin", "api/plugins-default"] {
+        let r = standing_on("v2.1.0", "2.1.0");
+        r.write(&format!("up/{file}"), "not what it was\n");
+        r.commit("a file that does not read");
+        no_final(&r, &format!("tag-release: {file}: "));
+        r.drop_file(file);
+        no_final(&r, &format!("tag-release: the head has no {file}"));
+    }
+}
+
+#[test]
+fn a_final_is_tagged_on_a_final_of_the_plugin() {
+    for (part, tag) in [("--patch", "v0.1.1"), ("--minor", "v0.2.0")] {
+        let r = standing_on("v2.1.0", "2.1.0");
+        let (status, heard) = r.tag(&[part, "--message", "by hand"]);
+        assert_eq!(status, 0, "{heard}");
+        assert_eq!(r.tags(), format!("v0.1.0 {tag}"));
+    }
+}
+
+#[test]
+fn a_release_candidate_tags_a_pin_and_entry_naming_a_plugin_beta_or_candidate() {
+    for named in ["2.1.0-beta.3", "2.1.0-rc.2"] {
+        let r = standing_on(&format!("v{named}"), named);
+        r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+        let (status, heard) = r.tag(&["--minor", "--pre", "rc", "--message", "by hand"]);
+        assert_eq!(status, 0, "{heard}");
+        assert_eq!(r.tags(), "v0.1.0 v0.2.0-rc.1");
+    }
 }
 
 #[test]
@@ -3821,7 +3894,7 @@ fn a_method_that_a_core_calls_has_its_row_in_a_live_ledger() {
     for known in [
         "board.work-item",
         "code-host.merge-ways",
-        "ticket-writes.add-part",
+        "ticket-writes.mark",
     ] {
         assert!(methods.iter().any(|m| m == known) && texts.iter().any(|(_, t)| asks(t, known)));
     }

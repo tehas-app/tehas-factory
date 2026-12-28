@@ -593,7 +593,6 @@ exit $?"#,
     fn labelled_by(&self, word: &str, who: &str) {
         let (act, site_id) = match word {
             "Act::Plan" => (tehas_ports::Act::Plan, "LA_act:plan"),
-            "Act::Refine" => (tehas_ports::Act::Refine, "LA_act:refine"),
             _ => panic!("no judged label event for {word}"),
         };
         let mark = tehas_ports::Mark::Act(act);
@@ -612,7 +611,7 @@ exit $?"#,
     }
 
     /// The host of the image cases: reset, no images of an earlier case, the
-    /// image that reads them, the pins that pin the two labels the cases
+    /// image that reads them, the pin of the label the cases
     /// apply, and the instance that asks for images and names a directory of
     /// its own. The judged reads answer empty until `labelled_by` seeds the
     /// site's history of the case.
@@ -620,11 +619,7 @@ exit $?"#,
         self.plan_reset();
         write(
             self.w.at().state(State::LabelPins),
-            &format!(
-                "{}\tLA_act:plan\n{}\tLA_act:refine\n",
-                label_of("Act::Plan"),
-                label_of("Act::Refine")
-            ),
+            &format!("{}\tLA_act:plan\n", label_of("Act::Plan")),
         );
         self.ids(&[]);
         self.reads_image("1");
@@ -1424,23 +1419,6 @@ fn an_outsiders_issue_gives_its_images_only_when_an_allowed_account_applied_the_
             p.manifest()
         );
     }
-}
-
-#[test]
-fn refine_from_an_allowed_account_approves_an_outsiders_images_as_plan_does() {
-    let p = Plan::new("refine");
-    p.images_on();
-    p.net(&format!("{ASSETS}/1111"), PNG);
-    p.issue_is(&format!("Look ![shot]({ASSETS}/1111)"), "NONE");
-    p.labelled_by("Act::Refine", "alice");
-    let r = p.plan(&p.turn());
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(
-        jq(".images | length", &p.manifest()),
-        "1",
-        "{}",
-        p.manifest()
-    );
 }
 
 #[test]

@@ -58,6 +58,15 @@
             "tehas read-key remove --all",
             "tehas read-key remove <id>"
           ]
+        },
+        "ids": {
+          "description": "The ids that go in place of <id>, the same that standard error names: at most 8. When there are more, list gives the next ones once these are out. There with list-short and never empty, left out with list-lost.",
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}$"
+          }
         }
       }
     },

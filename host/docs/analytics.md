@@ -362,9 +362,8 @@ and `dispatch` for a work run, `progress`, `result` and `dispatch` for a
 planning turn). A log belongs to a run by the time in its name. The
 failure cause is as stored, which is masked. A planning session also has
 `filed`, `[{"issue":N,"url":"..."}]`, the issues that turn filed, read from
-`~/tehas/state/refined.jsonl`: one line per issue a refining session filed,
-`{at, source, filed, url}`, written when the host files it, the last 500 lines
-kept. A session's are the lines whose `source` is the session's issue and whose
+`~/tehas/state/refined.jsonl`: one line per issue that a planning session filed,
+`{at, source, filed, url}`. Nothing writes to it any more. A session's are the lines whose `source` is the session's issue and whose
 `at` falls from its start to two minutes after its end. It is left out when
 there are none. A line of another shape, or of a hundred thousand bytes or
 more, is skipped, and a file that is not a plain file, or one past a MiB, is

@@ -49,7 +49,7 @@ fn decided(o: &Open, sum: &str) -> Decision {
             "pressure": "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"},
         "now": 1_793_404_800, "hostname": "tehas-test", "bot_prs": [], "marked": [],
         "planning": [], "refresh_history": [], "leftovers": [], "asking": [], "owed": [],
-        "plans": [], "refines": [], "refines_owed": [], "issues": {"7": i},
+        "plans": [], "refines": [], "issues": {"7": i},
         "host_starts": [{"issue": 7, "at": 1_793_404_000, "body_sha256": sum,
             "title_sha256": null, "labels": []}]});
     let settings = json!({"TEHAS_REPO": "acme/widget",

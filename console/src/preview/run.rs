@@ -216,11 +216,9 @@ impl Preview {
     /// Everything of one pull request.
     pub(super) fn purge(&self, n: &str) {
         self.stop(n);
-        let _ = Command::new("git")
-            .arg("-C")
-            .arg(&self.bare)
+        let _ = self
+            .git()
             .args(["update-ref", "-d", &format!("refs/preview/{n}")])
-            .stdin(Stdio::null())
             .stderr(Stdio::null())
             .status();
         let _ = edge::remove(&self.root.join(n));

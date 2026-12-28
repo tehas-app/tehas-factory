@@ -423,7 +423,9 @@ is granted at the pin, its state: `unbuilt`, `ready` (with the parts that do not
 model tokens its runs used today, from the state store. With the feature on,
 `tehas update` fetches each pin into `~/tehas/plugins/<name>/repo.git`,
 checks its manifest, skills and `dist/`, then prunes the repository to the
-pin's commit. It builds no image and runs no container. A plugin that
+pin's commit. A copy there that git cannot open is fetched anew; where that
+fails, the plugin stays as it was and the next update tries again. It builds
+no image and runs no container. A plugin that
 breaks a rule is refused and left off, and the update exits 1 at the end. A
 plugin taken out of `TEHAS_PLUGINS` loses its directory.
 
@@ -759,7 +761,7 @@ program. The commands take an id, which is no secret.
 
 **A key that was taken out never works again.** `keys.log` decides that. Each
 command and the health run hold the list against it, so an old `keys.json` that is
-put back alone brings no key back. If `keys.log` is missing, damaged, cut or cannot be
+put back alone brings no key back whose removal ended with 0. If `keys.log` is missing, damaged, cut or cannot be
 read, **no key is good**: `list` shows the keys as `closed`, and `list` and the
 health run say why. Then do one of two things:
 
@@ -772,7 +774,9 @@ not hold it. It opens nothing, but an older `keys.json` that is put back would o
 It is left when `remove --all` or `make` was cut off, or when `keys.json` was lost or came
 back from an older day. `list` and the health run say it until the key is out:
 
-- When there is no `keys.json`, run `tehas read-key remove --all`.
+- When there is no `keys.json`, run `tehas read-key remove --all` and make new keys. Do not
+  put a copy of `keys.json` back: where a removal ended with 1, `keys.log` may not have its
+  line, and the copy would open that key again.
 - When there is one, run `tehas read-key remove <id>` for each id that they name. The keys
   that `list` shows go on working.
 
@@ -786,7 +790,9 @@ the key still opens: make room and run it again. For a stolen key run
 `tehas read-key remove --all`: it shuts every key even then, by taking the list
 away, unless `keys.log` cannot be read or has lost lines too. While there is no
 room it ends with 1 each time and says that every key is shut. Run it once more
-when there is room, or an old list that is put back could open its keys.
+when there is room, or an old list that is put back could open its keys. With
+`keys.json` gone and no room for a new one, `remove <id>` says the same, and how many
+other keys an old list could still open: it takes out its own key alone.
 
 There can be 64 keys. `make` takes out those that ended more than 30 days ago.
 A key that a command or the health run finds ended is written down as ended and
@@ -804,7 +810,8 @@ With `--json` each prints one object: `api/read-key-make.schema.json` has
 `id`, `name`, `rights`, `made`, `ends`, `key` and `sameName`, the number of keys
 the name had already; `api/read-key-list.schema.json` has `keys`, each with its
 `state`, `closed` while no key is good, and `unlisted` while `keys.log` alone has a key:
-its `word` is `list-lost`, there is no `keys.json`, or `list-short`, it lacks the key;
+its `word` is `list-lost`, there is no `keys.json`, or `list-short`, it lacks the key,
+and with that word `ids` has up to 8 of them for `remove <id>`;
 and `api/read-key-remove.schema.json` has `removed`, and `unreadable`
 when `--all` met a list that it could not read. A person's words go to standard
 error. `list` ends 0 with either of the two, and 1 when a key still opens that should

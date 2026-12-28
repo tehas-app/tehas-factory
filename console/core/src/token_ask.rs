@@ -224,7 +224,9 @@ pub fn token_or_refused(
             call::run_bound_closed(&path, &words, TOKEN_BOUND, &extra)
         }
     };
-    let said = ran.err.trim().to_string();
+    // Its words go into logs: none of them is a token.
+    let words = without_token(&ran.err, &ran.out);
+    let said = words.trim().to_string();
     let refuse = |what: &str| {
         if said.is_empty() {
             format!("the token command gave {what}")
@@ -256,7 +258,7 @@ pub fn token_or_refused(
     {
         return Err(Refused::Failed(refuse("no line of a token")));
     }
-    for line in passed_on(&ran.err) {
+    for line in passed_on(&words) {
         eprintln!("{line}");
     }
     Ok(Secret::new(line.to_string()))
@@ -388,6 +390,24 @@ fn text(file: &Path) -> Option<String> {
     Some(read.trim_end_matches('\n').to_string())
 }
 
+/// The words of a command without a token: what has the shape of one, and each
+/// line of `out`, what the command answered, whatever its shape. A line too
+/// short for a token stays, so no plain word is taken out. The longest goes
+/// first, so a line that begins another leaves nothing of it.
+fn without_token(words: &str, out: &str) -> String {
+    let mut words = words.to_string();
+    let mut said: Vec<&str> = out
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.len() >= 16)
+        .collect();
+    said.sort_unstable_by_key(|l| std::cmp::Reverse(l.len()));
+    for line in said {
+        words = words.replace(line, "***");
+    }
+    crate::secret::hide(&words)
+}
+
 /// What an ask hands on to the asker's own standard error when it answers:
 /// the lines the command said there, which carry the warnings of the
 /// settings load and never a token. The answer of the standard output is
@@ -399,6 +419,39 @@ fn passed_on(err: &str) -> impl Iterator<Item = &str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a command says beside its answer, or in place of it, is printed
+    /// by its askers: a token in it is hidden, one of the shape of a code
+    /// host's and one of no shape that the command also answered.
+    #[test]
+    fn the_words_of_the_command_hold_no_token() {
+        let house = house("words");
+        let shaped = format!("ghs_{}", "Ab3dE6gH9jK2".repeat(3));
+        let odd = "x9-opaque.answer.of.an.upstream";
+        let say = |n: &str, body: String| {
+            let path = script(
+                &house,
+                &format!("libexec/{n}"),
+                &format!("#!/bin/sh\n{body}\n"),
+            );
+            token_or_refused(&Program::Console(path), Row::Host, None)
+        };
+        let asked = |t: &str| format!("the ask of {t} was refused by gw.example.test");
+        let refused = |t: &str| format!("echo '{}' >&2; exit 1", asked(t));
+        let why = say("a", refused(&shaped)).unwrap_err();
+        assert_eq!(why.line(), asked("ghs_***"));
+        let why = say("b", format!("echo {odd}; {}", refused(odd))).unwrap_err();
+        assert_eq!(why.line(), asked("***"));
+        assert_eq!(without_token("WARN: old\n", "ok\nold\n"), "WARN: old\n");
+        assert_eq!(without_token(&format!("{odd} is old"), odd), "*** is old");
+        // One line of the answer begins another.
+        let longer = format!("{odd}.and-more");
+        let both = format!("{odd}\n{longer}\n");
+        assert_eq!(
+            without_token(&format!("{longer} is old"), &both),
+            "*** is old"
+        );
+    }
 
     /// The folder of one law, named for this process and this moment alone
     /// and taken away when the law ends, fallure included: two runs on one

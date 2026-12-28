@@ -369,7 +369,7 @@ fn a_list_that_is_gone_is_said_while_the_log_has_keys() {
 
 /// What `list` says of keys that the log alone has.
 fn unlisted(f: &ReadFolder) -> Option<Sign> {
-    list(f, &at(T)).unwrap().unlisted
+    list(f, &at(T)).unwrap().unlisted.map(|u| u.sign)
 }
 
 /// The harm: the list is gone, a new key is made in place of the second
@@ -423,6 +423,10 @@ fn of_many_keys_that_the_log_alone_has_some_are_named() {
     let named = lost.iter().filter(|k| why.contains(&k.id)).count();
     assert_eq!(named, 8, "{why}");
     assert!(why.contains("and 3 more"), "{why}");
+    // A program is given the same ones.
+    let ids = list(&f, &at(T)).unwrap().unlisted.unwrap().ids;
+    assert_eq!(ids.len(), 8);
+    assert!(ids.iter().all(|id| why.contains(id)), "{ids:?}: {why}");
 }
 
 /// What is ordinary is no such key: a false word here would have a person take

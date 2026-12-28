@@ -3,6 +3,7 @@
 //! poll reads only when it needs it is None until it is read.
 
 use crate::decide::known::{read_entry as read_known, Known};
+use crate::decide::refine_gone::REFINE;
 use crate::decide::HOST;
 use crate::settings::Settings;
 use crate::slice::{Probed, Reading, Scope, Show};
@@ -15,7 +16,7 @@ use tehas_core::grammar::MILLWRIGHT;
 use tehas_core::hold::{Held, HELD_ACCOUNT};
 use tehas_core::issue_pull::issue_of_head;
 use tehas_core::outcome::waits_only_for_a_merge;
-use tehas_core::session_credit::{Opened, Record, Root};
+use tehas_core::session_credit::{Opened, Record};
 
 /// A list GitHub gave, or a call that failed.
 #[derive(Clone, Debug, Default)]
@@ -983,6 +984,8 @@ pub struct Session {
     pub running: bool,
     pub pending: bool,
     pub in_flight: bool,
+    /// It refines its issue, on a record of `tehas:refine`.
+    pub refine: bool,
     /// The session's own turn did not run yet and waits: a turn in flight is
     /// another one, run by hand.
     pub refused: bool,
@@ -1017,14 +1020,14 @@ impl StoreErr {
     }
 }
 
-/// A row of park-show --automatic or --refine. `*_said` is the raw value as
+/// A row of park-show --automatic. `*_said` is the raw value as
 /// JSON text, `null` when it is missing, for the line that says the row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwedPark {
     pub issue: Option<u64>,
     pub issue_said: String,
-    /// The parked cycle's attempt: the record a retry or a refine rests on
-    /// is the one that started it.
+    /// The parked cycle's attempt: the record a retry rests on is
+    /// the one that started it.
     pub attempt: Option<u64>,
     pub started_at: Option<u64>,
     pub started_said: String,
@@ -1368,15 +1371,6 @@ impl Approval {
         })
     }
 
-    /// [`Approval::base`] for a planning session that rests on it: a comment
-    /// that a cycle began on gave its approval, whatever the setting is now.
-    pub(crate) fn root(&self) -> Option<Root> {
-        self.base(true).map(|b| Root {
-            at: tehas_core::time::from_iso(&b.at),
-            event: b.event,
-        })
-    }
-
     /// The refreshes it counts on that base.
     pub fn refresh_count(&self, base: &Base) -> Option<u64> {
         self.refreshes_on(Some(&base.at), Some(&base.by))
@@ -1619,7 +1613,7 @@ pub struct Asked {
     pub labels: Vec<String>,
 }
 
-/// The issues to plan or refine: a list, or an answer that is not one.
+/// The issues with a label: a list, or an answer that is not one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlanList {
     Read(Vec<Asked>),
@@ -1708,13 +1702,11 @@ pub struct Snapshot {
     /// The issues that may get a planning turn and whose lock is held, or
     /// cannot be read (None), with since when: empty when not known.
     pub plan_locks: BTreeMap<u64, Option<String>>,
-    /// gh issue list --label tehas:plan and --label tehas:refine.
+    /// The open issues with `tehas:plan`, and those with `tehas:refine`.
     pub plans: Option<PlanList>,
     pub refines: Option<PlanList>,
-    /// lib/refine-brief.md is there and not empty.
-    pub refine_brief: bool,
-    /// park-show --refine's parks, owed a refine.
-    pub refines_owed: Option<Result<Vec<OwedPark>, StoreErr>>,
+    /// The open issues that were told what `tehas:refine` does.
+    pub refine_told: Vec<u64>,
     /// The issues whose cycle holds its lock, with how each started on record.
     pub running: Vec<(u64, String)>,
     /// state/cycles is there but could not be listed: `running` is empty and
@@ -2396,6 +2388,7 @@ impl Snapshot {
                                 running: b("running"),
                                 pending: b("pending"),
                                 in_flight: b("in_flight"),
+                                refine: record.opened.label == REFINE,
                                 refused: b("refused"),
                                 first: x.get("turns").and_then(Value::as_u64) == Some(0),
                                 rc: b("rc"),
@@ -2416,8 +2409,10 @@ impl Snapshot {
                 .collect(),
             plans: v.get("plans").map(plan_list),
             refines: v.get("refines").map(plan_list),
-            refine_brief: v.get("refine_brief").and_then(Value::as_bool) != Some(false),
-            refines_owed: v.get("refines_owed").map(owed),
+            refine_told: (v.get("refine_told").and_then(Value::as_array).into_iter())
+                .flatten()
+                .filter_map(Value::as_u64)
+                .collect(),
             running_unlisted: v.get("running_unlisted") == Some(&Value::Bool(true)),
             running: v
                 .get("running")

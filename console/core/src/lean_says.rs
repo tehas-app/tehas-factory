@@ -14,8 +14,8 @@ use crate::plan::{spec_text, text_of};
 use serde_json::Value;
 
 /// Whether pi-rukas takes back the test files a lean run writes. It goes, with
-/// what `lib/issue-brief.md`, `lib/refine-brief.md` and the manual say of it,
-/// the day pi-rukas keeps them (trail-openers/pi-rukas#3115).
+/// what `lib/issue-brief.md` and the manual say of it, the day pi-rukas keeps
+/// them (trail-openers/pi-rukas#3115).
 const TAKES_TESTS_BACK: bool = true;
 
 /// What stands in for [`warning`] where there is no room for its lines. The

@@ -12,6 +12,7 @@
 
 use crate::clock;
 use crate::loose::{Loose, Node};
+use crate::run_word::RunWord;
 use crate::runner::Outcome;
 use crate::start::attempt_shaped;
 use crate::tells::{append, Streams, Tell, Tells};
@@ -249,6 +250,29 @@ fn now_lines(file: &Path) -> (String, String, String) {
         ""
     };
     (step, field(note), field(third))
+}
+
+/// The heartbeat of a cycle, from the lines the console keeps.
+fn heartbeat(
+    issue: u64,
+    attempt: &str,
+    running: bool,
+    status: &str,
+    (mut step, note, progress): (String, String, String),
+) -> Verb {
+    if step.is_empty() {
+        step = "starting".to_string();
+    }
+    let word = |raw: &str| RunWord::from(raw).to_string();
+    Verb::CycleHeartbeat {
+        issue,
+        attempt: attempt_shaped(attempt).then(|| attempt.to_string()),
+        running,
+        status: word(status),
+        step: Some(word(&step)),
+        text: note,
+        progress: progress_flags(&progress),
+    }
 }
 
 /// The flags of `store cycle-heartbeat` for the console's third line: each pair
@@ -842,20 +866,8 @@ impl Watch<'_> {
 
     /// The step and status on the store, which publishes the live view.
     fn now_file(&mut self, running: bool, status: &str) {
-        let (mut step, note, progress) = now_lines(&self.console_now);
-        if step.is_empty() {
-            step = "starting".to_string();
-        }
-        let attempt = &self.g.attempt;
-        let beat_call = Verb::CycleHeartbeat {
-            issue: self.g.issue,
-            attempt: attempt_shaped(attempt).then(|| attempt.clone()),
-            running,
-            status: status.to_string(),
-            step: Some(step),
-            text: note,
-            progress: progress_flags(&progress),
-        };
+        let now = now_lines(&self.console_now);
+        let beat_call = heartbeat(self.g.issue, &self.g.attempt, running, status, now);
         let beat = host::store_said(self.home, &beat_call)
             .map(drop)
             .map_err(|r| (r.word, r.line));
@@ -1505,6 +1517,30 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tehas_core::testdir::TestDir;
+
+    /// The store keeps fewer signs of a step and a status than the lines have.
+    #[test]
+    fn a_heartbeat_has_no_part_of_a_value() {
+        let beat = |word: &str| {
+            let now = (word.to_string(), String::new(), String::new());
+            match heartbeat(7, "1", true, word, now) {
+                Verb::CycleHeartbeat { status, step, .. } => [status, step.unwrap()],
+                other => panic!("{other:?}"),
+            }
+        };
+        let token = format!("ghp_{}", "QUJDwxyz".repeat(4));
+        for sign in ["/", ":", ","] {
+            for lead in ["", "develop-the-whole-page-now"] {
+                let (a, b) = token.split_at(8);
+                for said in beat(&format!("{lead}{a}{sign}{b}")) {
+                    assert_eq!(said, "withheld", "{lead} {sign}");
+                }
+            }
+        }
+        for word in "develop commit-pr plan-review running awaiting-human-merge a.b_c".split(' ') {
+            assert_eq!(beat(word), [word, word]);
+        }
+    }
 
     #[test]
     fn a_failure_of_every_tick_is_said_again_when_it_changes_or_comes_back() {
@@ -2229,11 +2265,11 @@ mod tests {
         let d = dir("inflight-masked");
         let now = d.join("now");
         fs::write(&now, format!("review {secret}\nnotice\n")).unwrap();
-        assert_eq!(inflight(None, &now), "review");
+        assert_eq!(inflight(None, &now), "withheld");
         let gates = [(format!("gate {secret}"), String::new())];
         let line = signal_line("-", "verify", &gates);
         assert!(
-            line.contains("the gate of step gate was left open"),
+            line.contains("the gate of step withheld was left open"),
             "{line}"
         );
     }

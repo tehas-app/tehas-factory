@@ -464,6 +464,7 @@ fn a_newer_cycles_note_is_not_replaced() {
     let home = std::path::PathBuf::from(&t.w.home);
     let new = Owed {
         attempt: 1,
+        started: None,
         note: Write::TicketNote {
             ticket: ticket_7(),
             body: Body::Text("The second cycle stopped.".into()),
@@ -581,4 +582,79 @@ fn an_older_rows_made_does_not_swallow_a_newer_note() {
     let mut log = poll(&mut t, &[old]);
     log.extend(poll(&mut t, &[]));
     assert_eq!((sent_notes(&t), file.exists()), (1, false), "{log:#?}");
+}
+
+/// The cycle on record of issue 7, attempt 0, started at `started`.
+fn cycle_since(t: &World, started: i64) {
+    let cycle = json!({"attempt": 0, "started_at": started});
+    let shown = json!({"api": 1, "verb": "cycle-show", "ok": true, "cycle": cycle});
+    fs::write(t.dir.join("cycle"), shown.to_string()).unwrap();
+}
+
+/// The one note owed on issue 7, with the start of its cycle.
+fn started(t: &World, started: Option<i64>) {
+    let mut notes = on_file(t);
+    notes[0].started = started;
+    tehas_core::owed::keep(std::path::Path::new(&t.w.home), 7, &notes).unwrap();
+}
+
+/// The numbers of an issue's cycles come again after an older store is put
+/// back: the note of the cycle that had the number before is dropped, and its
+/// question is not put on record, or an old reply to it could start a cycle.
+#[test]
+fn a_note_of_another_cycle_of_its_number_is_dropped() {
+    let now = tehas_core::time::now();
+    for own in [Some(now - 9000), None] {
+        for offers in [None, Some("retry,leave")] {
+            for there in [false, true] {
+                let site = people();
+                let mut t = world();
+                let ago = 3 * 86_400;
+                if there {
+                    site.set_now(tehas_ports::At::new(now - ago));
+                    site.add_comment(7, tehas_ports::fake::FACTORY, "The cycle stopped.")
+                        .unwrap();
+                }
+                reads_from(&mut t, &site);
+                let file = owe(&t, ago, 0, offers);
+                started(&t, own);
+                cycle_since(&t, now - 600);
+                let log = poll(&mut t, &[]);
+                let what = format!("{own:?} {offers:?} {there} {log:?}");
+                assert_eq!((sent_notes(&t), file.exists()), (0, false), "{what}");
+                assert!(log[0].contains("a newer cycle has started"), "{what}");
+                let calls = t.calls();
+                assert!(
+                    !calls.iter().any(|c| c.contains("question-asked")),
+                    "{what}"
+                );
+            }
+        }
+    }
+}
+
+/// A clock put back while the cycle ran gives its note a time before its
+/// start, by any length: the note names its cycle, so it is not lost. One of
+/// 2.3.0 names none: up to a day before the start it may be that cycle's own,
+/// so it is kept.
+#[test]
+fn a_clock_put_back_loses_no_note() {
+    let now = tehas_core::time::now();
+    for (own, start) in [
+        (Some(now + 9 * 86_400), now + 9 * 86_400),
+        (Some(now - 75), now - 75),
+        (None, now - 75),
+        (None, now + 3600),
+        (None, now - 75 + 86_400),
+    ] {
+        let site = people();
+        let mut t = world();
+        reads_from(&mut t, &site);
+        let file = owe(&t, 70, 0, None);
+        started(&t, own);
+        cycle_since(&t, start);
+        let log = poll(&mut t, &[]);
+        let what = format!("{own:?} {start} {log:?}");
+        assert_eq!((sent_notes(&t), file.exists()), (1, false), "{what}");
+    }
 }

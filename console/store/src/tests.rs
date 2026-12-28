@@ -2773,7 +2773,6 @@ fn a_batch_refuses_every_write_the_store_has() {
         "park-retry 12",
         "park-told 12",
         "park-show --automatic",
-        "park-show --refine",
         "question-asked 12 --id 4001 --kind park --body-sha aaaaaaaa",
         "question-answered 12 --id 4001",
         "plan-begin 12 --by alice --label r --brief-file /dev/null",
@@ -2826,7 +2825,6 @@ fn a_batch_refuses_a_verb_whose_name_is_a_read_but_is_not() {
     for call in [
         vec!["plan-show".to_string(), "--open".to_string()],
         vec!["park-show".to_string(), "--automatic".to_string()],
-        vec!["park-show".to_string(), "--refine".to_string()],
         vec!["park-show".to_string()],
     ] {
         let one = [call.as_slice()];

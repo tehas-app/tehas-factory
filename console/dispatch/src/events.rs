@@ -11,8 +11,8 @@
 //! whose claim took the issue, that of the planning session by the turn
 //! whose mark took it, and that of the finish ask once the label came off;
 //! `ticket.closed` is raised of the site's own time of the close, by the
-//! send that landed it and saw the answer, or, when that answer was lost,
-//! by the poll's settle when its read finds the ticket closed. A start or
+//! poll's settle of a close on record whose answer was lost, when its read
+//! finds the ticket closed: no poll sends a close. A start or
 //! a turn that gives up before the take raises nothing, and its next poll
 //! raises the act once.
 //!
@@ -65,7 +65,7 @@ impl Writer {
         self.raise_one(p, log);
     }
 
-    /// `ticket.closed` of the ticket this writer's write closed.
+    /// `ticket.closed` of the ticket that a write on record closed.
     pub(crate) fn raise_closed(
         &mut self,
         ticket: TicketKey,
