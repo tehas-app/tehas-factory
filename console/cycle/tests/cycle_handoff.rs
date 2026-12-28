@@ -232,14 +232,22 @@ fn a_cycle_that_reached_its_deadline_says_so_and_an_intent_park_says_its_reason(
         &w.report_said(),
         "It reached its deadline before the time limit and started no new step.",
     );
-    let w = World::new("ho-intent");
-    w.ended("handoff", "explore", "", "intent-park");
-    w.entry(|e| e["parkReason"] = json!("too-large"));
-    w.fx("rc", "11\n");
-    has(
-        &w.report_said(),
-        "pi-rukas stopped on the cap `intent-park` (`too-large`).",
-    );
+    for (reason, todo) in [
+        ("too-large", " The issue is too large for one cycle: split it into smaller issues."),
+        ("underspecified", " The issue does not say enough to build from: add a `## Acceptance criteria` section to it before you retry it."),
+        ("premise-unsound", ""),
+    ] {
+        let w = World::new("ho-intent");
+        w.ended("handoff", "explore", "", "intent-park");
+        w.entry(|e| e["parkReason"] = json!(reason));
+        w.fx("rc", "11\n");
+        let said = w.report_said();
+        has(&said, &format!("pi-rukas stopped on the cap `intent-park` (`{reason}`).{todo}"));
+        if todo.is_empty() {
+            lacks(&said, "split it into smaller issues");
+            lacks(&said, "add a `## Acceptance criteria`");
+        }
+    }
 }
 
 #[test]

@@ -61,7 +61,7 @@ use tehas_ports::{
 /// taken off, whatever the read sent back. A new one is added here on purpose:
 /// a test below reads `host/labels.tsv` and refuses a label of the table that is
 /// neither here nor in its list of the labels a closed issue keeps.
-const STATES: [Mark; 9] = [
+const STATES: [Mark; 8] = [
     Mark::State(State::Running),
     Mark::State(State::AwaitingMerge),
     Mark::State(State::Question),
@@ -70,7 +70,6 @@ const STATES: [Mark; 9] = [
     Mark::Act(Act::Block),
     Mark::Act(Act::Approve),
     Mark::Act(Act::Plan),
-    Mark::Act(Act::Refine),
 ];
 
 /// The labels of one poll, as the site spells the marks.
@@ -570,7 +569,6 @@ mod tests {
     const QUESTION: Mark = Mark::State(State::Question);
     const READY: Mark = Mark::Act(Act::Approve);
     const PLAN: Mark = Mark::Act(Act::Plan);
-    const REFINE: Mark = Mark::Act(Act::Refine);
     const NEEDS_PERSON: Mark = Mark::State(State::NeedsPerson);
 
     /// A mark's label as `host/labels.tsv` names it. `""` for a mark the
@@ -699,19 +697,11 @@ mod tests {
 
     /// The labels of one poll that a closed issue keeps, each with why. Together
     /// with `STATES` they are the whole table, and no label is in both.
-    const KEPT: [(Mark, &str); 10] = [
+    const KEPT: [(Mark, &str); 8] = [
         (shipped::MARK, "the mark of a merge, given by tidy itself"),
         (
             NEEDS_PERSON,
             "a person's to take off once they have read the handoff",
-        ),
-        (
-            Mark::State(State::Replaced),
-            "a record: the issue a refine filed in its place",
-        ),
-        (
-            Mark::State(State::Refined),
-            "a record: later parts are planned by hand",
         ),
         (
             Mark::State(State::Escalated),
@@ -809,15 +799,15 @@ mod tests {
 
     #[test]
     fn a_state_the_table_lost_or_a_name_on_both_sides_is_refused() {
-        let refine = label(&REFINE).unwrap();
+        let plan = label(&PLAN).unwrap();
         let table: String = THE_TABLE
             .lines()
-            .filter(|line| !line.starts_with(&format!("{refine}\t")))
+            .filter(|line| !line.starts_with(&format!("{plan}\t")))
             .map(|line| format!("{line}\n"))
             .collect();
         assert_eq!(
             split(&table, &states(), &kept()),
-            [format!("{refine}: not in the table")]
+            [format!("{plan}: not in the table")]
         );
         let ready = label(&READY).unwrap();
         let mut both = kept();
@@ -830,7 +820,7 @@ mod tests {
 
     #[test]
     fn the_search_is_the_states_and_never_the_label_of_a_merge() {
-        // The filter of the read, held to the nine state marks a person
+        // The filter of the read, held to the eight state marks a person
         // sees: what tidy searched for before its states were marks, and
         // never the label of a merge, which would take it off the closed
         // issues of a merge.
@@ -1494,7 +1484,7 @@ mod tests {
         // Both halves hold an issue, and one issue is in both.
         let st = closed(
             &[],
-            &[(40, &[RUNNING]), (41, &[REFINE]), (42, &[RUNNING, REFINE])],
+            &[(40, &[RUNNING]), (41, &[PLAN]), (42, &[RUNNING, PLAN])],
         )
         .on(
             Op::Tickets(TicketsOp::Recent),

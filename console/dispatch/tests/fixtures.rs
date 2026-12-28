@@ -326,7 +326,7 @@ fn expand(c: &Value, snap: &mut Value) {
     // it: {by, at, body, how}. Its proof is the one the claim gives a
     // person's row (`event`) unless the case says otherwise: null for a row
     // of no proof, which is no base. `used_by` is the attempt the row
-    // started, as the park of a retry or a refine names it.
+    // started, as the park of a retry names it.
     if let Some(m) = c.get("approved").and_then(Value::as_object) {
         let mut is = issues(snap);
         for (n, x) in m {
@@ -658,7 +658,6 @@ fn world_of(suite: &Value, c: &Value) -> (Value, Value) {
         "owed": [],
         "plans": [],
         "refines": [],
-        "refines_owed": [],
     });
     // A suite's own settings, under each case's.
     if let Some(s) = suite.get("settings") {
@@ -1504,8 +1503,8 @@ fn an_unread_issue_leaves_the_reason_of_a_refresh_as_it_is() {
 #[test]
 fn every_logged_hold_of_the_fixtures_has_a_code() {
     const WITHOUT: &[&str] = &[
-        // Rule 5a, a refine of a park: it starts no cycle.
-        "not refined",
+        // The label's own hold: its line says what it is, and no code does.
+        "it carries tehas:refine",
         // Rule 5, the answers of a planning session: a turn, not a start.
         "the millwright's answer runs no turn",
         "the millwright saved the question after another account did",
@@ -1562,14 +1561,6 @@ fn an_owed_outage_retry_with_an_unreadable_edit_history_is_held_and_the_poll_dec
     );
 }
 
-/// #7 is owed a refine, and its body edit history could not be read.
-#[test]
-fn an_owed_refine_whose_edit_history_could_not_be_read_is_held_and_the_poll_decides_the_rest() {
-    held_and_the_rest_decided(
-        "an issue owed a refine whose edit history could not be read is held and the poll decides the rest",
-    );
-}
-
 /// #7 is labelled to plan by alice, and its body edit history could not be
 /// read.
 #[test]
@@ -1586,7 +1577,7 @@ fn an_issue_to_plan_with_an_unreadable_edit_history_is_held_and_the_poll_decides
 #[test]
 fn a_turn_that_waits_never_ends_the_decision_of_any_fixture() {
     let dir = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
-    let (mut first, mut next, mut refine) = (0, 0, 0);
+    let (mut first, mut next) = (0, 0);
     let mut bad = Vec::new();
     for file in fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
         if file.extension().is_none_or(|x| x != "json") {
@@ -1618,12 +1609,7 @@ fn a_turn_that_waits_never_ends_the_decision_of_any_fixture() {
                 "current": null, "refresh_said": ""});
             let mut none = snap.clone();
             let mut locks = Map::new();
-            for (list, key) in [
-                ("plans", "number"),
-                ("refines", "number"),
-                ("asking", "number"),
-                ("refines_owed", "issue"),
-            ] {
+            for (list, key) in [("plans", "number"), ("asking", "number")] {
                 for x in snap[list].as_array().into_iter().flatten() {
                     locks.insert(x[key].to_string(), json!("T"));
                 }
@@ -1639,18 +1625,14 @@ fn a_turn_that_waits_never_ends_the_decision_of_any_fixture() {
             if begun.is_some() || !d.picked.contains(&88) || !d.log.contains(&line) {
                 bad.push(format!("{} {}: {:?}", file.display(), c["case"], d.log));
             }
-            match (turn["kind"].as_str(), turn["auto"].as_str()) {
-                (Some("next"), _) => next += 1,
-                (_, Some(_)) => refine += 1,
+            match turn["kind"].as_str() {
+                Some("next") => next += 1,
                 _ => first += 1,
             }
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
-    assert!(
-        first > 0 && next > 0 && refine > 0,
-        "{first} first turns, {next} answers, {refine} refines"
-    );
+    assert!(first > 0 && next > 0, "{first} first turns, {next} answers");
     let rules = include_str!("../src/decide/plan.rs").to_owned()
         + include_str!("../src/decide/retry.rs")
         + include_str!("../src/decide.rs");

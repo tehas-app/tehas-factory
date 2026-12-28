@@ -2664,8 +2664,7 @@
     ],
     "actions": [
      {
-      "park_retry": 7,
-      "how": "outage"
+      "park_retry": 7
      }
     ],
     "no_actions": [
@@ -3095,8 +3094,7 @@
     "exit": 0,
     "actions": [
      {
-      "park_retry": 7,
-      "how": "outage"
+      "park_retry": 7
      },
      {
       "issue": 7,
@@ -3172,8 +3170,7 @@
     ],
     "actions": [
      {
-      "park_retry": 7,
-      "how": "outage"
+      "park_retry": 7
      },
      {
       "issue": 7,

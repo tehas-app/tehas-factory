@@ -41,7 +41,7 @@ fn word(mark: Mark) -> String {
 
 /// The marks a closed issue loses, in the order the poll's table keeps
 /// them (console/ops/src/tidy.rs, `STATES`).
-fn states() -> [Mark; 9] {
+fn states() -> [Mark; 8] {
     [
         Mark::State(State::Running),
         Mark::State(State::AwaitingMerge),
@@ -51,7 +51,6 @@ fn states() -> [Mark; 9] {
         Mark::Act(Act::Block),
         Mark::Act(Act::Approve),
         Mark::Act(Act::Plan),
-        Mark::Act(Act::Refine),
     ]
 }
 
@@ -366,9 +365,30 @@ fn a_closed_issue_loses_awaiting_merge_and_keeps_needs_human_attention_and_shipp
     assert_eq!(st.calls(Op::Tickets(TicketsOp::SeveralWithClosers)), 0);
 }
 
+/// `tehas:refine`, `tehas:refined` and `tehas:replaced` stay on a closed issue
+/// that loses its state.
+#[test]
+fn a_closed_issue_keeps_the_labels_of_a_refine() {
+    let (w, st) = poll_host("refine-labels");
+    let kept = [
+        Mark::Act(Act::Refine),
+        Mark::State(State::Refined),
+        Mark::State(State::Replaced),
+    ];
+    let running = Mark::State(State::Running);
+    let on: Vec<Mark> = kept.iter().chain([&running]).cloned().collect();
+    by_hand(&st, 7, &on);
+    let r = tidy(&w, "");
+    rc(&r, 0);
+    assert_eq!(taken_off(&st, 7), [running]);
+    for mark in kept {
+        lacks(&r.out, &format!("removed {}", word(mark)));
+    }
+}
+
 #[test]
 fn every_state_label_comes_off_one_closed_issue_one_write_per_label() {
-    // The port has no batch form: nine marks are nine calls, in the order
+    // The port has no batch form: eight marks are eight calls, in the order
     // of the poll's table, and a label of the person's own reaches neither
     // the calls nor the log.
     let (w, st) = poll_host("all-labels");
@@ -386,7 +406,7 @@ fn every_state_label_comes_off_one_closed_issue_one_write_per_label() {
     assert_eq!(taken_off(&st, 5), states());
     assert_eq!(
         st.calls(Op::Tickets(TicketsOp::Unmark)),
-        9,
+        8,
         "one call per label"
     );
     assert_eq!(st.calls(Op::Tickets(TicketsOp::Mark)), 0);

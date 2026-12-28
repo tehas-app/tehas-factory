@@ -18,6 +18,8 @@ mod owed;
 mod park_ask;
 mod plan;
 mod probe;
+mod refine_end;
+mod refine_waits;
 mod settle;
 pub mod start;
 mod stop;
@@ -62,9 +64,6 @@ pub struct Writer {
     pub host: start::Host,
     /// Set by an action that ends the poll.
     pub ended: Option<i32>,
-    /// A refine's park, spent by the turn that follows once its brief is
-    /// written.
-    pub spend: Option<u64>,
     /// Set by a turn: the status command runs after it, as after a start.
     pub status_due: bool,
     /// The poll changed the queue, so its end refreshes the status and takes
@@ -114,7 +113,7 @@ pub struct Writer {
     pub say_now: Option<fn(&str)>,
     /// The planning sessions this poll ended that leave their issue as it
     /// was: the demand counts what they held out (`decide::demand_after`). A
-    /// session that replaced or closed its issue is not one.
+    /// session of `tehas:refine` leaves nothing that starts and is not one.
     pub plans_ended: Vec<u64>,
     /// A session ended this poll and asked for the poll after it.
     pub asked_again: bool,
@@ -444,6 +443,8 @@ impl Writer {
             if !key.is_empty() && self.say(n, text(a, "say"), log) {
                 self.record_approval_said(n, key, log);
             }
+        } else if let (Some(n), Some(_)) = (n, a.get("refine_said")) {
+            self.say_refine(n, text(a, "say"), log);
         } else if let (Some(n), Some(_)) = (n, a.get("park_told")) {
             if self.say(n, text(a, "say"), log) {
                 self.record_told(n, log);
@@ -637,9 +638,7 @@ impl Writer {
                 self.ended = Some(rc);
             }
         } else if let Some(n) = a.get("park_retry").and_then(Value::as_u64) {
-            if !self.park_retry(n, a, log) {
-                return false;
-            }
+            self.park_retry(n, log);
         } else if let Some(n) = a.get("plan_end").and_then(Value::as_u64) {
             self.plan_end(n, text(a, "say"), false, false, log);
         } else {
@@ -706,11 +705,6 @@ impl Writer {
             Journaled::Answered(Ok(Receipt::Comment(posted))) => {
                 Wrote::Done(posted.id.as_str().to_string())
             }
-            // A close answers with the site's time of it: `Done` holds the
-            // seconds, as it holds a comment's id, for the raiser below.
-            Journaled::Answered(Ok(Receipt::Closed(at))) => {
-                Wrote::Done(at.map(|a| a.secs().to_string()).unwrap_or_default())
-            }
             Journaled::Answered(Ok(_)) => Wrote::Done(String::new()),
             // A read-only host goes on as after a write that answered
             // nothing, as its gh shim answers one; the journal said what it
@@ -728,19 +722,11 @@ impl Writer {
                 );
                 Wrote::Failed(format!(": {}", tehas_adapter_api::caller::said_briefly(&o)))
             }
-            // The site answered, but the store did not take the settle. A
-            // close's seconds are the fact the raiser of `ticket.closed`
-            // keys on and cannot recover from the row: this round says
-            // nothing and raises nothing, and the poll's settle reads the
-            // close and raises it. Every other write goes on as answered:
-            // a claim answered but unrecorded does not withdraw the
-            // approval it took and stop before the running label, and the
-            // row's settle takes the row from the site, as the cycle keeps
-            // the same case done (src/apply.rs).
-            Journaled::AnsweredUnrecorded(Receipt::Closed(_)) => Wrote::Unknown(
-                ": the site answered and the settle did not reach the store".to_string(),
-                None,
-            ),
+            // The site answered, but the store did not take the settle. The
+            // write goes on as answered: a claim answered but unrecorded does
+            // not withdraw the approval it took and stop before the running
+            // label, and the row's settle takes the row from the site, as the
+            // cycle keeps the same case done (src/apply.rs).
             Journaled::AnsweredUnrecorded(Receipt::Comment(posted)) => {
                 Wrote::Done(posted.id.as_str().to_string())
             }
@@ -831,7 +817,7 @@ impl Writer {
         log: &mut Vec<String>,
     ) {
         self.was_held = true;
-        let key = format!("{} holds {what} of #{n}", hold.row);
+        let key = format!("{} holds {what} of #{n}", settle::named(hold));
         if self.waits.lines().any(|l| l == key) {
             return;
         }
@@ -841,7 +827,7 @@ impl Writer {
         let ended = hold.ended.min(most);
         let from = tehas_core::journal::settle::Settles::of(ended, self.settle_seconds).from();
         log.push(format!(
-            "#{n}: {what} waits: an earlier write that sets it otherwise (action {}) got no answer and may still land until {}; a later poll makes it",
+            "#{n}: {what} waits: an earlier write that sets it otherwise (action {}) got no answer and may still land until {}; a later poll decides it again",
             hold.row,
             tehas_core::time::iso(from)
         ));
@@ -1025,6 +1011,16 @@ impl Writer {
         false
     }
 
+    /// The write that puts `label` on, or takes it off. None for one that is no
+    /// mark this poll knows.
+    fn label_write(&self, key: &TicketKey, label: &str, on: bool) -> Option<Write> {
+        let (ticket, mark) = (key.clone(), (self.mark_of)(label)?);
+        Some(match on {
+            true => Write::Mark { ticket, mark },
+            false => Write::Unmark { ticket, mark },
+        })
+    }
+
     /// One part of a label change: `label` put on (`on`) or taken off. False,
     /// with its line said, when it did not go: the change stops there.
     fn mark_part(
@@ -1036,15 +1032,9 @@ impl Writer {
         fail: &str,
         log: &mut Vec<String>,
     ) -> bool {
-        let Some(mark) = (self.mark_of)(label) else {
+        let Some(write) = self.label_write(key, label, on) else {
             log.push(format!("{}: {label} is no mark this poll knows", fail));
             return false;
-        };
-        let ticket = key.clone();
-        let write = if on {
-            Write::Mark { ticket, mark }
-        } else {
-            Write::Unmark { ticket, mark }
         };
         let wrote = self.send(n, &write);
         self.label_landed(n, wrote, fail, log)
@@ -1369,6 +1359,24 @@ impl Writer {
             let _ = std::fs::create_dir_all(dir);
         }
         self.write_said(&path, key, log);
+    }
+
+    /// Tells `n` once what `tehas:refine` does. The record that it was told is
+    /// made first: with none no comment goes, so no poll says it again. It is
+    /// taken back when the comment did not go, so a later poll tells it.
+    fn say_refine(&mut self, n: u64, say: &str, log: &mut Vec<String>) {
+        let path = Home::new(&self.home).refine_said(n);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match std::fs::File::create_new(&path) {
+            Ok(_) if !self.say(n, say, log) => drop(std::fs::remove_file(&path)),
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => log.push(format!(
+                "WARN: could not write {} ({e}), so #{n} is told nothing",
+                path.display()
+            )),
+            _ => {}
+        }
     }
 
     fn write_said(&self, path: &Path, key: &str, log: &mut Vec<String>) {

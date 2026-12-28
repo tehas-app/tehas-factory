@@ -72,6 +72,18 @@ impl Host {
         (out.status.code(), text(&out.stderr))
     }
 
+    /// A new key, as `make --json` gives it.
+    fn make(&self) -> Answer {
+        let made = self.tehas(&[], &[&MAKE[..], &["--json"]].concat());
+        json(&made, "read-key-make")
+    }
+
+    /// Whether a request with this key is let in.
+    fn opens(&self, made: &Answer) -> bool {
+        let header = format!("Bearer {}", made.key);
+        check(&self.folder(), Some(&header), now()).is_ok()
+    }
+
     fn folder(&self) -> ReadFolder {
         ReadFolder::of(&Home::new(&self.home))
     }
@@ -314,6 +326,111 @@ fn with_no_room_a_second_remove_all_does_not_say_that_a_key_opens() {
     }
     let done = h.tehas(&[], &["read-key", "remove", "--all"]);
     assert!(done.status.success(), "{}", text(&done.stderr));
+}
+
+/// The harm: the list is lost, a key goes by its id while no list can be
+/// written, and the words said that none is left, though the newest list put
+/// back opens the other key.
+#[test]
+fn with_the_list_lost_a_removal_by_id_says_that_another_key_is_left() {
+    let h = Host::new("read-key-left");
+    let (one, two) = (h.make(), h.make());
+    let list = h.home.join("read/keys.json");
+    let newest = fs::read_to_string(&list).unwrap();
+    fs::remove_file(&list).unwrap();
+    // The log takes a line more, and the folder of the list no new file.
+    let read = h.home.join("read");
+    let mode = |m| fs::set_permissions(&read, fs::Permissions::from_mode(m)).unwrap();
+    let remove = |id: &str| {
+        mode(0o500);
+        let out = h.tehas(&[], &["read-key", "remove", id]);
+        mode(0o700);
+        let said = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains("every key is shut now"), "{said}");
+        said
+    };
+    let is_none_left = |said: &str| said.contains("none is left to take out");
+    for (id, own) in [(&*one.id, "is taken out"), ("00000000", "has no key")] {
+        let said = remove(id);
+        assert!(!is_none_left(&said), "{said}");
+        for part in [own, id, "1 key more", "read-key remove --all"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    }
+    fs::write(&list, newest).unwrap();
+    fs::set_permissions(&list, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(h.tehas(&[], &["read-key", "list"]).status.success());
+    assert_eq!([&one, &two].map(|k| h.opens(k)), [false, true]);
+    let quiet = h.tehas(&[], &["read-key", "list"]);
+    assert_eq!(
+        text(&quiet.stderr),
+        "",
+        "a key taken out by its id leaves no sign"
+    );
+
+    fs::remove_file(&list).unwrap();
+    let said = remove(&two.id);
+    assert!(is_none_left(&said), "{said}");
+}
+
+/// The harm: a `remove --all` on a full disk takes the list away and writes no
+/// line. The words of the next removal said to put the newest list back, and
+/// that opens the stolen key again with no sign of it.
+#[test]
+fn after_a_remove_all_with_no_room_no_words_ask_for_the_old_list() {
+    let h = Host::new("read-key-cut");
+    let (stolen, other) = (h.make(), h.make());
+    let list = h.home.join("read/keys.json");
+    let old = fs::read_to_string(&list).unwrap();
+    let put_back = || {
+        fs::write(&list, &old).unwrap();
+        fs::set_permissions(&list, fs::Permissions::from_mode(0o600)).unwrap();
+        let looked = h.tehas(&[], &["read-key", "list"]);
+        assert!(looked.status.success(), "{}", text(&looked.stderr));
+        [&stolen, &other].map(|k| h.opens(k))
+    };
+    let (rc, said) = h.tight(0, &["read-key", "remove", "--all"]);
+    assert_eq!(rc, Some(1), "{said}");
+    assert!(!list.exists(), "{said}");
+    let (rc, by_id) = h.tight(0, &["read-key", "remove", &other.id]);
+    assert_eq!(rc, Some(1), "{by_id}");
+    let listed = text(&h.tehas(&[], &["read-key", "list"]).stderr);
+    assert_eq!(put_back(), [true, true], "why nobody may be sent there");
+    for said in [said, by_id, listed] {
+        assert!(said.contains("remove --all") || said.contains("run the command again"));
+        for way in ["newest", "keys.json back", "mode 0600"] {
+            assert!(!said.contains(way), "{way}: {said}");
+        }
+    }
+
+    // The way that is named holds, whatever comes back after it.
+    let done = h.tehas(&[], &["read-key", "remove", "--all"]);
+    assert!(done.status.success(), "{}", text(&done.stderr));
+    assert_eq!(put_back(), [false, false]);
+}
+
+/// The same with no room for the line either: to run the command again takes
+/// out the one key, and the words said that it does so for all.
+#[test]
+fn with_no_room_for_its_line_a_removal_by_id_speaks_of_its_own_key() {
+    let h = Host::new("read-key-own");
+    let (one, two) = (h.make(), h.make());
+    let list = h.home.join("read/keys.json");
+    let newest = fs::read_to_string(&list).unwrap();
+    fs::remove_file(&list).unwrap();
+    let (rc, said) = h.tight(0, &["read-key", "remove", &one.id]);
+    assert_eq!(rc, Some(1), "{said}");
+    let again = "run the command again";
+    for part in [&*one.id, again, "1 key more", "read-key remove --all"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    // What the words ask for does what they say, and no more.
+    let done = h.tehas(&[], &["read-key", "remove", &one.id]);
+    assert!(done.status.success(), "{}", text(&done.stderr));
+    fs::write(&list, newest).unwrap();
+    assert!(h.tehas(&[], &["read-key", "list"]).status.success());
+    assert_eq!([&one, &two].map(|k| h.opens(k)), [false, true]);
 }
 
 /// With no room and a log that cannot be read, the list alone knows which ids

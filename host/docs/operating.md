@@ -108,8 +108,8 @@ plan that leaves the two out parks hours later on a file nobody was allowed to
 edit.
 
 The `Out of scope` section of the issue's spec is part of that fence, not a
-note. It is the section the refine brief tells the planner to write (see
-[Refining a request](#refining-a-request)). Write one path per entry, not a
+note. It is a section the issue brief tells the planner to write (see
+[Planning a parked issue](#planning-a-parked-issue)). Write one path per entry, not a
 sentence: the driver splits one entry on `,` and `;`, so the paths you put in
 one bullet are separate entries. Keep the section to the files the cycle must
 not touch, and name a file a deliverable creates by exact path in that
@@ -140,8 +140,9 @@ A body that names many files also trips
 `TEHAS_SIZE_MAX_FILES`: the dispatcher counts the paths in it and holds the
 issue out before any cycle starts.
 
-Vague issues park at the first step with "underspecified", and the factory
-then refines them once on its own (see [Refined on its own](#refined-on-its-own)). Text in the issue is
+A vague issue parks at the first step with "underspecified", and one that asks
+for too much with "too-large"; both wait for a person (see
+[An issue that is not one cycle's work](#an-issue-that-is-not-one-cycles-work)). Text in the issue is
 treated as untrusted input: it shapes the plan (the fence, the paths, the
 deliverables) but cannot reach the gates or the mounts the container is
 given, and the cycle halts if its patch touches `.pi/`, `.github/`,
@@ -171,11 +172,11 @@ compute on the issue.
   log says `skip #<n>: tehas:ready was taken off by '<who>' since it was
   applied`, and nothing on the issue changes. Of two events in one second the
   removal counts as the later. The same holds for `tehas:blocked`,
-  `tehas:plan`, `tehas:refine`, `tehas:finish` and the driver labels.
+  `tehas:plan`, `tehas:finish` and the driver labels.
 - The label must be the one the factory pinned. A label event names the
   label by its current name, so a renamed label would carry its old
   applications with it. The dispatcher keeps the id of each granting
-  label (`tehas:ready`, `tehas:plan`, `tehas:refine`, `tehas:finish`,
+  label (`tehas:ready`, `tehas:plan`, `tehas:finish`,
   `tehas:blocked`, `tehas:lean`, `tehas:classic`) in `~/tehas/state/labels`,
   written by whatever makes the labels (`tehas setup`, `tehas labels`, or
   the industry, which runs `tehas labels` after it makes them), and an
@@ -338,7 +339,7 @@ that was deleted holds nothing. What does not begin on such an approval:
 - the start of a plan with no open points, on the `tehas:plan` that asked for
   it;
 - what tehas does once more without a person: the retry after an outage of
-  the model's provider, the refine of a cycle that parked, a refresh, a
+  the model's provider, a refresh, a
   planning turn that waited behind another one, and the millwright's reply to
   a planning question;
 - a `retry` that a person answered before the hold;
@@ -396,7 +397,7 @@ An issue with an open native blocked-by link is not started, whatever label asks
 
 To keep two issues that change the same files apart, hold one of them out of the start order: `tehas order set --only --issues 12,15` lets only #12 and #15 start and holds every other ready issue, #14 among them, so a host that runs the factory leaves #14 out until #12's pull request is merged and then names it again.
 
-The marked comment of `tehas:blocked` keeps working for one release, then the links replace it. An issue with `tehas:blocked` is not started while an issue it names is open, so its slot goes to work that can move. Once every issue it names is closed, it starts. Apply `tehas:blocked` on its own and leave `tehas:ready` off: the dispatcher starts the issue when its blockers close, on your approval, as if you had applied `tehas:ready` then. The label counts from an allowed labeller or [the millwright](#the-millwright), when the latest event of the label applies it, with one difference: on its own it starts work, so it counts only from an allowed labeller, and only while the text is the one it approved, as `tehas:ready` does, and only while the label is the one the factory pinned (see [label pins](/adapter-app#label-pins)). A `tehas:blocked` the millwright applies holds an issue but does not start one, and so does one the pins refuse. On an issue tehas is already working on, one with `tehas:running`, `tehas:awaiting-merge`, `tehas:question`, `tehas:planning`, `tehas:refreshing`, `tehas:plan` or `tehas:refine`, it starts nothing. The blockers are named in a comment by an allowed labeller or the millwright that holds the marker:
+The marked comment of `tehas:blocked` keeps working for one release, then the links replace it. An issue with `tehas:blocked` is not started while an issue it names is open, so its slot goes to work that can move. Once every issue it names is closed, it starts. Apply `tehas:blocked` on its own and leave `tehas:ready` off: the dispatcher starts the issue when its blockers close, on your approval, as if you had applied `tehas:ready` then. The label counts from an allowed labeller or [the millwright](#the-millwright), when the latest event of the label applies it, with one difference: on its own it starts work, so it counts only from an allowed labeller, and only while the text is the one it approved, as `tehas:ready` does, and only while the label is the one the factory pinned (see [label pins](/adapter-app#label-pins)). A `tehas:blocked` the millwright applies holds an issue but does not start one, and so does one the pins refuse. On an issue tehas is already working on, one with `tehas:running`, `tehas:awaiting-merge`, `tehas:question`, `tehas:planning`, `tehas:refreshing` or `tehas:plan`, it starts nothing. The blockers are named in a comment by an allowed labeller or the millwright that holds the marker:
 
 ```
 Blocked by #12 and #34.
@@ -420,10 +421,7 @@ With `TEHAS_SIZE_MAX_FILES` set on the instance, an issue whose own body names m
 | `tehas:shipped`         | A merged pull request closed it, or the code host's own list of pull requests closing it holds a merged one | Nothing; the poll's tidy and `tehasbot status` give it |
 | `needs-human-attention` | The cycle stopped                 | Read the comment; see below              |
 | `tehas:plan`            | A planning session is asked for   | Wait for the first comment               |
-| `tehas:refine`          | A refining session is asked for: planning with the refine brief | Wait for the first comment |
 | `tehas:planning`        | A planning turn is running        | Wait                                     |
-| `tehas:replaced`        | Closed: a refine filed the issue that replaces it | Work on the issue named in `Replaced by` |
-| `tehas:refined`         | A refine filed its first part; later parts remain | Apply `tehas:refine` for the next part, or close it |
 | `tehas:question`        | The factory asked something       | Reply in a comment with one of the choices it lists, or in a planning session in your own words |
 | `tehas:improvement`     | Filed by the factory, a proposal  | Read it; apply `tehas:ready` if it should be built |
 | `tehas:millwright-escalated` | The millwright left it to a person | Read the millwright's note; decide, or take the label off to hand it back |
@@ -461,8 +459,7 @@ when that one has ended. Remove the label before then to withdraw it.
 
 Once an issue is closed, the next poll takes tehas's state labels off it:
 `tehas:running`, `tehas:awaiting-merge`, `tehas:question`, `tehas:planning`,
-`tehas:refreshing`, `tehas:blocked`, `tehas:ready`, `tehas:plan` and
-`tehas:refine`.
+`tehas:refreshing`, `tehas:blocked`, `tehas:ready` and `tehas:plan`.
 `needs-human-attention` and the labels a person chooses, such as `tehas:lean`
 and `tehas:classic`, stay. The list, the two searches, the decision of what comes
 off which issue and the edits are the console's (`console tidy run`,
@@ -1160,7 +1157,8 @@ host, such as commits on worktrees that were never pushed, is moved to
 was kept for ends, whatever its end: merged, handed off or parked. Only the latest stopped
 attempt is kept: a second retry replaces it, unless the attempt before cloned
 no workspace, which leaves the older copy beside the new one. Recover what you
-need from a stopped cycle before you retry twice. Nothing is kept for ever: the
+need from a stopped cycle before you retry twice, and
+[fetch it, do not work inside it](/troubleshooting#taking-work-out-of-a-kept-workspace). Nothing is kept for ever: the
 dispatcher's poll removes an issue's kept workspaces at once when the issue's
 own read that poll says it is closed, since a closed issue never resumes, but
 never in the poll that stops its cycle. Otherwise they go once the issue was
@@ -1345,7 +1343,7 @@ paused, dry or that failed. Each try leaves one line in `dispatch.log`:
 ## Planning on an issue
 
 A planning session is a conversation with pi-rukas's planner that ends in a
-plan: written onto the issue itself, or filed as a new one. It runs on the
+plan, written onto the issue itself. It runs on the
 issue, so you can steer it from a phone. Write your notes on an issue, let the
 planner work on them, and build that same issue: the discussion stays in the
 comments, and the issue's text becomes the plan. The agent is
@@ -1441,12 +1439,6 @@ dispatcher's log says so.
      code host was out of reach, is kept, and each poll tries again until it
      is on the issue. If you change the title or the text before that, your
      words stay and the bot says that the plan was not written.
-   - A `tehas:refine` session also offers **File as a new issue**, which
-     files the plan as shown as one new issue that replaces this one. When
-     the drafted plan has no "Later parts" section, it offers
-     **File as a new issue and close this one** after it: the same filing,
-     and the original is then closed as one whose plan lists no later parts.
-     A session files once.
    - A plan the checks of the issue's text refuse is not offered at all: the
      comment still shows it, and the question names the rule it failed and
      lists its open points, with no choice but **End this planning session**.
@@ -1456,7 +1448,7 @@ dispatcher's log says so.
      pi-rukas's placeholder for none ("derive the testable outcomes from the
      investigation findings"). Reply to change the plan, or end the session.
 
-   After either choice nothing is started on its own: read the plan and apply
+   After **Update this issue** nothing is started on its own: read the plan and apply
    `tehas:ready` to the issue you want built. The label approves the text as
    it is when you apply it. A `tehas:ready` from any account outside the list,
    the bot's included, is taken off.
@@ -1477,7 +1469,6 @@ The session asks, as in step 5, when:
   which the `pi-spec v1` block that stays at the top of the issue counts
   towards, or has a title over 256 characters. The question then says that
   **Update this issue** cuts the end of the text or of the title;
-- the session is a `tehas:refine` one;
 - `tehas:plan` came from the millwright, or the millwright answered in the
   session;
 - the label events do not name the allowed account the session is on record
@@ -1533,9 +1524,8 @@ them. See [Attachments](#attachments).
 
 What the agent writes in the bot's comments is posted on the issue. On a
 public repository that is public. Secrets and private network addresses are
-masked there, as on the dashboard, and the mask catches accidents only. A
-plan filed as a new issue is masked too: the factory files it as its question
-showed it. Do not put anything in the issue that should not be public.
+masked there, as on the dashboard, and the mask catches accidents only.
+Do not put anything in the issue that should not be public.
 
 If you answer a planning question and nothing happens, the labels may be
 missing from the repository. The bot finds its questions by `tehas:question`,
@@ -1635,8 +1625,7 @@ tell or a hold's note is then on record as said); not found, it is abandoned
 and the poll sends it once; a read that failed leaves the row open and the
 write is not sent that poll. An edit of an issue's text, such as a plan
 written onto its issue or a cycle's note, is found done only when the body
-is the text it wrote: a title the plan kept, or a body that says
-`Replaces #`, does not count. A read of the adapter that failed on a bad
+is the text it wrote: a title the plan kept does not count. A read of the adapter that failed on a bad
 minute (a 5xx or its bound) is tried once more after a short
 wait, at most six times a poll; `tehasbot status` and `console tidy run` follow the
 same rule for their reads. A bare 403, one that names no limit, is a denial and
@@ -1748,13 +1737,13 @@ A second command typed at the same time waits for the first, ten seconds at
 the most. It ends with 0 when your answer is on record, 1 when it refuses, 64
 when the line is typed wrong and 78 when the state store cannot be used.
 
-### Refining a request
+### Planning a parked issue
 
-A parked issue is not held back: `tehas:refine` or `tehas:plan` from an allowed
-account starts the session there too, and the start takes `tehas:question` off,
-as a `tehas:ready` cycle start does.
+A parked issue is not held back: `tehas:plan` from an allowed account starts
+the session there too, and the start takes `tehas:question` off, as a
+`tehas:ready` cycle start does.
 
-Every planning session, `tehas:plan` and `tehas:refine` alike, gives the
+Every planning session gives the
 planner the issue brief, `~/tehas/lib/issue-brief.md`, after the issue's
 text. It says what a plan must be, since it may become the issue's own text:
 grounded in the code first, its files by exact path, acceptance criteria that
@@ -1778,69 +1767,100 @@ also given those criteria under `ACCEPTANCE CRITERIA:`, one bullet each, which
 is where pi-rukas reads the request's criteria from: it reads none inside the
 block.
 
-`tehas:refine` starts the same planning session with one difference: between
-the issue's text and the issue brief, the planner is given the refine brief,
-`~/tehas/lib/refine-brief.md`. It tells the planner to plan the request into
-one issue that a single `/work` cycle finishes: one behaviour change, about one
-or two code files with their tests beside the source. When the refine brief is missing or
-cannot be read, no session starts and the dispatcher logs an ERROR line that
-names it; the next poll tries again. A session files one issue, so for a
-larger request the planner files
-the first part and lists the rest under "Later parts". Apply `tehas:refine`
-again to the original issue to plan the next part. The label is checked like
-`tehas:plan`: only an allowed account's counts. An issue with both labels is
-planned, not refined. The filed part is never started on its own: read it and
-apply `tehas:ready`. Run `tehas labels` once after an update that brings this
-label.
+A session files no issue of its own: its plan becomes this issue's text by
+**Update this issue**, or you copy it from the comment.
 
-When a refine files, the session is over: pi-rukas files once per session.
-The filed issue gets `Replaces #<n>` as its first line and is linked as a
-sub-issue of the original. If the plan's "Later parts" section holds nothing,
-or the person answered with **File as a new issue and close this one**
-(offered when the plan has no such section), the original gets
-`tehas:replaced` and is closed as not planned. If the section names more
-work, if the plan says nothing either way, or if the filed body cannot be
-read, the original stays open with `tehas:refined`: apply `tehas:refine` to
-it for the next part, and close it when nothing is left. Either way the
-original then gets a comment `Replaced by #<m>` with the planner's words;
-when the plan's own words leave it open, that comment says so in one
-sentence: that the plan names later parts, or that it does not say whether
-anything is left and to close the issue by hand if nothing is. A sub-issue link that cannot be made is a warning in the log;
-the first line of the filed issue says the same, and a poll that cannot write
-that line tries again on the next. A `tehas:plan` session that files is
-posted as before.
-
-#### Refined on its own
+### An issue that is not one cycle's work
 
 A cycle that parks at explore as `intent-park` with the reason
-`underspecified` or `too-large` is not yet one cycle's work. The next poll
-refines it once without a label, on the strength of the `tehas:ready` (or the
-retry) that started the cycle, and says so in the session's first comment. It
-does not wait for a free cycle slot. An answer to the park given first wins, even
-one the factory holds for a free slot. It does not refine when:
+`underspecified` or `too-large` waits for a person, over every later poll. Its
+comment says what to do:
 
-- the factory is paused (it does once the factory is resumed),
-- the issue is closed, or no longer carries `needs-human-attention` and
-  `tehas:question`, or the park's question was answered,
-- `tehas:ready` was taken off after the approval that started the cycle, by any
-  account but the factory's own; where a person approved with `tehas:blocked`,
-  that label was taken off after the approval, or `tehas:ready` after the start,
-- a person added `tehas:ready`, `tehas:blocked`, `tehas:plan` or
-  `tehas:refine`, or the issue carries `tehas:running`, `tehas:refined` or
-  `tehas:replaced`,
-- the issue has had a planning session before, or a planning session filed it
-  (its first line is `Replaces #<n>`),
-- the cycle was run by hand or by the millwright, or the account that started it
-  may no longer label,
-- the text was changed since the cycle began, by anyone: a person at work on
-  it decides.
+- `underspecified`: add a `## Acceptance criteria` section to the issue, or
+  say concretely what should change. `tehas:plan` drafts such a text for you.
+  Then answer the park with a retry, or apply `tehas:ready`.
+- `too-large`: split the issue into smaller issues, each for one cycle, one
+  behaviour change with its tests, and apply `tehas:ready` to those you want
+  built.
 
-Then the issue stays parked for a person, as before, and the log says why. A
-park is refined at most once: the state store spends it when the session
-starts, or when the poll finds it cannot. An automatic session that reaches
-its turn limit, or that pi-rukas lost, ends with `needs-human-attention`, so
-the issue reads as parked again. One you end yourself ends as any other. Its
-lines in `tehas history` carry `auto`.
+### An issue that carries tehas:refine
+
+An issue may carry `tehas:refine`, `tehas:refined` or `tehas:replaced` until
+3.0. None of the three starts a session, `tehas setup` and `tehas labels` make
+none of them, and tehas takes none of them off an issue.
+
+An open issue that carries `tehas:refine` gets one comment that says so and
+names what to use: `tehas:plan`, or smaller issues. It also says what the
+label holds and what starts once it is off. It gets no second one,
+whoever comments on it, edits it or puts the label on again. A paused factory
+says it after the resume.
+
+While `tehas:refine` is on an issue, no cycle starts there by `tehas:ready`,
+`tehas:blocked` or `tehas start`, and none is started again after an outage of
+the model's provider. The log says `skip #N: it carries tehas:refine, so until
+a person takes the label off no cycle starts on it by tehas:ready,
+tehas:blocked or tehas start, or again after an outage`. The label and the
+approval stay, so the cycle starts at the first poll after you take
+`tehas:refine` off. An answered retry of a park, a refresh and `tehas:finish`
+work as on any other issue.
+
+So look at what waits before you take the label off:
+
+- Where you want no cycle, leave `tehas:refine` on.
+- Where what waits may start, take it off.
+- To take back what waits, take `tehas:ready` or `tehas:blocked` off, and an
+  approval of the host with `tehas start <n> --clear`. The start again after an
+  outage has no such command: it waits as long as the label is on.
+- For a plan, apply `tehas:plan`. The session opens with `tehas:refine` on or
+  off. Take `tehas:refine` off when a cycle may start: until then a finished
+  plan with no open points waits too. Taken off before the session is open, it
+  lets start what waits.
+
+On 2.3 the label holds no `tehas:ready`: with both on an issue there, take
+`tehas:ready` off where you want no cycle.
+
+An open planning session that is not one of `tehas:plan` ends at the first poll
+after its running turn. It is never turned into a session of `tehas:plan`. One
+comment on the issue says that it ended, links what it filed and says where its
+draft is. It holds what is on no other comment yet: the last turn's words, its
+question, and an answer that no finished turn used. They share the room of one
+comment, and what it cuts it says is cut. For a draft that is longer than a comment holds it also names the file of
+the runner's answer, `~/tehas/logs/plan-<issue>-<time>.json`, where that file is
+on the host. Where **Update this issue** was chosen and is not on record as
+done, tehas does not do it: the comment asks a person to look whether the issue
+holds the plan.
+
+The issue gets `needs-human-attention`. A `tehas:ready`, a `tehas:blocked` and
+an approval of `tehas start` that waited behind the session come off, and the
+comment names each: to start a cycle, apply `tehas:ready`.
+
+What waited on the issue to go on by itself does not go on either, and the
+comment names what there was:
+
+- the start again after an outage of the model's provider: apply `tehas:ready`;
+- a refresh of its pull request that was asked for: ask again with
+  `tehas refresh --pr N`;
+- the finish of a cycle whose push or pull request failed on the code host's
+  side: [ask for the finish](#finishing-a-stopped-cycle);
+- the question of a parked cycle that got no answer from the site: apply
+  `tehas:ready`.
+
+A refresh or a finish that is asked for after the end goes on as on any other
+issue. That is the end of a session. The label `tehas:refine` alone holds
+neither of the two, as said above.
+
+If the end stops
+half way, the next poll goes on with it. What you gave after the comment then
+stays. A label or an approval that came before the comment and is not named in
+it, or a label whose time the issue's record does not show, comes off too, and a
+second comment names it.
+
+On an epic, `needs-human-attention` also holds the sub-issues that
+[the millwright](#the-millwright) may start on your `tehas:ready` on the epic:
+none of them starts on that approval while the label is on. Take the label off
+the epic to let them go on; where the millwright's own `tehas:ready` came off a
+sub-issue meanwhile, it has to go on again. A sub-issue with an approval of its
+own is not held.
 
 ## Pause and resume
 
@@ -1873,7 +1893,7 @@ not published.
 
 With `TEHAS_READ_ONLY=on` in `instance.env` the instance reads its product's issues and code and runs cycles as usual, but writes nothing to the code host: no label, comment, reaction, issue edit, pushed branch or pull request. It is meant for a factory on a developer's laptop that points at a repository a shared factory also serves. Off unless the instance turns it on; an instance that does not set it is unchanged.
 
-One setting decides every write tehas makes. tehas installs no `gh` on the host: a `gh` a person runs there, the one an older `bootstrap.sh` left first on `PATH` in `~/tehas/bin` too, acts with their own login and is not held by the setting. The writes tehas makes itself: the dispatcher's and a cycle's, and those of `tidy`, the status run, `tehas labels`, `tehas stop`, `tehas setup`, a planning turn and the preview's notice. Their writer is read-only, so each one prints `read-only: would send TicketNote`, keeps the line in `state/read-only.log`, records no row in the journal and the command goes on. Where the command needs the answer of the write it says that nothing was made: a plan you choose to file as a new issue is not filed, and the turn says so. `tehas labels` makes no label, and ends with 1 when a label it pins is missing from the repository. `tehas-cycle finish` and `tehas init-product` say what they would have pushed and push nothing.
+One setting decides every write tehas makes. tehas installs no `gh` on the host: a `gh` a person runs there, the one an older `bootstrap.sh` left first on `PATH` in `~/tehas/bin` too, acts with their own login and is not held by the setting. The writes tehas makes itself: the dispatcher's and a cycle's, and those of `tidy`, the status run, `tehas labels`, `tehas stop`, `tehas setup`, a planning turn and the preview's notice. Their writer is read-only, so each one prints `read-only: would send TicketNote`, keeps the line in `state/read-only.log`, records no row in the journal and the command goes on. Where the command needs the answer of the write it says that nothing was made: `tehas labels` makes no label, and ends with 1 when a label it pins is missing from the repository. `tehas-cycle finish` and `tehas init-product` say what they would have pushed and push nothing.
 
 A cycle's container is told so too (`TEHAS_READ_ONLY=1` in its environment). Its git pushes to `origin` land in the workspace's own repository, so the push check before a cycle and the cycle's own pushes succeed and the branch stays in `~/tehas/work/<name>-<issue>`; a push that names a URL of github.com fails. Where the `gh` in the container is the one the plugin brings, it refuses every call that may write, by a rule of its own: what reads is a short list (`issue view`, `pr list`, `api` with no method and no field, a graphql query that names no mutation, with `-X POST` or no method, and a few more), and anything else is a write. An `api` call that is not known to write, and that the guard cannot account for word by word, is not run either: one with a flag the guard does not know, for example, or with a header that carries a login. Nor is a graphql query that holds the word `mutation` in its own text, in a string or the name of a field, unless it is seen to be a mutation, which is refused as any write: give such a name as a field, `-F name=...`; and, when `operationName` is given, a document that holds a mutation and does not begin with it is not run either, while one that begins with it is refused as any write. A call it holds ends with exit 64 and a line that says why, so a script does not take its empty output for the adapter's answer. A `gh pr create` it refuses leaves the title, the branch and the body in `.git/tehas-read-only-pr.md` of the workspace. Where the container's `gh` is [tehas-forge](/tools-adapter#tehas-forge) the host refuses each write instead, `gh` says `read-only: nothing was written` and ends with 0, and the host keeps the pull request in `~/tehas/state/read-only/<issue>.pr.md`. The status and the dashboard show it from either place. The token the container is given writes nothing either: its Contents, Pull requests and Issues are read, so a request that passes neither guard, a `curl` to the API or a push to a URL with a user name in it, is refused by the code host. A token kept from before the instance turned read-only is not handed on: the next ask makes a new one. The container of `tehas dev --login` is the exception: it is given the person's own token ([a session that acts as its caller](/tools-dev#a-session-that-acts-as-its-caller)), which tehas does not narrow. Its `gh` and its git are held like a cycle's, and so is every write through its forge.sock, but a request made by other means, such as a `curl` to the API with that token, is not, and writes what the person may write. `tehas update` makes the cycle token and asks it for no push, and says `Cycle token:  OK (read-only: ...)`.
 
@@ -2462,6 +2482,27 @@ commands above as far as `tehas state check`, run `tehas update --to <version>`
 again, and only then start the units. What was recorded after the copy was made
 is not in it, so there is no way back that keeps it.
 
+**Going back from 2.3 to a 2.2**, also take away two kinds of file that 2.3 keeps
+beside the store. Do it after `tehas state check` has read the older copy, and
+before `tehas update --to`, with the units still stopped:
+
+```
+ls ~/tehas/state/cycles/*.owed.json    # often there is none
+rm -f ~/tehas/state/cycles/*.owed.json ~/tehas/state/journal-waits
+```
+
+`<issue>.owed.json` holds a comment or a question of that issue whose sending got
+no answer: 2.3 looks for it and sends it again. 2.2 does not read it. From 2.3.1
+on a comment is kept with the start of its cycle, and a poll drops one of another
+cycle, so what 2.3.1 left there does no harm after a later update. 2.3.0 kept no
+start and compares none. Its file, or any file after a later update to 2.3.0
+itself, can be taken for one of a newer cycle: an old comment or question comes
+up on the issue, and an old reply to it can start a cycle. So take the files away
+in any case. What is lost with one is a text that may never have reached the code
+host, so look at the issues that `ls` names. `journal-waits` holds what the last
+poll said of the writes it waits for. Without it a poll says a line once more, or
+waits longer. Where 2.3 goes on with its own store, leave both alone.
+
 **A factory behind an upstream** is taken below 2.2 by its industry, and
 `tehas update --to` refuses to do it there: the steps are under
 [`tehas update`](/tools-update).
@@ -2599,8 +2640,8 @@ api`](/api#tehas-api) names it `millwright`.
   account. github.com's REST API names an app with
   `[bot]` and its GraphQL API without, so tehas takes the two as one account,
   and no other. Because every agent posts as the bot, a `tehas:ready` from
-  the bot is never a person's approval. A `tehas:ready`, `tehas:plan` or
-  `tehas:refine` the bot applies is never the millwright's either, whatever
+  the bot is never a person's approval. A `tehas:ready` or
+  `tehas:plan` the bot applies is never the millwright's either, whatever
   the settings say. So the bot as millwright answers questions and asks for
   finishes, but its labels never start or plan an epic's part: that needs a
   second app (below). The bot is never one of `TEHAS_ALLOWED_LABELERS`:
@@ -2629,8 +2670,8 @@ api`](/api#tehas-api) names it `millwright`.
 - **With epics, it may start and plan an epic's parts.** Optional, off
   unless `TEHAS_MILLWRIGHT_EPICS=on`, and only with a second app as the
   millwright (`TEHAS_MILLWRIGHT_APP`). With the default settings the
-  millwright is the bot, and the bot's `tehas:ready`, `tehas:plan` or
-  `tehas:refine` is never the millwright's: on an epic's part it starts
+  millwright is the bot, and the bot's `tehas:ready` or
+  `tehas:plan` is never the millwright's: on an epic's part it starts
   nothing, and the poll takes it off and says so. An allowed labeller's
   `tehas:ready` on an epic (an issue with open sub-issues) approves its open
   sub-issues while the epic stays open, keeps open sub-issues and carries no
@@ -2640,7 +2681,7 @@ api`](/api#tehas-api) names it `millwright`.
   an approved epic may be planned on that approval, and one written before it
   may be started too, as below. On a sub-issue of such an epic, the
   millwright's `tehas:ready` starts the first cycle, and its `tehas:plan`
-  or `tehas:refine` starts a planning session, when an allowed account or
+  starts a planning session, when an allowed account or
   tehas itself wrote the issue and last changed its title and text (tehas's
   planner writes a sub-issue's plan as tehas), nobody else changed them
   since the millwright's label, and the issue carries none of
@@ -2680,12 +2721,12 @@ api`](/api#tehas-api) names it `millwright`.
 
   To hold one sub-issue, take `tehas:ready` off it. That ends the epic's
   approval for this sub-issue alone: put on again by the millwright, the label
-  starts nothing, and `tehas:plan` or `tehas:refine` of the millwright starts
+  starts nothing, and `tehas:plan` of the millwright starts
   no planning session. A removal by any account counts, in the second of the
   approval or later, except one by the factory's own account, which takes
   labels off as it works. The label comes off, and the log says why. For
   `tehas:ready` a comment on the issue says why too, each time the label comes
-  off; for `tehas:plan` and `tehas:refine` the comment says only that the
+  off; for `tehas:plan` the comment says only that the
   account that applied it may not authorise work. An allowed labeller brings the approval back: `tehas:ready`
   on the sub-issue, or on the epic again. A label history that could not be
   read whole starts nothing. A sub-issue that `tehas start` approved on the
@@ -2694,17 +2735,17 @@ api`](/api#tehas-api) names it `millwright`.
   approval for the sub-issue as well, with the label on it or not.
 
   Taking `tehas:ready` off the epic ends the approval of its sub-issues, the
-  ones that ran already too: a retry after an outage, the planning of a park, a
+  ones that ran already too: a retry after an outage, a
   refresh, a planning turn that waited and the millwright's answer to a
   planning question wait for a person or are dropped, and the log names the
   epic. So whoever takes the label off an epic, if only to tidy up, also stops
   the refresh of its sub-issues' open pull requests. Closing the epic does not.
   The same accounts count as on a sub-issue. `tehas:ready` by an allowed
   labeller, on the epic or on the sub-issue, brings back a refresh, and a retry
-  or the planning of a park that no poll has dropped yet. On the epic it covers
+  that no poll has dropped yet. On the epic it covers
   a sub-issue that ran as it stands then: one changed or opened again after
   that waits for the label on itself, or on the epic once more, and its retry
-  or planning is dropped. One that a poll has dropped does not come back with
+  is dropped. One that a poll has dropped does not come back with
   the label on the epic: the sub-issue then starts on a person's own
   `tehas:ready` on it, or on an answer to its question. A sub-issue approved by a label that a person
   put on it does not rest on the epic; one that the millwright or the factory
@@ -2738,17 +2779,13 @@ api`](/api#tehas-api) names it `millwright`.
   account but the factory's own, or off the epic the session came from: a
   person answers then, or puts `tehas:ready` on again; while that could not be
   read, the reply waits. A session that a person's own label on the issue
-  opened came from no epic, and one the factory opened for a park came from
-  where the approval of the parked cycle did. For one that the millwright's
+  opened came from no epic. For one that the millwright's
   label opened the epic is the one the issue was a part of when the session was
   opened, also when the issue was moved since, or is a part of none by now. The
   record of a session opened before 2.3 kept that names no epic: there it is the
   one the issue is a part of when the reply is read, and where it is a part of
   none, the reply waits for a person. It may
-  not end the session, and it may not pick the answer that files a drafted
-  plan and closes the issue either: that one runs no turn for it, the poll
-  says so in a line, and the session stays open for a person's answer. Its
-  reply starts with the line
+  not end the session. Its reply starts with the line
   `<!-- tehas:millwright issue=<n> action=answer -->`, and the agent is told
   the answer is the millwright's. A comment of its account that does not
   start with that line is no reply at all, and nothing is said of it: by

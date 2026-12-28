@@ -13,6 +13,7 @@ use crate::after::{After, Ended};
 use crate::facts::{first_bytes, line, two_lines, words, Facts, File};
 use crate::last_attempt;
 use crate::loose::Node;
+use crate::run_word::RunWord;
 use crate::runner::{self, cut, kept, names_issue};
 use serde_json::{json, Map, Value};
 use tehas_core::driver::{Driver, BY_DEFAULT};
@@ -157,11 +158,14 @@ pub fn comments_said(f: &Facts) -> String {
         .reason
         .get()
         .map(|r| {
-            runner::word(
-                r,
-                |ch| ch.is_ascii_alphanumeric() || " _.,:-".contains(ch),
-                200,
-            )
+            let in_said = |ch: char| ch.is_ascii_alphanumeric() || " _.,:-".contains(ch);
+            // The first line, where the whole text begins with the same words.
+            let first = runner::word(r.lines().next().unwrap_or(""), in_said, 200);
+            if runner::word(r, in_said, 200).starts_with(&first) {
+                first
+            } else {
+                tehas_core::mask::WITHHELD.to_string()
+            }
         })
         .filter(|r| !r.is_empty())
         .unwrap_or_else(|| "no reason given".to_string());
@@ -530,6 +534,13 @@ fn text(o: &Value, k: &str) -> String {
     }
 }
 
+/// The name of the newest log of a run of the issue, as tehas work names one.
+fn driver_log(f: &Facts) -> Option<&str> {
+    let name = f.run_log.as_ref()?.name.rsplit('/').next()?;
+    let shape = format!(r"^work-{}-[0-9]+-[0-9]+\.jsonl$", f.issue);
+    re(&shape, name).then_some(name)
+}
+
 /// The fields of a park's marker: its step and kind, cut to the marker's
 /// words, whether the model provider failed, and its sig, its free text in
 /// the hash only.
@@ -540,17 +551,19 @@ fn park_fields(
     kind: &str,
     cause: &str,
 ) -> (String, String, String) {
-    let low = |s: &str| {
-        cut(
-            &kept(s, |c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'
-            }),
-            40,
-        )
-    };
     let s = if step == "-" { "" } else { step };
     let sig = tehas_core::question::park_sig(step, cap, park_reason, kind, cause);
-    (low(s), low(kind), sig)
+    (marker_word(s), marker_word(kind), sig)
+}
+
+/// A step or a kind as the park's marker has it.
+fn marker_word(s: &str) -> String {
+    let low = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    runner::word(s, low, 40)
+}
+
+fn in_cap(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "_.:-".contains(c)
 }
 
 /// tehas_park_marker: the fields of a park for the millwright, its free
@@ -593,16 +606,8 @@ fn park_typed(
 /// q_park_repeat: the line a repeating park says of itself, in the host's
 /// own words. Nothing of a failure's free text reaches the comment.
 fn repeat_line(step: &str, cap: &str) -> String {
-    let step = cut(
-        &kept(step, |c| {
-            c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'
-        }),
-        40,
-    );
-    let cap = cut(
-        &kept(cap, |c| c.is_ascii_alphanumeric() || "_.:-".contains(c)),
-        80,
-    );
+    let step = marker_word(step);
+    let cap = runner::word(cap, in_cap, 80);
     let mut line =
         " This park repeats the one before it: number 1 of the parks in a row that stopped"
             .to_string();
@@ -867,12 +872,12 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     }
     let outcome = result.text().and_then(|t| runner::outcome(t, issue));
     let said = outcome.clone().unwrap_or_default();
-    let w = |s: &str| kept(s, |c| c.is_ascii_alphanumeric() || "_.-".contains(c));
-    let mut status = v(&w(outcome.as_ref().map_or("unknown", |o| &o.status)));
-    let mut step = v(&w([&said.failed_step, &said.last_step]
+    let mut status = RunWord::from(outcome.as_ref().map_or("unknown", |o| &*o.status));
+    let mut step: RunWord = [&said.failed_step, &said.last_step]
         .into_iter()
         .find(|s| !s.is_empty())
-        .map_or("-", String::as_str)));
+        .map_or("-", String::as_str)
+        .into();
     let result_branch = v(&said.branch);
     let (handoff, lean_posted) = {
         let b = said.handoff_body.clone();
@@ -890,16 +895,9 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         }
     };
     let pr_state = said.pr_state.clone();
-    let mut park_reason = v(&cut(
-        &kept(&said.park_reason, |c| c.is_ascii_lowercase() || c == '-'),
-        40,
-    ));
-    let mut cap = v(&cut(
-        &kept(&said.cap, |c| {
-            c.is_ascii_alphanumeric() || "_.:-".contains(c)
-        }),
-        80,
-    ));
+    let kebab = |c: char| c.is_ascii_lowercase() || c == '-';
+    let mut park_reason = v(&runner::word(&said.park_reason, kebab, 40));
+    let mut cap = v(&runner::word(&said.cap, in_cap, 80));
     if status.is_empty() {
         status = "unknown".into();
     }
@@ -976,26 +974,23 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     let stalled = match f.file("stalled").text() {
         Some(t) => {
             let (a, b) = two_lines(t);
-            let at = cut(
-                &kept(&b, |c| c.is_ascii_alphanumeric() || "_.-".contains(c)),
-                40,
-            );
+            let at = RunWord::from(&*b);
             if !secs(&a) {
                 warn(
                     &mut r,
                     format!("the stall note of #{issue} holds no count of seconds, so the stall is not recorded"),
                 );
-                ("0".to_string(), String::new())
+                ("0".to_string(), RunWord::default())
             } else {
                 let s = if at.is_empty() || at == "-" {
-                    String::new()
+                    RunWord::default()
                 } else {
                     at
                 };
                 (a, s)
             }
         }
-        None => ("0".into(), String::new()),
+        None => ("0".into(), RunWord::default()),
     };
     let timed = match f.file("timed").text() {
         Some(t) => {
@@ -1008,17 +1003,17 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
                     &mut r,
                     format!("the time limit note of #{issue} holds no count of seconds, so the stop is not recorded"),
                 );
-                ("0".to_string(), String::new(), String::new())
+                ("0".to_string(), String::new(), RunWord::default())
             } else {
                 let s = if re(r"^[A-Za-z0-9_.:-]{1,40}$", &at) && at != "-" {
-                    at
+                    RunWord::from(&*at)
                 } else {
-                    String::new()
+                    RunWord::default()
                 };
                 (n, by, s)
             }
         }
-        None => ("0".into(), String::new(), String::new()),
+        None => ("0".into(), String::new(), RunWord::default()),
     };
     // The signal note: the signal's name, or - when not known, and the step.
     let signal = f.file("signal").text().map(|t| {
@@ -1031,30 +1026,26 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             String::new()
         };
         let at = if re(r"^[A-Za-z0-9_.:-]{1,40}$", &at) && at != "-" {
-            at
+            RunWord::from(&*at)
         } else {
-            String::new()
+            RunWord::default()
         };
         (name, at)
     });
     // The disk stop (src/scratch.rs): `cap <held> <max>` or
     // `floor <held> <free> <floor>`, then the step in flight.
-    let disk: Option<(String, Vec<u64>, String)> = f.file("disk").text().and_then(|t| {
+    let disk: Option<(String, Vec<u64>, RunWord)> = f.file("disk").text().and_then(|t| {
         let (a, b) = two_lines(t);
         let ws: Vec<&str> = a.split(' ').collect();
         let figures: Option<Vec<u64>> = ws.iter().skip(1).map(|w| w.parse().ok()).collect();
         let figures = figures?;
         let shaped = matches!((ws[0], figures.len()), ("cap", 2) | ("floor", 3));
-        let at = cut(
-            &kept(&b, |c| c.is_ascii_alphanumeric() || "_.-".contains(c)),
-            40,
-        );
-        let at = if at == "-" { String::new() } else { at };
-        shaped.then(|| (ws[0].to_string(), figures, at))
+        let at = Some(RunWord::from(&*b)).filter(|at| *at != "-");
+        shaped.then(|| (ws[0].to_string(), figures, at.unwrap_or_default()))
     });
     let (stalled_secs, stalled_step) = &stalled;
     let (timed_secs, timed_by, timed_step) = &timed;
-    let disk_step = disk.as_ref().map_or("", |d| d.2.as_str());
+    let disk_step = disk.as_ref().map(|d| d.2.clone()).unwrap_or_default();
     let mut step_wanted = step == "-";
     if !disk_step.is_empty() {
         step_wanted = false;
@@ -1092,7 +1083,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
                     log_read = runner::read_word(l.whole()).to_string();
                     log_words = true;
                     if step_wanted && !run.step.is_empty() {
-                        step = run.step;
+                        step = RunWord::from(&*run.step);
                         log_from = "log";
                     }
                     log_branch = run.branch;
@@ -1161,7 +1152,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     }
     let s60 = |s: &str| s.parse::<i64>().unwrap_or(0) / 60;
     if stalled_secs != "0" {
-        if ["running", "unknown", "interrupted"].contains(&status.as_str()) {
+        if ["running", "unknown", "interrupted"].contains(&&*status) {
             status = "stalled".into();
         }
         killed += &format!(
@@ -1171,7 +1162,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     }
     // The time limit, from the one read of the timed file above.
     if timed_secs != "0" {
-        if ["running", "unknown", "interrupted"].contains(&status.as_str()) {
+        if ["running", "unknown", "interrupted"].contains(&&*status) {
             status = "timeout".into();
         }
         if step == "-" && !timed_step.is_empty() {
@@ -1205,11 +1196,11 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         ),
     });
     if let Some(why) = &disk_why {
-        if ["running", "unknown", "interrupted"].contains(&status.as_str()) {
+        if ["running", "unknown", "interrupted"].contains(&&*status) {
             status = "stopped".into();
         }
         if step == "-" && !disk_step.is_empty() {
-            step = disk_step.to_string();
+            step = disk_step.clone();
             step_from = "disk";
         }
         killed += &format!(" At step `{step}` {why}, so tehas stopped it.");
@@ -1298,9 +1289,10 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         reason = runner::cut_reason(
             &format!("tehas stop ended the cycle, run by {stopped_by} at {stopped_at_shown}, step {step} in flight{tail}"),
         );
-    } else if let Some((name, _)) = signal.as_ref().filter(|_| {
-        cap.is_empty() && ["running", "unknown", "interrupted"].contains(&status.as_str())
-    }) {
+    } else if let Some((name, _)) = signal
+        .as_ref()
+        .filter(|_| cap.is_empty() && ["running", "unknown", "interrupted"].contains(&&*status))
+    {
         own = "signal";
         stop_why = if name.is_empty() {
             "a stop signal came to tehas work and it stopped the container".to_string()
@@ -1327,11 +1319,11 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     // none. A cap the run had, and a person's stop, come first.
     let process_limit = cap.is_empty() && forks != "0" && !stopped_by_person;
     if process_limit {
-        let at = kept(&step, |c| c.is_ascii_alphanumeric() || "_.-".contains(c));
-        cap = if at.is_empty() || at == "-" {
-            "process-limit".to_string()
+        let own = "process-limit";
+        cap = if step == "-" {
+            own.to_string()
         } else {
-            cut(&format!("process-limit:{at}"), 80)
+            format!("{own}:{step}")
         };
         let tail = if reason.is_empty() {
             String::new()
@@ -1510,6 +1502,11 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             format!(" (`{park_reason}`)")
         };
         why = format!(" pi-rukas stopped on the cap `{cap}`{pr_why}.");
+        why += match (cap.as_str(), park_reason.as_str()) {
+            ("intent-park", "underspecified") => " The issue does not say enough to build from: add a `## Acceptance criteria` section to it before you retry it.",
+            ("intent-park", "too-large") => " The issue is too large for one cycle: split it into smaller issues.",
+            _ => "",
+        };
     }
     if cap == "deadline" {
         why += " It reached its deadline before the time limit and started no new step.";
@@ -1673,10 +1670,15 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         add: vec![Mark::State(state)],
     };
     let comment = |body: &dyn Fn(&str) -> String| comment_of(body);
-    let log_where = format!(
+    let mut log_where = format!(
         "the run log is `~/tehas/logs/dispatch-work-{issue}.log` on `{}`",
         f.hostname
     );
+    // Where its driver ran, the newest log of a run is this cycle's.
+    if let Some(log) = driver_log(f).filter(|_| watched) {
+        let end = if no_result { "" } else { ".result.json" };
+        log_where += &format!(", and what its driver said is in `~/tehas/logs/{log}{end}` there");
+    }
     let mut kept_at = if f.workdir_dir {
         f.workdir.clone()
     } else if f.before_retry_dir {
@@ -2137,7 +2139,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         });
     }
     let pr_said = if pr.is_empty() { "none" } else { &pr };
-    let said_status = if end_status.is_empty() {
+    let said_status: &str = if end_status.is_empty() {
         &status
     } else {
         &end_status
@@ -2159,7 +2161,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         issue,
         attempt: f.attempt.to_string(),
         status: said_status.to_string(),
-        step: step.clone(),
+        step: step.to_string(),
         rc: rc.to_string(),
         oom: kills.clone(),
         forks: forks.clone(),
@@ -2190,7 +2192,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     h.insert("started".into(), json!(f.started));
     h.insert("rc".into(), json!(rc));
     for (k, val) in [
-        ("status", said_status.as_str()),
+        ("status", said_status),
         ("step", &step),
         ("cap", &cap),
         ("park_reason", &park_reason),
@@ -2240,8 +2242,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             issue,
             started: f.started,
             rc,
-            status: said_status.clone(),
-            step: step.clone(),
+            status: said_status.to_string(),
+            step: step.to_string(),
             pr: pr.clone(),
             kills: kills.clone(),
             image: image_id.clone(),

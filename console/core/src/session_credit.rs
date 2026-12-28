@@ -12,8 +12,6 @@ pub struct Opened {
     pub at: Option<i64>,
     /// The label, empty when the record names none.
     pub label: String,
-    /// The factory opened it itself, for the park of a cycle.
-    pub auto: bool,
     /// The label event it was opened on, None on a record of before 2.3's
     /// store and of a session opened by hand, and the epic that one is on.
     pub event: Option<String>,
@@ -42,7 +40,6 @@ struct Row {
     answers: Option<Vec<Answer>>,
     opened_at: Option<i64>,
     label: Option<String>,
-    auto: Option<bool>,
     event_id: Option<String>,
     epic_issue: Option<u64>,
 }
@@ -69,22 +66,11 @@ impl Record {
             opened: Opened {
                 at: row.opened_at,
                 label: row.label.unwrap_or_default(),
-                auto: row.auto == Some(true),
                 event: row.event_id,
                 epic: row.epic_issue,
             },
         })
     }
-}
-
-/// The approval a cycle rests on, for a session the factory opened for its
-/// park.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Root {
-    /// When it was given.
-    pub at: Option<i64>,
-    /// Where it was given with a label: the label event.
-    pub event: Option<String>,
 }
 
 /// A planning session of `issue`, as its records and the site say it now.
@@ -94,9 +80,6 @@ pub struct Session<'a> {
     pub opened: &'a Opened,
     /// The epic the issue is a part of now.
     pub parent: Option<u64>,
-    /// The approval its cycle rests on, None where the record holds none, and
-    /// an error where it was not read.
-    pub root: Result<Option<&'a Root>, ()>,
     /// The host only reads (`TEHAS_READ_ONLY`), so it took no label off.
     pub read_only: bool,
 }
@@ -114,12 +97,9 @@ impl Credits {
     /// a person: no removal ended it since it was given. The answer is the
     /// epic it came from, if one, and since when a hold counts against it. A
     /// person's reply was given at `replied`, and what a record names the
-    /// label event of when the site says of that. One opened for a park whose
-    /// cycle began on no label goes by when that approval was given: a comment
-    /// by the site's time, and `tehas start` by the host's own, which no other
-    /// clock knows of. For any other record that names no event, of before
-    /// 2.3's store or of a session opened by hand, the host's time `kept`
-    /// stands in.
+    /// label event of when the site says of that. For a record that names no
+    /// event, of before 2.3's store or of a session opened by hand, the
+    /// host's time `kept` stands in.
     pub fn session_stands(
         &self,
         s: &Session<'_>,
@@ -138,9 +118,7 @@ impl Credits {
                 };
                 since.map_err(|e| (given, e))?
             }
-            (None, None) => {
-                (s.unlabelled_at().or(kept)).ok_or((n, Ended::Unread(Why::Unordered)))?
-            }
+            (None, None) => kept.ok_or((n, Ended::Unread(Why::Unordered)))?,
         };
         self.outlasts_from(n, from, since)?;
         Ok((from.filter(|p| *p != n), since))
@@ -150,10 +128,7 @@ impl Credits {
     /// epic: the one the label event is on that the record names, wherever the
     /// issue is a part now. A record that names none is one of before 2.3's
     /// store, or of a session opened by hand, and for those alone the rest is
-    /// asked. One the factory opened for a park has no label behind it and
-    /// rests on what the cycle rests on, whether or not the host takes an
-    /// approval of that kind still. A person's label behind any other is
-    /// on the issue itself. The rest came from the epic, the one the issue is a
+    /// asked. A person's label behind it is on the issue itself. The rest came from the epic, the one the issue is a
     /// part of now, and for one the millwright asked for there is no answer
     /// where there is none.
     fn session_from(&self, s: &Session<'_>) -> Result<Option<u64>, EndedOn> {
@@ -162,15 +137,7 @@ impl Credits {
             return Ok(Some(on.epic.unwrap_or(n)));
         }
         let at = on.at.ok_or((n, Ended::Unread(Why::Unordered)))?;
-        if on.auto {
-            let Ok(root) = s.root else {
-                return Ok(None);
-            };
-            if let Some(root) = root {
-                return Ok(self.given_on(n, s.parent, root.event.as_deref()));
-            }
-        }
-        let label = GrantLabel::named(&on.label).filter(|_| !on.auto);
+        let label = GrantLabel::named(&on.label);
         let asked = label.map_or(AskedBy::Unsaid, |l| self.asked_by(n, l, at));
         Ok(match (asked, s.parent) {
             (AskedBy::Person, _) | (AskedBy::Unsaid, None) => Some(n),
@@ -257,15 +224,5 @@ impl Credits {
             Err(ended) => Err(HeldBy::Ended(ended)),
             Ok(anew) => Ok(anew.map(|at| (epic, at))),
         }
-    }
-}
-
-impl Session<'_> {
-    /// When the approval was given that a session opened for a park rests on,
-    /// where that one was given with no label. A comment counts whether or not
-    /// the host takes an approval by comment still.
-    fn unlabelled_at(&self) -> Option<i64> {
-        let root = self.root.ok()??;
-        root.at.filter(|_| self.opened.auto && root.event.is_none())
     }
 }

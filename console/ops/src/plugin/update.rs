@@ -39,7 +39,7 @@ use tehas_core::plugin::{self, is_name, needs, Cap, Pin, Pinned};
 use tehas_core::settings::rules::switch;
 use tehas_core::text::coded;
 
-/// What the step said, and whether a plugin was refused.
+/// What the step said, and whether a plugin was refused or not read.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Said {
     pub lines: Vec<String>,
@@ -618,7 +618,7 @@ fn plugins(
                 continue;
             }
             let (line, came) = not_known(pin, &s, &why);
-            said.refused |= s.state != Word::Ready;
+            said.refused = true;
             said.lines.push(line);
             said.came.extend(came);
             if s.state == Word::Ready && !domain.is_empty() {
@@ -2468,8 +2468,8 @@ pub(super) mod tests {
     }
 
     /// A slow host turns nothing off: the state, the record and the menu of a
-    /// plugin whose read ran out of time are the ones before, and the update
-    /// says that it does not know.
+    /// plugin whose read ran out of time are the ones before. The update says
+    /// that it does not know, and ends with 1.
     #[test]
     fn a_read_that_ran_out_of_time_leaves_a_plugin_on() {
         for at in ["ls-tree -r", "cat-file blob", "cat-file -s"] {
@@ -2489,7 +2489,7 @@ pub(super) mod tests {
             let lists = x.ran.iter().filter(|l| l.contains("ls-tree -r"));
             assert_eq!(lists.count(), 1, "{at}: read once");
             assert_eq!(kept(&home), before, "{at}");
-            assert!(!said.refused, "{at}: {said:?}");
+            assert!(said.refused, "{at}: the update ends with 1: {said:?}");
             assert_eq!(said.came[0].refusal, None);
             let line = &said.lines[0];
             assert!(
@@ -2612,6 +2612,61 @@ pub(super) mod tests {
         let mut all: Vec<_> = names.iter().flat_map(of).collect();
         all.push(fs::read(Home::new(home).live(Live::Plugins)).ok());
         all
+    }
+
+    /// A plugin whose code nests too deep to be parsed is refused, and the
+    /// step goes on: the next plugin is prepared and the gate restarted.
+    #[test]
+    fn a_plugin_whose_code_nests_too_deep_stops_nothing_of_the_step() {
+        let deep = "[\n".repeat(100_000);
+        let (home, mut x) = good("plugin-update-deep", &[]);
+        x.on(SYSTEMCTL_BIN, ok(""));
+        x.on("for-each-ref", ok(""));
+        x.on("gc --prune=now", ok(""));
+        let mut settings = Vec::new();
+        let mut pins = Vec::new();
+        for (name, commit, code) in [
+            ("aa", "1".repeat(40), deep.as_str()),
+            ("bb", "2".repeat(40), "export {};\n"),
+        ] {
+            let repo = prepare::dir(&home, name).join("repo.git");
+            fs::create_dir_all(&repo).unwrap();
+            fs::write(repo.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            let m = format!(
+                r#"{{"plugin": 2, "spec": "2.0.0-r8", "name": "{name}", "label": "{name}",
+                "asks": ["menu", "view:map"],
+                "views": [{{"id": "map", "entry": "dist/view/map.html", "open": "dock"}}]}}"#
+            );
+            let page = "<!doctype html><script type=\"module\" src=\"a.js\"></script>\n";
+            let files = [
+                ("tehas-plugin.json", m.as_str()),
+                ("dist/view/map.html", page),
+                ("dist/view/a.js", code),
+            ];
+            commit_files(&mut x, &commit, &files);
+            pins.push(format!("{name}={URL}@{commit}"));
+            settings.push((
+                format!("TEHAS_PLUGIN_GRANTS_{}", name.to_uppercase()),
+                format!("{commit} menu view:map"),
+            ));
+        }
+        settings.push(("TEHAS_PLUGINS".to_string(), pins.join(" ")));
+        let settings: Vec<_> = settings
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        let said = step(&mut x, &home, &home, &on(&settings));
+        assert!(said.refused);
+        assert!(
+            says(&said, "plugin aa: refused and left off: dist/view/a.js: could not be read as JavaScript: it ended the reader by signal "),
+            "{:#?}",
+            said.lines
+        );
+        let state = |name: &str| prepare::read_state(&home, name).map(|s| s.state);
+        assert_eq!(state("aa"), Some(Word::Refused));
+        assert_eq!(state("bb"), Some(Word::Ready), "{:#?}", said.lines);
+        let restarts = x.ran.iter().filter(|l| l.contains("try-restart"));
+        assert_eq!(restarts.count(), 1, "{:?}", x.ran);
     }
 
     /// Three plugins hang, and the time of all is over at the third. Each

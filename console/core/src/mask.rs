@@ -39,6 +39,8 @@ pub use whole::{one_line, one_line_by, text, word, WITHHELD};
 #[cfg(test)]
 mod block_tests;
 #[cfg(test)]
+mod cut_tests;
+#[cfg(test)]
 mod kept_tests;
 
 fn regex(pattern: &str) -> Regex {
@@ -1626,6 +1628,8 @@ impl Held {
 struct Masks {
     whole: Values,
     lines: Values,
+    // The bytes of the longest value of the whole text masks.
+    longest: usize,
     // How far past a line end the whole text masks must read: read::reach.
     reach: usize,
 }
@@ -1699,6 +1703,7 @@ fn secret_masks(vars: impl Iterator<Item = (String, String)>, models: &[String])
     let held = secret_list(vars, models);
     let whole = values_by(&held.whole, &build);
     Masks {
+        longest: held.whole.iter().map(String::len).max().unwrap_or(0),
         reach: read::reach(&held.whole, &whole),
         whole,
         lines: values_by(&held.both(), &build),

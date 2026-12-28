@@ -1827,6 +1827,7 @@ mod tests {
         assert!(said[0].starts_with("owed      #7: "), "{said:?}");
         let stuck = tehas_core::owed::Owed {
             attempt: 1,
+            started: None,
             note: tehas_ports::Write::Prepare,
             since: 1,
             ended: 1,

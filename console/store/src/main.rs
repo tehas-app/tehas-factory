@@ -92,7 +92,7 @@
 //!   store records [--plugin <name>] [--issue N] [--open]
 //!   store park <issue> --attempt N --reason <w> [--step <w>] [--pr N]
 //!                [--comment-id <id> --body-sha <sha256>]
-//!   store park-show <issue> | --automatic | --refine
+//!   store park-show <issue> | --automatic
 //!   store park-retry <issue>
 //!   store park-told <issue>
 //!   store question-asked <issue> --id <id> --kind park|plan [--attempt N] [--body-sha <sha256>]
@@ -130,7 +130,7 @@
 //!                after a copy of the store is put back; and each issue's
 //!                newest start, which spends the comments written before it)
 //!   store approval-view <issue> [--attempt N]
-//!   store plan-begin <issue> --by <account> --label <label> --brief-file <file> [--auto]
+//!   store plan-begin <issue> --by <account> --label <label> --brief-file <file>
 //!                | --undo
 //!   store plan-answer <issue> --turn N --by <account> [--millwright] [--text-file <file>]
 //!                | --turn N --undo

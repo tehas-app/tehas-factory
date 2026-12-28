@@ -510,6 +510,16 @@
       }
     },
     {
+      "case": "a finished plan waits while tehas:refine is on the issue, with its label and its record",
+      "planned": {"7": {"by": "alice"}},
+      "snapshot": {"ready": [{"number": 7, "labels": [{"name": "tehas:ready"}, {"name": "tehas:refine"}]}]},
+      "expect": {
+        "picked": [],
+        "log": ["skip #7: it carries tehas:refine, so until a person takes the label off no cycle starts on it by tehas:ready, tehas:blocked or tehas start, or again after an outage"],
+        "no_actions": [{"start": 7}, {"plan_start_drop": 7}, {"issue": 7, "remove": ["tehas:ready"]}]
+      }
+    },
+    {
       "case": "a record that names no event starts nothing: it takes the label and the record off",
       "planned": {"7": {"by": "alice"}},
       "after": {"issues": {"7": {"plan_start": {"event": null}}}},

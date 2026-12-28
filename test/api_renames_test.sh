@@ -24,13 +24,13 @@ t_case "an exit status row names a tehas command, the old status and the new one
 t_eq "$(awk -F '\t' 'NR > 1 && $2 ~ / exit=/ && !($1 == "value" && $2 ~ /^tehas [a-z-]+( --[a-z-]+)? exit=[0-9]+$/ && $3 ~ /^[0-9]+$/) { print NR }' "$file")" ""
 t_contains "$(cut -f 2 "$file")" "tehas check-product exit=78"
 
-t_case "every label of 0.30 is a label of host/labels.tsv or a label row"
+t_case "every label of 0.30 is a label of host/labels.tsv, or a label row here or of the frozen names"
 # The labels of v0.30.6, the last 0.30 release, which 1.0 updates from.
 for label in tehas:ready tehas:running tehas:awaiting-merge tehas:shipped tehas:pause \
   needs-human-attention tehas:question tehas:plan tehas:refine tehas:planning tehas:replaced \
   tehas:refined tehas:millwright-escalated tehas:lean tehas:blocked tehas:refreshing \
   epic tehas:finish tehas:improvement cross-project; do
-  row=$(awk -F '\t' -v l="$label" '$1 == "label" && $2 == l' "$file")
+  row=$(awk -F '\t' -v l="$label" '($1 == "label" && $2 == l) || $1 == "label " l' "$file" "$T_ROOT/api/frozen-2.x.txt")
   kept=$(cut -f 1 "$T_ROOT/host/labels.tsv" | grep -c -x -F -- "$label")
   t_eq "$label: $kept $([ -n "$row" ] && echo row)" "$label: $([ -n "$row" ] && echo "0 row" || echo "1 ")"
 done

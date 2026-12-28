@@ -271,11 +271,10 @@ console and no checkout to build one from.
 tehas labels        # one line for the labels, one per label pinned
 ```
 
-Creates the nineteen labels tehas uses in the product repository: `tehas:ready`,
+Creates the sixteen labels tehas uses in the product repository: `tehas:ready`,
 `tehas:running`, `tehas:awaiting-merge`, `tehas:shipped`,
-`needs-human-attention`, `tehas:question`, `tehas:plan`, `tehas:refine`, `tehas:planning`,
-`tehas:replaced` and `tehas:refined` (an issue a [refine](/operating#refining-a-request)
-filed a ticket for), `tehas:millwright-escalated`, `tehas:blocked`, `tehas:refreshing` (on a
+`needs-human-attention`, `tehas:question`, `tehas:plan`, `tehas:planning`,
+`tehas:millwright-escalated`, `tehas:blocked`, `tehas:refreshing` (on a
 pull request a [refresh](/operating#refreshes) works on),
 `tehas:lean` and `tehas:classic` (see [choosing the driver](/operating#choosing-the-driver)),
 `epic` (see [epics](/operating#3-what-happens-next)), `tehas:finish` (see
@@ -283,6 +282,9 @@ pull request a [refresh](/operating#refreshes) works on),
 and `tehas:improvement` (a proposal the factory files).
 `tehas:pause` is made no more: the control issue is gone, the label does
 nothing from 2.0, and its name goes from the public surface in 3.0.
+`tehas:refine`, `tehas:refined` and `tehas:replaced` are not made either, and
+none is taken off an issue: see
+[an issue that carries tehas:refine](/operating#an-issue-that-carries-tehasrefine).
 Run it once for a new product, and again after pulling a version that adds a
 label. Run again, it puts their colours and descriptions back. The labels are
 the rows of `host/labels.tsv`, compiled into the console: the copy that

@@ -831,8 +831,7 @@
     "actions": [
      {
       "plan_turn": 7,
-      "kind": "first",
-      "label": "tehas:plan"
+      "kind": "first"
      }
     ]
    }

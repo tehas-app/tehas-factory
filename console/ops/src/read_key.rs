@@ -243,8 +243,14 @@ fn ways_on(folder: &ReadFolder, fault: Option<&ReadError>) -> String {
 /// a `remove --all` was cut off on a full disk, a `make` was, or the list was
 /// lost or came back from an older day. They open nothing until an old list is
 /// put back.
+#[derive(Debug, PartialEq, Serialize)]
 struct Unlisted {
+    #[serde(flatten)]
     sign: Sign,
+    /// Those that `why` names, for the `<id>` of the step.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ids: Vec<String>,
+    #[serde(skip)]
     why: String,
 }
 
@@ -263,18 +269,21 @@ fn unlisted_in(folder: &ReadFolder, store: Option<&Store>, log: Option<&Log>) ->
         let step = LIST_LOST.step;
         Unlisted {
             sign: LIST_LOST,
+            ids: Vec::new(),
             why: format!(
                 "there is no {at_keys}, and {at_log} has {count} {danger}. Take them out: {step}"
             ),
         }
     } else {
         let step = LIST_SHORT.step;
-        let mut named = ids[..ids.len().min(NAMED)].join(", ");
+        let first = &ids[..ids.len().min(NAMED)];
+        let mut named = first.join(", ");
         if ids.len() > NAMED {
             named.push_str(&format!(" and {} more", ids.len() - NAMED));
         }
         Unlisted {
             sign: LIST_SHORT,
+            ids: first.iter().map(ToString::to_string).collect(),
             why: format!(
                 "{at_log} has {count} that {at_keys} does not hold and {danger}. Take each out by its id, the keys of the list go on: {step}, for {named}"
             ),
@@ -496,7 +505,7 @@ struct Listed {
     #[serde(skip_serializing_if = "Option::is_none")]
     closed: Option<Sign>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    unlisted: Option<Sign>,
+    unlisted: Option<Unlisted>,
     keys: Vec<Shown>,
     /// Why a key opens that should not: it could not be written down.
     #[serde(skip)]
@@ -543,9 +552,9 @@ fn list(folder: &ReadFolder, clock: &Clock) -> Result<Listed, Stop> {
     if is_shut {
         let why = closed_for(folder, log.as_ref().err());
         tell(format_args!("tehas read-key: {why}"));
-    } else if let Some(Unlisted { sign, why }) = unlisted {
-        tell(format_args!("tehas read-key: {why}"));
-        listed.unlisted = Some(sign);
+    } else if let Some(found) = unlisted {
+        tell(format_args!("tehas read-key: {}", found.why));
+        listed.unlisted = Some(found);
     }
     match settled {
         Ok(n) => tell_put_back(folder, n),
@@ -834,9 +843,9 @@ fn take_out(
         if let Some(e) = saved.err().filter(|_| !no_list || written.is_ok()) {
             let Stop(rc, why) = unwritten(&at_keys(folder), &e);
             let still = if no_list {
-                "every key is shut now: there is no list, and the log has the line of each key taken out, so none is left to take out. A new key can be made when the list can be written"
+                shut(id, log.as_ref().ok(), true)
             } else {
-                "the key still opens what it did. Make room or mend what is wrong, and run the command again"
+                "the key still opens what it did. Make room or mend what is wrong, and run the command again".into()
             };
             return Err(Stop(rc, format!("{still}: {why}")));
         }
@@ -844,9 +853,9 @@ fn take_out(
     tell_put_back(folder, compared.put_back);
     written.map_err(|Stop(rc, why)| {
         let done = if no_list {
-            "every key is shut now: there is no list. But the log has no line yet that they are taken out, so an old list that is put back can open them. Make room or mend what is wrong, and run the command again"
+            shut(id, log.as_ref().ok(), false)
         } else {
-            "the keys are taken out, but their lines are not in the log. Mend that and run the command again"
+            "the keys are taken out, but their lines are not in the log. Mend that and run the command again".into()
         };
         Stop(rc, format!("{done}: {why}"))
     })?;
@@ -860,6 +869,43 @@ fn take_out(
                 || log.is_ok_and(|log| log.knows(id))
         }),
     })
+}
+
+/// That every key is shut, as there is no list and none can be written, and what
+/// is left to do. `log` has the lines of this removal when they are `written`.
+/// A removal by `id` speaks for that key alone: the others that an old list
+/// would open are counted, and None of `log` is one that cannot be read. No old
+/// list is named as a way back: a removal that was cut off has no line, so its
+/// key would open again.
+fn shut(id: Option<&str>, log: Option<&Log>, written: bool) -> String {
+    let ids = log.map_or(Vec::new(), |log| log.unlisted(&Store::default()));
+    let left = ids.iter().filter(|other| Some(**other) != id).count();
+    let others = format!(
+        "{} more can still be opened by an old list. Take every key out: {}",
+        keys(left),
+        CLOSED.step
+    );
+    let rest = match (id, written) {
+        (Some(id), true) if left > 0 => {
+            let own = if log.is_some_and(|log| log.knows(id)) {
+                format!("The log has the line that {id} is taken out")
+            } else {
+                format!("The log has no key {id}")
+            };
+            format!(". {own}, and {others}")
+        }
+        (_, true) => ", and the log has the line of each key taken out, so none is left to take out. A new key can be made when the list can be written".into(),
+        (Some(id), false) => {
+            let own = format!(". But the line that {id} is taken out could not be written, so an old list that is put back can open it. Make room or mend what is wrong, and run the command again");
+            if left > 0 {
+                format!("{own}. That takes out {id} alone. After it, {others}")
+            } else {
+                own
+            }
+        }
+        (None, false) => ". But the log has no line yet that they are taken out, so an old list that is put back can open them. Make room or mend what is wrong, and run the command again".into(),
+    };
+    format!("every key is shut now: there is no list{rest}")
 }
 
 fn write_lines(locked: &Locked, log: &mut Log, lines: &[Line]) -> Result<(), Stop> {

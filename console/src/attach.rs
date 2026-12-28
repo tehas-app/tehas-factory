@@ -83,14 +83,6 @@ fn empty_manifest(issue: &str) -> String {
     attach::manifest::nothing(issue, "null")
 }
 
-/// The line of the issue read with no site standing, in the words the
-/// dispatcher's poll says: what failed, and that the cure is to stand up the
-/// operator site of the adapter host. The read of the issue's text goes
-/// through it and starts no process.
-const NO_SITE_READS: &str = "no site serves the ticket reads: stand up the \
-    operator site of the adapter host, the install of the plugin's host for \
-    this instance, and the read of the issue's text runs through it";
-
 /// The operator's site, settled once for a check: its own line on a
 /// refusal, the poll's words when no site serves the reads.
 fn site_of(branch: &crate::plan::Branch<'_>) -> Result<Box<dyn tehas_ports::Site>, String> {
@@ -102,7 +94,7 @@ fn site_of(branch: &crate::plan::Branch<'_>) -> Result<Box<dyn tehas_ports::Site
     ) {
         crate::wiring::Settled::Site(site) => Ok(site),
         crate::wiring::Settled::Refused(why) => Err(why),
-        crate::wiring::Settled::Direct => Err(NO_SITE_READS.to_string()),
+        crate::wiring::Settled::Direct => Err(tehas_core::features::no_site("the ticket reads")),
     }
 }
 
@@ -627,7 +619,7 @@ printf '%s\n' 'ANSWER'
         .unwrap_err();
         assert!(why.contains("no site serves the ticket reads"), "{why}");
         assert!(
-            why.contains("stand up the operator site of the adapter host"),
+            why.contains("sudo /opt/tehas/bootstrap.sh plugins <user>"),
             "{why}"
         );
         assert!(!d.path().join("manifest.json").exists(), "nothing is made");

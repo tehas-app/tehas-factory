@@ -247,9 +247,10 @@ The server never fetches the clone itself. When a client opens a connection
 given to the container read only. The connection is the whole request: the
 server writes nothing to the host. systemd starts `tehasbot mcp fetch`, which
 runs `git fetch origin` in the clone and moves its branch forward to its
-upstream, with no hook run. It never merges or resets: a branch that went its
-own way stays where it is. One fetch runs at a time, and a request within a
-minute of the last fetch does nothing, so many clients at once cost one fetch.
+upstream, with no hook and no file system monitor run. It never merges or
+resets: a branch that went its own way stays where it is. One fetch runs at a
+time, and a request within a minute of the last fetch does nothing, so many
+clients at once cost one fetch.
 `tehasbot mcp serve` starts the socket while `TEHAS_MCP_CHECKOUT` is set.
 
 Each fetch writes `~/tehas/mcp/checkout.json`, and every git answer carries it

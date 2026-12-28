@@ -690,20 +690,17 @@ fn prune_keeps_the_row_park_show_and_history_show_still_read() {
     let home = home("prune-readers");
     // The intent park of a cycle a label started, as `park_tests` makes one, of
     // an issue whose cycle ended long ago: `park-show` reads the park reason from
-    // the issue's newest cycle history row by `max(id)`, and derives `refine`
-    // from it, so both rest on that row surviving prune.
+    // the issue's newest cycle history row by `max(id)`, so it rests on that row
+    // surviving prune.
     intent_parked(&home, 36, NOW - WINDOW - 10);
     let before = ok(&home, &["park-show", "36"]);
     assert_eq!(before["park"]["park_reason"], "underspecified");
-    assert_eq!(before["park"]["refine"], true);
 
     ok(&home, &["prune", "--days", "90"]);
 
-    // `park-show` still reads its park reason from the row prune kept, so `refine`
-    // still says the poll owes one, and `history-show` still names an end of it.
+    // `park-show` still reads its park reason from the row prune kept, and `history-show` still names an end of it.
     let after = ok(&home, &["park-show", "36"]);
     assert_eq!(after["park"]["park_reason"], "underspecified");
-    assert_eq!(after["park"]["refine"], true);
     assert_eq!(
         kept(&home, HistoryTable::CycleHistory, 36),
         vec![(1, NOW - WINDOW - 10)]
@@ -1381,8 +1378,7 @@ fn copy_holds_a_row_that_is_still_in_the_wal() {
 
 /// The intent park of a cycle of `issue` started at `start` and ended there
 /// parked with its reason underspecified, as the cycle's own attempt:
-/// `park-show` reads that reason from the issue's newest cycle history row and
-/// derives `refine` from it.
+/// `park-show` reads that reason from the issue's newest cycle history row.
 fn intent_parked(home: &Path, issue: i64, start: i64) {
     let (_lock, attempt) = start_by(home, issue, "alice", "approved", start);
     let n = issue.to_string();

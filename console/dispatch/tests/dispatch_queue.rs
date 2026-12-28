@@ -433,7 +433,7 @@ const CHANGES: tehas_ports::fake::Op =
 /// The pin of the blocked label, by the id the served site gives its mark.
 const BLOCK_PIN: &str = "LA_act_block";
 
-const BLOCK_MARK: &str = tehas_core::label_pins::GRANTING[4];
+const BLOCK_MARK: &str = tehas_core::label_pins::GRANTING[3];
 
 /// `own` open pull requests of the factory from #60, the last with `last` as
 /// its body, beside the two ready issues.

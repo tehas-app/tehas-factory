@@ -11,7 +11,7 @@ use super::run::{
 use super::verdict::{self, Pull};
 use crate::edge;
 use std::collections::BTreeSet;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use tehas_ports::ProjectName;
 
 const CONTAINERS: [&str; 7] = [
@@ -98,11 +98,9 @@ impl Preview {
         if !self.bare.is_dir() {
             return Vec::new();
         }
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(&self.bare)
+        let out = self
+            .git()
             .args(["for-each-ref", "--format=%(refname)", "refs/preview"])
-            .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output();
         out.map_or(Vec::new(), |out| {

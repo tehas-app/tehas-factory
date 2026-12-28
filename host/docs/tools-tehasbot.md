@@ -110,7 +110,7 @@ the kept workspace `$TEHAS_WORK_DIR-<issue>`, which is
 and the branch `lean/issue-<issue>` in it, or `feature/issue-<issue>-*` of an
 older cycle.
 It makes a repository of its own beside the workspace, fetches the
-workspace's branches into it with `git fetch <workspace>`, rebases the
+workspace's branches into it with `git fetch <workspace>/.git`, rebases the
 branch's commits onto the remote's `<branch>` there, pushes them to a new
 branch `finish/issue-<issue>` of the remote the code host names for a push, with no
 force, and opens the draft through the code host port. It prints the URL. No
@@ -119,7 +119,12 @@ configuration included, so nothing that configuration names (a hook, a
 filter, a signing program, a credential helper, a remote) is used. Whether
 work was left uncommitted is read with the workspace as the work tree of the
 run's own repository; its `.git/info/exclude` is copied as text and not read
-through a link. The kept workspace is only ever read, the cycle's own branch
+through a link. A workspace that a running container still has is refused, and
+so is one whose `.git` is no plain folder, holds a link outside its `hooks`, or
+names another repository to take objects from; the refusal says which. If the
+link is your own, remove it and ask again. A list of packs in the workspace is
+not used, and no other repository is asked for an object that is missing there.
+The kept workspace is only ever read, the cycle's own branch
 never moves, and the run's repository and the body file go on every path,
 the refusals included.
 The draft's body says `Fixes #<issue>.`, that the factory opened it from a

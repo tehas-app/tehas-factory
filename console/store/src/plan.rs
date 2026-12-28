@@ -15,7 +15,6 @@ use std::path::{Component, Path, PathBuf};
 pub struct Opening {
     pub by: String,
     pub label: &'static str,
-    pub auto: bool,
     /// The label event, and the epic that one is on where it is not on the
     /// issue itself.
     pub event: Option<String>,
@@ -200,7 +199,6 @@ fn begin_args(rest: &[String]) -> Result<Call, String> {
             ("--by", Kind::Value),
             ("--label", Kind::Value),
             ("--brief-file", Kind::Value),
-            ("--auto", Kind::Switch),
             ("--event-id", Kind::Value),
             ("--epic", Kind::Value),
             ("--undo", Kind::Switch),
@@ -215,21 +213,10 @@ fn begin_args(rest: &[String]) -> Result<Call, String> {
     let by = a.strict_need("--by", "an account", verbs::account)?;
     a.need("--label")?;
     let label = a
-        .word(
-            "--label",
-            &[
-                ("tehas:plan", "tehas:plan"),
-                ("tehas:refine", "tehas:refine"),
-            ],
-        )?
+        .word("--label", &[("tehas:plan", "tehas:plan")])?
         .expect("--label was given");
     a.need("--brief-file")?;
     let brief = a.path("--brief-file")?.expect("--brief-file was given");
-    // The poll starts a refine on its own, never a plan.
-    let auto = a.has("--auto");
-    if auto && label != "tehas:refine" {
-        return Err(a.usage("--auto", "is taken with --label tehas:refine only"));
-    }
     let event = a.strict("--event-id", "a label event's id", crate::approval::node_id)?;
     let epic = a.strict("--epic", "an issue number", verbs::number)?;
     if epic.is_some() && event.is_none() {
@@ -241,7 +228,6 @@ fn begin_args(rest: &[String]) -> Result<Call, String> {
         on: Opening {
             by,
             label,
-            auto,
             event,
             epic,
         },
@@ -524,6 +510,7 @@ pub fn planning_json(c: &Connection, issue: i64) -> Result<String, Fail> {
         .q()?
         .flatten();
     p.push(("answer", j(answer)));
+    p.push(("unused_answer", j(unused_answer(c, issue)?)));
     let mut notes = Vec::new();
     for (kind, key) in NOTES {
         let mut q = c
@@ -541,6 +528,30 @@ pub fn planning_json(c: &Connection, issue: i64) -> Result<String, Fail> {
     }
     p.push(("notes", obj(&notes)));
     Ok(obj(&p))
+}
+
+/// The last answer of the open session whose turn did not end well: it failed,
+/// was cut off or lost, or still runs. One that is a comment on the issue is
+/// left out. The record tells that where it holds the question of
+/// the turn before, answered, and no answer of `tehas answer` to it.
+fn unused_answer(c: &Connection, issue: i64) -> Result<Option<String>, Fail> {
+    c.query_row(
+        "SELECT a.text FROM planning p JOIN planning_answers a ON a.issue = p.issue
+             WHERE p.issue = ?1 AND p.ended_at IS NULL AND a.text IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.issue = a.issue
+                 AND q.kind = 'plan' AND q.attempt = a.turn - 1 AND q.posted_at >= p.opened_at
+                 AND q.answered_at IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM answers g WHERE g.question = q.id))
+               AND (a.turn > p.turns OR (a.turn = p.turns AND p.failed = 1)
+                 OR (SELECT h.outcome FROM plan_history h WHERE h.issue = p.issue
+                       AND h.turn = a.turn AND h.at >= p.opened_at
+                     ORDER BY h.id DESC LIMIT 1) <> 'finished')
+             ORDER BY a.turn DESC LIMIT 1",
+        [issue],
+        |r| r.get(0),
+    )
+    .optional()
+    .q()
 }
 
 /// The open session's `(turns, running, session, lost, comment_id, started_at)`.
@@ -642,10 +653,10 @@ fn begin(home: &Path, issue: i64, brief: &Path, on: &Opening, now: i64) -> Resul
         c.execute(
             "INSERT INTO planning (issue, session, turns, options_json, pending, pending_outcome,
                failed, running, started_at, comment_id, lost, by_account, label, brief, turn_rc,
-               opened_at, ended_at, auto, event_id, epic_issue)
+               opened_at, ended_at, event_id, epic_issue)
              VALUES (?1, NULL, 0, '[]', 0, NULL, 0, 1, ?2, NULL, 0, ?3, ?4, ?5, NULL, ?2, NULL, ?6,
-               ?7, ?8)",
-            params![issue, now, on.by, on.label, text, on.auto, on.event, on.epic],
+               ?7)",
+            params![issue, now, on.by, on.label, text, on.event, on.epic],
         )
         .q()?;
         Ok(line(
