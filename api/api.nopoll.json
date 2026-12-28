@@ -52,7 +52,8 @@
     "lean": true,
     "work-orders": false,
     "remote-runner": false,
-    "adapter-egress": false
+    "adapter-egress": false,
+    "read-interface": false
   },
   "millwright": null,
   "poll": null,

@@ -7,6 +7,7 @@ pub mod conform;
 pub mod decisions;
 pub mod disk;
 pub mod egress;
+pub mod error;
 pub mod events;
 pub mod git;
 pub mod http;

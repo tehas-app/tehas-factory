@@ -183,7 +183,7 @@ pub struct Asked {
 const BY_MODEL: &str = "Tehas-Resolved-By";
 
 /// A merge commit that a model resolved. The cycle does not merge a pull request
-/// that holds one by itself, whatever the repository's `autoMerge` says.
+/// that holds one by itself, whatever the repository's own settings allow.
 #[must_use]
 #[derive(Debug)]
 pub struct Resolved {

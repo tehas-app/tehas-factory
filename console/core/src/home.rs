@@ -1,5 +1,5 @@
 //! The layout of a tehas home, `$TEHAS_HOME`: what is under `state/`,
-//! `live/` and `run/`. This is the one place that writes it. Home only hands
+//! `live/` and `run/`, and the two folders of the read interface. This is the one place that writes it. Home only hands
 //! out paths: it reads no file, makes none and locks none.
 
 use std::ffi::OsString;
@@ -391,6 +391,13 @@ impl Home {
         from_var(std::env::var_os("TEHAS_HOME"))
     }
 
+    /// The home of a command that loads no settings: TEHAS_HOME, else `tehas`
+    /// under HOME, as a login that never sourced the host's environment has
+    /// it. None when neither is set.
+    pub fn of_host() -> Option<Home> {
+        of_vars(std::env::var_os("TEHAS_HOME"), std::env::var_os("HOME"))
+    }
+
     /// The home itself, for what is not part of this layout.
     pub fn root(&self) -> &Path {
         &self.root
@@ -498,11 +505,27 @@ impl Home {
         self.root.join(s.relative())
     }
 
+    /// `read/`, the keys and the certificate of the read interface. Its
+    /// files are `crate::read_folder`'s.
+    pub fn read_dir(&self) -> PathBuf {
+        self.root.join("read")
+    }
+
+    /// `read-log/`, the kept log of the read interface, which no container
+    /// is given.
+    pub fn read_log_dir(&self) -> PathBuf {
+        self.root.join("read-log")
+    }
+
     /// `run/`, where the cycles' copies of the code are made today, as
     /// `<kind>-<issue>-<pid>`.
     pub fn code_copies(&self) -> PathBuf {
         self.root.join("run")
     }
+}
+
+fn of_vars(tehas: Option<OsString>, user: Option<OsString>) -> Option<Home> {
+    from_var(tehas).or_else(|| from_var(user).map(|h| Home::new(h.root().join("tehas"))))
 }
 
 fn from_var(v: Option<OsString>) -> Option<Home> {
@@ -527,6 +550,8 @@ mod tests {
         assert_eq!(at(h().state_dir()), "/h/state");
         assert_eq!(at(Home::new("").state_dir()), "state");
         assert_eq!(at(h().live_dir()), "/h/live");
+        assert_eq!(at(h().read_dir()), "/h/read");
+        assert_eq!(at(h().read_log_dir()), "/h/read-log");
     }
 
     #[test]
@@ -552,6 +577,17 @@ mod tests {
         assert_eq!(from_var(None), None);
         assert_eq!(from_var(Some(OsString::new())), None);
         assert_eq!(from_var(Some("/h".into())), Some(h()));
+    }
+
+    #[test]
+    fn a_host_with_no_tehas_home_has_it_under_the_users() {
+        let some = |v: &str| Some(OsString::from(v));
+        assert_eq!(of_vars(some("/h"), some("/u")), Some(h()));
+        for unset in [None, some("")] {
+            let of = of_vars(unset.clone(), some("/u"));
+            assert_eq!(of, Some(Home::new("/u/tehas")));
+            assert_eq!(of_vars(unset, some("")), None);
+        }
     }
 
     #[test]

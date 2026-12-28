@@ -205,6 +205,13 @@ t_skip() {
 }
 t_contains() { case "$1" in *"$2"*) ;; *) t_bad "'$2' is not in: $1" ;; esac; }
 t_lacks() { case "$1" in *"$2"*) t_bad "'$2' should not be in: $1" ;; esac; }
+# t_step <text> <part>: root's step in <text> is <part> where /opt/tehas, which no test
+# makes, is a clone or not there; a folder that is none, as the work image's, has no command.
+t_step() {
+  if [ ! -e /opt/tehas ] || [ -e /opt/tehas/.git ]; then t_contains "$1" " && sudo /opt/tehas/bootstrap.sh $2"
+  else t_contains "$1" "  no command is printed: /opt/tehas"; t_lacks "$1" "sudo /opt/tehas/bootstrap.sh"
+  fi
+}
 
 # t_app_world [SLUG]: the factory as the one GitHub App it is. The app's login
 # is kept in state/github/login as SLUG[bot], where the settings read the bot from, and a

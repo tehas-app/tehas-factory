@@ -1148,7 +1148,13 @@ fn tehas_update_prints_install_shs_later_line_for_a_stale_login_copy_and_runs_no
     let dev_bin = s(&h.dev_bin);
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "only root installs it. Root's step:\n  sudo git ");
+    let after = |head: &str, out: &str| match out.split_once(head) {
+        Some((_, step)) => step.to_string(),
+        None => panic!("{head:?} is not in: {out}"),
+    };
+    let dev = [" && sudo /opt/tehas/bootstrap.sh dev boss"];
+    let later = "only root installs it. Root's step:\n";
+    has_step(&after(later, &r.out), &dev);
     lacks(
         &r.out,
         &format!("sudo {}/bootstrap.sh", h.checkout.display()),
@@ -1163,8 +1169,8 @@ fn tehas_update_prints_install_shs_later_line_for_a_stale_login_copy_and_runs_no
     let r = h.update(&["--check"]);
     assert_eq!(r.rc, 1, "{}", r.out);
     has(&r.out, "Login:        NOT CURRENT");
-    has(&r.out, &format!("differs: {dev_bin}/tehas"));
-    has(&r.out, " && sudo /opt/tehas/bootstrap.sh dev boss");
+    let differs = format!("differs: {dev_bin}/tehas. Root's step:\n");
+    has_step(&after(&differs, &r.out), &dev);
     assert_eq!(h.calls("sudo"), "");
     assert_eq!(h.login_state(), before);
 }
@@ -2123,39 +2129,32 @@ fn the_way_back_that_the_refusal_names_is_open_when_its_steps_are_followed() {
         .out
         .find("industry factory upgrade <project> --tag v2.1.4");
     // Root's lines, worded where root's words are: its copy first, then the
-    // part of the version gone back to.
-    let step = r.out.find("tehas update: 2. ");
-    let copy = step.and_then(|at| {
-        let line = r.out[at..].lines().nth(1)?;
-        let made = line.starts_with("  sudo ") && line.contains(" clone ");
-        let fetched = line.ends_with(" /opt/tehas fetch --tags origin");
-        (made || fetched).then(|| at + r.out[at..].find(line).unwrap())
-    });
-    let running = r
-        .out
-        .find(" /opt/tehas checkout --detach v2.2.0 && { sudo /opt/tehas/bootstrap.sh plugins ");
-    let root = r
-        .out
-        .find(" /opt/tehas checkout --detach v2.1.4 && sudo /opt/tehas/bootstrap.sh plugins ");
-    let direct = r.out.find(" --upstream direct && [ $first = 0 ]; }\n");
+    // part of the version gone back to. They end where the third step begins.
+    let step = r.out.find("tehas update: 2. ").expect(&r.out);
+    let copy = step + r.out[step..].find('\n').expect(&r.out) + 1;
     let commit = r
         .out
         .find("3. commit the change of factories/<project>/factory.toml");
     let again = r.out.find("run the command of the industry again");
     assert!(pair.is_some() && pair < command, "{}", r.out);
-    assert!(
-        command < copy && copy < running && running < root,
-        "{}",
-        r.out
-    );
-    assert!(root < direct, "{}", r.out);
+    assert!(command < Some(copy) && Some(copy) < commit, "{}", r.out);
+    if let Some(lines) = step_here(&r.out[copy..commit.unwrap()]) {
+        let running = lines.find(
+            " /opt/tehas checkout --detach v2.2.0 && { sudo /opt/tehas/bootstrap.sh plugins ",
+        );
+        let root = lines
+            .find(" /opt/tehas checkout --detach v2.1.4 && sudo /opt/tehas/bootstrap.sh plugins ");
+        let direct = lines.find(" --upstream direct && [ $first = 0 ]; }\n");
+        assert!(running.is_some() && running < root, "{}", r.out);
+        assert!(root < direct, "{}", r.out);
+    }
     // A first part that is refused leaves a host in between, whose line ends
     // with a fault: it says what to do then.
     has(
         &r.out,
         "mend what the first part names, then run the same line again",
     );
-    assert!(direct < commit && commit < again, "{}", r.out);
+    assert!(commit < again, "{}", r.out);
     // With the pair out, the industry pushes an instance without the lines;
     // root's unit names the upstream still, and the older version stops.
     instance_from_release(&mut h, &[]);
@@ -2703,13 +2702,13 @@ fn the_way_back_to_a_2_1_ends_with_roots_step_and_no_other_update_says_it() {
         let step = roots_step(&r.out);
         assert_eq!(step.is_some(), owed, "{to}: {}", r.out);
         if let Some(step) = step {
-            has(
+            let (_, step) = step.split_once('\n').expect(step);
+            has_step(
                 step,
-                " /opt/tehas checkout --detach v2.1.3 && sudo /opt/tehas/bootstrap.sh plugins ",
-            );
-            has(
-                step,
-                " --repo acme/widget\n  then reboot, or run sudo loginctl terminate-user ",
+                &[
+                    " /opt/tehas checkout --detach v2.1.3 && sudo /opt/tehas/bootstrap.sh plugins ",
+                    " --repo acme/widget\n  then reboot, or run sudo loginctl terminate-user ",
+                ],
             );
         }
     }
