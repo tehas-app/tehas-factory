@@ -1,0 +1,4 @@
+added = "2026-12-10"
+description = "A factory reaches the code host through another adapter host, which TEHAS_ADAPTER_UPSTREAM names"
+name = "adapter-upstream"
+state = "shipped"

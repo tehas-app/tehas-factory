@@ -1,0 +1,5 @@
+added = "2026-12-07"
+description = "The commands that hand a prepared attempt to a runner outside the factory"
+name = "remote-runner"
+retire_by = "2027-03-07"
+state = "building"
