@@ -4345,6 +4345,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tehas-lean"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde_json",
+ "tehas-core",
+]
+
+[[package]]
 name = "tehas-mcp"
 version = "0.1.0"
 dependencies = [
@@ -4466,6 +4475,7 @@ dependencies = [
  "tehas-adapter",
  "tehas-adapter-api",
  "tehas-core",
+ "tehas-lean",
  "tehas-ops",
  "tehas-ports",
  "toml",

@@ -1,4 +1,4 @@
-//! `xtask lean-test` of a file that tests share, on a small workspace of its
+//! `tehas-lean lean-test` of a file that tests share, on a small workspace of its
 //! own. Lean puts the older version of an edited `tests/common/mod.rs` back
 //! and runs `lean-test` on it: any status but 0 is an older test that fails.
 
@@ -47,11 +47,10 @@ fn workspace(name: &str, shared: &str) -> TestDir {
 
 /// The status of `lean-test` on `file`, and its words.
 fn lean_test(root: &Path, file: &str) -> (Option<i32>, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
+    let out = Command::new(env!("CARGO_BIN_EXE_tehas-lean"))
         .args(["lean-test", "--root"])
         .arg(root)
         .arg(file)
-        .env("CARGO_TARGET_DIR", root.join("target"))
         .output()
         .unwrap();
     (

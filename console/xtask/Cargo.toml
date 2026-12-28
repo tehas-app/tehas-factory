@@ -38,6 +38,8 @@ toml = { version = "1.2.2", default-features = false, features = ["parse", "serd
 serde = { version = "1", features = ["derive"] }
 tehas-adapter = { path = "../adapter" }
 tehas-core = { path = "../core", features = ["mask"] }
+# What cargo metadata says of the workspace (src/select.rs).
+tehas-lean = { path = "lean" }
 tehas-ops = { path = "../ops" }
 # tag-release's code host: its pull requests and a polyfill's upstream work
 # (src/tag.rs).
