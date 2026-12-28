@@ -420,7 +420,14 @@ pub fn label_of_mark(key: &str) -> String {
 /// label words: `""` for a mark the file gives no word, as an unknown one
 /// and a retired one are. A project's own mark carries its name.
 pub fn table_mark_name(mark: &tehas_ports::Mark) -> String {
-    use tehas_ports::Mark;
+    // The three of `api/frozen-2.x.txt`, which the site spells all the same.
+    use tehas_ports::{Act, Mark, State};
+    match mark {
+        Mark::Act(Act::Refine) => return "tehas:refine".into(),
+        Mark::State(State::Refined) => return "tehas:refined".into(),
+        Mark::State(State::Replaced) => return "tehas:replaced".into(),
+        _ => {}
+    }
     let key = match mark {
         Mark::Project(name) => return name.as_str().to_string(),
         Mark::Act(a) => format!("Act::{a:?}"),
@@ -1454,6 +1461,22 @@ impl World {
         }
     }
 
+    /// Sets `label` and `auto` on the row of the open session of issue `n`: no
+    /// verb of the store writes such a row.
+    pub fn session_was(&self, n: u64, label: &str, auto: bool) {
+        let db = tehas_core::home::Home::new(&self.home)
+            .state_dir()
+            .join("tehas.db");
+        let changed = rusqlite::Connection::open(db)
+            .unwrap()
+            .execute(
+                "UPDATE planning SET label = ?2, auto = ?3 WHERE issue = ?1",
+                rusqlite::params![n as i64, label, auto],
+            )
+            .unwrap();
+        assert_eq!(changed, 1, "no planning session of #{n} on record");
+    }
+
     /// On a fresh session of issue `n`, the planning session `j` describes in
     /// the shape its record file had (t_plan): by [alice], label
     /// [tehas:plan], turns, session [abc-123], options and filed of the last
@@ -1497,20 +1520,18 @@ impl World {
         };
         let by = j["by"].as_str().unwrap_or("alice");
         let label = j["label"].as_str().unwrap_or("tehas:plan");
-        let mut begin = vec![
+        let begin = vec![
             "plan-begin",
             &ns,
             "--by",
             by,
             "--label",
-            label,
+            "tehas:plan",
             "--brief-file",
             &brief,
         ];
-        if flag("auto") {
-            begin.push("--auto");
-        }
         self.store_must(&begin, if turns == 0 { at } else { None }, None);
+        self.session_was(n, label, flag("auto"));
         for t in 1..=turns {
             if t != 1 {
                 answer(t, None);

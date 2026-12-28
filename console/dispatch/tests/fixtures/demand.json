@@ -267,6 +267,39 @@
    }
   },
   {
+   "case": "no room: a credited label beside tehas:refine does not wait",
+   "ready_at": {
+    "7": [
+     "alice",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "after": {
+    "ready": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:ready"
+       },
+       {
+        "name": "tehas:refine"
+       }
+      ]
+     }
+    ]
+   },
+   "hold": [
+    5
+   ],
+   "expect": {
+    "picked": [],
+    "demand_is": {
+     "waiting": 0
+    }
+   }
+  },
+  {
    "case": "no room: an issue under an open planning session does not wait",
    "ready_at": {
     "7": [

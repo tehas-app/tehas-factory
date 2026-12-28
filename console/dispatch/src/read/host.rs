@@ -156,6 +156,20 @@ pub fn head(path: &Path, bytes: usize) -> String {
         .unwrap_or_default()
 }
 
+/// The issues that were told what `tehas:refine` does.
+pub fn refine_told(home: &Path) -> Vec<u64> {
+    let dir = Home::new(home).state(State::Approval);
+    let told = fs::read_dir(dir).into_iter().flatten().flatten();
+    told.filter_map(|e| {
+        e.file_name()
+            .to_str()?
+            .strip_suffix(".refine")?
+            .parse()
+            .ok()
+    })
+    .collect()
+}
+
 /// Whether a retry of issue `n`'s last cycle is given the comments, by the
 /// note the cycle left.
 pub fn gives_comments(home: &Path, n: u64) -> bool {

@@ -17,10 +17,9 @@ pub mod site;
 /// The labels whose application the dispatcher takes as a person's word to
 /// start or plan work, the ones `tehas labels` pins. A lone `tehas:blocked` starts an issue once its
 /// blockers close, so it is one of them.
-pub const GRANTING: [&str; 7] = [
+pub const GRANTING: [&str; 6] = [
     "tehas:ready",
     "tehas:plan",
-    "tehas:refine",
     "tehas:finish",
     "tehas:blocked",
     "tehas:lean",
@@ -39,7 +38,7 @@ pub const BLOCKED_BY: &str = "<!-- tehas:blocked by=";
 /// its order held by the law that reads the list against the tables: the
 /// record's sentences name the mark through here, so the bare word stands
 /// only where the pins spell it.
-pub const FINISH: &str = GRANTING[3];
+pub const FINISH: &str = GRANTING[2];
 
 /// The prefix of the labels of plugin phases. No core label takes it, and
 /// none of them grants: core neither pins nor acts on one.
@@ -86,7 +85,7 @@ impl std::fmt::Display for Unreadable {
     }
 }
 
-/// The bound of the file: seven pins take well under 1 KiB.
+/// The bound of the file: its pins take well under 1 KiB.
 const BOUND: u64 = 64 * 1024;
 
 /// The pins on record. Only a file that is not there is [`Record::Absent`].
@@ -255,8 +254,8 @@ mod tests {
 
     const READY: &str = GRANTING[0];
     const PLAN: &str = GRANTING[1];
-    const BLOCKED: &str = GRANTING[4];
-    const LEAN: &str = GRANTING[5];
+    const BLOCKED: &str = GRANTING[3];
+    const LEAN: &str = GRANTING[4];
 
     /// A label no grant is.
     fn running() -> &'static str {
@@ -270,7 +269,6 @@ mod tests {
         let words = [
             "Act::Approve",
             "Act::Plan",
-            "Act::Refine",
             "Act::Finish",
             "Act::Block",
             "Choice::Lean",
@@ -567,7 +565,7 @@ mod tests {
     /// v1.0.0-beta.1 to v1.4.0, a `<name>\t<id>\n` line per pin in name
     /// order, and an empty file when a poll read no granting label. The
     /// betas pinned no blocked label; every 1.x pinned the
-    /// prototype label.
+    /// prototype label and the one of a refine.
     #[test]
     fn every_file_1x_wrote_reads_as_its_pins() {
         let beta: Vec<&str> = GRANTING
@@ -577,11 +575,14 @@ mod tests {
             .chain([PROTOTYPE])
             .collect();
         let all: Vec<&str> = GRANTING.iter().copied().chain([PROTOTYPE]).collect();
+        // The label is of no table, and a pin of it may be on file.
+        let refine = [&all[..], &["tehas:refine"]].concat();
         let cases = [
             ("no pin", vec![]),
             ("one pin", vec![READY]),
             ("the beta set", beta),
             ("the 1.x set", all),
+            ("the set with a pin of tehas:refine", refine),
         ];
         for (why, names) in cases {
             let want: Pins = names

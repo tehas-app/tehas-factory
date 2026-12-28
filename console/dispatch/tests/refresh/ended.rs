@@ -262,6 +262,85 @@ fn a_refresh_waits_once_the_label_was_taken_off_the_epic() {
     }
 }
 
+/// So it is where the cycle of the pull request began as the start again after
+/// an outage: it rests on the approval of the cycle before it, which came from
+/// the epic.
+#[test]
+fn a_refresh_of_a_cycle_begun_again_after_an_outage_rests_on_the_epic() {
+    for off in [false, true] {
+        let mut c = asked(From::Epic);
+        let first = &c.w.row(&["approval-current", "7"])["current"]["at"];
+        let first = first
+            .as_i64()
+            .or_else(|| tehas_core::time::from_iso(first.as_str()?));
+        let first = first.expect("a time").to_string();
+        // Two approvals of an issue in one second are one row on record, and
+        // the poll below records the refresh's.
+        let then = tehas_core::time::now() - 60;
+        let (at, sum) = (then.to_string(), wsum());
+        let mut row = vec!["approval-record", "7", "--at", &at, "--by", "alice"];
+        row.extend(["--how", "outage-retry", "--rests-issue-at", &first]);
+        row.extend(["--body-sha", &sum]);
+        let r = c.w.store_at(then, &row);
+        assert_eq!(r.rc, 0, "{}", r.out);
+        c.w.t_started(7, Some(then), &[]);
+        let attempt = c.w.attempt(7).to_string();
+        assert_eq!(attempt, "2");
+        let end = ["cycle-end", "7", "--attempt", &attempt];
+        locked_store(&c.w, 7, &[&end[..], &["--status", "handoff"]].concat());
+        ask(&c.w, 7, &c.head);
+        c.w.clear_calls();
+        if off {
+            let e = turn(&c.world, "alice", 0, false);
+            c.world = with_turns(c.world.clone(), 5, vec![e]);
+        }
+        let r = c.w.poll();
+        assert_eq!(c.w.started(), if off { "" } else { "7 " }, "{}", r.out);
+        let ready = GRANTING[0];
+        let held = format!("the refresh of #7 waits: {ready} was taken off its epic #5 by");
+        assert_eq!(r.out.contains(&held), off, "{}", r.out);
+        assert_eq!(requests(&c.w), usize::from(off), "{}", r.out);
+    }
+}
+
+/// A refresh that waited behind an open session that is not one of
+/// `tehas:plan`: the end of the session, in a poll without room or with it,
+/// starts none then or later, and its comment says so. One that is asked for
+/// after the end goes on as ever.
+#[test]
+fn a_refresh_that_waited_is_dropped_by_the_end_of_an_open_session() {
+    for from in ROADS {
+        for full in [true, false] {
+            let case = format!("{from:?}, {full}");
+            let c = asked(from);
+            FakeSite::new(&c.world)
+                .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test"))
+                .unwrap()
+                .unmark(&key(7), &Mark::State(State::AwaitingMerge))
+                .unwrap();
+            let label = table_mark_name(&Mark::Act(Act::Refine));
+            c.w.t_plan(
+                7,
+                serde_json::json!({"turns": 1, "options": ["A"], "comment": 4002,
+                    "label": label}),
+            );
+            for poll in 1..=3 {
+                let room = u64::from(!full || poll > 1);
+                c.w.limit(room, true, "", "no room now");
+                let r = c.w.poll();
+                assert_eq!(c.w.started(), "", "{case}, poll {poll}: {}", r.out);
+                assert_eq!(requests(&c.w), 0, "{case}, poll {poll}: {}", r.out);
+            }
+            let said = said_of(&c.world, 7).concat();
+            let told = said.matches("A refresh of pull request #50 was asked for and waited.");
+            assert_eq!(told.count(), 1, "{case}: {said}");
+            ask(&c.w, 7, &c.head);
+            let r = c.w.poll();
+            assert_eq!(c.w.started(), "7 ", "{case}: {}", r.out);
+        }
+    }
+}
+
 /// On an issue that was handed off for a person the label drops the request,
 /// which the line of the waiting refresh says.
 #[test]
@@ -346,7 +425,7 @@ fn a_refresh_waits_while_a_removal_could_not_be_read() {
 /// the swap keeps no refresh, and a removal of ready after the start does.
 #[test]
 fn a_refresh_on_an_approval_by_blocked_outlasts_the_swap() {
-    let (ready, blocked) = (GRANTING[0], GRANTING[4]);
+    let (ready, blocked) = (GRANTING[0], GRANTING[3]);
     for swapped in [601, 600, 599] {
         for off_again in [false, true] {
             let now = tehas_core::time::now();

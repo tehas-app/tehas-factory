@@ -38,15 +38,8 @@
 //!                   is given nothing new.
 //!   exit            the runner's exit status of the last turn.
 //!   draft.json      the title and spec of the last drafted plan (exit 12),
-//!                   "block": the `pi-spec v1` block pi-rukas placed at
-//!                   the top of the spec, when it placed one, and "shown":
-//!                   the spec as the runner gave it, which a tick to file
-//!                   files.
-//!   filing          a try to file the plan that may have filed it, with the
-//!                   answer's wish to close the original (a "close" line):
-//!                   the next try looks for the plan first, and a later turn
-//!                   that finds the record settles it before any container
-//!                   runs (file.rs).
+//!                   and "block": the `pi-spec v1` block pi-rukas placed at
+//!                   the top of the spec, when it placed one.
 //!   images/         the issue's images, with TEHAS_WORK_IMAGES=1: fetched on
 //!                   the first turn as tehas work fetches a cycle's. Each turn is given
 //!                   a copy, $TEHAS_HOME/work/<name>-plan-<issue>.images,
@@ -63,10 +56,6 @@
 //! What a turn runs, by the runner's own flags (docs/headless.md in pi-rukas):
 //!   first turn                    plan "<what to plan>" --start --context <brief> [--issue <N>]
 //!   after a plan was shown (12),
-//!     "File as a new issue"       nothing: the host files the plan the turn
-//!                                 showed (file.rs), and runs no container
-//!     "File as a new issue and     nothing: the host files it the same way,
-//!      close this one"             and the document says "close": true
 //!     "Update this issue"         nothing: the turn runs no container
 //!   any other answer              plan --resume <id> --answer <file>
 //! The runner writes one JSON document to stdout and NDJSON progress to stderr.
@@ -80,16 +69,10 @@
 //!                     more as one numbered text. Answered by a reply.
 //!   12 shown          the drafted plan, title and spec, after the turn's text;
 //!                     its open points with the planner's proposals; the option
-//!                     "Update this issue", "File as a new issue" with --kind
-//!                     refine; without it, "clear": true when no point is open.
+//!                     "Update this issue", and "clear": true when no point is
+//!                     open.
 //!   10 duplicate-risk the turn's text; answered by a reply.
-//!    0 filed          the issue the host filed on a tick of "File as a new
-//!                     issue", under "filed" (file.rs); no runner runs. On a
-//!                     tick of "File as a new issue and close this one" the
-//!                     document says "close": true beside the filed list,
-//!                     and the dispatcher closes the original once by it; a
-//!                     filing whose answer the site lost keeps the wish in
-//!                     the record, so the next turn says it still.
+//!    0 filed          the issue the runner names, under "filed".
 //! "filed" holds the issues this session filed; with none there is no such key.
 //! The dispatcher posts them on the issue and names them to the next turn.
 //! "update" is the drafted plan an answer chose to make the issue's text; the
@@ -423,7 +406,7 @@ pub(super) fn reach_pin(src: &str, tree: &str, keep: &str, branch: &str, depth: 
 }
 
 /// Moving on without the commit is safe: the planner then plans against the
-/// tip, and a confirm files the plan that was shown, whatever the code.
+/// tip.
 fn pin(tree: &str, keep: &str, branch: &str) {
     let pin = fs::read_to_string(format!("{keep}/commit")).unwrap_or_default();
     let pin = pin.trim_end_matches('\n');
@@ -478,28 +461,6 @@ pub(super) fn first(keep: &str, what: &str, kind: Option<&str>, issue: &str) -> 
         words.extend(["--issue", issue]);
     }
     owned(&words)
-}
-
-/// Whether an answer line is a tick of the option `label`, as the
-/// dispatcher writes it.
-fn chose(answer: &[u8], label: &str) -> bool {
-    let said = format!(" chose: {label}");
-    answer
-        .split(|b| *b == b'\n')
-        .any(|line| line.ends_with(said.as_bytes()))
-}
-
-/// Whether an answer ticked filing the plan, on any of its lines. The tick
-/// that also closes the original files the plan the same way.
-pub(super) fn chose_to_file(answer: &[u8]) -> bool {
-    chose(answer, "File as a new issue")
-        || chose(answer, "File this plan")
-        || chose(answer, tehas_core::plan::FILE_AND_CLOSE)
-}
-
-/// Whether the tick to file also said that the original has nothing left.
-pub(super) fn chose_close_and_file(answer: &[u8]) -> bool {
-    chose(answer, tehas_core::plan::FILE_AND_CLOSE)
 }
 
 pub(super) fn later(
@@ -606,7 +567,6 @@ fn watch(child: &mut Child, limit: u64, signalled: &AtomicBool, stop: &dyn Fn(u3
 pub(super) struct Turn<'a> {
     pub issue: &'a str,
     pub session: &'a str,
-    pub refine: bool,
     pub out: &'a str,
     pub keep: &'a str,
     pub tree: &'a str,
@@ -806,14 +766,7 @@ fn finish(turn: &Turn, rc: i32, doc: &str, started: u64) -> u8 {
     if sid.is_empty() {
         return give_up(turn, sid, "the session id is unknown", false);
     }
-    let said = match outcome(
-        rc.into(),
-        sid,
-        Path::new(keep),
-        &answer.to_string(),
-        turn.refine,
-        false,
-    ) {
+    let said = match outcome(rc.into(), sid, Path::new(keep), &answer.to_string()) {
         Ok(said) => said,
         Err(why) => {
             let _ = fs::remove_file(format!("{}.new", turn.out));
@@ -1147,37 +1100,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_tick_to_file_is_only_a_tick_after_a_drafted_plan() {
-        assert!(chose_to_file(b"alice chose: File as a new issue\n"));
-        assert!(chose_to_file(
-            b"Already filed: x\n\nalice chose: File this plan\n"
-        ));
-        assert!(!chose_to_file(b"alice chose: File this plan, but later\n"));
-        assert!(!chose_to_file(b"alice chose: File this plan\r\n"));
-        assert!(!chose_to_file(b"alice chose: Update this issue\n"));
-    }
-
-    /// The tick that files and closes is a tick to file too, and the close
-    /// is known only from its own line.
-    #[test]
-    fn a_tick_to_file_and_close_files_and_says_the_close() {
-        let close = b"alice chose: File as a new issue and close this one\n";
-        assert!(chose_to_file(close));
-        assert!(chose_close_and_file(close));
-        assert!(!chose_close_and_file(b"alice chose: File as a new issue\n"));
-        assert!(!chose_close_and_file(
-            b"alice chose: File as a new issue and close this one, but later\n"
-        ));
-        assert!(!chose_to_file(b"alice chose: Update this issue\n"));
-    }
-
-    /// A later turn is always an answer: a tick to file runs no turn, so
-    /// none is asked to confirm (start.rs files it).
+    /// A later turn is always an answer: none is asked to confirm a plan.
     #[test]
     fn a_later_turn_answers_and_never_confirms() {
         let s = Scratch::new("later");
-        s.write("answer", "alice chose: File this plan\n");
+        s.write("answer", "alice chose: Adopt all\n");
         fs::create_dir_all(s.0.join("keep")).unwrap();
         let (answer, tree) = (s.at("answer"), s.at("tree"));
         for exit in ["12\n", "11\n"] {
@@ -1193,10 +1120,7 @@ mod tests {
                 ]))
             );
         }
-        assert_eq!(
-            s.read("tree/.tehas/answer.md"),
-            "alice chose: File this plan\n"
-        );
+        assert_eq!(s.read("tree/.tehas/answer.md"), "alice chose: Adopt all\n");
     }
 
     #[test]
@@ -1259,7 +1183,6 @@ mod tests {
         Turn {
             issue: "7",
             session: "abc-123",
-            refine: false,
             out: &paths[0],
             keep: &paths[1],
             tree: &paths[2],

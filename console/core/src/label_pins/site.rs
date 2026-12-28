@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn after_the_maker_a_label_made_just_before_the_run_is_pinned() {
         const NOW: i64 = 1_770_000_000;
-        let blocked = GRANTING[4];
+        let blocked = GRANTING[3];
         let pinned_then = |name: &str, made: Option<i64>| {
             let d = TestDir::new("label-pins-after-maker");
             let mut text = String::new();
@@ -226,7 +226,7 @@ mod tests {
         for made in [NOW - 5, NOW - SAME_RUN_SECS, NOW + 3] {
             let (said, whole, pin) = pinned_then(blocked, Some(made));
             assert!(whole, "{made}: {said:?}");
-            assert_eq!(pin.as_deref(), Some("LA_4"), "{made}");
+            assert_eq!(pin.as_deref(), Some("LA_3"), "{made}");
         }
         for made in [Some(NOW - SAME_RUN_SECS - 1), Some(NOW - 86_400), None] {
             let (said, whole, pin) = pinned_then(blocked, made);

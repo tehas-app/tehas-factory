@@ -128,8 +128,8 @@ start anything. The caller compares the account with `TEHAS_ALLOWED_LABELERS`.
 These terms must name the account behind the change:
 
 - `applied_by` and `approval`: the account that applied the label. The
-  account of an application is what lets `tehas:ready`, `tehas:blocked`,
-  `tehas:plan` and `tehas:refine` start work.
+  account of an application is what lets `tehas:ready`, `tehas:blocked`
+  and `tehas:plan` start work.
 - `label_state`: the account of the newest event, so a caller can tell a
   removal by a person from one by the bot.
 - `label_events`: the account of every event, for rules such as the pause.

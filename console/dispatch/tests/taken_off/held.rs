@@ -268,28 +268,25 @@ fn a_hold_since_the_plan_label_keeps_a_finished_plan_from_its_start() {
     }
 }
 
-/// The retry after an outage and the refine of a park: a hold since the
-/// approval spends each with one line, and one that was not read leaves each
-/// owed.
+/// The retry after an outage: a hold since the approval spends it with one
+/// line, and one that was not read leaves it owed.
 #[test]
 fn what_a_park_is_owed_starts_nothing_once_a_comment_holds_the_issue() {
     for from in [From::Epic, From::Comment] {
-        for park in [OUTAGE, VAGUE] {
-            for (ago, goes) in [(Some(700), true), (Some(300), false), (None, false)] {
-                let (w, _served, world) = parked(from, READY, &[], park, &[], 0);
-                manage(&w);
-                match ago {
-                    Some(ago) => held_by_alice(&world, ago),
-                    None => world.fail_comments(7),
-                }
-                let out = w.poll().out;
-                let ran = w.started() == "7 " || w.plan_calls().contains('7');
-                assert_eq!(ran, goes, "{from:?} {} {ago:?}: {out}", park.1);
-                let owed = u64::from(ago.is_some());
-                assert_eq!(spent(&w), owed, "{from:?} {} {ago:?}: {out}", park.1);
-                let said = out.matches("a comment by 'alice' h").count();
-                assert_eq!(said, usize::from(ago == Some(300)), "{from:?}: {out}");
+        for (ago, goes) in [(Some(700), true), (Some(300), false), (None, false)] {
+            let (w, _served, world) = parked(from, READY, &[], OUTAGE, &[], 0);
+            manage(&w);
+            match ago {
+                Some(ago) => held_by_alice(&world, ago),
+                None => world.fail_comments(7),
             }
+            let out = w.poll().out;
+            let ran = w.started() == "7 ";
+            assert_eq!(ran, goes, "{from:?} {ago:?}: {out}");
+            let owed = u64::from(ago.is_some());
+            assert_eq!(spent(&w), owed, "{from:?} {ago:?}: {out}");
+            let said = out.matches("a comment by 'alice' h").count();
+            assert_eq!(said, usize::from(ago == Some(300)), "{from:?}: {out}");
         }
     }
 }

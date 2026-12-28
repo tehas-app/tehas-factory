@@ -148,8 +148,8 @@ Rules, in order:
      never for two turns in a row and never as the way out; its reply
      starts with <!-- tehas:millwright issue=<n> action=answer -->.
      Otherwise its reply is said once. An issue
-     whose tehas:plan or tehas:refine label was applied by an
-     allowed account starts a session, a parked one included: as with
+     whose tehas:plan label was applied by an allowed account starts a
+     session, a parked one included: as with
      tehas:ready, tehas:question is no bar to asking for a session, and the
      start takes it off. tehas:planning and tehas:running are, and so is a
      turn running on record (plan-begin refuses it). Neither waits
@@ -157,9 +157,12 @@ Rules, in order:
      rule 3 or the slice's room: a planning turn opens no pull request. A
      slice that cannot be used holds them too, before a label or a comment
      is spent: a turn's container would not start.
-  5a. A cycle that parked as underspecified or too-large is refined once
-     without a label, on the word of the account that started it
-     (park-show --refine), unless a person has acted on the issue since.
+  5a. An open issue that carries tehas:refine is told once that the label
+     starts nothing. While the label is on, no cycle starts there by
+     tehas:ready, tehas:blocked or tehas start, and none is started again
+     after an outage. An open session that is not one of tehas:plan ends
+     once its running turn is over. A cycle that parked as underspecified
+     or too-large waits for a person.
   6. An issue is eligible only if its tehas:ready label was applied by an
      account in TEHAS_ALLOWED_LABELERS. It never names the bot: every poll
      reads its own login and stops when it is listed. An issue with an open

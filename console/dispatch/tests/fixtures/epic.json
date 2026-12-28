@@ -2563,9 +2563,7 @@
      {
       "plan_turn": 7,
       "kind": "first",
-      "label": "tehas:plan",
       "by": "alice",
-      "refine": false,
       "epic": 5
      }
     ]
@@ -3165,9 +3163,7 @@
      {
       "plan_turn": 7,
       "kind": "first",
-      "label": "tehas:plan",
       "by": "alice",
-      "refine": false,
       "epic": 5
      }
     ]
@@ -6101,9 +6097,7 @@
      {
       "plan_turn": 7,
       "kind": "first",
-      "label": "tehas:plan",
       "by": "alice",
-      "refine": false,
       "epic": 5
      }
     ]

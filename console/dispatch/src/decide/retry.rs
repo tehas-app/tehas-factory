@@ -7,8 +7,7 @@ use super::known::Known;
 use super::Fault;
 use super::{
     has, held_one, of_epic, on_epic, or_unknown, refusal_words, Action, Choice, End, LabelChange,
-    Over, Poll, RefreshOf, RetryTick, Room, Spend, Start, StartExtra, Step, ATTENTION, CLASSIC,
-    READY,
+    Over, Poll, RefreshOf, RetryTick, Room, Start, StartExtra, Step, ATTENTION, CLASSIC, READY,
 };
 use crate::answer::{self, Overlay};
 use crate::questions::{self, Answer, Asked, Pressed};
@@ -342,8 +341,10 @@ impl Poll<'_> {
             if q.ans.kind == "plan" {
                 // A turn this poll collects or posts asks a new question: the
                 // one read before it answers nothing. A turn still in flight
-                // posts none, and its issue is read as the bash reads it.
-                let in_flight = self.s.sessions.iter().any(|s| s.issue == n && s.in_flight);
+                // posts none, and its issue is read as the bash reads it,
+                // unless the session refines it: that one takes no answer.
+                let reads = |s: &crate::snapshot::Session| s.in_flight && !s.refine;
+                let in_flight = self.s.sessions.iter().any(|s| s.issue == n && reads(s));
                 if fresh.contains(&n) && !in_flight {
                     continue;
                 }
@@ -518,7 +519,6 @@ impl Poll<'_> {
         if ans.kind != "park" || tick != "one" {
             return Ok(None);
         }
-        self.park_ticked.push(n);
         if q.kind != "park" {
             self.log(format!(
                 "skip #{n}: a choice was made in a question this host has no record of"
@@ -828,10 +828,7 @@ impl Poll<'_> {
                 p.started_said
             ));
             if !self.dry {
-                self.act(Action::ParkRetry {
-                    issue: n,
-                    how: Spend::Outage,
-                });
+                self.act(Action::ParkRetry(n));
             }
             return Ok(Owed::Held);
         };
@@ -850,7 +847,7 @@ impl Poll<'_> {
             Some(View::Read(v)) => v,
         };
         let have = view.labels;
-        if has(&have, "tehas:ready") {
+        if has(&have, "tehas:ready") || self.refine_holds(n, &have) {
             return Ok(Owed::Held);
         }
         let driver = self.driver(n, &have, true)?;
@@ -877,10 +874,7 @@ impl Poll<'_> {
                     "skip #{n}: its retry after a provider outage is not started: it rests on no approval on record; it waits for a person"
                 ));
                 if !self.dry {
-                    self.act(Action::ParkRetry {
-                        issue: n,
-                        how: Spend::Outage,
-                    });
+                    self.act(Action::ParkRetry(n));
                 }
                 return Ok(Owed::Held);
             }
@@ -904,10 +898,7 @@ impl Poll<'_> {
                     "skip #{n}: its retry after a provider outage is not started: it rests on no approval of a person the list names now; it waits for a person"
                 ));
                 if !self.dry {
-                    self.act(Action::ParkRetry {
-                        issue: n,
-                        how: Spend::Outage,
-                    });
+                    self.act(Action::ParkRetry(n));
                 }
                 return Ok(Owed::Held);
             }
@@ -940,10 +931,7 @@ impl Poll<'_> {
             }
             self.log(format!("skip #{n}: its retry after a provider outage is not started; it waits for a person"));
             if !self.dry {
-                self.act(Action::ParkRetry {
-                    issue: n,
-                    how: Spend::Outage,
-                });
+                self.act(Action::ParkRetry(n));
                 if let Choice::Stranger(s) = &driver {
                     let say = format!("Tehas did not start this issue again after the provider outage: {}, then applies `tehas:ready`.", s.said());
                     self.act(Action::Say {
@@ -986,10 +974,7 @@ impl Poll<'_> {
         if let Some(what) = over {
             self.log(format!("skip #{n}: its retry after a provider outage is not started: {what}; it waits for a person"));
             if !self.dry {
-                self.act(Action::ParkRetry {
-                    issue: n,
-                    how: Spend::Outage,
-                });
+                self.act(Action::ParkRetry(n));
             }
             return Ok(Owed::Held);
         }
@@ -1005,10 +990,7 @@ impl Poll<'_> {
                 let by = &root.by;
                 self.log(format!("skip #{n}: its retry after a provider outage is not started: its text is not the text {by} first approved; it waits for a person"));
                 if !self.dry {
-                    self.act(Action::ParkRetry {
-                        issue: n,
-                        how: Spend::Outage,
-                    });
+                    self.act(Action::ParkRetry(n));
                     self.outage_text_changed(n);
                 }
                 return Ok(Owed::Held);
@@ -1023,10 +1005,7 @@ impl Poll<'_> {
                     text::no_spec()
                 ));
                 if !self.dry {
-                    self.act(Action::ParkRetry {
-                        issue: n,
-                        how: Spend::Outage,
-                    });
+                    self.act(Action::ParkRetry(n));
                     let why = text::no_spec_said(READY);
                     self.act(Action::Say {
                         issue: n,

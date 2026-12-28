@@ -64,6 +64,7 @@ case "$name $1" in
     for a; do [ "${prev:-}" != --text-file ] || cp "$a" "$d/answer"; prev=$a; done
     cat "$d/answered" 2>/dev/null || echo '{"api":1,"verb":"plan-answer","ok":true,"planning":{"answer":"Do A.\n"}}' ;;
   "store plan-show") cat "$d/plan" 2>/dev/null || echo '{"api":1,"verb":"plan-show","ok":true,"planning":null}' ;;
+  "store park-retry") rm -f "$d/park"; echo '{"api":1,"verb":"park-retry","ok":true}' ;;
   "store plan-wait") n=$(($(cat "$d/waits" 2>/dev/null || echo 0) + 1)); echo "$n" >"$d/waits"
     echo "{\"api\":1,\"verb\":\"plan-wait\",\"ok\":true,\"waits\":$(cat "$d/waits")}" ;;
   "store plan-end") case "$*" in
@@ -82,6 +83,8 @@ case "$name $1" in
   "store cycle-end") cat "$d/end" 2>/dev/null || echo '{"api":1,"verb":"cycle-end","ok":true}' ;;
   "store history-show") cat "$d/history" 2>/dev/null || echo '{"api":1,"verb":"history-show","ok":true,"rows":[]}' ;;
   "store question-asked") cat "$d/asked" 2>/dev/null || echo '{"api":1,"verb":"question-asked","ok":true}' ;;
+  "store question-known") cat "$d/known" 2>/dev/null || echo '{"api":1,"verb":"question-known","ok":true}' ;;
+  "store approval-hosts") cat "$d/hosts" 2>/dev/null || echo '{"api":1,"verb":"approval-hosts","ok":true,"waiting":[]}' ;;
   "store question-adopt") cat "$d/adopted" 2>/dev/null || echo '{"api":1,"verb":"question-adopt","ok":true,"issue":7,"adopted":true,"summed":true}' ;;
   "store question-list") cat "$d/questions" 2>/dev/null || echo '{"api":1,"verb":"question-list","ok":true,"questions":[]}' ;;
   "store cycle-note") cat "$d/note" 2>/dev/null || echo '{"api":1,"verb":"cycle-note","ok":true,"times":0,"stop_asked_at":0}' ;;
@@ -109,7 +112,8 @@ esac
 /// the rest, and answered done, a note with the next id from 4001 on. A
 /// line of fail-send names a part of that line and what the site answers:
 /// `maybe` an answer that may have been sent, `signed-out` a gh with no
-/// credential, anything else a refusal.
+/// credential, anything else a refusal. `stops-before` and `stops-after` end
+/// the poll there, before the site has the write and after it.
 struct Logged {
     dir: PathBuf,
     next: u64,
@@ -121,40 +125,34 @@ impl tehas_ports::Writes for Logged {
         w: &tehas_ports::Write,
         _: &dyn tehas_ports::Blobs,
     ) -> tehas_ports::Got<tehas_ports::Receipt> {
-        use tehas_ports::{At, Outcome, Passing, Posted, Receipt, Refusal, Sent, WebLink, Write};
+        use tehas_ports::{Outcome, Passing, Posted, Receipt, Refusal, Sent, WebLink, Write};
         let line = sent(w);
+        let fails = fs::read_to_string(self.dir.join("fail-send")).unwrap_or_default();
+        let fails: Vec<(&str, &str)> = (fails.lines())
+            .map(|f| f.split_once('|').unwrap_or((f, "")))
+            .filter(|(pattern, _)| line.contains(pattern))
+            .collect();
+        let stops = |at: &str| {
+            assert!(!fails.iter().any(|(_, word)| *word == at), "the poll {at}");
+        };
+        stops("stops-before");
         let log = self.dir.join("calls.log");
         let mut all = fs::read_to_string(&log).unwrap_or_default();
         all.push_str(&line);
         all.push('\n');
         fs::write(&log, all).unwrap();
-        let fails = fs::read_to_string(self.dir.join("fail-send")).unwrap_or_default();
-        for f in fails.lines() {
-            let (pattern, word) = f.split_once('|').unwrap_or((f, ""));
-            if line.contains(pattern) {
-                return Err(match word {
-                    "maybe" => Outcome::Unavailable {
-                        why: Passing::Server,
-                        sent: Sent::Maybe,
-                    },
-                    // What the adapter answers for a gh that exits 4, its
-                    // "authentication required" (the merge train, 2026-11-25).
-                    "signed-out" => Outcome::SignedOut,
-                    _ => Outcome::Refused(Refusal::Invalid),
-                });
-            }
-        }
-        if matches!(w, Write::Close { .. }) {
-            // The site's time of the close, as the adapter answers it. A
-            // test names the seconds in a `closed-at` file, `none` stands
-            // for a site that answers no time, and no file is a fixed one.
-            let said = fs::read_to_string(self.dir.join("closed-at")).ok();
-            let at = match said.as_deref().map(str::trim) {
-                None => Some(At::new(1793008800)),
-                Some("none") => None,
-                Some(s) => s.parse::<i64>().ok().map(At::new),
-            };
-            return Ok(Receipt::Closed(at));
+        stops("stops-after");
+        if let Some((_, word)) = fails.first() {
+            return Err(match *word {
+                "maybe" => Outcome::Unavailable {
+                    why: Passing::Server,
+                    sent: Sent::Maybe,
+                },
+                // What the adapter answers for a gh that exits 4, its
+                // "authentication required" (the merge train, 2026-11-25).
+                "signed-out" => Outcome::SignedOut,
+                _ => Outcome::Refused(Refusal::Invalid),
+            });
         }
         if !matches!(w, Write::TicketNote { .. }) {
             return Ok(Receipt::Done);
@@ -322,7 +320,7 @@ fn on_record(
 }
 
 /// The open world with issue `n` as `f` shapes it, for the reads of the
-/// ports: the issue a plan turn reads, and the child a refine reads.
+/// ports: the issue a plan turn reads.
 fn reads_issue(
     t: &mut World,
     n: u64,
@@ -516,7 +514,6 @@ pub(super) fn world() -> World {
             container_mb: 8 * 1024,
         },
         ended: None,
-        spend: None,
         status_due: false,
         changed: false,
         port_calls: Default::default(),
@@ -690,11 +687,8 @@ fn a_push_probe_is_started_unless_one_runs() {
 // mark's word is the reader's own.
 const READY: &str = "tehas:ready";
 const NHA: &str = "needs-human-attention";
-const REPLACED: &str = "tehas:replaced";
-const REFINED: &str = "tehas:refined";
 const RUNNING: &str = crate::read::queue_shapes::RUNNING;
 const PLAN: &str = crate::read::queue_shapes::PLAN;
-const REFINE: &str = crate::read::queue_shapes::REFINE;
 const PLANNING: &str = crate::read::queue_shapes::PLANNING;
 const QUESTION: &str = crate::read::queue_shapes::QUESTION;
 
@@ -4101,35 +4095,6 @@ fn a_turn_that_ended_is_recorded_and_its_question_posted() {
     assert!(!Home::new(&t.w.home).plan_file(7, ".out").exists());
 }
 
-/// The options the store keeps mirror the question as posted: the end of the
-/// session stands before the answer that files and closes, so a tick or an
-/// answer numbers them as the person was shown them.
-#[test]
-fn the_options_on_record_keep_the_end_before_the_answer_that_closes() {
-    let mut t = world();
-    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
-    turn_ended(
-        &t,
-        7,
-        "0",
-        json!({"session": "s-1", "text": "Drafted.", "question": {"question": "Q", "options": [
-        {"label": "Update this issue"}, {"label": "File as a new issue"},
-        {"label": tehas_core::plan::FILE_AND_CLOSE}]}
-        }),
-    );
-    t.apply(json!([{"plan_collect": 7}]));
-    let end = t
-        .writes()
-        .iter()
-        .find(|c| c.starts_with("store plan-end 7 --turn"))
-        .unwrap()
-        .clone();
-    assert!(
-        end.contains("--option Update this issue --option File as a new issue --option End this planning session --option File as a new issue and close this one"),
-        "{end}"
-    );
-}
-
 /// (F-C5b a) The filed list is read by the site, not by its letters. An
 /// address of another case is the ticket the site names in it, an address
 /// of another project keeps that item's own number, and a closing slash is
@@ -4229,38 +4194,6 @@ fn a_filed_address_of_another_host_ends_the_turn_at_once() {
         .unwrap_or_default();
     assert!(end.contains("--outcome finished"), "{end}");
     assert!(!end.contains("other.test"), "{end}");
-}
-
-/// The replace asks the project's own page nothing: the reading of the
-/// address itself says whose item it names, so a site whose page reading
-/// answers nothing replaces with its own filing as any other site does.
-/// Before, a failed page reading held the replace waiting at every poll,
-/// the person read nothing, and the same replace repeated for ever.
-#[test]
-fn a_replace_asks_no_home_page_and_judges_the_filing_by_its_reading() {
-    let mut t = world();
-    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
-    reads_issue(&mut t, 9, |i| i.text("The plan.\n## Later parts\nNone"));
-    turn_ended(
-        &t,
-        7,
-        "0",
-        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
-    );
-    let a = t.apply(json!([{"plan_collect": 7}]));
-    assert_eq!(
-        a.log,
-        vec![
-            "planning #7 ended: tehas:replaced by https://fake.test/example-owner/example-product/t/9",
-            "done planning #7 turn=2 rc=0"
-        ],
-        "the page is asked nothing and the replace stands: {:?}",
-        a.log
-    );
-    assert!(t.writes().contains(&sent(&tehas_ports::Write::Close {
-        ticket: key(7),
-        reason: tehas_ports::CloseReason::NotPlanned,
-    })));
 }
 
 /// A turn that waits on a reading of the site waits a named number of
@@ -4503,78 +4436,6 @@ fn a_plan_post_at_the_bound_posts_the_question_and_keeps_its_files() {
     );
 }
 
-/// The same count at the replace: a re-reading that failed waits with the
-/// count, and its bound asks the person instead of replacing, with the
-/// files kept.
-#[test]
-fn a_plan_replace_at_the_bound_asks_instead_of_replacing_and_keeps_its_files() {
-    let mut t = world();
-    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
-    reads_issue(&mut t, 9, |i| i.text("the plan"));
-    // The post's own reading stands; it is the replace's re-reading that
-    // fails, which is the path that waited without a count.
-    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let good = filed_site();
-    let bad =
-        tehas_ports::fake::Faulty::new(filed_site()).on_reads(tehas_ports::fake::Fault::Timeout);
-    let seen = calls.clone();
-    t.w.named_link = std::sync::Arc::new(move |urls: &[String]| {
-        let turn = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if turn.is_multiple_of(2) {
-            crate::apply::read_links(&good, urls)
-        } else {
-            crate::apply::read_links(&bad, urls)
-        }
-    });
-    let keep = t.dir.join("works/tehas-work-plan-7.keep");
-    fs::create_dir_all(&keep).unwrap();
-    fs::write(keep.join("draft.json"), "{}").unwrap();
-    fs::write(
-        Home::new(&t.w.home).plan_file(7, ".out"),
-        json!({"session": "s-1", "text": "Words.",
-               "question": {"question": "Q", "options": [{"label": "A"}]},
-               "filed": ["https://fake.test/example-owner/example-product/t/9"]})
-        .to_string(),
-    )
-    .unwrap();
-    for _ in 0..9 {
-        t.apply(json!([{"plan_post": 7}]));
-        assert!(
-            !t.writes()
-                .iter()
-                .any(|c| c
-                    .contains("Replaced by https://fake.test/example-owner/example-product/t/9")),
-            "the wait replaces nothing before the bound"
-        );
-    }
-    let w_after = t.writes();
-    assert!(
-        w_after.iter().any(|c| c.starts_with("store plan-wait 7")),
-        "the replace counts the wait too: {w_after:?}"
-    );
-    t.apply(json!([{"plan_post": 7}]));
-    let w = t.writes();
-    assert!(
-        w.iter()
-            .any(|c| c.starts_with("store question-asked 7 --id") && c.contains("--kind plan")),
-        "the bound asks the person: {w:?}"
-    );
-    assert!(
-        w.iter()
-            .any(|c| asked(c, 7)
-                && c.contains("The addresses of what was filed could not be read")),
-        "one line says the reading failed: {w:?}"
-    );
-    assert!(
-        !w.iter().any(|c| c.contains("Replaced by")),
-        "the bound asks, it does not replace: {w:?}"
-    );
-    assert!(
-        keep.join("draft.json").exists(),
-        "the files stay through the bound"
-    );
-}
-
 #[test]
 fn a_turn_that_left_no_session_goes_to_a_person() {
     let mut t = world();
@@ -4752,9 +4613,6 @@ fn a_secret_of_two_lines_is_in_nothing_a_plan_writes() {
             holds_no_secret(&title);
             assert!(title.chars().count() <= 256, "{title}");
         }
-
-        let said = super::plan::replaced_text("#9", &format!("{words}\n"), None);
-        assert_eq!(said, "Replaced by #9.\n\nlogin *** refused");
 
         for fails in [false, true] {
             let mut t = world();
@@ -5009,7 +4867,7 @@ fn a_session_pi_lost_is_ended_and_said_once() {
     let mut t = world();
     plan_row(
         &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:plan", "auto": true}),
+        json!({"turns": 1, "session": "s-1", "label": "tehas:plan"}),
     );
     turn_ended(&t, 7, "1", json!({"lost": true}));
     let a = t.apply(json!([{"plan_collect": 7}]));
@@ -5022,7 +4880,7 @@ fn a_session_pi_lost_is_ended_and_said_once() {
     );
     let w = t.writes();
     assert!(w.contains(&"store plan-end 7 --turn 2 --outcome lost --rc 1".to_string()));
-    assert!(changed(&w, 7, "--remove-label tehas:question --remove-label tehas:planning --remove-label tehas:plan --add-label needs-human-attention"));
+    assert!(changed(&w, 7, "--remove-label tehas:question --remove-label tehas:planning --remove-label tehas:plan --remove-label needs-human-attention"));
     assert!(w.contains(&"store plan-end 7 --close".to_string()));
     // A close the store refuses says nothing yet: the next poll ends it.
     let mut t = world();
@@ -5037,179 +4895,6 @@ fn a_session_pi_lost_is_ended_and_said_once() {
         .writes()
         .iter()
         .any(|c| c.contains("pi-rukas has no record of it")));
-}
-
-#[test]
-fn a_refine_that_filed_replaces_its_issue() {
-    let mut t = world();
-    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
-    reads_issue(&mut t, 9, |i| i.text("The plan.\n## Later parts\nNone"));
-    turn_ended(
-        &t,
-        7,
-        "0",
-        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
-    );
-    let a = t.apply(json!([{"plan_collect": 7}]));
-    assert_eq!(a.log, vec!["planning #7 ended: tehas:replaced by https://fake.test/example-owner/example-product/t/9", "done planning #7 turn=2 rc=0"]);
-    let w = t.writes();
-    assert!(edit_of(&w, 9).is_some_and(|(_, b)| b.starts_with("Replaces #7")));
-    assert!(w.contains(&sent(&tehas_ports::Write::AddPart {
-        parent: key(7),
-        child: key(9)
-    })));
-    assert!(changed(&w, 7, "--remove-label tehas:question --remove-label tehas:planning --remove-label tehas:refined --add-label tehas:replaced"));
-    assert!(w
-        .iter()
-        .any(|c| noted(c, Some(7)) && c.contains("Replaced by #9.")));
-    assert!(w.contains(&sent(&tehas_ports::Write::Close {
-        ticket: key(7),
-        reason: tehas_ports::CloseReason::NotPlanned,
-    })));
-    // The close that landed is recorded once as `ticket.closed`, of the
-    // moment it landed (T11.9).
-    let heard = t.heard.lock().unwrap().clone();
-    assert_eq!(heard.len(), 1, "{heard:?}");
-    let e: tehas_ports::events::Envelope =
-        serde_json::from_str(heard[0].strip_prefix("event ").unwrap()).unwrap();
-    assert!(e.key.as_str().starts_with("7@"), "{:?}", e.key);
-    let tehas_ports::events::Event::TicketClosed(p) = &e.event else {
-        panic!("{e:?}")
-    };
-    assert_eq!(p.reason, tehas_ports::CloseReason::NotPlanned);
-    // The site answered the close with its own time: the event keys on it.
-    assert_eq!(p.at, tehas_ports::At::new(1793008800));
-    let ledger = fs::read_to_string(Home::new(&t.w.home).state(State::Refined)).unwrap();
-    assert!(ledger.contains(
-        r#""source":7,"filed":9,"url":"https://fake.test/example-owner/example-product/t/9"}"#
-    ));
-    // Its room for planning is free for the next poll, and the issue closed
-    // waits for nothing.
-    assert!(Home::new(&t.w.home).state(State::DispatchAgain).exists());
-    assert!(t.w.plans_ended.is_empty(), "{:?}", t.w.plans_ended);
-}
-
-#[test]
-fn a_refine_that_filed_a_closing_slashed_address_stands_it_without_one() {
-    // The address of a filed refined plan keeps no closing slash, so a
-    // later reading by the whole address finds what stands in the store.
-    // This law files the refine's issue by an address whose raw form ends
-    // with a slash, and every word the store keeps of it names none.
-    let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": refine_word()}),
-    );
-    reads_issue(&mut t, 9, |i| i.text("The plan.\n## Later parts\nNone"));
-    turn_ended(
-        &t,
-        7,
-        "0",
-        json!({"session": "s-1", "text": "Done.",
-            "filed": ["https://fake.test/example-owner/example-product/t/9/"]}),
-    );
-    let a = t.apply(json!([{"plan_collect": 7}]));
-    // The turn ends as a replace, as it does without the closing slash.
-    assert!(
-        a.log
-            .iter()
-            .any(|l| l.starts_with(&format!("planning #7 ended: {REPLACED} by"))),
-        "{:?}",
-        a.log
-    );
-    assert!(
-        a.log.iter().any(|l| l == "done planning #7 turn=2 rc=0"),
-        "{:?}",
-        a.log
-    );
-    // The store keeps the refined line with the whole address: the url
-    // ends where the address ends, and a closing slash stands on none of
-    // it, so the reading back finds the line by the name it gives.
-    let ledger = fs::read_to_string(Home::new(&t.w.home).state(State::Refined)).unwrap();
-    let line = ledger
-        .lines()
-        .find(|l| l.contains(r#""source":7,"filed":9"#))
-        .unwrap_or_else(|| panic!("no refined line for the filed issue: {ledger}"));
-    assert!(
-        line.contains(r#""url":"https://fake.test/example-owner/example-product/t/9"}"#),
-        "the refined line does not stand the address whole: {line}"
-    );
-    assert!(
-        !line.contains("t/9/"),
-        "the refined line kept the closing slash of the raw address: {line}"
-    );
-}
-
-// The refine label, as `host/labels.tsv` names it: the table owns the word.
-fn refine_word() -> String {
-    crate::read::board::fake::label_of_word("Act::Refine").expect("the table names refine")
-}
-
-#[test]
-fn a_close_the_journal_said_done_raises_no_ticket_closed() {
-    let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": refine_word()}),
-    );
-    reads_issue(&mut t, 9, |i| i.text("The plan.\n## Later parts\nNone"));
-    turn_ended(
-        &t,
-        7,
-        "0",
-        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
-    );
-    // The poll's settle read the close done: an earlier call landed it.
-    // This poll must not close it again, and must not raise its
-    // `ticket.closed` a second time with a second moment.
-    let close = tehas_ports::Write::Close {
-        ticket: key(7),
-        reason: tehas_ports::CloseReason::NotPlanned,
-    };
-    let kept = tehas_core::journal::kept(&close).unwrap();
-    let k = looked_key(7, &json!(kept));
-    t.w.looked.insert(k, Looked::Done(String::new()));
-    t.apply(json!([{"plan_collect": 7}]));
-    let w = t.writes();
-    assert!(!w.contains(&sent(&close)), "{w:?}");
-    let heard = t.heard.lock().unwrap().clone();
-    assert!(
-        heard.iter().all(|l| !l.contains("\"ticket.closed\"")),
-        "{heard:?}"
-    );
-}
-
-/// A site that answers the close with no time of it leaves the fact
-/// unraised, with one WARN: the key must be the site's moment, never one
-/// made up here.
-#[test]
-fn a_close_the_site_answered_without_a_time_raises_no_event() {
-    let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": refine_word()}),
-    );
-    reads_issue(&mut t, 9, |i| i.text("The plan.\n## Later parts\nNone"));
-    turn_ended(
-        &t,
-        7,
-        "0",
-        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
-    );
-    fs::write(t.dir.join("closed-at"), "none\n").unwrap();
-    let a = t.apply(json!([{"plan_collect": 7}]));
-    assert!(
-        a.log
-            .iter()
-            .any(|l| l.contains("no time of it, so it raises no event")),
-        "{:?}",
-        a.log
-    );
-    let heard = t.heard.lock().unwrap().clone();
-    assert!(
-        heard.iter().all(|l| !l.contains("\"ticket.closed\"")),
-        "{heard:?}"
-    );
 }
 
 /// A close this poll sent and never saw answered, found closed by a later
@@ -5266,81 +4951,6 @@ fn the_settle_raises_the_close_its_read_found_after_a_lost_answer() {
     t.w.settle(1100, &mut log);
     assert!(log.is_empty(), "{log:?}");
     assert_eq!(t.heard.lock().unwrap().len(), 1);
-}
-
-/// The site answered the close and the settle did not reach the store:
-/// this poll says the answer and raises nothing, the row stays open, and
-/// the next poll's settle raises the close once, of the site's time and
-/// reason from its own read (T11.9). Without the rule, the answered poll
-/// and the settle would each raise the same key.
-#[test]
-fn a_close_answered_but_not_recorded_raises_once_from_the_settle() {
-    let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": refine_word()}),
-    );
-    reads_issue(&mut t, 9, |i| i.text("The plan.\n## Later parts\nNone"));
-    turn_ended(
-        &t,
-        7,
-        "0",
-        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
-    );
-    // The close is the eighth journalled write of this refine: only its
-    // settle is refused. The close was sent and answered; nothing is
-    // raised from an answer the store did not take.
-    t.fail("store", "journal-settle --action 8");
-    t.apply(json!([{"plan_collect": 7}]));
-    let w = t.calls();
-    assert!(w.contains(&sent(&tehas_ports::Write::Close {
-        ticket: key(7),
-        reason: tehas_ports::CloseReason::NotPlanned,
-    })));
-    assert!(
-        w.iter()
-            .any(|c| c.starts_with("store journal-settle --action")),
-        "{w:?}"
-    );
-    let heard = t.heard.lock().unwrap().clone();
-    assert!(
-        heard.iter().all(|l| !l.contains("\"ticket.closed\"")),
-        "{heard:?}"
-    );
-    // The next poll: the store takes the calls again, and the settle reads
-    // the site closed. The row was never recorded done, so the settle is
-    // the process that proves the fact: it raises the close, once.
-    fs::remove_file(t.dir.join("fail-store")).unwrap();
-    let close = tehas_ports::Write::Close {
-        ticket: key(7),
-        reason: tehas_ports::CloseReason::NotPlanned,
-    };
-    let kept = tehas_core::journal::kept(&close).unwrap();
-    left_open(
-        &t,
-        json!([{"id": 3, "kind": "close", "issue": 7, "state": "attempted",
-            "intended_at": 990, "attempted_at": 991,
-            "args": {"write": kept}}]),
-    );
-    let landed = tehas_ports::fake::World::new()
-        .ticket(7, |i| i.closed(tehas_ports::CloseReason::NotPlanned));
-    let closed_at = landed.now();
-    reads_from(&mut t, &landed);
-    let mut log = Vec::new();
-    t.w.settle(1000, &mut log);
-    assert_eq!(
-        log,
-        vec!["journal: action 3 (close on #7, 10s old): the code host is as it asks"]
-    );
-    let heard = t.heard.lock().unwrap().clone();
-    assert_eq!(heard.len(), 1, "{heard:?}");
-    let e: tehas_ports::events::Envelope =
-        serde_json::from_str(heard[0].strip_prefix("event ").unwrap()).unwrap();
-    let tehas_ports::events::Event::TicketClosed(p) = &e.event else {
-        panic!("{e:?}")
-    };
-    assert_eq!(p.at, closed_at);
-    assert_eq!(p.reason, tehas_ports::CloseReason::NotPlanned);
 }
 
 #[test]
@@ -5763,24 +5373,17 @@ fn a_plan_with_open_points_asks() {
     assert!(!t.calls().iter().any(|c| c.contains("/events")));
 }
 
+/// A record that does not say what the session was opened on starts nothing.
 #[test]
-fn a_refine_session_asks_whatever_its_outcome_says() {
-    let mut t = world();
-    let mut row = alices_session();
-    row["label"] = json!("tehas:refine");
-    clear_plan(&mut t, row);
-    t.apply(json!([{"plan_collect": 7}]));
-    asks(&t);
-}
-
-#[test]
-fn an_automatic_session_asks() {
-    let mut t = world();
-    let mut row = alices_session();
-    row["auto"] = json!(true);
-    clear_plan(&mut t, row);
-    t.apply(json!([{"plan_collect": 7}]));
-    asks(&t);
+fn a_session_whose_record_names_no_label_asks() {
+    for label in [Value::Null, json!("")] {
+        let mut t = world();
+        let mut row = alices_session();
+        row["label"] = label;
+        clear_plan(&mut t, row);
+        t.apply(json!([{"plan_collect": 7}]));
+        asks(&t);
+    }
 }
 
 #[test]
@@ -6660,209 +6263,6 @@ fn a_new_session_spends_the_record_of_the_old() {
 }
 
 #[test]
-fn a_refine_with_later_parts_is_refined_and_stays_open() {
-    let mut t = world();
-    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
-    reads_issue(&mut t, 9, |i| i.text("## Later parts\n- part two"));
-    turn_ended(
-        &t,
-        7,
-        "0",
-        json!({"session": "s-1", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
-    );
-    t.apply(json!([{"plan_collect": 7}]));
-    let w = t.writes();
-    assert!(changed(
-        &w,
-        7,
-        &format!("--remove-label {REPLACED} --add-label {REFINED}")
-    ));
-    assert!(!w.iter().any(|c| c.starts_with(r#"send {"type":"Close""#)));
-    // The comment on the open original says why in one sentence.
-    assert!(w
-        .iter()
-        .any(|c| noted(c, Some(7)) && c.contains("the plan names later parts")));
-}
-
-/// A plain "File as a new issue" of a plan that has no Later parts section
-/// leaves the original open as before, and its comment now says so and why.
-#[test]
-fn a_filed_plan_that_says_nothing_keeps_the_issue_open_and_says_why() {
-    let mut t = world();
-    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
-    reads_issue(&mut t, 9, |i| i.text("The plan."));
-    turn_ended(
-        &t,
-        7,
-        "0",
-        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
-    );
-    t.apply(json!([{"plan_collect": 7}]));
-    let w = t.writes();
-    assert!(changed(
-        &w,
-        7,
-        &format!("--remove-label {REPLACED} --add-label {REFINED}")
-    ));
-    assert!(!w.iter().any(|c| c.starts_with(r#"send {"type":"Close""#)));
-    assert!(w
-        .iter()
-        .any(|c| noted(c, Some(7))
-            && c.contains("This issue stays open, for the plan does not say whether anything is left: close it by hand if nothing is left.")),
-        "{w:?}"
-    );
-}
-
-/// The answer that files and closes: the plan is filed as with the plain
-/// answer, and the original closes the way a None section closes it today,
-/// with the same comment and no sentence about staying open.
-#[test]
-fn a_tick_to_close_files_the_plan_and_closes_the_original() {
-    let mut t = world();
-    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
-    reads_issue(&mut t, 9, |i| i.text("The plan."));
-    turn_ended(
-        &t,
-        7,
-        "0",
-        json!({"session": "s-1", "text": "Done.",
-            "filed": ["https://fake.test/example-owner/example-product/t/9"], "close": true}),
-    );
-    let a = t.apply(json!([{"plan_collect": 7}]));
-    assert!(
-        a.log
-            .iter()
-            .any(|l| l.starts_with(&format!("planning #7 ended: {REPLACED} by"))),
-        "{:?}",
-        a.log
-    );
-    let w = t.writes();
-    assert!(w.contains(&sent(&tehas_ports::Write::Close {
-        ticket: key(7),
-        reason: tehas_ports::CloseReason::NotPlanned,
-    })));
-    assert!(edit_of(&w, 9).is_some_and(|(_, b)| b.starts_with("Replaces #7")));
-    let comments: Vec<&String> = w.iter().filter(|c| noted(c, Some(7))).collect();
-    assert!(
-        comments.iter().any(|c| c.contains("Replaced by #9.")),
-        "{comments:?}"
-    );
-    assert!(
-        !comments.iter().any(|c| c.contains("stays open")),
-        "{comments:?}"
-    );
-}
-
-/// The document of a turn that settled a lost filing answer, as the console
-/// writes it: no question, the found plan filed, and the kept wish to close.
-/// One step applies it and closes the original exactly once.
-#[test]
-fn a_settled_filing_closes_the_original_once() {
-    let mut t = world();
-    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
-    reads_issue(&mut t, 9, |i| i.text("The plan."));
-    let link = "https://fake.test/example-owner/example-product/t/9";
-    turn_ended(
-        &t,
-        7,
-        "0",
-        json!({"session": "s-1", "text": format!("Filed {link}: Faster search."),
-            "question": null, "filed": [link], "close": true}),
-    );
-    t.apply(json!([{"plan_collect": 7}]));
-    let w = t.calls();
-    let closes = w
-        .iter()
-        .filter(|c| {
-            c.contains(&sent(&tehas_ports::Write::Close {
-                ticket: key(7),
-                reason: tehas_ports::CloseReason::NotPlanned,
-            }))
-        })
-        .count();
-    assert_eq!(closes, 1, "{w:?}");
-}
-
-/// The answer never guesses: with the tick to close, a filed plan whose
-/// section still names more work leaves the original open, and says why.
-#[test]
-fn a_tick_to_close_still_leaves_a_plan_that_names_later_parts_open() {
-    let mut t = world();
-    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
-    reads_issue(&mut t, 9, |i| i.text("## Later parts\n- part two"));
-    turn_ended(
-        &t,
-        7,
-        "0",
-        json!({"session": "s-1", "filed": ["https://fake.test/example-owner/example-product/t/9"], "close": true}),
-    );
-    t.apply(json!([{"plan_collect": 7}]));
-    let w = t.writes();
-    assert!(changed(
-        &w,
-        7,
-        &format!("--remove-label {REPLACED} --add-label {REFINED}")
-    ));
-    assert!(!w.iter().any(|c| c.starts_with(r#"send {"type":"Close""#)));
-    assert!(w
-        .iter()
-        .any(|c| noted(c, Some(7)) && c.contains("the plan names later parts")));
-}
-
-/// A store that did not take the end: the turn's document stands beside the
-/// session with its filed list and its close, so the next poll ends the
-/// session filed once and closed. The close key is not read off an answer
-/// the host no longer holds.
-#[test]
-fn an_end_the_store_refused_closes_the_original_once_when_taken() {
-    let mut t = world();
-    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
-    reads_issue(&mut t, 9, |i| i.text("The plan."));
-    turn_ended(
-        &t,
-        7,
-        "0",
-        json!({"session": "s-1", "text": "Done.",
-            "filed": ["https://fake.test/example-owner/example-product/t/9"], "close": true}),
-    );
-    // The first poll loses the end of the turn: nothing of the replace
-    // stands, and the turn is not ended on record.
-    t.fail("store", "plan-end");
-    t.apply(json!([{"plan_collect": 7}]));
-    let w = t.writes();
-    assert!(
-        !w.iter().any(|c| c.starts_with(r#"send {"type":"Close""#)),
-        "{w:?}"
-    );
-    assert!(Home::new(&t.w.home).plan_file(7, ".rc").exists());
-    // The next poll: the same outcome answers, the plan is filed once, and
-    // the original closes the way a None section closes it.
-    fs::remove_file(t.dir.join("fail-store")).unwrap();
-    let a = t.apply(json!([{"plan_collect": 7}]));
-    assert!(
-        a.log
-            .iter()
-            .any(|l| l.starts_with(&format!("planning #7 ended: {REPLACED} by"))),
-        "{:?}",
-        a.log
-    );
-    let w = t.calls();
-    let closes = w
-        .iter()
-        .filter(|c| {
-            c.contains(&sent(&tehas_ports::Write::Close {
-                ticket: key(7),
-                reason: tehas_ports::CloseReason::NotPlanned,
-            }))
-        })
-        .count();
-    assert_eq!(closes, 1, "{w:?}");
-    let replaces = w.iter().filter(|c| c.contains("Replaces #7")).count();
-    assert_eq!(replaces, 1, "{w:?}");
-    assert!(!Home::new(&t.w.home).plan_file(7, ".rc").exists());
-}
-
-#[test]
 fn a_label_part_that_may_have_been_posted_leaves_its_line() {
     let mut t = world();
     // The first part that comes off.
@@ -7174,96 +6574,20 @@ fn a_plan_not_said_stops_its_boxes_too() {
 }
 
 #[test]
-fn a_refine_that_filed_elsewhere_or_again_is_refined_once() {
-    // An issue of another repository is said, never edited: the original stays.
-    let mut t = world();
-    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
-    turn_ended(
-        &t,
-        7,
-        "0",
-        json!({"session": "s-1", "filed": ["https://fake.test/other/place/t/3"]}),
-    );
-    t.apply(json!([{"plan_collect": 7}]));
-    let w = t.writes();
-    assert!(changed(&w, 7, "--add-label tehas:refined"));
-    assert!(w
-        .iter()
-        .any(|c| c.contains("Replaced by https://fake.test/other/place/t/3.")));
-    assert!(!edited(&w, 3));
-    // A second poll after a body that says Replaces already, and the mark on:
-    // nothing is edited or said again.
-    let mut t = world();
-    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
-    reads_from(
-        &mut t,
-        &open_issues()
-            .ticket(7, |i| i.mark(mark(REPLACED)))
-            .ticket(9, |i| {
-                i.text("Replaces #7\r\n\nThe plan.\n## Later parts\nNone")
-            }),
-    );
-    fs::write(
-        Home::new(&t.w.home).plan_file(7, ".out"),
-        json!({"filed": ["https://fake.test/example-owner/example-product/t/9"]}).to_string(),
-    )
-    .unwrap();
-    plan_row(
-        &t,
-        json!({"turns": 1, "label": "tehas:refine", "comment_id": null}),
-    );
-    t.apply(json!([{"plan_post": 7}]));
-    let w = t.writes();
-    assert!(!w.iter().any(|c| noted(c, None)));
-    assert!(w.contains(&sent(&tehas_ports::Write::Close {
-        ticket: key(7),
-        reason: tehas_ports::CloseReason::NotPlanned
-    })));
-}
-
-#[test]
 fn a_repository_named_issues_is_its_own() {
     let mut t = world();
     t.w.repo = "owner/issues".into();
     reads_links_from(&mut t, "owner/issues");
-    plan_row(&t, json!({"turns": 1, "label": "tehas:refine"}));
-    reads_issue(&mut t, 5, |i| i.text("x"));
-    fs::write(
-        Home::new(&t.w.home).plan_file(7, ".out"),
-        json!({"filed": ["https://fake.test/owner/issues/t/5"]}).to_string(),
-    )
-    .unwrap();
-    t.apply(json!([{"plan_post": 7}]));
-    assert!(edited(&t.writes(), 5));
-}
-
-#[test]
-fn the_refined_ledger_keeps_its_last_500_lines() {
-    let mut t = world();
-    let ledger = Home::new(&t.w.home).state(State::Refined);
-    fs::write(
-        &ledger,
-        (0..500)
-            .map(|i| format!("{{\"old\":{i}}}\n"))
-            .collect::<String>(),
-    )
-    .unwrap();
-    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
+    plan_row(&t, alices_session());
     turn_ended(
         &t,
         7,
         "0",
-        json!({"session": "s-1", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
+        json!({"session": "s-1", "filed": ["https://fake.test/owner/issues/t/5"]}),
     );
     t.apply(json!([{"plan_collect": 7}]));
-    let lines: Vec<String> = fs::read_to_string(&ledger)
-        .unwrap()
-        .lines()
-        .map(str::to_string)
-        .collect();
-    assert_eq!(lines.len(), 500);
-    assert_eq!(lines[0], r#"{"old":1}"#);
-    assert!(lines[499].contains(r#""filed":9"#));
+    let filed = " --filed 5=https://fake.test/owner/issues/t/5";
+    assert!(t.writes().iter().any(|c| c.contains(filed)));
 }
 
 #[test]
@@ -7287,7 +6611,7 @@ fn more_of_what_q_clean_masks() {
 }
 
 fn first_turn(n: u64) -> Value {
-    json!({"plan_turn": n, "kind": "first", "label": "tehas:plan", "by": "alice", "refine": false,
+    json!({"plan_turn": n, "kind": "first", "by": "alice",
         "title": "Make it", "body": "The body.", "log": format!("start planning #{n} (labelled by alice)")})
 }
 
@@ -7322,13 +6646,12 @@ fn a_first_turn_writes_its_brief_begins_marks_says_and_starts_its_unit() {
     assert!(unit.contains("/state/plan-7.json.rc "));
     assert!(unit.contains("/state/plan-7.json.lock /opt/plan 7 --out "));
     assert!(unit.contains("-plan-7.keep --brief "));
-    assert!(!unit.contains("--kind refine"));
+    assert!(!unit.contains("--kind"));
 }
 
 /// The first turn begun on a person's label raises `ticket.acted` once,
 /// keyed on the moment the label event says (T11.9). A turn with no label
-/// event behind it, and the poll's own refine, are the factory asking and
-/// raise nothing.
+/// event behind it is the factory asking and raises nothing.
 #[test]
 fn the_first_turn_begun_on_a_persons_label_raises_its_act() {
     let mut t = world();
@@ -7348,14 +6671,6 @@ fn the_first_turn_begun_on_a_persons_label_raises_its_act() {
     // No label event's moment: no act to record.
     let mut t = world();
     t.apply(json!([first_turn(7)]));
-    assert!(t.heard.lock().unwrap().is_empty());
-    // The poll's own refine asks for nothing: no raise with the time still
-    // beside the turn.
-    let mut t = world();
-    let mut turn = first_turn(7);
-    turn["at"] = json!("2026-10-25T09:00:00Z");
-    turn["auto"] = json!("its cycle parked as push");
-    t.apply(json!([turn]));
     assert!(t.heard.lock().unwrap().is_empty());
 }
 
@@ -7393,105 +6708,20 @@ fn a_first_turn_on_an_epics_approval_says_whose_epic_authorized_it() {
 }
 
 #[test]
-fn a_refine_whose_brief_cannot_be_read_starts_no_turn_and_spends_nothing() {
-    let mut t = world();
-    let extra = t.dir.join("refine-brief.md");
-    let mut turn = first_turn(7);
-    turn["label"] = json!("tehas:refine");
-    turn["auto"] = json!("too-big");
-    turn["brief_extra"] = json!(extra.to_string_lossy());
-    let a = t.apply(json!([{"park_retry": 7, "how": "refine"}, turn]));
-    assert_eq!(a.exit, Some(1));
-    assert_eq!(a.log.len(), 1, "{:?}", a.log);
-    let head = format!(
-        "ERROR: could not read the refine brief {} (",
-        extra.display()
-    );
-    assert!(
-        a.log[0].starts_with(&head) && a.log[0].ends_with("), not starting a turn of #7"),
-        "{:?}",
-        a.log
-    );
-    assert!(t.writes().is_empty(), "{:?}", t.writes());
-    assert!(!t.dir.join("brief").exists());
-}
-
-#[test]
-fn a_refine_spends_its_park_once_its_brief_is_written_and_says_why() {
-    let mut t = world();
-    let extra = t.dir.join("refine-brief.md");
-    fs::write(&extra, "Refine it.\n\n").unwrap();
-    let mut turn = first_turn(7);
-    turn["label"] = json!("tehas:refine");
-    turn["auto"] = json!("too-big");
-    turn["brief_extra"] = json!(extra.to_string_lossy());
-    turn["log"] = json!("start refining #7 (its cycle parked as too-big, started by alice)");
-    let a = t.apply(json!([{"park_retry": 7, "how": "refine"}, turn.clone()]));
-    assert_eq!(
-        a.log[0],
-        "start refining #7 (its cycle parked as too-big, started by alice)"
-    );
-    assert_eq!(fs::read_to_string(t.dir.join("brief")).unwrap(),
-        "# Make it\n\nThe body.\n\n\n---\n\nRefine it.\n\nThis request is issue #7 itself. The issue you file replaces #7: #7 is not a duplicate of this plan.\n");
-    let w = t.writes();
-    let spend = w.iter().position(|c| c == "store park-retry 7").unwrap();
-    let begin = w
-        .iter()
-        .position(|c| c.starts_with("store plan-begin 7"))
-        .unwrap();
-    assert!(spend < begin);
-    assert!(w[begin].ends_with(" --auto"));
-    assert!(w.iter().any(|c| c.contains("to refine this issue: its cycle parked as `too-big`, and the start of that cycle by @alice authorizes one refine.")));
-    // Only a refine session's turn offers to file its plan as a new issue.
-    let unit = fs::read_to_string(t.dir.join("calls.log")).unwrap();
-    assert!(unit.contains("-plan-7.keep --brief ") && unit.contains(" --kind refine"));
-    // A spend the store refuses ends the poll with its brief gone.
-    let mut t = world();
-    t.fail("store", "park-retry|conflict");
-    let a = t.apply(json!([{"park_retry": 7, "how": "refine"}, turn]));
-    assert_eq!(a.exit, Some(1));
-    assert_eq!(
-        a.log,
-        vec!["ERROR: the refine of #7 could not be spent on record (conflict), not refining it"]
-    );
-    assert!(!t.calls().iter().any(|c| c.starts_with("store plan-begin")));
-    assert_eq!(fs::read_dir(t.w.home.join("tmp")).unwrap().count(), 0);
-}
-
-#[test]
-fn the_other_spends_warn_and_go_on() {
+fn a_retry_that_could_not_be_spent_warns_and_the_poll_goes_on() {
     let mut t = world();
     t.fail("store", "park-retry|busy");
-    let a =
-        t.apply(json!([{"park_retry": 7, "how": "outage"}, {"park_retry": 8, "how": "skipped"}]));
+    let a = t.apply(json!([{"park_retry": 7}]));
     assert_eq!(
         a.log,
-        vec![
-            "WARN: the retry of #7 after a provider outage could not be spent on record (busy)",
-            "WARN: the refine of #8 could not be spent on record (busy)",
-        ]
+        vec!["WARN: the retry of #7 after a provider outage could not be spent on record (busy)"]
     );
-    // One try for the outage, three for the refine.
-    assert_eq!(
-        t.calls()
-            .iter()
-            .filter(|c| c.as_str() == "store park-retry 7")
-            .count(),
-        1
-    );
-    assert_eq!(
-        t.calls()
-            .iter()
-            .filter(|c| c.as_str() == "store park-retry 8")
-            .count(),
-        3
-    );
+    let tries = t.calls();
+    let tries = tries.iter().filter(|c| *c == "store park-retry 7");
+    assert_eq!(tries.count(), 1);
     let mut t = world();
     t.fail("store", "park-retry|unparked");
-    assert!(t
-        .apply(json!([{"park_retry": 7, "how": "outage"}]))
-        .log
-        .is_empty());
+    assert!(t.apply(json!([{"park_retry": 7}])).log.is_empty());
 }
 
 #[test]
@@ -7588,27 +6818,7 @@ fn a_next_turn_is_given_the_answer_on_record_with_what_was_filed() {
     )));
     // No comment on a next turn.
     assert!(!w.iter().any(|c| noted(c, None)));
-    assert!(!unit.contains("--kind refine"));
-}
-
-#[test]
-fn a_next_turn_of_a_refine_session_says_so() {
-    let mut t = world();
-    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
-    fs::write(
-        t.dir.join("answered"),
-        json!({"api": 1, "verb": "plan-answer", "ok": true, "planning": {"answer": "Do A.\n"}})
-            .to_string(),
-    )
-    .unwrap();
-    fs::create_dir_all(t.dir.join("works")).unwrap();
-    fs::write(t.dir.join("works/.tehas-workspaces"), "").unwrap();
-    t.apply(
-        json!([{"plan_turn": 7, "kind": "next", "answer": "Do A.", "by": "alice",
-        "log": "planning #7 continues (answer from alice)"}]),
-    );
-    let unit = fs::read_to_string(t.dir.join("calls.log")).unwrap();
-    assert!(unit.contains("/answer.md --kind refine"));
+    assert!(!unit.contains("--kind"));
 }
 
 #[test]
@@ -7654,7 +6864,7 @@ fn turn_holds_its_lock(t: &World, n: u64) -> fs::File {
     f
 }
 
-/// A turn by hand holds the lock: a first turn, a refine's and a next one each
+/// A turn by hand holds the lock: a first turn and a next one each
 /// wait with nothing written, no label moved and nothing counted, and the
 /// first one starts at the poll after it.
 #[test]
@@ -7667,7 +6877,6 @@ fn a_turn_waits_untouched_while_one_by_hand_holds_the_lock() {
     let by_hand = turn_holds_its_lock(&t, 7);
     for asked in [
         json!([first_turn(7)]),
-        json!([{"park_retry": 7, "how": "refine"}, first_turn(7)]),
         json!([{"plan_turn": 7, "kind": "next", "answer": "Do A.", "by": "alice"}]),
     ] {
         let a = t.apply(asked);
@@ -8185,14 +7394,6 @@ fn a_next_turn_in_a_directory_tehas_did_not_make_starts_nothing() {
         .calls()
         .iter()
         .any(|c| c.contains("--add-label tehas:planning")));
-}
-
-#[test]
-fn a_spend_of_no_kind_apply_knows_is_left() {
-    let mut t = world();
-    let odd = json!({"park_retry": 7, "how": "someday"});
-    assert_eq!(t.apply(json!([odd])).left, vec![odd]);
-    assert!(t.calls().is_empty());
 }
 
 fn gates(n: u64, running: Value) -> Value {
@@ -10616,6 +9817,9 @@ fn an_outcome_over_the_read_bound_reads_as_no_outcome() {
 
 /// The resilience test's cases of the poll's writes (the ports spec, "The
 /// resilience test", 3, 4, 7, 10 and 11), over `Faulty<FakeSite>`.
+#[path = "apply_tests/refine_end.rs"]
+mod refine_end;
+
 #[path = "apply_tests/owed.rs"]
 mod owed_polls;
 

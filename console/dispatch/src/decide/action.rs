@@ -25,6 +25,11 @@ pub enum Action {
         key: String,
         say: String,
     },
+    /// What `tehas:refine` does, told once on an issue that carries it.
+    RefineSaid {
+        issue: u64,
+        say: String,
+    },
     /// The park's hold, said once.
     ParkTold {
         issue: u64,
@@ -145,10 +150,8 @@ pub enum Action {
         issue: u64,
         turn: Turn,
     },
-    ParkRetry {
-        issue: u64,
-        how: Spend,
-    },
+    /// The retry of a park after a provider outage, spent.
+    ParkRetry(u64),
     PlanEnd {
         issue: u64,
         say: String,
@@ -176,6 +179,7 @@ impl Action {
             Action::Label(l) => Some(l.issue),
             Action::SayOnce { issue, .. }
             | Action::ApprovalSaid { issue, .. }
+            | Action::RefineSaid { issue, .. }
             | Action::ParkTold { issue, .. }
             | Action::Say { issue, .. }
             | Action::AnswerDrop { issue, .. }
@@ -188,11 +192,11 @@ impl Action {
             | Action::Lost { issue, .. }
             | Action::Sweep { issue, .. }
             | Action::PlanTurn { issue, .. }
-            | Action::ParkRetry { issue, .. }
             | Action::PlanEnd { issue, .. }
             | Action::PlanClose { issue, .. }
             | Action::Reap { lock: issue, .. } => Some(*issue),
             Action::RefreshDrop(n)
+            | Action::ParkRetry(n)
             | Action::PlanCollect(n)
             | Action::PlanPost(n)
             | Action::PlanStartDrop(n) => Some(*n),
@@ -299,22 +303,17 @@ pub enum QuietDue {
 /// A planning turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Turn {
-    /// A session starts, on `label` of `by`. `at` is the moment the label
+    /// A session starts, on the `tehas:plan` of `by`. `at` is the moment the label
     /// event says, carried so the start can record the act with its own
     /// time: none when no person's label stands behind the turn.
     First {
-        label: String,
         by: String,
-        refine: bool,
         title: Option<String>,
         body: Option<String>,
         log: String,
-        brief_extra: Option<String>,
         epic: Option<u64>,
         /// The label event the session rests on, and the issue it is on.
         rests: Option<(String, u64)>,
-        /// The park reason of a refine the poll started on its own.
-        auto: Option<String>,
         at: Option<String>,
     },
     /// The session goes on with an answer.
@@ -326,24 +325,6 @@ pub enum Turn {
         log: String,
         reply: Option<String>,
     },
-}
-
-/// Why a park's retry or refine is spent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Spend {
-    Outage,
-    Skipped,
-    Refine,
-}
-
-impl Spend {
-    pub fn word(self) -> &'static str {
-        match self {
-            Spend::Outage => "outage",
-            Spend::Skipped => "skipped",
-            Spend::Refine => "refine",
-        }
-    }
 }
 
 /// The start of a cycle: what start_cycles records and changes.
@@ -495,6 +476,11 @@ impl From<&Action> for Value {
             Action::ApprovalSaid { issue, key, say } => {
                 put("issue", json!(issue));
                 put("approval_said", json!(key));
+                put("say", json!(say));
+            }
+            Action::RefineSaid { issue, say } => {
+                put("issue", json!(issue));
+                put("refine_said", json!(true));
                 put("say", json!(say));
             }
             Action::ParkTold { issue, say } => {
@@ -651,40 +637,28 @@ impl From<&Action> for Value {
                 put("plan_turn", json!(issue));
                 match turn {
                     Turn::First {
-                        label,
                         by,
-                        refine,
                         title,
                         body,
                         log,
-                        brief_extra,
                         epic,
                         rests,
-                        auto,
                         at,
                     } => {
                         put("kind", json!("first"));
-                        put("label", json!(label));
                         put("by", json!(by));
                         if let Some(t) = at {
                             put("at", json!(t));
                         }
-                        put("refine", json!(refine));
                         put("title", json!(title));
                         put("body", json!(body));
                         put("log", json!(log));
-                        if let Some(b) = brief_extra {
-                            put("brief_extra", json!(b));
-                        }
                         if let Some(e) = epic {
                             put(crate::text::EPIC, json!(e));
                         }
                         if let Some((event, on)) = rests {
                             put("rests_event", json!(event));
                             put("rests_on", json!(on));
-                        }
-                        if let Some(r) = auto {
-                            put("auto", json!(r));
                         }
                     }
                     Turn::Next {
@@ -707,10 +681,7 @@ impl From<&Action> for Value {
                     }
                 }
             }
-            Action::ParkRetry { issue, how } => {
-                put("park_retry", json!(issue));
-                put("how", json!(how.word()));
-            }
+            Action::ParkRetry(n) => put("park_retry", json!(n)),
             Action::PlanEnd { issue, say } => {
                 put("plan_end", json!(issue));
                 put("say", json!(say));

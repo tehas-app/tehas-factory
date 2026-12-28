@@ -7,7 +7,7 @@ use super::held::{manage, said_by};
 use super::*;
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
-use tehas_ports::{FinishResult, Marker, Write};
+use tehas_ports::{Actor, Caller, FinishResult, Marker, Scope, Site as _, Write};
 
 /// A park that is owed nothing.
 const STOPPED: (&str, &str) = ("--status handoff --cap step-failed:adversarial", "failed");
@@ -251,6 +251,45 @@ fn a_finish_no_person_asked_for_begins_only_while_its_approval_stands() {
             }
         }
     }
+}
+
+/// The poll's own finish of a push that failed a minute ago, on an issue with an
+/// open session that is not one of `tehas:plan`: the end of the session puts the
+/// mark on that the finish waits for, and none is made then or later. The
+/// comment says so. A person's ask after the end is taken as ever.
+#[test]
+fn a_finish_that_waited_is_given_up_by_the_end_of_an_open_session() {
+    let (w, _served, world) = due(By::Poll, Since::Nothing, false);
+    tehas_ports::fake::FakeSite::new(&world)
+        .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test"))
+        .unwrap()
+        .unmark(&world.key(7), &Mark::State(State::NeedsPerson))
+        .unwrap();
+    let label = table_mark_name(&Mark::Act(Act::Refine));
+    w.t_plan(
+        7,
+        serde_json::json!({"turns": 1, "options": ["A"], "comment": 4002, "label": label}),
+    );
+    for poll in 1..=3 {
+        let out = w.poll().out;
+        assert_eq!(ran(&w), Vec::<u64>::new(), "poll {poll}: {out}");
+    }
+    assert_eq!(told(&w), Vec::<FinishResult>::new());
+    let said = said_of(&world, 7).concat();
+    let given_up = said.matches("Tehas does not finish that cycle by itself.");
+    assert_eq!(given_up.count(), 1, "{said}");
+
+    let finish = Mark::Act(Act::Finish);
+    let now = tehas_core::time::now();
+    let on = credited_mark(&world, finish.clone(), "alice", now, FINISH_PIN);
+    let ask = common::words::marker("Millwright", &[("issue", "7"), ("action", "finish")]);
+    let _ = world.clone().ticket(7, |t| {
+        let note = format!("{ask}\nFinish it now.");
+        let t = t.note(4300, "alice", At::new(now - 1), &note);
+        t.mark(finish).seeded(on)
+    });
+    let out = polls_until(&w, |w| !ran(w).is_empty());
+    assert_eq!(ran(&w), [7], "{out}");
 }
 
 /// The approval of `tehas start` has the host's own time, and a removal or a

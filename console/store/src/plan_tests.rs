@@ -112,7 +112,7 @@ fn plan_begin_opens_a_running_first_turn() {
                "failed":false,"running":true,"started_at":NOW,"comment_id":null,"lost":false,
                "by":"alice","label":plan_label(),"brief":"the brief","turn_rc":null,"opened_at":NOW,
                "ended_at":null,"auto":false,"event_id":null,"epic_issue":null,"answers":[],"filed":[],"answer":null,
-               "notes":{"millwright_refused":[],"held":[]}})
+               "unused_answer":null,"notes":{"millwright_refused":[],"held":[]}})
     );
     assert_eq!(count(&home, "issues WHERE issue = 10"), 1);
 }
@@ -195,7 +195,7 @@ fn plan_begin_refuses_a_running_session() {
                 "--by",
                 "bob",
                 "--label",
-                &label_of("Act::Refine"),
+                &plan_label(),
                 "--brief-file",
                 &brief(&home, "y")
             ]
@@ -1449,6 +1449,57 @@ fn plan_answer_keeps_its_text_and_plan_show_returns_it() {
     assert_eq!(show(&home, 65)["answer"], Value::Null);
 }
 
+/// The last answer whose turn did not end well stays to be read after that
+/// turn was posted. One that a finished turn used, or that is a comment on the
+/// issue, is not among them.
+#[test]
+fn plan_show_gives_the_last_answer_no_finished_turn_used() {
+    let turn = |home: &Path, turn: &str, words: &str, outcome: &str, on_host: bool| {
+        let id = format!("40{turn}");
+        let before = show(home, 67)["unused_answer"].clone();
+        ok(
+            home,
+            &["question-asked", "67", "--id", &id, "--kind", "plan"],
+        );
+        let text = write_file(home, "answer.md", words.as_bytes());
+        let file = text.to_str().unwrap();
+        if on_host {
+            let given = ["answer-record", "67", "--by", "bob", "--choice", "text"];
+            ok(home, &[&given[..], &["--text-file", file]].concat());
+        }
+        answer_with(home, 67, turn.parse().unwrap(), &text).unwrap();
+        assert_eq!(
+            show(home, 67)["unused_answer"],
+            if on_host { json!(words) } else { before },
+            "while turn {turn} runs"
+        );
+        let mut end = vec!["plan-end", "67", "--turn", turn, "--outcome", outcome];
+        end.extend(["--session", "s-1"]);
+        end.extend(["--rc", if outcome == "finished" { "0" } else { "2" }]);
+        ok(home, &end);
+        ok(home, &["plan-end", "67", "--posted"]);
+    };
+    let home = home("plan-answer-unused");
+    begin(&home, 67);
+    finished(&home, 67, 1);
+    ok(&home, &["plan-end", "67", "--posted"]);
+    let unused = || show(&home, 67)["unused_answer"].clone();
+    turn(&home, "2", "Used.", "finished", true);
+    assert_eq!(unused(), Value::Null);
+    turn(&home, "3", "Not used.", "failed", true);
+    assert_eq!(unused(), "Not used.");
+    assert_eq!(show(&home, 67)["answer"], Value::Null);
+    turn(&home, "4", "On the issue.", "failed", false);
+    // The one before it is not lost by it.
+    assert_eq!(unused(), "Not used.");
+    turn(&home, "5", "Cut off.", "interrupted", true);
+    assert_eq!(unused(), "Cut off.");
+    turn(&home, "6", "Used as well.", "finished", true);
+    assert_eq!(unused(), "Cut off.");
+    ok(&home, &["plan-end", "67", "--close"]);
+    assert_eq!(unused(), Value::Null);
+}
+
 #[test]
 fn plan_answer_undo_takes_the_text_with_it() {
     let home = home("plan-answer-text-undo");
@@ -1529,51 +1580,35 @@ fn plan_answer_text_file_usage() {
     .contains("--text-file is not taken with --undo"));
 }
 
+/// A row of `tehas:refine`, with `auto` or without, is read and ended like any
+/// other, and its history keeps both.
 #[test]
-fn an_automatic_refine_is_auto_on_the_session_and_each_turn_of_it() {
+fn a_session_on_record_of_a_refine_is_read_and_ended_as_it_is() {
     let home = home("plan-auto");
-    let b = brief(&home, "the brief");
-    let v = ok(
-        &home,
-        &[
-            "plan-begin",
-            "30",
-            "--by",
-            "alice",
-            "--label",
-            &label_of("Act::Refine"),
-            "--brief-file",
-            &b,
-            "--auto",
-        ],
-    );
-    assert_eq!(v["planning"]["auto"], true);
-    finished(&home, 30, 1);
-    let rows = ok(&home, &["history-show", "30", "--kind", "plan"])["rows"].clone();
-    assert_eq!(rows[0]["auto"], true);
-    // A session a label started is not.
-    begin(&home, 31);
-    finished(&home, 31, 1);
-    assert_eq!(show(&home, 31)["auto"], false);
-    let rows = ok(&home, &["history-show", "31", "--kind", "plan"])["rows"].clone();
-    assert_eq!(rows[0]["auto"], false);
-}
-
-#[test]
-fn plan_begin_takes_auto_with_a_refine_only() {
-    let why = usage(&[
-        "plan-begin",
-        "1",
-        "--by",
-        "alice",
-        "--label",
-        &plan_label(),
-        "--brief-file",
-        "/b",
-        "--auto",
-    ]);
-    assert!(why.starts_with("usage plan-begin: --auto"), "{why}");
-    assert!(usage(&["plan-begin", "1", "--undo", "--auto"]).starts_with("usage plan-begin: "));
+    for (issue, auto) in [(30, true), (31, false)] {
+        begin(&home, issue);
+        conn(&home)
+            .execute(
+                "UPDATE planning SET label = 'tehas:refine', auto = ?2 WHERE issue = ?1",
+                rusqlite::params![issue, auto],
+            )
+            .unwrap();
+        let v = show(&home, issue);
+        assert_eq!(
+            (&v["label"], &v["auto"]),
+            (&json!("tehas:refine"), &json!(auto))
+        );
+        finished(&home, issue, 1);
+        let n = issue.to_string();
+        let rows = ok(&home, &["history-show", &n, "--kind", "plan"])["rows"].clone();
+        assert_eq!(rows[0]["label"], "tehas:refine");
+        assert_eq!(rows[0]["auto"], auto);
+        ok(&home, &["plan-end", &n, "--close"]);
+        assert!(!show(&home, issue)["ended_at"].is_null());
+    }
+    // A session begun now is the label's, and of no poll of its own.
+    begin(&home, 32);
+    assert_eq!(show(&home, 32)["auto"], false);
 }
 
 fn view(home: &Path, args: &[&str]) -> Value {

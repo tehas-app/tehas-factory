@@ -545,7 +545,7 @@ fn a_persons_edit_of_an_issue_is_refused_by_name_and_nothing_is_sent() {
 
 /// Every mark of the factory's, by its variant and by the name the
 /// instance gives it, in any case and with a space at its end: a person's
-/// session sets, takes off and makes the two of `MAY` and no other, nor a
+/// session sets, takes off and makes what is in `MAY` and no other, nor a
 /// name that begins as ours do. A label of the project's own passes.
 #[test]
 fn a_persons_session_writes_no_mark_of_the_factorys_but_the_allowed() {
@@ -559,7 +559,7 @@ fn a_persons_session_writes_no_mark_of_the_factorys_but_the_allowed() {
     let name = |name: &str| p::MarkName::new(name).expect("a name");
     let mut asked: Vec<(p::Mark, bool)> = Vec::new();
     for mark in p::Mark::closed() {
-        let may = [p::Mark::Act(p::Act::Refine), p::Mark::Act(p::Act::Finish)].contains(&mark);
+        let may = mark == p::Mark::Act(p::Act::Finish);
         let word = site.mark_name(&mark);
         assert!(!word.is_empty(), "{mark:?}");
         asked.push((mark, may));

@@ -3821,7 +3821,7 @@ fn a_method_that_a_core_calls_has_its_row_in_a_live_ledger() {
     for known in [
         "board.work-item",
         "code-host.merge-ways",
-        "ticket-writes.add-part",
+        "ticket-writes.mark",
     ] {
         assert!(methods.iter().any(|m| m == known) && texts.iter().any(|(_, t)| asks(t, known)));
     }

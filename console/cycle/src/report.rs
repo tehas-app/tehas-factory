@@ -1510,6 +1510,11 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             format!(" (`{park_reason}`)")
         };
         why = format!(" pi-rukas stopped on the cap `{cap}`{pr_why}.");
+        why += match (cap.as_str(), park_reason.as_str()) {
+            ("intent-park", "underspecified") => " The issue does not say enough to build from: add a `## Acceptance criteria` section to it before you retry it.",
+            ("intent-park", "too-large") => " The issue is too large for one cycle: split it into smaller issues.",
+            _ => "",
+        };
     }
     if cap == "deadline" {
         why += " It reached its deadline before the time limit and started no new step.";

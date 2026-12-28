@@ -1,5 +1,8 @@
 # Spec: a cycle that cannot work an issue refines it
 
+> Superseded. tehas 2.4 took it out: such a cycle waits for a person
+> (`host/docs/operating.md`, "An issue that is not one cycle's work").
+
 **Status**: Built 2026-10-24 on the record files (PR #696), rebuilt
 2026-10-25 on the state store after epic #244 moved parks and planning
 sessions there. The store derives the mark; the sections below say so.

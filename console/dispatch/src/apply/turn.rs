@@ -1,5 +1,4 @@
-//! The start of a planning turn, and the three spends of a park's retry rule 4a and 5a
-//! make. A first turn's brief is written before the session begins on
+//! The start of a planning turn, and the spend of a park's retry. A first turn's brief is written before the session begins on
 //! record; the issue is marked planning before the turn's unit starts.
 //!
 //! What a poll does before a turn (the checkout's refresh) is the poll's,
@@ -7,6 +6,7 @@
 
 use super::{text, word, Writer};
 use crate::read::host::held;
+use crate::read::queue_shapes::PLAN;
 use crate::read::run::run_quiet;
 use serde_json::Value;
 use std::io::Write as _;
@@ -58,31 +58,17 @@ impl Writer {
         None
     }
 
-    /// The park_retry action: the outage's retry and a skipped refine are
-    /// spent now; a refine about to start is spent once its brief is
-    /// written, by the turn that follows.
-    /// False for a spend of no kind it knows, which is left.
-    pub(super) fn park_retry(&mut self, n: u64, a: &Value, log: &mut Vec<String>) -> bool {
-        let what = match text(a, "how") {
-            "refine" => {
-                self.spend = Some(n);
-                return true;
-            }
-            "outage" => "the retry of #N after a provider outage",
-            "skipped" => "the refine of #N",
-            _ => return false,
-        };
-        let tries = if text(a, "how") == "outage" { 1 } else { 3 };
-        if let Err(f) = self.store_try(tries, &Verb::ParkRetry { issue: n }) {
+    /// The park_retry action: the retry of a park after a provider outage,
+    /// spent on record.
+    pub(super) fn park_retry(&mut self, n: u64, log: &mut Vec<String>) {
+        if let Err(f) = self.store_try(1, &Verb::ParkRetry { issue: n }) {
             if word(&f) != "unparked" {
                 log.push(format!(
-                    "WARN: {} could not be spent on record ({})",
-                    what.replace("#N", &format!("#{n}")),
+                    "WARN: the retry of #{n} after a provider outage could not be spent on record ({})",
                     word(&f)
                 ));
             }
         }
-        true
     }
 
     /// plan_refused: a turn the store would not begin. A refusal is the
@@ -147,7 +133,6 @@ impl Writer {
         let mine = match tehas_core::lock::try_lock(&lock) {
             Ok(Some(mine)) => mine,
             other => {
-                self.spend = None;
                 log.push(match other {
                     Err(e) => {
                         format!("ERROR: planning #{n} waits: its lock could not be taken ({e})")
@@ -165,12 +150,6 @@ impl Writer {
         // that ends before this one's unit starts leaves no older command.
         let _ = std::fs::remove_file(self.st(n, ".refused"));
         let first = text(a, "kind") == "first";
-        let label = match text(a, "label") {
-            "" => "tehas:plan".to_string(),
-            l => l.to_string(),
-        };
-        // Only a refine session offers to file its drafted plan as a new issue.
-        let mut refine = label == "tehas:refine";
         let by = text(a, "by").to_string();
         let keep = self.keep(n);
         let out = self.st(n, ".out");
@@ -184,48 +163,18 @@ impl Writer {
         let mut pending: Option<tehas_ports::events::TicketActed> = None;
         if first {
             // plan_brief: the approved text, kept for the turn's unit.
-            let mut brief = format!("# {}\n\n{}\n", text(a, "title"), text(a, "body"));
-            if let Some(extra) = a.get("brief_extra").and_then(Value::as_str) {
-                // The extra brief is what makes the turn a refine: none read, none started.
-                let more = match std::fs::read_to_string(extra) {
-                    Ok(more) => more,
-                    Err(e) => {
-                        log.push(format!(
-                            "ERROR: could not read the refine brief {extra} ({e}), not starting a turn of #{n}"
-                        ));
-                        return Then::End(1);
-                    }
-                };
-                brief += &format!("\n\n---\n\n{}\n\nThis request is issue #{n} itself. The issue you file replaces #{n}: #{n} is not a duplicate of this plan.\n", more.trim_end_matches('\n'));
-            }
+            let brief = format!("# {}\n\n{}\n", text(a, "title"), text(a, "body"));
             let Some(file) = self.private_file(&format!("plan-{n}.brief"), &brief) else {
                 log.push(format!("ERROR: could not write the brief of #{n}"));
                 return Then::End(1);
             };
-            if self.spend == Some(n) {
-                self.spend = None;
-                if let Err(f) = self.store_try(3, &Verb::ParkRetry { issue: n }) {
-                    let _ = std::fs::remove_file(&file);
-                    log.push(format!(
-                        "ERROR: the refine of #{n} could not be spent on record ({}), not refining it",
-                        word(&f)
-                    ));
-                    return Then::End(1);
-                }
-            }
             if let Some(line) = a.get("log").and_then(Value::as_str) {
                 log.push(line.to_string());
             }
-            let auto = a
-                .get("auto")
-                .and_then(Value::as_str)
-                .is_some_and(|x| !x.is_empty());
             if let Err(f) = self.calls.store(&Verb::PlanBegin {
                 issue: n,
                 by: by.clone(),
-                label: label.clone(),
                 brief_file: file.to_string_lossy().into_owned(),
-                auto,
                 event_id: (a.get("rests_event").and_then(Value::as_str)).map(str::to_string),
                 epic: (a.get("rests_on").and_then(Value::as_u64)).filter(|on| *on != n),
             }) {
@@ -238,25 +187,13 @@ impl Writer {
                 ));
             }
             // The person asked for this session; the act is raised below,
-            // once the mark takes the issue. The poll's own refine is the
-            // factory asking, so it offers none.
-            if !auto {
-                if let Some(at) = a
-                    .get("at")
-                    .and_then(Value::as_str)
-                    .and_then(tehas_core::time::from_iso_jq)
-                {
-                    pending = tehas_core::raise::acted(
-                        n,
-                        if refine {
-                            tehas_ports::Act::Refine
-                        } else {
-                            tehas_ports::Act::Plan
-                        },
-                        &by,
-                        at,
-                    );
-                }
+            // once the mark takes the issue.
+            if let Some(at) = a
+                .get("at")
+                .and_then(Value::as_str)
+                .and_then(tehas_core::time::from_iso_jq)
+            {
+                pending = tehas_core::raise::acted(n, tehas_ports::Act::Plan, &by, at);
             }
             let _ = std::fs::remove_file(&out);
             let _ = std::fs::remove_file(self.st(n, ".rc"));
@@ -297,8 +234,6 @@ impl Writer {
                     ));
                 }
             };
-            refine =
-                show.pointer("/planning/label").and_then(Value::as_str) == Some("tehas:refine");
             turns = show
                 .pointer("/planning/turns")
                 .and_then(Value::as_u64)
@@ -310,9 +245,8 @@ impl Writer {
                 .to_string();
             if turns >= self.host.plan_max_turns {
                 let _ = std::fs::remove_file(&file);
-                let hand = show.pointer("/planning/auto") == Some(&serde_json::json!(true));
                 let max = self.host.plan_max_turns;
-                self.plan_end(n, &format!("This planning session reached its limit of {max} turns and was ended. Apply `tehas:plan` to start a new one."), false, hand, log);
+                self.plan_end(n, &format!("This planning session reached its limit of {max} turns and was ended. Apply `tehas:plan` to start a new one."), false, false, log);
                 return self.go(Then::Go);
             }
             let next = (turns + 1).to_string();
@@ -393,7 +327,7 @@ impl Writer {
             n,
             &[
                 ("--add-label", "tehas:planning"),
-                ("--remove-label", label.as_str()),
+                ("--remove-label", PLAN),
                 ("--remove-label", "tehas:question"),
                 ("--remove-label", "needs-human-attention"),
             ],
@@ -424,18 +358,9 @@ impl Writer {
         let path = input.to_string_lossy().into_owned();
         let mut args: Vec<String>;
         if first {
-            // The two openings of a session: the refine one names the park
-            // it answers and who authorized it.
-            let said = match a
-                .get("auto")
-                .and_then(Value::as_str)
-                .filter(|x| !x.is_empty())
-            {
-                Some(auto) => format!("Tehas planning session started on `{host}` at {when} UTC to refine this issue: its cycle parked as `{auto}`, and the start of that cycle by @{by} authorizes one refine. Each turn ends in a comment here. Answer by replying in a comment. To stop it, take `tehas:question` off while a question waits, or close the issue."),
-                None => match a.get("epic").and_then(Value::as_u64) {
-                    Some(e) => format!("Tehas planning session started on `{host}` at {when} UTC (authorized by @{by}'s `tehas:ready` label on epic #{e}, which the millwright carried to this sub-issue with `{label}`). Each turn ends in a comment here. Answer by replying in a comment."),
-                    None => format!("Tehas planning session started on `{host}` at {when} UTC (authorized by @{by}'s `{label}` label). Each turn ends in a comment here. Answer by replying in a comment."),
-                },
+            let said = match a.get("epic").and_then(Value::as_u64) {
+                Some(e) => format!("Tehas planning session started on `{host}` at {when} UTC (authorized by @{by}'s `tehas:ready` label on epic #{e}, which the millwright carried to this sub-issue with `{PLAN}`). Each turn ends in a comment here. Answer by replying in a comment."),
+                None => format!("Tehas planning session started on `{host}` at {when} UTC (authorized by @{by}'s `{PLAN}` label). Each turn ends in a comment here. Answer by replying in a comment."),
             };
             self.say(n, &said, log);
             args = vec!["--brief".into(), path];
@@ -454,9 +379,6 @@ impl Writer {
         self.refresh_checkout(log);
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(self.st(n, ".rc"));
-        if refine {
-            args.extend(["--kind".into(), "refine".into()]);
-        }
         let cmd = self.turn_cmd(n, args);
         self.note_image(n);
         if !self.plan_launch(n, &cmd, mine) {
@@ -465,11 +387,7 @@ impl Writer {
             return self.go(Then::Go);
         }
         if first && self.host.read_only {
-            let how = if refine {
-                tehas_core::read_only::HOW_REFINE
-            } else {
-                tehas_core::read_only::HOW_PLAN
-            };
+            let how = tehas_core::read_only::HOW_PLAN;
             if tehas_core::read_only::record(&self.home, n, how, &crate::clock::iso_now()).is_err()
             {
                 log.push(format!(
