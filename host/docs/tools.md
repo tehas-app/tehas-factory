@@ -66,7 +66,7 @@ of `bootstrap.sh dev` runs the first) and the Rust programs it builds (the
 console, analytics, the MCP server, the state store, the attachment checker,
 `tehas-dispatch` and `tehas-cycle`). The two commands only choose one and run
 it, and exit with its status. `tehas status`, `tehas disk`, `tehas top`,
-`tehas dev`, `tehas version` and `tehas mcp key` need no settings, and `tehasbot mcp key` is
+`tehas dev`, `tehas version`, `tehas mcp key` and `tehas read-key` need no settings, and `tehasbot mcp key` is
 a verb too.
 The verbs
 that do, `tehas state`, `limit`, `pause`, `analytics`, `stop`, `init-product` and
@@ -362,6 +362,7 @@ command with 78 and a line that names it and not its value.
 | `TEHAS_MCP` | unset, off | Whether the [MCP server](/mcp-server) runs: `on` or `off` (`1` or `0`) |
 | `TEHAS_MCP_KEYS`, `TEHAS_MCP_DASHBOARD_KEYS` | unset | The MCP server's keys, separated by white space, each at least 32 characters of `A-Za-z0-9_-`. A refusal names a key by its place. Only in `~/.config/tehas/env` |
 | `TEHAS_MCP_CHECKOUT` | unset | The shared clone of the product, with its whole history, that the [MCP server](/mcp-server#the-shared-checkout) reads for its git tools, read only. Unset, the server has no git tools. An absolute path of letters, digits and `._-` between slashes with no `..`, else every command stops with 78; a path that is no directory stops `tehas mcp` with 78, and a shallow clone or no git repository stops the server with 78 |
+| `TEHAS_READ_SERVER` | unset, off | Whether the read interface runs, plain JSON over HTTPS for programs that read this factory. Still being built in this release: `on` or `1` stops every command with 78, and `off` or `0` loads ([read-interface](/contract#read-interface)) |
 | `TEHAS_UPDATE_LOCK_WAIT` | `10` | Seconds `tehas update` and `install.sh` wait for another update's lock. A whole number from 0, refuse at once, to 300. From the environment of that run only: `tehas update` and `install.sh` check it themselves and stop with 78 on any other value |
 
 ## The gates (run by the cycle, usable by hand)
@@ -391,6 +392,11 @@ their scratch in memory, under `/dev/shm`, where the mount, the host and the
 container's ceiling all have 24 GiB for it (`TEHAS_VERIFY_MEMORY_GB`), and
 beside the build elsewhere. `TEHAS_VERIFY_MEMORY` names another mount, or none
 when it is empty.
+
+The last step fails when `git status` lists other changed or untracked files
+than when the run began, and names each one that is new or gone. What stood
+there before the run is no fault. It cannot say who made a file: leave the
+checkout alone while the gate runs, or run it again.
 
 Four laws in `console/operator/tests/gate_real_laws.rs` stand the operator's
 units under your user's own service manager. The three that start the

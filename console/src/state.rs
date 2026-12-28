@@ -20,6 +20,8 @@
 //! state/adapter-session and state/adapter-lend, the live tokens, are
 //! not packed either: the target mints its own, and unpack keeps the target's.
 //! Nor is state/adapter-logins, the tokens callers give their sessions.
+//! Nor are read/ and read-log/, the private key, the keys and the kept log of
+//! the read interface: another machine makes its own.
 //! Nor are state/outsource and state/memory/cycles, which only outsource
 //! wrote before 2.0 dropped it and the update removes.
 //!

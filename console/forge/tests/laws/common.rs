@@ -187,6 +187,21 @@ fn run_in(
     (status, String::from_utf8(err).expect("UTF-8"))
 }
 
+/// The release the built program names on this machine. It reads the one place
+/// of the image's file, which no test makes: the work image of a cycle has it,
+/// another machine has not. What is said of each text of that file is held by
+/// `the_release_is_the_one_the_image_names`.
+pub fn release_here() -> Option<String> {
+    let file = std::fs::read_to_string(tehas_core::sandbox::FORGE_RELEASE).ok()?;
+    let line = file.lines().next()?.trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
+/// The same in the words for people.
+pub fn release_said() -> String {
+    release_here().unwrap_or_else(|| "release not known".into())
+}
+
 /// A file of the repository.
 pub fn read(path: &str) -> String {
     let at = Path::new(env!("CARGO_MANIFEST_DIR"))

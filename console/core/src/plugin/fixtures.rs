@@ -3,6 +3,7 @@
 //! this test reads only what is on disk.
 #![cfg(test)]
 use super::manifest::{self, Manifest};
+use super::schema::{api, fits};
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
@@ -97,6 +98,61 @@ fn the_valid_fixtures_read() {
     );
 }
 
+/// How many fixtures of `invalid/` the schema cannot refuse. It may only
+/// fall: a change that lowers the count lowers this.
+const CANNOT_SAY: usize = 17;
+
+/// The schema's own word on a fixture. None: the bytes are no JSON value.
+fn schema_takes(bytes: &[u8]) -> Option<bool> {
+    let v: Value = serde_json::from_slice(bytes).ok()?;
+    Some(fits(&v, &api("plugin-manifest.schema.json")))
+}
+
+/// A manifest a host reads is one the schema takes: `valid/`, the entries
+/// of `registry/` that read, and the embedded one.
+#[test]
+fn the_fixtures_that_read_fit_the_schema() {
+    let mut files = names("valid", ".json");
+    let cases: Value = serde_json::from_str(&cases("registry")).unwrap();
+    files.extend(
+        names("registry", ".tehas-plugin.json")
+            .into_iter()
+            .filter(|p| cases[p.file_name().unwrap().to_str().unwrap()]["verdict"] == "accept"),
+    );
+    files.push(dir().join("embedded").join("valid.json"));
+    assert!(files.len() >= 16, "{files:?}");
+    for p in files {
+        let bytes = fs::read(&p).unwrap();
+        assert_eq!(schema_takes(&bytes), Some(true), "{}", p.display());
+    }
+}
+
+/// Each fixture of `invalid/` carries the schema's word beside the reader's
+/// reasons: `refuses`, or `cannot say` with why. An author who checks a
+/// manifest against the schema alone is told what that leaves open.
+#[test]
+fn the_schemas_word_on_each_invalid_fixture_is_recorded() {
+    let cases: Value = serde_json::from_str(&cases("invalid")).unwrap();
+    let mut open = 0;
+    let mut changed = Vec::new();
+    for p in names("invalid", ".json") {
+        let name = p.file_name().unwrap().to_str().unwrap();
+        let word = &cases[name]["schema"];
+        let cannot = word["cannot say"].as_str().is_some_and(|w| !w.is_empty());
+        assert!(cannot || word == "refuses", "{name}: {word}");
+        open += usize::from(cannot);
+        let refuses = schema_takes(&fs::read(&p).unwrap()) == Some(false);
+        if refuses == cannot {
+            changed.push(name.to_string());
+        }
+    }
+    assert!(
+        changed.is_empty(),
+        "the schema's answer changed: {changed:?}"
+    );
+    assert_eq!(open, CANNOT_SAY, "the count may only fall");
+}
+
 /// Each fixture of `invalid/` is refused with exactly the reasons its
 /// `cases.json` records: the table of refusals is the contract, and a
 /// refusal that ever stopped happening fails here.
@@ -107,7 +163,7 @@ fn the_invalid_fixtures_are_refused_as_their_cases_say() {
     assert_eq!(files.len(), cases.as_object().unwrap().len());
     for p in &files {
         let name = p.file_name().unwrap().to_str().unwrap();
-        let want: Vec<String> = cases[name]
+        let want: Vec<String> = cases[name]["reasons"]
             .as_array()
             .unwrap_or_else(|| panic!("{name}: no case"))
             .iter()

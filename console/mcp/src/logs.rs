@@ -9,9 +9,10 @@
 //! name.
 
 use crate::args::{Arg, Args, Shape};
+use crate::error::{self, Absent, BadSource, Fault, ReadError, SourceFile};
 use crate::sessions;
 use crate::snapshot::{LogRow, SearchResume, Session, Snapshot};
-use crate::tools::{self, Dirs, Output, ToolError};
+use crate::tools::{self, Dirs, Output};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::{json, Map, Value};
@@ -76,7 +77,7 @@ const PLAN: [&str; 3] = ["progress", "result", "dispatch"];
 /// start reading it, in masked bytes - 0, or the `offset` of the record's
 /// `searchResume` of this word.
 struct LogFile<'a> {
-    word: &'a str,
+    word: &'static str,
     name: &'a str,
     offset: u64,
 }
@@ -92,31 +93,32 @@ pub struct Resume<'a> {
     pub offset: u64,
 }
 
+/// Refuses a session that lists two logs of one word.
+fn each_once(id: &str, listed: &[LogRow]) -> Result<(), ReadError> {
+    let mut seen: Vec<&str> = listed.iter().filter_map(LogRow::word).collect();
+    seen.sort_unstable();
+    match seen.windows(2).find(|p| p[0] == p[1]) {
+        Some(p) => Err(SourceFile::Runs.bad(Fault::LogTwice {
+            id: id.to_string(),
+            word: p[0].to_string(),
+        })),
+        None => Ok(()),
+    }
+}
+
 /// The logs of one session that the tool serves: the words its kind has, each
 /// once, with a name its pattern allows. A word the snapshot lists twice, or
 /// under a name it does not allow, answers as the reader of one log does: a
 /// file error that names the snapshot or the word, never the bad name.
-fn logs_of(s: &Session) -> Result<Vec<LogFile<'_>>, ToolError> {
+fn logs_of(s: &Session) -> Result<Vec<LogFile<'_>>, ReadError> {
     let id = s.text("id").unwrap_or("");
     let kind = s.text("kind").unwrap_or("");
     let issue = match (words_of(kind), s.whole("issue").filter(|n| *n > 0)) {
         (w, Some(n)) if !w.is_empty() && id.starts_with(&format!("{kind}-{n}-")) => n,
-        _ => {
-            return Err(file_error(
-                crate::snapshot::FILE,
-                &format!("has no session {id} with a kind and issue to find its logs by"),
-            ))
-        }
+        _ => return Err(SourceFile::Runs.bad(Fault::Unplaced { id: id.to_string() })),
     };
     let listed = s.logs();
-    let mut seen: Vec<&str> = listed.iter().filter_map(LogRow::word).collect();
-    seen.sort_unstable();
-    if let Some(w) = seen.windows(2).find(|p| p[0] == p[1]).map(|p| p[0]) {
-        return Err(file_error(
-            crate::snapshot::FILE,
-            &format!("lists the {w} log of {id} twice"),
-        ));
-    }
+    each_once(id, listed)?;
     let mut out = Vec::new();
     for word in words_of(kind) {
         let Some(entry) = listed.iter().find(|l| l.word() == Some(*word)) else {
@@ -124,10 +126,7 @@ fn logs_of(s: &Session) -> Result<Vec<LogFile<'_>>, ToolError> {
         };
         let name = entry.name().unwrap_or("");
         if !name_ok(kind, issue, word, name) {
-            return Err(file_error(
-                word,
-                "has a name in the snapshot that is not a log's",
-            ));
+            return Err(SourceFile::RunLog(word).bad(Fault::LogName));
         }
         out.push(LogFile {
             word,
@@ -228,42 +227,21 @@ fn is_issue(n: &str, issue: u64) -> bool {
         && n.parse() == Ok(issue)
 }
 
-fn file_error(file: &str, why: &str) -> ToolError {
-    ToolError::File {
-        file: file.into(),
-        why: why.into(),
-    }
-}
-
-/// Why a log was not opened.
-pub(crate) enum Unopened {
-    Gone,
-    Unreadable,
-    NotPlain,
-    TooLarge,
-}
-
 /// A plain file of at most `max` bytes, never one through a link, and its
 /// size.
-pub(crate) fn open_plain(path: &Path, max: u64) -> Result<(std::fs::File, u64), Unopened> {
-    let meta = std::fs::symlink_metadata(path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            Unopened::Gone
-        } else {
-            Unopened::Unreadable
-        }
-    })?;
+pub(crate) fn open_plain(path: &Path, max: u64) -> Result<(std::fs::File, u64), Fault> {
+    let meta = std::fs::symlink_metadata(path).map_err(Fault::opening)?;
     if !meta.file_type().is_file() {
-        return Err(Unopened::NotPlain);
+        return Err(Fault::NotPlain);
     }
     if meta.len() > max {
-        return Err(Unopened::TooLarge);
+        return Err(Fault::TooLarge);
     }
-    let f = std::fs::File::open(path).map_err(|_| Unopened::Unreadable)?;
+    let f = std::fs::File::open(path).map_err(|_| Fault::Unreadable)?;
     // The file opened is the one checked, not a link put in its place since.
-    let opened = f.metadata().map_err(|_| Unopened::Unreadable)?;
+    let opened = f.metadata().map_err(|_| Fault::Unreadable)?;
     if opened.dev() != meta.dev() || opened.ino() != meta.ino() || !opened.is_file() {
-        return Err(Unopened::NotPlain);
+        return Err(Fault::Replaced);
     }
     Ok((f, meta.len()))
 }
@@ -271,7 +249,7 @@ pub(crate) fn open_plain(path: &Path, max: u64) -> Result<(std::fs::File, u64), 
 /// The file masked, its lines masked as one whole by the core's line rule.
 /// Only a plain file of at most `LOG_MAX` bytes is read, never one through
 /// a link.
-pub fn masked(path: &Path) -> Result<String, ToolError> {
+pub fn masked(path: &Path) -> Result<String, Fault> {
     masked_upto(path, u64::MAX).map(|(text, _)| text)
 }
 
@@ -283,21 +261,15 @@ pub fn masked(path: &Path) -> Result<String, ToolError> {
 /// head. The head keeps whole masked lines until it passes `upto` bytes,
 /// the line that passes it kept in full. The second value is the size of the
 /// whole masked text, whatever the head holds of it.
-pub fn masked_upto(path: &Path, upto: u64) -> Result<(String, u64), ToolError> {
-    let err = |why: &str| file_error("log", why);
-    let (f, len) = open_plain(path, LOG_MAX).map_err(|u| match u {
-        Unopened::Gone => err("is gone"),
-        Unopened::Unreadable => err("could not be read"),
-        Unopened::NotPlain => err("is not a plain file"),
-        Unopened::TooLarge => err("is over 16 MiB and is not served"),
-    })?;
+pub fn masked_upto(path: &Path, upto: u64) -> Result<(String, u64), Fault> {
+    let (f, len) = open_plain(path, LOG_MAX)?;
     let mut whole = BufReader::new(f.take(LOG_MAX + 1));
     let mut bytes = Vec::new();
     whole
         .read_to_end(&mut bytes)
-        .map_err(|_| err("could not be read"))?;
+        .map_err(|_| Fault::Unreadable)?;
     if bytes.len() as u64 > LOG_MAX {
-        return Err(err("is over 16 MiB and is not served"));
+        return Err(Fault::TooLarge);
     }
     // The lines as the file holds them, the newline kept apart: the one
     // line rule of the core masks them together, and the head is put
@@ -332,10 +304,6 @@ pub fn masked_upto(path: &Path, upto: u64) -> Result<(String, u64), ToolError> {
         }
     }
     Ok((out, size))
-}
-
-fn bad(why: &str) -> ToolError {
-    ToolError::BadArgs(why.to_string())
 }
 
 /// The shape of a tool of `tools::list`: name, description, the two schemas.
@@ -425,33 +393,43 @@ enum Asked {
     Issue(u64),
 }
 
-fn asked(args: &Args) -> Result<Asked, ToolError> {
+fn asked(args: &Args) -> Result<Asked, ReadError> {
     match (args.get("id"), args.get("issue")) {
-        (Arg::Absent, Arg::Absent) => Err(bad("give id or issue")),
-        (Arg::Absent, v) => tools::issue_arg(&v).map(|n| Asked::Issue(u64::from(n))),
+        (Arg::Absent, Arg::Absent) => Err(error::choice(&["id", "issue"], "give id or issue")),
+        (Arg::Absent, v) => tools::issue_arg("issue", &v).map(|n| Asked::Issue(u64::from(n))),
         (v, Arg::Absent) => {
-            let id = v
-                .text()
-                .ok_or_else(|| bad("id is a string like work-12-1792485967"))?;
+            let id = v.text().ok_or_else(error::session_id_text)?;
             if !sessions::ID.is_match(id) {
-                return Err(bad("id is like work-12-1792485967"));
+                return Err(error::session_id());
             }
             Ok(Asked::Id(id.to_string()))
         }
-        _ => Err(bad("give id or issue, not both")),
+        _ => Err(error::choice(
+            &["id", "issue"],
+            "give id or issue, not both",
+        )),
     }
 }
+
+/// The session a call names, and why its logs could not be looked for.
+type Named = (Session, Option<BadSource>);
 
 /// The running cycle of `issue` as `live/running.json` has it, started at
 /// `started` when that is given, as a record of the snapshot's shape. Its logs
 /// are found by the stamps of their names. Its id is built from the store's
 /// start and names the running cycle only: the session the run becomes when
-/// it ends has an id built from the supervisor's start, which is later. None
-/// when no cycle of the issue is running; a cycle the store marked lost is
-/// not.
-fn running(dirs: &Dirs, issue: u64, started: Option<i64>) -> Result<Option<Session>, ToolError> {
+/// it ends has an id built from the supervisor's start, which is later. The
+/// inner error is that no cycle of the issue is running, with why the file
+/// could not say so itself; a cycle the store marked lost is not running.
+/// Beside the session stands why its logs could not be looked for.
+fn running(
+    dirs: &Dirs,
+    issue: u64,
+    started: Option<i64>,
+) -> Result<Result<Named, Option<BadSource>>, ReadError> {
     let file = sessions::live::<sessions::Running>(dirs, "running.json")?;
     let Some(t) = file
+        .read
         .cycles
         .list()
         .iter()
@@ -459,7 +437,7 @@ fn running(dirs: &Dirs, issue: u64, started: Option<i64>) -> Result<Option<Sessi
         .filter_map(|c| c.started_at.count())
         .find(|t| started.is_none_or(|s| s == *t))
     else {
-        return Ok(None);
+        return Ok(Err(file.unread));
     };
     let names = log_names(&dirs.logs);
     let found = running_log_files(&dirs.logs, &names, "work", issue as i64, t, tools::now());
@@ -467,23 +445,28 @@ fn running(dirs: &Dirs, issue: u64, started: Option<i64>) -> Result<Option<Sessi
         .into_iter()
         .map(|(word, name, bytes)| LogRow::found(word, name, bytes))
         .collect();
-    Ok(Some(Session::running_cycle(issue, t, logs)))
+    // A folder that does not open gives no names, as an empty one does.
+    let unread = std::fs::read_dir(&dirs.logs).err().map(|e| BadSource {
+        file: SourceFile::LogDir,
+        fault: Fault::opening(e),
+    });
+    Ok(Ok((Session::running_cycle(issue, t, logs), unread)))
 }
 
 /// The session a call names: by id the snapshot's, else a running cycle that
 /// has that id; by issue its running cycle. A snapshot that is not written or
 /// cannot be read does not hide a running cycle: its error is the answer only
 /// when no running cycle has the id.
-fn session_of(dirs: &Dirs, asked: &Asked) -> Result<Session, ToolError> {
+fn session_of(dirs: &Dirs, asked: &Asked) -> Result<Named, ReadError> {
     match asked {
         &Asked::Issue(n) => {
-            running(dirs, n, None)?.ok_or_else(|| bad(&format!("no running cycle for issue {n}")))
+            running(dirs, n, None)?.map_err(|unread| Absent::Cycle { issue: n }.unless(unread))
         }
         Asked::Id(id) => {
             let found = Snapshot::open(&dirs.sessions, tools::now())
                 .and_then(|snap| sessions::find(&snap, id));
             let missing = match found {
-                Ok(s) => return Ok(s),
+                Ok(s) => return Ok((s, None)),
                 Err(e) => e,
             };
             let mut parts = id.split('-');
@@ -493,7 +476,9 @@ fn session_of(dirs: &Dirs, asked: &Asked) -> Result<Session, ToolError> {
                 issue.and_then(|n| n.parse().ok()),
                 t.and_then(|t| t.parse().ok()),
             ) {
-                (Some("work"), Some(n), Some(t)) => running(dirs, n, Some(t))?.ok_or(missing),
+                (Some("work"), Some(n), Some(t)) => {
+                    running(dirs, n, Some(t))?.map_err(|unread| missing.unless(unread))
+                }
                 _ => Err(missing),
             }
         }
@@ -517,32 +502,35 @@ fn log_word(given: &str) -> Option<&'static str> {
 }
 
 impl LogArgs {
-    pub(crate) fn read(args: &Args) -> Result<Self, ToolError> {
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
         let asked = asked(args)?;
         let word = match args.get("file").text().and_then(log_word) {
             Some(w) => w,
-            _ => return Err(bad(&format!("file is one of {}", WORDS.join(", ")))),
+            _ => return Err(error::one_of("file", &WORDS)),
         };
         let gzip = match args.get("gzip") {
             Arg::Absent => false,
             Arg::Flag(b) => b,
-            _ => return Err(bad("gzip is true or false")),
+            _ => return Err(error::value("gzip", "is true or false")),
         };
         if gzip && (!args.get("offset").is_absent() || !args.get("bytes").is_absent()) {
-            return Err(bad("offset and bytes are for plain reads, not gzip"));
+            return Err(error::choice(
+                &["gzip", "offset", "bytes"],
+                "offset and bytes are for plain reads, not gzip",
+            ));
         }
         let offset = match args.get("offset") {
             Arg::Absent => 0,
             v => v
                 .whole()
-                .ok_or_else(|| bad("offset is an integer of at least 0"))?,
+                .ok_or_else(|| error::value("offset", "is an integer of at least 0"))?,
         };
         let bytes = match args.get("bytes") {
             Arg::Absent => PLAIN_MAX,
             v => v
                 .whole()
                 .filter(|n| (1..=PLAIN_MAX).contains(n))
-                .ok_or_else(|| bad(&format!("bytes is from 1 to {PLAIN_MAX}")))?,
+                .ok_or_else(|| error::range("bytes", PLAIN_MAX))?,
         };
         Ok(LogArgs {
             asked,
@@ -554,7 +542,7 @@ impl LogArgs {
     }
 }
 
-pub(crate) fn call(dirs: &Dirs, args: &LogArgs) -> Result<(Output, LogGuard), ToolError> {
+pub(crate) fn call(dirs: &Dirs, args: &LogArgs) -> Result<(Output, LogGuard), ReadError> {
     let LogArgs {
         ref asked,
         word,
@@ -563,51 +551,33 @@ pub(crate) fn call(dirs: &Dirs, args: &LogArgs) -> Result<(Output, LogGuard), To
         bytes,
     } = *args;
 
-    let place =
-        acquire().ok_or_else(|| bad("two logs are being sent; try again in a few seconds"))?;
-    let s = session_of(dirs, asked)?;
+    let place = acquire().ok_or(ReadError::Busy)?;
+    let (s, logs_unread) = session_of(dirs, asked)?;
     let id = s.text("id").unwrap_or("");
     let kind = s.text("kind").unwrap_or("");
     let issue = s.whole("issue").filter(|n| *n > 0);
     let (words, issue) = match (words_of(kind), issue) {
         (w, Some(n)) if !w.is_empty() && id.starts_with(&format!("{kind}-{n}-")) => (w, n),
-        _ => return Err(bad("the session has no kind and issue to find its logs by")),
+        _ => return Err(ReadError::Unplaced),
     };
     let listed = s.logs();
     // Two files under one word would be two runs' logs: neither is served.
-    let mut seen: Vec<&str> = listed.iter().filter_map(LogRow::word).collect();
-    seen.sort_unstable();
-    if let Some(w) = seen.windows(2).find(|p| p[0] == p[1]).map(|p| p[0]) {
-        return Err(file_error(
-            crate::snapshot::FILE,
-            &format!("lists the {w} log of {id} twice"),
-        ));
-    }
+    each_once(id, listed)?;
     let entry = listed
         .iter()
         .find(|l| l.word() == Some(word))
         .filter(|_| words.contains(&word));
     let Some(entry) = entry else {
-        let has: Vec<&str> = words
+        let logs = words
             .iter()
             .copied()
             .filter(|w| listed.iter().any(|l| l.word() == Some(*w)))
             .collect();
-        let logs = if has.is_empty() {
-            "none".to_string()
-        } else {
-            has.join(", ")
-        };
-        return Err(bad(&format!(
-            "the session has no {word} log; its logs are {logs}"
-        )));
+        return Err(Absent::Log { word, logs }.unless(logs_unread));
     };
     let name = entry.name().unwrap_or("");
     if !name_ok(kind, issue, word, name) {
-        return Err(file_error(
-            word,
-            "has a name in the snapshot that is not a log's",
-        ));
+        return Err(SourceFile::RunLog(word).bad(Fault::LogName));
     }
     // A plain read answers only its piece, and a few bytes more: `piece`
     // moves the start and the end on by at most a character, and a text
@@ -620,10 +590,8 @@ pub(crate) fn call(dirs: &Dirs, args: &LogArgs) -> Result<(Output, LogGuard), To
     } else {
         offset.saturating_add(bytes).saturating_add(8)
     };
-    let (text, size) = masked_upto(&dirs.logs.join(name), upto).map_err(|e| match e {
-        ToolError::File { why, .. } => file_error(word, &why),
-        e => e,
-    })?;
+    let unread = |fault| SourceFile::RunLog(word).bad(fault);
+    let (text, size) = masked_upto(&dirs.logs.join(name), upto).map_err(unread)?;
 
     let mut out = Map::new();
     out.insert("api".into(), json!(1));
@@ -633,11 +601,9 @@ pub(crate) fn call(dirs: &Dirs, args: &LogArgs) -> Result<(Output, LogGuard), To
     if gzip {
         let mut z = GzEncoder::new(Vec::new(), Compression::default());
         z.write_all(text.as_bytes())
-            .map_err(|_| file_error(word, "could not be compressed"))?;
+            .map_err(|_| unread(Fault::Uncompressed))?;
         drop(text);
-        let z = z
-            .finish()
-            .map_err(|_| file_error(word, "could not be compressed"))?;
+        let z = z.finish().map_err(|_| unread(Fault::Uncompressed))?;
         out.insert("gzipBytes".into(), json!(z.len()));
         let blob = Output::Blob {
             meta: Value::Object(out),
@@ -648,7 +614,7 @@ pub(crate) fn call(dirs: &Dirs, args: &LogArgs) -> Result<(Output, LogGuard), To
         return Ok((blob, place));
     }
     if offset > size {
-        return Err(bad(&format!("offset is past the end; the size is {size}")));
+        return Err(ReadError::PastEnd { size });
     }
     let (start, end) = piece(&text, offset as usize, bytes as usize);
     out.insert("offset".into(), json!(start));
@@ -671,7 +637,7 @@ pub struct SearchArgs {
 }
 
 impl SearchArgs {
-    pub(crate) fn read(args: &Args) -> Result<Self, ToolError> {
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
         // The arguments first: a call that asks for nothing to search reads no
         // file, so it takes no place of the two that are sent at a time. An argument
         // the tool does not have is refused rather than left out, so a caller that
@@ -682,76 +648,82 @@ impl SearchArgs {
         // an object: a `tools/call` whose arguments are `"hit"` or `null` answers a
         // tool error here and does not unwind the request.
         if args.shape() != Shape::Object {
-            return Err(bad(
+            return Err(error::not_object(
                 "arguments are an object of text, issue or ids, files and limit",
             ));
         }
         for key in args.keys() {
             if !["text", "issue", "ids", "files", "limit"].contains(&key) {
-                return Err(bad(&format!(
-                    "{key} is not an argument: text, issue or ids, files and limit are"
-                )));
+                return Err(error::unknown(
+                    key,
+                    ": text, issue or ids, files and limit are",
+                ));
             }
         }
         let text = match args.get("text").text() {
             Some(t) => t,
-            None => return Err(bad("text is a string of 3 to 200 characters")),
+            None => return Err(error::value("text", "is a string of 3 to 200 characters")),
         };
         let (issue, ids) = (args.get("issue"), args.get("ids"));
         if !issue.is_absent() && !ids.is_absent() {
-            return Err(bad("give issue or ids, not both"));
+            return Err(error::choice(
+                &["issue", "ids"],
+                "give issue or ids, not both",
+            ));
         }
         let issue = if issue.is_absent() {
             None
         } else {
-            Some(u64::from(tools::issue_arg(&issue)?))
+            Some(u64::from(tools::issue_arg("issue", &issue)?))
         };
         let ids: Option<Vec<String>> = match ids {
             Arg::Absent => None,
             Arg::List(a) if a.is_empty() => None,
             Arg::List(a) => {
                 if a.len() > IDS_MAX {
-                    return Err(bad(&format!("ids is at most {IDS_MAX} session ids")));
+                    return Err(error::value(
+                        "ids",
+                        &format!("is at most {IDS_MAX} session ids"),
+                    ));
                 }
                 let mut some = Vec::with_capacity(a.len());
                 for id in a {
                     let id = id
                         .text()
                         .filter(|s| sessions::ID.is_match(s))
-                        .ok_or_else(|| bad("ids are ids like work-12-1792485967"))?;
+                        .ok_or_else(|| error::value("ids", "are ids like work-12-1792485967"))?;
                     some.push(id.to_string());
                 }
                 Some(some)
             }
-            _ => return Err(bad("ids is a list of session ids")),
+            _ => return Err(error::value("ids", "is a list of session ids")),
         };
         if issue.is_none() && ids.is_none() {
             // Of an argument given as `{}` or `[]` the tool has no sessions to read,
             // and an answer of nothing would be the answer of a search that looked
             // and found none. The caller is told which of the two it has to give.
-            return Err(bad("give issue or ids"));
+            return Err(error::choice(&["issue", "ids"], "give issue or ids"));
         }
         let files: Option<Vec<&'static str>> = match args.get("files") {
             Arg::Absent => None,
             Arg::List(a) => {
                 let mut some = Vec::with_capacity(a.len());
                 for w in a {
-                    let w = w
-                        .text()
-                        .and_then(log_word)
-                        .ok_or_else(|| bad(&format!("files are words of {}", WORDS.join(", "))))?;
+                    let w = w.text().and_then(log_word).ok_or_else(|| {
+                        error::value("files", &format!("are words of {}", WORDS.join(", ")))
+                    })?;
                     some.push(w);
                 }
                 Some(some)
             }
-            _ => return Err(bad("files is a list of log words")),
+            _ => return Err(error::value("files", "is a list of log words")),
         };
         let limit = match args.get("limit") {
             Arg::Absent => DEFAULT_LIMIT,
             v => v
                 .whole()
                 .filter(|n| (1..=MATCHES_MAX).contains(n))
-                .ok_or_else(|| bad(&format!("limit is from 1 to {MATCHES_MAX}")))?,
+                .ok_or_else(|| error::range("limit", MATCHES_MAX))?,
         };
         Ok(SearchArgs {
             text: text.to_string(),
@@ -771,7 +743,7 @@ impl SearchArgs {
 /// answer holds, as it is for `factory_log`, whose `next` is past the last byte
 /// it answered: of a log the reading could not reach at all the call says
 /// nothing, because it has answered nothing of it.
-pub(crate) fn search_call(dirs: &Dirs, args: &SearchArgs) -> Result<(Output, LogGuard), ToolError> {
+pub(crate) fn search_call(dirs: &Dirs, args: &SearchArgs) -> Result<(Output, LogGuard), ReadError> {
     let (text, issue, limit) = (args.text.as_str(), args.issue, args.limit);
     let ids: Option<Vec<&str>> = args
         .ids
@@ -790,7 +762,8 @@ pub(crate) fn search_call(dirs: &Dirs, args: &SearchArgs) -> Result<(Output, Log
         (_, Some(list)) => {
             let mut left: Vec<&str> = list.clone();
             let mut found: Vec<Session> = Vec::with_capacity(list.len());
-            for s in snap.sessions() {
+            let mut runs = snap.sessions();
+            for s in runs.by_ref() {
                 // One session answers for its id however often the caller names
                 // it, so every name of it is taken out of the list at once: what
                 // is left at the end is a name of no session.
@@ -808,18 +781,17 @@ pub(crate) fn search_call(dirs: &Dirs, args: &SearchArgs) -> Result<(Output, Log
             }
             if let Some(id) = left.first() {
                 // The first id of no session, in the order the caller gave them.
-                return Err(bad(&format!(
-                    "no session {id} in the last {} days",
-                    snap.days
-                )));
+                return Err(runs.lacks(Absent::Run {
+                    id: id.to_string(),
+                    days: snap.days,
+                }));
             }
             found
         }
         _ => unreachable!("issue or ids is given above"),
     };
 
-    let place =
-        acquire().ok_or_else(|| bad("two logs are being sent; try again in a few seconds"))?;
+    let place = acquire().ok_or(ReadError::Busy)?;
     // A snapshot line is one session, so it cannot hold two of a name; a
     // request can. Of a session named twice, one reading: a match would else be
     // answered once per name.
@@ -927,33 +899,8 @@ fn count_a_mask() {
 /// read, so a cap never cuts a line in two, which would hide a secret that spans
 /// the cut. The file must be a plain file of at most `LOG_MAX` bytes, never one
 /// through a link.
-fn scan(
-    path: &Path,
-    from: u64,
-    stop: u64,
-    needle: &str,
-    want: usize,
-) -> Result<Scanned, ToolError> {
-    let err = |why: &str| file_error("log", why);
-    let meta = std::fs::symlink_metadata(path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            err("is gone")
-        } else {
-            err("could not be read")
-        }
-    })?;
-    if !meta.file_type().is_file() {
-        return Err(err("is not a plain file"));
-    }
-    if meta.len() > LOG_MAX {
-        return Err(err("is over 16 MiB and is not served"));
-    }
-    let f = std::fs::File::open(path).map_err(|_| err("could not be read"))?;
-    // The file opened is the one checked, not a link put in its place since.
-    let opened = f.metadata().map_err(|_| err("could not be read"))?;
-    if opened.dev() != meta.dev() || opened.ino() != meta.ino() || !opened.is_file() {
-        return Err(err("is not a plain file"));
-    }
+fn scan(path: &Path, from: u64, stop: u64, needle: &str, want: usize) -> Result<Scanned, Fault> {
+    let (f, _) = open_plain(path, LOG_MAX)?;
     let mut r = BufReader::new(f);
     // The lines as the file holds them, the newline kept apart: the one
     // line rule of the core masks the window as one whole, and the reading
@@ -964,7 +911,7 @@ fn scan(
     while seen < want {
         // Over `LOG_MAX` is not served, whoever asks for the lines.
         if raw_read > LOG_MAX {
-            return Err(err("is over 16 MiB and is not served"));
+            return Err(Fault::TooLarge);
         }
         // One line of more than what is left of the cap is cut where the
         // reading stops: the bytes past it are never looked at.
@@ -974,7 +921,7 @@ fn scan(
         let mut raw = Vec::new();
         let n = r
             .read_until(b'\n', &mut raw)
-            .map_err(|_| err("could not be read"))?;
+            .map_err(|_| Fault::Unreadable)?;
         if n == 0 {
             break;
         }
@@ -1026,7 +973,7 @@ fn scan(
             || (stopped_want && answers(&masked, &ends, from, needle).0.len() < want))
     {
         if raw_read > LOG_MAX {
-            return Err(err("is over 16 MiB and is not served"));
+            return Err(Fault::TooLarge);
         }
         let mut left = span;
         while left > 0 && raw_read < stop {
@@ -1084,11 +1031,11 @@ fn pull(
     lines: &mut Vec<String>,
     ends: &mut Vec<bool>,
     raw_read: &mut u64,
-) -> Result<bool, ToolError> {
+) -> Result<bool, Fault> {
     let mut raw = Vec::new();
     let n = r
         .read_until(b'\n', &mut raw)
-        .map_err(|_| file_error("log", "could not be read"))?;
+        .map_err(|_| Fault::Unreadable)?;
     if n == 0 {
         return Ok(false);
     }
@@ -1151,7 +1098,7 @@ fn cut(line: &str) -> String {
 /// The `logs` of one session record, in the order its kind lists the words,
 /// with the one place a stopped search reads that log on from: the record's own
 /// `searchResume`, or the start of it.
-fn logs_with_resume(s: &Session) -> Result<Vec<LogFile<'_>>, ToolError> {
+fn logs_with_resume(s: &Session) -> Result<Vec<LogFile<'_>>, ReadError> {
     let mut out = logs_of(s)?;
     if let Some(r) = s.resume() {
         for l in &mut out {
@@ -1203,27 +1150,33 @@ pub fn search<'a>(
     files: Option<&'a [&'a str]>,
     limit: u64,
     byte_cap: u64,
-) -> Result<(Vec<Found<'a>>, Option<Resume<'a>>), ToolError> {
+) -> Result<(Vec<Found<'a>>, Option<Resume<'a>>), ReadError> {
     let len = text.chars().count();
     if !(TEXT_MIN..=TEXT_MAX).contains(&len) {
-        return Err(bad(&format!(
-            "text is {TEXT_MIN} to {TEXT_MAX} characters, not {len}"
-        )));
+        return Err(error::value(
+            "text",
+            &format!("is {TEXT_MIN} to {TEXT_MAX} characters, not {len}"),
+        ));
     }
     if !(1..=MATCHES_MAX).contains(&limit) {
-        return Err(bad(&format!(
-            "limit is from 1 to {MATCHES_MAX}, not {limit}"
-        )));
+        return Err(error::value(
+            "limit",
+            &format!("is from 1 to {MATCHES_MAX}, not {limit}"),
+        ));
     }
     if byte_cap == 0 || byte_cap > SEARCH_BYTES_MAX {
-        return Err(bad(&format!(
-            "bytes is from 1 to {SEARCH_BYTES_MAX}, not {byte_cap}"
-        )));
+        return Err(error::value(
+            "bytes",
+            &format!("is from 1 to {SEARCH_BYTES_MAX}, not {byte_cap}"),
+        ));
     }
     if let Some(words) = files {
         for w in words {
             if !WORDS.contains(w) {
-                return Err(bad(&format!("file {w} is not one of {}", WORDS.join(", "))));
+                return Err(error::value(
+                    "file",
+                    &format!("{w} is not one of {}", WORDS.join(", ")),
+                ));
             }
         }
     }
@@ -1235,7 +1188,7 @@ pub fn search<'a>(
     for s in sessions {
         let id = s.text("id").unwrap_or("");
         if !sessions::ID.is_match(id) {
-            return Err(bad("id is like work-12-1792485967"));
+            return Err(error::session_id());
         }
         // Of a record that carries a `searchResume` only the log it names is
         // read, from its offset on: of the rest, every log `files` names, or
@@ -1265,10 +1218,8 @@ pub fn search<'a>(
                 last_end,
                 read,
                 stopped,
-            } = scan(&dirs.logs.join(l.name), l.offset, left, text, want).map_err(|e| match e {
-                ToolError::File { why, .. } => file_error(l.word, &why),
-                e => e,
-            })?;
+            } = scan(&dirs.logs.join(l.name), l.offset, left, text, want)
+                .map_err(|fault| SourceFile::RunLog(l.word).bad(fault))?;
             left = left.saturating_sub(read);
             for line in lines {
                 found.push(Found {

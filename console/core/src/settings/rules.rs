@@ -536,6 +536,8 @@ pub const HOST: &[Setting] = &[
     given("TEHAS_MCP_KEYS", Rule::McpKeys),
     given("TEHAS_MCP_DASHBOARD_KEYS", Rule::McpKeys),
     given("TEHAS_MCP_CHECKOUT", Rule::Checkout),
+    // The read interface, being built for 2.4 (core/src/features.rs).
+    given("TEHAS_READ_SERVER", SWITCH),
     given_or("TEHAS_UPDATE_LOCK_WAIT", Rule::Seconds(300), "10"),
 ];
 
@@ -589,6 +591,11 @@ fn rule_of(name: &str) -> Option<Rule> {
         .chain(HOST)
         .find(|s| s.name == name)
         .map(|s| s.rule)
+}
+
+/// Whether the value of the setting `name` is the path of a file.
+pub fn holds_path(name: &str) -> bool {
+    matches!(rule_of(name), Some(Rule::Path))
 }
 
 /// Why `value` is no value of `name`. A name with no rule takes anything.

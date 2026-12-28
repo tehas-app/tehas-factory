@@ -54,9 +54,20 @@ impl J {
     }
 
     pub fn parse(text: &str) -> Option<J> {
+        J::read(text, false)
+    }
+
+    /// [`J::parse`] of a text that names no field of an object twice, None for
+    /// one that does: one reader takes the first and another the last.
+    pub fn parse_once(text: &str) -> Option<J> {
+        J::read(text, true)
+    }
+
+    fn read(text: &str, once: bool) -> Option<J> {
         let mut p = Parser {
             b: text.as_bytes(),
             i: 0,
+            once,
         };
         p.white();
         let v = p.value(0)?;
@@ -339,6 +350,8 @@ const DEPTH: usize = 256;
 struct Parser<'a> {
     b: &'a [u8],
     i: usize,
+    /// Whether a field named twice is no text of this.
+    once: bool,
 }
 
 impl Parser<'_> {
@@ -397,6 +410,7 @@ impl Parser<'_> {
                     // A key written twice keeps its first place and its last
                     // value, as jq keeps it.
                     match fields.iter_mut().find(|(k, _)| *k == key) {
+                        Some(_) if self.once => return None,
                         Some(field) => field.1 = v,
                         None => fields.push((key, v)),
                     }

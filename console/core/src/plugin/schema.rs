@@ -39,6 +39,38 @@ pub fn closed(s: &Value) {
     }
 }
 
+/// A schema has one kind of number: 2.0 is 2 there and a whole number, so
+/// the manifest's schema takes what its reader refuses.
+#[test]
+fn a_whole_number_with_a_point_is_whole_to_a_schema() {
+    assert!(fits(&json!(2.0), &json!({"const": 2, "type": "integer"})));
+    assert!(!fits(&json!(2.5), &json!({"type": "integer"})));
+    assert!(!fits(&json!(3.0), &json!({"const": 2})));
+}
+
+/// `contains` alone wants one, and its bounds count the items that fit.
+#[test]
+fn the_items_a_list_contains_are_counted() {
+    let two = json!({"contains": {"const": "a"}, "minContains": 0, "maxContains": 2});
+    for (list, takes) in [
+        (json!([]), true),
+        (json!(["a", "b", "a"]), true),
+        (json!(["a", "a", "a"]), false),
+    ] {
+        assert_eq!(fits(&list, &two), takes, "{list}");
+    }
+    assert!(!fits(&json!(["b"]), &json!({"contains": {"const": "a"}})));
+}
+
+/// The least number of keys is one of an object, and says nothing of a list.
+#[test]
+fn the_keys_an_object_has_at_least_are_counted() {
+    let one = json!({"minProperties": 1});
+    assert!(fits(&json!({"a": 1}), &one));
+    assert!(!fits(&json!({}), &one));
+    assert!(fits(&json!([]), &one));
+}
+
 #[test]
 fn the_samples_of_tehas_plugin_fit_its_schema() {
     let s = api("plugin.schema.json");

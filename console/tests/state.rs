@@ -520,6 +520,42 @@ fn pack_leaves_out_the_live_token() {
     );
 }
 
+/// The harm: the private key and the keys of the read interface travel to
+/// another machine. The tar is not compressed, so their bytes would show.
+#[test]
+fn pack_leaves_the_read_interface_at_home() {
+    let w = host("read");
+    for _ in 0..2 {
+        rc(&w.tehas("read-cert", &["make"]), 0);
+    }
+    let home = Home::new(src(&w));
+    let sum = "ab12".repeat(16);
+    put(home.read_dir().join("keys.json"), &format!("{sum}\n"));
+    put(home.read_log_dir().join("2026-12-27"), "read-log line\n");
+    let mut kept = vec![sum, "read-log line".to_string()];
+    for file in ["current.pem", "next.pem"] {
+        let text = read(home.read_dir().join(file));
+        let lines = text
+            .lines()
+            .filter(|l| l.len() >= 16 && !l.starts_with('-'));
+        kept.extend(lines.map(str::to_string));
+    }
+    assert!(kept.len() > 10, "{kept:?}");
+    for how in ["", "--rehearse"] {
+        rc(&pack(&w, how), 0);
+        let list = names(&w, &tar_file(&w));
+        has(&list, "mcp/sessions");
+        for name in list.lines() {
+            assert!(!name.starts_with("read"), "{name}");
+        }
+        let tar = fs::read(tar_file(&w)).unwrap();
+        for line in &kept {
+            let line = line.as_bytes();
+            assert!(!tar.windows(line.len()).any(|b| b == line), "{how}");
+        }
+    }
+}
+
 #[test]
 fn rehearse_goes_on_past_a_file_it_cannot_read_and_pack_stops_at_it() {
     if root() {
