@@ -172,6 +172,8 @@ fn a_start_without_all_that_it_needs_is_78_and_repeats_no_word() {
     assert!(text.contains("TEHAS_MCP_MASK"), "{text}");
     let text = run(host.command().args(good).env("TEHAS_MCP_MASK", "Zq 9:zz"));
     assert!(text.contains("TEHAS_MCP_MASK"), "{text}");
+    let cannot = ["--private", "mo*Zq"];
+    assert!(run(host.command().args(good).args(cannot)).contains("--private"));
     for broken in ["", "Zq"] {
         host.put(ReadFile::Current, broken);
         assert!(run(host.command().args(good)).contains("current.pem"));
@@ -339,4 +341,34 @@ fn a_planted_key_is_in_no_answer_and_in_no_word_of_the_program() {
     }
     let hash = tehas_core::sum::sha256_hex(secret.as_bytes());
     assert!(!all.contains(&hash[..12]), "a part of its hash is there");
+}
+
+// Harm: while the certificate's file is broken each stranger's connection
+// writes a line, and pushes the lines of before out of the log.
+#[test]
+fn a_certificate_that_breaks_is_said_once() {
+    let host = Host::new("broken");
+    let program = host.start();
+    let bare = "GET /v1/status HTTP/1.1\r\nHost: a";
+    assert_eq!(status(&program.ask(bare)), "401");
+    host.put(ReadFile::Current, "x");
+    for _ in 0..5 {
+        assert_eq!(status(&program.ask(bare)), "401");
+    }
+    let text = said(&program.end());
+    assert_eq!(text.matches("current.pem").count(), 1, "{text}");
+}
+
+// Harm: strangers that say nothing hold their places for minutes. The page
+// says 5 seconds; the server's own tests give it times of their own.
+#[test]
+fn the_program_closes_a_silent_client_within_seconds() {
+    let host = Host::new("silent");
+    let program = host.start();
+    let mut silent = program.client();
+    silent
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    assert_eq!(silent.read(&mut [0; 9]).unwrap(), 0);
+    program.end();
 }

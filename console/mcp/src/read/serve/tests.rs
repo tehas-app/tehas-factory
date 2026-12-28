@@ -287,7 +287,14 @@ fn a_head_of_over_8_kib_is_refused_and_one_of_8_kib_is_read() {
     let head = get("/v1/status", &key) + "\r\nX: ";
     let most = head.clone() + &"x".repeat(MAX_HEAD - head.len());
     assert_eq!(status(&door.ask("192.0.2.1", &most)), "200");
-    assert_eq!(status(&door.ask("192.0.2.1", &(most + "x"))), "431");
+    assert_eq!(status(&door.ask("192.0.2.1", &(most.clone() + "x"))), "431");
+    // The blank line in two pieces is no longer than in one.
+    let mut tls = door.tls("192.0.2.1");
+    tls.write_all((most + "\r").as_bytes()).unwrap();
+    tls.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    tls.write_all(b"\n\r\n").and_then(|()| tls.flush()).unwrap();
+    assert_eq!(status(&rest(&mut tls).unwrap()), "200");
     door.shut();
 }
 
@@ -385,6 +392,39 @@ fn a_full_pool_makes_room_and_the_server_keeps_16_waiting() {
     assert!(waiting.iter().all(|s| !is_closed(s)));
     door.listener.set_nonblocking(false).unwrap();
     drop(waiting);
+    door.shut();
+}
+
+// Harm: one machine takes the place of every stranger, as it has more IPv6
+// addresses than there are places.
+#[test]
+fn the_addresses_of_one_ipv6_network_push_out_each_other_alone() {
+    let door = Door::open("net64", LONG, LONG);
+    let other = door.client("2001:db8:9::1");
+    let many: Vec<UnixStream> = (1..=60)
+        .map(|n| door.client(&format!("2001:db8:0:1::{n:x}")))
+        .collect();
+    // With the other one 32 are left.
+    wait_until_closed(&many[28]);
+    door.wait_until(32);
+    assert!(!is_closed(&other), "another network was pushed out");
+    drop((many, other));
+    door.shut();
+}
+
+// Harm: a key that has ended is good for as long as a connection was open
+// before.
+#[test]
+fn a_key_that_ends_while_its_request_is_on_its_way_is_refused() {
+    let door = Door::open("ends", LONG, LONG);
+    let key = door.world.key_until(1, &[Right::Status], now() + 1);
+    let head = get("/v1/endings", &key);
+    let mut tls = door.tls("192.0.2.1");
+    tls.write_all(&head.as_bytes()[..4]).unwrap();
+    tls.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(2200));
+    send(&mut tls, &head[4..]).unwrap();
+    assert_eq!(status(&rest(&mut tls).unwrap()), "401");
     door.shut();
 }
 

@@ -116,3 +116,32 @@ pub fn main(args: &[String]) -> u8 {
     say("the socket of the part on the host is gone");
     1
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    const CHILD: &str = "TEHAS_TEST_READ_PANIC";
+
+    // Harm: a value that stands in a panic's words goes to the unit's journal.
+    // The hook is the whole process's, so the test runs itself in one of its
+    // own.
+    #[test]
+    fn a_panic_says_where_and_not_what() {
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(main(&[]), BAD_CONFIG);
+            let _ = std::thread::spawn(|| panic!("a value: {}", "Zq7")).join();
+            std::process::exit(0);
+        }
+        let name = "read::program::tests::a_panic_says_where_and_not_what";
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("tehas-read: stopped at "), "{said}");
+        assert!(!said.contains("Zq7") && !said.contains("a value"), "{said}");
+    }
+}

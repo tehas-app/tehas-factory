@@ -145,8 +145,10 @@ impl Server {
     fn exchange(&self, stream: &UnixStream, ticket: u64, until: Instant) -> io::Result<()> {
         let tls = ServerConnection::new(self.certificate.now()).map_err(io::Error::other)?;
         let mut tls = StreamOwned::new(tls, Timed { stream, until });
+        let head = read_head(&mut tls)?;
+        // Not before: a key may end while its request is on its way.
         let at = now();
-        let (answer, place) = match read_head(&mut tls)? {
+        let (answer, place) = match head {
             Some(head) => respond(&self.factory, &head, at, |id| {
                 self.table().places.admit(ticket, id)
             }),
@@ -202,7 +204,8 @@ fn read_head(from: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
         let start = head.len().saturating_sub(3);
         head.extend_from_slice(&chunk[..read]);
         let end = head[start..].windows(4).position(|w| w == b"\r\n\r\n");
-        let len = end.map_or(head.len(), |end| start + end);
+        // Without an end the last three bytes may be the first of it.
+        let len = end.map_or(head.len().saturating_sub(3), |end| start + end);
         if len > MAX_HEAD {
             return Ok(None);
         }
