@@ -6,7 +6,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version.workspace = true
 publish = false
-# The one test target below is listed by hand and nothing else under tests/ is
+# The two test targets below are listed by hand and nothing else under tests/ is
 # discovered: each of the nine suite files is a module of tests/main.rs, and
 # autotests would also link every one of them as a test target of its own.
 autotests = false
@@ -31,6 +31,13 @@ path = "src/bin/read.rs"
 [[test]]
 name = "mcp"
 path = "tests/main.rs"
+
+# `tehas-read front` alone, in a program of its own: three of its tests hold a
+# time against a time, and the roster runs a program with such a test by itself
+# (xtask/lean/src/timed.rs). It uses nothing of the harness above.
+[[test]]
+name = "read_front"
+path = "tests/read_front.rs"
 
 [dependencies]
 flate2 = "1"

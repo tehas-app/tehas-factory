@@ -58,6 +58,21 @@ pub const LAWS: &[Law] = &[
         target: Some("gate_bound"),
         name: "every_page_at_the_cap_is_kept_in_bounded_time_and_memory",
     },
+    Law {
+        package: "tehas-mcp",
+        target: Some("read_front"),
+        name: "a_client_that_takes_nothing_is_out_two_seconds_after_the_server",
+    },
+    Law {
+        package: "tehas-mcp",
+        target: Some("read_front"),
+        name: "the_kernel_offers_the_last_bytes_for_ten_seconds",
+    },
+    Law {
+        package: "tehas-mcp",
+        target: Some("read_front"),
+        name: "with_no_descriptor_left_it_rests_and_goes_on",
+    },
 ];
 
 /// The targets that hold one.

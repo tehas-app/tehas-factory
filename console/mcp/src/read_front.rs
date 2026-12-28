@@ -16,7 +16,8 @@
 //! One thread and one `poll` loop. `--parent` is who started it: it ends with
 //! that process, so that no port stays open that nobody watches.
 //!
-//! It logs one line of counts a minute, and why it ends. Never an address.
+//! It logs that the port is open, one line of counts a minute, and why it
+//! ends. Never an address.
 //!
 //! Exit: 1 the server is gone, or a call failed; 78 an argument, the folder or
 //! the port cannot be used, which a new start does not mend.
@@ -581,7 +582,10 @@ impl Front {
                 why: format!("could not open the port: {e}"),
             }
         })?;
-        self.listener = Some(TcpListener::from(port));
+        let listener = TcpListener::from(port);
+        let port = listener.local_addr().map_err(failed)?.port();
+        self.listener = Some(listener);
+        say(&format!("port {port} is open"));
         Ok(())
     }
 
@@ -634,6 +638,10 @@ impl Front {
 
     /// The connection that has waited longest, told who the client is.
     fn server_for(&mut self, caller: Caller) -> Option<UnixStream> {
+        // The server's may have come after this round looked at the door.
+        if self.waiting.is_empty() {
+            self.take_servers();
+        }
         while !self.waiting.is_empty() {
             let mut server = self.waiting.remove(0);
             // Nothing was written to it yet, so the line fits whole.
@@ -708,5 +716,81 @@ impl Counts {
             self.too_many,
             self.refused,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+    use tehas_core::testdir::TestDir;
+
+    fn caller(text: &str) -> Caller {
+        Caller::new(text.parse().unwrap())
+    }
+
+    /// The folder of its door, and a front with nothing behind it.
+    fn front(name: &str) -> (TestDir, Front) {
+        let dir = TestDir::new(name);
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(FOLDER_MODE)).unwrap();
+        let door = bind_socket(dir.path()).unwrap();
+        let port = bind_port(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0)).unwrap();
+        let account = process::geteuid().as_raw();
+        (dir, Front::new(door, port, account))
+    }
+
+    /// The two ends of a client's connection.
+    fn client() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let far = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        (far, listener.accept().unwrap().0)
+    }
+
+    /// The harm: a client is turned away though the server has made a
+    /// connection for it, because that came a moment after the look at the door.
+    #[test]
+    fn a_client_finds_a_connection_that_came_after_the_look_at_the_door() {
+        let (dir, mut front) = front("front-door");
+        let _server = UnixStream::connect(dir.join(SOCKET)).unwrap();
+        let (_far, near) = client();
+        front.take_client(near, caller("192.0.2.7"));
+        assert_eq!(front.pairs.len(), 1);
+    }
+
+    /// The harm: a small answer waits 40 ms for the client's word that it has
+    /// the part before.
+    #[test]
+    fn a_clients_small_parts_are_sent_at_once() {
+        let (dir, mut front) = front("front-nodelay");
+        let _server = UnixStream::connect(dir.join(SOCKET)).unwrap();
+        let (_far, near) = client();
+        assert!(!near.nodelay().unwrap());
+        front.take_client(near, caller("192.0.2.7"));
+        assert!(front.pairs[0].client.nodelay().unwrap());
+    }
+
+    /// The harm: one machine with a /64 counts as many.
+    #[test]
+    fn an_ipv6_address_counts_by_its_64() {
+        let of = |text: &str| network(caller(text));
+        assert_eq!(of("2001:db8:1:2:3:4:5:6"), of("2001:db8:1:2::9"));
+        assert_ne!(of("2001:db8:1:2::9"), of("2001:db8:1:3::9"));
+        assert_ne!(of("192.0.2.7"), of("192.0.2.8"));
+        assert_eq!(of("::ffff:192.0.2.7"), of("192.0.2.7"));
+    }
+
+    #[test]
+    fn a_minutes_line_holds_counts_and_nothing_else() {
+        let line = Counts::default().line(2, 16);
+        let names: Vec<&str> = line
+            .split(' ')
+            .map(|word| {
+                let (name, count) = word.split_once('=').unwrap();
+                count.parse::<u64>().unwrap();
+                name
+            })
+            .collect();
+        assert_eq!(names.len(), 12, "{line}");
+        assert!(line.starts_with("open=2 most=0 waiting=16 "), "{line}");
     }
 }
