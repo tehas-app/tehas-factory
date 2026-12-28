@@ -827,10 +827,10 @@ impl Writer {
             };
             // Said with the start too, so once and not at each poll.
             let warned = match text(a, "warning") {
-                w if w.is_empty() => String::new(),
+                "" => String::new(),
                 w => format!(
                     "\n\n{}\n\nThe cycle starts all the same.",
-                    tehas_core::text::posted(&w)
+                    tehas_core::text::posted(w)
                 ),
             };
             let said = format!("Tehas cycle started on `{host}` at {when} UTC (authorized by {whose} {how}). This issue is owned by the cycle until `tehas:running` is removed.{again}{left}{warned}");

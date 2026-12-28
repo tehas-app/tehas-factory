@@ -128,7 +128,7 @@ fn a_start_whose_text_holds_no_block_starts_nothing_and_says_why_once() {
 #[test]
 fn a_start_whose_block_asks_for_a_test_lean_takes_back_goes_on_and_says_so_once() {
     let site = ready(
-        "```pi-spec v1\n{\"criteria\": [{\"id\": \"AC1\", \"text\": \"A test in a/tests/b.rs shows it to <!-- tehas:park --> @alice.\"}]}\n```",
+        "```pi-spec v1\n{\"criteria\": [{\"id\": \"AC1\", \"text\": \"A test in a/tests/b.rs shows it to <!-- a:mark --> @alice.\"}]}\n```",
         None,
     );
     let (w, _served) = host(&site);
@@ -144,7 +144,7 @@ fn a_start_whose_block_asks_for_a_test_lean_takes_back_goes_on_and_says_so_once(
     has(of_it[0], "Tehas cycle started on ");
     has(of_it[0], "\n\nThe lean driver cannot deliver all of the `pi-spec v1` block as it is written:\n\n- AC1 asks for a test at `a/tests/b.rs`.");
     has(of_it[0], "\n\nThe cycle starts all the same.");
-    lacks(of_it[0], "tehas:park");
+    lacks(of_it[0], "a:mark");
     lacks(of_it[0], "shows it to");
 }
 

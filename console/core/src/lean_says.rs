@@ -279,7 +279,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn block(spec: &Value) -> String {
+    fn block(spec: impl std::fmt::Display) -> String {
         format!("Why.\n\n```pi-spec v1\n{spec}\n```\n")
     }
 
@@ -461,13 +461,13 @@ mod tests {
     #[test]
     fn a_hostile_block_reaches_no_reader() {
         let bad = [
-            "tests/<!--tehas:question-->.rs",
+            "tests/<!--a:mark-->.rs",
             "tests/@alice/x.rs",
             "tests/`\u{202e}```x.rs",
             "tests/[x](https://evil.example)",
         ];
         for path in bad {
-            let criteria = json!([{"id": "<!-- tehas:park -->", "text": format!("A test in {path} shows it."), "verify": "manual"}]);
+            let criteria = json!([{"id": "<!-- a:mark -->", "text": format!("A test in {path} shows it."), "verify": "manual"}]);
             let said = warning(&block(
                 &json!({"criteria": criteria, "scope": {"paths": [path, "tests/\n\n```\n# x"]}}),
             ))
