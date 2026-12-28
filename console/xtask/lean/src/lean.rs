@@ -718,9 +718,15 @@ fn read_build(messages: &str) -> Build {
     build
 }
 
-/// The targets that start before the others: the program that takes longest
-/// alone, by far, would otherwise end long after the rest. One that is no
-/// longer here changes nothing.
+/// The targets of laws that hold a time against a time: alone, one test after
+/// another, before the pool begins. The gate keeps the same laws apart
+/// (`timed-laws` in console/.config/nextest.toml): one is added there and here.
+const ALONE: &[&str] = &["graphql_laws"];
+
+/// The targets that start before the others, with more tests at once: the
+/// program that takes longest by far, and waits for most of it, would
+/// otherwise end long after the rest. One that is no longer here changes
+/// nothing, in either list.
 const FIRST: &[&str] = &["dispatch_taken_off"];
 
 /// Runs the programs of `asked`, some at once, those of [`FIRST`] before the rest:
@@ -744,13 +750,17 @@ fn run(
     ];
     // An argument and not a variable, which the tests' own cargo would take.
     let runner = format!("target.'cfg(all())'.runner={runner:?}");
-    let run = |scope: &[&str], tests: &[&str]| {
-        cargo_test(root)
+    let run = |scope: &[&str], tests: &[&str], threads: Option<usize>| {
+        let mut cargo = cargo_test(root);
+        cargo
             .args(["--no-fail-fast", "--config", &runner])
             .args(scope)
             .args(tests)
-            .env("TMPDIR", scratch.dir())
-            .output()
+            .env("TMPDIR", scratch.dir());
+        if let Some(n) = threads {
+            cargo.env("RUST_TEST_THREADS", n.to_string());
+        }
+        cargo.output()
     };
     // Cargo builds a package's commands for its tests, so a target is good
     // when they have built too.
@@ -772,19 +782,25 @@ fn run(
     let (twins, alone): (Vec<&Target>, Vec<&Target>) = good
         .into_iter()
         .partition(|t| broken.iter().any(|b| b.target == t.target));
-    let names = |first: bool| -> BTreeSet<&str> {
-        let names = alone.iter().map(|t| t.target.as_str());
-        names.filter(|n| FIRST.contains(n) == first).collect()
-    };
-    for names in [names(true), names(false)] {
+    let names = || alone.iter().map(|t| t.target.as_str());
+    let of = |list: &[&str]| -> BTreeSet<&str> { names().filter(|n| list.contains(n)).collect() };
+    let rest: BTreeSet<&str> = names()
+        .filter(|n| !ALONE.contains(n) && !FIRST.contains(n))
+        .collect();
+    let timed = of(ALONE);
+    if !timed.is_empty() {
+        run(&["--workspace"], &tests(&timed), Some(1))?;
+        program::wait(dir, limits.at_once)?;
+    }
+    for (names, threads) in [(of(FIRST), Some(limits.at_once)), (rest, None)] {
         if !names.is_empty() {
-            run(&["--workspace"], &tests(&names))?;
+            run(&["--workspace"], &tests(&names), threads)?;
         }
     }
     program::wait(dir, limits.at_once)?;
     for t in twins {
         // Built with other features: nothing else may run from the folder.
-        run(&["-p", &t.package], &["--test", &t.target])?;
+        run(&["-p", &t.package], &["--test", &t.target], None)?;
         program::wait(dir, limits.at_once)?;
     }
     Ok(scratch)
@@ -897,6 +913,10 @@ fn write_report(
         }
         if cases.iter().any(|c| c.outcome == Outcome::Failed) {
             status = status.max(1);
+            // Libtest's own words of the failed tests.
+            if let Some(at) = stdout.find("\nfailures:\n") {
+                eprintln!("lean-roster: {}::{}{}", t.package, t.target, &stdout[at..]);
+            }
         } else if !out.ok {
             eprintln!(
                 "lean-roster: {}::{} failed with no failing test\n{}",

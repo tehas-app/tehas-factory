@@ -481,6 +481,36 @@ fn a_recipe_that_writes_into_the_tree_does_not_build_all_twice() {
     assert!(first.contains("early"), "{calls}");
 }
 
+/// The names are those of the lists in src/lean.rs.
+#[test]
+fn timed_laws_run_alone_and_the_longest_starts_before_the_rest() {
+    let notes = |what: &str, root: &Path| {
+        let log = root.join("log");
+        format!(
+            "fn note(w: &str) {{\n    use std::io::Write as _;\n    \
+             let f = std::fs::File::options().append(true).create(true).open({log:?});\n    \
+             f.unwrap().write_all(w.as_bytes()).unwrap();\n}}\n\
+             fn run() {{\n    note({:?});\n    \
+             std::thread::sleep(std::time::Duration::from_millis(300));\n    note({:?});\n}}\n\
+             #[test]\nfn one() {{ run() }}\n#[test]\nfn two() {{ run() }}\n",
+            format!("{what}<"),
+            format!("{what}>")
+        )
+    };
+    let t = Tree::new("order", &[]);
+    for (file, what) in [
+        ("a/tests/ok.rs", "r"),
+        ("a/tests/graphql_laws.rs", "t"),
+        ("b/tests/dispatch_taken_off.rs", "f"),
+    ] {
+        t.write(&format!("console/{file}"), &notes(what, &t.0));
+    }
+    let (code, tests) = t.roster();
+    assert_eq!(code, Some(0), "{tests:?}");
+    let log = fs::read_to_string(t.0.join("log")).unwrap();
+    assert!(log.starts_with("t<t>t<t>f<f<"), "{log}");
+}
+
 /// Each waits until both run: one after another they would wait for ever.
 #[test]
 fn two_programs_run_at_once_and_no_more_than_asked() {
