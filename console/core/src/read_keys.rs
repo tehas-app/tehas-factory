@@ -910,7 +910,8 @@ mod tests {
                     check(&f, Some(&header), 1).is_ok()
                 };
                 assert!(!opens(1), "moment {moment}: the old key opens");
-                // A list that was never there can be written: no old key is in it.
+                // One that found no list is taken as one that came after the
+                // removal: its own new key is good, and no other is in it.
                 let is_first = moment == 0 && !has_old;
                 assert_eq!(saved.is_ok(), is_first, "moment {moment}, {has_old}");
                 assert_eq!(opens(2), is_first, "moment {moment}, {has_old}");
