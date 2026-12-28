@@ -5,6 +5,7 @@
 use super::refine_waits::Waits;
 use super::{text, word, Writer};
 use crate::decide::refine_gone::{INSTEAD, REFINE};
+use crate::decide::READY;
 use crate::read::queue_shapes::{PLANNING, QUESTION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -14,7 +15,7 @@ use tehas_core::plan::{clip_plan, text_of, CLIP};
 use tehas_core::question::{close_open_fence, q_clean, QUESTION_MAX, TURN_TEXT_MAX};
 use tehas_core::verb::{Plans, Verb};
 use tehas_ports::{
-    Happened, HappenedKind, Outcome, TicketDigest, TicketState, Unread, Window, ALL_MAX,
+    CommentId, Happened, HappenedKind, Outcome, TicketDigest, TicketState, Unread, Window, ALL_MAX,
 };
 
 /// The labels that start a cycle.
@@ -33,6 +34,15 @@ const SAY_MAX: usize = 62_000;
 pub(super) const TO_START: &str =
     "an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready`.";
 
+/// `words`, and where they ask for that label what it does to a
+/// hold comment: said once, however often they ask.
+fn hold_said(words: String) -> String {
+    match words.contains(TO_START) {
+        true => format!("{words}\n\nIf a hold comment holds this issue too, `{READY}` lifts that hold: look for one first."),
+        false => words,
+    }
+}
+
 /// The ending as the turn's outcome keeps it, under `over`, from before the
 /// comment goes until the session is closed: a poll that stops anywhere
 /// between goes on from it.
@@ -41,14 +51,20 @@ pub(super) const TO_START: &str =
 struct Ending {
     /// The comment still to be made, to the letter.
     say: Option<String>,
-    /// When the first comment was on the issue.
+    /// When the first comment was first tried, by the clock of this host.
+    tried: Option<i64>,
+    /// When the first comment was on the issue, by the clock of this host.
     said: Option<i64>,
+    /// The id of that comment, None where none was named: when it was made by
+    /// the site's clock is on the site alone.
+    comment: Option<String>,
     /// The labels and the approvals of `tehas start`, by their times, that
     /// the comments name.
     labels: Vec<String>,
     hosts: Vec<i64>,
-    /// The labels a second comment named.
-    again: Vec<String>,
+    /// The labels a second comment named, each with the site's time it was put
+    /// on at, None where the record did not show one.
+    again: Vec<(String, Option<i64>)>,
     /// What waited on the issue to go on by itself, as the comments name it.
     waits: Vec<Waits>,
     /// The answer to its question that the comments hold, as they hold it.
@@ -266,17 +282,21 @@ impl Writer {
         let Some(mut hosts) = self.host_approvals(n, log) else {
             return false;
         };
-        let said = left.over.as_ref().and_then(|end| end.said);
+        // The comment first: what came after it is told by when it was made.
+        let mut over = left.over.clone();
+        if let Some(end) = &mut over {
+            if !self.ending_said(n, end, log) {
+                return false;
+            }
+        }
+        let said = over.as_ref().and_then(|end| end.said);
         let Some(waits) = self.waits_on(n, said.unwrap_or(i64::MAX), log) else {
             return false;
         };
         let Some(answer) = self.refine_answer(n, left, log) else {
             return false;
         };
-        if let Some(mut end) = left.over.clone() {
-            if !self.ending_said(n, &mut end, log) {
-                return false;
-            }
+        if let Some(mut end) = over {
             let Some(late) = self.ending_late(n, &mut end, &mut labels, &mut hosts, log) else {
                 return false;
             };
@@ -287,6 +307,12 @@ impl Writer {
                     more.push(self.waits_said(n, *waits));
                 }
             }
+            // Before the answer: a text of a person's could fold away what
+            // stands behind it.
+            let mut more = match more.is_empty() {
+                true => more,
+                false => vec![hold_said(more.join("\n\n"))],
+            };
             if !answer.is_empty() && answer != end.answer {
                 more.push(format!("This answer came while the planning session ended, and no turn used it:\n\n{answer}"));
                 end.answer = answer;
@@ -345,20 +371,41 @@ impl Writer {
 
     /// Makes the comment that `end` still has to make, if it has one. The
     /// ending is kept before each try, so no comment goes that a later poll
-    /// could not know of, and it is marked as made only after: a stop between
-    /// the two says it once more and never leaves it out.
+    /// could not know of, and it is marked as made only after. The first one is
+    /// looked for on the issue before it is tried again, for its answer can be
+    /// lost, and a poll can stop before it keeps the answer.
     fn ending_said(&mut self, n: u64, end: &mut Ending, log: &mut Vec<String>) -> bool {
         let Some(say) = end.say.clone() else {
             return true;
         };
-        if !self.ending_kept(n, end) || !self.say(n, &say, log) {
+        let first = end.said.is_none();
+        let found = match end.tried.filter(|_| first) {
+            Some(tried) => self.said_since(n, &say, tried),
+            None => Some(None),
+        };
+        let made = match found {
+            Some(Some(found)) => Some(found),
+            Some(None) => {
+                end.tried.get_or_insert_with(tehas_core::time::now);
+                let made = match self.ending_kept(n, end) {
+                    true => self.say_marked(n, &say, Vec::new(), log),
+                    false => None,
+                };
+                made.map(|id| (id, tehas_core::time::now()))
+            }
+            None => None,
+        };
+        let Some((id, said)) = made else {
             log.push(format!(
                 "WARN: the end of the planning session of #{n} could not be said; the next poll tries again"
             ));
             return false;
-        }
+        };
         end.say = None;
-        end.said.get_or_insert_with(tehas_core::time::now);
+        if first {
+            end.said = Some(said);
+            end.comment = Some(id).filter(|id| !id.is_empty());
+        }
         let kept = self.ending_kept(n, end);
         if !kept {
             log.push(format!(
@@ -381,10 +428,11 @@ impl Writer {
 
     /// Leaves in `labels` and `hosts` what still has to come off issue `n` by
     /// an ending an earlier poll began. What the record shows to be newer than
-    /// the comment stays on the issue. What is on it from before and is not
-    /// named, and a label whose time the record does not show, comes off too:
-    /// the words that tell so are the answer. None where the record could not
-    /// be read now.
+    /// the comment stays on the issue: a label by the site's times of both, an
+    /// approval by this host's. What is on it from before and is not named, and
+    /// a label that nothing shows to be newer or older, comes off too: the
+    /// words that tell so are the answer. None where the record or the comment
+    /// could not be read now.
     fn ending_late(
         &mut self,
         n: u64,
@@ -398,16 +446,26 @@ impl Writer {
             true => Vec::new(),
             false => self.put_on(n, labels, log)?,
         };
+        let made = match times.iter().any(Option::is_some) {
+            true => self.ending_made(n, end.comment.as_deref(), log)?,
+            false => None,
+        };
         let mut late = Vec::new();
         let mut stay = Vec::new();
         for (label, at) in std::mem::take(labels).into_iter().zip(times) {
-            if at.is_some_and(|at| at > said) {
+            // Where the first comment gives no time, one put on again since the
+            // second named it is newer by the site's times of both.
+            let told = end.again.iter().rev().find(|(l, _)| *l == label);
+            let told = told.map(|(_, at)| *at);
+            let since = made.or(told.flatten());
+            let newer = at.zip(since).map(|(at, since)| at > since);
+            if newer == Some(true) {
                 stay.push(label);
                 continue;
             }
-            let known = at.is_some() && end.labels.contains(&label);
-            if !known && !end.again.contains(&label) {
-                late.push(label.clone());
+            let known = newer.is_some() && end.labels.contains(&label);
+            if !known && told != Some(at) {
+                late.push((label.clone(), at));
             }
             labels.push(label);
         }
@@ -425,10 +483,38 @@ impl Writer {
         if late.is_empty() && unnamed.is_empty() {
             return Some(None);
         }
-        let off = named(&late, !unnamed.is_empty());
+        let names: Vec<String> = late.iter().map(|(l, _)| l.clone()).collect();
+        let off = named(&names, !unnamed.is_empty());
         end.again.extend(late);
         end.hosts.extend(unnamed);
-        Some(Some(format!("Tehas took {off} off this issue as well. It was put on before the comment on the end of the planning session was made, or the record of this issue does not show when, so no cycle starts by it. To start one, {TO_START}")))
+        Some(Some(format!("Tehas took {off} off this issue as well. It was put on before the comment on the end of the planning session was made, or the record of this issue does not show that it came later, so no cycle starts by it. To start one, {TO_START}")))
+    }
+
+    /// When the first comment of the ending of `n`, of this `id`, was made, by
+    /// the site's clock. None for one that the site does not have or give, and
+    /// for no id; no answer where it could not be read now.
+    fn ending_made(
+        &mut self,
+        n: u64,
+        id: Option<&str>,
+        log: &mut Vec<String>,
+    ) -> Option<Option<i64>> {
+        let Some(id) = id.map(CommentId::new) else {
+            return Some(None);
+        };
+        let blueprints = &mut self.ports.as_mut()?.blueprints;
+        let (_, read) = blueprints.comments_by_id(std::slice::from_ref(&id)).pop()?;
+        match read {
+            Ok(comment) => Some(Some(comment.created.secs())),
+            Err(Outcome::NotFound | Outcome::Refused(_)) => Some(None),
+            Err(o) => {
+                log.push(format!(
+                    "WARN: the comment on the end of the planning session of #{n} could not be read ({}), so its session is not ended yet",
+                    tehas_adapter_api::caller::said_briefly(&o)
+                ));
+                None
+            }
+        }
     }
 
     /// When each of `labels`, which issue `n` carries, was last put on. None
@@ -577,6 +663,7 @@ impl Writer {
             off += "\n\n";
             off += &self.waits_said(n, *waits);
         }
+        let off = hold_said(off);
 
         // The sentences are never cut: the texts share the room they leave.
         let wants: Vec<usize> = texts.iter().map(Quote::wants).collect();

@@ -12,5 +12,3 @@ COPY host/edge/docs.Caddyfile /etc/caddy/Caddyfile
 COPY host/docs /srv/docs
 COPY host/fun /srv/fun
 COPY preview/live /srv/live
-# A preview is never for search engines, and counts no visitors.
-ENV TEHAS_SITE_INDEXING=0

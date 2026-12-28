@@ -44,7 +44,7 @@
     "actions": [
      {
       "issue": 7,
-      "say": "`tehas:refine` starts nothing. To plan this issue, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:plan`. If it is too large for one cycle, split it into smaller issues. While `tehas:refine` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts.",
+      "say": "`tehas:refine` starts nothing. To plan this issue, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:plan`. If it is too large for one cycle, split it into smaller issues. While `tehas:refine` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts, but nothing on an approval by a comment.",
       "refine_said": true
      }
     ],
@@ -107,7 +107,7 @@
     "actions": [
      {
       "issue": 7,
-      "say": "`tehas:refine` starts nothing. To plan this issue, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:plan`. If it is too large for one cycle, split it into smaller issues. While `tehas:refine` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts.",
+      "say": "`tehas:refine` starts nothing. To plan this issue, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:plan`. If it is too large for one cycle, split it into smaller issues. While `tehas:refine` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts, but nothing on an approval by a comment.",
       "refine_said": true
      }
     ],
@@ -170,7 +170,7 @@
     "actions": [
      {
       "issue": 7,
-      "say": "`tehas:refine` starts nothing. To plan this issue, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:plan`. If it is too large for one cycle, split it into smaller issues. While `tehas:refine` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts.",
+      "say": "`tehas:refine` starts nothing. To plan this issue, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:plan`. If it is too large for one cycle, split it into smaller issues. While `tehas:refine` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts, but nothing on an approval by a comment.",
       "refine_said": true
      }
     ],
@@ -266,7 +266,7 @@
     "actions": [
      {
       "issue": 7,
-      "say": "`tehas:refine` starts nothing. To plan this issue, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:plan`. If it is too large for one cycle, split it into smaller issues. While `tehas:refine` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts.",
+      "say": "`tehas:refine` starts nothing. To plan this issue, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:plan`. If it is too large for one cycle, split it into smaller issues. While `tehas:refine` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts, but nothing on an approval by a comment.",
       "refine_said": true
      }
     ],
@@ -372,7 +372,7 @@
    "dry": true,
    "expect": {
     "log": [
-     "would say on #7: `tehas:refine` starts nothing. To plan this issue, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:plan`. If it is too large for one cycle, split it into smaller issues. While `tehas:refine` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts."
+     "would say on #7: `tehas:refine` starts nothing. To plan this issue, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:plan`. If it is too large for one cycle, split it into smaller issues. While `tehas:refine` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts, but nothing on an approval by a comment."
     ],
     "nothing": true
    }

@@ -221,22 +221,22 @@ pub fn step(cases: Vec<Case>, now: i64, hands: &mut dyn Hands, settings: &Settin
         // H1: the automatic finish runs on a base that holds: a proven row
         // whose account the list names now, or the host's own. Without one
         // the cycle stops for the ask, told once.
+        let by_comment = matches!(&c.approval, Ok(Some(rec)) if rec.by_comment());
         let root = match &c.approval {
             Err(()) => {
                 wait(&mut r, "its approval could not be read", hands);
                 continue;
             }
-            Ok(Some(rec)) => rec.base(settings.comment_approval),
+            Ok(Some(rec)) => rec.base(),
             Ok(None) => None,
         };
         let Some(root) = root.filter(|b| b.stands(settings)) else {
             if !r.said {
-                stop(
-                    &mut r,
-                    "the approval its cycle rests on has no proof, or is by an account that no longer may label"
-                        .to_string(),
-                    hands,
-                );
+                let why = match by_comment {
+                    true => "the approval its cycle rests on is a comment, which lets nothing new begin",
+                    false => "the approval its cycle rests on has no proof, or is by an account that no longer may label",
+                };
+                stop(&mut r, why.to_string(), hands);
             }
             continue;
         };

@@ -9,17 +9,15 @@ use std::path::Path;
 
 use tehas_core::accounts;
 use tehas_core::credit::{
-    self, Account, Approvers, Approves, Consumed, CreditRead, Credits, IssueRead, PinState,
+    self, Account, Approvers, Consumed, CreditRead, Credits, IssueRead, PinState,
 };
 use tehas_core::hold_reads::place;
 use tehas_ports::{
-    Blueprints, Got, HappenedKind, Mark, MarkHeld, OpenWork, Outcome, TicketEvent, TicketKey,
-    Tickets, Took, Unread, Whole, Window, ALL_MAX,
+    Got, HappenedKind, Mark, MarkHeld, OpenWork, Outcome, TicketEvent, TicketKey, Tickets, Took,
+    Unread, Whole, Window, ALL_MAX,
 };
 
-use crate::read::who::{Node, Who};
 use crate::settings::Settings;
-use crate::snapshot::Doubt;
 
 /// The issues a poll reads the whole history of, past which the rest wait
 /// for a later poll.
@@ -72,95 +70,6 @@ type History = Got<Took<TicketEvent>>;
 /// them where the board gave the issue, and its history.
 type Item<'a> = (u64, Option<&'a [Mark]>, Option<&'a [MarkHeld]>, History);
 
-/// The issues a poll reads the comments of for the comment approval, past
-/// which no further issue can be approved by comment this poll.
-pub const OWN_COMMENTS_MAX: usize = OWN_READS_MAX;
-
-/// What the comment approval asks of each issue the board carries ready or
-/// blocked, up to [`OWN_COMMENTS_MAX`] of them: its comments whole, the
-/// sum its approval comment must name, and the comment ids the store says
-/// are already used, with the issue's newest start. `sums` gives the sum
-/// of an issue's title and text as written, as the poll reads them now, None when either could not be read: an issue
-/// with no sum is not read at all. `used` is None when the store's mark of
-/// the used comments could not be read, which no comment then crosses; an
-/// issue the mark simply does not name is read as having used none. An
-/// issue whose comments could not be read is carried as a failed read: it
-/// approves nothing and waits. Past the cap, each issue left unread gets a
-/// line for the log and is carried as capped: it waits too.
-pub fn approves(
-    bp: &mut dyn Blueprints,
-    work: &OpenWork,
-    mark_name: &dyn Fn(&Mark) -> String,
-    sums: &dyn Fn(u64) -> Option<String>,
-    used: Option<&super::store::Used>,
-) -> (BTreeMap<u64, Approves>, Vec<String>) {
-    use tehas_ports::BlueprintNo;
-    let mut map = BTreeMap::new();
-    let mut lines = Vec::new();
-    let mut read = 0;
-    for (key, item) in work.items.items() {
-        let (TicketKey::Number(n), Ok(item)) = (key, item) else {
-            continue;
-        };
-        let wants = item
-            .ticket
-            .digest
-            .marks
-            .iter()
-            .any(|m| is_start_mark(&mark_name(m)));
-        if !wants {
-            continue;
-        }
-        let Some(sum) = sums(n.get()) else {
-            continue;
-        };
-        if read == OWN_COMMENTS_MAX {
-            lines.push(format!(
-                "tehas: #{n} is not approved by comment this poll: this poll read the comments of {OWN_COMMENTS_MAX} issues already"
-            ));
-            // Carried as capped, so it waits with its label on rather than
-            // being judged on its label alone.
-            map.insert(
-                n.get(),
-                Approves {
-                    comments: Ok(tehas_ports::Whole::new(Vec::new())),
-                    sum,
-                    used: None,
-                    last_start: None,
-                    capped: true,
-                },
-            );
-            continue;
-        }
-        read += 1;
-        let Some(no) = BlueprintNo::new(n.get()) else {
-            continue;
-        };
-        let comments = bp.comments(no, ALL_MAX);
-        map.insert(
-            n.get(),
-            Approves {
-                comments,
-                sum,
-                used: used.map(|u| u.ids.get(&n.get()).cloned().unwrap_or_default()),
-                last_start: used.and_then(|u| u.starts.get(&n.get()).copied()),
-                capped: false,
-            },
-        );
-    }
-    (map, lines)
-}
-
-/// Whether a mark names an issue the poll would start on: the ready label,
-/// or the blocked that stands beside it. The comment approval reads the
-/// comments of these issues and of no others.
-fn is_start_mark(name: &str) -> bool {
-    matches!(
-        credit::GrantLabel::named(name),
-        Some(credit::GrantLabel::Ready | credit::GrantLabel::Blocked)
-    )
-}
-
 /// What the snapshot read that the credit takes: the board's open work,
 /// the issues whose board history the poll does not trust whole, the whole
 /// histories it already read of those issues, and the repository's marks as
@@ -208,27 +117,6 @@ pub fn approvers(home: &Path, c: &Settings) -> Approvers {
         millwright: (!c.millwright.is_empty())
             .then(|| account(&c.millwright, accounts::bot_key(&c.millwright))),
     }
-}
-
-/// The author to name of each issue whose approval comments are all of
-/// accounts that may not approve: the newest that gives a listed login and does
-/// not count as it for its id. One of another kind than the listed account is
-/// somebody else, and the bot and the millwright approve nothing whatever their
-/// ids.
-pub fn doubted_authors(home: &Path, c: &Settings, credits: &Credits) -> Vec<(u64, Node)> {
-    let who = Who::of(home, c);
-    let doubted = |a: &&tehas_ports::Account| {
-        let login = a.login.as_str();
-        c.allowed(login)
-            && !c.is_millwright(login)
-            && !accounts::factorys(login, &c.bot_login)
-            && who.doubt(a).is_some_and(|d| d != Doubt::Kind)
-    };
-    let named = |(n, authors): (u64, &[tehas_ports::Account])| {
-        let a = authors.iter().find(doubted)?;
-        Some((n, who.node(&Some(a.clone()))?))
-    };
-    credits.comments_refused().filter_map(named).collect()
 }
 
 /// A history past what its read holds, as a cut history: a port says so by
@@ -283,9 +171,6 @@ fn in_turn(epics: &BTreeSet<u64>, now: i64) -> Vec<NonZeroU64> {
 /// may come from: each history is read on its own, within the same cap.
 /// `consumed` is the store's mark of how far a start
 /// used up each issue's applications, None when it could not be read.
-/// `approves` is what the poll read of each issue's comments for the
-/// comment approval, for the issues it read them for; None when the
-/// setting is off.
 #[allow(clippy::too_many_arguments)]
 pub fn judge<R: Reads + ?Sized>(
     reads: &mut R,
@@ -298,7 +183,6 @@ pub fn judge<R: Reads + ?Sized>(
     approvers: &Approvers,
     mark_name: &dyn Fn(&Mark) -> String,
     consumed: Option<&BTreeMap<u64, i64>>,
-    approves: Option<&BTreeMap<u64, Approves>>,
 ) -> Judged {
     let mut lines = Vec::new();
     let mut own = 0;
@@ -372,7 +256,6 @@ pub fn judge<R: Reads + ?Sized>(
                 None => Consumed::Unread,
                 Some(m) => m.get(n).map_or(Consumed::Never, |t| Consumed::Through(*t)),
             },
-            approve: approves.and_then(|m| m.get(n)),
             // The board's answer passes as it came. An empty list is not
             // folded into a withheld one: the judge weighs it, and an
             // answer that carries the list with no entries credits
@@ -518,7 +401,6 @@ mod tests {
             &approvers(),
             &label,
             consumed,
-            None,
         );
         (j, stub.calls)
     }
@@ -543,7 +425,6 @@ mod tests {
             &approvers(),
             &label,
             Some(&BTreeMap::new()),
-            None,
         );
         assert_eq!(stub.calls, ["history 9", "marks"]);
         for n in [1, 9] {
@@ -593,7 +474,6 @@ mod tests {
             &approvers(),
             &label,
             Some(&BTreeMap::new()),
-            None,
         );
         assert!(
             !j.lines.iter().any(|l| l.contains("#7 waits")),
@@ -660,7 +540,6 @@ mod tests {
             &approvers(),
             &label,
             Some(&BTreeMap::new()),
-            None,
         );
         assert_eq!(stub.calls, ["history 1", "marks"]);
         assert_eq!(why(j.credits.start_credit(1)), None, "it can start");
@@ -723,7 +602,6 @@ mod tests {
                 &approvers(),
                 &label,
                 Some(&BTreeMap::new()),
-                None,
             );
             assert!(stub.calls.is_empty(), "{fault:?}: {:?}", stub.calls);
             assert!(
@@ -809,7 +687,6 @@ mod tests {
             &approvers(),
             &label,
             Some(&BTreeMap::new()),
-            None,
         );
         (j, stub.calls)
     }
@@ -863,7 +740,6 @@ mod tests {
             &approvers(),
             &label,
             Some(&Default::default()),
-            None,
         );
         (why(j.credits.standing(1, GrantLabel::Ready)), stub.calls)
     }
@@ -908,7 +784,6 @@ mod tests {
             &approvers(),
             &label,
             Some(&Default::default()),
-            None,
         );
         (j, stub.calls)
     }
@@ -1003,7 +878,6 @@ mod tests {
             &approvers(),
             &label,
             Some(&Default::default()),
-            None,
         );
         for n in 1..=2 {
             assert_eq!(
@@ -1079,7 +953,6 @@ mod tests {
             &approvers(),
             &label,
             Some(&BTreeMap::new()),
-            None,
         );
         assert_eq!(
             why(j.credits.standing(1, GrantLabel::Ready)),
@@ -1140,7 +1013,6 @@ mod tests {
             &approvers(),
             &label,
             Some(&BTreeMap::new()),
-            None,
         );
         assert_eq!(stub.calls, ["history 1", "marks"]);
         match j.credits.standing(1, GrantLabel::Ready) {
@@ -1174,7 +1046,6 @@ mod tests {
             &approvers(),
             &label,
             Some(&BTreeMap::new()),
-            None,
         );
         assert_eq!(stub.calls.len(), OWN_READS_MAX + 1);
         let read = |n: &u64| stub.calls.contains(&format!("history {n}"));
@@ -1224,31 +1095,6 @@ mod tests {
             Some(Why::HistoryUnread)
         );
         assert_eq!(why(j.credits.standing(n - 1, GrantLabel::Ready)), None);
-    }
-
-    /// Past the cap of comment reads, each issue left unread is said in
-    /// one line and carried as capped: it is not approved by comment this
-    /// poll, and it waits with its label on.
-    #[test]
-    fn past_the_comment_cap_an_issue_is_said_in_one_line_and_waits() {
-        use tehas_ports::{Actor, Caller, Scope, Site};
-        let n = OWN_COMMENTS_MAX as u64 + 1;
-        let w = world(n);
-        let open = work(&w);
-        let site = tehas_ports::fake::FakeSite::new(&w);
-        let mut bp = site
-            .blueprints(&Actor::Ours(Scope::Full), Caller::new("test"))
-            .unwrap();
-        let (map, lines) = approves(&mut *bp, &open, &label, &|_| Some("s".to_string()), None);
-        assert_eq!(map.len(), OWN_COMMENTS_MAX + 1);
-        assert!(map[&n].capped);
-        assert!(map.values().filter(|a| a.capped).count() == 1);
-        assert_eq!(
-            lines,
-            [format!(
-                "tehas: #{n} is not approved by comment this poll: this poll read the comments of {OWN_COMMENTS_MAX} issues already"
-            )]
-        );
     }
 
     /// What one poll at `now` reads for a hold on issues 1 to `n` of `w`,
@@ -1383,7 +1229,6 @@ mod tests {
                 &approvers(),
                 &label,
                 Some(&Default::default()),
-                None,
             );
             let mut credits = judged.credits;
             assert!(credits.labels_open(EPIC));

@@ -138,7 +138,7 @@ t_serve "$T/w-pause.json"
 t_run "$install"
 t_eq "$t_rc" 0
 t_contains "$(cat "$th/state/pause.json")" "carried from tehas:pause on control issue #1"
-t_eq "$([ -e "$th/state/pause-carried" ] && echo there)" "there"
+t_eq "$([ -e "$th/state/pause-carried" ] && cat "$th/state/approval-comments")" "none"
 t_serve_end
 t_eq "$(asked_count tickets:Several)" 1
 t_eq "$(writes_total)" 0
