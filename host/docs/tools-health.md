@@ -463,12 +463,15 @@ bounded at 2 s. A refused connection, no answer in time, or any other status,
 such as a proxy's 502, is `answers: false`, and the status is `warn`. A run
 of `console health report` that is given no `--mcp` leaves it `null`.
 
-`checks.read` is about the certificate of the read interface, which is being
-built. With `TEHAS_READ_SERVER` unset or `off` it is `{"on": false}`. Else it has
+`checks.read` is about the certificate and the keys of the read interface, which is
+being built. With `TEHAS_READ_SERVER` unset or `off` it is `{"on": false}`. Else it has
 `ends`, when the certificate ends, and `reason` when a person should look: a
 fifth of its life is left, it has ended, or there is none that can be used. The
 status is then `warn` and never `fail`, because the factory works on without its
-readers. `tehas help read-cert` says how to renew it.
+readers. `tehas help read-cert` says how to renew it. It has `closed` too, `{word, step}`,
+while no key is good because `~/tehas/read-log/keys.log` has lost lines:
+`tehas help read-key` says what to do. Whatever the switch says, the run writes such a
+finding down for the server and warns on standard error.
 
 `checks.pushFault` is `state/push-fault.json`, left out when there is none:
 `{at, login, line}`, each a string or `null`. A start whose push check was
