@@ -192,6 +192,20 @@ pub struct Step {
     pub seconds: Option<i64>,
 }
 
+impl Step {
+    /// The step from its start and end in Unix milliseconds. One with no end
+    /// on record has no seconds.
+    fn timed(step: String, round: i64, from: Option<i64>, to: Option<i64>) -> Step {
+        Step {
+            step,
+            round,
+            started: from.map(|ms| ms / 1000),
+            ended: to.map(|ms| ms / 1000),
+            seconds: from.zip(to).map(|(a, b)| ((b - a) / 1000).max(0)),
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Role {
@@ -237,19 +251,26 @@ const MAX_LEAN_FILE: u64 = 256 << 10;
 
 /// The steps of the driver's record of a lean run, as the cycle kept it at
 /// state/cycles/<issue>.lean-state.json: {schema, issue, version, steps:
-/// [{state, ...}]}, read by the same rule as every other host file. The cycle
+/// [{state, startedAt, endedAt, ...}]}, the times in Unix milliseconds and
+/// endedAt absent of a step that never ended, read by the same rule as every other host file. The cycle
 /// writes the copy as the run ends and the next cycle of the issue removes it
 /// as it starts, so what is there when the run is recorded is this run's. None
 /// when there is no file, or one this reads no step from.
-pub fn lean_steps(home: &Path, issue: i64) -> Option<Vec<String>> {
+pub fn lean_steps(home: &Path, issue: i64) -> Option<Vec<Step>> {
     let p = Home::new(home).cycle_note(issue as u64, Note::LeanState);
     let state = read_json_of::<Loose<LeanState>>(&p, MAX_LEAN_FILE)?.0?;
-    let out: Vec<String> = state
+    let mut rounds: BTreeMap<String, i64> = BTreeMap::new();
+    let out: Vec<Step> = state
         .steps
         .items()
         .iter()
-        .filter_map(|s| word(&s.state, 40))
+        .filter_map(|s| Some((word(&s.state, 40)?, s)))
         .take(MAX_LEAN_STEPS)
+        .map(|(step, s)| {
+            let round = rounds.entry(step.clone()).or_insert(0);
+            *round += 1;
+            Step::timed(step, *round, s.started_at.whole(), s.ended_at.whole())
+        })
         .collect();
     (!out.is_empty()).then_some(out)
 }
@@ -390,9 +411,11 @@ struct LeanState {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 struct LeanStep {
     state: Loose<String>,
+    started_at: Loose<i64>,
+    ended_at: Loose<i64>,
 }
 
 /// One line of the cycle's progress stream.
@@ -563,21 +586,7 @@ pub fn read(home: &Path, issue: i64, given: &Given) -> Result<Run, String> {
     // a reader takes them by the run and never by the issue.
     if run.driver.as_deref() == Some("lean") {
         if let Some(kept) = lean_steps(home, issue) {
-            let mut rounds: BTreeMap<String, i64> = BTreeMap::new();
-            run.steps = kept
-                .into_iter()
-                .map(|step| {
-                    let round = rounds.entry(step.clone()).or_insert(0);
-                    *round += 1;
-                    Step {
-                        round: *round,
-                        step,
-                        started: None,
-                        ended: None,
-                        seconds: None,
-                    }
-                })
-                .collect();
+            run.steps = kept;
         }
     }
 
@@ -681,13 +690,7 @@ fn read_entry(run: &mut Run, e: &ResultIssue) {
         let round = seen.iter().filter(|n| **n == name).count() as i64;
         let from = text(&s.started_at).and_then(|t| iso_ms(&t));
         let to = text(&s.ended_at).and_then(|t| iso_ms(&t));
-        run.steps.push(Step {
-            step: name,
-            round,
-            started: from.map(|ms| ms / 1000),
-            ended: to.map(|ms| ms / 1000),
-            seconds: from.zip(to).map(|(a, b)| ((b - a) / 1000).max(0)),
-        });
+        run.steps.push(Step::timed(name, round, from, to));
     }
     if let Some(last) = run.steps.last() {
         run.last_step = Some(last.step.clone());
