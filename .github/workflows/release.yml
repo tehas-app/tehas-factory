@@ -470,7 +470,7 @@ jobs:
             kit=(--kit "$RUNNER_TEMP/component/libexec/adapter/kit")
           fi
           TEHAS_PACK_ROOT=$PWD scripts/pack-release.sh "$TAG" "$DIST" --console "$p/console" \
-            --analytics "$p/analytics" --mcp "$p/tehas-mcp" --store "$p/store" --attach "$p/attach" --dispatch "$p/tehas-dispatch" --cycle "$p/tehas-cycle" \
+            --analytics "$p/analytics" --mcp "$p/tehas-mcp" --read "$p/tehas-read" --store "$p/store" --attach "$p/attach" --dispatch "$p/tehas-dispatch" --cycle "$p/tehas-cycle" \
             --plugin-gate "$p/tehas-plugin-gate" --forge "$p/tehas-forge" --adapter "$p/tehas-adapter" --component "$RUNNER_TEMP/component/libexec/adapter/adapter.wasm" \
             --routes "$RUNNER_TEMP/component/libexec/adapter/dist/routes.json" --operations "$RUNNER_TEMP/component/libexec/adapter/dist/operations.json" \
             ${kit[@]+"${kit[@]}"} \
@@ -1150,7 +1150,7 @@ jobs:
                 tehas-front) part="the tehas command, on a machine with no factory." ;;
                 tehas-adapter | tehas-cycle | tehas-dispatch | vipune) part=" $name " ;;
                 analytics | attach | store) code=64 part="usage: $name " ;;
-                tehas-mcp) code=78 part="usage: $name " ;;
+                tehas-mcp | tehas-read) code=78 part="usage: $name " ;;
                 *) no "no question is known for the program $name; this step needs one" ;;
               esac
               mapfile -t found < <(find "$root/libexec" -name "$name" -type f -perm -u+x)
