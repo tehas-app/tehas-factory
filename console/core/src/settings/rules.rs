@@ -90,10 +90,6 @@ pub enum Rule {
     /// login, or a slug without `[bot]`, is no app's.
     AppLogin,
     OneOf(&'static [&'static str], &'static str),
-    /// Both analytics settings end up in an HTML attribute of every page, so
-    /// no quote, space or angle bracket may get through.
-    ScriptAddress,
-    SiteName,
     /// The shape tehas_core::slice reads at every start: no leading zero, at most
     /// twelve digits of bytes or nine with a unit, and a size Docker takes:
     /// it refuses a memory value under 6m.
@@ -200,8 +196,6 @@ impl Rule {
             Rule::AppId => "app-id",
             Rule::AppLogin => "app-login",
             Rule::OneOf(_, _) => "one-of",
-            Rule::ScriptAddress => "script-address",
-            Rule::SiteName => "site-name",
             Rule::ContainerSize => "container-size",
             Rule::HostAddress => "host-address",
             Rule::Domain => "domain",
@@ -254,8 +248,6 @@ impl Rule {
             Rule::AppLogin => "acme-app",
             // No list of words holds a space.
             Rule::OneOf(_, _) => "no such word",
-            Rule::ScriptAddress => "http://a.example/x.js",
-            Rule::SiteName => "two words",
             Rule::ContainerSize => "5m",
             Rule::HostAddress => "not an address",
             Rule::Domain => "localhost",
@@ -343,11 +335,9 @@ const fn required(name: &'static str, rule: Rule) -> Setting {
 /// told about first. An optional setting left out is checked only when it is
 /// there, as TEHAS_BUILD_TIMEOUT is: its default belongs to install.sh.
 pub const TABLE: &[Setting] = &[
-    always("TEHAS_SITE_INDEXING", SWITCH, "0"),
     always("TEHAS_SITE_CONSOLE", SWITCH, "0"),
     always("TEHAS_WORK_IMAGES", SWITCH, "0"),
     always("TEHAS_ANALYTICS", SWITCH, "on"),
-    always("TEHAS_SITE_ANALYTICS_COOKIE", SWITCH, "0"),
     always(
         "TEHAS_DRIVER",
         Rule::OneOf(&["classic", "lean"], "expected classic or lean"),
@@ -401,7 +391,6 @@ pub const TABLE: &[Setting] = &[
     row("TEHAS_PLAN_TIMEOUT", Rule::Count, When::Always, None),
     always("TEHAS_MILLWRIGHT_MAX_PLAN_ANSWERS", Rule::Count, "3"),
     always("TEHAS_MILLWRIGHT_EPICS", SWITCH, "0"),
-    always("TEHAS_COMMENT_APPROVAL", SWITCH, "off"),
     always("TEHAS_REFRESH_MAX_PER_PR", Rule::Count, "2"),
     always("TEHAS_REFRESH_SLOTS", Rule::RefreshSlots, "1"),
     always("TEHAS_PREVIEWS", SWITCH, "0"),
@@ -482,8 +471,6 @@ pub const TABLE: &[Setting] = &[
     given_or("TEHAS_SIZE_MAX_FILES", Rule::Count, ""),
     given("TEHAS_SCRATCH_DIR", Rule::ScratchDir),
     given("TEHAS_WORK_REPO", Rule::Path),
-    given_or("TEHAS_SITE_ANALYTICS_SRC", Rule::ScriptAddress, ""),
-    given_or("TEHAS_SITE_ANALYTICS_NAME", Rule::SiteName, ""),
     given_or("TEHAS_ADAPTER_APP_ID", Rule::AppId, ""),
     given("TEHAS_ADAPTER_RENEW_EVERY", Rule::Count),
     given("TEHAS_MILLWRIGHT_APP", Rule::AppLogin),
@@ -629,21 +616,6 @@ fn verdict(rule: Rule, v: &str) -> Result<(), String> {
             "expected the login of a GitHub App, <slug>[bot]",
         ),
         Rule::OneOf(words, why) => refuse(words.contains(&v), why),
-        Rule::ScriptAddress => {
-            let path = v
-                .strip_prefix("https://")
-                .and_then(|rest| rest.split_once('/'));
-            refuse(
-                path.is_some_and(|(host, path)| {
-                    is_host(host) && path.chars().all(class("._/-"))
-                }),
-                "expected the https address of a script",
-            )
-        }
-        Rule::SiteName => refuse(
-            all(v, class("._-")),
-            "expected one word of letters, digits, dots and dashes",
-        ),
         Rule::ContainerSize => refuse(
             is_container_size(v),
             "expected a size of at least 6m, such as 512m or 2g",
@@ -865,14 +837,6 @@ fn is_space(b: u8) -> bool {
 /// starting with `-`. The one rule of the workspace for that shape.
 pub fn is_login(s: &str) -> bool {
     all(s, class("-")) && !s.starts_with('-')
-}
-/// A host name or address, then `:<port>` if there is one.
-fn is_host(s: &str) -> bool {
-    let (name, port) = match s.split_once(':') {
-        Some((name, port)) => (name, Some(port)),
-        None => (s, None),
-    };
-    all(name, class(".-")) && port.is_none_or(all_digits)
 }
 /// A domain name in lower case: labels of letters, digits and `-`, at least
 /// two of them.
@@ -1223,12 +1187,10 @@ mod tests {
             .map(|s| s.name)
             .collect();
         for name in [
-            "TEHAS_SITE_INDEXING",
             "TEHAS_SITE_CONSOLE",
             "TEHAS_PREVIEWS",
             "TEHAS_EDGE_ONE_LEVEL",
             "TEHAS_MILLWRIGHT_EPICS",
-            "TEHAS_COMMENT_APPROVAL",
             "TEHAS_ANALYTICS",
             "TEHAS_LEAN",
             "TEHAS_PLUGIN",
@@ -1239,7 +1201,7 @@ mod tests {
         ] {
             assert!(switches.contains(&name), "{name}");
         }
-        assert_eq!(switches.len(), 17);
+        assert_eq!(switches.len(), 14);
         for name in switches {
             for v in ["on", "off", "1", "0"] {
                 takes(name, v);
@@ -1259,32 +1221,6 @@ mod tests {
         for v in ["", "yes", "On", "01", " 1"] {
             assert_eq!(switch(v), None, "{v}");
         }
-    }
-
-    #[test]
-    fn a_script_address_is_https_with_a_path() {
-        takes("TEHAS_SITE_ANALYTICS_SRC", "https://a.example:8443/x/ea.js");
-        takes("TEHAS_SITE_ANALYTICS_SRC", "https://a.example/");
-        let why = "expected the https address of a script";
-        for bad in [
-            "http://a.example/x.js",
-            "https://a.example",
-            "https://a.example/x.js\" onload=\"x",
-            "https://a.example:/x.js",
-            "https:///x.js",
-        ] {
-            refuses("TEHAS_SITE_ANALYTICS_SRC", bad, why);
-        }
-    }
-
-    #[test]
-    fn a_site_is_one_word() {
-        takes("TEHAS_SITE_ANALYTICS_NAME", "a.b_c-d");
-        refuses(
-            "TEHAS_SITE_ANALYTICS_NAME",
-            "two words",
-            "expected one word of letters, digits, dots and dashes",
-        );
     }
 
     #[test]

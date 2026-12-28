@@ -566,8 +566,9 @@ to the cycle:
 - an edit of an issue the cycle did not create during that cycle;
 - a body over 1 MiB, a link in place of a file, and any text containing
   `<!-- tehas:`, in any letter case and with any white space after `<!--`;
-- a title or body that reads as the factory's used-approval mark: only the
-  factory posts that mark, when a start has taken an approval comment;
+- a title or body that reads as the factory's used-approval mark, until 3.0:
+  a release before 2.4 posts that mark, when a start has taken an approval
+  comment;
 - a create without a title and a body, a comment without a body or with a
   title, and an edit with neither;
 - a second create of a title while an earlier create of it has an end that

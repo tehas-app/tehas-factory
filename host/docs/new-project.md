@@ -485,6 +485,7 @@ turn one on.
 | -------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `TEHAS_REPO`                           | `owner/name` of the product repository                                                              |
 | `TEHAS_CONTROL_ISSUE`                  | Kept accepted and ignored from 2.0: keep the line until an update has finished without error (state/pause-carried exists), for the update's carry of a live pause reads it once, then remove it. It named the pause issue. Pause is the host flag alone; the old control issue is now an ordinary issue. Goes in 3.0 |
+| `TEHAS_COMMENT_APPROVAL`               | Kept accepted and ignored from 2.4, with any value: `tehas update` to 2.4 or later reads it, so remove it once an update has finished. Goes in 3.0 |
 | `TEHAS_ALLOWED_LABELERS`               | Logins whose labels count, space separated: `tehas:ready`, `tehas:plan`. Never the bot |
 | `PI_ENSEMBLE_SUBAGENT_MODEL`, `_PROVIDER` | The model the session and every agent role use unless one has its own. Must be listed in `models.json` |
 | `PI_ENSEMBLE_MODEL_<ROLE>`, `PI_ENSEMBLE_PROVIDER_<ROLE>` | Optional. A model for one role, such as the lens reviewers, so cycles do not all wait on one model. See [A model per role](/host#a-model-per-role) |
@@ -531,24 +532,18 @@ TEHAS_ALLOWED_LABELERS="janit"
 
 PI_ENSEMBLE_SUBAGENT_MODEL=qwen3.8-flash-next
 PI_ENSEMBLE_SUBAGENT_PROVIDER=fleet
-TEHAS_SITE_INDEXING=on
 
 # from ~/.config/tehas/private.env on the host
 PI_ENSEMBLE_HOST_ALIASES=gb1:<the model host's private address>
 TEHAS_HOST_ADDR=<this host's private address>
-
-TEHAS_SITE_ANALYTICS_SRC=https://ea.trippi.app/ea.js
-TEHAS_SITE_ANALYTICS_NAME=tehas
-TEHAS_SITE_ANALYTICS_COOKIE=on
 ```
 
 - The two addresses are not in the repository: the `instance.env` reads them
   from `~/.config/tehas/private.env` on the host, a file of the same
   `KEY=value` lines. Your own instance directory can simply hold them.
-- `TEHAS_SITE_INDEXING=on` and the three analytics lines are there because this
-  instance's dashboard is published on the internet, at <https://tehas.app>: it
-  lets search engines in and counts visits. Leave them out for an instance that
-  is not public.
+- This instance's dashboard is published on the internet, at
+  <https://tehas.app>. Its pages ask search engines not to list them, as every
+  factory's do.
 - Its endpoint is a [viiwork](https://github.com/janit/viiwork) mesh, a meshed
   inference platform for home and enterprise hardware, reached as `gb1` on the
   private network. That is not required: any OpenAI-compatible endpoint that

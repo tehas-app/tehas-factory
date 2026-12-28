@@ -235,8 +235,9 @@ pub fn plan(f: &Fields, project: &str) -> Result<Ask, String> {
     if texts.into_iter().flatten().any(has_marker) {
         return Err(MARKER.to_string());
     }
-    // Only the factory posts a used mark: one from a cycle, posted as the
-    // bot, would read as the factory's and spend a person's approval.
+    // A release before 2.4 posts a used mark: until 3.0 one from a cycle,
+    // posted as the bot, would read there as the factory's and spend a
+    // person's approval.
     if texts
         .into_iter()
         .flatten()

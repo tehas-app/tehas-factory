@@ -1002,9 +1002,6 @@ fn body(
     // Who credits each approval is judged on the pins as the poll settled
     // them, and the poll says which issues wait on their label history.
     let mut credits = credits(home, settings, &mut src, &pins, &Snapshot::parse(&snap));
-    for (n, by) in crate::read::credit::doubted_authors(home, settings, &credits) {
-        snap["issues"][n.to_string()]["approval_by"] = json!([{"author": by}]);
-    }
     // An issue a read of which fails during the decision is held, and the
     // rest decided again (`decide_held`). Whether a comment holds work is
     // read last, once the decision would begin it.
@@ -1318,9 +1315,7 @@ fn finishes(home: &Path, settings: &Settings, snap: &Snapshot) -> BTreeSet<u64> 
 
 /// Who credits each approval: the snapshot's reads judged on `pins`, with
 /// the lines of the issues that wait said. A poll that read nothing to
-/// judge credits nothing. With `TEHAS_COMMENT_APPROVAL=on` the poll reads
-/// the comments of the issues it would start, which the judge weighs when
-/// no label event credits a start; off, it reads none.
+/// judge credits nothing.
 fn credits(
     home: &Path,
     settings: &Settings,
@@ -1339,31 +1334,6 @@ fn credits(
     if consumed.is_none() {
         say("tehas: the state store's marks of what each start used up could not be read, so no label starts work this poll");
     }
-    let approves = if settings.comment_approval {
-        let used = crate::read::store::approval_used(&mut src.calls);
-        if used.is_none() {
-            say("tehas: the state store's mark of the approval comments already used could not be read, so no comment starts work this poll");
-        }
-        let s = snap;
-        match src.blueprints.as_mut() {
-            Some(bp) => {
-                let (map, lines) = credit::approves(
-                    &mut **bp,
-                    &inputs.work,
-                    &src.mark_name,
-                    &|n| crate::text::approval_sum(s.issues.get(&n)?.edit.as_ref()?),
-                    used.as_ref(),
-                );
-                for line in &lines {
-                    say(line);
-                }
-                Some(map)
-            }
-            None => Some(std::collections::BTreeMap::new()),
-        }
-    } else {
-        None
-    };
     let Some(tickets) = src.tickets.as_mut() else {
         return credit::nothing(pins, &approvers);
     };
@@ -1378,7 +1348,6 @@ fn credits(
         &approvers,
         &src.mark_name,
         consumed.as_ref(),
-        approves.as_ref(),
     );
     for line in &j.lines {
         say(line);
