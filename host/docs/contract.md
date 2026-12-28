@@ -3011,8 +3011,14 @@ and promise nothing** until the release that ships the feature
   and `missing` keep it shut until `tehas read confirm`, and `clock` until the
   system calls its clock synchronised. A reader that cannot connect asks here
   whether the port is shut for that.
-- `checks.read` of the health file: `on`, `installed`, `answers`, `ends` and
-  `reason`.
+- `checks.read` of the health file: `on`, `ends`, `reason` and `closed`.
+- `state` of a key in what `tehas read-key list --json` prints: `good`, `ended`,
+  `unknown`, `removed` or `closed`. Only `good` is good, and a reader takes a
+  key with a word that it does not know as not good.
+- `closed` there and in `checks.read`: `{word, step}`, only while no key is good
+  because the kept log of the keys has lost lines. `word` is from a fixed list,
+  today `log-lost`, and `step` is the command to use. A reader goes by the word,
+  and takes one that it does not know as closed.
 - `api/openapi.yaml`, where each route is marked `x-building`, and the schemas
   `api/read-*.schema.json` of the answers, the refusals and the commands'
   objects.
@@ -3245,7 +3251,7 @@ release that ships it. They are the same while `TEHAS_READ_SERVER` is off:
 | Status | When |
 | --- | --- |
 | 0 | Done; also a key that is not there to remove, and a certificate that is served already |
-| 1 | A file could not be read or written, or a pin fits no waiting certificate |
+| 1 | A file could not be read or written, also the answer itself, a pin fits no waiting certificate, or `read-key make` finds the keys closed |
 | 64 | A bad argument |
 | 75 | Another command held the lock of the folder for too long; nothing was written, and the same command may pass later |
 | 78 | The home of tehas is not named, or the command is not built yet |

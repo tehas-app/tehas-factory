@@ -13,6 +13,29 @@
     "api": {
       "const": 1
     },
+    "closed": {
+      "description": "There only while no key is good, because the kept log of the keys has lost lines and may have lost that a key was taken out. A reader goes by the word and shows a sentence of its own, never the text of step as it came. The same object is checks.read.closed of the health file.",
+      "type": "object",
+      "required": [
+        "word",
+        "step"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "word": {
+          "description": "Why, from a fixed list. log-lost: the kept log is missing, damaged, cut or cannot be read. A reader who meets a word it does not know takes every key as not good.",
+          "enum": [
+            "log-lost"
+          ]
+        },
+        "step": {
+          "description": "The command that a person runs on the factory's host after looking, for the word beside it.",
+          "enum": [
+            "tehas read-key remove --all"
+          ]
+        }
+      }
+    },
     "keys": {
       "description": "The keys, in the order they were made.",
       "type": "array",
@@ -24,11 +47,13 @@
         "additionalProperties": false,
         "properties": {
           "state": {
-            "description": "good; ended, past its end date; or unknown, a key with a field or a right that this release does not know, which is refused. What cannot be read of an unknown one is left out.",
+            "description": "good; ended, past its end date; unknown, a key with a field or a right that this release does not know, which is refused; removed, taken out before and found in the list again, which is refused and goes with this run; or closed, refused while the object closed is there. What cannot be read of an unknown one is left out. Only good is good: a reader who meets a state word it does not know takes the key as not good.",
             "enum": [
               "good",
               "ended",
-              "unknown"
+              "unknown",
+              "removed",
+              "closed"
             ]
           },
           "id": {
