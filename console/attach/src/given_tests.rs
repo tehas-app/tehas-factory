@@ -169,7 +169,7 @@ fn an_earlier_manifest_of_the_approval_keeps_its_entries_in_its_order() {
     )
     .unwrap();
     let path = file.to_str().unwrap();
-    let gap = left_out("7", path, rec.to_str().unwrap(), "0", "0").unwrap();
+    let gap = left_out("7", path, rec.to_str().unwrap(), "0").unwrap();
     assert!(gap.unwrap().starts_with("the approval record of issue 7 "));
     let written = fs::read_to_string(&file).unwrap();
     assert!(written.starts_with(
@@ -181,19 +181,19 @@ fn an_earlier_manifest_of_the_approval_keeps_its_entries_in_its_order() {
 }
 
 #[test]
-fn with_no_files_word_the_gap_names_the_images_alone() {
+fn the_gap_names_the_setting_of_the_images_alone() {
     let dir = TestDir::new("attach-given");
     let file = dir.join("7.manifest.json");
     let rec = dir.join("record.json");
     fs::write(&rec, record().to_string()).unwrap();
     let path = file.to_str().unwrap();
-    let gap = left_out("7", path, rec.to_str().unwrap(), "0", "").unwrap();
+    let gap = left_out("7", path, rec.to_str().unwrap(), "0").unwrap();
     assert!(gap.unwrap().contains("(TEHAS_WORK_IMAGES=0)"));
     let written = fs::read_to_string(&file).unwrap();
     assert!(!written.contains("TEHAS_WORK_FILES"), "{written}");
     assert!(written.contains("gives a cycle none (TEHAS_WORK_IMAGES=0)"));
     assert_eq!(
-        left_out("7", path, rec.to_str().unwrap(), "1", "").unwrap(),
+        left_out("7", path, rec.to_str().unwrap(), "1").unwrap(),
         None
     );
 }
@@ -205,7 +205,7 @@ fn a_kept_manifest_that_is_no_json_is_a_refusal_and_stays() {
     let rec = dir.join("record.json");
     fs::write(&rec, record().to_string()).unwrap();
     fs::write(&file, "{").unwrap();
-    let out = left_out("7", file.to_str().unwrap(), rec.to_str().unwrap(), "0", "1");
+    let out = left_out("7", file.to_str().unwrap(), rec.to_str().unwrap(), "0");
     assert_eq!(out.unwrap_err().0, "unreadable");
     assert_eq!(fs::read_to_string(&file).unwrap(), "{");
 }
@@ -218,12 +218,12 @@ fn a_link_a_directory_or_a_cycle_given_attachments_writes_nothing() {
     let rec = rec.to_str().unwrap();
     let file = dir.join("m.json");
     let path = file.to_str().unwrap();
-    assert_eq!(left_out("7", path, rec, "1", "1").unwrap(), None);
+    assert_eq!(left_out("7", path, rec, "1").unwrap(), None);
     assert!(!file.exists());
     let inner = dir.join("d");
     fs::create_dir(&inner).unwrap();
     assert_eq!(
-        left_out("7", inner.to_str().unwrap(), rec, "0", "0").unwrap(),
+        left_out("7", inner.to_str().unwrap(), rec, "0").unwrap(),
         None
     );
 }
@@ -234,7 +234,7 @@ fn a_manifest_that_cannot_be_written_leaves_no_new_file_and_refuses() {
     let rec = dir.join("record.json");
     fs::write(&rec, record().to_string()).unwrap();
     let file = dir.join("missing/m.json");
-    let out = left_out("7", file.to_str().unwrap(), rec.to_str().unwrap(), "0", "0");
+    let out = left_out("7", file.to_str().unwrap(), rec.to_str().unwrap(), "0");
     assert_eq!(out.unwrap_err().0, "unwritable");
 }
 
@@ -259,7 +259,7 @@ fn an_earlier_manifest_that_lists_no_files_keeps_its_images() {
         let rec = dir.join("record.json");
         fs::write(&rec, record().to_string()).unwrap();
         fs::write(&file, kept.to_string()).unwrap();
-        let gap = left_out("7", file.to_str().unwrap(), rec.to_str().unwrap(), "0", "1");
+        let gap = left_out("7", file.to_str().unwrap(), rec.to_str().unwrap(), "0");
         assert!(gap.unwrap().is_some(), "{name}");
         let written: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(written["images"], json!([image.clone()]), "{name}");

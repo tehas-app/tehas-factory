@@ -266,7 +266,7 @@ fn gives_no_dir(issue: u64, dir: &Path, approval: &str) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|_| unmade)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).map_err(|_| unmade)?;
     let manifest = dir.join("manifest.json");
-    let text = attach::manifest::nothing(&issue.to_string(), approval, false);
+    let text = attach::manifest::nothing(&issue.to_string(), approval);
     fs::write(&manifest, text).map_err(|_| unmade)?;
     fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).map_err(|_| unmade)?;
     Ok(())
@@ -1510,7 +1510,7 @@ mod tests {
             ),
             Ok(())
         );
-        let nothing = attach::manifest::nothing("7", "null", false);
+        let nothing = attach::manifest::nothing("7", "null");
         assert_eq!(
             fs::read_to_string(dir.join("manifest.json")).unwrap(),
             nothing

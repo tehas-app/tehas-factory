@@ -14,8 +14,6 @@ pub mod manifest;
 pub mod plugin_files;
 pub mod sniff;
 pub mod take;
-pub mod unpack;
-pub mod zip;
 
 #[cfg(test)]
 mod given_tests;

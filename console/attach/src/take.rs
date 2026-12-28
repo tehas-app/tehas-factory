@@ -1,6 +1,6 @@
 //! The files an issue or a reply links: who may attach, how much an issue is
-//! given, what each file is, and what a cycle is given of an archive. Every
-//! link, name and byte here is the input of anyone who can write on the issue.
+//! given and what each file is. Every link, name and byte here is the input of
+//! anyone who can write on the issue.
 //!
 //! This process holds no token and fetches nothing on its own word. What an
 //! issue is given is what the site's own attachments answer lists, brought
@@ -13,7 +13,7 @@
 //! read of `issue_entry` starts no child either: it is one ask of the
 //! operator's tickets port. What was fetched is read by this program run again as a
 //! child: no token and no other environment, and the same 60 seconds of a read
-//! or a fetch, so a panic or a hang is the archive's fault and leaves it out.
+//! or a fetch, and a child that gives no answer stops the start.
 //!
 //! Every name a file is given here is made here, from a count and an extension
 //! of a closed list. Nothing of a link names a place on the disk.
@@ -21,7 +21,6 @@
 use crate::comments;
 use crate::given::{self, AsLeaf, Linked, Ordered};
 use crate::manifest::{self, Given};
-use crate::unpack;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -39,22 +38,9 @@ use tehas_ports::{Attachment, AttachmentId, Blueprints, Cite, Ref, Unread};
 
 const LIMIT: i64 = 10 * 1024 * 1024;
 const MOST_IMAGES: i64 = 8;
-const FLIMIT: i64 = 4 * 1024 * 1024;
-const MOST_FILES: i64 = 16;
-const ONE_FILE: i64 = 1024 * 1024;
-const MOST_ZIPS: i64 = 2;
-/// The most an archive costs to read at all, which is also the most one
-/// download of one is given.
-const ZLIMIT: i64 = FLIMIT;
 
 const OVER: &str = "Over the 10 MB limit of an issue.";
-const FOVER: &str = "Over the 4 MB limit of an issue's files.";
-const FBIG: &str = "Over the 1 MB limit of a file.";
-const NOTEXT: &str = "Not valid UTF-8 text, or it holds a NUL byte.";
-const TOOBIG: &str = "Over the 10 MB limit of a ticket.";
-const NOT_FILE: &str = "Not a text file a cycle is given, and not an image.";
 const NOT_READ: &str = "the issue could not be read for its images";
-const OUTSIDE: &str = "A path outside the archive.";
 const NOT_WRITTEN: &str = "the issue's images could not be written";
 
 /// Why a link of an issue in a private repository is left out where its fetch
@@ -82,57 +68,26 @@ pub(crate) fn asked_said(why: &Outcome) -> String {
     format!("{NOT_ASKED}: {}.", why.line())
 }
 
-/// What the instance gives a cycle. An archive holds anything, so it is taken
-/// only where images or files are.
+/// What the instance gives a cycle: the issue's images, or none.
 #[derive(Clone, Copy)]
 pub struct Wants {
     pub images: bool,
-    pub files: bool,
-    pub zips: bool,
 }
 
 impl Wants {
-    pub fn of(images: &str, files: &str, zips: &str) -> Wants {
-        let (images, files) = (images != "0", files == "1");
+    pub fn of(images: &str) -> Wants {
         Wants {
-            images,
-            files,
-            zips: zips == "1" && (files || images),
+            images: images != "0",
         }
     }
 
+    /// Why a link that gives no image is left out.
     fn other(self) -> &'static str {
-        if !self.images {
-            "Not a md, txt, csv, json, yaml, log, html, css or js file. This instance gives a cycle no images."
-        } else if self.files {
-            "Not a png, jpg, webp or gif image, nor a md, txt, csv, json, yaml, log, html, css or js file."
-        } else {
+        if self.images {
             "Not a png, jpg, webp or gif image."
-        }
-    }
-
-    fn notzip(self) -> &'static str {
-        if !self.images && self.files {
-            "Not a zip archive, nor a png, jpg, webp or gif image, nor a md, txt, csv, json, yaml, log, html, css or js file."
         } else {
-            "Not a zip archive."
+            "This instance gives a cycle no images."
         }
-    }
-}
-
-/// The type of a text file a cycle may be given. Not svg: as an image it is
-/// code, and no step wants it as text yet.
-pub fn text_type(ext: &str) -> Option<&'static str> {
-    match ext {
-        "md" => Some("text/markdown"),
-        "txt" | "log" => Some("text/plain"),
-        "csv" => Some("text/csv"),
-        "json" => Some("application/json"),
-        "yaml" | "yml" => Some("application/yaml"),
-        "html" => Some("text/html"),
-        "css" => Some("text/css"),
-        "js" => Some("text/javascript"),
-        _ => None,
     }
 }
 
@@ -153,10 +108,6 @@ pub fn link_ext(link: &str) -> Option<String> {
     let name = name.split('?').next().unwrap_or(name);
     let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
     Some(ext.to_ascii_lowercase())
-}
-
-fn last_part(link: &str) -> &str {
-    link.rsplit('/').next().unwrap_or(link)
 }
 
 /// The status a fetch answers with when the bytes are over the cap of one
@@ -194,48 +145,7 @@ fn left_said(link: &str, why: &str, source: &str, text: &str) -> Ordered {
         link,
         &format!("{why} Its place in the text: byte {at}."),
         source,
-        None,
     )
-}
-
-/// Why a file attach wrote is still not given: an svg, a nested archive, a
-/// binary, or bytes that do not answer the extension of an image or an app name.
-/// The last two say the kinds a cycle is given, because a name of either is a
-/// name the instance can hand out as neither.
-fn left_reason(path: &str, other: &'static str) -> &'static str {
-    let ext = path.rsplit_once('.').map_or("", |(_, ext)| ext);
-    match unpack::kind(&ext.to_ascii_lowercase()) {
-        Some("image" | "app") => other,
-        _ => NOT_FILE,
-    }
-}
-
-/// A name as it stood in the tab-parted lines this was read from: an entry of
-/// the archive is named in a manifest so, dots and all. A NUL never got through.
-fn as_listed(name: &str) -> String {
-    let listed = name
-        .replace('\\', "\\\\")
-        .replace('\t', "\\t")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\0', "");
-    if listed.is_empty() {
-        "-".to_string()
-    } else {
-        listed
-    }
-}
-
-/// A path attach says it wrote: the characters of a cleaned name, under the
-/// directory. It wrote them, so this only holds a program that went wrong.
-fn inside(path: &str) -> bool {
-    path.split('/').all(|part| {
-        !part.is_empty()
-            && !part.starts_with('.')
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    })
 }
 
 fn rm_f(path: &str) {
@@ -272,9 +182,6 @@ pub trait Net {
     fn fetch(&self, link: &str, file: &str, most: i64) -> i32;
     /// `attach sniff` run as a child on a file, for what its bytes say.
     fn sniff(&self, file: &str) -> Result<Sniffed, Failure>;
-    /// `attach unpack` run as a child with these arguments, for each entry
-    /// of the archive.
-    fn unpack(&self, args: &[String]) -> Result<Vec<Unzipped>, Failure>;
     /// The links of `text` the site's own attachments answer lists: these,
     /// and no others, may be fetched. Where the site could not be asked,
     /// the answer is empty and [`Net::ask_said`] says why; an empty list
@@ -373,10 +280,6 @@ impl Net for Children<'_> {
     fn sniff(&self, file: &str) -> Result<Sniffed, Failure> {
         sniffed(&run_attach(self.program, "sniff", &[file.to_string()])?)
     }
-
-    fn unpack(&self, args: &[String]) -> Result<Vec<Unzipped>, Failure> {
-        unpacked(&run_attach(self.program, "unpack", args)?)
-    }
 }
 
 /// One attachment down to the file, by the id the site gave for its link.
@@ -408,8 +311,8 @@ fn fetch_in(port: &mut Port, link: &str, file: &str, most: i64) -> i32 {
 
 /// One verb that fetches nothing, for a child that holds nothing: only
 /// PATH, to find timeout and the program. Its answer is the one line it
-/// printed, once that says api 1, ok and the verb; [`sniffed`] and
-/// [`unpacked`] read the fields of their verb from it.
+/// printed, once that says api 1, ok and the verb; [`sniffed`] reads the
+/// fields from it.
 fn run_attach(program: &str, verb: &str, args: &[String]) -> Result<String, Failure> {
     if !tehas_core::file::runnable(Path::new(program)) {
         return Err(Failure {
@@ -484,21 +387,19 @@ pub fn run_attach_for_test(program: &str) -> Result<String, Failure> {
     run_attach(program, "sniff", &[])
 }
 
-/// What `attach sniff` answered of a file: its size, its sum, the image its
-/// first bytes say, and whether it starts an archive or is text.
+/// What `attach sniff` answered of a file: its size, its sum and the image
+/// its first bytes say.
 #[cfg_attr(test, derive(Debug))]
 pub struct Sniffed {
     bytes: i64,
     sha256: String,
     image: Option<String>,
-    zip: bool,
-    text: bool,
 }
 
 // --- The answer lines, read as the shell read them -------------------------------
 //
 // Each field is read whatever its shape: one that is not there, null or of
-// another type reads as empty, none or false, as `.field` of jq read it.
+// another type reads as empty or none, as `.field` of jq read it.
 
 /// Text, or empty.
 fn text_or_empty<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -516,21 +417,6 @@ fn text_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Er
 /// A whole number of i64, or none.
 fn whole_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
     Ok(Value::deserialize(d)?.as_i64())
-}
-
-/// True only of true.
-fn is_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    Ok(Value::deserialize(d)? == true)
-}
-
-/// Whether it is text.
-fn is_text<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    Ok(Value::deserialize(d)?.is_string())
-}
-
-/// There, whatever its shape: text, or empty. A key that is not there is none.
-fn there<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    text_or_empty(d).map(Some)
 }
 
 /// The answer's line read into its type. The line is read as a document
@@ -553,16 +439,11 @@ struct SniffAnswer {
     sha256: String,
     #[serde(deserialize_with = "text_or_none")]
     image: Option<String>,
-    #[serde(deserialize_with = "is_true")]
-    zip: bool,
-    #[serde(deserialize_with = "is_true")]
-    text: bool,
 }
 
 /// The answer of `attach sniff`, or a failure when it holds no size or no
 /// sum of 64 hex digits. A field of another shape is read as the shell read
-/// it: an image that is not text is none, a zip or a text that is not true
-/// is false.
+/// it: an image that is not text is none.
 pub fn sniffed(line: &str) -> Result<Sniffed, Failure> {
     let a: SniffAnswer = answer_line(line);
     let hex = a.sha256.len() == 64
@@ -574,8 +455,6 @@ pub fn sniffed(line: &str) -> Result<Sniffed, Failure> {
             bytes,
             sha256: a.sha256,
             image: a.image,
-            zip: a.zip,
-            text: a.text,
         }),
         _ => Err(Failure {
             word: "",
@@ -584,107 +463,11 @@ pub fn sniffed(line: &str) -> Result<Sniffed, Failure> {
     }
 }
 
-/// One entry of what `attach unpack` answered: a file it wrote under the
-/// directory, or one it left out, by the archive's name for it and why.
-#[derive(Debug, PartialEq)]
-pub enum Unzipped {
-    Written {
-        name: String,
-        bytes: i64,
-        sha256: String,
-        /// The answer named an image format for its bytes.
-        image: bool,
-        text: bool,
-    },
-    Left {
-        name: String,
-        reason: String,
-    },
-}
-
-/// The fields of an answer of `attach unpack`: its entries when they are a
-/// list.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct UnpackAnswer {
-    #[serde(deserialize_with = "entries_or_none")]
-    entries: Option<Vec<UnpackEntry>>,
-}
-
-/// The fields of one entry of the answer. An entry that is no object reads
-/// every field as not there, so it is one written, of nothing.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct UnpackEntry {
-    #[serde(deserialize_with = "there")]
-    skip: Option<String>,
-    #[serde(deserialize_with = "text_or_empty")]
-    reason: String,
-    #[serde(deserialize_with = "text_or_empty")]
-    name: String,
-    #[serde(deserialize_with = "whole_or_none")]
-    bytes: Option<i64>,
-    #[serde(deserialize_with = "text_or_empty")]
-    sha256: String,
-    #[serde(deserialize_with = "is_text")]
-    image: bool,
-    #[serde(deserialize_with = "is_true")]
-    text: bool,
-}
-
-/// A list of entries, or none.
-fn entries_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<UnpackEntry>>, D::Error> {
-    let Value::Array(list) = Value::deserialize(d)? else {
-        return Ok(None);
-    };
-    Ok(Some(
-        list.into_iter()
-            .map(|e| match e {
-                Value::Object(_) => UnpackEntry::deserialize(e).unwrap_or_default(),
-                _ => UnpackEntry::default(),
-            })
-            .collect(),
-    ))
-}
-
-/// The entries of an answer of `attach unpack`, or a failure when it holds
-/// no list of them. An entry with a `skip` is one left out; any other is
-/// one written, and a field of another shape is read as empty, zero or
-/// false, as the shell read it.
-pub fn unpacked(line: &str) -> Result<Vec<Unzipped>, Failure> {
-    let a: UnpackAnswer = answer_line(line);
-    let Some(entries) = a.entries else {
-        return Err(Failure {
-            word: "",
-            why: "attach answered what cannot be read".to_string(),
-        });
-    };
-    Ok(entries
-        .into_iter()
-        .map(|e| match e.skip {
-            Some(name) => Unzipped::Left {
-                name,
-                reason: e.reason,
-            },
-            None => Unzipped::Written {
-                name: e.name,
-                bytes: e.bytes.unwrap_or(0),
-                sha256: e.sha256,
-                image: e.image,
-                text: e.text,
-            },
-        })
-        .collect())
-}
-
-/// How much of each kind a directory holds so far.
+/// The images a directory holds so far, and their bytes.
 #[derive(Default)]
 pub struct Counts {
     pub count: i64,
     pub used: i64,
-    pub fcount: i64,
-    pub fused: i64,
-    pub zcount: i64,
 }
 
 /// One run of the rules over the links of an issue or of a reply.
@@ -696,7 +479,6 @@ pub struct Take<'a> {
     pub who: &'a str,
     pub n: Counts,
     pub images: Vec<Ordered>,
-    pub files: Vec<Ordered>,
     pub left: Vec<Ordered>,
     pub names: HashMap<String, Option<String>>,
     /// The code host says the repository is private: a link whose fetch
@@ -709,9 +491,8 @@ impl Take<'_> {
         format!("{}/.part", self.dir)
     }
 
-    fn leave(&mut self, l: &Linked, reason: &str, path: Option<&str>) {
-        self.left
-            .push(manifest::left(&l.link, reason, &l.source, path));
+    fn leave(&mut self, l: &Linked, reason: &str) {
+        self.left.push(manifest::left(&l.link, reason, &l.source));
     }
 
     /// Why a link is not taken on its author's word and the approval's. A reply
@@ -737,24 +518,19 @@ impl Take<'_> {
 
     fn one(&mut self, l: &Linked) -> Result<(), String> {
         if let Some(why) = self.refused(l) {
-            self.leave(l, why, None);
+            self.leave(l, why);
             return Ok(());
         }
-        let other = self.wants.other();
         let ext = self
             .names
             .get(&l.link)
-            .map_or_else(|| link_ext(&l.link), |n| n.as_deref().and_then(link_ext))
-            .filter(|ext| !is_image_ext(ext));
-        match ext {
-            None if !self.wants.images => self.leave(l, other, None),
-            None => return self.image(l),
-            Some(ext) if ext == "zip" && self.wants.zips => return self.archive(l),
-            Some(ext) => match text_type(&ext).filter(|_| self.wants.files) {
-                Some(kind) => return self.text(l, &ext, kind),
-                None => self.leave(l, other, None),
-            },
+            .map_or_else(|| link_ext(&l.link), |n| n.as_deref().and_then(link_ext));
+        // A name that says another kind is left out before anything is fetched;
+        // one that says an image, or no name, is judged by its bytes.
+        if self.wants.images && ext.is_none_or(|ext| is_image_ext(&ext)) {
+            return self.image(l);
         }
+        self.leave(l, self.wants.other());
         Ok(())
     }
 
@@ -784,7 +560,7 @@ impl Take<'_> {
         } else {
             format!("{PRIVATE} The fetch said: {why}.")
         };
-        self.leave(l, &reason, None);
+        self.leave(l, &reason);
         Ok(())
     }
 
@@ -812,45 +588,35 @@ impl Take<'_> {
             .map_err(|_| NOT_WRITTEN.to_string())
     }
 
-    /// As [`Take::place`], never over a file or link already there: a hard
-    /// link fails when the name is taken, where a rename would replace it.
-    fn place_new(&self, from: &str, name: &str) -> Result<(), String> {
-        let to = format!("{}/{name}", self.dir);
-        fs::hard_link(from, &to)
-            .and_then(|()| fs::remove_file(from))
-            .and_then(|()| chmod(&to, 0o644))
-            .map_err(|_| NOT_WRITTEN.to_string())
-    }
-
     fn image(&mut self, l: &Linked) -> Result<(), String> {
         let other = self.wants.other();
         let left = match room(self.n.count, MOST_IMAGES, self.n.used, LIMIT) {
             Ok(left) => left,
             Err(Full::Count) => {
-                self.leave(l, &format!("More than {MOST_IMAGES} images."), None);
+                self.leave(l, &format!("More than {MOST_IMAGES} images."));
                 return Ok(());
             }
             Err(Full::Bytes) => {
-                self.leave(l, OVER, None);
+                self.leave(l, OVER);
                 return Ok(());
             }
         };
         match self.fetch(&l.link, left) {
             0 => {}
             TOO_BIG => {
-                self.leave(l, OVER, None);
+                self.leave(l, OVER);
                 return Ok(());
             }
             _ => return self.unfetched(l),
         }
         let s = self.sniff(&l.link)?;
         if s.bytes > left {
-            self.leave(l, OVER, None);
+            self.leave(l, OVER);
             return Ok(());
         }
         // A named file too: the bytes say what it is, never the name.
         let Some(ext) = s.image else {
-            self.leave(l, other, None);
+            self.leave(l, other);
             return Ok(());
         };
         self.n.count += 1;
@@ -860,289 +626,12 @@ impl Take<'_> {
         self.images.push(manifest::given(&Given {
             file: &name,
             link: &l.link,
-            name: None,
             kind: &format!("image/{}", ext.replacen("jpg", "jpeg", 1)),
             bytes: s.bytes,
             sha256: &s.sha256,
             source: &l.source,
-            path: None,
         }));
         Ok(())
-    }
-
-    fn text(&mut self, l: &Linked, ext: &str, kind: &str) -> Result<(), String> {
-        let room = match room(self.n.fcount, MOST_FILES, self.n.fused, FLIMIT) {
-            Ok(room) => room,
-            Err(Full::Count) => {
-                self.leave(l, &format!("More than {MOST_FILES} files."), None);
-                return Ok(());
-            }
-            Err(Full::Bytes) => {
-                self.leave(l, FOVER, None);
-                return Ok(());
-            }
-        };
-        let left = room.min(ONE_FILE);
-        let over = if left == ONE_FILE { FBIG } else { FOVER };
-        match self.fetch(&l.link, left) {
-            0 => {}
-            TOO_BIG => {
-                self.leave(l, over, None);
-                return Ok(());
-            }
-            _ => return self.unfetched(l),
-        }
-        let s = self.sniff(&l.link)?;
-        if s.bytes > left {
-            self.leave(l, over, None);
-            return Ok(());
-        }
-        if !s.text {
-            self.leave(l, NOTEXT, None);
-            return Ok(());
-        }
-        self.n.fcount += 1;
-        self.n.fused += s.bytes;
-        let name = format!("file-{}.{ext}", self.n.fcount);
-        self.place(&self.part(), &name)?;
-        let named = self.names.get(&l.link).and_then(|n| n.as_deref());
-        self.files.push(manifest::given(&Given {
-            file: &name,
-            link: &l.link,
-            name: Some(named.unwrap_or(last_part(&l.link))),
-            kind,
-            bytes: s.bytes,
-            sha256: &s.sha256,
-            source: &l.source,
-            path: None,
-        }));
-        Ok(())
-    }
-
-    /// A link named .zip is an archive only if its first bytes say so. What is
-    /// downloaded is paid for as the files it holds are: no more than the room
-    /// left of the 4 MB of an issue's files, and no more than the 4 MB of one
-    /// download. What is unpacked from it is paid for file by file.
-    fn archive(&mut self, l: &Linked) -> Result<(), String> {
-        let room = match room(self.n.zcount, MOST_ZIPS, self.n.fused, FLIMIT) {
-            Ok(room) => room,
-            Err(Full::Count) => {
-                self.leave(l, &format!("More than {MOST_ZIPS} archives."), None);
-                return Ok(());
-            }
-            Err(Full::Bytes) => {
-                self.leave(l, FOVER, None);
-                return Ok(());
-            }
-        };
-        match self.fetch(&l.link, room.min(ZLIMIT)) {
-            0 => {}
-            TOO_BIG => {
-                let mb = ZLIMIT / 1024 / 1024;
-                let why = format!(
-                    "A zip of more than {mb} MB, or of more than is left of the 4 MB of an issue's files."
-                );
-                self.leave(l, &why, None);
-                return Ok(());
-            }
-            _ => return self.unfetched(l),
-        }
-        let s = self.sniff(&l.link)?;
-        if !s.zip {
-            rm_f(&self.part());
-            self.leave(l, self.wants.notzip(), None);
-            return Ok(());
-        }
-        self.n.zcount += 1;
-        self.unpack(l)
-    }
-
-    /// The archive in .part, into a scratch directory beside it, then one file
-    /// at a time through the checks of a fetched one. The archive is never kept
-    /// and the scratch directory is removed whatever it held.
-    fn unpack(&mut self, l: &Linked) -> Result<(), String> {
-        let (part, zdir) = (
-            self.part(),
-            format!("{}/.unzip-{}", self.dir, self.n.zcount),
-        );
-        // The archive is read to the room its own download took: of five files
-        // of 1 MB the cycle gets four and the fifth is left out by the room. The
-        // 1 MB of one file is the least it is read to; each entry is held to it
-        // after.
-        let room = ONE_FILE.max(ZLIMIT - self.n.fused);
-        let most_files = MOST_FILES - self.n.fcount;
-        // Made anew, the user's alone: what a run that died left under this name
-        // is gone before anything is written into it.
-        let made = rm_rf(&zdir).and_then(|()| {
-            use std::os::unix::fs::DirBuilderExt;
-            fs::DirBuilder::new().mode(0o700).create(&zdir)
-        });
-        if made.is_err() {
-            let _ = rm_rf(&part);
-            let _ = rm_rf(&zdir);
-            self.leave(l, self.wants.notzip(), None);
-            return Ok(());
-        }
-        let args = [
-            part.clone(),
-            zdir.clone(),
-            "--max-bytes".to_string(),
-            room.to_string(),
-            "--max-files".to_string(),
-            most_files.to_string(),
-        ];
-        let unpacked = self.net.unpack(&args);
-        if unpacked.is_err() {
-            let _ = rm_rf(&part);
-            let _ = rm_rf(&zdir);
-        }
-        // What the archive did is left out with a reason, so its author cannot
-        // stop a cycle with it. A program that is missing or did not answer is
-        // the host's fault, and nothing starts on it.
-        // An answer without its list of entries is a failure of no word, and
-        // stops the start as a program that did not answer does.
-        let entries = match unpacked {
-            Ok(entries) => entries,
-            Err(Failure {
-                word: "unreadable" | "crashed",
-                ..
-            }) => {
-                self.leave(l, self.wants.notzip(), None);
-                return Ok(());
-            }
-            Err(Failure {
-                word: "timeout", ..
-            }) => {
-                let why = "An archive that took more than 60 seconds to unpack.";
-                self.leave(l, why, None);
-                return Ok(());
-            }
-            Err(f) => return Err(format!("{} could not be unpacked ({})", l.link, f.why)),
-        };
-        rm_f(&part);
-        let got = self.entries(l, &entries, &zdir);
-        let _ = rm_rf(&zdir);
-        got
-    }
-
-    fn entries(&mut self, l: &Linked, entries: &[Unzipped], zdir: &str) -> Result<(), String> {
-        let other = self.wants.other();
-        // A name the directory already holds keeps its file: this one goes in
-        // front of it with a number, counted over this archive.
-        let mut n = 2;
-        for e in entries {
-            let (f, size, sha256, image, text) = match e {
-                Unzipped::Left { name, reason } => {
-                    // An entry attach refused, named as the archive named it:
-                    // nothing was ever written for it. One of more than the
-                    // room it was read at is said of that room, not of the
-                    // 10 MB of a ticket.
-                    let f = as_listed(name);
-                    let reason = if reason == TOOBIG {
-                        FBIG
-                    } else {
-                        reason.as_str()
-                    };
-                    self.leave(l, reason, Some(&f));
-                    continue;
-                }
-                Unzipped::Written {
-                    name,
-                    bytes,
-                    sha256,
-                    image,
-                    text,
-                } => (name.as_str(), *bytes, sha256.as_str(), *image, *text),
-            };
-            let from = format!("{zdir}/{f}");
-            let plain = fs::symlink_metadata(&from).is_ok_and(|m| m.is_file());
-            if !inside(f) || !plain {
-                self.leave(l, OUTSIDE, Some(&as_listed(f)));
-                continue;
-            }
-            let ext = f.rsplit_once('.').map_or("", |(_, ext)| ext);
-            let ext = ext.to_ascii_lowercase();
-            // Both say an image: the bytes are those of one and the extension is
-            // one of the five a cycle is given as an image. An entry whose bytes
-            // look like a png under another extension is the file its extension
-            // says, as a link of the issue is.
-            let image = is_image_ext(&ext) && image;
-            let (kind, name) = if image {
-                (
-                    format!("image/{}", ext.replacen("jpg", "jpeg", 1)),
-                    format!(
-                        "image-{}.{}",
-                        self.n.count + 1,
-                        ext.replacen("jpeg", "jpg", 1)
-                    ),
-                )
-            } else if let Some(kind) = text_type(&ext).filter(|_| text) {
-                (
-                    kind.to_string(),
-                    format!("file-{}.{ext}", self.n.fcount + 1),
-                )
-            } else {
-                self.leave(l, left_reason(f, other), Some(f));
-                continue;
-            };
-            if image {
-                if self.n.count >= MOST_IMAGES {
-                    self.leave(l, &format!("More than {MOST_IMAGES} images."), None);
-                    continue;
-                }
-                if size > LIMIT - self.n.used {
-                    self.leave(l, OVER, None);
-                    continue;
-                }
-            } else if self.n.fcount >= MOST_FILES {
-                self.leave(l, &format!("More than {MOST_FILES} files."), None);
-                continue;
-            } else if size > ONE_FILE {
-                self.leave(l, FBIG, None);
-                continue;
-            } else if FLIMIT - self.n.fused <= 0 || size > FLIMIT - self.n.fused {
-                // Unpacked within what was left when it was fetched; a file that
-                // no longer fits is left out, as a link over it is. The files
-                // before it stand.
-                self.leave(l, FOVER, None);
-                continue;
-            }
-            let mut name = name;
-            while fs::symlink_metadata(format!("{}/{name}", self.dir)).is_ok() {
-                name = format!("{n}-{}", without_number(&name));
-                n += 1;
-            }
-            self.place_new(&from, &name)?;
-            let g = Given {
-                file: &name,
-                link: &l.link,
-                name: (!image).then(|| last_part(f)),
-                kind: &kind,
-                bytes: size,
-                sha256,
-                source: &l.source,
-                path: Some(f),
-            };
-            let entry = manifest::given(&g);
-            if image {
-                self.n.count += 1;
-                self.n.used += size;
-                self.images.push(entry);
-            } else {
-                self.n.fcount += 1;
-                self.n.fused += size;
-                self.files.push(entry);
-            }
-        }
-        Ok(())
-    }
-}
-
-/// `${name#[0-9]-}`
-fn without_number(name: &str) -> &str {
-    match name.as_bytes() {
-        [d, b'-', ..] if d.is_ascii_digit() => &name[2..],
-        _ => name,
     }
 }
 
@@ -1462,7 +951,6 @@ pub(crate) fn issue_read(
         who: answer["author_association"].as_str().unwrap_or_default(),
         n: Counts::default(),
         images: Vec::new(),
-        files: Vec::new(),
         left: Vec::new(),
         names,
         private,
@@ -1481,7 +969,6 @@ pub(crate) fn issue_read(
     };
     let manifest = manifest::of_issue(
         take.images,
-        run.wants.files.then_some(take.files),
         take.left,
         Some(unavailable),
         number,
@@ -1536,8 +1023,8 @@ pub struct CommentsRun<'a> {
 }
 
 /// Remake <dir> with the comments of the record and a manifest that lists no
-/// file: what a retry is given when the instance gives a cycle no images and
-/// no files. Answers how many comments the blob holds and how many it
+/// file: what a retry is given when the instance gives a cycle no images.
+/// Answers how many comments the blob holds and how many it
 /// dropped; Err with the reason nothing may start.
 pub fn comments_only(run: &CommentsRun) -> Result<(usize, usize), String> {
     let written = || NOT_WRITTEN.to_string();
@@ -1560,7 +1047,7 @@ pub fn comments_only(run: &CommentsRun) -> Result<(usize, usize), String> {
         ("by", plain("by")),
         ("how", plain("how")),
     ]);
-    let manifest = manifest::of_issue(Vec::new(), None, Vec::new(), None, number, approval, entry);
+    let manifest = manifest::of_issue(Vec::new(), Vec::new(), None, number, approval, entry);
     let path = format!("{dir}/manifest.json");
     fs::write(&path, manifest.pretty()).map_err(|_| written())?;
     chmod(dir, 0o755)
@@ -1577,8 +1064,9 @@ pub struct AnswerRun<'a> {
     pub wants: Wants,
 }
 
-/// The counts of the files a manifest lists: numbering goes on from them, under
-/// the same limits counted with them.
+/// The images a manifest lists: numbering goes on from them, under the same
+/// limits counted with them. An entry that is no object, of the images or of
+/// the files an earlier manifest may list, refuses the manifest.
 fn counted(images: &[Value], files: &[Value]) -> Result<Counts, &'static str> {
     let sum = |list: &[Value]| -> Result<i64, &'static str> {
         let mut total = 0.0;
@@ -1587,19 +1075,10 @@ fn counted(images: &[Value], files: &[Value]) -> Result<Counts, &'static str> {
         }
         Ok(total as i64)
     };
-    let mut archives: Vec<&Value> = Vec::new();
-    for e in images.iter().chain(files) {
-        let zip = &e["zip"];
-        if !zip.is_null() && !archives.contains(&zip) {
-            archives.push(zip);
-        }
-    }
+    sum(files)?;
     Ok(Counts {
         count: images.len() as i64,
         used: sum(images)?,
-        fcount: files.len() as i64,
-        fused: sum(files)?,
-        zcount: archives.len() as i64,
     })
 }
 
@@ -1702,10 +1181,6 @@ pub fn answer(
             .iter()
             .map(Ordered::clone)
             .collect(),
-        files: Ordered::items(kept.get("files"))
-            .iter()
-            .map(Ordered::clone)
-            .collect(),
         left: Vec::new(),
         names: HashMap::new(),
         private: false,
@@ -1719,9 +1194,6 @@ pub fn answer(
     let mut left: Vec<Ordered> = Ordered::items(whole.get("leftOut")).to_vec();
     left.append(&mut take.left);
     whole.set("images", Ordered::List(take.images));
-    if run.wants.files {
-        whole.set("files", Ordered::List(take.files));
-    }
     whole.set("leftOut", Ordered::List(left));
     let new_path = format!("{copy}/manifest.json");
     if fs::write(&new_path, whole.pretty()).is_err() {

@@ -598,7 +598,7 @@ A real run builds each with `cargo` in the checkout and installs them as
 `~/tehas/libexec/tehas-cycle` and `~/tehas/libexec/tehas-forge`, the last for the
 sandbox image alone. The attachment checker fetches the files of an issue
 and of a planning reply, judges who may attach them and how much is given,
-reads their bytes, unpacks their zips, and composes what a cycle is told it was
+reads their bytes, and composes what a cycle is told it was
 given (see [Tools](/tools)). It holds no token: what an issue is given is
 what the site's own attachments answer lists, brought down through the
 adapter host's socket as the program's own caller with read scope alone;

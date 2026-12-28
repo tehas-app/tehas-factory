@@ -1,6 +1,5 @@
-//! What the bytes of a file say it is, read once: its size, its sha256, the
-//! image its first bytes say, whether they start a zip archive, and whether
-//! the whole is text a cycle may be given (valid UTF-8 with no NUL byte).
+//! What the bytes of a file say it is, read once: its size, its sha256 and
+//! the image its first bytes say.
 
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
@@ -9,17 +8,12 @@ pub struct Sniffer {
     bytes: u64,
     sha: Sha256,
     head: Vec<u8>,
-    // At most three bytes of a UTF-8 sequence that the next write ends.
-    pending: Vec<u8>,
-    text: bool,
 }
 
 pub struct Sniffed {
     pub bytes: u64,
     pub sha256: String,
     pub image: Option<&'static str>,
-    pub zip: bool,
-    pub text: bool,
 }
 
 impl Default for Sniffer {
@@ -28,8 +22,6 @@ impl Default for Sniffer {
             bytes: 0,
             sha: Sha256::new(),
             head: Vec::with_capacity(12),
-            pending: Vec::new(),
-            text: true,
         }
     }
 }
@@ -40,26 +32,6 @@ impl Sniffer {
         self.sha.update(chunk);
         let room = 12 - self.head.len();
         self.head.extend_from_slice(&chunk[..room.min(chunk.len())]);
-        if !self.text {
-            return;
-        }
-        if chunk.contains(&0) {
-            self.text = false;
-            return;
-        }
-        let joined;
-        let bytes = if self.pending.is_empty() {
-            chunk
-        } else {
-            joined = [self.pending.as_slice(), chunk].concat();
-            &joined
-        };
-        match std::str::from_utf8(bytes) {
-            Ok(_) => self.pending.clear(),
-            // A sequence cut by the end of the chunk is kept for the next one.
-            Err(e) if e.error_len().is_none() => self.pending = bytes[e.valid_up_to()..].to_vec(),
-            Err(_) => self.text = false,
-        }
     }
 
     pub fn finish(self) -> Sniffed {
@@ -73,8 +45,6 @@ impl Sniffer {
             bytes: self.bytes,
             sha256,
             image: image_type(&self.head),
-            zip: self.head.starts_with(b"PK\x03\x04"),
-            text: self.text && self.pending.is_empty(),
         }
     }
 }

@@ -2538,7 +2538,7 @@ The rest is library code that nothing in core calls yet:
 | Kept | Where | For |
 | --- | --- | --- |
 | The edge's static serving of an item at `item-<n>.<domain>`, from `~/tehas/items` | `host/edge/router.Caddyfile` | the lab plugin |
-| Fetch, limits, sniff, zip unpack and manifest | `console/attach` | the lab and `given` plugins |
+| Fetch, limits, sniff and manifest | `console/attach` | the lab and `given` plugins |
 | The mesh read | `console/mesh-feed` | the `energy` plugin |
 | The cut of `tehas top`'s snapshot | `console/host-feed` | the `hoststats` plugin (`feed:host`) |
 
