@@ -14,6 +14,7 @@ Usage:
   tehasbot clean                remove what the host can make again (the timer)
   tehasbot mcp serve            the read-only MCP server (the service)
   tehasbot mcp fetch            fetch the MCP server's shared checkout (tehas-mcp-fetch.socket)
+  tehasbot read serve           the read interface's server (still being built)
   tehasbot plugin-gate          the gate of the plugins' views, while plugins
                                 are on (the service)
   tehasbot adapter-token [--cycle | --session | --lend | --read | --release] [--check]

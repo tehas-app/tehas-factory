@@ -295,6 +295,7 @@ pub fn tehasbot(given: &[String]) -> u8 {
         Some("health") => health::loaded(),
         Some("status") => queue::main(),
         Some("mcp") => mcp::main(&given[1..]),
+        Some("read") => tehas_ops::read_serve::main(&given[1..]),
         Some("adapter-token") => github::main(&given[1..]),
         Some("git-credential") => github::git_credential(&given[1..]),
         // The 2.1 word answers as the new verb does; the route said its notice (front.rs).
@@ -303,7 +304,7 @@ pub fn tehasbot(given: &[String]) -> u8 {
         Some("github-writes") => refuses_writes(),
         _ => {
             eprintln!(
-                "console tehasbot: usage: health | status | mcp | adapter-token [--cycle | --session | --lend | --read | --release] [--check] | git-credential get|store|erase"
+                "console tehasbot: usage: health | status | mcp | read | adapter-token [--cycle | --session | --lend | --read | --release] [--check] | git-credential get|store|erase"
             );
             64
         }
@@ -385,6 +386,7 @@ pub fn check(given: &[String]) -> u8 {
         ["tehas", "order"] => order::words(rest).map(|_| ()),
         ["tehas", "blockers"] => blockers::words(rest).map(|_| ()),
         ["tehas" | "tehasbot", "mcp"] => mcp::words(rest).map(|_| ()),
+        ["tehasbot", "read"] => tehas_ops::read_serve::words(rest),
         ["tehas", "start"] => start::words(rest).map(|_| ()),
         ["tehas", "answer"] => answer::words(rest).map(|_| ()),
         ["tehas", "question"] => question::words(rest).map(|_| ()),

@@ -1,0 +1,557 @@
+//! `tehasbot read serve`: the read interface's server, run by its unit
+//! (docs/specs/2026-12-24-read-interface.md, "The shape of it").
+//!
+//! It starts two parts and is there while both are: `tehas-read front` on the
+//! host, which has the port, and `tehas-read serve` in a container without a
+//! network. When one ends, the other is ended too.
+//!
+//! The container is a security boundary: every argument of it is [`run_args`]
+//! and pinned below and in console/tests/read_serve.rs.
+//!
+//! Exit: 78 what a new start does not mend, 64 another word, 1 all else: the
+//! two parts do not end by themselves.
+
+use std::env;
+use std::fs;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustix::event::{poll, PollFd, PollFlags};
+use rustix::process::{pidfd_open, Pid, PidfdFlags};
+use tehas_core::exit;
+use tehas_core::home::{Home, Socket};
+use tehas_core::read_front::{FOLDER_MODE, MOUNT, PORT, SOCKET};
+use tehas_core::{mask, sandbox, settings};
+
+use crate::mcp;
+
+const NAME: &str = "tehas-read";
+/// Where the container has the four folders, under their names in the home.
+const HOME_MOUNT: &str = "/tehas";
+/// How long the front may take until its socket is there.
+const FRONT_WITHIN: Duration = Duration::from_secs(10);
+/// How long the container is removed again and again until its client has
+/// ended. The client is killed then.
+const REMOVED_WITHIN: Duration = Duration::from_secs(30);
+
+fn say(line: &str) {
+    eprintln!("tehas: {line}");
+}
+
+/// Why it did not start, with the exit status.
+type Refused = (u8, String);
+
+fn failed(why: String) -> Refused {
+    (exit::FAILED, why)
+}
+
+fn unusable(why: String) -> Refused {
+    (exit::SETTINGS, why)
+}
+
+/// What the container is started from.
+pub struct Run {
+    pub home: String,
+    pub user: String,
+    pub digest: String,
+    pub version: String,
+    pub cpus: String,
+    /// The names of this host that the mask hides.
+    pub private: Vec<String>,
+    /// The sums of the secret values it hides: by name, never an argument.
+    pub sums: String,
+}
+
+/// The four folders that the container reads, by their names in the home.
+fn folders(home: &str) -> [PathBuf; 4] {
+    let layout = Home::of_text(home);
+    let named = |name: &str| PathBuf::from(format!("{home}/{name}"));
+    [
+        layout.live_dir(),
+        named("mcp"),
+        named("logs"),
+        layout.read_dir(),
+    ]
+}
+
+/// Every argument the container gets. A change here widens or narrows what a
+/// reader from outside can reach.
+pub fn run_args(run: &Run) -> Vec<String> {
+    let home = Home::of_text(&run.home);
+    let mut args: Vec<String> = [
+        "run",
+        "--rm",
+        "--init",
+        "--name",
+        NAME,
+        "--user",
+        &run.user,
+        "--network",
+        "none",
+        "--read-only",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges:true",
+        "--memory",
+        "256m",
+        "--pids-limit",
+        "128",
+        "--cpus",
+        &run.cpus,
+        "--log-opt",
+        "max-size=10m",
+        "--log-opt",
+        "max-file=2",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    for (folder, name) in folders(&run.home)
+        .iter()
+        .zip(["live", "mcp", "logs", "read"])
+    {
+        args.push("-v".to_string());
+        args.push(format!("{}:{HOME_MOUNT}/{name}:ro", folder.display()));
+    }
+    args.extend(
+        [
+            "-v",
+            &format!("{}/libexec/tehas-read:/tehas-read:ro", run.home),
+            "-v",
+            &format!(
+                "{}:{MOUNT}:ro",
+                home.socket_dir(Socket::ReadFront).display()
+            ),
+            "-e",
+            "TEHAS_MCP_MASK",
+            "--entrypoint",
+            "/tehas-read",
+            &format!("caddy@{}", run.digest),
+            "serve",
+            "--home",
+            HOME_MOUNT,
+            "--front",
+            &format!("{MOUNT}/{SOCKET}"),
+            "--server-version",
+            &run.version,
+        ]
+        .map(str::to_string),
+    );
+    for name in &run.private {
+        args.push("--private".to_string());
+        args.push(name.clone());
+    }
+    args
+}
+
+/// At most two processors, and at most half of the host's.
+fn cpus(of_host: u32) -> String {
+    format!("{}", f64::from(of_host.min(4)) / 2.0)
+}
+
+/// Docker's own count: this process may itself be bound to fewer.
+fn processors(docker: &str) -> Result<u32, Refused> {
+    mcp::stdout_of(Command::new(docker).args(["info", "--format", "{{.NCPU}}"]))
+        .and_then(|count| count.trim().parse().ok())
+        .filter(|count| *count > 0)
+        .ok_or(failed(
+            "docker does not say how many processors it has".to_string(),
+        ))
+}
+
+/// Whether the folders may be given to the container. Read only does not close
+/// a socket or a named pipe: it can connect to the one and write into the
+/// other. So one of either refuses them, by its name, and so does a folder
+/// that cannot be looked through.
+///
+/// Links are not followed, but for the folders themselves: they lead nowhere
+/// else in the container.
+pub fn holds_no_socket(folders: &[PathBuf]) -> Result<(), String> {
+    let mut left = folders.to_vec();
+    while let Some(folder) = left.pop() {
+        let unread = |e: io::Error| format!("could not look through {folder:?}: {e}");
+        for entry in match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            // Gone since it was named: a workspace's log, a rotated file.
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !folders.contains(&folder) => continue,
+            Err(e) => return Err(unread(e)),
+        } {
+            let entry = entry.map_err(unread)?;
+            let kind = match entry.file_type() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                kind => kind.map_err(unread)?,
+            };
+            if kind.is_dir() {
+                left.push(entry.path());
+            } else if kind.is_socket() || kind.is_fifo() {
+                let what = if kind.is_fifo() {
+                    "named pipe"
+                } else {
+                    "socket"
+                };
+                return Err(format!(
+                    "{:?} is a {what}, which the read server's container could use: remove it",
+                    entry.path()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The address the front listens on.
+fn listen(addr: &str) -> Result<SocketAddr, Refused> {
+    let host = addr.trim_start_matches('[').trim_end_matches(']');
+    let ip = match host {
+        "" => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        host => host
+            .parse()
+            .map_err(|_| unusable(format!("TEHAS_HOST_ADDR {addr} is not an address")))?,
+    };
+    Ok(SocketAddr::new(ip, PORT))
+}
+
+fn prepare(home: &str, docker: &str) -> Result<Run, Refused> {
+    let program = front_program(home);
+    if !tehas_core::file::runnable(&program) {
+        return Err(failed(format!("no {}: run install.sh", program.display())));
+    }
+    let (digest, version) = mcp::image(home).map_err(failed)?;
+    if let Some(file) = mask::unreadable_sources().first() {
+        return Err(unusable(format!(
+            "{} holds secrets and cannot be read, so a log could show them",
+            file.display()
+        )));
+    }
+    let [live, runs, logs, read] = folders(home);
+    // Made here, so Docker does not make one as root.
+    for open in [&live, &logs] {
+        fs::create_dir_all(open)
+            .map_err(|e| failed(format!("could not make {}: {e}", open.display())))?;
+    }
+    for private in [&runs, &read, &Home::new(home).socket_dir(Socket::ReadFront)] {
+        mcp::snapshot_dir(private).map_err(failed)?;
+    }
+    holds_no_socket(&folders(home)).map_err(unusable)?;
+    let (private, sums) = mcp::masked().map_err(failed)?;
+    // The first word is the salt.
+    let values = sums.split_whitespace().count().saturating_sub(1);
+    say(&format!(
+        "the read server hides {values} secret values and {} names of this host",
+        private.len()
+    ));
+    Ok(Run {
+        home: home.to_string(),
+        user: sandbox::user(),
+        digest,
+        version,
+        cpus: cpus(processors(docker)?),
+        private,
+        sums,
+    })
+}
+
+fn front_program(home: &str) -> PathBuf {
+    Path::new(home).join("libexec/tehas-read")
+}
+
+fn quiet(docker: &str, words: &[&str]) -> bool {
+    Command::new(docker)
+        .args(words)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// A container of this name that was left. It must be gone before the front
+/// has a socket, or it would serve the port.
+fn no_container(docker: &str) -> Result<(), Refused> {
+    quiet(docker, &["rm", "-f", NAME]);
+    let filter = format!("name=^/?{NAME}$");
+    let left = mcp::stdout_of(Command::new(docker).args([
+        "ps",
+        "-a",
+        "--filter",
+        &filter,
+        "--format",
+        "{{.Names}}",
+    ]));
+    match left.as_deref() {
+        Some("") => Ok(()),
+        Some(_) => Err(failed(format!("could not remove the container {NAME}"))),
+        None => Err(failed("docker does not list its containers".to_string())),
+    }
+}
+
+/// A part that is ended with the value.
+struct Part(Child);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Part {
+    /// Its exit status once it has ended, 1 for one that a signal ended.
+    fn status(&mut self) -> Option<u8> {
+        let status = self.0.try_wait().ok()??;
+        let code = status.code().and_then(|code| u8::try_from(code).ok());
+        Some(code.unwrap_or(exit::FAILED))
+    }
+
+    /// Something to wait on, ready when it has ended.
+    fn handle(&self) -> Result<rustix::fd::OwnedFd, Refused> {
+        pidfd_open(Pid::from_child(&self.0), PidfdFlags::empty())
+            .map_err(|e| failed(format!("could not watch a part: {e}")))
+    }
+}
+
+/// The front, once its socket is there. It ends with the thread that calls
+/// this, so call it from one that stays.
+fn start_front(run: &Run, listen: SocketAddr) -> Result<Part, Refused> {
+    let folder = Home::new(&run.home).socket_dir(Socket::ReadFront);
+    let socket = folder.join(SOCKET);
+    match fs::remove_file(&socket) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            return Err(failed(format!(
+                "could not remove {}: {e}",
+                socket.display()
+            )))
+        }
+        _ => {}
+    }
+    let front = Command::new(front_program(&run.home))
+        .args(["front", "--listen", &listen.to_string(), "--folder"])
+        .arg(&folder)
+        .args(["--parent", &std::process::id().to_string()])
+        // It needs none of the settings and none of the keys among them.
+        .env_clear()
+        .stdin(Stdio::null())
+        .spawn()
+        .map_err(|e| failed(format!("could not start the front: {e}")))?;
+    let mut front = Part(front);
+    let from = Instant::now();
+    while fs::symlink_metadata(&socket).is_err() {
+        if let Some(status) = front.status() {
+            let status = passed([Some(status), None]);
+            return Err((status, "the part on the host did not start".to_string()));
+        }
+        if from.elapsed() > FRONT_WITHIN {
+            return Err(failed("the part on the host has no socket".to_string()));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(front)
+}
+
+/// The status of the whole from those of the two parts.
+fn passed(parts: [Option<u8>; 2]) -> u8 {
+    if parts.contains(&Some(exit::SETTINGS)) {
+        exit::SETTINGS
+    } else {
+        exit::FAILED
+    }
+}
+
+/// Start both parts, wait until one ends, and end the other.
+pub fn run(run: &Run, listen: SocketAddr, docker: &str) -> u8 {
+    match both(run, listen, docker) {
+        Ok(status) => status,
+        Err((status, why)) => {
+            say(&why);
+            status
+        }
+    }
+}
+
+fn both(run: &Run, listen: SocketAddr, docker: &str) -> Result<u8, Refused> {
+    no_container(docker)?;
+    let mut front = start_front(run, listen)?;
+    let client = Command::new(docker)
+        .args(run_args(run))
+        .env("TEHAS_MCP_MASK", &run.sums)
+        .stdin(Stdio::null())
+        .spawn()
+        .map_err(|e| failed(format!("could not run docker: {e}")))?;
+    let mut client = Part(client);
+    let watched = front
+        .handle()
+        .and_then(|front| Ok((front, client.handle()?)));
+    let waited = watched.and_then(|(front, client)| wait_for_one(&front, &client));
+    let mut ended = [front.status(), client.status()];
+    say(match ended {
+        [Some(_), _] => "the part on the host ended",
+        [None, Some(_)] => "the read server's container ended",
+        [None, None] => "the two parts could not be watched",
+    });
+    // The port first.
+    drop(front);
+    ended[1] = end_container(docker, &mut client);
+    waited?;
+    Ok(passed(ended))
+}
+
+fn wait_for_one(front: &rustix::fd::OwnedFd, client: &rustix::fd::OwnedFd) -> Result<(), Refused> {
+    let mut both = [front, client].map(|part| PollFd::new(part, PollFlags::IN));
+    loop {
+        match poll(&mut both, None) {
+            Ok(_) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(e) => return Err(failed(format!("could not wait: {e}"))),
+        }
+    }
+}
+
+/// Remove the container until its client has ended, and its status. Once is
+/// not enough: one that is still being made has no name yet, and would start
+/// after its removal.
+fn end_container(docker: &str, client: &mut Part) -> Option<u8> {
+    let from = Instant::now();
+    loop {
+        let status = client.status();
+        quiet(docker, &["rm", "-f", NAME]);
+        if status.is_some() || from.elapsed() > REMOVED_WITHIN {
+            return status;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn serve() -> u8 {
+    // A run that skipped the load must not read as a server with no secrets.
+    if let Err(rc) = settings::require(&["TEHAS_HOME", "TEHAS_INSTANCE_DIR"]) {
+        return rc;
+    }
+    let docker = "docker";
+    let set = |name: &str| env::var(name).unwrap_or_default();
+    let prepared = listen(&set("TEHAS_HOST_ADDR"))
+        .and_then(|at| Ok((prepare(&set("TEHAS_HOME"), docker)?, at)));
+    match prepared {
+        Ok((made, at)) => run(&made, at, docker),
+        Err((status, why)) => {
+            say(&why);
+            status
+        }
+    }
+}
+
+/// `serve` alone, or 64 with the usage.
+pub fn words(given: &[String]) -> Result<(), u8> {
+    match given {
+        [verb] if verb == "serve" => Ok(()),
+        _ => {
+            eprintln!("usage: tehasbot read serve");
+            Err(exit::USAGE)
+        }
+    }
+}
+
+pub fn main(given: &[String]) -> u8 {
+    match words(given) {
+        Ok(()) => serve(),
+        Err(rc) => rc,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+    use tehas_core::testdir::TestDir;
+
+    #[test]
+    fn at_most_two_processors_and_half_of_the_hosts() {
+        let given = [1, 2, 3, 4, 5, 32].map(cpus);
+        assert_eq!(given, ["0.5", "1", "1.5", "2", "2", "2"]);
+    }
+
+    #[test]
+    fn it_listens_on_the_hosts_address_or_the_loopback() {
+        let at = |addr: &str| listen(addr).map(|at| at.to_string()).map_err(|e| e.0);
+        assert_eq!(at(""), Ok("127.0.0.1:8083".to_string()));
+        assert_eq!(at("192.0.2.9"), Ok("192.0.2.9:8083".to_string()));
+        assert_eq!(at("2001:db8::9"), Ok("[2001:db8::9]:8083".to_string()));
+        assert_eq!(at("[2001:db8::9]"), Ok("[2001:db8::9]:8083".to_string()));
+        assert_eq!(at("factory.lan"), Err(78));
+    }
+
+    #[test]
+    fn a_78_of_either_part_is_passed_on_and_all_else_is_1() {
+        assert_eq!(passed([Some(78), None]), 78);
+        assert_eq!(passed([None, Some(78)]), 78);
+        assert_eq!(passed([Some(1), Some(78)]), 78);
+        for ended in [
+            [Some(0), None],
+            [None, Some(137)],
+            [Some(1), Some(0)],
+            [None; 2],
+        ] {
+            assert_eq!(passed(ended), 1, "{ended:?}");
+        }
+    }
+
+    #[test]
+    fn it_takes_serve_and_no_other_word() {
+        let words =
+            |given: &[&str]| super::words(&given.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        assert_eq!(words(&["serve"]), Ok(()));
+        for bad in [&[][..], &["confirm"], &["serve", "x"]] {
+            assert_eq!(words(bad), Err(64), "{bad:?}");
+        }
+    }
+
+    /// The harm: a taken container writes to the host, or talks to a program
+    /// there, through a folder that it has read only.
+    #[test]
+    fn a_socket_or_a_pipe_anywhere_in_the_folders_is_named() {
+        let dir = TestDir::new("read-four");
+        let folders = ["live", "logs"].map(|name| dir.join(name));
+        fs::create_dir_all(folders[1].join("17/a")).unwrap();
+        fs::create_dir_all(&folders[0]).unwrap();
+        fs::write(folders[1].join("17/a/run.log"), "x").unwrap();
+        // A link leads nowhere in the container.
+        let outside = dir.join("outside");
+        let _listener = UnixListener::bind(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, folders[0].join("link")).unwrap();
+        std::os::unix::fs::symlink(&dir, folders[0].join("up")).unwrap();
+        assert_eq!(holds_no_socket(&folders), Ok(()));
+
+        let socket = folders[1].join("17/a/s");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let said = holds_no_socket(&folders).unwrap_err();
+        assert!(said.contains("17/a/s\" is a socket"), "{said}");
+        drop(listener);
+        fs::remove_file(&socket).unwrap();
+
+        let made = Command::new("mkfifo").arg(folders[0].join("p")).status();
+        assert!(made.unwrap().success());
+        let said = holds_no_socket(&folders).unwrap_err();
+        assert!(said.contains("live/p\" is a named pipe"), "{said}");
+    }
+
+    #[test]
+    fn a_folder_that_is_missing_or_cannot_be_looked_through_is_named() {
+        let dir = TestDir::new("read-shut");
+        let folders = [dir.join("logs")];
+        assert!(holds_no_socket(&folders).unwrap_err().contains("logs"));
+        let shut = folders[0].join("17");
+        fs::create_dir_all(&shut).unwrap();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        let found = holds_no_socket(&folders);
+        fs::set_permissions(&shut, fs::Permissions::from_mode(FOLDER_MODE)).unwrap();
+        if rustix::process::geteuid().is_root() {
+            eprintln!("SKIPPED: root can look through every folder");
+            return;
+        }
+        assert!(found.unwrap_err().contains("logs/17"));
+    }
+}

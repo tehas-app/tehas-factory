@@ -170,7 +170,7 @@ fn tehasbot(words: &[String]) -> Go {
             "health" | "status" | "refresh" | "clean" | "preview" | "dispatch" | "adapter-token"
             | "git-credential" | "cycle" | "plugin-gate" | "push-probe",
         ) => Go::Run,
-        Some("mcp") if words.get(1).map(String::as_str) == Some("serve") => Go::Run,
+        Some("mcp" | "read") if words.get(1).map(String::as_str) == Some("serve") => Go::Run,
         // The 2.1 verb words answer as the new verbs do, on stderr (carry.rs).
         Some("github-token") => {
             announce("github-token");
@@ -178,7 +178,7 @@ fn tehasbot(words: &[String]) -> Go {
         }
         // The dead writes verb: the old word goes to the refusal and the new
         // word to the usage line, each with its own answer (commands.rs).
-        Some("mcp" | "adapter-writes" | "github-writes") => Go::Verb,
+        Some("mcp" | "read" | "adapter-writes" | "github-writes") => Go::Verb,
         Some(c) => script("tehasbot", c).map_or_else(|| Go::Unknown(c.to_string()), Go::Script),
     }
 }
