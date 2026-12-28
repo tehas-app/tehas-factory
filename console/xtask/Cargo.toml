@@ -37,7 +37,7 @@ sha2 = "0.10"
 toml = { version = "1.2.2", default-features = false, features = ["parse", "serde"] }
 serde = { version = "1", features = ["derive"] }
 tehas-adapter = { path = "../adapter" }
-tehas-core = { path = "../core", features = ["mask"] }
+tehas-core = { path = "../core", features = ["parsers"] }
 # What cargo metadata says of the workspace (src/select.rs).
 tehas-lean = { path = "lean" }
 tehas-ops = { path = "../ops" }

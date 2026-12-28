@@ -24,7 +24,7 @@ fuzzing = []
 tehas-adapter-api = { path = "../adapter-api", default-features = false }
 # The ports' types each call's arguments are read as.
 tehas-ports = { path = "../ports" }
-tehas-core = { path = "../core", features = ["mask"] }
+tehas-core = { path = "../core" }
 serde = "1"
 
 # Kani proofs sit in #[cfg(kani)] modules; the Kani job of

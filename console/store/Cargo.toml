@@ -24,7 +24,7 @@ path = "src/main.rs"
 [dependencies]
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde_json = "1"
-tehas-core = { path = "../core", features = ["mask"] }
+tehas-core = { path = "../core" }
 # The `Write` a journal row keeps (src/journal.rs).
 tehas-ports = { path = "../ports" }
 

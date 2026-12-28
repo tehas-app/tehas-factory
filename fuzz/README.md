@@ -32,9 +32,9 @@ crate runs its corpus as ordinary `#[test]` cases from the `corpora`
 module at the foot of its `src/fuzz.rs` (`core`, `plugin-api`, `plugin`
 and `operator`), under `cfg(test)`, so a crash or
 a parse that accepts what the spec refuses fails the gate without a
-campaign. The whole-gate test run enables `mask` for `tehas-core` through
+campaign. The whole-gate test run enables `parsers` for `tehas-core` through
 the rest of the workspace, so the `page_js` corpus runs there too; on its
-own, `cargo test -p tehas-core --features mask` runs all of its corpora.
+own, `cargo test -p tehas-core --features parsers` runs all of its corpora.
 
 ## Running a campaign
 

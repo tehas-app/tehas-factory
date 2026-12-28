@@ -7,7 +7,7 @@
 #                              of test/, the workspace's format (rustfmt),
 #                              the fuzz workspace's lock against its
 #                              manifests (metadata only), the lints (clippy),
-#                              the build of tehas-core without the mask
+#                              the build of tehas-core without the parsers
 #                              feature, then shellcheck, every shell test
 #                              and the tests of the cargo workspace
 #                              and, where node is installed,
@@ -499,13 +499,13 @@ else
   echo "skip  the workspace's lints (clippy is not installed)"
 fi
 if has cargo; then
-  step "the build of tehas-core without the mask" cargo check --locked --quiet -p tehas-core --no-default-features --manifest-path console/Cargo.toml
+  step "the build of tehas-core without the parsers" cargo check --locked --quiet -p tehas-core --no-default-features --manifest-path console/Cargo.toml
   step "the build of the adapter's caller half alone" cargo check --locked --quiet -p tehas-adapter-api --no-default-features --lib --manifest-path console/Cargo.toml
 elif [ "$strict" = 1 ]; then
-  echo "FAIL  the build of tehas-core without the mask (cargo is not installed)"
+  echo "FAIL  the build of tehas-core without the parsers (cargo is not installed)"
   failed=1
 else
-  echo "skip  the build of tehas-core without the mask (cargo is not installed)"
+  echo "skip  the build of tehas-core without the parsers (cargo is not installed)"
 fi
 # The pinned nextest, or cargo test. Only CI refuses the second: a host's
 # product check runs this gate too, and no host installs nextest.

@@ -1,4 +1,4 @@
-# The architecture test of tehas-standard std4: scripts/architecture.py
+# The architecture test of tehas-standard std5: scripts/architecture.py
 # checks what .tehas/architecture.toml lists merged with the standard's
 # check libraries, and scripts/architecture_test.py tests the script. The
 # script is one file, the same in every repository of the tehas system; it
@@ -8,8 +8,8 @@
 # scripts/riphub_count_test.py, first and on every run, whatever the
 # version line: the tag gate runs that counter at an rc and a final.
 #
-# The script runs where .tehas/tehas.toml says v2, v3 or std4 and skips at v1,
-# except on pull requests into refactor/coding-standard-v2, the branch that
+# The script runs where .tehas/tehas.toml says v2, v3, std4 or std5 and skips
+# at v1, except on pull requests into refactor/coding-standard-v2, the branch that
 # moves the code to v2 for 2.0.0, where it runs with --force. On a pull
 # request it also compares with the base, so a limit is not raised or a check
 # narrowed without its reason. Main is unchanged: where the script is not in
@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   architecture:
-    # It reads the repository and git; as a follower of the std4 line it
+    # It reads the repository and git; as a follower of the std5 line it
     # fetches the public standard once per run, into the cache. No build.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
