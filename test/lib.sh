@@ -205,12 +205,12 @@ t_skip() {
 }
 t_contains() { case "$1" in *"$2"*) ;; *) t_bad "'$2' is not in: $1" ;; esac; }
 t_lacks() { case "$1" in *"$2"*) t_bad "'$2' should not be in: $1" ;; esac; }
-# t_step <text> <part>: root's step in <text> is <part> where /opt/tehas, which no test
-# makes, is a clone or not there; a folder that is none, as the work image's, has no command.
+# t_step <text> <part>: root's step in <text> is <part>, or what is said for the /opt/tehas that stands here: not root's, closed, or no clone of the platform.
 t_step() {
-  if [ ! -e /opt/tehas ] || [ -e /opt/tehas/.git ]; then t_contains "$1" " && sudo /opt/tehas/bootstrap.sh $2"
-  else t_contains "$1" "  no command is printed: /opt/tehas"; t_lacks "$1" "sudo /opt/tehas/bootstrap.sh"
-  fi
+  local at=/opt/tehas says=" && sudo /opt/tehas/bootstrap.sh $2"
+  if [ -n "$(find $at -maxdepth 0 -user root ! -executable 2>/dev/null)" ]; then says="  sudo chmod -R go+rX $at"
+  elif [ -e $at ] && ! { [ "$(stat -c %u $at)" = 0 ] && grep -Eqs 'url = (https://|ssh://|git@).*tehas-app/tehas(-factory)?(\.git)?$' $at/.git/config; }; then says="  no command is printed: $at"; fi
+  t_contains "$1" "$says"; [[ $says == *"$2" ]] || t_lacks "$1" "sudo $at/bootstrap.sh"
 }
 
 # t_app_world [SLUG]: the factory as the one GitHub App it is. The app's login
@@ -507,7 +507,7 @@ t_console_source() {
   local member from=${2:-$T_ROOT}
   mkdir -p "$1/console"
   cp -R "$from/console/Cargo.toml" "$from/console/Cargo.lock" "$from/console/src" "$1/console/"
-  for member in adapter adapter-api analytics attach core cycle dispatch forge forge-supervise front host-feed mcp mesh-feed operator ops plugin plugin-api plugin-gate plugin-manifest ports store xtask; do
+  for member in adapter adapter-api analytics attach core cycle dispatch forge forge-supervise front mcp operator ops plugin plugin-api plugin-gate plugin-manifest ports store xtask; do
     mkdir -p "$1/console/$member"
     cp -R "$from/console/$member/Cargo.toml" "$from/console/$member/src" "$1/console/$member/"
     [ ! -d "$from/console/$member/assets" ] || cp -R "$from/console/$member/assets" "$1/console/$member/"

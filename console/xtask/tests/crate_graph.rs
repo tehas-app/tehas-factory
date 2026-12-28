@@ -22,8 +22,6 @@ const LAYERS: &[&[&str]] = &[
     &[
         "store",
         "analytics",
-        "tehas-host-feed",
-        "tehas-mesh-feed",
         "tehas-front",
         "tehas-operator",
         "tehas-forge",
