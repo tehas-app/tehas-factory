@@ -121,6 +121,9 @@ Run `tehas dispatch --dry-run` and read what it prints.
   flag file is damaged, a link, or over 1 MiB, and a switch that cannot be read
   is taken as closed.
   `tehas resume` removes it; `tehas pause` writes one that can be read.
+- `skip #N: it carries tehas:refine`: the label holds every start of the issue.
+  Take it off where what waits may start, and leave it on where you want no
+  cycle ([the manual](/operating#an-issue-that-carries-tehasrefine)).
 - `holding: N cycles are running (limit N)`: the ceiling is reached. Wait for
   a cycle to end, or raise `TEHAS_MAX_CYCLES`.
 - `holding: tehas.slice has no room for another cycle (X GiB of Y GiB promised,
@@ -814,7 +817,7 @@ two forms:
   manual pages are what the repository's rules require a change to touch, so
   the plan's fence and the rules disagree
   (tehas-app/tehas-factory#159, trail-openers/pi-rukas#1250). Name in the issue every file
-  the change will touch, the test file and the manual page included, as
+  the change will touch, the manual page included, as
   step 1 of [Operating](/operating) says.
 - `verify command ... failed on the CONSOLIDATED tree`, or `exceeded its
   10-min timeout`. The product's gate failed on the change, or ran past its

@@ -2,6 +2,7 @@
 //! left of it, then no label and no approval on the issue that would start a
 //! cycle now that no session holds it, then the session's record closed.
 
+use super::refine_waits::Waits;
 use super::{text, word, Writer};
 use crate::decide::refine_gone::{INSTEAD, REFINE};
 use crate::read::queue_shapes::{PLANNING, QUESTION};
@@ -10,7 +11,7 @@ use serde_json::{json, Value};
 use std::time::UNIX_EPOCH;
 use tehas_core::file::{read_regular, write_atomic, Temp, READ_BOUND};
 use tehas_core::plan::{clip_plan, text_of, CLIP};
-use tehas_core::question::{close_open_fence, q_clean, TURN_TEXT_MAX};
+use tehas_core::question::{close_open_fence, q_clean, QUESTION_MAX, TURN_TEXT_MAX};
 use tehas_core::verb::{Plans, Verb};
 use tehas_ports::{
     Happened, HappenedKind, Outcome, TicketDigest, TicketState, Unread, Window, ALL_MAX,
@@ -22,9 +23,6 @@ const STARTS: [&str; 2] = ["tehas:ready", "tehas:blocked"];
 /// How much of an answer the comment holds beside a whole turn's text.
 const ANSWER_MAX: usize = 15_000;
 
-/// How much of a question it holds, as the question's own comment would.
-const QUESTION_MAX: usize = 4_000;
-
 /// How much of the links to what the session filed.
 const LINKS_MAX: usize = 4_000;
 
@@ -32,7 +30,8 @@ const LINKS_MAX: usize = 4_000;
 const SAY_MAX: usize = 62_000;
 
 /// How a start is made once the session is over.
-const TO_START: &str = "an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready`.";
+pub(super) const TO_START: &str =
+    "an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready`.";
 
 /// The ending as the turn's outcome keeps it, under `over`, from before the
 /// comment goes until the session is closed: a poll that stops anywhere
@@ -50,9 +49,8 @@ struct Ending {
     hosts: Vec<i64>,
     /// The labels a second comment named.
     again: Vec<String>,
-    /// Whether the comments name the start again after an outage that the
-    /// issue was owed.
-    retry: bool,
+    /// What waited on the issue to go on by itself, as the comments name it.
+    waits: Vec<Waits>,
     /// The answer to its question that the comments hold, as they hold it.
     answer: String,
 }
@@ -111,11 +109,6 @@ fn quoted(words: &str, max: usize, what: &str) -> String {
         }
         take = take.saturating_sub(over).max(half);
     }
-}
-
-/// What a comment says of a start again after an outage that is not made.
-fn retry_spent() -> String {
-    format!("An outage of the model's provider stopped the last cycle of this issue, and that cycle does not go on by itself. To start it, {TO_START}")
 }
 
 /// A text of the session that is on no comment yet.
@@ -273,7 +266,8 @@ impl Writer {
         let Some(mut hosts) = self.host_approvals(n, log) else {
             return false;
         };
-        let Some(owed) = self.retry_owed(n, log) else {
+        let said = left.over.as_ref().and_then(|end| end.said);
+        let Some(waits) = self.waits_on(n, said.unwrap_or(i64::MAX), log) else {
             return false;
         };
         let Some(answer) = self.refine_answer(n, left, log) else {
@@ -287,9 +281,11 @@ impl Writer {
                 return false;
             };
             let mut more = Vec::from_iter(late);
-            if owed && !end.retry {
-                end.retry = true;
-                more.push(retry_spent());
+            for waits in &waits {
+                if !end.waits.contains(waits) {
+                    end.waits.push(*waits);
+                    more.push(self.waits_said(n, *waits));
+                }
             }
             if !answer.is_empty() && answer != end.answer {
                 more.push(format!("This answer came while the planning session ended, and no turn used it:\n\n{answer}"));
@@ -304,10 +300,10 @@ impl Writer {
         } else {
             let off = named(&labels, !hosts.is_empty());
             let mut end = Ending {
-                say: Some(self.refine_words(n, left, &off, owed, &answer)),
+                say: Some(self.refine_words(n, left, &off, &waits, &answer)),
                 labels: labels.clone(),
                 hosts: hosts.clone(),
-                retry: owed,
+                waits: waits.clone(),
                 answer,
                 ..Ending::default()
             };
@@ -320,9 +316,11 @@ impl Writer {
                 return false;
             }
         }
-        // Before the label below, on which an owed start again goes.
-        if owed && !self.retry_spend(n, log) {
-            return false;
+        // Before the label below, on which each of them goes on.
+        for waits in waits {
+            if !self.waits_end(n, waits, log) {
+                return false;
+            }
         }
         let mut flags = vec![("--add-label", "needs-human-attention")];
         let off = labels.iter().map(String::as_str);
@@ -489,39 +487,17 @@ impl Writer {
         }
     }
 
-    /// Whether the park of `n` is owed the start again after an outage. None
-    /// where the store did not say.
-    fn retry_owed(&mut self, n: u64, log: &mut Vec<String>) -> Option<bool> {
-        match self.calls.store(&Verb::ParkShow { issue: n }) {
-            Ok(v) => Some(v.pointer("/park/automatic") == Some(&json!(true))),
-            Err(f) => {
-                log.push(format!(
-                    "WARN: the park of #{n} could not be read ({}), so its session is not ended yet",
-                    word(&f)
-                ));
-                None
-            }
-        }
-    }
-
-    /// Takes that start off the record. True too where no park is left.
-    fn retry_spend(&mut self, n: u64, log: &mut Vec<String>) -> bool {
-        match self.store_try(1, &Verb::ParkRetry { issue: n }) {
-            Err(f) if word(&f) != "unparked" => {
-                log.push(format!(
-                    "WARN: the retry of #{n} after a provider outage could not be spent on record ({}), so its session is not ended yet",
-                    word(&f)
-                ));
-                false
-            }
-            _ => true,
-        }
-    }
-
     /// The comment: what it filed, where its draft is, what comes `off` the
-    /// issue, whether a start again was `owed`, and every text of the session
+    /// issue, what `waits` and does not go on, and every text of the session
     /// that is on no comment yet, with the `answer` to its question.
-    fn refine_words(&self, n: u64, left: &Left, off: &str, owed: bool, answer: &str) -> String {
+    fn refine_words(
+        &self,
+        n: u64,
+        left: &Left,
+        off: &str,
+        waits: &[Waits],
+        answer: &str,
+    ) -> String {
         let unasked = left.question.is_empty();
 
         let mut say = format!("Tehas ended this planning session of `{REFINE}`: the label starts nothing, and this session files nothing more. {INSTEAD}");
@@ -597,9 +573,9 @@ impl Writer {
             }
         };
 
-        if owed {
+        for waits in waits {
             off += "\n\n";
-            off += &retry_spent();
+            off += &self.waits_said(n, *waits);
         }
 
         // The sentences are never cut: the texts share the room they leave.
