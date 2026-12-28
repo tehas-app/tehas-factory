@@ -1826,7 +1826,10 @@ If the end stops
 half way, the next poll goes on with it. What you gave after the comment then
 stays. A label or an approval that came before the comment and is not named in
 it, or a label whose time the issue's record does not show, comes off too, and a
-second comment names it.
+second comment names it. Where that record never shows the time, a label you put
+on again after the second comment can come off once more with no comment. So
+look at the issue when `needs-human-attention` is on it: if `tehas:ready` is
+gone, apply it again, and it starts the issue as on any other.
 
 On an epic, `needs-human-attention` also holds the sub-issues that
 [the millwright](#the-millwright) may start on your `tehas:ready` on the epic:
