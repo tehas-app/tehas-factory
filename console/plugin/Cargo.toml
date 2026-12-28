@@ -23,9 +23,8 @@ fuzzing = []
 serde_json = "1"
 # The hashes of a page's inline blocks, and of the hand-off's nonce.
 sha2 = "0.10"
-# The page's reader of the mask (html5ever's tokenizer and tree builder),
-# which the gate's policy reads a page with (src/gate/csp.rs).
-tehas-core = { path = "../core", features = ["mask"] }
+# The page's reader (html5ever's tokenizer and tree builder), which the gate's policy reads a page with (src/gate/csp.rs).
+tehas-core = { path = "../core", features = ["parsers"] }
 # The accounts and sign-in handles the gate asks through (src/gate.rs).
 tehas-ports = { path = "../ports" }
 # The paths of a plugin's view and hook verdicts (ops/src/plugin/runs.rs).

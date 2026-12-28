@@ -11,11 +11,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::UNIX_EPOCH;
 use tehas_core::file::{read_regular, write_atomic, Temp, READ_BOUND};
+use tehas_core::journal::{settle as rules, Found};
 use tehas_core::plan::{clip_plan, text_of, CLIP};
 use tehas_core::question::{close_open_fence, q_clean, QUESTION_MAX, TURN_TEXT_MAX};
 use tehas_core::verb::{Plans, Verb};
 use tehas_ports::{
-    CommentId, Happened, HappenedKind, Outcome, TicketDigest, TicketState, Unread, Window, ALL_MAX,
+    At, Body, Bound, CommentId, Happened, HappenedKind, Outcome, TicketDigest, TicketState, Unread,
+    Window, Write, ALL_MAX,
 };
 
 /// The labels that start a cycle.
@@ -51,6 +53,8 @@ fn hold_said(words: String) -> String {
 struct Ending {
     /// The comment still to be made, to the letter.
     say: Option<String>,
+    /// When the first comment was first tried, by the clock of this host.
+    tried: Option<i64>,
     /// When the first comment was on the issue, by the clock of this host.
     said: Option<i64>,
     /// The id of that comment, None where none was named: when it was made by
@@ -365,25 +369,39 @@ impl Writer {
 
     /// Makes the comment that `end` still has to make, if it has one. The
     /// ending is kept before each try, so no comment goes that a later poll
-    /// could not know of, and it is marked as made only after: a stop between
-    /// the two says it once more and never leaves it out.
+    /// could not know of, and it is marked as made only after. The first one is
+    /// looked for on the issue before it is tried again, for its answer can be
+    /// lost, and a poll can stop before it keeps the answer.
     fn ending_said(&mut self, n: u64, end: &mut Ending, log: &mut Vec<String>) -> bool {
         let Some(say) = end.say.clone() else {
             return true;
         };
-        let made = match self.ending_kept(n, end) {
-            true => self.say_marked(n, &say, Vec::new(), log),
-            false => None,
+        let first = end.said.is_none();
+        let found = match end.tried.filter(|_| first) {
+            Some(tried) => self.ending_found(n, &say, tried),
+            None => Some(None),
         };
-        let Some(id) = made else {
+        let made = match found {
+            Some(Some(found)) => Some(found),
+            Some(None) => {
+                end.tried.get_or_insert_with(tehas_core::time::now);
+                let made = match self.ending_kept(n, end) {
+                    true => self.say_marked(n, &say, Vec::new(), log),
+                    false => None,
+                };
+                made.map(|id| (id, tehas_core::time::now()))
+            }
+            None => None,
+        };
+        let Some((id, said)) = made else {
             log.push(format!(
                 "WARN: the end of the planning session of #{n} could not be said; the next poll tries again"
             ));
             return false;
         };
         end.say = None;
-        if end.said.is_none() {
-            end.said = Some(tehas_core::time::now());
+        if first {
+            end.said = Some(said);
             end.comment = Some(id).filter(|id| !id.is_empty());
         }
         let kept = self.ending_kept(n, end);
@@ -393,6 +411,32 @@ impl Writer {
             ));
         }
         kept
+    }
+
+    /// The first comment of the ending of `n`, whose text is `say`, where a try
+    /// since `tried` made it: its id and when that was, which by this host's
+    /// clock is between the try and now. Some(None) where the issue does not
+    /// have it, or no read can tell; None where it could not be read now.
+    fn ending_found(&mut self, n: u64, say: &str, tried: i64) -> Option<Option<(String, i64)>> {
+        let (Some(ticket), Some(bound)) = (super::ticket(n), Bound::new(100)) else {
+            return Some(None);
+        };
+        let note = Write::TicketNote {
+            ticket: ticket.clone(),
+            body: Body::Text(say.to_string()),
+            markers: Vec::new(),
+        };
+        let (h, since) = (self.ports.as_mut()?, At::new(tried));
+        if rules::read(&note, h, since, bound)? != Found::Landed {
+            return Some(None);
+        }
+        let notes = rules::notes(&ticket, h, bound)?;
+        let Some(id) = rules::landed_id(&note, &notes, since).flatten() else {
+            return Some(None);
+        };
+        let made = notes.iter().find(|c| c.id.as_str() == id)?.created.secs();
+        let now = tehas_core::time::now();
+        Some(Some((id, made.clamp(tried.min(now), now))))
     }
 
     /// Keeps `end` beside what the last turn left.

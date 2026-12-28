@@ -34,7 +34,7 @@ signal-hook = "0.3"
 # (src/main.rs). Its serve::Served answers the caller from the ports' fake
 # in the tests, over the cycle caller's own socket.
 tehas-adapter-api = { path = "../adapter-api" }
-tehas-core = { path = "../core", features = ["mask"] }
+tehas-core = { path = "../core" }
 # The events a cycle raises and their dispatcher (src/events.rs).
 tehas-ports = { path = "../ports" }
 # forge.sock, the supervisor a cycle's container asks port methods through

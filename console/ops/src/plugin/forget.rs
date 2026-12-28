@@ -25,7 +25,7 @@ const WAIT: Duration = Duration::from_secs(30);
 pub enum Forgot {
     /// The operator says that nothing is left.
     Gone,
-    /// This host has no record of an operator for the instance.
+    /// No operator ever ran here for the instance, so nothing was kept.
     NoOperator,
     /// The operator does not answer at all.
     Down,
@@ -38,7 +38,34 @@ pub type Ask<'a> = &'a dyn Fn(&str, &str) -> Forgot;
 
 /// The ask of the operator of the instance directory `instance`.
 pub fn at_door(instance: &Path, name: &str, url: &str) -> Forgot {
-    let (records, var) = (Path::new(supervise::RECORDS), Path::new(supervise::VAR));
+    // The folder the unit runs programs from, whatever TEHAS_HOME is.
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    let host = Host {
+        records: Path::new(supervise::RECORDS),
+        var: Path::new(supervise::VAR),
+        libexec: &Path::new(&home).join("tehas/libexec"),
+    };
+    at(&host, instance, name, url)
+}
+
+/// Where a host has the instances' records and directories, and the programs
+/// that the units run.
+struct Host<'a> {
+    records: &'a Path,
+    var: &'a Path,
+    libexec: &'a Path,
+}
+
+fn at(host: &Host, instance: &Path, name: &str, url: &str) -> Forgot {
+    let Host {
+        records,
+        var,
+        libexec,
+    } = *host;
+    // Its socket may listen with no program behind it, and never answer.
+    if !supervise::operator_was_here(records, var, libexec, instance) {
+        return Forgot::NoOperator;
+    }
     match supervise::door_socket(records, var, instance) {
         Some(sock) => over(&sock, name, url),
         None => Forgot::NoOperator,
@@ -208,6 +235,61 @@ mod tests {
         assert_eq!(lines(&d), format!("b {URL}\n"));
         settled(&d, "b", URL).unwrap();
         assert!(!Home::new(&*d).state(State::PluginForget).exists());
+    }
+
+    /// A host whose plugins run made the units and no operator's program ever
+    /// came has nothing to delete. An operator that is stopped, or was taken
+    /// away after it had run, may have: that is told as before.
+    #[test]
+    fn an_operator_that_never_ran_is_not_one_that_is_down() {
+        use std::fs;
+        // Short names: a socket's path has 107 bytes at most.
+        let d = TestDir::new("pf");
+        let (records, var, libexec) = (d.join("records"), d.join("v"), d.join("libexec"));
+        let instance = d.join("inst");
+        let op = var.join("0a1b2c3d/op");
+        for dir in [&records, &libexec, &op, &var.join("0a1b2c3d/door")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let host = Host {
+            records: &records,
+            var: &var,
+            libexec: &libexec,
+        };
+        let asked = || at(&host, &instance, "a", URL);
+        assert_eq!(asked(), Forgot::NoOperator, "no record names the instance");
+        fs::write(
+            records.join("0a1b2c3d"),
+            format!("{}\n", instance.display()),
+        )
+        .unwrap();
+        assert_eq!(asked(), Forgot::NoOperator, "the units alone");
+        // The socket listens with nothing behind it: nobody waits for it.
+        let sock = var.join("0a1b2c3d/door/op.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        assert_eq!(asked(), Forgot::NoOperator, "a socket alone");
+        drop(listener);
+        fs::remove_file(&sock).unwrap();
+
+        // Installed and down, also where the program cannot be run.
+        let program = libexec.join("tehas-operator");
+        fs::write(&program, "").unwrap();
+        assert_eq!(asked(), Forgot::Down, "the program stands");
+        fs::remove_file(&program).unwrap();
+        assert_eq!(asked(), Forgot::NoOperator);
+
+        // It ran once and is gone, with what it made and without.
+        std::thread::sleep(Duration::from_millis(50));
+        fs::create_dir(op.join("kept")).unwrap();
+        assert_eq!(asked(), Forgot::Down, "it left files");
+        fs::remove_dir(op.join("kept")).unwrap();
+        assert_eq!(asked(), Forgot::Down, "it had files");
+
+        // What cannot be looked at is no proof.
+        fs::remove_dir_all(&op).unwrap();
+        assert_eq!(asked(), Forgot::NoOperator, "no directory of its own");
+        std::os::unix::fs::symlink(&op, &op).unwrap();
+        assert_eq!(asked(), Forgot::Down, "a directory that does not read");
     }
 
     /// What each end of the ask is told as. Only the operator's own word, an
