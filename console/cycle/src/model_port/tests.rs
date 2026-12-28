@@ -321,6 +321,7 @@ fn a_request_that_is_not_the_run_s_is_not_sent() {
         (WRONG, with("length: 27", "length: 0x1b")),
         (WRONG, with("length: 27", "length:")),
         (WRONG, format!("{good}{good}")),
+        (WRONG, format!("{good} ")),
         (WRONG, body("")),
         (WRONG, body("[]")),
         (WRONG, body(r#"{"model":"m"} x"#)),
