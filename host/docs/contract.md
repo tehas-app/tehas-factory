@@ -3062,10 +3062,11 @@ and promise nothing** until the release that ships the feature
   because the kept log of the keys has lost lines. `word` is from a fixed list,
   today `log-lost`, and `step` is the command to use. A reader goes by the word,
   and takes one that it does not know as closed.
-- `unlisted` in what `tehas read-key list --json` prints: `{word, step}`, only
-  while the kept log has a key that was not taken out and the list does not hold,
+- `unlisted` in what `tehas read-key list --json` prints: `{word, step, ids}`,
+  only while the kept log has a key that was not taken out and the list does not hold,
   so that an older list put back could open it. `word` is `list-lost`, there is no
-  list, or `list-short`, it lacks such a key. The keys of the list are what their
+  list, or `list-short`, it lacks such a key. `ids` has at most 8 of these keys for the
+  `<id>` of `step`, and is left out with `list-lost`. The keys of the list are what their
   `state` says. The exit status stays 0.
 - `api/openapi.yaml`, where each route is marked `x-building`, and the schemas
   `api/read-*.schema.json` of the answers, the refusals and the commands'
