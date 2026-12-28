@@ -40,6 +40,7 @@
 //! is told once.
 
 use super::{say, tell};
+use crate::settings::Switch;
 use std::env;
 use std::fs;
 use std::fs::File;
@@ -487,56 +488,55 @@ fn write_marker(marker: &Path) -> Result<(), String> {
     })
 }
 
-/// Writes `State::CommentsEnded`: the time, where `TEHAS_COMMENT_APPROVAL` is
-/// on in the instance of a host that has a store, else `none`. A time that is
-/// there stays, whatever the instance says later. `none` gives way to a time
-/// at any update that finds the setting on: the host may have run a release
-/// that reads the setting since, and which one ran is no longer told here.
+/// The setting that let a comment approve a start before 2.4.
+const COMMENTS: &str = "TEHAS_COMMENT_APPROVAL";
+
+/// Writes `State::CommentsEnded`: the time where [`COMMENTS`] is on, `none` where
+/// the load says that it is off or not set, as on a new host. The load runs
+/// instance.env for it, so a file that one sources counts. A time that is there
+/// stays, whatever the instance says later. `none` gives way to a time at any
+/// update that finds the setting on: the host may have run a release that reads
+/// it since, and which one ran is no longer told here. Where the load is not
+/// certain no `none` stands, and hold comments count until an update finds out.
 fn end_comments(home: &Path) -> Result<(), String> {
     let file = Home::new(home).state(State::CommentsEnded);
-    if matches!(tehas_core::approval::comments_ended(home), Ok(Some(_))) {
+    let kept = tehas_core::approval::comments_ended(home);
+    if matches!(kept, Ok(Some(_))) {
         return Ok(());
     }
-    let ran = Home::new(home).state(State::StoreDb).exists();
-    // `raw_setting` reads a file it cannot open as one with no line.
-    let dir = crate::settings::instance_dir(&crate::settings::this_environment());
-    let instance = dir.file(tehas_core::kept::INSTANCE_ENV);
-    if let Err(e) = File::open(&instance) {
-        if e.kind() != ErrorKind::NotFound {
-            return Err(format!("could not read {}: {e}", instance.display()));
+    let failed = |e: std::io::Error| format!("could not write {}: {e}", file.display());
+    let said = match crate::settings::dropped_switch(COMMENTS)? {
+        Switch::On => format!("{}\n", now()),
+        // A record that is there and does not read may have held a time.
+        Switch::Off if fs::symlink_metadata(&file).is_ok() => return Ok(()),
+        Switch::Off => "none\n".to_string(),
+        Switch::Unsure(why) => {
+            tell(&format!("update carry: whether {COMMENTS} was on is not certain: {why}; hold comments count on this host until an update finds it on, off or not set"));
+            return match kept {
+                Ok(None) => fs::remove_file(&file).map_err(failed),
+                _ => Ok(()),
+            };
         }
-    }
-    let on = raw_setting("TEHAS_COMMENT_APPROVAL")
-        .and_then(|v| tehas_core::settings::rules::switch(&v))
-        .unwrap_or(false);
-    let said = match on && ran {
-        true => format!("{}\n", now()),
-        false if file.exists() => return Ok(()),
-        false => "none\n".to_string(),
     };
     let write = || -> std::io::Result<()> {
         fs::create_dir_all(file.parent().unwrap_or(home))?;
         tehas_core::file::write_atomic(&file, said.as_bytes(), 0o600, &Temp::Predictable)
     };
-    write().map_err(|e| format!("could not write {}: {e}", file.display()))
+    write().map_err(failed)
 }
 
-/// The raw `TEHAS_CONTROL_ISSUE`.
+/// The raw `TEHAS_CONTROL_ISSUE`: what the load left in the environment,
+/// else the line of the instance file, which the load may drop without
+/// the carry losing its read. A name no file sets, or a value of spaces
+/// only, is no setting.
 fn control_setting() -> Option<String> {
-    raw_setting("TEHAS_CONTROL_ISSUE")
-}
-
-/// The raw value of `name`: what the load left in the environment, else the
-/// line of the instance file, which the load may drop without the carry losing
-/// its read. A name no file sets, or a value of spaces only, is no setting.
-fn raw_setting(name: &str) -> Option<String> {
-    if let Ok(given) = env::var(name) {
+    if let Ok(given) = env::var("TEHAS_CONTROL_ISSUE") {
         let given = given.trim();
         return (!given.is_empty()).then(|| given.to_string());
     }
     let dir = crate::settings::instance_dir(&crate::settings::this_environment());
     let text = fs::read_to_string(dir.file(tehas_core::kept::INSTANCE_ENV)).ok()?;
-    setting_line(&text, name)
+    setting_line(&text, "TEHAS_CONTROL_ISSUE")
 }
 
 /// The value `name` holds in an instance file, as its shell would: the

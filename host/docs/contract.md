@@ -170,7 +170,10 @@ word:
   that begins with `tehas:`. Only `tehas:finish` passes, which starts no
   cycle by itself. Labels that are not tehas's pass.
 - `person-start`: a comment, on an issue or a pull request, that holds the
-  opening of a `tehas:blocked` marker.
+  opening of a `tehas:blocked` marker, or that is the one line `Start #<number>
+  on <sum>`, whatever number and sum it names. No release from 2.4 on starts
+  anything on that line; it is refused until 3.0 because a host on an older one
+  may.
 - `person-retry`: a comment whose whole text is `retry`, `retry-text` or the
   label of one of the two.
 
@@ -405,8 +408,6 @@ as do the names of the three labels below.
   an account and `tehas start` approve one, as before. A `tehas update` to 2.4
   or later reads the setting, to know which issues to tell
   ([a comment approves no start](/operating#a-comment-approves-no-start)).
-  `person-start` refuses a comment that holds the opening of a `tehas:blocked`
-  marker. It no longer refuses a line of the form `Start #<number> on <sum>`.
   Adopter action: put `tehas:ready` on each issue that tehas names, and take
   `TEHAS_COMMENT_APPROVAL` out of `instance.env` once that update has finished.
 - **`tehas top` shows nothing any more.** The command and its flags stay valid
@@ -535,10 +536,10 @@ or `tehas start`, no planning on the epic's approval, no retry or
 refresh, and no answer of the millwright. For both programs it counts from an
 account that may approve, from any app, and from any other account that has
 triage rights or more on the repository. The dispatcher asks an issue for one
-only on a host that a program manages; on any other host one counts where an
-update to 2.4 or later found `TEHAS_COMMENT_APPROVAL` on, on an issue that
-carries `tehas:ready` or `tehas:blocked`, and on the issue of a cycle that is
-about to merge its own pull request.
+only on a host that a program manages; on any other host one counts on an issue
+that carries `tehas:ready` or `tehas:blocked`, and on the issue of a cycle that
+is about to merge its own pull request, unless the first install or an update to
+2.4 or later found `TEHAS_COMMENT_APPROVAL` off or not set.
 
 ## What is frozen and how
 

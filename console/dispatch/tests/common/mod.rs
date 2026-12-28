@@ -725,6 +725,8 @@ impl World {
             remove_like(path.parent().unwrap(), name);
         }
         self.store_home();
+        // As an install leaves it where the setting is not there.
+        fs::write(Home::new(&self.home).state(State::CommentsEnded), "none\n").unwrap();
         self.slice_show(&(20 * GIB).to_string(), "");
         self.df_reset();
         self.slice_state("0.00", "");

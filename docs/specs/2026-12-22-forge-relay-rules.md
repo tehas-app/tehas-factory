@@ -17,7 +17,7 @@ rule; a person's session has none.
 | --- | --- | --- | --- |
 | Text masked, mentions broken | title, body | a change's title and body, an edit's, a comment's; a merge's subject, its mentions as they came | a label's words, their mentions as they came; a name the mask changes is refused |
 | Marker refused | yes | no: pi-rukas v1.0.0 writes its spec block (`extension/src/issue-spec-block.ts:30`, `:205`) into a change's body | none written |
-| Used approval mark refused | until 2.4, which has no such mark | no | none written |
+| Used approval mark refused | yes, until 3.0 | no | none written |
 | Own and created issues | comment, edit | no such op | no such op on the list |
 | The count of 50 | one count for every write of every write port | the same count | the same count |
 | Read-only run | nothing written, nothing counted | the same | the same |
@@ -50,7 +50,7 @@ moved from the lines the brief names.
 | Same project (211-215) | As the project shape | `rules::tests::a_frame_names_no_project_and_a_member_naming_one_is_refused` |
 | Mask and mention break, first (216-220, 246-257) | `posted` | `rules::tests::a_title_and_a_body_are_posted_masked_and_notify_nobody` |
 | Marker refusal (221-223) | `checked` | `rules::tests::a_marker_anywhere_is_refused`, `rules::tests::the_plan_refuses_iff_the_posted_text_holds_a_marker` |
-| Used approval mark refusal (226-232) | Gone in 2.4, with approving by a comment | none |
+| Used approval mark refusal (226-232) | `checked` | `rules::tests::a_text_that_reads_as_a_used_approval_mark_is_refused` |
 | Field shape per op (233-241) | The types; an edit with no text is refused | `rules::tests::a_write_missing_its_text_is_refused` |
 | Count of 50 (289, 91) | `permitted`, one count for every write port | `rules::tests::a_cycle_makes_at_most_fifty_writes_on_every_port_together`; Kani K7 |
 | Comment on own or created (297) | `permitted` | `rules::tests::a_comment_goes_on_the_cycles_issue_or_one_it_created`; Kani K8 |

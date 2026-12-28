@@ -334,8 +334,9 @@ app's token, through the relay directory of the cycle (`/run/tehas/relay` in
 the container). A comment goes only on the cycle's own issue or one the cycle
 created, an edit only on an issue the cycle created during that cycle, and a
 cycle has at most 50 such writes. Labels, assignees, milestones, projects,
-state changes, another repository and any text with `<!-- tehas:` in it are
-refused with the reason. An edit is made only if the issue's title and body
+state changes, another repository, any text with `<!-- tehas:` in it and any
+text that reads as the factory's used-approval mark are refused with the
+reason. An edit is made only if the issue's title and body
 did not change while the host read it (see [the
 relay](/adapter-app#the-relay-is-a-security-channel)). What it posts is
 masked, the title and the body each as one whole text, and its `@` mentions
@@ -772,7 +773,7 @@ of the program's own face and of `gh`.
 | `code-host-writes.merge-as` | either | `forbidden` | did not merge {it}: a cycle alone may ask it on the App's token, of a pull request that the App opened, and the App needs Contents and Pull requests write, and behind an upstream also Actions, Checks and Commit statuses read. A rule of the branch may refuse it too | 9 | 1 |
 | any | frame | `forbidden` | this container may not ask this, or this actor may not do it | 9 | 1 |
 | a write | either | `refused read-only` | read-only: nothing was written | 9 | 0 |
-| a write | frame | `refused invalid` | refused: an input is not valid, for example a tehas marker, or an edit with no title or body | 1 | 1 |
+| a write | frame | `refused invalid` | refused: an input is not valid, for example a tehas marker, a used approval mark, or an edit with no title or body | 1 | 1 |
 | `code-host-writes.merge-as` | frame | `unavailable not-sent timeout not-recorded` | not merged: the factory could not first keep a record of this merge, so nothing was sent. Ask again | 6 | 1 |
 | `code-host-writes.merge-as` | frame | `unavailable maybe-sent timeout earlier-merge` | an earlier merge of this pull request may have been made, and its end is not known, so this one was not sent. Read {it} before you ask again | 7 | 1 |
 | a write | frame | `unavailable not-sent timeout` | did not run this: its time went while it waited. Nothing was written; ask again | 6 | 1 |

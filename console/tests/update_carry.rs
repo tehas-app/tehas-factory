@@ -751,9 +751,8 @@ fn ended(h: &Host) -> String {
     fs::read_to_string(Home::new(&h.home).state(State::CommentsEnded)).unwrap()
 }
 
-/// The record that a comment approves no start holds the time only where the
-/// setting was on and the factory has worked: on every other host nothing
-/// waited on one, and no issue is told anything.
+/// The record that a comment approves no start holds the time where the setting
+/// was on, and `none` where the load says that it was off or not set.
 #[test]
 fn an_update_records_when_the_comment_approval_ended_only_where_it_was_on() {
     let now = || {
@@ -763,11 +762,10 @@ fn an_update_records_when_the_comment_approval_ended_only_where_it_was_on() {
     for (i, (line, store, time)) in [
         ("TEHAS_COMMENT_APPROVAL=on", true, true),
         ("TEHAS_COMMENT_APPROVAL='1'", true, true),
-        ("TEHAS_COMMENT_APPROVAL=on", false, false),
+        ("TEHAS_COMMENT_APPROVAL=on", false, true),
         ("TEHAS_COMMENT_APPROVAL=off", true, false),
         ("TEHAS_COMMENT_APPROVAL=0", true, false),
         ("TEHAS_COMMENT_APPROVAL=", true, false),
-        ("TEHAS_COMMENT_APPROVAL=maybe", true, false),
         ("#TEHAS_COMMENT_APPROVAL=on", true, false),
     ]
     .into_iter()
@@ -824,8 +822,144 @@ fn an_instance_that_cannot_be_read_ends_the_carry_with_69_and_no_record() {
     let r = h.sh(&format!("exec '{}' update carry", h.console().display()));
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(r.rc, 69, "{}", r.out);
-    has(&r.out, "could not read");
+    has(&r.out, "no instance.env in");
     assert!(!Home::new(&h.home).state(State::CommentsEnded).exists());
+}
+
+/// `console update carry` with 0, and whether it left the record out.
+fn carried_without_a_record(h: &Host) -> (bool, String) {
+    let r = h.sh(&format!("exec '{}' update carry", h.console().display()));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let record = Home::new(&h.home).state(State::CommentsEnded);
+    (!record.exists(), r.out)
+}
+
+/// The record holds what the load gives the setting, which runs instance.env:
+/// every way a shell sets it counts, in a file that this one sources too, and
+/// what stands in the environment alone does not.
+#[test]
+fn the_record_holds_what_the_load_gives_the_comment_approval() {
+    let private = ". \"$TEHAS_INSTANCE_DIR/private.env\"";
+    for (i, (lines, sourced, on)) in [
+        (private, "TEHAS_COMMENT_APPROVAL=on\n", true),
+        (private, "TEHAS_COMMENT_APPROVAL=off\n", false),
+        (
+            "export TEHAS_MILLWRIGHT_EPICS=on TEHAS_COMMENT_APPROVAL=on",
+            "",
+            true,
+        ),
+        ("TEHAS_COMMENT_APPROVAL=on;", "", true),
+        ("SWITCH=on\nTEHAS_COMMENT_APPROVAL=$SWITCH", "", true),
+        (": \"${TEHAS_COMMENT_APPROVAL:=off}\"", "", false),
+        (
+            "TEHAS_COMMENT_APPROVAL=on\nunset TEHAS_COMMENT_APPROVAL",
+            "",
+            false,
+        ),
+        ("NOTE='TEHAS_COMMENT_APPROVAL=on'", "", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let h = updating(&format!("ended-load-{i}"), lines, true, None);
+        fs::write(h.instance_dir().join("private.env"), sourced).unwrap();
+        let r = h.sh(&format!(
+            "export TEHAS_COMMENT_APPROVAL=on; exec '{}' update carry",
+            h.console().display()
+        ));
+        assert_eq!(r.rc, 0, "{lines} {sourced}: {}", r.out);
+        let said = ended(&h);
+        assert_eq!(said != "none\n", on, "{lines} {sourced}: {said}");
+    }
+}
+
+/// A byte that is no text elsewhere in the file hides nothing.
+#[test]
+fn a_byte_that_is_no_text_hides_no_comment_approval() {
+    let h = updating("ended-byte", "# a note", true, None);
+    let file = h.instance_dir().join("instance.env");
+    let mut bytes = fs::read(&file).unwrap();
+    bytes.extend(b"NOTE='\xff'\nTEHAS_COMMENT_APPROVAL=on\n");
+    fs::write(&file, bytes).unwrap();
+    assert!(ended(&h).trim_end().parse::<i64>().is_ok());
+}
+
+/// Where the load is not certain that the setting is off or not set, no `none`
+/// is written and one that stands goes. The run says why, shows no value, and
+/// goes on. The next update that is certain writes the record.
+#[test]
+fn a_comment_approval_that_is_not_certain_leaves_no_none() {
+    for (i, (line, why)) in [
+        (
+            "TEHAS_COMMENT_APPROVAL=perhaps",
+            "it holds neither on nor off",
+        ),
+        (
+            ". \"$TEHAS_INSTANCE_DIR/gone.env\"\nTEHAS_MAX_CYCLES=1",
+            "the shell complained",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for was in [None, Some("none\n")] {
+            let name = format!("ended-unsure-{i}-{}", was.is_some());
+            let mut h = updating(&name, line, true, None);
+            let record = Home::new(&h.home).state(State::CommentsEnded);
+            if let Some(text) = was {
+                fs::write(&record, text).unwrap();
+            }
+            let (absent, out) = carried_without_a_record(&h);
+            assert!(absent, "{line} {was:?}: {out}");
+            has(&out, why);
+            lacks(&out, "perhaps");
+            h.instance();
+            assert_eq!(ended(&h), "none\n", "{line} {was:?}");
+        }
+    }
+}
+
+/// A load that fails ends the carry with 69 and leaves the record as it was.
+#[test]
+fn a_load_that_fails_ends_the_carry_with_69_and_writes_no_record() {
+    for (i, line) in ["false", "exit 0", "if"].into_iter().enumerate() {
+        let h = updating(&format!("ended-load-fails-{i}"), line, true, None);
+        let r = h.sh(&format!("exec '{}' update carry", h.console().display()));
+        assert_eq!(r.rc, 69, "{line}: {}", r.out);
+        has(&r.out, "could not be read as shell");
+        assert!(!Home::new(&h.home).state(State::CommentsEnded).exists());
+    }
+}
+
+/// A new host, with no state yet, has `none` from its first install, so nothing
+/// tells it of a setting it never had.
+#[test]
+fn a_new_host_has_none_from_its_first_install() {
+    let mut h = Host::new("ended-new");
+    h.instance();
+    let _ = fs::remove_dir_all(Home::new(&h.home).state_dir());
+    assert_eq!(ended(&h), "none\n");
+}
+
+/// An update that stops between the load and the write leaves what was there,
+/// and the next one writes the record: a `none` of an earlier run gives way.
+#[test]
+fn an_update_that_stops_before_the_record_is_written_is_healed_by_the_next() {
+    for was in [None, Some("none\n")] {
+        let name = format!("ended-stopped-{}", was.is_some());
+        let h = updating(&name, "TEHAS_COMMENT_APPROVAL=on", true, None);
+        let home = Home::new(&h.home);
+        let record = home.state(State::CommentsEnded);
+        if let Some(text) = was {
+            fs::write(&record, text).unwrap();
+        }
+        fs::set_permissions(home.state_dir(), fs::Permissions::from_mode(0o500)).unwrap();
+        let r = h.sh(&format!("exec '{}' update carry", h.console().display()));
+        fs::set_permissions(home.state_dir(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(r.rc, 69, "{was:?}: {}", r.out);
+        assert_eq!(fs::read_to_string(&record).ok().as_deref(), was);
+        assert!(ended(&h).trim_end().parse::<i64>().is_ok(), "{was:?}");
+    }
 }
 
 /// A record that cannot be written stops the update before a program is

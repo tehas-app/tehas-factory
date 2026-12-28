@@ -208,11 +208,16 @@ the millwright's rules, as above. A comment approves no start, whoever writes
 it and whatever it says. The setting `TEHAS_COMMENT_APPROVAL` is accepted with
 any value until 3.0; it does nothing, and the load of the settings says so.
 
-`tehas update` to 2.4 or later reads that setting and keeps in
-`state/approval-comments` when it first found it on, else `none`. A time there
-stays; `none` gives way to a time at an update that finds the setting on. While
-the file is there and holds neither, [a hold comment](#a-hold-comment) counts as
-with a time, and the log says so. Where it was on:
+The first install and each `tehas update` to 2.4 or later read that setting as
+the load of `instance.env` gives it, a file that this one sources included, and
+keep the answer in `state/approval-comments`: the time of the first update that
+found it on, or `none` where it is off or not set. A time there stays; `none`
+gives way to a time at an update that finds the setting on. Where the answer is
+not certain, for the setting holds another word or the shell complained while it
+read the file, no `none` is written and the update says why. While the file is
+not there, or holds neither, [a hold comment](#a-hold-comment) counts as with a
+time, and the log says so at each poll: put the line right, or take it out,
+remove the file if it is there, and run `tehas update`. Where it was on:
 
 - an issue that carried `tehas:ready` or `tehas:blocked` then, with no label of
   an allowed account to start it, starts nothing. tehas says once on the issue
@@ -313,8 +318,8 @@ is held counts as waiting until its turn comes.
 
 The poll reads comments for a hold only on a host that a program manages:
 `TEHAS_ADAPTER_UPSTREAM` names an upstream, or `TEHAS_MANAGER_NAME` or
-`TEHAS_MANAGER_VERSION` is set. On any other host a hold comment counts only
-where `state/approval-comments` holds a time ([a comment approves no
+`TEHAS_MANAGER_VERSION` is set. On any other host a hold comment counts unless
+`state/approval-comments` says `none` ([a comment approves no
 start](#a-comment-approves-no-start)), and there on an issue that carries
 `tehas:ready` or `tehas:blocked`, and on the issue of a cycle that is about to
 merge its own pull request. Taking `tehas:ready` off always counts. For

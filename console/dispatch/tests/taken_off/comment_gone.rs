@@ -173,7 +173,7 @@ fn an_issue_that_waits_on_no_comment_is_told_of_none() {
         match record {
             Some("time") => updated(&w, 300),
             Some(text) => std::fs::write(&file, text).unwrap(),
-            None => assert!(!file.exists()),
+            None => std::fs::remove_file(&file).unwrap(),
         }
         let out = w.poll().out + &w.poll().out;
         assert_eq!(w.started(), "", "{record:?} {ago}: {out}");
@@ -355,22 +355,30 @@ fn a_hold_comment_counts_on_a_host_that_was_updated_with_the_setting_on() {
     }
 }
 
-/// Where the record is there and says neither a time nor `none`, a hold comment
-/// counts, and the log says why. With `none` it does not.
+/// Where the record is not there, or says neither a time nor `none`, a hold
+/// comment counts, and the log says why. With `none` it does not.
 #[test]
 fn a_hold_comment_counts_where_the_record_does_not_read() {
-    for (record, started) in [("", ""), ("17930x\n", ""), ("none\n", "7 ")] {
+    for (record, started) in [
+        (None, ""),
+        (Some(""), ""),
+        (Some("17930x\n"), ""),
+        (Some("none\n"), "7 "),
+    ] {
         let world = site(From::Epic, &[600], &[(MILL, 100, true)]);
         says(&world, ("alice", Id::Recorded), 400, HOLD);
         let (w, _served) = host(&world, From::Epic);
         let file = Home::new(&w.home).state(Kept::CommentsEnded);
-        std::fs::write(&file, record).unwrap();
+        match record {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
         let out = w.poll().out;
         assert_eq!(w.started(), started, "{record:?}: {out}");
         let warned = out.contains("holds neither a time nor `none`");
         assert_eq!(warned, started.is_empty(), "{record:?}: {out}");
         if warned {
-            starts_by_label(record, &w, &world);
+            starts_by_label(&format!("{record:?}"), &w, &world);
         }
     }
 }

@@ -101,21 +101,22 @@ impl Poll<'_> {
             || self.ready_wanted.iter().any(|(told, _)| *told == n)
     }
 
-    /// Says that the host's record does not read, and what holds until it does.
+    /// Says that the host's record is missing or does not read, and what holds
+    /// until it does. A host that a program manages counts hold comments anyway.
     pub(super) fn record_unread(&mut self) {
-        if self.s.comments_ended_unread {
+        if self.s.comments_ended_unread && !self.c.managed {
             let file = tehas_core::home::Home::of_text(&self.c.home)
                 .state(tehas_core::home::State::CommentsEnded);
             self.log(format!(
-                "WARN: {} holds neither a time nor `none`: a hold comment counts on this host until it does",
+                "WARN: {} is not there, or holds neither a time nor `none`: a hold comment counts on this host until it does",
                 file.display()
             ));
         }
     }
 
     /// Whether hold comments count for a start of `n` on a host no program
-    /// manages: on one whose record holds a time or does not read, for an issue
-    /// that a label asks for.
+    /// manages: on one whose record does not say `none`, for an issue that a
+    /// label asks for.
     pub(super) fn label_holds(&self, n: u64) -> bool {
         (self.s.comments_ended.is_some() || self.s.comments_ended_unread)
             && self.work(n).is_some_and(|w| {

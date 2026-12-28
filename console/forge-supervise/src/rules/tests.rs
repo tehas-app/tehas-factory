@@ -397,6 +397,25 @@ fn the_number_is_the_ports_number() {
 }
 
 #[test]
+fn a_text_that_reads_as_a_used_approval_mark_is_refused() {
+    let mark = tehas_core::approval::used_mark_text("2501240001");
+    assert_eq!(comment(3, &mark), Err(Why::UsedMark));
+    assert_eq!(open(&mark, "b"), Err(Why::UsedMark));
+    assert_eq!(comment(3, &format!("\n  {mark}")), Err(Why::UsedMark));
+    // A character the posted text drops gets no mark past the check.
+    for hidden in [
+        format!("\u{200b}{mark}"),
+        mark.replacen("used", "us\u{200b}ed", 1),
+        mark.replacen("approval", "appr\u{2060}oval", 1),
+    ] {
+        assert_eq!(comment(3, &hidden), Err(Why::UsedMark), "{hidden:?}");
+        assert_eq!(open(&hidden, "b"), Err(Why::UsedMark), "{hidden:?}");
+    }
+    // The words inside other text are no mark, and go through.
+    assert!(comment(3, &format!("Note: {mark}")).is_ok());
+}
+
+#[test]
 fn a_marker_with_a_character_the_posted_text_drops_is_refused() {
     let marked = marked();
     for body in [

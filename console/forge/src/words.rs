@@ -193,7 +193,7 @@ pub const ROWS: &[Row] = &[
         On::Writes,
         Some(Form::Frame),
         &["refused invalid"],
-        "refused: an input is not valid, for example a tehas marker, or an edit with no title or body",
+        "refused: an input is not valid, for example a tehas marker, a used approval mark, or an edit with no title or body",
     ),
     row(
         MERGE,

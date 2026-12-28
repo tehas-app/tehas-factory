@@ -267,8 +267,10 @@ It cannot approve or start work through it. You do these in the browser:
 
 - setting or taking off one of tehas's own labels: `tehas:finish` is the one a
   session may set and take off;
-- a comment that names what a `tehas:blocked` issue waits for, and one that
-  says only `retry` or `retry-text`.
+- a comment that names what a `tehas:blocked` issue waits for, one that says
+  only `retry` or `retry-text`, and one that is the line `Start #<number> on
+  <sum>`, which approves a start on a host of before 2.4 and is refused until
+  3.0.
 
 This holds for forge.sock alone. While the image has `gh`, the session also
 holds your token, and with it an agent can still do all of the above in your

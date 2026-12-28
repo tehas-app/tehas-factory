@@ -86,6 +86,7 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use tehas_core::approval::used_mark_of;
 use tehas_core::text::{has_marker, posted};
 use tehas_forge_supervise::rules::{self, Rules, State, Why};
 use tehas_ports::{
@@ -233,6 +234,16 @@ pub fn plan(f: &Fields, project: &str) -> Result<Ask, String> {
     let texts = [title.as_deref(), body.as_deref()];
     if texts.into_iter().flatten().any(has_marker) {
         return Err(MARKER.to_string());
+    }
+    // A release before 2.4 posts a used mark: until 3.0 one from a cycle,
+    // posted as the bot, would read there as the factory's and spend a
+    // person's approval.
+    if texts
+        .into_iter()
+        .flatten()
+        .any(|t| used_mark_of(t.trim_start()).is_some())
+    {
+        return Err(no("refuses text that reads as a used approval mark"));
     }
     match (f.op.as_str(), issue, title, body) {
         ("open", None, Some(title), Some(body)) => Ok(Ask::Open { title, body }),
@@ -1215,7 +1226,7 @@ mod tests {
         }
         // The plan's refusals are the relay's own lines, and forge.sock's
         // `refused/invalid` with no rule word.
-        for why in [Why::Marker, Why::NoText, Why::Unread] {
+        for why in [Why::Marker, Why::UsedMark, Why::NoText, Why::Unread] {
             assert_eq!(why.outcome(), Outcome::Refused(Refusal::Invalid), "{why:?}");
             assert_eq!(why.cause(), None, "{why:?}");
         }
@@ -1274,6 +1285,43 @@ mod tests {
             assert!(why.starts_with("tehas: the relay"), "{f:?}: {why}");
             assert!(why.contains("number"), "{f:?}: {why}");
         }
+    }
+
+    #[test]
+    fn a_text_that_reads_as_a_used_approval_mark_is_refused() {
+        let mark = tehas_core::approval::used_mark_text("2501240001");
+        let refused = Err(super::no("refuses text that reads as a used approval mark"));
+        for f in [
+            fields("comment", Some("3"), None, Some(&mark)),
+            fields("open", None, Some(&mark), Some("b")),
+        ] {
+            assert_eq!(plan(&f, REPO), refused, "{f:?}");
+        }
+        let led = format!("\n  {mark}");
+        assert_eq!(
+            plan(&fields("comment", Some("3"), None, Some(&led)), REPO),
+            refused
+        );
+        // A character the posted text drops gets no mark past the check.
+        for hidden in [
+            format!("\u{200b}{mark}"),
+            mark.replacen("used", "us\u{200b}ed", 1),
+            mark.replacen("approval", "appr\u{2060}oval", 1),
+        ] {
+            assert_eq!(
+                plan(&fields("comment", Some("3"), None, Some(&hidden)), REPO),
+                refused,
+                "{hidden:?}"
+            );
+            assert_eq!(
+                plan(&fields("open", None, Some(&hidden), Some("b")), REPO),
+                refused,
+                "{hidden:?}"
+            );
+        }
+        // The words inside other text are no mark, and go through.
+        let quoted = format!("Note: {mark}");
+        assert!(plan(&fields("comment", Some("3"), None, Some(&quoted)), REPO).is_ok());
     }
 
     /// A marker of another item, as a cycle could write one.

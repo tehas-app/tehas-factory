@@ -1711,10 +1711,10 @@ pub struct Snapshot {
     pub refines: Option<PlanList>,
     /// The open issues that were told what `tehas:refine` does.
     pub refine_told: Vec<u64>,
-    /// When the host's record of `State::CommentsEnded` was made; None on a
-    /// host with none.
+    /// When the host's record of `State::CommentsEnded` was made; None where it
+    /// says `none`, is not there or does not read.
     pub comments_ended: Option<i64>,
-    /// That record is there and does not read.
+    /// That record is not there or does not read.
     pub comments_ended_unread: bool,
     /// What each state/approval/<n>.said holds, by issue.
     pub approval_said: BTreeMap<u64, String>,

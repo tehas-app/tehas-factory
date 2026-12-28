@@ -660,11 +660,14 @@ fn begun_home(name: &str) -> World {
     w
 }
 
-/// What the record of `State::CommentsEnded` of `w` holds.
-fn comments_ended(w: &World, text: &str) {
+/// The record of `State::CommentsEnded` of `w` holds `text`, or is not there.
+fn comments_ended(w: &World, text: Option<&str>) {
     use tehas_core::home::{Home, State};
     let record = Home::new(&w.home).state(State::CommentsEnded);
-    std::fs::write(record, text).expect("written");
+    match text {
+        Some(text) => std::fs::write(record, text).expect("written"),
+        None => std::fs::remove_file(record).expect("removed"),
+    }
 }
 
 /// The look a cycle has, on `site`.
@@ -815,9 +818,9 @@ fn a_hold_comment_leaves_the_pull_request_open() {
     }
 }
 
-/// On a host that no program manages, a comment holds the issue it is on where
-/// an update found that a comment approved one, as at a start, and where that
-/// record does not read. A cycle that began on a comment merges as any other.
+/// On a host that no program manages, a comment holds the issue it is on, as at
+/// a start, unless the host's record says that no comment ever approved one: a
+/// record that is missing or does not read holds. A cycle that began on a comment merges as any other.
 #[test]
 fn a_hold_comment_leaves_the_pull_request_open_on_a_host_whose_record_says_so() {
     let on_issue = Added {
@@ -839,7 +842,7 @@ fn a_hold_comment_leaves_the_pull_request_open_on_a_host_whose_record_says_so() 
         ("no hold", &NOTHING, time, None),
         ("on the epic and the pull request", &elsewhere, time, None),
         ("never on", &on_issue, Some("none\n"), None),
-        ("no record", &on_issue, None, None),
+        ("no record", &on_issue, None, Some(held_by)),
     ];
     for (case, added, record, why) in cases {
         for by_comment in [true, false] {
@@ -848,9 +851,7 @@ fn a_hold_comment_leaves_the_pull_request_open_on_a_host_whose_record_says_so() 
             if by_comment {
                 w.by_comment();
             }
-            if let Some(text) = record {
-                comments_ended(&w, text);
-            }
+            comments_ended(&w, record);
             let world = begun(added);
             let site = Arc::new(FakeSite::new(&world));
             let look = real_look(&w, site.clone(), false);
@@ -872,7 +873,7 @@ fn a_hold_comment_leaves_the_pull_request_open_on_a_host_whose_record_says_so() 
 fn unread_comments_leave_the_pull_request_open_on_a_host_whose_record_says_so() {
     let w = begun_home("merge-comments-unread");
     w.by_comment();
-    comments_ended(&w, "1793000000\n");
+    comments_ended(&w, Some("1793000000\n"));
     let world = begun(&NOTHING);
     let comments = Op::Blueprints(BlueprintsOp::Comments);
     let look = Faulty::new(FakeSite::new(&world)).on(comments, Fault::Timeout);

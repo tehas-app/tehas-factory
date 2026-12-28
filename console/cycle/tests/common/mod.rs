@@ -311,6 +311,8 @@ impl World {
             "tehas-bot[bot]\n",
         )
         .unwrap();
+        // As an install leaves it where the setting is not there.
+        fs::write(Home::new(&w.home).state(State::CommentsEnded), "none\n").unwrap();
         w.instance(&[
             "TEHAS_ADAPTER_APP_ID=1",
             "TEHAS_REPO=acme/widget",

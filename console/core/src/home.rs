@@ -51,9 +51,9 @@ pub enum State {
     CodeIndexRc,
     /// The commit and indexer image the code index was made from.
     CodeIndexState,
-    /// When this host's first update to a release in which a comment approves
-    /// no start ran (Unix seconds), or `none` where none could before
-    /// (console/ops/src/update/carry.rs).
+    /// When an update to a release in which a comment approves no start first
+    /// found that one could before (Unix seconds), or `none` where the load
+    /// said that none could (console/ops/src/update/carry.rs).
     CommentsEnded,
     /// The ask a poll is started on.
     DispatchAgain,

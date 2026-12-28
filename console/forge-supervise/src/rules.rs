@@ -9,8 +9,8 @@
 //!    masks a log, every `@` mention broken by a zero-width space. The
 //!    checks read that text, never the text as given.
 //! 2. On blueprint-writes: a marker in the title or the body is refused,
-//!    then the shape of the op (an edit names a title or a body). On
-//!    code-host-writes the
+//!    then a text that reads as a used approval mark, then the shape of
+//!    the op (an edit names a title or a body). On code-host-writes the
 //!    text is masked and its mentions broken, and no marker is refused:
 //!    pi-rukas v1.0.0 writes its own spec block into a change's body. A
 //!    merge's subject is masked, its mentions as they came.
@@ -40,6 +40,7 @@ use std::sync::{Mutex, MutexGuard};
 use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::sockets::Port;
 use tehas_adapter_api::typed::{decode, encode};
+use tehas_core::approval::used_mark_of;
 use tehas_core::text::{has_marker, masked, posted};
 use tehas_ports as p;
 use tehas_ports::{
@@ -105,6 +106,8 @@ pub enum Op {
 pub enum Why {
     /// The posted text holds a marker.
     Marker,
+    /// The posted text reads as a used approval mark.
+    UsedMark,
     /// An edit with neither a title nor a body.
     NoText,
     /// The cycle has made [`MAX_WRITES`].
@@ -182,7 +185,9 @@ impl Why {
     /// The outcome the container is answered with.
     pub fn outcome(self) -> Outcome {
         match self {
-            Why::Marker | Why::NoText | Why::Unread => Outcome::Refused(Refusal::Invalid),
+            Why::Marker | Why::UsedMark | Why::NoText | Why::Unread => {
+                Outcome::Refused(Refusal::Invalid)
+            }
             Why::Spent
             | Why::CommentScope
             | Why::EditScope
@@ -217,10 +222,16 @@ impl Why {
     }
 }
 
-/// The check of a blueprint's posted texts: no marker.
+/// The checks of a blueprint's posted texts: no marker, then no used
+/// approval mark. A release before 2.4 posts a used mark: until 3.0 one from a
+/// cycle, posted as the bot, would spend a person's approval there.
 fn checked(texts: &[Option<&str>]) -> Result<(), Why> {
-    if texts.iter().flatten().any(|t| has_marker(t)) {
+    let texts = || texts.iter().flatten();
+    if texts().any(|t| has_marker(t)) {
         return Err(Why::Marker);
+    }
+    if texts().any(|t| used_mark_of(t.trim_start()).is_some()) {
+        return Err(Why::UsedMark);
     }
     Ok(())
 }

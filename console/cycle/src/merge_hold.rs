@@ -34,8 +34,8 @@ const READS: Duration = Duration::from_secs(20);
 const CALLER: &str = "merge";
 
 /// The accounts whose word counts, and which hold comments do. On a host that
-/// a program manages they all count. On any other the issue's own count, where
-/// the record of `State::CommentsEnded` holds a time or does not read.
+/// a program manages they all count. On any other the issue's own count, unless
+/// the record of `State::CommentsEnded` says `none`.
 #[derive(Clone, Debug)]
 pub struct Who {
     pub allowed: String,
