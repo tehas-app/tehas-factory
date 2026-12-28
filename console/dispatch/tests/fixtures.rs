@@ -299,7 +299,7 @@ fn expand(c: &Value, snap: &mut Value) {
         snap["slice"]["show"] =
             json!({"FragmentPath": "", "ActiveState": "inactive", "MemoryMax": "infinity"});
     }
-    // work: what gh api repos/<repo>/issues/<n> answers, over an open issue.
+    // work: what the site answers for the issue, over an open one.
     // body: the body of the edit record, the text an approval binds. spec: the
     // same field, named for the pi-spec v1 block a lean case puts in the body.
     for (key, field) in [("work", "work"), ("body", "edit"), ("spec", "edit")] {
@@ -494,7 +494,7 @@ fn expand(c: &Value, snap: &mut Value) {
         }
     }
     snap["issues"] = Value::Object(is);
-    // What gh api answers for an issue marked tehas:running: open, and
+    // What the site answers for an issue marked tehas:running: open, and
     // carrying the mark.
     let marked: Vec<u64> = snap["marked"]
         .as_array()

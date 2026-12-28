@@ -3,7 +3,7 @@
 //! the issues they decide about, the store's read verbs, and this host's files
 //! and locks. Nothing is written.
 
-use super::run::{Calls, GhFail};
+use super::run::{Calls, ReadFail};
 use super::who::Who;
 use super::{board, comments, credit, host, models, queue_shapes, store};
 use crate::apply::{said_file, SAID_MAX};
@@ -87,7 +87,8 @@ fn repo_name(src: &mut Sources) -> Option<String> {
 pub fn fill(src: &Sources, snap: &mut Value, needs: &[&str]) -> bool {
     let mut read = false;
     if needs.contains(&"images") && snap.get("images").is_none() {
-        snap["images"] = models::images(&src.models, &src.endpoint.0, &src.endpoint.1);
+        let (url, key) = &src.endpoint;
+        snap["images"] = models::images(&src.models, url, key, &models::server());
         read = true;
     }
     if needs.contains(&"continues") && snap.get("continues").is_none() {
@@ -153,7 +154,7 @@ fn queue_history() -> Vec<(tehas_ports::HappenedKind, tehas_ports::Window)> {
 /// The numbers of the open tickets this seam cannot give as issues come
 /// back beside it, each with the line of why: they hold a slot and are
 /// never started.
-fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
+fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, ReadFail> {
     use std::num::NonZeroU32;
     use tehas_ports::{
         BoardAsk, Bound, ChangeStates, Depth, Filter, Mark, Outcome, State, TicketKey, Window,
@@ -164,7 +165,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
             true => tehas_ports::UNKNOWN_QUERY,
             false => tehas_core::adapter_fails::line_of(&o),
         });
-        GhFail {
+        ReadFail {
             line: format!(
                 "ERROR: the {what} of the queue could not be read: {}",
                 said_briefly(&o)
@@ -189,13 +190,13 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     // reads nothing apart for it.
     ask.marks_not_read = vec![tehas_ports::Mark::State(tehas_ports::State::Running)];
     let (work, met) = {
-        let board = src.board.as_mut().ok_or_else(|| GhFail {
+        let board = src.board.as_mut().ok_or_else(|| ReadFail {
             line: "ERROR: the poll has no board handle to read the queue by".to_string(),
         })?;
         let work = again_in_time(|| board.open_work(&ask, bound)).map_err(|o| {
             let more = unread_queue(&o, tehas_adapter_api::caller::too_long());
             let failed = fail("open work", o);
-            GhFail {
+            ReadFail {
                 line: failed.line + &more,
             }
         })?;
@@ -206,7 +207,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     };
     let mark_name = src.mark_name;
     let (closed_running, labels, marks) = {
-        let tickets = src.tickets.as_mut().ok_or_else(|| GhFail {
+        let tickets = src.tickets.as_mut().ok_or_else(|| ReadFail {
             line: "ERROR: the poll has no tickets handle to read the queue by".to_string(),
         })?;
         // The closed issues that still carry the running mark, as the page
@@ -243,7 +244,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         .improvement_type
         .as_ref()
         .map(|_| {
-            let tickets = src.tickets.as_mut().ok_or_else(|| GhFail {
+            let tickets = src.tickets.as_mut().ok_or_else(|| ReadFail {
                 line: "ERROR: the poll has no tickets handle to read the queue by".to_string(),
             })?;
             again(|| tickets.kinds())
@@ -481,7 +482,7 @@ fn past_the_read(got: &tehas_ports::Got<Took<TicketEvent>>) -> bool {
 
 /// The snapshot, or the line the poll logs when a read it cannot do
 /// without failed.
-pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
+pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, ReadFail> {
     let home = src.home;
     let who = Who::of(home, c);
     let mut s = json!({"now": src.now, "hostname": host::hostname()});
@@ -500,7 +501,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     if c.read_only {
         // Records that cannot be read are not none: the poll would start the
         // same issue again, so it ends here, as a failed queue read does.
-        let ran = tehas_core::read_only::recorded_checked(home).map_err(|e| GhFail {
+        let ran = tehas_core::read_only::recorded_checked(home).map_err(|e| ReadFail {
             line: format!(
                 "ERROR: {} cannot be read: {e}. The poll does nothing until it can",
                 State::ReadOnly.relative()
@@ -555,7 +556,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         m,
         &tehas_core::accounts::bot_key(&c.bot_login)
     )));
-    let ids_unread = ids.err().map(|u| GhFail {
+    let ids_unread = ids.err().map(|u| ReadFail {
         line: format!(
             "the bot's user id cannot be read, so no answer counts: {}",
             u.says(tehas_core::accounts::FILE)
@@ -779,7 +780,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     }
     s["running"] = Value::Array(running.clone());
     s["slice"] = host::slice(home, &locks);
-    let (endpoint, url, key) = models::endpoint(&src.models);
+    let (endpoint, url, key) = models::endpoint(&src.models, &models::server());
     s["endpoint"] = endpoint;
     src.endpoint = (url, key);
     let work_dir = std::env::var("TEHAS_WORK_DIR").unwrap_or_default();

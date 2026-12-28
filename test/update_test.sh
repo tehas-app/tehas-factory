@@ -10,7 +10,6 @@
 t_console || t_bad "no console: $t_console_why"
 T_APP_WORLD=0
 update="$T_ROOT/libexec/update"
-t_stub gh
 checkout=$T/home/tehas/platform
 
 # A platform checkout and an install.sh that records a run, to show the

@@ -1,0 +1,1 @@
+{"plugin": 2, "spec": "2.0.0-r8", "name": "relay", "label": "Floorplan", "asks": ["http"], "driver": "dist/driver/main.js", "timeout": 1, "kind": "adapter", "runtime": "component", "adapter": {"world": "tehas:adapter@1.0.0", "component": "dist/wasm/relay.wasm", "realms": ["code-host", "issues"], "ports": ["https"], "credential": "token"}}
