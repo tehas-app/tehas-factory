@@ -686,7 +686,12 @@ fn what_a_person_gave_after_a_comment_whose_answer_was_lost_stays() {
             nothing_fails(&t);
             let said = comments(&t);
             assert_eq!(said.len(), 1, "{case}");
-            let now = tehas_core::time::now();
+            // The try was a while ago.
+            let now = tehas_core::time::now() - 600;
+            let out = Home::new(&t.w.home).plan_file(7, ".out");
+            let mut kept: Value = serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+            kept["over"]["tried"] = json!(now);
+            fs::write(&out, kept.to_string()).unwrap();
             let site = open_issues().ticket(7, |i| {
                 let i = match edited {
                     Some(on) => i.note_edited(
