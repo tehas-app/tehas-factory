@@ -39,7 +39,7 @@ tehasbot github-writes         # refused with exit 1: the operator adapter makes
 tehasbot adapter-writes        # refused with exit 1: no command keeps a list of the writes of the day
 tehasbot mcp serve            # the read-only MCP server; what tehas-mcp.service runs
 tehasbot mcp fetch            # fetch its shared checkout; what tehas-mcp-fetch@.service runs
-tehasbot read serve           # the read interface's server, still being built
+tehasbot read serve           # the read interface's server, still being built; what tehas-read.service runs
 tehasbot plugin-gate          # the gate of the plugins' views; what tehas-plugin-gate.service runs
 ```
 
@@ -49,6 +49,8 @@ as a cycle ends), the previews' `tehas-preview.timer` and
 by a person), `tehas-mcp.service` (installed, and enabled by a person; it runs
 `tehasbot mcp serve` only while `TEHAS_MCP=1`, and
 [The MCP server](/mcp-server) is how it is switched on),
+`tehas-read.service` (installed, and enabled by a person; it runs
+[`tehasbot read serve`](#tehasbot-read-serve) only while `TEHAS_READ_SERVER` is on),
 the gate of the plugins' views, `tehas-plugin-gate.service`, which runs
 `tehasbot plugin-gate`
 ([the plugins' gate](/tools-control#the-gate-of-the-views)), installed only while
@@ -440,7 +442,9 @@ call.
 
 The server of the read interface, which is still being built
 ([what it leaves visible](/contract#read-interface)): a release that builds it
-refuses `TEHAS_READ_SERVER=on` in every command. No unit runs the command yet.
+refuses `TEHAS_READ_SERVER=on` in every command. `tehas-read.service` runs the
+command. Two steps switch it on: `TEHAS_READ_SERVER=on` in `~/.config/tehas/env`, and
+`systemctl --user enable --now tehas-read.service`.
 
 While the setting is off or unset, the command removes a container left running,
 starts nothing and exits 0, so the unit stays stopped. When
@@ -458,7 +462,8 @@ the other is ended too, and the command ends.
 
 The container runs as the tehas user, with a read-only root, no capabilities,
 `no-new-privileges`, 256 MB of memory, 128 processes, and at most two processors and
-half of the host's. It is given, all read only, `~/tehas/live`, `~/tehas/mcp`,
+half of the host's. The unit, which holds the part on the host, has 256 MB and half a
+processor. The container is given, all read only, `~/tehas/live`, `~/tehas/mcp`,
 `~/tehas/logs`, `~/tehas/read`, its program and the folder of that socket. The host's
 names to mask are arguments. The salted sums of its secret values are in
 `TEHAS_MCP_MASK`, not the values. It is given nothing else.

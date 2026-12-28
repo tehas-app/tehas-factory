@@ -41,14 +41,19 @@ pub(crate) const UNITS: &[&str] = &[
     "tehas-dispatch.timer",
     "tehas-mcp.service",
     "tehas-mcp-fetch.socket",
+    READ_UNIT,
     "tehas-preview.timer",
     "tehas-preview-sweep.timer",
     "tehas-clean.timer",
 ];
 
+/// The unit of the read interface's server.
+const READ_UNIT: &str = "tehas-read.service";
+
 /// The programs a long-running unit runs, and that unit.
 const SERVERS: &[(&str, &str)] = &[
     ("tehas-mcp", "tehas-mcp.service"),
+    ("tehas-read", READ_UNIT),
     ("tehas-plugin-gate", "tehas-plugin-gate.service"),
 ];
 
@@ -120,8 +125,8 @@ fn steps_for_in(sources: &[String], get: &dyn Fn(&str) -> String) -> Vec<String>
     let any = |test: &dyn Fn(&str) -> bool| sources.iter().any(|s| test(s));
     let mut steps = Vec::new();
     // A server runs the program it started with: a new one reaches it only
-    // when its unit starts it again. The MCP server's container mounts its
-    // binary, so the same holds there.
+    // when its unit starts it again. The containers of the MCP server and of
+    // the read server mount their binaries, so the same holds there.
     let servers: Vec<&str> = SERVERS
         .iter()
         .filter(|(program, _)| any(&|s| s.ends_with(&format!("/{program}"))))
@@ -488,6 +493,19 @@ mod tests {
             [format!("units {}", UNITS.join(" "))]
         );
         assert!(asked(&["libexec/dispatch"]).is_empty());
+    }
+
+    /// The harm: the port goes on with the program from before the update.
+    #[test]
+    fn a_new_read_server_restarts_its_unit_and_only_it() {
+        let one = ["units tehas-read.service"];
+        assert_eq!(
+            asked(&["/src/console/target/x86_64-unknown-linux-musl/release/tehas-read"]),
+            one
+        );
+        assert_eq!(asked(&["libexec/tehas-read"]), one);
+        assert!(valid(one[0]));
+        assert!(UNITS.contains(&"tehas-read.service"));
     }
 
     #[test]

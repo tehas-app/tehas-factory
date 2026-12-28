@@ -262,6 +262,33 @@ fn a_gate_on_the_port_keeps_it_and_both_settings_are_named() {
     host.starts();
 }
 
+/// Each line of the unit's service, comments left out. The harms: a flood at the
+/// port takes the factory's processor and memory; a start that cannot work is
+/// made every five seconds; a stop leaves a part that has the port.
+#[test]
+fn the_unit_has_its_bounds_and_ends_every_part() {
+    let file = common::root().join("host/systemd/tehas-read.service");
+    let unit = fs::read_to_string(file).unwrap();
+    let (_, service) = unit.split_once("[Service]\n").unwrap();
+    let (service, install) = service.split_once("\n[Install]\n").unwrap();
+    let mut lines: Vec<&str> = service
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    lines.sort_unstable();
+    let want = [
+        "CPUQuota=50%",
+        "ExecStart=/bin/bash -c \". %h/tehas/env.sh && exec %h/tehas/bin/tehasbot read serve\"",
+        "MemoryMax=256M",
+        "NoNewPrivileges=yes",
+        "Restart=on-failure",
+        "RestartPreventExitStatus=78",
+        "RestartSec=5",
+    ];
+    assert_eq!(lines, want);
+    assert_eq!(install, "WantedBy=default.target\n");
+}
+
 // --- what it refuses ---------------------------------------------------------
 
 /// The harm: both doors show a secret alike, because its file was passed over

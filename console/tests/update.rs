@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use tehas_core::home::{Home, State};
 use tehas_core::testing::write_exe;
 
-const UNITS: &str = "tehas-dispatch.timer tehas-mcp.service tehas-mcp-fetch.socket tehas-preview.timer tehas-preview-sweep.timer tehas-clean.timer";
+const UNITS: &str = "tehas-dispatch.timer tehas-mcp.service tehas-mcp-fetch.socket tehas-read.service tehas-preview.timer tehas-preview-sweep.timer tehas-clean.timer";
 
 /// The pi-rukas head of the image cases: forty b.
 const IMAGE_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -861,7 +861,7 @@ fi"#,
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
         &r.out,
-        "systemd: restarted tehas-mcp.service tehas-mcp-fetch.socket tehas-preview.timer tehas-preview-sweep.timer tehas-clean.timer",
+        "systemd: restarted tehas-mcp.service tehas-mcp-fetch.socket tehas-read.service tehas-preview.timer tehas-preview-sweep.timer tehas-clean.timer",
     );
     lacks(&r.out, "no unit was restarted");
 }

@@ -2470,13 +2470,13 @@ migration, `tehas-<schema>-<time>.db`, are kept beside them and never removed.
 
 ```
 tehas drain --wait 3600         # start nothing, wait for the running cycles
-systemctl --user stop 'tehas-*.timer' 'tehas-*.path' tehas-mcp.service
+systemctl --user stop 'tehas-*.timer' 'tehas-*.path' tehas-mcp.service tehas-read.service
 systemctl --user list-units 'tehas-*' --state=active   # wait until no service is listed
 cd ~/tehas/state
 mv tehas.db tehas.db.broken; rm -f tehas.db-wal tehas.db-shm
 cp backup/tehas-<YYYYMMDD>.db tehas.db && chmod 600 tehas.db
 tehas state check
-systemctl --user start tehas-mcp.service
+systemctl --user start tehas-mcp.service tehas-read.service   # each ends at once while its setting is off
 systemctl --user start $(systemctl --user list-unit-files 'tehas-*.timer' 'tehas-*.path' --state=enabled --no-legend | cut -d' ' -f1)
 tehas limit clear
 ```

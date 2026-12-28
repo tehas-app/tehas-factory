@@ -2355,7 +2355,8 @@ What it does not catch:
   stands beside a value of some 3.5 KB, makes `console --mask` hide the rest of
   the input: too much, not too little.
 - A program reads the files once, at its start. The MCP server knows a changed
-  secret after `systemctl --user try-restart tehas-mcp.service`, a running
+  secret after `systemctl --user try-restart tehas-mcp.service`, the server of
+  the read interface after the same with `tehas-read.service`, a running
   cycle or session only once it has ended and another starts.
 - The mask does not remember a secret that was replaced. Delete the old one at
   the code host, or where the model is served: it is valid until then, and logs

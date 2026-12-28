@@ -40,7 +40,7 @@ instance
 t_stub systemctl 'echo "Failed to connect to bus: No such file or directory" >&2; exit 1'
 t_run "$install"
 t_eq "$t_rc" 0
-t_contains "$t_out" "next: units tehas-dispatch.timer tehas-mcp.service tehas-mcp-fetch.socket tehas-preview.timer tehas-preview-sweep.timer tehas-clean.timer"
+t_contains "$t_out" "next: units tehas-dispatch.timer tehas-mcp.service tehas-mcp-fetch.socket tehas-read.service tehas-preview.timer tehas-preview-sweep.timer tehas-clean.timer"
 t_eq "$(t_calls systemctl)" "--user daemon-reload"
 t_contains "$t_out" "the first install's core units are not enabled: systemctl --user enable failed"
 t_lacks "$(t_calls gh)" "label create"
@@ -59,7 +59,7 @@ t_run "$part/install.sh"
 t_eq "$t_rc" 1
 t_contains "$t_out" "is missing from this checkout"
 t_lacks "$t_out" "next: "
-t_eq "$(cat "$th/state/update-pending")" "units tehas-dispatch.timer tehas-mcp.service tehas-mcp-fetch.socket tehas-preview.timer tehas-preview-sweep.timer tehas-clean.timer
+t_eq "$(cat "$th/state/update-pending")" "units tehas-dispatch.timer tehas-mcp.service tehas-mcp-fetch.socket tehas-read.service tehas-preview.timer tehas-preview-sweep.timer tehas-clean.timer
 sandbox
 docs --force-recreate
 edge --force-recreate"
