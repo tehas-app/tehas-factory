@@ -143,15 +143,15 @@ fn a_start_from_the_unit_refuses_a_refresh_over_a_comment_row() {
     started_on(&w, "alice", "approved");
     w.by_comment();
     w.approve("alice", "refresh", 1_760_000_000, REFRESH);
-    let before = starts(&w);
+    let before = w.attempt();
     let r = w.run7();
+    assert_eq!(w.attempt(), before, "{:?}", r.out);
     assert_eq!(r.rc, 77, "{:?}", r.out);
     has(
         &r.out,
         "refuse #7: the approval on record is a comment, which starts no cycle",
     );
     nothing_ran(&w);
-    assert_eq!(starts(&w), before);
 }
 
 /// A start from the unit asks the proof of the row a derived one rests on.
