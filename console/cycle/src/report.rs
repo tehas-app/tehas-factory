@@ -665,7 +665,6 @@ fn repeats(f: &Facts, sig: &str, step: &str) -> bool {
         ) == sig
 }
 
-/// The report of a cycle that ended.
 /// The image on the record of this attempt and the pi-rukas commit of its
 /// label, each empty when it is not there or of another shape.
 pub fn record_image(rec: &Value, attempt: u64) -> (String, String) {
@@ -752,6 +751,7 @@ impl LeanKind {
     }
 }
 
+/// The report of a cycle that ended.
 pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     let mut r = Report::default();
     let issue = f.issue;

@@ -24,7 +24,8 @@ pub(super) struct Counts {
 /// 1. `report` makes it from the result, the run log and the progress.
 /// 2. [`stopped`] sets `status`, `step` and `step_from` for a stop from
 ///    outside the runner, and adds to `killed`.
-/// 3. [`own_cap`] sets `cap` and `reason` for an end the runner gave no cap.
+/// 3. [`own_cap`] sets `cap` and `reason` where tehas or the container ended
+///    the run.
 ///
 /// After that it is only read: the arms of the report write the status of the
 /// record's [`End`](super::record::End).
