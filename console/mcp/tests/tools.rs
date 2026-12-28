@@ -1,7 +1,7 @@
 // The tools against live files with planted keys that must never come out.
 
 use crate::common;
-use common::{described, key_paths, schema_of, SESSIONS_SHAPE};
+use common::{described, key_paths, schema_of, schema_paths, SESSIONS_SHAPE};
 
 use mcp::snapshot::Snapshot;
 use mcp::tools::{list_scoped, Dirs, Output, Scope, ToolError};
@@ -44,26 +44,6 @@ fn copy(name: &str) -> TestDir {
         std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
     }
     dir
-}
-
-// The paths an outputSchema names, in the same shape as the paths of an
-// answer. The five tools name no map, so their schema needs none of the
-// `*` normalisation the session tools need.
-fn schema_paths(s: &Value, prefix: &str, out: &mut BTreeSet<String>) {
-    if let Some(props) = s["properties"].as_object() {
-        for (k, v) in props {
-            let p = if prefix.is_empty() {
-                k.clone()
-            } else {
-                format!("{prefix}.{k}")
-            };
-            out.insert(p.clone());
-            schema_paths(v, &p, out);
-        }
-    }
-    if s["type"] == "array" {
-        schema_paths(&s["items"], &format!("{prefix}[]"), out);
-    }
 }
 
 // The paths of a pick spec, in the same shape: an object names its keys and

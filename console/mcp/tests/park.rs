@@ -1,7 +1,7 @@
 // factory_park over a snapshot and a logs dir written by the tests.
 
 use crate::common;
-use common::SESSIONS_SHAPE;
+use common::{schema_paths, SESSIONS_SHAPE};
 
 use mcp::tools::{list_scoped, Dirs, Output, Scope, ToolError};
 use serde_json::{json, Value};
@@ -434,24 +434,6 @@ fn a_field_of_another_type_is_left_out() {
         "userAction",
     ] {
         assert!(out.get(k).is_none(), "{k}: {out}");
-    }
-}
-
-fn schema_paths(s: &Value, prefix: &str, out: &mut BTreeSet<String>) {
-    if let Some(props) = s["properties"].as_object() {
-        for (k, v) in props {
-            let p = if prefix.is_empty() {
-                k.clone()
-            } else {
-                format!("{prefix}.{k}")
-            };
-            assert!(
-                !v["description"].as_str().unwrap_or("").is_empty(),
-                "{p} is not described"
-            );
-            out.insert(p.clone());
-            schema_paths(v, &p, out);
-        }
     }
 }
 
