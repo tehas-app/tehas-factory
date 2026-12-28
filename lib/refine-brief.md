@@ -8,7 +8,7 @@ finish in that leaves a half-reviewed draft pull request. The request above may
 be high level; your job is to turn it into precise work grounded in the code.
 
 Cut it into parts of one behaviour change each: about one or two code files,
-one test file, at most one manual page. A type or format change and all its
+their tests beside the source, at most one manual page. A type or format change and all its
 readers are one part. A session files one issue, so plan the first part only,
 the one the others build on, and list the remaining parts, in order, one line
 each, under "Later parts" after "Out of scope". Work a cycle may not do goes

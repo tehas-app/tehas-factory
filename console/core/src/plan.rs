@@ -394,6 +394,13 @@ pub fn spec_block(body: &str) -> Option<String> {
         .map(|_| format!("```{SPEC_INFO}\n{text}\n```"))
 }
 
+/// The JSON inside the block [`spec_block`] reads, without its fence.
+pub(crate) fn spec_text(body: &str) -> Option<String> {
+    let block = spec_block(body)?;
+    let lines: Vec<&str> = block.lines().collect();
+    Some(lines.get(1..lines.len().saturating_sub(1))?.join("\n"))
+}
+
 /// The heading pi-rukas reads as the operator's acceptance criteria in a
 /// planning turn's context (`plan-directives.ts`): its bullets become the
 /// draft's Acceptance criteria section as they are written.
@@ -423,10 +430,7 @@ pub fn criteria_directive(request: &str) -> Option<String> {
     if request.lines().any(criteria_heading) {
         return None;
     }
-    let block = spec_block(request)?;
-    let lines: Vec<&str> = block.lines().collect();
-    let inner = lines.get(1..lines.len().saturating_sub(1))?.join("\n");
-    let spec: Value = serde_json::from_str(&inner).ok()?;
+    let spec: Value = serde_json::from_str(&spec_text(request)?).ok()?;
     let one_line = |v: Option<&Value>| text_of(v).split_whitespace().collect::<Vec<_>>().join(" ");
     let items: Vec<String> = spec
         .get("criteria")?
