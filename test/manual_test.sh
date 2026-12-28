@@ -171,8 +171,8 @@ done
 # the host panel, `## tehas console` with the tail verb, `## tehas preview` with
 # the previews read, `## tehas version`, `## tehas config` with the counts and
 # `## tehas phase` when the lift of a gate hold got its own front verb.
-t_case "the tools pages hold the 51 sections of the commands, each once"
-t_eq "$(cat "${TOOLS_PAGES[@]}" | grep -c '^## ')" 51
+t_case "the tools pages hold the 53 sections of the commands, each once"
+t_eq "$(cat "${TOOLS_PAGES[@]}" | grep -c '^## ')" 53
 t_eq "$(cat "${TOOLS_PAGES[@]}" | grep '^## ' | grep -v '^## The pages$' \
    | sort | uniq -d | wc -l | tr -d ' ')" 0
 

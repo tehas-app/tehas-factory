@@ -6,12 +6,15 @@ use std::process::{Command, Output, Stdio};
 
 use tehas_core::testdir::TestDir;
 
-use crate::common::{read, run};
+use crate::common::{read, release_here, release_said, run};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_tehas-forge");
 const OLD: &str = "gh version 2.107.0 (tehas-forge 0.1)\n";
-/// What the built program says of itself here, where no image names a release.
-const OWN: &str = "tehas-forge release not known\n";
+
+/// What the built program says of itself on this machine.
+fn own() -> String {
+    format!("tehas-forge {}\n", release_said())
+}
 
 fn ask(command: &mut Command, args: &[&str]) -> Output {
     command
@@ -33,12 +36,14 @@ fn text(b: &[u8]) -> &str {
 #[test]
 fn the_face_is_the_file_name_the_program_is_run_as() {
     let d = TestDir::new("forge-face");
+    let own = own();
+    let own = own.as_str();
     for (name, says) in [
         ("gh", OLD),
-        ("tehas-forge", OWN),
-        ("tehas-forge-x", OWN),
-        ("ghx", OWN),
-        ("GH", OWN),
+        ("tehas-forge", own),
+        ("tehas-forge-x", own),
+        ("ghx", own),
+        ("GH", own),
     ] {
         let link = d.join(name);
         symlink(PROGRAM, &link).unwrap();
@@ -46,7 +51,7 @@ fn the_face_is_the_file_name_the_program_is_run_as() {
         assert_eq!(text(&out.stdout), says, "{name}");
         assert_eq!(out.status.code(), Some(0), "{name}");
     }
-    for (name, says) in [("gh", OLD), ("/usr/bin/gh", OLD), ("", OWN), ("gh/x", OWN)] {
+    for (name, says) in [("gh", OLD), ("/usr/bin/gh", OLD), ("", own), ("gh/x", own)] {
         let out = ask(Command::new(PROGRAM).arg0(name), &["--version"]);
         assert_eq!(text(&out.stdout), says, "argv[0] {name:?}");
     }
@@ -72,7 +77,7 @@ fn help_is_the_same_three_ways() {
 #[test]
 fn version_is_one_line_under_its_one_name() {
     let out = built(&["--version"]);
-    assert_eq!((out.status.code(), text(&out.stdout)), (Some(0), OWN));
+    assert_eq!((out.status.code(), text(&out.stdout)), (Some(0), &*own()));
     for word in ["-v", "-V", "version"] {
         let out = built(&[word]);
         assert_eq!(out.status.code(), Some(2), "{word}");
@@ -199,14 +204,14 @@ fn site_version_says_the_three_versions() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         text(&out.stdout),
-        format!("{OWN}forge 0.1\nadapter {adapter}\n")
+        format!("{}forge 0.1\nadapter {adapter}\n", own())
     );
     let out = built(&["site", "version", "--json"]);
     let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         answer,
         serde_json::json!({"forge": "0.1", "ok": true, "data": {
-            "tehas-forge": null, "forge": "0.1", "adapter": adapter}})
+            "tehas-forge": release_here(), "forge": "0.1", "adapter": adapter}})
     );
     let (status, out, _) = run(&["tehas-forge", "site", "version", "--help"]);
     assert_eq!(status, 0);

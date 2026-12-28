@@ -4345,13 +4345,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tehas-host-feed"
-version = "0.1.0"
-dependencies = [
- "tehas-core",
-]
-
-[[package]]
 name = "tehas-mcp"
 version = "0.1.0"
 dependencies = [
@@ -4364,13 +4357,6 @@ dependencies = [
  "tehas-adapter-api",
  "tehas-core",
  "tehas-ports",
-]
-
-[[package]]
-name = "tehas-mesh-feed"
-version = "0.1.0"
-dependencies = [
- "tehas-core",
 ]
 
 [[package]]

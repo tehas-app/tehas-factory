@@ -10,7 +10,7 @@ use std::process::{Command, Output};
 
 use tehas_core::testdir::TestDir;
 
-use crate::common::read;
+use crate::common::{read, release_said};
 
 const KIT_GH: &str = "#!/bin/sh\necho \"the kit's gh: $*\"\n";
 
@@ -93,17 +93,14 @@ fn ended(out: &Output) -> (i32, String) {
     (out.status.code().unwrap(), String::from_utf8(all).unwrap())
 }
 
-/// The built program reads its release at the image's own place, which is not
-/// here: what it says on this machine.
-const HERE: &str = "release not known";
-
 #[test]
 fn gh_is_the_kits_unless_the_variable_says_forge() {
-    let image = Image::new("forge-image", Some(HERE), true);
+    let image = Image::new("forge-image", Some(&release_said()), true);
     assert_eq!(image.install(&["place"]), (0, String::new()));
     let (status, said) = image.install(&["check"]);
     assert_eq!(status, 0, "{said}");
-    assert!(said.contains("sandbox: tehas-forge release not known is in the image\n"));
+    let named = format!("sandbox: tehas-forge {} is in the image\n", release_said());
+    assert!(said.contains(&named), "{said}");
     assert!(said.contains("gh is the kit's, and tehas-forge with TEHAS_GH=forge\n"));
     // Any word but the one, and none, is the kit's, its arguments as given.
     for word in [None, Some(""), Some("other"), Some("Forge"), Some("forge ")] {
@@ -134,7 +131,7 @@ fn an_image_without_the_program_or_without_a_kit_has_no_switch() {
         (0, "the kit's gh: x\n".into())
     );
 
-    let image = Image::new("forge-image-no-kit", Some(HERE), false);
+    let image = Image::new("forge-image-no-kit", Some(&release_said()), false);
     assert_eq!(image.install(&["place"]), (0, String::new()));
     let (status, said) = image.install(&["check"]);
     assert_eq!(status, 0);
@@ -146,15 +143,18 @@ fn an_image_without_the_program_or_without_a_kit_has_no_switch() {
 fn the_check_refuses_another_release_and_a_gh_that_is_the_wrong_one() {
     let image = Image::new("forge-image-release", Some("v9.9.9\n"), true);
     assert_eq!(image.install(&["place"]).0, 0);
-    let said = "sandbox: tehas-forge release not known is not the release of version.txt\n";
-    assert_eq!(image.install(&["check"]), (1, said.into()));
+    let said = format!(
+        "sandbox: tehas-forge {} is not the release of version.txt\n",
+        release_said()
+    );
+    assert_eq!(image.install(&["check"]), (1, said));
 
     // A switch that always runs one of the two, and a gh that passes it by.
     for (gh, said) in [
         ("forge/bin/gh", "gh is not the kit's where nothing asks"),
         ("kit/bin/gh", "gh is not tehas-forge with TEHAS_GH=forge"),
     ] {
-        let image = Image::new("forge-image-wrong", Some(HERE), true);
+        let image = Image::new("forge-image-wrong", Some(&release_said()), true);
         assert_eq!(image.install(&["place"]).0, 0);
         let to = image.at(gh).display().to_string();
         image.put(
@@ -205,7 +205,7 @@ const FORGE: &str = "#!/bin/sh\n[ \"$*\" != 'repo view --json nameWithOwner' ] |
 
 /// A container of a cycle, or of a planning turn, whose project is `answer`.
 fn container(name: &str, cycle: bool, answer: &str) -> Image {
-    let image = Image::new(name, Some(HERE), true);
+    let image = Image::new(name, Some(&release_said()), true);
     assert_eq!(image.install(&["place"]).0, 0);
     image.put("kit/bin/gh", KIT_TELLS);
     fs::remove_file(image.at("forge/bin/gh")).unwrap();

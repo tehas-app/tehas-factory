@@ -1144,7 +1144,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   live strip, `energy` in `tehas top` and `live/top.json`, and the `energy`
   object of the MCP tool `factory_stats`. `TEHAS_ENERGY`,
   `TEHAS_ENERGY_URL` and `TEHAS_ENERGY_SOURCE_URL` are dropped with a
-  warning. It returns in 2.1 as a plugin fed by the host's mesh feed.
+  warning. Core makes no mesh feed for a plugin to read.
   Readers: adopters, the consumer that runs many factories, MCP clients,
   plugins.
   Adopter action: `tehas update` removes the unit and `live/energy.json`.
@@ -1366,8 +1366,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Gone: the verb `top` of tehasbot, `tehas-top.service` and `live/top.json`,
   and with them the Host section, menu link and head chip of the factory
   floor and the host section of the plain dashboard. `tehas top` in a
-  terminal stays as it was. `TEHAS_TOP` is dropped with a warning. It
-  returns in 2.1 as the `hoststats` plugin, fed by the host's host feed.
+  terminal stays as it was. `TEHAS_TOP` is dropped with a warning. Core
+  makes no host feed for a plugin to read.
   Readers: adopters, people on the factory's pages, the consumer that runs
   many factories, which provisions `tehas-top.service`.
   Adopter action: run `tehas update`, which stops and removes
@@ -2530,17 +2530,14 @@ What 2.0 holds for 2.1's plugins:
   2.1; their schema will live in `api/`, so the block vocabulary has one
   owner, as the events have.
 
-What 2.0 keeps for the plugins that take over the features it removed.
-Some of it is live in core: the edge routes `item-<n>.<domain>` to
+What core keeps for the plugins that take over the features 2.0 removed.
+Both are live in core: the edge routes `item-<n>.<domain>` to
 `~/tehas/items`, and `console/attach` fetches the images a cycle is given.
-The rest is library code that nothing in core calls yet:
 
 | Kept | Where | For |
 | --- | --- | --- |
 | The edge's static serving of an item at `item-<n>.<domain>`, from `~/tehas/items` | `host/edge/router.Caddyfile` | the lab plugin |
 | Fetch, limits, sniff and manifest | `console/attach` | the lab and `given` plugins |
-| The mesh read | `console/mesh-feed` | the `energy` plugin |
-| The cut of `tehas top`'s snapshot | `console/host-feed` | the `hoststats` plugin (`feed:host`) |
 
 ### adapter
 
