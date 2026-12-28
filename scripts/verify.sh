@@ -305,7 +305,6 @@ fi
 # nothing to compare, and the step at the end says so.
 tree_state() { git --no-optional-locks status --porcelain --untracked-files=all; }
 tree_state >"$tmp/tree" 2>/dev/null || rm -f "$tmp/tree"
-# shellcheck disable=SC2329  # step runs the name it is handed: that call is the use
 same_tree() {
   tree_state >"$tmp/tree.now" || return 1
   ! cmp -s "$tmp/tree" "$tmp/tree.now" || return 0
@@ -809,7 +808,11 @@ else
 fi
 tree_step="the checkout is as it was when the run began"
 if [ -e "$tmp/tree" ]; then
-  step "$tree_step" same_tree
+  if runs "$tree_step"; then
+    rc=0
+    same_tree >"$tmp/out" 2>&1 || rc=$?
+    report "$tree_step" "$rc" "$tmp/out"
+  fi
 else
   echo "skip  $tree_step (git reads no checkout here)"
 fi
