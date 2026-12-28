@@ -519,7 +519,6 @@ under the login as the settings write it, in place of every other case.
 
 For a comment on an issue this goes for its last editor too: one that a listed
 account wrote and another account edited is not the listed account's word. An
-approval comment that anybody edited, its writer too, approves nothing. An
 edited comment whose editor GitHub does not name is nobody's word: it answers
 and starts nothing, a hold in it holds, and the writer says it again in a new
 comment. A retry leaves such a comment out too, on the issue and in a pull
@@ -545,22 +544,14 @@ an account with that login and another id, by one that came without an id, or
 by a listed person with no id on record holds the issue: it starts nothing
 until the login counts or a person applies the label again. Where tehas took
 the label off meanwhile, as from a part of an approved epic, only the label
-applied again starts it. An approval comment and `tehas start` hold only for
-the title and text they were given on, whoever changes them. Every edit since
+applied again starts it. A `tehas start` holds only for the title and text it
+was given on, whoever changes them. Every edit since
 the approval is read, not only the last, and in a part of an approved epic its
 author as well. A `tehas:blocked` label and an open pull request still hold
 their issue whatever the id. `tehas update` records the id of everybody the
 settings name, or stops before it installs anything, so after it nobody listed
 is without one. A login you add to `TEHAS_ALLOWED_LABELERS` later has none
 until the next `tehas update`.
-
-An [approval comment](/operating#approving-with-a-comment) of a listed login
-that does not count gets a reply: tehas could not tell that the account is the
-one on its list. The reply does not say why, and the issue gets one such
-reply, also when more such comments follow. The log says why at each poll that
-weighs the comment, which a paused or drained factory does not, and
-`tehas status` says it while the issue has its label: once tehas took
-`tehas:ready` off, only the log has it. The table below says what to do.
 
 A reply, a park's choice, a `tehas:blocked` comment, a finish's reason or a
 comment for a retry that does not count, and a change that holds the issue,
@@ -589,11 +580,7 @@ when an answer seems to be ignored:
 
 In each case [`tehas answer`](/api#tehas-answer) on the host answers a waiting
 question at once. The next poll reads the comments again, so a reply that
-counts after the update needs no second one. An approval comment that counts
-then needs none either: with `tehas:ready` on, the next poll with room starts
-the issue on it. If tehas took the label off, put it on again. Write a new
-comment only where the old one was edited, the title or the text has changed
-since, or somebody other than tehas took the label off.
+counts after the update needs no second one.
 
 A bot listed in `TEHAS_ALLOWED_LABELERS` no longer counts in 2.0: only the
 millwright (the factory's own app, or the app `TEHAS_MILLWRIGHT_APP` names) is
@@ -911,7 +898,7 @@ the shape it wants; the line is said, not counted, and changes no exit status.
 | 0    | Updated, or already up to date                                                 |
 | 1    | Another update is running, the checkout has local changes, is not on a branch, is not on the default branch of origin or does not know it, cannot fast-forward, has no commit yet, a step failed or ran out of its limit, `install.sh` ran out of its limit or gave no answer, a follow-up install.sh asked for is one this command does not know, systemd did not reload the unit files, a container or unit gave no answer, the record of steps owed exists but cannot be read, or cannot be removed once its last step ran, a status of `install.sh` this command does not know (named in the message), or `--check` found something to update (a checkout behind, files that differ, steps left over from an earlier run) or something an update does not fix (the host's tools, the slice, a host's `/usr/local/bin/tehas` that is not the checkout's, a `TEHAS_HOME` that is not provably tehas's, the tests) |
 | 64   | More than one argument, or an argument this command does not know              |
-| 69   | install.sh stopped on the carry of the old control issue's pause: a read that failed wrote the host pause flag (fail closed) before any program was copied, or the flag or its marker could not be written (nothing was installed, no unit was started or restarted, and the next update reads again); an issue that is not there, and a setting that names no issue, are marked and passed over; `--pending` stops with it too until the carry has had its one |
+| 69   | install.sh stopped on the carry of the old control issue's pause: a read that failed wrote the host pause flag (fail closed) before any program was copied, or the flag, its marker or the record `state/approval-comments` ([a comment approves no start](/operating#a-comment-approves-no-start)) could not be written (nothing was installed, no unit was started or restarted, and the next update reads again); an issue that is not there, and a setting that names no issue, are marked and passed over; `--pending` stops with it too until the carry has had its one |
 | 75   | `--pending`, behind an adapter upstream, when the ids of the accounts are still owed and no adapter host answered to mint a token through the upstream: nothing was recorded and no follow-up ran; run it again once the adapter host answers |
 | 78   | The instance settings are missing or malformed, a login cannot be resolved or its id changed, the adapter host refused the mint through the upstream (`--pending` too, when it records owed ids), git's identity of the bot could not be written or is half set, or there is no platform checkout |
 

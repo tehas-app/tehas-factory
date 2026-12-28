@@ -439,8 +439,8 @@ impl Writer {
                 self.record_said(n, key, log);
             }
         } else if let (Some(n), Some(key)) = (n, a.get("approval_said").and_then(Value::as_str)) {
-            if !key.is_empty() && self.say(n, text(a, "say"), log) {
-                self.record_approval_said(n, key, log);
+            if !key.is_empty() {
+                self.say_approval(n, key, text(a, "say"), log);
             }
         } else if let (Some(n), Some(_)) = (n, a.get("refine_said")) {
             self.say_refine(n, text(a, "say"), log);
@@ -1337,15 +1337,22 @@ impl Writer {
         self.write_said(&said_file(&self.home, n), key, log);
     }
 
-    /// The record that this refusal's approval reply was told, made only
-    /// after a comment that worked. The directory is the reply's own:
-    /// created on the first tell, as the refresh writer does its own.
-    fn record_approval_said(&mut self, n: u64, key: &str, log: &mut Vec<String>) {
+    /// Tells `n` once what its approval wants. The record that it was told is
+    /// made first: with none no comment goes, so no poll says it again. It is
+    /// taken back when the comment did not go, so a later poll tells it.
+    fn say_approval(&mut self, n: u64, key: &str, say: &str, log: &mut Vec<String>) {
         let path = Home::new(&self.home).approval_said(n);
+        let before = std::fs::read(&path).ok();
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        self.write_said(&path, key, log);
+        if !self.write_said(&path, key, log) || self.say(n, say, log) {
+            return;
+        }
+        let _ = match before {
+            Some(was) => std::fs::write(&path, was),
+            None => std::fs::remove_file(&path),
+        };
     }
 
     /// Tells `n` once what `tehas:refine` does. The record that it was told is
@@ -1366,13 +1373,16 @@ impl Writer {
         }
     }
 
-    fn write_said(&self, path: &Path, key: &str, log: &mut Vec<String>) {
+    /// False where it could not be written, which is logged.
+    fn write_said(&self, path: &Path, key: &str, log: &mut Vec<String>) -> bool {
         // The reader compares the head of the file, so a key longer than that
         // would never be recognised and the hold would be said again forever.
         let key = &key[..key.len().min(SAID_MAX)];
-        if std::fs::write(path, key).is_err() {
+        let wrote = std::fs::write(path, key).is_ok();
+        if !wrote {
             log.push(format!("WARN: could not write {}", path.display()));
         }
+        wrote
     }
 
     /// The park's tell, made only after a comment that worked.

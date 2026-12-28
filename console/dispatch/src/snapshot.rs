@@ -120,6 +120,9 @@ pub struct Issue {
     /// The approval of its latest start (approval-view), Err when the
     /// store could not answer.
     pub approval: Option<Result<Option<Approval>, ()>>,
+    /// Whether an approval that no cycle has used rests on a comment, of an
+    /// issue marked as running with no cycle behind it.
+    pub unclaimed_comment: bool,
     /// The pull request approval-current's .current names as its refresh's:
     /// its refresh_pr when its how is refresh and that is a number of 1 to 10
     /// digits with no leading 0, None otherwise.
@@ -141,13 +144,6 @@ pub struct Issue {
     /// state/refresh/<n>.json; and what <n>.said holds.
     pub request: Option<RefreshRequest>,
     pub refresh_said: Option<String>,
-    /// state/approval/<n>.said: the key of the comment-approval reply that
-    /// stands told on the issue; None when the poll did not read it.
-    pub approval_said: Option<String>,
-    /// The author of an approval comment who names a listed login and does not
-    /// count as it, on an issue that no approval comment approves
-    /// (`read::credit::doubted_authors`).
-    pub approval_by: Option<Account>,
     /// state/plan-start/<n>.json: what lets the bot's tehas:ready start this
     /// one issue.
     pub plan_start: Option<PlanStart>,
@@ -1334,10 +1330,19 @@ impl Approval {
     }
 
     /// The base it rests on: rests_on for a millwright's, a refresh's or a
-    /// retry's, the record itself for any other. A row whose proof is the
-    /// word `comment` stands as a base only while the instance has comment
-    /// approval on (`comment_approval`).
-    pub fn base(&self, comment_approval: bool) -> Option<Base> {
+    /// retry's, the record itself for any other. A row whose proof is a
+    /// comment is none.
+    pub fn base(&self) -> Option<Base> {
+        self.resting(tehas_core::approval::base_proven)
+    }
+
+    /// Whether it rests on a comment: nothing new begins on it, and what was
+    /// begun goes on.
+    pub fn by_comment(&self) -> bool {
+        self.base().is_none() && self.resting(tehas_core::approval::proven).is_some()
+    }
+
+    fn resting(&self, proven: fn(Option<&str>) -> bool) -> Option<Base> {
         if !self.rests() {
             return Base::checked(
                 &self.at,
@@ -1345,7 +1350,7 @@ impl Approval {
                 &self.how,
                 self.body_sha256.as_deref()?,
                 self.proof.as_deref()?,
-                comment_approval,
+                proven,
             )
             .map(|b| Base {
                 blocked_start: self.blocked_start,
@@ -1362,7 +1367,7 @@ impl Approval {
             r.how.as_deref()?,
             r.body_sha256.as_deref()?,
             r.proof.as_deref()?,
-            comment_approval,
+            proven,
         )
         .map(|b| Base {
             blocked_start: r.blocked_start,
@@ -1407,15 +1412,14 @@ fn label_event(proof: &Option<String>, id: &Option<String>) -> Option<String> {
 impl Base {
     /// A row with no proof is no base, and a derived row is no base of its
     /// own: its `how` is not one of these. The proof words have one owner,
-    /// `tehas_core::approval::base_proven`, which lets a comment row stand
-    /// only while comment approval is on.
+    /// `tehas_core::approval`, whose reader `proven` is.
     fn checked(
         at: &str,
         by: &str,
         how: &str,
         sum: &str,
         proof: &str,
-        comment_approval: bool,
+        proven: fn(Option<&str>) -> bool,
     ) -> Option<Base> {
         let ok = !at.is_empty()
             && at
@@ -1424,7 +1428,7 @@ impl Base {
             && !by.is_empty()
             && by.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
             && matches!(how, "approved" | HOST | "answer" | "reply")
-            && tehas_core::approval::base_proven(Some(proof), comment_approval)
+            && proven(Some(proof))
             && sum.len() == 64
             && sum.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         ok.then(|| Base {
@@ -1470,8 +1474,8 @@ fn approver<'a>(how: &str, by: &'a str) -> &'a str {
 }
 
 /// [`Approval::base`] of a record, {at, by, how, body_sha256}.
-pub(crate) fn record_base(record: &Value, comment_approval: bool) -> Option<Value> {
-    Approval::of(record).base(comment_approval).map(|b| {
+pub(crate) fn record_base(record: &Value) -> Option<Value> {
+    Approval::of(record).base().map(|b| {
         Value::Object(
             b.pairs()
                 .into_iter()
@@ -1707,6 +1711,13 @@ pub struct Snapshot {
     pub refines: Option<PlanList>,
     /// The open issues that were told what `tehas:refine` does.
     pub refine_told: Vec<u64>,
+    /// When the host's record of `State::CommentsEnded` was made; None on a
+    /// host with none.
+    pub comments_ended: Option<i64>,
+    /// That record is there and does not read.
+    pub comments_ended_unread: bool,
+    /// What each state/approval/<n>.said holds, by issue.
+    pub approval_said: BTreeMap<u64, String>,
     /// The issues whose cycle holds its lock, with how each started on record.
     pub running: Vec<(u64, String)>,
     /// state/cycles is there but could not be listed: `running` is empty and
@@ -2094,6 +2105,7 @@ fn issue(v: &Value) -> Issue {
             a if failed(a) => Err(()),
             a => Ok(Some(Approval::of(a))),
         }),
+        unclaimed_comment: v.get("unclaimed_comment") == Some(&Value::Bool(true)),
         current: v.get("current").map(|a| match a {
             Value::Null => Ok(None),
             a if failed(a) => Err(StoreErr::parse(a)),
@@ -2218,14 +2230,6 @@ fn issue(v: &Value) -> Issue {
             .get("refresh_said")
             .and_then(Value::as_str)
             .map(str::to_string),
-        approval_said: v
-            .get("approval_said")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        approval_by: v.get("approval_by").and_then(|page| {
-            let author = |c: &Comment| c.author.clone();
-            Comments::parse(page).nodes_or_bare()?.first().map(author)
-        }),
         plan_start: v.get("plan_start").map(|p| match p {
             Value::Object(o) => PlanStart::Record {
                 by: o
@@ -2412,6 +2416,15 @@ impl Snapshot {
             refine_told: (v.get("refine_told").and_then(Value::as_array).into_iter())
                 .flatten()
                 .filter_map(Value::as_u64)
+                .collect(),
+            comments_ended: v.get("comments_ended").and_then(Value::as_i64),
+            comments_ended_unread: v.get("comments_ended_unread") == Some(&Value::Bool(true)),
+            approval_said: v
+                .get("approval_said")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(n, key)| Some((n.parse().ok()?, key.as_str()?.to_string())))
                 .collect(),
             running_unlisted: v.get("running_unlisted") == Some(&Value::Bool(true)),
             running: v
@@ -2817,7 +2830,7 @@ mod tests {
     fn a_derived_record_is_no_base_of_its_own() {
         let sum = "a".repeat(64);
         let iso = "2026-11-01T10:00:00Z";
-        let base = |row: Value| Approval::of(&row).base(true).map(|b| (b.at, b.by, b.how));
+        let base = |row: Value| Approval::of(&row).base().map(|b| (b.at, b.by, b.how));
         // A person's row with the proof of its event is a base. A row of no
         // proof, the shape of an older store or of a row written without the
         // claim's event, is none.
@@ -2875,31 +2888,14 @@ mod tests {
         );
     }
 
-    /// With `TEHAS_COMMENT_APPROVAL=on` a person's comment row is a
-    /// base of its own: the snapshot rests on it.
+    /// A comment row is no base, and is known as one.
     #[test]
-    fn a_comment_row_is_a_base_with_comment_approval_on() {
+    fn a_comment_row_is_no_base() {
         let row = json!({"at": "2026-11-01T10:00:00Z", "by": "alice",
                          "how": "approved", "body_sha256": "a".repeat(64),
                          "proof": "comment"});
-        let base = Approval::of(&row).base(true).map(|b| (b.at, b.by, b.how));
-        assert_eq!(
-            base,
-            Some((
-                "2026-11-01T10:00:00Z".into(),
-                "alice".into(),
-                "approved".into()
-            ))
-        );
-    }
-
-    /// With the setting off a comment row is still no base, exactly as
-    /// before comment approval.
-    #[test]
-    fn a_comment_row_is_no_base_with_comment_approval_off() {
-        let row = json!({"at": "2026-11-01T10:00:00Z", "by": "alice",
-                         "how": "approved", "body_sha256": "a".repeat(64),
-                         "proof": "comment"});
-        assert_eq!(Approval::of(&row).base(false), None);
+        let row = Approval::of(&row);
+        assert_eq!(row.base(), None);
+        assert!(row.by_comment());
     }
 }

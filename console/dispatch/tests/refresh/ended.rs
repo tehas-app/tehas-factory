@@ -8,7 +8,6 @@ use crate::common::*;
 use crate::refresh::*;
 use tehas_core::home::{Home, State as Kept};
 use tehas_core::label_pins::GRANTING;
-use tehas_dispatch::text::plan_sum_of;
 use tehas_ports::fake::{Clock, FakeSite, World as Site};
 use tehas_ports::{
     AccountId, Act, Actor, At, Caller, ChangeNo, EventId, Happened, Mark, Scope, Site as _, State,
@@ -29,11 +28,9 @@ enum From {
     Label,
     /// Hers on epic 5; the millwright put the label on the issue.
     Epic,
-    /// Her comment; the factory put the label on the issue.
-    Comment,
 }
 
-const ROADS: [From; 3] = [From::Label, From::Epic, From::Comment];
+const ROADS: [From; 2] = [From::Label, From::Epic];
 
 fn key(n: u64) -> TicketKey {
     TicketKey::Number(std::num::NonZeroU64::new(n).unwrap())
@@ -82,14 +79,12 @@ fn asked(from: From) -> Case {
     let clock = Clock::new(At::new(now - 1000));
     let world = default_world().on_clock(clock.clone());
     world.board_id(&READY, READY_PIN);
-    let (by, ago) = match from {
-        From::Label => ("alice", 500),
-        From::Epic => (MILL, 500),
-        From::Comment => (FACTORY, 500),
+    let by = match from {
+        From::Label => "alice",
+        From::Epic => MILL,
     };
-    let on = turn(&world, by, ago, true);
+    let on = turn(&world, by, 500, true);
     let epic = turn(&world, "alice", 600, true);
-    let alice = credited(&world, "alice");
     let mut world = world.ticket(7, |t| {
         let t = t.title("Count").text(WORDS).author("alice");
         t.mark(READY).seeded(on)
@@ -103,12 +98,6 @@ fn asked(from: From) -> Case {
                 t.mark(READY).seeded(epic)
             });
             "TEHAS_MILLWRIGHT_EPICS=on"
-        }
-        From::Comment => {
-            clock.set(At::new(now - 600));
-            let line = format!("Start #7 on {}", plan_sum_of("Count", WORDS));
-            world = world.blueprint(7, |b| b.comment_as(alice, &line));
-            "TEHAS_COMMENT_APPROVAL=on"
         }
     };
     clock.set(At::new(now));
@@ -655,5 +644,27 @@ fn a_refresh_waits_once_a_comment_holds_the_epic() {
         c.world = with_turns(c.world.clone(), on, vec![anew]);
         let out = c.w.poll().out + &c.w.poll().out;
         assert_eq!(c.w.started(), "7 ", "{on}: {out}");
+    }
+}
+
+/// The approval of the cycle is a comment: its pull request is not refreshed,
+/// the request is dropped, and the issue is told once what it wants, however
+/// often the refresh is asked for.
+#[test]
+fn a_refresh_of_a_cycle_that_rests_on_a_comment_starts_nothing_and_is_said_once() {
+    let c = asked(From::Label);
+    c.w.by_comment(7);
+    let before = said_of(&c.world, 7).len();
+    for n in 0..12 {
+        let out = c.w.poll().out;
+        assert_eq!(c.w.started(), "", "{n}: {out}");
+        let said = said_of(&c.world, 7);
+        assert_eq!(said.len(), before + 1, "{n}: {said:?} {out}");
+        has(&said[before], "a comment approves no start");
+        has(
+            &said[before],
+            "Tehas does not refresh this issue's pull request",
+        );
+        ask(&c.w, 7, &c.head);
     }
 }

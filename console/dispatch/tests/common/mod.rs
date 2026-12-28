@@ -1136,6 +1136,23 @@ impl World {
         fs::write(self.t.join("journal-from"), last.to_string()).unwrap();
     }
 
+    /// Makes the approval on record of issue `n` the comment 4000, as a store
+    /// may hold one: no verb of the store writes such a row.
+    pub fn by_comment(&self, n: u64) {
+        let db = tehas_core::home::Home::new(&self.home)
+            .state_dir()
+            .join("tehas.db");
+        let changed = rusqlite::Connection::open(db)
+            .unwrap()
+            .execute(
+                "UPDATE approvals SET proof = 'comment', event_id = '4000'
+                 WHERE issue = ?1 AND proof IS NOT NULL",
+                [n as i64],
+            )
+            .unwrap();
+        assert!(changed > 0, "no approval of #{n} on record");
+    }
+
     /// The store's database, as the store keeps it, read only: one not made
     /// yet is opened as an empty one in memory, never made here.
     fn journal(&self) -> rusqlite::Connection {

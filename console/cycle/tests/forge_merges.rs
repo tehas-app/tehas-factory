@@ -642,11 +642,6 @@ fn begun(added: &Added) -> Site {
 
 /// The home of the second attempt on issue 7, on an approval of its own.
 fn begun_home(name: &str) -> World {
-    begun_by(name, "event")
-}
-
-/// [`begun_home`] on an approval whose proof is `proof`.
-fn begun_by(name: &str, proof: &str) -> World {
     let w = home(name);
     let pins = tehas_core::home::Home::new(&w.home).state(tehas_core::home::State::LabelPins);
     std::fs::write(
@@ -655,7 +650,7 @@ fn begun_by(name: &str, proof: &str) -> World {
     )
     .expect("written");
     let given = u64::try_from(ago(GIVEN).secs()).expect("after 1970");
-    let ids = |id| ["--event-id", id, "--label-id", "LA_ready", "--proof", proof];
+    let ids = |id| ["--event-id", id, "--label-id", "LA_ready"];
     w.approve("alice", "approved", given - 600, &ids("LE_one"));
     w.store_locked(&["cycle-start", "7"]);
     w.store_locked(&["cycle-end", "7", "--attempt", "1", "--status", "failed"]);
@@ -665,12 +660,15 @@ fn begun_by(name: &str, proof: &str) -> World {
     w
 }
 
-/// The look a cycle has, on `site`, where no comment approves an issue.
-fn real_look(w: &World, site: Arc<dyn p::Site>, managed: bool) -> Look {
-    look_where(w, site, managed, false)
+/// What the record of `State::CommentsEnded` of `w` holds.
+fn comments_ended(w: &World, text: &str) {
+    use tehas_core::home::{Home, State};
+    let record = Home::new(&w.home).state(State::CommentsEnded);
+    std::fs::write(record, text).expect("written");
 }
 
-fn look_where(w: &World, site: Arc<dyn p::Site>, managed: bool, comment_approval: bool) -> Look {
+/// The look a cycle has, on `site`.
+fn real_look(w: &World, site: Arc<dyn p::Site>, managed: bool) -> Look {
     merge_hold::look(Work {
         issue: 7,
         attempt: 2,
@@ -681,7 +679,6 @@ fn look_where(w: &World, site: Arc<dyn p::Site>, managed: bool, comment_approval
             bot: "tehas-bot[bot]".to_string(),
             millwright: String::new(),
             managed,
-            comment_approval,
         },
     })
 }
@@ -819,9 +816,10 @@ fn a_hold_comment_leaves_the_pull_request_open() {
 }
 
 /// On a host that no program manages, a comment holds the issue it is on where
-/// a comment may approve one, as at a start.
+/// an update found that a comment approved one, as at a start, and where that
+/// record does not read. A cycle that began on a comment merges as any other.
 #[test]
-fn where_a_comment_approves_a_hold_comment_leaves_the_pull_request_open() {
+fn a_hold_comment_leaves_the_pull_request_open_on_a_host_whose_record_says_so() {
     let on_issue = Added {
         issue: |t| t.note(70, "alice", ago(60), HOLD),
         ..NOTHING
@@ -832,20 +830,30 @@ fn where_a_comment_approves_a_hold_comment_leaves_the_pull_request_open() {
         ..NOTHING
     };
     let held_by = "a comment by alice holds #7";
-    // [the case, what is on the site, comment approval, why it is not merged]
+    let time = Some("1793000000\n");
+    // [the case, what is on the site, the record, why it is not merged]
     let cases = [
-        ("held", &on_issue, true, Some(held_by)),
-        ("no hold", &NOTHING, true, None),
-        ("on the epic and the pull request", &elsewhere, true, None),
-        ("comment approval off", &on_issue, false, None),
+        ("held", &on_issue, time, Some(held_by)),
+        ("record unread", &on_issue, Some("17930x\n"), Some(held_by)),
+        ("record empty", &on_issue, Some(""), Some(held_by)),
+        ("no hold", &NOTHING, time, None),
+        ("on the epic and the pull request", &elsewhere, time, None),
+        ("never on", &on_issue, Some("none\n"), None),
+        ("no record", &on_issue, None, None),
     ];
-    for (case, added, comment_approval, why) in cases {
-        for proof in ["comment", "event"] {
-            let case = format!("{case}, started by {proof}");
-            let w = begun_by("merge-by-comment", proof);
+    for (case, added, record, why) in cases {
+        for by_comment in [true, false] {
+            let case = format!("{case}, started by a comment: {by_comment}");
+            let w = begun_home("merge-by-comment");
+            if by_comment {
+                w.by_comment();
+            }
+            if let Some(text) = record {
+                comments_ended(&w, text);
+            }
             let world = begun(added);
             let site = Arc::new(FakeSite::new(&world));
-            let look = look_where(&w, site.clone(), false, comment_approval);
+            let look = real_look(&w, site.clone(), false);
             let said = look(nine(), Instant::now() + Duration::from_secs(30));
             assert_eq!(said.err().as_deref(), why, "{case}");
             let stand = Stand::looking(&w, site, cycle(), Some(look));
@@ -861,12 +869,14 @@ fn where_a_comment_approves_a_hold_comment_leaves_the_pull_request_open() {
 }
 
 #[test]
-fn where_a_comment_approves_unread_comments_leave_the_pull_request_open() {
-    let w = begun_by("merge-comments-unread", "comment");
+fn unread_comments_leave_the_pull_request_open_on_a_host_whose_record_says_so() {
+    let w = begun_home("merge-comments-unread");
+    w.by_comment();
+    comments_ended(&w, "1793000000\n");
     let world = begun(&NOTHING);
     let comments = Op::Blueprints(BlueprintsOp::Comments);
     let look = Faulty::new(FakeSite::new(&world)).on(comments, Fault::Timeout);
-    let look = look_where(&w, Arc::new(look), false, true);
+    let look = real_look(&w, Arc::new(look), false);
     let site = Arc::new(FakeSite::new(&world));
     let stand = Stand::looking(&w, site, cycle(), Some(look));
     let end = stand.asks(merge_as(&world));

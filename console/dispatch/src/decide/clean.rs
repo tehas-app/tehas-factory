@@ -381,6 +381,14 @@ impl Poll<'_> {
                 LabelChange::new(n, &[RUNNING], format!("WARN: label change on #{n} failed"));
             let look = format!("Look for a pull request it may have opened. The run log is `~/tehas/logs/dispatch-work-{n}.log` there.");
             let retry = "To retry, apply `tehas:ready`. If it is on the issue already, nothing more is needed.";
+            let unclaimed = self.s.issues.get(&n).is_some_and(|i| i.unclaimed_comment);
+            if unclaimed && ended.is_none() {
+                self.act(Action::Label(
+                    change.put_on(&[ATTENTION]).reread(RUNNING, Some(line)),
+                ));
+                self.tell_ready(n, super::comment_gone::UNCLAIMED);
+                continue;
+            }
             let Some(end) = ended else {
                 self.act(Action::Label(
                     change

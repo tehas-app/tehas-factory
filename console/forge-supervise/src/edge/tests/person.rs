@@ -676,8 +676,8 @@ fn a_mark_beside_a_new_issue_or_change_is_dropped() {
 }
 
 /// A comment the dispatcher would act on is never sent, on both roads a
-/// comment is posted by: the approval of a start, a `blocked` marker
-/// anywhere in it, and a retry alone. Other words pass, on both.
+/// comment is posted by: a `blocked` marker anywhere in it, and a retry
+/// alone. Other words pass, on both.
 #[test]
 fn a_comment_that_starts_work_is_never_sent() {
     use tehas_core::label_pins::BLOCKED_BY;
@@ -689,11 +689,11 @@ fn a_comment_that_starts_work_is_never_sent() {
     let start = "forbidden person-start";
     let retry = "forbidden person-retry";
     let mut texts = vec![
-        (format!("Start #7 on {}.", "0".repeat(64)), start),
         (format!("Waiting.\n\n{BLOCKED_BY}3 -->"), start),
         ("retry".to_string(), retry),
         (" Retry-Text.\n".to_string(), retry),
         ("park".to_string(), "ok"),
+        (format!("Start #7 on {}.", "0".repeat(64)), "ok"),
         ("1".to_string(), "ok"),
         ("Please retry this.".to_string(), "ok"),
     ];

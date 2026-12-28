@@ -719,3 +719,125 @@ fn pending_runs_no_follow_up_until_the_carry_has_had_its_one() {
     );
     assert_eq!(h.owed_steps(), "renew-dashboard --now");
 }
+
+/// A host whose instance has `line`, the state store there or not, running the
+/// release `current` where one is named.
+fn updating(name: &str, line: &str, store: bool, current: Option<&str>) -> Host {
+    let mut h = Host::new(name);
+    let mut lines = MINIMAL.to_vec();
+    lines.push(line);
+    h.instance_with(&lines);
+    let home = Home::new(&h.home);
+    fs::create_dir_all(home.state_dir()).unwrap();
+    fs::write(marker(&h), "").unwrap();
+    if store {
+        fs::write(home.state(State::StoreDb), "").unwrap();
+    }
+    if let Some(version) = current {
+        let release = h.home.join("releases").join(version);
+        fs::create_dir_all(&release).unwrap();
+        fs::write(release.join("VERSION"), format!("{version}\n")).unwrap();
+        let link = h.home.join("current");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&release, link).unwrap();
+    }
+    h
+}
+
+/// What `state/approval-comments` holds after a carry.
+fn ended(h: &Host) -> String {
+    let r = h.sh(&format!("exec '{}' update carry", h.console().display()));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    fs::read_to_string(Home::new(&h.home).state(State::CommentsEnded)).unwrap()
+}
+
+/// The record that a comment approves no start holds the time only where the
+/// setting was on and the factory has worked: on every other host nothing
+/// waited on one, and no issue is told anything.
+#[test]
+fn an_update_records_when_the_comment_approval_ended_only_where_it_was_on() {
+    let now = || {
+        let since = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap();
+        since.as_secs() as i64
+    };
+    for (i, (line, store, time)) in [
+        ("TEHAS_COMMENT_APPROVAL=on", true, true),
+        ("TEHAS_COMMENT_APPROVAL='1'", true, true),
+        ("TEHAS_COMMENT_APPROVAL=on", false, false),
+        ("TEHAS_COMMENT_APPROVAL=off", true, false),
+        ("TEHAS_COMMENT_APPROVAL=0", true, false),
+        ("TEHAS_COMMENT_APPROVAL=", true, false),
+        ("TEHAS_COMMENT_APPROVAL=maybe", true, false),
+        ("#TEHAS_COMMENT_APPROVAL=on", true, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let h = updating(&format!("ended-{i}"), line, store, Some("v2.3.0"));
+        let before = now();
+        let said = ended(&h);
+        match time {
+            true => {
+                let at: i64 = said.trim_end().parse().unwrap();
+                assert!((before..=now()).contains(&at), "{line} {store}: {said}");
+            }
+            false => assert_eq!(said, "none\n", "{line} {store}"),
+        }
+    }
+}
+
+/// A time on record stays, whatever the instance says later. `none`, or a
+/// record that does not read, gives way to a time where the setting is on, and
+/// stays where it is not. `tehas update` moves `current` before the carry, so
+/// the release that ran before says nothing here.
+#[test]
+fn a_record_without_a_time_gets_one_where_the_comment_approval_is_on() {
+    for (i, current) in ["v2.4.0", "v2.3.4"].into_iter().enumerate() {
+        for (line, was, stays) in [
+            ("TEHAS_COMMENT_APPROVAL=on", "100\n", true),
+            ("TEHAS_COMMENT_APPROVAL=on", "none\n", false),
+            ("TEHAS_COMMENT_APPROVAL=on", "", false),
+            ("TEHAS_COMMENT_APPROVAL=off", "100\n", true),
+            ("TEHAS_COMMENT_APPROVAL=off", "none\n", true),
+        ] {
+            let on = line.ends_with("=on");
+            let name = format!("ended-again-{i}-{on}-{}", was.trim());
+            let h = updating(&name, line, true, Some(current));
+            fs::write(Home::new(&h.home).state(State::CommentsEnded), was).unwrap();
+            let said = ended(&h);
+            match stays {
+                true => assert_eq!(said, was, "{current} {line}"),
+                false => assert!(said.trim_end().parse::<i64>().unwrap() > 100, "{said}"),
+            }
+            assert_eq!(ended(&h), said, "a second update: {current} {line} {was}");
+        }
+    }
+}
+
+/// An instance file that cannot be read stops the update before a program is
+/// copied, and no record is made of what it did not say.
+#[test]
+fn an_instance_that_cannot_be_read_ends_the_carry_with_69_and_no_record() {
+    let h = updating("ended-unread", "TEHAS_COMMENT_APPROVAL=on", true, None);
+    let file = h.home.join("../../instance/instance.env");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = h.sh(&format!("exec '{}' update carry", h.console().display()));
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(r.rc, 69, "{}", r.out);
+    has(&r.out, "could not read");
+    assert!(!Home::new(&h.home).state(State::CommentsEnded).exists());
+}
+
+/// A record that cannot be written stops the update before a program is
+/// copied: the next one would find the line gone and tell nobody.
+#[test]
+fn a_record_of_the_comment_approval_that_cannot_be_written_ends_the_carry_with_69() {
+    let h = updating("ended-unwritten", "TEHAS_COMMENT_APPROVAL=on", true, None);
+    let state = Home::new(&h.home).state_dir();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o500)).unwrap();
+    let r = h.sh(&format!("exec '{}' update carry", h.console().display()));
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(r.rc, 69, "{}", r.out);
+    has(&r.out, "could not write");
+    has(&r.out, "approval-comments");
+}

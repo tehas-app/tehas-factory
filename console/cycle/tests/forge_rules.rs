@@ -19,8 +19,8 @@ const TAG: &str = concat!("te", "has", ":");
 /// A made-up secret of the environment, which the mask reads once.
 const SECRET: &str = "first-half-4417\nsecond-half-9026";
 
-/// No text of a planned write reads as a marker or a used approval mark, and
-/// none holds the secret: the checks read what is posted.
+/// No text of a planned write reads as a marker, and none holds the secret:
+/// the checks read what is posted.
 fn holds_nothing(write: &Write) {
     let texts = match write {
         Write::Open { title, body } => vec![title, body],
@@ -29,8 +29,6 @@ fn holds_nothing(write: &Write) {
     };
     for text in texts {
         assert!(!tehas_core::text::has_marker(text), "{text:?}");
-        let mark = tehas_core::approval::used_mark_of(text.trim_start());
-        assert_eq!(mark, None, "{text:?}");
         assert!(!text.contains("4417"), "{text:?}");
     }
 }
@@ -61,10 +59,9 @@ impl Seeded {
     }
 }
 
-/// A seeded text, built of pieces that near each check: a marker, a used
-/// approval mark, a mention, a token, characters the mask drops.
+/// A seeded text, built of pieces that near each check: a marker, a mention, a
+/// token, characters the mask drops.
 fn text(seed: &mut Seeded) -> String {
-    let mark = tehas_core::approval::used_mark_text("2501240001");
     let pieces: Vec<String> = vec![
         "<!--".into(),
         " ".into(),
@@ -80,11 +77,9 @@ fn text(seed: &mut Seeded) -> String {
         "\n".into(),
         format!("ghp_{}", "A".repeat(36)),
         "GH_TOKEN=abc".into(),
-        mark,
         "Note: ".into(),
         "<!".into(),
         "--".into(),
-        "Tehas used this approval comment, id ".into(),
         SECRET.into(),
         SECRET.replace('\n', "\r\n"),
         "plain words".into(),
@@ -198,7 +193,6 @@ fn why(line: &str) -> Option<Why> {
         return Some(Why::Marker);
     }
     let words = [
-        ("reads as a used approval mark", Why::UsedMark),
         ("needs a title or a body for edit", Why::NoText),
         ("issue writes for this cycle, its limit", Why::Spent),
         ("comments only on this cycle's issue", Why::CommentScope),

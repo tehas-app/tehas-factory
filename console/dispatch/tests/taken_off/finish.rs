@@ -253,6 +253,40 @@ fn a_finish_no_person_asked_for_begins_only_while_its_approval_stands() {
     }
 }
 
+/// The approval of the cycle is a comment, so the poll's own finish stops and
+/// the millwright's ask is refused, each told once and with that reason. The
+/// ask of a person rests on that person, and runs.
+#[test]
+fn a_finish_of_a_cycle_that_rests_on_a_comment_begins_by_a_person_alone() {
+    for (by, want) in [
+        (By::Poll, FinishResult::Stopped),
+        (By::Asked(MILL), FinishResult::Refused),
+        (By::Asked("alice"), FinishResult::Opened),
+    ] {
+        let (w, _served, world) = due(by, Since::Nothing, false);
+        w.by_comment(7);
+        let out = w.poll().out;
+        let ran = w.calls("fake-finish").lines().count();
+        assert_eq!(
+            ran,
+            usize::from(want == FinishResult::Opened),
+            "{by:?}: {out}"
+        );
+        assert_eq!(told(&w), [want], "{by:?}: {out}");
+        if want != FinishResult::Opened {
+            has(
+                &said_of(&world, 7).concat(),
+                "the approval its cycle rests on is a comment, which lets nothing new begin",
+            );
+        }
+        for _ in 0..12 {
+            let _ = w.poll();
+            assert_eq!(told(&w).len(), 1, "{by:?}: {out}");
+            assert_eq!(w.calls("fake-finish").lines().count(), ran, "{by:?}: {out}");
+        }
+    }
+}
+
 /// The approval of `tehas start` has the host's own time, and a removal or a
 /// hold has the site's: one after that time stops the finish, and one that the
 /// site has before it does not, as on a host whose clock is that far ahead.

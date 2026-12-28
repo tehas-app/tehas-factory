@@ -51,32 +51,6 @@ fn row(what: &str, id: Id, taken: bool, want: bool, out: &str) {
     assert_eq!(taken, want, "{what}, id {id:?}: {out}");
 }
 
-/// The comment that approves the start of issue 7.
-#[track_caller]
-fn approves(id: Id, want: bool) {
-    let world = site(From::Comment, &[], &[(MILL, 100, true)]);
-    let line = format!("Start #7 on {}", plan_sum_of("Seven", WORDS));
-    says(&world, ("alice", id), 600, &line);
-    let (w, _served) = host(&world, From::Comment);
-    let out = w.poll().out;
-    row("approval", id, w.started() == "7 ", want, &out);
-}
-
-#[test]
-fn an_approval_with_the_recorded_id_starts() {
-    approves(Id::Recorded, true);
-}
-
-#[test]
-fn an_approval_with_another_id_starts_nothing() {
-    approves(Id::Another, false);
-}
-
-#[test]
-fn an_approval_with_no_id_starts_nothing() {
-    approves(Id::Missing, false);
-}
-
 /// The reply to a planning question: whether it runs the session's next turn.
 /// The reply beside it is a stranger's and answers nothing.
 #[track_caller]
@@ -179,13 +153,10 @@ fn a_park_choice_with_no_id_starts_nothing() {
 /// A hold comment newer than the approval, on a host a program manages.
 #[track_caller]
 fn holds(id: Id, want: bool) {
-    for from in [From::Epic, From::Comment] {
-        let world = site(from, &[600], &[(MILL, 100, true)]);
-        says(&world, ("alice", id), 400, HOLD);
-        let (started, out) = managed(&world, from);
-        let what = format!("hold of an approval ({from:?})");
-        row(&what, id, started.is_empty(), want, &out);
-    }
+    let world = site(From::Epic, &[600], &[(MILL, 100, true)]);
+    says(&world, ("alice", id), 400, HOLD);
+    let (started, out) = managed(&world, From::Epic);
+    row("hold of an approval", id, started.is_empty(), want, &out);
 }
 
 #[test]

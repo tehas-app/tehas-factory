@@ -593,14 +593,6 @@ fn credits(case: &str, snap: &str, settings: &Settings) -> Credits {
             .collect()
     };
     let (carried, cut) = (numbers("carried_unknown"), numbers("history_cut"));
-    // comment_approved: {"7": "alice"}, the approval comment of #7 by alice.
-    let comments: Vec<(u64, &str)> = case
-        .get("comment_approved")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter_map(|(n, by)| Some((n.parse().ok()?, by.as_str()?)))
-        .collect();
     case_credits::of_snapshot(
         snap,
         &case_credits::Who {
@@ -612,7 +604,6 @@ fn credits(case: &str, snap: &str, settings: &Settings) -> Credits {
             carried: &carried,
             cut: &cut,
             marks: case.get("marks_unread") == Some(&json!(true)),
-            comments: &comments,
         },
     )
 }

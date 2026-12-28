@@ -2242,18 +2242,28 @@ fn the_answer_names_the_proof_a_row_holds() {
     assert_eq!(v["approval"]["proof"], "host");
 }
 
-// --- the comment approval --------------------------------------------------------
+// --- a row whose proof is a comment ------------------------------------------------
 
-/// A row of the comment proof keeps its word, the comment id in the event
-/// column, and no consumed mark: a comment start uses up no label
-/// application, and the store takes the comment's word with the event and
-/// the label it names.
+/// The unused approval of `issue` at `at` as a row of the comment word, which
+/// no verb writes.
+fn comment_row(home: &Path, issue: i64, at: i64) {
+    record(home, issue, at, "alice", "approved");
+    let n = conn(home)
+        .execute(
+            "UPDATE approvals SET proof = 'comment', event_id = 'C_one', label_id = 'LA_1'
+             WHERE issue = ?1 AND at = ?2",
+            [issue, at],
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+/// `approval-record` takes no word of a proof: a row of a label holds `event`.
 #[test]
-fn a_comment_approval_is_recorded_with_its_word_and_the_comment_id() {
-    let home = home("approval-comment");
-    ok(
-        &home,
-        &[
+fn no_verb_records_an_approval_by_a_comment() {
+    let home = home("approval-comment-verbs");
+    let args = |extra: &[&str]| -> Vec<String> {
+        let mut a = strings(&[
             "approval-record",
             "80",
             "--at",
@@ -2267,164 +2277,125 @@ fn a_comment_approval_is_recorded_with_its_word_and_the_comment_id() {
             "--body-sha",
             SHA,
             "--event-id",
-            "C_12345",
+            "C_1",
             "--label-id",
             "LA_1",
-            "--proof",
-            "comment",
-        ],
-    );
-    assert_eq!(
-        proof_row(&home, 80),
-        (
-            Some("C_12345".to_string()),
-            Some("LA_1".to_string()),
-            Some("comment".to_string()),
-            None,
-            READY.to_string()
-        )
-    );
-    // The row stands as a base and starts a cycle: its proof is proven.
+        ]);
+        a.extend(strings(extra));
+        a
+    };
+    let run = |a: Vec<String>| call(&home, &a.iter().map(String::as_str).collect::<Vec<_>>());
+    let (_, line) = run(args(&["--proof", "comment"])).expect_err("refused");
+    assert!(line.contains("\"--proof\" unknown flag"), "{line}");
+    run(args(&[])).expect("a label row is recorded");
+    assert_eq!(proof_row(&home, 80).2.as_deref(), Some("event"));
+}
+
+/// Alice's label `LE_1` on `issue`, recorded as the approval of `at`.
+fn by_label(home: &Path, issue: i64, at: i64) {
+    let event = ["--event-id", "LE_1", "--label-id", "LA_1"];
+    let args = record_args(issue, at, "alice", "approved", &event);
+    ok(home, &args.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// `cycles-started` names each issue with a start once, lowest first, and
+/// none whose approval is not used yet.
+#[test]
+fn cycles_started_names_the_issues_that_had_a_start() {
+    let home = home("cycles-started");
+    assert_eq!(ok(&home, &["cycles-started"])["issues"], json!([]));
+    for (n, at) in [(5, 100), (4, 100), (6, 100)] {
+        by_label(&home, n, at);
+    }
+    for n in ["5", "4"] {
+        let _l = hold(&home, n.parse().unwrap());
+        ok(&home, &["cycle-start", n]);
+    }
+    assert_eq!(ok(&home, &["cycles-started"])["issues"], json!([4, 5]));
+}
+
+/// A comment row starts no cycle, neither its own nor a retry's or a
+/// refresh's that rests on it, and no retry row is recorded on one. A label
+/// row given after it starts one.
+#[test]
+fn a_comment_row_starts_no_cycle() {
+    let home = home("approval-comment-start");
+    comment_row(&home, 80, 555);
     let _l = hold(&home, 80);
-    let v = ok(&home, &["cycle-start", "80", "--approval-at", "555"]);
-    assert_eq!(v["attempt"], 1);
-    // The comment that started it is now on the used list.
-    assert_eq!(
-        ok(&home, &["approval-used"])["used"],
-        json!([{"issue": 80, "id": "C_12345"}])
+    let refused = |args: &[&str]| call(&home, args).expect_err("the start was refused").1;
+    let line = refused(&["cycle-start", "80", "--approval-at", "555"]);
+    assert!(
+        line.contains("an approval by a comment starts no cycle"),
+        "{line}"
     );
+    let line = refused(&[
+        "approval-record",
+        "80",
+        "--at",
+        "600",
+        "--by",
+        "alice",
+        "--how",
+        "outage-retry",
+        "--body-sha",
+        SHA,
+        "--rests-issue-at",
+        "555",
+    ]);
+    assert_eq!(word(&line), "unproven", "{line}");
+    for how in ["outage-retry", "refresh"] {
+        conn(&home)
+            .execute("UPDATE approvals SET how = ?1 WHERE issue = 80", [how])
+            .unwrap();
+        let line = refused(&["cycle-start", "80"]);
+        assert!(
+            line.contains("an approval by a comment starts no cycle"),
+            "{how} {line}"
+        );
+    }
+    assert_eq!(count(&home, "cycles"), 0);
+    by_label(&home, 80, 700);
+    assert_eq!(ok(&home, &["cycle-start", "80"])["attempt"], 1);
 }
 
-/// The comment word goes with an approved row of an event alone: with no
-/// event, on the host's row, or beside a consumed mark it is refused, and
-/// a word outside the three is refused as no proof at all.
+/// A comment row a cycle ran on keeps its comment's id through the end of its
+/// cycle and every later start, and is no approval of any.
 #[test]
-fn the_comment_proof_is_refused_out_of_its_place() {
-    let base = |extra: &[&str]| -> Vec<String> {
-        let mut v = strings(&[
-            "approval-record",
-            "1",
-            "--at",
-            "5",
-            "--by",
-            "a",
-            "--how",
-            "approved",
-            "--label",
-            READY,
-            "--body-sha",
-            SHA,
-        ]);
-        v.extend(extra.iter().map(|s| s.to_string()));
-        v
-    };
-    let line = |extra: &[&str]| {
-        let v = base(extra);
-        call(
-            &home("comment-proof-refused"),
-            &v.iter().map(String::as_str).collect::<Vec<_>>(),
+fn a_comment_row_a_cycle_ran_on_stays_on_record() {
+    let home = home("approval-comment-kept");
+    let kept = || {
+        one::<String>(
+            &home,
+            "SELECT event_id FROM approvals WHERE issue = 5 AND proof = 'comment'
+             AND used_at IS NOT NULL",
         )
-        .expect_err("the call was refused")
-        .1
     };
-    // The event and the label's id go together as ever, the word needing
-    // both beside it; the word of the host is the host row's alone.
-    assert!(line(&["--proof", "comment", "--label-id", "LA_1"])
-        .contains("--event-id is required with --label-id"));
-    assert!(line(&["--proof", "comment", "--event-id", "C_1"])
-        .contains("--label-id is required with --event-id"));
-    assert!(line(&["--proof", "host"]).contains("host is given only with --how host"));
-    assert!(line(&[
-        "--proof",
-        "comment",
-        "--event-id",
-        "C_1",
-        "--label-id",
-        "LA_1",
-        "--consumed-through",
-        "4",
-    ])
-    .contains("--consumed-through is given only with a label event"));
-    assert!(line(&["--proof", "wordy"]).contains("--proof is not event, host or comment"));
-}
-
-/// `approval-used` answers the comment ids of the rows a start ran on, and
-/// nothing else: an unused comment row waits, a label row of any proof is
-/// none of its business, and the rows come lowest issue first.
-#[test]
-fn approval_used_names_the_comments_that_started_something() {
-    let home = home("approval-used");
-    let mark = |issue: i64, at: i64, extra: &[&str]| {
-        let mut a = strings(&[
-            "approval-record",
-            &issue.to_string(),
-            "--at",
-            &at.to_string(),
-            "--by",
-            "alice",
-            "--how",
-            "approved",
-            "--label",
-            READY,
-            "--body-sha",
-            SHA,
-        ]);
-        a.extend(extra.iter().map(|s| s.to_string()));
-        ok(&home, &a.iter().map(String::as_str).collect::<Vec<_>>());
-    };
-    // Issue 5: one comment row the cycle ran on, one it never took; issue 4:
-    // a label row a cycle ran on.
-    mark(
-        5,
-        100,
-        &[
-            "--event-id",
-            "C_one",
-            "--label-id",
-            "LA_1",
-            "--proof",
-            "comment",
-        ],
-    );
-    mark(
-        5,
-        200,
-        &[
-            "--event-id",
-            "C_two",
-            "--label-id",
-            "LA_1",
-            "--proof",
-            "comment",
-        ],
-    );
-    // The newest unused row is the one at 200; the one at 100 stays unused.
-    let _l5 = hold(&home, 5);
-    ok(&home, &["cycle-start", "5", "--approval-at", "200"]);
-    mark(
-        4,
-        100,
-        &[
-            "--event-id",
-            "LE_9",
-            "--label-id",
-            "LA_1",
-            "--consumed-through",
-            "99",
-        ],
-    );
-    let _l4 = hold(&home, 4);
-    ok(&home, &["cycle-start", "4", "--approval-at", "100"]);
+    let mut at = 100;
+    for attempt in ["1", "2", "3"] {
+        by_label(&home, 5, at);
+        {
+            let _l = hold(&home, 5);
+            ok(&home, &["cycle-start", "5"]);
+        }
+        if attempt == "1" {
+            conn(&home)
+                .execute(
+                    "UPDATE approvals SET proof = 'comment', event_id = 'C_one'",
+                    [],
+                )
+                .unwrap();
+        }
+        assert_eq!(kept(), "C_one");
+        ok(
+            &home,
+            &["cycle-end", "5", "--attempt", attempt, "--status", "failed"],
+        );
+        assert_eq!(kept(), "C_one");
+        at += 100;
+    }
     assert_eq!(
-        ok(&home, &["approval-used"])["used"],
-        json!([{"issue": 5, "id": "C_two"}])
-    );
-    // Each issue's newest start, which spends every comment written before
-    // it, whatever started it.
-    let started = |n: &str| ok(&home, &["cycle-show", n])["cycle"]["started_at"].clone();
-    assert_eq!(
-        ok(&home, &["approval-used"])["starts"],
-        json!([{"issue": 4, "at": started("4")}, {"issue": 5, "at": started("5")}])
+        ok(&home, &["approval-current", "5"])["approval"],
+        json!(null)
     );
 }
 
@@ -2494,99 +2465,6 @@ fn a_start_refuses_an_approval_that_is_no_longer_the_unused_one() {
     )
     .expect_err("the arguments refused");
     assert!(line.contains("--approval-at"), "{line}");
-}
-
-/// A used comment's id outlives the keeping: the cycle it started ends,
-/// label starts follow and keep only what they rest on, and `approval-used`
-/// still names the comment. The id is never left to the mark on the issue.
-#[test]
-fn a_used_comment_stays_on_the_used_list_after_its_cycle_ends_and_a_later_start() {
-    let home = home("approval-used-kept");
-    let record = |at: &str, extra: &[&str]| {
-        let mut a = strings(&[
-            "approval-record",
-            "5",
-            "--at",
-            at,
-            "--by",
-            "alice",
-            "--how",
-            "approved",
-            "--label",
-            READY,
-            "--body-sha",
-            SHA,
-        ]);
-        a.extend(extra.iter().map(|s| s.to_string()));
-        ok(&home, &a.iter().map(String::as_str).collect::<Vec<_>>());
-    };
-    let named = json!([{"issue": 5, "id": "C_one"}]);
-    record(
-        "100",
-        &[
-            "--event-id",
-            "C_one",
-            "--label-id",
-            "LA_1",
-            "--proof",
-            "comment",
-        ],
-    );
-    {
-        let _l = hold(&home, 5);
-        ok(&home, &["cycle-start", "5", "--approval-at", "100"]);
-    }
-    ok(
-        &home,
-        &["cycle-end", "5", "--attempt", "1", "--status", "failed"],
-    );
-    assert_eq!(ok(&home, &["approval-used"])["used"], named);
-    record(
-        "200",
-        &[
-            "--event-id",
-            "LE_9",
-            "--label-id",
-            "LA_1",
-            "--consumed-through",
-            "199",
-        ],
-    );
-    {
-        let _l = hold(&home, 5);
-        ok(&home, &["cycle-start", "5", "--approval-at", "200"]);
-    }
-    assert_eq!(ok(&home, &["approval-used"])["used"], named);
-    ok(
-        &home,
-        &["cycle-end", "5", "--attempt", "2", "--status", "failed"],
-    );
-    record(
-        "300",
-        &[
-            "--event-id",
-            "LE_10",
-            "--label-id",
-            "LA_1",
-            "--consumed-through",
-            "299",
-        ],
-    );
-    {
-        let _l = hold(&home, 5);
-        ok(&home, &["cycle-start", "5", "--approval-at", "300"]);
-    }
-    assert_eq!(ok(&home, &["approval-used"])["used"], named);
-    ok(
-        &home,
-        &["cycle-end", "5", "--attempt", "3", "--status", "failed"],
-    );
-    assert_eq!(ok(&home, &["approval-used"])["used"], named);
-    // A kept comment row starts nothing and is rested on by none.
-    assert_eq!(
-        ok(&home, &["approval-current", "5"])["approval"],
-        json!(null)
-    );
 }
 
 /// Issue 72 with an unused approval on record and two rows of history for the

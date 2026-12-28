@@ -26,7 +26,7 @@ pub enum State {
     AnalyticsLock,
     /// The events the analytics program has not written yet, a file each.
     AnalyticsSpool,
-    /// What says an issue's comment-approval reply was told, `<issue>.said`
+    /// What says an issue was told what it wants to start, `<issue>.said`
     /// each.
     Approval,
     /// The store's backups.
@@ -51,6 +51,10 @@ pub enum State {
     CodeIndexRc,
     /// The commit and indexer image the code index was made from.
     CodeIndexState,
+    /// When this host's first update to a release in which a comment approves
+    /// no start ran (Unix seconds), or `none` where none could before
+    /// (console/ops/src/update/carry.rs).
+    CommentsEnded,
     /// The ask a poll is started on.
     DispatchAgain,
     /// Held while a poll reads.
@@ -189,6 +193,7 @@ impl State {
             State::CodeIndexLock => "state/index.lock",
             State::CodeIndexRc => "state/index.rc",
             State::CodeIndexState => "state/index.json",
+            State::CommentsEnded => "state/approval-comments",
             State::DispatchAgain => "state/dispatch.again",
             State::DispatchLock => "state/dispatch.lock",
             State::ByHandLock => "state/by-hand.lock",
@@ -458,8 +463,8 @@ impl Home {
         self.state(State::Refreshes).join(format!("{issue}.said"))
     }
 
-    /// `state/approval/<issue>.said`: the key of the comment-approval
-    /// reply that stands told on the issue.
+    /// `state/approval/<issue>.said`: the key of what the issue was told it
+    /// wants to start.
     pub fn approval_said(&self, issue: u64) -> PathBuf {
         self.state(State::Approval).join(format!("{issue}.said"))
     }
@@ -615,6 +620,7 @@ mod tests {
             (State::CodeIndexLock, "/h/state/index.lock"),
             (State::CodeIndexRc, "/h/state/index.rc"),
             (State::CodeIndexState, "/h/state/index.json"),
+            (State::CommentsEnded, "/h/state/approval-comments"),
             (State::DispatchAgain, "/h/state/dispatch.again"),
             (State::DispatchLock, "/h/state/dispatch.lock"),
             (State::ByHandLock, "/h/state/by-hand.lock"),

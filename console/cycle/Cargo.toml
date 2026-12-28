@@ -49,5 +49,7 @@ tehas-core = { path = "../core", features = ["testing"] }
 # (adapter-api/src/sockets.rs), named for the test builds alone.
 tehas-adapter-api = { path = "../adapter-api", features = ["test-ports"] }
 tehas-forge = { path = "../forge" }
+# An approval row that no verb of the store writes (tests/common/mod.rs).
+rusqlite = { version = "0.41", features = ["bundled"] }
 # The sums the tests hold files and answers to.
 sha2 = "0.10"

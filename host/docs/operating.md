@@ -201,104 +201,41 @@ compute on the issue.
   nothing: a fresh `tehas:ready` by an allowed account is the way. See
   [tehas start](/api#tehas-start).
 
-### Approving with a comment
+### A comment approves no start
 
-Optional, off unless `TEHAS_COMMENT_APPROVAL=on`. On, a person on
-`TEHAS_ALLOWED_LABELERS` can approve the start of an issue with a comment,
-when no label event of an allowed account credits the start.
+What starts a cycle is a label, `tehas start`, an answer to a parked issue and
+the millwright's rules, as above. A comment approves no start, whoever writes
+it and whatever it says. The setting `TEHAS_COMMENT_APPROVAL` is accepted with
+any value until 3.0; it does nothing, and the load of the settings says so.
 
-The comment's whole text is the one line `Start #<number> on <sum>`, with the
-issue's number and the sum of its title and text filled in, and nothing else.
-A period at the end is allowed. The words `Start` and `on` may be in any case,
-and only spaces or tabs may stand between the words. Blank lines before or
-after the line and spaces at its end do not matter. The line must not be
-indented: only up to three plain spaces may stand before it. A line that starts
-with a tab, or with four or more spaces, shows as code on the code host and approves
-nothing. Any other text in the comment, a quote, a second line or a second
-copy of the line, and the comment approves nothing, so a quote or a "do not
-start" never approves. Such a comment gets no reply, and the log says nothing
-of it. Of the comments that are exactly the line, the newest one by an
-account on the list stands. While there is one, a newer copy of the line by
-an account the list does not name is ignored. The start is recorded as that person's, the same as
-a label's.
+`tehas update` to 2.4 or later reads that setting and keeps in
+`state/approval-comments` when it first found it on, else `none`. A time there
+stays; `none` gives way to a time at an update that finds the setting on. While
+the file is there and holds neither, [a hold comment](#a-hold-comment) counts as
+with a time, and the log says so. Where it was on:
 
-The issue must carry `tehas:ready` or `tehas:blocked`, the label the factory
-pinned, applied by any account. When the issue's label history could not be
-read at a poll, the comment starts nothing at that poll: the issue waits with
-its label on, and the next poll asks again. The poll reads the comments of an issue for
-approval only while it carries one of the two, and the comment then approves
-the start that label asks for. On an issue that carries neither, a comment
-starts nothing, and nothing on the issue says so.
+- an issue that carried `tehas:ready` or `tehas:blocked` then, with no label of
+  an allowed account to start it, starts nothing. tehas says once on the issue
+  that it wants `tehas:ready`, and leaves the label on until the next poll;
+- an issue marked `tehas:running` whose start on a comment got no cycle starts
+  nothing. The next poll puts `needs-human-attention` on it in place of
+  `tehas:running`, and tehas says the same once;
+- a cycle that runs goes on to its end;
+- a parked cycle, or one that ended, whose approval on record is a comment gets
+  nothing more that begins by itself: no retry after an outage of the model's
+  provider, no refresh of its pull request and no finish that the
+  poll or the millwright asks for. tehas says so once on the issue. A person's
+  `tehas:ready`, `tehas start`, answer or `tehas:finish` works as on any other
+  issue.
 
-To hold the issue, take `tehas:ready` off it. That ends the approval of every
-comment written before the removal or in its second: put on again by the
-factory or by the millwright, the label starts nothing on such a comment, and
-neither does `tehas:blocked`. A removal by any account counts, except one by
-the factory's own. tehas says so once on the issue. To approve it again, an
-account on the list applies `tehas:ready`, or writes a new comment while the
-label is on. [A hold comment](#a-hold-comment) ends the approval of older
-comments in the same way. A comment starts nothing while the issue's label
-history could not be read whole.
-
-The sum is the SHA-256, in lowercase hex, of the title and the text as one
-compact JSON list, `["<title>","<text>"]`, each without its carriage returns
-and the white space at its ends. The text is the text as written, the hidden
-notes tehas keeps in it included, as the adapter gives it: the same text the start
-records and the cycle checks. A note added to the text after the comment
-changes the sum, and the comment then approves nothing. When tehas refuses an
-approval comment, one that was edited, used already, written by an account the
-list does not name, or written under a listed login that does not count for
-its [user id](/tools-update#accounts-by-user-id), it replies once on the issue
-with the line to copy, the issue's number and the sum of the title and text as
-they stand then filled in. The reply to the last of these says that tehas could
-not tell that the account is the one on its list. The dispatcher's log says why,
-and so does `tehas status` while the issue has its label. Once that is settled,
-the same comment starts the issue while `tehas:ready` is on. A new one is needed
-only where the old one was edited, the title or the text has changed since, or
-somebody other than tehas took the label off. The reply does not wait for room:
-a poll that starts nothing because a [limit](#limit-and-drain), the running
-cycles, the pull requests awaiting a merge, the memory or the disk
-leaves no room says it too. That a later [hold comment](#a-hold-comment) ended
-the approval may be said only at a poll with room. A paused or drained factory
-says nothing until it is resumed or its limit is cleared. A person can also
-work the sum out with `gh` and `python3`:
-
-```sh
-gh issue view N --repo OWNER/REPO --json title,body | python3 -c '
-import hashlib, json, sys
-ws = "\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
-i = json.load(sys.stdin)
-pair = [(i[k] or "").replace("\r", "").strip(ws) for k in ("title", "body")]
-text = json.dumps(pair, ensure_ascii=False, separators=(",", ":"))
-print(hashlib.sha256(text.encode()).hexdigest())'
-```
-
-For the title `Ship the gate` and the text `The gate runs on every pull.`,
-the sum is `9ca84ab8df3048b54f3f9225aef058e64dff14ed4c759d0bd9df0ce01897acf6`.
-
-- A comment edited after it was written approves nothing. The log says so at
-  each poll, and tehas replies once on the issue. So does a comment by an
-  account the list does not name, when no account on the list wrote the line.
-- A poll reads the comments of at most 20 issues for approval. Each further
-  issue is not approved by comment in that poll, the log says so, and it waits
-  for a later poll.
-- An issue whose comments, or the marks of its used comments, cannot be read
-  waits for a later poll with its label on, and the log says so.
-- A comment that started a cycle never starts one again. Before the cycle
-  starts, tehas posts a comment on the issue that names the comment's id, and
-  the state store keeps that id for as long as it keeps the issue: a copy of
-  the store put back cannot use the comment a second time. When that comment
-  cannot be posted, asked twice, the cycle does not start.
-- Every start of the issue, whatever started it, spends the comments written
-  before it: only a comment written after the issue's last start approves.
-- With the setting off, the poll reads no comments for approval and a comment
-  approves nothing: what starts a cycle is the label, `tehas start` and the
-  millwright's rules, as above.
+An issue that was told is not told again, whoever comments on it, edits it, or
+puts a label on it that approves nothing: such a `tehas:ready` comes off with a
+line in the log alone.
 
 The record says which of these an approval rests on: a row of how `approved`
-holds the proof `event` when it rests on a label event, and `comment` when it
-rests on an approval comment; a row of how `host`, from `tehas start`, holds
-`host`. The retry row after a provider outage copies the proof of the row it
+holds the proof `event`, the label event it rests on; a row of how `host`, from
+`tehas start`, holds `host`. A row whose proof is `comment` stays on record and
+starts no cycle. The retry row after a provider outage copies the proof of the row it
 rests on. A row of the millwright or of a refresh holds no proof of its own:
 the cycle reads the row it rests on, which must hold one. Only a row whose
 proof stands starts a cycle or is rested on, as above. See
@@ -331,9 +268,8 @@ comment ends an approval that is older than it or of the same second, with
 `tehas:ready` on the issue or not. An edited one counts from its edit, and one
 that was deleted holds nothing. What does not begin on such an approval:
 
-- a start on [an approval comment](#approving-with-a-comment), or on
-  [the epic's approval](#the-millwright), and a planning session on the
-  epic's;
+- a start on [the epic's approval](#the-millwright), and a planning session on
+  it;
 - the start of a plan with no open points, on the `tehas:plan` that asked for
   it;
 - what tehas does once more without a person: the retry after an outage of
@@ -378,8 +314,10 @@ is held counts as waiting until its turn comes.
 The poll reads comments for a hold only on a host that a program manages:
 `TEHAS_ADAPTER_UPSTREAM` names an upstream, or `TEHAS_MANAGER_NAME` or
 `TEHAS_MANAGER_VERSION` is set. On any other host a hold comment counts only
-on an issue whose comments were read for an approval, while
-`TEHAS_COMMENT_APPROVAL` is on, and taking `tehas:ready` off always does. For
+where `state/approval-comments` holds a time ([a comment approves no
+start](#a-comment-approves-no-start)), and there on an issue that carries
+`tehas:ready` or `tehas:blocked`, and on the issue of a cycle that is about to
+merge its own pull request. Taking `tehas:ready` off always counts. For
 that such a host reads the label history of a closed epic too, for what tehas
 would begin on it without a person, such as a finish; it does so for no
 `tehas:finish` of a person or of an account that may not ask.
@@ -2546,9 +2484,9 @@ TEHAS_HOME=~/tehas ~/tehas/libexec/store init \
 no `tehas.db` there, `tehas update` can get no new token and stops. Run
 `tehas update --to v2.2.2` once more, which records the project's id in the new
 store. Look through the open issues that carry a label of tehas before the units
-start: with `TEHAS_COMMENT_APPROVAL=on`, an approval comment that was used before
-counts as unused in the new store, so take `tehas:ready` and `tehas:blocked` off
-an issue that must not start. Then run the last three lines of the block, and
+start: with `TEHAS_COMMENT_APPROVAL=on` in the instance, v2.2.2 reads comments
+for an approval and the new store knows of none that was used, so take
+`tehas:ready` and `tehas:blocked` off an issue that must not start. Then run the last three lines of the block, and
 apply `tehas:ready` again to each issue to be worked.
 
 ## The millwright

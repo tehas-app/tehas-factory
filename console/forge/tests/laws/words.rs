@@ -101,7 +101,7 @@ fn a_cycles_rules_have_their_own_words() {
         said(Why::Late),
         "did not run this: its time went while it waited. Nothing was written; ask again"
     );
-    assert!(said(Why::Marker).contains("for example a tehas marker, a used approval mark"));
+    assert!(said(Why::Marker).contains("for example a tehas marker, or an edit"));
 }
 
 /// A merge the factory did not send says why, and never the words of a write

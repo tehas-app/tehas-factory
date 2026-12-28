@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tehas_core::accounts;
-use tehas_core::approval::{base_proven, by_blocked, PROOF_EVENT};
+use tehas_core::approval::{by_blocked, comments_ended, proven, PROOF_EVENT};
 use tehas_core::credit::{Credits, Ended, EndedOn, GrantLabel};
 use tehas_core::issue_read::{approvers, digest, judged_all, unheld, KINDS};
 use tehas_core::session_credit::HeldBy;
@@ -34,17 +34,14 @@ const READS: Duration = Duration::from_secs(20);
 const CALLER: &str = "merge";
 
 /// The accounts whose word counts, and which hold comments do. On a host that
-/// a program manages they all count. On any other the issue's own count, while
-/// a comment may approve one.
+/// a program manages they all count. On any other the issue's own count, where
+/// the record of `State::CommentsEnded` holds a time or does not read.
 #[derive(Clone, Debug)]
 pub struct Who {
     pub allowed: String,
     pub bot: String,
     pub millwright: String,
     pub managed: bool,
-    /// `TEHAS_COMMENT_APPROVAL` is on. A value that is no switch's is off, as
-    /// where a start reads it.
-    pub comment_approval: bool,
 }
 
 impl Who {
@@ -56,8 +53,6 @@ impl Who {
             bot: accounts::bot(home).0,
             millwright: var("TEHAS_MILLWRIGHT_LOGIN"),
             managed: tehas_core::settings::managed(var),
-            comment_approval: tehas_core::settings::rules::switch(&var("TEHAS_COMMENT_APPROVAL"))
-                .unwrap_or(false),
         }
     }
 }
@@ -137,7 +132,7 @@ impl Work {
         let since = rests.since;
         let site: Got<Box<dyn Site>> = Ok(Box::new(site));
         if !who.managed {
-            if who.comment_approval {
+            if !matches!(comments_ended(&self.home), Ok(None)) {
                 unheld(&mut *tickets, &site, CALLER, n, since, &mut credits)
                     .map_err(|e| ended((n, e)))?;
             }
@@ -201,7 +196,8 @@ impl Work {
         let root = crate::gives::root(row, &record["rests_on"]).ok_or_else(none)?;
         let word = |k: &str| root[k].as_str();
         let proof = word("proof");
-        if !base_proven(proof, true) {
+        // A cycle that began on a comment goes on to its end, its merge too.
+        if !proven(proof) {
             return Err(none());
         }
         let event = word("event_id").filter(|_| proof == Some(PROOF_EVENT));

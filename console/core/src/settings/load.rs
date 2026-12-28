@@ -167,6 +167,10 @@ const PROTOLAB: &str = "the Protolab was removed in 2.0";
 /// instance may drop the line at once.
 const REMOVED: &str = "remove it from the instance";
 
+/// The closing clause for a name the first update reads once
+/// (console/ops/src/update/carry.rs): what waited on it is told then.
+const REMOVED_AFTER: &str = "remove it from the instance once an update has finished";
+
 /// The one name whose line must stay a little longer: the update's carry of
 /// a live pause reads it once, on the first update that finishes without
 /// error (it writes `state/pause-carried`). Deleting the line before that
@@ -288,6 +292,11 @@ pub(super) const IGNORED: &[(&str, &str, &str)] = &[
         "TEHAS_DESIGN",
         "the site has one design since 2.4",
         REMOVED,
+    ),
+    (
+        "TEHAS_COMMENT_APPROVAL",
+        "from 2.4 a comment approves no start: an account named in TEHAS_ALLOWED_LABELERS applies tehas:ready",
+        REMOVED_AFTER,
     ),
 ];
 
@@ -3994,6 +4003,22 @@ mod tests {
         }
     }
 
+    /// Any value loads: each is named in one line and leaves no setting.
+    #[test]
+    fn a_line_of_the_comment_approval_loads_warns_once_and_is_not_read() {
+        for value in ["on", "off", "1", "0", "maybe", "'a b'", ""] {
+            let mut vars = start(&[]);
+            let mut host = Fake::with(&[&format!("TEHAS_COMMENT_APPROVAL={value}")]);
+            assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()), "{value}");
+            assert_eq!(
+                host.warned,
+                ["TEHAS_COMMENT_APPROVAL is no longer read: from 2.4 a comment approves no start: an account named in TEHAS_ALLOWED_LABELERS applies tehas:ready; remove it from the instance once an update has finished"],
+                "{value}"
+            );
+            assert!(!vars.is_set("TEHAS_COMMENT_APPROVAL"), "{value}");
+        }
+    }
+
     /// The danger the words hold off: a host that deletes the line before
     /// the update that writes the carry's marker carries no pause the label
     /// made, and cycles start again. The warning must tell the operator to
@@ -4169,8 +4194,12 @@ mod tests {
         assert_eq!((instance, host), (101, 10));
         // What 2.x dropped of v1.4.0's is all of IGNORED: a name on it that
         // v1.4.0 never read would be a warning for a line no config holds.
+        // The one name beside them came with 2.0 and is ignored from 2.4.
+        let later = "TEHAS_COMMENT_APPROVAL";
+        assert!(ignored(later) && !dropped.contains(&later));
         dropped.sort_unstable();
         let mut all: Vec<&str> = IGNORED.iter().map(|(n, _, _)| *n).collect();
+        all.retain(|n| *n != later);
         all.sort_unstable();
         assert_eq!(dropped, all);
     }

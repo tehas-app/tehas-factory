@@ -1,25 +1,24 @@
-//! What a comment asks of the dispatcher by its text alone: the approval
-//! of a start, the blockers of a `tehas:blocked`, the retry of a park. The
+//! What a comment asks of the dispatcher by its text alone: the blockers
+//! of a `tehas:blocked`, or the retry of a park. The
 //! dispatcher reads each with the functions named here, and forge.sock's
 //! supervisor refuses, by the same ones, a comment of a dev session on a
 //! person's own login that holds one: the person is on the list, and the
 //! dispatcher could not tell who typed it.
 
-use crate::approval::approval_line;
 use crate::label_pins::BLOCKED_MARKER;
 use crate::question::asks_retry;
 
 /// What a comment's text could start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asks {
-    /// The line that approves a start, or a marker that names blockers.
+    /// A marker that names blockers.
     Start,
     /// A retry's word or label and nothing more.
     Retry,
 }
 
 /// What `text`, posted as a comment, could ask of the dispatcher, by its
-/// form alone: no issue, sum, setting or open question is read. It takes
+/// form alone: no issue, setting or open question is read. It takes
 /// more than the dispatcher does: a control character and an HTML comment
 /// count as not there, since a site or a reader may drop them, and the
 /// marker's opening counts whatever the space or the case in it.
@@ -37,9 +36,6 @@ pub fn of_comment(text: &str) -> Option<Asks> {
         .collect();
     let shown = uncommented(&plain);
     let forms = [text, plain.as_str(), shown.as_str()];
-    if forms.iter().any(|t| approval_line(t).is_some()) {
-        return Some(Asks::Start);
-    }
     forms.iter().any(|t| asks_retry(t)).then_some(Asks::Retry)
 }
 
@@ -58,41 +54,6 @@ fn uncommented(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::question::{Choice, BOX_PARKED, CHOICES, RETRY_LABELS};
-
-    const SUM: &str = "0f1e";
-
-    #[test]
-    fn an_approval_line_asks_a_start_whatever_it_names() {
-        for text in [
-            format!("Start #7 on {SUM}"),
-            format!("\r\n  sTaRt\t#12  ON {SUM}.  \n\n"),
-            format!("Start #7 on {SUM}\n<!-- a note -->"),
-            format!("Sta\u{1}rt #7 on {SUM}"),
-        ] {
-            assert_eq!(of_comment(&text), Some(Asks::Start), "{text:?}");
-        }
-    }
-
-    /// Whatever the credit reads as an approval of an issue has the form,
-    /// and what is none of any issue passes.
-    #[test]
-    fn every_line_that_approves_an_issue_asks_a_start() {
-        for lead in ["", " ", "   ", "    ", "\t", "> ", "\n\n"] {
-            for word in ["Start", "start", "START", "Starts"] {
-                for end in ["", ".", "..", " ", "\t\r\n", "\n\nmore"] {
-                    let text = format!("{lead}{word} #7 \ton {SUM}{end}");
-                    if crate::approval::names_approval(&text, 7, SUM) {
-                        assert_eq!(of_comment(&text), Some(Asks::Start), "{text:?}");
-                    }
-                }
-            }
-        }
-        assert!(crate::approval::names_approval(
-            &format!("Start #7 on {SUM}"),
-            7,
-            SUM
-        ));
-    }
 
     #[test]
     fn a_blocked_marker_asks_a_start_wherever_it_stands() {
@@ -137,6 +98,7 @@ mod tests {
             "Please retry this one.",
             "I would start #7 on Monday.",
             "Start #7 on the new branch",
+            "Start #7 on 0f1e.",
             "Blocked by #3",
             "<!-- a note -->",
         ]) {

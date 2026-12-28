@@ -18,8 +18,8 @@ pub enum Action {
         key: String,
         say: String,
     },
-    /// The comment-approval reply, said once for the issue and the
-    /// refusal: state/approval/<n>.said holds the key last told.
+    /// What an issue wants to start, said once: state/approval/<n>.said
+    /// holds the key last told.
     ApprovalSaid {
         issue: u64,
         key: String,

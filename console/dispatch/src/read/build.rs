@@ -509,6 +509,10 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         s["read_only_ran"] = json!(ran);
     }
     s["refine_told"] = json!(host::refine_told(home));
+    let ended_at = tehas_core::approval::comments_ended(home);
+    s["comments_ended_unread"] = json!(ended_at.is_err());
+    s["comments_ended"] = json!(ended_at.unwrap_or_default());
+    s["approval_said"] = json!(host::approval_said(home));
 
     s["order"] = store::order(&mut src.calls);
     let Queued {
@@ -877,14 +881,6 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         if let Some(record) = host::plan_start(home, *n) {
             entry(&mut issues, *n)["plan_start"] = record;
         }
-        // The comment-approval reply is said once for the issue and the
-        // refusal: the record of the last tell decides whether it is said
-        // again. With the setting off no reply is ever said, and none of
-        // this is read.
-        if c.comment_approval {
-            entry(&mut issues, *n)["approval_said"] =
-                json!(host::head(&Home::new(home).approval_said(*n), SAID_MAX));
-        }
     }
     want(
         &mut per_issue,
@@ -914,6 +910,16 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     if records_read {
         want(&mut per_issue, ended.iter().copied().map(store::Read::Park));
     }
+    // Whether a start on a comment never got its cycle: asked where the
+    // record of `State::CommentsEnded` holds a time.
+    let unclaimed: Vec<u64> = match s["comments_ended"].is_i64() {
+        true => ended.clone(),
+        false => Vec::new(),
+    };
+    want(
+        &mut per_issue,
+        unclaimed.iter().copied().map(store::Read::Approval),
+    );
     // One run of the store answers all of them, and the answers are read below
     // as the single calls were read. A poll that ends at the pause below pays
     // this batch for the refresh reads above the pause and nothing else: the
@@ -935,6 +941,9 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
             }),
             Err(()) => json!({"failed": true}),
         };
+    }
+    for n in unclaimed {
+        entry(&mut issues, n)["unclaimed_comment"] = json!(store::unclaimed_comment(&asked, n));
     }
     for n in &from {
         let (_, current) = store::approval(&asked, *n);
@@ -1301,14 +1310,14 @@ fn ours(
     if unread.is_empty() {
         return Vec::new();
     }
-    let Some(used) = store::approval_used(calls) else {
+    let Some(started) = store::started(calls) else {
         return unread.to_vec();
     };
     let named: BTreeSet<u64> = mentions(q, c).into_values().flatten().collect();
     unread
         .iter()
         .copied()
-        .filter(|n| locks.contains(n) || used.starts.contains_key(n) || named.contains(n))
+        .filter(|n| locks.contains(n) || started.contains(n) || named.contains(n))
         .collect()
 }
 
@@ -2389,9 +2398,9 @@ case "$line" in
   # The approvals of `tehas start` a case wrote beside the programs, or none.
   approval-hosts*) if [ -f "$here/../.approval-hosts" ]; then cat "$here/../.approval-hosts" >"$out"
     else printf '%s' '{"api":1,"ok":true,"verb":"approval-hosts","waiting":[]}' >"$out"; fi ;;
-  # The newest start of each issue a case wrote beside the programs, or none.
-  approval-used*) if [ -f "$here/../.approval-used" ]; then cat "$here/../.approval-used" >"$out"
-    else printf '%s' '{"api":1,"ok":true,"verb":"approval-used","used":[],"starts":[]}' >"$out"; fi ;;
+  # The issues that had a start a case wrote beside the programs, or none.
+  cycles-started*) if [ -f "$here/../.cycles-started" ]; then cat "$here/../.cycles-started" >"$out"
+    else printf '%s' '{"api":1,"ok":true,"verb":"cycles-started","issues":[]}' >"$out"; fi ;;
   # The answer of any other verb is the one line of its own: a store of this
   # host has nothing to say. The leading dot is spelled out so that the body
   # file `tehas_core::testing` leaves beside the program cannot answer for a
@@ -4329,7 +4338,7 @@ esac"#,
         let asks = |dir: &Path| {
             calls_of(dir, "store")
                 .iter()
-                .filter(|c| c.contains("approval-used"))
+                .filter(|c| c.contains("cycles-started"))
                 .count()
         };
         let queue = [21, 22, 23, 24]
@@ -4340,14 +4349,13 @@ esac"#,
             .change(90, "feature/other-90", |c| {
                 c.body("Closes #23").author("app/tehas-bot")
             });
-        let started = json!({"api": 1, "ok": true, "verb": "approval-used", "used": [],
-            "starts": [{"issue": 22, "at": 1_793_400_000}, {"issue": 60, "at": 1_793_400_000}]});
+        let started = json!({"api": 1, "ok": true, "verb": "cycles-started", "issues": [22, 60]});
         for (answer, ours) in [
             (started, json!([22, 23])),
             (json!({"api": 1, "ok": true}), json!([21, 22, 23, 24])),
         ] {
             let dir = host(&world());
-            fixture(&dir, "approval-used", &answer);
+            fixture(&dir, "cycles-started", &answer);
             let mut src = sources_of(&dir, &queue, true, false, None);
             let snap = match snapshot(&mut src, &settings()) {
                 Ok(s) => s,
@@ -4382,8 +4390,8 @@ esac"#,
         let dir = host(&world());
         fixture(
             &dir,
-            "approval-used",
-            &json!({"api": 1, "ok": true, "verb": "approval-used", "used": [], "starts": []}),
+            "cycles-started",
+            &json!({"api": 1, "ok": true, "verb": "cycles-started", "issues": []}),
         );
         let mut src = sources_of(&dir, &queue, true, false, None);
         src.code_host = Some(

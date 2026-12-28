@@ -80,9 +80,15 @@ fn a_plan_answer_counts_by_the_ids_of_its_writer_and_of_its_editor() {
 fn a_blocked_marker_counts_by_the_ids_of_its_writer_and_of_its_editor() {
     let word = tehas_core::credit::GrantLabel::Blocked.name();
     for (by, editor, want) in HANDS {
-        let world = site_with(&[Mark::Act(Act::Block)], From::Comment, &[600], &[]);
+        let world = site_with(&[Mark::Act(Act::Block)], From::Label, &[], &[]);
         let now = tehas_core::time::now();
-        let held = credited_mark(&world, Mark::Act(Act::Block), MILL, now - 100, BLOCKED_PIN);
+        let held = credited_mark(
+            &world,
+            Mark::Act(Act::Block),
+            "alice",
+            now - 100,
+            BLOCKED_PIN,
+        );
         let marker = format!("<!-- {word} by=12 -->");
         let world = world
             .ticket(7, |t| t.seeded(held))
@@ -92,7 +98,7 @@ fn a_blocked_marker_counts_by_the_ids_of_its_writer_and_of_its_editor() {
             });
         says(&world, ("alice", Id::Recorded), 95, &marker);
         says_edited(&world, hand(by), editor, 90, &marker);
-        let (w, _served) = host(&world, From::Comment);
+        let (w, _served) = host(&world, From::Label);
         pins_saved(&w, &[(READY, READY_PIN), (word, BLOCKED_PIN)]);
         let out = w.poll().out;
         let taken = w.started() == "7 ";
