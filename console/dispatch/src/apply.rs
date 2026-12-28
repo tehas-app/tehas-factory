@@ -847,20 +847,22 @@ impl Writer {
     /// (record_said, record_told) read the answer; the rest of the comments
     /// of a poll are said again by their own rule, so they drop it.
     fn say(&mut self, n: u64, body: &str, log: &mut Vec<String>) -> bool {
-        self.say_marked(n, body, Vec::new(), log)
+        self.say_marked(n, body, Vec::new(), log).is_some()
     }
 
     /// `say`, with our markers beside the text: a note of the tickets port.
+    /// The id of the comment, "" where the site or the journal named none;
+    /// None when it failed.
     fn say_marked(
         &mut self,
         n: u64,
         body: &str,
         markers: Vec<tehas_ports::Marker>,
         log: &mut Vec<String>,
-    ) -> bool {
+    ) -> Option<String> {
         let Some(ticket) = ticket(n) else {
             log.push(format!("WARN: comment on #{n} failed"));
-            return false;
+            return None;
         };
         let markers_empty = markers.is_empty();
         // A text that holds our marker inside it, with none typed beside
@@ -870,37 +872,25 @@ impl Writer {
             log.push(format!(
                 "WARN: the comment on #{n} holds a marker of ours with none typed beside it, so it was not posted"
             ));
-            return false;
+            return None;
         }
         if self.ports.is_none() {
             self.unposted += 1;
-            return false;
+            return None;
         }
         let note = Write::TicketNote {
             ticket,
             body: Body::Text(body.to_string()),
             markers,
         };
-        let wrote = self.send(n, &note);
-        match wrote {
-            Wrote::Done(_) => true,
-            Wrote::Failed(_) => {
-                log.push(format!("WARN: comment on #{n} failed"));
-                false
-            }
-            Wrote::Unknown(why, _) => {
-                log.extend(Self::unknown(n, "comment", &why));
-                false
-            }
-            Wrote::Held(hold) => {
-                self.held(n, "a comment", &hold, log);
-                false
-            }
-            Wrote::Unrecorded => {
-                log.push(Self::unrecorded(n));
-                false
-            }
+        match self.send(n, &note) {
+            Wrote::Done(id) => return Some(id),
+            Wrote::Failed(_) => log.push(format!("WARN: comment on #{n} failed")),
+            Wrote::Unknown(why, _) => log.extend(Self::unknown(n, "comment", &why)),
+            Wrote::Held(hold) => self.held(n, "a comment", &hold, log),
+            Wrote::Unrecorded => log.push(Self::unrecorded(n)),
         }
+        None
     }
 
     /// A label change, and what follows one that worked (A6): its line, its
