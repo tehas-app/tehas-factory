@@ -1878,6 +1878,9 @@ fn mask_stdin() -> io::Result<()> {
 }
 
 fn main() -> ExitCode {
+    if let Some(rc) = tehas_core::plugin::apart::asked() {
+        return ExitCode::from(rc);
+    }
     // No command takes a word that is not text: `run` refuses it, with the usage
     // of its command when that command has one.
     let words = std::env::args_os().skip(1);

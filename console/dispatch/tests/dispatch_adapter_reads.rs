@@ -253,6 +253,65 @@ fn a_facts_read_that_fails_stops_the_poll_on_an_unreadable_name() {
     assert!(!denied(&w).lines().any(|l| l.starts_with("gh ")));
 }
 
+/// No byte of the token is in what a failed poll prints or keeps, whatever
+/// failed: a read of the site, or the token command itself, which here says
+/// the token in its own words.
+#[test]
+fn a_failed_poll_neither_prints_nor_keeps_the_token() {
+    let token = format!("ghs_{}", "Ab3dE6gH9jK2".repeat(3));
+    let gives = format!("echo '{token}'");
+    let warns = format!("echo 'WARN: the key {token} is old' >&2; echo '{token}'");
+    let fails = format!("echo 'the ask of {token} was refused' >&2; exit 1");
+    let odd = format!("echo '{token}'; echo '{token}'; echo 'two of {token}' >&2");
+    for command in [&gives, &warns, &fails, &odd] {
+        for (op, fault) in [
+            (Op::CodeHost(CodeHostOp::Facts), Fault::Unreachable),
+            (Op::Board(BoardOp::OpenWork), Fault::Cut),
+            (Op::Board(BoardOp::OpenWork), Fault::SignedOut),
+        ] {
+            let site = Faulty::new(FakeSite::new(&tehas_ports::fake::World::new())).on(op, fault);
+            let site = Arc::new(common::CleanIds::new(Arc::new(site))) as Arc<dyn Site>;
+            let served = Served::temp(site).expect("the sockets bind");
+            let w = world_on(served.dir(), PROJECT, |w| w.real_health());
+            let asked = "printf '%s\\n' \"$*\" >>\"$T/calls/tehasbot\"";
+            tehas_core::testing::write_exe(
+                w.home.join("bin/tehasbot"),
+                format!("#!/bin/sh\n{asked}\n{command}\n"),
+            )
+            .unwrap();
+            let r = w.poll();
+            assert_eq!(r.rc, 1, "{}", r.out);
+            assert!(token_asks(&w) > 0, "the token was asked for: {command}");
+            // A half of it tells as much as the whole.
+            let part = &token[4..24];
+            lacks(&r.out, part);
+            for file in kept_files(&w.home) {
+                let text = std::fs::read(&file).unwrap();
+                let held = String::from_utf8_lossy(&text).contains(part);
+                assert!(!held, "{} has the token: {command}", file.display());
+            }
+        }
+    }
+}
+
+/// The files of the factory's home, but for the command that has the token.
+fn kept_files(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let (mut dirs, mut files) = (vec![home.to_path_buf()], Vec::new());
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if kind.is_file() && !path.ends_with("bin/tehasbot") {
+                files.push(path);
+            }
+        }
+    }
+    assert!(files.len() > 3, "the home was looked through: {files:?}");
+    files
+}
+
 /// (d): a name that differs only in case is the same repository.
 #[test]
 fn a_name_that_differs_in_case_passes() {
@@ -503,6 +562,36 @@ fn an_idle_poll_makes_five_calls_and_its_tidy_one() {
         assert_eq!(r.rc, 0, "{name}: {}", r.out);
         assert_eq!(recorded(&w), Some(calls), "{name}: {}", r.out);
     }
+}
+
+/// A poll asks the site for the name of a mark once for its two maps each, the
+/// words to the marks and the marks to the words, and not once for each issue
+/// that carries it: 40 issues cost as many questions as one.
+#[test]
+fn the_name_of_a_mark_is_asked_for_once_however_many_issues_carry_it() {
+    let asked = |issues: u64| {
+        let site = (1..=issues).fold(tehas_ports::fake::World::new(), |w, n| {
+            w.ticket(n, |t| {
+                t.title("Marked")
+                    .text("Words.")
+                    .mark(Mark::Epic)
+                    .mark(Mark::State(PState::Proposal))
+                    .mark(Mark::Project(MarkName::new("bug").unwrap()))
+            })
+        });
+        let site = Arc::new(common::CleanIds::new(Arc::new(FakeSite::new(&site))));
+        let served = Served::temp(site.clone() as Arc<dyn Site>).expect("the sockets bind");
+        let (_w, r) = poll_on(&served, PROJECT, |_| {});
+        assert_eq!(r.rc, 0, "{}", r.out);
+        let names = site.names.lock().unwrap().clone();
+        assert!(names.contains(&Mark::Epic), "{names:?}");
+        for mark in &names {
+            let n = names.iter().filter(|m| *m == mark).count();
+            assert!(n <= 2, "{issues} issues: {mark:?} asked for {n} times");
+        }
+        names.len()
+    };
+    assert_eq!(asked(1), asked(40));
 }
 
 /// The approval event of `login` on the ready mark: the event carries the

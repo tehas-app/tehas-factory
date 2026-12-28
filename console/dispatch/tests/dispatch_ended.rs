@@ -7,6 +7,7 @@ mod common;
 
 use common::*;
 use serde_json::json;
+use tehas_core::home::State as HomeState;
 use tehas_ports::fake::{Fault, Faulty, Op, TicketsOp, World as Site};
 use tehas_ports::{At, Happened, Mark, State};
 
@@ -398,6 +399,7 @@ fn a_comment_that_went_with_no_row_is_not_sent_again_as_its_row_is_closed() {
         assert_eq!(r.rc, 0, "{}", r.out);
         let owed = tehas_core::owed::Owed {
             attempt: 1,
+            started: None,
             note,
             since,
             ended: now - 1,
@@ -465,4 +467,80 @@ fn a_park_cut_off_at_any_step_is_a_persons_and_starts_nothing() {
         assert!(s.notes_on(8).len() <= 1, "{step}: {out}");
         assert_eq!(w.calls("fake-start"), "", "{step}: {out}");
     }
+}
+
+/// #8's cycle parks and its question gets no answer, so the poll keeps it.
+/// Then an older copy of the store is put back and #8 runs again: its new
+/// cycle has the old one's number and a question of its own. The old question
+/// is not asked again, nor put on record in the new one's place, where an old
+/// reply to it could start a cycle.
+#[test]
+fn a_question_kept_before_an_older_store_was_put_back_is_not_the_newer_cycles() {
+    let w = World::new("ended-older-store");
+    let home = tehas_core::home::Home::new(&w.home);
+    let (state, copies) = (home.state_dir(), home.state(HomeState::Backups));
+    w.store_ok(&["backup"]);
+    let is_copy = |f: &String| f.starts_with("tehas-") && f.ends_with(".db");
+    let copy = w.files(&copies).into_iter().find(is_copy);
+    let copy = copies.join(copy.expect("a backup"));
+    parked_end(&w);
+    let note = Op::Tickets(TicketsOp::Note);
+    let lost = Fault::TimeoutMaybe { applied: false };
+    let first = w.serve_with(site(600), |f: Faulty<_>| f.on(note, lost).times(1));
+    let r = w.poll();
+    has(&r.out, "may have been made");
+    drop(first);
+
+    // Three days on.
+    let file = tehas_core::owed::path(&w.home, 8);
+    let mut kept: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let old = &mut kept[0];
+    for at in ["started", "since", "ended"] {
+        if let Some(t) = old[at].as_i64() {
+            old[at] = json!(t - 3 * 86_400);
+        }
+    }
+    std::fs::write(&file, kept.to_string()).unwrap();
+    for f in ["tehas.db-wal", "tehas.db-shm"] {
+        let _ = std::fs::remove_file(state.join(f));
+    }
+    std::fs::copy(&copy, state.join("tehas.db")).unwrap();
+    assert_eq!(w.attempt(8), 0, "the copy is from before the cycle");
+    w.t_ended(
+        8,
+        "alice",
+        "approved",
+        &[
+            "--step",
+            "develop",
+            "--rc",
+            "30",
+            "--cap",
+            "verify-failed:develop",
+            "--parked",
+        ],
+    );
+    w.t_park(8, "verify-failed:develop", "99", &["--step", "develop"]);
+    assert_eq!(w.attempt(8), 1, "the number came again");
+    let now = tehas_core::time::now();
+    let world = default_world().ticket(8, |t| {
+        let t = t
+            .title("Eight")
+            .text("Words.")
+            .mark(ATTENTION)
+            .mark(QUESTION);
+        t.note(
+            99,
+            tehas_ports::fake::FACTORY,
+            At::new(now - 5),
+            "The question of the new cycle.",
+        )
+    });
+    let _served = re_serve(&w, &world);
+    let out: String = (0..2).map(|_| w.poll().out).collect();
+    let wrote: Vec<_> = world.wrote().into_iter().map(|w| w.what).collect();
+    assert_eq!((wrote, w.calls("fake-start")), (vec![], "".into()), "{out}");
+    assert_eq!(w.park_q(8), "99", "{out}");
+    assert!(!file.exists(), "{out}");
 }

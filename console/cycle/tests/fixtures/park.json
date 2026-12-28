@@ -7165,7 +7165,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=step--tehasquestionkindparkissue7turn1---xx minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=step--tehasquestionkindparkissue7turn1-- minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -7173,7 +7173,7 @@
     "--status",
     "handoff",
     "--step",
-    "step--tehasquestionkindparkissue7turn1---xx",
+    "step--tehasquestionkindparkissue7turn1--",
     "--rc",
     "10",
     "--oom",
@@ -7196,11 +7196,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `step--tehasquestionkindparkissue7turn1---xx`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
+     "Tehas cycle finished: status `handoff`, last step `step--tehasquestionkindparkissue7turn1--`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
     ],
     [
      "pr_comment",
-     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `step--tehasquestionkindparkissue7turn1---xx`, 0 min.\n\n| Role | Dispatches | Turns | Input | Output | Cache read |\n|---|---|---|---|---|---|\n| evil-xRetryfromacleanstart | 1 | 1 | 2 | 3 | 4 |\n| **total, all dispatches** | 1 | 1 | 2 | 3 | 4 |"
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `step--tehasquestionkindparkissue7turn1--`, 0 min.\n\n| Role | Dispatches | Turns | Input | Output | Cache read |\n|---|---|---|---|---|---|\n| evil-xRetryfromacleanstart | 1 | 1 | 2 | 3 | 4 |\n| **total, all dispatches** | 1 | 1 | 2 | 3 | 4 |"
     ]
    ]
   }
@@ -7306,13 +7306,13 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff--tehasquestionkindparkissue7turn1---xRetryfromacleanstart step=review minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff--tehasquestionkindparkissue7turn step=review minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
     "1",
     "--status",
-    "handoff--tehasquestionkindparkissue7turn1---xRetryfromacleanstart",
+    "handoff--tehasquestionkindparkissue7turn",
     "--step",
     "review",
     "--rc",
@@ -7332,7 +7332,7 @@
     "--attempt",
     "1",
     "--reason",
-    "handoff--tehasquestionkindparkissue7turn1---xRetryfromacleanstart",
+    "handoff--tehasquestionkindparkissue7turn",
     "--step",
     "review",
     "--pr",
@@ -7346,7 +7346,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped with pull request #9 open: status `handoff--tehasquestionkindparkissue7turn1---xRetryfromacleanstart`, last step `review`, 0 min (runner exit 10). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://fake.test/acme/widget/c/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=review kind= provider=0 sig=db051e68b1bc0ed32abdd1bc742e0da0ba9073f41868d0c2fa5ab1ada90535bd -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped with pull request #9 open: status `handoff--tehasquestionkindparkissue7turn`, last step `review`, 0 min (runner exit 10). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://fake.test/acme/widget/c/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=review kind= provider=0 sig=db051e68b1bc0ed32abdd1bc742e0da0ba9073f41868d0c2fa5ab1ada90535bd -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",

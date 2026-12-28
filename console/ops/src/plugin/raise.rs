@@ -148,7 +148,7 @@ pub(super) fn added(r: &review::Review) -> Vec<String> {
 
 /// `tehas plugin` lists the names; `enable` takes an address.
 pub(super) const NONE_SUCH: &str = "TEHAS_PLUGINS names no such plugin: tehas plugin lists them, and tehas plugin enable <address> turns a new one on";
-const ANOTHER: &str = "another plugin was refused, as said above";
+const NOT_ALL: &str = "a plugin was refused or could not be read, as said above";
 
 /// The step, and what became of the plugin `name` at `commit`: Ok when it is
 /// served there. The step is asked and not `state.json`, which can be an
@@ -179,7 +179,7 @@ pub(super) fn applied(
         return Err(undone(said.unapplied.join("; ")));
     }
     if said.refused {
-        (person.tell)(ANOTHER);
+        (person.tell)(NOT_ALL);
     }
     Ok(())
 }
@@ -202,7 +202,7 @@ fn kept_off(
         return Err(undone(said.unapplied.join("; ")));
     }
     if said.refused {
-        (person.tell)(ANOTHER);
+        (person.tell)(NOT_ALL);
     }
     Ok(())
 }
@@ -907,7 +907,7 @@ mod tests {
         let mut f = factory(r#""product""#);
         let (got, told) = with(&mut f, asked((None, None)), &mut yes, &mut 0, Some("b"));
         assert_eq!(got, Ok(format!("a is at v1.1.0 ({C})")));
-        assert!(told.contains("another plugin was refused"), "{told}");
+        assert!(told.contains(NOT_ALL), "{told}");
         let mut f = factory(r#""product""#);
         set(
             &mut f,

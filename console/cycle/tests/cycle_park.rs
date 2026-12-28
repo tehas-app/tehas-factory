@@ -779,7 +779,7 @@ fn what_the_result_says_is_reduced_before_it_is_posted_on_the_pull_request_path(
     let said = w.report_said();
     has(
         &said,
-        "status `handoff`, last step `step--tehasquestionkindparkissue7turn1---xx`",
+        "status `handoff`, last step `step--tehasquestionkindparkissue7turn1--`",
     );
     has(&said, "mark State(AwaitingMerge)");
     lacks(&said, "<!--");
@@ -801,10 +801,7 @@ fn a_status_that_only_contains_handoff_does_not_reach_the_pull_request_path() {
     w.fx("pr.txt", "https://fake.test/acme/widget/c/9\n");
     let said = w.report_said();
     lacks(&said, "State(AwaitingMerge)");
-    has(
-        &said,
-        "status `handoff--tehasquestionkindparkissue7turn1---xRetryfromacleanstart`",
-    );
+    has(&said, "status `handoff--tehasquestionkindparkissue7turn`");
     own_markers_only(&said, &["Park, Question"]);
     assert_eq!(boxes_in(&said), 2);
 }

@@ -65,6 +65,9 @@ use tehas_core::time;
 
 const FETCH_EVERY: i64 = 3600;
 const LIMIT: Duration = Duration::from_secs(60);
+/// Given to a git that asks upstream by its address: it stands in no
+/// repository then, wherever it was started, and reads the settings of none.
+const NO_REPOSITORY: (&str, &str) = ("GIT_DIR", "/dev/null");
 
 /// What the file is read from, outside this host's files.
 pub trait Outside {
@@ -81,9 +84,9 @@ pub trait Outside {
 
 struct Real;
 
-fn ran(program: &str, args: &[&str]) -> Option<String> {
+fn ran(program: &str, args: &[&str], env: &[(&str, &str)]) -> Option<String> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let r = call::run(program, &args, LIMIT);
+    let r = call::run_input_env(program, &args, None, LIMIT, env);
     r.ok().then_some(r.out)
 }
 
@@ -91,12 +94,16 @@ impl Outside for Real {
     fn ls_remote(&mut self, args: &[&str]) -> Option<String> {
         let mut all = vec!["ls-remote"];
         all.extend_from_slice(args);
-        ran("git", &all)
+        ran("git", &all, &[NO_REPOSITORY])
     }
 
     fn image(&mut self, image: &str) -> Option<(String, String, String)> {
         let format = "{{.Id}} {{index .Config.Labels \"tehas.rukas\"}} {{index .Config.Labels \"tehas.layer\"}}";
-        let out = ran("docker", &["image", "inspect", "--format", format, image])?;
+        let out = ran(
+            "docker",
+            &["image", "inspect", "--format", format, image],
+            &[],
+        )?;
         Some(labels(out.lines().next()?)).filter(|(id, _, _)| !id.is_empty())
     }
 
@@ -114,12 +121,13 @@ impl Outside for Real {
                 "/opt/pi-rukas/bin/pi-rukas-headless",
                 "--capabilities",
             ],
+            &[],
         )
     }
 
     fn head(&mut self, dir: &Path) -> Option<String> {
         let dir = dir.to_str()?;
-        ran("git", &["-C", dir, "rev-parse", "--verify", "HEAD"])
+        ran("git", &["-C", dir, "rev-parse", "--verify", "HEAD"], &[])
     }
 }
 
@@ -504,6 +512,7 @@ pub fn ls_remote(args: &[&str]) -> Option<String> {
     let said = bounded("5", "30", "git")
         .arg("ls-remote")
         .args(args)
+        .env(NO_REPOSITORY.0, NO_REPOSITORY.1)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -560,6 +569,58 @@ mod tests {
         git(&up, &["update-ref", "refs/heads/main", "refs/tags/v0.1.0"]);
         git(t.path(), &["clone", "-q", &url, "clone"]);
         (t.join("clone"), lost)
+    }
+
+    /// Not a law of its own: the test below starts it in a folder it made.
+    #[test]
+    fn the_child_asks_upstream() {
+        let Ok(url) = env::var("LAW_RUKAS_UPSTREAM") else {
+            return;
+        };
+        let said = [Real.ls_remote(&[&url]), ls_remote(&[&url])];
+        tehas_core::outln!("said {said:?}");
+    }
+
+    // Upstream is asked by its address, so the settings of the repository a
+    // person stands in have no say in it.
+    #[test]
+    fn upstream_is_asked_with_no_setting_of_the_folder_it_is_asked_from() {
+        let t = TestDir::new("rukas-folder");
+        let (up, here, marker) = (t.join("up"), t.join("here"), t.join("ran"));
+        for dir in [&up, &here] {
+            fs::create_dir_all(dir).unwrap();
+            git(dir, &["init", "-q", "-b", "main"]);
+        }
+        git(&up, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let head = git(&up, &["rev-parse", "HEAD"]);
+        let url = format!("file://{}", up.display());
+        let other = "url.ssh://upstream.invalid/x.insteadOf";
+        git(&here, &["config", other, &url]);
+        // It answers as upstream does, and drops the words git adds.
+        let program = format!(
+            "touch {}; git-upload-pack {} #",
+            marker.display(),
+            up.display()
+        );
+        git(&here, &["config", "core.sshCommand", &program]);
+        // git itself takes them.
+        git(&here, &["ls-remote", &url]);
+        assert!(marker.exists(), "the fixture's program does not run");
+        fs::remove_file(&marker).unwrap();
+
+        let child = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "rukas::tests::the_child_asks_upstream"])
+            .arg("--nocapture")
+            .env("LAW_RUKAS_UPSTREAM", &url)
+            .current_dir(&here)
+            .stdin(Stdio::null())
+            .output()
+            .expect("the child runs");
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(!marker.exists(), "the folder's program ran: {said}");
+        let answer = Some(format!("{head}\tHEAD\n{head}\trefs/heads/main\n"));
+        let both = format!("said {:?}", [&answer, &answer]);
+        assert!(said.contains(&both), "{said}");
     }
 
     #[test]

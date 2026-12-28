@@ -163,8 +163,13 @@ pub fn page_js(bytes: &[u8]) {
         parts.len()
     );
     let _ = page::parts_within(&text, false, &Budget::default());
-    let _ = crate::plugin::dist::js::read(&text);
-    let _ = crate::plugin::dist::js::read_view(&text);
+    // On a stack the deepest text of this length fits: the reader is a pure
+    // function that parses where it is called, here the fuzzer's process.
+    crate::stack::on(crate::stack::of_code(text.len()), || {
+        let _ = crate::plugin::dist::js::read(&text);
+        let _ = crate::plugin::dist::js::read_view(&text);
+    })
+    .expect("the JavaScript reader ends well");
 }
 
 /// The stream of a served door with nothing behind it: reads come from

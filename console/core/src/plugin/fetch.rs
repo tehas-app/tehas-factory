@@ -65,9 +65,11 @@ pub fn bounded(limit: u64, repo: &str, args: &[&str]) -> Vec<String> {
     out
 }
 
-/// `git` with the repository and its config, then `args`.
+/// `git` with the repository and its config, then `args`. The repository is
+/// named, not looked for: with `-C`, git goes on upward from a damaged one
+/// and works in a person's repository that holds the home.
 pub fn git(repo: &str, args: &[&str]) -> Vec<String> {
-    let mut out = vec!["-C".to_string(), repo.to_string()];
+    let mut out = vec![format!("--git-dir={repo}")];
     out.extend(config());
     out.extend(args.iter().map(|a| a.to_string()));
     out
@@ -135,7 +137,7 @@ mod tests {
         assert_eq!(
             got,
             format!(
-                "600 git -C /h/plugins/floorplan/repo.git -c protocol.allow=never -c protocol.https.allow=always -c http.followRedirects=false -c core.hooksPath=/dev/null -c fetch.recurseSubmodules=false fetch --quiet --no-tags --no-recurse-submodules --depth=1 https://h.example/p +{C}:refs/tehas/{C}"
+                "600 git --git-dir=/h/plugins/floorplan/repo.git -c protocol.allow=never -c protocol.https.allow=always -c http.followRedirects=false -c core.hooksPath=/dev/null -c fetch.recurseSubmodules=false fetch --quiet --no-tags --no-recurse-submodules --depth=1 https://h.example/p +{C}:refs/tehas/{C}"
             )
         );
     }

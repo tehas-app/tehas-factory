@@ -494,6 +494,30 @@ fn the_status_line_is_read_from_the_consoles_now_file_and_a_stale_one_is_taken_a
     assert!(absent(&w.live.join("console-7.txt.now")));
 }
 
+/// The live view that the store publishes has a step whole or not at all.
+#[test]
+fn a_step_of_the_now_file_is_published_whole_or_not_at_all() {
+    let w = World::new("now-step");
+    w.container(r#"progress "{\"v\":1,\"kind\":\"log\",\"message\":\"a notice\"}"; exit 0"#);
+    let console = w.tree.join("libexec/console");
+    w.fs("tree/libexec/console", NOW_CONSOLE);
+    fs::set_permissions(&console, fs::Permissions::from_mode(0o755)).unwrap();
+    w.fs("now.text", "a notice");
+    let token = format!("ghp_{}", "QUJDwxyz".repeat(5));
+    for (step, want) in [
+        ("commit-pr".to_string(), "commit-pr"),
+        (token.replacen("QUJD", "QU/JD", 1), "withheld"),
+        (token.replacen("QUJD", "QU:JD", 1), "withheld"),
+    ] {
+        w.fs("now.step", &step);
+        w.under_cycle();
+        w.work7();
+        let live = fs::read_to_string(w.live.join("cycles/7.json")).unwrap();
+        let live: serde_json::Value = serde_json::from_str(&live).unwrap();
+        assert_eq!(live["step"], want, "{live}");
+    }
+}
+
 #[test]
 fn the_console_masks_the_host_of_a_roles_own_provider_too() {
     let w = masked("masks-role");

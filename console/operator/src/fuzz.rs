@@ -917,8 +917,15 @@ pub fn run_module(data: &[u8]) {
 /// the next, so three parts already ask the joiner about a ring. The
 /// property: the joiner never panics, what it accepts ends with the
 /// driver it adds itself, what it refuses says why, and its own walk
-/// answers the same yes or no.
+/// answers the same yes or no. It runs on a stack the deepest code of
+/// this length fits: the joiner is a pure function that parses where it
+/// is called, and here that is the fuzzer's own process.
 pub fn link_join(bytes: &[u8]) {
+    let stack = tehas_core::stack::of_code(bytes.len());
+    tehas_core::stack::on(stack, || link_join_here(bytes)).expect("the joiner ends well");
+}
+
+fn link_join_here(bytes: &[u8]) {
     const ENTRY: &str = "dist/driver/main.js";
     let parts: Vec<&[u8]> = bytes.split(|b| *b == 0xFF).collect();
     let last = parts.len() - 1;
@@ -1116,8 +1123,17 @@ mod corpora {
             };
             link::link(ENTRY, "tehas:plugin", "2.0.0", &file)
         };
-        for name in ["unicode-ident.bin", "namespace-world.bin", "chain-256.bin"] {
-            assert!(join(&seed(name)).is_ok(), "{name} must join");
+        for name in [
+            "unicode-ident.bin",
+            "namespace-world.bin",
+            "chain-256.bin",
+            "deep-array.bin",
+        ] {
+            let bytes = seed(name);
+            let joined = tehas_core::stack::on(tehas_core::stack::of_code(bytes.len()), || {
+                join(&bytes).is_ok()
+            });
+            assert_eq!(joined, Some(true), "{name} must join");
         }
         for (name, why) in [
             ("own-dollar.bin", "tehas$"),

@@ -8,9 +8,9 @@
   "console/adapter-api": 222,
   "console/analytics": 21,
   "console/attach": 66,
-  "console/core": 1045,
-  "console/cycle": 1056,
-  "console/dispatch": 2585,
+  "console/core": 1047,
+  "console/cycle": 1074,
+  "console/dispatch": 2586,
   "console/forge": 506,
   "console/forge-supervise": 16,
   "console/host-feed": 1,
@@ -40,18 +40,18 @@
   "lib": 7,
   "preview": 9,
   "scripts": 67,
-  "test": 469,
+  "test": 468,
   "tools": 1
  },
  "total": {
   "api_path": 1043,
-  "gh_call": 1969,
-  "gh_ident": 1107,
+  "gh_call": 1970,
+  "gh_ident": 1108,
   "graphql": 5191,
-  "host": 2079,
-  "name": 5187,
+  "host": 2087,
+  "name": 5197,
   "path": 7,
-  "token": 1051,
-  "total": 14387
+  "token": 1064,
+  "total": 14407
  }
 }

@@ -110,6 +110,18 @@ pub fn cargo_metadata(root: &Path) -> Option<String> {
     String::from_utf8(out.stdout).ok()
 }
 
+/// Whether every crate of the lock is in cargo's registry, fetching what is
+/// not there: a cycle's container starts with an empty one, and lean's builds
+/// are offline. Asks no network when nothing is missing.
+pub fn fetched(root: &Path) -> bool {
+    Command::new("cargo")
+        .args(["fetch", "--quiet", "--locked", "--target", "host-tuple"])
+        .args(["--manifest-path", "console/Cargo.toml"])
+        .current_dir(root)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// Each test target of the workspace, from `cargo_metadata`'s output: its
 /// package, its name and its file relative to the checkout.
 pub fn test_targets(json: &str) -> Option<Vec<(String, String, String)>> {

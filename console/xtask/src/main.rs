@@ -342,6 +342,17 @@ fn lean_test(args: &[String]) -> ExitCode {
         );
         return ExitCode::from(1);
     };
+    // Lean's probe too: it asks whether tests can run here at all.
+    if !select::fetched(&root) {
+        // Not the file's name: lean reads a status but 0 that names it as a red
+        // test, and any other as unclear.
+        eprintln!("xtask: lean-test: could not run: cargo fetch failed");
+        return ExitCode::from(2);
+    }
+    if let Err(e) = lean::clear(&root, &all) {
+        eprintln!("xtask: lean-test: could not run: {e}");
+        return ExitCode::from(2);
+    }
     let prefix = format!("{}/", root.display());
     let file = file.strip_prefix(&prefix).unwrap_or(file);
     ExitCode::from(lean::run_test(&root, &all, file))
@@ -372,6 +383,16 @@ fn lean_roster(args: &[String]) -> ExitCode {
         );
         return ExitCode::from(2);
     };
+    // No report of a run before: without one lean reads that nothing ran.
+    let _ = std::fs::remove_file(report);
+    if !select::fetched(&root) {
+        eprintln!("xtask: lean-roster: could not run: cargo fetch failed");
+        return ExitCode::from(2);
+    }
+    if let Err(e) = lean::clear(&root, &all) {
+        eprintln!("xtask: lean-roster: could not run: {e}");
+        return ExitCode::from(2);
+    }
     ExitCode::from(lean::run_roster(&root, &all, std::path::Path::new(report)))
 }
 

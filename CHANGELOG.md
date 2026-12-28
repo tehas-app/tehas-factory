@@ -19,6 +19,57 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.3.1 (2026-12-28)
+
+The first patch of tehas 2.3. `tehas:finish` refuses a stopped cycle's workspace while a running container still has it, and one whose `.git` holds a link outside its hooks or names another repository to take objects from. A plugin's code is read by a process of its own, a damaged copy of a plugin is fetched anew, and the comment of a cycle that stopped names the file with what its driver said. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.1.
+
+### Changes
+
+- The comment of a cycle that stopped names the file that holds what its driver said, beside the log of its unit: the result, or the driver's own log when there is no result. A start whose driver never ran names the log of its unit alone, as before.
+- The words of a cycle that a comment shows (a step, a cap, a kind of failure, a path, a reason) are all made by one rule. Where a word cannot be shown it reads `withheld`; a long one is cut as before, but for the step and the status: a comment has them as the record of the cycle has, at most 40 characters and without a slash or a colon.
+- A poll asks the adapter host for the name of a label once, not again for each issue that carries it. On a board of many issues that was hundreds of questions a poll on the host's own socket; none went to GitHub.
+- How far a long text is read before it is cut goes by the longest secret that tehas holds, from its environment and from its settings files. On a host with a very long one, over some 5,000 bytes, a text that goes on for about half a million characters without a space is left out from there; its start was shown before.
+- The `upstream` of a library in a plugin's manifest is read as strictly as the manifest's schema writes it: `npm:<name>@<version>` or `npm:@<scope>/<name>@<version>`, no part of a name a lone `.` or `..`, and after the numbers of a version only letters, digits, `.` and `-`. `tehas plugin check` and the review refuse a manifest that names anything else.
+- What the plugin operator answers has to be an object, as its schema says. A bare list was read as one: a list with an allow in it as an allow, and one with nothing refused or failed as a pass of `tehas plugin check`, the review or `tehas plugin test`. Now the act is held, the check refuses and the test run fails. No release carries the operator yet, so no factory met this.
+- JavaScript nested very deep in a plugin's code no longer ends `tehas plugin check` or `tehas update` with a crash. The code is read by a process of its own, and code that ends that process refuses the plugin. The crash let no plugin through, and v2.2.3 has it too. But the update ended there and did not read the plugins after it. In 2.3.0, where one of those was set to a new version in the same change, no cycle could start until the plugin with that code was taken out of `TEHAS_PLUGINS`.
+- A plugin whose code cannot be read is refused with the reason, and the update goes on: the plugins after it are prepared, and the steps that follow are done and said. Where it is this host that could not read the code, because it is busy or short of memory, the plugin stays as it was, the update says so, and the next one reads it again. `tehas plugin check` tells the two apart the same way: it ends with 3 for a refusal and with 1 for the host.
+- A damaged copy of a plugin in `~/tehas/plugins/<name>/repo.git` is fetched anew by `tehas update`, or, where its folder can be read, replaced by the pack given to `tehas plugin take`. Where it cannot be fetched, for example without a network, the plugin stays as it was, the update says so, and the next one tries again. git works in that copy alone, and in no other repository when the copy does not open. A cycle start that such a plugin's hook gates is held while its copy is damaged; where the home of tehas lies inside another git repository, it could go by before.
+- Where git cannot open `~/tehas/preview/repo.git`, no new preview is built and git's reason is in `~/tehas/logs/preview.log`: remove that folder, and the next build makes and fetches it anew.
+- What the command that gets the factory's GitHub token says beside its answer, or when it fails, is no longer printed as it is: a text in it that has the shape of a token, or is the answer itself, is written as `***`. No token was seen there; the command writes none into its messages.
+- `tehas update` ends with 1 where it could not read a plugin in its time, also where the plugin stays as it was. It said so before and ended with 0. The plugin is not turned off by it. An industry that puts plugins into the factory then says that the factory's own update ended badly; the factory runs on. `tehas plugin enable` and `update` say "a plugin was refused or could not be read, as said above" where they said "another plugin was refused".
+- What is sent to a plugin's view is held to its size limit in every case: an output or an answer that cannot be measured is refused.
+- Where the adapter host of an instance is not set up, the poll, `tehas plan`, `tehas init-product` and the look at an issue's files name the step that is missing, `sudo /opt/tehas/bootstrap.sh plugins <user> --repo <owner/name>`. On a factory that an industry runs they name the command of the industry's host instead. They said to stand up "the operator site" and named no command.
+- The manual no longer tells you to run git inside a stopped cycle's workspace.
+  A cycle can have left settings there that git would obey. A new part of the
+  troubleshooting page, "Taking work out of a kept workspace", says how to fetch
+  the branch into a clone of your own.
+- `tehas-cycle finish` refuses a kept workspace that a running container still
+  has, and one whose `.git` is no plain folder, holds a link outside its
+  `hooks`, or names another repository to take objects from. It says which, and
+  the workspace stays. Where docker does not answer, it refuses too. It does not
+  use a list of packs that the workspace holds.
+- tehas asks for the newest pi-rukas without the git settings of the folder a command is started in.
+- `tehasbot mcp fetch` runs no file system monitor of the shared checkout, as it already ran none of its hooks.
+- A comment or a park question of a cycle that got no answer is kept with the start of its cycle, and a poll no longer takes one for a newer cycle's that has the same number. That could happen after a way back to 2.2 with an older copy of the state store and a later update: an old comment came up on the issue, and an old reply to it could start a cycle. One that 2.3.0 kept names no start: it is dropped when it is more than a day older than the cycle on record, and sent as before when it is not. What a poll noted of a write it waits for is no longer taken for another write's either.
+- A planning turn whose label change has to wait, because an earlier write of one of its labels got no answer, now waits before it uses anything up. The label that asked for it stays on, a refine of the factory's own keeps its one try, an answer stays to be read, and a later poll starts the turn. Before, the turn was dropped with its label taken off, and the issue had to be labelled again.
+
+
+### Adopter action
+
+**Behind an industry, upgrade industry to v2.3.1 first, then the factory;** industry v2.3.0 refuses the move and changes nothing. To stay on industry v2.3.0, name the release: `sudo industry factory upgrade <project> --tag v2.3.0`; without `--tag` it finds v2.3.1 and refuses. A factory without an industry: `tehas update`. No step of root is needed from v2.3.0. From a 2.2, do the steps on the page of v2.3.0 as well, root's step among them.
+
+**If you have used `tehas:finish`,** look through the drafts it opened and their `finish/issue-<issue>` branches for files that are not the project's. Up to v2.3.0, v2.2.3 too, a stopped cycle's workspace could be made to bring files of another git repository, one that the factory's user can read, into such a draft. We know of no case.
+
+- Do not work inside a kept workspace: run no git command there, and do not enter
+  it with a shell or an editor that shows git's state.
+
+### Known issues
+
+The known issues on the page of v2.3.0 stand, but for those that "Changes" names.
+
+- **Do not work inside a kept workspace of a cycle: do not enter it with a shell or an editor that shows git's state, and run no git command there.** A cycle can have left settings there that git would obey. The manual now has the way: from your own clone run `git fetch origin`, then `git fetch ~/tehas/work/<name>-<issue> <branch>:issue-<issue>`, work there, and read every file that came, not the messages alone, before you push it.
+- **If your repository uses Git LFS, a draft that tehas opens from a stopped cycle (`tehas:finish`) has only the pointers of new or changed LFS files.** Their contents are in the kept workspace `~/tehas/work/<name>-<issue>`, which tehas removes at the next poll after the issue is closed, also by merging the draft, and else 7 days after the last cycle. First run `find ~/tehas/work/<name>-<issue>/.git -type l`: if it prints anything, copy nothing, for a cycle can put a link there. Copy `.git/lfs/objects` from there into your own clone, run `git fetch origin`, then `git lfs push --all origin origin/finish/issue-<issue>`, all of it before you merge the draft, close the issue or retry it.
+
 ## v2.3.0 (2026-12-28)
 
 In tehas 2.3 a cycle and a planning turn do their work on the code host through

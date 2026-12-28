@@ -27,6 +27,7 @@
 
 use super::cmd::{asked, dir_exists, Done, Host, Scratch};
 use super::plan::{body, branch_shaped, title, Finished, Plan};
+use super::reach::leads_out;
 use super::Ports;
 use std::path::{Path, PathBuf};
 use tehas_core::accounts::folded;
@@ -200,6 +201,13 @@ fn in_scratch(
     rebase_push_open(plan, h, ports, &repo, &branch, &pushed)
 }
 
+/// How git reads the workspace in [`taken`]: that folder or nothing, by the
+/// packs that lie in it and by no list of packs, which can name one elsewhere,
+/// and an object that is missing is not asked for at another repository. These
+/// words win over the workspace's own config.
+const UPLOAD_PACK: &str =
+    "GIT_NO_LAZY_FETCH=1 git -c core.multiPackIndex=false upload-pack --strict";
+
 /// The run's repository, `<dir>/repo`, holding the workspace's branches and
 /// `HEAD` under `refs/kept/` and its `info/exclude`, with `origin` the plan's
 /// remote. Nothing of the workspace's config comes with them. A workspace has
@@ -207,11 +215,18 @@ fn in_scratch(
 /// roots it would have to take unless asked with `--update-shallow`. The fetch
 /// of the remote's default branch then brings what it gained since, down to
 /// the commit the cycle started from, which the workspace holds.
+///
+/// The fetch reads what the container wrote, so [`apart`] is asked before it and
+/// [`leads_out`] again after it. It names the workspace's `.git` itself and has
+/// git take that folder or nothing: asked for the workspace, git takes the
+/// workspace's own root, or a folder beside, for a repository where `.git` is
+/// not a sound one. [`UPLOAD_PACK`] says how the workspace is read.
 fn taken(h: &mut dyn Host, workspace: &Path, dir: &Path) -> Result<PathBuf, Why> {
+    apart(h, workspace)?;
     let repo = dir.join("repo");
     std::fs::create_dir(&repo).map_err(|e| Why::only(format!("{}: {e}", repo.display())))?;
     git(h, &repo, &["init", "--quiet"]).let_say("the run's repository could not be made")?;
-    let from = workspace.display().to_string();
+    let from = workspace.join(".git").display().to_string();
     let heads = format!("+refs/heads/*:{KEPT_HEADS}*");
     let head = format!("+HEAD:{KEPT_HEAD}");
     git(
@@ -222,14 +237,34 @@ fn taken(h: &mut dyn Host, workspace: &Path, dir: &Path) -> Result<PathBuf, Why>
             "--quiet",
             "--no-tags",
             "--update-shallow",
+            "--upload-pack",
+            UPLOAD_PACK,
             &from,
             &head,
             &heads,
         ],
     )
     .let_say(&format!("{} is no git repository", workspace.display()))?;
-    copy_exclude(workspace, &repo);
+    match leads_out(workspace) {
+        Some(why) => return Err(Why::only(why)),
+        None => copy_exclude(workspace, &repo),
+    }
     Ok(repo)
+}
+
+/// Whether the workspace is alone and leads nowhere else: no container that
+/// runs has it mounted, so nobody writes it while it is read, and its `.git`
+/// holds nothing that git would follow out of it.
+fn apart(h: &mut dyn Host, workspace: &Path) -> Result<(), Why> {
+    let held = h
+        .holders(workspace)
+        .let_say("docker could not say whether a container still has its workspace")?;
+    if !held.trim().is_empty() {
+        return Err(Why::only(
+            "a container still has its workspace: ask again once that has ended",
+        ));
+    }
+    leads_out(workspace).map_or(Ok(()), |why| Err(Why::only(why)))
 }
 
 /// The workspace's `.git/info/exclude` copied as text into the run's

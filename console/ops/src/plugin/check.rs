@@ -9,7 +9,7 @@
 //! no settings, runs no git and reaches no network, so it runs on a laptop as well as a host. What it does not
 //! check, it names as left.
 
-use super::prepare::{self, Reading};
+use super::prepare::{self, Reading, Unread};
 use super::vet;
 use serde::Serialize;
 use serde_json::Value;
@@ -175,20 +175,21 @@ fn walk(dir: &Path, at: &str, out: &mut Vec<String>) -> std::io::Result<()> {
 }
 
 /// Check the plugin in `dir`. Err: the folder holds no manifest that can be
-/// read at all, with why. `operator` is the operator's program beside the
+/// read at all, or this host could not read its code, with why. `operator` is the operator's program beside the
 /// console's, asked the two checks that run on the operator the way
 /// `tehas plugin test` asks its test mode; None leaves them unchecked with
 /// that named, as `tehas plugin test` does when it cannot find itself.
-pub fn check(dir: &Path, operator: Option<&Path>) -> Result<Checked, String> {
+pub fn check(dir: &Path, operator: Option<&Path>) -> Result<Checked, Unread> {
     if !dir.is_dir() {
-        return Err(format!("{} is not a folder", dir.display()));
+        return Err(Unread::No(format!("{} is not a folder", dir.display())));
     }
     // The name the manifest gives itself: a folder has no TEHAS_PLUGINS line.
     let name = file_of(
         dir,
         MANIFEST,
         tehas_core::plugin::manifest::BYTES_MAX as u64,
-    )?
+    )
+    .map_err(Unread::No)?
     .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
     .and_then(|v| v.get("name").and_then(Value::as_str).map(String::from))
     .filter(|n| is_name(n))
@@ -196,17 +197,18 @@ pub fn check(dir: &Path, operator: Option<&Path>) -> Result<Checked, String> {
     let shown = dir.display().to_string();
     let mut reading = {
         let mut file = |path: &str, max: u64| file_of(dir, path, max);
-        prepare::reading(&mut file, &name, &shown, "the folder")?
+        prepare::reading(&mut file, &name, &shown, "the folder").map_err(Unread::No)?
     };
     let mut paths = Vec::new();
-    walk(dir, "", &mut paths).map_err(|e| format!("{shown} could not be listed: {e}"))?;
+    walk(dir, "", &mut paths)
+        .map_err(|e| Unread::No(format!("{shown} could not be listed: {e}")))?;
     reading
         .refusals
         .extend(prepare::attributes_refusals(&paths));
     // A commit lists files alone; a folder lists its folders too.
     paths.retain(|p| !fs::symlink_metadata(dir.join(p)).is_ok_and(|m| m.is_dir()));
     let mut file = |path: &str, max: u64| file_of(dir, path, max);
-    prepare::vet_dist(&mut reading, &mut file, &paths);
+    prepare::vet_dist(&mut reading, &mut file, &paths)?;
     // An adapter comes with the release, which reads its package.
     let own = reading.manifest.as_ref();
     if own.is_some_and(|m| m.kind == Kind::Plugin)
@@ -666,9 +668,11 @@ mod tests {
         let d = folder("empty", &[("README.md", "x")]);
         assert!(check(&d, None)
             .unwrap_err()
+            .to_string()
             .ends_with("has no tehas-plugin.json"));
         assert!(check(&d.join("README.md"), None)
             .unwrap_err()
+            .to_string()
             .ends_with("is not a folder"));
 
         // What the reader still reads is what must not be a link: a skill's
@@ -720,6 +724,29 @@ mod tests {
             "\"asks\"",
             "\"timeout\": 60, \"driver\": \"dist/driver/main.js\", \"asks\"",
         )
+    }
+
+    /// Code that nests too deep to be parsed is a refusal like any other:
+    /// the check goes on to its answer.
+    #[test]
+    fn a_folder_whose_code_nests_too_deep_is_refused() {
+        let deep = "[\n".repeat(100_000);
+        let d = folder(
+            "dist-deep",
+            &[
+                ("tehas-plugin.json", &driven("")),
+                ("dist/driver/main.js", &deep),
+            ],
+        );
+        let c = check(&d, None).unwrap();
+        let [why] = c.refusals() else {
+            panic!("{:?}", c.refusals())
+        };
+        assert!(
+            why.starts_with("dist/driver/main.js: could not be read as JavaScript: it ended the reader by signal "),
+            "{why}"
+        );
+        assert!(c.text().contains(&"refused:".to_string()));
     }
 
     /// The folder's dist/ is vetted, and its hash is the answer's.
