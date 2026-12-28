@@ -123,6 +123,41 @@ fn a_changed_file_is_named_and_so_is_one_that_is_gone() {
     assert_eq!(named, ["      new    M a.txt", "      gone  ?? notes.md"]);
 }
 
+/// A gate whose git cannot read the checkout at `tree` when it begins is red
+/// with git's own words, `why` among them.
+#[track_caller]
+fn unread(d: &TestDir, tree: &Path, why: &str) {
+    let (rc, said) = gate(d, tree, &[]);
+    assert_eq!(rc, Some(1), "{said}");
+    assert!(said.starts_with(&format!("FAIL  {STEP}\n")), "{said}");
+    assert!(said.contains(&format!("\n      fatal: {why}")), "{said}");
+}
+
+#[test]
+fn a_checkout_with_a_broken_index_at_the_start_fails_the_gate() {
+    let (d, tree) = checkout("broken", "");
+    fs::write(tree.join(".git/index"), "no index of git's\n").unwrap();
+    unread(&d, &tree, "index file corrupt");
+}
+
+#[test]
+fn a_worktree_whose_repository_is_gone_at_the_start_fails_the_gate() {
+    let (d, tree) = checkout("worktree", "");
+    fs::remove_dir_all(tree.join(".git")).unwrap();
+    fs::write(tree.join(".git"), "gitdir: ../gone\n").unwrap();
+    unread(&d, &tree, "not a git repository");
+}
+
+#[test]
+fn a_broken_checkout_that_begins_above_the_gate_s_folder_fails_the_gate() {
+    let (d, tree) = checkout("above", "");
+    let below = tree.join("part");
+    fs::create_dir(&below).unwrap();
+    fs::rename(tree.join("scripts"), below.join("scripts")).unwrap();
+    fs::write(tree.join(".git/index"), "no index of git's\n").unwrap();
+    unread(&d, &below, "index file corrupt");
+}
+
 #[test]
 fn a_run_that_leaves_the_checkout_alone_passes_and_none_is_compared_outside_git() {
     let (d, tree) = checkout("alone", "");
