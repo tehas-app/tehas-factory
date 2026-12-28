@@ -28,6 +28,7 @@
 
 pub mod after;
 pub mod apply;
+mod attended;
 pub mod caps;
 pub mod clock;
 pub mod conflict;
@@ -39,7 +40,9 @@ pub mod finish;
 pub mod forge;
 pub mod freeze;
 pub mod gives;
+mod held;
 pub mod host;
+mod host_git;
 pub mod index;
 pub mod last_attempt;
 pub mod lock;
@@ -59,6 +62,7 @@ pub mod resolve;
 pub mod runner;
 pub mod sandbox;
 pub mod scratch;
+mod spelled;
 pub mod start;
 pub mod supervise;
 mod tells;
