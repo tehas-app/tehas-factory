@@ -15,7 +15,7 @@ use std::env;
 use std::fs;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -25,7 +25,7 @@ use rustix::event::{poll, PollFd, PollFlags};
 use rustix::process::{pidfd_open, Pid, PidfdFlags};
 use tehas_core::exit;
 use tehas_core::home::{Home, Socket};
-use tehas_core::read_front::{FOLDER_MODE, MOUNT, PORT, SOCKET};
+use tehas_core::read_front::{MOUNT, PORT, SOCKET};
 use tehas_core::{mask, sandbox, settings};
 
 use crate::mcp;
@@ -59,7 +59,6 @@ pub struct Run {
     pub home: String,
     pub user: String,
     pub digest: String,
-    pub version: String,
     pub cpus: String,
     /// The names of this host that the mask hides.
     pub private: Vec<String>,
@@ -137,8 +136,6 @@ pub fn run_args(run: &Run) -> Vec<String> {
             HOME_MOUNT,
             "--front",
             &format!("{MOUNT}/{SOCKET}"),
-            "--server-version",
-            &run.version,
         ]
         .map(str::to_string),
     );
@@ -204,6 +201,17 @@ pub fn holds_no_socket(folders: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
+/// The account the container runs as. Without its two numbers it would run as
+/// root.
+fn user() -> Result<String, Refused> {
+    let user = sandbox::user();
+    let number = |id: &str| id.parse::<u32>().is_ok();
+    match user.split_once(':') {
+        Some((id, group)) if number(id) && number(group) => Ok(user),
+        _ => Err(failed("id does not say who runs this".to_string())),
+    }
+}
+
 /// The address the front listens on.
 fn listen(addr: &str) -> Result<SocketAddr, Refused> {
     let host = addr.trim_start_matches('[').trim_end_matches(']');
@@ -221,7 +229,7 @@ fn prepare(home: &str, docker: &str) -> Result<Run, Refused> {
     if !tehas_core::file::runnable(&program) {
         return Err(failed(format!("no {}: run install.sh", program.display())));
     }
-    let (digest, version) = mcp::image(home).map_err(failed)?;
+    let digest = mcp::image(home).map_err(failed)?;
     if let Some(file) = mask::unreadable_sources().first() {
         return Err(unusable(format!(
             "{} holds secrets and cannot be read, so a log could show them",
@@ -239,17 +247,15 @@ fn prepare(home: &str, docker: &str) -> Result<Run, Refused> {
     }
     holds_no_socket(&folders(home)).map_err(unusable)?;
     let (private, sums) = mcp::masked().map_err(failed)?;
-    // The first word is the salt.
-    let values = sums.split_whitespace().count().saturating_sub(1);
     say(&format!(
-        "the read server hides {values} secret values and {} names of this host",
+        "the read server hides {} secret values and {} names of this host",
+        mask::values_in(&sums),
         private.len()
     ));
     Ok(Run {
         home: home.to_string(),
-        user: sandbox::user(),
+        user: user()?,
         digest,
-        version,
         cpus: cpus(processors(docker)?),
         private,
         sums,
@@ -428,10 +434,10 @@ fn end_container(docker: &str, client: &mut Part) -> Option<u8> {
 
 fn serve() -> u8 {
     // A run that skipped the load must not read as a server with no secrets.
-    if let Err(rc) = settings::require(&["TEHAS_HOME", "TEHAS_INSTANCE_DIR"]) {
+    if let Err(rc) = settings::require(&["HOME", "TEHAS_HOME", "TEHAS_INSTANCE_DIR"]) {
         return rc;
     }
-    let docker = "docker";
+    let docker = mcp::DOCKER;
     let set = |name: &str| env::var(name).unwrap_or_default();
     let prepared = listen(&set("TEHAS_HOST_ADDR"))
         .and_then(|at| Ok((prepare(&set("TEHAS_HOME"), docker)?, at)));
@@ -465,7 +471,9 @@ pub fn main(given: &[String]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
+    use tehas_core::read_front::FOLDER_MODE;
     use tehas_core::testdir::TestDir;
 
     #[test]
@@ -535,7 +543,7 @@ mod tests {
         let made = Command::new("mkfifo").arg(folders[0].join("p")).status();
         assert!(made.unwrap().success());
         let said = holds_no_socket(&folders).unwrap_err();
-        assert!(said.contains("live/p\" is a named pipe"), "{said}");
+        assert!(said.contains("/p\" is a named pipe"), "{said}");
     }
 
     #[test]

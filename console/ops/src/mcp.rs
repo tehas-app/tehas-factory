@@ -26,6 +26,8 @@ use tehas_core::mask;
 use tehas_core::models;
 use tehas_core::settings;
 
+/// The program that runs the containers of both servers.
+pub(crate) const DOCKER: &str = "docker";
 const NAME: &str = "tehas-mcp";
 /// The port the container publishes on TEHAS_HOST_ADDR.
 pub const PORT: u16 = 8082;
@@ -175,7 +177,7 @@ fn adapter_folder(home: &str) -> Option<String> {
 }
 
 fn remove_container() {
-    let _ = Command::new("docker")
+    let _ = Command::new(DOCKER)
         .args(["rm", "-f", NAME])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -312,16 +314,14 @@ fn run_args(run: &Run) -> Vec<String> {
     args
 }
 
-/// The digest of the image a server runs in, and the version it states, as
-/// install.sh wrote both.
-pub(crate) fn image(home: &str) -> Result<(String, String), String> {
+/// The digest of the image a server runs in, as install.sh wrote it.
+pub(crate) fn image(home: &str) -> Result<String, String> {
     let versions = fs::read(format!("{home}/versions.env")).unwrap_or_default();
-    let versions = String::from_utf8_lossy(&versions);
-    let digest = tehas_core::egress::caddy_digest(&versions).ok_or(format!(
-        "no CADDY_DIGEST in {home}/versions.env: run install.sh"
-    ))?;
-    let version = version(&fs::read(format!("{home}/docs/version.txt")).unwrap_or_default());
-    Ok((digest.to_string(), version))
+    tehas_core::egress::caddy_digest(&String::from_utf8_lossy(&versions))
+        .map(str::to_string)
+        .ok_or(format!(
+            "no CADDY_DIGEST in {home}/versions.env: run install.sh"
+        ))
 }
 
 /// What a server's mask is told of this host: its private names, and the sums
@@ -356,7 +356,8 @@ fn prepare(home: &str) -> Result<Run, (u8, String)> {
     if !tehas_core::file::runnable(Path::new(&bin)) {
         return Err(fail(format!("no {bin}: run install.sh")));
     }
-    let (digest, version) = image(home).map_err(fail)?;
+    let digest = image(home).map_err(fail)?;
+    let version = version(&fs::read(format!("{home}/docs/version.txt")).unwrap_or_default());
     let (private, sums) = masked().map_err(fail)?;
     network().map_err(fail)?;
     snapshot_dir(&Path::new(home).join("mcp")).map_err(fail)?;
