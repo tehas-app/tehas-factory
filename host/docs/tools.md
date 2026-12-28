@@ -494,7 +494,7 @@ one suppression it accepts are under
 
 The phases a person can move by hand. Today, the lift of a gate hold.
 
-A plugin whose manifest holds the point before a cycle starts is asked, at
+A plugin that this host has fetched and whose manifest holds the point before a cycle starts is asked, at
 the plugin operator's door, whether its cycle may start. When no answer
 comes (the operator is down, stopped, silent, or answered nonsense) the
 poll starts nothing and keeps the issue in the gate's held book,

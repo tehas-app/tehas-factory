@@ -2222,7 +2222,7 @@ loads and is dropped. Any other value, `TEHAS_THEME=pixel` and
 to take out of `instance.env`: set `TEHAS_DESIGN=pixel` instead.
 
 The business page of 1.x at `/business`, a summary over the live files, left
-core in 2.0 and returns in 2.1 as the plugin `business`. `/business` is no
+core in 2.0 and is to return as the plugin `business`. No release runs it yet. `/business` is no
 longer served.
 
 The factory floor of 1.x, the 16-bit game view with its breakroom game
@@ -2323,9 +2323,14 @@ What it does not catch:
 
 - A value in another form: in base64, with a URL's percent signs, in JSON that
   escapes more than it must (`\/`, `\u00e9`), or split over two entries of a
-  log or two fields, such as a title and a text.
+  log or two fields, such as a title and a text. An emoji is written by such
+  numbers too. Where you choose a secret yourself, use letters and digits alone.
 - A value of several lines whose lines are quoted with `> `, indented, or joined
   by spaces.
+- What follows a blank, a quote or one of `,` `;` `&` `}` `\` in a secret that
+  stands in none of the files above. Such a secret is known by the name before
+  it alone, and often hidden only up to that character: `password: two words`
+  becomes `password: *** words`. Kept in `private.env`, it is hidden whole.
 - What an agent commits with git: the files, the messages and the names of the
   branches go to the code host as the agent wrote them.
 - A value of fewer than 8 characters, as it would hide ordinary words. `tehas

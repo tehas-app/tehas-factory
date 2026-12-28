@@ -2401,6 +2401,24 @@ commands above as far as `tehas state check`, run `tehas update --to <version>`
 again, and only then start the units. What was recorded after the copy was made
 is not in it, so there is no way back that keeps it.
 
+**Going back from 2.3 to a 2.2**, also take away two kinds of file that 2.3 keeps
+beside the store. Do it after `tehas state check` has read the older copy, and
+before `tehas update --to`, with the units still stopped:
+
+```
+ls ~/tehas/state/cycles/*.owed.json    # often there is none
+rm -f ~/tehas/state/cycles/*.owed.json ~/tehas/state/journal-waits
+```
+
+`<issue>.owed.json` holds a comment or a question of that issue whose sending got
+no answer: 2.3 looks for it and sends it again. 2.2 does not read it. Left there,
+it can be taken, after a later update to 2.3, for one of a newer cycle: an old
+comment or question comes up on the issue, and an old reply to it can start a
+cycle. What is lost with it is a text that may never have reached the code host,
+so look at the issues that `ls` names. `journal-waits` holds what the last poll said
+of the writes it waits for. Without it a poll says a line once more, or waits
+longer. Where 2.3 goes on with its own store, leave both alone.
+
 **A factory behind an upstream** is taken below 2.2 by its industry, and
 `tehas update --to` refuses to do it there: the steps are under
 [`tehas update`](/tools-update).
