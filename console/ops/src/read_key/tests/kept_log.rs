@@ -67,11 +67,15 @@ fn a_key_that_came_back_is_listed_as_removed_once() {
 /// One way in which the log is lost, its lines as they were given.
 type Loss = fn(&std::path::Path, &[&str]);
 
-const LOSSES: [(&str, Loss); 8] = [
+const LOSSES: [(&str, Loss); 9] = [
     ("missing", |p, _| fs::remove_file(p).unwrap()),
     ("empty", |p, _| fs::write(p, "").unwrap()),
     ("cut in a line", |p, l| {
         fs::write(p, format!("{}\n{}\n{}", l[0], l[1], &l[2][..20])).unwrap();
+    }),
+    // Nothing else says so: what it said is not known.
+    ("a line more that does not read", |p, l| {
+        fs::write(p, format!("{}\n{{\"id\":", l.join("\n"))).unwrap();
     }),
     // Only that a key was taken out is gone, and every line reads.
     ("cut between two lines", |p, l| {
