@@ -2,8 +2,8 @@
 
 The plan you draft becomes an issue that an unattended `/work` cycle builds.
 The operator may make it the text of this very issue, in place of the request
-above, so it must stand on its own: keep everything the request says that
-still holds, and leave nothing out that the cycle needs.
+above, so it must stand on its own: for the part you plan, keep everything the
+request says that still holds, and leave nothing out that the cycle needs.
 
 1. Ground it in the code first. Use the code index and read the files. Find
    the functions, scripts, tests and manual pages the request touches. Every

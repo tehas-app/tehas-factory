@@ -1770,10 +1770,14 @@ block.
 The brief also keeps a plan to what one cycle finishes: one behaviour change,
 about one or two code files and at most one manual page. When a
 request is larger, the session says so, proposes the parts and asks which comes
-first. Your reply names one. The plan is then for that part alone, and lists
-the others under **Later parts**, so that you can file them. While the question
-is open, no cycle starts. The planner judges the size, so read a plan that looks
-too large and reply that it is.
+first. While that question is open, no cycle starts. File the other parts as
+issues of their own before you reply with the one to plan: a plan for it with
+[no open points](#a-plan-with-no-open-points) starts a cycle at once, and its
+pull request closes this issue, the one that lists them under **Later parts**.
+
+The planner judges the size, so a plan can still be too large. If it waits for
+your answer, reply that it is. If it had no open points, take `tehas:ready` off
+before the cycle starts, then apply `tehas:plan` again.
 
 A session files no issue of its own: its plan becomes this issue's text by
 **Update this issue**, or you copy it from the comment.
