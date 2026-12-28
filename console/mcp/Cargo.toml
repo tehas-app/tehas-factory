@@ -19,6 +19,11 @@ path = "src/lib.rs"
 name = "tehas-mcp"
 path = "src/main.rs"
 
+# The read interface's program: its part on the host (src/read_front.rs).
+[[bin]]
+name = "tehas-read"
+path = "src/bin/read.rs"
+
 # The nine suite files of tests/ are modules of this one rather than nine test
 # targets, so they link one binary instead of nine that each carried their own
 # copy of the harness and of this crate (#1116). A test keeps its own name, so
@@ -32,6 +37,9 @@ flate2 = "1"
 # The shared checkout (src/git.rs): read only, no process, no network.
 gix = { version = "0.90", default-features = false, features = ["blame", "revision", "sha1"] }
 regex = "1"
+# The sockets, `poll` and the process's own protections of the read interface's
+# part on the host (src/read_front.rs), with no unsafe code.
+rustix = { version = "1", default-features = false, features = ["event", "fs", "net", "process", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
