@@ -7,7 +7,7 @@
 
 use super::{Poll, BLOCKED, READY};
 use crate::snapshot::Approval;
-use tehas_core::credit::{Credit, Why as Refused};
+use tehas_core::credit::{Credit, Ended, Why as Refused};
 use tehas_core::events::{label_state, Event, Events};
 
 /// The key `state/approval/<n>.said` holds of an issue that was told.
@@ -71,13 +71,14 @@ impl Poll<'_> {
     }
 
     /// Tells `n` with these words, and how a cycle starts, what it wants,
-    /// unless it was told.
+    /// unless it was told. The label it asks for lifts a hold comment, so one
+    /// that holds the issue is named.
     pub(super) fn tell_ready(&mut self, n: u64, say: &'static str) {
         if self.ready_told(n) {
             return;
         }
         self.ready_wanted.push((n, say));
-        let say = format!("{say} To start a cycle, an account named in `TEHAS_ALLOWED_LABELERS` applies `{READY}`, and takes it off first where it is on the issue already.");
+        let say = format!("{say} To start a cycle, an account named in `TEHAS_ALLOWED_LABELERS` applies `{READY}`, and takes it off first where it is on the issue already.{}", self.hold_beside(n));
         if self.dry {
             self.log(format!("would say on #{n}: {say}"));
         } else {
@@ -86,6 +87,22 @@ impl Poll<'_> {
                 key: READY_WANTED.to_string(),
                 say,
             });
+        }
+    }
+
+    /// What the notice says of a hold comment on `n`, empty where none counts.
+    /// The comments are asked for first, and the poll decides again.
+    fn hold_beside(&mut self, n: u64) -> &'static str {
+        if !self.c.managed && self.s.comments_ended.is_none() && !self.s.comments_ended_unread {
+            return "";
+        }
+        if self.credits.holds_open(n, 0) {
+            self.d.hold_asks.push(super::HoldAsk::own(n, 0));
+        }
+        match self.credits.unheld(n, 0) {
+            Ok(()) => "",
+            Err(Ended::Unread(_)) => " If a hold comment holds this issue too, the same label lifts that hold: look for one first.",
+            Err(_) => " A hold comment on this issue holds it as well, and the same label lifts that hold: read the comment first.",
         }
     }
 
@@ -108,7 +125,7 @@ impl Poll<'_> {
             let file = tehas_core::home::Home::of_text(&self.c.home)
                 .state(tehas_core::home::State::CommentsEnded);
             self.log(format!(
-                "WARN: {} is not there, or holds neither a time nor `none`: a hold comment counts on this host until it does",
+                "WARN: {} is not there, or holds neither a time nor `none`: a hold comment counts on this host until it does; see \"When the record is missing\" in the manual",
                 file.display()
             ));
         }

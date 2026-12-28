@@ -2619,7 +2619,7 @@ impl<'a> Poll<'a> {
     /// What needs no room for a cycle: the issues the poll had no room to come
     /// to are asked aside, by the same checks in the same order. One that wants
     /// `tehas:ready` is told so (`comment_gone`), and a comment or a change
-    /// that does not count for its account is said in the log and the report. Nothing starts by it and nothing more is read. A drained factory
+    /// that does not count for its account is said in the log and the report. Nothing starts by it. Only the hold comments of one that is told are read. A drained factory
     /// says nothing here, as it takes off no label then.
     fn said_without_room(&mut self) {
         if self.drained() || !self.d.needs.is_empty() {
@@ -2844,6 +2844,8 @@ impl<'a> Poll<'a> {
     fn clear_ready(&mut self, n: u64, by: &str) {
         match self.wants_ready(n) {
             Told::Now => {}
+            // With no word on the issue the label comes off only as it was read:
+            // the notice asks a person to put it on anew.
             Told::Before => self.clear(n, READY, by, false),
             Told::No => self.clear_unauthorised(n, READY, by),
         }
@@ -2865,6 +2867,13 @@ impl<'a> Poll<'a> {
         let mut off = LabelChange::new(n, &[label], Self::label_fail(n, &[label], &[])).log(
             format!("clear #{n}: {label} off, applied by '{by}' who may not authorise work here"),
         );
+        if !say {
+            let turns = match self.s.issues.get(&n).map(|i| &i.events) {
+                Some(Events::Read(events)) => events.iter().filter(|e| e.label == label).count(),
+                _ => 0,
+            };
+            off = off.as_read(label, turns);
+        }
         if say {
             off = off.say(format!("Tehas took `{label}` off this issue. It was applied by `{by}`, an account that may not authorise work in this factory, so nothing was started and the issue is not queued. To ask again, an account named in `TEHAS_ALLOWED_LABELERS` applies `{label}`."));
         }

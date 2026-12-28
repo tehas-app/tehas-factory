@@ -204,6 +204,83 @@ fn a_label_or_an_epic_starts_an_issue_on_an_updated_host() {
     }
 }
 
+/// The notice names a hold comment that stands on the issue, for the label it
+/// asks for lifts it, and says none where there is none. Where the comments
+/// could not be read it says that there may be one.
+#[test]
+fn the_notice_names_a_hold_comment_that_the_label_would_lift() {
+    let holds = "A hold comment on this issue holds it as well";
+    let may = "If a hold comment holds this issue too";
+    for (held, unread, want) in [(true, false, holds), (false, false, ""), (true, true, may)] {
+        for room in [true, false] {
+            let world = site(From::Label, &[], &[(MILL, 700, true)]);
+            approved(&world);
+            if held {
+                says(&world, ("alice", Id::Recorded), 400, HOLD);
+            }
+            if unread {
+                world.fail_comments(7);
+            }
+            let (w, _served) = host(&world, From::Label);
+            updated(&w, 300);
+            if !room {
+                w.limit(0, true, "", "industry: nothing waiting");
+            }
+            let out = w.poll().out + &w.poll().out;
+            let case = format!("{held} {unread} {room}: {out}");
+            assert_eq!(w.started(), "", "{case}");
+            assert_eq!(told(&world), 1, "{case}");
+            let said = said_of(&world, 7);
+            let notice = said.iter().find(|s| s.contains(WANTS)).unwrap();
+            for words in [holds, may] {
+                assert_eq!(notice.contains(words), words == want, "{case} {notice}");
+            }
+        }
+    }
+}
+
+/// The stranger's label comes off with no word at the poll after the notice.
+/// Where alice does what the notice says while that poll runs, after it read the
+/// label's history, hers stays, and the next poll starts the issue by it.
+#[test]
+fn a_label_put_on_while_the_poll_runs_does_not_come_off_with_the_old_one() {
+    use std::sync::Arc;
+    use tehas_ports::fake::{FakeSite, Faulty, Op, TicketsOp};
+    let marks = Op::Tickets(TicketsOp::Marks);
+    let ready = Mark::Act(Act::Approve);
+    let polled = |at: Option<u32>| {
+        let world = site(From::Label, &[], &[("carol", 700, true)]);
+        approved(&world);
+        let mut site = Faulty::new(FakeSite::new(&world));
+        if let Some(at) = at {
+            site = site.when(marks, at, |w| {
+                turned(w, Act::Approve, READY_PIN, "alice", true)
+            });
+        }
+        let site = Arc::new(site);
+        let (w, served) = host_on(
+            Arc::new(CleanIds::new(site.clone())),
+            &world,
+            &[From::Label],
+        );
+        updated(&w, 300);
+        let first = w.poll().out;
+        assert_eq!(told(&world), 1, "{first}");
+        assert!(!w.off(7, ready.clone()), "{first}");
+        let second = w.poll().out;
+        assert_eq!(w.started(), "", "{second}");
+        (w, served, site.calls(marks), second)
+    };
+    // The last read of the marks comes after the histories.
+    let (w, _served, last, out) = polled(None);
+    assert!(w.off(7, ready.clone()), "{out}");
+    let (w, _served, _, out) = polled(Some(last));
+    assert!(!w.off(7, ready), "{out}");
+    has(&out, "went on or off since this poll read it, so it stays");
+    let out = w.poll().out;
+    assert_eq!(w.started(), "7 ", "{out}");
+}
+
 /// `tehas start` starts one that was told, with the stranger's label on it.
 #[test]
 fn tehas_start_starts_an_issue_that_was_told() {

@@ -210,14 +210,16 @@ any value until 3.0; it does nothing, and the load of the settings says so.
 
 The first install and each `tehas update` to 2.4 or later read that setting as
 the load of `instance.env` gives it, a file that this one sources included, and
-keep the answer in `state/approval-comments`: the time of the first update that
-found it on, or `none` where it is off or not set. A time there stays; `none`
-gives way to a time at an update that finds the setting on. Where the answer is
-not certain, for the setting holds another word or the shell complained while it
-read the file, no `none` is written and the update says why. While the file is
-not there, or holds neither, [a hold comment](#a-hold-comment) counts as with a
-time, and the log says so at each poll: put the line right, or take it out,
-remove the file if it is there, and run `tehas update`. Where it was on:
+keep the answer in `state/approval-comments`: the time of the last one that
+found it on, or `none`. `none` is written where the setting is off or not set, at
+the first install and at an update from a release before 2.4. A time stays when
+the setting is off later; `none` gives way to a time at an update that finds the
+setting on. Where the answer is not certain, for the setting holds another word
+or the shell complained while it read the file, no `none` is written and the
+update says why. While the file is not there, or holds neither,
+[a hold comment](#a-hold-comment) counts as with a time, and the log says so at
+each poll: see [when the record is missing](#when-the-record-is-missing). Where
+the setting was on:
 
 - an issue that carried `tehas:ready` or `tehas:blocked` then, with no label of
   an allowed account to start it, starts nothing. tehas says once on the issue
@@ -235,7 +237,9 @@ remove the file if it is there, and run `tehas update`. Where it was on:
 
 An issue that was told is not told again, whoever comments on it, edits it, or
 puts a label on it that approves nothing: such a `tehas:ready` comes off with a
-line in the log alone.
+line in the log alone. One that went on or off while the poll ran stays for the
+next poll. The notice names a hold comment that stands on the issue, for the
+label it asks for lifts that hold.
 
 The record says which of these an approval rests on: a row of how `approved`
 holds the proof `event`, the label event it rests on; a row of how `host`, from
@@ -245,6 +249,26 @@ rests on. A row of the millwright or of a refresh holds no proof of its own:
 the cycle reads the row it rests on, which must hold one. Only a row whose
 proof stands starts a cycle or is rested on, as above. See
 [the record](/tools-dispatch#tehas-dispatch).
+
+#### When the record is missing
+
+A state folder that is lost, or put back from an older copy, may take
+`state/approval-comments` with it. An update to 2.4 or later cannot tell then
+whether people held issues by a comment on this host. It writes nothing and says
+so, and hold comments go on counting. The same goes for an update that was not
+certain of the setting. A person settles it, in one of two ways:
+
+- Somebody may hold an issue here by a comment: put `TEHAS_COMMENT_APPROVAL=on`
+  in `instance.env`, run `tehas update`, and take the line out again. The holds
+  stay. It lets no comment approve anything.
+- Nobody ever did, or no such hold is to count any more:
+
+  ```
+  echo none >~/tehas/state/approval-comments
+  ```
+
+  From the next poll on, hold comments do not count on a host that no program
+  manages, and what they held starts.
 
 The factory works on open issues only. A closed issue is never taken, and the
 number of a pull request is never taken, open, merged or closed. A label does

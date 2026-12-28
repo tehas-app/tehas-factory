@@ -39,7 +39,7 @@
 //! the dispatcher reads: a comment approves no start, and what waited on one
 //! is told once.
 
-use super::{say, tell};
+use super::{output, say, tell, timed};
 use crate::settings::Switch;
 use std::env;
 use std::fs;
@@ -48,6 +48,7 @@ use std::io::ErrorKind;
 use std::num::NonZeroU64;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::Stdio;
 use tehas_core::accounts::{self, Accounts};
 use tehas_core::events::pause_holds_marks;
 use tehas_core::file::Temp;
@@ -491,27 +492,49 @@ fn write_marker(marker: &Path) -> Result<(), String> {
 /// The setting that let a comment approve a start before 2.4.
 const COMMENTS: &str = "TEHAS_COMMENT_APPROVAL";
 
-/// Writes `State::CommentsEnded`: the time where [`COMMENTS`] is on, `none` where
-/// the load says that it is off or not set, as on a new host. The load runs
-/// instance.env for it, so a file that one sources counts. A time that is there
-/// stays, whatever the instance says later. `none` gives way to a time at any
-/// update that finds the setting on: the host may have run a release that reads
-/// it since, and which one ran is no longer told here. Where the load is not
-/// certain no `none` stands, and hold comments count until an update finds out.
+/// How long the installed console may take to name the words of a setting.
+const WORDS_LIMIT: u32 = 10;
+
+/// Whether this host is asked for [`COMMENTS`] for the first time: it has no
+/// tehas yet, or the console it has is of a release that reads the setting. The
+/// installed programs are asked and not the state: `current` and the history
+/// name the new release already, and a state folder may be put back from any
+/// time. Whatever cannot be told is no.
+fn first_asked(home: &Path) -> bool {
+    let absent = |path: &Path| matches!(fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound);
+    let console = home.join("libexec/console");
+    if absent(&console) {
+        return absent(&home.join("env.sh")) && absent(&Home::new(home).state(State::StoreDb));
+    }
+    let mut ask = timed(WORDS_LIMIT, &console);
+    ask.args(["settings", "words", COMMENTS]);
+    let (rc, words) = output(ask.stdin(Stdio::null()).stderr(Stdio::null()));
+    rc == 0 && !words.is_empty()
+}
+
+/// Writes `State::CommentsEnded`: the time where [`COMMENTS`] is on, at every
+/// update that finds it on, and `none` where the load says that it is off or not
+/// set on a host that is asked for the first time ([`first_asked`]). The load
+/// runs instance.env for it, so a file that one sources counts. A time stays
+/// where the setting is off. On any other host with no record what it said is
+/// lost: nothing is written, hold comments count, and a person settles it. So it
+/// is where the load is not certain: no `none` stands then.
 fn end_comments(home: &Path) -> Result<(), String> {
     let file = Home::new(home).state(State::CommentsEnded);
     let kept = tehas_core::approval::comments_ended(home);
-    if matches!(kept, Ok(Some(_))) {
-        return Ok(());
-    }
     let failed = |e: std::io::Error| format!("could not write {}: {e}", file.display());
     let said = match crate::settings::dropped_switch(COMMENTS)? {
         Switch::On => format!("{}\n", now()),
         // A record that is there and does not read may have held a time.
         Switch::Off if fs::symlink_metadata(&file).is_ok() => return Ok(()),
-        Switch::Off => "none\n".to_string(),
+        Switch::Off if first_asked(home) => "none\n".to_string(),
+        Switch::Off => {
+            tell(&format!("update carry: {} is not there, and this host does not run a release before 2.4 as far as it can tell, so what it said is lost: nothing is written and hold comments count; see \"When the record is missing\" in the manual", file.display()));
+            return Ok(());
+        }
+        Switch::Unsure(_) if matches!(kept, Ok(Some(_))) => return Ok(()),
         Switch::Unsure(why) => {
-            tell(&format!("update carry: whether {COMMENTS} was on is not certain: {why}; hold comments count on this host until an update finds it on, off or not set"));
+            tell(&format!("update carry: whether {COMMENTS} was on is not certain: {why}; hold comments count on this host; see \"When the record is missing\" in the manual"));
             return match kept {
                 Ok(None) => fs::remove_file(&file).map_err(failed),
                 _ => Ok(()),

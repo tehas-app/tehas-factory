@@ -720,8 +720,19 @@ fn pending_runs_no_follow_up_until_the_carry_has_had_its_one() {
     assert_eq!(h.owed_steps(), "renew-dashboard --now");
 }
 
-/// A host whose instance has `line`, the state store there or not, running the
-/// release `current` where one is named.
+/// Puts `script` in the home as its installed console.
+fn installs(h: &Host, script: &str) {
+    let console = h.home.join("libexec/console");
+    fs::create_dir_all(console.parent().unwrap()).unwrap();
+    tehas_core::testing::write_exe(&console, script).unwrap();
+}
+
+/// The console of a release before 2.4, as far as the carry asks it.
+const READS_IT: &str = "#!/bin/sh\n\
+    [ \"$*\" = 'settings words TEHAS_COMMENT_APPROVAL' ] || exit 64\necho 'on off 1 0'\n";
+
+/// A host whose instance has `line`, the state store there or not, the console
+/// of a release before 2.4 installed, and `current` at the release named.
 fn updating(name: &str, line: &str, store: bool, current: Option<&str>) -> Host {
     let mut h = Host::new(name);
     let mut lines = MINIMAL.to_vec();
@@ -730,6 +741,7 @@ fn updating(name: &str, line: &str, store: bool, current: Option<&str>) -> Host 
     let home = Home::new(&h.home);
     fs::create_dir_all(home.state_dir()).unwrap();
     fs::write(marker(&h), "").unwrap();
+    installs(&h, READS_IT);
     if store {
         fs::write(home.state(State::StoreDb), "").unwrap();
     }
@@ -784,30 +796,69 @@ fn an_update_records_when_the_comment_approval_ended_only_where_it_was_on() {
     }
 }
 
-/// A time on record stays, whatever the instance says later. `none`, or a
-/// record that does not read, gives way to a time where the setting is on, and
-/// stays where it is not. `tehas update` moves `current` before the carry, so
-/// the release that ran before says nothing here.
+/// The setting on gives a time at every update that finds it on, over a time
+/// too: a host that went back to a release that reads the setting has issues of
+/// that while to tell. Off, a time stays and so does `none`. `tehas update`
+/// moves `current` before the carry, so what it names says nothing here.
 #[test]
-fn a_record_without_a_time_gets_one_where_the_comment_approval_is_on() {
+fn a_record_gets_a_new_time_where_the_comment_approval_is_on() {
     for (i, current) in ["v2.4.0", "v2.3.4"].into_iter().enumerate() {
-        for (line, was, stays) in [
-            ("TEHAS_COMMENT_APPROVAL=on", "100\n", true),
-            ("TEHAS_COMMENT_APPROVAL=on", "none\n", false),
-            ("TEHAS_COMMENT_APPROVAL=on", "", false),
-            ("TEHAS_COMMENT_APPROVAL=off", "100\n", true),
-            ("TEHAS_COMMENT_APPROVAL=off", "none\n", true),
-        ] {
-            let on = line.ends_with("=on");
-            let name = format!("ended-again-{i}-{on}-{}", was.trim());
-            let h = updating(&name, line, true, Some(current));
+        for (k, (line, was)) in [
+            ("TEHAS_COMMENT_APPROVAL=on", "100\n"),
+            ("TEHAS_COMMENT_APPROVAL=on", "none\n"),
+            ("TEHAS_COMMENT_APPROVAL=on", ""),
+            ("TEHAS_COMMENT_APPROVAL=off", "100\n"),
+            ("TEHAS_COMMENT_APPROVAL=off", "none\n"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let h = updating(&format!("ended-again-{i}-{k}"), line, true, Some(current));
             fs::write(Home::new(&h.home).state(State::CommentsEnded), was).unwrap();
-            let said = ended(&h);
-            match stays {
-                true => assert_eq!(said, was, "{current} {line}"),
-                false => assert!(said.trim_end().parse::<i64>().unwrap() > 100, "{said}"),
+            for update in 1..=2 {
+                let said = ended(&h);
+                match line.ends_with("=on") {
+                    true => assert!(said.trim_end().parse::<i64>().unwrap() > 100, "{said}"),
+                    false => assert_eq!(said, was, "{current} {line} {update}"),
+                }
             }
-            assert_eq!(ended(&h), said, "a second update: {current} {line} {was}");
+        }
+    }
+}
+
+/// With no record and the setting off, `none` is written at an update from a
+/// release that reads the setting, and at none from a later one: what a lost
+/// record said is not known. The update says so and names the manual. The line
+/// put back for one update settles it.
+#[test]
+fn a_lost_record_is_no_none_at_an_update_from_a_release_of_after() {
+    let lost = "When the record is missing";
+    for (i, line) in ["# no line", "TEHAS_COMMENT_APPROVAL=off"]
+        .into_iter()
+        .enumerate()
+    {
+        for (k, installed) in ["this release", "silent", "gone"].into_iter().enumerate() {
+            let mut h = updating(&format!("ended-lost-{i}-{k}"), line, true, Some("v2.3.4"));
+            let history = Home::new(&h.home).state(State::ReleaseHistory);
+            fs::write(history, "v2.3.4\n").unwrap();
+            let console = h.home.join("libexec/console");
+            match installed {
+                "this release" => {
+                    let own = h.console().display();
+                    installs(&h, &format!("#!/bin/sh\nexec '{own}' \"$@\"\n"));
+                }
+                "silent" => installs(&h, "#!/bin/sh\nexit 0\n"),
+                _ => fs::remove_file(&console).unwrap(),
+            }
+            for update in 1..=2 {
+                let (absent, out) = carried_without_a_record(&h);
+                assert!(absent, "{line} {installed} {update}: {out}");
+                has(&out, lost);
+            }
+            h.instance_with(&[MINIMAL, &["TEHAS_COMMENT_APPROVAL=on"]].concat());
+            assert!(ended(&h).trim_end().parse::<i64>().is_ok(), "{installed}");
+            h.instance();
+            assert!(ended(&h).trim_end().parse::<i64>().is_ok(), "{installed}");
         }
     }
 }

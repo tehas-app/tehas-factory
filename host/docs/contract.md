@@ -538,8 +538,9 @@ account that may approve, from any app, and from any other account that has
 triage rights or more on the repository. The dispatcher asks an issue for one
 only on a host that a program manages; on any other host one counts on an issue
 that carries `tehas:ready` or `tehas:blocked`, and on the issue of a cycle that
-is about to merge its own pull request, unless the first install or an update to
-2.4 or later found `TEHAS_COMMENT_APPROVAL` off or not set.
+is about to merge its own pull request, unless `state/approval-comments` says
+`none`: the first install, or the update from a release before 2.4, found
+`TEHAS_COMMENT_APPROVAL` off or not set, or a person wrote it.
 
 ## What is frozen and how
 

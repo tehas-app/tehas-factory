@@ -812,6 +812,48 @@ fn a_label_change_whose_reread_cannot_be_read_ends_the_poll() {
     assert!(t.writes().is_empty());
 }
 
+/// A label that is to come off as it was read stays where it went on or off
+/// since, or where its history cannot be read again.
+#[test]
+fn a_label_that_went_since_it_was_read_does_not_come_off() {
+    let ready = mark(READY);
+    let turn = |on: bool| {
+        let what = match on {
+            true => tehas_ports::Happened::Marked(ready.clone()),
+            false => tehas_ports::Happened::Unmarked(ready.clone()),
+        };
+        tehas_ports::TicketEvent::new(what)
+    };
+    let mut a = json!({"issue": 7, "remove": [READY], "fail": "WARN: failed",
+        "as_read": {"label": READY, "turns": 1}});
+    for (turns, off) in [(1, true), (3, false)] {
+        let mut t = world();
+        let site = open_issues().ticket(7, |i| {
+            (0..turns).fold(i.mark(ready.clone()), |i, k| i.seeded(turn(k % 2 == 0)))
+        });
+        reads_from(&mut t, &site);
+        let done = t.apply(json!([a]));
+        assert_eq!(
+            t.writes().len(),
+            usize::from(off),
+            "{turns}: {:?}",
+            done.log
+        );
+        let left = done.log.iter().any(|l| l.contains("so it stays"));
+        assert_eq!(left, !off, "{turns}: {:?}", done.log);
+    }
+    let mut t = world();
+    reads_faulty(&mut t, tehas_ports::fake::TicketsOp::History);
+    a["say"] = json!("Tehas took it off.");
+    let done = t.apply(json!([a]));
+    assert!(t.writes().is_empty(), "{:?}", done.log);
+    assert!(
+        done.log[0].contains("could not be read again"),
+        "{:?}",
+        done.log
+    );
+}
+
 /// A label word no mark has is refused at the send, never sent as a raw
 /// label.
 #[test]

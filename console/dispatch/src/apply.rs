@@ -38,7 +38,10 @@ use tehas_core::home::{Home, State};
 use tehas_core::journal::{Journal, Journaled, Wrote};
 use tehas_core::poll_cost::Writes;
 use tehas_core::verb::{End, Verb};
-use tehas_ports::{Body, ChangeNo, NoBlobs, Outcome, Receipt, Refusal, TicketKey, Write};
+use tehas_ports::{
+    Body, ChangeNo, Happened, HappenedKind, NoBlobs, Outcome, Receipt, Refusal, TicketKey, Window,
+    Write, ALL_MAX,
+};
 
 /// The calls of one poll's writes.
 pub struct Writer {
@@ -914,6 +917,12 @@ impl Writer {
                 return;
             }
         }
+        if let Some(read) = a.get("as_read") {
+            let turns = read.get("turns").and_then(Value::as_u64);
+            if !self.still_as_read(n, text(read, "label"), turns, log) {
+                return;
+            }
+        }
         if let Some(line) = a.get("first").and_then(Value::as_str) {
             log.push(line.to_string());
         }
@@ -964,6 +973,43 @@ impl Writer {
                 ));
             }
         }
+    }
+
+    /// Whether `label` went on or off issue `n` just as often as when the poll
+    /// read it, `turns` times. The history is read again now, and where it went
+    /// since, or that cannot be read, the label is left for the next poll.
+    fn still_as_read(
+        &mut self,
+        n: u64,
+        label: &str,
+        turns: Option<u64>,
+        log: &mut Vec<String>,
+    ) -> bool {
+        let only = [HappenedKind::Marked, HappenedKind::Unmarked];
+        let mark = (self.mark_of)(label);
+        let took = ticket(n)
+            .zip(self.ports.as_mut())
+            .map(|(key, h)| h.tickets.history(&key, Window::Whole(ALL_MAX), Some(&only)));
+        let now = match (&mark, took) {
+            (Some(mark), Some(Ok(took))) if !took.more => (took.items.iter())
+                .filter(
+                    |e| matches!(&e.what, Happened::Marked(m) | Happened::Unmarked(m) if m == mark),
+                )
+                .count(),
+            _ => {
+                log.push(format!(
+                    "WARN: who put {label} on #{n} could not be read again, so it stays until the next poll"
+                ));
+                return false;
+            }
+        };
+        let same = turns == Some(now as u64);
+        if !same {
+            log.push(format!(
+                "skip #{n}: {label} went on or off since this poll read it, so it stays until the next poll"
+            ));
+        }
+        same
     }
 
     /// Whether issue `n` carries `mark` now, read on the tickets port; None
