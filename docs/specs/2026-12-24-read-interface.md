@@ -586,7 +586,8 @@ store against it, and the server's part on the host does so once a minute:
   a file over 64 MiB in its place. It deletes nothing. What stands there is kept beside it as
   `keys.log.aside-<time>-<number>`, and a new log begins with a line `empty`. The ids that
   the store knows as taken out follow, so none of them is used again, and no store of before
-  opens anything.
+  opens anything. On a full disk the store is taken away before that: its ids are then
+  forgotten, and a new key could draw one of them by chance, 1 in 4 billion.
 - **Only the id is never used again.** The name stays free, as a renewal is a second key of
   the same name.
 - **When only the line of a removal cannot be written**, the key goes from the store all the

@@ -778,12 +778,13 @@ back from an older day. `list` and the health run say it until the key is out:
   put a copy of `keys.json` back: where a removal ended with 1, `keys.log` may not have its
   line, and the copy would open that key again.
 - When there is one, run `tehas read-key remove <id>` for each id that they name. The keys
-  that `list` shows go on working.
+  that `list` shows go on working. If it came back from an older day and a removal had ended
+  with 1, run `remove --all` instead.
 
 They look again when no other command is at work, so a key that is just being made is not
 named.
 
-An id is never used twice. A name is free again at once.
+No id that `keys.log` or `keys.json` knows is used again. A name is free again at once.
 
 **On a full disk** a removal may fail. The command then ends with 1 and says that
 the key still opens: make room and run it again. For a stolen key run
