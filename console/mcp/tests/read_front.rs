@@ -293,15 +293,19 @@ fn three_megabytes_go_through_whole_each_way() {
 }
 
 /// The harm: a slow reader gets a part of an answer that the server has sent
-/// whole. 300,000 bytes at 40,000 a second.
+/// whole. 400,000 bytes at 40,000 a second, and little room at the client, or
+/// all of them are on their way before a wrong clock of 2 s has run out.
 fn a_slow_reader(name: &str, ends_first: bool) {
     let mut front = front(name);
-    let (mut client, mut server) = front.pair();
+    let mut server = front.door();
+    let mut client = client_from(HOME, front.port(), Some(16 * 1024));
+    line_at(&mut server);
+    let _others = front.door();
     client.write_all(b"ask").unwrap();
     if ends_first {
         client.shutdown(Shutdown::Write).unwrap();
     }
-    let sent = numbered(300_000);
+    let sent = numbered(400_000);
     let answer = sent.clone();
     let serving = thread::spawn(move || {
         server.read_exact(&mut [0; 3]).unwrap();
@@ -333,6 +337,25 @@ fn a_slow_reader_gets_every_byte() {
 #[test]
 fn a_slow_reader_that_ended_its_own_direction_gets_every_byte() {
     a_slow_reader("slow-ended", true);
+}
+
+/// The harm: a reader that stands still for a moment loses the rest of an
+/// answer that has ended. Only a close of the server starts the two seconds.
+#[test]
+fn a_client_that_pauses_after_the_answers_end_gets_every_byte() {
+    let mut front = front("pauses");
+    let mut server = front.door();
+    // It has no room for all of it, so the rest waits at the front's side.
+    let mut client = client_from(HOME, front.port(), Some(4096));
+    line_at(&mut server);
+    // With none left the front would end, and the kernel then sends the rest.
+    let _others = front.door();
+    let sent = numbered(40_000);
+    server.write_all(&sent).unwrap();
+    server.shutdown(Shutdown::Write).unwrap();
+    thread::sleep(Duration::from_secs(3));
+    let got = rest_of(&mut client);
+    assert!(got == sent, "{} bytes", got.len());
 }
 
 /// The harm: the server cannot tell a client's end from a close of the front.
@@ -509,6 +532,10 @@ fn clients_that_come_and_leave_together_do_not_end_it() {
         for server in &mut waiting {
             rest_of(server);
         }
+        // Clients of the burst can still be in the port's queue and would use
+        // up the new ones. One that came after them all is turned away last.
+        let mut last = client_to(port);
+        until("the end of the queue", || closed(&mut last));
         waiting = (0..16).map(|_| front.door()).collect();
     }
     front.serves_by(waiting);
@@ -639,14 +666,16 @@ fn no_descriptor_can_be_copied_out_of_the_front() {
     assert_eq!(copied.len(), 0);
 }
 
-/// The harm: another account takes the readers' connections.
+/// The harm: another account takes the readers' connections, or opens the port
+/// with no server behind it.
 #[test]
 fn a_connection_of_another_account_is_closed() {
     let dir = folder("account");
     let (port, _runs_on) = front_here(&dir, own_account() + 1);
     let mut server = door(dir.path());
     until("the close", || closed(&mut server));
-    assert!(refuses(port));
+    thread::sleep(QUIET);
+    assert!(refuses(port), "the port opened for it");
 }
 
 // --- places ----------------------------------------------------------------
