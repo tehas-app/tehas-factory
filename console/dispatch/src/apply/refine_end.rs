@@ -5,6 +5,7 @@
 use super::refine_waits::Waits;
 use super::{text, word, Writer};
 use crate::decide::refine_gone::{INSTEAD, REFINE};
+use crate::decide::READY;
 use crate::read::queue_shapes::{PLANNING, QUESTION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -33,11 +34,11 @@ const SAY_MAX: usize = 62_000;
 pub(super) const TO_START: &str =
     "an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready`.";
 
-/// `words`, and where they ask for `tehas:ready` what that label does to a
+/// `words`, and where they ask for that label what it does to a
 /// hold comment: said once, however often they ask.
 fn hold_said(words: String) -> String {
     match words.contains(TO_START) {
-        true => words + "\n\nIf a hold comment holds this issue too, `tehas:ready` lifts that hold: look for one first.",
+        true => format!("{words}\n\nIf a hold comment holds this issue too, `{READY}` lifts that hold: look for one first."),
         false => words,
     }
 }
