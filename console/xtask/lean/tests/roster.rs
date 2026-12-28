@@ -445,6 +445,42 @@ fn a_program_that_names_no_test_is_red_and_one_of_ignored_tests_is_not() {
     assert_eq!(code, Some(1));
 }
 
+/// As console/adapter-api/build.rs: a recipe that writes into the tree and has
+/// cargo watch it. The program of `a` would see its command built again.
+#[test]
+fn a_recipe_that_writes_into_the_tree_does_not_build_all_twice() {
+    let recipe = "fn main() {\n    \
+                  println!(\"cargo:rerun-if-changed=made\");\n    \
+                  if !std::path::Path::new(\"made\").exists() {\n        \
+                  std::thread::sleep(std::time::Duration::from_millis(50));\n        \
+                  std::fs::write(\"made\", \"\").unwrap();\n    }\n    \
+                  let at = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap() + \"/runs\";\n    \
+                  let runs = std::fs::read_to_string(&at).unwrap_or_default();\n    \
+                  std::fs::write(at, runs + \"x\").unwrap();\n}\n";
+    let t = Tree::new(
+        "recipe",
+        &[
+            ("a/build.rs", recipe),
+            ("a/tests/early.rs", PASSES),
+            ("a/tests/ok.rs", PASSES),
+            ("b/tests/other.rs", PASSES),
+        ],
+    );
+    for file in ["console/a/Cargo.toml", "console/Cargo.lock"] {
+        let at = t.0.join(file);
+        let text = fs::read_to_string(&at).unwrap();
+        fs::write(&at, text.replace("\"a\"", "\"tehas-adapter-api\"")).unwrap();
+    }
+    let (code, tests) = t.roster();
+    assert_eq!(code, Some(0), "{tests:?}");
+    // Once for the target ahead of the rest, and once as its file was new.
+    let runs = fs::read_to_string(t.0.join("console/a/runs")).unwrap();
+    assert_eq!(runs, "xx");
+    let calls = fs::read_to_string(t.0.join("calls")).unwrap();
+    let first = calls.lines().find(|l| l.contains("--no-run")).unwrap();
+    assert!(first.contains("early"), "{calls}");
+}
+
 /// Each waits until both run: one after another they would wait for ever.
 #[test]
 fn two_programs_run_at_once_and_no_more_than_asked() {

@@ -790,6 +790,25 @@ fn run(
     Ok(scratch)
 }
 
+/// The package whose build recipe writes into its own folder and has cargo
+/// watch what it wrote (console/adapter-api/build.rs). In a fresh checkout the
+/// next command after that is told to build the package again, and all that
+/// stands on it, while the tests run.
+const WRITES: &str = "tehas-adapter-api";
+
+/// Builds one target of [`WRITES`] ahead of the rest, so that its files stand
+/// when the build of all begins, and stay as they are.
+fn settle(root: &Path, all: &[Target]) -> std::io::Result<()> {
+    let once = |t: &&Target| all.iter().filter(|a| a.target == t.target).count() == 1;
+    if let Some(t) = all.iter().filter(|t| t.package == WRITES).find(once) {
+        // One that does not build shows in the build of all.
+        cargo_test(root)
+            .args(["--workspace", "--no-run", "--test", &t.target])
+            .output()?;
+    }
+    Ok(())
+}
+
 /// `lean-roster`: run every target and write the report. 0 when every test
 /// passed, 1 when one failed or a target did not build, 2 when a built target
 /// failed with no failing test or the report could not be written: lean
@@ -799,6 +818,7 @@ pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits)
     let (scope, tests) = (["--workspace"], ["--test", "*"]);
     let begun = Instant::now();
     let status = in_folder(|dir| {
+        settle(root, all)?;
         // The commands of every package, which tests look for beside their own
         // program: one that finds none builds it, with other features, in the
         // folder the others run from.
