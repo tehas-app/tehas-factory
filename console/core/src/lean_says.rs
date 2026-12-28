@@ -478,7 +478,7 @@ mod tests {
             }
         }
         // However many criteria and however long, the lines stay few.
-        let long = format!("A test in tests/{} shows it.", "x".repeat(9_000));
+        let long = format!("A test in tests/a/{} shows it.", "x".repeat(9_000));
         let texts = vec![long.as_str(); 400];
         let said = of(&texts, &["tests/a.rs"]).unwrap();
         assert!(said.chars().count() < 2_500, "{}", said.chars().count());
