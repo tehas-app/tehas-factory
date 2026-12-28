@@ -46,12 +46,9 @@ pub fn clip(s: &str, what: &str) -> String {
     }
 }
 
-/// A planner's text, masked whole. A build without the mask has none of the
-/// writers of a plan: they are the console and the dispatcher, which need it.
+/// A planner's text, masked whole.
 fn masked(text: &str) -> String {
-    #[cfg(feature = "mask")]
-    let text = crate::mask::text(text, usize::MAX);
-    text.to_string()
+    crate::mask::text(text, usize::MAX)
 }
 
 /// A plan's text as [`clip`] cuts it, masked before: half a secret at the cut
@@ -685,7 +682,6 @@ mod tests {
 
     /// Half a secret is not left at the cut of a plan, with or without the
     /// block over it. A plan that is not cut stays as its draft has it.
-    #[cfg(feature = "mask")]
     #[test]
     fn a_plan_is_masked_before_it_is_cut() {
         const SECRET: &str = "first-half-4417\nsecond-half-9026";
@@ -804,7 +800,6 @@ mod tests {
 
     /// A plan that is short enough once its secret is masked is whole, with a
     /// block above it and without. One that is not is cut.
-    #[cfg(feature = "mask")]
     #[test]
     fn a_plan_that_fits_once_it_is_masked_is_whole() {
         const SECRET: &str = "ghp_abcdefghijklmnop1234";

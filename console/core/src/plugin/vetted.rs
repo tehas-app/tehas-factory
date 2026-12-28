@@ -98,7 +98,6 @@ pub(crate) use tehas_plugin_manifest::shapes::{
 };
 pub use tehas_plugin_manifest::shapes::{TokenRest, TokenShape};
 
-#[cfg(feature = "mask")]
 pub mod embedded;
 pub mod pair;
 #[cfg(feature = "vetted-list")]

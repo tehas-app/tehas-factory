@@ -12,7 +12,7 @@
 use serde_json::Value;
 
 use crate::plugin::gate::{gated, Gated, NoAnswer, Reply};
-#[cfg(feature = "mask")]
+#[cfg(feature = "parsers")]
 use crate::plugin::page::{self, Budget, ERRORS_KEPT, MOST_ELEMENTS};
 
 /// The most bytes of a gate answer that are read: the cap `gate` holds
@@ -148,9 +148,9 @@ fn is_answer(bytes: &[u8], want: &str) -> bool {
 
 /// The body of the `page_js` target: the page reader of vetting and the
 /// JavaScript reader of `dist/`. Both finish on any bytes, and a page
-/// read holds no more than its budget allows. The readers are the mask's
-/// (their crates are its dependencies), so the body is too.
-#[cfg(feature = "mask")]
+/// read holds no more than its budget allows. The readers are behind the
+/// `parsers` feature, so the body is too.
+#[cfg(feature = "parsers")]
 pub fn page_js(bytes: &[u8]) {
     let text = String::from_utf8_lossy(bytes);
     // Parts: at most one per element, one wide, large or deep line, the
@@ -419,7 +419,7 @@ mod corpora {
         run("gate_answer", gate_answer);
     }
 
-    #[cfg(feature = "mask")]
+    #[cfg(feature = "parsers")]
     #[test]
     fn the_page_and_js_corpus_reads_and_never_runs_long() {
         run("page_js", super::page_js);
