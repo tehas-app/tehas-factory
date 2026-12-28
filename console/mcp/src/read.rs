@@ -5,9 +5,29 @@
 //! - [`refusal`]: every kind of refusal, its status and its sentence.
 //! - `request`: the bytes of a request, read strictly.
 //! - [`routes`]: the one table of the routes, each with its right.
+//! - `schema` and `facts`: what a route answers, held to its schema.
+//! - `respond`: one request and its answer, without the network.
+//! - `places`: who has a place, and who goes when there is none.
+//! - `tls` and `serve`: the certificate and the connections.
+//! - [`program`]: the command.
 //!
 //! No text of a client goes into an answer, an error or a log.
 
+mod facts;
+mod places;
+pub mod program;
 pub mod refusal;
 mod request;
+mod respond;
 pub mod routes;
+mod schema;
+mod serve;
+mod tls;
+#[cfg(test)]
+mod world;
+
+/// One line of the program's log. A log that cannot be written stops nothing.
+pub fn say(what: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "tehas-read: {what}");
+}

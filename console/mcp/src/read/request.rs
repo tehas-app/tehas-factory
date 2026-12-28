@@ -69,3 +69,72 @@ impl<'a> Head<'a> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOOD: &str = "GET /v1/events?limit=5 HTTP/1.1\r\nHost: a";
+
+    #[test]
+    fn a_plain_request_is_read() {
+        let more = "\r\nauthorization: \tBearer x \r\nContent-Length: 0\r\nX: \u{fc}\r\nY:";
+        let text = GOOD.to_string() + more;
+        let Some(head) = Head::read(text.as_bytes()) else {
+            panic!("it was refused");
+        };
+        assert_eq!((head.method, head.path), ("GET", "/v1/events"));
+        assert_eq!(head.query, Some("limit=5"));
+        assert_eq!(head.authorization, Some("Bearer x"));
+        assert!(!head.from_page);
+    }
+
+    // Harm: a proxy in front reads one request and the factory another.
+    #[test]
+    fn what_two_readers_could_take_in_two_ways_is_refused() {
+        assert!(Head::read(GOOD.as_bytes()).is_some());
+        for first in [
+            "",
+            "GET /",
+            "GET / HTTP/1.0",
+            "GET / HTTP/2",
+            "GET / http/1.1",
+            "GET  / HTTP/1.1",
+            "GET / HTTP/1.1 ",
+            " GET / HTTP/1.1",
+            "GET /a b HTTP/1.1",
+            "GET /\u{fc} HTTP/1.1",
+            "GET /\t HTTP/1.1",
+            "G(T / HTTP/1.1",
+            " / HTTP/1.1",
+        ] {
+            let head = format!("{first}\r\nHost: a");
+            assert!(Head::read(head.as_bytes()).is_none(), "{first:?}");
+        }
+        for more in [
+            "Host: a",
+            "Transfer-Encoding: chunked",
+            "transfer-encoding: identity",
+            "Content-Length: 1",
+            "Content-Length: 00",
+            "Content-Length: ",
+            "Content-Length: 0, 0",
+            "Authorization: a\r\nauthorization: a",
+            "no colon",
+            " folded: a",
+            "a\r\n b",
+            "Name : a",
+            ": a",
+            "N(me: a",
+            "A: b\nC: d",
+            "A: b\rC: d",
+            "A: \0",
+            "",
+        ] {
+            let head = format!("{GOOD}\r\n{more}");
+            assert!(Head::read(head.as_bytes()).is_none(), "{more:?}");
+        }
+        assert!(Head::read(b"GET / HTTP/1.1").is_none(), "no host");
+        assert!(Head::read(b"GET / HTTP/1.1\r\nHost: a\r\nA: \xff").is_none());
+    }
+}

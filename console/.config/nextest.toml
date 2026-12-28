@@ -28,6 +28,7 @@ filter = """
     | test(=a_text_of_many_searches_of_distinct_variables_is_made_in_bounded_time)
 ))
 | (package(tehas-plugin) & test(=every_page_at_the_cap_is_kept_in_bounded_time_and_memory))
+| (package(tehas-mcp) & test(=read::serve::tests::the_server_ends_when_its_socket_is_gone_and_not_when_it_comes_back))
 """
 test-group = "timed-laws"
 

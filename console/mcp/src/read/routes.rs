@@ -2,8 +2,14 @@
 //! parameters and the schema of its answer. A route without one of them does
 //! not compile, and there is no answer for "any other".
 
-use super::refusal::Source;
-use tehas_core::read_keys::Right;
+use super::refusal::{Refusal, Source, UNKNOWN};
+use crate::args::Args;
+use crate::decisions::DecisionsArgs;
+use crate::events::EventsArgs;
+use crate::park::ParkArgs;
+use crate::tools::{Call, IssuesArgs};
+use serde_json::{json, Map, Value};
+use tehas_core::read_keys::{self, Grant, Reader, Right};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -20,6 +26,14 @@ pub enum Route {
 pub enum Parameter {
     Text(&'static str),
     Whole(&'static str),
+}
+
+impl Parameter {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Parameter::Text(name) | Parameter::Whole(name) => name,
+        }
+    }
 }
 
 impl Route {
@@ -83,4 +97,140 @@ impl Route {
             Route::Stop => Source::Runs,
         }
     }
+}
+
+/// The part of an address that a route asks for.
+const PART: &str = "{n}";
+
+/// A route that was asked for by its address. What stood in the part in
+/// braces is read only once the key may open the route.
+pub struct Found<'a> {
+    route: Route,
+    part: Option<&'a str>,
+}
+
+/// The route at `path`, part by part and as it was sent: nothing is decoded,
+/// and an empty part is no part.
+pub fn find(path: &str) -> Option<Found<'_>> {
+    Route::ALL.into_iter().find_map(|route| {
+        let (mut own, mut sent) = (route.address().split('/'), path.split('/'));
+        let mut part = None;
+        loop {
+            match (own.next(), sent.next()) {
+                (None, None) => return Some(Found { route, part }),
+                (Some(PART), Some(text)) if !text.is_empty() => part = Some(text),
+                (Some(own), Some(text)) if own == text => {}
+                _ => return None,
+            }
+        }
+    })
+}
+
+impl<'a> Found<'a> {
+    /// The route opened by the right that [`Route::right`] has for it.
+    pub fn open<'r>(self, reader: &'r Reader<'r>) -> Result<Opened<'r, 'a>, read_keys::Refusal> {
+        let grant = reader.may(self.route.right())?;
+        Ok(Opened { found: self, grant })
+    }
+}
+
+/// A route that a key may read. [`Found::open`] alone makes it, so a route
+/// whose right was not asked gives no answer.
+pub struct Opened<'r, 'a> {
+    found: Found<'a>,
+    grant: Grant<'r>,
+}
+
+/// A question with all its parameters read. [`Opened::ask`] alone makes it.
+pub struct Asked<'r> {
+    route: Route,
+    call: Call,
+    _grant: Grant<'r>,
+}
+
+impl<'r> Opened<'r, '_> {
+    /// The parameters read: the part of the address first, then what stands
+    /// after the `?`.
+    pub fn ask(self, query: Option<&str>) -> Result<Asked<'r>, Refusal> {
+        let route = self.found.route;
+        let number = |text| whole(text).ok_or(Refusal::BadParameter("n"));
+        let n = self.found.part.map(number).transpose()?;
+        let given = given(route.parameters(), query)?;
+        let call = match route {
+            Route::Status => Call::Status,
+            Route::Issues => Call::Issues(IssuesArgs::read(&given)?),
+            Route::Endings => Call::Endings,
+            Route::Events => Call::Events(EventsArgs::read(&given)?),
+            Route::Decisions => Call::Decisions(DecisionsArgs::read(&given)?),
+            Route::Stop => {
+                let issue = Args::from(json!({ "issue": n }));
+                // The tool calls it `issue`, and the address `n`.
+                let read = ParkArgs::read(&issue).map_err(|_| Refusal::BadParameter("n"))?;
+                Call::Park(read)
+            }
+        };
+        Ok(Asked {
+            route,
+            call,
+            _grant: self.grant,
+        })
+    }
+}
+
+impl Asked<'_> {
+    pub fn route(&self) -> Route {
+        self.route
+    }
+
+    pub(crate) fn call(&self) -> &Call {
+        &self.call
+    }
+}
+
+/// The parameters of a query by their names. One that `known` lacks, or that
+/// is given twice, is refused.
+fn given(known: &'static [Parameter], query: Option<&str>) -> Result<Args, Refusal> {
+    let mut out = Map::new();
+    for one in query
+        .filter(|q| !q.is_empty())
+        .into_iter()
+        .flat_map(|q| q.split('&'))
+    {
+        let (sent, text) = one.split_once('=').unwrap_or((one, ""));
+        let known = known.iter().find(|p| p.name() == sent);
+        let known = known.ok_or(Refusal::BadParameter(UNKNOWN))?;
+        let bad = Refusal::BadParameter(known.name());
+        let value = match known {
+            Parameter::Text(_) => decoded(text).map(Value::from),
+            Parameter::Whole(_) => whole(text).map(Value::from),
+        };
+        let value = value.ok_or(bad.clone())?;
+        if out.insert(known.name().to_string(), value).is_some() {
+            return Err(bad);
+        }
+    }
+    Ok(Args::from(Value::Object(out)))
+}
+
+/// A whole number as JSON writes one: digits alone, and no 0 before another.
+fn whole(text: &str) -> Option<u64> {
+    let formed =
+        text.bytes().all(|b| b.is_ascii_digit()) && (text == "0" || !text.starts_with('0'));
+    formed.then(|| text.parse().ok()).flatten()
+}
+
+/// A text with each %XX taken out once. A + stays one.
+fn decoded(text: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text.bytes();
+    while let Some(b) = rest.next() {
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        let mut digit = || char::from(rest.next()?).to_digit(16);
+        let (high, low) = (digit()?, digit()?);
+        out.push((high * 16 + low) as u8);
+    }
+    String::from_utf8(out).ok()
 }

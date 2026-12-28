@@ -58,6 +58,11 @@ pub const LAWS: &[Law] = &[
         target: Some("gate_bound"),
         name: "every_page_at_the_cap_is_kept_in_bounded_time_and_memory",
     },
+    Law {
+        package: "tehas-mcp",
+        target: None,
+        name: "read::serve::tests::the_server_ends_when_its_socket_is_gone_and_not_when_it_comes_back",
+    },
 ];
 
 /// The targets that hold one.

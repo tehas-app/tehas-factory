@@ -4357,9 +4357,12 @@ dependencies = [
 name = "tehas-mcp"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "flate2",
  "gix",
  "regex",
+ "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
