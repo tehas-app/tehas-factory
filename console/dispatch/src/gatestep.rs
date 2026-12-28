@@ -61,9 +61,9 @@ use serde_json::json;
 
 use tehas_core::features;
 use tehas_core::hold::{Held as ReportHeld, HELD_GATE};
+use tehas_core::plugin::apart;
 use tehas_core::plugin::cache;
 use tehas_core::plugin::channel::{serve, ErrorName, Reply};
-use tehas_core::plugin::dist::link;
 use tehas_core::plugin::door::{
     self, Ask, Code, Grant, ModuleBytes, GRANTS_MAX, MODULES_MAX, MODULE_BYTES_MAX, NAME_MAX,
 };
@@ -115,6 +115,10 @@ pub const COMPONENT_MAX_VAR: &str = "TEHAS_PLUGIN_COMPONENT_MAX";
 /// the wait is the bound against a wedged one, in the fetch's own
 /// shape — `timeout` with the wait before the command (msg 5382).
 const READ_WAIT: &str = "30";
+
+/// The longest one walk of a hook's code may take, its git reads among it.
+/// Real hooks take milliseconds.
+const WALK_WAIT: Duration = Duration::from_secs(60);
 
 /// The bound on one host file of a plugin read by the gate. `state.json`
 /// and `enablement.json` are written by the updater and are small; the
@@ -599,6 +603,7 @@ pub fn poll_the_gate_with(
     // One ask per issue and plugin per tick: the same issue asked twice by
     // two starts of one tick is asked once.
     let mut asked: HashMap<(String, u64), Gated> = HashMap::new();
+    let walks = RefCell::new(HashMap::new());
     let mut step = GateStep {
         skipped,
         ..Default::default()
@@ -638,6 +643,7 @@ pub fn poll_the_gate_with(
                                 clock,
                                 component_max,
                                 operator: &operator,
+                                walks: &walks,
                             },
                         )
                     };
@@ -907,6 +913,11 @@ struct AskOf<'a> {
     /// Empty when the program is not there or does not read — the door
     /// is down whenever it is not, so no ask rides on that word.
     operator: &'a str,
+    /// The files each plugin's JavaScript hook reaches, as this poll walked
+    /// them, by the plugin's name; None where the walk failed. The commit
+    /// is pinned, so one walk a poll answers for every issue, and code that
+    /// is slow to read is read once.
+    walks: &'a RefCell<HashMap<String, Option<Vec<String>>>>,
 }
 
 /// The one ask of the door for one issue on one gated plugin: the plugin's
@@ -933,6 +944,7 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
         clock,
         component_max,
         operator,
+        walks,
     } = a;
     let Some(sock) = sock else {
         return Gated::Unavailable(NoAnswer::Down);
@@ -1015,9 +1027,16 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
     };
     let mut code_key_of: Option<String> = None;
     let (code, modules) = if entry.ends_with(".js") {
-        match link::reaches(&entry, &read) {
-            Err(_) => return Gated::Unavailable(NoAnswer::Failed),
-            Ok(paths) => {
+        let known = walks.borrow().get(&pin.name).cloned();
+        let walked = known.unwrap_or_else(|| {
+            let within = deadline.saturating_sub(clock()).min(WALK_WAIT);
+            let walked = apart::reaches(&entry, &read, within).ok();
+            walks.borrow_mut().insert(pin.name.clone(), walked.clone());
+            walked
+        });
+        match walked {
+            None => return Gated::Unavailable(NoAnswer::Failed),
+            Some(paths) => {
                 let Some(modules) = the_modules(None) else {
                     return Gated::Unavailable(NoAnswer::Failed);
                 };

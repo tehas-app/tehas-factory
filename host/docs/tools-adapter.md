@@ -553,8 +553,10 @@ write is asked again, and a socket that cannot be opened fails at once.
 
 A call may post any file its container can read, a token's file too. The
 program holds none back. What a cycle, a planning turn or a session on the
-factory's own account posts is masked by its supervisor. What a session on a
-person's own token posts is not: it goes out as the person's own.
+factory's own account posts is masked by its supervisor; the host's own names,
+a private model host and the mail address, are hidden for a cycle alone. What a
+session on a person's own token posts is not masked: it goes out as the
+person's own.
 
 It has two faces, chosen by the name it is run as. Run as anything but `gh` it
 has its own, `tehas-forge <noun> <verb>`. Its statuses are not those of the

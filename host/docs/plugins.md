@@ -49,6 +49,11 @@ With the switch on and a plugin pinned whose manifest names the start
 hook, the dispatcher asks the door once for the issue before it starts a
 cycle, and no answer is never an allow: a refusal drops the start as the
 plugin's own answer refused it, and every other ending holds the start.
+A plugin pinned at a commit that this host has not fetched yet is not asked, and
+starts go by until it is fetched. So run `tehas plugin review <name> <commit>`
+before you write a new commit: it fetches it. Where `tehas update` says that the
+fetch failed, run `tehas pause`, then the update again until it ends well, then
+`tehas resume`.
 A held issue stands in the kept gate book, which is what the status
 page's held book and the crash loop alert read, and a person's lift,
 `tehas phase lift <issue>`, always works, with the operator down or not:
@@ -179,8 +184,8 @@ setting.
    warning names it. `tehas update` refuses such a plugin. Another warning
    names a start hook: `tehas plugin enable` refuses such a plugin, and one
    that `TEHAS_PLUGINS` names all the same holds each cycle start, refused or
-   not, until a person lifts that issue or runs `tehas plugin disable`. The
-   review writes
+   not, once its commit is fetched, until a person lifts that issue or runs
+   `tehas plugin disable`. The review writes
    nothing but the fetched objects and, of a version, what its tag answered.
 3. **Grant it.** Write `TEHAS_PLUGIN_GRANTS_<NAME>`, the name in upper case:
    the commit, then the grants. A grant the manifest does not ask for gives
@@ -571,9 +576,9 @@ else:
   which can run out of time too. The grants go, with a lower number of tokens
   you gave, and so does the plugin's folder with what its last run made. Its
   runs stay. You answer for the grants anew. `tehas update` says that the
-  plugin is not known now. At the commit it was read at before, it stays as it
-  was, on or off. One whose pin moved is off until it was read, and
-  `tehas update` ends with 1: cycle starts may be held for it, and
+  plugin is not known now, and ends with 1. At the commit it was read at
+  before, the plugin stays as it was, on or off. One whose pin moved is off
+  until it was read: cycle starts may be held for it, and
   `tehas plugin disable <name>` lets them go on. It fetches nothing after its
   300 seconds. A plugin that needs one that is not known is not known either.
 - `tehas plugin enable` and `update` write nothing where their review runs out

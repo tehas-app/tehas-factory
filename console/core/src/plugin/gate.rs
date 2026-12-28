@@ -127,7 +127,9 @@ pub fn gated(reply: Reply<'_>) -> Gated {
 
 /// `bytes` as a gate answer of this api, by `api/gate-answer.schema.json`.
 fn read(bytes: &[u8]) -> Option<GateAnswer> {
-    if bytes.len() > ANSWER_MAX {
+    // The derived reader takes a struct's values as a bare list too, and the
+    // schema wants an object.
+    if bytes.len() > ANSWER_MAX || bytes.trim_ascii_start().first() != Some(&b'{') {
         return None;
     }
     serde_json::from_slice(bytes).ok()
@@ -350,6 +352,22 @@ mod tests {
         reasons.sort_unstable();
         reasons.dedup();
         assert_eq!(reasons.len(), NoAnswer::ALL.len(), "two ways read alike");
+    }
+
+    /// A gate answer is an object. The same values as a bare list, which a
+    /// struct's reader takes too, are no answer: the act is held.
+    #[test]
+    fn a_list_of_the_answers_values_is_no_answer() {
+        for list in [
+            "[1,\"allow\"]",
+            "[1\n,\"allow\"]",
+            " [1,\"allow\",\"fine\"]",
+        ] {
+            assert_eq!(returned(list), garbage(), "{list:?}");
+        }
+        assert_eq!(returned("[1,\"refuse\",\"no\"]"), garbage());
+        let spaced = " \t\r\n{\"api\":1,\"answer\":\"allow\"}";
+        assert_eq!(returned(spaced), Gated::Allow, "an object after spaces");
     }
 
     /// The law of part 1.2: no answer, in any of its ways, holds, and the

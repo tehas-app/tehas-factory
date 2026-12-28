@@ -19,6 +19,67 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.3.1 (2026-12-28)
+
+The first patch of tehas 2.3. `tehas:finish` refuses a stopped cycle's workspace while a running container still has it, and one whose `.git` holds a link outside its hooks or names another repository to take objects from. A plugin's code is read by a process of its own, a damaged copy of a plugin is fetched anew, and the comment of a cycle that stopped names the file with what its driver said. The GitHub plugin stays v2.1.0. A factory behind an industry pairs with industry v2.3.1.
+
+### Changes
+
+- The comment of a cycle that stopped names the file that holds what its driver said, beside the log of its unit: the result, or the driver's own log when there is no result. A start whose driver never ran names the log of its unit alone, as before.
+- The words of a cycle that a comment shows (a step, a cap, a kind of failure, a path, a reason) are all made by one rule. Where a word cannot be shown it reads `withheld`; a long one is cut as before, but for the step and the status: a comment has them as the record of the cycle has, at most 40 characters and without a slash or a colon.
+- A poll asks the adapter host for the name of a label once, not again for each issue that carries it. On a board of many issues that was hundreds of questions a poll on the host's own socket; none went to GitHub.
+- How far a long text is read before it is cut goes by the longest secret that tehas holds, from its environment and from its settings files. On a host with a very long one, over some 5,000 bytes, a text that goes on for about half a million characters without a space is left out from there; its start was shown before.
+- The `upstream` of a library in a plugin's manifest is read as strictly as the manifest's schema writes it: `npm:<name>@<version>` or `npm:@<scope>/<name>@<version>`, no part of a name a lone `.` or `..`, and after the numbers of a version only letters, digits, `.` and `-`. `tehas plugin check` and the review refuse a manifest that names anything else.
+- What the plugin operator answers has to be an object, as its schema says. A bare list was read as one: a list with an allow in it as an allow, and one with nothing refused or failed as a pass of `tehas plugin check`, the review or `tehas plugin test`. Now the act is held, the check refuses and the test run fails. No release carries the operator yet, so no factory met this.
+- JavaScript nested very deep in a plugin's code no longer ends `tehas plugin check` or `tehas update` with a crash. The code is read by a process of its own, and code that ends that process refuses the plugin. The crash let no plugin through, and v2.2.3 has it too. But the update ended there and did not read the plugins after it. In 2.3.0, where one of those was set to a new version in the same change, no cycle could start until the plugin with that code was taken out of `TEHAS_PLUGINS`.
+- A plugin whose code cannot be read is refused with the reason, and the update goes on: the plugins after it are prepared, and the steps that follow are done and said. Where it is this host that could not read the code, because it is busy or short of memory, the plugin stays as it was, the update says so, and the next one reads it again. `tehas plugin check` tells the two apart the same way: it ends with 3 for a refusal and with 1 for the host.
+- A damaged copy of a plugin in `~/tehas/plugins/<name>/repo.git` is fetched anew by `tehas update`, or, where its folder can be read, replaced by the pack given to `tehas plugin take`. Where it cannot be fetched, for example without a network, the plugin stays as it was, the update says so, and the next one tries again. git works in that copy alone, and in no other repository when the copy does not open. A cycle start that such a plugin's hook gates is held while its copy is damaged; where the home of tehas lies inside another git repository, it could go by before.
+- Where git cannot open `~/tehas/preview/repo.git`, no new preview is built and git's reason is in `~/tehas/logs/preview.log`: remove that folder, and the next build makes and fetches it anew.
+- What the command that gets the factory's GitHub token says beside its answer, or when it fails, is no longer printed as it is: a text in it that has the shape of a token, or is the answer itself, is written as `***`. No token was seen there; the command writes none into its messages.
+- `tehas update` ends with 1 where it could not read a plugin in its time, also where the plugin stays as it was. It said so before and ended with 0. The plugin is not turned off by it. An industry that puts plugins into the factory then says that the factory's own update ended badly; the factory runs on. `tehas plugin enable` and `update` say "a plugin was refused or could not be read, as said above" where they said "another plugin was refused".
+- What is sent to a plugin's view is held to its size limit in every case: an output or an answer that cannot be measured is refused.
+- Where the adapter host of an instance is not set up, the poll, `tehas plan`, `tehas init-product` and the look at an issue's files name the step that is missing, `sudo /opt/tehas/bootstrap.sh plugins <user> --repo <owner/name>`. On a factory that an industry runs they name the command of the industry's host instead. They said to stand up "the operator site" and named no command.
+- The manual no longer tells you to run git inside a stopped cycle's workspace.
+  A cycle can have left settings there that git would obey. A new part of the
+  troubleshooting page, "Taking work out of a kept workspace", says how to fetch
+  the branch into a clone of your own.
+- `tehas-cycle finish` refuses a kept workspace that a running container still
+  has, and one whose `.git` is no plain folder, holds a link outside its
+  `hooks`, or names another repository to take objects from. It says which, and
+  the workspace stays. Where docker does not answer, it refuses too. It does not
+  use a list of packs that the workspace holds.
+- tehas asks for the newest pi-rukas without the git settings of the folder a command is started in.
+- `tehasbot mcp fetch` runs no file system monitor of the shared checkout, as it already ran none of its hooks.
+- A comment or a park question of a cycle that got no answer is kept with the start of its cycle, and a poll no longer takes one for a newer cycle's that has the same number. That could happen after a way back to 2.2 with an older copy of the state store and a later update: an old comment came up on the issue, and an old reply to it could start a cycle. One that 2.3.0 kept names no start: it is dropped when it is more than a day older than the cycle on record, and sent as before when it is not. What a poll noted of a write it waits for is no longer taken for another write's either.
+- A planning turn whose label change has to wait, because an earlier write of one of its labels got no answer, now waits before it uses anything up. The label that asked for it stays on, a refine of the factory's own keeps its one try, an answer stays to be read, and a later poll starts the turn. Before, the turn was dropped with its label taken off, and the issue had to be labelled again.
+
+
+### Adopter action
+
+**Behind an industry, upgrade industry to v2.3.1 first, then the factory;** industry v2.3.0 refuses the move and changes nothing. To stay on industry v2.3.0, name the release: `sudo industry factory upgrade <project> --tag v2.3.0`; without `--tag` it finds v2.3.1 and refuses. A factory without an industry: `tehas update`. No step of root is needed from v2.3.0. From a 2.2, do the steps on the page of v2.3.0 as well, root's step among them.
+
+**If you have used `tehas:finish`,** look through the drafts it opened and their `finish/issue-<issue>` branches for files that are not the project's. Up to v2.3.0, v2.2.3 too, a stopped cycle's workspace could be made to bring files of another git repository, one that the factory's user can read, into such a draft. We know of no case.
+
+- Do not work inside a kept workspace: run no git command there, and do not enter
+  it with a shell or an editor that shows git's state.
+
+### Known issues
+
+The known issues on the page of v2.3.0 stand, but for those that "Changes" names.
+
+- **Do not work inside a kept workspace of a cycle: do not enter it with a shell or an editor that shows git's state, and run no git command there.** A cycle can have left settings there that git would obey. The manual now has the way: from your own clone run `git fetch origin`, then `git fetch ~/tehas/work/<name>-<issue> <branch>:issue-<issue>`, work there, and read every file that came, not the messages alone, before you push it.
+- **If your repository uses Git LFS, a draft that tehas opens from a stopped cycle (`tehas:finish`) has only the pointers of new or changed LFS files.** Their contents are in the kept workspace `~/tehas/work/<name>-<issue>`, which tehas removes at the next poll after the issue is closed, also by merging the draft, and else 7 days after the last cycle. First run `find ~/tehas/work/<name>-<issue>/.git -type l`: if it prints anything, copy nothing, for a cycle can put a link there. Copy `.git/lfs/objects` from there into your own clone, run `git fetch origin`, then `git lfs push --all origin origin/finish/issue-<issue>`, all of it before you merge the draft, close the issue or retry it.
+
+## v2.3.0 (2026-12-28)
+
+In tehas 2.3 a cycle and a planning turn do their work on the code host through
+`tehas-forge`, which asks the factory. Their container still holds a token, for
+git and `gh pr ready`. An
+approval holds for the text a person approved: a start is held to the issue's
+last edit. Behind an industry, upgrade the industry first. The update moves the
+state store to a newer schema, so know the way back before you update; the
+operating page has the steps.
+
 ### Changes
 
 - The plugin operator runs a plugin's JavaScript: it joins the entry and the files it imports into one script, refuses by name what joining would change the meaning of, and loads it into the pinned engine, one fresh instance a run. A driver that throws, answers a promise or answers no text ends its run with the reason. No release carries the operator yet, and nothing sends it a script yet (#3298).
@@ -218,7 +279,7 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - When the factory's GitHub App is changed for another one by hand, the
   factory records the new App's own user id, not the old App's. A renamed App
   keeps its id as before.
-- The release runs the GitHub plugin v2.1.0-alpha.5, an early build for tehas 2.3. With it the host serves the diff of a pull request, the ways of merging a project allows, workflow runs, the names of all labels and several tickets in one read. Draft and ready stay unserved (tehas-app/tehas-factory#5824).
+- The release runs the GitHub plugin v2.1.0. With it the host serves the diff of a pull request, the ways of merging a project allows, workflow runs, the names of all labels and several tickets in one read. Draft and ready stay unserved (tehas-app/tehas-factory#5824).
 - The pull requests linked to an issue are read past GitHub's first page of them. Before, an issue that many were linked to could be held for that alone. Such a read costs up to twenty GitHub calls more. An issue with more than ten open pull requests whose branch is in the repository is still held (tehas-app/tehas-factory#5824).
 - The lists of changed issues, plans and pull requests keep the place they have reached and end in time, and the read of changed pull requests goes on past one that closes many issues. One that closes more than five hundred issues or has more than a hundred labels is left out, and the adapter host's log names it. One from a fork that closes more issues than its list gives is left out where GitHub does not give those issues when it is asked, until it changes (tehas-app/tehas-plugin-github#382, tehas-app/tehas-plugin-github#399).
 - A planning turn that the upstream refuses a token as busy waits 62 seconds
@@ -286,7 +347,6 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - With `TEHAS_COMMENT_APPROVAL=on`, the reply to an approval comment that approves nothing, one edited, used already or written by an account that may not approve, comes at the first poll that reads the comment, or at the next one where that poll runs a planning turn that was put off. It comes with or without room for a cycle: at a limit of 0, with no free slot, and while pull requests await a merge or the memory or the disk is short. Such a comment still starts nothing and is not counted in `demand.waiting`. The reply is said once, and a paused or drained factory says none. An approval comment of a listed login that does not count for its user id gets one reply, which says that tehas could not tell that the account is the one on its list; the reason and what to do are in the dispatcher's log and, while the issue has its label, in `tehas status`.
 - A change of an issue's text or title after its approval counts by the user id on record. When it is by a listed login with another id, without one, or with none on record, the issue starts nothing until the login counts or a person applies the label again; the dispatcher's log and `tehas status` say why and what to do. Where tehas took the label off meanwhile, as from a part of an approved epic, only the label applied again starts it. An edit by a listed person leaves an approval by label as it was. An approval comment and `tehas start` hold only for the title and text they were given on, whoever changes them.
 - `tehas update` prints each listed login with the user id that it records for the first time.
-- The release runs the GitHub plugin v2.1.0-beta.1, a beta for tehas 2.3.
 - The read of changed pull requests goes on past one that GitHub counts more
   linked issues of than it gives. That one is left out, and the adapter host's
   log names it; the comments on it are still read. It comes again when it
@@ -377,7 +437,6 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   be read, and how to mend it. Its exit code is then 3.
 - `tehas update` reads a long list of releases too, also with `--check` and `--to`, and so does the look for a newer release that the status takes. Both ask for the releases of tehas with their texts in one answer. The versions v2.2.0 to v2.3.0-beta.2 take an answer of at most 1 MiB, and past it their update ends with `could not list the releases of ...: the answer is longer than its bound`; this one takes several times that. Where the texts are too long all the same, or there are more than 1000 releases, the update says which of the two it is, that nothing was changed, and what to do next.
 - A factory of v2.2.0 to v2.3.0-beta.2 cannot fetch a version by `tehas update` while the list is longer than 1 MiB. tehas keeps its public list below that.
-- The release runs the GitHub plugin v2.1.0-beta.4, a beta for tehas 2.3.
 - The reads of changed tickets, blueprints and pull requests no longer pass over
   one that is touched while its list is read. One touched in the last seconds
   comes with a later read, in general within a minute, and `readUpTo` of the MCP
@@ -457,8 +516,6 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - `held` in `tehas status --json` has the word `unseen-ticket` for it.
 - `gh issue view` in a cycle's container says how many blockers and sub-issues
   cannot be seen from there.
-- The release runs the GitHub plugin v2.1.0-beta.5, a beta for tehas 2.3. The
-  GitHub App needs no new permission.
 - The release gate reads the pi-rukas it builds the sandbox image on for a `gh` line that `tehas-forge` does not know, and names it with its file and line. Such a line stops a release candidate and a release; for an alpha or a beta it is in the log. `cargo xtask gh-lines` does the same by hand.
 - Behind an industry, `tehas update` asks before it switches whether that industry can serve the new version. If it cannot, the update names both releases, says to update the industry first and stops with 78, with nothing switched. `tehas update --check` says the same. Going back to an older version is not asked about, and an industry that does not say what it knows stops nothing.
 - Behind an industry that does not know a question of the factory's version, the comment on the issue, the poll's log, `tehas status` and the health file say so, and that the industry is updated first. They said that the read was refused or that the adapter could not be reached.
@@ -471,24 +528,27 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - When the newest release is not on `main`, the tagging command says to merge its tag, which also helps where its minor's branch does not hold it. The handbook says that a minor needs its .0 published before `main` takes in the next one, who lets a release branch be made again, and how the mark of the latest release is set by hand.
 - The manual says what a bare 403 does: it is a denial, and a read that gets one is not tried again. The next poll asks again. Three pages said that such a read is tried once more, which has not been so since v2.2.0. Nothing in the program changes.
 - The contract page counts the GitHub calls of an idle poll rightly: 6 by default, 7 with `TEHAS_ISSUE_TYPES` or `TEHAS_BRANCH_CHECK` and 8 with both. Open issues that ask for nothing add no call, but GitHub counts one request more for each further 25 of them past the first 25. The page said 5, 6 and 7, without the search of the tidy that ends each poll. This is a correction: no call was added, and v2.2.3 makes as many.
-- The release runs the GitHub plugin v2.1.0-rc.2, the second release candidate
-  of the plugin for tehas 2.3. The GitHub App needs no new permission since
-  v2.3.0-beta.4.
 - The start page, the plugins page and the example `optional.env` say what this release does: `plugins` has shipped and is off by default, the plugin design is specification 2.0.0, and `TEHAS_ADAPTER` reads `off`, `0` and the default adapter's name as unset.
 - Where the factory knows an issue's pull request by its branch, it knows the branch of a lean cycle, `lean/issue-<n>`, too. A poll stops a running lean cycle when a pull request that it opened since it began is merged or closed. `tehas finish` finds the work that a stopped lean cycle left, and refuses while a pull request of the bot or of an allowed account is open on that branch. A retry with the comments does not read the lean pull request of another issue, also when its text closes this issue too.
 - The features page says which values `TEHAS_ADAPTER` takes: `off`, `0` and the default adapter's own plugin name load as unset, and any other value stops every command with 78.
 - What a cycle reports about its run is cleaned once more before it is posted.
+- `scripts/tag-release.sh` refuses to tag a final, a dry run too, while the adapter plugin that the release pins is not itself a final. An alpha, a beta and a release candidate are tagged as before.
+- The manual no longer says that what 2.0 took out of core returns in 2.1 as plugins: the review loop, the product wiki, energy use, the business page, the host panel, panels, and the files an issue links, described images, unpacked zips and the attachments of comments. Each is to return as a plugin, and no release runs it yet.
 
 ### Adopter action
 
-None on a release: it runs every cycle on classic. Only a lab build, made with
-`install.sh --lab-build`, can turn lean on, and the image it builds follows
-pi-rukas `release:1.0`, which is late enough. A lab host whose `instance.env`
-sets `PI_RUKAS_FOLLOW` to an older line takes that setting out.
+On a factory that an industry runs, do none of the steps of the way up, the way
+back or root by hand: upgrade the industry to v2.3.0 first, and follow its notes,
+where `sudo industry factory upgrade <project> --tag v2.3.0` does them.
+
+Only for a lab build, made with `install.sh --lab-build`: it alone can turn lean
+on, and the image it builds follows pi-rukas `release:1.0`, which is late enough.
+A lab host whose `instance.env` sets `PI_RUKAS_FOLLOW` to an older line takes that
+setting out. A release runs every cycle on classic and needs nothing of this.
 
 Run `sudo ./bootstrap.sh plugins <user>` again: it adds the operator's socket and its directory. No release carries the operator's program yet, so both units are skipped until one does.
 
-On a host that names an upstream, the App needs read on Actions, Checks and Commit statuses, and its installation must have accepted them: without one of the three a cycle can read no checks and no runs and cannot merge, and all else goes on (tehas-app/tehas-factory#5821).
+On a host that names an upstream, the App needs read on Actions, Checks and Commit statuses, and its installation must have accepted them. Without one of the three a container keeps the plugin's `gh`, and its cycle reads no checks and no runs and can still merge, with the token of the container (tehas-app/tehas-factory#5821).
 
 - Who is concerned: a host with `TEHAS_MILLWRIGHT_EPICS=on` and a second app as the millwright (`TEHAS_MILLWRIGHT_APP`), where the millwright plans, files or opens again parts of an epic. Any other host has nothing to do.
 - What to do: once a part has its plan, read it and apply `tehas:ready` to that part. To approve all the parts of an epic as they stand, apply `tehas:ready` to the epic again; the millwright then applies its own label to the parts as before.
@@ -519,7 +579,7 @@ A script that checks the output of `tehas plugin --json` against `api/plugin.sch
 
 - Behind an industry, grant the App read on Actions, Checks and Commit statuses and accept the new permissions on its installation, so that containers can read checks, and runs where the adapter reads them.
 
-- Build the sandbox image again where the update did not, with `~/tehas/sandbox/build.sh`, and give the App read on Actions, Checks and Commit statuses. Until then a container keeps the plugin's `gh`, and `tehas status` says why.
+- Where the update did not build the sandbox image, run `tehas update --pending`: until it has ended well no cycle starts. Give the App read on Actions, Checks and Commit statuses. Until then a container keeps the plugin's `gh`, and `tehas status` says why.
 
 Run root's step of the plugins part after the update, once for the user of each instance on the host, `sudo /opt/tehas/bootstrap.sh plugins <user>` from a copy at this version. It writes the drop ins and restarts what they change.
 
@@ -531,10 +591,11 @@ After the update, run root's step of the plugins part again, once for the user o
 
 Only if a program of your own asks `forge.sock` by itself: a method that no command uses may be refused now, and a pull request is merged with `merge-as` alone.
 
-Behind an industry, stay on v2.3.0-beta.2 until a release of tehas-industry
-names v2.3.0-beta.3. Upgrade the industry first, then the factory. With an
-industry that does not know this version, no cycle starts, and tehas says so on
-the issue or in its log. A factory without an industry is not concerned.
+Behind an industry, stay on the version you run now until a release of
+tehas-industry names v2.3.0. Upgrade the industry first, then the factory.
+With an industry that does not know this version, no cycle starts, and tehas
+says so on the issue or in its log. A factory without an industry is not
+concerned.
 
 This is for you only if one of your settings files prints something on purpose. Look for a line with `echo` or `printf` in `instance.env` in your instance directory, `~/.config/tehas/env` and `~/.config/tehas/adapter-sock.env`: `grep -nE 'echo|printf' <file>`. No such line: nothing to do.
 
@@ -549,20 +610,9 @@ After an endpoint, the name of its key or a model changes in the instance's `mod
   see that ticket close it, or take the link away. Then apply `tehas:ready`
   again if tehas took it off.
 
-Behind an industry, stay on v2.3.0-beta.3 until a release of tehas-industry
-names v2.3.0-beta.4. Upgrade the industry first, then the factory. With an
-industry that does not know this version, no cycle starts, and tehas says so on
-the issue or in its log. A factory without an industry is not concerned.
-
 - Behind an industry: update the industry first, then the factories behind it. To go back, take the factories back first, then the industry. The update to this version does not ask yet: the version that a host runs is the one that asks, so the first update that does is the one after this.
 
 - A host that shares its GitHub rate limit with other tools plans for these numbers.
-
-Behind an industry, stay on the version you run now until a release of
-tehas-industry names v2.3.0-rc.1. Upgrade the industry first, then the factory.
-With an industry that does not know this version, no cycle starts, and tehas
-says so on the issue or in its log. A factory without an industry is not
-concerned.
 
 ## v2.2.3 (2026-12-25)
 

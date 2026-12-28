@@ -111,7 +111,7 @@ const FUNCTIONS: &str = include_str!("../../../../api/wit/functions.txt");
 const WIT: &str = include_str!("../../../../api/wit/plugin.wit");
 
 /// The world and its version, as the WIT's `package` line names them.
-fn world() -> &'static str {
+pub(super) fn world() -> &'static str {
     WIT.lines()
         .find_map(|l| l.trim().strip_prefix("package "))
         .map_or("the plugin world", |p| p.trim_end_matches(';'))
@@ -996,18 +996,32 @@ enum Side {
 /// Vet `files`, each a file of `dist/` by its path in the repository, for
 /// the plugin `m`. `hosts` names the git hosts a vendor library's upstream
 /// may stand on (the readers module of the release's own file).
+///
+/// Code that nests too deep ends the program here, so a command vets
+/// through [`super::apart`].
 pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)], hosts: &super::hosts::Hosts) -> Vetted {
-    let reviewed: Vec<&str> = REVIEWED.iter().map(|(sha, _)| *sha).collect();
-    vet_with(m, files, &reviewed, hosts)
+    vet_telling(m, files, hosts, &mut |_| {})
 }
 
-/// [`vet`], with the libraries of the sha256s `reviewed` let through with
+/// [`vet`], which gives `begins` the path of each file before it is parsed.
+pub fn vet_telling(
+    m: &Manifest,
+    files: &[(String, Vec<u8>)],
+    hosts: &super::hosts::Hosts,
+    begins: &mut dyn FnMut(&str),
+) -> Vetted {
+    let reviewed: Vec<&str> = REVIEWED.iter().map(|(sha, _)| *sha).collect();
+    vet_with(m, files, &reviewed, hosts, begins)
+}
+
+/// [`vet_telling`], with the libraries of the sha256s `reviewed` let through with
 /// `Function` and `constructor`.
 fn vet_with(
     m: &Manifest,
     files: &[(String, Vec<u8>)],
     reviewed: &[&str],
     hosts: &super::hosts::Hosts,
+    begins: &mut dyn FnMut(&str),
 ) -> Vetted {
     let mut out = Vec::new();
     let paths: BTreeSet<&str> = files
@@ -1113,10 +1127,12 @@ fn vet_with(
                 "{at}: a .wasm the manifest's wasm and view_wasm do not list"
             )),
             "js" | "mjs" => {
+                begins(path);
                 let said = code(m, path, bytes, side, &paths, &listed, &mut reached);
                 out.extend(said.into_iter().map(|w| format!("{at}: {w}")));
             }
             "html" | "css" => {
+                begins(path);
                 let html = (ext == "html").then_some(&budget);
                 let said = page(path, bytes, html, side, &paths, &listed, &mut reached);
                 out.extend(said.into_iter().map(|w| format!("{at}: {w}")));
@@ -1147,6 +1163,7 @@ fn vet_with(
         } else {
             Side::Library
         };
+        begins(path);
         let got = code(m, path, bytes, side, &paths, &listed, &mut more);
         said.insert(path, got);
         todo.extend(more);
@@ -2383,6 +2400,7 @@ mod tests {
             &got,
             &[reviewed.as_str()],
             crate::plugin::hosts::shipped(),
+            &mut |_| {},
         );
         let of = |file: &str| -> Vec<&String> {
             v.refusals

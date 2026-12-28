@@ -6,6 +6,7 @@
 
 use super::exec::{Cmd, Done, Exec, Git, Over, Within};
 use super::versions::{Settled, TIMED_OUT};
+use rustix::fs::{renameat_with, RenameFlags, CWD};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use tehas_core::plugin::fetch::{self, MANIFEST};
 use tehas_core::plugin::manifest::{self, Manifest};
 use tehas_core::plugin::needs::Need;
 use tehas_core::plugin::state::{State, Word};
-use tehas_core::plugin::{compare, dist, hosts, requires, skill, version_pin, Grants, Pin};
+use tehas_core::plugin::{apart, compare, dist, requires, skill, version_pin, Grants, Pin};
 use tehas_core::text::unseen_in;
 
 pub(super) use tehas_core::sum::sha256_hex as sha256;
@@ -98,6 +99,50 @@ pub fn init(x: &mut dyn Exec, repo: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the repository at `repo` does not open.
+pub(super) fn damaged(x: &mut dyn Exec, repo: &str) -> bool {
+    x.run(&git_local(repo, &["rev-parse", "--git-dir"])).exit == Some(128)
+}
+
+/// `made` in the place of the damaged copy `repo`, and that one in its, in
+/// one step: `repo` is never missing, which would read as never fetched.
+pub(super) fn replace(made: &Path, repo: &Path) -> std::io::Result<()> {
+    Ok(renameat_with(CWD, made, CWD, repo, RenameFlags::EXCHANGE)?)
+}
+
+/// What the folder of a copy that is fetched anew is called by.
+pub(super) const ANEW: &str = "anew-";
+
+/// That folder, gone with this value.
+struct Anew(PathBuf);
+
+impl Drop for Anew {
+    fn drop(&mut self) {
+        // What is left is cleared by a later update.
+        let _gone = gone(&self.0);
+    }
+}
+
+/// The damaged copy `repo` fetched anew at the pin. It stays until the new
+/// one holds the pin's commit: an empty one would read as never fetched, and
+/// cycle starts that the plugin holds would pass.
+fn anew(x: &mut dyn Exec, repo: &str, pin: &Pin, time: Time) -> Result<(), Unread> {
+    let side = format!("{ANEW}{}.git", std::process::id());
+    let side = Anew(Path::new(repo).with_file_name(side));
+    let at = side.0.display().to_string();
+    init(x, &at).map_err(Unread::Damaged)?;
+    brought(x, &at, pin, &pin.commit, time).map_err(|why| match why {
+        Unread::No(why) => Unread::Damaged(why),
+        late => late,
+    })?;
+    // A review may have replaced it in the meantime.
+    if damaged(x, repo) {
+        replace(&side.0, Path::new(repo))
+            .map_err(|e| Unread::Damaged(format!("it could not be replaced: {e}")))?;
+    }
+    Ok(())
+}
+
 /// The commit in `repo.git`, fetched when it is not there yet. Err: why not.
 pub fn fetched(x: &mut dyn Exec, home: &Path, pin: &Pin, commit: &str) -> Result<(), String> {
     fetched_in(x, home, pin, commit, Time::of_one()).map_err(String::from)
@@ -112,16 +157,17 @@ pub fn fetched_in(
     time: Time,
 ) -> Result<(), Unread> {
     let repo = repo(home, &pin.name);
-    let has = |x: &mut dyn Exec| {
-        x.run(&git_local(
-            &repo,
-            &["cat-file", "-e", &format!("{commit}^{{commit}}")],
-        ))
-        .ok
-    };
-    if !Path::new(&repo).join("HEAD").is_file() {
+    let mut there = false;
+    if fs::symlink_metadata(&repo).is_err() {
         init(x, &repo).map_err(Unread::No)?;
-    } else if has(x) {
+    } else {
+        there = has(x, &repo, commit);
+        if !there && damaged(x, &repo) {
+            anew(x, &repo, pin, time)?;
+            there = has(x, &repo, commit);
+        }
+    }
+    if there {
         // A take that was cut off can have left it without its ref, and the
         // clean-up drops what no ref names. One that has it needs no write.
         let named = x.run(&git_local(
@@ -133,13 +179,29 @@ pub fn fetched_in(
         }
         return keep(x, &repo, commit).map_err(Unread::No);
     }
+    brought(x, &repo, pin, commit, time)
+}
+
+fn has(x: &mut dyn Exec, repo: &str, commit: &str) -> bool {
+    let named = format!("{commit}^{{commit}}");
+    x.run(&git_local(repo, &["cat-file", "-e", &named])).ok
+}
+
+/// `commit` fetched into the repository `repo`.
+fn brought(
+    x: &mut dyn Exec,
+    repo: &str,
+    pin: &Pin,
+    commit: &str,
+    time: Time,
+) -> Result<(), Unread> {
     let left = time.left();
     let limit = left.unwrap_or(fetch::FETCH_LIMIT).min(fetch::FETCH_LIMIT);
     // `timeout` runs git, so the command is given git's environment.
     let f = x.run(&Cmd {
         git: Git::Fetch,
         asks: Some(pin.url.clone()),
-        ..Cmd::new("timeout", fetch::fetch(&repo, &pin.url, commit, limit))
+        ..Cmd::new("timeout", fetch::fetch(repo, &pin.url, commit, limit))
     });
     if f.exit == Some(TIMED_OUT) {
         return Err(if left == Some(limit) {
@@ -152,7 +214,7 @@ pub fn fetched_in(
         let why = f.why.unwrap_or_else(|| super::quoted(&f.err));
         return Err(Unread::No(format!("the fetch of {commit} failed: {why}")));
     }
-    if !has(x) {
+    if !has(x, repo, commit) {
         let why = format!("the fetch did not bring the commit {commit}");
         return Err(Unread::No(why));
     }
@@ -251,6 +313,10 @@ pub enum Unread {
     StepLate,
     /// It needs the plugin named, of which nothing is known now.
     Needs(String),
+    /// This host could not read its code, with why.
+    Host(String),
+    /// Its copy here is damaged and was not fetched anew, with why.
+    Damaged(String),
     /// The manifest could not be read at all.
     No(String),
 }
@@ -275,6 +341,11 @@ impl std::fmt::Display for Unread {
                 STEP_TIME.as_secs()
             ),
             Unread::Needs(name) => write!(f, "it needs {name}, which is not known now either"),
+            Unread::Host(why) => write!(f, "this host could not read its code: {why}"),
+            Unread::Damaged(why) => write!(
+                f,
+                "its copy repo.git is damaged and could not be fetched anew: {why}"
+            ),
             Unread::No(why) => f.write_str(why),
         }
     }
@@ -523,6 +594,8 @@ pub struct Reading {
     pub manifest: Option<Manifest>,
     /// The manifest as JSON, for what changed since another commit.
     pub raw: Value,
+    /// The manifest as the plugin wrote it, for the process that vets.
+    pub text: String,
     pub sha256: String,
     /// The hash of `dist/` (plugin spec 2.0.0, part 3), with a manifest
     /// that could be read.
@@ -601,10 +674,10 @@ pub fn read_in(
     if of.late {
         return Err(of.over);
     }
-    r.map_err(Unread::No)
+    r
 }
 
-fn read_of(of: &mut Commit, name: &str) -> Result<Reading, String> {
+fn read_of(of: &mut Commit, name: &str) -> Result<Reading, Unread> {
     let commit = of.commit;
     let args = ["ls-tree", "-r", "-z", "--name-only", commit];
     let listed =
@@ -618,7 +691,7 @@ fn read_of(of: &mut Commit, name: &str) -> Result<Reading, String> {
             },
         );
     if of.late {
-        return Err(of.over.to_string());
+        return Err(of.over.clone());
     }
     let mut file = |path: &str, max: u64| of.blob(path, max);
     let mut r = reading(
@@ -626,23 +699,23 @@ fn read_of(of: &mut Commit, name: &str) -> Result<Reading, String> {
         name,
         &format!("the commit {commit}"),
         "the commit",
-    )?;
+    )
+    .map_err(Unread::No)?;
     match listed {
-        Ok(names) => vet_names(&mut r, &mut file, &names),
+        Ok(names) => vet_names(&mut r, &mut file, &names)?,
         Err(why) => r
             .refusals
             .push(format!("the commit's files could not be listed: {why}")),
     }
     if r.refusals.len() > REFUSALS_MAX {
         r.refusals.truncate(REFUSALS_MAX);
-        r.refusals
-            .push("it breaks more rules than are listed here".to_string());
+        r.refusals.push(apart::MORE.to_string());
     }
     Ok(r)
 }
 
 /// What a commit's files, whose `names` git ended each by NUL, come to.
-fn vet_names(r: &mut Reading, file: &mut File, names: &[u8]) {
+fn vet_names(r: &mut Reading, file: &mut File, names: &[u8]) -> Result<(), Unread> {
     let text = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
     let names = || names.split(|b| *b == 0);
     let attributes = names().filter(|p| p.rsplit(|b| *b == b'/').next() == Some(b".gitattributes"));
@@ -659,16 +732,17 @@ fn vet_names(r: &mut Reading, file: &mut File, names: &[u8]) {
             "the commit holds {} more than once",
             super::quoted(&text(two[0]))
         ));
-        return;
+        return Ok(());
     }
     let built: Vec<String> = built.into_iter().map(text).collect();
-    vet_dist(r, file, &built);
+    vet_dist(r, file, &built)?;
     // The standard ships dist/ in the release package alone (#4206).
     if built.is_empty() && r.refusals.iter().any(|w| w.ends_with(", not in dist/")) {
         r.refusals.push(format!(
             "the commit has no dist/, which is no fault of the plugin: {NO_PACKAGE}"
         ));
     }
+    Ok(())
 }
 
 /// Vet the files of `dist/` among `paths`, each read through `file` up to
@@ -676,15 +750,21 @@ fn vet_names(r: &mut Reading, file: &mut File, names: &[u8]) {
 /// against the manifest `r` read (plugin spec 2.0.0,
 /// part 3): their refusals join `r`'s, and their hash is kept. A file that
 /// cannot be read, a link or one over its cap among them, is refused, and of
-/// more files or bytes than a `dist/` may have none is vetted.
-pub fn vet_dist<S: AsRef<str>>(r: &mut Reading, file: &mut File, paths: &[S]) {
-    let Some(m) = &r.manifest else { return };
+/// more files or bytes than a `dist/` may have none is vetted. A process
+/// apart parses them (`tehas_core::plugin::apart`), of the bytes kept here.
+/// Err: this host could not have them parsed, and nothing is known of them.
+pub fn vet_dist<S: AsRef<str>>(
+    r: &mut Reading,
+    file: &mut File,
+    paths: &[S],
+) -> Result<(), Unread> {
+    let Some(m) = &r.manifest else { return Ok(()) };
     let paths = paths.iter().map(AsRef::as_ref);
     let paths: Vec<&str> = paths.filter(|p| p.starts_with(dist::DIST)).collect();
     if paths.len() > DIST_FILES_MAX {
         r.refusals
             .push(format!("dist/ has over {DIST_FILES_MAX} files"));
-        return;
+        return Ok(());
     }
     let mut got = Vec::new();
     let mut held = 0;
@@ -695,7 +775,7 @@ pub fn vet_dist<S: AsRef<str>>(r: &mut Reading, file: &mut File, paths: &[S]) {
                 if held > DIST_BYTES_MAX {
                     r.refusals
                         .push(format!("dist/ has over {DIST_BYTES_MAX} bytes"));
-                    return;
+                    return Ok(());
                 }
                 got.push((p.to_string(), bytes));
             }
@@ -703,10 +783,11 @@ pub fn vet_dist<S: AsRef<str>>(r: &mut Reading, file: &mut File, paths: &[S]) {
             Err(why) => r.refusals.push(why),
         }
     }
-    let v = dist::vet(m, &got, hosts::shipped());
+    let v = apart::vet(&m.name, &r.text, &got, apart::WITHIN).map_err(Unread::Host)?;
     r.refusals.extend(v.refusals);
     r.dist_sha256 = Some(v.sha256);
     r.dist_files = got;
+    Ok(())
 }
 
 /// `git archive` applies the commit's own `.gitattributes` (export-subst,
@@ -743,6 +824,7 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
     let mut r = Reading {
         dist_files: Vec::new(),
         raw: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        text: String::from_utf8_lossy(&bytes).into_owned(),
         sha256: sha256(&bytes),
         ..Reading::default()
     };
@@ -1031,18 +1113,21 @@ pub fn prune(x: &mut dyn Exec, home: &Path, pin: &Pin, limit: u32) -> Result<(),
 /// Err: what could not be removed.
 pub fn remove(home: &Path, name: &str) -> Result<(), String> {
     let d = dir(home, name);
-    match fs::symlink_metadata(&d) {
-        Ok(m) if m.is_dir() => {
-            fs::remove_dir_all(&d).map_err(|e| format!("cannot remove {}: {e}", d.display()))
-        }
-        Ok(_) => fs::remove_file(&d).map_err(|e| format!("cannot remove {}: {e}", d.display())),
+    gone(&d).map_err(|e| format!("cannot remove {}: {e}", d.display()))
+}
+
+/// The folder or the file `path` removed.
+pub(super) fn gone(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
         Err(_) => Ok(()),
     }
 }
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::exec::fake::{fails, ok, Fake};
+    use super::super::exec::fake::{exited, fails, ok, Fake};
     use super::*;
     use tehas_core::testdir::TestDir;
 
@@ -1189,20 +1274,17 @@ pub(super) mod tests {
     /// module's bound and kept by its own cap.
     #[test]
     fn the_gate_component_of_a_dist_is_read_up_to_the_door_s_cap() {
-        let m = manifest::read(
-            r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
+        let text = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
                 "asks": ["product", "hook:before:cycle.started"], "timeout": 60,
                 "driver": "dist/driver/main.js",
                 "hooks": [{"at": "hook:before:cycle.started",
                             "entry": "dist/wasm/gate.wasm"}],
                 "wasm": {"gate": {"path": "dist/wasm/gate.wasm"},
-                          "score": {"path": "dist/wasm/score.wasm"}}}"#
-                .as_bytes(),
-            "floorplan",
-        )
-        .unwrap();
+                          "score": {"path": "dist/wasm/score.wasm"}}}"#;
+        let m = manifest::read(text.as_bytes(), "floorplan").unwrap();
         let mut r = Reading {
             manifest: Some(m),
+            text: text.to_string(),
             ..Reading::default()
         };
         let gate_len = (8usize << 20) + 1;
@@ -1228,7 +1310,8 @@ pub(super) mod tests {
                 "dist/wasm/gate.wasm",
                 "dist/wasm/score.wasm",
             ],
-        );
+        )
+        .unwrap();
         assert!(r.refusals.is_empty(), "{:?}", r.refusals);
         assert_eq!(
             r.dist_files.len(),
@@ -1285,11 +1368,37 @@ pub(super) mod tests {
             Some(format!("the fetch of {C} failed: \"fatal: unable to access\"").as_str())
         );
         let fetch = x.ran.iter().find(|l| l.contains("fetch --quiet")).unwrap();
-        assert!(fetch.starts_with("timeout 600 git -C "), "{fetch}");
+        assert!(fetch.starts_with("timeout 600 git --git-dir="), "{fetch}");
         assert!(fetch.contains(
             "-c protocol.allow=never -c protocol.https.allow=always -c http.followRedirects=false"
         ));
         assert!(fetch.ends_with(&format!("{URL} +{C}:refs/tehas/{C}")));
+    }
+
+    /// A review of another commit brings the pin's too: a copy without it
+    /// would read as one that never had it.
+    #[test]
+    fn a_damaged_copy_is_replaced_by_one_with_the_pins_commit() {
+        let (home, mut x) = good("plugin-heal", &[]);
+        let other = "f".repeat(40);
+        x.on("rev-parse --git-dir", exited(128, "", "fatal: not a git"));
+        x.times(&format!("cat-file -e {other}"), fails(""), 2);
+        x.on("init --quiet --bare", ok(""));
+        x.on("fetch --quiet", ok(""));
+        let got = fetched(&mut x, &home, &pin(C), &other);
+        let fetches: Vec<&String> = x.ran.iter().filter(|l| l.contains("fetch -")).collect();
+        assert_eq!(fetches.len(), 2, "{fetches:?}");
+        assert!(fetches[0].contains(ANEW) && fetches[0].ends_with(&keep_of(C)));
+        assert!(!fetches[1].contains(ANEW) && fetches[1].ends_with(&keep_of(&other)));
+        got.unwrap();
+        // The new copy, which the fake left empty, stands in its place.
+        let at = dir(&home, "floorplan");
+        assert!(!at.join("repo.git/HEAD").exists());
+        assert_eq!(fs::read_dir(at).unwrap().count(), 1);
+    }
+
+    fn keep_of(commit: &str) -> String {
+        format!("+{commit}:{}", fetch::keep_ref(commit))
     }
 
     #[test]
@@ -1554,7 +1663,7 @@ pub(super) mod tests {
         assert!(!x.ran_any(&format!("update-ref -d refs/tehas/{C}")));
         let gc = x.ran.last().unwrap();
         assert!(
-            gc.starts_with("timeout 7 git -C ") && gc.ends_with(" gc --prune=now --quiet"),
+            gc.starts_with("timeout 7 git --git-dir=") && gc.ends_with(" gc --prune=now --quiet"),
             "{gc}"
         );
         let fresh = TestDir::new("plugin-prune-none");
@@ -1938,6 +2047,7 @@ pub(super) mod tests {
             let m = manifest::read(manifest("").as_bytes(), "floorplan").unwrap();
             let mut r = Reading {
                 manifest: Some(m),
+                text: manifest(""),
                 ..Reading::default()
             };
             let mut read = 0;
@@ -1945,7 +2055,7 @@ pub(super) mod tests {
                 read += 1;
                 Ok(Some(vec![b' '; each]))
             };
-            vet_dist(&mut r, &mut file, names);
+            vet_dist(&mut r, &mut file, names).unwrap();
             (r.refusals.last().cloned().unwrap_or_default(), read)
         };
         assert_eq!(
@@ -2029,7 +2139,7 @@ pub(super) mod tests {
                 ("dist/wasm/adapter.wasm", 0),
             ];
             let files = files.map(|(p, n)| (p.to_string(), FILES[n].1.as_bytes().to_vec()));
-            let vetted = dist::vet(&read, &files, hosts::shipped());
+            let vetted = dist::vet(&read, &files, tehas_core::plugin::hosts::shipped());
             assert_eq!(r.dist_files, files);
             assert_eq!(
                 (r.dist_sha256, r.refusals),

@@ -2068,6 +2068,63 @@ fn a_gated_hook_whose_entry_is_javascript_is_asked_with_its_own_script() {
     );
 }
 
+/// A hook whose code nests too deep to be parsed is held as the failed no
+/// answer: the poll goes on, and the door is not asked. The plugin's record
+/// says ready, as a release that vetted on a larger stack wrote it, and no
+/// record says which release that was.
+#[test]
+fn a_gated_hook_whose_code_nests_too_deep_is_held() {
+    let door = a_door("hook-js-deep", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    let before = "[\n".repeat(100_000);
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(&before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(&before),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(step.proceed.is_empty() && step.refused.is_empty());
+    let texts: Vec<_> = step.held.iter().map(|h| h.text.clone()).collect();
+    let failed = Gated::Unavailable(NoAnswer::Failed).text(PLUGIN);
+    assert_eq!(texts, [failed.expect("a held text")]);
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The commit is pinned, so one walk of a hook's code answers for every
+/// issue of a poll: code that is slow to read is read once.
+#[test]
+fn a_hook_s_code_is_walked_once_a_poll() {
+    let door = a_door("hook-js-once", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    // The entry is there for one read alone, which the walk takes.
+    let deep = "[\n".repeat(100_000);
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(&deep),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(&deep),
+    );
+    let step = the_gate(vec![start(7), start(8), start(9)], &door, true, &mut x);
+    assert_eq!(step.held.len(), 3);
+    let read = x
+        .ran
+        .iter()
+        .filter(|l| l.contains("cat-file blob") && l.contains("before.js"));
+    assert_eq!(read.count(), 1, "{:?}", x.ran);
+}
+
+/// The program itself is the reader it starts for a hook's code.
+#[test]
+fn the_dispatcher_s_program_reads_plugin_code_when_asked() {
+    let program = Path::new(env!("CARGO_BIN_EXE_tehas-dispatch"));
+    assert_eq!(tehas_core::plugin::apart::reads(program), Ok(()));
+}
+
 /// A file the plugin reaches but the pinned commit cannot answer for is
 /// no gate: the script the door would run is incomplete, so the start
 /// holds as the failed no answer and the door is connected no once. The
@@ -2867,15 +2924,14 @@ fn a_skip_of_a_plugin_without_the_hook_says_its_line() {
 /// manifest and the hook module at one commit, built by the law with the
 /// host's own git. The commit's word, as the law pins it.
 fn real_repo(home: &Path, manifest: &str) -> String {
-    let repo = home.join("plugins").join(PLUGIN).join("repo.git");
-    fs::create_dir_all(&repo).expect("the plugin's place");
-    git_in(&repo, &["init", "-q", "-b", "main"]);
-    fs::write(repo.join("tehas-plugin.json"), manifest).expect("the manifest stands");
-    fs::create_dir_all(repo.join("dist/wasm")).expect("the module's place");
-    fs::write(repo.join("dist/wasm/before.wasm"), COMPONENT).expect("the module stands");
-    git_in(&repo, &["add", "-A"]);
+    let work = home.join("made");
+    fs::create_dir_all(work.join("dist/wasm")).expect("the module's place");
+    git_in(&work, &["init", "-q", "-b", "main"]);
+    fs::write(work.join("tehas-plugin.json"), manifest).expect("the manifest stands");
+    fs::write(work.join("dist/wasm/before.wasm"), COMPONENT).expect("the module stands");
+    git_in(&work, &["add", "-A"]);
     git_in(
-        &repo,
+        &work,
         &[
             "-c",
             "user.name=Law",
@@ -2887,15 +2943,20 @@ fn real_repo(home: &Path, manifest: &str) -> String {
             "A commit",
         ],
     );
-    git_in(&repo, &["rev-parse", "HEAD"])
+    let commit = git_in(&work, &["rev-parse", "HEAD"]);
+    git_in(&work, &["config", "core.bare", "true"]);
+    let repo = home.join("plugins").join(PLUGIN).join("repo.git");
+    fs::create_dir_all(repo.parent().expect("a parent")).expect("the plugin's place");
+    fs::rename(work.join(".git"), repo).expect("the repository stands");
+    commit
 }
 
 /// One command of the law's own repository setup, run through the host's
-/// seam and the repository command builders the gate itself uses: the
-/// law builds its repository the way a fetch leaves one, and names no
-/// program of its own.
+/// seam, in a work tree or in a bare repository.
 fn git_in(dir: &Path, args: &[&str]) -> String {
-    let cmd = Cmd::git(Git::Local, fetch::git(&dir.display().to_string(), args));
+    let at = ["-C".to_string(), dir.display().to_string()];
+    let words = at.into_iter().chain(args.iter().map(|a| a.to_string()));
+    let cmd = Cmd::git(Git::Local, words.collect());
     let done = Host.run(&cmd);
     assert!(done.ok, "{args:?}: {}", done.err);
     String::from_utf8_lossy(&done.out).trim().to_string()
@@ -3090,7 +3151,7 @@ fn a_fetched_plugin_with_a_missing_pack_index_holds_every_start() {
     // under the ref only a fetch that succeeded writes.
     git_in(&repo, &["repack", "-a", "-d"]);
     git_in(&repo, &["update-ref", &fetch::keep_ref(&commit), &commit]);
-    let pack_dir = repo.join(".git").join("objects").join("pack");
+    let pack_dir = repo.join("objects").join("pack");
     let idx = fs::read_dir(&pack_dir)
         .expect("the pack directory stands")
         .flatten()
@@ -3135,7 +3196,7 @@ fn a_fetched_plugin_with_an_unreadable_pack_directory_holds_every_start() {
     let repo = home.path().join("plugins").join(PLUGIN).join("repo.git");
     git_in(&repo, &["repack", "-a", "-d"]);
     git_in(&repo, &["update-ref", &fetch::keep_ref(&commit), &commit]);
-    let pack_dir = repo.join(".git").join("objects").join("pack");
+    let pack_dir = repo.join("objects").join("pack");
     fs::set_permissions(&pack_dir, fs::Permissions::from_mode(0o000))
         .expect("the pack directory is unreadable");
     enablement_stands(home.path());
@@ -3835,4 +3896,47 @@ fn a_record_of_another_shape_is_carried_as_no_record() {
         Vec::new(),
         "a record that is no record was carried"
     );
+}
+
+/// A home can stand in a person's repository, which has no object and no
+/// ref of the pin. A damaged `repo.git` is not asked there: that clean
+/// answer would open the window for a plugin that was fetched.
+#[test]
+fn a_damaged_repo_git_in_a_repository_of_a_person_holds_every_start() {
+    let harms: [fn(&Path); 3] = [
+        |repo| fs::write(repo.join("HEAD"), "").expect("the head is empty"),
+        |repo| fs::remove_file(repo.join("HEAD")).expect("the head is gone"),
+        |repo| {
+            fs::remove_dir_all(repo).expect("the repository is gone");
+            fs::create_dir(repo).expect("an empty folder stands");
+        },
+    ];
+    for (n, harm) in harms.into_iter().enumerate() {
+        let home = TestDir::new("real-git-within");
+        let door = a_door("real-git-within", Script::Bytes(ALLOW));
+        let commit = real_repo(home.path(), &manifest_timed(true, 30));
+        git_in(home.path(), &["init", "-q"]);
+        let repo = home.path().join("plugins").join(PLUGIN).join("repo.git");
+        git_in(&repo, &["update-ref", &fetch::keep_ref(&commit), &commit]);
+        harm(&repo);
+        let found = git_in(&repo, &["rev-parse", "--absolute-git-dir"]);
+        assert_eq!(Path::new(&found), home.path().join(".git"));
+        enablement_stands(home.path());
+        let pins = format!("{PLUGIN}=https://law.example/guard@{commit}");
+        let gs = grants_setting(PLUGIN);
+        let gv = format!("{commit} product");
+        let step = the_gate_real(
+            home.path(),
+            vec![start(7)],
+            &door,
+            &[("TEHAS_PLUGINS", pins.as_str()), (gs.as_str(), gv.as_str())],
+        );
+        assert!(step.proceed.is_empty(), "{n}: {:?}", step.skipped);
+        assert_eq!(step.held.len(), 1, "{n}");
+        assert!(
+            step.held[0].text.contains("could not be made"),
+            "{n}: {}",
+            step.held[0].text
+        );
+    }
 }

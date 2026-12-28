@@ -72,6 +72,11 @@ struct Engine {
 /// The answer as the schema of the mode holds it: version 1, each path a
 /// plain name under `dist/`, ending in what its array holds.
 fn read(text: &[u8]) -> Result<Answer, String> {
+    // The derived reader takes a struct's values as a bare list too, and the
+    // schema wants an object.
+    if text.trim_ascii_start().first() != Some(&b'{') {
+        return Err("no object".to_string());
+    }
     let a: Answer = serde_json::from_slice(text).map_err(|e| e.to_string())?;
     if a.api != 1 {
         return Err(format!("api {}", a.api));
@@ -520,6 +525,28 @@ mod tests {
                 s.refusals
             );
         }
+    }
+
+    /// The answer is an object. The kept answer's values as a bare list,
+    /// which a struct's reader takes too, are no answer.
+    #[test]
+    fn a_list_of_the_answers_values_is_vetting_that_did_not_run() {
+        let v: serde_json::Value = serde_json::from_str(&kept()).unwrap();
+        for list in [
+            json!([1, null, v["parsed"], v["audited"]]).to_string(),
+            format!(" \n{}", json!([1, null, v["parsed"], v["audited"]])),
+        ] {
+            let s = said(&list, 0);
+            assert_eq!(s.refusals.len(), 1, "{list}");
+            assert!(
+                s.refusals[0].starts_with("dist/: the operator's vetting did not run: ")
+                    && s.refusals[0].ends_with("gave no answer that reads: no object"),
+                "{:?}",
+                s.refusals
+            );
+        }
+        let s = said(&format!(" \t\r\n{}", kept()), 0);
+        assert_eq!(s, Said::default(), "an object after spaces");
     }
 
     /// No operator beside this program leaves the two checks unchecked,
