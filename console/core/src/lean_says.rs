@@ -34,6 +34,13 @@ const PATHS_MAX: usize = 200;
 pub fn warning(body: &str) -> Option<String> {
     let spec: Value = serde_json::from_str(&spec_text(body)?).ok()?;
     let mut lines = Vec::new();
+    // First, so the count of lines never leaves it out.
+    if spec.get("size").and_then(Value::as_str) == Some("L") {
+        lines.push(
+            "- The size is `L`, too large for one run: the driver refuses it. Split the issue."
+                .to_string(),
+        );
+    }
     // The paths the criteria named, and whether the last criterion did.
     let mut named: Vec<String> = Vec::new();
     let mut before = false;
@@ -48,7 +55,12 @@ pub fn warning(body: &str) -> Option<String> {
             named.push(place);
         }
         if c.get("verify").and_then(Value::as_str) == Some("manual") {
-            line += " is `manual`: nobody can check it, so the pull request is always a draft. Write `test`, or `command` with the command that checks it.";
+            line += if line.is_empty() {
+                " is"
+            } else {
+                " It is also"
+            };
+            line += " `manual`: the run cannot check it, so the pull request stays a draft. Write `test`, or `command` with the command that checks it.";
         }
         if !line.is_empty() {
             lines.push(format!("- {}{line}", id_of(&text_of(c.get("id")), i + 1)));
@@ -69,12 +81,6 @@ pub fn warning(body: &str) -> Option<String> {
             n => format!(" and {} more", n - 1),
         };
         lines.push(format!("- The scope names tests{}{more}: changes to them will be taken back, and where the issue cannot be done without them it ends with a person. Take them out of the scope, or change them yourself.", in_path(first)));
-    }
-    if spec.get("size").and_then(Value::as_str) == Some("L") {
-        lines.push(
-            "- The size is `L`, too large for one run: the driver refuses it. Split the issue."
-                .to_string(),
-        );
     }
     if lines.is_empty() {
         return None;
@@ -411,7 +417,7 @@ mod tests {
         .unwrap();
         assert!(
             said.contains(
-                "- AC1 is `manual`: nobody can check it, so the pull request is always a draft."
+                "- AC1 is `manual`: the run cannot check it, so the pull request stays a draft."
             ),
             "{said}"
         );
@@ -421,6 +427,14 @@ mod tests {
             ),
             "{said}"
         );
+    }
+
+    #[test]
+    fn a_size_too_large_is_said_however_many_criteria_are_named() {
+        let c = json!({"id": "AC1", "text": "It looks right.", "verify": "manual"});
+        let said = warning(&block(&json!({"criteria": vec![c; 9], "size": "L"}))).unwrap();
+        assert!(said.contains("\n\n- The size is `L`"), "{said}");
+        assert!(said.ends_with("- And 5 more of this kind."), "{said}");
     }
 
     #[test]
@@ -451,6 +465,10 @@ mod tests {
             ))
             .unwrap();
             assert!(said.contains("- Criterion 1 "), "{said}");
+            assert!(
+                said.contains(" beside the source. It is also `manual`: "),
+                "{said}"
+            );
             for mark in ["<!--", "@", "```", "\u{202e}", "](", "# x"] {
                 assert!(!said.contains(mark), "{mark}: {said}");
             }

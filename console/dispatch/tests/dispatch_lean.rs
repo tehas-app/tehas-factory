@@ -143,9 +143,9 @@ fn a_start_whose_block_asks_for_a_test_lean_takes_back_goes_on_and_says_so_once(
     assert_eq!(of_it.len(), 1, "{said:?}");
     has(of_it[0], "Tehas cycle started on ");
     has(of_it[0], "\n\nThe lean driver cannot deliver all of the `pi-spec v1` block as it is written:\n\n- AC1 asks for a test at `a/tests/b.rs`.");
-    has(of_it[0], "\n\nThe cycle runs all the same.");
+    has(of_it[0], "\n\nThe cycle starts all the same.");
     lacks(of_it[0], "tehas:park");
-    lacks(of_it[0], "@alice shows");
+    lacks(of_it[0], "shows it to");
 }
 
 #[test]

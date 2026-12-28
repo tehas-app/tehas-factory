@@ -829,7 +829,7 @@ impl Writer {
             let warned = match text(a, "warning") {
                 w if w.is_empty() => String::new(),
                 w => format!(
-                    "\n\n{}\n\nThe cycle runs all the same.",
+                    "\n\n{}\n\nThe cycle starts all the same.",
                     tehas_core::text::posted(&w)
                 ),
             };
