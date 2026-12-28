@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-views.schema.json",
+  "title": "tehas plugin views --json",
+  "description": "What tehas plugin views --json prints, version 1: the granted views of every ready plugin of TEHAS_PLUGINS, what a menu needs to list them, and each plugin left out with why. It says what a manifest declares and runs nothing. A plugin named on TEHAS_PLUGINS_OFF, a plugin an annex delivered and the adapter are not in it. Plugins stand in the order of TEHAS_PLUGINS, and views and groups in the order of their manifest, which decides between two of the same order. Every text of a plugin has each character that is not seen, or that turns the order of a line, written as its code, such as \\u{202e}, so it can be longer than the 24 characters of a manifest; a text of spaces alone is given as the id or the name beside it. A reader writes it as text and never as HTML, and shows the plugin's name with it. Every object is closed, and a later release adds fields and words: a reader passes over a field it does not know, and does not show a view with a method or an open it does not know. The tests of console/core/src/plugin/schema.rs hold the samples beside this file to this schema.",
+  "type": "object",
+  "required": ["api", "views", "groups", "left_out"],
+  "additionalProperties": false,
+  "properties": {
+    "api": {"const": 1},
+    "views": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["plugin", "plugin_label", "commit", "version", "id", "label", "method", "open", "reads", "acts", "menu", "area", "group", "order"],
+        "additionalProperties": false,
+        "properties": {
+          "plugin": {"type": "string", "pattern": "^[a-z][a-z0-9]{0,11}$"},
+          "plugin_label": {"type": "string", "minLength": 1, "maxLength": 240},
+          "commit": {"description": "The commit the plugin is read at, the one of its grants.", "type": "string", "pattern": "^[0-9a-f]{40}$"},
+          "version": {"description": "The tag the plugin is pinned at, or null for one pinned at a commit.", "type": ["string", "null"], "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?$"},
+          "id": {"type": "string", "pattern": "^[a-z-]{1,16}$"},
+          "label": {"description": "A view of a manifest of number 2 has no label of its own, so this is its id.", "type": "string", "minLength": 1, "maxLength": 240},
+          "method": {"description": "How the view is drawn. Every view of a manifest of number 2 is a component.", "type": "string", "enum": ["component"]},
+          "open": {"description": "Where the view opens, as its manifest says it: beside the page, in a page of its own or over the page.", "type": "string", "enum": ["dock", "page", "full"]},
+          "reads": {
+            "description": "What the view reads, or null when its manifest does not say, as one of number 2 cannot. Null is not an empty list: a reader does not show it as a view that reads nothing.",
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "required": ["name", "from"],
+              "additionalProperties": false,
+              "properties": {
+                "name": {"type": "string", "minLength": 1},
+                "from": {"type": "string", "enum": ["industry", "factory", "self"]}
+              }
+            }
+          },
+          "acts": {
+            "description": "What the view may ask to be done. A manifest of number 2 ties no action to a view, so each of its views has every granted action of the plugin, from self.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "from", "label"],
+              "additionalProperties": false,
+              "properties": {
+                "name": {"type": "string", "minLength": 1},
+                "from": {"type": "string", "enum": ["industry", "factory", "self"]},
+                "label": {"type": "string", "minLength": 1, "maxLength": 240}
+              }
+            }
+          },
+          "menu": {"description": "Whether the plugin is granted menu. A view without it is not listed in a menu.", "type": "boolean"},
+          "area": {"description": "As its manifest says it, or null: a view in a group is in the group's area.", "type": ["string", "null"], "enum": ["top", "bottom", null]},
+          "group": {"description": "The id of the plugin's own group the view sits in, one of groups, or null.", "type": ["string", "null"], "pattern": "^[a-z-]{1,16}$"},
+          "order": {"description": "Smaller first among the items of an area or a group, or null.", "type": ["integer", "null"], "minimum": 0}
+        }
+      }
+    },
+    "groups": {
+      "description": "The groups of each plugin that has a view here.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["plugin", "id", "title", "area", "order", "group"],
+        "additionalProperties": false,
+        "properties": {
+          "plugin": {"type": "string", "pattern": "^[a-z][a-z0-9]{0,11}$"},
+          "id": {"type": "string", "pattern": "^[a-z-]{1,16}$"},
+          "title": {"type": "string", "minLength": 1, "maxLength": 240},
+          "area": {"type": "string", "enum": ["top", "bottom"]},
+          "order": {"type": "integer", "minimum": 0},
+          "group": {"description": "The id of the group of the same plugin it sits in, or null.", "type": ["string", "null"], "pattern": "^[a-z-]{1,16}$"}
+        }
+      }
+    },
+    "left_out": {
+      "description": "Each plugin that is not ready, with why. It may have views.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["plugin", "why"],
+        "additionalProperties": false,
+        "properties": {
+          "plugin": {"type": "string", "pattern": "^[a-z][a-z0-9]{0,11}$"},
+          "why": {"type": "string", "minLength": 1, "maxLength": 500}
+        }
+      }
+    }
+  }
+}

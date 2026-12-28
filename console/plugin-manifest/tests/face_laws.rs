@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use tehas_plugin_manifest::face::{
     changes, name, read, taken_since, unasked, version_fits, Ask, Body, Face, Fit, Kind,
 };
+use tehas_plugin_manifest::uses::Source;
 
 fn manifest(asks: &[&str], more: impl serde::Serialize) -> Vec<u8> {
     let more = serde_json::to_value(more).unwrap();
@@ -230,6 +231,45 @@ fn a_manifest_with_neither_has_the_face_it_had() {
     assert_eq!((version, asks.len(), warnings.len()), (None, 1, 0));
     let f = face(&["product"]);
     assert_eq!((f.kind, f.origins.len()), (Kind::Plugin, 0));
+}
+
+/// What a person reads before a yes: each view, asked for or not, with
+/// what it uses once each ask is granted.
+#[test]
+fn each_view_is_shown_with_what_it_uses() {
+    let args = json!({"type": "object", "properties": {}, "additionalProperties": false});
+    let parts = json!({
+        "views": [
+            {"id": "map", "entry": "dist/view/map.html", "open": "dock"},
+            {"id": "all", "entry": "dist/view/all.html", "open": "full"}],
+        "actions": {
+            "refresh": {"label": "Re\u{202e}fresh", "args": args},
+            "clear": {"label": "Clear", "args": args}},
+    });
+    let asks = ["view:map", "view:all", "action:clear", "action:refresh"];
+    let f = read(&manifest(&asks, parts), "demo").unwrap_or_else(|w| panic!("refused: {w:?}"));
+    let views: Vec<_> = f.views.iter().map(|v| (&*v.id, v.method, v.open)).collect();
+    assert_eq!(
+        views,
+        [("map", "component", "dock"), ("all", "component", "full")]
+    );
+    for v in &f.views {
+        // Number 2 does not say what a view reads, which is not nothing.
+        assert_eq!(v.uses.reads, None, "{}", v.id);
+        let acts = v.uses.acts.iter();
+        let acts: Vec<_> = acts.map(|a| (&*a.of.name, a.of.from, &*a.label)).collect();
+        let own = Source::Own;
+        assert_eq!(
+            acts,
+            [
+                ("clear", own, "Clear"),
+                ("refresh", own, r"Re\u{202e}fresh")
+            ],
+            "{}",
+            v.id
+        );
+    }
+    assert_eq!(face(&["product"]).views, []);
 }
 
 /// An origin is a stranger's text. Its host is shown in its ASCII form, so a

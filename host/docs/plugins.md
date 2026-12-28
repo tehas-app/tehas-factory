@@ -24,7 +24,7 @@ upstream.
 `plugins` has shipped, and the release that held it off has lifted it. Its
 word is in `features`, `flags.plugins` follows `TEHAS_PLUGIN`, and its
 settings are public. `TEHAS_PLUGIN=on` or `1` turns the feature on:
-`tehas update` fetches and checks each pinned plugin, the seven verbs
+`tehas update` fetches and checks each pinned plugin, the eight verbs
 that need the feature run their work, and install.sh installs the
 gate with its unit. The feature's six own settings, `TEHAS_PLUGINS`,
 `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
@@ -38,7 +38,7 @@ With the switch off `tehas plugin` and `tehas plugin --json` still
 answer: each plugin is listed `off`, with the reason that the feature
 needs `TEHAS_PLUGIN=on`, and the adapter the release pins has a row of its
 own with its tag, commit and digests, `ready` when its host and the pinned
-component are installed. The seven verbs that need the feature exit
+component are installed. The eight verbs that need the feature exit
 78; `tehas plugin check`
 works. With the switch off nothing of the feature is installed and no
 plugin is fetched on a host. There is
@@ -1256,6 +1256,7 @@ among them, refuses the file and blesses nobody.
 - [Features](/features): how far plugins are built and proven.
 - The schemas in `api/`: `plugin-manifest.schema.json`,
   `plugin.schema.json`, `plugin-review.schema.json`,
+  `plugin-views.schema.json`,
   `plugin-ctx.schema.json`, `plugin-test.schema.json`,
   `adapter-routes.schema.json`, an adapter's route table,
   `adapter-operations.schema.json`, its persisted GraphQL operations,

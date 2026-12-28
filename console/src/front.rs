@@ -954,7 +954,7 @@ mod tests {
 
     /// Each public `--json` row of api/commands.txt and the schemas in api/ of
     /// the objects it prints.
-    const JSON_SCHEMAS: [(&str, Option<&str>, &[&str]); 33] = [
+    const JSON_SCHEMAS: [(&str, Option<&str>, &[&str]); 34] = [
         ("analytics", Some("copy"), &["analytics-copy"]),
         ("answer", None, &["answer"]),
         ("api", None, &["api"]),
@@ -978,6 +978,7 @@ mod tests {
         ("plugin", Some("review"), &["plugin-review"]),
         ("plugin", Some("skills"), &["plugin-skills"]),
         ("plugin", Some("test"), &["plugin-test"]),
+        ("plugin", Some("views"), &["plugin-views"]),
         ("preview", None, &["preview"]),
         ("question", None, &["question", "questions"]),
         ("refresh", None, &["refresh"]),

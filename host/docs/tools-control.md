@@ -408,6 +408,7 @@ cannot be used, which changes nothing.
 tehas plugin [--json]
 tehas plugin review <name> [<commit>|<version>] [--json]
 tehas plugin skills [--chat <chat>] [--json]
+tehas plugin views [--json]
 tehas plugin check <dir> [--json]
 tehas plugin enable <address>[@<version>|@<commit>] [--tokens <number>] [--yes <commit>]
 tehas plugin disable <name> [--yes <commit>]
@@ -470,6 +471,20 @@ answered, in `~/tehas/plugins/<name>/versions.json`.
 It shows a character that is not seen by its code, and has [a limit on what it
 reads](/plugins#the-fetch).
 Exit 0; 1 the fetch or the read failed; 3 refused, with why; 64; 78.
+
+`views` lists the views of each ready plugin that are granted at its pin, as
+its manifest declares them: `--json` prints one object,
+`api/plugin-views.schema.json`, with what a page needs to list them. It runs
+nothing and writes nothing, and a view in the list is not one that has
+something to show: no run makes a view in this release. A view of a manifest
+of number 2 has no label, so its id stands for it, and it does not say what it
+reads: `reads` is null, which is not an empty list. Each has every granted
+action of its plugin. Without the grant `menu` a view is listed with `menu`
+false. A character of a plugin's text that is not seen is shown by its code.
+A plugin that is not ready is left out with why, in `left_out` and on a line of
+its own, and the others are listed. A plugin named on `TEHAS_PLUGINS_OFF`, one
+an annex delivered and the adapter are not in the list. Exit 0, also when a
+plugin is left out; 64; 78 the feature is off or the settings do not load.
 
 `check` reads a plugin's folder on this machine as `review` reads a commit:
 the manifest and its skills' text, each ask known and not reserved. It needs
@@ -637,7 +652,7 @@ that the engine parses the code and the plugin's tests pass, each library
 against its upstream, the audit of each module, and each import of
 `solid-js` and `@solidjs/web` against the kit's exports.
 
-With the feature off the seven verbs that need it exit 78, and `enable`
+With the feature off the eight verbs that need it exit 78, and `enable`
 turns it on. The
 list, `tehas plugin [--json]`, still answers with 0: it shows each plugin
 `off`, with the reason that the feature needs `TEHAS_PLUGIN=on`, and the

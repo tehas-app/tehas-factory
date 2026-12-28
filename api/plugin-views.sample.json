@@ -1,0 +1,43 @@
+{
+  "api": 1,
+  "views": [
+    {
+      "plugin": "hoststats",
+      "plugin_label": "Host",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "version": "v1.2.0",
+      "id": "host",
+      "label": "host",
+      "method": "component",
+      "open": "dock",
+      "reads": null,
+      "acts": [
+        {
+          "name": "refresh",
+          "from": "self",
+          "label": "Refresh"
+        }
+      ],
+      "menu": true,
+      "area": "top",
+      "group": "machines",
+      "order": 10
+    }
+  ],
+  "groups": [
+    {
+      "plugin": "hoststats",
+      "id": "machines",
+      "title": "Machines",
+      "area": "top",
+      "order": 1,
+      "group": null
+    }
+  ],
+  "left_out": [
+    {
+      "plugin": "example",
+      "why": "it is unbuilt at its pin: run tehas update"
+    }
+  ]
+}

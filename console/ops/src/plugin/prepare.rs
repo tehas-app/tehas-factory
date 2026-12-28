@@ -661,6 +661,23 @@ pub fn read(x: &mut dyn Exec, home: &Path, name: &str, commit: &str) -> Result<R
     read_in(x, home, (name, commit), Time::of_one())
 }
 
+/// The manifest alone, for a commit [`read`] once read whole: a caller
+/// holds its sha256 to the one kept then.
+pub fn read_manifest(
+    x: &mut dyn Exec,
+    home: &Path,
+    name: &str,
+    commit: &str,
+) -> Result<Reading, Unread> {
+    let mut of = Commit::new(x, home, (name, commit), Time::of_one());
+    let mut file = |path: &str, max: u64| of.blob(path, max);
+    let r = manifest_alone(&mut file, name, &format!("the commit {commit}"));
+    if of.late {
+        return Err(of.over);
+    }
+    r.map_err(Unread::No)
+}
+
 /// [`read`] with another time.
 pub fn read_in(
     x: &mut dyn Exec,
@@ -819,25 +836,9 @@ pub type File<'a> = dyn FnMut(&str, u64) -> Result<Option<Vec<u8>>, String> + 'a
 /// fetched commit or a folder: `whole` names it where the manifest is
 /// missing, `place` where another file is. Err: no manifest.
 pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<Reading, String> {
-    let bytes = file(MANIFEST, manifest::BYTES_MAX as u64)?
-        .ok_or_else(|| format!("{whole} has no {MANIFEST}"))?;
-    let mut r = Reading {
-        dist_files: Vec::new(),
-        raw: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        text: String::from_utf8_lossy(&bytes).into_owned(),
-        sha256: sha256(&bytes),
-        ..Reading::default()
-    };
-    r.mark_manifest();
-    let m = match manifest::read(&bytes, name) {
-        Ok(m) => m,
-        Err(why) => {
-            r.refusals = why
-                .into_iter()
-                .map(|w| format!("{MANIFEST}: {w}"))
-                .collect();
-            return Ok(r);
-        }
+    let mut r = manifest_alone(file, name, whole)?;
+    let Some(m) = &r.manifest else {
+        return Ok(r);
     };
     let mut marks = Marks::default();
     for path in &m.skills {
@@ -862,7 +863,30 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
         }
     }
     r.unseen.extend(marks.told("the skills' files"));
-    r.manifest = Some(m);
+    Ok(r)
+}
+
+/// [`reading`] without the skills.
+fn manifest_alone(file: &mut File, name: &str, whole: &str) -> Result<Reading, String> {
+    let bytes = file(MANIFEST, manifest::BYTES_MAX as u64)?
+        .ok_or_else(|| format!("{whole} has no {MANIFEST}"))?;
+    let mut r = Reading {
+        dist_files: Vec::new(),
+        raw: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+        sha256: sha256(&bytes),
+        ..Reading::default()
+    };
+    r.mark_manifest();
+    match manifest::read(&bytes, name) {
+        Ok(m) => r.manifest = Some(m),
+        Err(why) => {
+            r.refusals = why
+                .into_iter()
+                .map(|w| format!("{MANIFEST}: {w}"))
+                .collect();
+        }
+    }
     Ok(r)
 }
 

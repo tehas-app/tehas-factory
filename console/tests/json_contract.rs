@@ -702,6 +702,7 @@ const ELSEWHERE: &[&str] = &[
     "plugin-view-request",
     "plugin-view-response",
     "plugin-view-subscribe",
+    "plugin-views",
     "event",
     "gate-answer",
     "read-cert-make",

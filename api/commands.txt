@@ -59,6 +59,7 @@ plugin skills --chat --json
 plugin take
 plugin test --filter --json
 plugin update --tokens --yes
+plugin views --json
 preview --json
 question --after --json
 read building=read-interface
