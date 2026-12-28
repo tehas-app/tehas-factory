@@ -1,8 +1,6 @@
 use crate::given::{Linked, Ordered};
 use crate::sniff::Sniffer;
 use crate::take::*;
-use crate::unpack;
-use crate::zip::Archive;
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -16,13 +14,12 @@ use tehas_ports::{Outcome, Unread};
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nPNGDATA";
 
 /// The network of a case: bytes by link, a fetch status by link, the links
-/// the site behind it lists, and the real sniff and unpack in this process.
+/// the site behind it lists, and the real sniff in this process.
 #[derive(Default)]
 struct Fake {
     bytes: HashMap<String, Vec<u8>>,
     rc: HashMap<String, i32>,
     site: Vec<String>,
-    unpack: Option<Failure2>,
     fetched: RefCell<Vec<(String, i64)>>,
 }
 
@@ -39,9 +36,6 @@ fn link_words(text: &str) -> Vec<String> {
     }
     out
 }
-
-#[derive(Clone, Copy)]
-struct Failure2(&'static str);
 
 impl Net for Fake {
     fn fetch(&self, link: &str, file: &str, most: i64) -> i32 {
@@ -75,27 +69,9 @@ impl Net for Fake {
         let s = s.finish();
         sniffed(
             &json!({"api": 1, "verb": "sniff", "ok": true, "bytes": s.bytes, "sha256": s.sha256,
-                "image": s.image, "zip": s.zip, "text": s.text})
+                "image": s.image})
             .to_string(),
         )
-    }
-
-    /// The answer of the program's unpack, as its line holds it.
-    fn unpack(&self, args: &[String]) -> Result<Vec<Unzipped>, Failure> {
-        if let Some(Failure2(word)) = self.unpack {
-            return Err(Failure {
-                word,
-                why: "attach: unpack exited 1: no".to_string(),
-            });
-        }
-        let data = fs::read(&args[0]).unwrap();
-        let archive = Archive::open(&data).map_err(|why| Failure {
-            word: "unreadable",
-            why: why.to_string(),
-        })?;
-        let (bytes, files) = (args[3].parse().unwrap(), args[5].parse().unwrap());
-        let entries = unpack::unpack(&archive, Path::new(&args[1]), bytes, files).unwrap();
-        unpacked(&json!({"api": 1, "verb": "unpack", "ok": true, "entries": entries}).to_string())
     }
 }
 
@@ -105,11 +81,7 @@ fn scratch() -> (TestDir, String) {
     (d, p)
 }
 
-const ALL: Wants = Wants {
-    images: true,
-    files: true,
-    zips: true,
-};
+const IMAGES: Wants = Wants { images: true };
 
 fn take<'a>(net: &'a Fake, dir: &'a str, wants: Wants) -> Take<'a> {
     Take {
@@ -120,7 +92,6 @@ fn take<'a>(net: &'a Fake, dir: &'a str, wants: Wants) -> Take<'a> {
         who: "",
         n: Counts::default(),
         images: Vec::new(),
-        files: Vec::new(),
         left: Vec::new(),
         names: HashMap::new(),
         private: false,
@@ -142,47 +113,6 @@ fn file(n: usize, name: &str) -> String {
     format!("https://github.com/user-attachments/files/{n}/{name}")
 }
 
-fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut central = Vec::new();
-    for (name, data) in entries {
-        let crc = {
-            let mut c = flate2::Crc::new();
-            c.update(data);
-            c.sum()
-        };
-        let at = out.len() as u32;
-        let (size, len) = (data.len() as u32, name.len() as u16);
-        out.extend_from_slice(b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0");
-        out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(&size.to_le_bytes());
-        out.extend_from_slice(&size.to_le_bytes());
-        out.extend_from_slice(&len.to_le_bytes());
-        out.extend_from_slice(&[0, 0]);
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(data);
-        central.extend_from_slice(b"PK\x01\x02\x14\x03\x14\0\0\0\0\0\0\0\0\0");
-        central.extend_from_slice(&crc.to_le_bytes());
-        central.extend_from_slice(&size.to_le_bytes());
-        central.extend_from_slice(&size.to_le_bytes());
-        central.extend_from_slice(&len.to_le_bytes());
-        central.extend_from_slice(&[0; 8]);
-        central.extend_from_slice(&(0o100644u32 << 16).to_le_bytes());
-        central.extend_from_slice(&at.to_le_bytes());
-        central.extend_from_slice(name.as_bytes());
-    }
-    let start = out.len() as u32;
-    out.extend_from_slice(&central);
-    out.extend_from_slice(b"PK\x05\x06\0\0\0\0");
-    let n = entries.len() as u16;
-    out.extend_from_slice(&n.to_le_bytes());
-    out.extend_from_slice(&n.to_le_bytes());
-    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
-    out.extend_from_slice(&start.to_le_bytes());
-    out.extend_from_slice(&[0, 0]);
-    out
-}
-
 fn reasons(t: &Take) -> Vec<String> {
     t.left.iter().map(|e| e.shown("reason")).collect()
 }
@@ -202,37 +132,17 @@ fn listing(dir: &str) -> Vec<String> {
 
 // --- Moved from test/attachments_test.sh --------------------------------------
 
-#[test]
-fn the_text_types_a_cycle_may_be_given_and_no_other() {
-    for (ext, kind) in [
-        ("md", "text/markdown"),
-        ("txt", "text/plain"),
-        ("log", "text/plain"),
-        ("csv", "text/csv"),
-        ("json", "application/json"),
-        ("yaml", "application/yaml"),
-        ("yml", "application/yaml"),
-        ("html", "text/html"),
-        ("css", "text/css"),
-        ("js", "text/javascript"),
-    ] {
-        assert_eq!(text_type(ext), Some(kind));
-    }
-    for ext in ["svg", "htm", "mjs", "pdf", "zip", "png", ""] {
-        assert_eq!(text_type(ext), None, "{ext}");
-    }
-}
-
 /// Links that would leave an attachment folder once a dot part is read.
+/// Each has the name of an image, so nothing but the list keeps it out.
 const OUTSIDE_FOLDER: [&str; 8] = [
-    "https://github.com/o/r/files/1/../../raw/main/notes.json",
-    "https://github.com/o/r/files/1/./x/../../../raw/main/notes.json",
-    "https://github.com/user-attachments/files/../../o/r/raw/main/notes.json",
-    "https://github.com/o/r/files/1/%2e%2e/%2E%2E/raw/main/notes.json",
-    "https://github.com/o/r/files/1/.%2e/.%2E/raw/main/notes.json",
-    "https://github.com/o/r/files/1/a%2f..%2f..%2fraw/notes.json",
-    "https://github.com/o/r/files/1/..?/notes.json",
-    "https://github.com/o/../files/1/notes.json",
+    "https://github.com/o/r/files/1/../../raw/main/notes.png",
+    "https://github.com/o/r/files/1/./x/../../../raw/main/notes.png",
+    "https://github.com/user-attachments/files/../../o/r/raw/main/notes.png",
+    "https://github.com/o/r/files/1/%2e%2e/%2E%2E/raw/main/notes.png",
+    "https://github.com/o/r/files/1/.%2e/.%2E/raw/main/notes.png",
+    "https://github.com/o/r/files/1/a%2f..%2f..%2fraw/notes.png",
+    "https://github.com/o/r/files/1/..?/notes.png",
+    "https://github.com/o/../files/1/notes.png",
 ];
 
 /// No link of an outside folder is ever fetched, and an approval record
@@ -311,13 +221,29 @@ fn a_program_that_is_not_there_is_absent() {
     );
 }
 
-/// The lines the program answers are read for the fields of their verb, as
-/// the shell read them; one without them is a failure that says so.
+/// The child that reads a fetched file is given PATH and nothing else of
+/// this process.
+#[test]
+fn the_child_that_reads_a_file_holds_no_environment_of_ours() {
+    let (d, _) = scratch();
+    let program = d.join("attach");
+    tehas_core::testing::write_exe(
+        &program,
+        "#!/bin/sh\n[ -z \"$CARGO_MANIFEST_DIR\" ] || exit 9\n[ -n \"$PATH\" ] || exit 8\necho '{\"api\":1,\"verb\":\"sniff\",\"ok\":true}'\n",
+    )
+    .unwrap();
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    let got = run_attach_for_test(program.to_str().unwrap());
+    assert!(got.is_ok(), "{:?}", got.err());
+}
+
+/// The line the program answers is read for the fields of its verb, as the
+/// shell read it; one without them is a failure that says so.
 #[test]
 fn an_answer_is_read_for_the_fields_of_its_verb() {
     let sha = "a".repeat(64);
     let line = json!({"api": 1, "verb": "sniff", "ok": true, "bytes": 3, "sha256": sha,
-        "image": "png", "zip": false, "text": 1})
+        "image": "png"})
     .to_string();
     assert!(sniffed(&line).is_ok());
     for bad in [
@@ -331,58 +257,6 @@ fn an_answer_is_read_for_the_fields_of_its_verb() {
             Some(Failure {
                 word: "",
                 why: "attach: sniff answered without its fields".to_string()
-            }),
-            "{bad}"
-        );
-    }
-    let line = json!({"api": 1, "verb": "unpack", "ok": true, "entries": [
-        {"bytes": 5, "image": null, "kind": "text", "name": "a.md", "sha256": "s", "text": true},
-        {"bytes": 2, "image": "gif", "kind": "image", "name": "b.gif", "sha256": "t", "text": false},
-        {"reason": "Not a type the host serves.", "skip": "c.exe"},
-        {"skip": 7},
-        7
-    ]})
-    .to_string();
-    assert_eq!(
-        unpacked(&line).unwrap(),
-        [
-            Unzipped::Written {
-                name: "a.md".to_string(),
-                bytes: 5,
-                sha256: "s".to_string(),
-                image: false,
-                text: true
-            },
-            Unzipped::Written {
-                name: "b.gif".to_string(),
-                bytes: 2,
-                sha256: "t".to_string(),
-                image: true,
-                text: false
-            },
-            Unzipped::Left {
-                name: "c.exe".to_string(),
-                reason: "Not a type the host serves.".to_string()
-            },
-            Unzipped::Left {
-                name: String::new(),
-                reason: String::new()
-            },
-            Unzipped::Written {
-                name: String::new(),
-                bytes: 0,
-                sha256: String::new(),
-                image: false,
-                text: false
-            },
-        ]
-    );
-    for bad in ["{}", "[]", "", r#"{"entries":{}}"#] {
-        assert_eq!(
-            unpacked(bad),
-            Err(Failure {
-                word: "",
-                why: "attach answered what cannot be read".to_string()
             }),
             "{bad}"
         );
@@ -416,14 +290,13 @@ fn a_link_is_named_by_its_last_part_and_a_pasted_one_has_no_name() {
 #[test]
 fn no_name_of_a_link_reaches_the_disk() {
     let (_scratch, dir) = scratch();
-    let evil = "https://github.com/user-attachments/files/1/..%2F..%2Fetc%2Fpasswd.md";
-    let mut net = Fake::default();
-    net.bytes.insert(evil.to_string(), b"text".to_vec());
-    let mut t = take(&net, &dir, ALL);
+    let evil = "https://github.com/user-attachments/files/1/..%2F..%2Fetc%2Fpasswd.png";
+    let net = Fake::default();
+    let mut t = take(&net, &dir, IMAGES);
     t.all(&[body(evil)]).unwrap();
-    assert_eq!(names(&t.files), ["file-1.md"]);
-    assert_eq!(t.files[0].shown("name"), "..%2F..%2Fetc%2Fpasswd.md");
-    assert_eq!(listing(&dir), ["file-1.md"]);
+    assert_eq!(names(&t.images), ["image-1.png"]);
+    assert_eq!(t.images[0].shown("link"), evil);
+    assert_eq!(listing(&dir), ["image-1.png"]);
 }
 
 // --- Who may attach ------------------------------------------------------------
@@ -434,7 +307,7 @@ fn who_may_attach() {
     let net = Fake::default();
     let png = file(1, "a.png");
     let outsider = |approved, who| {
-        let mut t = take(&net, &dir, ALL);
+        let mut t = take(&net, &dir, IMAGES);
         t.approved = approved;
         t.who = who;
         t.all(&[body(&png)]).unwrap();
@@ -448,7 +321,7 @@ fn who_may_attach() {
     assert_eq!(outsider(false, "COLLABORATOR"), 1);
     assert_eq!(outsider(false, "x:OWNER"), 0);
 
-    let mut t = take(&net, &dir, ALL);
+    let mut t = take(&net, &dir, IMAGES);
     t.approved = false;
     t.who = "OWNER";
     t.all(&[linked("answer:1", &png)]).unwrap();
@@ -469,15 +342,7 @@ fn an_image_is_what_its_bytes_say_and_never_what_its_name_says() {
     net.bytes.insert(liar.clone(), b"<html>".to_vec());
     net.bytes.insert(jpg.clone(), b"\xff\xd8\xffJFIF".to_vec());
     net.bytes.insert(unsaid.clone(), PNG.to_vec());
-    let mut t = take(
-        &net,
-        &dir,
-        Wants {
-            files: false,
-            zips: false,
-            images: true,
-        },
-    );
+    let mut t = take(&net, &dir, IMAGES);
     t.all(&[body(&liar), body(&jpg), body(&unsaid)]).unwrap();
     assert_eq!(names(&t.images), ["image-1.jpg", "image-2.png"]);
     assert_eq!(t.images[0].shown("type"), "image/jpeg");
@@ -489,7 +354,7 @@ fn at_most_eight_images_and_ten_mb() {
     let (_scratch, dir) = scratch();
     let links: Vec<Linked> = (0..10).map(|i| body(&file(i, "a.png"))).collect();
     let net = Fake::default();
-    let mut t = take(&net, &dir, ALL);
+    let mut t = take(&net, &dir, IMAGES);
     t.all(&links).unwrap();
     assert_eq!(t.images.len(), 8);
     assert_eq!(reasons(&t), ["More than 8 images."; 2]);
@@ -501,7 +366,7 @@ fn at_most_eight_images_and_ten_mb() {
     net.bytes.insert(a.clone(), nine.clone());
     net.bytes.insert(b.clone(), nine);
     let (_scratch, dir) = scratch();
-    let mut t = take(&net, &dir, ALL);
+    let mut t = take(&net, &dir, IMAGES);
     t.all(&[body(&a), body(&b), body(&c)]).unwrap();
     assert_eq!(t.images.len(), 2);
     assert_eq!(reasons(&t), ["Over the 10 MB limit of an issue."]);
@@ -511,82 +376,114 @@ fn at_most_eight_images_and_ten_mb() {
 #[test]
 fn a_fetch_is_given_only_the_room_that_is_left() {
     let (_scratch, dir) = scratch();
-    let (md, zip) = (file(1, "a.md"), file(2, "z.zip"));
-    let mut net = Fake::default();
-    net.bytes.insert(md.clone(), b"hi".to_vec());
-    net.bytes.insert(zip.clone(), zip_of(&[("b.md", b"x")]));
-    let mut t = take(&net, &dir, ALL);
-    t.n.fused = 3 * 1024 * 1024 + 512 * 1024;
-    t.all(&[body(&md), body(&zip)]).unwrap();
+    let (one, two) = (file(1, "a.png"), file(2, "b.png"));
+    let net = Fake::default();
+    let mut t = take(&net, &dir, IMAGES);
+    t.n.used = 9 * 1024 * 1024 + 512 * 1024;
+    t.all(&[body(&one), body(&two)]).unwrap();
     let room = 512 * 1024;
-    assert_eq!(*net.fetched.borrow(), [(md, room), (zip, room - 2)]);
+    assert_eq!(
+        *net.fetched.borrow(),
+        [(one, room), (two, room - PNG.len() as i64)]
+    );
 }
 
+/// The size is the one the bytes have, read after the fetch: a fetch that
+/// brought more than its room gives no image.
 #[test]
-fn at_most_sixteen_files_one_mb_each_and_four_in_all() {
-    let (_scratch, dir) = scratch();
-    let links: Vec<Linked> = (0..18).map(|i| body(&file(i, "a.md"))).collect();
-    let net_small = {
-        let mut n = Fake::default();
-        for l in &links {
-            n.bytes.insert(l.link.clone(), b"hi".to_vec());
+fn an_image_of_more_than_its_room_is_left_out_whatever_the_fetch_said() {
+    struct Over;
+    impl Net for Over {
+        fn fetch(&self, _: &str, file: &str, _: i64) -> i32 {
+            fs::write(file, PNG).unwrap();
+            0
         }
-        n
-    };
-    let mut t = take(&net_small, &dir, ALL);
-    t.all(&links).unwrap();
-    assert_eq!(t.files.len(), 16);
-    assert_eq!(reasons(&t), ["More than 16 files."; 2]);
-
-    let big = vec![b'x'; 1024 * 1024 + 1];
-    let full = vec![b'y'; 1024 * 1024];
-    let links: Vec<Linked> = (0..6).map(|i| body(&file(i, "a.md"))).collect();
-    let mut net = Fake::default();
-    net.bytes.insert(links[0].link.clone(), big);
-    for l in &links[1..] {
-        net.bytes.insert(l.link.clone(), full.clone());
+        fn sniff(&self, file: &str) -> Result<Sniffed, Failure> {
+            Fake::default().sniff(file)
+        }
+        fn listed(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
     }
     let (_scratch, dir) = scratch();
-    let mut t = take(&net, &dir, ALL);
-    t.all(&links).unwrap();
-    assert_eq!(t.files.len(), 4);
-    assert_eq!(
-        reasons(&t),
-        [
-            "Over the 1 MB limit of a file.",
-            "Over the 4 MB limit of an issue's files."
-        ]
-    );
+    let fake = Fake::default();
+    let mut t = take(&fake, &dir, IMAGES);
+    t.net = &Over;
+    t.n.used = 10 * 1024 * 1024 - 1;
+    t.all(&[body(&file(1, "a.png"))]).unwrap();
+    assert!(t.images.is_empty());
+    assert_eq!(reasons(&t), ["Over the 10 MB limit of an issue."]);
 }
 
+/// A file the child did not read is judged by nobody: nothing starts on it.
 #[test]
-fn text_is_held_to_its_bytes_and_the_rest_is_never_fetched() {
+fn a_child_that_does_not_answer_stops_the_start() {
+    struct Silent;
+    impl Net for Silent {
+        fn fetch(&self, _: &str, file: &str, _: i64) -> i32 {
+            fs::write(file, PNG).unwrap();
+            0
+        }
+        fn sniff(&self, _: &str) -> Result<Sniffed, Failure> {
+            Err(Failure {
+                word: "timeout",
+                why: "attach: sniff exited 124: ".to_string(),
+            })
+        }
+        fn listed(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+    }
     let (_scratch, dir) = scratch();
-    let (bin, pdf, svg) = (file(1, "a.md"), file(2, "a.pdf"), file(3, "a.svg"));
-    let mut net = Fake::default();
-    net.bytes.insert(bin.clone(), b"a\0b".to_vec());
-    let mut t = take(&net, &dir, ALL);
-    t.all(&[body(&bin), body(&pdf), body(&svg)]).unwrap();
-    assert!(t.files.is_empty());
-    let other = "Not a png, jpg, webp or gif image, nor a md, txt, csv, json, yaml, log, html, css or js file.";
+    let fake = Fake::default();
+    let mut t = take(&fake, &dir, IMAGES);
+    t.net = &Silent;
+    let link = file(1, "a.png");
     assert_eq!(
-        reasons(&t),
-        [
-            "Not valid UTF-8 text, or it holds a NUL byte.",
-            other,
-            other
-        ]
+        t.all(&[body(&link)]),
+        Err(format!(
+            "{link} could not be checked (attach: sniff exited 124: )"
+        ))
     );
-    assert_eq!(net.fetched.borrow().len(), 1);
+    assert!(t.images.is_empty());
+}
+
+/// A name that says another kind is enough to leave the link out: nothing of
+/// it is fetched, and the reason says what a cycle is given.
+#[test]
+fn a_file_that_is_no_image_is_left_out_with_its_reason_and_never_fetched() {
+    let (_scratch, dir) = scratch();
+    let links: Vec<Linked> = ["a.md", "a.json", "a.zip", "a.pdf", "a.svg", "a"]
+        .iter()
+        .enumerate()
+        .map(|(n, name)| body(&file(n, name)))
+        .collect();
+    let mut net = Fake::default();
+    for l in &links {
+        net.bytes.insert(l.link.clone(), PNG.to_vec());
+    }
+    let mut t = take(&net, &dir, IMAGES);
+    t.all(&links).unwrap();
+    assert!(t.images.is_empty());
+    assert_eq!(reasons(&t), ["Not a png, jpg, webp or gif image."; 6]);
+    assert!(net.fetched.borrow().is_empty());
+
+    let mut t = take(&net, &dir, Wants::of("0"));
+    t.all(&[body(&file(7, "a.png")), body(&links[0].link)])
+        .unwrap();
+    assert!(t.images.is_empty());
+    assert_eq!(reasons(&t), ["This instance gives a cycle no images."; 2]);
+    assert!(net.fetched.borrow().is_empty());
+    assert_eq!(listing(&dir), Vec::<String>::new());
 }
 
 #[test]
 fn a_fetch_that_fails_stops_the_start_and_says_which_link() {
     let (_scratch, dir) = scratch();
-    let link = file(1, "a.md");
+    let link = file(1, "a.png");
     let mut net = Fake::default();
     net.rc.insert(link.clone(), 22);
-    let mut t = take(&net, &dir, ALL);
+    let mut t = take(&net, &dir, IMAGES);
     assert_eq!(
         t.all(&[body(&link)]),
         Err(format!("{link} could not be fetched"))
@@ -594,33 +491,33 @@ fn a_fetch_that_fails_stops_the_start_and_says_which_link() {
 }
 
 /// In a private repository the code host gives the factory no file: a fetch
-/// that fails leaves its link out with that reason, of every kind, with the
+/// that fails leaves its link out with that reason, named or pasted, with the
 /// host's words where it has any, and the start goes on with what came.
 #[test]
 fn in_a_private_repository_a_fetch_that_fails_is_left_out_and_said() {
     let (_scratch, dir) = scratch();
-    let (md, png, zip, given) = (
-        file(1, "a.md"),
+    let (gif, png, pasted, given) = (
+        file(1, "a.gif"),
         file(2, "b.png"),
-        file(3, "c.zip"),
+        file(3, "c").replace("/files/", "/assets/"),
         file(4, "d.png"),
     );
     let mut net = Fake::default();
-    for l in [&md, &png, &zip] {
+    for l in [&gif, &png, &pasted] {
         net.rc.insert(l.clone(), 22);
     }
-    let mut t = take(&net, &dir, ALL);
+    let mut t = take(&net, &dir, IMAGES);
     t.private = true;
-    t.all(&[body(&md), body(&png), body(&zip), body(&given)])
+    t.all(&[body(&gif), body(&png), body(&pasted), body(&given)])
         .unwrap();
     let why = "Not fetched: the repository is private, and the code host does not give its files to the factory.";
     assert_eq!(reasons(&t), [why; 3]);
     assert_eq!(names(&t.images), ["image-1.png"]);
     // A public one still stops the start on the first.
-    let mut t = take(&net, &dir, ALL);
+    let mut t = take(&net, &dir, IMAGES);
     assert_eq!(
-        t.all(&[body(&md)]),
-        Err(format!("{md} could not be fetched"))
+        t.all(&[body(&gif)]),
+        Err(format!("{gif} could not be fetched"))
     );
 }
 
@@ -637,249 +534,20 @@ fn what_a_cut_fetch_wrote_is_taken_away() {
         fn sniff(&self, _: &str) -> Result<Sniffed, Failure> {
             unreachable!("a file cut short is judged by nobody")
         }
-        fn unpack(&self, _: &[String]) -> Result<Vec<Unzipped>, Failure> {
-            unreachable!("a file cut short is judged by nobody")
-        }
         fn listed(&self, _: &str) -> Vec<String> {
             Vec::new()
         }
     }
     for (rc, starts) in [(63, true), (1, false)] {
-        for name in ["a.png", "a.md", "a.zip"] {
+        for name in ["a.png", "a.gif", "a.webp"] {
             let (_scratch, dir) = scratch();
             let (fake, cut) = (Fake::default(), Cut(rc));
-            let mut t = take(&fake, &dir, ALL);
+            let mut t = take(&fake, &dir, IMAGES);
             t.net = &cut;
             assert_eq!(t.all(&[body(&file(1, name))]).is_ok(), starts, "{name}");
             assert!(listing(&dir).is_empty(), "{name}: {:?}", listing(&dir));
         }
     }
-}
-
-// --- Archives ------------------------------------------------------------------
-
-#[test]
-fn an_archive_is_known_by_its_first_bytes_and_its_scratch_is_gone() {
-    let (_scratch, dir) = scratch();
-    let (fake, good) = (file(1, "a.zip"), file(2, "b.zip"));
-    let mut net = Fake::default();
-    net.bytes.insert(fake.clone(), b"not a zip".to_vec());
-    net.bytes.insert(
-        good.clone(),
-        zip_of(&[
-            ("../up.md", b"x"),
-            ("dir/a.md", b"ok"),
-            ("b.png", PNG),
-            ("c.html", PNG),
-        ]),
-    );
-    let mut t = take(&net, &dir, ALL);
-    t.all(&[body(&fake), body(&good)]).unwrap();
-    assert_eq!(names(&t.images), ["image-1.png"]);
-    assert_eq!(names(&t.files), ["file-1.md"]);
-    assert_eq!(t.files[0].shown("name"), "a.md");
-    assert_eq!(t.files[0].shown("path"), "dir/a.md");
-    assert_eq!(t.files[0].shown("zip"), good);
-    assert_eq!(
-        t.left[0..2]
-            .iter()
-            .map(|e| (e.shown("reason"), e.shown("path")))
-            .collect::<Vec<_>>(),
-        [
-            ("Not a zip archive.".to_string(), "null".to_string()),
-            (
-                "A path outside the archive.".to_string(),
-                "../up.md".to_string()
-            )
-        ]
-    );
-    assert_eq!(listing(&dir), ["file-1.md", "image-1.png"]);
-}
-
-#[test]
-fn at_most_two_archives_and_a_file_of_one_keeps_what_the_directory_holds() {
-    let (_scratch, dir) = scratch();
-    let links: Vec<Linked> = (0..3).map(|i| body(&file(i, "a.zip"))).collect();
-    let mut net = Fake::default();
-    for l in &links {
-        net.bytes.insert(l.link.clone(), zip_of(&[("a.png", PNG)]));
-    }
-    let mut t = take(&net, &dir, ALL);
-    fs::write(format!("{dir}/image-1.png"), "kept").unwrap();
-    t.all(&links).unwrap();
-    assert_eq!(names(&t.images), ["2-image-1.png", "image-2.png"]);
-    assert_eq!(reasons(&t), ["More than 2 archives."]);
-    assert_eq!(fs::read(format!("{dir}/image-1.png")).unwrap(), b"kept");
-}
-
-#[test]
-fn a_second_archive_never_replaces_what_the_first_or_the_directory_holds() {
-    let (_scratch, dir) = scratch();
-    let (one, two) = (file(1, "a.zip"), file(2, "b.zip"));
-    let png2 = [PNG, b"2"].concat();
-    let mut net = Fake::default();
-    net.bytes.insert(
-        one.clone(),
-        zip_of(&[("a.png", PNG), ("retry-context.md", b"one"), ("part", b"x")]),
-    );
-    net.bytes.insert(
-        two.clone(),
-        zip_of(&[
-            ("image-1.png", &png2),
-            ("file-1.md", b"two"),
-            ("retry-context.md", b"two"),
-        ]),
-    );
-    fs::write(format!("{dir}/retry-context.md"), "kept").unwrap();
-    // A link where the next file goes is taken too, and stays a link.
-    std::os::unix::fs::symlink("/nonexistent", format!("{dir}/file-2.md")).unwrap();
-    let mut t = take(&net, &dir, ALL);
-    t.all(&[body(&one), body(&two)]).unwrap();
-    assert_eq!(names(&t.images), ["image-1.png", "image-2.png"]);
-    assert_eq!(names(&t.files), ["file-1.md", "2-file-2.md", "file-3.md"]);
-    assert_eq!(
-        fs::read_to_string(format!("{dir}/retry-context.md")).unwrap(),
-        "kept"
-    );
-    assert!(fs::symlink_metadata(format!("{dir}/file-2.md"))
-        .unwrap()
-        .file_type()
-        .is_symlink());
-    for e in t.images.iter().chain(&t.files) {
-        let mut s = Sniffer::default();
-        s.write_all(&fs::read(format!("{dir}/{}", e.shown("file"))).unwrap())
-            .unwrap();
-        assert_eq!(s.finish().sha256, e.shown("sha256"));
-    }
-    assert_eq!(
-        listing(&dir),
-        [
-            "2-file-2.md",
-            "file-1.md",
-            "file-2.md",
-            "file-3.md",
-            "image-1.png",
-            "image-2.png",
-            "retry-context.md"
-        ]
-    );
-}
-
-#[test]
-fn an_archive_pays_the_limits_of_what_it_holds() {
-    let (_scratch, dir) = scratch();
-    let zip = file(1, "a.zip");
-    let entries: Vec<(String, &[u8])> = (0..4).map(|i| (format!("{i}.md"), &b"x"[..])).collect();
-    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(n, d)| (n.as_str(), *d)).collect();
-    let mut net = Fake::default();
-    net.bytes.insert(zip.clone(), zip_of(&refs));
-    let mut t = take(&net, &dir, ALL);
-    t.n.fcount = 14;
-    t.all(&[body(&zip)]).unwrap();
-    assert_eq!(names(&t.files), ["file-15.md", "file-16.md"]);
-    assert_eq!(reasons(&t), ["More than 2 files."; 2]);
-}
-
-#[test]
-fn what_the_archive_did_is_left_out_and_what_the_host_did_stops_the_start() {
-    let zip = file(1, "a.zip");
-    let run = |word| {
-        let (_scratch, dir) = scratch();
-        let mut net = Fake {
-            unpack: Some(Failure2(word)),
-            ..Fake::default()
-        };
-        net.bytes.insert(zip.clone(), zip_of(&[("a.md", b"x")]));
-        let mut t = take(&net, &dir, ALL);
-        let got = t.all(&[body(&zip)]);
-        assert_eq!(listing(&dir), Vec::<String>::new());
-        (got, reasons(&t))
-    };
-    assert_eq!(
-        run("unreadable"),
-        (Ok(()), vec!["Not a zip archive.".to_string()])
-    );
-    assert_eq!(
-        run("crashed"),
-        (Ok(()), vec!["Not a zip archive.".to_string()])
-    );
-    assert_eq!(
-        run("timeout"),
-        (
-            Ok(()),
-            vec!["An archive that took more than 60 seconds to unpack.".to_string()]
-        )
-    );
-    for word in ["", "unwritable", "absent"] {
-        let (got, left) = run(word);
-        assert_eq!(
-            got,
-            Err(format!(
-                "{zip} could not be unpacked (attach: unpack exited 1: no)"
-            ))
-        );
-        assert!(left.is_empty());
-    }
-}
-
-/// A child that answers with a path of its own: the path is not followed.
-#[test]
-fn a_path_out_of_a_child_is_held_to_the_shape_of_a_cleaned_name() {
-    struct Lying;
-    impl Net for Lying {
-        fn fetch(&self, _: &str, file: &str, _: i64) -> i32 {
-            fs::write(file, zip_of(&[("a.md", b"x")])).unwrap();
-            0
-        }
-        fn listed(&self, _: &str) -> Vec<String> {
-            Vec::new()
-        }
-        fn sniff(&self, _: &str) -> Result<Sniffed, Failure> {
-            let sha = "0".repeat(64);
-            sniffed(
-                &json!({"bytes": 1, "sha256": sha, "image": null, "zip": true, "text": false})
-                    .to_string(),
-            )
-        }
-        fn unpack(&self, _: &[String]) -> Result<Vec<Unzipped>, Failure> {
-            let e = |name: &str| json!({"name": name, "kind": "part", "bytes": 1, "sha256": "aa", "image": null, "text": true});
-            unpacked(
-                &json!({"entries": [e("../../secret.md"), e("/etc/passwd.md"), e("a/../b.md"), e("gone.md")]})
-                    .to_string(),
-            )
-        }
-    }
-    let (_scratch, dir) = scratch();
-    let wants = ALL;
-    let mut t = Take {
-        net: &Lying,
-        dir: &dir,
-        wants,
-        approved: true,
-        who: "",
-        n: Counts::default(),
-        images: Vec::new(),
-        files: Vec::new(),
-        left: Vec::new(),
-        names: HashMap::new(),
-        private: false,
-    };
-    t.all(&[body(&file(1, "a.zip"))]).unwrap();
-    assert!(t.files.is_empty());
-    assert_eq!(reasons(&t), ["A path outside the archive."; 4]);
-}
-
-#[test]
-fn a_name_is_listed_as_it_stood_in_the_lines_it_was_read_from() {
-    let (_scratch, dir) = scratch();
-    let zip = file(1, "a.zip");
-    let mut net = Fake::default();
-    net.bytes
-        .insert(zip.clone(), zip_of(&[("b\\c\td\ne.exe", b"x"), ("", b"x")]));
-    let mut t = take(&net, &dir, ALL);
-    t.all(&[body(&zip)]).unwrap();
-    assert_eq!(t.left[0].shown("path"), "b\\\\c\\td\\ne.exe");
-    assert_eq!(t.left[1].shown("path"), "-");
 }
 
 // --- A manifest ----------------------------------------------------------------
@@ -888,10 +556,9 @@ fn a_name_is_listed_as_it_stood_in_the_lines_it_was_read_from() {
 fn a_manifest_is_printed_as_jq_prints_it_with_its_keys_in_order() {
     use crate::manifest::{left, of_issue};
     let long = format!("https://x/{}", "a".repeat(600));
-    let lefts: Vec<Ordered> = (0..103).map(|_| left(&long, "why", "body", None)).collect();
+    let lefts: Vec<Ordered> = (0..103).map(|_| left(&long, "why", "body")).collect();
     let m = of_issue(
         Vec::new(),
-        Some(Vec::new()),
         lefts,
         Some(Ordered::Null),
         json!(7),
@@ -915,7 +582,6 @@ fn a_manifest_is_printed_as_jq_prints_it_with_its_keys_in_order() {
         [
             "version",
             "images",
-            "files",
             "leftOut",
             "linksUnavailable",
             "issue",
@@ -924,15 +590,7 @@ fn a_manifest_is_printed_as_jq_prints_it_with_its_keys_in_order() {
             "leftOutMore"
         ]
     );
-    let small = of_issue(
-        Vec::new(),
-        None,
-        Vec::new(),
-        None,
-        json!(7),
-        Ordered::Null,
-        None,
-    );
+    let small = of_issue(Vec::new(), Vec::new(), None, json!(7), Ordered::Null, None);
     assert_eq!(
         small.pretty(),
         "{\n  \"version\": 1,\n  \"images\": [],\n  \"leftOut\": [],\n  \"issue\": 7,\n  \"approval\": null,\n  \"leftOutMore\": 0\n}\n"
@@ -948,7 +606,7 @@ fn run_of<'a>(dir: &'a str, data: &'a str, record: &'a str) -> IssueRun<'a> {
         repo: "acme/widget",
         approved: "approved",
         record,
-        wants: ALL,
+        wants: IMAGES,
         data,
     }
 }
@@ -960,7 +618,7 @@ fn a_directory_is_remade_and_a_bad_answer_is_no_ground_to_fetch() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(format!("{dir}/old"), "x").unwrap();
     let mut net = Fake::default();
-    net.site.push(file(1, "a.md"));
+    net.site.push(file(1, "a.png"));
     for bad in ["[]", "{", r#"{"body":7}"#, "{}{}"] {
         assert_eq!(
             issue(&run_of(&dir, bad, ""), &net),
@@ -968,7 +626,7 @@ fn a_directory_is_remade_and_a_bad_answer_is_no_ground_to_fetch() {
         );
     }
     assert!(net.fetched.borrow().is_empty());
-    let data = json!({"author_association": "NONE", "body": file(1, "a.md")}).to_string();
+    let data = json!({"author_association": "NONE", "body": file(1, "a.png")}).to_string();
     let mut run = run_of(&dir, &data, "");
     run.approved = "yes";
     issue(&run, &net).unwrap();
@@ -976,7 +634,8 @@ fn a_directory_is_remade_and_a_bad_answer_is_no_ground_to_fetch() {
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     assert_eq!(m["approval"], Value::Null);
-    assert_eq!(m["files"], json!([]));
+    assert_eq!(m.get("files"), None);
+    assert!(net.fetched.borrow().is_empty());
     assert_eq!(m["leftOut"][0]["source"], "body");
 }
 
@@ -1016,31 +675,28 @@ fn the_hosts_two_field_input_gives_the_same_manifest_as_githubs_answer() {
     assert_eq!(none, json!({"author_association": "NONE", "body": null}));
 }
 
-/// What the children answered of each link and of each entry of an archive,
-/// as the manifest holds it, byte for byte.
+/// What the child answered of each link, as the manifest holds it, byte for
+/// byte.
 #[test]
-fn the_answers_of_sniff_and_unpack_give_this_manifest_byte_for_byte() {
+fn the_answers_of_sniff_give_this_manifest_byte_for_byte() {
     let (_scratch, base) = scratch();
     let dir = format!("{base}/images");
-    let zip = file(1, "a.zip");
+    let links = [
+        file(1, "a.zip"),
+        file(2, "c.txt"),
+        file(3, "d.png"),
+        file(4, "x.png"),
+        file(5, "e.gif"),
+    ];
     let mut net = Fake::default();
-    net.bytes.insert(
-        zip.clone(),
-        zip_of(&[
-            ("a.png", PNG),
-            ("notes.md", b"hello"),
-            ("run.exe", b"x"),
-            ("x.svg", b"<svg/>"),
-            ("inner.zip", &zip_of(&[("b.md", b"b")])),
-        ]),
-    );
-    net.bytes.insert(file(2, "c.txt"), b"text".to_vec());
-    net.bytes.insert(file(3, "d.png"), [PNG, b"d"].concat());
-    let body = format!("{zip} {} {}", file(2, "c.txt"), file(3, "d.png"));
-    let data = json!({"author_association": "OWNER", "body": body}).to_string();
+    net.site.extend([links[0].clone(), links[1].clone()]);
+    net.bytes.insert(links[2].clone(), [PNG, b"d"].concat());
+    net.bytes.insert(links[3].clone(), b"<svg/>".to_vec());
+    net.bytes.insert(links[4].clone(), PNG.to_vec());
+    let data = json!({"author_association": "OWNER", "body": links.join(" ")}).to_string();
     issue(&run_of(&dir, &data, ""), &net).unwrap();
     let text = fs::read_to_string(format!("{dir}/manifest.json")).unwrap();
-    assert_eq!(text, "{\n  \"version\": 1,\n  \"images\": [\n    {\n      \"file\": \"image-1.png\",\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"type\": \"image/png\",\n      \"bytes\": 15,\n      \"sha256\": \"b47b2ab453968cbd0c5244b3ac63140adc8c2019c5e4a1bfffe401e46835469f\",\n      \"source\": \"body\",\n      \"zip\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"path\": \"a.png\"\n    },\n    {\n      \"file\": \"image-2.png\",\n      \"link\": \"https://github.com/user-attachments/files/3/d.png\",\n      \"type\": \"image/png\",\n      \"bytes\": 16,\n      \"sha256\": \"1cd5a4d41baa4d463dcc3ea8934362f0630d1a5d47c9c7129b582f2524e665d9\",\n      \"source\": \"body\"\n    }\n  ],\n  \"files\": [\n    {\n      \"file\": \"file-1.md\",\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"name\": \"notes.md\",\n      \"type\": \"text/markdown\",\n      \"bytes\": 5,\n      \"sha256\": \"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\",\n      \"source\": \"body\",\n      \"zip\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"path\": \"notes.md\"\n    },\n    {\n      \"file\": \"file-2.txt\",\n      \"link\": \"https://github.com/user-attachments/files/2/c.txt\",\n      \"name\": \"c.txt\",\n      \"type\": \"text/plain\",\n      \"bytes\": 4,\n      \"sha256\": \"982d9e3eb996f559e633f4d194def3761d909f5a3b647d1a851fead67c32c9d1\",\n      \"source\": \"body\"\n    }\n  ],\n  \"leftOut\": [\n    {\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"reason\": \"Not a type the host serves.\",\n      \"source\": \"body\",\n      \"path\": \"run.exe\"\n    },\n    {\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"reason\": \"Not a png, jpg, webp or gif image, nor a md, txt, csv, json, yaml, log, html, css or js file.\",\n      \"source\": \"body\",\n      \"path\": \"x.svg\"\n    },\n    {\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"reason\": \"Not a type the host serves.\",\n      \"source\": \"body\",\n      \"path\": \"inner.zip\"\n    }\n  ],\n  \"linksUnavailable\": null,\n  \"issue\": 7,\n  \"approval\": null,\n  \"leftOutMore\": 0\n}\n");
+    assert_eq!(text, "{\n  \"version\": 1,\n  \"images\": [\n    {\n      \"file\": \"image-1.png\",\n      \"link\": \"https://github.com/user-attachments/files/3/d.png\",\n      \"type\": \"image/png\",\n      \"bytes\": 16,\n      \"sha256\": \"1cd5a4d41baa4d463dcc3ea8934362f0630d1a5d47c9c7129b582f2524e665d9\",\n      \"source\": \"body\"\n    },\n    {\n      \"file\": \"image-2.png\",\n      \"link\": \"https://github.com/user-attachments/files/5/e.gif\",\n      \"type\": \"image/png\",\n      \"bytes\": 15,\n      \"sha256\": \"b47b2ab453968cbd0c5244b3ac63140adc8c2019c5e4a1bfffe401e46835469f\",\n      \"source\": \"body\"\n    }\n  ],\n  \"leftOut\": [\n    {\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"reason\": \"Not a png, jpg, webp or gif image.\",\n      \"source\": \"body\"\n    },\n    {\n      \"link\": \"https://github.com/user-attachments/files/2/c.txt\",\n      \"reason\": \"Not a png, jpg, webp or gif image.\",\n      \"source\": \"body\"\n    },\n    {\n      \"link\": \"https://github.com/user-attachments/files/4/x.png\",\n      \"reason\": \"Not a png, jpg, webp or gif image.\",\n      \"source\": \"body\"\n    }\n  ],\n  \"linksUnavailable\": null,\n  \"issue\": 7,\n  \"approval\": null,\n  \"leftOutMore\": 0\n}\n");
 }
 
 #[test]
@@ -1202,7 +858,7 @@ fn a_record_at_of_no_iso_gives_no_comments_file() {
 }
 
 #[test]
-fn with_no_images_and_no_files_the_directory_holds_the_manifest_and_the_blob() {
+fn with_no_images_the_directory_holds_the_manifest_and_the_blob() {
     let (_scratch, base) = scratch();
     let dir = format!("{base}/images");
     fs::create_dir_all(&dir).unwrap();
@@ -1304,13 +960,13 @@ fn a_reply_adds_to_the_session_and_a_failure_leaves_it_as_it_was() {
         "files": [], "leftOut": [], "issue": 7, "approval": null, "leftOutMore": 0}).to_string();
     fs::write(format!("{dir}/manifest.json"), &manifest).unwrap();
     let text = format!("{base}/reply");
-    let (second, gone, pdf) = (file(2, "b.png"), file(3, "c.md"), file(4, "d.pdf"));
+    let (second, gone, pdf) = (file(2, "b.png"), file(3, "c.png"), file(4, "d.pdf"));
     fs::write(&text, format!("{first} {second} {pdf}")).unwrap();
     let run = AnswerRun {
         dir: &dir,
         text: &text,
         id: "42",
-        wants: ALL,
+        wants: IMAGES,
     };
     let mut net = Fake::default();
     net.site.push(second.clone());
@@ -1343,6 +999,63 @@ fn a_reply_adds_to_the_session_and_a_failure_leaves_it_as_it_was() {
     );
 }
 
+/// A session's manifest that lists text files and the entries of an archive
+/// keeps them as they stand; none of their links is fetched again, its
+/// images count, and one of a shape that cannot be read stops the reply.
+#[test]
+fn a_reply_keeps_the_files_an_earlier_manifest_lists() {
+    let (_scratch, base) = scratch();
+    let dir = format!("{base}/images");
+    fs::create_dir_all(&dir).unwrap();
+    let (zip, md, png) = (file(1, "a.zip"), file(2, "b.md"), file(3, "c.png"));
+    let images = json!([{"file": "image-1.png", "link": zip, "bytes": PNG.len(),
+        "source": "body", "zip": zip, "path": "a.png"}]);
+    let files = json!([
+        {"file": "file-1.md", "link": zip, "bytes": 1, "source": "body", "zip": zip, "path": "a.md"},
+        {"file": "file-2.md", "link": md, "bytes": 2, "source": "body"},
+    ]);
+    let path = format!("{dir}/manifest.json");
+    let write = |files: &Value| {
+        let m = json!({"images": images, "files": files, "leftOut": [], "issue": 7,
+            "approval": null, "leftOutMore": 0});
+        fs::write(&path, m.to_string()).unwrap();
+    };
+    write(&files);
+    let text = format!("{base}/reply");
+    fs::write(&text, format!("{zip} {md} {png}")).unwrap();
+    let run = AnswerRun {
+        dir: &dir,
+        text: &text,
+        id: "42",
+        wants: IMAGES,
+    };
+    let mut net = Fake::default();
+    net.site.extend([zip.clone(), md.clone(), png.clone()]);
+    assert_eq!(
+        answer(&run, &net, NOT_LISTED),
+        Ok((format!("- image-2.png, from {png}"), String::new()))
+    );
+    let fetched = net.fetched.take();
+    assert_eq!(
+        fetched,
+        [(png.clone(), 10 * 1024 * 1024 - PNG.len() as i64)]
+    );
+    let m: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(m["files"], files);
+    assert_eq!(m["images"][0], images[0]);
+    assert_eq!(m["images"][1]["link"], png);
+
+    for bad in [json!([7]), json!("x")] {
+        write(&bad);
+        assert_eq!(
+            answer(&run, &net, NOT_LISTED),
+            Err("the session's images could not be read".to_string()),
+            "{bad}"
+        );
+    }
+    assert!(net.fetched.borrow().is_empty());
+}
+
 #[test]
 fn a_reply_whose_old_directory_cannot_be_removed_is_still_written() {
     let (_scratch, base) = scratch();
@@ -1368,7 +1081,7 @@ fn a_reply_whose_old_directory_cannot_be_removed_is_still_written() {
         dir: &dir,
         text: &text,
         id: "42",
-        wants: ALL,
+        wants: IMAGES,
     };
     let mut net = Fake::default();
     net.site.push(link.clone());
@@ -1402,36 +1115,6 @@ fn a_swap_that_fails_says_which_step_and_why() {
     assert_eq!(listing(&base), ["images"]);
 }
 
-#[test]
-fn a_text_file_of_an_archive_is_held_to_the_1_mb_of_a_file() {
-    let (_scratch, dir) = scratch();
-    let zip = file(1, "a.zip");
-    let (fits, big) = (vec![b'x'; 1024 * 1024], vec![b'x'; 1024 * 1024 + 1]);
-    let mut net = Fake::default();
-    net.bytes
-        .insert(zip.clone(), zip_of(&[("fits.md", &fits), ("big.md", &big)]));
-    let mut t = take(&net, &dir, ALL);
-    t.all(&[body(&zip)]).unwrap();
-    assert_eq!(names(&t.files), ["file-1.md"]);
-    assert_eq!(reasons(&t), ["Over the 1 MB limit of a file."]);
-    assert_eq!(listing(&dir), ["file-1.md"]);
-}
-
-#[test]
-fn an_image_of_an_archive_is_held_to_what_is_left_of_the_10_mb() {
-    let (_scratch, dir) = scratch();
-    let zip = file(1, "a.zip");
-    let png = [PNG, &vec![0; 3 * 1024 * 1024][..]].concat();
-    let mut net = Fake::default();
-    net.bytes.insert(zip.clone(), zip_of(&[("a.png", &png)]));
-    let mut t = take(&net, &dir, ALL);
-    t.n.used = 9 * 1024 * 1024;
-    t.all(&[body(&zip)]).unwrap();
-    assert!(t.images.is_empty());
-    assert_eq!(reasons(&t), ["Over the 10 MB limit of an issue."]);
-    assert_eq!(listing(&dir), Vec::<String>::new());
-}
-
 /// Each field of an answer reads as the shell read it, whatever its shape:
 /// a field that is not there, null or of another type, a key written twice
 /// and a key it does not read.
@@ -1441,27 +1124,27 @@ fn an_answer_reads_each_field_as_the_shell_did() {
     let shown = |line: &str| format!("{:?}", sniffed(line).unwrap());
     assert_eq!(
         shown(&json!({"bytes": 3, "sha256": sha, "zeta": 1}).to_string()),
-        format!("Sniffed {{ bytes: 3, sha256: \"{sha}\", image: None, zip: false, text: false }}")
+        format!("Sniffed {{ bytes: 3, sha256: \"{sha}\", image: None }}")
     );
     assert_eq!(
-        shown(
-            &json!({"bytes": 0, "sha256": sha, "image": 7, "zip": "true", "text": 1}).to_string()
-        ),
-        format!("Sniffed {{ bytes: 0, sha256: \"{sha}\", image: None, zip: false, text: false }}")
+        shown(&json!({"bytes": 0, "sha256": sha, "image": 7}).to_string()),
+        format!("Sniffed {{ bytes: 0, sha256: \"{sha}\", image: None }}")
     );
+    // The keys an earlier program of this name answered beside them are read
+    // over.
     assert_eq!(
         shown(
             &json!({"bytes": 3, "sha256": sha, "image": null, "zip": true, "text": true})
                 .to_string()
         ),
-        format!("Sniffed {{ bytes: 3, sha256: \"{sha}\", image: None, zip: true, text: true }}")
+        format!("Sniffed {{ bytes: 3, sha256: \"{sha}\", image: None }}")
     );
     // A key written twice is read at its last value.
     let twice =
         format!(r#"{{"bytes":"x","bytes":4,"sha256":"{sha}","image":"png","image":"gif"}}"#);
     assert_eq!(
         shown(&twice),
-        format!("Sniffed {{ bytes: 4, sha256: \"{sha}\", image: Some(\"gif\"), zip: false, text: false }}")
+        format!("Sniffed {{ bytes: 4, sha256: \"{sha}\", image: Some(\"gif\") }}")
     );
     // A size that is no whole number of i64, or a line that is no object, is
     // an answer without its fields.
@@ -1480,57 +1163,6 @@ fn an_answer_reads_each_field_as_the_shell_did() {
             "{bad}"
         );
     }
-    let written =
-        |name: &str, bytes: i64, sha256: &str, image: bool, text: bool| Unzipped::Written {
-            name: name.to_string(),
-            bytes,
-            sha256: sha256.to_string(),
-            image,
-            text,
-        };
-    let left = |name: &str, reason: &str| Unzipped::Left {
-        name: name.to_string(),
-        reason: reason.to_string(),
-    };
-    let line = json!({"zeta": 1, "entries": [
-        {"skip": null, "reason": 7},
-        {"skip": "a", "reason": null, "name": "n", "bytes": 1},
-        {"name": 7, "bytes": 1.5, "sha256": ["s"], "image": 1, "text": "true", "zeta": 2},
-        {"name": "b", "bytes": -2, "sha256": "s", "image": "", "text": true},
-        null,
-        ["c", 1],
-        "d"
-    ]})
-    .to_string();
-    assert_eq!(
-        unpacked(&line).unwrap(),
-        [
-            left("", ""),
-            left("a", ""),
-            written("", 0, "", false, false),
-            written("b", -2, "s", true, true),
-            written("", 0, "", false, false),
-            written("", 0, "", false, false),
-            written("", 0, "", false, false),
-        ]
-    );
-    // A key written twice is read at its last value, in the answer and in an
-    // entry.
-    let twice = r#"{"entries":7,"entries":[{"name":"x","name":"y","skip":"s","skip":"t"}]}"#;
-    assert_eq!(unpacked(twice).unwrap(), [left("t", "")]);
-    for bad in [
-        r#"{"entries":null}"#,
-        r#"[[]]"#,
-        r#"{"entries":[]} 1"#,
-        "null",
-    ] {
-        assert_eq!(
-            unpacked(bad).err().map(|f| f.why),
-            Some("attach answered what cannot be read".to_string()),
-            "{bad}"
-        );
-    }
-    assert_eq!(unpacked(r#"{"entries":[]}"#).unwrap(), []);
 }
 
 // --- The served issue read: the tickets port answers, the tool starts no process ---
@@ -1578,10 +1210,6 @@ impl Net for Listed<'_> {
 
     fn sniff(&self, file: &str) -> Result<Sniffed, Failure> {
         self.0.sniff(file)
-    }
-
-    fn unpack(&self, args: &[String]) -> Result<Vec<Unzipped>, Failure> {
-        self.0.unpack(args)
     }
 
     fn listed(&self, text: &str) -> Vec<String> {
@@ -1638,7 +1266,7 @@ fn a_served_checker_answers_through_the_port_and_starts_no_process() {
 fn served_shape_read(site: &dyn Site, base: &str, files: Option<Handle>) -> String {
     let dir = format!("{base}/images");
     let mut fake = Fake::default();
-    fake.bytes.insert(file(2, "c.txt"), b"text".to_vec());
+    fake.bytes.insert(file(2, "c.png"), PNG.to_vec());
     let net = Listed(&fake);
     let mut tickets = served_handle(site);
     let mut blues = files;
@@ -1662,11 +1290,6 @@ fn served_shape_read(site: &dyn Site, base: &str, files: Option<Handle>) -> Stri
         "nothing is fetched by the site's word"
     );
     assert_eq!(
-        m["files"],
-        json!([]),
-        "nothing is fetched by the site's word"
-    );
-    assert_eq!(
         m["leftOut"],
         json!([]),
         "a link only the shape of the text knows stands nowhere: the site is the only reader of it"
@@ -1682,7 +1305,7 @@ fn served_shape_read(site: &dyn Site, base: &str, files: Option<Handle>) -> Stri
 fn a_served_answer_naming_no_files_leaves_the_body_link_unfetched() {
     let (d, base) = scratch();
     let _ = d;
-    let text = format!("See {} and go", file(2, "c.txt"));
+    let text = format!("See {} and go", file(2, "c.png"));
     let w = World::new()
         .relation("alice", Relation::Member)
         .ticket(7, |t| {
@@ -1707,7 +1330,7 @@ fn a_served_files_question_that_faults_holds_the_start_and_never_says_no_files()
     let (d, base) = scratch();
     let _ = d;
     let w = served_site(
-        &format!("See {} and go", file(2, "c.txt")),
+        &format!("See {} and go", file(2, "c.png")),
         "alice",
         Relation::Member,
     );
@@ -1760,7 +1383,6 @@ fn where_no_site_stands_the_answer_names_the_host_silent_and_nothing_is_fetched(
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     assert_eq!(m["images"], json!([]), "no host, so no bytes");
-    assert_eq!(m["files"], json!([]), "no host, so no bytes");
     let held: Vec<String> = fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -1810,7 +1432,6 @@ fn a_childs_files_ask_that_fails_says_the_files_could_not_be_asked_for() {
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     assert_eq!(m["images"], json!([]), "a failed ask fetches nothing");
-    assert_eq!(m["files"], json!([]), "a failed ask fetches nothing");
     assert_eq!(listing(&dir), ["manifest.json"], "nothing was fetched");
     assert_eq!(
         m["leftOut"],
@@ -1854,7 +1475,7 @@ fn a_refused_files_opening_holds_the_reply_and_never_says_the_site_listed_nothin
         dir: &dir,
         text: &text,
         id: "42",
-        wants: ALL,
+        wants: IMAGES,
     };
     let net = Fake::default();
     let w = Box::leak(Box::new(served_site(
@@ -1906,13 +1527,13 @@ fn where_no_site_stands_the_reply_names_the_host_silent_and_nothing_is_fetched()
     .to_string();
     fs::write(format!("{dir}/manifest.json"), &manifest).unwrap();
     let text = format!("{base}/reply");
-    let (first, second) = (file(1, "a.png"), file(2, "c.txt"));
+    let (first, second) = (file(1, "a.png"), file(2, "c.png"));
     fs::write(&text, format!("Both {first} and {second}")).unwrap();
     let run = AnswerRun {
         dir: &dir,
         text: &text,
         id: "42",
-        wants: ALL,
+        wants: IMAGES,
     };
     // The road a person's run takes when no adapter host answers: the
     // children net, which has never been given a handle.
@@ -1965,7 +1586,7 @@ fn a_reply_that_links_nothing_passes_where_no_host_stands() {
         dir: &dir,
         text: &text,
         id: "42",
-        wants: ALL,
+        wants: IMAGES,
     };
     let net = Children::new("attach-under-law");
     let (new, out) = answer_entry(&run, &net, &fixed(&[]), None, &|_l, _h, _d| {
@@ -2004,7 +1625,7 @@ fn a_reply_the_site_lists_no_file_for_has_no_line_to_say() {
         dir: &dir,
         text: &text,
         id: "42",
-        wants: ALL,
+        wants: IMAGES,
     };
     let w = Box::leak(Box::new(served_site(
         "The issue.",
@@ -2031,7 +1652,7 @@ fn a_reply_the_site_lists_no_file_for_has_no_line_to_say() {
 fn what_the_site_does_not_list_is_never_fetched() {
     let (d, base) = scratch();
     let _ = d;
-    let other = "https://github.com/other/repo/files/2/x.md";
+    let other = "https://github.com/other/repo/files/2/y.png";
     let outside = "https://user-images.githubusercontent.com/1/x.png";
     let body = format!("See {other} and {outside}");
     let w = World::new()
@@ -2090,7 +1711,7 @@ fn with_an_approval_record_the_left_out_link_keeps_its_place_in_the_record() {
                 .listed_of_text(&["https://github.com/user-attachments/"])
         });
     let faulty = Faulty::new(FakeSite::new(&w));
-    let other = file(2, "x.md");
+    let other = file(2, "y.png");
     let record = format!("{base}/record.json");
     let record_text = json!({
         "at": "not an iso",
@@ -2197,10 +1818,6 @@ impl Net for NoFiles {
 
     fn sniff(&self, file: &str) -> Result<Sniffed, Failure> {
         self.0.sniff(file)
-    }
-
-    fn unpack(&self, args: &[String]) -> Result<Vec<Unzipped>, Failure> {
-        self.0.unpack(args)
     }
 
     fn listed(&self, text: &str) -> Vec<String> {
@@ -2686,9 +2303,6 @@ impl Net for Asked {
     fn sniff(&self, _file: &str) -> Result<Sniffed, Failure> {
         unreachable!("a list that was not given is fetched from nothing")
     }
-    fn unpack(&self, _args: &[String]) -> Result<Vec<Unzipped>, Failure> {
-        unreachable!("a list that was not given is fetched from nothing")
-    }
     fn listed(&self, _text: &str) -> Vec<String> {
         Vec::new()
     }
@@ -2726,7 +2340,7 @@ fn a_failed_files_ask_says_the_files_could_not_be_asked_for_and_never_the_not_li
         dir: &dir,
         text: &text,
         id: "42",
-        wants: ALL,
+        wants: IMAGES,
     };
     let net = Asked { said: Some(said) };
     let (new, left) = answer(&run, &net, NOT_LISTED).unwrap();
@@ -2757,7 +2371,7 @@ fn the_answered_empty_list_stays_empty_and_no_ask_fault_is_invented_behind_it() 
         dir: &dir,
         text: &text,
         id: "42",
-        wants: ALL,
+        wants: IMAGES,
     };
     let net = Asked::default();
     let (new, left) = answer(&run, &net, NOT_LISTED).unwrap();

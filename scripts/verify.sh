@@ -302,10 +302,27 @@ if [ -z "${TEHAS_VERIFY_FRESH:-}" ] && key=$(tree_key "${1:-}") && [ -n "$key" ]
 fi
 
 # What git would call changed or untracked here. Outside a repository there
-# is nothing to compare, and the step at the end says so.
+# is nothing to compare, and the step at the end says so. Where a .git stands,
+# here or in a folder above, a git that cannot answer fails that step: a broken
+# checkout is no reason to pass over it. A worktree's .git is a file.
 tree_state() { git --no-optional-locks status --porcelain --untracked-files=all; }
-tree_state >"$tmp/tree" 2>/dev/null || rm -f "$tmp/tree"
+has_git() {
+  local d=$root
+  until [ -e "$d/.git" ] || [ -L "$d/.git" ]; do
+    [ -n "$d" ] || return 1
+    d=${d%/*}
+    # Git does not look in these either.
+    case ":${GIT_CEILING_DIRECTORIES:-}:" in *":${d:-/}:"*) return 1 ;; esac
+  done
+}
+compared=1
+tree_state >"$tmp/tree" 2>"$tmp/tree.err" || { rm -f "$tmp/tree" && has_git; } || compared=0
 same_tree() {
+  if [ ! -e "$tmp/tree" ]; then
+    cat "$tmp/tree.err"
+    echo "git could not read this checkout when the run began, so there is nothing to compare it with."
+    return 1
+  fi
   tree_state >"$tmp/tree.now" || return 1
   ! cmp -s "$tmp/tree" "$tmp/tree.now" || return 0
   LC_ALL=C comm -13 <(LC_ALL=C sort "$tmp/tree") <(LC_ALL=C sort "$tmp/tree.now") | sed 's/^/new   /'
@@ -807,7 +824,7 @@ else
   echo "skip  a plugin's view in a browser (node is not installed)"
 fi
 tree_step="the checkout is as it was when the run began"
-if [ -e "$tmp/tree" ]; then
+if [ "$compared" = 1 ]; then
   if runs "$tree_step"; then
     rc=0
     same_tree >"$tmp/out" 2>&1 || rc=$?

@@ -790,29 +790,13 @@ pub fn changed_of(kept: &str, new: &str) -> Option<String> {
 
 // --- attach left-out ----------------------------------------------------------
 
-/// The reason of a link and the settings' own words, or nothing for a cycle
-/// that is given attachments by tehas_issue_images. No `files` is a caller
-/// that gives no files, as a cycle of 2.0.
-fn not_given(images: &str, files: &str) -> Option<(&'static str, &'static str)> {
-    match (images, files) {
-        ("0", "") => Some((
-            "This instance gives a cycle no images (TEHAS_WORK_IMAGES=0).",
-            "TEHAS_WORK_IMAGES=0",
-        )),
-        ("0", "0") => Some((
-            "This instance gives a cycle no images and no files (TEHAS_WORK_IMAGES=0, TEHAS_WORK_FILES=0).",
-            "TEHAS_WORK_IMAGES=0, TEHAS_WORK_FILES=0",
-        )),
-        ("0", "1") => Some((
-            "This instance gives a cycle no images (TEHAS_WORK_IMAGES=0).",
-            "TEHAS_WORK_IMAGES=0",
-        )),
-        ("1", "0") => Some((
-            "This instance gives a cycle no files (TEHAS_WORK_FILES=0).",
-            "TEHAS_WORK_FILES=0",
-        )),
-        _ => None,
-    }
+/// The reason of a link and the setting's own words, or nothing for a cycle
+/// that is given attachments by tehas_issue_images.
+fn not_given(images: &str) -> Option<(&'static str, &'static str)> {
+    (images == "0").then_some((
+        "This instance gives a cycle no images (TEHAS_WORK_IMAGES=0).",
+        "TEHAS_WORK_IMAGES=0",
+    ))
 }
 
 /// A link and where it came from.
@@ -983,7 +967,6 @@ pub fn left_out(
     file: &str,
     record: &str,
     images: &str,
-    files: &str,
 ) -> Result<Option<String>, Refused> {
     let on_disk = fs::symlink_metadata(file).ok();
     if on_disk
@@ -992,7 +975,7 @@ pub fn left_out(
     {
         return Ok(None);
     }
-    let Some((reason, given)) = not_given(images, files) else {
+    let Some((reason, given)) = not_given(images) else {
         return Ok(None);
     };
     let unreadable = |what: &str, e: String| -> Refused { ("unreadable", format!("{what}: {e}")) };

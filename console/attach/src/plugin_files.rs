@@ -1,8 +1,8 @@
 //! A plugin's filed files, copied for a cycle (plugin specification 1.0.0,
 //! the v3 part, "Drafted issues, and the prototype reaching a cycle"). The
 //! folder tehas kept when a person filed the issue is copied beside the
-//! issue's attachments: regular files only, reached through no link, under
-//! the attachments' count and size, and hashed as copied, so what the cycle
+//! issue's images: regular files only, reached through no link, under a
+//! count and a size of their own, and hashed as copied, so what the cycle
 //! holds is what the hash on the record says, or the cycle does not start.
 
 use sha2::{Digest, Sha256};
@@ -11,9 +11,9 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
-/// The most files of one filed folder, as an issue's attached files.
+/// The most files of one filed folder.
 pub const MOST_FILES: usize = 16;
-/// The most bytes of them together, as an issue's attached files.
+/// The most bytes of them together.
 pub const MOST_BYTES: u64 = 4 * 1024 * 1024;
 /// The deepest folder of one filed folder.
 const MOST_DEPTH: usize = 4;
@@ -51,7 +51,7 @@ fn plain(name: &str) -> bool {
 
 /// Copy the folder `src` into `dst`, which must not exist yet. Err, with why,
 /// for a link or anything that is not a folder or a regular file, a name that
-/// is not plain, more files or bytes than an issue's attached files, or a
+/// is not plain, more files or bytes than the limits, or a
 /// file that changed while it was read.
 pub fn copy(src: &Path, dst: &Path) -> Result<Vec<Copied>, String> {
     let top = fs::symlink_metadata(src).map_err(|_| "the filed files are not there".to_string())?;
