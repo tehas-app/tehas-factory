@@ -575,6 +575,18 @@ mod tests {
                 assert_eq!(w.look(&shown).seen, seen, "{status}");
             }
         }
+        // It has the privileges and not the network.
+        for status in [77, 226] {
+            let shown = format!(
+                "echo MainPID=0; echo ExecMainStatus={status}; \
+                 echo NoNewPrivileges=yes; echo PrivateNetwork=no"
+            );
+            assert_eq!(
+                w.look(&shown).seen,
+                Seen::Stopped { named: false },
+                "{status}"
+            );
+        }
         assert_eq!(
             w.look("echo MainPID=0; echo ExecMainStatus=78").seen,
             Seen::NotRunning

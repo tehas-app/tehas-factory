@@ -157,7 +157,7 @@ impl<'r> Opened<'r, '_> {
         let n = self.found.part.map(number).transpose()?;
         let given = given(route.parameters(), query)?;
         let call = match route {
-            Route::Status => Call::Status,
+            Route::Status => Call::ReadStatus,
             Route::Issues => Call::Issues(IssuesArgs::read(&given)?),
             Route::Endings => Call::Endings,
             Route::Events => Call::Events(EventsArgs::read(&given)?),

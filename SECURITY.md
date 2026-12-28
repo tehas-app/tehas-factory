@@ -17,4 +17,4 @@ workflow, after a person approves the run.
 
 ## Supported versions
 
-2.3 and 2.2 get security fixes. 2.2 gets them until 2.4.0 is out.
+2.3 gets security fixes. 2.2 gets none any more: update to the newest 2.3.

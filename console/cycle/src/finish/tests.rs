@@ -644,8 +644,9 @@ fn toolless_path(dir: &Path) -> String {
 fn a_served_finish_builds_its_host_and_asks_its_ports_without_the_tool() {
     let w = World::new("served-no-tool");
     w.kept("feature/issue-7-default", &[("a.txt", "the change\n")]);
-    let mut host =
-        Live::on_path(&toolless_path(&w.dir)).expect("served, the tool's absence is no refusal");
+    let mut host = Live::on_path(&toolless_path(&w.dir))
+        .expect("served, the tool's absence is no refusal")
+        .with_no_container();
     let mut ports = w.ports();
     let got = finish(&w.plan(), &mut host, &mut ports);
     assert_eq!(got.why, "", "the run refused: {}", got.why);
