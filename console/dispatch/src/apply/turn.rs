@@ -146,6 +146,17 @@ impl Writer {
             }
         };
         tehas_core::lock::stamp(&lock);
+        let marks = [
+            ("--add-label", "tehas:planning"),
+            ("--remove-label", PLAN),
+            ("--remove-label", "tehas:question"),
+            ("--remove-label", "needs-human-attention"),
+        ];
+        // Before anything is used up: a turn whose mark would wait for an
+        // earlier write is the next poll's, with everything as it was.
+        if !self.labels_free(n, &marks, log) {
+            return Then::Go;
+        }
         // A turn begins, so none that was refused is owed any more: a poll
         // that ends before this one's unit starts leaves no older command.
         let _ = std::fs::remove_file(self.st(n, ".refused"));
@@ -323,16 +334,7 @@ impl Writer {
         }
         // The turn runs only once the issue is marked as taken.
         self.was_held = false;
-        let marked = self.edit_labels(
-            n,
-            &[
-                ("--add-label", "tehas:planning"),
-                ("--remove-label", PLAN),
-                ("--remove-label", "tehas:question"),
-                ("--remove-label", "needs-human-attention"),
-            ],
-            log,
-        );
+        let marked = self.edit_labels(n, &marks, log);
         if !marked {
             self.put_back(n, &undo, log);
             if first {

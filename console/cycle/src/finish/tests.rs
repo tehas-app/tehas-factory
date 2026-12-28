@@ -24,6 +24,8 @@ use tehas_ports::{
     Actor, Body, Bound, Caller, ChangeFilter, ChangeStates, NewChange, Refusal, Scope, Site, Write,
 };
 
+mod reach;
+
 /// The scratch root of one case.
 fn root(name: &str) -> TestDir {
     TestDir::new(&format!("finish-{name}"))
@@ -415,6 +417,12 @@ impl World {
         Case {
             git: git_program(),
             calls: Vec::new(),
+            held: Done {
+                status: Some(0),
+                out: String::new(),
+                err: String::new(),
+            },
+            after_fetch: None,
         }
     }
 
@@ -462,6 +470,10 @@ fn git_program() -> String {
 struct Case {
     git: String,
     calls: Vec<(String, Vec<String>)>,
+    /// What docker says of who has the workspace.
+    held: Done,
+    /// What happens to the workspace once it was fetched from.
+    after_fetch: Option<Box<dyn FnOnce()>>,
 }
 
 impl Case {
@@ -539,11 +551,20 @@ impl Host for Case {
             .env_remove("GITHUB_TOKEN")
             .output()
             .expect("the program runs");
+        if args.iter().any(|a| a == "--update-shallow") {
+            if let Some(then) = self.after_fetch.take() {
+                then();
+            }
+        }
         Done {
             status: out.status.code(),
             out: String::from_utf8_lossy(&out.stdout).into_owned(),
             err: String::from_utf8_lossy(&out.stderr).into_owned(),
         }
+    }
+
+    fn holders(&mut self, _workspace: &Path) -> Done {
+        self.held.clone()
     }
 
     fn clean(&mut self, dir: &Path) {
@@ -2180,8 +2201,7 @@ fn a_file_the_workspace_excludes_is_not_uncommitted_work() {
 
 #[test]
 fn an_exclude_that_is_a_link_is_not_followed() {
-    // A link the container planted is not read: the file it would have hidden
-    // counts as work that was never committed.
+    // A link the container planted is not read, and the run says which it is.
     let w = World::new("exclude-link");
     w.kept("feature/issue-7-default", &[("a.txt", "x\n")]);
     let elsewhere = w.dir.join("elsewhere");
@@ -2192,7 +2212,8 @@ fn an_exclude_that_is_a_link_is_not_followed() {
     fs::write(w.workspace.join("scratch.log"), "noise\n").unwrap();
     let mut h = w.host();
     let got = finish(&w.plan(), &mut h, &mut w.ports());
-    assert!(got.why.contains("never committed"), "{}", got.why);
+    let why = ".git/info/exclude is a link";
+    assert!(got.why.contains(why), "{}", got.why);
 }
 
 #[test]

@@ -658,6 +658,11 @@ Its notes are its own section of `CHANGELOG.md`, or else what is new under
 `Unreleased` since the tag before it
 ([Release notes](#release-notes-and-the-adopter-action)).
 
+A prerelease may ship a prerelease of the adapter's plugin, a final may not:
+`scripts/tag-release.sh` refuses a final, a patch too and in a dry run too, while
+`api/adapter/component.pin` or `api/plugins-default` of the commit names a plugin
+release that is not a final. Publish the plugin's final and name it in both first.
+
 `scripts/tag-release.sh --pre <alpha|beta|rc>` tags the next prerelease of the
 version `--patch`, `--minor` or `--major` names: from `v0.30.7`,
 `--major --pre alpha` tags `v1.0.0-alpha.1`, and the next run on a newer head
@@ -748,6 +753,20 @@ steps:
    It puts the release in `~<user>/tehas/versions/<fixed>` and points
    `~<user>/tehas/current` at it. Then, as the user, run
    `~/tehas/current/install.sh`: until it has run, the bad plugin stays in use.
+   Then run a plain `tehas update` once more. It does what `install.sh` named
+   under `next:`, the MCP server's unit and the work image, and until it has
+   ended well no cycle starts. `tehas update --check` then ends with 0.
+
+Run a plain `tehas update` before step 7: where only the installed component is
+damaged, the adapter is held too, `tehas update --check` names the file as drift,
+and the update puts it back from the release on the host. Step 7 is for a plugin
+that is bad as released.
+
+With the adapter held, `tehas update` can still read releases while the
+factory has a token that it kept, which lasts an hour at the most. Without one it
+ends with 78, says why and switches nothing: then take step 7. Behind an industry
+the update reads releases without the factory's plugin, so it still names the
+drift there, and step 7 is the way back too.
 
 ### The installer
 

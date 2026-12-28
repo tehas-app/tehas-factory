@@ -25,6 +25,7 @@
 "console/core/src/file.rs" = { count = 1, why = "id says who owns a file" }
 "console/core/src/install.rs" = { count = 1, why = "timeout bounds an install step" }
 "console/core/src/models.rs" = { count = 1, why = "curl asks the host's endpoint for its model list" }
+"console/core/src/plugin/apart.rs" = { count = 1, why = "the program starts itself again to parse a plugin's code, so code that ends the parser ends no command" }
 "console/core/src/plugin/exec.rs" = { count = 1, why = "a plugin's hook runs as a child of its own" }
 "console/core/src/plugin/supervise.rs" = { count = 1, why = "timeout bounds a supervised host's call" }
 "console/core/src/sandbox.rs" = { count = 7, why = "timeout, id and the mounts stand the sandbox, and docker says whether an image carries the credential helper of git" }
@@ -80,8 +81,7 @@
 "console/src/plan/turn.rs" = { count = 6, why = "cp carries a turn's images, and git its checkout" }
 "console/src/platform.rs" = { count = 2, why = "git and timeout read the platform" }
 "console/src/preview/build.rs" = { count = 7, why = "git builds a preview" }
-"console/src/preview/run.rs" = { count = 3, why = "docker runs a preview" }
-"console/src/preview/sweep.rs" = { count = 1, why = "git sweeps a preview's branches" }
+"console/src/preview/run.rs" = { count = 2, why = "docker runs a preview" }
 "console/src/product.rs" = { count = 9, why = "git and mktemp ready the product's scratch checkout, timeout and docker run its check's steps in a container and kill one that hangs, id gives the container the owner's ids, and chmod marks the worktree's setup; its read and push of origin go through the setup's factory git" }
 "console/src/publish.rs" = { count = 2, why = "sh and timeout carry a publish" }
 "console/src/queue.rs" = { count = 3, why = "timeout re-runs this program for the board's epics, tickets and health reads, so a stuck read cannot hold the dashboard" }

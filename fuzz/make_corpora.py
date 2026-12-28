@@ -32,7 +32,9 @@ It writes the seeds of three corpora, and only these three:
                       a top-level await, a parse failure, a missing import,
                       an export assigned again, no run export, a run-time
                       absent interface, and the file-count rule of
-                      `FILES_MAX` at its boundary both ways.
+                      `FILES_MAX` at its boundary both ways. Two seeds
+                      nest: `deep-array.bin` whole, and
+                      `deep-unclosed.bin`, which a campaign found.
 
   corpora/forge_frame/ whole frames a container writes on forge.sock, for
                       `tehas_forge_supervise::fuzz::forge_frame`. The codec
@@ -319,6 +321,12 @@ LINK_NEW = [
      lambda: parts_seed(chain_parts(191))),
     ("chain-257-over.bin", "refused: over FILES_MAX files to join",
      lambda: parts_seed(chain_parts(192))),
+    # Code nested far deeper than an ordinary stack reads, which the
+    # target reads on a stack of its own. It is no longer than the seeds
+    # above: a campaign tries no input longer than its longest seed.
+    ("deep-array.bin", "accepted: an array 3000 deep",
+     lambda: parts_seed(["export const a = " + "[" * 3000 + "]" * 3000 + ";\n"
+                         "export function run(){ return 1; }\n"])),
     # Refusal shapes, one seed each.
     ("own-dollar.bin", "refused: the text holds the operator's tehas$ prefix",
      lambda: parts_seed(['const tehas$m0 = 1;\nexport function run(){ return tehas$m0; }\n'])),

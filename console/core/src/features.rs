@@ -535,6 +535,33 @@ fn gh_stub_with(get: &dyn Fn(&str) -> String, tested: bool) -> bool {
 /// hold the two equal.
 pub const ADAPTER_SOCK_VAR: &str = "TEHAS_ADAPTER_SOCK_DIR";
 
+/// The line of a command that finds no site to ask for `what`: this account
+/// has no adapter host. Root's step for the plugins sets it up, and a person
+/// can leave it out after `tehas setup`, so the line gives the step itself.
+pub fn no_site(what: &str) -> String {
+    no_site_on(what, &|name| std::env::var(name).unwrap_or_default())
+}
+
+fn no_site_on(what: &str, var: &dyn Fn(&str) -> String) -> String {
+    let cure = if industry_runs(var) {
+        INDUSTRY_WRITES_IT
+    } else {
+        "run root's step for its user: sudo /opt/tehas/bootstrap.sh plugins <user> --repo \
+         <owner/name>. Where /opt/tehas is missing, host/docs/bootstrap.md makes it"
+    };
+    format!("no site serves {what}: the adapter host of this instance is not set up: {cure}")
+}
+
+/// What a person does on a factory that an industry runs, where no step is
+/// done by hand: the industry writes the instance's files and installs them.
+pub(crate) const INDUSTRY_WRITES_IT: &str = "run on the industry's host, with this factory's \
+    name: sudo industry factory create <name>";
+
+/// Whether an industry runs this factory, by the settings it writes.
+pub(crate) fn industry_runs(var: &dyn Fn(&str) -> String) -> bool {
+    !(var("TEHAS_MANAGER_NAME").is_empty() && var("TEHAS_MANAGER_VERSION").is_empty())
+}
+
 /// The lookup the callers build over the process's environment for the
 /// adapter branch: reads with `var_os`, so a value set to bytes that are
 /// no text is a set value too, given back with those bytes replaced. The
@@ -1187,6 +1214,31 @@ mod tests {
             set,
             features: features.to_vec(),
         })
+    }
+
+    /// A factory of its own is sent to root's step, and one that an industry
+    /// runs to the industry's command and to no step by hand.
+    #[test]
+    fn what_finds_no_site_names_the_step_of_its_kind_of_factory() {
+        let said = |set: &str| {
+            let var = |name: &str| if name == set { "x" } else { "" }.to_string();
+            no_site_on("the ticket reads", &var)
+        };
+        let start = "no site serves the ticket reads: ";
+        let own = said("");
+        assert!(own.starts_with(start), "{own}");
+        let step = "sudo /opt/tehas/bootstrap.sh plugins <user> --repo <owner/name>";
+        assert!(own.contains(step), "{own}");
+        assert!(!own.contains("industry"), "{own}");
+        for name in ["TEHAS_MANAGER_NAME", "TEHAS_MANAGER_VERSION"] {
+            let run = said(name);
+            assert!(run.starts_with(start), "{run}");
+            assert!(
+                run.ends_with(": sudo industry factory create <name>"),
+                "{run}"
+            );
+            assert!(!run.contains("bootstrap.sh"), "{run}");
+        }
     }
 
     #[test]

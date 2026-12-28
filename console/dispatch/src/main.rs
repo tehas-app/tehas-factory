@@ -87,6 +87,9 @@ fn ask(a: &[&str]) -> Ask {
 }
 
 fn main() {
+    if let Some(rc) = tehas_core::plugin::apart::asked() {
+        std::process::exit(rc.into());
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let dry = match ask(&a) {
@@ -235,15 +238,10 @@ fn main() {
 
 /// Why the poll stops when the preflight kept no site: with no site standing
 /// no port answers the ticket reads and the poll could decide from no queue.
-/// The line says what failed and what a person does next, as the console
-/// says it where no site serves the tickets port: the cure is to stand up
-/// the operator site of the adapter host.
-fn poll_refusal(site_kept: bool) -> Option<&'static str> {
-    (!site_kept).then_some({
-        "no site serves the ticket reads: stand up the operator site of the \
-         adapter host, the install of the plugin's host for this instance, \
-         and the poll reads and writes through it"
-    })
+/// The line says what failed and what a person does next, in the words the
+/// console says it where no site serves a port.
+fn poll_refusal(site_kept: bool) -> Option<String> {
+    (!site_kept).then(|| tehas_core::features::no_site("the ticket reads"))
 }
 
 /// The site the operator's adapter gave at start-up, kept on the adapter
@@ -388,12 +386,34 @@ fn marks_of() -> tehas_dispatch::apply::MarkOf {
 /// A mark as the label word it is spelled by, for the queue's mapping of
 /// marks back to the words the snapshot names them by. The kept site's
 /// word, as `marks_of` asks its inverse; with none kept the empty word,
-/// as a mark no label is answers already.
+/// as a mark no label is answers already. The site is asked once for a mark:
+/// this program runs one poll, and every issue that carries the mark asks
+/// again ([`name_once`]).
 fn mark_name(mark: &tehas_ports::Mark) -> String {
-    poll_site()
-        .ok()
-        .map(|site| site.mark_name(mark))
-        .unwrap_or_default()
+    static NAMES: std::sync::Mutex<Option<Names>> = std::sync::Mutex::new(None);
+    let mut names = NAMES.lock().unwrap_or_else(|p| p.into_inner());
+    name_once(names.get_or_insert_default(), mark, || {
+        poll_site()
+            .ok()
+            .map(|site| site.mark_name(mark))
+            .unwrap_or_default()
+    })
+}
+
+/// The words the site has named, by mark.
+type Names = std::collections::HashMap<tehas_ports::Mark, String>;
+
+/// The word of `mark`, from `names` or else from `ask`, which `names` then
+/// keeps. An empty word is not kept: it can be a question that failed.
+fn name_once(names: &mut Names, mark: &tehas_ports::Mark, ask: impl FnOnce() -> String) -> String {
+    if let Some(name) = names.get(mark) {
+        return name.clone();
+    }
+    let name = ask();
+    if !name.is_empty() {
+        names.insert(mark.clone(), name.clone());
+    }
+    name
 }
 
 /// A marker as the site writes it, for the comment mapping: no text for a
@@ -551,8 +571,8 @@ fn handles_of() -> tehas_ports::Got<tehas_dispatch::apply::Handles> {
 mod tests {
     use super::{
         adapter_on, ask, assignee_of, board, board_of, dispatch_lender, handles, handles_of,
-        let_go, marks_of, named_link, poll_refusal, poll_site, preflight, usage, Ask, LINK,
-        OPERATOR,
+        let_go, marks_of, name_once, named_link, poll_refusal, poll_site, preflight, usage, Ask,
+        Names, LINK, OPERATOR,
     };
     use std::io::Read as _;
     use std::os::unix::net::UnixListener;
@@ -634,6 +654,28 @@ mod tests {
             kept.display(),
             law_token()
         )
+    }
+
+    /// A name is asked for until there is one, and then no more; another
+    /// mark's is its own.
+    #[test]
+    fn a_name_is_kept_and_an_empty_answer_is_not() {
+        let mut names = Names::new();
+        let epic = tehas_ports::Mark::Epic;
+        let asked = std::cell::Cell::new(0);
+        let mut ask = |mark, says: &str| {
+            name_once(&mut names, mark, || {
+                asked.set(asked.get() + 1);
+                says.to_string()
+            })
+        };
+        assert_eq!(ask(&epic, ""), "");
+        assert_eq!(ask(&epic, "one"), "one");
+        assert_eq!(ask(&epic, "other"), "one");
+        assert_eq!(asked.get(), 2);
+        let approve = tehas_ports::Mark::Act(tehas_ports::Act::Approve);
+        assert_eq!(ask(&approve, "yes"), "yes");
+        assert_eq!(asked.get(), 3);
     }
 
     /// The direct arm lends the host's own row of the token command: the
@@ -1066,10 +1108,13 @@ mod tests {
     /// failed and what a person does next, and it is the only refusal the
     /// program has on that road. With a site kept nothing is refused.
     #[test]
-    fn the_poll_without_a_site_stops_naming_the_operator_site() {
+    fn the_poll_without_a_site_stops_naming_roots_step() {
         let line = poll_refusal(false).expect("a run with no site stops");
         assert!(line.contains("no site serves the ticket reads"), "{line}");
-        assert!(line.contains("operator site"), "{line}");
+        assert!(
+            line.contains("sudo /opt/tehas/bootstrap.sh plugins <user>"),
+            "{line}"
+        );
         assert!(line.contains("adapter host"), "{line}");
         assert!(poll_refusal(true).is_none(), "a kept site is refused");
     }

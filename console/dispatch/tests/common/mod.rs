@@ -2530,6 +2530,8 @@ pub fn patched_of(world: &tehas_ports::fake::World, n: u64) -> Vec<Patched> {
 /// write answers as the fake answers it.
 pub struct CleanIds {
     inner: std::sync::Arc<dyn tehas_ports::Site>,
+    /// The marks whose name was asked for, one row an ask.
+    pub names: std::sync::Mutex<Vec<tehas_ports::Mark>>,
 }
 
 /// The same id without `:`: the node id the store keeps.
@@ -2539,7 +2541,10 @@ pub fn clean_id(id: &tehas_ports::MarkId) -> tehas_ports::MarkId {
 
 impl CleanIds {
     pub fn new(site: std::sync::Arc<dyn tehas_ports::Site>) -> Self {
-        Self { inner: site }
+        Self {
+            inner: site,
+            names: Default::default(),
+        }
     }
 }
 
@@ -2618,6 +2623,7 @@ impl tehas_ports::Site for CleanIds {
     /// like `tehas:question` answers its typed mark, and a mark write that
     /// adds a label lands as the typed mark it is on a real host.
     fn mark_name(&self, mark: &tehas_ports::Mark) -> String {
+        self.names.lock().unwrap().push(mark.clone());
         let text = table_mark_name(mark);
         if text.is_empty() {
             self.inner.mark_name(mark)
@@ -2642,6 +2648,7 @@ impl tehas_ports::Site for CleanIds {
     fn until(&self, until: tehas_ports::At) -> std::sync::Arc<dyn tehas_ports::Site> {
         std::sync::Arc::new(Self {
             inner: self.inner.until(until),
+            names: Default::default(),
         })
     }
 }

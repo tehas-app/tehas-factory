@@ -133,19 +133,6 @@ fn no_turn(why: &str) -> String {
     format!("Tehas ran no planning turn: {}. This instance gives a session the images a reply links, and a plan made without one of them may be the wrong plan. Reply again to run the turn.", disarm(why))
 }
 
-/// The line a notice meets with no site standing, in the words the
-/// dispatcher's poll says: what failed, and that the cure is to stand up the
-/// operator site of the adapter host. The notices of the plan go through it.
-const NO_SITE_WRITES: &str = "no site serves the ticket writes: stand up the \
-    operator site of the adapter host, the install of the plugin's host for \
-    this instance, and the plan's notices go through it";
-
-/// The line of the issue read with no site standing, in the poll's frame:
-/// the plan reads the issue through the operator site.
-const NO_SITE_READS: &str = "no site serves the ticket reads: stand up the \
-    operator site of the adapter host, the install of the plugin's host for \
-    this instance, and the plan reads the issue through it";
-
 /// The writes of a run, with everything the branch settles on given by the
 /// caller so a law can drive it, as the start's laws drive their read: the
 /// environment `lookup`, the instance's `home` and its `pin` on record as
@@ -199,7 +186,10 @@ fn comment_on(branch: &Branch<'_>, issue: &str, body: &str) {
             }
         }
         crate::wiring::Settled::Refused(why) => eprintln!("tehas plan: {why}"),
-        crate::wiring::Settled::Direct => eprintln!("tehas plan: {NO_SITE_WRITES}"),
+        crate::wiring::Settled::Direct => eprintln!(
+            "tehas plan: {}",
+            tehas_core::features::no_site("the ticket writes")
+        ),
     }
 }
 
@@ -250,7 +240,9 @@ fn issue_text(issue: &str, branch: &Branch<'_>) -> Result<String, String> {
     ) {
         crate::wiring::Settled::Site(site) => site,
         crate::wiring::Settled::Refused(why) => return Err(why),
-        crate::wiring::Settled::Direct => return Err(NO_SITE_READS.to_string()),
+        crate::wiring::Settled::Direct => {
+            return Err(tehas_core::features::no_site("the ticket reads"))
+        }
     };
     let Ok(no) = issue.parse::<std::num::NonZeroU64>() else {
         return Err("the issue is no number".to_string());
@@ -617,7 +609,9 @@ impl Waiting<'_> {
         ) {
             crate::wiring::Settled::Site(site) => site,
             crate::wiring::Settled::Refused(why) => return Err(unread(&why)),
-            crate::wiring::Settled::Direct => return Err(unread(NO_SITE_READS)),
+            crate::wiring::Settled::Direct => {
+                return Err(unread(&tehas_core::features::no_site("the ticket reads")))
+            }
         };
         let no: std::num::NonZeroU64 =
             (self.issue.parse()).map_err(|_| unread("the issue is no number"))?;
@@ -2062,9 +2056,10 @@ mod tests {
         plant_drop_in(&person, "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=\n");
         let bare = temp_home("person-planbare");
         env::set_var("TEHAS_REPO", "acme/widget");
+        let none = tehas_core::features::no_site("the ticket reads");
         for (of, says) in [
             (&person, "names a blank TEHAS_ADAPTER_SOCK_DIR"),
-            (&bare, NO_SITE_READS),
+            (&bare, none.as_str()),
         ] {
             let pairs = vec![
                 pair(tehas_core::features::TEST_VAR, "adapter"),

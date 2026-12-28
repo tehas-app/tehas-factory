@@ -97,7 +97,8 @@ sha2 = "0.10"
 pulldown-cmark = { version = "0.13", default-features = false }
 # The opens of `git.status` (src/plugin/gitcall.rs): each part of a work
 # tree path opened from the one before, no symbolic link followed, and
-# the stat data of the open file, with no unsafe code.
+# the stat data of the open file, with no unsafe code. The limits of the
+# process that reads a plugin's code (src/plugin/apart.rs).
 rustix = { version = "1", default-features = false, features = ["fs", "net", "process", "std", "event"] }
 # git's blob id of a work tree file that `git.status` reads, with the
 # collision check git itself makes.

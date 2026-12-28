@@ -45,6 +45,10 @@ when that release is the new version or a later one. Otherwise it names both
 releases, says `update industry first` and stops with 78. The host goes on
 with the version it ran.
 
+The version that a host runs is the one that asks, and v2.2.3 does not ask yet:
+an update from it goes on whatever release the industry knows. Upgrade the
+industry first yourself.
+
 `tehas update --check` asks the same and changes nothing. It downloads nothing
 either, so of a version that is not on the host yet it compares the releases
 alone, and says that the update stops unless both ask the same questions.

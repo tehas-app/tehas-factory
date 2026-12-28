@@ -647,6 +647,14 @@ impl Writer {
         true
     }
 
+    /// True when this poll's settle already read this write done: its
+    /// landing belongs to the call that landed it, not to this one. The
+    /// key is the one `send` looks the row up by.
+    fn write_looked(&self, n: u64, write: &Write) -> bool {
+        let looked = write_key(n, write).and_then(|k| self.looked.get(&k));
+        matches!(looked, Some(Looked::Done(_)))
+    }
+
     /// A write of the ports, journaled: one this poll's settle found done is not sent again, one it could not
     /// read is not sent at all (`looked`, by the write as its row keeps it).
     /// `Done` holds the id a comment was given, else nothing.
@@ -809,7 +817,7 @@ impl Writer {
         log: &mut Vec<String>,
     ) {
         self.was_held = true;
-        let key = format!("{} holds {what} of #{n}", hold.row);
+        let key = format!("{} holds {what} of #{n}", settle::named(hold));
         if self.waits.lines().any(|l| l == key) {
             return;
         }
@@ -819,7 +827,7 @@ impl Writer {
         let ended = hold.ended.min(most);
         let from = tehas_core::journal::settle::Settles::of(ended, self.settle_seconds).from();
         log.push(format!(
-            "#{n}: {what} waits: an earlier write that sets it otherwise (action {}) got no answer and may still land until {}; a later poll makes it",
+            "#{n}: {what} waits: an earlier write that sets it otherwise (action {}) got no answer and may still land until {}; a later poll decides it again",
             hold.row,
             tehas_core::time::iso(from)
         ));
@@ -1003,6 +1011,16 @@ impl Writer {
         false
     }
 
+    /// The write that puts `label` on, or takes it off. None for one that is no
+    /// mark this poll knows.
+    fn label_write(&self, key: &TicketKey, label: &str, on: bool) -> Option<Write> {
+        let (ticket, mark) = (key.clone(), (self.mark_of)(label)?);
+        Some(match on {
+            true => Write::Mark { ticket, mark },
+            false => Write::Unmark { ticket, mark },
+        })
+    }
+
     /// One part of a label change: `label` put on (`on`) or taken off. False,
     /// with its line said, when it did not go: the change stops there.
     fn mark_part(
@@ -1014,15 +1032,9 @@ impl Writer {
         fail: &str,
         log: &mut Vec<String>,
     ) -> bool {
-        let Some(mark) = (self.mark_of)(label) else {
+        let Some(write) = self.label_write(key, label, on) else {
             log.push(format!("{}: {label} is no mark this poll knows", fail));
             return false;
-        };
-        let ticket = key.clone();
-        let write = if on {
-            Write::Mark { ticket, mark }
-        } else {
-            Write::Unmark { ticket, mark }
         };
         let wrote = self.send(n, &write);
         self.label_landed(n, wrote, fail, log)

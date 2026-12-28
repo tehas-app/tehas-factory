@@ -34,6 +34,9 @@ use tehas_operator::cases::{self, Ran};
 const USAGE: &str = "usage: tehas-operator test <dir> [--filter <text>]";
 
 fn main() -> ExitCode {
+    if let Some(rc) = tehas_core::plugin::apart::asked() {
+        return ExitCode::from(rc);
+    }
     let given: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = given.iter().map(String::as_str).collect();
     let code = match words[..] {

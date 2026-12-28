@@ -22,6 +22,9 @@ use tehas_core::text::masked;
 /// How long one call may take before its process group is signalled.
 pub const BOUND: Duration = Duration::from_secs(600);
 
+/// How long docker may take to say who has a workspace.
+const ASKED: Duration = Duration::from_secs(30);
+
 /// How long a call that outlived [`BOUND`] gets to leave after TERM.
 pub const GRACE: Duration = Duration::from_secs(10);
 
@@ -96,6 +99,10 @@ pub trait Host {
     /// `dir` is the directory to ask in: the run's repository.
     fn run(&mut self, program: &str, args: &[String], dir: &Path) -> Done;
 
+    /// The ids of the running containers that have `workspace` mounted, one a
+    /// line, as docker prints them.
+    fn holders(&mut self, workspace: &Path) -> Done;
+
     /// Take the run's scratch away, the one thing every path does.
     fn clean(&mut self, dir: &Path);
 }
@@ -151,11 +158,28 @@ impl Host for Live {
         bounded(program, args, dir)
     }
 
+    fn holders(&mut self, workspace: &Path) -> Done {
+        within("docker", &who_has(workspace), Path::new("/"), ASKED, GRACE)
+    }
+
     fn clean(&mut self, dir: &Path) {
         if dir_exists(dir) {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
+}
+
+/// The words that ask docker for the running containers with `workspace` among
+/// their mounts. Docker keeps the name it was given, which may lead through a
+/// link, so the folder's real name is asked for as well.
+pub(super) fn who_has(workspace: &Path) -> Vec<String> {
+    let mut args = ["ps", "--quiet", "--no-trunc"].map(String::from).to_vec();
+    let real = workspace.canonicalize().ok();
+    for named in [Some(workspace), real.as_deref()].into_iter().flatten() {
+        args.push("--filter".to_string());
+        args.push(format!("volume={}", named.display()));
+    }
+    args
 }
 
 /// The words of a call of git, the pins of [`PINS`] before everything else: one

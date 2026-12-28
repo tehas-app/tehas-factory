@@ -425,9 +425,10 @@ fn of_several_run_logs_of_the_issue_only_the_newest_is_read() {
     );
     let said = stand.notes();
     lacks(&said, "lied-step");
+    // The one word of it that the record has too.
     has(
         &said,
-        &format!("last step `{BRANCH}` read from its run log"),
+        "last step `featureissue-7-install-sh-checks-instanc` read from its run log",
     );
     has(&said, "handed off with its pull request open");
 }

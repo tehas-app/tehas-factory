@@ -47,7 +47,7 @@ use std::time::Duration;
 #[cfg(any(test, feature = "testing"))]
 pub use crate::compile::CompileHold;
 use crate::compile::{Cache, Compile};
-use tehas_core::plugin::dist::link;
+use tehas_core::plugin::apart;
 use tehas_core::plugin::door::{self, KIND_ASK, KIND_FORGET};
 use tehas_plugin_api::bindings::tehas::plugin::model::ChatRequest;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
@@ -494,18 +494,21 @@ impl Model for Bundle {
     }
 }
 
-/// The one script of an ask's files (`tehas_core::plugin::dist::link`).
-fn joined(entry: &str, files: &[(String, String)]) -> Result<String, String> {
+/// The one script of an ask's files (`tehas_core::plugin::dist::link`),
+/// joined in a process apart: code that ends its parser ends this ask and
+/// not the door.
+fn joined(entry: &str, files: &[(String, String)], within: Duration) -> Result<String, String> {
     let driver = interface("driver").unwrap_or_default();
     let (package, version) = driver
         .split_once("/driver@")
         .ok_or("the world names no package")?;
-    link::link(entry, package, version, &|path| {
+    let file = |path: &str| {
         files
             .iter()
             .find(|(at, _)| at == path)
             .map(|(_, text)| text.clone())
-    })
+    };
+    apart::link(entry, package, version, &file, within)
 }
 
 /// The door: the operator behind it, the peer every connection must
@@ -1066,8 +1069,9 @@ impl Service {
                 (&compiled, None)
             }
             Code::Script { entry, files } => {
-                let source =
-                    joined(entry, files).map_err(|why| failed(wasmtime::Error::msg(why)))?;
+                let within = Duration::from_millis(ask.timeout_ms).min(apart::WITHIN);
+                let source = joined(entry, files, within)
+                    .map_err(|why| failed(wasmtime::Error::msg(why)))?;
                 (self.script()?.component(), Some((entry.as_str(), source)))
             }
         };

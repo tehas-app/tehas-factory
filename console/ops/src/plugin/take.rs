@@ -56,7 +56,7 @@ struct Stage(PathBuf);
 impl Drop for Stage {
     fn drop(&mut self) {
         // What is left is cleared by the next take or update.
-        let _gone = fs::remove_dir_all(&self.0);
+        let _gone = prepare::gone(&self.0);
     }
 }
 
@@ -74,11 +74,9 @@ const OURS: &str = "pack-take-";
 
 /// What a killed take left of the plugin `name`, removed: the repository it
 /// judged in, a pack in the store whose index had not followed, and its locks.
+/// With it, a copy that a killed update or review was fetching anew.
 pub fn clear(home: &Path, name: &str) -> io::Result<()> {
-    match fs::remove_dir_all(stage(home, name)) {
-        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
+    unless_gone(prepare::gone(&stage(home, name)))?;
     let repo = prepare::dir(home, name).join("repo.git");
     unlock(&repo)?;
     let lock = |path: &Path| path.extension().is_some_and(|e| e == "lock");
@@ -90,6 +88,11 @@ pub fn clear(home: &Path, name: &str) -> io::Result<()> {
     };
     let day = Duration::from_secs(24 * 60 * 60);
     old(&repo.join(PACKS), day, unfinished)?;
+    let anew = |path: &Path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with(prepare::ANEW)
+    };
+    old(&prepare::dir(home, name), day, anew)?;
     let listed = match fs::read_dir(repo.join(PACKS)) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         listed => listed?,
@@ -254,7 +257,7 @@ fn unlock(repo: &Path) -> io::Result<()> {
     unless_gone(fs::remove_file(&ours))
 }
 
-/// What a kill left in `dir`, removed: each file that `is` one of git's own
+/// What a kill left in `dir`, removed: each file or folder that `is` there
 /// for a while, once it is older than `most`.
 fn old(dir: &Path, most: Duration, is: impl Fn(&Path) -> bool) -> io::Result<()> {
     let listed = match fs::read_dir(dir) {
@@ -271,7 +274,7 @@ fn old(dir: &Path, most: Duration, is: impl Fn(&Path) -> bool) -> io::Result<()>
             m => m?.modified()?.elapsed().unwrap_or_default(),
         };
         if age > most {
-            unless_gone(fs::remove_file(&path))?;
+            unless_gone(prepare::gone(&path))?;
         }
     }
     Ok(())
@@ -349,7 +352,7 @@ fn judge(
             "index-pack",
             "--strict",
             "--threads=1",
-            "objects/pack/pack-take.pack",
+            &path.display().to_string(),
         ],
     )?;
     if !indexed.ok {
@@ -406,16 +409,23 @@ pub fn take(
     let dir = prepare::dir(home, name);
     let repo = dir.join("repo.git");
     clear(home, name).map_err(|e| host("what an earlier take left could not be removed", &e))?;
-    if repo.join("HEAD").is_file() {
-        if whole(x, until, &repo, commit)?.is_some() {
-            keep(x, (&repo, commit), until)?;
-            return Ok(Took::There);
-        }
-    } else {
+    let mut damaged = false;
+    if fs::symlink_metadata(&repo).is_err() {
         prepare::init(x, &repo.display().to_string()).map_err(Stop::Host)?;
+    } else if whole(x, until, &repo, commit)?.is_some() {
+        keep(x, (&repo, commit), until)?;
+        return Ok(Took::There);
+    } else {
+        damaged = prepare::damaged(x, &repo.display().to_string());
     }
     let stage = Stage(stage(home, name));
     let pack = judge(x, (&stage.0, commit), from, limits, until)?;
+    if damaged {
+        keep(x, (&stage.0, commit), until)?;
+        prepare::replace(&stage.0, &repo)
+            .map_err(|e| host("the damaged store could not be replaced", &e))?;
+        return Ok(Took::Taken);
+    }
     move_in(x, (&repo, commit), &pack, until).inspect_err(|_| {
         // Nothing is kept of a take that did not end well. The index first,
         // so that what a failure leaves here counts for nothing.
@@ -516,11 +526,9 @@ mod tests {
             "-c",
             "user.email=t@example.invalid",
         ];
-        let all: Vec<&str> = who.iter().chain(args).copied().collect();
-        let done = Host.run(&Cmd::git(
-            Git::Local,
-            fetch::git(&repo.display().to_string(), &all),
-        ));
+        let at = ["-C".to_string(), repo.display().to_string()];
+        let all = who.iter().chain(args).map(|a| a.to_string());
+        let done = Host.run(&Cmd::git(Git::Local, at.into_iter().chain(all).collect()));
         assert!(done.ok, "{args:?}: {}", done.err);
         done.text()
     }
@@ -666,6 +674,41 @@ mod tests {
         git(&w.store(), &["index-pack", &at.display().to_string()]);
         assert_eq!(w.take(&w.pack), Ok(Took::Taken));
         assert_eq!(w.take(&w.pack), Ok(Took::There));
+    }
+
+    /// A damaged store is replaced by the pack that was taken, and by no
+    /// other, and git does not work in the repository around the home.
+    #[test]
+    fn a_damaged_store_is_replaced_by_the_commit_that_is_taken() {
+        let harms: [fn(&Path); 3] = [
+            |store| fs::write(store.join("HEAD"), "").unwrap(),
+            |store| fs::remove_file(store.join("HEAD")).unwrap(),
+            |store| {
+                fs::remove_dir_all(store).unwrap();
+                fs::create_dir(store).unwrap();
+            },
+        ];
+        for harm in harms {
+            let w = world("take-damaged");
+            git(&w.home, &["init", "--quiet"]);
+            assert_eq!(w.take(&w.pack), Ok(Took::Taken));
+            harm(&w.store());
+            let outer = w.home.join(".git").display().to_string();
+            assert_eq!(git(&w.store(), &["rev-parse", "--absolute-git-dir"]), outer);
+            assert!(matches!(w.take(b""), Err(Stop::Refused(_))));
+            assert_eq!(git(&w.store(), &["rev-parse", "--absolute-git-dir"]), outer);
+            assert_eq!(w.take(&w.pack), Ok(Took::Taken));
+            assert_eq!(w.take(&w.pack), Ok(Took::There));
+            let keep = fetch::keep_ref(&w.commit);
+            assert_eq!(git(&w.store(), &["rev-parse", &keep]), w.commit);
+            assert_eq!(
+                fs::read_dir(prepare::dir(&w.home, NAME)).unwrap().count(),
+                1
+            );
+            let all = ["cat-file", "--batch-all-objects", "--batch-check"];
+            assert_eq!(git(&w.home, &all), "");
+            assert_eq!(git(&w.home, &["for-each-ref"]), "");
+        }
     }
 
     #[test]
@@ -1019,6 +1062,10 @@ mod tests {
             left(".tmp-4711-pack-aB3xYz.pack", true),
         ];
         let young = left("tmp_pack_cD4wVu", false);
+        // A copy that a killed update was fetching anew, and one that runs.
+        let anew = ["anew-1.git", "anew-2.git"].map(|n| prepare::dir(&w.home, NAME).join(n));
+        anew.iter().for_each(|d| fs::create_dir(d).unwrap());
+        File::open(&anew[0]).unwrap().set_modified(old).unwrap();
         // The note of a clean-up that runs, of a program that is gone.
         let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
         let note = store.join("gc.pid");
@@ -1036,6 +1083,7 @@ mod tests {
         clear(&w.home, NAME).unwrap();
         assert!(!of_old.iter().any(|p| p.exists()), "{of_old:?}");
         assert!(young.exists() && note.exists());
+        assert!(!anew[0].exists() && anew[1].exists());
         prepare::prune(&mut Host, &w.home, &w.pin(), 60).unwrap();
         assert!(!young.exists() && !note.exists());
         let packs = fs::read_dir(store.join(PACKS)).unwrap().flatten();

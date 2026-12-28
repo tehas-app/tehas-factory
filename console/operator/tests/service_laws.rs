@@ -644,6 +644,40 @@ fn a_door_without_its_protections_takes_no_job() {
     }
 }
 
+/// A script whose code nests too deep to be joined fails its own ask. The
+/// program stands and runs the next one.
+#[test]
+fn a_script_that_nests_too_deep_ends_its_ask_and_not_the_door() {
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let path = keep.path().join("var/sock/op.sock");
+    fs::create_dir_all(path.parent().expect("a sock directory")).expect("the sock directory");
+    op_dir(keep.path());
+    let listener = UnixListener::bind(&path).expect("the door's socket");
+    let (mut door, _held) = door_on_stdin(Stdio::from(OwnedFd::from(listener)));
+    let job = |a: &Ask| {
+        let bound = Duration::from_secs(120);
+        ask_the_door(&path, a, vec![Script::Say], &Release::new(), bound).0
+    };
+    let entry = "dist/driver/main.js".to_string();
+    let mut deep = law_ask("deep", 1);
+    deep.code = Code::Script {
+        files: vec![(entry.clone(), "[\n".repeat(100_000))],
+        entry,
+    };
+    let first = job(&deep);
+    let second = job(&law_ask("law", 2));
+    let stands = door.try_wait().expect("the door is asked").is_none();
+    let _ = door.kill();
+    let out = door.wait_with_output().expect("the door ended");
+    let said = String::from_utf8_lossy(&out.stderr);
+    let Err(Stopped::Ended(Ended::Failed(why))) = first else {
+        panic!("the deep script came to {first:?}: {said}");
+    };
+    assert!(why.contains("it ended the reader by signal "), "{why}");
+    assert_eq!(second.expect("the next job runs"), ALLOW);
+    assert!(stands, "the door ended: {said}");
+}
+
 /// The door's program looks at itself before each job, not at its start
 /// alone. A container's network comes up beside it: the door that ran one
 /// job runs no other once an interface is there, with no address yet, and
