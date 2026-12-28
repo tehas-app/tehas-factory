@@ -95,9 +95,9 @@ nothing reads it: take it out. The update stops and removes
 `tehas-review.timer` and `tehas-review.service` where an earlier release left
 them.
 
-The host panel left core in 2.0 and returns as a plugin; `tehas top` stays.
-A line of `TEHAS_TOP` still loads, with one warning, and nothing reads it:
-take it out. The update stops and removes `tehas-top.service` and the last
+The host panel left core in 2.0; `tehas top` stays, and core makes no host
+feed. A line of `TEHAS_TOP` still loads, with one warning, and nothing reads
+it: take it out. The update stops and removes `tehas-top.service` and the last
 `~/tehas/live/top.json` where an earlier release left them.
 
 ### Before updating to 2.4: classic goes
@@ -124,6 +124,27 @@ so do this on the old version, before `tehas update`:
 4. **Take the label `tehas:classic` off.** An issue that carries it starts
    nothing on 2.4, and the issue says so, until an account named in
    `TEHAS_ALLOWED_LABELERS` takes the label off.
+5. **Take out the pi-rukas settings that 3.0 does not have.** The sandbox
+   image moves to pi-rukas 3.0, and a cycle whose `instance.env` sets one of
+   these, whatever its value, is refused with 78 and parked with the setting
+   named. The update does not look for them:
+   `PI_ENSEMBLE_CLAIM_STALE_MS`,
+   `PI_ENSEMBLE_CROSS_GROUP_CONFLICTS`,
+   `PI_ENSEMBLE_DECISION_BUDGET_SCOPE_FENCE`,
+   `PI_ENSEMBLE_DECISION_MODE_SCOPE_FENCE`,
+   `PI_ENSEMBLE_DECISION_TIMEOUT_MS_SCOPE_FENCE`,
+   `PI_ENSEMBLE_LEAN_DETECT_VERIFY`,
+   `PI_ENSEMBLE_LEAN_DIRECT_COMPLETE_FIX`,
+   `PI_ENSEMBLE_LEAN_DIRECT_LENGTH_REBUY`,
+   `PI_ENSEMBLE_LEAN_DIRECT_PROOF_FIX`,
+   `PI_ENSEMBLE_QUEUE_DEFER_CAP_MS`,
+   `PI_ENSEMBLE_QUEUE_HALT_ON_FAILURE`,
+   `PI_ENSEMBLE_QUEUE_ORDERING`,
+   `PI_ENSEMBLE_REVIEW_CAP_MS`,
+   `PI_ENSEMBLE_SKIP_RATCHET` and
+   `PI_ENSEMBLE_VERIFY_COMMAND_CRITERIA`.
+   A repository that has no `.pi/work.json` needs one with `verify.test`: see
+   [the lean driver's settings](/new-project#the-lean-drivers-settings).
 
 A host that follows a pi-rukas line of its own also needs a newer one: step 1
 of [From a release](#from-a-release) says which.
@@ -317,7 +338,7 @@ updating to 2.4](#before-updating-to-24-classic-goes) first.
    sets when the target's sandbox image does not run on that line: such a line
    gives the host the target's programs with no image that can run them, and
    every issue started is parked. From 2.4 the image runs the lean driver, so
-   the line is `release:2` or one of its minors from 2.2 on; an older line, a
+   the line is `release:3`, `release:2` or one of their minors from 2.2 on; an older line, a
    later one and a bare `release` are refused (the pi-rukas row of the
    [update contract](/contract)). 2.1 to 2.3 take a line from 0.17 up to 1.0,
    and 2.2 and 2.3 refuse a later one, also on the way back. The refusal names
