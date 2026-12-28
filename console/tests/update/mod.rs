@@ -1528,7 +1528,7 @@ pub fn lacks(got: &str, want: &str) {
 /// at root's place on this machine, which no test makes: nothing, a clone, or a
 /// folder that is none, as the work image of a cycle has one. Gives what
 /// follows the first line where commands are printed, and None where that line
-/// says why there are none. The words for each kind of copy are held by name in
+/// says why there are none. The whole words for each kind of copy are held in
 /// the tests of console/ops/src/update/root.rs.
 #[track_caller]
 pub fn step_here(step: &str) -> Option<&str> {
@@ -1536,22 +1536,26 @@ pub fn step_here(step: &str) -> Option<&str> {
     let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let place = fs::symlink_metadata("/opt/tehas");
     let git = fs::symlink_metadata("/opt/tehas/.git");
-    let words: &[&str] = if place.as_ref().is_err_and(gone) {
-        &["  sudo git clone "]
+    // How the first line begins and how it ends. A clone's line ends with the
+    // place it makes; what stands there already is named before the verb.
+    let lines: &[(&str, &str)] = if place.as_ref().is_err_and(gone) {
+        &[("  sudo git ", " /opt/tehas")]
     } else if git.as_ref().map_or_else(gone, |m| !m.is_dir()) {
-        &[NONE]
+        &[(NONE, "")]
     } else {
         // Whose clone it is, and whether it is shut, is not judged twice.
         &[
-            "  sudo git -C /opt/tehas fetch --tags origin",
-            "  sudo chmod -R go+rX /opt/tehas",
-            NONE,
+            ("  sudo git ", " /opt/tehas fetch --tags origin"),
+            ("  sudo chmod -R go+rX ", "/opt/tehas"),
+            (NONE, ""),
         ]
     };
     let (first, rest) = step.split_once('\n').unwrap_or((step, ""));
     assert!(
-        words.iter().any(|w| first.starts_with(w)),
-        "none of {words:?} begins root's step: {step}"
+        lines
+            .iter()
+            .any(|(begins, ends)| first.starts_with(begins) && first.ends_with(ends)),
+        "none of {lines:?} is how root's step begins and ends its first line: {step}"
     );
     let commands = first.starts_with("  sudo git ");
     if !commands {

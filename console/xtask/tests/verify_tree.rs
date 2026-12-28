@@ -104,7 +104,7 @@ fn a_file_that_a_step_leaves_in_the_checkout_fails_the_gate_and_is_named() {
             gate(&d, &tree, mode),
             (
                 Some(1),
-                format!("FAIL  {STEP}\n      new   ?? {left}\n      git status says other than when this run began. A step or somebody else may have done it: this does not say who.")
+                format!("FAIL  {STEP}\n      new   ?? {left}\n      git sees other changed or untracked files than when this run began. A step or somebody else may have done it: this does not say who.")
             ),
             "{mode:?}"
         );

@@ -301,8 +301,8 @@ if [ -z "${TEHAS_VERIFY_FRESH:-}" ] && key=$(tree_key "${1:-}") && [ -n "$key" ]
   exit "$rc"
 fi
 
-# What git would call changed or untracked here. Outside a git checkout there is
-# nothing to compare, and the step at the end says so.
+# What git would call changed or untracked here. Outside a repository there
+# is nothing to compare, and the step at the end says so.
 tree_state() { git --no-optional-locks status --porcelain --untracked-files=all; }
 tree_state >"$tmp/tree" 2>/dev/null || rm -f "$tmp/tree"
 same_tree() {
@@ -310,7 +310,7 @@ same_tree() {
   ! cmp -s "$tmp/tree" "$tmp/tree.now" || return 0
   LC_ALL=C comm -13 <(LC_ALL=C sort "$tmp/tree") <(LC_ALL=C sort "$tmp/tree.now") | sed 's/^/new   /'
   LC_ALL=C comm -23 <(LC_ALL=C sort "$tmp/tree") <(LC_ALL=C sort "$tmp/tree.now") | sed 's/^/gone  /'
-  echo "git status says other than when this run began. A step or somebody else may have done it: this does not say who."
+  echo "git sees other changed or untracked files than when this run began. A step or somebody else may have done it: this does not say who."
   return 1
 }
 
