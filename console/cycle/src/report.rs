@@ -21,6 +21,7 @@ use tehas_core::text::disarm;
 use tehas_core::verb::Verb;
 use tehas_ports::{BlueprintNo, Mark, Marker, MarkerWord, Overall, ParkMarker, Sha256, State};
 
+mod never_ran;
 mod notes;
 mod pulls;
 mod record;
@@ -1272,7 +1273,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     // tehas work refused the start: with 4, or with 78 and its note on lean.
     let lean_refused = rc == 78 && matches!(f.file("lean-refused"), File::Text(_));
     let never_started = rc == 4 || lean_refused;
-    let files_changed = rc == 4 && matches!(f.file(crate::gives::FILES_CHANGED), File::Text(_));
+    let files_changed = never_ran::files_changed(f);
     // tehas work's 78 for a refresh whose pull request conflicts.
     let conflicted = match f.file(crate::conflict::NOTE) {
         File::Text(t) if rc == 78 && !never_started => crate::conflict::said(t),
@@ -1330,6 +1331,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         format!(" Its branch has an open pull request: {pr}")
     };
 
+    // One `if` on purpose: an arm counts only since the ones before it did not,
+    // so their order is the logic and stays in one place.
     if !merged_pr.is_empty() {
         r.actions.push(running());
         if rc == 0 && status == "merged" {
@@ -1573,56 +1576,16 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             // the status below, unless tehas has its own word for the refusal,
             // which wins. The poll holds a non-run by its reason.
             end_status = "refused".into();
-            let (mut by, mut epoch) = (f.start_by.clone(), f.approval_at.clone());
-            match f.start_how.as_str() {
-                "refresh" => {
-                    by = base_by.clone();
-                    epoch = base_at.clone();
-                }
-                "outage-retry" => epoch.clear(),
-                _ => {}
-            }
-            if !re(r"^[A-Za-z0-9-]{1,39}$", &by) {
-                by.clear();
-            }
-            let at = epoch.parse::<i64>().ok().map(iso).unwrap_or_default();
-            let said = if !by.is_empty() && !at.is_empty() {
-                format!(" @{by} approved this start at {at}; tehas keeps no record of an approval that started nothing, so a fresh `tehas:ready` asks for another start.")
-            } else if !by.is_empty() {
-                format!(" @{by} approved this start; tehas keeps no record of an approval that started nothing, so a fresh `tehas:ready` asks for another start.")
-            } else {
-                " No approval of this start is recorded on this host: a fresh `tehas:ready` is needed.".to_string()
-            };
-            parked = format!("Tehas started no cycle: tehas work refused the start before its runner ran (runner exit {runner_rc}). It refuses one, for example, when the issue changed after its approval, when the approval or the issue cannot be read, or when an image or file the issue links cannot be given to the cycle. Nothing of it ran: no workspace, no container, no step, no usage.{said} The comment before this one names it; {log_where}.");
-            if rc != 4 && refused.as_ref().is_some_and(|r| r.fault) {
-                // Tehas passed what work-lean never takes: no image and no
-                // label fixes that, so the park asks for neither. Its reason is
-                // no lean refusal, so a Retry is not held for the label.
-                let said = refused.as_ref().map_or("", |r| r.said.as_str());
-                let verb = Driver::Lean.verb();
-                parked = format!("Tehas started no cycle: this start's driver is `lean`, and tehas gave `{verb}` what it never takes (runner exit {runner_rc}). This is a fault in tehas, not in the issue or the sandbox image. It does not run classic in its place, and nothing of it ran. {said} Update tehas to a release that fixes it, then retry; {log_where}.");
-            } else if rc != 4 {
-                let lacks = refused
-                    .as_ref()
-                    .map_or("The log names what the image lacks.", |r| r.said.as_str());
-                // Under a lean default taking `tehas:lean` off changes nothing:
-                // `tehas:classic` is what runs classic.
-                let (how, step) = if f.driver_default == Driver::Lean {
-                    let classic = Driver::Classic.label();
-                    (
-                        format!("apply `{classic}`"),
-                        format!("apply `{classic}` to"),
-                    )
-                } else {
-                    let lean = Driver::Lean.label();
-                    (format!("take `{lean}` off"), format!("take `{lean}` off"))
-                };
-                parked = format!("Tehas started no cycle: this start's driver is `lean`, and the sandbox image cannot run it as this start asks (runner exit {runner_rc}). It does not run classic in its place, and nothing of it ran. {lacks} To keep it on lean, rebuild the sandbox image on a pi-rukas that supports this, then apply `tehas:ready` again. To run it on classic instead, which changes its driver, {how}, then retry; {log_where}.");
-                park_why = tehas_core::question::LEAN_REFUSED;
-                lead = format!("To run it on classic instead, {step} this issue, then reply with one of the choices.");
-            } else if files_changed {
-                park_why = crate::gives::FILES_CHANGED;
-            }
+            let said = never_ran::words(
+                f,
+                refused.as_ref(),
+                (&base_by, &base_at),
+                runner_rc,
+                &log_where,
+            );
+            parked = said.text;
+            park_why = said.reason;
+            lead = said.lead;
         } else if let Some(said) = &conflicted {
             r.arm = "refresh-conflict";
             park_why = crate::conflict::NOTE;
