@@ -2217,7 +2217,10 @@ building, and a shipped feature's word in `features`.
 `"building": true`. `api/commands.txt` marks a command of a building feature
 `building=<feature>` at the end of its row, and a flag of one that a public
 command gains `--flag:building=<feature>`: neither is on the surface until
-the feature ships. Its last rows are no commands of tehas: they are `TEHAS_GH`,
+the feature ships. From 2.4 the open surface list holds the planned names of
+`read-interface` too, each on a comment line that begins with `# building=<feature>`:
+it says what is coming and is not on the surface. The last rows of
+`api/commands.txt` are no commands of tehas: they are `TEHAS_GH`,
 the variable that says which program `gh` is in the container of a cycle or a
 planning turn, and the `gh` commands that `tehas-forge` answers under that name.
 They are public from 2.3, and `tehas api --json` does not list them.
@@ -2979,6 +2982,74 @@ nothing offers, takes or runs an attempt. Off by default;
 - No label, no `--json` field of another command, no MCP tool, no unit, no
   program, no event.
 
+### read-interface
+
+Building, for 2.4. A factory answers programs that read it with plain JSON
+over HTTPS, on a port of its own beside the MCP server's. Read only: no route
+changes anything. This section names what it will have. **The names are planned
+and promise nothing** until the release that ships the feature
+([api/openapi.yaml](https://github.com/tehas-app/tehas-factory/blob/main/api/openapi.yaml)).
+
+- `tehas api --json` has `"read-interface": false` in `flags`. The word
+  `read-interface` joins `features` when it ships: it says that the release has
+  the interface, not that this factory has it on.
+- The setting `TEHAS_READ_SERVER`, `on` or `off`, off when unset, of the host in
+  `~/.config/tehas/env`. While the feature is building `on` stops every
+  command that loads the settings with exit 78 and names `read-interface`.
+- The port 8083, on the address `TEHAS_HOST_ADDR` names, else the loopback.
+  TLS 1.3 only, and nothing answers over plain HTTP. Every answer, a refusal
+  too, has a `Content-Length` or comes in chunks, so a reader sees one that was
+  cut.
+- The unit `tehas-read.service`, which will run `read serve` of `tehasbot`, and
+  the program `tehas-read`.
+- `tehas read-key make`, `list` and `remove`, `tehas read-cert show`, `make` and
+  `switch`, and `tehas read confirm`: rows of `api/commands.txt` marked
+  `building=read-interface`. The commands need no settings and do not ask
+  whether the interface is on.
+- `state` in what `tehas read-cert show --json` prints: whether the time that the
+  server wrote last lets it open its port. `good` and `new` do. `old`, `ahead`
+  and `missing` keep it shut until `tehas read confirm`, and `clock` until the
+  system calls its clock synchronised. A reader that cannot connect asks here
+  whether the port is shut for that.
+- `checks.read` of the health file: `on`, `installed`, `answers`, `ends` and
+  `reason`.
+- `api/openapi.yaml`, where each route is marked `x-building`, and the schemas
+  `api/read-*.schema.json` of the answers, the refusals and the commands'
+  objects.
+- Every name of it stands in `api/surface-2.4.txt` on a line that begins with
+  `# building=read-interface`. Such a line is a comment to every reader of the
+  list but its own test, and becomes a line of the list when the feature ships.
+
+| Route | Parameters | Right | Schema | Same facts as |
+| --- | --- | --- | --- | --- |
+| `GET /v1/status` | | `status` | `read-status` | `factory_status` |
+| `GET /v1/issues` | `stage` | `status` | `read-issues` | `factory_issues` |
+| `GET /v1/endings` | | `status` | `read-endings` | `factory_endings` |
+| `GET /v1/events` | `after`, `limit` | `events` | `read-events` | `factory_events` |
+| `GET /v1/decisions` | `limit` | `events` | `read-decisions` | `factory_decisions` |
+| `GET /v1/runs` | `issue`, `kind`, `outcome`, `failureKind`, `how`, `image`, `tehasVersion`, `rukasVersion`, `limit`, `before` | `runs` | `read-runs` | `factory_sessions` |
+| `GET /v1/runs/{id}` | | `runs` | `read-run` | `factory_session` |
+| `GET /v1/issues/{n}/stop` | | `runs` | `read-stop` | `factory_park` |
+| `GET /v1/runs/{id}/logs/{file}` | `offset`, `bytes` | `logs` | `read-log` | `factory_log` |
+
+A key is sent as `Authorization: Bearer <key>`. It has one or more of the four
+rights, none of which includes another, and an end date. A refusal is
+`application/problem+json` with `type`, `title` and `status`. `type` is
+`urn:tehas:factory:<kind>`, and a reader decides by the status and the kind:
+
+| Status | Kinds |
+| --- | --- |
+| 400 | `bad-request`, `bad-parameter`, `old-marker`, `past-end` |
+| 401 | `no-key`, `key-ended` |
+| 403 | `no-right`, `browser` |
+| 404 | `no-route`, `no-run`, `no-log`, `no-stop` |
+| 405 | `method` |
+| 408 | `slow` |
+| 413 | `log-too-large` |
+| 429 | `too-many` |
+| 431 | `head-too-large` |
+| 503 | `no-source`, `busy` |
+
 ## Exit statuses
 
 A status means the same in every public command, but for the exceptions a
@@ -3165,6 +3236,19 @@ The command loads no settings, so it has no 78.
 | 3 | No question waits on the issue |
 | 64 | A bad argument |
 | 78 | The settings are missing or malformed |
+
+### tehas read and tehas read-cert and tehas read-key
+
+Building ([read-interface](#read-interface)). The statuses they keep for the
+release that ships it. They are the same while `TEHAS_READ_SERVER` is off:
+
+| Status | When |
+| --- | --- |
+| 0 | Done; also a key that is not there to remove, and a certificate that is served already |
+| 1 | A file could not be read or written, or a pin fits no waiting certificate |
+| 64 | A bad argument |
+| 75 | Another command held the lock of the folder for too long; nothing was written, and the same command may pass later |
+| 78 | The home of tehas is not named, or the command is not built yet |
 
 ### tehas remote
 

@@ -677,6 +677,8 @@ const PINNED: &[(&str, &str, &str)] = &[
 /// and persisted operations and the events, console/core/src/plugin/schema.rs the messages of a
 /// plugin's view, and the last the work order id every surface names;
 /// console/tests/remote_contract.rs the runner commands' objects;
+/// console/tests/read_contract.rs those of the read interface and its
+/// commands;
 /// console/core/src/plugin/vetted.rs the vetted list and its signers, and
 /// the law `the_named_hosts_file_fits_its_schema` of this file the hosts
 /// the release names for plugin distribution and their file.
@@ -702,6 +704,22 @@ const ELSEWHERE: &[&str] = &[
     "plugin-view-subscribe",
     "event",
     "gate-answer",
+    "read-cert-make",
+    "read-cert-show",
+    "read-cert-switch",
+    "read-decisions",
+    "read-endings",
+    "read-events",
+    "read-issues",
+    "read-key-list",
+    "read-key-make",
+    "read-key-remove",
+    "read-log",
+    "read-problem",
+    "read-run",
+    "read-runs",
+    "read-status",
+    "read-stop",
     "remote-attempt",
     "remote-check-in",
     "remote-hold",

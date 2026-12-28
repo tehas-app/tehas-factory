@@ -1,0 +1,34 @@
+tehas read-key: the keys of the read interface.
+
+The read interface answers programs that read this factory with plain JSON. It
+is still being built: the keys can be made, and nothing answers them yet.
+A key names what its reader may read and stops working on its end date. The
+key is shown once, by make, and only its hash is kept, in
+~/tehas/read/keys.json. Keys can be made and taken out while the interface is
+off, and a key that is taken out is refused at the next request.
+
+Usage: tehas read-key make --name <name> --rights <right,...> [--days N] [--json]
+       tehas read-key list [--json]
+       tehas read-key remove <id> [--json]
+       tehas read-key remove --all [--json]
+       tehas read-key -h|--help    print this text and exit 0
+
+  --name    who the key is for: 1 to 64 lower-case letters, digits, dots,
+            dashes and underscores. A name belongs to one reader, who may have
+            two keys while it changes over
+  --rights  what it may read, with commas between: status, events, runs, logs.
+            None includes another
+  --days    how many days it works, 1 to 365, 90 when left out
+  --all     every key, also one that this release does not know, and a list
+            that cannot be read
+
+make prints the key with its id and its end date, and says how many keys the
+name had already. With --json the key is in the field key and nothing else is
+on standard output. list never shows a key or a hash. A key is never given as
+an argument: remove takes its id. An id that is not there is no error.
+
+Each key made and taken out leaves a line in ~/tehas/read-log/keys.log.
+
+Exit: 0 done; 1 a file could not be read or written; 64 a bad argument; 75
+another command held the lock of the folder too long, and nothing was
+written; 78 the home of tehas is not named.

@@ -358,7 +358,7 @@ fn json_flags_names_every_registered_feature_lean_on_and_the_building_ones_off()
     // host of the minimal instance reports it on, and its word is in features.
     assert_eq!(
         jq(".flags", &r.out),
-        r#"{"plugins":false,"adapter":true,"adapter-upstream":true,"lean":true,"work-orders":false,"remote-runner":false,"adapter-egress":false}"#
+        r#"{"plugins":false,"adapter":true,"adapter-upstream":true,"lean":true,"work-orders":false,"remote-runner":false,"adapter-egress":false,"read-interface":false}"#
     );
     assert_eq!(
         raw(r#".features | index("adapter-egress")"#, &r.out),
@@ -378,7 +378,7 @@ fn json_flags_names_every_registered_feature_lean_on_and_the_building_ones_off()
     let r = api(&w, &[]);
     has(
         &r.out,
-        "flags       plugins=off adapter=on adapter-upstream=on lean=on work-orders=off remote-runner=off adapter-egress=off",
+        "flags       plugins=off adapter=on adapter-upstream=on lean=on work-orders=off remote-runner=off adapter-egress=off read-interface=off",
     );
 }
 
@@ -393,7 +393,7 @@ fn json_plugins_on_in_a_release_shows_it_on_in_flags() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(raw(r#".flags.plugins"#, &r.out), "true");
     let r = api(&w, &[]);
-    has(&r.out, "flags       plugins=on adapter=on adapter-upstream=on lean=on work-orders=off remote-runner=off adapter-egress=off");
+    has(&r.out, "flags       plugins=on adapter=on adapter-upstream=on lean=on work-orders=off remote-runner=off adapter-egress=off read-interface=off");
 }
 
 #[test]
@@ -406,7 +406,7 @@ fn json_a_test_that_turns_a_building_feature_on_sees_it_on_in_flags_only() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
         jq(".flags", &r.out),
-        r#"{"plugins":false,"adapter":true,"adapter-upstream":true,"lean":true,"work-orders":true,"remote-runner":false,"adapter-egress":false}"#
+        r#"{"plugins":false,"adapter":true,"adapter-upstream":true,"lean":true,"work-orders":true,"remote-runner":false,"adapter-egress":false,"read-interface":false}"#
     );
     assert_eq!(raw(r#".features | index("work-orders")"#, &r.out), "null");
 }
@@ -796,7 +796,7 @@ fn schema_a_building_features_key_is_not_required_in_flags() {
     let sample = read(&api_file("api.sample.json"));
     assert_eq!(
         fits(&jq(
-            r#"del(.flags["work-orders"], .flags["remote-runner"], .flags["adapter-egress"])"#,
+            r#"del(.flags["work-orders"], .flags["remote-runner"], .flags["adapter-egress"], .flags["read-interface"])"#,
             &sample
         )),
         ""
