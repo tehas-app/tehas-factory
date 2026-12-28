@@ -858,7 +858,7 @@ fn two_endpoints(w: &World) {
     }
     w.stub(
         "curl",
-        r#"case "$*" in *fleet.test*) echo "{\"data\":[{\"id\":\"test-model\"}]}" ;; *) exit 7 ;; esac"#,
+        r#"case "$* $(cat)" in *fleet.test*) echo "{\"data\":[{\"id\":\"test-model\"}]}" ;; *) exit 7 ;; esac"#,
     );
 }
 

@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use tehas_core::access::{AccountId, GitHub, Permission};
+use tehas_core::access::{AccessSource, AccountId, Permission};
 use tehas_core::settings::rules;
 use tehas_ports::{
     Account, Actor, Caller, Got, Identity, Login, Outcome, Refusal, Scope, Site, Standing, Unread,
@@ -66,7 +66,7 @@ fn read_id(account: Account) -> Got<AccountId> {
     account.id.ok_or(Outcome::Unread(Unread::Malformed))
 }
 
-impl GitHub for Ports {
+impl AccessSource for Ports {
     /// The account `login` names now, and its standing on the project, both
     /// from one identity handle of the factory's account. No account of the
     /// login, an organisation's, or an account gone before its standing was

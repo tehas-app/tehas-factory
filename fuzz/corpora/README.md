@@ -7,7 +7,7 @@ seed is raw bytes only: the target decides what they mean, so nothing
 here may carry a stray file, and a file with a name outside a seed list
 below is a handcrafted or campaign-minimised seed.
 
-Three corpora are written by a generator, so a person can regenerate or
+Four corpora are written by a generator, so a person can regenerate or
 extend them and see where each seed comes from:
 
 ```
@@ -46,10 +46,16 @@ python3 -I fuzz/make_corpora.py   # from the repository root
   key twice at the top and inside the arguments, a length of 0 or past
   the bound, a byte past the map, a cut body, a non-minimal head, a port
   no port is, and a list for a map.
+- `manifest_read/`: plugins' manifests, for
+  `console/plugin-manifest/src/manifest.rs`. The front of a name is the
+  verdict, which the corpus test holds: `ok-` reads as a repository's own
+  file, `annex-` as a file in the package of the annex `sample` at 1.2,
+  and `bad-` as neither.
 
 After any change here, the floor runs with:
 
 ```
 cd console && cargo test --locked -p tehas-operator corpora
 cd console && cargo test --locked -p tehas-forge-supervise corpora
+cd console && cargo test --locked -p tehas-plugin-manifest corpora
 ```

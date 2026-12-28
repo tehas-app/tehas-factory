@@ -4015,7 +4015,7 @@ impl IdsRun {
     fn built(name: &str, replies: Vec<Reply>, repositories: u16) -> IdsRun {
         let d = law_dir(name);
         let home = d.join("tehas");
-        fs::create_dir_all(home.join("state")).unwrap();
+        fs::create_dir_all(Home::new(&home).state_dir()).unwrap();
         fs::write(home.join(tehas_core::accounts::FILE), "someone 7\n").unwrap();
         let stubs = d.join("stubs");
         fs::create_dir_all(&stubs).unwrap();
