@@ -783,6 +783,7 @@ fn run(
 /// than its limit is ended, and its unfinished tests failed.
 pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits) -> u8 {
     let (scope, tests) = (["--workspace"], ["--test", "*"]);
+    let begun = Instant::now();
     let status = in_folder(|dir| {
         // The commands of every package, which tests look for beside their own
         // program: one that finds none builds it, with other features, in the
@@ -793,8 +794,14 @@ pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits)
         if !build.whole {
             eprintln!("{}", build.stderr);
         }
+        let built = begun.elapsed().as_secs();
         let asked: Vec<&Target> = all.iter().collect();
         run(root, &asked, dir, limits, &scope, &tests, &build)?;
+        eprintln!(
+            "lean-roster: built in {built} s, ran in {} s, {} programs at once",
+            begun.elapsed().as_secs() - built,
+            limits.at_once
+        );
         Ok(write_report(root, all, &build, dir, report_to))
     });
     status.unwrap_or_else(|e| {
