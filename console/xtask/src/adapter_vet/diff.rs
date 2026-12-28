@@ -9,8 +9,8 @@
 //! not know, is wider, and the reader sees it whole.
 
 use super::derive::Derived;
+use tehas_core::entries::Entry;
 use tehas_core::plugin::dist;
-use tehas_core::plugin::vetted::Entry;
 use tehas_ports::{Fit, Reach};
 
 /// The entry fields a pass may change and stay within `same`: the

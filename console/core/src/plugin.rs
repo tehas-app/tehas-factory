@@ -30,6 +30,7 @@ pub mod modelcall;
 pub mod narrow;
 #[cfg(feature = "parsers")]
 pub mod page;
+pub mod release_entry;
 pub mod requires;
 #[cfg(test)]
 mod schema;

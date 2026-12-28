@@ -26,9 +26,9 @@ use std::collections::BTreeMap;
 
 use tehas_adapter_api::http::grant::{longest_body, Bound, Kind, Operation, Route, Type, Var};
 use tehas_adapter_api::sockets::{Port, Socket};
-use tehas_core::features::{release_routes_sha256, AdapterPin};
+use tehas_core::features::AdapterPin;
 use tehas_core::plugin::dist::{self, operations, routes};
-use tehas_core::plugin::vetted;
+use tehas_core::plugin::{release_entry::release_routes_sha256, vetted};
 
 /// The word the credential port's own rows of a table are named by:
 /// `credentials.mint`, `credentials.app`.

@@ -177,7 +177,7 @@ fn table(root: &Path, component: &[u8], routes: &Path, operations: &Path) -> Res
     let pin = std::fs::read_to_string(&pin_path)
         .map_err(|e| Refusal::Unread(format!("{}: {e}", pin_path.display())))?;
     let defaults = read(&root.join("api/plugins-default"))?;
-    let (want, _) = tehas_core::features::release_routes_sha256(
+    let (want, _) = tehas_core::plugin::release_entry::release_routes_sha256(
         &pin,
         &defaults,
         &tehas_core::sum::sha256_hex(component),
@@ -209,7 +209,7 @@ fn packages(root: &Path, file: &Path) -> Result<(), Refusal> {
     };
     let unread = |why: String| Refusal::Unread(format!("{DEFAULTS}: {why}"));
     let bytes = std::fs::read(root.join(DEFAULTS)).map_err(|e| unread(e.to_string()))?;
-    let defaults = tehas_core::plugin::vetted::parse_defaults(&bytes).map_err(unread)?;
+    let defaults = tehas_core::entries::parse_defaults(&bytes).map_err(unread)?;
     for d in &defaults.entries {
         let (_, package) = entry::package_of(&d.plugin, &d.entry.version);
         if !dir.join(&package).is_file() {
