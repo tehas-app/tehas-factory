@@ -282,7 +282,9 @@ answer has it until the release that brings work orders fills it for both doors.
 factory, such as the live files and the snapshot, gives `no-source` when it is
 missing. The dispatcher's log is different: a new factory has none until its first
 poll. With no such log, events and decisions answer 200 with an empty list. A log
-that is there and cannot be read gives `no-source` on both.
+that is there and cannot be read gives `no-source` on both, and so does a folder of
+logs that is not there. A stop reason is answered without that folder too: its `result`
+is `gone`, as the tool says.
 
 ### Parameters and paging
 
@@ -487,6 +489,8 @@ unknown.
 - `{id}`, `{n}` and `{file}` in an address are parameters too. One that has not the
   right form, or a `{file}` that is none of the words, gets `bad-parameter` with
   its name. A good word that this run has no log for gets `no-log`.
+- `parameter` for a name that the route does not know is the word `unknown`. The name that
+  was sent is not repeated, because a key could stand there.
 - A body of any length is refused with `bad-request`. A `Content-Length` of 0 is no
   body.
 - `source` is a word: `live`, `runs`, `logs`, `keys` or `read-log`. It is never a file's
@@ -771,6 +775,7 @@ The server speaks TLS 1.3 only, with HTTP/1.1, no session tickets and no early
 data. All readers are new, so nothing older is needed. The keys are exchanged by
 X25519MLKEM768, X25519 or P-256, in this order, and by nothing else. The program names the
 three itself and does not take the library's own list, which can change with an update.
+Of the ways that a client begins with, the server takes the first in this order.
 The first of them keeps traffic that is recorded today closed to a later quantum computer.
 
 **Where the private key is.** In `~/tehas/read/`, in the same file as its
@@ -1014,7 +1019,9 @@ connection through unopened to one factory's port 8083 and to nothing else. TLS
 then ends in the workshop and in the factory, and the host's proxy sees no key.
 How it is built is the industry's to decide. This interface must only allow it:
 the server ignores the name a client asks for in the handshake, so a forwarder
-may use it to pick the factory.
+may use it to pick the factory. It can be any name that DNS could have, or none.
+A text that is no such name, as one with a space, is refused with an alert by the
+TLS library.
 
 ## The feature word
 
