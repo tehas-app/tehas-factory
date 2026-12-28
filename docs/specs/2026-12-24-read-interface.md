@@ -286,6 +286,15 @@ that is there and cannot be read gives `no-source` on both, and so does a folder
 logs that is not there. A stop reason is answered without that folder too: its `result`
 is `gone`, as the tool says.
 
+**The status says what it does not know.** An empty list of cycles, a count of nought
+and a field left out all read as none. So whoever finds a field empty also says when
+its source could not be read. The health run names such fields in `checks.unknown` of
+`live/health.json`, and the server leaves a named field out and answers `stale` true.
+It does not look at the source itself, which can be whole again by then. It does so
+only for `hold` and `held`, whose file it reads itself. The tool `factory_status` has
+no such mark. Where the running cycles could not be read the health run warns and says so, so neither
+answer has `status` `pass` then.
+
 ### Parameters and paging
 
 | Route | Parameter | Values |

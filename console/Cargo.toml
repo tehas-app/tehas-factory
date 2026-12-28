@@ -74,7 +74,8 @@ tehas-ops = { path = "ops", features = ["testing"] }
 tehas-dispatch = { path = "dispatch" }
 tehas-forge = { path = "forge" }
 # The MCP server's tool table, which the tool lines of the surface are read
-# from (tests/surface.rs).
+# from (tests/surface.rs), and its status, held to its sources
+# (tests/read_status.rs).
 tehas-mcp = { path = "mcp" }
 # The database of an older version, made in the update tests
 # (tests/update_from_2_1.rs).

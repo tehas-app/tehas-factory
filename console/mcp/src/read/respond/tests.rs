@@ -120,22 +120,99 @@ fn a_status_says_what_it_could_not_read() {
     ] {
         assert_eq!(status(queue, at)["stale"], is_stale, "{queue} {at:?}");
     }
-    // The health run writes an empty list also where it could not read which
-    // cycles run.
-    let running = live("running.json");
-    for text in ["", "{\"cycles\": [", "7"] {
-        std::fs::write(&running, text).unwrap();
-        let got = status(&timed, Some(&t));
-        assert!(got.get("cycles").is_none(), "{text}: {got}");
-    }
-    std::fs::write(&running, "{\"cycles\": []}").unwrap();
+    // Only the health run knows whether its empty list is none.
+    std::fs::remove_file(live("running.json")).unwrap();
     assert_eq!(status(&timed, Some(&t))["cycles"], json!([]));
-    std::fs::remove_file(&running).unwrap();
-    assert_eq!(
-        status(&timed, Some(&t))["cycles"],
-        json!([]),
-        "none ever ran"
-    );
+}
+
+// Harm: a field that the health run could not read is answered with what
+// stands there for it. A look of the server's own finds the file whole again.
+#[test]
+fn a_field_that_the_health_run_did_not_read_is_left_out() {
+    let world = World::new("unread");
+    let key = world.key(1, &[Right::Status]);
+    let live = |file: &str| world.factory.dirs.live.join(file);
+    let t = iso(now());
+    let mut health: Value =
+        serde_json::from_str(&std::fs::read_to_string(live("health.json")).unwrap()).unwrap();
+    health["time"] = json!(t);
+    health["checks"]["queue"]["time"] = json!(t);
+    let mut status: Value =
+        serde_json::from_str(&std::fs::read_to_string(live("status.json")).unwrap()).unwrap();
+    status["generatedAt"] = json!(t);
+    std::fs::write(live("status.json"), status.to_string()).unwrap();
+    let mut poll: Value =
+        serde_json::from_str(&std::fs::read_to_string(live("dispatch.json")).unwrap()).unwrap();
+    poll["time"] = json!(t);
+    let is_polled = |poll: &str| std::fs::write(live("dispatch.json"), poll).unwrap();
+    is_polled(&poll.to_string());
+    let answer = |names: Option<Value>| {
+        let mut health = health.clone();
+        if let Some(names) = names {
+            health["checks"]["unknown"] = names;
+        }
+        std::fs::write(live("health.json"), health.to_string()).unwrap();
+        ask(&world, &get("/v1/status", &key))
+    };
+    let fields = |names: Option<Value>| {
+        let got = answer(names);
+        assert_eq!(got.status, 200, "{got:?}");
+        serde_json::from_str::<Value>(&got.body).unwrap()
+    };
+    let whole = fields(None);
+    assert_eq!(whole["stale"], false);
+    let without = |names: &[&str]| {
+        let mut want = whole.clone();
+        want["stale"] = json!(true);
+        for name in names {
+            assert!(want.as_object_mut().unwrap().remove(*name).is_some());
+        }
+        want
+    };
+    let named = [
+        "output", "queue", "cycles", "demand", "harness", "manager", "hold", "held",
+    ];
+    for name in named {
+        assert_eq!(fields(Some(json!([name]))), without(&[name]));
+    }
+    assert_eq!(fields(Some(json!(named))), without(&named));
+    assert_eq!(fields(Some(json!([]))), whole);
+    for names in [json!(null), json!("cycles"), json!([1]), json!(["cycle"])] {
+        let refused = Got::is(Refusal::NoSource(Source::Live));
+        assert_eq!(answer(Some(names.clone())), refused, "{names}");
+    }
+    // The server itself reads the poll's report.
+    for text in ["", "{\"why\":", "5", "[]", "{}"] {
+        is_polled(text);
+        assert_eq!(fields(None), without(&["hold", "held"]), "{text}");
+    }
+    for (key, value, gone) in [
+        ("why", json!("a-new-word"), "hold"),
+        ("why", json!(null), "hold"),
+        ("hold", json!(""), "hold"),
+        ("held", json!(null), "held"),
+        ("held", json!([poll["held"][0], {"issue": 22}]), "held"),
+    ] {
+        let mut poll = poll.clone();
+        poll[key] = value;
+        is_polled(&poll.to_string());
+        assert_eq!(fields(None), without(&[gone]), "{poll}");
+    }
+    // Read, and nothing holds.
+    let mut free = poll.clone();
+    free["why"] = json!("");
+    free["hold"] = json!("");
+    free.as_object_mut().unwrap().remove("held");
+    let mut old = poll.clone();
+    old["time"] = json!(iso(now() - 3600));
+    let mut nothing = without(&["hold", "held"]);
+    nothing["stale"] = json!(false);
+    for poll in [free, old] {
+        is_polled(&poll.to_string());
+        assert_eq!(fields(None), nothing, "{poll}");
+    }
+    std::fs::remove_file(live("dispatch.json")).unwrap();
+    assert_eq!(fields(None), nothing);
 }
 
 // Harm: the two doors tell a reader two things of one factory.

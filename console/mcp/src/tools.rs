@@ -29,6 +29,7 @@ use tehas_core::mask::{mask, mask_lines};
 use tehas_core::outcome;
 use tehas_core::queue_lists;
 use tehas_core::text::bidi;
+use tehas_core::unread::{self, Field, Unread};
 
 /// The most of a console a call returns, and the default.
 pub const CONSOLE_MAX: u64 = 65536;
@@ -1087,7 +1088,7 @@ pub(crate) fn call_held(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogG
 
 /// The one answer to a call, for both doors: the tools give its refusal as a
 /// sentence ([`ToolError`]), the read interface by its kind.
-pub(crate) fn answer(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogGuard>), ReadError> {
+pub fn answer(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogGuard>), ReadError> {
     let name = call.name();
     let live = dirs.live.as_path();
     let mut out: Map<String, Value> = match call {
@@ -1100,7 +1101,7 @@ pub(crate) fn answer(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogGuar
             return Ok((out, Some(place)));
         }
         Call::Status => status(live)?.into(),
-        Call::ReadStatus => status(live)?.owning_up(live).into(),
+        Call::ReadStatus => status(live)?.owning_up()?.into(),
         Call::Issues(asked) => issues(live, asked)?.into(),
         Call::Endings => endings(live)?.into(),
         Call::Console(asked) => console(live, asked)?.into(),
@@ -1341,6 +1342,10 @@ struct StatusAnswer {
     hold: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     held: Option<Value>,
+    /// The fields whose source was not read, None for a health file that says
+    /// it in a way this does not know. The tool does not tell them.
+    #[serde(skip)]
+    unread: Option<Unread>,
 }
 
 impl From<StatusAnswer> for Map<String, Value> {
@@ -1389,7 +1394,11 @@ fn status(live: &Path) -> Result<StatusAnswer, ReadError> {
     // "why is nothing starting" is the most useful thing to say to someone
     // waiting, and dispatch.json is published already: the hold is copied from
     // it, and left out when the poll said nothing held.
-    let report = report(live, &health);
+    let polled = Polled::of(live, health["time"].as_str());
+    let unread = match checks.get(unread::KEY) {
+        None => Some(Unread::new()),
+        Some(names) => serde_json::from_value::<Unread>(names.clone()).ok(),
+    };
     Ok(StatusAnswer {
         status: scalar_of("status", &health),
         output: scalar_of("output", &health),
@@ -1407,59 +1416,111 @@ fn status(live: &Path) -> Result<StatusAnswer, ReadError> {
         harness: pick("harness"),
         host_messages: pick("hostMessages"),
         manager: pick("manager"),
-        hold: report.as_ref().and_then(held).map(Held::into_value),
-        held: report.as_ref().and_then(held_issues),
+        hold: polled.hold,
+        held: polled.held,
+        unread: unread.map(|names| &names | &polled.unread),
     })
 }
 
 impl StatusAnswer {
-    /// With what could not be read said, as api/ promises it of the read
-    /// interface. The tool compares the times that are there alone, and the
-    /// health run writes an empty list of cycles also when it could not read
-    /// which run.
-    fn owning_up(mut self, live: &Path) -> StatusAnswer {
+    /// With what could not be read left out, as api/ promises it of the read
+    /// interface. Each field goes by the word of whoever read its source: a
+    /// look at the source now can find it whole again.
+    fn owning_up(mut self) -> Result<StatusAnswer, ReadError> {
         let is_time = |v: Option<&Value>| {
             let text = v.and_then(Value::as_str);
             text.and_then(tehas_core::time::from_iso).is_some()
         };
+        let health = SourceFile::Live("health.json");
+        let unread = std::mem::take(&mut self.unread).ok_or(health.bad(Fault::OtherShape))?;
+        for field in &unread {
+            match field {
+                Field::Output => self.output = None,
+                Field::Queue => self.queue = None,
+                Field::Cycles => self.cycles = None,
+                Field::Demand => self.demand = None,
+                Field::Harness => self.harness = None,
+                Field::Manager => self.manager = None,
+                Field::Hold => self.hold = None,
+                Field::Held => self.held = None,
+            }
+        }
         let counted = self.queue.as_ref().and_then(|q| q.get("time"));
-        if !is_time(counted) || !is_time(self.generated_at.as_ref()) {
+        if !unread.is_empty() || !is_time(counted) || !is_time(self.generated_at.as_ref()) {
             self.stale = Some(true);
         }
-        let is_known = match read(live, "running.json") {
-            Ok(view) => view.is_object(),
-            // No cycle has run yet.
-            Err(ReadError::Source(bad)) => bad.fault == Fault::Missing,
-            Err(_) => false,
-        };
-        self.cycles = self.cycles.filter(|_| is_known);
-        self
+        Ok(self)
     }
 }
 
-/// The poll's report, None when there is none to read or it is of a poll
-/// long gone. A poll that ends before it weighs room, a paused one among
+/// What the poll's report says of the starts it held.
+#[derive(Default)]
+struct Polled {
+    hold: Option<Value>,
+    held: Option<Value>,
+    unread: Unread,
+}
+
+impl Polled {
+    /// No report holds nothing. One that could not be read, or says a hold in
+    /// a way that is not known, is not said to.
+    fn of(live: &Path, health_time: Option<&str>) -> Polled {
+        let report = match report(live, health_time) {
+            Ok(Some(report)) => report,
+            Ok(None) => return Polled::default(),
+            Err(_) => {
+                return Polled {
+                    unread: [Field::Hold, Field::Held].into(),
+                    ..Polled::default()
+                }
+            }
+        };
+        let hold = held(&report).map(Held::into_value);
+        let held = held_issues(&report);
+        let mut unread = Unread::new();
+        if hold.is_none() && report[hold::KEY_WHY] != "" {
+            unread.insert(Field::Hold);
+        }
+        let served = held.as_ref().and_then(Value::as_array).map_or(0, Vec::len);
+        let is_whole = match report.get(hold::KEY_HELD) {
+            None => true,
+            Some(list) => list.as_array().is_some_and(|l| l.len() == served),
+        };
+        if !is_whole {
+            unread.insert(Field::Held);
+        }
+        Polled { hold, held, unread }
+    }
+}
+
+/// The poll's report, None when no poll left one or it is of a poll long
+/// gone. A poll that ends before it weighs room, a paused one among
 /// them, leaves the file as it was, while the health file is written at every
 /// poll: a report whose `time` is more than `STALE_SECS` before the health
-/// file's, or that has no time to read, is not served.
+/// file's is not served.
 ///
-/// A poll that is not on record leaves `hold` out like any other field
-/// without a value, rather than failing the tool: the rest of the answer
-/// stands on its own. A file over the bound, a link or one the reader cannot
-/// open is answered the same way: the tool says nothing about a report it did
-/// not read, and a bounded read costs the same for any file.
-fn report(live: &Path, health: &Value) -> Option<Value> {
-    let (report, _) = tehas_core::file::read_regular(&live.join(DISPATCH_FILE), HOLD_BOUND).ok()?;
-    let report = serde_json::from_slice::<Value>(&report).ok()?;
-    let at = report
-        .get(hold::KEY_TIME)?
-        .as_str()
-        .and_then(tehas_core::time::from_iso)?;
-    let reference = health["time"]
-        .as_str()
+/// A report that could not be read (a file over the bound, a link, one the
+/// reader cannot open, one with no time) leaves `hold` out like any other
+/// field without a value, rather than failing the tool: the rest of the answer
+/// stands on its own, and a bounded read costs the same for any file. The read
+/// interface says so (`StatusAnswer::owning_up`).
+fn report(live: &Path, health_time: Option<&str>) -> Result<Option<Value>, Fault> {
+    let report = match tehas_core::file::read_regular(&live.join(DISPATCH_FILE), HOLD_BOUND) {
+        Ok((report, _)) => report,
+        Err(tehas_core::file::ReadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(None)
+        }
+        Err(_) => return Err(Fault::Unreadable),
+    };
+    let report = serde_json::from_slice::<Value>(&report).map_err(|_| Fault::NotJson)?;
+    let time = report.get(hold::KEY_TIME).and_then(Value::as_str);
+    let at = time
+        .and_then(tehas_core::time::from_iso)
+        .ok_or(Fault::NoTime)?;
+    let reference = health_time
         .and_then(tehas_core::time::from_iso)
         .unwrap_or_else(now);
-    (reference - at <= STALE_SECS).then_some(report)
+    Ok((reference - at <= STALE_SECS).then_some(report))
 }
 
 /// The ready issues the poll's report held one by one, as `hold::Held` writes
