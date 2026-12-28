@@ -32,8 +32,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::places::{self, Places};
 use crate::program::{self, Left};
 use crate::scratch::Scratch;
+use crate::timed;
 use crate::workspace;
 
 /// A test target: `cargo test -p <package> --test <target>` runs `file`.
@@ -65,7 +67,7 @@ pub fn readers<'a>(root: &Path, all: &'a [Target], file: &str) -> Vec<&'a Target
 
 /// The files of the modules that the target file `main` declares, and of
 /// theirs.
-fn module_files(main: &Path) -> BTreeSet<PathBuf> {
+pub(crate) fn module_files(main: &Path) -> BTreeSet<PathBuf> {
     let mut seen = BTreeSet::new();
     // Each file with the folder that its modules are in.
     let mut todo = vec![(main.to_path_buf(), folder(main))];
@@ -584,7 +586,7 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
         cargo.args(["--no-run", "--no-fail-fast"]);
         let build = build(cargo, dir, &scope, &tests)?;
         mark.built(&build)?;
-        run(root, &asked, dir, Limits::here(), &build)?;
+        run(root, &asked, dir, Limits::default(), &build)?;
         let (mut status, mut failed) = (0, false);
         for t in readers {
             let name = format!("{}::{}", t.package, t.target);
@@ -651,18 +653,16 @@ fn in_folder<T>(f: impl FnOnce(&Path) -> std::io::Result<T>) -> std::io::Result<
 pub struct Limits {
     /// How long one program may run.
     pub seconds: u64,
-    /// How many run at once.
-    pub at_once: usize,
+    /// How many run at once. None: as many as [`places::now`] finds room for
+    /// when the build is done.
+    pub at_once: Option<usize>,
 }
 
-impl Limits {
-    /// Twice as many programs as there are CPUs: most tests wait for much of
-    /// their time.
-    pub fn here() -> Limits {
-        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+impl Default for Limits {
+    fn default() -> Limits {
         Limits {
             seconds: 1200,
-            at_once: cpus * 2,
+            at_once: None,
         }
     }
 }
@@ -718,35 +718,33 @@ fn read_build(messages: &str) -> Build {
     build
 }
 
-/// The targets of laws that hold a time against a time: alone, one test after
-/// another, before the pool begins. The gate keeps the same laws apart
-/// (`timed-laws` in console/.config/nextest.toml): one is added there and here.
-const ALONE: &[&str] = &["graphql_laws"];
-
 /// The targets that start before the others, with more tests at once: the
 /// program that takes longest by far, and waits for most of it, would
 /// otherwise end long after the rest. One that is no longer here changes
-/// nothing, in either list.
+/// nothing.
 const FIRST: &[&str] = &["dispatch_taken_off"];
 
-/// Runs the programs of `asked`, some at once, those of [`FIRST`] before the rest:
-/// cargo hands each to src/program.rs, which leaves its output in `dir`. Cargo
+/// Runs the programs of `asked`: those of laws on time alone, one test after
+/// another, then the others, some at once, those of [`FIRST`] before the rest.
+/// Cargo hands each to src/program.rs, which leaves its output in `dir`. Cargo
 /// runs none while one of them does not build. Gives the folder their `TMPDIR`
-/// was.
+/// was, and how many ran at once.
 fn run(
     root: &Path,
     asked: &[&Target],
     dir: &Path,
     limits: Limits,
     build: &Build,
-) -> std::io::Result<Scratch> {
+) -> std::io::Result<(Scratch, Places)> {
     let scratch = Scratch::new(&std::env::temp_dir())?;
+    let places = places::now(limits.at_once, scratch.dir());
+    let at_once = places.at_once;
     let runner = [
         dir.join("runner").display().to_string(),
         program::COMMAND.to_string(),
         dir.display().to_string(),
         limits.seconds.to_string(),
-        limits.at_once.to_string(),
+        at_once.to_string(),
     ];
     // An argument and not a variable, which the tests' own cargo would take.
     let runner = format!("target.'cfg(all())'.runner={runner:?}");
@@ -783,27 +781,27 @@ fn run(
         .into_iter()
         .partition(|t| broken.iter().any(|b| b.target == t.target));
     let names = || alone.iter().map(|t| t.target.as_str());
-    let of = |list: &[&str]| -> BTreeSet<&str> { names().filter(|n| list.contains(n)).collect() };
-    let rest: BTreeSet<&str> = names()
-        .filter(|n| !ALONE.contains(n) && !FIRST.contains(n))
-        .collect();
-    let timed = of(ALONE);
+    let laws = timed::targets();
+    let timed: BTreeSet<&str> = names().filter(|n| laws.contains(n)).collect();
+    let (first, rest): (BTreeSet<&str>, BTreeSet<&str>) = names()
+        .filter(|n| !laws.contains(n))
+        .partition(|n| FIRST.contains(n));
     if !timed.is_empty() {
         run(&["--workspace"], &tests(&timed), Some(1))?;
-        program::wait(dir, limits.at_once)?;
+        program::wait(dir, at_once)?;
     }
-    for (names, threads) in [(of(FIRST), Some(limits.at_once)), (rest, None)] {
+    for (names, threads) in [(first, Some(at_once)), (rest, None)] {
         if !names.is_empty() {
             run(&["--workspace"], &tests(&names), threads)?;
         }
     }
-    program::wait(dir, limits.at_once)?;
+    program::wait(dir, at_once)?;
     for t in twins {
         // Built with other features: nothing else may run from the folder.
         run(&["-p", &t.package], &["--test", &t.target], None)?;
-        program::wait(dir, limits.at_once)?;
+        program::wait(dir, at_once)?;
     }
-    Ok(scratch)
+    Ok((scratch, places))
 }
 
 /// The package whose build recipe writes into its own folder and has cargo
@@ -846,11 +844,12 @@ pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits)
         }
         let built = begun.elapsed().as_secs();
         let asked: Vec<&Target> = all.iter().collect();
-        let scratch = run(root, &asked, dir, limits, &build)?;
+        let (scratch, places) = run(root, &asked, dir, limits, &build)?;
         eprintln!(
-            "lean-roster: built in {built} s, ran in {} s, {} programs at once",
+            "lean-roster: built in {built} s, ran in {} s, {} programs at once ({})",
             begun.elapsed().as_secs() - built,
-            limits.at_once
+            places.at_once,
+            places.why
         );
         Ok(write_report(
             root,
@@ -926,6 +925,7 @@ fn write_report(
         }
         runs.push((t.clone(), cases));
     }
+    eprint!("{}", timed::said(&runs));
     for t in gone(NO_TESTS, all) {
         eprintln!(
             "lean-roster: {}::{} is listed as a program of no tests and is gone",

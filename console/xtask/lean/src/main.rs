@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tehas_lean::lean::Limits;
 use tehas_lean::{
-    lean, program,
+    files, lean, program,
     workspace::{fetched, targets},
 };
 
@@ -53,6 +53,9 @@ fn lean_test(args: &[String]) -> ExitCode {
         eprintln!("tehas-lean: usage: tehas-lean lean-test --root <dir> <file>");
         return ExitCode::from(64);
     }
+    if let Some(why) = files::raise() {
+        eprintln!("lean-test: {why}");
+    }
     let root = PathBuf::from(root);
     let Some(all) = targets(&root) else {
         eprintln!("lean-test: cargo metadata failed in {}", root.display());
@@ -88,13 +91,13 @@ fn lean_format(args: &[String]) -> ExitCode {
 fn lean_roster(args: &[String]) -> ExitCode {
     const USAGE: &str = "tehas-lean: usage: tehas-lean lean-roster --root <dir> --report <file> \
                          [--limit <seconds>] [--at-once <programs>]";
-    let mut limits = Limits::here();
+    let mut limits = Limits::default();
     let (args, more) = args.split_at(args.len().min(4));
     let known = more.chunks(2).all(|pair| match pair {
         [flag, n] if flag == "--limit" => n.parse().map(|n| limits.seconds = n).is_ok(),
         [flag, n] if flag == "--at-once" => n
             .parse::<std::num::NonZeroUsize>()
-            .map(|n| limits.at_once = n.get())
+            .map(|n| limits.at_once = Some(n.get()))
             .is_ok(),
         _ => false,
     });
@@ -105,6 +108,9 @@ fn lean_roster(args: &[String]) -> ExitCode {
     if f1 != "--root" || f2 != "--report" {
         eprintln!("{USAGE}");
         return ExitCode::from(64);
+    }
+    if let Some(why) = files::raise() {
+        eprintln!("lean-roster: {why}");
     }
     let root = PathBuf::from(root);
     let Some(all) = targets(&root) else {

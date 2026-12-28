@@ -1,6 +1,6 @@
 # The test commands scripts/lean-*.sh give pi-rukas's lean driver, apart from
 # tehas-xtask so that a fresh clone starts them without building wasmtime.
-# Keep it light: the standard library and serde_json. A member of the
+# Keep it light: the standard library, serde_json and rustix. A member of the
 # workspace in ../../Cargo.toml.
 [package]
 name = "tehas-lean"
@@ -18,6 +18,9 @@ name = "tehas-lean"
 path = "src/main.rs"
 
 [dependencies]
+# The limit of open files and the free room of a file system (src/files.rs,
+# src/places.rs), for which the standard library has no call.
+rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
 serde_json = "1"
 
 [dev-dependencies]

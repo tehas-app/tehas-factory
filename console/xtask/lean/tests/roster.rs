@@ -481,7 +481,7 @@ fn a_recipe_that_writes_into_the_tree_does_not_build_all_twice() {
     assert!(first.contains("early"), "{calls}");
 }
 
-/// The names are those of the lists in src/lean.rs.
+/// The names are those of the lists in src/lean.rs and src/timed.rs.
 #[test]
 fn timed_laws_run_alone_and_the_longest_starts_before_the_rest() {
     let notes = |what: &str, root: &Path| {
@@ -492,7 +492,8 @@ fn timed_laws_run_alone_and_the_longest_starts_before_the_rest() {
              f.unwrap().write_all(w.as_bytes()).unwrap();\n}}\n\
              fn run() {{\n    note({:?});\n    \
              std::thread::sleep(std::time::Duration::from_millis(300));\n    note({:?});\n}}\n\
-             #[test]\nfn one() {{ run() }}\n#[test]\nfn two() {{ run() }}\n",
+             #[test]\nfn one() {{ run() }}\n#[test]\nfn two() {{ run() }}\n\
+             #[test]\nfn three() {{ run() }}\n",
             format!("{what}<"),
             format!("{what}>")
         )
@@ -505,10 +506,100 @@ fn timed_laws_run_alone_and_the_longest_starts_before_the_rest() {
     ] {
         t.write(&format!("console/{file}"), &notes(what, &t.0));
     }
-    let (code, tests) = t.roster();
-    assert_eq!(code, Some(0), "{tests:?}");
+    let mut c = t.lean("lean-roster");
+    c.arg("--report").arg(t.0.join("report.xml"));
+    // The laws one at a time, the longest as many as the places, the others as
+    // the caller says.
+    c.args(["--at-once", "3"]).env("RUST_TEST_THREADS", "2");
+    let (code, said) = ran(&mut c);
+    assert_eq!(code, Some(0));
+    let words = "lean-roster: laws on time, one after another with no other test:\n";
+    assert!(said.contains(words), "{said}");
     let log = fs::read_to_string(t.0.join("log")).unwrap();
-    assert!(log.starts_with("t<t>t<t>f<f<"), "{log}");
+    assert!(log.starts_with("t<t>t<t>t<t>f<"), "{log}");
+    // The rest runs beside the longest, so each by its own notes.
+    let of = |what: char| -> String {
+        let notes: Vec<char> = log.chars().collect();
+        let own = notes.chunks(2).filter(|n| n[0] == what);
+        own.map(|n| n[1]).collect()
+    };
+    assert!(of('f').starts_with("<<<"), "{log}");
+    assert!(of('r').starts_with("<<>"), "{log}");
+}
+
+/// Lean shows what the roster writes to standard error, and nothing of cargo's.
+#[test]
+fn the_words_of_a_failed_test_are_on_standard_error() {
+    let red = "#[test]\nfn fails() { panic!(\"why it fails\") }\n\
+               #[test]\nfn passes() { println!(\"of no use\") }\n";
+    let t = Tree::new("words", &[("a/tests/red.rs", red)]);
+    let mut c = t.lean("lean-roster");
+    let out = c.arg("--report").arg(t.0.join("report.xml")).output();
+    let said = String::from_utf8(out.unwrap().stderr).unwrap();
+    assert!(said.contains("lean-roster: a::red\nfailures:"), "{said}");
+    assert!(said.contains("why it fails"), "{said}");
+    assert!(!said.contains("of no use"), "{said}");
+    assert!(
+        said.contains("CPUs for ") && said.contains("free memory "),
+        "{said}"
+    );
+}
+
+/// A service and a container start with 1,024, and the programs of many tests
+/// need more.
+#[test]
+fn the_tests_get_a_higher_limit_of_open_files_than_a_container_starts_with() {
+    let of = |text: &str| -> Vec<u64> {
+        let line = text.lines().find(|l| l.starts_with("Max open files"));
+        let words = line.unwrap().split_whitespace().skip(3).take(2);
+        words.map(|w| w.parse().unwrap_or(u64::MAX)).collect()
+    };
+    let hard = of(&fs::read_to_string("/proc/self/limits").unwrap())[1];
+    let t = Tree::new("files", &[]);
+    let seen = t.0.join("seen");
+    let copies = format!(
+        "#[test]\nfn copies() {{ std::fs::copy(\"/proc/self/limits\", {seen:?}).unwrap(); }}\n"
+    );
+    t.write("console/a/tests/limit.rs", &copies);
+    // The hard limit falls with the soft one where neither is named.
+    for (limit, soft) in [
+        ("ulimit -Sn 1024", hard.min(65_536)),
+        ("ulimit -n 1024", 1024),
+    ] {
+        let report = t.0.join("report.xml");
+        for args in [
+            vec![
+                "lean-roster".as_ref(),
+                "--root".as_ref(),
+                t.0.as_os_str(),
+                "--report".as_ref(),
+                report.as_os_str(),
+            ],
+            vec![
+                "lean-test".as_ref(),
+                "--root".as_ref(),
+                t.0.as_os_str(),
+                "console/a/tests/limit.rs".as_ref(),
+            ],
+        ] {
+            let _ = fs::remove_file(&seen);
+            let mut c = Command::new("sh");
+            c.args([
+                "-c",
+                &format!("{limit} && exec \"$0\" \"$@\""),
+                env!("CARGO_BIN_EXE_tehas-lean"),
+            ]);
+            let (code, said) = ran(c.args(&args).env("PATH", t.path()));
+            assert_eq!(code, Some(0), "{said}");
+            assert_eq!(
+                of(&fs::read_to_string(&seen).unwrap())[0],
+                soft,
+                "{limit}: {args:?}"
+            );
+            let low = said.contains(&format!("the hard limit of open files is {soft}"));
+            assert_eq!(low, soft < 65_536, "{said}");
+        }
+    }
 }
 
 /// Each waits until both run: one after another they would wait for ever.
@@ -529,6 +620,9 @@ fn two_programs_run_at_once_and_no_more_than_asked() {
         let mut c = t.lean("lean-roster");
         c.arg("--report").arg(t.0.join("report.xml"));
         c.args(["--limit", "3", "--at-once", at_once]);
-        assert_eq!(ran(&mut c).0, Some(code), "at once: {at_once}");
+        let (ended, said) = ran(&mut c);
+        assert_eq!(ended, Some(code), "at once: {at_once}");
+        let words = format!("{at_once} programs at once (as asked)");
+        assert!(said.contains(&words), "{said}");
     }
 }
