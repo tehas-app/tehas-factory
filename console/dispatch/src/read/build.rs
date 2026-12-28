@@ -508,10 +508,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         })?;
         s["read_only_ran"] = json!(ran);
     }
-    s["refine_brief"] = json!(Path::new(&c.libexec)
-        .join("../lib/refine-brief.md")
-        .metadata()
-        .is_ok_and(|m| m.len() > 0));
+    s["refine_told"] = json!(host::refine_told(home));
 
     s["order"] = store::order(&mut src.calls);
     let Queued {
@@ -646,10 +643,10 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         ("ready", "tehas:ready"),
         ("blocked", "tehas:blocked"),
         ("plans", "tehas:plan"),
-        ("refines", "tehas:refine"),
     ] {
         s[key] = listed(startable.iter().copied(), label);
     }
+    s["refines"] = listed(&q.open, crate::decide::refine_gone::REFINE);
     s["asking"] = listed(&q.open, "tehas:question");
     // The ones still open that nobody asked for again and nothing runs.
     let waits = |n: u64| {
@@ -1100,15 +1097,12 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         issues[&n.to_string()]["events"] = r;
     }
 
-    // The parks owed a retry or a refine, and what they read of the issue.
-    s["owed"] = store::owed(calls, false);
-    s["refines_owed"] = store::owed(calls, true);
+    // The parks owed a retry, and what they read of the issue.
+    s["owed"] = store::owed(calls);
     // The issues this poll may begin a planning turn of, or that hold one.
     let may_plan = [
         ("plans", "number"),
-        ("refines", "number"),
         ("asking", "number"),
-        ("refines_owed", "issue"),
         ("plan_open", "issue"),
     ]
     .iter()
@@ -1149,23 +1143,15 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         .flatten()
         .filter_map(|x| x["number"].as_u64())
         .collect();
-    // What is owed of an issue the page left out, a retry, a refine or a
-    // refresh, is spent for "closed" only on its own read.
-    let owed_of: Vec<u64> = ["owed", "refines_owed"]
-        .iter()
-        .flat_map(|k| s[*k].as_array().cloned().unwrap_or_default())
+    // What is owed of an issue the page left out, a retry or a refresh, is
+    // spent for "closed" only on its own read.
+    let owed_of: Vec<u64> = (s["owed"].as_array().into_iter().flatten())
         .filter_map(|p| p["issue"].as_u64())
         .chain(requests.iter().map(|(n, _)| *n))
         .collect();
-    // What the retry and the refine rest on: the approval of the parked
-    // cycle's start. A second run of the store reads it for the issues the
+    // What the retry rests on: the approval of the parked cycle's start. A second run of the store reads it for the issues the
     // reads above did not ask for: they only covered issues on the page.
-    // A session the poll opened for a park rests on the same.
-    let of_parks = (s["plan_open"].as_array().into_iter().flatten())
-        .filter(|x| x["auto"] == json!(true))
-        .filter_map(|x| x["issue"].as_u64());
     let todo: BTreeSet<u64> = (owed_of.iter().copied())
-        .chain(of_parks)
         .filter(|n| entry(&mut issues, *n).get("approval").is_none())
         .collect();
     let mut owed_reads: Vec<store::Read> = Vec::new();
@@ -1226,7 +1212,7 @@ struct Ends<'a> {
     /// The closed issues the list gave as still marked running.
     marked: &'a [u64],
     sessions: &'a [u64],
-    /// The issues owed a retry, a refine or a refresh.
+    /// The issues owed a retry or a refresh.
     owed: &'a [u64],
     asking: &'a BTreeSet<u64>,
     left: &'a [u64],
@@ -1328,25 +1314,18 @@ fn ours(
 
 /// The open issues a rule may start or finish on an approval, and so whose
 /// body edits after it are judged whole: the candidates and their epics, the
-/// plans, the refines, the questions a ticked Retry starts, the finishes, the
+/// plans, the questions a ticked Retry starts, the finishes, the
 /// refreshes asked for and the parks owed a cycle. Only one that was ever edited, as one with no edit
 /// has no history to read.
 fn edit_wanted(s: &Value, q: &queue_shapes::Queue, candidates: &[u64]) -> Vec<u64> {
     let mut want: BTreeSet<u64> = candidates.iter().copied().collect();
-    for key in ["plans", "refines", "asking"] {
+    for key in ["plans", "asking"] {
         want.extend(numbers(&s[key]));
     }
     let refreshes = s["refresh_requests"].as_array().into_iter().flatten();
     want.extend(refreshes.filter_map(Value::as_u64));
-    for key in ["owed", "refines_owed"] {
-        want.extend(
-            s[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|p| p["issue"].as_u64()),
-        );
-    }
+    let owed = s["owed"].as_array().into_iter().flatten();
+    want.extend(owed.filter_map(|p| p["issue"].as_u64()));
     for o in &q.open {
         if has(&o.labels, crate::finish::LABEL) {
             want.insert(o.number);
@@ -1993,8 +1972,8 @@ mod tests {
             issue_types: None,
             labels: None,
         };
-        let s = json!({"plans": [{"number": 6}], "refines": [],
-            "owed": [{"issue": 8}], "refines_owed": [], "asking": [{"number": 11}],
+        let s = json!({"plans": [{"number": 6}],
+            "owed": [{"issue": 8}], "asking": [{"number": 11}],
             "refresh_requests": []});
         assert_eq!(edit_wanted(&s, &q, &[3, 4]), [3, 6, 7, 8, 9, 11]);
         // The history of an issue whose refresh was asked for is read too.

@@ -355,9 +355,9 @@ mod tests {
         }
     }
 
-    /// The labels the table retired, as `api/renames-1.0.tsv` records them.
-    /// A program may still name one for the 2.0 port freeze: the renames
-    /// table is the one place that says a label left the table.
+    /// The labels the table retired: the rows of `api/renames-1.0.tsv` and
+    /// those of `api/frozen-2.x.txt`, the two places that say a label left the
+    /// table. A program may still name one.
     fn retired_labels() -> Vec<String> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../api/renames-1.0.tsv");
         fs::read_to_string(&path)
@@ -368,6 +368,17 @@ mod tests {
                 (cols.first() == Some(&"label") && cols.get(2) == Some(&""))
                     .then(|| cols[1].to_string())
             })
+            .chain(frozen_labels())
+            .collect()
+    }
+
+    fn frozen_labels() -> Vec<String> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../api/frozen-2.x.txt");
+        fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("label ")?.split_once('\t'))
+            .map(|(name, _)| name.to_string())
             .collect()
     }
 

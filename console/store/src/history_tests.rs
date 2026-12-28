@@ -93,11 +93,15 @@ fn turn(home: &Path, issue: i64, at: i64) {
             "--by",
             "bob",
             "--label",
-            "tehas:refine",
+            "tehas:plan",
             "--brief-file",
             brief.to_str().unwrap(),
         ],
     );
+    // A record of `tehas:refine` is read as it is.
+    conn(home)
+        .execute("UPDATE planning SET label = 'tehas:refine'", [])
+        .unwrap();
     ok_at(
         home,
         at,

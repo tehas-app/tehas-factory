@@ -2,7 +2,6 @@
 //! client meant: the client's words are held to the store's grammar here, so
 //! the two cannot drift.
 
-use crate::verbs_tests::label_of;
 use crate::{answer, approval, cycle, db, order, park, plugin, poll, upkeep, verbs};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -17,14 +16,6 @@ const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abc
 const TITLE_SHA: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const HEAD: &str = "76543210fedcba9876543210fedcba9876543210";
-
-/// The label `plan-begin --auto` must carry. Its one owner is the table at
-/// `host/labels.tsv`, whose row of the millwright's refine mark names the
-/// word: the sample asks the table for it, so the store's test writes no
-/// label of its own (R1, T2).
-fn refine_label() -> String {
-    label_of("Act::Refine")
-}
 
 /// Samples of the variants; together they cover every arm of `arm`.
 fn samples() -> Vec<Verb> {
@@ -249,8 +240,7 @@ fn samples() -> Vec<Verb> {
             plugin: s("floorplan"),
             no_calls: true,
         },
-        Verb::ParksOwed { refine: false },
-        Verb::ParksOwed { refine: true },
+        Verb::ParksOwed,
         Verb::QuestionKnown {
             issue: 5,
             id: s("1234"),
@@ -308,9 +298,7 @@ fn samples() -> Vec<Verb> {
         Verb::PlanBegin {
             issue: 5,
             by: s("alice"),
-            label: refine_label(),
             brief_file: s("/tmp/plan-5.brief"),
-            auto: true,
             event_id: Some(s("LE_1")),
             epic: Some(4),
         },
@@ -486,7 +474,7 @@ fn arm(v: &Verb) -> usize {
         Verb::PluginRunBegin { .. } => 29,
         Verb::PluginRunEnd { .. } => 30,
         Verb::PluginRuns { .. } => 31,
-        Verb::ParksOwed { .. } => 41,
+        Verb::ParksOwed => 41,
         Verb::QuestionKnown { .. } => 42,
         Verb::QuestionReasked { .. } => 43,
         Verb::QuestionAnswered { .. } => 44,

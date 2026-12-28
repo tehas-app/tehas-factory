@@ -1611,7 +1611,13 @@ impl Writer {
     /// unmark of the label cannot start again on one approval. A start that
     /// gave up before its unit keeps nothing: its label is recorded again by
     /// the next poll.
-    fn restore(&mut self, n: u64, at: i64, keep_mark: bool, log: &mut Vec<String>) -> bool {
+    pub(super) fn restore(
+        &mut self,
+        n: u64,
+        at: i64,
+        keep_mark: bool,
+        log: &mut Vec<String>,
+    ) -> bool {
         match self.store_try(
             3,
             &Verb::ApprovalUndo {

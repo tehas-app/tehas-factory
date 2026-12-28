@@ -88,7 +88,7 @@ Every rule that reads an issue's text reads it as the code host holds it, marker
 included. When the poll's read gave no such text, the issue waits, logged
 once a poll as `wait #N: its text could not be read`: nothing starts,
 nothing is taken off or written, and the issues behind it go on. A refresh
-request, a `tehas:ready`, a retry and an owed refine all stay for the next
+request, a `tehas:ready`, and a retry all stay for the next
 poll. The wait ends when a poll reads the text again, or when what asked for
 the start goes: the issue is closed, the label comes off, or the approval is
 withdrawn.
@@ -106,7 +106,7 @@ Every poll that gets past the bot's login ends by running `console tidy run`,
 however the poll ends; the poll's exit status stays its own. It takes tehas's
 state labels off closed issues: `tehas:running`, `tehas:awaiting-merge`,
 `tehas:question`, `tehas:planning`, `tehas:refreshing`, `tehas:blocked`,
-`tehas:ready`, `tehas:plan` and `tehas:refine`. Not `tehas:shipped`, not
+`tehas:ready` and `tehas:plan`. Not `tehas:shipped`, not
 `needs-human-attention`, and not the labels a person chooses (`tehas:lean`,
 `tehas:classic`). It is one console verb
 (`console/ops/src/tidy.rs`), with the settings of the poll's environment: the list,
@@ -253,12 +253,12 @@ starts no retry, and goes on to open a planning session and start the ready
 queue as it does when the list is empty. Everything else it reads still ends
 the poll when it fails: an entry of that list with no number, an issue's
 comments, and the state store.
-Only a new planning session needs the lists of issues labelled `tehas:plan`
-and `tehas:refine`. When either cannot be read, the poll logs `WARN: the
+Only a new planning session needs the list of issues labelled `tehas:plan`.
+When it cannot be read, the poll logs `WARN: the
 issues to plan could not be read, so no planning session starts this poll`
-once, starts no planning session, and goes on to the refine a park is owed
-and the ready queue as it does when both lists are empty. An entry of those
-lists with no number still ends the poll.
+once, starts no planning session, and goes on to
+the ready queue as it does when the list is empty. An entry of that
+list with no number still ends the poll.
 While the turn runs its unit holds `~/tehas/state/plan-<issue>.json.lock`, as a
 cycle holds `state/cycles/<issue>.lock`; a poll that finds it held starts no
 other turn. To count the running cycles the poll asks the state store once,
@@ -366,11 +366,8 @@ after a provider outage is not started; it waits for a person` and the retry
 is spent on record (`park-retry`). `tehas:ready` taken off the issue after the
 approval, by any account but the factory's own, spends it too, with who took it
 off in the log; while the poll cannot read whether it was, the retry stays owed
-and the log says that it waits. The refine a park is owed rests on the same
-root, and a row of another cycle waits with the log line `skip #N: its refine
-waits: its approval names a different cycle than its park`. `tehas:ready` taken
-off spends the refine, and a removal that could not be read leaves it owed, as
-for the retry.
+and the log says that it waits. A park for any other reason
+starts nothing by itself: it waits for a person over every later poll.
 A park the poll cannot read is logged, not skipped in silence. One with no
 time its cycle began says `skip #N: its retry after a provider outage is not
 started: its park record has no time its cycle began` and is spent the same

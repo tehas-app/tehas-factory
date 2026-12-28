@@ -1305,8 +1305,7 @@
     "actions": [
      {
       "plan_turn": 7,
-      "kind": "first",
-      "label": "tehas:plan"
+      "kind": "first"
      }
     ]
    }
@@ -1361,8 +1360,7 @@
     "actions": [
      {
       "plan_turn": 7,
-      "kind": "first",
-      "label": "tehas:plan"
+      "kind": "first"
      }
     ],
     "log_lacks": [

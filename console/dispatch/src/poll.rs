@@ -451,7 +451,6 @@ fn writer(
             },
         },
         ended: None,
-        spend: None,
         status_due: false,
         changed: false,
         port_calls: Default::default(),
@@ -1240,7 +1239,7 @@ fn read_holds(
 }
 
 /// The epics outside the open work that an approval may come from: those of
-/// `finishes` and of the issues owed a retry, a refine or a refresh, and of
+/// `finishes` and of the issues owed a retry or a refresh, and of
 /// those with a planning session that waits for the answer to its question or
 /// for its own turn. A session whose record names what it was opened on asks
 /// that epic alone.
@@ -1249,8 +1248,7 @@ fn epics_of(
     work: &tehas_ports::OpenWork,
     finishes: BTreeSet<u64>,
 ) -> BTreeSet<u64> {
-    let parks = [&snap.owed, &snap.refines_owed];
-    let parks = parks.into_iter().flatten().flatten().flatten();
+    let parks = snap.owed.iter().flatten().flatten();
     let mut asked = finishes;
     asked.extend(parks.filter_map(|p| p.issue));
     asked.extend(&snap.refresh_requests);

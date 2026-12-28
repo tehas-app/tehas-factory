@@ -119,9 +119,9 @@ use tehas_core::grammar::{count, digits, is_hex, is_image};
 use tehas_core::time::now;
 
 /// The rule a state ledger is read under: bytes of the whole file, and bytes
-/// of one line. `sessions` reads `refined.jsonl` beside the database; its
-/// writer, `plan_refined`, keeps 500 lines of a few small counts, so no
-/// ledger of its making comes near the bound.
+/// of one line. `sessions` reads `refined.jsonl` beside the database; an
+/// older release wrote it and kept 500 lines of a few small counts, so none
+/// comes near the bound.
 pub const LEDGER_MAX_BYTES: u64 = tehas_core::file::READ_BOUND;
 pub const LEDGER_MAX_LINE: usize = 100_000;
 

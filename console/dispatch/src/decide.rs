@@ -35,6 +35,7 @@ mod flow;
 pub mod known;
 mod note;
 mod plan;
+pub(crate) mod refine_gone;
 pub(crate) mod retry;
 mod startable;
 mod starts;
@@ -42,12 +43,13 @@ mod starts;
 pub(crate) use crate::snapshot::{base_approver, base_stands, named_blockers, record_base, shape};
 pub use action::{
     Action, CommentRef, CreditKind, CreditRef, CycleStart, LabelChange, NoteKind, QuietDue,
-    RefreshOf, RetryTick, Spend, StartExtra, Turn,
+    RefreshOf, RetryTick, StartExtra, Turn,
 };
 pub(crate) use clean::{iso, quiet_due, quiet_why, Due, QUIET_ASKS};
 pub(crate) use flow::in_flow;
 pub(crate) use note::{in_window, window_order};
 pub(crate) use plan::{held_by_hand, waits_behind};
+use refine_gone::REFINE;
 pub(crate) use retry::refresh_why;
 
 /// The numbers every blocker comment names.
@@ -193,7 +195,7 @@ pub enum Halt {
 }
 
 /// Whether the approval `root` that the last cycle of `n` rests on lets work
-/// begin that no person asked for, as a retry and a refine ask it: the holds
+/// begin that no person asked for, as a retry asks it: the holds
 /// that are still to read for that, none once it is known.
 pub(crate) fn root_goes(
     s: &Snapshot,
@@ -815,8 +817,6 @@ struct Poll<'a> {
     /// The hold of a host whose sandbox cannot push, empty when it can: the one
     /// line said as the hold of the poll while the fault stands on record.
     push_hold: String,
-    /// Parked issues with a box ticked: rule 5a leaves them.
-    park_ticked: Vec<u64>,
     /// The issue whose planning turn is still running, and the sessions
     /// this poll closed.
     plan_busy: Option<u64>,
@@ -911,7 +911,6 @@ impl<'a> Poll<'a> {
             refresh_said: false,
             refresh_waits: Vec::new(),
             push_hold: String::new(),
-            park_ticked: Vec::new(),
             plan_busy: None,
             plan_closed: Vec::new(),
             cand_from: None,
@@ -1322,9 +1321,9 @@ impl<'a> Poll<'a> {
             self.no_room = true;
             self.room_hold = room.hold.clone();
         }
+        self.refine_told();
         self.questions(&room, &bot)?;
         self.plan_new(&room)?;
-        self.plan_refine(&room)?;
         self.start_work(room)?;
         self.said_without_room();
         self.hold_cleared();
@@ -1370,7 +1369,8 @@ impl<'a> Poll<'a> {
     /// is the start it asked for; an open planning session holds it until it
     /// ends, when `demand_after` counts it again; and a label's history this
     /// poll could not read leaves the count unknown, not low. A
-    /// `tehas:blocked` whose blockers are not all closed is no start yet.
+    /// `tehas:blocked` whose blockers are not all closed is no start yet, and
+    /// `tehas:refine` holds one.
     fn demand(&mut self) -> Demand {
         let Some(list) = self.asking() else {
             return Demand::Unread;
@@ -1402,7 +1402,9 @@ impl<'a> Poll<'a> {
             let Some(at) = self.credited_at(n, &ask) else {
                 continue;
             };
-            if has(&i.labels, BLOCKED) && self.blocked_holds(n) != Some(false) {
+            if has(&i.labels, REFINE)
+                || (has(&i.labels, BLOCKED) && self.blocked_holds(n) != Some(false))
+            {
                 continue;
             }
             if planning {
@@ -1523,6 +1525,7 @@ impl<'a> Poll<'a> {
             let Some(n) = i.number else { continue };
             if !has(&i.labels, BLOCKED)
                 || in_flow(&i.labels)
+                || has(&i.labels, REFINE)
                 || self.plan_open(n)
                 || self.running(n)
                 || seen.contains(&n)
@@ -1564,6 +1567,7 @@ impl<'a> Poll<'a> {
             let Some(n) = i.number else { continue };
             if !has(&i.labels, BLOCKED)
                 || in_flow(&i.labels)
+                || has(&i.labels, REFINE)
                 || self.plan_open(n)
                 || self.running(n)
                 || self.d.picked.contains(&n)
@@ -2873,7 +2877,7 @@ impl<'a> Poll<'a> {
                 // The millwright's labels are answered on the epic path alone.
                 // The bot's own label is never the millwright's, whatever
                 // the settings name.
-                let granted = matches!(label, "tehas:ready" | "tehas:plan" | "tehas:refine");
+                let granted = matches!(label, "tehas:ready" | "tehas:plan");
                 if !granted || why != Refused::Millwright {
                     self.deny("skip", n, label, &who);
                 }
@@ -4420,7 +4424,7 @@ impl<'a> Poll<'a> {
             self.log(format!("wait #{n}: its cycle is still running"));
             return Ok(None);
         }
-        if self.read_only_ran(n) {
+        if self.read_only_ran(n) || self.refine_holds(n, labels) {
             return Ok(None);
         }
         let (ask, host) = match self.ask(n, labels) {

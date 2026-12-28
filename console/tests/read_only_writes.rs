@@ -193,26 +193,6 @@ fn plan_comment(on: bool) -> Drive {
     }
 }
 
-/// A tick on "File as a new issue" after a plan was shown.
-fn plan_filing(on: bool) -> Drive {
-    let w = plan_host("ro-plan-file", on, &[]);
-    w.site_issue("Words.", "alice", tehas_ports::Relation::Owner);
-    w.fx("keep/exit", "12\n");
-    let draft = serde_json::json!({"title": "Faster search", "spec": "Search is slow.",
-        "shown": {"title": "Faster search", "body": "Search is slow."}});
-    w.fx("keep/draft.json", &draft.to_string());
-    w.fx("answer.md", "alice chose: File as a new issue\n");
-    let answer = w.t().join("answer.md").display().to_string();
-    let r = plan(&w, &["--session", "abc-123", "--answer", &answer]);
-    let wrote = kinds(&w.site_world());
-    Drive {
-        what: "a plan's filing",
-        w,
-        r,
-        wrote,
-    }
-}
-
 fn notice(on: bool) -> Drive {
     let w = preview::served("ro-notice");
     instance(&w, on, &["TEHAS_PREVIEWS=1", "TEHAS_DOMAIN=example.org"]);
@@ -240,7 +220,6 @@ const CASES: &[Case] = &[
     (stop, &[WriteKind::Unmark], 0, 0),
     (plan_comment, &[WriteKind::TicketNote], 4, 4),
     // Nothing was filed, so the turn has no issue to name.
-    (plan_filing, &[WriteKind::OpenBlueprint], 0, 2),
     (notice, &[WriteKind::EditChange], 0, 0),
 ];
 
@@ -314,13 +293,6 @@ fn a_read_only_command_claims_no_write_it_did_not_make() {
         &format!("removed {}", label_of("State::Running")),
     );
     lacks(&plan_comment(true), "the comment on #7 failed");
-    let d = plan_filing(true);
-    let out = fs::read_to_string(d.w.t().join("out.json")).unwrap();
-    assert!(
-        out.contains("the plan was not filed: refused: this host is read-only"),
-        "{out}"
-    );
-    assert!(!d.w.t().join("keep/filing").exists());
 }
 
 #[test]
