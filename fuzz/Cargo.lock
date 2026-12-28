@@ -2006,6 +2006,7 @@ dependencies = [
  "tehas-operator",
  "tehas-plugin",
  "tehas-plugin-api",
+ "tehas-plugin-manifest",
 ]
 
 [[package]]

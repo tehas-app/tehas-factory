@@ -28,7 +28,7 @@ pub mod ports;
 
 use auth::{Memory, Session, Site};
 use catalog::Catalog;
-use github::{GitHub, Level};
+use github::{AccessSource, Level};
 use http::{Body, Request, Response};
 use path::Route;
 use serde_json::json;
@@ -142,7 +142,7 @@ pub trait Exchange: Send + Sync {
 
 pub struct Gate {
     settings: Settings,
-    github: Box<dyn GitHub>,
+    github: Box<dyn AccessSource>,
     catalog: Box<dyn Catalog>,
     refresh: Box<dyn Refresh>,
     /// The sign-in's exchange on the credential port. None: the entry
@@ -308,7 +308,7 @@ impl Fetch<'_> {
 impl Gate {
     pub fn new(
         settings: Settings,
-        github: Box<dyn GitHub>,
+        github: Box<dyn AccessSource>,
         catalog: Box<dyn Catalog>,
         refresh: Box<dyn Refresh>,
     ) -> Gate {
@@ -328,7 +328,7 @@ impl Gate {
     /// `signed_in` call on the gate's own socket.
     pub fn wired(
         settings: Settings,
-        github: Box<dyn GitHub>,
+        github: Box<dyn AccessSource>,
         catalog: Box<dyn Catalog>,
         refresh: Box<dyn Refresh>,
         exchange: Box<dyn Exchange>,
@@ -1387,7 +1387,7 @@ mod signin {
         }
     }
 
-    impl GitHub for Stub {
+    impl AccessSource for Stub {
         fn permission(&self, login: &str) -> Got<Permission> {
             if self.down {
                 return Err(Outcome::Unavailable {

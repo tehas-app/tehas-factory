@@ -8,6 +8,7 @@ parser (behind its default-off `fuzzing` feature):
 | --- | --- | --- |
 | `origins` | `origin_fault` of 10.1's vetting, and the admin `frame:` words of the grants | `tehas_core::fuzz::origins` |
 | `grant_paths` | the world's call arguments: `RunPath`, `RepoPath`, `Rev`, `Sha`, `EntryPath` and `Name` parse, the first byte choosing the parser | `tehas_plugin_api::fuzz::grant_paths` |
+| `manifest_read` | the reader of a plugin's manifest, as a repository's own file and as a file in an annex package: what reads is whole and reads the same written again, and each reason of a refusal prints as one line | `tehas_plugin_manifest::fuzz::manifest_read` |
 | `gate_answer` | the reader of a gate answer: never an allow but an allow | `tehas_core::fuzz::gate_answer` |
 | `page_js` | the page reader of vetting and the JavaScript reader of `dist/` | `tehas_core::fuzz::page_js` |
 | `gate_paths` | the request path of the plugins' gate: `normalise`, `route`, `back` and `query` | `tehas_plugin::fuzz::gate_paths` |
@@ -32,9 +33,9 @@ crate runs its corpus as ordinary `#[test]` cases from the `corpora`
 module at the foot of its `src/fuzz.rs` (`core`, `plugin-api`, `plugin`
 and `operator`), under `cfg(test)`, so a crash or
 a parse that accepts what the spec refuses fails the gate without a
-campaign. The whole-gate test run enables `mask` for `tehas-core` through
+campaign. The whole-gate test run enables `parsers` for `tehas-core` through
 the rest of the workspace, so the `page_js` corpus runs there too; on its
-own, `cargo test -p tehas-core --features mask` runs all of its corpora.
+own, `cargo test -p tehas-core --features parsers` runs all of its corpora.
 
 ## Running a campaign
 

@@ -592,7 +592,8 @@ store against it, and the server's part on the host does so once a minute:
   a file over 64 MiB in its place. It deletes nothing. What stands there is kept beside it as
   `keys.log.aside-<time>-<number>`, and a new log begins with a line `empty`. The ids that
   the store knows as taken out follow, so none of them is used again, and no store of before
-  opens anything.
+  opens anything. On a full disk the store is taken away before that: its ids are then
+  forgotten, and a new key could draw one of them by chance, 1 in 4 billion.
 - **Only the id is never used again.** The name stays free, as a renewal is a second key of
   the same name.
 - **When only the line of a removal cannot be written**, the key goes from the store all the
@@ -603,9 +604,8 @@ store against it, and the server's part on the host does so once a minute:
   still opens: make room and run it again.** `list` does not call such a key removed, and
   ends 1 too when the removal has its line in the log. The way for a stolen key on a full
   disk is `tehas read-key remove --all`: when the store cannot be replaced it is taken away,
-  which needs no room and shuts every key, unless the log cannot be read or has lost lines
-  too. If there is still no room after that, the command ends 1, the second time and each time
-  after it too. It says that every key is shut. While the log has not got the lines of the
+  which needs no room and shuts every key, whatever became of the log. If there is still no room after that, the command ends 1, the second time and each time
+  after it too, while the log has a key that it does not call taken out. It says that every key is shut. While the log has not got the lines of the
   removals it says that too, and to make room and run it again, as an old store that is put
   back before that could open its keys. With the store lost and no room for one,
   `remove <id>` says that every key is shut too. It speaks for its own key alone, says how
