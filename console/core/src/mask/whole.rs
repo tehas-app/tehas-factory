@@ -19,15 +19,11 @@
 //! The text read is bounded, and so are the forms, so a text costs what its
 //! size at most allows, whatever stands in it.
 
-use super::{
-    held_spans_by, is_format, mask_with, model_values, secret_env_vars, secret_list, sums::Sums,
-    Values, ENV_SECRETS, SUMS,
-};
+use super::{held_spans_by, is_format, mask_with, sums::Sums, Values, ENV_SECRETS, SUMS};
 use crate::grammar::APPROVAL_HOWS;
 use crate::outcome::STATUSES;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::LazyLock;
 
 /// The word kept for a name the mask hid whole, as a setting that is not said
 /// is "[withheld]". So a step or a failure whose name is hidden is still one.
@@ -91,15 +87,11 @@ struct Held<'a> {
 }
 
 fn held() -> Held<'static> {
-    static LONGEST: LazyLock<usize> = LazyLock::new(|| {
-        let list = secret_list(secret_env_vars().into_iter(), &model_values());
-        list.whole.iter().map(String::len).max().unwrap_or(0)
-    });
     let sums = SUMS.get();
     Held {
         values: &ENV_SECRETS.whole,
         sums,
-        longest: (*LONGEST).max(sums.map_or(0, Sums::longest)),
+        longest: ENV_SECRETS.longest.max(sums.map_or(0, Sums::longest)),
     }
 }
 

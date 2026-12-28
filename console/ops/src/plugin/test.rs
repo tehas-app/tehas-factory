@@ -53,6 +53,11 @@ struct Case {
 /// file a `.wasm` of `dist/test`, and counts that are its cases'. A test
 /// that did not run counts as failed.
 fn read(text: &[u8]) -> Result<Answer, String> {
+    // The derived reader takes a struct's values as a bare list too, and the
+    // schema wants an object.
+    if text.trim_ascii_start().first() != Some(&b'{') {
+        return Err("no object".to_string());
+    }
     let a: Answer = serde_json::from_slice(text).map_err(|e| e.to_string())?;
     if a.api != 1 {
         return Err(format!("api {}", a.api));
@@ -290,6 +295,24 @@ mod tests {
             assert_ne!(bad, pass);
             assert!(read(bad.as_bytes()).is_err(), "{bad}");
         }
+    }
+
+    /// The answer is an object. The same values as a bare list, which a
+    /// struct's reader takes too, are no answer, and the run fails.
+    #[test]
+    fn a_list_of_the_answers_values_is_no_answer() {
+        let d = tehas_core::testdir::TestDir::new("plugin-test-list");
+        for list in ["[1,[],0,0]", " \n[1,[],0,0]"] {
+            let p = program(&d, list, 0);
+            assert_eq!(
+                main("p", None, false, &on, Some(&p)),
+                exit::FAILED,
+                "{list:?}"
+            );
+            assert_eq!(read(list.as_bytes()), Err("no object".to_string()));
+        }
+        let spaced = format!(" \t\r\n{}", sample("plugin-test.pass.json"));
+        assert!(read(spaced.as_bytes()).is_ok(), "an object after spaces");
     }
 
     #[test]

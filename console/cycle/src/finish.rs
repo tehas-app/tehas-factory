@@ -24,12 +24,14 @@
 //! of the state store. Part 2's poll step is its caller.
 //!
 //! The parts: [`cmd`] is the git and gh of one run and its scratch, [`plan`] is
-//! what a run is given and the rules of those words, and [`run`] is the decision:
+//! what a run is given and the rules of those words, `reach` is the look at what
+//! the workspace's `.git` leads to, and [`run`] is the decision:
 //! what is checked, in what order, and what is pushed and opened. The cases of
 //! all three are in [`tests`], which drives a real repository and the ports' fake.
 
 pub mod cmd;
 pub mod plan;
+mod reach;
 pub mod run;
 #[cfg(test)]
 mod tests;

@@ -15,12 +15,14 @@
 //! of the outcome out of the issue (`text_over`), the pre-check has no answer
 //! and the `update` is not written.
 
+use super::settle::{holder, OpenRow};
 use super::{text, word, Writer, Wrote};
 use crate::decide::refine_gone::REFINE;
 use crate::decide::{iso, shape};
 use crate::read::host::plan_start_file;
 use crate::read::queue_shapes::PLAN;
 use crate::text::{link_list, plan_sum};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use tehas_core::credit::{Credit, Credited, GrantLabel};
@@ -384,6 +386,42 @@ impl Writer {
         on.map(|(_, l)| (*l, true))
             .chain(off.map(|(_, l)| (*l, false)))
             .all(|(label, on)| self.mark_part(n, &key, label, on, &fail, log))
+    }
+
+    /// Whether the label change `flags` of issue `n` waits for no open row, as
+    /// the journal is now. False, and said, where a part would be held, or
+    /// where the open rows could not be read.
+    pub(super) fn labels_free(
+        &mut self,
+        n: u64,
+        flags: &[(&str, &str)],
+        log: &mut Vec<String>,
+    ) -> bool {
+        // The settle said it.
+        if self.open_unread {
+            return false;
+        }
+        let Some(open) = self.journal_open(log) else {
+            return false;
+        };
+        let Some(key) = super::ticket(n) else {
+            return true;
+        };
+        let open: Vec<OpenRow> = open
+            .iter()
+            .filter_map(|a| OpenRow::deserialize(a).ok())
+            .collect();
+        let hold = flags
+            .iter()
+            .filter_map(|(f, l)| self.label_write(&key, l, *f == "--add-label"))
+            // One the settle found done is not sent.
+            .filter(|w| !self.write_looked(n, w))
+            .filter_map(|w| holder(&open, &self.repo, &w))
+            .max_by_key(|h| h.ended);
+        if let Some(hold) = &hold {
+            self.held(n, "the label change of a planning turn", hold, log);
+        }
+        hold.is_none()
     }
 
     /// Keeps the sum of the text a plan is made from, the one its brief holds:

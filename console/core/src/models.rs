@@ -266,8 +266,8 @@ pub fn host_keys_ok() -> Result<(), String> {
 /// or on a factory that an industry runs the industry's own command, which
 /// writes the instance's files again and installs them.
 fn put_in_use(var: &dyn Fn(&str) -> String) -> String {
-    if !(var("TEHAS_MANAGER_NAME").is_empty() && var("TEHAS_MANAGER_VERSION").is_empty()) {
-        return "run on the industry's host, with this factory's name: sudo industry factory create <name>".into();
+    if crate::features::industry_runs(var) {
+        return crate::features::INDUSTRY_WRITES_IT.into();
     }
     let home = match var("TEHAS_HOME") {
         home if home.is_empty() => Path::new(&var("HOME")).join("tehas"),

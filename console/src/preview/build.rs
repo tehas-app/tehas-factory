@@ -185,9 +185,12 @@ fn build_args(n: &str, sha: &str, repo: &str) -> Vec<String> {
 }
 
 impl Preview {
-    fn git(&self) -> Command {
+    /// git on the previews' own clone. It is named, not looked for: with
+    /// `-C`, git goes on upward from a damaged one and works in a person's
+    /// repository that holds the home.
+    pub(super) fn git(&self) -> Command {
         let mut git = Command::new("git");
-        git.arg("-C").arg(&self.bare).stdin(Stdio::null());
+        git.arg("--git-dir").arg(&self.bare).stdin(Stdio::null());
         git
     }
 

@@ -254,14 +254,18 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
 }
 
 /// `tehas plugin check <dir>`: no settings, no home, no feature switch, so a
-/// plugin's author runs it anywhere tehas unpacks. 0 kept; 3 refused, a
-/// folder with no manifest that can be read among them.
+/// plugin's author runs it anywhere tehas unpacks. 0 kept; 1 this host could
+/// not read its code, which says nothing of the plugin; 3 refused, a folder
+/// with no manifest that can be read among them.
 fn check_main(dir: &str, json_out: bool, operator: Option<&std::path::Path>) -> u8 {
     let c = match check::check(std::path::Path::new(dir), operator) {
         Ok(c) => c,
         Err(why) => {
-            eprintln!("tehas plugin check: {}", coded(&why));
-            return exit::NO;
+            eprintln!("tehas plugin check: {}", coded(&why.to_string()));
+            return match why {
+                prepare::Unread::No(_) => exit::NO,
+                _ => exit::FAILED,
+            };
         }
     };
     if json_out {

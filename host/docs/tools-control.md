@@ -423,7 +423,9 @@ is granted at the pin, its state: `unbuilt`, `ready` (with the parts that do not
 model tokens its runs used today, from the state store. With the feature on,
 `tehas update` fetches each pin into `~/tehas/plugins/<name>/repo.git`,
 checks its manifest, skills and `dist/`, then prunes the repository to the
-pin's commit. It builds no image and runs no container. A plugin that
+pin's commit. A copy there that git cannot open is fetched anew; where that
+fails, the plugin stays as it was and the next update tries again. It builds
+no image and runs no container. A plugin that
 breaks a rule is refused and left off, and the update exits 1 at the end. A
 plugin taken out of `TEHAS_PLUGINS` loses its directory.
 

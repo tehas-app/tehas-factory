@@ -4,8 +4,8 @@ What a grader reads. The grader sees the code at one commit and this
 page, and for R10 the pull requests since the last grade. Nothing else:
 not the plan, not the session that wrote the code.
 
-Copied from tehas-docs, `wiki/decisions/architecture-method.md` at
-commit 9b70be4: §3 (the rules) and §9.2 (grading). The rule texts and
+Copied from the page of the architecture method at a dated version:
+§3 (the rules) and §9.2 (grading). The rule texts and
 the tables are verbatim. Left out: the wiki's source markers and its
 links to other wiki pages, whose text stays. The headings were renamed:
 "3. The rules" is "The rules (§3)", and "9.2 Grading a repository" is

@@ -1,7 +1,5 @@
 # Factory (tehas-factory)
 
-> This is the text of 2.3, which is a release candidate. The text of the newest release is at its tag, [v2.2.3](https://github.com/tehas-app/tehas-factory/blob/v2.2.3/README.md).
-
 Tehas is [The Lean Software Factory](host/docs/lean-software-factory.md),
 powered by the [Pi coding agent](https://pi.dev).
 You write an issue and label it. Agents on your own model server work on
@@ -117,13 +115,8 @@ Agents can start from [`host/docs/llms.txt`](host/docs/llms.txt).
 
 ## State of the project
 
-Tehas 2.0 is at its release candidate: the features it drops are gone, its
-public names are settled, and nothing a program, an operator or a plugin
-sees is planned to change before 2.0.0. A release candidate is for a last
-test on a host before 2.0.0, not for production; stay on a 1.4.x release
-until 2.0.0. The
-[features page](host/docs/features.md) says for each part whether it was seen
-working on a host, covered by tests only, or not built. A part still being
+The [features page](host/docs/features.md) says for each part whether it was
+seen working on a host, covered by tests only, or not built. A part still being
 built, such as work orders, is off in a release.
 
 A running preview of every pull request has been seen working on the example

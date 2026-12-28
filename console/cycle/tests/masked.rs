@@ -63,7 +63,7 @@ fn a_secret_is_in_no_word_of_the_outcome() {
         clean(&format!("{o:?}"));
         let words = [&o.status, &o.failed_step, &o.last_step, &o.park_reason];
         assert_eq!(words, ["withheld"; 4]);
-        assert_eq!(o.cap, "step-failed:");
+        assert_eq!(o.cap, "withheld");
     }
 }
 
@@ -149,9 +149,9 @@ fn a_secret_is_in_no_word_read_of_the_progress() {
             .to_string();
             let read = runner::progress_fields(Some(&text));
             clean(&read.join("|"));
-            assert!(read[5].starts_with(if before == 0 { "refused" } else { "xx" }));
+            assert_eq!(read[4..], ["withheld", "withheld"]);
             let (table, _) = runner::usage(None, Some(&text));
-            assert!(table.contains("refused"), "{table}");
+            assert!(table.contains("withheld"), "{table}");
             clean(&table);
         }
     }
@@ -169,10 +169,7 @@ fn a_secret_is_not_in_why_the_comments_were_not_read() {
             "approval": {"current": {"used_by": 1, "how": "reply",
                 "input": {"retry_context": ["a comment"]}}}});
         let said = comments_said(&Facts::from_json(&facts).unwrap());
-        assert!(
-            said.contains(if before == 0 { "withheld" } else { "x x" }),
-            "{said}"
-        );
+        assert!(said.contains("withheld"), "{said}");
         clean(&said);
     }
 }

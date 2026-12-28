@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use tehas_core::mask;
 
 /// The result schema this reads.
 pub const RESULT_SCHEMA: u64 = 5;
@@ -152,7 +153,100 @@ pub const MOST: usize = 200;
 /// analytics gets is made here, before any other filter or cut. The factory's
 /// own words come out as they are.
 pub fn word(s: &str, keep: fn(char) -> bool, most: usize) -> String {
-    tehas_core::mask::word(s, keep, most).unwrap_or_default()
+    agreed(s, keep, most, &|s, most| {
+        mask::word(s, keep, most).unwrap_or_default()
+    })
+}
+
+/// A text of the runner's as one line, for a reader that filters it to the
+/// characters of `keep`: at most `most` of these.
+pub fn line(s: &str, keep: fn(char) -> bool, most: usize) -> String {
+    agreed(s, keep, most, &|s, most| {
+        first(&mask::one_line(s, most), keep, most).to_string()
+    })
+}
+
+/// The start of `s` with at most `most` characters of `keep`.
+fn first(s: &str, keep: fn(char) -> bool, most: usize) -> &str {
+    let mut kept = s.char_indices().filter(|(_, c)| keep(*c));
+    kept.nth(most).map_or(s, |(at, _)| &s[..at])
+}
+
+/// What the later readers of a word keep of it, each a set of its own: a cap's,
+/// without `/`; a step's, without `:` too; and a kind's.
+const LATER: [fn(char) -> bool; 3] = [
+    |c| c != '/',
+    |c| c != '/' && c != ':',
+    |c| c.is_ascii_lowercase() || c == '-',
+];
+
+/// What `made` gives of the text, when each reading of it agrees, and else
+/// [`mask::WITHHELD`]. A reading is the characters of `keep`, its lines joined
+/// without the blanks at their ends, or with one between them. It agrees when
+/// the mask leaves it as it is, or leaves what `made` does but for the blanks.
+/// A word, whose `keep` has no blank, is given whole or not at all, and is read
+/// as each of [`LATER`] too. A text longer than `most` shows nothing that stood
+/// behind its first `most` characters of `keep`.
+pub(crate) fn agreed(
+    s: &str,
+    keep: fn(char) -> bool,
+    most: usize,
+    made: &dyn Fn(&str, usize) -> String,
+) -> String {
+    let word = !keep(' ');
+    let filtered = s.chars().all(keep);
+    let head = first(s, keep, most);
+    let long = head.len() < s.len();
+    let made_of = |s: &str| match made(s, most) {
+        whole if long && !word => in_both(whole, &made(head, most)),
+        whole => whole,
+    };
+    if filtered && !word {
+        return made_of(s);
+    }
+    // More than is read for `most` characters, so what stands at their end is
+    // read whole. The cut comes last.
+    let read = most.saturating_mul(16).max(4096).saturating_add(1 << 16);
+    let text = &s[..s.floor_char_boundary(read)];
+    let kept = |s: &str| -> String { s.chars().filter(|c| keep(*c)).collect() };
+    let left = |s: &str| kept(s).replace(' ', "");
+    let shown = left(&made(text, usize::MAX));
+    let mut agreed = !word || shown == left(text);
+    if !filtered {
+        let lines: Vec<String> = text.split('\n').map(|l| kept(l).trim().into()).collect();
+        for reading in [lines.concat(), lines.join(" ")] {
+            let masked = left(&mask::one_line(&reading, usize::MAX));
+            agreed &= masked == left(&reading) || (!word && masked == shown);
+        }
+    }
+    let clean = |s: &str| mask::one_line(s, usize::MAX) == s;
+    // A word of the factory's own that is also a value is not clean, and stays.
+    if word && agreed && clean(&kept(text)) {
+        agreed = LATER.iter().all(|later| {
+            let reading: String = kept(text).chars().filter(|c| later(*c)).collect();
+            clean(&reading)
+        });
+    }
+    if agreed {
+        made_of(s)
+    } else {
+        mask::WITHHELD.to_string()
+    }
+}
+
+/// The start that `whole` and `head` have in common, and the stars that `whole`
+/// has there.
+fn in_both(whole: String, head: &str) -> String {
+    let same = |((_, a), b): &((usize, char), char)| a == b;
+    let common = whole.char_indices().zip(head.chars()).take_while(same);
+    let mut end = common.last().map_or(0, |((at, c), _)| at + c.len_utf8());
+    if whole[end..].starts_with("***") {
+        end += 3;
+    }
+    if end == 0 || whole == mask::WITHHELD {
+        return mask::WITHHELD.to_string();
+    }
+    whole[..end].to_string()
 }
 
 /// The most characters of the handoff that a comment gets.
@@ -163,6 +257,11 @@ const BODY_MOST: usize = 30_000;
 pub const REASON_MOST: usize = 2000;
 const REASON_CUT: &str = " (cut)";
 
+/// The characters of a reason that its reader keeps.
+pub fn in_reason(c: char) -> bool {
+    c.is_ascii_alphanumeric() || " _.,:;/()=+-".contains(c)
+}
+
 /// A reason of at most REASON_MOST characters, ending ` (cut)` when it was
 /// longer. Cutting one already cut changes nothing.
 pub fn cut_reason(s: &str) -> String {
@@ -170,6 +269,19 @@ pub fn cut_reason(s: &str) -> String {
         return s.to_string();
     }
     cut(s, REASON_MOST - REASON_CUT.len()) + REASON_CUT
+}
+
+/// The reason of a run's end as its summary keeps it: one masked line, cut as
+/// [`cut_reason`] cuts it.
+pub fn reason(why: &str) -> String {
+    if first(why, in_reason, REASON_MOST).len() == why.len() {
+        return line(why, in_reason, 2 * REASON_MOST);
+    }
+    let said = line(why, in_reason, REASON_MOST - REASON_CUT.len());
+    if said == mask::WITHHELD || !said.contains(in_reason) {
+        return said;
+    }
+    said + REASON_CUT
 }
 
 /// What a cycle's record says of a cap the driver gave no words for.
@@ -325,7 +437,7 @@ fn outcome_of(r: &Node<RunResult>, issue: u64) -> Option<Outcome> {
         failed_step: said(&e.failed_step),
         last_step,
         park_reason: said(&e.park_reason),
-        handoff_body: tehas_core::mask::text(handoff.body.str(), BODY_MOST),
+        handoff_body: mask::text(handoff.body.str(), BODY_MOST),
         handoff_channel: plain(&handoff.channel),
         pr_state: plain(&e.pr_state),
         branch: plain(&e.branch),
@@ -559,6 +671,7 @@ fn branch_said_after_push(text: &str, issue: u64) -> String {
 pub struct Progress {
     pub review_held: Loose<bool>,
     pub reason: Loose<String>,
+    reason_judged: Loose<bool>,
     from: Node<ProgressFrom>,
     pub failure: Node<ProgressFailure>,
     roles: Many<Node<Row>>,
@@ -635,11 +748,14 @@ pub fn progress_fields(text: Option<&str>) -> [String; 6] {
     if let Some(b) = v.review_held.get() {
         f[0] = b.to_string();
     }
-    f[1] = cut_reason(&keep(
-        &v.reason,
-        |c| c.is_ascii_alphanumeric() || " _.,:;/()=+-".contains(c),
-        usize::MAX,
-    ));
+    // The summary says that its reason went through `reason` when it was
+    // made. One of an older release does not, and goes through it here.
+    let said = v.reason.get().map(|s| match v.reason_judged.get() {
+        Some(true) => s.clone(),
+        _ => reason(s),
+    });
+    let said = said.and_then(|s| mask::word(&s, in_reason, usize::MAX));
+    f[1] = cut_reason(&said.unwrap_or_default());
     let from = match &v.from {
         Node::Object(from) => from.failure.get().map(|s| s.replace('\0', "")),
         Node::Absent | Node::Null => None,

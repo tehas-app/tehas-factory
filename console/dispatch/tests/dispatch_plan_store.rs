@@ -1163,3 +1163,44 @@ fn f5_a_question_whose_record_could_not_be_read_is_neither_answered_nor_unticked
     assert!(world.wrote().is_empty(), "{:?}", world.wrote());
     no_pinned_tool_ran(&w);
 }
+
+/// The write that put `needs-human-attention` on got no answer and may still
+/// land, and alice asks for a plan: the turn waits, her label stays on and no
+/// session is begun. The poll that finds the write settled starts the turn.
+#[test]
+fn a_plan_asked_for_behind_a_lost_mark_keeps_its_label_and_starts_later() {
+    let site = default_world();
+    let (plan, now) = (plan_mark(&site), tehas_core::time::now());
+    let asked = credited_mark(&site, plan.clone(), "alice", now - 120, PLAN_PIN);
+    let attention = Mark::State(State::NeedsPerson);
+    let world = site.ticket(7, |t| {
+        let t = t.title("Faster search").text("Make it fast.");
+        t.mark(plan).mark(attention.clone()).seeded(asked)
+    });
+    let (w, served) = wire("plan-held", &world);
+    let on = tehas_ports::Write::Mark {
+        ticket: world.key(7),
+        mark: attention,
+    };
+    let write = serde_json::to_string(&on).unwrap();
+    let args = json!({ "repo": world.project().as_str() }).to_string();
+    let at = w.store_ok(&["poll-begin"])["at"].to_string();
+    let mut record = vec!["journal-record", "--poll", &at, "--before", &at];
+    record.extend(["--write", &write, "--args", &args]);
+    let row = w.store_ok(&record)["action"].to_string();
+    w.store_ok(&["journal-attempt", "--action", &row]);
+    w.store_ok(&["journal-settle", "--action", &row, "--result", "unknown"]);
+
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "may still land until");
+    let wrote: Vec<_> = world.wrote().into_iter().map(|w| w.what).collect();
+    assert_eq!(wrote, [], "{}", r.out);
+    assert_eq!(w.plan_calls(), "", "{}", r.out);
+    // The poll after the settle time closes the row.
+    w.store_ok(&["journal-settle", "--action", &row, "--result", "ok"]);
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&w.plan_calls(), "7 ");
+}

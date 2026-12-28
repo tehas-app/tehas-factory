@@ -467,6 +467,8 @@ struct Writer<'a> {
     repo: String,
     issue: u64,
     attempt: u64,
+    /// When the cycle started, as the store has it.
+    started: Option<i64>,
     gh: Gh<'a>,
     settling: Settling<'a>,
     before: i64,
@@ -752,6 +754,7 @@ impl Writer<'_> {
         }
         self.owed.push(Owed {
             attempt: self.attempt,
+            started: self.started,
             note: note.clone(),
             since,
             ended,
@@ -1374,6 +1377,7 @@ pub fn write(home: &Path, how: &How, r: &mut Report, facts: &Facts, ports: Handl
         repo: how.repo.clone(),
         issue: how.issue,
         attempt: how.attempt,
+        started: started_on_record(facts, how.attempt),
         gh: Gh {
             tries: how.tries,
             retry_wait: how.retry_wait,
@@ -1447,6 +1451,13 @@ pub fn write(home: &Path, how: &How, r: &mut Report, facts: &Facts, ports: Handl
         handoff_failed: w.handoff_failed,
         handoff_maybe: w.handoff_maybe,
     }
+}
+
+/// When cycle `attempt` started, by the store's answer the report has.
+fn started_on_record(f: &Facts, attempt: u64) -> Option<i64> {
+    let cycle = f.record.as_ref().ok()?.get("cycle")?;
+    let own = cycle.get("attempt")?.as_u64() == Some(attempt);
+    cycle.get("started_at")?.as_i64().filter(|_| own)
 }
 
 /// Drops what an earlier cycle of the issue still owed: its note speaks of an
@@ -2291,6 +2302,7 @@ esac
                 repo: "a/b".to_string(),
                 issue: 7,
                 attempt: 1,
+                started: Some(900),
                 gh: Gh {
                     tries: 3,
                     retry_wait: Duration::ZERO,
@@ -2474,6 +2486,21 @@ esac
         assert!(settles[1].ends_with("--action 1 --result ok"));
     }
 
+    /// A note names its cycle by the start the store has, not by the time the
+    /// lock was taken; a record of another attempt names none.
+    #[test]
+    fn a_kept_note_names_the_start_on_record_of_its_cycle() {
+        let path = format!("{}/tests/fixtures/stop.json", env!("CARGO_MANIFEST_DIR"));
+        let cases: Vec<Value> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let mut facts = cases[0]["facts"].clone();
+        let cycle = serde_json::json!({"attempt": 2, "started_at": 1234});
+        facts["record"] = serde_json::json!({"api": 1, "ok": true, "cycle": cycle});
+        let f = Facts::from_json(&facts).unwrap();
+        assert_ne!(f.started, 1234);
+        assert_eq!(super::started_on_record(&f, 2), Some(1234));
+        assert_eq!(super::started_on_record(&f, 3), None);
+    }
+
     /// A lost note a stopped report cannot wait for is kept whole for the
     /// poll, a park's question with its choices; one of an earlier cycle is
     /// dropped as the next report begins.
@@ -2500,6 +2527,7 @@ esac
             &tehas_ports::Body::Text("Tehas cycle stopped.".into())
         );
         assert_eq!((kept[0].attempt, &kept[0].offers), (1, &None));
+        assert_eq!(kept[0].started, Some(900));
         assert_eq!(kept[1].offers.as_deref(), Some("retry,leave"));
         super::drop_owed(h.dir.path(), 7);
         assert_eq!(tehas_core::owed::read(h.dir.path(), 7), Ok(vec![]));

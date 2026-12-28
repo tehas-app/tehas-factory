@@ -1,6 +1,6 @@
 {
  "packages": {
-  "(root files)": 33,
+  "(root files)": 32,
   ".pi": 1,
   ".tehas": 95,
   "api": 287,
@@ -8,9 +8,9 @@
   "console/adapter-api": 222,
   "console/analytics": 21,
   "console/attach": 66,
-  "console/core": 1045,
-  "console/cycle": 1056,
-  "console/dispatch": 2585,
+  "console/core": 1047,
+  "console/cycle": 1074,
+  "console/dispatch": 2586,
   "console/forge": 506,
   "console/forge-supervise": 16,
   "console/host-feed": 1,
@@ -31,7 +31,7 @@
   "docs/supply-chain": 5,
   "fuzz": 1,
   "host": 15,
-  "host/docs": 603,
+  "host/docs": 602,
   "host/fun": 3,
   "host/release": 8,
   "host/sandbox": 45,
@@ -40,18 +40,18 @@
   "lib": 7,
   "preview": 9,
   "scripts": 67,
-  "test": 469,
+  "test": 468,
   "tools": 1
  },
  "total": {
   "api_path": 1043,
-  "gh_call": 1969,
-  "gh_ident": 1107,
+  "gh_call": 1970,
+  "gh_ident": 1108,
   "graphql": 5191,
-  "host": 2081,
-  "name": 5189,
+  "host": 2087,
+  "name": 5197,
   "path": 7,
-  "token": 1051,
-  "total": 14389
+  "token": 1064,
+  "total": 14407
  }
 }

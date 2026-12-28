@@ -45,7 +45,7 @@ case "$name $1" in
     while IFS='|' read -r w held; do case "$*" in *"$w"*) echo "$held"; exit ;; esac; done 2>/dev/null <"$d/holds"
     n=$(($(cat "$d/n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$d/n"
     echo "{\"api\":1,\"verb\":\"journal-record\",\"ok\":true,\"action\":$n}" ;;
-  "store cycle-show") a=0; [ ! -f "$d/started" ] || a=1
+  "store cycle-show") [ ! -f "$d/cycle" ] || exec cat "$d/cycle"; a=0; [ ! -f "$d/started" ] || a=1
     echo "{\"api\":1,\"verb\":\"cycle-show\",\"ok\":true,\"cycle\":{\"attempt\":$a}}" ;;
   "store park-show") echo "{\"api\":1,\"verb\":\"park-show\",\"ok\":true,\"park\":$(cat "$d/park" 2>/dev/null || echo null)}" ;;
   "store approval-record")
@@ -7214,7 +7214,7 @@ fn the_poll_holds_the_turns_lock_until_its_unit_starts() {
     tehas_core::testing::write_exe(
         &probe,
         format!(
-            "#!/bin/bash\nflock -n '{0}' true && echo free >>'{1}'\n[ ! -e '{2}' ] || echo old >>'{1}'\nexec '{real}' \"$@\"\n",
+            "#!/bin/bash\nflock -n '{0}' true && echo free >>'{1}'\n[ \"$1\" = journal-open ] || [ ! -e '{2}' ] || echo old >>'{1}'\nexec '{real}' \"$@\"\n",
             lock.display(),
             t.dir.join("free").display(),
             old.display()
@@ -8259,8 +8259,13 @@ fn ended(ago: i64) -> LostCall {
 
 /// What one poll's settle logs of the lost `write`, and the settles it asks.
 fn one_settle(t: &mut World, write: &Write, call: LostCall) -> (Vec<String>, Vec<String>) {
+    settle_at(t, write, call, tehas_core::time::now())
+}
+
+/// `one_settle` of a call counted from `now`: two polls of one row give the
+/// same.
+fn settle_at(t: &mut World, write: &Write, call: LostCall, now: i64) -> (Vec<String>, Vec<String>) {
     let had = settled(t).len();
-    let now = tehas_core::time::now();
     let mut row = open_write!(3, "comment-post", tehas_core::journal::kept(write).unwrap());
     row["attempted_at"] = json!(now - call.attempted);
     if let Some(ago) = call.ended {
@@ -8823,6 +8828,119 @@ fn a_planning_turn_with_a_held_mark_does_not_end_the_poll() {
     assert!(!w.iter().any(|c| noted(c, Some(7))), "{w:?}");
 }
 
+/// The label writes of a planning turn that an open row can hold, each by the
+/// write that sets it otherwise.
+fn undoes_a_turn(undone: usize) -> Write {
+    let (ticket, mark) = (ticket_7(), mark([PLANNING, PLAN, QUESTION, NHA][undone]));
+    match undone {
+        0 => Write::Unmark { ticket, mark },
+        _ => Write::Mark { ticket, mark },
+    }
+}
+
+/// The open row 3 of that write.
+macro_rules! holds_a_turn {
+    ($t:expr, $undone:expr) => {{
+        let write = tehas_core::journal::kept(&undoes_a_turn($undone)).unwrap();
+        let mut row = open_write!(3, "label-add", write);
+        row["args"]["repo"] = json!($t.w.repo.clone());
+        row["evidence"] = json!({"ended": tehas_core::time::now() - 5});
+        row
+    }};
+}
+
+/// A turn that would wait at any of its label writes uses nothing up: not the
+/// asking label, not the answer, and what a refused turn left stays. It is said once, and the poll that finds the row settled
+/// begins the turn, as the line says.
+#[test]
+fn a_planning_turn_with_a_held_label_write_uses_nothing_up() {
+    let first = json!([first_turn(7)]);
+    let next = json!([{"plan_turn": 7, "kind": "next", "answer": "Do A.", "by": "alice"}]);
+    for undone in 0..4 {
+        for (asked, begins) in [
+            (&first, "store plan-begin 7"),
+            (&next, "store plan-answer 7"),
+        ] {
+            let mut t = world();
+            let session =
+                json!({"turns": 1, "session": "s-1", "label": crate::read::queue_shapes::PLAN});
+            plan_row(&t, session);
+            let refused = Home::new(&t.w.home).plan_file(7, ".refused");
+            fs::write(&refused, "x").unwrap();
+            let row = holds_a_turn!(t, undone);
+            left_open(&t, json!([row]));
+            let a = t.apply(asked.clone());
+            assert_eq!(a.exit, None, "{undone}: {:?}", a.log);
+            assert_eq!(a.log.len(), 1, "{undone}: {:?}", a.log);
+            assert!(a.log[0].contains("(action 3)"), "{undone}: {:?}", a.log);
+            assert!(t.writes().is_empty(), "{undone}: {:?}", t.writes());
+            assert!(refused.exists() && !t.dir.join("brief").exists());
+            assert_eq!(t.apply(asked.clone()).log, [""; 0], "said once");
+
+            left_open(&t, json!([]));
+            let a = t.apply(asked.clone());
+            let w = t.writes();
+            assert!(w.iter().any(|c| c.starts_with(begins)), "{w:?}");
+            assert!(a.log.iter().any(|l| l.contains("runs as")), "{:?}", a.log);
+        }
+    }
+}
+
+/// Of two rows that hold a turn the line names the one whose call ends last,
+/// and one of another project holds nothing.
+#[test]
+fn a_planning_turn_waits_for_the_row_that_ends_last() {
+    let mut t = world();
+    let now = tehas_core::time::now();
+    let mut rows: Vec<Value> = (0..3).map(|i| holds_a_turn!(t, i)).collect();
+    for (row, (id, ended)) in rows.iter_mut().zip([(3, now - 9), (4, now - 2), (5, now)]) {
+        row["id"] = json!(id);
+        row["evidence"] = json!({ "ended": ended });
+    }
+    rows[2]["args"]["repo"] = json!("another/project");
+    left_open(&t, json!(rows));
+    let a = t.apply(json!([first_turn(7)]));
+    assert!(a.log[0].contains("(action 4)"), "{:?}", a.log);
+    left_open(&t, json!([rows[2]]));
+    let a = t.apply(json!([first_turn(7)]));
+    assert!(a.log.iter().any(|l| l.contains("runs as")), "{:?}", a.log);
+}
+
+/// The open rows cannot be read: any of them may hold the turn, so it waits
+/// with nothing used up.
+#[test]
+fn a_planning_turn_waits_while_the_open_rows_cannot_be_read() {
+    for earlier in [false, true] {
+        let mut t = world();
+        t.w.open_unread = earlier;
+        t.fail("store", "journal-open|corrupt");
+        let a = t.apply(json!([first_turn(7)]));
+        assert_eq!(a.exit, None, "{:?}", a.log);
+        // The settle that could not read them said it.
+        assert_eq!(a.log.len(), usize::from(!earlier), "{:?}", a.log);
+        assert!(t.writes().is_empty(), "{:?}", t.writes());
+    }
+}
+
+/// A row made after the turn looked, by a program beside the poll: the turn is
+/// put back, and its line does not say that a later poll makes the change.
+#[test]
+fn a_label_write_held_after_the_look_promises_no_later_one() {
+    let mut t = world();
+    let row = holds_a_turn!(t, 3);
+    left_open(&t, json!([row]));
+    fs::remove_file(t.dir.join("open")).unwrap();
+    let a = t.apply(json!([first_turn(7)]));
+    let w = t.writes();
+    assert!(w.iter().any(|c| c == "store plan-begin 7 --undo"), "{w:?}");
+    let said: Vec<_> = a.log.iter().filter(|l| l.contains("(action 3)")).collect();
+    assert_eq!(said.len(), 1, "{:?}", a.log);
+    assert!(
+        said[0].ends_with("a later poll decides it again"),
+        "{said:?}"
+    );
+}
+
 /// A row made while the host's clock was ahead waits a call's length and the
 /// settle time from the first poll that sees it, no shorter and no longer.
 #[test]
@@ -8834,25 +8952,71 @@ fn a_row_of_a_clock_that_was_ahead_waits_the_settle_time() {
     };
     let mut t = world();
     t.w.ports = Some(handles(&ports_world()));
-    let (log, settles) = one_settle(&mut t, &note, ended(-86_400));
+    let at = tehas_core::time::now();
+    let (log, settles) = settle_at(&mut t, &note, ended(-86_400), at);
     assert_eq!(settles, [""; 0]);
     assert!(log[0].contains("reads it 121s from now"), "{log:?}");
+    ahead_seen(&t, 110);
+    let (_, settles) = settle_at(&mut t, &note, ended(-86_400), at);
+    assert_eq!(settles, [""; 0]);
+    ahead_seen(&t, 130);
+    let (_, settles) = settle_at(&mut t, &note, ended(-86_400), at);
+    assert_eq!(settles, ["store journal-settle --action 3 --abandoned"]);
+}
+
+/// The clock that was ahead was first seen `ago` seconds before now, as the
+/// file of the waits has it.
+fn ahead_seen(t: &World, ago: i64) {
     let waits = Home::new(&t.w.home).state(State::JournalWaits);
     let kept = fs::read_to_string(&waits).unwrap();
     let now = tehas_core::time::now();
-    let seen = |ago: i64| {
-        let lines = kept.lines().map(|l| match l.starts_with("3 ahead ") {
-            true => format!("3 ahead {}\n", now - ago),
-            false => format!("{l}\n"),
-        });
-        fs::write(&waits, lines.collect::<String>()).unwrap();
+    let lines = kept.lines().map(|l| match l.split_once(" ahead ") {
+        Some((row, _)) => format!("{row} ahead {}\n", now - ago),
+        None => format!("{l}\n"),
+    });
+    fs::write(&waits, lines.collect::<String>()).unwrap();
+}
+
+/// The numbers of the rows come again after an older store is put back: what
+/// was kept of the row that had the number before is not of this one. Its
+/// settle time is not cut short, and its line is said.
+#[test]
+fn what_was_kept_of_a_row_is_not_of_another_of_its_number() {
+    let note = |text: &str| Write::TicketNote {
+        ticket: ticket_7(),
+        body: Body::Text(text.into()),
+        markers: vec![],
     };
-    seen(110);
-    let (_, settles) = one_settle(&mut t, &note, ended(-86_300));
-    assert_eq!(settles, [""; 0]);
-    seen(130);
-    let (_, settles) = one_settle(&mut t, &note, ended(-86_200));
-    assert_eq!(settles, ["store journal-settle --action 3 --abandoned"]);
+    let mut t = world();
+    t.w.ports = Some(handles(&ports_world()));
+    one_settle(&mut t, &note("One."), ended(-86_400));
+    ahead_seen(&t, 7200);
+    let (log, settles) = one_settle(&mut t, &note("Two."), ended(5));
+    assert_eq!(settles, [""; 0], "{log:?}");
+    assert!(log[0].contains("may still land"), "{log:?}");
+}
+
+/// Nor does the line of a write one row held stand for one that another row of
+/// its number holds.
+#[test]
+fn a_write_held_by_another_row_of_the_same_number_is_said() {
+    let mut t = world();
+    t.w.repo = "r".into();
+    t.w.ports = Some(handles(&ports_world()));
+    let off = Write::Unmark {
+        ticket: ticket_7(),
+        mark: mark(RUNNING),
+    };
+    let on = json!([{"issue": 7, "add": [RUNNING], "remove": [], "fail": "WARN"}]);
+    let mut said = |ago: i64, at: i64| {
+        settle_at(&mut t, &off, ended(ago), at);
+        t.w.looked.clear();
+        let a = t.apply(on.clone());
+        a.log.iter().filter(|l| l.contains("(action 3)")).count()
+    };
+    let at = tehas_core::time::now();
+    assert_eq!((said(20, at), said(20, at)), (1, 0), "once for one row");
+    assert_eq!(said(5, at), 1, "another row of its number");
 }
 
 /// A read that began before the settle time and ended after it tells nothing
@@ -8889,7 +9053,8 @@ fn a_poll_closes_a_lost_note_only_after_the_settle_time() {
     let mut t = world();
     let site = tehas_ports::fake::FakeSite::new(&ports_world());
     t.w.ports = Some(site_handles(&site));
-    let (log, settles) = one_settle(&mut t, &note, ended(30));
+    let at = tehas_core::time::now();
+    let (log, settles) = settle_at(&mut t, &note, ended(30), at);
     assert_eq!(settles, [""; 0]);
     assert_eq!(log.len(), 1, "{log:?}");
     assert!(log[0].contains("may still land"), "{log:?}");
@@ -8899,7 +9064,7 @@ fn a_poll_closes_a_lost_note_only_after_the_settle_time() {
     assert_eq!(a.log, [""; 0], "the settle said it");
     assert!(!t.calls().iter().any(|c| c.contains("store journal-record")));
 
-    let (log, settles) = one_settle(&mut t, &note, ended(50));
+    let (log, settles) = settle_at(&mut t, &note, ended(30), at);
     assert_eq!((log, settles), (vec![], vec![]), "said once");
 
     let (log, settles) = one_settle(&mut t, &note, ended(70));
@@ -9291,6 +9456,7 @@ fn owe(t: &World, ago: i64, attempt: u64, offers: Option<&str>) -> std::path::Pa
     fs::create_dir_all(Home::new(&home).cycles_dir()).unwrap();
     let note = tehas_core::owed::Owed {
         attempt,
+        started: None,
         note: Write::TicketNote {
             ticket: ticket_7(),
             body: Body::Text("The cycle stopped.".into()),

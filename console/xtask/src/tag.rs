@@ -1475,9 +1475,10 @@ pub fn run(
     // freezes it, and a core release is held to the plugin release it
     // ships. Asked of every rc-or-final head before anything is written;
     // an alpha and a beta of the core may stand on the plugin's alpha, so
-    // the gate is the proofs' own question.
+    // the gate is the proofs' own question. A final stands on a final of the
+    // plugin alone.
     if needs_proofs(a.pre) {
-        if let Err(m) = plugin_release_is_frozen(root, &head) {
+        if let Err(m) = plugin_release_is_frozen(root, &head, a.pre.is_none()) {
             say!("tag-release: {m}; nothing was tagged");
             return 1;
         }
@@ -2075,7 +2076,9 @@ pub fn plugin_lists(defaults: Option<&[u8]>, blessed: Option<&str>) -> Result<()
 /// still in motion. The pin's tag and every entry's version go through the
 /// one version reader ([`version::prerelease`]). A pin the gate cannot
 /// read is refused too: what it cannot read, it cannot hold to a release.
-fn plugin_release_is_frozen(root: &Path, head: &str) -> Result<(), String> {
+/// `is_final`: the tag is a final, patch or minor, and each of the two must
+/// name a final of the plugin.
+fn plugin_release_is_frozen(root: &Path, head: &str, is_final: bool) -> Result<(), String> {
     let pin = head_file(root, head, "api/adapter/component.pin")
         .ok_or("the head has no api/adapter/component.pin")?;
     let pin =
@@ -2087,6 +2090,9 @@ fn plugin_release_is_frozen(root: &Path, head: &str) -> Result<(), String> {
             "the head's adapter pin names the plugin alpha {}",
             pinned.tag
         ));
+    }
+    if is_final && !version::is_release(&pinned.tag) {
+        return Err(not_a_final("api/adapter/component.pin", &pinned.tag));
     }
     let defaults = head_file(root, head, "api/plugins-default")
         .ok_or("the head has no api/plugins-default")?;
@@ -2102,8 +2108,17 @@ fn plugin_release_is_frozen(root: &Path, head: &str) -> Result<(), String> {
                 d.plugin, d.entry.version
             ));
         }
+        // An entry writes its version without the v of the tag.
+        if is_final && !version::is_release(&format!("v{}", d.entry.version)) {
+            return Err(not_a_final("api/plugins-default", &d.entry.version));
+        }
     }
     Ok(())
+}
+
+/// Why a final is refused over the plugin release `named` in `file`.
+fn not_a_final(file: &str, named: &str) -> String {
+    format!("{file} names the plugin release {named}, which is not a final, and a final ships only a final of the plugin: publish the plugin's final and name it in api/adapter/component.pin and api/plugins-default first")
 }
 
 /// A git command in the checkout `root`, silent on stderr.

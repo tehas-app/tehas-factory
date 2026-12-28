@@ -929,6 +929,27 @@ test("an output past 1 MiB is refused, and an answer past it is a failure", asyn
   done(v);
 });
 
+test("what cannot be measured is no output and no answer: a key __proto__, and a result at the depth limit, both past 1 MiB", async () => {
+  let deep = "x".repeat(HOST_MAX + 1);
+  for (let i = 0; i < DEPTH_MAX; i++) deep = [deep];
+  const d = driver({ press: async () => ({ result: deep }) });
+  const v = view(d);
+  await ready(v);
+  const count = v.got.length;
+  const files = JSON.parse(`{"__proto__": "", "a": ""}`);
+  files.a = "x".repeat(HOST_MAX + 1);
+  assert.ok(Object.hasOwn(files, "__proto__"));
+  assert.equal(measure(files, HOST_MAX), -1, "it is not measured");
+  assert.equal(v.el.output({ run: null, files }), false);
+  await settle();
+  assert.equal(v.got.length, count, "nothing reaches the view");
+  v.port.postMessage({ type: "press", v: 1, action: "refresh", nonce: v.got.at(-1).next, args: {} });
+  await settle();
+  assert.deepEqual(v.got.at(-1).error, { code: "failed", text: CODES.failed });
+  assert.equal(v.got.at(-1).result, undefined);
+  done(v);
+});
+
 test("an output's files keys reach the view unchanged, a nested name among them", async () => {
   const v = view();
   await ready(v);

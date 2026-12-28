@@ -266,7 +266,7 @@ fn a_secret_is_not_in_a_cause() {
     ];
     for (name, secret) in shown {
         let [history, raw] = causes(name, &format!("login with {secret} was refused"));
-        assert_eq!(history, "loginwithwasrefused", "{name}");
+        assert_eq!(history, "withheld", "{name}");
         assert_eq!(raw, "login with *** was refused", "{name}");
     }
 }
@@ -275,7 +275,7 @@ fn a_secret_is_not_in_a_cause() {
 fn a_document_printed_inside_a_json_text_is_not_in_a_cause() {
     let quoted = json!(DOCUMENT).to_string();
     let [history, raw] = causes("document", &format!("could not parse {quoted}"));
-    assert_eq!(history, "couldnotparse");
+    assert_eq!(history, "withheld");
     assert_eq!(raw, r#"could not parse "***""#);
 }
 
@@ -361,15 +361,17 @@ fn a_secret_is_in_no_other_word_of_a_run() {
     let entry = json!({"status": ONE_LINE, "cap": format!("step-failed:{ONE_LINE}"),
         "parkReason": ONE_LINE, "failure": {"kind": ONE_LINE, "role": ONE_LINE},
         "usage": {"byRole": {"": usage, "ops": usage, ONE_LINE: usage}}});
-    for run in [recorded, recorded_raw] {
-        let (_dir, db) = run("words", &entry, &[]);
+    let recorded = recorded("words", &entry, &[]);
+    let raw = recorded_raw("words", &entry, &[]);
+    // The cycle gives its words whole or not at all.
+    for ((_dir, db), cap) in [(recorded, "withheld"), (raw, "step-failed:")] {
         let kept = one(
             &db,
             "SELECT status || ' ' || cap || ' ' || park_reason || ' ' || failure_kind || ' ' ||
                rukas_version FROM runs",
         );
-        let want = "withheld step-failed: withheld withheld v1.2.3";
-        assert_eq!(kept, Some(want.to_string()));
+        let want = format!("withheld {cap} withheld withheld v1.2.3");
+        assert_eq!(kept, Some(want));
         // The hidden role is not taken for the driver's own row.
         let roles = all(&db, "SELECT role FROM run_roles ORDER BY role");
         let want = ["driver", "ops", "withheld"];
