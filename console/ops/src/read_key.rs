@@ -347,6 +347,10 @@ fn pay_owed(locked: &Locked, store: &Store, log: &mut Log, now: i64) -> io::Resu
     Ok(is_paid)
 }
 
+fn untaken(what: &str, e: &io::Error) -> Stop {
+    Stop(exit::FAILED, format!("{what} could not be taken away: {e}"))
+}
+
 fn unwritten(what: &str, e: &io::Error) -> Stop {
     Stop(exit::FAILED, format!("{what} could not be written: {e}"))
 }
@@ -824,10 +828,6 @@ fn take_out(
         *aside = Some(path);
         (log, anew) = (Ok(Log::default()), true);
     }
-    if all {
-        // A list without a key opens nothing, whatever it takes the place of.
-        store.before = Before::Any;
-    }
     let goes = |i: &Item| all || i.label().id.as_deref() == id;
     let items = std::mem::take(&mut store.items);
     let (out, stay): (Vec<Item>, Vec<Item>) = items.into_iter().partition(goes);
@@ -876,8 +876,12 @@ fn take_out(
     let compared = compare(&mut store, log.as_ref().ok());
     if !out.is_empty() || unreadable_list || opens || compared.is_changed() {
         // Every key goes by the removal that no other writer undoes, and the list
-        // without a key comes after it.
-        if all && locked.remove_keys().is_ok() {
+        // without a key comes after it. Where that removal did not come to its
+        // end, nothing is done, whatever else could be written.
+        if all {
+            locked
+                .remove_keys()
+                .map_err(|e| Failed::Untold(untaken(&at_keys(folder), &e)))?;
             store.before = Before::None;
         }
         let mut saved = read_keys::save(&locked, &mut store);

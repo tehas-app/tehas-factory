@@ -971,6 +971,19 @@ mod tests {
         assert_eq!(check(&f, Some(&header), T).err(), Some(Refusal::NoKey));
     }
 
+    /// The harm: a list that comes back each time is called taken away.
+    #[test]
+    fn a_removal_that_finds_a_list_each_time_ends_with_an_error() {
+        let d = TestDir::new("keys-again");
+        let f = ReadFolder::of(&Home::new(d.path()));
+        let (item, header) = key(1, &Right::ALL);
+        store(&f, [item]);
+        let old = std::fs::read(f.path(ReadFile::Keys)).unwrap();
+        crate::file::in_progress::watch(move |list| std::fs::write(list, &old).unwrap());
+        assert!(f.remove_keys().is_err());
+        assert_eq!(check(&f, Some(&header), T).err(), Some(Refusal::NoKey));
+    }
+
     /// Two commands that both think that they have the lock, as one can whose
     /// folder was swapped: the later one writes nothing over the other's list.
     #[test]
