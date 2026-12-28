@@ -1,20 +1,15 @@
-//! The crates that 2.0 keeps with no caller of its own, for the 2.1 plugins
-//! (docs/architecture.md, "Kept for the 2.1 plugins"). A dead-code pass of
-//! 2.0.x must not take one out: each leaves only with a change of the plugin
-//! specification that drops its use.
+//! What core keeps for the plugins (docs/architecture.md, "Kept for the 2.1
+//! plugins"). A dead-code pass must not take it out: a crate of the list
+//! leaves only with a change of the plugin specification that drops its use.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Each kept crate, its folder under console/, and what in 2.1 uses it.
-const KEPT: [(&str, &str); 3] = [
-    (
-        "attach",
-        "the `files:` grant and the plugin mode of attachments (1.4.0, 1.5.1)",
-    ),
-    ("mesh-feed", "the host-made `feed:mesh` (1.5.0, section 3)"),
-    ("host-feed", "the host-made `feed:host` (1.5.0, section 3)"),
-];
+/// Each kept crate, its folder under console/, and what of the plugins uses it.
+const KEPT: [(&str, &str); 1] = [(
+    "attach",
+    "the `files:` grant and the plugin mode of attachments (1.4.0, 1.5.1)",
+)];
 
 fn console() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -47,8 +42,8 @@ fn has_tests(dir: &Path) -> bool {
 
 fn why(name: &str, reason: &str) -> String {
     format!(
-        "console/{name} is kept for the 2.1 plugins: {reason}. It has no 2.0 caller on \
-         purpose (docs/architecture.md, \"Kept for the 2.1 plugins\"). Take it out of \
+        "console/{name} is kept for the plugins: {reason} \
+         (docs/architecture.md, \"Kept for the 2.1 plugins\"). Take it out of \
          KEPT only with the plugin specification change that drops its use"
     )
 }

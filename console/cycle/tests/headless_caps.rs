@@ -34,10 +34,10 @@ fn rcaps() -> String {
     read(fixture("headless-2.2.0").join("capabilities.json"))
 }
 
-/// The --capabilities answer of the v2.3.0 release (5d3a9eb), as its
+/// The --capabilities answer of the v3.0.0 release (35f2bc4), as its
 /// bin/pi-rukas-headless prints it, laid out as the one of v2.2.0 is.
-fn rcaps_2_3() -> String {
-    read(fixture("headless-2.3.0").join("capabilities.json"))
+fn rcaps_3_0() -> String {
+    read(fixture("headless-3.0.0").join("capabilities.json"))
 }
 
 /// `caps unsupported <flags> <names> <features>` of an answer.
@@ -92,19 +92,19 @@ fn the_runner_of_v205_supports_what_the_build_asks_of_a_lean_turn() {
     assert_eq!(unsupported(&rcaps(), &flags, &given, "").out, "");
 }
 
-/// What a cycle gives a runner of 2.2 one of 2.3 takes too. Two settings that
+/// What a cycle gives a runner of 2.2 one of 3.0 takes too. Four settings that
 /// 2.2 had are gone there, and an instance that still sets one is refused with
 /// its name.
 #[test]
-fn the_runner_of_v230_takes_a_cycle_and_names_the_settings_it_dropped() {
+fn the_runner_of_v300_takes_a_cycle_and_names_the_settings_it_dropped() {
     let given = format!(
         "{GIVEN} PI_ENSEMBLE_EXTRA_IMAGE_DIRS PI_ENSEMBLE_HANDOFF_CHANNEL PI_ENSEMBLE_HANDOFF_TIMEOUT_MS PI_ENSEMBLE_CYCLE_DEADLINE
   PI_ENSEMBLE_VERIFY_CONCURRENCY PI_ENSEMBLE_SPAWN_TIMEOUT_MS PI_ENSEMBLE_LEAN_DIRECT_LAND PI_ENSEMBLE_LEAN_MERGE"
     );
     let flags = "--timeout 360 --json --continue-pr";
     let features = "leanHandoffHost leanDeadline";
-    let dropped = "PI_ENSEMBLE_LEAN_DIRECT_COMPLETE_FIX PI_ENSEMBLE_LEAN_DIRECT_LENGTH_REBUY";
-    let (old, new) = (rcaps(), rcaps_2_3());
+    let dropped = "PI_ENSEMBLE_LEAN_DETECT_VERIFY PI_ENSEMBLE_LEAN_DIRECT_COMPLETE_FIX PI_ENSEMBLE_LEAN_DIRECT_LENGTH_REBUY PI_ENSEMBLE_LEAN_DIRECT_PROOF_FIX";
+    let (old, new) = (rcaps(), rcaps_3_0());
     for answer in [&old, &new] {
         assert_eq!(unsupported(answer, flags, &given, features).out, "");
         assert_eq!(reads_images(answer), "1");
@@ -112,9 +112,68 @@ fn the_runner_of_v230_takes_a_cycle_and_names_the_settings_it_dropped() {
     assert_eq!(unsupported(&old, flags, dropped, "").out, "");
     assert_eq!(
         unsupported(&new, flags, dropped, "").out,
-        "the input PI_ENSEMBLE_LEAN_DIRECT_COMPLETE_FIX
-the input PI_ENSEMBLE_LEAN_DIRECT_LENGTH_REBUY"
+        format!("the input {}", dropped.replace(' ', "\nthe input "))
     );
+}
+
+/// The inputs a host may set in the --capabilities answer of the v1.0.0
+/// release (a4e3a72), a family as each of its members and an open one as a
+/// name of its own. The fixture keeps the names, scopes and members alone.
+fn settable_in_1_0() -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        inputs: Vec<Input>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Input {
+        name: String,
+        scope: String,
+        #[serde(default)]
+        members: Vec<String>,
+    }
+    let text = read(fixture("headless-1.0.0").join("capabilities.json"));
+    let answer: Answer = serde_json::from_str(&text).unwrap();
+    let mut all = Vec::new();
+    for i in answer.inputs {
+        if !matches!(i.scope.as_str(), "cycle" | "sandbox") {
+            continue;
+        }
+        let Some((front, _)) = i.name.split_once('<') else {
+            all.push(i.name);
+            continue;
+        };
+        assert!(i.name.ends_with('>'), "{}", i.name);
+        if i.members.is_empty() {
+            all.push(format!("{front}ANY"));
+        }
+        all.extend(i.members.iter().map(|m| format!("{front}{m}")));
+    }
+    all
+}
+
+/// The page of the update lists the settings that pi-rukas 1.0 took and 3.0
+/// refuses, all of them and no other.
+#[test]
+fn the_update_page_lists_every_setting_of_1_0_the_runner_of_v300_refuses() {
+    let page = read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../host/docs/tools-update.md"
+    ));
+    let (_, step) = page
+        .split_once("Take out the pi-rukas settings that 3.0 does not have")
+        .unwrap();
+    let (step, _) = step.split_once("\n\n").unwrap();
+    let listed: Vec<&str> = step
+        .split('`')
+        .filter(|w| w.starts_with("PI_ENSEMBLE_"))
+        .collect();
+    let said = unsupported(&rcaps_3_0(), "", &settable_in_1_0().join(" "), "").out;
+    let mut refused: Vec<&str> = said
+        .lines()
+        .map(|l| l.strip_prefix("the input ").unwrap())
+        .collect();
+    refused.sort_unstable();
+    assert_eq!(listed, refused);
 }
 
 #[test]

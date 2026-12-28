@@ -205,8 +205,6 @@ of a manifest changes the table in the same commit.
 | analytics | tehas-core | tehas-core, tehas-cycle, tehas-mcp |
 | store | tehas-core, tehas-ports | |
 | tehas-front | tehas-core | |
-| tehas-host-feed | tehas-core | tehas-core |
-| tehas-mesh-feed | tehas-core | |
 | tehas-operator | tehas-core, tehas-plugin-api | tehas-core, tehas-dispatch, tehas-operator, tehas-plugin-api |
 | tehas-forge | tehas-adapter-api, tehas-core, tehas-forge-supervise, tehas-ports | |
 | tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-forge-supervise, tehas-ports | tehas-adapter-api, tehas-core, tehas-forge |
@@ -241,24 +239,23 @@ each step changes this table, the layers and the test together.
 
 ## Kept for the 2.1 plugins
 
-Some crates have no caller in 2.0 on purpose. They hold the plumbing of the
-features 2.0 took out of core (T14, T16), kept for the 2.1 plugins that bring
-those features back
+One crate holds plumbing of the features 2.0 took out of core (T14, T16) for
+the plugins that bring those features back
 (`docs/specs/2026-11-22-plugin-lab.md`,
-`docs/specs/2026-11-22-plugin-surfaces-2.1.md`). A dead-code pass of 2.0.x
-leaves them alone.
+`docs/specs/2026-11-22-plugin-surfaces-2.1.md`). The cycles use it too. A
+dead-code pass leaves it alone, the parts only a plugin needs among them.
 
 | Crate | Kept for |
 | --- | --- |
-| `console/attach` | the `files:` grant and the plugin mode of attachments; 2.0's cycles use it too |
-| `console/mesh-feed` | the host-made `feed:mesh` |
-| `console/host-feed` | the host-made `feed:host` |
+| `console/attach` | the `files:` grant and the plugin mode of attachments |
 
-`console/xtask/tests/kept_for_plugins.rs` fails when one of them leaves the
-workspace or loses its tests, and when this table does not name it. A crate
-leaves the list only with the plugin specification change that drops its
-use. core's `outside.rs`, the rules of an outside page for the `frame`
-surface, is kept too, but it is live: `tehas host-message` calls it.
+`console/xtask/tests/kept_for_plugins.rs` fails when a crate of the table
+leaves the workspace or loses its tests, and when this table does not name
+it. A crate leaves the list only with the plugin specification change that
+drops its use. The sources of `feed:mesh` and `feed:host` are not kept
+(tehas-app/tehas-factory#5994): the two feeds were never built. core's
+`outside.rs`, the rules of an outside page for the `frame` surface, is kept
+too, but it is live: `tehas host-message` calls it.
 
 ## Grouping (R5)
 
@@ -790,7 +787,7 @@ T5's last steps, planned for 2.1 (#3768).
 | the console | 36 |
 | cycle | 14 |
 | ops | 12 |
-| mesh-feed | 3 |
+| the mesh read, since gone | 3 |
 | mcp | 2 |
 | **alpha.1 floor** | **198** |
 
@@ -824,13 +821,11 @@ the tests of that reading: core's retry and fault classifiers
 (`auto_finish.rs` 14, `dispatch_auto_finish.rs` 11), the console's
 security shim (`gh_shim.rs` 15, gone into the adapter with TF-B52's
 plan PR 14) and status (`status.rs` 8), cycle's
-failed end and supervise. The journal's 5 went in #3265. mesh-feed's 3
-are the factory's own viiwork mesh answering its `judge`, a contract
-tehas makes with itself and asked with no adapter token: the file is
-allowed by name. Whose fault a failed call was is now asked once, of
-`Outcome::sites_fault` on the ports: the end-fault record, the cycle's
-failed end and `retry::sites_fault` ask it and read no status of
-their own. T4 turns the rest into the ports' named outcomes, read in
+failed end and supervise. The journal's 5 went in #3265. The mesh read's
+3 went with its crate (tehas-app/tehas-factory#5994). Whose fault a
+failed call was is now asked once, of `Outcome::sites_fault` on the
+ports: the end-fault record, the cycle's failed end and
+`retry::sites_fault` ask it and read no status of their own. T4 turns the rest into the ports' named outcomes, read in
 the adapter. End: T4's remaining lane, planned for 2.1 (#3774).
 
 #### tests-stub-gh

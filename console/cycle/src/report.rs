@@ -1728,8 +1728,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     // Lean calls a pull request a draft when GitHub answers BLOCKED, which is
     // what a protected branch answers until a person approves. It gives this
     // reason only once every check GitHub lists has ended and none has failed;
-    // a required check that never reported is not in the list. pi-rukas 2.3 looks
-    // for such a check and says in a bracket what it found.
+    // a required check that never reported is not in the list. From 2.2.1
+    // on pi-rukas looks for such a check and says in a bracket what it found.
     let protected = (lean
         && rc == 10
         && cap.is_empty()

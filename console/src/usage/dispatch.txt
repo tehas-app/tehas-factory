@@ -319,8 +319,8 @@ else is a start that did not happen.
 A real poll that gets as far as rule 3 writes $TEHAS_HOME/live/dispatch.json:
 what holds cycles back, if anything, and the slice's numbers. Once the model
 endpoint has been settled it also names the subagent provider's endpoint, as
-"endpoint": "main" or "backup": the one word the mesh read asks for, never
-an address, because live/ is public. tehasbot
+"endpoint": "main" or "backup": one word, never an address, because
+live/ is public. tehasbot
 health copies it for tehas status. A hold is logged once, when its reason
 changes, and "released" once when it ends; a dry run prints it every time.
 Every real poll that gets past the bot's login, a paused one too, writes

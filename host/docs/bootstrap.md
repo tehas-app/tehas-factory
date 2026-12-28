@@ -103,10 +103,10 @@ Clone without a token in the address. `.git/config` keeps the address as it was
 given, and every account on the host can read a copy that stands open.
 
 A copy in `/opt/tehas` that is not root's, that another account or a group can
-write in any file or in a folder above it, or that was cloned from somewhere
-else than the releases come from, gets no command: the line says what is wrong
-with it. Put that right as root, or move the copy away and start with the clone,
-and ask again.
+write in any file or in a folder above it, that was cloned from somewhere else
+than the releases come from, or that is no clone at all, gets no command: the
+line says what is wrong with it. Put that right as root, or move the copy away and start with the clone,
+then ask again.
 
 On a fresh host run `tehas setup` first and this step after it. Setup runs
 `install.sh`, which puts the adapter host's program in place, and a unit of a
