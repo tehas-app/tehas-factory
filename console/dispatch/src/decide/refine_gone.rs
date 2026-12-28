@@ -22,7 +22,7 @@ impl Poll<'_> {
             if self.s.refine_told.contains(&n) {
                 continue;
             }
-            let say = format!("`{REFINE}` starts nothing. {INSTEAD} While `{REFINE}` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Take the label off once this has been read: what waits behind it starts then.");
+            let say = format!("`{REFINE}` starts nothing. {INSTEAD} While `{REFINE}` is on this issue, no cycle starts here by `tehas:ready`, `tehas:blocked` or `tehas start`, and none is started again after an outage of the model's provider. Leave it on where no cycle is wanted here. Once it is off, what waits starts.");
             if self.dry {
                 self.log(format!("would say on #{n}: {say}"));
                 continue;

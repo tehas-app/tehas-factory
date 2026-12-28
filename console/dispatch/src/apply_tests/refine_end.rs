@@ -382,6 +382,136 @@ fn a_park_that_is_owed_no_start_is_not_spent_and_not_named() {
     }
 }
 
+/// All that waits on issue 7 to go on by itself: the start again after an
+/// outage, a refresh of pull request 50, the finish of a push that failed a
+/// minute ago, and the question of its park.
+fn waits(t: &World) {
+    owed(t);
+    owe(t, 60, 0, Some("retry"));
+    asked_refresh(t, 100);
+    let failed = tehas_ports::Outcome::Unavailable {
+        why: tehas_ports::Passing::Server,
+        sent: tehas_ports::Sent::Maybe,
+    };
+    let at = tehas_core::time::now() - 60;
+    let rec = tehas_core::end_fault::EndFault {
+        host: true,
+        ..tehas_core::end_fault::EndFault::of_outcome(7, 1, "push", &failed, at)
+    };
+    tehas_core::end_fault::write(&t.w.home, &rec).unwrap();
+}
+
+/// A refresh of pull request 50 for issue 7, asked for `ago` seconds back.
+fn asked_refresh(t: &World, ago: i64) {
+    let path = Home::new(&t.w.home).refresh_request(7);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, r#"{"pr": 50}"#).unwrap();
+    let at = (tehas_core::time::now() - ago) as u64;
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at);
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(at).unwrap();
+}
+
+/// Which of the three that are files still wait: the refresh, the finish and
+/// the question.
+fn still(t: &World) -> [bool; 3] {
+    let now = tehas_core::time::now();
+    let finish = tehas_core::end_fault::read(&t.w.home, 7);
+    let notes = tehas_core::owed::read(&t.w.home, 7).unwrap();
+    [
+        Home::new(&t.w.home).refresh_request(7).exists(),
+        finish.is_some_and(|r| r.due(now) == tehas_core::end_fault::Due::Now),
+        notes.iter().any(|o| o.offers.is_some()),
+    ]
+}
+
+/// What the comments say of each of the four, in their order.
+const GIVEN_UP: [&str; 4] = [
+    RETRY,
+    "A refresh of pull request #50 was asked for and waited. It is not made any more. To have it made, ask again on the host: `tehas refresh --pr 50`.",
+    "Tehas does not finish that cycle by itself. To have it finished, write a comment that starts with the millwright's finish marker for this issue, the reason after it, and apply `",
+    "The question that the last cycle of this issue left is not asked any more.",
+];
+
+/// All that would go on by itself once the person's mark is on is taken away
+/// before that mark goes on, and named once, wherever a poll stops.
+#[test]
+fn what_waited_is_given_up_before_the_mark_goes_on_and_is_named() {
+    for (program, fails, before) in [
+        ("", "", None),
+        ("store", "park-show 7", Some([true; 3])),
+        ("send", r#"{"type":"TicketNote""#, Some([true; 3])),
+        ("store", "park-retry 7", Some([true; 3])),
+        ("send", r#"{"type":"Mark""#, Some([false; 3])),
+        ("store", "plan-end 7 --close", Some([false; 3])),
+    ] {
+        let mut t = world();
+        plan_row(&t, waiting());
+        waits(&t);
+        if let Some(before) = before {
+            t.fail(program, fails);
+            poll(&mut t);
+            assert_eq!(still(&t), before, "{fails}");
+            // The close that failed is the last call too.
+            assert!(!closed(&t) || fails.starts_with("plan-end"), "{fails}");
+            nothing_fails(&t);
+        }
+        poll(&mut t);
+        assert_eq!(still(&t), [false; 3], "{fails}");
+        assert!(closed(&t), "{fails}: {:?}", t.writes());
+        let said = comments(&t);
+        let sent_twice = usize::from(fails.contains("TicketNote"));
+        assert_eq!(said.len(), 1 + sent_twice, "{fails}: {said:?}");
+        for given_up in GIVEN_UP {
+            assert!(said[0].contains(given_up), "{fails}: {given_up}: {said:?}");
+        }
+    }
+}
+
+/// One that cannot be taken away keeps the session open and the mark off.
+#[test]
+fn what_cannot_be_given_up_leaves_the_session_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = world();
+    plan_row(&t, waiting());
+    asked_refresh(&t, 100);
+    let dir = Home::new(&t.w.home).refresh_request(7);
+    let dir = dir.parent().unwrap();
+    let mode = |mode| fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    let a = poll(&mut t);
+    mode(0o755);
+    assert!(!closed(&t), "{:?}", a.log);
+    let w = t.writes();
+    let on = |c: &String| c.contains(crate::decide::ATTENTION);
+    assert!(!w.iter().any(on), "{w:?}");
+    poll(&mut t);
+    assert!(closed(&t) && !still(&t)[0]);
+    assert_eq!(comments(&t).len(), 1);
+}
+
+/// While the end is tried again, a refresh asked for after its comment is a new
+/// one and stays. One from before it that the comment does not name goes, and a
+/// second comment names it.
+#[test]
+fn a_refresh_asked_for_after_the_comment_stays() {
+    for (ago, stays) in [(-60, true), (100, false)] {
+        let mut t = world();
+        plan_row(&t, waiting());
+        t.fail("store", "plan-end 7 --close");
+        poll(&mut t);
+        nothing_fails(&t);
+        asked_refresh(&t, ago);
+        poll(&mut t);
+        assert!(closed(&t), "{ago}");
+        assert_eq!(still(&t)[0], stays, "{ago}");
+        let said = comments(&t);
+        assert_eq!(said[0], ENDED, "{ago}");
+        assert_eq!(said.len(), if stays { 1 } else { 2 }, "{ago}: {said:?}");
+        assert!(stays || said[1] == GIVEN_UP[1], "{said:?}");
+    }
+}
+
 /// An answer that comes while the comment cannot be made is on no comment: a
 /// second one holds it, once.
 #[test]

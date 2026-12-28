@@ -303,6 +303,44 @@ fn a_refresh_of_a_cycle_begun_again_after_an_outage_rests_on_the_epic() {
     }
 }
 
+/// A refresh that waited behind an open session that is not one of
+/// `tehas:plan`: the end of the session, in a poll without room or with it,
+/// starts none then or later, and its comment says so. One that is asked for
+/// after the end goes on as ever.
+#[test]
+fn a_refresh_that_waited_is_dropped_by_the_end_of_an_open_session() {
+    for from in ROADS {
+        for full in [true, false] {
+            let case = format!("{from:?}, {full}");
+            let c = asked(from);
+            FakeSite::new(&c.world)
+                .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test"))
+                .unwrap()
+                .unmark(&key(7), &Mark::State(State::AwaitingMerge))
+                .unwrap();
+            let label = table_mark_name(&Mark::Act(Act::Refine));
+            c.w.t_plan(
+                7,
+                serde_json::json!({"turns": 1, "options": ["A"], "comment": 4002,
+                    "label": label}),
+            );
+            for poll in 1..=3 {
+                let room = u64::from(!full || poll > 1);
+                c.w.limit(room, true, "", "no room now");
+                let r = c.w.poll();
+                assert_eq!(c.w.started(), "", "{case}, poll {poll}: {}", r.out);
+                assert_eq!(requests(&c.w), 0, "{case}, poll {poll}: {}", r.out);
+            }
+            let said = said_of(&c.world, 7).concat();
+            let told = said.matches("A refresh of pull request #50 was asked for and waited.");
+            assert_eq!(told.count(), 1, "{case}: {said}");
+            ask(&c.w, 7, &c.head);
+            let r = c.w.poll();
+            assert_eq!(c.w.started(), "7 ", "{case}: {}", r.out);
+        }
+    }
+}
+
 /// On an issue that was handed off for a person the label drops the request,
 /// which the line of the waiting refresh says.
 #[test]

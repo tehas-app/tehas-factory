@@ -1798,6 +1798,21 @@ approval stay, so the cycle starts at the first poll after you take
 `tehas:refine` off. An answered retry of a park, a refresh and `tehas:finish`
 work as on any other issue.
 
+So look at what waits before you take the label off:
+
+- Where you want no cycle, leave `tehas:refine` on.
+- Where what waits may start, take it off.
+- To take back what waits, take `tehas:ready` or `tehas:blocked` off, and an
+  approval of the host with `tehas start <n> --clear`. The start again after an
+  outage has no such command: it waits as long as the label is on.
+- For a plan, apply `tehas:plan`. The session opens with `tehas:refine` on or
+  off. Take `tehas:refine` off when a cycle may start: until then a finished
+  plan with no open points waits too. Taken off before the session is open, it
+  lets start what waits.
+
+On 2.3 the label holds no `tehas:ready`: with both on an issue there, take
+`tehas:ready` off where you want no cycle.
+
 An open planning session that is not one of `tehas:plan` ends at the first poll
 after its running turn. It is never turned into a session of `tehas:plan`. One
 comment on the issue says that it ended, links what it filed and says where its
@@ -1811,9 +1826,24 @@ holds the plan.
 
 The issue gets `needs-human-attention`. A `tehas:ready`, a `tehas:blocked` and
 an approval of `tehas start` that waited behind the session come off, and the
-comment names each: to start a cycle, apply `tehas:ready`. Where an outage of
-the model's provider stopped the last cycle, it is not started again by itself
-either, and the comment says so. If the end stops
+comment names each: to start a cycle, apply `tehas:ready`.
+
+What waited on the issue to go on by itself does not go on either, and the
+comment names what there was:
+
+- the start again after an outage of the model's provider: apply `tehas:ready`;
+- a refresh of its pull request that was asked for: ask again with
+  `tehas refresh --pr N`;
+- the finish of a cycle whose push or pull request failed on the code host's
+  side: [ask for the finish](#finishing-a-stopped-cycle);
+- the question of a parked cycle that got no answer from the site: apply
+  `tehas:ready`.
+
+A refresh or a finish that is asked for after the end goes on as on any other
+issue. That is the end of a session. The label `tehas:refine` alone holds
+neither of the two, as said above.
+
+If the end stops
 half way, the next poll goes on with it. What you gave after the comment then
 stays. A label or an approval that came before the comment and is not named in
 it, or a label whose time the issue's record does not show, comes off too, and a
@@ -2685,10 +2715,10 @@ api`](/api#tehas-api) names it `millwright`.
   the refresh of its sub-issues' open pull requests. Closing the epic does not.
   The same accounts count as on a sub-issue. `tehas:ready` by an allowed
   labeller, on the epic or on the sub-issue, brings back a refresh, and a retry
-  or the planning of a park that no poll has dropped yet. On the epic it covers
+  that no poll has dropped yet. On the epic it covers
   a sub-issue that ran as it stands then: one changed or opened again after
   that waits for the label on itself, or on the epic once more, and its retry
-  or planning is dropped. One that a poll has dropped does not come back with
+  is dropped. One that a poll has dropped does not come back with
   the label on the epic: the sub-issue then starts on a person's own
   `tehas:ready` on it, or on an answer to its question. A sub-issue approved by a label that a person
   put on it does not rest on the epic; one that the millwright or the factory
@@ -2722,17 +2752,13 @@ api`](/api#tehas-api) names it `millwright`.
   account but the factory's own, or off the epic the session came from: a
   person answers then, or puts `tehas:ready` on again; while that could not be
   read, the reply waits. A session that a person's own label on the issue
-  opened came from no epic, and one the factory opened for a park came from
-  where the approval of the parked cycle did. For one that the millwright's
+  opened came from no epic. For one that the millwright's
   label opened the epic is the one the issue was a part of when the session was
   opened, also when the issue was moved since, or is a part of none by now. The
   record of a session opened before 2.3 kept that names no epic: there it is the
   one the issue is a part of when the reply is read, and where it is a part of
   none, the reply waits for a person. It may
-  not end the session, and it may not pick the answer that files a drafted
-  plan and closes the issue either: that one runs no turn for it, the poll
-  says so in a line, and the session stays open for a person's answer. Its
-  reply starts with the line
+  not end the session. Its reply starts with the line
   `<!-- tehas:millwright issue=<n> action=answer -->`, and the agent is told
   the answer is the millwright's. A comment of its account that does not
   start with that line is no reply at all, and nothing is said of it: by

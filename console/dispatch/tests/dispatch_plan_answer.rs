@@ -590,7 +590,8 @@ fn a_choice_to_file_that_waited_files_and_closes_nothing_and_is_told_so() {
     let listed: String = (options.iter().enumerate())
         .map(|(i, o)| format!("{}. {o}: what it leads to\n", i + 1))
         .collect();
-    let body = format!("Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n{listed}\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->");
+    let body = format!("Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n{listed}\nOnly an answer from an account that may authorise work counts.\n\n{}", tehas_core::question::question_marker("plan", 7, 1));
+    let label = table_mark_name(&Mark::Act(Act::Refine));
     for (reply, host) in [
         (Some("2"), None),
         (Some("4"), None),
@@ -602,7 +603,7 @@ fn a_choice_to_file_that_waited_files_and_closes_nothing_and_is_told_so() {
         let now = tehas_core::time::now();
         let mut notes = vec![(4001, "tehas-bot".to_string(), now - 60, body.clone())];
         notes.extend(reply.map(|r| (4002, "alice".to_string(), now - 30, r.to_string())));
-        let row = json!({"turns": 1, "options": options, "comment": 4001, "label": "tehas:refine"});
+        let row = json!({"turns": 1, "options": options, "comment": 4001, "label": label});
         let (w, served, world) = served_state("plan-answer", &notes, &[row]);
         fs::create_dir_all(w.keep()).unwrap();
         let draft = json!({"title": "Faster search", "spec": "Do it."});

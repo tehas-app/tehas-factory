@@ -403,12 +403,18 @@ Amended 2026-12-28. The names of the three labels stand in `api/frozen-2.x.txt`.
   dispatcher closes no issue, so `ticket.closed` comes only of a close on
   record that got no answer; the schemas of both events are as
   they were. An open planning session that is not one of `tehas:plan` ends once
-  its running turn is over, with one comment that says what is left of it. A
-  session on a person's login may set and take off `tehas:finish` and no other
+  its running turn is over, with one comment that says what is left of it. What
+  waited on the issue to go on by itself is given up with that end, and the
+  comment names it: the start again after an outage, a refresh that was asked
+  for, the finish of a cycle that failed on the code host's side, and the
+  question of a park that got no answer. What is asked for after the end goes
+  on.
+  A session on a person's login may set and take off `tehas:finish` and no other
   label of tehas's (`person-mark`).
   Records that name the label, `auto` or `refined` are read.
   Adopter action: apply `tehas:plan` to plan an issue, split one that is too
-  large, take `tehas:refine` off each issue that tehas names, answer or end
+  large, leave `tehas:refine` on each issue where you want no cycle and take it
+  off where what waits may start, answer or end
   your open planning sessions before the update, and stop each program that
   sets `tehas:refine` or answers **File as a new issue**.
 
