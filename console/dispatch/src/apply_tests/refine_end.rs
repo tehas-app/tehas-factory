@@ -665,6 +665,86 @@ fn a_poll_killed_around_the_comment_never_leaves_it_out() {
     }
 }
 
+/// The first comment is on the issue and the poll does not know it: its answer
+/// was lost, or the poll was killed before it kept the answer. The next one
+/// finds it there, says nothing twice, and leaves on what a person gave since:
+/// an edit of the comment does not make it younger. A label of the very second
+/// of the comment is not newer.
+#[test]
+fn what_a_person_gave_after_a_comment_whose_answer_was_lost_stays() {
+    use tehas_ports::{At, Happened};
+    for lost in ["maybe", "stops-after"] {
+        for (after, edited, stays) in [(1, None, true), (30, Some(60), true), (0, None, false)] {
+            let case = format!("{lost}, {after} s after, edited {edited:?}");
+            let mut t = world();
+            plan_row(&t, waiting());
+            t.fail("send", &format!(r#"{{"type":"TicketNote"|{lost}"#));
+            match lost {
+                "maybe" => drop(poll(&mut t)),
+                _ => killed(&mut t),
+            }
+            nothing_fails(&t);
+            let said = comments(&t);
+            assert_eq!(said.len(), 1, "{case}");
+            let now = tehas_core::time::now();
+            let site = open_issues().ticket(7, |i| {
+                let i = match edited {
+                    Some(on) => i.note_edited(
+                        4001,
+                        tehas_ports::fake::FACTORY,
+                        At::new(now),
+                        At::new(now + on),
+                        &said[0],
+                    ),
+                    None => i.note(4001, tehas_ports::fake::FACTORY, At::new(now), &said[0]),
+                };
+                let put_on = Some(At::new(now + after));
+                i.mark(mark(READY))
+                    .event(Happened::Marked(mark(READY)), Some("alice"), put_on)
+            });
+            reads_from(&mut t, &site);
+            approved_on_the_host(&t, &[now + after]);
+            let before = t.writes().len();
+            let a = poll(&mut t);
+            let w = t.writes()[before..].to_vec();
+            assert!(closed(&t), "{case}: {w:?} {:?}", a.log);
+            assert_eq!(
+                !w.contains(&marked(7, READY, false)),
+                stays,
+                "{case}: {w:?}"
+            );
+            let undone = w.iter().any(|c| c.contains(" --undo "));
+            assert_eq!(!undone, stays, "{case}: {w:?}");
+            let again = comments(&t)[1..].to_vec();
+            assert_eq!(again.is_empty(), stays, "{case}: {again:?}");
+            assert!(!again.contains(&said[0]), "{case}");
+        }
+    }
+}
+
+/// While the issue cannot be read, a comment that may be there is not said
+/// again and nothing comes off.
+#[test]
+fn a_comment_whose_answer_was_lost_waits_for_the_read_of_the_issue() {
+    use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op};
+    let mut t = world();
+    plan_row(&t, waiting());
+    t.fail("send", r#"{"type":"TicketNote"|stops-after"#);
+    killed(&mut t);
+    nothing_fails(&t);
+    let comments_read = Op::Blueprints(BlueprintsOp::Comments);
+    let site = FakeSite::new(&site_with(None, &[(READY, None)]));
+    reads_site(
+        &mut t,
+        &Faulty::new(site).on(comments_read, Fault::Unreachable),
+    );
+    let before = t.writes().len();
+    poll(&mut t);
+    let w = t.writes()[before..].to_vec();
+    assert!(!w.iter().any(|c| c.starts_with("send ")), "{w:?}");
+    assert!(!closed(&t));
+}
+
 /// An end that is tried again takes off what its comment named and no more: a
 /// label and an approval that a person gave after the comment stay. The label
 /// is newer by the site's clock, wherever the host's stands beside it.
