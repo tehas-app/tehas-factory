@@ -635,9 +635,10 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
 
 - It works from the issue's [`pi-spec v1` block](/new-project#the-spec-block-lean-needs)
   alone. Its steps: ready (read the block and the repository's
-  [`.pi/work.json`](/new-project#the-lean-drivers-settings) at the base), specify (tests that
-  fail on the base, then frozen), build, challenge, verify, publish, review, ci
-  and land. The tests frozen in specify are what the build is measured against.
+  [`.pi/work.json`](/new-project#the-lean-drivers-settings) at the base), direct (one
+  developer builds it in a worktree of the run and another finishes it), publish,
+  review (a reviewer writes a check for each finding, and the checks are run), ci
+  and land.
 - It ends one of three ways. Landed: lean merged the pull request (exit 0).
   Handed back: lean stopped and says why (exit 10); tehas parks the issue with
   that reason, or, for a green pull request lean calls `ready`, moves it to
@@ -647,13 +648,12 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
   own fixed words, never quoting lean's message. No spec (exit 11, kind
   `no-spec`): lean read no `pi-spec v1` block, though the poll saw one before
   it started the cycle. Setup (exit 10, kind `setup`): the repository's
-  `.pi/work.json` cannot run lean, and the issue's text is fine. Red test gap
-  (exit 10, kind `red-test-gap`): lean could not write a failing test for a
-  criterion; restate it, close the issue if it already holds, or retry. Its
-  handback, which names the criterion, follows once.
+  `.pi/work.json` cannot run lean, and the issue's text is fine. Direct empty
+  (exit 10, kind `direct-empty`): lean's direct attempt kept no change, so it
+  built nothing; restate the issue, close it if it already holds, or retry.
 - When the host's default chose lean, not `tehas:lean`, no spec and setup
   park with the same fixed words and the same reason as when a label chose
-  lean, and nothing starts in lean's place. A red test gap,
+  lean, and nothing starts in lean's place. An empty attempt,
   a cap, a red verify or a provider fault parks as above, whoever chose lean.
 - Lean merges only where two agree: the product's `.pi/work.json` says
   `"autoMerge": true` in the base branch's commit that the cycle starts from,
