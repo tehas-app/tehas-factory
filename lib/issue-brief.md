@@ -22,8 +22,13 @@ still holds, and leave nothing out that the cycle needs.
      `[paths: `a`, `b`]` with exact repository paths in backticks. A new file
      whose name is decided: its path, then ` (new)`. Never a pattern, never
      `n/a`, never prose in the path list.
-   - "Acceptance criteria": one testable bullet each, naming the test file and
-     what the case checks.
+   - "Acceptance criteria": one testable bullet each: what can be seen to
+     happen, or what a test beside the source checks. The cycle's driver takes
+     back what a run writes in a test file: one in a folder `test/`, `tests/`,
+     `__tests__/` or `spec/`, or one whose name says test or spec. So ask for
+     no test there, and put no such file on a path list. Beside the source a
+     test stays in the source file itself or in one like `src/parse_laws.rs`.
+     Name a change such a file cannot do without as work for a person.
    - "Out of scope": the nearby files the cycle must not touch, by path.
    - "Evidence": up to five lines of `claim - path:line`.
    Nothing else: no inventory of the request, no notes on how you searched.
