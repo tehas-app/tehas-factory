@@ -2678,7 +2678,7 @@ fn served_issue() -> FakeWorld {
 fn attach_read(dir: &str) -> String {
     format!(
         "\"$T/attach-bin\" issue 7 \"$T/{dir}\" --repo acme/widget \
-         --images 0 --files 0 --zips 0 --attach \"$T/attach-bin\""
+         --images 0 --attach \"$T/attach-bin\""
     )
 }
 

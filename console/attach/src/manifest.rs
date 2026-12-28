@@ -4,49 +4,34 @@
 use crate::given::{cut, AsLeaf, Ordered, CUT_LINK, MOST_LEFT};
 use serde_json::Value;
 
-/// One file given to a cycle. A file of an archive also says the archive and
-/// where in it the file stood; a text file says the name it had.
+/// One image given to a cycle.
 pub struct Given<'a> {
     pub file: &'a str,
     pub link: &'a str,
-    pub name: Option<&'a str>,
     pub kind: &'a str,
     pub bytes: i64,
     pub sha256: &'a str,
     pub source: &'a str,
-    pub path: Option<&'a str>,
 }
 
 pub fn given(g: &Given) -> Ordered {
-    let mut e = Ordered::map([
+    Ordered::map([
         ("file", Ordered::text(g.file)),
         ("link", Ordered::text(g.link)),
-    ]);
-    if let Some(name) = g.name {
-        e.set("name", Ordered::text(name));
-    }
-    e.set("type", Ordered::text(g.kind));
-    e.set("bytes", Ordered::Num(g.bytes.into()));
-    e.set("sha256", Ordered::text(g.sha256));
-    e.set("source", Ordered::text(g.source));
-    if let Some(path) = g.path {
-        e.set("zip", Ordered::text(g.link));
-        e.set("path", Ordered::text(path));
-    }
-    e
+        ("type", Ordered::text(g.kind)),
+        ("bytes", Ordered::Num(g.bytes.into())),
+        ("sha256", Ordered::text(g.sha256)),
+        ("source", Ordered::text(g.source)),
+    ])
 }
 
-/// One link or entry left out, and why.
-pub fn left(link: &str, reason: &str, source: &str, path: Option<&str>) -> Ordered {
-    let mut e = Ordered::map([
+/// One link left out, and why.
+pub fn left(link: &str, reason: &str, source: &str) -> Ordered {
+    Ordered::map([
         ("link", Ordered::text(link)),
         ("reason", Ordered::text(reason)),
         ("source", Ordered::text(source)),
-    ]);
-    if let Some(path) = path {
-        e.set("path", Ordered::text(path));
-    }
-    e
+    ])
 }
 
 /// At most 100 left-out entries, each link cut at 512 characters, and how many
@@ -72,12 +57,10 @@ pub const VERSION: i64 = 1;
 /// list is then no image to give, not an image the cycle could not see.
 pub const NO_LINKS: &str = "The text links no file of the code host's storage.";
 
-/// What one start of an issue was given. `files` is absent where the instance
-/// gives a cycle none. `unavailable`, where given, is `linksUnavailable`: why
+/// What one start of an issue was given. `unavailable`, where given, is `linksUnavailable`: why
 /// the text gave no link to fetch, or null when every link is listed.
 pub fn of_issue(
     images: Vec<Ordered>,
-    files: Option<Vec<Ordered>>,
     left: Vec<Ordered>,
     unavailable: Option<Ordered>,
     issue: Value,
@@ -89,9 +72,6 @@ pub fn of_issue(
         ("version", Ordered::Num(VERSION.into())),
         ("images", Ordered::List(images)),
     ]);
-    if let Some(files) = files {
-        m.set("files", Ordered::List(files));
-    }
     m.set("leftOut", Ordered::List(left));
     if let Some(why) = unavailable {
         m.set("linksUnavailable", why);
@@ -107,12 +87,10 @@ pub fn of_issue(
 }
 
 /// The manifest of a directory given nothing, from a text that links nothing.
-/// `issue` and `approval` are JSON; `files` is whether the instance gives a
-/// cycle files, so the list is there.
-pub fn nothing(issue: &str, approval: &str, files: bool) -> String {
-    let files = if files { "  \"files\": [],\n" } else { "" };
+/// `issue` and `approval` are JSON.
+pub fn nothing(issue: &str, approval: &str) -> String {
     format!(
-        "{{\n  \"version\": {VERSION},\n  \"images\": [],\n{files}  \"leftOut\": [],\n  \"linksUnavailable\": {},\n  \"issue\": {issue},\n  \"approval\": {approval},\n  \"leftOutMore\": 0\n}}\n",
+        "{{\n  \"version\": {VERSION},\n  \"images\": [],\n  \"leftOut\": [],\n  \"linksUnavailable\": {},\n  \"issue\": {issue},\n  \"approval\": {approval},\n  \"leftOutMore\": 0\n}}\n",
         Value::from(NO_LINKS)
     )
 }
@@ -123,15 +101,14 @@ mod tests {
 
     #[test]
     fn a_manifest_given_nothing_says_its_version_first() {
-        let text = nothing("7", "null", false);
+        let text = nothing("7", "null");
         assert!(text.starts_with("{\n  \"version\": 1,\n"), "{text}");
         let doc: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             doc,
             serde_json::json!({"version": 1, "images": [], "leftOut": [], "linksUnavailable": NO_LINKS, "issue": 7, "approval": null, "leftOutMore": 0})
         );
-        let doc: Value = serde_json::from_str(&nothing("7", r#"{"at":"a"}"#, true)).unwrap();
-        assert_eq!(doc["files"], serde_json::json!([]));
+        let doc: Value = serde_json::from_str(&nothing("7", r#"{"at":"a"}"#)).unwrap();
         assert_eq!(doc["approval"]["at"], "a");
     }
 
@@ -139,7 +116,6 @@ mod tests {
     fn a_manifest_of_an_issue_says_its_version_first() {
         let m = of_issue(
             Vec::new(),
-            None,
             Vec::new(),
             None,
             Value::from(7),
@@ -153,7 +129,6 @@ mod tests {
     fn an_issue_that_is_no_scalar_prints_as_one_leaf_as_the_record_wrote_it() {
         let m = of_issue(
             Vec::new(),
-            None,
             Vec::new(),
             None,
             serde_json::json!({"k": [1, "\u{7f}"]}),

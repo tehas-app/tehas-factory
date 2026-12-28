@@ -80,7 +80,7 @@ fn take(bin: &Path, issue: &str, dir: &str, approved: &str) -> Result<(), String
 }
 
 fn empty_manifest(issue: &str) -> String {
-    attach::manifest::nothing(issue, "null", false)
+    attach::manifest::nothing(issue, "null")
 }
 
 /// The line of the issue read with no site standing, in the words the
