@@ -236,7 +236,7 @@ t_lists_of() { # <tehas|tehasbot> <file>
 t_case "the front's verbs and the lists of the pages are both read"
 t_front_verbs tehas "$T/verbs-tehas"
 t_front_verbs tehasbot "$T/verbs-tehasbot"
-t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 46
+t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 45
 # Fifteen with git-credential, the helper of the host's git. The front routes
 # the old writes word of each program so it can answer with the refusal, and
 # a word that answers is a word the front routes.
@@ -311,14 +311,14 @@ for which in tehas tehasbot; do
     case "$which $word" in
     'tehas is' | "$which help") continue ;;
     esac
-    # A word of a command row of the renames file answers through the window,
+    # A word of a command row of the renames file or of the frozen list answers,
     # with the notice or with the ruled refusal: the pages of the past name
     # it as the line wrote it, and a law that called that a fault would
     # forbid the truth about the old names.
     if ! grep -qxF "$word" "$T/verbs-$which"; then
       renamed=$(awk -F'\t' -v w="$which $word" \
-        '$1 == "command" && ($2 ~ "^"w"([ \t]|$)" || $3 ~ "^"w"([ \t]|$)")' \
-        "$T_ROOT/api/renames-1.0.tsv")
+        '$1 == "command" && ($2 ~ "^"w"([ \t]|$)" || $3 ~ "^"w"([ \t]|$)") || w ~ /^tehas / && $1 == "command "substr(w, 7)' \
+        "$T_ROOT"/api/{renames-1.0.tsv,frozen-2.x.txt})
       [ -n "$renamed" ] ||
         echo "$hit is no verb of $which"
     fi
@@ -403,10 +403,10 @@ t_says "$update" '"args_unreadable": true'
 
 # ---------------------------------------------------------------------------
 # The compose lines of the manual, and the environment they are run in. The two
-# files of host/edge read TEHAS_DESIGN, TEHAS_SITE_INDEXING, TEHAS_ANALYTICS_* and
+# files of host/edge read TEHAS_SITE_INDEXING, TEHAS_SITE_ANALYTICS_* and
 # TEHAS_HOST_ADDR from the shell that starts them, so a line that runs compose
-# straight recreates a container from the defaults: a host of TEHAS_DESIGN=pixel
-# is drawn in beesknees26, and the ports bind to 127.0.0.1. `edge/` stands for
+# straight recreates a container from the defaults, and the ports bind to
+# 127.0.0.1. `edge/` stands for
 # `~/tehas/edge/`, the install layout the pages write, so the rule reads every
 # page of the manual and nothing else. `up` is the only command asked about: it
 # is the one whose result is a running container, and so the one the environment

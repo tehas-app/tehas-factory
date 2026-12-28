@@ -318,7 +318,7 @@ done
 for bad in "TEHAS_WORKSTREAMS=auto" "TEHAS_WORKSTREAMS=0" "TEHAS_MAX_CYCLES=0" "TEHAS_MAX_CYCLES=two" "TEHAS_MAX_AWAITING=-1" "TEHAS_WORK_TIMEOUT=soon" "TEHAS_WORK_STALL=0" "TEHAS_WORK_STALL=1h" "TEHAS_HOST_ADDR=not an address" \
   "TEHAS_BRANCH=two words" "TEHAS_SITE_INDEXING=yes" "TEHAS_WORK_IMAGES=yes" "TEHAS_WORK_IMAGES=2" "TEHAS_SITE_ANALYTICS_SRC=http://plain.example/ea.js" \
   "TEHAS_SITE_ANALYTICS_SRC=https://a.example/x.js\" onload=\"x" "TEHAS_SITE_ANALYTICS_NAME=two words" \
-  "TEHAS_SITE_ANALYTICS_COOKIE=yes" "TEHAS_DESIGN=paper" "TEHAS_DESIGN=Pixel" \
+  "TEHAS_SITE_ANALYTICS_COOKIE=yes" \
   "TEHAS_PLAN_MAX_TURNS=0" "TEHAS_PLAN_TIMEOUT=1h" "TEHAS_VERIFY_TIMEOUT=30m" "TEHAS_VERIFY_TIMEOUT=0" \
   "TEHAS_CHILD_TIMEOUT=30m" "TEHAS_CHILD_TIMEOUT=0" "TEHAS_CHILD_TIMEOUT=-1" "TEHAS_CHILD_TIMEOUT= \t" \
   "TEHAS_BUILD_TIMEOUT=30m" "TEHAS_BUILD_TIMEOUT=0" \
@@ -636,19 +636,13 @@ printf '%s\n' "${T_MINIMAL[@]}" "TEHAS_SITE_ANALYTICS_SRC=https://stats.example/
 t_run "$load && echo \"[\$TEHAS_SITE_ANALYTICS_SRC][\$TEHAS_SITE_ANALYTICS_NAME][\$TEHAS_SITE_ANALYTICS_COOKIE]\""
 t_eq "$t_out" "[https://stats.example/ea.js][widget][1]"
 
-t_case "the whole site is beesknees26 unless the instance says pixel"
-for pair in "|beesknees26" "TEHAS_DESIGN=|beesknees26" "TEHAS_DESIGN=beesknees26|beesknees26" "TEHAS_DESIGN=pixel|pixel"; do
-  t_instance "${T_MINIMAL[@]}" "${pair%%|*}"
-  t_run "$load; echo rc=\$? \"[\$TEHAS_DESIGN]\""
-  t_eq "$t_out" "rc=0 [${pair#*|}]"
+t_case "a line of the design loads with one warning, whatever its value, and is not read"
+for value in pixel beesknees26 paper; do
+  t_instance "${T_MINIMAL[@]}" "TEHAS_DESIGN=$value"
+  t_run "$load; echo rc=\$? \"[\${TEHAS_DESIGN-unset}]\""
+  t_eq "$t_out" "tehas: TEHAS_DESIGN is no longer read: the site has one design since 2.4; remove it from the instance
+rc=0 [unset]"
 done
-t_instance "${T_MINIMAL[@]}"
-
-t_case "a design this version does not draw stops every command"
-t_instance "${T_MINIMAL[@]}" TEHAS_DESIGN=paper
-t_run "$load; echo rc=\$?"
-t_contains "$t_out" "tehas: TEHAS_DESIGN is not valid: expected beesknees26 or pixel"
-t_contains "$t_out" "rc=78"
 t_instance "${T_MINIMAL[@]}"
 
 t_case "the default driver is lean, lean loads, and a line of classic is refused"
@@ -685,9 +679,9 @@ t_contains "$t_out" "rc=78"
 t_instance "${T_MINIMAL[@]}"
 
 t_case "a retired theme or layout line stops every command, with its reason"
-for pair in "TEHAS_THEME=pixel|TEHAS_DESIGN draws the whole site, beesknees26 by default or pixel, so take the line out" \
-  "TEHAS_THEME=neon|TEHAS_DESIGN draws the whole site, beesknees26 by default or pixel, so take the line out" \
-  "TEHAS_LAYOUT=floor|the front page is the plain dashboard, drawn in the design TEHAS_DESIGN names, so take the line out"; do
+for pair in "TEHAS_THEME=pixel|the site has one design, so take the line out" \
+  "TEHAS_THEME=neon|the site has one design, so take the line out" \
+  "TEHAS_LAYOUT=floor|the front page is the plain dashboard, so take the line out"; do
   line=${pair%%|*}
   why=${pair#*|}
   t_instance "${T_MINIMAL[@]}" "$line"

@@ -47,7 +47,6 @@ tehas state pack|unpack -        # move a stopped factory's state to another mac
 tehas state check [--json]       # the state store's integrity and rows
 tehas state copy --to <file>     # a copy of the store, taken while cycles run
 tehas state load --from <file>   # fill a drained factory's empty store from one
-tehas top [--once|--json]        # one screen of what the factory is doing
 tehas analytics copy --to <f>    # the factory's last 365 days of runs
 tehas mcp key                    # a new key for the read-only MCP server
 tehas adapter check              # the adapter's app's token
@@ -65,9 +64,9 @@ scripts from `libexec/` in the platform repository (`dev-login`, `setup` and
 of `bootstrap.sh dev` runs the first) and the Rust programs it builds (the
 console, analytics, the MCP server, the state store, the attachment checker,
 `tehas-dispatch` and `tehas-cycle`). The two commands only choose one and run
-it, and exit with its status. `tehas status`, `tehas disk`, `tehas top`,
-`tehas dev`, `tehas version`, `tehas mcp key` and `tehas read-key` need no settings, and `tehasbot mcp key` is
-a verb too.
+it, and exit with its status. `tehas status`, `tehas disk`, `tehas dev`,
+`tehas version`, `tehas mcp key` and `tehas read-key` need no settings, and
+`tehasbot mcp key` is a verb too.
 The verbs
 that do, `tehas state`, `limit`, `pause`, `analytics`, `stop`, `init-product` and
 `tehas refresh`, `tehas adapter check`, `tehasbot health`, `clean` and
@@ -151,7 +150,7 @@ one of such a feature's own settings.
 | `TEHAS_SITE_CONSOLE`                 | `off`                                    | `on` serves the live console of each running cycle under `/live/` to anyone who can reach the site. `off` answers 404 for those files and the console panels of the site stay empty; the site has no sign-in. A full key of [the MCP server](/mcp-server) reads the console either way. Anything but `on`, `off`, `1` or `0` stops every command with 78. See [The live console on the site](/host#the-live-console-on-the-site) |
 | `TEHAS_SITE_ANALYTICS_SRC`, `_NAME`  | empty                                    | Optional. The https address of a visitor analytics script and the site name it reports under. Both set: every page loads it |
 | `TEHAS_SITE_ANALYTICS_COOKIE`        | `off`                                    | `on` adds `data-cookie="true"` to that script tag                |
-| `TEHAS_DESIGN`                  | `beesknees26`                            | The look of the whole site: `beesknees26` or `pixel`. The plain dashboard is at `/` in both. Any other value is exit 78. See [Designs](/host#designs) |
+| `TEHAS_DESIGN`                  | ignored                                  | It named the look of the site, `beesknees26` or `pixel`. Ignored from 2.4 with any value: the site has [one design](/host#the-look-of-the-site). Take the line out. Goes in 3.0 |
 | `TEHAS_ANALYTICS`               | `on`                                     | The factory's own analytics, not the visitor analytics above: 365 days of runs, issue events and poll samples in `~/tehas/state/analytics.db`. `off` stops every write and leaves the file as it is. Anything but `on` or `off` stops every command with 78 |
 | `TEHAS_DOMAIN`                  | none                                     | The domain the edge's names are made under, as `tehas.app`: `uat-<pr>.` for a preview, `item-<issue>.` for an item's page |
 | `TEHAS_EDGE_ONE_LEVEL`          | `off`                                    | `on` names the edge one level under `TEHAS_DOMAIN`'s parent, for a domain that is itself a subdomain: with `demo.example.org`, `uat-<pr>-demo.example.org`, and `item-<issue>-demo.example.org`. The notice and the dashboard say these names; the proxy maps each onto the router's `<label>.<domain>`. See [Previews on the internet](/edge#a-domain-that-is-itself-a-subdomain). Refused unless `TEHAS_DOMAIN` has three labels or more |
@@ -811,7 +810,7 @@ hand)`, `## tehas phase` and `## scripts/test.sh` stay here.
 | [tehas dev and tehas index](/tools-dev) | An interactive session on the host, and the code index the agents search. |
 | [tehas setup, labels, check-product and init-product](/tools-setup) | Writing this host's instance and starting the factory, and the checks of the product's contract. |
 | [The commands that hold work back](/tools-control) | An outside cap, a drain, the records of what ended, and stopping a cycle by hand. |
-| [tehas status, api, disk, preview, top and analytics](/tools-status) | What the factory is doing, what it speaks to a program, how full the host is, its previews, and its runs. |
+| [tehas status, api, disk, preview and analytics](/tools-status) | What the factory is doing, what it speaks to a program, how full the host is, its previews, and its runs. |
 | [tehasbot and tehasbot cycle](/tools-tehasbot) | The command the units run, and one cycle for one issue with its report. |
 | [The console and health](/tools-health) | The files that feed the dashboard, and what watches the host's health and its models. |
 | [The adapter's commands](/tools-adapter) | Asking for refreshes and the token of the adapter's app. |

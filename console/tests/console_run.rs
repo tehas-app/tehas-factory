@@ -737,6 +737,44 @@ fn the_dead_writes_verb_refuses_both_its_old_words_with_plain_words_and_a_one() 
     h.untouched();
 }
 
+/// The old name draws nothing and reads nothing, with each flag it had, with
+/// live files to draw and with no home: one line on standard error, exit 0.
+#[test]
+fn the_dead_screen_says_one_line_and_draws_nothing_with_any_of_its_flags() {
+    let h = Host::new("top-dead");
+    h.no_instance();
+    let tehas = h.tehas();
+    let said = "tehas top: this command shows nothing any more, and its name goes in 3.0: \
+                tehas status shows the factory, its queue and its cycles, tehas console <issue> \
+                one cycle, and the system's own top the load of the host";
+    let each = || {
+        for words in [
+            "top",
+            "top --once",
+            "top --json",
+            "top --every 5",
+            "top --once --every 5",
+            "top --help",
+            "help top",
+        ] {
+            let r = h.sh(&format!("{tehas} {words} 2>/dev/null"));
+            assert_eq!(r.out, "", "{words} on standard output");
+            rc(&r, 0);
+            let r = h.sh(&format!("{tehas} {words} 2>&1 >/dev/null"));
+            rc(&r, 0);
+            assert_eq!(r.out, said, "{words} on standard error");
+        }
+    };
+    let live = tehas_core::home::Home::new(&h.home).live_dir();
+    fs::create_dir_all(&live).unwrap();
+    fs::write(live.join("console-7.txt"), "one\n").unwrap();
+    each();
+    assert_eq!(entries(&live), 1, "the live files are as they were");
+    fs::remove_dir_all(&h.home).unwrap();
+    each();
+    h.untouched();
+}
+
 #[test]
 fn the_carried_check_word_answers_as_the_new_check_word_for_word_and_in_exit() {
     let h = Host::new("check-carry");

@@ -179,12 +179,7 @@ fn a_test_clock_that_is_no_unix_time_stops_a_debug_build_and_a_release_build_ign
     let w = World::new("bad-clock");
     arm_site(&w);
     w.status();
-    for cmd in [
-        "tehas status",
-        "tehas status --json",
-        "tehas top --once",
-        "tehas top --json",
-    ] {
+    for cmd in ["tehas status", "tehas status --json"] {
         let r = w.sh(&format!(
             "TEHAS_STORE_TEST_NOW=soon {}",
             root().join("bin").join(cmd).display()

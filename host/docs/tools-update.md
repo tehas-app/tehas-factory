@@ -95,9 +95,9 @@ nothing reads it: take it out. The update stops and removes
 `tehas-review.timer` and `tehas-review.service` where an earlier release left
 them.
 
-The host panel left core in 2.0; `tehas top` stays, and core makes no host
-feed. A line of `TEHAS_TOP` still loads, with one warning, and nothing reads
-it: take it out. The update stops and removes `tehas-top.service` and the last
+The host panel left core in 2.0, and core makes no host feed. A line of
+`TEHAS_TOP` still loads, with one warning, and nothing reads it: take it out. The
+update stops and removes `tehas-top.service` and the last
 `~/tehas/live/top.json` where an earlier release left them.
 
 ### Before updating to 2.4: classic goes

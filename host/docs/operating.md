@@ -516,7 +516,6 @@ or to see or force a poll by hand on the host:
 ```
 tehas status                 # taking work? the queue, the current or last cycle, the slice's room
 tehas status --json          # the same for a program, with the demand (see the factory API)
-tehas top                    # the same overview, on one screen that redraws itself
 tehas dispatch --dry-run     # what would it do?
 tehas dispatch               # do it (returns once the cycle is started)
 tehas dispatch --soon        # ask for a poll from the timer's units, return at once
@@ -3477,7 +3476,7 @@ What you can do is watch it, on the [plain dashboard](/dashboard) or on the host
 
 ```
 tail -f ~/tehas/live/console-123.txt     # the console the dashboard shows
-tehas top                                # the same console, with the queue and the cycles
+tehas console 123                        # its last lines, masked
 tail -f ~/tehas/logs/work-123-*.jsonl    # the runner's NDJSON progress
 docker exec -it tehas-work-123 bash      # a shell in the cycle's container
 ```

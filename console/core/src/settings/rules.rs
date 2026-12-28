@@ -349,11 +349,6 @@ pub const TABLE: &[Setting] = &[
     always("TEHAS_ANALYTICS", SWITCH, "on"),
     always("TEHAS_SITE_ANALYTICS_COOKIE", SWITCH, "0"),
     always(
-        "TEHAS_DESIGN",
-        Rule::OneOf(&["beesknees26", "pixel"], "expected beesknees26 or pixel"),
-        "beesknees26",
-    ),
-    always(
         "TEHAS_DRIVER",
         Rule::OneOf(&["classic", "lean"], "expected classic or lean"),
         "lean",
@@ -1203,10 +1198,10 @@ mod tests {
 
     #[test]
     fn a_word_setting_takes_its_words() {
-        takes("TEHAS_DESIGN", "pixel");
-        takes("TEHAS_DESIGN", "beesknees26");
-        for v in ["Pixel", "paper", "beesknees", "floor"] {
-            refuses("TEHAS_DESIGN", v, "expected beesknees26 or pixel");
+        takes("TEHAS_DRIVER", "classic");
+        takes("TEHAS_DRIVER", "lean");
+        for v in ["Classic", "work-lean", "class"] {
+            refuses("TEHAS_DRIVER", v, "expected classic or lean");
         }
         for name in ["TEHAS_CODE_HOST", "TEHAS_ISSUES", "TEHAS_TICKETS"] {
             takes(name, "github");
