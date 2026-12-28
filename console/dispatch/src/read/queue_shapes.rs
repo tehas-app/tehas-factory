@@ -3,7 +3,7 @@
 //! (`read::board`, `read::build::queue`); what is left here shapes what the
 //! board's answer already holds.
 
-use super::run::GhFail;
+use super::run::ReadFail;
 use crate::snapshot::UNSEEN;
 use serde_json::{json, Map, Value};
 use tehas_core::events::{Events, RAW_BODY};
@@ -281,7 +281,7 @@ pub fn issue(o: &Open) -> Map<String, Value> {
 /// The marker of a read that failed, with its line: a rule that ends the poll
 /// on the marker says the line, and a marker with no line is a read no call
 /// failed for. The line holds tehas's own words alone.
-pub fn failed_read(f: &GhFail) -> Value {
+pub fn failed_read(f: &ReadFail) -> Value {
     json!({"failed": true, "line": f.line})
 }
 

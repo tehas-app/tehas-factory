@@ -29,7 +29,7 @@ struct Hub {
 #[derive(Clone, Default)]
 struct Stub(Arc<Mutex<Hub>>);
 
-impl GitHub for Stub {
+impl AccessSource for Stub {
     fn permission(&self, login: &str) -> Got<Permission> {
         assert_eq!(login, "alice");
         let mut h = lock(&self.0);
