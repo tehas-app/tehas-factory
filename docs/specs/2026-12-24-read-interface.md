@@ -661,10 +661,10 @@ tehas read-key remove --all [--json]
   alone, and `step` is the command to use. A reader goes by the word and shows a sentence of
   its own, never the text of `step` as it came. A word that it does not know means closed
   too.
-- `list --json` has `unlisted`, `{word, step}` too, while the kept log has a key that was not
+- `list --json` has `unlisted`, `{word, step, ids}` too, while the kept log has a key that was not
   taken out and the store does not hold it, and leaves it out otherwise and beside `closed`.
   `word` is `list-lost`, there is no store, or `list-short`, it lacks such a key. The ids are
-  on standard error. It says nothing against the keys that are listed, so `list` ends 0, as it
+  on standard error and, with `list-short`, in `ids`, at most 8 at a time. It says nothing against the keys that are listed, so `list` ends 0, as it
   does for a closed store: what it was asked is done.
 - `remove` of an id that is not there exits 0, says so and names the home it looked in, and
   whether that id was taken out before or never made there. It is safe to repeat.

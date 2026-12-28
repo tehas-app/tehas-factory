@@ -809,7 +809,8 @@ With `--json` each prints one object: `api/read-key-make.schema.json` has
 `id`, `name`, `rights`, `made`, `ends`, `key` and `sameName`, the number of keys
 the name had already; `api/read-key-list.schema.json` has `keys`, each with its
 `state`, `closed` while no key is good, and `unlisted` while `keys.log` alone has a key:
-its `word` is `list-lost`, there is no `keys.json`, or `list-short`, it lacks the key;
+its `word` is `list-lost`, there is no `keys.json`, or `list-short`, it lacks the key,
+and with that word `ids` has up to 8 of them for `remove <id>`;
 and `api/read-key-remove.schema.json` has `removed`, and `unreadable`
 when `--all` met a list that it could not read. A person's words go to standard
 error. `list` ends 0 with either of the two, and 1 when a key still opens that should

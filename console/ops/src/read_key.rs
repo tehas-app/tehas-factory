@@ -243,8 +243,14 @@ fn ways_on(folder: &ReadFolder, fault: Option<&ReadError>) -> String {
 /// a `remove --all` was cut off on a full disk, a `make` was, or the list was
 /// lost or came back from an older day. They open nothing until an old list is
 /// put back.
+#[derive(Debug, PartialEq, Serialize)]
 struct Unlisted {
+    #[serde(flatten)]
     sign: Sign,
+    /// Those that `why` names, for the `<id>` of the step.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ids: Vec<String>,
+    #[serde(skip)]
     why: String,
 }
 
@@ -263,18 +269,21 @@ fn unlisted_in(folder: &ReadFolder, store: Option<&Store>, log: Option<&Log>) ->
         let step = LIST_LOST.step;
         Unlisted {
             sign: LIST_LOST,
+            ids: Vec::new(),
             why: format!(
                 "there is no {at_keys}, and {at_log} has {count} {danger}. Take them out: {step}"
             ),
         }
     } else {
         let step = LIST_SHORT.step;
-        let mut named = ids[..ids.len().min(NAMED)].join(", ");
+        let first = &ids[..ids.len().min(NAMED)];
+        let mut named = first.join(", ");
         if ids.len() > NAMED {
             named.push_str(&format!(" and {} more", ids.len() - NAMED));
         }
         Unlisted {
             sign: LIST_SHORT,
+            ids: first.iter().map(ToString::to_string).collect(),
             why: format!(
                 "{at_log} has {count} that {at_keys} does not hold and {danger}. Take each out by its id, the keys of the list go on: {step}, for {named}"
             ),
@@ -496,7 +505,7 @@ struct Listed {
     #[serde(skip_serializing_if = "Option::is_none")]
     closed: Option<Sign>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    unlisted: Option<Sign>,
+    unlisted: Option<Unlisted>,
     keys: Vec<Shown>,
     /// Why a key opens that should not: it could not be written down.
     #[serde(skip)]
@@ -543,9 +552,9 @@ fn list(folder: &ReadFolder, clock: &Clock) -> Result<Listed, Stop> {
     if is_shut {
         let why = closed_for(folder, log.as_ref().err());
         tell(format_args!("tehas read-key: {why}"));
-    } else if let Some(Unlisted { sign, why }) = unlisted {
-        tell(format_args!("tehas read-key: {why}"));
-        listed.unlisted = Some(sign);
+    } else if let Some(found) = unlisted {
+        tell(format_args!("tehas read-key: {}", found.why));
+        listed.unlisted = Some(found);
     }
     match settled {
         Ok(n) => tell_put_back(folder, n),
