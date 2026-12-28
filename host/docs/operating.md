@@ -1163,7 +1163,10 @@ and apply it again; for a retry, answer `retry` again.
 
 A cycle can finish its change and still stop on something outside it: a flaky
 test in a file the change does not touch, a review lane out of disk, the
-gate's time bound. Its workspace is kept, and the factory can open what it
+gate's time bound. A finish works only on a cycle that has stopped, has a commit
+of its own in a workspace this host still keeps, and whose issue has no open
+pull request of the factory or of an allowed account. A cycle that ended with its pull request open keeps no workspace, so there is
+nothing to finish. Where there is, the factory can open what the workspace
 holds as a draft pull request with [`tehas-cycle
 finish`](/tools-tehasbot#tehasbot-cycle). To ask for that from the
 issue, with no access to the host:
