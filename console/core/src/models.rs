@@ -82,7 +82,9 @@ pub fn ask(server: &dyn ModelServer, at: &ModelEndpoint, models: &[String]) -> R
 fn why(e: NoModels) -> String {
     match e {
         NoModels::NotAsked => "could not be asked: curl could not be run".into(),
-        NoModels::Refused(Some(code)) => format!("refused the request with HTTP {code:03}"),
+        NoModels::Refused(Some(code)) | NoModels::KeyRefused(code) | NoModels::NotThere(code) => {
+            format!("refused the request with HTTP {code:03}")
+        }
         NoModels::Refused(None) => "refused the request".into(),
         NoModels::Empty => "offers no models".into(),
         // A reason of a later port reads as the widest one.
@@ -392,7 +394,7 @@ pub fn write(out: &Path) -> Option<Written> {
         return None;
     }
     // curl ends itself by its own `-m`; nothing here cuts it short.
-    let server = CurlModels(|args: &[String], input: &str, _| curl(args, input));
+    let server = CurlModels::new(|args: &[String], input: &str, _| curl(args, input));
     let (done, moved) = resolved(&text, &used(), &server)?;
     let new = out.with_extension("json.new");
     fs::write(&new, format!("{}\n", done.pretty())).ok()?;
@@ -578,7 +580,7 @@ mod tests {
     /// An endpoint `u` asked for the model `a`, over this answer of curl.
     fn asked(out: Result<String, NoAnswer>) -> Result<(), String> {
         let out = std::cell::RefCell::new(Some(out));
-        let server = CurlModels(|_: &[String], _: &str, _| out.take().expect("one request"));
+        let server = CurlModels::new(|_: &[String], _: &str, _| out.take().expect("one request"));
         ask(&server, &ModelEndpoint::new("u", "w"), &["a".to_string()])
     }
 

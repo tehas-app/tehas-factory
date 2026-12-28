@@ -37,7 +37,7 @@ impl Models {
 
 /// The model server, asked through curl under this program's bounds.
 pub fn server() -> impl ModelServer {
-    CurlModels(|args: &[String], input: &str, bound| {
+    CurlModels::new(|args: &[String], input: &str, bound| {
         let r = run_input("curl", args, Some(input), bound);
         models::answered(r.status, r.out, r.err)
     })

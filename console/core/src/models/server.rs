@@ -12,7 +12,25 @@ const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP
 /// A model server asked through curl. Each program that asks runs curl its
 /// own way, so it hands in the run: the arguments, the text on standard
 /// input, and how long curl may take before the caller may end it.
-pub struct CurlModels<F>(pub F);
+pub struct CurlModels<F> {
+    run: F,
+    seconds: u64,
+}
+
+impl<F> CurlModels<F>
+where
+    F: Fn(&[String], &str, Duration) -> Result<String, NoAnswer>,
+{
+    /// The server asked by `run`, with 10 seconds for a list.
+    pub fn new(run: F) -> Self {
+        Self { run, seconds: 10 }
+    }
+
+    /// The same with `seconds` for a list.
+    pub fn list_within(self, seconds: u64) -> Self {
+        Self { seconds, ..self }
+    }
+}
 
 impl<F> ModelServer for CurlModels<F>
 where
@@ -20,8 +38,9 @@ where
 {
     fn offered(&self, at: &ModelEndpoint) -> Result<Vec<String>, NoModels> {
         let config = config(at, "/models").ok_or(NoModels::Silent)?;
-        let args = ["-fsS", "-K", "-", "-m", "10"].map(String::from);
-        let out = (self.0)(&args, &config, Duration::from_secs(15)).map_err(|e| why(&e))?;
+        let args = ["-fsS", "-K", "-", "-m", &self.seconds.to_string()].map(String::from);
+        let out = (self.run)(&args, &config, Duration::from_secs(self.seconds + 5))
+            .map_err(|e| why(&e))?;
         let list: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
         match list.get("data").and_then(Value::as_array) {
             Some(data) if !data.is_empty() => Ok(data
@@ -53,15 +72,19 @@ where
             "Content-Type: application/json",
         ]
         .map(String::from);
-        (self.0)(&args, &config, Duration::from_secs(35)).is_ok()
+        (self.run)(&args, &config, Duration::from_secs(35)).is_ok()
     }
 }
 
 /// What curl reads on standard input to ask `at` for `path`: the address and
-/// the key. None for an address no line of it can hold.
+/// the key. None for an address or a held key no line of it can hold.
 fn config(at: &ModelEndpoint, path: &str) -> Option<String> {
     let url = config_line("url", &format!("{}{path}", at.url))?;
-    Some(url + &auth(&at.key))
+    let key = match at.held() {
+        Some(token) => config_line("header", &format!("Authorization: Bearer {token}"))?,
+        None => auth(&at.key),
+    };
+    Some(url + &key)
 }
 
 /// A failed run of curl in the port's words. Under `-f` an HTTP error is
@@ -74,8 +97,13 @@ fn why(e: &NoAnswer) -> NoModels {
                 .split_once("returned error: ")
                 .map(|(_, rest)| rest.chars().take_while(char::is_ascii_digit).collect())
                 .unwrap_or_default();
-            NoModels::Refused(code.parse().ok().filter(|_| code.len() == 3))
+            match code.parse().ok().filter(|_| code.len() == 3) {
+                Some(status @ (401 | 403)) => NoModels::KeyRefused(status),
+                Some(status @ 404) => NoModels::NotThere(status),
+                status => NoModels::Refused(status),
+            }
         }
+        NoAnswer::Failed(Some(28), _) => NoModels::Late,
         NoAnswer::Failed(..) => NoModels::Silent,
     }
 }
@@ -88,7 +116,7 @@ mod tests {
     #[test]
     fn a_list_is_asked_for_with_the_address_and_the_key_on_standard_input() {
         let seen = RefCell::new(Vec::new());
-        let server = CurlModels(|args: &[String], input: &str, limit| {
+        let server = CurlModels::new(|args: &[String], input: &str, limit| {
             seen.borrow_mut()
                 .push((args.join(" "), input.to_string(), limit));
             Ok(r#"{"data":[{"id":"a"},{"name":"x"},{"id":"b"}]}"#.to_string())
@@ -107,7 +135,7 @@ mod tests {
     #[test]
     fn an_address_is_one_quoted_line_or_is_not_asked() {
         let seen = RefCell::new(Vec::new());
-        let server = CurlModels(|args: &[String], input: &str, _| {
+        let server = CurlModels::new(|args: &[String], input: &str, _| {
             seen.borrow_mut().push((args.join(" "), input.to_string()));
             Ok(r#"{"data":[{"id":"a"}]}"#.to_string())
         });
@@ -128,12 +156,42 @@ mod tests {
     }
 
     #[test]
+    fn a_held_key_is_one_quoted_line_and_a_list_may_have_more_time() {
+        let seen = RefCell::new(Vec::new());
+        let server = CurlModels::new(|args: &[String], input: &str, limit| {
+            seen.borrow_mut()
+                .push((args.join(" "), input.to_string(), limit));
+            Ok(r#"{"data":[{"id":"a"}]}"#.to_string())
+        })
+        .list_within(30);
+        let held = |token: &str| server.offered(&ModelEndpoint::holding("http://m/v1", token));
+        assert!(held(r#"a"b\"#).is_ok());
+        let (args, input, limit) = seen.take().remove(0);
+        assert_eq!(args, "-fsS -K - -m 30");
+        assert_eq!(
+            input,
+            "url = \"http://m/v1/models\"\nheader = \"Authorization: Bearer a\\\"b\\\\\"\n"
+        );
+        assert_eq!(limit, Duration::from_secs(35));
+        assert_eq!(held("a\noutput = x"), Err(NoModels::Silent));
+        assert!(seen.take().is_empty());
+    }
+
+    #[test]
     fn a_failed_run_is_told_by_its_exit_and_the_code_in_its_words() {
         let failed = |status, err: &str| why(&NoAnswer::Failed(status, err.into()));
         let said = "curl: (22) The requested URL returned error: 401\n";
-        assert!(matches!(failed(Some(22), said), NoModels::Refused(Some(_))));
+        assert!(matches!(failed(Some(22), said), NoModels::KeyRefused(_)));
+        let gone = said.replace("401", "404");
+        assert!(matches!(failed(Some(22), &gone), NoModels::NotThere(_)));
+        let busy = said.replace("401", "503");
+        assert!(matches!(
+            failed(Some(22), &busy),
+            NoModels::Refused(Some(_))
+        ));
         assert_eq!(failed(Some(22), ""), NoModels::Refused(None));
-        assert_eq!(failed(Some(28), "curl: (28) timed out"), NoModels::Silent);
+        assert_eq!(failed(Some(28), "curl: (28) timed out"), NoModels::Late);
+        assert_eq!(failed(Some(7), "curl: (7) refused"), NoModels::Silent);
         assert_eq!(failed(None, ""), NoModels::Silent);
         assert_eq!(why(&NoAnswer::NotRun), NoModels::NotAsked);
     }
