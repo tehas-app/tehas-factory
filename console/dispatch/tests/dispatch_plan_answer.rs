@@ -574,6 +574,64 @@ fn an_open_session_of_tehas_refine_ends_at_the_first_poll_and_starts_nothing() {
     }
 }
 
+/// A choice to file the plan, given before the update as a reply or by `tehas
+/// answer` and not carried out: the first poll ends the session. Nothing is
+/// filed, closed or written on the issue, no turn and no cycle starts, and the
+/// one comment says that the plan was not filed and where it is.
+#[test]
+fn a_choice_to_file_that_waited_files_and_closes_nothing_and_is_told_so() {
+    use tehas_ports::Write;
+    let options = [
+        "Update this issue",
+        "File as a new issue",
+        "End this planning session",
+        "File as a new issue and close this one",
+    ];
+    let listed: String = (options.iter().enumerate())
+        .map(|(i, o)| format!("{}. {o}: what it leads to\n", i + 1))
+        .collect();
+    let body = format!("Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n{listed}\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->");
+    for (reply, host) in [
+        (Some("2"), None),
+        (Some("4"), None),
+        (Some(options[3]), None),
+        (None, Some("2")),
+        (None, Some("4")),
+    ] {
+        let case = format!("{reply:?} {host:?}");
+        let now = tehas_core::time::now();
+        let mut notes = vec![(4001, "tehas-bot".to_string(), now - 60, body.clone())];
+        notes.extend(reply.map(|r| (4002, "alice".to_string(), now - 30, r.to_string())));
+        let row = json!({"turns": 1, "options": options, "comment": 4001, "label": "tehas:refine"});
+        let (w, served, world) = served_state("plan-answer", &notes, &[row]);
+        fs::create_dir_all(w.keep()).unwrap();
+        let draft = json!({"title": "Faster search", "spec": "Do it."});
+        fs::write(w.keep().join("draft.json"), draft.to_string()).unwrap();
+        if let Some(k) = host {
+            let given = ["answer-record", "7", "--by", "alice", "--choice", "option"];
+            w.store_must(&[&given[..], &["--option", k]].concat(), None, None);
+        }
+        let out = w.poll().out + &w.poll().out;
+        drop(served);
+        assert_eq!(w.rec_open(), "none", "{case}: {out}");
+        assert_eq!(w.plan_calls(), "", "{case}: {out}");
+        assert_eq!(w.started(), "", "{case}: {out}");
+        let changed = world.wrote().into_iter().filter(|e| {
+            !matches!(
+                e.what,
+                Write::TicketNote { .. } | Write::Mark { .. } | Write::Unmark { .. }
+            )
+        });
+        assert_eq!(changed.count(), 0, "{case}: {out}");
+        let said = said_new(
+            &world,
+            "The plan it drafted is in an earlier comment on this issue and was not filed.",
+            0,
+        );
+        assert_eq!(said, 1, "{case}: {:?} {out}", said_of(&world, 7));
+    }
+}
+
 #[test]
 fn a_lost_session_whose_labels_cannot_be_taken_off_is_ended_by_the_next_poll() {
     let (w, served, world) = served_faulty(

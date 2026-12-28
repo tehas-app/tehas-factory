@@ -27,8 +27,8 @@ use tehas_core::credit::{Credit, Credited, GrantLabel};
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
 use tehas_core::plan::{
-    after_end, carries_update, checked, holds_whole, is_refusal, made, refusal_document,
-    says_refusal, text_of, text_over, Refused, APPLY_READY, WHY_MAX,
+    carries_update, checked, holds_whole, is_refusal, made, refusal_document, says_refusal,
+    text_of, text_over, Refused, APPLY_READY, WHY_MAX,
 };
 use tehas_core::question::{self, Kind, MAX_OPTIONS};
 use tehas_core::verb::{Plans, Verb};
@@ -849,14 +849,7 @@ impl Writer {
                     Some(Value::String(x)) => x.clone(),
                     Some(v) => v.to_string(),
                 };
-                let label = label.replace(['\r', '\n'], " ").replace('\0', "");
-                // The answer that files and closes stands after the end of
-                // the session, so the end is kept with the options too: the
-                // number a tick names is the one the person was shown.
-                if after_end(&label) && !labels.iter().any(|l| l == question::BOX_END) {
-                    labels.push(question::BOX_END.to_string());
-                }
-                labels.push(label);
+                labels.push(label.replace(['\r', '\n'], " ").replace('\0', ""));
             }
             // Each marker the store keeps: the ticket's own number, as the
             // site named it from the address, and the whole address the
