@@ -53,7 +53,9 @@ fn within(name: &str) -> World {
         t,
         &["remote", "add", "origin", "https://person.example/own"],
     );
-    git_in(t, &["commit", "-q", "--allow-empty", "-m", "own"]);
+    let who = ["-c", "user.name=t", "-c", "user.email=t@example.org"];
+    let own = ["commit", "-q", "--allow-empty", "-m", "own"];
+    git_in(t, &[&who[..], &own].concat());
     for n in ["7", "9"] {
         git_in(t, &["update-ref", &format!("refs/preview/{n}"), "HEAD"]);
     }

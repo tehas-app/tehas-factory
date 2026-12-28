@@ -1478,9 +1478,11 @@ pub fn git(dir: Option<&Path>, args: &[&str]) -> String {
     git_try(dir, args).unwrap_or_else(|| panic!("git {args:?} in {dir:?} failed"))
 }
 
-/// git in `dir` with these words; its output, None when it fails.
+/// git in `dir` with these words; its output, None when it fails. It is given
+/// an author: the account that runs the tests may have no name.
 pub fn git_try(dir: Option<&Path>, args: &[&str]) -> Option<String> {
     let mut c = Command::new(GIT_BIN);
+    c.args(["-c", "user.name=t", "-c", "user.email=t@example.com"]);
     if let Some(d) = dir {
         c.arg("-C").arg(d);
     }
