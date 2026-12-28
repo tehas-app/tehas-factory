@@ -24,6 +24,7 @@ use crate::file::read_regular;
 use crate::kept::{self, Holds};
 use crate::secret::secret_name;
 use regex::{Captures, Regex};
+use serde::de::IgnoredAny;
 use std::cmp::Reverse;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1337,6 +1338,36 @@ fn read_models_of_home(home: &Path) -> Option<String> {
 fn read_text(file: &Path) -> Option<String> {
     let (bytes, _) = read_regular(file, MODELS_BYTES).ok()?;
     String::from_utf8(bytes).ok()
+}
+
+/// The files that the mask takes secrets from and that are there and cannot be
+/// read, by the rule the mask reads them by. It passes over such a file without
+/// a word, so a server that shows logs to others asks here before it starts.
+/// With no home to look in it names the first of them, as none can be read.
+pub fn unreadable_sources() -> Vec<PathBuf> {
+    match home() {
+        Some(home) => unreadable_of(&home),
+        None => vec![models_of_home(Path::new("~"))],
+    }
+}
+
+fn unreadable_of(home: &Path) -> Vec<PathBuf> {
+    let kept = kept::FILES.map(|file| (file.of_home(home), file.holds()));
+    let models = (models_of_home(home), Holds::Models);
+    kept.into_iter()
+        .chain([models])
+        .filter(|(file, holds)| match (holds, read_text(file)) {
+            (Holds::Block | Holds::Nothing(_), _) => false,
+            (Holds::Models, Some(text)) => serde_json::from_str::<IgnoredAny>(&text).is_err(),
+            (Holds::Value | Holds::Lines, Some(_)) => false,
+            (_, None) => !is_missing(file),
+        })
+        .map(|(file, _)| file)
+        .collect()
+}
+
+fn is_missing(file: &Path) -> bool {
+    std::fs::symlink_metadata(file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 // A value that stands in a file as text: trimmed, without its format
