@@ -74,7 +74,7 @@ fn start(turns: &[Turn], given: Given) -> (Run, bool) {
     if given.pinned {
         let pins = [
             (GRANTING[0].to_string(), PIN.to_string()),
-            (GRANTING[4].to_string(), BLOCK_PIN.to_string()),
+            (GRANTING[3].to_string(), BLOCK_PIN.to_string()),
         ];
         label_pins::save(&w.home, &pins.into()).unwrap();
     }

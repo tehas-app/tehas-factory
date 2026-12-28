@@ -103,7 +103,7 @@ fn one_cycle_the_object_its_fields_and_their_types() {
 fn the_object_is_printed_byte_for_byte_keys_in_their_order() {
     let (w, s) = host("bytes");
     w.history_end(12, T0, FULL);
-    let refine = label_of("Act::Refine");
+    let refine = "tehas:refine";
     w.plan_end(
         7,
         T0 + 300,
@@ -282,7 +282,7 @@ fn a_planning_turn_is_listed_the_same_way_with_kind_plan() {
 #[test]
 fn a_refining_turn_names_its_label_and_the_issues_it_filed_as_json_and_as_text() {
     let (w, s) = host("refine");
-    let refine = label_of("Act::Refine");
+    let refine = "tehas:refine";
     w.plan_end(
         7,
         T0 + 300,
@@ -306,7 +306,7 @@ fn a_refining_turn_names_its_label_and_the_issues_it_filed_as_json_and_as_text()
 #[test]
 fn a_turn_of_a_refine_the_poll_started_on_its_own_says_auto_and_a_labelled_one_leaves_it_out() {
     let (w, s) = host("auto");
-    let refine = label_of("Act::Refine");
+    let refine = "tehas:refine";
     w.plan_end(
         7,
         T0 + 300,

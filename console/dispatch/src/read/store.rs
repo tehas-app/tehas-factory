@@ -8,7 +8,7 @@
 //! `store batch`, and each answer is then read as the answer of the single call
 //! was read: `asked` holds what the batch answered, and the functions here give
 //! the same value for the same answer. `plan-show --open`, `cycle-show
-//! --running`, `park-show --automatic`, `park-show --refine` and `history-show`
+//! --running`, `park-show --automatic` and `history-show`
 //! are reads of the store as a whole and keep their own call.
 
 use super::run::Calls;
@@ -459,9 +459,9 @@ pub fn park(asked: &Asked, n: u64) -> Value {
     }
 }
 
-/// The parks owed a retry (--automatic) or a refine (--refine).
-pub fn owed(calls: &mut Calls, refine: bool) -> Value {
-    match calls.store(&Verb::ParksOwed { refine }) {
+/// The parks owed a retry (--automatic).
+pub fn owed(calls: &mut Calls) -> Value {
+    match calls.store(&Verb::ParksOwed) {
         Ok(v) => v.get("parks").cloned().unwrap_or_else(|| json!([])),
         Err(e) => e,
     }

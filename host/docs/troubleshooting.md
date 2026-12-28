@@ -121,6 +121,10 @@ Run `tehas dispatch --dry-run` and read what it prints.
   flag file is damaged, a link, or over 1 MiB, and a switch that cannot be read
   is taken as closed.
   `tehas resume` removes it; `tehas pause` writes one that can be read.
+- `skip #N: it carries tehas:refine`: the label holds a start by `tehas:ready`,
+  `tehas:blocked` or `tehas start`, and the one after an outage of the model's
+  provider. Take it off where what waits may start, and leave it on where you
+  want no cycle ([the manual](/operating#an-issue-that-carries-tehasrefine)).
 - `holding: N cycles are running (limit N)`: the ceiling is reached. Wait for
   a cycle to end, or raise `TEHAS_MAX_CYCLES`.
 - `holding: tehas.slice has no room for another cycle (X GiB of Y GiB promised,
@@ -607,7 +611,7 @@ The common ones:
 
 | Reason                              | What it means                                       | What to do                                               |
 | ----------------------------------- | --------------------------------------------------- | -------------------------------------------------------- |
-| underspecified, needs clarification | The issue does not say enough                       | The factory refines it once on its own; after that, add acceptance criteria and relabel |
+| underspecified, needs clarification | The issue does not say enough                       | Add acceptance criteria to it, then answer with a retry or apply `tehas:ready` |
 | `explore-bodies-empty`              | `gh` could not read the issue                       | Check the bot token: `gh auth status`                    |
 | verify or smoke failure             | The gates failed on the developer's change          | Read the gate output in the handoff; often a real defect |
 | protected paths                     | The patch touched `.pi/`, `.github/`, `CODEOWNERS` or `agents.json` | By design. Make that change yourself, then reply to the park comment with the word of one of its retries. The comment says so in place of pi-rukas's `/work --restart --allow-protected`, which a host cannot run |
@@ -894,11 +898,11 @@ and "Resolver's rationale" says why.
 
 | The comment says | Verdict | What to change |
 | --- | --- | --- |
-| "does not say enough to build from" | underspecified | The next poll refines it once on its own. If it was refined before, add a `## Acceptance criteria` section, or say concretely what should change |
+| "does not say enough to build from" | underspecified | Add a `## Acceptance criteria` section, or say concretely what should change |
 | "central claim is contradicted by the code as it actually is" | contradicted-by-code | What the issue says about the code is not what the code does now. The issue may be stale, or describe a bug already fixed. Read the evidence in the comment, then correct the issue or close it |
 | "rests on a premise the driver could not substantiate" | premise-unsound | Name where the API or behaviour the issue relies on is, or correct the premise |
 | "appears to be already implemented" | already-implemented | Close the issue, or say what is still missing |
-| "is too large to execute as one cycle" | too-large | The next poll refines it once on its own into a first part. If it was refined before, split it into several issues |
+| "is too large to execute as one cycle" | too-large | Split it into several issues, each for one cycle |
 
 The last one is in pi-rukas and was not seen here. After the change, retry.
 

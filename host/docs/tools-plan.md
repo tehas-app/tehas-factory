@@ -56,38 +56,13 @@ tehas plan 12 --out /tmp/turn.json --keep /tmp/turn.keep --brief brief.md
 tehas plan 12 --out /tmp/turn.json --keep /tmp/turn.keep --session <id> --answer answer.md [--comment <id>]
 ```
 
-The dispatcher adds `--kind refine` to every turn of a `tehas:refine`
-session.
-
 The first form starts a session from a file with the issue's title and body.
 The second goes on with the session and gives the file's content as the
 operator's answer. Each turn is one run of pi-rukas's headless runner,
 `pi-rukas-headless plan`, as the container's command. It exits when the
 planner has questions (11), has drafted a plan to confirm (12), or thinks the
-plan duplicates open work (10). After a drafted plan in a refine session, an
-answer that chose **File as a new issue**, or **File as a new issue and close
-this one**, runs no container: the host files
-the plan exactly as the question showed it, title and text byte for byte,
-mentions disarmed as there, as the factory's account, through the adapter
-host's operator where that host is installed and on, and where its socket
-directory cannot be settled the plan refuses as `tehas start` does and files
-nothing. A plan the comment cut
-is not filed. The
-planner's container holds a token that reads issues alone, so it files
-nothing itself. A try that may have filed it leaves `filing` in the `--keep`
-directory, with the wish to close the original that the answer carried (the
-answer **File as a new issue and close this one**; a record of the older
-hosts holds the session alone and says no wish), and the next try looks for
-that filing (a search of titles for the plan's title, or for its plain words
-where the search refuses it, each hit of the same whole title read whole: the
-factory's, with the session's line in its text)
-before it files again; while the look cannot tell, nothing is filed. The next
-turn of that session settles the record before anything else runs: the plan is
-looked for by its title before any container starts; found, the turn ends as
-filed and closes the original once when the kept wish says so; not found, the
-turn says so and offers the answers again, the plain filing and the one that
-closes. One
-that chose **Update this issue**
+plan duplicates open work (10). An answer to a
+drafted plan that chose **Update this issue**
 runs no container: the turn reads the issue's title and body and hands the
 drafted plan, kept in the `--keep` directory as `draft.json`, to the
 dispatcher, which writes it onto the issue and ends the session. A plan with no
@@ -115,7 +90,7 @@ says it nowhere else. A draft that does not hold exactly that form, or holds
 no criteria, is checked as it came.
 What the dispatcher writes of a plan goes through the console's mask
 (`tehas_core::mask`) first: the issue's new title and body, the comment that
-ends the session and the comment on an issue a refine replaced. Tokens,
+ends the session. Tokens,
 passwords, private addresses and the host's secret values are replaced, but not
 [in every form](/host#what-the-mask-reads), and
 the title is cut at 256 characters, the most github.com takes. The sum a start is
@@ -161,9 +136,9 @@ as `answer.md` from the answer on record, and removes it when the session
 ends. A first turn's `--brief` is a file in `~/tehas/tmp` until the turn ends;
 the text is on the state store.
 
-The issue a confirm files is in the runner's answer. The turn's comment names
-it in one line, `Filed in this turn: <address>`, and the session on the state
-store keeps it. pi-rukas files a session once: a second confirm files nothing more.
+No turn asks the runner to file an issue. One that its answer names all the
+same is in the turn's comment, in one line, `Filed in this turn: <address>`,
+and the session on the state store keeps it.
 
 With `TEHAS_WORK_IMAGES=on` the first turn fetches the images the issue links,
 by the rules of `tehas work`, with `tehas:plan` in place of `tehas:ready`,
@@ -198,13 +173,8 @@ turn: exit 4, said on the issue, and the directory stays as it was; a reply
 runs the turn again. On exit 0 the `--out` file holds the session id, what the
 turn says and what it asks. For a drafted plan the text holds the plan's title
 and spec, cut at 40000 characters, and the question lists its open points with
-the planner's proposals and offers **Update this issue**. A refine session
-also offers **File as a new issue**, since it exists to file one, and when the
-drafted plan has no "Later parts" section also **File as a new issue and close
-this one**, whose filing leaves `"close": true` in the outcome beside `filed`:
-the dispatcher then closes the original the way it closes one whose plan lists
-no later parts. Without
-`--kind refine`, a plan the runner lists an empty list of open points for and
+the planner's proposals and offers **Update this issue**.
+A plan the runner lists an empty list of open points for and
 that was not cut adds `"clear": true`. That says only that no point is open; the
 dispatcher decides whether it starts, and posts the question otherwise. The `console` beside the command shapes it, and
 without one no turn starts: exit 78. Two or more
@@ -237,7 +207,7 @@ session ([its known limits](/contract#amended-for-23)). It works in a workspace 
 it, and its cache and memory go in `<name>-plan-<issue>.state` beside it and
 are removed with it. Its transcripts go to
 `~/.pi/agent/ensemble-runs/plan-<issue>`. There is no dry-run push before a
-turn. A confirm files the issue with the token. The runner's progress is kept
+turn. The runner's progress is kept
 in `~/tehas/logs/plan-<issue>-<time>.jsonl` and its answer beside it as
 `.json`. The limit is `TEHAS_PLAN_TIMEOUT`: past it the container is stopped
 with `docker stop` and the turn exits 2. The session is on the state store

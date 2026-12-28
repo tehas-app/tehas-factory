@@ -535,16 +535,10 @@ pub fn doubted<'c>(
 pub fn choice_of(text: &str, kind: &str, labels: &[String]) -> Option<usize> {
     let lower = tehas_core::question::reply_word(text);
     if kind == "plan" {
-        // The end of the session is named by `end` or by its words. It is
-        // the last line unless an answer stands after it: the answer that
-        // files and closes, listed behind the end so a person who knows the
-        // end's number cannot file and close by it. With it, a bare number
-        // reaches every listed line; without it, a number names an option of
-        // the question's own only, and a question with none takes it as words.
-        let after = labels
-            .last()
-            .is_some_and(|l| tehas_core::plan::after_end(l));
-        let end = labels.len().checked_sub(if after { 2 } else { 1 })?;
+        // The end of the session, the last line, is named by `end` or by its
+        // words. A number names an option of the question's own only, and a
+        // question with none takes it as words.
+        let end = labels.len().checked_sub(1)?;
         if lower == "end" || lower == labels[end].to_lowercase() {
             return Some(end);
         }
@@ -553,8 +547,7 @@ pub fn choice_of(text: &str, kind: &str, labels: &[String]) -> Option<usize> {
             return (1..=labels.len()).contains(&k).then(|| k - 1);
         }
         if let Ok(k) = lower.parse::<usize>() {
-            let last = if after { labels.len() } else { end };
-            return (1..=last).contains(&k).then(|| k - 1);
+            return (1..=end).contains(&k).then(|| k - 1);
         }
         return labels
             .iter()
@@ -1230,70 +1223,17 @@ mod tests {
         assert_eq!(a.tick.status, Status::None);
     }
 
-    /// The law of the question with four lines: the replies `1`, `2`, `3`
-    /// and `4` each give what its own line says, and so does each tick of
-    /// them. `3` is the end; the answer that files and closes stands after
-    /// the end, as `4`.
+    /// In a question with two options and the end, `1` and `2` name their
+    /// options, the end its words, and a bare `3` names no choice.
     #[test]
-    fn each_number_of_the_four_line_question_gives_its_line() {
+    fn the_numbers_of_a_question_name_its_options_and_never_its_end() {
         let body = q_render(
             Kind::Plan,
             7,
             2,
             &json!({"question": {"question": "Which?", "options": [
                 {"label": tehas_core::plan::UPDATE, "description": "make the plan above the text of this issue"},
-                {"label": "File as a new issue", "description": "file the plan above as one new issue"},
-                {"label": tehas_core::plan::FILE_AND_CLOSE, "description": "file the plan above as one new issue and close this issue"}]}}),
-            "",
-        );
-        for (said, index) in [
-            ("1", 0),
-            ("2", 1),
-            ("3", 2),
-            ("4", 3),
-            ("2.", 1),
-            ("4.", 3),
-            ("option:3", 2),
-            ("option:4", 3),
-            ("end", 2),
-            (BOX_END, 2),
-            ("file as a new issue", 1),
-            ("File as a new issue and close this one", 3),
-        ] {
-            let a = typed!(asked(
-                &body,
-                "",
-                json!([reply!(7, "alice", said, "2026-01-01T04:00:00Z")]),
-            ));
-            assert_eq!(
-                (a.tick.status, a.tick.index),
-                (Status::One, Some(index)),
-                "{said}"
-            );
-            assert_eq!(a.reply, None, "{said}");
-        }
-        // A number past the four lines is a reply in words, as ever.
-        let a = typed!(asked(
-            &body,
-            "",
-            json!([reply!(7, "alice", "5", "2026-01-01T04:00:00Z")]),
-        ));
-        assert_eq!(a.tick.status, Status::None);
-        assert!(a.reply.is_some());
-    }
-
-    /// The question with three lines is read as it was before the fourth
-    /// answer existed: `1` and `2` name their options, the end its words,
-    /// and a bare `3` names no choice.
-    #[test]
-    fn the_three_line_question_is_read_as_it_was() {
-        let body = q_render(
-            Kind::Plan,
-            7,
-            2,
-            &json!({"question": {"question": "Which?", "options": [
-                {"label": tehas_core::plan::UPDATE, "description": "make the plan above the text of this issue"},
-                {"label": "File as a new issue", "description": "file the plan above as one new issue"}]}}),
+                {"label": "Change some", "description": "change the plan"}]}}),
             "",
         );
         for (said, index) in [

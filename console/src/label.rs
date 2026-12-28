@@ -25,7 +25,7 @@ use std::path::Path;
 use tehas_core::credit::{self, Approvers, Credit, Ended, EndedOn, GrantLabel, Why};
 use tehas_core::issue_read::{approvers, digest, judged_all, unheld, KINDS};
 use tehas_core::label_pins;
-use tehas_core::session_credit::{self, HeldBy, Record, Root};
+use tehas_core::session_credit::{self, HeldBy, Record};
 use tehas_core::settings::{repo, repo_shaped};
 use tehas_ports::{
     Actor, Caller, Got, Happened, Mark, Ref, Scope, TicketDigest, TicketEvent, TicketKey,
@@ -125,9 +125,8 @@ pub(crate) enum Over {
 pub(crate) enum Rests {
     /// A turn run by hand: whatever approved its issue, from this moment on.
     Since(i64),
-    /// The session of the dispatcher's own turn, and the approval of the cycle
-    /// it was opened for, an error where that was not read.
-    Session(Record, Result<Option<Root>, ()>),
+    /// The session of the dispatcher's own turn.
+    Session(Record),
 }
 
 /// The issue of a waited turn as it was just read, and its epic.
@@ -161,14 +160,14 @@ pub(crate) fn turn_stands(
         &var("TEHAS_BOT_LOGIN"),
         &var("TEHAS_MILLWRIGHT_LOGIN"),
     );
-    let (record, root) = match rests {
+    let record = match rests {
         Rests::Since(since) => {
             let mut credits = judged(&mut *tickets, home, n, &on.now.marks, approvers, |_| ());
             credits.outlasts(n, *since).map_err(ended(n))?;
             let held = unheld(&mut *tickets, &Ok(site), "plan", n, *since, &mut credits);
             return held.map_err(ended(n));
         }
-        Rests::Session(record, root) => (record, root),
+        Rests::Session(record) => record,
     };
     let parent = on.now.parent.as_ref().and_then(|p| match p {
         Ref::Here(TicketKey::Number(p)) => Some(p.get()),
@@ -191,10 +190,6 @@ pub(crate) fn turn_stands(
         issue: n,
         opened: &record.opened,
         parent,
-        root: match &root {
-            Ok(root) => Ok(root.as_ref()),
-            Err(()) => Err(()),
-        },
         read_only: tehas_core::read_only::on(),
     };
     let (epic, since) = credits

@@ -265,8 +265,8 @@ the pull request, which is not served.
 
 It cannot approve or start work through it. You do these in the browser:
 
-- setting or taking off one of tehas's own labels, `tehas:refine` and
-  `tehas:finish` aside, which start no work by themselves;
+- setting or taking off one of tehas's own labels: `tehas:finish` is the one a
+  session may set and take off;
 - a comment that approves a start, one that names what a `tehas:blocked`
   issue waits for, and one that says only `retry` or `retry-text`.
 
@@ -274,8 +274,7 @@ This holds for forge.sock alone. While the image has `gh`, the session also
 holds your token, and with it an agent can still do all of the above in your
 name, approving included. And where you set `tehas:plan` yourself, a comment
 of the session steers that plan: one without open points is then built.
-A `tehas:refine` that closes an issue lets an approved one that waited for
-it start ([the known limits](/contract#amended-for-23)). An older issue that
+An older issue that
 an agent links to an epic you approved, with `gh`, can start once the
 millwright sets `tehas:ready` on it
 ([starting work](/contract#starting-work-for-a-person)).

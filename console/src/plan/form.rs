@@ -128,10 +128,10 @@ mod tests {
         keep: TestDir,
     }
 
-    fn drafted(title: &str, spec: &str, refine: bool) -> Turn {
+    fn drafted(title: &str, spec: &str) -> Turn {
         let keep = TestDir::new("plan-form");
         let ran = json!({"text": "Drafted.", "title": title, "spec": spec, "questions": []});
-        let out = outcome(12, "abc", &keep, &ran.to_string(), refine, false).unwrap();
+        let out = outcome(12, "abc", &keep, &ran.to_string()).unwrap();
         let v: Value = serde_json::from_str(&out).unwrap();
         Turn {
             clear: v["clear"] == true,
@@ -145,25 +145,19 @@ mod tests {
     fn a_true_draft_is_offered_and_becomes_the_text_of_the_issue() {
         for draft in [FIRST, SECOND] {
             let (title, spec) = read(draft);
-            assert!(drafted(title, spec, false).clear, "{title}");
+            assert!(drafted(title, spec).clear, "{title}");
             let Turn {
                 options,
                 asked,
                 keep,
                 ..
-            } = drafted(title, spec, true);
-            // Neither draft has a Later parts section: the person is also
-            // offered to file it and close the issue (plan.rs).
-            assert_eq!(options, 3, "{asked}");
+            } = drafted(title, spec);
+            assert_eq!(options, 1, "{asked}");
 
             let was = json!({"title": "A checked division", "body": "Divide."}).to_string();
             let v: Value = serde_json::from_str(&update("abc", &keep, &was).unwrap()).unwrap();
             let body = v["update"]["body"].as_str().unwrap();
             assert_eq!(body, without(title, spec));
-            let kept: Value =
-                serde_json::from_str(&std::fs::read_to_string(keep.join("draft.json")).unwrap())
-                    .unwrap();
-            assert!(kept["shown"]["body"].is_string(), "{kept}");
         }
     }
 
@@ -234,7 +228,7 @@ mod tests {
         ] {
             assert_ne!(other, spec, "{what}");
             assert_eq!(without(title, &other), other, "{what}");
-            let turn = drafted(title, &other, true);
+            let turn = drafted(title, &other);
             assert_eq!(turn.options, 0, "{what}");
             assert!(turn.asked.starts_with(WITHHELD), "{what}: {}", turn.asked);
         }
@@ -245,7 +239,7 @@ mod tests {
     fn a_second_echo_of_the_context_is_still_withheld() {
         let (title, spec) = read(FIRST);
         let echoed = format!("{spec}\n- # A checked division [context param]\n");
-        let Turn { options, asked, .. } = drafted(title, &echoed, true);
+        let Turn { options, asked, .. } = drafted(title, &echoed);
         assert_eq!(options, 0, "{asked}");
         assert!(asked.contains("echoes the planner's context"), "{asked}");
     }

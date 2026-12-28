@@ -23,7 +23,6 @@ pub fn mark_name(mark: &Mark) -> String {
     let granting = match mark {
         Mark::Act(Act::Approve) => Some(GrantLabel::Ready),
         Mark::Act(Act::Plan) => Some(GrantLabel::Plan),
-        Mark::Act(Act::Refine) => Some(GrantLabel::Refine),
         Mark::Act(Act::Finish) => Some(GrantLabel::Finish),
         Mark::Act(Act::Block) => Some(GrantLabel::Blocked),
         Mark::Choice(Choice::Lean) => Some(GrantLabel::Lean),
