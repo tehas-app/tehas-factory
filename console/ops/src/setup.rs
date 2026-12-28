@@ -613,20 +613,36 @@ fn base_url(models: &Value, provider: &str) -> String {
 /// The seconds the endpoint may take to list its models.
 const LIST_SECONDS: u64 = 30;
 
-/// Whether setup's own sentence says as much as curl's line for this exit: no
-/// such host, no connection, an HTTP error, or out of time.
+/// Whether setup's own sentence says as much as curl's line for this exit: an
+/// address curl cannot read, no such host, no connection, an HTTP error, or
+/// out of time.
 fn said_by_setup(exit: Option<i32>) -> bool {
-    matches!(exit, Some(6 | 7 | 22 | 28))
+    matches!(exit, Some(3 | 6 | 7 | 22 | 28))
 }
 
-/// The model server, asked through curl. What curl says is passed on where
-/// the sentences of [`offered`] say less.
-fn model_server() -> impl ModelServer {
-    CurlModels::new(|args: &[String], input: &str, _| {
+/// Whether `line` holds the key, or the name or the password of the address.
+fn holds_secret(line: &str, endpoint: &str, key: &str) -> bool {
+    let login = endpoint.rsplit_once('@').map_or("", |(before, _)| {
+        before.split_once("://").map_or(before, |(_, login)| login)
+    });
+    let (name, password) = login.split_once(':').unwrap_or((login, ""));
+    [name, password, key]
+        .iter()
+        .any(|part| !part.is_empty() && line.contains(part))
+}
+
+/// The model server, asked through curl. What curl says is given to `print`
+/// where the sentences of [`offered`] say less, unless it holds a secret.
+fn model_server<'a>(
+    endpoint: &'a str,
+    key: &'a str,
+    print: impl Fn(&str) + 'a,
+) -> impl ModelServer + 'a {
+    CurlModels::new(move |args: &[String], input: &str, _| {
         let answer = models::curl(args, input);
         if let Err(NoAnswer::Failed(status, said)) = &answer {
-            if !said_by_setup(*status) {
-                eprint!("{said}");
+            if !said_by_setup(*status) && !holds_secret(said, endpoint, key) {
+                print(said);
             }
         }
         answer
@@ -654,6 +670,12 @@ fn offered(server: &dyn ModelServer, endpoint: &str, key: &str) -> Result<Vec<St
         Err(NoModels::NotThere(status)) => format!("{}: check the address", refused(status)),
         Err(NoModels::Refused(Some(status))) => refused(status),
         Err(NoModels::Refused(None)) => format!("{list} refused the request"),
+        Err(NoModels::NoList) => format!("{list} gave no list of models: check the address"),
+        Err(NoModels::BadAddress) => {
+            format!("curl cannot read the address {list}: check the address")
+        }
+        Err(NoModels::NoHost) => format!("the host of {list} is not known"),
+        Err(NoModels::NoConnection) => format!("nothing accepts a connection at {list}"),
         Err(NoModels::Late) => format!("{list} gave no answer in {LIST_SECONDS} s"),
         Err(_) => format!("{list} could not be reached"),
     };
@@ -2202,7 +2224,10 @@ fn files_in(
     )?;
 
     // The endpoint, before an app is made for a factory that has no model.
-    let ids = offered(&model_server(), &g.endpoint, &key).map_err(Die)?;
+    let ids = {
+        let server = model_server(&g.endpoint, &key, |said| eprint!("{said}"));
+        offered(&server, &g.endpoint, &key).map_err(Die)?
+    };
     if g.model.is_empty() {
         g.model = if ids.len() == 1 {
             ids[0].clone()
@@ -7226,6 +7251,22 @@ mod tests {
             (NoModels::Late, "http://m/v1/models gave no answer in 30 s"),
             (NoModels::Silent, "http://m/v1/models could not be reached"),
             (
+                NoModels::BadAddress,
+                "curl cannot read the address http://m/v1/models: check the address",
+            ),
+            (
+                NoModels::NoHost,
+                "the host of http://m/v1/models is not known",
+            ),
+            (
+                NoModels::NoConnection,
+                "nothing accepts a connection at http://m/v1/models",
+            ),
+            (
+                NoModels::NoList,
+                "http://m/v1/models gave no list of models: check the address",
+            ),
+            (
                 NoModels::Empty,
                 "http://m/v1/models answered with no models",
             ),
@@ -7247,12 +7288,56 @@ mod tests {
     /// rest, such as a certificate curl does not trust.
     #[test]
     fn curls_line_is_shown_only_where_setup_says_less() {
-        for exit in [6, 7, 22, 28] {
+        for exit in [3, 6, 7, 22, 28] {
             assert!(said_by_setup(Some(exit)), "{exit}");
         }
-        for exit in [Some(3), Some(35), Some(60), None] {
+        for exit in [Some(35), Some(60), None] {
             assert!(!said_by_setup(exit), "{exit:?}");
         }
+    }
+
+    /// The real curl, asked at addresses whose password has signs of its own:
+    /// nothing it says of them is printed, and the sentence shows no password.
+    #[test]
+    fn what_curl_says_of_an_address_is_printed_without_its_password() {
+        let shown = "http://127.0.0.1:1/v1/models";
+        let refused = format!("nothing accepts a connection at {shown}; nothing was written");
+        for password in ["p[w", "p]w", "p{w", "p}w", "p[1-3]w", "p{a,b}w"] {
+            let url = format!("http://me:{password}@127.0.0.1:1/v1");
+            let printed = std::cell::RefCell::new(String::new());
+            let server = model_server(&url, "a-token", |said| printed.borrow_mut().push_str(said));
+            let end = offered(&server, &url, "a-token").unwrap_err();
+            assert_eq!(*printed.borrow(), "", "{password}");
+            assert_eq!(end, refused, "{password}");
+        }
+        // A port that is no number is an address curl cannot read.
+        let url = "http://me:pw@127.0.0.1:x1/v1";
+        let printed = std::cell::RefCell::new(String::new());
+        let server = model_server(url, "", |said| printed.borrow_mut().push_str(said));
+        assert_eq!(
+            offered(&server, url, "").unwrap_err(),
+            "curl cannot read the address http://127.0.0.1:x1/v1/models: check the address; nothing was written"
+        );
+        assert_eq!(*printed.borrow(), "");
+    }
+
+    /// A line of curl's with the key, the name or the password in it is a
+    /// secret's; one about a certificate is not.
+    #[test]
+    fn a_line_with_a_secret_in_it_is_known() {
+        let url = "http://me-name:pw-word@m/v1";
+        for line in [
+            "at http://me-name:pw-word@m/v1",
+            "pw-word",
+            "me-name",
+            "a-token",
+        ] {
+            assert!(holds_secret(line, url, "a-token"), "{line}");
+        }
+        let line = "curl: (60) SSL certificate problem: self-signed certificate";
+        assert!(!holds_secret(line, url, "a-token"));
+        assert!(!holds_secret(line, "http://m/v1", ""));
+        assert!(holds_secret("at pw/x", "http://pw/x@m/v1", ""));
     }
 
     /// No sentence of a run shows the name and the password of an address:
@@ -7281,7 +7366,7 @@ mod tests {
                 "pw-silent",
                 "http://me:pw-secret@127.0.0.1:1/v1",
                 "m1",
-                "http://127.0.0.1:1/v1/models could not be reached",
+                "nothing accepts a connection at http://127.0.0.1:1/v1/models",
             ),
             ("pw-lacks", &up, "m9", "does not offer m9"),
             ("pw-list", &up, "m1", "names main at http://127.0.0.1:"),
