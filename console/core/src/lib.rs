@@ -14,6 +14,7 @@ pub mod blockers;
 #[cfg(feature = "mask")]
 pub mod call;
 pub mod carry;
+#[cfg(feature = "mask")]
 pub mod clock;
 #[cfg(feature = "mask")]
 pub mod credit;
