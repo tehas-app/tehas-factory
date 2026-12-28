@@ -6423,3 +6423,107 @@ fn a_run_a_plan_and_a_copy_write_the_event_a_stopped_call_left() {
         );
     }
 }
+
+/// The word and the flag of the one run of `issue`.
+fn fault_of(conn: &Connection, issue: i64) -> (Option<String>, Option<i64>) {
+    conn.query_row(
+        "SELECT fault_class, retry FROM runs WHERE issue = ?1",
+        [issue],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_run_says_whose_fault_its_end_was() {
+    let home = scratch("fault");
+    let t = 1_792_000_000;
+    let said = |class: &str, retry| (Some(class.to_string()), Some(retry));
+    let cases = [
+        (
+            json!({"status": "aborted", "failure_kind": "verify-failed"}),
+            said("model", 0),
+        ),
+        (
+            json!({"status": "handoff", "parked": true, "provider": true}),
+            said("provider", 1),
+        ),
+        (
+            json!({"status": "timeout", "cap": "wall-clock"}),
+            said("limit", 0),
+        ),
+        (
+            json!({"status": "killed", "cap": "container-killed"}),
+            said("unknown", 0),
+        ),
+        (
+            json!({"status": "killed", "cap": "signal"}),
+            said("unknown", 0),
+        ),
+        (json!({"status": "lost"}), said("unknown", 0)),
+        (json!({"status": "merged", "provider": true}), (None, None)),
+        (json!({"status": "stopped", "cap": "disk"}), (None, None)),
+        (
+            json!({"status": "refused", "failure_kind": "setup"}),
+            (None, None),
+        ),
+        (
+            json!({"status": "handoff", "pr": "https://github.com/o/r/pull/4"}),
+            (None, None),
+        ),
+        (
+            json!({"status": "handoff", "parked": true, "cap": "turns"}),
+            (None, None),
+        ),
+    ];
+    for (issue, (fields, want)) in (100..).zip(cases) {
+        let mut line = json!({"at": iso(t + 60), "started": t, "rc": 10});
+        line.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        history(&home, issue, &[line]);
+        let conn = record(&home, issue, t + 100);
+        assert_eq!(fault_of(&conn, issue), want, "{fields}");
+    }
+}
+
+/// A file of schema 8 from before `fault_class` and `retry`, as v2.3.1 made
+/// it, gets the two at its next open: every row stays and says neither, the
+/// file has the shape of a new one, and a second open writes nothing.
+#[test]
+fn a_schema_8_file_of_before_the_fault_class_gets_its_columns() {
+    let fresh = scratch("fault-fresh");
+    let (made, _) = db::open(&fresh, 0).unwrap();
+    let home = scratch("fault-old");
+    let file = db::path(&home);
+    let old = Connection::open(&file).unwrap();
+    old.execute_batch(include_str!("../tests/fixtures/schema-8-v2.3.1.sql"))
+        .unwrap();
+    old.execute_batch(
+        "INSERT INTO meta (key, value) VALUES ('schema', '8'), ('retention_days', '365'),
+           ('created', '100');
+         INSERT INTO runs (id, kind, issue, started, ended, outcome, status, failure_kind)
+           VALUES ('work-7-100', 'work', 7, 100, 700, 'failed', 'aborted', 'verify-failed');
+         PRAGMA user_version = 8;",
+    )
+    .unwrap();
+    drop(old);
+    let (conn, moved) = db::open(&home, 200).unwrap();
+    assert_eq!(moved, None, "a file of schema 8 is not moved aside");
+    assert_eq!(shape(&conn), shape(&made));
+    assert_eq!(fault_of(&conn, 7), (None, None));
+    assert_eq!(
+        one::<String>(&conn, "SELECT outcome || ' ' || failure_kind FROM runs"),
+        "failed verify-failed"
+    );
+    for bad in ["fault_class = 'tooling'", "retry = 2"] {
+        assert!(
+            conn.execute(&format!("UPDATE runs SET {bad}"), []).is_err(),
+            "{bad}"
+        );
+    }
+    drop(conn);
+    let before = fs::read(&file).unwrap();
+    drop(db::open(&home, 300).unwrap());
+    assert!(fs::read(&file).unwrap() == before, "a second open wrote");
+}

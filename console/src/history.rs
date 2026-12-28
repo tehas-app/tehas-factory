@@ -389,6 +389,8 @@ fn line_of(row: &J) -> Option<Option<J>> {
                     ("how", f("how")),
                     ("recorded", date(row.get("recorded_at")).unwrap_or(J::Null)),
                     ("signalled", f("signalled")),
+                    ("fault_class", f("fault_class")),
+                    ("retry", f("retry")),
                     ("attempt", f("attempt")),
                     ("change", f("pr")),
                 ],
@@ -548,6 +550,8 @@ fn publish(line: &J, seconds: i64, links: &std::collections::HashMap<String, Str
             ("status", number("rc")),
             ("outcome", f("status")),
             ("end", end),
+            ("faultClass", word("fault_class")),
+            ("retry", boolean("retry")),
             ("turn", number("turn")),
             ("progress", progress),
             ("cap", word("cap")),
@@ -843,6 +847,32 @@ mod tests {
         assert_eq!(first.runs[0].get("end").as_str(), Some("merged"));
         assert!(page(&next.next.clone().unwrap()).runs.is_empty());
         assert!(first.runs[0].get("recorded").is_null());
+    }
+
+    /// Whose fault an end was is the word the store kept, never one worked
+    /// out here: a line from before it kept one has none.
+    #[test]
+    fn a_line_says_whose_fault_its_end_was_as_the_store_kept_it() {
+        let line = |fault: &str| {
+            let rows = format!(
+                r#"{{"rows":[{{"kind":"cycle","issue":12,"attempt":1,"at":1760700000,"status":"aborted","rc":10,"failure_kind":"verify-failed","seq":1{fault}}}]}}"#
+            );
+            let read = listed(lines(&J::parse(&rows).unwrap()), None, &reads());
+            read.runs[0].clone()
+        };
+        for class in tehas_ports::events::FaultClass::ALL {
+            let class = class.as_str();
+            for retry in [true, false] {
+                let kept = format!(r#","fault_class":"{class}","retry":{retry}"#);
+                let run = line(&kept);
+                assert_eq!(run.get("faultClass").as_str(), Some(class));
+                assert_eq!(run.get("retry"), &J::Bool(retry));
+            }
+        }
+        let before = line("");
+        assert_eq!(before.get("end").as_str(), Some("failed"));
+        assert!(before.get("faultClass").is_null());
+        assert!(before.get("retry").is_null());
     }
 
     #[test]

@@ -431,6 +431,21 @@ as do the names of the three labels below.
   off where what waits may start, answer or end
   your open planning sessions before the update, and stop each program that
   sets `tehas:refine` or answers **File as a new issue**.
+- **A cycle's end says whose fault it was.** `cycle.ended` and a work line of
+  `tehas history --json` have two more optional fields, `faultClass` and `retry`
+  ([Whose fault it was](/api#whose-fault-it-was)), and `runs` of
+  `analytics.db` the columns `fault_class` and `retry`. The five words are a
+  closed set. `end`, `outcome` and what tehas starts again by itself are as
+  they were. The state store goes to schema 39 with the update, which adds
+  `cycle_history.fault_class` and `cycle_history.retry`; an end from before it
+  has neither, and none is worked out for it.
+  `tehas export` does not say it.
+  Readers: a program that reads the events, `tehas history --json` or an
+  analytics copy.
+  Adopter action: none to go up. A release before 2.4 does not read a store of
+  schema 39. To go back to one, put back the copy that the update made, as
+  [To go back to an older release](/operating#backups-and-restore) says. What
+  was recorded after the copy was made is lost.
 
 ## Public and internal
 
@@ -967,7 +982,8 @@ and a change to them is a security change.
 ## analytics.db
 
 `~/tehas/state/analytics.db` is at `user_version` 8. Within it tables and
-columns are only added, never renamed, retyped or removed. A file of schema 4,
+columns are only added, never renamed, retyped or removed; 2.4 added
+`runs.fault_class` and `runs.retry`. A file of schema 4,
 from 1.4.x, is migrated to 8 in place as it is opened: it loses
 `samples.watts`, `runs.contractor_id`, the two `cost` columns and the three
 views, takes the events' words in `runs.how` and `runs.outcome`, and keeps

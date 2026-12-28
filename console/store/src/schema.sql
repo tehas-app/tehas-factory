@@ -349,7 +349,10 @@ CREATE UNIQUE INDEX questions_comment ON questions (comment_id) WHERE withdrawn_
 -- written, which a line written late (a lost cycle's) has after its at;
 -- signalled (v30) is 1 when a signal stopped the cycle. reported (v31) is 1 on
 -- a line a cycle's report wrote, 0 on one the store wrote for a start with no
--- report: a refused start, tehas stop, a lost cycle.
+-- report: a refused start, tehas stop, a lost cycle. fault_class (v39) is whose
+-- fault the end was and retry (v39) whether a retry may help, as
+-- tehas_core::outcome::fault decides them; both NULL on an end with no such
+-- word and on every line from before v39.
 CREATE TABLE cycle_history (
   id INTEGER PRIMARY KEY,
   issue INTEGER NOT NULL, attempt INTEGER NOT NULL, at INTEGER NOT NULL,
@@ -361,7 +364,10 @@ CREATE TABLE cycle_history (
   step_number INTEGER, step_total INTEGER, round INTEGER,
   recorded_at INTEGER,
   signalled INTEGER NOT NULL DEFAULT 0 CHECK (signalled IN (0, 1)),
-  reported INTEGER NOT NULL DEFAULT 1 CHECK (reported IN (0, 1))
+  reported INTEGER NOT NULL DEFAULT 1 CHECK (reported IN (0, 1)),
+  fault_class TEXT
+    CHECK (fault_class IN ('model','provider','limit','platform','unknown')),
+  retry INTEGER CHECK (retry IN (0, 1))
 );
 CREATE INDEX cycle_history_issue ON cycle_history (issue, at);
 CREATE TABLE plan_history (
