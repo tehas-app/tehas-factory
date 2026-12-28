@@ -3,8 +3,8 @@
 //! alone. A [`Cert`] is what may be shown of a file: it has no field for the
 //! private key.
 
-use ring::rand::{SecureRandom, SystemRandom};
-use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING as P256};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING as P256};
 use std::time::Duration;
 use tehas_core::sum::sha256_hex;
 use x509_cert::certificate::{TbsCertificate, Version};
@@ -140,7 +140,7 @@ pub fn make(now: i64, days: i64) -> Result<Vec<u8>, String> {
     let encoding = |_| failed("its fields do not encode");
     let rng = SystemRandom::new();
     let key = EcdsaKeyPair::generate_pkcs8(&P256, &rng).map_err(|_| failed("no key was made"))?;
-    let pair = EcdsaKeyPair::from_pkcs8(&P256, key.as_ref(), &rng)
+    let pair = EcdsaKeyPair::from_pkcs8(&P256, key.as_ref())
         .map_err(|_| failed("the key does not read"))?;
     let mut serial = [0u8; 16];
     rng.fill(&mut serial)
@@ -187,7 +187,7 @@ pub fn read(file: &[u8]) -> Option<Cert> {
     };
     let key = block(KEY_LABEL, key)?;
     let der = block(CERT_LABEL, cert)?;
-    let pair = EcdsaKeyPair::from_pkcs8(&P256, &key, &SystemRandom::new()).ok()?;
+    let pair = EcdsaKeyPair::from_pkcs8(&P256, &key).ok()?;
     let cert = Certificate::from_der(&der).ok()?;
     let fields = &cert.tbs_certificate;
     let public = &fields.subject_public_key_info;

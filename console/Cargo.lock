@@ -4395,9 +4395,9 @@ dependencies = [
 name = "tehas-ops"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "flate2",
  "libc",
- "ring",
  "rustix",
  "rustls",
  "serde",

@@ -17,10 +17,10 @@ path = "src/lib.rs"
 testing = []
 
 [dependencies]
-libc = "0.2"
 # The key pair of the read interface's certificate and its signature
-# (src/read_cert/cert.rs).
-ring = { version = "0.17", default-features = false }
+# (src/read_cert/cert.rs): the library under the adapter's TLS.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+libc = "0.2"
 rustix = { version = "1", default-features = false, features = ["event", "fs", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
