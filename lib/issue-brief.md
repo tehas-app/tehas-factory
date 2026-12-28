@@ -2,8 +2,8 @@
 
 The plan you draft becomes an issue that an unattended `/work` cycle builds.
 The operator may make it the text of this very issue, in place of the request
-above, so it must stand on its own: keep everything the request says that
-still holds, and leave nothing out that the cycle needs.
+above, so it must stand on its own: for the part you plan, keep everything the
+request says that still holds, and leave nothing out that the cycle needs.
 
 1. Ground it in the code first. Use the code index and read the files. Find
    the functions, scripts, tests and manual pages the request touches. Every
@@ -31,13 +31,24 @@ still holds, and leave nothing out that the cycle needs.
      Name a change such a file cannot do without as work for a person.
    - "Out of scope": the nearby files the cycle must not touch, by path.
    - "Evidence": up to five lines of `claim - path:line`.
-   Nothing else: no inventory of the request, no notes on how you searched.
+   Nothing else but the later parts of rule 5: no inventory of the request, no
+   notes on how you searched.
 
 4. Write decisions, not options: "Use X, not Y, because Z". The cycle cannot
    ask. When a decision is the operator's, ask it as a question in this session
    before you draft.
 
-5. Classify the plan in its title, as a conventional-commit type and a short
+5. Keep the plan to what one cycle finishes. That is one behaviour change:
+   about one or two code files and at most one manual page. A type or
+   format change and all its readers are one part. If the request is larger,
+   do not draft all of it. Ask first, as a question in this session: say that it
+   is too large for one cycle, list the parts you propose in the order they
+   build on each other, and ask which comes first. Then plan that part alone,
+   and list the others, one line each, under "Later parts" after "Out of
+   scope", for a person to file. File none yourself. If the request fits, plan
+   it whole and ask nothing about its size.
+
+6. Classify the plan in its title, as a conventional-commit type and a short
    summary: `feat: ...` for new behaviour, `fix: ...` for a bug, `chore: ...`
    for housekeeping, or `docs:`, `test:`, `refactor:` when that is all it is. A
    scope may follow the type, as in `fix(dispatch): ...`. Keep a type the
