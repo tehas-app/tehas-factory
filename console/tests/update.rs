@@ -1912,11 +1912,17 @@ fn versions_of(h: &Host) -> String {
 }
 
 /// The release tree of `tag` as the tarball carries it: its VERSION, the
-/// settings rules its lib/config.sh runs, and the install.sh that records
+/// units every version since 2.1 has, the settings rules its lib/config.sh
+/// runs, and the install.sh that records
 /// its call in the run's records. With `$T/install-refuses` there it says
 /// what that file holds and ends with 1.
 fn release_tree(dir: &Path, tag: &str) {
     fs::create_dir_all(dir.join("lib")).unwrap();
+    let units = dir.join("host/systemd");
+    fs::create_dir_all(&units).unwrap();
+    for unit in UNITS.split(' ').filter(|u| *u != "tehas-read.service") {
+        fs::write(units.join(unit), "").unwrap();
+    }
     fs::write(dir.join("VERSION"), format!("{tag}\n")).unwrap();
     fs::write(
         dir.join("lib/config.sh"),
@@ -2729,6 +2735,9 @@ fn the_way_back_to_a_version_without_the_read_server_ends_it_before_anything_is_
     let units = h.join("home/.config/systemd/user");
     fs::create_dir_all(&units).unwrap();
     fs::write(units.join("tehas-read.service"), "").unwrap();
+    let enabled = units.join("default.target.wants/tehas-read.service");
+    fs::create_dir_all(enabled.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(units.join("tehas-read.service"), &enabled).unwrap();
     let (tarball, bytes) = pack_release(&h, "v2.3.1", arch);
     h.stub("minisign", MINISIGN);
     h.stub(DOCKER_BIN, "exit 1");
@@ -2767,6 +2776,52 @@ fn the_way_back_to_a_version_without_the_read_server_ends_it_before_anything_is_
     lacks(&r.out, "enable --now");
     assert_eq!(h.calls(SYSTEMCTL_BIN), end);
     assert_eq!(current_of(&h), "versions/v2.3.1");
+}
+
+/// The harm: 2.3 takes a line that names the read server's unit for a
+/// stranger's, never runs it, never removes it and ends 1 at each update. An
+/// update to 2.4 that did not finish leaves such a line on every host, also
+/// before the unit's file was copied. No user bus answers here, and a host that
+/// never had the read server on is not refused its way back for that.
+#[test]
+fn the_way_back_leaves_no_owed_line_that_the_older_version_does_not_know() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    for copied in [false, true] {
+        let mut h = Host::new(&format!("way-back-owed-{copied}"));
+        h.env("TEHAS_UPDATE_FROM", "release");
+        instance_from_release(&mut h, &[]);
+        host_at_release(&h, "v2.4.0");
+        if copied {
+            let units = h.join("home/.config/systemd/user");
+            fs::create_dir_all(&units).unwrap();
+            fs::write(units.join("tehas-read.service"), "").unwrap();
+        }
+        h.record(&[&format!("units {UNITS}"), "sandbox"]);
+        let (tarball, bytes) = pack_release(&h, "v2.3.1", arch);
+        h.stub("minisign", MINISIGN);
+        h.stub(DOCKER_BIN, "exit 1");
+        h.stub(SYSTEMCTL_BIN, "exit 1");
+        let _site = h.serve_site(&release_world("v2.4.0", "v2.3.1", &tarball, &bytes));
+        let before = h.owed_steps();
+        h.update(&["--to", "v2.3.1", "--check"]);
+        assert_eq!(h.owed_steps(), before, "a check changed the record");
+        // An install.sh that stops at once shows the record as it finds it.
+        let refuses = h.join("install-refuses");
+        fs::write(&refuses, "tehas: a poll is running\n").unwrap();
+        let r = h.update(&["--to", "v2.3.1"]);
+        assert_eq!(h.calls("install").lines().last(), Some("install v2.3.1 "));
+        let known = UNITS.replace(" tehas-read.service", "");
+        assert_eq!(
+            h.owed_steps(),
+            format!("units {known}\nsandbox"),
+            "{}",
+            r.out
+        );
+        assert_eq!(r.out.contains("it is left as it is"), copied, "{}", r.out);
+    }
 }
 
 #[test]

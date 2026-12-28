@@ -140,7 +140,10 @@ pub(super) fn main(given: &[String], site: release::Releases) -> u8 {
         false
     } else {
         let account = env::var_os("HOME").unwrap_or_default();
-        match back::end_read_server(Path::new(&read.tree), Path::new(&account)) {
+        let way = host_or_refuse().map_err(|_| ()).and_then(|host| {
+            back::make_way(Path::new(&read.tree), Path::new(&account), &host.home)
+        });
+        match way {
             Ok(ended) => ended,
             Err(()) => {
                 put_back(undo, 1, true);
@@ -156,6 +159,9 @@ pub(super) fn main(given: &[String], site: release::Releases) -> u8 {
         Ok(rc) => rc,
         Err(e) => {
             tell(&format!("tehas update: could not run install.sh: {e}"));
+            if ended {
+                back::say_it_stays_off();
+            }
             put_back(undo, 1, true);
             return 1;
         }
