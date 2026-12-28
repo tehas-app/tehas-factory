@@ -74,7 +74,7 @@ globalThis.location = { origin: "https://example.org" };
 globalThis.document = { createElement: (tag) => node(tag) };
 
 const kit = await import("../host/fun/kit/plugin-view.js");
-const { decode, measure, VERSION, MESSAGE_MAX, RATE, LOAD_MAX, HOST_MAX, DEPTH_MAX, CONFIRM_MS, CODES, RELAY_MAX, RELAY_CALLS, RELAY_STREAMS } = kit;
+const { decode, measure, VERSION, MESSAGE_MAX, RATE, LOAD_MAX, HOST_MAX, DEPTH_MAX, CONFIRM_MS, CODES, RELAY_MAX, RELAY_CALLS, RELAY_STREAMS, LEFT_OUT_MAX, LEFT_OUT_BYTES } = kit;
 const View = defined.get("tehas-plugin-view");
 const SRC = "https://plugin-hoststats.example.org/host/";
 const api = (name) => JSON.parse(readFileSync(new URL(`../api/${name}`, import.meta.url), "utf8"));
@@ -162,6 +162,8 @@ test("the limits are the host's numbers of the spec", () => {
   assert.equal(RELAY_MAX, 16 * 1024 * 1024);
   assert.equal(RELAY_CALLS, 8);
   assert.equal(RELAY_STREAMS, 4);
+  assert.equal(LEFT_OUT_MAX, 200);
+  assert.equal(LEFT_OUT_BYTES, 256 * 1024);
   assert.deepEqual(Object.keys(CODES), ["malformed", "unknown", "too-large", "too-many", "busy", "nonce", "action", "refused", "failed"]);
   for (const text of Object.values(CODES)) assert.ok(text.length >= 1 && text.length <= 140);
 });
@@ -913,7 +915,7 @@ test("a draft from a run no person pressed is refused: an output carries none, a
   done(v);
 });
 
-test("an output past 1 MiB is refused, and an answer past it is a failure", async () => {
+test("an output past 1 MiB that names no run is refused, and an answer past it is a failure", async () => {
   const d = driver({ press: async () => ({ result: "x".repeat(HOST_MAX) }) });
   const v = view(d);
   const nonce = await ready(v);
@@ -947,6 +949,129 @@ test("what cannot be measured is no output and no answer: a key __proto__, and a
   await settle();
   assert.deepEqual(v.got.at(-1).error, { code: "failed", text: CODES.failed });
   assert.equal(v.got.at(-1).result, undefined);
+  done(v);
+});
+
+const jsonBytes = (data) => new TextEncoder().encode(JSON.stringify(data)).length;
+const RUN_A = { id: "a-1", at: "2026-12-07T10:15:04Z" };
+const RUN_B = { id: "b-2", at: "2026-12-08T10:15:04Z" };
+
+test("an output past 1 MiB reaches the view as its run and what was left out, on the first run and on a later one", async () => {
+  const v = view();
+  await ready(v);
+  const files = { "small.txt": "xy", "big.json": "x".repeat(HOST_MAX), "sub/mid.txt": "\u00e4".repeat(5) };
+  const too_large = {
+    of: 3,
+    files: [{ name: "big.json", bytes: HOST_MAX }, { name: "sub/mid.txt", bytes: 10 }, { name: "small.txt", bytes: 2 }],
+  };
+  for (const run of [RUN_A, RUN_B]) {
+    assert.equal(v.el.output({ run, files }), true, "the view is told");
+    await settle();
+    const told = { type: "output", v: 1, run, files: {}, too_large, next: "" };
+    assert.deepEqual({ ...v.got.at(-1), next: "" }, told);
+    await ready(v);
+    assert.deepEqual({ ...v.got.at(-1), next: "" }, told, "on the next ready too");
+  }
+  done(v);
+});
+
+test("a view that knows no too_large reads the run and no files", async () => {
+  const v = view();
+  await ready(v);
+  v.el.output({ run: RUN_A, files: { a: "x".repeat(HOST_MAX) } });
+  await settle();
+  const { type, v: version, run, files, next } = v.got.at(-1);
+  assert.deepEqual({ type, version, run, files }, { type: "output", version: 1, run: RUN_A, files: {} });
+  assert.match(next, /^[0-9a-f]{32}$/);
+  done(v);
+});
+
+test("an output of exactly 1 MiB is sent whole, one byte more is left out, and a small one after it has no too_large", async () => {
+  const v = view();
+  await ready(v);
+  const empty = jsonBytes({ type: "output", v: 1, run: RUN_A, files: { a: "" }, next: "0".repeat(32) });
+  const fits = { a: "x".repeat(HOST_MAX - empty) };
+  v.el.output({ run: RUN_A, files: fits });
+  await settle();
+  assert.equal(jsonBytes(v.got.at(-1)), HOST_MAX);
+  assert.deepEqual({ ...v.got.at(-1), next: "" }, { type: "output", v: 1, run: RUN_A, files: fits, next: "" });
+  v.el.output({ run: RUN_A, files: { a: `${fits.a}x` } });
+  await settle();
+  assert.deepEqual(v.got.at(-1).files, {});
+  assert.deepEqual(v.got.at(-1).too_large, { of: 1, files: [{ name: "a", bytes: fits.a.length + 1 }] });
+  v.el.output({ run: RUN_B, files: { a: "x" } });
+  await settle();
+  assert.deepEqual({ ...v.got.at(-1), next: "" }, { type: "output", v: 1, run: RUN_B, files: { a: "x" }, next: "" });
+  done(v);
+});
+
+test("the list of what was left out holds the 200 largest, and of counts all", async () => {
+  const v = view();
+  await ready(v);
+  const files = { big: "x".repeat(HOST_MAX) };
+  for (let i = 1; i <= 200; i++) files[`f${i}`] = "x".repeat(i);
+  v.el.output({ run: RUN_A, files });
+  await settle();
+  const { of, files: left } = v.got.at(-1).too_large;
+  assert.equal(of, 201);
+  assert.equal(left.length, LEFT_OUT_MAX);
+  assert.deepEqual(left.map((f) => f.bytes), [HOST_MAX, ...Array.from({ length: 199 }, (_, i) => 200 - i)]);
+  done(v);
+});
+
+test("the list is held to LEFT_OUT_BYTES for any names: whole entries go from the small end, no name is cut", async () => {
+  // A name's letters as JSON text: one byte, three, four, and six for a
+  // control character and a lone surrogate.
+  for (const letter of ["a", "\u20ac", "\u{1f600}", "\u0001", "\ud800"]) {
+    const v = view();
+    await ready(v);
+    const files = {};
+    const names = [];
+    for (let i = 0; i < 201; i++) {
+      names.push(`${i}-${letter.repeat(4096)}`);
+      files[names[i]] = "x".repeat(HOST_MAX / 128 - i);
+    }
+    assert.equal(v.el.output({ run: RUN_A, files }), true);
+    await settle();
+    const { too_large } = v.got.at(-1);
+    const kept = too_large.files.map((f) => f.name);
+    assert.equal(too_large.of, 201);
+    assert.ok(kept.length > 0 && kept.length < LEFT_OUT_MAX);
+    assert.deepEqual(kept, names.slice(0, kept.length));
+    assert.ok(jsonBytes(too_large.files) <= LEFT_OUT_BYTES);
+    const more = [...too_large.files, { name: names[kept.length], bytes: HOST_MAX / 128 - kept.length }];
+    assert.ok(jsonBytes(more) > LEFT_OUT_BYTES, "the next one did not fit");
+    assert.ok(jsonBytes(v.got.at(-1)) <= HOST_MAX);
+    done(v);
+  }
+  // One name past the budget: no entry, and still the run and the count.
+  const v = view();
+  await ready(v);
+  v.el.output({ run: RUN_A, files: { ["n".repeat(HOST_MAX)]: "x", b: "" } });
+  await settle();
+  assert.deepEqual(v.got.at(-1).too_large, { of: 2, files: [] });
+  done(v);
+});
+
+test("the sample of an output past the limit has the fields the element sends", async () => {
+  const v = view();
+  await ready(v);
+  const sample = api("plugin-view-output.too-large.json");
+  v.el.output({ run: sample.run, files: { "report.json": "x".repeat(1310720), "sub/notes.txt": "x".repeat(2048) } });
+  await settle();
+  assert.deepEqual({ ...v.got.at(-1), next: "" }, { ...sample, next: "" });
+  done(v);
+});
+
+test("an output that is no plain data is refused", async () => {
+  const v = view();
+  await ready(v);
+  const count = v.got.length;
+  const run = { id: "a-1", at: "2026-12-07T10:15:04Z" };
+  assert.equal(v.el.output({ run, files: JSON.parse('{"a.txt":"x","__proto__":"y"}') }), false);
+  assert.equal(v.el.output({ run, files: JSON.parse(`{"a.txt":"${"x".repeat(HOST_MAX)}","__proto__":"y"}`) }), false);
+  await settle();
+  assert.equal(v.got.length, count);
   done(v);
 });
 

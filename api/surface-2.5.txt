@@ -1,0 +1,46 @@
+# The public names tehas 2.5 adds to the surface of 2.x, one name per line,
+# of the kinds api/surface-2.0.txt lists and read from the same files. The
+# lists of 2.0 to 2.4 are those lines' own: a name the 2.5 line brings goes at
+# the end of this file. A feature still being built is not here, nor is
+# what console/tests/surface.rs lists as open of a shipped feature, nor are
+# the flags api/commands.txt marks internal or the fields under those
+# host/docs/contract.md says may change.
+#
+command plugin views
+field plugin-views.api
+field plugin-views.groups
+field plugin-views.groups[].area
+field plugin-views.groups[].group
+field plugin-views.groups[].id
+field plugin-views.groups[].order
+field plugin-views.groups[].plugin
+field plugin-views.groups[].title
+field plugin-views.left_out
+field plugin-views.left_out[].plugin
+field plugin-views.left_out[].why
+field plugin-views.views
+field plugin-views.views[].acts
+field plugin-views.views[].acts[].from
+field plugin-views.views[].acts[].label
+field plugin-views.views[].acts[].name
+field plugin-views.views[].area
+field plugin-views.views[].commit
+field plugin-views.views[].group
+field plugin-views.views[].id
+field plugin-views.views[].label
+field plugin-views.views[].menu
+field plugin-views.views[].method
+field plugin-views.views[].open
+field plugin-views.views[].order
+field plugin-views.views[].plugin
+field plugin-views.views[].plugin_label
+field plugin-views.views[].reads
+field plugin-views.views[].reads[].from
+field plugin-views.views[].reads[].name
+field plugin-views.views[].version
+flag plugin views --json
+field plugin-view-output.too_large
+field plugin-view-output.too_large.files
+field plugin-view-output.too_large.files[].bytes
+field plugin-view-output.too_large.files[].name
+field plugin-view-output.too_large.of

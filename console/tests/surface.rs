@@ -1,6 +1,6 @@
 //! The public surface of 2.x, held to api/surface-2.0.txt and
-//! api/surface-2.1.txt, both closed, then api/surface-2.2.txt and
-//! api/surface-2.3.txt, those lines' own, then api/surface-2.4.txt, the open
+//! api/surface-2.1.txt, both closed, then api/surface-2.2.txt to
+//! api/surface-2.4.txt, those lines' own, then api/surface-2.5.txt, the open
 //! list.
 //!
 //! The surface is read from the files that already pin each part:
@@ -17,7 +17,7 @@
 //!
 //! Within 2.x the surface is only added to. A name of the baseline that the
 //! surface no longer has fails; a name the surface has and the baseline does
-//! not fails until it is appended to api/surface-2.4.txt, the open list.
+//! not fails until it is appended to api/surface-2.5.txt, the open list.
 //! A name added to either closed list fails its line-count test. No name
 //! is in two baselines.
 //!
@@ -39,15 +39,16 @@ use serde_json::Value;
 use tehas_core::features::{Feature, Shape, Stage, FEATURES};
 
 /// The baselines of 2.x in order: surface-2.0.txt and surface-2.1.txt are
-/// closed, surface-2.2.txt and surface-2.3.txt are those lines' own, and a name
-/// the 2.4 line brings goes at the end of surface-2.4.txt, the open list, the
+/// closed, surface-2.2.txt to surface-2.4.txt are those lines' own, and a name
+/// the 2.5 line brings goes at the end of surface-2.5.txt, the open list, the
 /// last one.
-const BASELINES: [&str; 5] = [
+const BASELINES: [&str; 6] = [
     "api/surface-2.0.txt",
     "api/surface-2.1.txt",
     "api/surface-2.2.txt",
     "api/surface-2.3.txt",
     "api/surface-2.4.txt",
+    "api/surface-2.5.txt",
 ];
 
 /// The open baseline: the last of [`BASELINES`].
@@ -713,7 +714,7 @@ fn the_append_message_names_the_open_baseline() {
     let got = append_message(&["setting TEHAS_X".to_string()]);
     assert_eq!(
         got,
-        "api/surface-2.4.txt: append these lines at its end:\nsetting TEHAS_X"
+        "api/surface-2.5.txt: append these lines at its end:\nsetting TEHAS_X"
     );
 }
 

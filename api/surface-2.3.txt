@@ -124,36 +124,3 @@ flag gh run list --json
 flag gh run list --limit
 command gh run view
 flag gh run view --json
-command plugin views
-field plugin-views.api
-field plugin-views.groups
-field plugin-views.groups[].area
-field plugin-views.groups[].group
-field plugin-views.groups[].id
-field plugin-views.groups[].order
-field plugin-views.groups[].plugin
-field plugin-views.groups[].title
-field plugin-views.left_out
-field plugin-views.left_out[].plugin
-field plugin-views.left_out[].why
-field plugin-views.views
-field plugin-views.views[].acts
-field plugin-views.views[].acts[].from
-field plugin-views.views[].acts[].label
-field plugin-views.views[].acts[].name
-field plugin-views.views[].area
-field plugin-views.views[].commit
-field plugin-views.views[].group
-field plugin-views.views[].id
-field plugin-views.views[].label
-field plugin-views.views[].menu
-field plugin-views.views[].method
-field plugin-views.views[].open
-field plugin-views.views[].order
-field plugin-views.views[].plugin
-field plugin-views.views[].plugin_label
-field plugin-views.views[].reads
-field plugin-views.views[].reads[].from
-field plugin-views.views[].reads[].name
-field plugin-views.views[].version
-flag plugin views --json

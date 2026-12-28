@@ -811,7 +811,15 @@ boundary.
     null when `src` has no such path.
   - `output`: the last run (`run`, its id and time, or null) and its
     `files`, which the page gives with `element.output({run, files})`, and
-    `next`, a nonce.
+    `next`, a nonce. An output past 1 MiB comes with its run, `files` empty
+    and `too_large` `{of, files: [{name, bytes}]}`: `of` counts all its
+    files, and the list names the largest, the largest first, each with the
+    size of its text in UTF-8, not of its JSON. The list holds at most 200
+    files (`LEFT_OUT_MAX`) and 256 KiB as JSON (`LEFT_OUT_BYTES`); smaller
+    files past either are not named, and no name is cut. A name is the
+    plugin's text: a view shows it as text, never as markup. A view that
+    does not know `too_large` sees the run with no files. An output within
+    the limit has no `too_large`.
   - `press`: an `action` of the page's `element.driver`, the `nonce` the
     element issued last on this load, and `args`. The element runs it with
     `driver.press({action, args, nonce})` and sends `answer` to this load
@@ -904,8 +912,9 @@ boundary.
     and one press is in flight on the element, whatever load pressed it, so
     a view that loads its frame again cannot press until the run ends
     (`too-large`, `too-many`, `busy`). An `output`
-    or an `answer` is at most 1 MiB: the page's output past it is refused,
-    and an answer past it is `failed`.
+    or an `answer` is at most 1 MiB: the page's output past it is sent as
+    its run and `too_large`, or refused when it names no run, and an answer
+    past it is `failed`.
   - The relay's limits: a `request` or a `subscribe` counts toward `RATE`
     as every message of the view does, but not toward `LOAD_MAX`, so a room
     open all day is not cut off. The element's own messages, a stream's

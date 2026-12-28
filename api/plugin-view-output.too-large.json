@@ -1,0 +1,23 @@
+{
+  "type": "output",
+  "v": 1,
+  "run": {
+    "id": "20261207T101500Z-5",
+    "at": "2026-12-07T10:15:04Z"
+  },
+  "files": {},
+  "too_large": {
+    "of": 2,
+    "files": [
+      {
+        "name": "report.json",
+        "bytes": 1310720
+      },
+      {
+        "name": "sub/notes.txt",
+        "bytes": 2048
+      }
+    ]
+  },
+  "next": "7e1d3c5b9f2a4b6c8d0f2e4a6b8c0d1f"
+}
