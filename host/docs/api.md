@@ -1096,8 +1096,8 @@ running, and one cycle's still running.
 
 | Field | Meaning |
 | --- | --- |
-| `drained` | `true` when no poll held its lock and no cycle runs. `false`: a cycle still runs, or a poll held its lock for the whole wait, which counts as work that may start |
-| `running` | The issues whose cycles hold their lock, lowest first. Empty when none does |
+| `drained` | `true` when no poll held its lock and no cycle runs. `false`: a cycle still runs, a poll held its lock for the whole wait, which counts as work that may start, or which cycles run could not be read |
+| `running` | The issues whose cycles hold their lock, lowest first. Empty when none does, and also when they could not be read: only `drained` says that nothing runs |
 | `limit` | The limit the command set, as [`tehas limit --json`](#tehas-limit) prints it but for `api`, which the object above already carries. `drain` always sets no cycles, no planning and no expiry |
 | `limit.state` | `ok` for the limit `drain` writes; the other three states only when the file it just wrote cannot be read back |
 | `limit.cycles` | `0`: no cycle starts |
@@ -1107,7 +1107,8 @@ running, and one cycle's still running.
 | `limit.set` | When the limit was written, as [`set`](#tehas-limit) of `tehas limit --json`. A drain over a drain keeps the first one's |
 
 Exit 0 when no cycle is running; 3 when some still are at the end of the
-wait, or a poll held its lock for the whole of it; 64 on a bad argument; 78
+wait, a poll held its lock for the whole of it, or which cycles run could not
+be read; 64 on a bad argument; 78
 without an instance.
 
 ## tehas freeze and tehas thaw
