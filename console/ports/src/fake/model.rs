@@ -16,11 +16,10 @@ pub enum ModelAsked {
 }
 
 /// A `ModelServer` in memory. An address it was told nothing of is silent,
-/// and no model reads a picture until one is said to.
+/// and no model reads a picture.
 #[derive(Debug, Default)]
 pub struct FakeModels {
     offers: BTreeMap<String, Result<Vec<String>, NoModels>>,
-    readers: Vec<String>,
     asked: Mutex<Vec<ModelAsked>>,
 }
 
@@ -35,12 +34,6 @@ impl FakeModels {
     /// The address `url` gives no list, for this reason.
     pub fn fails(mut self, url: &str, why: NoModels) -> Self {
         self.offers.insert(url.to_string(), Err(why));
-        self
-    }
-
-    /// `model` reads a picture, at every address.
-    pub fn reads_images(mut self, model: &str) -> Self {
-        self.readers.push(model.to_string());
         self
     }
 
@@ -61,6 +54,6 @@ impl ModelServer for FakeModels {
 
     fn reads_image(&self, at: &ModelEndpoint, model: &str) -> bool {
         lock(&self.asked).push(ModelAsked::ReadsImage(at.url.clone(), model.to_string()));
-        self.readers.iter().any(|m| m == model)
+        false
     }
 }
