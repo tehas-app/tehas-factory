@@ -1,6 +1,6 @@
 //! Reading the end of a file that only grows, without reading the whole of
-//! it. The one reader of its kind: `tehas top`, `tehas console` and the
-//! MCP's `factory_console` all take their tail of a console file from here,
+//! it. The one reader of its kind: `tehas console` and the
+//! MCP's `factory_console` both take their tail of a console file from here,
 //! and each keeps and masks what it read in its own way.
 
 use std::fs::File;

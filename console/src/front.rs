@@ -23,6 +23,7 @@
 //! `tehasbot refresh` and `tehasbot adapter-token --check`, which stay as
 //! aliases through 1.x. The writes verb died with the built in code host and
 //! keeps no new name: the old words answer its refusal (api/frozen-2.x.txt).
+//! `tehas top` draws nothing: the old name answers one line.
 //!
 //! Exit: the command's, a part's its own; 64 a command this does not know
 //! and no part has; 1 a part that could not be run.
@@ -68,7 +69,7 @@ fn script(which: &str, command: &str) -> Option<&'static str> {
 
 /// The verbs of `tehas`. work and index are tehas-cycle's, which takes their
 /// lock (src/run.rs).
-const VERBS: [&str; 44] = [
+const VERBS: [&str; 43] = [
     "work",
     "index",
     "dispatch",
@@ -86,7 +87,6 @@ const VERBS: [&str; 44] = [
     "host-message",
     "pause",
     "analytics",
-    "top",
     "console",
     "api",
     "labels",
@@ -125,6 +125,8 @@ fn tehas(words: &[String]) -> Go {
             }
         }
         Some("--version") => return Go::Verb,
+        // The dead screen: its name answers one line, with any words after it.
+        Some("top") => return Go::Verb,
         // `github` is 2.1's name of the adapter group: its arms follow below.
         Some(c) if c != "github" && !VERBS.contains(&c) && script("tehas", c).is_none() => {
             return Go::Unknown(c.to_string())
@@ -136,7 +138,7 @@ fn tehas(words: &[String]) -> Go {
         return Go::Text(command.to_string());
     }
     match command {
-        "status" | "disk" | "top" | "console" | "preview" | "dev" | "version" => Go::Verb,
+        "status" | "disk" | "console" | "preview" | "dev" | "version" => Go::Verb,
         // The person's lift of a gate hold: one file of the home, no
         // settings and no call to the door (src/phase.rs).
         "phase" => Go::Verb,
@@ -212,6 +214,9 @@ fn announce(old: &str) {
 }
 
 fn text(libexec: &str, command: &str) -> u8 {
+    if command == "top" {
+        return commands::shows_nothing();
+    }
     // `github` is the table's own help alias: the word has no verb to list.
     let listed = VERBS.contains(&command) || command == "github";
     if !listed && script("tehas", command).is_none() {
@@ -379,12 +384,10 @@ mod tests {
     }
 
     #[test]
-    fn status_disk_top_console_and_mcp_key_are_verbs_with_no_settings() {
+    fn status_disk_console_and_mcp_key_are_verbs_with_no_settings() {
         for w in [
             &["status", JSON_FLAG][..],
             &["disk", "--full"],
-            &["top", "--once"],
-            &["top"],
             &["console", "7"],
             &["console", "7", JSON_FLAG],
             &["mcp", "key"],
@@ -612,6 +615,22 @@ mod tests {
             run(&["/l", "1", "/bin/bash", "tehas", "github", "check"]),
             run(&["/l", "1", "/bin/bash", "tehas", "adapter", "check"])
         );
+    }
+
+    #[test]
+    fn the_dead_screen_is_a_verb_with_any_words_and_no_command() {
+        for w in [
+            &["top"][..],
+            &["top", "--once"],
+            &["top", JSON_FLAG],
+            &["top", "--every", "5"],
+            &["top", "--help"],
+        ] {
+            assert_eq!(t(w), Go::Verb, "{w:?}");
+        }
+        assert!(!VERBS.contains(&"top"));
+        assert!(commands::text("top").is_none());
+        assert!(!TEHAS.contains("tehas top"));
     }
 
     #[test]
@@ -1063,7 +1082,7 @@ mod tests {
     }
 
     #[test]
-    fn the_internal_flags_are_those_of_the_dispatcher_the_cleaner_and_the_screen() {
+    fn the_internal_flags_are_those_of_the_dispatcher_and_the_cleaner() {
         let marked: Vec<String> = pinned()
             .iter()
             .flat_map(|r| {
@@ -1083,7 +1102,6 @@ mod tests {
         ];
         let mut want: Vec<String> = vec!["disk --publish".into(), "index --before-cycle".into()];
         want.extend(plan.iter().map(|f| format!("plan {f}")));
-        want.push("top --json".into());
         assert_eq!(marked, want);
         let page = concat!(env!("CARGO_MANIFEST_DIR"), "/../host/docs/contract.md");
         let page = fs::read_to_string(page).unwrap();
@@ -1091,7 +1109,6 @@ mod tests {
             "`tehas plan`",
             "`tehas index --before-cycle`",
             "`tehas disk --publish`",
-            "`tehas top --json`",
         ] {
             assert!(
                 page.contains(named),

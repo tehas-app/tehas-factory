@@ -133,7 +133,7 @@ t_eq "$t_out" "$("$T_CONSOLE" usage limit)"
 
 t_case "tehas <command> --help and -h print its text and run nothing"
 reset
-for name in dispatch work plan dev index setup update labels status disk state api limit drain top analytics pause resume stop refresh adapter; do
+for name in dispatch work plan dev index setup update labels status disk state api limit drain analytics pause resume stop refresh adapter; do
   for flag in --help -h; do
     t_run "$tehas $name $flag 2>/dev/null"
     t_eq "$t_rc" 0
@@ -207,7 +207,7 @@ t_eq "$t_out" "other front $tree/libexec $(id -u) $T_BASH tehasbot clean"
 t_case "with no console each command is 78 and says to install, and runs nothing"
 reset
 T_ENV=(TEHAS_CONSOLE="$T/no-console")
-for words in "status" "help" "update --help" "work 7" "top --once"; do
+for words in "status" "help" "update --help" "work 7"; do
   t_run "$tehas $words"
   t_eq "$t_rc" 78
   t_eq "$t_out" "tehas: no console at $T/no-console: run install.sh"
@@ -241,7 +241,7 @@ t_case "every command in the usage of tehas has a text that says how to use it"
 reset
 T_ENV=(TEHAS_CONSOLE="$T_CONSOLE")
 names=$(TEHAS_CONSOLE=$T_CONSOLE "$T_ROOT/bin/tehas" help | sed -n 's/^  tehas \([a-z-]*\).*/\1/p' | grep -v -x help | tr '\n' ' ')
-t_eq "$names" "dispatch work plan dev index setup update labels host-message check-product init-product status api version disk preview limit config order blockers epics start answer question refresh wake drain history export state top console analytics mcp adapter pause resume stop freeze thaw "
+t_eq "$names" "dispatch work plan dev index setup update labels host-message check-product init-product status api version disk preview limit config order blockers epics start answer question refresh wake drain history export state console analytics mcp adapter pause resume stop freeze thaw "
 for name in $names; do
   t_run "$T_ROOT/bin/tehas help $name"
   t_eq "$t_rc" 0

@@ -47,7 +47,6 @@ tehas state pack|unpack -        # move a stopped factory's state to another mac
 tehas state check [--json]       # the state store's integrity and rows
 tehas state copy --to <file>     # a copy of the store, taken while cycles run
 tehas state load --from <file>   # fill a drained factory's empty store from one
-tehas top [--once|--json]        # one screen of what the factory is doing
 tehas analytics copy --to <f>    # the factory's last 365 days of runs
 tehas mcp key                    # a new key for the read-only MCP server
 tehas adapter check              # the adapter's app's token
@@ -65,9 +64,9 @@ scripts from `libexec/` in the platform repository (`dev-login`, `setup` and
 of `bootstrap.sh dev` runs the first) and the Rust programs it builds (the
 console, analytics, the MCP server, the state store, the attachment checker,
 `tehas-dispatch` and `tehas-cycle`). The two commands only choose one and run
-it, and exit with its status. `tehas status`, `tehas disk`, `tehas top`,
-`tehas dev`, `tehas version`, `tehas mcp key` and `tehas read-key` need no settings, and `tehasbot mcp key` is
-a verb too.
+it, and exit with its status. `tehas status`, `tehas disk`, `tehas dev`,
+`tehas version`, `tehas mcp key` and `tehas read-key` need no settings, and
+`tehasbot mcp key` is a verb too.
 The verbs
 that do, `tehas state`, `limit`, `pause`, `analytics`, `stop`, `init-product` and
 `tehas refresh`, `tehas adapter check`, `tehasbot health`, `clean` and
@@ -811,7 +810,7 @@ hand)`, `## tehas phase` and `## scripts/test.sh` stay here.
 | [tehas dev and tehas index](/tools-dev) | An interactive session on the host, and the code index the agents search. |
 | [tehas setup, labels, check-product and init-product](/tools-setup) | Writing this host's instance and starting the factory, and the checks of the product's contract. |
 | [The commands that hold work back](/tools-control) | An outside cap, a drain, the records of what ended, and stopping a cycle by hand. |
-| [tehas status, api, disk, preview, top and analytics](/tools-status) | What the factory is doing, what it speaks to a program, how full the host is, its previews, and its runs. |
+| [tehas status, api, disk, preview and analytics](/tools-status) | What the factory is doing, what it speaks to a program, how full the host is, its previews, and its runs. |
 | [tehasbot and tehasbot cycle](/tools-tehasbot) | The command the units run, and one cycle for one issue with its report. |
 | [The console and health](/tools-health) | The files that feed the dashboard, and what watches the host's health and its models. |
 | [The adapter's commands](/tools-adapter) | Asking for refreshes and the token of the adapter's app. |

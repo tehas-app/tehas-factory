@@ -569,7 +569,7 @@ const SURFACES: &[Surface] = &[
         bounds: &[b("to", r#".to = "/a""#, r#".to = "a""#, "does not match")],
     },
     // The tail of one issue's console file, read from the live tree by the
-    // one rule `tehas top` takes its screen's section from (src/snapshot.rs).
+    // rule of src/snapshot.rs.
     // The two samples are the two readings of running.json: `sample` is a
     // cycle of issue 7 running now, `ended` the last one, of issue 9, which
     // has ended. `after` reads issue 7 on from after its first line, as a
@@ -1406,31 +1406,6 @@ fn the_runs_of_an_export_are_the_runs_of_history() {
     );
 }
 
-#[test]
-fn tehas_top_json_is_not_public_no_schema_and_the_manual_says_so() {
-    let tops = fs::read_dir(root().join("api"))
-        .unwrap()
-        .filter(|e| {
-            e.as_ref()
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("top")
-        })
-        .count();
-    assert_eq!(tops, 0);
-    let docs = root().join("host/docs");
-    has(&read(&docs.join("api.md")), "`tehas top --json` is not:");
-    has(
-        &read(&docs.join("tools-status.md")),
-        "The snapshot is not public",
-    );
-    has(
-        &read(&docs.join("contract.md")),
-        "`tehas top --json`, a snapshot for the screen",
-    );
-}
-
 // The command half: what each surface's commands print. A reading is made of
 // the world its sample names, the console of this build prints it, and the
 // sample of api/ is what the command printed when the samples were written.
@@ -1798,7 +1773,7 @@ fn history_run(w: &World, name: &str) -> String {
 /// The live tree the console samples are readings of: one running row of
 /// issue 7 naming its file, the last row of the ended 9 naming its file, and
 /// the two files. One world answers both samples: the command reads the row
-/// of the issue it is given, as src/snapshot.rs reads it for the screen.
+/// of the issue it is given, as src/snapshot.rs reads it.
 fn console_world(w: &World) {
     fs::create_dir_all(&w.live).unwrap();
     fs::write(

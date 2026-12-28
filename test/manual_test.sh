@@ -236,7 +236,7 @@ t_lists_of() { # <tehas|tehasbot> <file>
 t_case "the front's verbs and the lists of the pages are both read"
 t_front_verbs tehas "$T/verbs-tehas"
 t_front_verbs tehasbot "$T/verbs-tehasbot"
-t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 46
+t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 45
 # Fifteen with git-credential, the helper of the host's git. The front routes
 # the old writes word of each program so it can answer with the refusal, and
 # a word that answers is a word the front routes.
@@ -311,14 +311,14 @@ for which in tehas tehasbot; do
     case "$which $word" in
     'tehas is' | "$which help") continue ;;
     esac
-    # A word of a command row of the renames file answers through the window,
+    # A word of a command row of the renames file or of the frozen list answers,
     # with the notice or with the ruled refusal: the pages of the past name
     # it as the line wrote it, and a law that called that a fault would
     # forbid the truth about the old names.
     if ! grep -qxF "$word" "$T/verbs-$which"; then
       renamed=$(awk -F'\t' -v w="$which $word" \
-        '$1 == "command" && ($2 ~ "^"w"([ \t]|$)" || $3 ~ "^"w"([ \t]|$)")' \
-        "$T_ROOT/api/renames-1.0.tsv")
+        '$1 == "command" && ($2 ~ "^"w"([ \t]|$)" || $3 ~ "^"w"([ \t]|$)") || w ~ /^tehas / && $1 == "command "substr(w, 7)' \
+        "$T_ROOT"/api/{renames-1.0.tsv,frozen-2.x.txt})
       [ -n "$renamed" ] ||
         echo "$hit is no verb of $which"
     fi

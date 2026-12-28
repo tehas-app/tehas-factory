@@ -428,11 +428,9 @@ Internal:
   `tehas setup` are the commands;
 - the tickets port and the GitHub adapter of [the forge page](/forge): tehas
   2.0 promises no forge interface;
-- `tehas top --json`, a snapshot for the screen;
 - the flags of `tehas plan`, which the dispatcher writes for a planning turn,
   `tehas index --before-cycle`, the dispatcher's, and `tehas disk --publish`,
-  the cleaner's. `api/commands.txt` marks them and `tehas top --json`
-  `internal`;
+  the cleaner's. `api/commands.txt` marks them `internal`;
 - every [feature still being built](#features-still-being-built).
 
 ## Starting work for a person
@@ -560,7 +558,9 @@ the 2.1.0 final, a working upgrade takes the place of the add-only promise.
 - **What 2.x may add.** Within 2.x a field, an enum value or an exit status
   may be added. An existing field, value or exit status keeps its meaning and
   is never removed. A reader treats an enum value it does not know as
-  unknown, not as an error.
+  unknown, not as an error. A frozen command that does nothing any more ends
+  with 0 and says so in one line on standard error, unless its own row says
+  that it refuses.
 - **Events.** A new event name, a new gate or a new optional field of a
   payload is added in 2.x. A reader treats an event name it does not know
   as unknown and skips it, as `tehas-ports` reads it as `Unknown`.
@@ -1366,8 +1366,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Gone: the verb `top` of tehasbot, `tehas-top.service` and `live/top.json`,
   and with them the Host section, menu link and head chip of the factory
   floor and the host section of the plain dashboard. `tehas top` in a
-  terminal stays as it was. `TEHAS_TOP` is dropped with a warning. Core
-  makes no host feed for a plugin to read.
+  terminal stays as it was until 2.4. `TEHAS_TOP` is dropped with a warning.
+  Core makes no host feed for a plugin to read.
   Readers: adopters, people on the factory's pages, the consumer that runs
   many factories, which provisions `tehas-top.service`.
   Adopter action: run `tehas update`, which stops and removes
@@ -3110,9 +3110,8 @@ The command loads no settings, so it has no 78.
 
 | Status | When |
 | --- | --- |
-| 0 | Ended by `q` or a signal, or one frame or one snapshot printed |
-| 1 | There is no live directory at all |
-| 64 | An unknown argument, or a `--every` that is not a number from 1 to 64 |
+| 0 | Where the console is installed, with any words after it: from 2.4 the command shows nothing and says so in one line on standard error. `tehas status` shows the factory, its queue and its cycles, `tehas console <issue>` one cycle, and the system's own `top` the load of the host. The name goes in 3.0 |
+| 78 | Where the console is not installed: run `install.sh` |
 
 ### tehas console
 
