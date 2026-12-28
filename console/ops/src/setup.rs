@@ -52,9 +52,11 @@ use tehas_core::exit;
 use tehas_core::file::runnable;
 use tehas_core::kept::{self, Folder};
 use tehas_core::mask;
+use tehas_core::models::{self, CurlModels, NoAnswer};
 use tehas_core::settings::load::{self, Vars};
 use tehas_core::settings::rules::{check as rule_check, is_login, is_repo};
 use tehas_core::verb::Verb;
+use tehas_ports::{shown_address, ModelEndpoint, ModelServer, NoModels};
 
 const USAGE: &str = "usage: tehas setup [--repo owner/name] [--labelers \"a b\"] [--new-app [--app-owner login] [--app-name name] | --app-id id --app-key-file f] [--app-client-id id --app-secret-file f] [--endpoint url] [--model id] [--model-key-file f|-] [--provider name] [--upstream url --upstream-spki \"pin[ pin]\" --upstream-cert f --upstream-cert-key f | --upstream direct] [--no-build] [--force]";
 
@@ -608,34 +610,54 @@ fn base_url(models: &Value, provider: &str) -> String {
         .to_string()
 }
 
-/// The ids of the models the endpoint lists. The key goes to curl on
-/// standard input, never on its command line.
-fn model_ids(endpoint: &str, key: &str) -> Vec<String> {
-    let mut config = "silent\nshow-error\nfail\nmax-time = 30\n".to_string();
-    if !key.is_empty() {
-        config.push_str(&format!("header = \"Authorization: Bearer {key}\"\n"));
-    }
-    let Ok(mut child) = Command::new("curl")
-        .args(["-K", "-", &format!("{endpoint}/models")])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-    else {
-        return Vec::new();
+/// The seconds the endpoint may take to list its models.
+const LIST_SECONDS: u64 = 30;
+
+/// Whether setup's own sentence says as much as curl's line for this exit: no
+/// such host, no connection, an HTTP error, or out of time.
+fn said_by_setup(exit: Option<i32>) -> bool {
+    matches!(exit, Some(6 | 7 | 22 | 28))
+}
+
+/// The model server, asked through curl. What curl says is passed on where
+/// the sentences of [`offered`] say less.
+fn model_server() -> impl ModelServer {
+    CurlModels::new(|args: &[String], input: &str, _| {
+        let answer = models::curl(args, input);
+        if let Err(NoAnswer::Failed(status, said)) = &answer {
+            if !said_by_setup(*status) {
+                eprint!("{said}");
+            }
+        }
+        answer
+    })
+    .list_within(LIST_SECONDS)
+}
+
+/// The ids of the models the endpoint lists, or the sentence that says why
+/// there are none.
+fn offered(server: &dyn ModelServer, endpoint: &str, key: &str) -> Result<Vec<String>, String> {
+    let at = if key.is_empty() {
+        ModelEndpoint::new(endpoint, "")
+    } else {
+        ModelEndpoint::holding(endpoint, key)
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(config.as_bytes());
-    }
-    let Ok(out) = child.wait_with_output() else {
-        return Vec::new();
+    let list = format!("{}/models", shown_address(endpoint));
+    let refused = |status: u16| format!("{list} refused the request with the status {status}");
+    let why = match server.offered(&at) {
+        Ok(ids) if !ids.is_empty() => return Ok(ids),
+        Ok(_) | Err(NoModels::Empty) => format!("{list} answered with no models"),
+        Err(NoModels::NotAsked) => {
+            format!("curl could not be started, so {list} was not asked")
+        }
+        Err(NoModels::KeyRefused(status)) => format!("{}: check the key", refused(status)),
+        Err(NoModels::NotThere(status)) => format!("{}: check the address", refused(status)),
+        Err(NoModels::Refused(Some(status))) => refused(status),
+        Err(NoModels::Refused(None)) => format!("{list} refused the request"),
+        Err(NoModels::Late) => format!("{list} gave no answer in {LIST_SECONDS} s"),
+        Err(_) => format!("{list} could not be reached"),
     };
-    let answer: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-    answer["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| m["id"].as_str().map(str::to_string))
-        .collect()
+    Err(format!("{why}; nothing was written"))
 }
 
 struct Conflicts {
@@ -1986,7 +2008,7 @@ fn files_in(
     if !is_endpoint(&g.endpoint) {
         return Err(Bad(format!(
             "the endpoint is an http or https address, not: {}",
-            g.endpoint
+            shown_address(&g.endpoint)
         )));
     }
     if g.endpoint.ends_with('/') {
@@ -2111,6 +2133,12 @@ fn files_in(
     } else {
         read_secret(&g.key_file, "the model key", "--model-key-file")?
     };
+    if key.chars().any(char::is_control) {
+        return Err(Bad(
+            "the model key has a control character in it, such as a line end; give it without"
+                .into(),
+        ));
+    }
 
     // Nothing that is there is replaced without --force.
     let mut conflicts = Conflicts {
@@ -2174,13 +2202,7 @@ fn files_in(
     )?;
 
     // The endpoint, before an app is made for a factory that has no model.
-    let ids = model_ids(&g.endpoint, &key);
-    if ids.is_empty() {
-        return Err(Die(format!(
-            "{}/models answered with no models; nothing was written",
-            g.endpoint
-        )));
-    }
+    let ids = offered(&model_server(), &g.endpoint, &key).map_err(Die)?;
     if g.model.is_empty() {
         g.model = if ids.len() == 1 {
             ids[0].clone()
@@ -2207,7 +2229,7 @@ fn files_in(
     if !ids.contains(&g.model) {
         return Err(Die(format!(
             "{} does not offer {}; it offers: {}",
-            g.endpoint,
+            shown_address(&g.endpoint),
             g.model,
             ids.join(" ")
         )));
@@ -2473,7 +2495,7 @@ fn files_in(
             "{} names {} at {} with {}",
             models.display(),
             g.provider,
-            g.endpoint,
+            shown_address(&g.endpoint),
             g.model
         ));
     }
@@ -7170,6 +7192,130 @@ mod tests {
             }
         });
         format!("http://{addr}/v1")
+    }
+
+    /// Each way an endpoint gives no list has its sentence, with the address
+    /// and never the key or the password.
+    #[test]
+    fn an_endpoint_that_lists_nothing_is_said_with_what_to_do() {
+        use tehas_ports::fake::FakeModels;
+        use tehas_ports::NoModels;
+        let url = "http://me:pw@m/v1";
+        let said = |server: &FakeModels| offered(server, url, "a-token").unwrap_err();
+        for (why, sentence) in [
+            (
+                NoModels::NotAsked,
+                "curl could not be started, so http://m/v1/models was not asked",
+            ),
+            (
+                NoModels::KeyRefused(499),
+                "http://m/v1/models refused the request with the status 499: check the key",
+            ),
+            (
+                NoModels::NotThere(498),
+                "http://m/v1/models refused the request with the status 498: check the address",
+            ),
+            (
+                NoModels::Refused(Some(497)),
+                "http://m/v1/models refused the request with the status 497",
+            ),
+            (
+                NoModels::Refused(None),
+                "http://m/v1/models refused the request",
+            ),
+            (NoModels::Late, "http://m/v1/models gave no answer in 30 s"),
+            (NoModels::Silent, "http://m/v1/models could not be reached"),
+            (
+                NoModels::Empty,
+                "http://m/v1/models answered with no models",
+            ),
+        ] {
+            let server = FakeModels::default().fails(url, why);
+            assert_eq!(said(&server), format!("{sentence}; nothing was written"));
+        }
+        // A list whose entries have no name is no list.
+        let server = FakeModels::default().offers(url, &[]);
+        assert_eq!(
+            said(&server),
+            "http://m/v1/models answered with no models; nothing was written"
+        );
+        let server = FakeModels::default().offers(url, &["m1"]);
+        assert_eq!(offered(&server, url, ""), Ok(vec!["m1".to_string()]));
+    }
+
+    /// curl's own line is left out where setup says as much, and shown for the
+    /// rest, such as a certificate curl does not trust.
+    #[test]
+    fn curls_line_is_shown_only_where_setup_says_less() {
+        for exit in [6, 7, 22, 28] {
+            assert!(said_by_setup(Some(exit)), "{exit}");
+        }
+        for exit in [Some(3), Some(35), Some(60), None] {
+            assert!(!said_by_setup(exit), "{exit:?}");
+        }
+    }
+
+    /// No sentence of a run shows the name and the password of an address:
+    /// one that is no address, one nobody answers at, one that lacks the
+    /// model, and one that ends in the model list.
+    #[test]
+    fn no_sentence_shows_the_password_of_an_address() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let up = models_endpoint().replace("http://", "http://me:pw-secret@");
+        let run = |name: &str, endpoint: &str, model: &str| {
+            let d = scratch(name);
+            let mut args = vec!["--repo", "a/b", "--labelers", "alice"];
+            args.extend_from_slice(&["--endpoint", endpoint, "--model", model]);
+            args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
+            let end = match files_law(d.path(), &a(&args), d.path()) {
+                Err(Bad(m) | Die(m)) => m,
+                _ => String::new(),
+            };
+            let said = SAID.with(|said| said.borrow().join("\n"));
+            format!("{end}\n{said}")
+        };
+        for (name, endpoint, model, holds) in [
+            ("pw-none", "me:pw-secret@m", "m1", "not: m"),
+            (
+                "pw-silent",
+                "http://me:pw-secret@127.0.0.1:1/v1",
+                "m1",
+                "http://127.0.0.1:1/v1/models could not be reached",
+            ),
+            ("pw-lacks", &up, "m9", "does not offer m9"),
+            ("pw-list", &up, "m1", "names main at http://127.0.0.1:"),
+        ] {
+            let said = run(name, endpoint, model);
+            assert!(said.contains(holds), "{name}: {said}");
+            assert!(!said.contains("pw-secret"), "{name}: {said}");
+        }
+    }
+
+    /// A key with a control character in it is refused before anything is
+    /// asked, and is not said.
+    #[test]
+    fn a_model_key_with_a_line_end_in_it_is_refused() {
+        let d = scratch("key-line-end");
+        let file = d.join("key");
+        std::fs::write(&file, "a-token\r\n").unwrap();
+        let args = ["--repo", "a/b", "--labelers", "alice", "--endpoint", SILENT];
+        let pins = format!("{PIN_A} {PIN_B}");
+        let mut args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        args.extend(["--model-key-file".to_string(), file.display().to_string()]);
+        args.extend(
+            upstream_args(UP_URL, &pins, UP_CERT, UP_KEY)
+                .iter()
+                .map(|s| s.to_string()),
+        );
+        match files_law(d.path(), &args, d.path()) {
+            Err(Bad(m)) => {
+                assert!(m.contains("the model key has a control character"), "{m}");
+                assert!(!m.contains("a-token"), "{m}");
+            }
+            Err(Die(m)) => panic!("the endpoint was asked: {m}"),
+            _ => panic!("the key was taken"),
+        }
     }
 
     /// With an upstream named the GitHub App step is skipped: the run
