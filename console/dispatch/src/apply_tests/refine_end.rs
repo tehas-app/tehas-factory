@@ -8,6 +8,10 @@ const ENDED: &str = "Tehas ended this planning session of `tehas:refine`: the la
 const IN_COMMENT: &str = "The plan it drafted is in an earlier comment on this issue and was not filed. To use it, copy it into a new issue or into this one.";
 const FILED: &str = "https://fake.test/example-owner/example-product/t/9";
 
+/// What a text that asks for `tehas:ready` says of a hold comment.
+const HOLD: &str =
+    "If a hold comment holds this issue too, `tehas:ready` lifts that hold: look for one first.";
+
 /// A session on record that waits for the answer to its question.
 fn waiting() -> Value {
     json!({"turns": 1, "session": "s-1", "label": REFINE, "by": "alice", "comment_id": 4001,
@@ -125,7 +129,7 @@ fn what_would_start_a_cycle_comes_off_and_is_named() {
         {"issue": 7, "at": 990}, {"issue": 8, "at": 991}]});
     fs::write(t.dir.join("hosts"), hosts.to_string()).unwrap();
     t.apply(json!([{"plan_post": 7}]));
-    assert_eq!(over(&t), format!("{ENDED}\n\nTehas took `tehas:ready` and `tehas:blocked` and the approval of `tehas start` off this issue, so no cycle starts by the end of this session. To start one, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready`."));
+    assert_eq!(over(&t), format!("{ENDED}\n\nTehas took `tehas:ready` and `tehas:blocked` and the approval of `tehas start` off this issue, so no cycle starts by the end of this session. To start one, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready`.\n\n{HOLD}"));
     let w = t.writes();
     assert!(changed(
         &w,
@@ -361,7 +365,7 @@ fn an_owed_start_after_an_outage_is_spent_before_the_session_closes() {
         let said = comments(&t);
         let sent_twice = usize::from(fails.contains("TicketNote"));
         assert_eq!(said.len(), 1 + sent_twice, "{fails}: {said:?}");
-        let want = format!("{ENDED}\n\n{RETRY}{READY}`.");
+        let want = format!("{ENDED}\n\n{RETRY}{READY}`.\n\n{HOLD}");
         assert!(said.iter().all(|s| *s == want), "{fails}: {said:?}");
         let w = t.writes();
         assert!(closed(&t), "{fails}: {w:?}");
@@ -465,6 +469,8 @@ fn what_waited_is_given_up_before_the_mark_goes_on_and_is_named() {
         for given_up in GIVEN_UP {
             assert!(said[0].contains(given_up), "{fails}: {given_up}: {said:?}");
         }
+        // Two of them ask for the label, and its warning stands once.
+        assert_eq!(said[0].matches(HOLD).count(), 1, "{fails}: {said:?}");
     }
 }
 
@@ -638,7 +644,7 @@ fn a_poll_killed_around_the_comment_never_leaves_it_out() {
         fs::remove_dir_all(t.dir.join("works/tehas-work-plan-7.keep")).unwrap();
         poll(&mut t);
         let said = comments(&t);
-        let want = format!("{ENDED}\n\n{IN_COMMENT}\n\nTehas took `{READY}` off this issue, so no cycle starts by the end of this session. To start one, an account named in `TEHAS_ALLOWED_LABELERS` applies `{READY}`.");
+        let want = format!("{ENDED}\n\n{IN_COMMENT}\n\nTehas took `{READY}` off this issue, so no cycle starts by the end of this session. To start one, an account named in `TEHAS_ALLOWED_LABELERS` applies `{READY}`.\n\n{HOLD}");
         assert_eq!(said[..times], vec![want; times], "{stops}: {said:?}");
         assert!(closed(&t), "{stops}");
     }

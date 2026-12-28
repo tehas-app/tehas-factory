@@ -33,6 +33,15 @@ const SAY_MAX: usize = 62_000;
 pub(super) const TO_START: &str =
     "an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready`.";
 
+/// `words`, and where they ask for `tehas:ready` what that label does to a
+/// hold comment: said once, however often they ask.
+fn hold_said(words: String) -> String {
+    match words.contains(TO_START) {
+        true => words + "\n\nIf a hold comment holds this issue too, `tehas:ready` lifts that hold: look for one first.",
+        false => words,
+    }
+}
+
 /// The ending as the turn's outcome keeps it, under `over`, from before the
 /// comment goes until the session is closed: a poll that stops anywhere
 /// between goes on from it.
@@ -292,7 +301,7 @@ impl Writer {
                 end.answer = answer;
             }
             if !more.is_empty() {
-                end.say = Some(more.join("\n\n"));
+                end.say = Some(hold_said(more.join("\n\n")));
                 if !self.ending_said(n, &mut end, log) {
                     return false;
                 }
@@ -577,6 +586,7 @@ impl Writer {
             off += "\n\n";
             off += &self.waits_said(n, *waits);
         }
+        let off = hold_said(off);
 
         // The sentences are never cut: the texts share the room they leave.
         let wants: Vec<usize> = texts.iter().map(Quote::wants).collect();

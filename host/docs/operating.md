@@ -1801,14 +1801,18 @@ holds the plan.
 
 The issue gets `needs-human-attention`. A `tehas:ready`, a `tehas:blocked` and
 an approval of `tehas start` that waited behind the session come off, and the
-comment names each: to start a cycle, apply `tehas:ready`.
+comment names each: to start a cycle, apply `tehas:ready`. That label also lifts
+[a hold comment](#a-hold-comment), so look for one first.
 
-What waited on the issue to go on by itself does not go on either, and the
-comment names what there was:
+What still waits on the issue to go on by itself does not go on either, and the
+comment names what there is. A start again after an outage and a refresh may be
+given up earlier, by a poll while the session's turn runs: then the log alone
+says so. What the comment names:
 
 - the start again after an outage of the model's provider: apply `tehas:ready`;
 - a refresh of its pull request that was asked for: ask again with
-  `tehas refresh --pr N`;
+  `tehas refresh --pr N`. None is made on an approval by a comment: there a
+  person resolves the conflict;
 - the finish of a cycle whose push or pull request failed on the code host's
   side: [ask for the finish](#finishing-a-stopped-cycle);
 - the question of a parked cycle that got no answer from the site: apply
