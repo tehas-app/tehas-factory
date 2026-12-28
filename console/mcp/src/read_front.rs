@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{IpAddr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -374,16 +374,6 @@ impl Pair {
     }
 }
 
-/// What one machine has for itself: an IPv4 address, a /64 of IPv6.
-fn network(caller: Caller) -> IpAddr {
-    match caller.address() {
-        IpAddr::V4(address) => IpAddr::V4(address),
-        IpAddr::V6(address) => {
-            IpAddr::V6(Ipv6Addr::from_bits(address.to_bits() & (u128::MAX << 64)))
-        }
-    }
-}
-
 /// The counts of a minute.
 #[derive(Default)]
 struct Counts {
@@ -630,7 +620,7 @@ impl Front {
         self.pairs.push(Pair {
             server,
             client,
-            network: network(caller),
+            network: caller.network(),
             since: Instant::now(),
             question: Bytes::new(),
             answer: Bytes::new(),
@@ -777,7 +767,7 @@ mod tests {
     /// The harm: one machine with a /64 counts as many.
     #[test]
     fn an_ipv6_address_counts_by_its_64() {
-        let of = |text: &str| network(caller(text));
+        let of = |text: &str| caller(text).network();
         assert_eq!(of("2001:db8:1:2:3:4:5:6"), of("2001:db8:1:2::9"));
         assert_ne!(of("2001:db8:1:2::9"), of("2001:db8:1:3::9"));
         assert_ne!(of("192.0.2.7"), of("192.0.2.8"));

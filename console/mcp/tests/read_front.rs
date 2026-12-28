@@ -806,7 +806,12 @@ fn it_ends_when_its_parent_is_killed() {
         poll(&mut fds, Some(&Timespec::default())).unwrap();
         (!fds[0].revents().is_empty()).then_some(())
     });
-    assert_eq!(rest_of(&mut server), b"");
+    // One that the front had not taken yet is reset, and that is an end too.
+    let mut rest = Vec::new();
+    if let Err(e) = server.read_to_end(&mut rest) {
+        assert_eq!(e.kind(), ErrorKind::ConnectionReset);
+    }
+    assert_eq!(rest, b"");
 }
 
 /// The exit status of a front that does not start, and what it says.
