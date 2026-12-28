@@ -243,13 +243,12 @@ fn tell_put_back(folder: &ReadFolder, count: usize) {
 }
 
 /// Write the lines that keys taken out before still owe to the log. Whether
-/// there was one.
-fn pay_owed(locked: &Locked, store: &mut Store, log: &mut Log, now: i64) -> io::Result<bool> {
+/// there was one; [`compare`] then takes them off the list.
+fn pay_owed(locked: &Locked, store: &Store, log: &mut Log, now: i64) -> io::Result<bool> {
     let lines: Vec<Line> = store.owed.iter().map(|id| log.removal(id, now)).collect();
     locked.append_log(&lines)?;
     let is_paid = !lines.is_empty();
     lines.into_iter().for_each(|l| log.add(l));
-    log.teach(store);
     Ok(is_paid)
 }
 
@@ -301,8 +300,9 @@ fn make(
         .unwrap_or_default();
     let mut log = Log::read(folder);
     let is_paid = match &mut log {
-        Ok(log) => pay_owed(&locked, &mut store, log, clock.now)
-            .map_err(|e| unwritten(&at_log(folder), &e))?,
+        Ok(log) => {
+            pay_owed(&locked, &store, log, clock.now).map_err(|e| unwritten(&at_log(folder), &e))?
+        }
         Err(_) => false,
     };
     let compared = compare(&mut store, log.as_ref().ok());
@@ -502,9 +502,9 @@ fn settle(folder: &ReadFolder, clock: &Clock) -> Result<usize, Stop> {
         return Ok(0);
     };
     let mut log = Log::read(folder).ok();
-    let paid = log.as_mut().map_or(Ok(false), |log| {
-        pay_owed(&locked, &mut store, log, clock.now)
-    });
+    let paid = log
+        .as_mut()
+        .map_or(Ok(false), |log| pay_owed(&locked, &store, log, clock.now));
     let is_paid = paid.unwrap_or_else(|e| {
         // The key is out of the list, so it opens nothing.
         let Stop(_, why) = unwritten(&at_log(folder), &e);

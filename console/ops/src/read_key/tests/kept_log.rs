@@ -155,6 +155,13 @@ fn told_of(how: &str) -> Option<&'static str> {
     }
 }
 
+fn lines_that_read(f: &ReadFolder) -> Vec<Line> {
+    let text = f.read_log(LogFile::Keys).unwrap();
+    text.lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
 /// The names beside keys.log that a command put there.
 fn asides(f: &ReadFolder) -> Vec<std::path::PathBuf> {
     let names = fs::read_dir(f.log_dir()).unwrap();
@@ -237,6 +244,11 @@ fn after_remove_all_a_new_key_works_and_no_list_of_before_does() {
                 lines(&f)[0].empty.is_some(),
                 "{how}: how the new log begins"
             );
+        }
+        let gone: Vec<Line> = lines_that_read(&f);
+        for key in [&before, &other] {
+            let of = |l: &Line| l.id.as_ref() == Some(&key.id) && l.removed.is_some();
+            assert!(gone.iter().any(of), "{how}: the log knows each id");
         }
         assert!(list(&f, &at(T)).unwrap().closed.is_none(), "{how}");
         assert_eq!(health(&Home::new(d.path())), Health::default());
