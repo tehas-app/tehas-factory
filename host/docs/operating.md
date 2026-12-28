@@ -1767,6 +1767,14 @@ also given those criteria under `ACCEPTANCE CRITERIA:`, one bullet each, which
 is where pi-rukas reads the request's criteria from: it reads none inside the
 block.
 
+The brief also keeps a plan to what one cycle finishes: one behaviour change,
+about one or two code files and at most one manual page. When a
+request is larger, the session says so, proposes the parts and asks which comes
+first. Your reply names one. The plan is then for that part alone, and lists
+the others under **Later parts**, so that you can file them. While the question
+is open, no cycle starts. The planner judges the size, so read a plan that looks
+too large and reply that it is.
+
 A session files no issue of its own: its plan becomes this issue's text by
 **Update this issue**, or you copy it from the comment.
 
@@ -1781,7 +1789,7 @@ comment says what to do:
   Then answer the park with a retry, or apply `tehas:ready`.
 - `too-large`: split the issue into smaller issues, each for one cycle, one
   behaviour change with its tests, and apply `tehas:ready` to those you want
-  built.
+  built. `tehas:plan` proposes such parts for you and plans one of them.
 
 ### An issue that carries tehas:refine
 

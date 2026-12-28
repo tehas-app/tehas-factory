@@ -27,5 +27,14 @@ fn the_issue_brief_which_every_session_is_given_asks_for_a_plan_grounded_in_the_
     // It asks for no test the lean driver takes back.
     has(&brief, "So ask for      no test there");
     assert!(!brief.contains("naming the test file"));
+    // It keeps a plan to one cycle, and a larger request gets a question first.
+    has(&brief, "Keep the plan to what one cycle finishes");
+    has(&brief, "about one or two code files");
+    has(&brief, "do not draft all of it. Ask first");
+    has(&brief, "list the parts you propose");
+    has(&brief, "ask which comes first. Then plan that part alone");
+    has(&brief, "\"Later parts\"");
+    has(&brief, "File none yourself");
+    has(&brief, "ask nothing about its size");
     assert!(text.len() < 4000, "{}", text.len());
 }
