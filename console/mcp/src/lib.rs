@@ -18,6 +18,7 @@ pub mod outcomes;
 pub mod outcomes_schema;
 pub mod park;
 pub mod read;
+pub mod read_front;
 pub mod rpc;
 pub mod sessions;
 pub mod snapshot;

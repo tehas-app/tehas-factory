@@ -6,7 +6,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version.workspace = true
 publish = false
-# The one test target below is listed by hand and nothing else under tests/ is
+# The two test targets below are listed by hand and nothing else under tests/ is
 # discovered: each of the nine suite files is a module of tests/main.rs, and
 # autotests would also link every one of them as a test target of its own.
 autotests = false
@@ -33,13 +33,21 @@ path = "src/bin/tehas-read.rs"
 name = "mcp"
 path = "tests/main.rs"
 
+# `tehas-read front` alone, in a program of its own: three of its tests hold a
+# time against a time, and the roster runs a program with such a test by itself
+# (xtask/lean/src/timed.rs). It uses nothing of the harness above.
+[[test]]
+name = "read_front"
+path = "tests/read_front.rs"
+
 [dependencies]
 flate2 = "1"
 # The shared checkout (src/git.rs): read only, no process, no network.
 gix = { version = "0.90", default-features = false, features = ["blame", "revision", "sha1"] }
 regex = "1"
-# The wait for a client on many sockets (src/read/serve.rs), without unsafe.
-rustix = { version = "1", default-features = false, features = ["event", "std"] }
+# The wait on many sockets (src/read/serve.rs), and the sockets and the process's
+# own protections of the part on the host (src/read_front.rs), without unsafe.
+rustix = { version = "1", default-features = false, features = ["event", "fs", "net", "process", "std"] }
 # The TLS of the read interface (src/read/tls.rs), by the provider that the
 # adapter has: 1.3 alone, no logging.
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }

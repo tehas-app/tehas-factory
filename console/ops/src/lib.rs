@@ -21,6 +21,7 @@ pub mod plugin;
 pub mod poll_timer;
 pub mod read_cert;
 pub mod read_key;
+pub mod read_serve;
 pub mod rukas;
 pub mod sandbox;
 pub mod settings;

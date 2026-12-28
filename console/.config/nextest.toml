@@ -29,6 +29,11 @@ filter = """
 ))
 | (package(tehas-plugin) & test(=every_page_at_the_cap_is_kept_in_bounded_time_and_memory))
 | (package(tehas-mcp) & test(=read::serve::tests::the_server_ends_when_its_socket_is_gone_and_not_when_it_comes_back))
+| (package(tehas-mcp) & (
+    test(=a_client_that_takes_nothing_is_out_two_seconds_after_the_server)
+    | test(=the_kernel_offers_the_last_bytes_for_ten_seconds)
+    | test(=with_no_descriptor_left_it_rests_and_goes_on)
+))
 """
 test-group = "timed-laws"
 

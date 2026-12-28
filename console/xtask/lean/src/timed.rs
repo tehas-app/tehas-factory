@@ -64,6 +64,21 @@ pub const LAWS: &[Law] = &[
         name:
             "read::serve::tests::the_server_ends_when_its_socket_is_gone_and_not_when_it_comes_back",
     },
+    Law {
+        package: "tehas-mcp",
+        target: Some("read_front"),
+        name: "a_client_that_takes_nothing_is_out_two_seconds_after_the_server",
+    },
+    Law {
+        package: "tehas-mcp",
+        target: Some("read_front"),
+        name: "the_kernel_offers_the_last_bytes_for_ten_seconds",
+    },
+    Law {
+        package: "tehas-mcp",
+        target: Some("read_front"),
+        name: "with_no_descriptor_left_it_rests_and_goes_on",
+    },
 ];
 
 /// The targets that hold one.
