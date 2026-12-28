@@ -349,7 +349,9 @@ impl Pair {
             }
             self.told = true;
         }
-        if self.told && self.client_ended {
+        // One that has closed both ways is told of at every look. What it has
+        // asked still is of no use to a server that has answered.
+        if self.told && (self.client_ended || client.contains(PollFlags::HUP)) {
             return Some(Over::Whole);
         }
         self.closed

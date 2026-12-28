@@ -421,6 +421,23 @@ fn a_models_file_that_is_no_json_is_named_and_a_file_without_secrets_is_not() {
     assert_eq!(unreadable_of(&home), [kept::MODELS.of_home(&home)]);
 }
 
+/// The harm: a models.json that is JSON to one reader and none to the mask
+/// passes the start, and its keys are in no mask.
+#[test]
+fn a_models_file_that_the_mask_cannot_read_is_named() {
+    let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    for more in ["1e999", "\"\\ud83d\"", &deep, "1"] {
+        let text = format!(
+            "{{\"x\": {more}, \"providers\": {{\"p\": {{\"apiKey\": \"{SECRET}\"}}}}}}"
+        );
+        let home = home(&[(kept::MODELS, &text)]);
+        let is_held = !kept_secrets(&home).values.is_empty();
+        let is_named = !unreadable_of(&home).is_empty();
+        assert_eq!(is_named, !is_held, "{more}");
+        assert_eq!(is_held, more == "1", "{more}");
+    }
+}
+
 /// The harm: a folder that cannot be entered reads as one without files.
 #[test]
 fn a_folder_that_cannot_be_entered_is_no_missing_file() {

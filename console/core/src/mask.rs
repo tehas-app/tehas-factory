@@ -24,7 +24,6 @@ use crate::file::read_regular;
 use crate::kept::{self, Holds};
 use crate::secret::secret_name;
 use regex::{Captures, Regex};
-use serde::de::IgnoredAny;
 use std::cmp::Reverse;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1358,7 +1357,11 @@ fn unreadable_of(home: &Path) -> Vec<PathBuf> {
         .chain([models])
         .filter(|(file, holds)| match (holds, read_text(file)) {
             (Holds::Block | Holds::Nothing(_), _) => false,
-            (Holds::Models, Some(text)) => serde_json::from_str::<IgnoredAny>(&text).is_err(),
+            // As `model_key_values` reads it, which other readers of JSON are
+            // laxer than.
+            (Holds::Models, Some(text)) => {
+                serde_json::from_str::<serde_json::Value>(&text).is_err()
+            }
             (Holds::Value | Holds::Lines, Some(_)) => false,
             (_, None) => !is_missing(file),
         })

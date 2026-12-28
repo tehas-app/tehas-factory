@@ -586,6 +586,66 @@ fn nine_hundred_connections_of_the_container_are_thirty_two() {
     assert_eq!(held.len(), WAITING_MOST);
 }
 
+/// The harm: a container that connects without end keeps the front at its door,
+/// and no client is served.
+#[test]
+fn a_container_that_connects_without_end_stops_nobody() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut front = front("endless");
+    let (mut client, mut server) = front.pair();
+    let door = front.dir.join(SOCKET);
+    let done = AtomicBool::new(false);
+    let answered = thread::scope(|s| {
+        for _ in 0..12 {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let _ = UnixStream::connect(&door);
+                }
+            });
+        }
+        let within = Some(Duration::from_secs(4));
+        client.set_read_timeout(within).unwrap();
+        server.set_read_timeout(within).unwrap();
+        let mut turn = || {
+            client.write_all(b"ask")?;
+            server.read_exact(&mut [0; 3])?;
+            server.write_all(b"yes")?;
+            client.read_exact(&mut [0; 3])
+        };
+        let from = Instant::now();
+        let mut answered = Ok(());
+        while answered.is_ok() && from.elapsed() < Duration::from_secs(1) {
+            answered = turn();
+        }
+        done.store(true, Ordering::Relaxed);
+        answered
+    });
+    answered.unwrap();
+}
+
+/// The harm: a container ends its answer, reads nothing and waits. A client
+/// that has sent and gone then keeps the front busy for as long as it likes,
+/// on the host and past the container's own bound of processors.
+#[test]
+fn a_client_that_is_gone_after_the_answer_keeps_nothing_busy() {
+    let mut front = front("busy");
+    let mut held = Vec::new();
+    for size in [250_000, 300_000] {
+        let server = front.door();
+        let mut client = client_to(front.port());
+        client.write_all(&vec![b'x'; size]).unwrap();
+        server.shutdown(Shutdown::Write).unwrap();
+        until("the end of the answer", || closed(&mut client));
+        drop(client);
+        held.push(server);
+    }
+    thread::sleep(QUIET);
+    let before = processor_time(front.pid());
+    thread::sleep(Duration::from_secs(1));
+    let used = processor_time(front.pid()) - before;
+    assert!(used < Duration::from_millis(300), "{used:?} of a second");
+}
+
 /// The harm: bytes of the container that no client asked for stand before the
 /// answer of the next one.
 #[test]
