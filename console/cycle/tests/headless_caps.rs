@@ -116,6 +116,29 @@ fn the_runner_of_v300_takes_a_cycle_and_names_the_settings_it_dropped() {
     );
 }
 
+/// The page of the update lists the settings that pi-rukas 1.0 took and 3.0
+/// refuses: each name in its step is one the runner of 3.0 does not take.
+#[test]
+fn the_update_page_lists_only_settings_the_runner_of_v300_refuses() {
+    let page = read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../host/docs/tools-update.md"
+    ));
+    let (_, step) = page
+        .split_once("Take out the pi-rukas settings that 3.0 does not have")
+        .unwrap();
+    let (step, _) = step.split_once("\n\n").unwrap();
+    let listed: Vec<&str> = step
+        .split('`')
+        .filter(|w| w.starts_with("PI_ENSEMBLE_"))
+        .collect();
+    assert_eq!(listed.len(), 12, "{listed:?}");
+    assert_eq!(
+        unsupported(&rcaps_3_0(), "", &listed.join(" "), "").out,
+        format!("the input {}", listed.join("\nthe input "))
+    );
+}
+
 #[test]
 fn a_runner_before_worklean_is_refused_every_flag_and_the_lean_checks() {
     let flags = "--timeout 360 --json --restart".to_string();

@@ -9,6 +9,9 @@
 
 ### Adopter action
 
-Take the two settings out of `instance.env` if yours has one of them: on
-pi-rukas 3.0 a start that sets one is refused. A repository that relied on
+Take the two settings out of `instance.env` if yours has one of them, whatever
+its value: on pi-rukas 3.0 a start that sets one is refused and parked, and the
+update does not look for them. "Before updating to 2.4: classic goes" on the
+manual's page of `tehas update` lists every setting that pi-rukas 1.0 took and
+3.0 does not. A repository that relied on
 `PI_ENSEMBLE_LEAN_DETECT_VERIFY` states its test commands in `.pi/work.json`.

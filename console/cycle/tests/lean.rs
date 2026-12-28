@@ -299,8 +299,8 @@ fn a_protected_branch_with_no_more_said_keeps_its_comment() {
     assert!(r.log.is_empty(), "{:?}", r.log);
 }
 
-/// pi-rukas 2.3 looks for the checks the branch requires and says in a
-/// bracket which never reported: the comment and the log name them.
+/// From 2.3 on pi-rukas looks for the checks the branch requires and says in
+/// a bracket which never reported: the comment and the log name them.
 #[test]
 fn a_required_check_that_never_reported_is_named() {
     // A name shortened to 80 characters, its bracket lost with its end.
@@ -449,8 +449,8 @@ fn a_reason_that_only_looks_like_a_protected_branch_parks() {
     }
 }
 
-/// pi-rukas 2.3 finds every required check among those that passed, so only
-/// something like an approval is missing: it runs its last gate, leaves the
+/// From 2.3 on pi-rukas finds every required check among those that passed, so
+/// only something like an approval is missing: it runs its last gate, leaves the
 /// merge to a person and calls the pull request ready.
 #[test]
 fn a_ready_pull_request_that_lacks_an_approval_waits_for_a_merge() {

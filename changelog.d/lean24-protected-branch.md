@@ -1,6 +1,6 @@
 ### Changes
 
-- With pi-rukas 2.3, a lean pull request whose checks passed and that GitHub
+- From pi-rukas 2.3 on, a lean pull request whose checks passed and that GitHub
   still holds waits in `tehas:awaiting-merge`, as it did with 2.2. The comment on
   the issue says that lean could not read which checks the branch requires,
   because the `gh` of a cycle does not answer that yet: look on the pull request

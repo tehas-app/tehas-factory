@@ -124,6 +124,24 @@ so do this on the old version, before `tehas update`:
 4. **Take the label `tehas:classic` off.** An issue that carries it starts
    nothing on 2.4, and the issue says so, until an account named in
    `TEHAS_ALLOWED_LABELERS` takes the label off.
+5. **Take out the pi-rukas settings that 3.0 does not have.** The sandbox
+   image moves to pi-rukas 3.0, and a cycle whose `instance.env` sets one of
+   these, whatever its value, is refused with 78 and parked with the setting
+   named. The update does not look for them:
+   `PI_ENSEMBLE_CLAIM_STALE_MS`,
+   `PI_ENSEMBLE_CROSS_GROUP_CONFLICTS`,
+   `PI_ENSEMBLE_LEAN_DETECT_VERIFY`,
+   `PI_ENSEMBLE_LEAN_DIRECT_COMPLETE_FIX`,
+   `PI_ENSEMBLE_LEAN_DIRECT_LENGTH_REBUY`,
+   `PI_ENSEMBLE_LEAN_DIRECT_PROOF_FIX`,
+   `PI_ENSEMBLE_QUEUE_DEFER_CAP_MS`,
+   `PI_ENSEMBLE_QUEUE_HALT_ON_FAILURE`,
+   `PI_ENSEMBLE_QUEUE_ORDERING`,
+   `PI_ENSEMBLE_REVIEW_CAP_MS`,
+   `PI_ENSEMBLE_SKIP_RATCHET` and
+   `PI_ENSEMBLE_VERIFY_COMMAND_CRITERIA`.
+   A repository that has no `.pi/work.json` needs one with `verify.test`: see
+   [the lean driver's settings](/new-project#the-lean-drivers-settings).
 
 A host that follows a pi-rukas line of its own also needs a newer one: step 1
 of [From a release](#from-a-release) says which.
