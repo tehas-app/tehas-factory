@@ -39,6 +39,7 @@ tehasbot github-writes         # refused with exit 1: the operator adapter makes
 tehasbot adapter-writes        # refused with exit 1: no command keeps a list of the writes of the day
 tehasbot mcp serve            # the read-only MCP server; what tehas-mcp.service runs
 tehasbot mcp fetch            # fetch its shared checkout; what tehas-mcp-fetch@.service runs
+tehasbot read serve           # the read interface's server; still being built, no unit runs it yet
 tehasbot plugin-gate          # the gate of the plugins' views; what tehas-plugin-gate.service runs
 ```
 
@@ -434,3 +435,33 @@ call.
 | 65   | The number is not work the factory takes: a pull request, a closed issue, or an answer the adapter could not give after three tries. Nothing was changed and no container started. The cycle still claimed its place, so a poll that started it does not report a failed start |
 | 70   | The state store did not take the cycle's end after five tries. The cycle reported what it could and its record stays open, which the issue's next start replaces. The `ERROR:` line names every argument of the `cycle-end` it tried |
 | 78   | The instance settings are invalid                    |
+
+## tehasbot read serve
+
+The server of the read interface, which is still being built
+([what it leaves visible](/contract#read-interface)): no release installs its
+program and no unit runs it yet.
+
+It starts two parts of `~/tehas/libexec/tehas-read` and stays while both run. One
+is on the host. It has port 8083 on `TEHAS_HOST_ADDR` (the loopback address without
+it) and copies bytes. The other answers, in a container `tehas-read` that has no
+network. The two meet at one socket in `~/tehas/run/read-front`. When one part ends,
+the other is ended too, and the command ends.
+
+The container runs as the tehas user, with a read-only root, no capabilities,
+`no-new-privileges`, 256 MB of memory, 128 processes, and at most two processors and
+half of the host's. It is given, all read only, `~/tehas/live`, `~/tehas/mcp`,
+`~/tehas/logs`, `~/tehas/read`, its program and the folder of that socket. The host's
+names to mask are arguments. The salted sums of its secret values are in
+`TEHAS_MCP_MASK`, not the values. It is given nothing else.
+
+At each start the command says how many secret values and names the server hides. It
+does not start when one of [the files the mask reads](/host#what-the-mask-reads) is
+there and cannot be read, or when one of the four folders holds a socket or a named
+pipe, which a read-only mount does not close. It names the file.
+
+| Exit | Meaning |
+| ---- | ------- |
+| 1    | One of the two parts ended, or something that a new start can mend: Docker does not answer, or the program is not installed |
+| 64   | Another word than `serve` |
+| 78   | A new start does not mend it: a setting, an address in `TEHAS_HOST_ADDR` that is a name, a file of secrets that cannot be read, a socket or a pipe in a folder, a port that is taken, or a 78 of either part |

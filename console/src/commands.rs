@@ -31,6 +31,7 @@
 //!   console tehas read confirm
 //!   console tehas remote offers|take|download|token|check-in|result|stopped ...
 //!   console tehas|tehasbot mcp serve|key
+//!   console tehasbot read serve
 //!   console tehasbot health
 //!   console tehasbot status
 //!   console tehasbot adapter-token [--cycle | --session | --lend | --read | --release] [--check]

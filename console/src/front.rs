@@ -508,6 +508,12 @@ mod tests {
             Go::Unknown("outsource-proxy".into())
         );
         assert_eq!(b(&["mcp", "key"]), Go::Verb);
+        assert_eq!(b(&["read", "serve"]), Go::Run);
+        // Any other word gets the usage, before a setting is asked for.
+        for w in [&["read"][..], &["read", "confirm"]] {
+            assert_eq!(b(w), Go::Verb, "{w:?}");
+        }
+        assert_eq!(t(&["read", "serve"]), Go::Verb);
         assert_eq!(b(&["adapter-writes"]), Go::Verb);
         // Energy use left core in 2.0, and so did its sampler.
         assert_eq!(b(&["energy", "--every"]), Go::Unknown("energy".into()));
