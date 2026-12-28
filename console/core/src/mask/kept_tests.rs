@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::slice::from_ref;
 
 /// The form of a client secret: 40 hex signs, as a commit's name has.
 const SECRET: &str = "9f3a6c1e5b7d2048a1c4e6f8093b5d7f2a4c6e80";
@@ -383,7 +384,7 @@ fn a_file_of_secrets_that_is_there_and_cannot_be_read_is_named() {
     }
     assert_eq!(unreadable_of(&home), [] as [PathBuf; 0]);
     for file in sources(&home) {
-        let named = |how: &str| assert_eq!(unreadable_of(&home), [file.clone()], "{how}");
+        let named = |how: &str| assert_eq!(unreadable_of(&home), from_ref(&file), "{how}");
         fs::write(&file, [0xff, 0xfe]).unwrap();
         named("no text");
         fs::File::create(&file)
