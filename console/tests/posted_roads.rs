@@ -118,7 +118,7 @@ const ROADS: [(&str, &str, usize, &str); 26] = [
     ("dispatch/src/apply.rs", "TicketNote", 2, "the factory's words; a plan's are masked in apply/plan.rs, a question's in core question"),
     ("dispatch/src/apply.rs", "EditComment", 1, "the factory's own question, as it stands, and a line of its own"),
     ("dispatch/src/apply/park_ask.rs", "TicketNote", 1, "the question as the cycle's report made it, masked there"),
-    ("dispatch/src/apply/plan.rs", "EditTicket", 2, "a plan's title and body, masked in update_text"),
+    ("dispatch/src/apply/plan.rs", "EditTicket", 1, "a plan's title and body, masked in update_text"),
     ("forge-supervise/src/merges.rs", "MergeAs", 1, "the row of a merge, of the arguments rules::told gave"),
     ("forge-supervise/src/rules.rs", "Comment", 1, "a cycle's comment, posted()"),
     ("forge-supervise/src/rules.rs", "NewBlueprint", 1, "a cycle's issue, posted()"),

@@ -579,9 +579,7 @@ impl Writer {
             // action: nothing of it was journaled, on either refusal route
             // (the clear route keeps before it says), so the next poll repeats
             // it whole, which is what the keep waiting for it is for.
-            if !self.refine_post(n, log) {
-                self.plan_post(n, log);
-            }
+            self.plan_post(n, log);
         } else if let Some(n) = a.get("plan_close").and_then(Value::as_u64) {
             // A session is closed on the reason this poll read: its issue
             // closed, read again here, its question mark taken off, or the
@@ -648,14 +646,6 @@ impl Writer {
         true
     }
 
-    /// True when this poll's settle already read this write done: its
-    /// landing belongs to the call that landed it, not to this one. The
-    /// key is the one `send` looks the row up by.
-    fn write_looked(&self, n: u64, write: &Write) -> bool {
-        let looked = write_key(n, write).and_then(|k| self.looked.get(&k));
-        matches!(looked, Some(Looked::Done(_)))
-    }
-
     /// A write of the ports, journaled: one this poll's settle found done is not sent again, one it could not
     /// read is not sent at all (`looked`, by the write as its row keeps it).
     /// `Done` holds the id a comment was given, else nothing.
@@ -706,11 +696,6 @@ impl Writer {
             Journaled::Answered(Ok(Receipt::Comment(posted))) => {
                 Wrote::Done(posted.id.as_str().to_string())
             }
-            // A close answers with the site's time of it: `Done` holds the
-            // seconds, as it holds a comment's id, for the raiser below.
-            Journaled::Answered(Ok(Receipt::Closed(at))) => {
-                Wrote::Done(at.map(|a| a.secs().to_string()).unwrap_or_default())
-            }
             Journaled::Answered(Ok(_)) => Wrote::Done(String::new()),
             // A read-only host goes on as after a write that answered
             // nothing, as its gh shim answers one; the journal said what it
@@ -728,19 +713,11 @@ impl Writer {
                 );
                 Wrote::Failed(format!(": {}", tehas_adapter_api::caller::said_briefly(&o)))
             }
-            // The site answered, but the store did not take the settle. A
-            // close's seconds are the fact the raiser of `ticket.closed`
-            // keys on and cannot recover from the row: this round says
-            // nothing and raises nothing, and the poll's settle reads the
-            // close and raises it. Every other write goes on as answered:
-            // a claim answered but unrecorded does not withdraw the
-            // approval it took and stop before the running label, and the
-            // row's settle takes the row from the site, as the cycle keeps
-            // the same case done (src/apply.rs).
-            Journaled::AnsweredUnrecorded(Receipt::Closed(_)) => Wrote::Unknown(
-                ": the site answered and the settle did not reach the store".to_string(),
-                None,
-            ),
+            // The site answered, but the store did not take the settle. The
+            // write goes on as answered: a claim answered but unrecorded does
+            // not withdraw the approval it took and stop before the running
+            // label, and the row's settle takes the row from the site, as the
+            // cycle keeps the same case done (src/apply.rs).
             Journaled::AnsweredUnrecorded(Receipt::Comment(posted)) => {
                 Wrote::Done(posted.id.as_str().to_string())
             }

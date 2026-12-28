@@ -169,8 +169,15 @@ fn links(filed: &[String]) -> String {
 }
 
 impl Writer {
-    /// The end of the session of `n` where it is one of `tehas:refine`. False
-    /// where it is another one, or its issue is closed: `plan_post` goes on.
+    /// Whether the outcome kept of `n` holds the ending of its session.
+    pub(super) fn refine_ending(&self, n: u64) -> bool {
+        let out = read_regular(&self.st(n, ".out"), READ_BOUND).ok();
+        let out = out.and_then(|(bytes, _)| serde_json::from_slice::<Value>(&bytes).ok());
+        out.is_some_and(|out| out.get("over").is_some())
+    }
+
+    /// The end of the session of `n`, one of `tehas:refine` whose issue is
+    /// open. False while it is not ended.
     pub(super) fn refine_post(&mut self, n: u64, log: &mut Vec<String>) -> bool {
         let left = match self.refine_left(n) {
             Ok(Some(left)) => left,
@@ -179,17 +186,19 @@ impl Writer {
                 log.push(format!(
                     "WARN: the planning record of #{n} could not be read ({why}); the next poll tries again"
                 ));
-                return true;
+                return false;
             }
         };
         match self.digest(n) {
-            Some(now) if matches!(now.state, TicketState::Closed(_)) => return false,
-            Some(now) => drop(self.refine_end(n, &now, &left, log)),
-            None => log.push(format!(
-                "WARN: the labels of #{n} could not be read, so its session is not ended yet"
-            )),
+            Some(now) if matches!(now.state, TicketState::Closed(_)) => false,
+            Some(now) => self.refine_end(n, &now, &left, log),
+            None => {
+                log.push(format!(
+                    "WARN: the labels of #{n} could not be read, so its session is not ended yet"
+                ));
+                false
+            }
         }
-        true
     }
 
     /// What the session of `n` left, None where it is no session of

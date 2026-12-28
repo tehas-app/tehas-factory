@@ -698,3 +698,108 @@ fn what_the_label_does_is_told_once() {
     t.apply(tell());
     assert_eq!(comments(&t).len(), before + 1);
 }
+
+/// A turn that was running: it is recorded, its words are in the ending
+/// comment, and nothing of it is asked, filed or written on the issue.
+#[test]
+fn a_turn_that_ended_well_says_its_words_and_asks_nothing() {
+    let mut t = world();
+    let mut row = waiting();
+    row["comment_id"] = Value::Null;
+    clear_plan(&mut t, row);
+    let plan = format!("Drafted.\n\n### {PLAN_TITLE}\n\n{PLAN_BODY}");
+    let out = json!({"session": "s-2", "text": plan, "clear": true,
+        "question": {"question": "Tick.", "options": [{"label": TICK}]}});
+    turn_ended(&t, 7, "0", out);
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert!(a.log.contains(&"done planning #7 turn=2 rc=0".to_string()));
+    assert_eq!(over(&t), format!("{ENDED}\n\nThe plan it drafted follows and was not filed. To use it, copy it into a new issue or into this one.\n\n{plan}"));
+    let w = t.writes();
+    assert!(w.iter().any(|c| c.starts_with("store plan-end 7 --turn 2")));
+    assert!(!the_record(&t).exists());
+}
+
+#[test]
+fn a_turn_that_failed_says_why() {
+    for (row, rc, out, says) in [
+        (
+            waiting(),
+            "1",
+            json!({"session": "s-1", "why": "the model did not answer"}),
+            "Its last turn did not finish: it exited with status 1: the model did not answer.",
+        ),
+        (
+            json!({"turns": 0, "session": null, "label": REFINE, "by": "alice"}),
+            "1",
+            json!({"why": "the model did not answer"}),
+            "Its first turn did not finish: the runner exited with status 1.",
+        ),
+    ] {
+        let mut t = world();
+        let mut row = row;
+        row["comment_id"] = Value::Null;
+        plan_row(&t, row);
+        turn_ended(&t, 7, rc, out);
+        t.apply(json!([{"plan_collect": 7}]));
+        let said = over(&t);
+        assert!(said.contains(says), "{said}");
+        assert!(said.contains("dispatch-plan-7.log"), "{said}");
+    }
+}
+
+#[test]
+fn a_session_that_the_planner_lost_ends_the_same_way() {
+    let mut t = world();
+    plan_row(&t, waiting());
+    turn_ended(&t, 7, "1", json!({"session": "s-1", "lost": true}));
+    t.apply(json!([{"plan_collect": 7}]));
+    over(&t);
+}
+
+/// The poll that collects a turn again leaves the ending an earlier poll kept.
+#[test]
+fn a_turn_collected_again_does_not_say_its_end_twice() {
+    for cut_off in [false, true] {
+        let mut t = world();
+        plan_row(
+            &t,
+            json!({"turns": 0, "session": null, "label": REFINE, "by": "alice", "running": true}),
+        );
+        turn_ended(&t, 7, "1", json!({"why": "the model did not answer"}));
+        if cut_off {
+            fs::remove_file(Home::new(&t.w.home).plan_file(7, ".rc")).unwrap();
+        }
+        t.fail("store", "plan-end 7 --close");
+        t.apply(json!([{"plan_collect": 7}]));
+        nothing_fails(&t);
+        t.apply(json!([{"plan_collect": 7}]));
+        over(&t);
+    }
+}
+
+/// A turn that never ran, taken back while it waited for its token or refused
+/// its lock, ends its session the same way: what waited behind it comes off.
+#[test]
+fn a_turn_that_did_not_run_ends_its_session_and_starts_nothing() {
+    for refused in [false, true] {
+        let mut t = world();
+        let mut row = waiting();
+        row["running"] = json!(true);
+        plan_row(&t, row);
+        carries(&mut t, &[READY, PLANNING]);
+        let file = |end| Home::new(&t.w.home).plan_file(7, end);
+        if refused {
+            fs::write(file(".refused"), "plan\0--session\0s-1\0").unwrap();
+        } else {
+            let rc = tehas_core::exit::plan::WITHDRAWN.to_string();
+            fs::write(file(".rc"), rc).unwrap();
+        }
+        t.apply(json!([{"plan_collect": 7}]));
+        let said = over(&t);
+        assert!(
+            said.contains(&format!("Tehas took `{READY}` off this issue")),
+            "{said}"
+        );
+        assert!(!t.w.status_due, "a unit was started");
+    }
+}

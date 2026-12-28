@@ -5402,6 +5402,19 @@ fn a_plan_with_open_points_asks() {
     assert!(!t.calls().iter().any(|c| c.contains("/events")));
 }
 
+/// A record that does not say what the session was opened on starts nothing.
+#[test]
+fn a_session_whose_record_names_no_label_asks() {
+    for label in [Value::Null, json!("")] {
+        let mut t = world();
+        let mut row = alices_session();
+        row["label"] = label;
+        clear_plan(&mut t, row);
+        t.apply(json!([{"plan_collect": 7}]));
+        asks(&t);
+    }
+}
+
 #[test]
 fn the_millwrights_tehas_plan_asks_even_on_the_list() {
     let mut t = world();
