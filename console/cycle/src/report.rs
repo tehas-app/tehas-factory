@@ -157,11 +157,14 @@ pub fn comments_said(f: &Facts) -> String {
         .reason
         .get()
         .map(|r| {
-            runner::word(
-                r,
-                |ch| ch.is_ascii_alphanumeric() || " _.,:-".contains(ch),
-                200,
-            )
+            let in_said = |ch: char| ch.is_ascii_alphanumeric() || " _.,:-".contains(ch);
+            // The first line, where the whole text begins with the same words.
+            let first = runner::word(r.lines().next().unwrap_or(""), in_said, 200);
+            if runner::word(r, in_said, 200).starts_with(&first) {
+                first
+            } else {
+                tehas_core::mask::WITHHELD.to_string()
+            }
         })
         .filter(|r| !r.is_empty())
         .unwrap_or_else(|| "no reason given".to_string());

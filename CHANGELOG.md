@@ -477,6 +477,7 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - The start page, the plugins page and the example `optional.env` say what this release does: `plugins` has shipped and is off by default, the plugin design is specification 2.0.0, and `TEHAS_ADAPTER` reads `off`, `0` and the default adapter's name as unset.
 - Where the factory knows an issue's pull request by its branch, it knows the branch of a lean cycle, `lean/issue-<n>`, too. A poll stops a running lean cycle when a pull request that it opened since it began is merged or closed. `tehas finish` finds the work that a stopped lean cycle left, and refuses while a pull request of the bot or of an allowed account is open on that branch. A retry with the comments does not read the lean pull request of another issue, also when its text closes this issue too.
 - The features page says which values `TEHAS_ADAPTER` takes: `off`, `0` and the default adapter's own plugin name load as unset, and any other value stops every command with 78.
+- What a cycle reports about its run is cleaned once more before it is posted.
 
 ### Adopter action
 

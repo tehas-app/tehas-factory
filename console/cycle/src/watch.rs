@@ -2229,11 +2229,11 @@ mod tests {
         let d = dir("inflight-masked");
         let now = d.join("now");
         fs::write(&now, format!("review {secret}\nnotice\n")).unwrap();
-        assert_eq!(inflight(None, &now), "review");
+        assert_eq!(inflight(None, &now), "withheld");
         let gates = [(format!("gate {secret}"), String::new())];
         let line = signal_line("-", "verify", &gates);
         assert!(
-            line.contains("the gate of step gate was left open"),
+            line.contains("the gate of step withheld was left open"),
             "{line}"
         );
     }
