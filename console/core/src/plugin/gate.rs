@@ -743,6 +743,22 @@ mod tests {
         assert_eq!(reasked.issues(), &[7], "a fresh hold books after the spend");
     }
 
+    /// Spending the lift of one issue takes that entry alone: the lift of
+    /// another issue still stands, and so does a hold nobody lifted.
+    #[test]
+    fn spending_a_lift_leaves_every_other_entry() {
+        let mut held = Held::default();
+        let mut entries = Vec::new();
+        for issue in [7, 8, 9] {
+            keep(&mut held, &mut entries, issue, "guard", "no answer");
+        }
+        assert!(lift(&mut entries, 7) && lift(&mut entries, 8));
+        assert!(!spend_lifted(&mut entries, 9), "a standing hold is no lift");
+        assert!(spend_lifted(&mut entries, 7));
+        let left: Vec<_> = entries.iter().map(|e| (e.issue, e.lifted)).collect();
+        assert_eq!(left, [(8, true), (9, false)]);
+    }
+
     #[test]
     fn the_crash_loop_alert_names_each_held_issue_once_in_order() {
         let alert = crash_loop(&[40, 12, 40, 3]);
