@@ -8,6 +8,13 @@ const ENDED: &str = "Tehas ended this planning session of `tehas:refine`: the la
 const IN_COMMENT: &str = "The plan it drafted is in an earlier comment on this issue and was not filed. To use it, copy it into a new issue or into this one.";
 const FILED: &str = "https://fake.test/example-owner/example-product/t/9";
 
+/// What a text that asks for the label says of a hold comment.
+fn hold() -> String {
+    format!(
+        "If a hold comment holds this issue too, `{READY}` lifts that hold: look for one first."
+    )
+}
+
 /// A session on record that waits for the answer to its question.
 fn waiting() -> Value {
     json!({"turns": 1, "session": "s-1", "label": REFINE, "by": "alice", "comment_id": 4001,
@@ -144,7 +151,7 @@ fn what_would_start_a_cycle_comes_off_and_is_named() {
         {"issue": 7, "at": 990}, {"issue": 8, "at": 991}]});
     fs::write(t.dir.join("hosts"), hosts.to_string()).unwrap();
     t.apply(json!([{"plan_post": 7}]));
-    assert_eq!(over(&t), format!("{ENDED}\n\nTehas took `tehas:ready` and `tehas:blocked` and the approval of `tehas start` off this issue, so no cycle starts by the end of this session. To start one, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready`."));
+    assert_eq!(over(&t), format!("{ENDED}\n\nTehas took `tehas:ready` and `tehas:blocked` and the approval of `tehas start` off this issue, so no cycle starts by the end of this session. To start one, an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready`.\n\n{}", hold()));
     let w = t.writes();
     assert!(changed(
         &w,
@@ -380,7 +387,7 @@ fn an_owed_start_after_an_outage_is_spent_before_the_session_closes() {
         let said = comments(&t);
         let sent_twice = usize::from(fails.contains("TicketNote"));
         assert_eq!(said.len(), 1 + sent_twice, "{fails}: {said:?}");
-        let want = format!("{ENDED}\n\n{RETRY}{READY}`.");
+        let want = format!("{ENDED}\n\n{RETRY}{READY}`.\n\n{}", hold());
         assert!(said.iter().all(|s| *s == want), "{fails}: {said:?}");
         let w = t.writes();
         assert!(closed(&t), "{fails}: {w:?}");
@@ -447,7 +454,7 @@ fn still(t: &World) -> [bool; 3] {
 /// What the comments say of each of the four, in their order.
 const GIVEN_UP: [&str; 4] = [
     RETRY,
-    "A refresh of pull request #50 was asked for and waited. It is not made any more. To have it made, ask again on the host: `tehas refresh --pr 50`.",
+    "A refresh of pull request #50 was asked for and waited. It is not made any more. To have it made, ask again on the host: `tehas refresh --pr 50`. None is made on an approval by a comment: there a person resolves the conflict.",
     "Tehas does not finish that cycle by itself. To have it finished, write a comment that starts with the millwright's finish marker for this issue, the reason after it, and apply `",
     "The question that the last cycle of this issue left is not asked any more.",
 ];
@@ -484,6 +491,8 @@ fn what_waited_is_given_up_before_the_mark_goes_on_and_is_named() {
         for given_up in GIVEN_UP {
             assert!(said[0].contains(given_up), "{fails}: {given_up}: {said:?}");
         }
+        // Two of them ask for the label, and its warning stands once.
+        assert_eq!(said[0].matches(&hold()).count(), 1, "{fails}: {said:?}");
     }
 }
 
@@ -550,6 +559,27 @@ fn an_answer_that_comes_after_the_comment_was_kept_is_told() {
     let said = comments(&t);
     let late = "This answer came while the planning session ended, and no turn used it:\n\nUse the new index.";
     assert_eq!(said, [ENDED, ENDED, late]);
+    assert!(closed(&t));
+}
+
+/// What tehas says of a label it takes off stands before a late answer, which
+/// could fold away what is behind it.
+#[test]
+fn a_late_answer_stands_behind_all_that_tehas_says() {
+    let mut t = world();
+    plan_row(&t, waiting());
+    t.fail("store", "plan-end 7 --close");
+    poll(&mut t);
+    nothing_fails(&t);
+    let known = json!({"api": 1, "verb": "question-known", "ok": true, "known": true,
+        "answer": {"text": "<details>Use the new index."}});
+    fs::write(t.dir.join("known"), known.to_string()).unwrap();
+    carries_since(&mut t, &[(READY, None)]);
+    poll(&mut t);
+    let said = comments(&t).pop().unwrap();
+    let at = |what: &str| said.find(what).expect(what);
+    assert!(said.starts_with(&format!("Tehas took `{READY}` off this issue as well.")));
+    assert!(at(&hold()) < at("This answer came while"), "{said}");
     assert!(closed(&t));
 }
 
@@ -659,7 +689,7 @@ fn a_poll_killed_around_the_comment_never_leaves_it_out() {
         fs::remove_dir_all(t.dir.join("works/tehas-work-plan-7.keep")).unwrap();
         poll(&mut t);
         let said = comments(&t);
-        let want = format!("{ENDED}\n\n{IN_COMMENT}\n\nTehas took `{READY}` off this issue, so no cycle starts by the end of this session. To start one, an account named in `TEHAS_ALLOWED_LABELERS` applies `{READY}`.");
+        let want = format!("{ENDED}\n\n{IN_COMMENT}\n\nTehas took `{READY}` off this issue, so no cycle starts by the end of this session. To start one, an account named in `TEHAS_ALLOWED_LABELERS` applies `{READY}`.\n\n{}", hold());
         assert_eq!(said[..times], vec![want; times], "{stops}: {said:?}");
         assert!(closed(&t), "{stops}");
     }
@@ -723,6 +753,48 @@ fn what_a_person_gave_after_a_comment_whose_answer_was_lost_stays() {
             let again = comments(&t)[1..].to_vec();
             assert_eq!(again.is_empty(), stays, "{case}: {again:?}");
             assert!(!again.contains(&said[0]), "{case}");
+        }
+    }
+}
+
+/// A refresh that a person asked for after the comment stays, whether the poll
+/// knew of its comment or finds it only now. One from before goes, and is told.
+#[test]
+fn a_refresh_asked_for_after_the_comment_stays_when_its_answer_was_lost() {
+    use tehas_ports::At;
+    for fails in [r#"{"type":"Unmark""#, r#"{"type":"TicketNote"|stops-after"#] {
+        for (ago, stays) in [(300, true), (900, false)] {
+            let case = format!("{fails}, asked {ago} s ago");
+            let mut t = world();
+            plan_row(&t, waiting());
+            t.fail("send", fails);
+            let known = !fails.ends_with("stops-after");
+            match known {
+                true => drop(poll(&mut t)),
+                false => killed(&mut t),
+            }
+            nothing_fails(&t);
+            let said = comments(&t);
+            assert_eq!(said.len(), 1, "{case}");
+            // The comment was made ten minutes ago.
+            let at = tehas_core::time::now() - 600;
+            let out = Home::new(&t.w.home).plan_file(7, ".out");
+            let mut kept: Value = serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+            kept["over"]["tried"] = json!(at);
+            if known {
+                kept["over"]["said"] = json!(at);
+            }
+            fs::write(&out, kept.to_string()).unwrap();
+            let site = open_issues().ticket(7, |i| {
+                i.note(4001, tehas_ports::fake::FACTORY, At::new(at), &said[0])
+            });
+            reads_from(&mut t, &site);
+            asked_refresh(&t, ago);
+            let a = poll(&mut t);
+            assert!(closed(&t), "{case}: {:?}", a.log);
+            let there = Home::new(&t.w.home).refresh_request(7).exists();
+            assert_eq!(there, stays, "{case}: {:?}", a.log);
+            assert_eq!(comments(&t).len(), if stays { 1 } else { 2 }, "{case}");
         }
     }
 }

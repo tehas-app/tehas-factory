@@ -17,7 +17,7 @@ rule; a person's session has none.
 | --- | --- | --- | --- |
 | Text masked, mentions broken | title, body | a change's title and body, an edit's, a comment's; a merge's subject, its mentions as they came | a label's words, their mentions as they came; a name the mask changes is refused |
 | Marker refused | yes | no: pi-rukas v1.0.0 writes its spec block (`extension/src/issue-spec-block.ts:30`, `:205`) into a change's body | none written |
-| Used approval mark refused | yes | no | none written |
+| Used approval mark refused | yes, until 3.0 | no | none written |
 | Own and created issues | comment, edit | no such op | no such op on the list |
 | The count of 50 | one count for every write of every write port | the same count | the same count |
 | Read-only run | nothing written, nothing counted | the same | the same |

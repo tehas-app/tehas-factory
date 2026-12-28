@@ -5,18 +5,17 @@
 use super::refine_waits::Waits;
 use super::{text, word, Writer};
 use crate::decide::refine_gone::{INSTEAD, REFINE};
+use crate::decide::READY;
 use crate::read::queue_shapes::{PLANNING, QUESTION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::UNIX_EPOCH;
 use tehas_core::file::{read_regular, write_atomic, Temp, READ_BOUND};
-use tehas_core::journal::{settle as rules, Found};
 use tehas_core::plan::{clip_plan, text_of, CLIP};
 use tehas_core::question::{close_open_fence, q_clean, QUESTION_MAX, TURN_TEXT_MAX};
 use tehas_core::verb::{Plans, Verb};
 use tehas_ports::{
-    At, Bound, CommentId, Happened, HappenedKind, Outcome, TicketDigest, TicketState, Unread,
-    Window, ALL_MAX,
+    CommentId, Happened, HappenedKind, Outcome, TicketDigest, TicketState, Unread, Window, ALL_MAX,
 };
 
 /// The labels that start a cycle.
@@ -34,6 +33,15 @@ const SAY_MAX: usize = 62_000;
 /// How a start is made once the session is over.
 pub(super) const TO_START: &str =
     "an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready`.";
+
+/// `words`, and where they ask for that label what it does to a
+/// hold comment: said once, however often they ask.
+fn hold_said(words: String) -> String {
+    match words.contains(TO_START) {
+        true => format!("{words}\n\nIf a hold comment holds this issue too, `{READY}` lifts that hold: look for one first."),
+        false => words,
+    }
+}
 
 /// The ending as the turn's outcome keeps it, under `over`, from before the
 /// comment goes until the session is closed: a poll that stops anywhere
@@ -274,17 +282,21 @@ impl Writer {
         let Some(mut hosts) = self.host_approvals(n, log) else {
             return false;
         };
-        let said = left.over.as_ref().and_then(|end| end.said);
+        // The comment first: what came after it is told by when it was made.
+        let mut over = left.over.clone();
+        if let Some(end) = &mut over {
+            if !self.ending_said(n, end, log) {
+                return false;
+            }
+        }
+        let said = over.as_ref().and_then(|end| end.said);
         let Some(waits) = self.waits_on(n, said.unwrap_or(i64::MAX), log) else {
             return false;
         };
         let Some(answer) = self.refine_answer(n, left, log) else {
             return false;
         };
-        if let Some(mut end) = left.over.clone() {
-            if !self.ending_said(n, &mut end, log) {
-                return false;
-            }
+        if let Some(mut end) = over {
             let Some(late) = self.ending_late(n, &mut end, &mut labels, &mut hosts, log) else {
                 return false;
             };
@@ -295,6 +307,12 @@ impl Writer {
                     more.push(self.waits_said(n, *waits));
                 }
             }
+            // Before the answer: a text of a person's could fold away what
+            // stands behind it.
+            let mut more = match more.is_empty() {
+                true => more,
+                false => vec![hold_said(more.join("\n\n"))],
+            };
             if !answer.is_empty() && answer != end.answer {
                 more.push(format!("This answer came while the planning session ended, and no turn used it:\n\n{answer}"));
                 end.answer = answer;
@@ -362,7 +380,7 @@ impl Writer {
         };
         let first = end.said.is_none();
         let found = match end.tried.filter(|_| first) {
-            Some(tried) => self.ending_found(n, &say, tried),
+            Some(tried) => self.said_since(n, &say, tried),
             None => Some(None),
         };
         let made = match found {
@@ -395,28 +413,6 @@ impl Writer {
             ));
         }
         kept
-    }
-
-    /// The first comment of the ending of `n`, whose text is `say`, where a try
-    /// since `tried` made it: its id and when that was, which by this host's
-    /// clock is between the try and now. Some(None) where the issue does not
-    /// have it, or no read can tell; None where it could not be read now.
-    fn ending_found(&mut self, n: u64, say: &str, tried: i64) -> Option<Option<(String, i64)>> {
-        let (Some(ticket), Some(bound)) = (super::ticket(n), Bound::new(100)) else {
-            return Some(None);
-        };
-        let note = super::note(ticket.clone(), say, Vec::new());
-        let (h, since) = (self.ports.as_mut()?, At::new(tried));
-        if rules::read(&note, h, since, bound)? != Found::Landed {
-            return Some(None);
-        }
-        let notes = rules::notes(&ticket, h, bound)?;
-        let Some(id) = rules::landed_id(&note, &notes, since).flatten() else {
-            return Some(None);
-        };
-        let made = notes.iter().find(|c| c.id.as_str() == id)?.created.secs();
-        let now = tehas_core::time::now();
-        Some(Some((id, made.clamp(tried.min(now), now))))
     }
 
     /// Keeps `end` beside what the last turn left.
@@ -667,6 +663,7 @@ impl Writer {
             off += "\n\n";
             off += &self.waits_said(n, *waits);
         }
+        let off = hold_said(off);
 
         // The sentences are never cut: the texts share the room they leave.
         let wants: Vec<usize> = texts.iter().map(Quote::wants).collect();

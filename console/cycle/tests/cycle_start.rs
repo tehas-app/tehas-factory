@@ -114,41 +114,44 @@ fn systemds_invocation_id_is_a_start_from_the_unit_too() {
     assert_eq!(work_calls(&w), "");
 }
 
-/// A row whose proof is an approval comment, recorded by the poll while
-/// comment approval was on.
-fn comment_row(w: &World) {
-    w.approve(
-        "alice",
-        "approved",
-        1_760_000_000,
-        &[
-            "--event-id",
-            "C_12345",
-            "--label-id",
-            "LA_7",
-            "--proof",
-            "comment",
-        ],
-    );
-}
-
-/// A comment row recorded while comment approval was on starts nothing once
-/// it is off: the supervisor reads the setting as the unit holds it now.
+/// A row whose proof is a comment starts nothing, whatever the instance sets.
 #[test]
-fn a_start_from_the_unit_refuses_a_comment_row_with_comment_approval_off() {
-    let mut w = World::new("start-comment-off");
+fn a_start_from_the_unit_refuses_a_comment_row() {
+    let mut w = World::new("start-comment");
     deny_gh(&w);
     w.env("TEHAS_CYCLE_FROM", "unit");
-    comment_row(&w);
+    w.env("TEHAS_COMMENT_APPROVAL", "on");
+    w.approve("alice", "approved", 1_760_000_000, &[]);
+    w.by_comment();
     let r = w.run7();
     assert_eq!(r.rc, 77, "{:?}", r.out);
     has(
         &r.out,
-        "refuse #7: the approval on record is a comment, and comment approval is off",
+        "refuse #7: the approval on record is a comment, which starts no cycle",
     );
     nothing_ran(&w);
     assert_eq!(cycle(&w, "7"), Value::Null);
     assert_eq!(starts(&w), 0);
+}
+
+/// So does a refresh's row over it, which holds no proof of its own.
+#[test]
+fn a_start_from_the_unit_refuses_a_refresh_over_a_comment_row() {
+    let mut w = World::new("start-comment-refresh");
+    deny_gh(&w);
+    w.env("TEHAS_CYCLE_FROM", "unit");
+    started_on(&w, "alice", "approved");
+    w.by_comment();
+    w.approve("alice", "refresh", 1_760_000_000, REFRESH);
+    let before = starts(&w);
+    let r = w.run7();
+    assert_eq!(r.rc, 77, "{:?}", r.out);
+    has(
+        &r.out,
+        "refuse #7: the approval on record is a comment, which starts no cycle",
+    );
+    nothing_ran(&w);
+    assert_eq!(starts(&w), before);
 }
 
 /// A derived row with no root on record rests on nothing a person gave: it
@@ -933,19 +936,6 @@ fn a_start_from_the_unit_refuses_an_approval_by_an_account_off_the_list() {
     w.approve("host", "host", 1_760_000_060, &[]);
     assert_eq!(w.run7().rc, 0);
     assert_eq!(cycle(&w, "7")["attempt"], 1);
-}
-
-/// A comment row starts a cycle while the instance has comment approval on.
-#[test]
-fn a_start_from_the_unit_takes_a_comment_row_with_comment_approval_on() {
-    let (mut w, _s) = on_open("start-comment-on");
-    w.env("TEHAS_CYCLE_FROM", "unit");
-    w.env("TEHAS_COMMENT_APPROVAL", "on");
-    comment_row(&w);
-    let r = w.run7();
-    assert_eq!(r.rc, 0, "{:?}", r.out);
-    assert_eq!(work_calls(&w), "7");
-    assert_eq!(cycle(&w, "7")["started_by"], "alice");
 }
 
 /// The rows a person gave that are not label approvals are checked against

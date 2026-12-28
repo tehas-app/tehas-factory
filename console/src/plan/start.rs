@@ -1592,7 +1592,6 @@ mod tests {
             "GIT_CONFIG_GLOBAL",
             "XDG_CONFIG_HOME",
             "TEHAS_CAPS_WAIT",
-            "TEHAS_COMMENT_APPROVAL",
             "TEHAS_MILLWRIGHT_LOGIN",
             "TEHAS_READ_ONLY",
         ] {

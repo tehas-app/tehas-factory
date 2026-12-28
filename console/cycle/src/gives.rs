@@ -734,28 +734,18 @@ pub(crate) fn stands(how: &str, by: &str, allowed: &str) -> bool {
     how == "host" || events::allowed_in(allowed, by)
 }
 
-/// Whether a record rests on a person's approval [`base`] takes. A row
-/// whose proof is the word `comment` stands as a base only while the
-/// instance has comment approval on.
+/// Whether a record rests on a person's approval [`base`] takes.
 fn millwright_base(record: &str) -> bool {
     is_record(record)
         && record_value(Path::new(record))
-            .and_then(|r| {
-                base(
-                    &r,
-                    &env("TEHAS_ALLOWED_LABELERS"),
-                    tehas_core::settings::rules::switch(&env("TEHAS_COMMENT_APPROVAL"))
-                        .unwrap_or(false),
-                )
-            })
+            .and_then(|r| base(&r, &env("TEHAS_ALLOWED_LABELERS")))
             .is_some()
 }
 
 /// The person's approval a record rests on, {at, by, how, body_sha256}: its
 /// [`root`]. None for a missing record, a link, a shape it does not know, a
-/// row with no proof, a comment row while comment approval is off, or an
-/// account that does not stand on the list now ([`stands`]).
-fn base(r: &Value, allowed: &str, comment_approval: bool) -> Option<Value> {
+/// row with no proof, a row whose proof is a comment, or an account that does not stand on the list now ([`stands`]).
+fn base(r: &Value, allowed: &str) -> Option<Value> {
     let base = root(r, r.get("rests_on").unwrap_or(&Value::Null))?;
     let ok = shaped(base, "at", |s| {
         s.bytes()
@@ -763,7 +753,7 @@ fn base(r: &Value, allowed: &str, comment_approval: bool) -> Option<Value> {
     }) && shaped(base, "by", |s| {
         s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     }) && shaped(base, "proof", |s| {
-        tehas_core::approval::base_proven(Some(s), comment_approval)
+        tehas_core::approval::base_proven(Some(s))
     }) && shaped(base, "body_sha256", |s| {
         s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     });
@@ -1006,7 +996,7 @@ mod tests {
             "body_sha256": "a".repeat(64), "refreshes": 1, "rests_on": person("alice")});
         for mut shape in [person("alice"), millwright, refresh] {
             shape["driver"] = json!("lean");
-            let got = base(&shape, "alice bob", true).expect("an approval");
+            let got = base(&shape, "alice bob").expect("an approval");
             assert_eq!(got["by"], "alice");
             assert_eq!(got["how"], "approved");
         }
@@ -1020,35 +1010,26 @@ mod tests {
         let millwright = json!({"at": "2026-10-02T00:00:00Z", "by": "tehas-millwright", "how": "millwright",
             "body_sha256": "a".repeat(64), "rests_on": host.clone()});
         for shape in [host, millwright] {
-            let got = base(&shape, "alice", true).expect("an approval");
+            let got = base(&shape, "alice").expect("an approval");
             assert_eq!(got["how"], "host");
         }
-        assert!(base(&person("host"), "alice", true).is_none());
+        assert!(base(&person("host"), "alice").is_none());
     }
 
     #[test]
     fn an_approval_that_is_not_one_is_refused() {
-        assert!(base(&person("alice"), "bob", true).is_none());
-        assert!(base(&person("alice\n"), "alice", true).is_none());
-        assert!(base(&person("al ice"), "al ice", true).is_none());
-        assert!(base(
-            &json!({"how": "millwright", "rests_on": null}),
-            "alice",
-            true
-        )
-        .is_none());
-        assert!(base(
-            &json!({"how": "fixer", "rests_on": person("alice")}),
-            "alice",
-            true,
-        )
-        .is_none());
+        assert!(base(&person("alice"), "bob").is_none());
+        assert!(base(&person("alice\n"), "alice").is_none());
+        assert!(base(&person("al ice"), "al ice").is_none());
+        assert!(base(&json!({"how": "millwright", "rests_on": null}), "alice").is_none());
+        let fixer = json!({"how": "fixer", "rests_on": person("alice")});
+        assert!(base(&fixer, "alice").is_none());
         let mut odd = person("alice");
         odd["how"] = json!("millwright-tick");
-        assert!(base(&odd, "alice", true).is_none());
+        assert!(base(&odd, "alice").is_none());
         let mut short = person("alice");
         short["body_sha256"] = json!("abc");
-        assert!(base(&short, "alice", true).is_none());
+        assert!(base(&short, "alice").is_none());
     }
 
     /// Design step 5: a row of no proof is no base, a retry row is no base
@@ -1058,18 +1039,18 @@ mod tests {
         // The row of a store of before the proof, or of a claim of no event.
         let mut none = person("alice");
         none.as_object_mut().unwrap().remove("proof");
-        assert!(base(&none, "alice", true).is_none());
+        assert!(base(&none, "alice").is_none());
         // A retry row is no base of its own, with a root or without one.
         let mut retry = person("alice");
         retry["how"] = json!("outage-retry");
-        assert!(base(&retry, "alice", true).is_none());
+        assert!(base(&retry, "alice").is_none());
         retry["rests_on"] = person("alice");
-        assert_eq!(base(&retry, "alice", true).unwrap()["how"], "approved");
+        assert_eq!(base(&retry, "alice").unwrap()["how"], "approved");
         // The root must hold proof and stand on the list.
         let mut off = person("alice");
         off["how"] = json!("outage-retry");
         off["rests_on"] = person("mallory");
-        assert!(base(&off, "alice", true).is_none());
+        assert!(base(&off, "alice").is_none());
         let mut unproven = person("alice");
         unproven["how"] = json!("outage-retry");
         unproven["rests_on"] = {
@@ -1077,30 +1058,19 @@ mod tests {
             r.as_object_mut().unwrap().remove("proof");
             r
         };
-        assert!(base(&unproven, "alice", true).is_none());
+        assert!(base(&unproven, "alice").is_none());
         // The host's own row names no account to allow.
         let mut host = person("host");
         host["how"] = json!("host");
         host["proof"] = json!("host");
-        assert_eq!(base(&host, "", true).unwrap()["how"], "host");
+        assert_eq!(base(&host, "").unwrap()["how"], "host");
     }
 
-    /// With `TEHAS_COMMENT_APPROVAL=on` a person's comment row is a
-    /// base of its own.
     #[test]
-    fn a_comment_row_is_a_base_with_comment_approval_on() {
+    fn a_comment_row_is_no_base() {
         let mut said = person("alice");
         said["proof"] = json!("comment");
-        assert!(base(&said, "alice", true).is_some());
-    }
-
-    /// With the setting off a comment row is still no base, exactly
-    /// as before comment approval.
-    #[test]
-    fn a_comment_row_is_no_base_with_comment_approval_off() {
-        let mut said = person("alice");
-        said["proof"] = json!("comment");
-        assert!(base(&said, "alice", false).is_none());
+        assert!(base(&said, "alice").is_none());
     }
 
     /// A scratch directory of its own, with no program in it: a home with no

@@ -2296,33 +2296,6 @@
    "dry": true
   },
   {
-   "case": "an approval comment starts nothing while the issue's label events cannot be read, and the label stays",
-   "settings": {
-    "TEHAS_COMMENT_APPROVAL": "on"
-   },
-   "comment_approved": {
-    "7": "alice"
-   },
-   "snapshot": {
-    "issues": {
-     "7": {
-      "events": {
-       "failed": true
-      },
-      "approval_said": ""
-     }
-    }
-   },
-   "expect": {
-    "exit": 1,
-    "picked": [],
-    "nothing": true,
-    "log": [
-     "ERROR: the label events of #7 could not be read"
-    ]
-   }
-  },
-  {
    "case": "a label younger than the last edit starts the issue without its edit history",
    "snapshot": {
     "issues": {
