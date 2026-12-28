@@ -432,7 +432,7 @@ jobs:
           bash scripts/check-generic.sh --names-only
   properties:
     # The property tests of the page models (test/*_props_test.mjs) at the
-    # larger number each writes beside its check (std4 section 7, R13),
+    # larger number each writes beside its check (std5 section 7, R13),
     # before the proofs. scripts/verify.sh runs 100 cases from a fixed
     # seed; here TEHAS_PROPERTY_RUNS=larger makes each run its own larger
     # number, and test/fast_check.mjs writes a line naming the file and
@@ -504,7 +504,7 @@ jobs:
     # the others in a second one beside it, or all in one run when the machine
     # has too little memory free. xtask kani-shard says how many harnesses of
     # a run are checked at once, by the memory that is free.
-    # std4 §7 runs the proofs last: they need every other job of the run, so
+    # std5 §7 runs the proofs last: they need every other job of the run, so
     # a quicker failure is reported first and no proof minute is spent on a
     # commit that fails anyway.
     needs: [verify, adapter, image, build, names, properties]
