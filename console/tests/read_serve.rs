@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{has, lacks, Run, World};
+use common::{has, lacks, Run, World, DOCKER_BIN};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -18,6 +18,7 @@ use std::process::Command;
 use std::sync::Once;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use tehas_core::home::Socket;
 use tehas_core::read_front::{Caller, LINE, SOCKET};
 use tehas_core::testing::write_exe;
 use tehas_ops::read_serve;
@@ -28,7 +29,7 @@ const COMES: Duration = Duration::from_secs(20);
 /// `$T/order` has a word for each start of a part and each call of docker.
 /// `run` ends at once with the status in `$T/ends`, 0 without one. A removal
 /// says when the part on the host is still there.
-const DOCKER: &str = r#"echo "docker $1" >>"$T/order"
+const DOCKER: &str = r#"echo "$1" >>"$T/order"
 case "$1" in
 info) cat "$T/processors" ;;
 ps) if [ -e "$T/left" ]; then echo tehas-read; fi ;;
@@ -65,7 +66,7 @@ impl Host {
 
     fn of(world: World) -> Host {
         let host = Host(world);
-        host.0.stub("docker", DOCKER);
+        host.0.stub(DOCKER_BIN, DOCKER);
         fs::write(host.at("processors"), "32\n").unwrap();
         host.front(FRONT);
         let pins = format!("CADDY_VERSION=2.8.4\nCADDY_DIGEST={}\n", digest());
@@ -79,6 +80,11 @@ impl Host {
 
     fn seen(&self, name: &str) -> String {
         fs::read_to_string(self.at(name)).unwrap_or_default()
+    }
+
+    /// The folder of the socket between the two parts.
+    fn door(&self) -> PathBuf {
+        self.0.at().socket_dir(Socket::ReadFront)
     }
 
     /// The program install.sh puts in the home.
@@ -110,13 +116,13 @@ impl Host {
         has(&run.out, words);
         let order = self.seen("order");
         lacks(&order, "front");
-        lacks(&order, "docker run");
+        lacks(&order, "run");
     }
 
     #[track_caller]
     fn starts(&self) -> Run {
         let run = self.serve();
-        has(&self.seen("order"), "docker run");
+        has(&self.seen("order"), "run");
         run
     }
 }
@@ -142,15 +148,16 @@ fn the_container_has_no_network_and_four_folders_read_only_and_nothing_else() {
     host.starts();
     let user = rustix::process::geteuid().as_raw();
     let group = rustix::process::getegid().as_raw();
-    let home = host.0.home.display();
+    let (home, door) = (host.0.home.display(), host.door());
+    let (live, door) = (host.0.live.display(), door.display());
     let want = format!(
         "run --rm --init --name tehas-read --user {user}:{group} --network none --read-only \
          --cap-drop ALL --security-opt no-new-privileges:true --memory 256m --pids-limit 128 \
          --cpus 2 --log-opt max-size=10m --log-opt max-file=2 \
-         -v {home}/live:/tehas/live:ro -v {home}/mcp:/tehas/mcp:ro \
+         -v {live}:/tehas/live:ro -v {home}/mcp:/tehas/mcp:ro \
          -v {home}/logs:/tehas/logs:ro -v {home}/read:/tehas/read:ro \
          -v {home}/libexec/tehas-read:/tehas-read:ro \
-         -v {home}/run/read-front:/run/tehas/front:ro \
+         -v {door}:/run/tehas/front:ro \
          -e TEHAS_MCP_MASK --entrypoint /tehas-read caddy@{} \
          serve --home /tehas --front /run/tehas/front/front.sock \
          --private gpu1 --private 192.0.2.10 --private models.lan --private bot@example.com",
@@ -159,8 +166,9 @@ fn the_container_has_no_network_and_four_folders_read_only_and_nothing_else() {
     let given = host.seen("run.words");
     assert_eq!(given.lines().collect::<Vec<_>>().join(" "), want);
     // Each folder was made here, or Docker makes it as root.
-    for name in ["mcp", "read", "run/read-front"] {
-        assert_eq!(mode(&host.0.home.join(name)), 0o700, "{name}");
+    let made = ["mcp", "read"].map(|name| host.0.home.join(name));
+    for folder in made.iter().chain([&host.door()]) {
+        assert_eq!(mode(folder), 0o700, "{folder:?}");
     }
 }
 
@@ -259,18 +267,8 @@ fn a_container_that_was_left_is_gone_before_the_front_starts() {
     host.starts();
     let order = host.seen("order");
     let order: Vec<&str> = order.lines().collect();
-    assert_eq!(
-        order,
-        [
-            "docker info",
-            "docker rm",
-            "docker ps",
-            "front",
-            "docker run",
-            "docker rm"
-        ]
-    );
-    let calls = host.0.calls("docker");
+    assert_eq!(order, ["info", "rm", "ps", "front", "run", "rm"]);
+    let calls = host.0.calls(DOCKER_BIN);
     has(&calls, "rm -f tehas-read\n");
     has(&calls, "ps -a --filter name=^/?tehas-read$ --format");
 }
@@ -284,7 +282,7 @@ fn the_part_on_the_host_gets_its_words_and_no_setting() {
     host.starts();
     assert_eq!(host.seen("front.names"), "");
     let words = host.seen("front.words");
-    let folder = host.0.home.join("run/read-front");
+    let folder = host.door();
     let start = format!(
         "front --listen 127.0.0.1:8083 --folder {} --parent ",
         folder.display()
@@ -310,7 +308,7 @@ fn a_78_of_either_part_is_passed_on_and_all_else_is_1() {
         let run = host.serve();
         assert_eq!(run.rc, status, "{}", run.out);
         has(&run.out, "the part on the host did not start");
-        lacks(&host.seen("order"), "docker run");
+        lacks(&host.seen("order"), "run");
     }
 }
 
@@ -382,12 +380,12 @@ struct Both {
 impl Both {
     fn new() -> Both {
         let host = Host::of(World::short());
-        host.0.stub("docker", STAYS);
+        host.0.stub(DOCKER_BIN, STAYS);
         host.front(&format!(
             "echo $$ >\"$T/front.pid\"\nexec '{}' \"$@\"",
             front_binary().display()
         ));
-        let folder = host.0.home.join("run/read-front");
+        let folder = host.door();
         fs::create_dir_all(&folder).unwrap();
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
         let (kept, at) = own_port();
@@ -410,7 +408,7 @@ impl Both {
             private: vec![],
             sums: "none".to_string(),
         };
-        let docker = self.host.at("bin/docker").display().to_string();
+        let docker = self.host.at("bin").join(DOCKER_BIN).display().to_string();
         let at = self.at;
         thread::spawn(move || read_serve::run(&run, at, &docker))
     }
@@ -419,7 +417,7 @@ impl Both {
     /// client of the port has reached the server, which the test plays. Its
     /// connections stay open.
     fn serves(&self) -> (String, String, Vec<UnixStream>) {
-        let door = self.host.0.home.join("run/read-front").join(SOCKET);
+        let door = self.host.door().join(SOCKET);
         let connect = || UnixStream::connect(&door).ok();
         let mut server = until("the front's socket", connect);
         let spare = until("the front's socket", connect);
@@ -433,7 +431,7 @@ impl Both {
         let mut asked = [0; 3];
         server.read_exact(&mut asked).unwrap();
         assert_eq!(&asked, b"ask");
-        let docker = until("docker's client", || {
+        let docker = until("the container's client", || {
             fs::read_to_string(self.host.at("run.pid")).ok()
         });
         (self.host.seen("front.pid"), docker, vec![server, spare])
@@ -459,7 +457,7 @@ fn when_one_part_dies_the_other_is_ended_and_both_come_back() {
     kill(&front);
     assert_eq!(run.join().unwrap(), 1);
     assert!(both.host.at("gone").exists(), "the container was left");
-    assert!(!is_there(&docker), "docker's client lives on");
+    assert!(!is_there(&docker), "the container's client lives on");
     assert!(refuses(both.at));
 
     let run = both.start();
