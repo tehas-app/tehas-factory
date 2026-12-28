@@ -708,7 +708,9 @@ fn whatever_stops_a_removal_its_words_say_what_the_keys_do() {
                 mode(&at_log(&f), 0o600);
             }
             let _ = settle(&f, &at(T));
-            assert_eq!(all && !is_stuck && ask(&f, &one, T).is_ok(), false, "{how}");
+            if all && !is_stuck {
+                assert!(ask(&f, &one, T).is_err(), "{how}: once it is mended");
+            }
         }
     }
 }

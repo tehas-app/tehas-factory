@@ -2147,31 +2147,23 @@ hand with the `docker compose` lines above. Where the machine is a virtual
 machine, `libvirt-guests` is what brings the host itself back with its cycles
 still running: [Resize or restart the host](/resize).
 
-Search engines are told to stay out: every page carries `noindex` and
-`/robots.txt` disallows everything. `TEHAS_SITE_INDEXING=on` in `instance.env` turns
-that off for an instance that is published and meant to be found, and adds
-`/sitemap.xml` with the front page and the manual, each page dated by when its
-file last changed on this host (an update leaves a page with the same bytes as
-it was) and the front page by the last update that brought a new version; the
-live data
-under `/live/` stays unlisted either way. The server reads the setting when its
-container is created, so run the `docker compose ... up -d` line again after
-changing it.
+### Search engines
 
-Every manual page carries structured data (JSON-LD) for search and answer
-engines, whatever `TEHAS_SITE_INDEXING` says: the page is an article under
+The pages always ask search engines not to list them: every answer of the docs
+server carries `noindex` in its `X-Robots-Tag` header, every page in a meta tag
+too, and `/robots.txt` disallows everything. There is no `/sitemap.xml`. No page
+loads a script of another site, and nothing counts visits.
+
+`TEHAS_SITE_INDEXING`, `TEHAS_SITE_ANALYTICS_SRC`, `TEHAS_SITE_ANALYTICS_NAME`
+and `TEHAS_SITE_ANALYTICS_COOKIE` are ignored from 2.4: a line of one loads with
+one warning, whatever its value, and changes nothing. Take them out of
+`instance.env`. The names go in 3.0.
+
+Every manual page carries structured data (JSON-LD): the page is an article under
 the front page; and a page whose front matter names a section in `faq:`
 has the `###` questions of that section as an FAQ, read from the text. The
 front page, the dashboard, carries none since 2.0. Its canonical address is
-`/`, the one the sitemap lists, whether it is read at `/` or `/dashboard`.
-
-Visitor analytics are optional and off by default. With `TEHAS_SITE_ANALYTICS_SRC`
-(the https address of a script) and `TEHAS_SITE_ANALYTICS_NAME` (the name it reports
-under) in `instance.env`, every page of the dashboard and the manual loads that
-script, asynchronously. `TEHAS_SITE_ANALYTICS_COOKIE=on` adds `data-cookie="true"`
-to the tag; a script that then sets a persistent cookie usually needs the
-visitor's consent. The example instance uses this for its public pages. The
-same `docker compose ... up -d` applies after a change.
+`/`, whether it is read at `/` or `/dashboard`.
 
 ### Who can see the dashboard
 

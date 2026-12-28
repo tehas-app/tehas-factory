@@ -36,10 +36,13 @@ use std::time::Duration;
 use tehas_core::call;
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::{Home, State};
-use tehas_core::journal::{Journal, Journaled, Wrote};
+use tehas_core::journal::{settle as rules, Found, Journal, Journaled, Wrote};
 use tehas_core::poll_cost::Writes;
 use tehas_core::verb::{End, Verb};
-use tehas_ports::{Body, ChangeNo, NoBlobs, Outcome, Receipt, Refusal, TicketKey, Write};
+use tehas_ports::{
+    At, Body, Bound, ChangeNo, Happened, HappenedKind, NoBlobs, Outcome, Receipt, Refusal,
+    TicketKey, Window, Write, ALL_MAX,
+};
 
 /// The calls of one poll's writes.
 pub struct Writer {
@@ -308,6 +311,10 @@ fn ticket(n: u64) -> Option<TicketKey> {
 /// read/build.rs both cut the file at this length.
 pub const SAID_MAX: usize = 200;
 
+/// What the record of a notice begins with while its comment is tried, before the
+/// time of the try.
+const TRIED: &str = "tried ";
+
 /// What a re-ask carries (#2782), read off its action.
 struct Reask<'a> {
     kind: &'a str,
@@ -337,6 +344,15 @@ fn strings(a: &Value, k: &str) -> Vec<String> {
         .filter_map(Value::as_str)
         .map(str::to_string)
         .collect()
+}
+
+/// The comment `body` on `ticket`, with our markers beside it.
+fn note(ticket: TicketKey, body: &str, markers: Vec<tehas_ports::Marker>) -> Write {
+    Write::TicketNote {
+        ticket,
+        body: Body::Text(body.to_string()),
+        markers,
+    }
 }
 
 impl Writer {
@@ -440,8 +456,8 @@ impl Writer {
                 self.record_said(n, key, log);
             }
         } else if let (Some(n), Some(key)) = (n, a.get("approval_said").and_then(Value::as_str)) {
-            if !key.is_empty() && self.say(n, text(a, "say"), log) {
-                self.record_approval_said(n, key, log);
+            if !key.is_empty() {
+                self.say_approval(n, key, text(a, "say"), log);
             }
         } else if let (Some(n), Some(_)) = (n, a.get("refine_said")) {
             self.say_refine(n, text(a, "say"), log);
@@ -852,20 +868,22 @@ impl Writer {
     /// (record_said, record_told) read the answer; the rest of the comments
     /// of a poll are said again by their own rule, so they drop it.
     fn say(&mut self, n: u64, body: &str, log: &mut Vec<String>) -> bool {
-        self.say_marked(n, body, Vec::new(), log)
+        self.say_marked(n, body, Vec::new(), log).is_some()
     }
 
     /// `say`, with our markers beside the text: a note of the tickets port.
+    /// The id of the comment, "" where the site or the journal named none;
+    /// None when it failed.
     fn say_marked(
         &mut self,
         n: u64,
         body: &str,
         markers: Vec<tehas_ports::Marker>,
         log: &mut Vec<String>,
-    ) -> bool {
+    ) -> Option<String> {
         let Some(ticket) = ticket(n) else {
             log.push(format!("WARN: comment on #{n} failed"));
-            return false;
+            return None;
         };
         let markers_empty = markers.is_empty();
         // A text that holds our marker inside it, with none typed beside
@@ -875,37 +893,20 @@ impl Writer {
             log.push(format!(
                 "WARN: the comment on #{n} holds a marker of ours with none typed beside it, so it was not posted"
             ));
-            return false;
+            return None;
         }
         if self.ports.is_none() {
             self.unposted += 1;
-            return false;
+            return None;
         }
-        let note = Write::TicketNote {
-            ticket,
-            body: Body::Text(body.to_string()),
-            markers,
-        };
-        let wrote = self.send(n, &note);
-        match wrote {
-            Wrote::Done(_) => true,
-            Wrote::Failed(_) => {
-                log.push(format!("WARN: comment on #{n} failed"));
-                false
-            }
-            Wrote::Unknown(why, _) => {
-                log.extend(Self::unknown(n, "comment", &why));
-                false
-            }
-            Wrote::Held(hold) => {
-                self.held(n, "a comment", &hold, log);
-                false
-            }
-            Wrote::Unrecorded => {
-                log.push(Self::unrecorded(n));
-                false
-            }
+        match self.send(n, &note(ticket, body, markers)) {
+            Wrote::Done(id) => return Some(id),
+            Wrote::Failed(_) => log.push(format!("WARN: comment on #{n} failed")),
+            Wrote::Unknown(why, _) => log.extend(Self::unknown(n, "comment", &why)),
+            Wrote::Held(hold) => self.held(n, "a comment", &hold, log),
+            Wrote::Unrecorded => log.push(Self::unrecorded(n)),
         }
+        None
     }
 
     /// A label change, and what follows one that worked (A6): its line, its
@@ -920,6 +921,12 @@ impl Writer {
                 None => Some(false),
             };
             if !self.still_due(n, want, there, log) {
+                return;
+            }
+        }
+        if let Some(read) = a.get("as_read") {
+            let turns = read.get("turns").and_then(Value::as_u64);
+            if !self.still_as_read(n, text(read, "label"), turns, log) {
                 return;
             }
         }
@@ -973,6 +980,43 @@ impl Writer {
                 ));
             }
         }
+    }
+
+    /// Whether `label` went on or off issue `n` just as often as when the poll
+    /// read it, `turns` times. The history is read again now, and where it went
+    /// since, or that cannot be read, the label is left for the next poll.
+    fn still_as_read(
+        &mut self,
+        n: u64,
+        label: &str,
+        turns: Option<u64>,
+        log: &mut Vec<String>,
+    ) -> bool {
+        let only = [HappenedKind::Marked, HappenedKind::Unmarked];
+        let mark = (self.mark_of)(label);
+        let took = ticket(n)
+            .zip(self.ports.as_mut())
+            .map(|(key, h)| h.tickets.history(&key, Window::Whole(ALL_MAX), Some(&only)));
+        let now = match (&mark, took) {
+            (Some(mark), Some(Ok(took))) if !took.more => (took.items.iter())
+                .filter(
+                    |e| matches!(&e.what, Happened::Marked(m) | Happened::Unmarked(m) if m == mark),
+                )
+                .count(),
+            _ => {
+                log.push(format!(
+                    "WARN: who put {label} on #{n} could not be read again, so it stays until the next poll"
+                ));
+                return false;
+            }
+        };
+        let same = turns == Some(now as u64);
+        if !same {
+            log.push(format!(
+                "skip #{n}: the history of {label} is not the one this poll decided on, so it stays until the next poll"
+            ));
+        }
+        same
     }
 
     /// Whether issue `n` carries `mark` now, read on the tickets port; None
@@ -1350,15 +1394,62 @@ impl Writer {
         self.write_said(&said_file(&self.home, n), key, log);
     }
 
-    /// The record that this refusal's approval reply was told, made only
-    /// after a comment that worked. The directory is the reply's own:
-    /// created on the first tell, as the refresh writer does its own.
-    fn record_approval_said(&mut self, n: u64, key: &str, log: &mut Vec<String>) {
+    /// Tells `n` once what its approval wants. The record of the try, with its
+    /// time, is made first: with none no comment goes. That it was told is on
+    /// record only after the comment went. A poll that finds a try looks for its
+    /// comment before it says it again, for that poll can have ended anywhere.
+    fn say_approval(&mut self, n: u64, key: &str, say: &str, log: &mut Vec<String>) {
         let path = Home::new(&self.home).approval_said(n);
+        let before = std::fs::read_to_string(&path).ok();
+        let tried =
+            (before.as_deref()).and_then(|was| was.strip_prefix(TRIED)?.trim().parse::<i64>().ok());
+        if let Some(tried) = tried {
+            match self.said_since(n, say, tried) {
+                Some(Some(_)) => {
+                    self.write_said(&path, key, log);
+                    return;
+                }
+                Some(None) => {}
+                None => {
+                    log.push(format!(
+                        "WARN: whether #{n} was told what its approval wants could not be read; the next poll tries again"
+                    ));
+                    return;
+                }
+            }
+        }
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        self.write_said(&path, key, log);
+        let since = tried.unwrap_or_else(tehas_core::time::now);
+        if !self.write_said(&path, &format!("{TRIED}{since}"), log) {
+            return;
+        }
+        if self.say(n, say, log) {
+            self.write_said(&path, key, log);
+        }
+    }
+
+    /// The comment `say` of ours on `n`, where a try since `tried` made it: its
+    /// id and when that was, which by this host's clock is between the try and
+    /// now. Some(None) where the issue does not have it, or no read can tell;
+    /// None where it could not be read now.
+    fn said_since(&mut self, n: u64, say: &str, tried: i64) -> Option<Option<(String, i64)>> {
+        let (Some(ticket), Some(bound)) = (ticket(n), Bound::new(100)) else {
+            return Some(None);
+        };
+        let made = note(ticket.clone(), say, Vec::new());
+        let (h, since) = (self.ports.as_mut()?, At::new(tried));
+        if rules::read(&made, h, since, bound)? != Found::Landed {
+            return Some(None);
+        }
+        let notes = rules::notes(&ticket, h, bound)?;
+        let Some(id) = rules::landed_id(&made, &notes, since).flatten() else {
+            return Some(None);
+        };
+        let at = notes.iter().find(|c| c.id.as_str() == id)?.created.secs();
+        let now = tehas_core::time::now();
+        Some(Some((id, at.clamp(tried.min(now), now))))
     }
 
     /// Tells `n` once what `tehas:refine` does. The record that it was told is
@@ -1379,13 +1470,16 @@ impl Writer {
         }
     }
 
-    fn write_said(&self, path: &Path, key: &str, log: &mut Vec<String>) {
+    /// False where it could not be written, which is logged.
+    fn write_said(&self, path: &Path, key: &str, log: &mut Vec<String>) -> bool {
         // The reader compares the head of the file, so a key longer than that
         // would never be recognised and the hold would be said again forever.
         let key = &key[..key.len().min(SAID_MAX)];
-        if std::fs::write(path, key).is_err() {
+        let wrote = std::fs::write(path, key).is_ok();
+        if !wrote {
             log.push(format!("WARN: could not write {}", path.display()));
         }
+        wrote
     }
 
     /// The park's tell, made only after a comment that worked.

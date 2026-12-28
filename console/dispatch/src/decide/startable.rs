@@ -1,14 +1,13 @@
 //! What the start path would start on an issue's approval, read with no
 //! line and no action. Rule 6 starts on these answers and the demand counts
 //! them, so the issues the demand calls waiting are the ones a cycle would
-//! start: a host approval and an approval comment as much as a label
-//! (#5713).
+//! start: a host approval as much as a label (#5713).
 
 use super::clean::iso;
 use super::{has, when, EpicStands, Poll, BLOCKED, READY};
 use crate::snapshot::{HostStart, Listed};
 use crate::text;
-use tehas_core::credit::{Credit, Credited, Ended, Proof, Why as Refused};
+use tehas_core::credit::{Credit, Ended, Why as Refused};
 use tehas_core::events::{label_state, Events};
 
 /// What asks for the start of an issue.
@@ -27,16 +26,6 @@ pub(super) enum HostText {
     /// Changed since the host approved it: the host must approve it again.
     Changed,
     Unread,
-}
-
-/// What the approval comments say of a start.
-pub(super) enum ByComment {
-    /// A comment credits it.
-    Go(Credited),
-    /// A read failed: the issue waits for a later poll.
-    Wait(Refused),
-    /// No comment credits it; the refusal a person may be told, if any.
-    No(Option<Refused>),
 }
 
 impl Poll<'_> {
@@ -93,32 +82,11 @@ impl Poll<'_> {
         }
     }
 
-    /// The comment approval of `n`, when the setting is on, from this
-    /// poll's credits. A label that credits the start leaves the comments
-    /// out.
-    pub(super) fn by_comment(&self, n: u64) -> ByComment {
-        if !self.c.comment_approval {
-            return ByComment::No(None);
-        }
-        match self.credits.start_credit(n) {
-            Credit::Credited(c) if c.proof() == Proof::Comment => ByComment::Go(c),
-            Credit::Credited(_) => ByComment::No(None),
-            Credit::Not(
-                why @ (Refused::CommentUnread
-                | Refused::CommentMarkUnread
-                | Refused::CommentCapped
-                | Refused::HoldUnread),
-            ) => ByComment::Wait(why),
-            Credit::Not(why) => ByComment::No(Some(why)),
-        }
-    }
-
     /// When the approval a start of `n` rests on was given, read in the
-    /// order rule 6 reads it: the host's approval, a plan's record, an
-    /// approval comment, then the label. None when that reading starts
-    /// nothing: a host approval whose text changed or whose issue had its
-    /// approval taken off, a comment read that
-    /// failed, a label no allowed account applied. The checks after it
+    /// order rule 6 reads it: the host's approval, a plan's record, then the
+    /// label. None when that reading starts nothing: a host approval whose
+    /// text changed or whose issue had its approval taken off, a label no
+    /// allowed account applied. The checks after it
     /// (blockers, pull requests, size, image) hold a start a while; this
     /// says whether there is one to hold. The millwright's ready counts: the
     /// epic rule grants it on a person's ready on the epic, unless a removal
@@ -138,16 +106,9 @@ impl Poll<'_> {
         if label == READY && self.planned(n) {
             return Some(self.applied_at(n, READY));
         }
-        let ended = match self.by_comment(n) {
-            ByComment::Go(c) => return Some(when(&c)),
-            ByComment::Wait(_) => return None,
-            ByComment::No(why) => {
-                matches!(why, Some(Refused::CommentTakenOff | Refused::CommentHeld))
-            }
-        };
         match self.standing(n, label) {
             Credit::Credited(c) => Some(when(&c)),
-            Credit::Not(Refused::Millwright) if label == READY && self.epic_counts(n, ended) => {
+            Credit::Not(Refused::Millwright) if label == READY && self.epic_counts(n) => {
                 Some(self.applied_at(n, READY))
             }
             Credit::Not(_) => None,
@@ -161,16 +122,15 @@ impl Poll<'_> {
     }
 
     /// Whether the millwright's ready on `n` counts as a start to come: not
-    /// where a removal of the label or a hold ended the approval of its epic,
-    /// or its comment's (`ended`) and no approved epic stands over it.
-    pub(super) fn epic_counts(&self, n: u64, ended: bool) -> bool {
+    /// where a removal of the label or a hold ended the approval of its epic.
+    pub(super) fn epic_counts(&self, n: u64) -> bool {
         let epic = self.work(n).and_then(|w| w.parent);
         match epic.map(|p| self.epic_stands(p)) {
             Some(EpicStands::By(_, at)) => {
                 let held = epic.is_some_and(|p| self.epic_known_held(n, p, &at));
                 self.epic_outlasts(n, &at).is_ok() && !held
             }
-            _ => !ended,
+            _ => true,
         }
     }
 
