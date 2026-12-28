@@ -389,6 +389,9 @@ impl Locked<'_> {
     /// command that read a list which was taken away or replaced since writes
     /// nothing. The lock alone does not hold that ([`ReadFolder::remove_keys`]).
     /// Each new file has a name of its own, so no command renames another's.
+    ///
+    /// The order is the rule, and not to be tidied away: first the new file, then
+    /// the look at the list, then the rename.
     pub fn replace_keys(&self, bytes: &[u8], before: &Before) -> io::Result<()> {
         let path = self.folder.path(ReadFile::Keys);
         // What a cut write left goes with the next.

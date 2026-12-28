@@ -609,7 +609,8 @@ store against it, and the server's part on the host does so once a minute:
   removal waits for it, ends 75 and says that every key is shut. No other command brings the
   store back. Each writes its new store to a file of its own name first, looks then whether
   the store is still the one that it had read, and renames last; the removal takes the store,
-  every such new file, and the store once more. A removal that was
+  every such new file, and the store once more. A `make` that had found no store at all is
+  taken as one that came after the removal: its own new key is good, and no other is in it. A removal that was
   stopped looks at the store that is there and says whether a key still opens; it opens one
   only where nothing can be changed in `~/tehas/read` itself. If there is still no room after
   that, the command ends 1, the second time and each time after it too, while the log cannot
