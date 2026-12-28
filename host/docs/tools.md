@@ -393,6 +393,11 @@ container's ceiling all have 24 GiB for it (`TEHAS_VERIFY_MEMORY_GB`), and
 beside the build elsewhere. `TEHAS_VERIFY_MEMORY` names another mount, or none
 when it is empty.
 
+The last step fails when `git status` lists other changed or untracked files
+than when the run began, and names each one that is new or gone. What stood
+there before the run is no fault. It cannot say who made a file: leave the
+checkout alone while the gate runs, or run it again.
+
 Four laws in `console/operator/tests/gate_real_laws.rs` stand the operator's
 units under your user's own service manager. The three that start the
 operator's service need a manager that can hide the homes from a unit and give

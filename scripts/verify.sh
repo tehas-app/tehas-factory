@@ -72,6 +72,9 @@
 # whose words console/.config/nextest.toml lets through, has a "skip" line of
 # its own after it. TEHAS_USER_UNITS_REQUIRED=1 makes the laws that need this
 # user's service manager fail there instead.
+# The last step holds that git sees the same changed and untracked files in the
+# checkout as when the run began, and names each that is new or gone. It cannot
+# know who made one: a person at work in the same checkout reads the same there.
 #
 # Every run keeps the whole output of its steps in a log of its own,
 # $TEHAS_VERIFY_LOGS/<mode>-<UTC time>-<pid>.log (default
@@ -297,6 +300,19 @@ if [ -z "${TEHAS_VERIFY_FRESH:-}" ] && key=$(tree_key "${1:-}") && [ -n "$key" ]
   fi
   exit "$rc"
 fi
+
+# What git would call changed or untracked here. Outside a repository there
+# is nothing to compare, and the step at the end says so.
+tree_state() { git --no-optional-locks status --porcelain --untracked-files=all; }
+tree_state >"$tmp/tree" 2>/dev/null || rm -f "$tmp/tree"
+same_tree() {
+  tree_state >"$tmp/tree.now" || return 1
+  ! cmp -s "$tmp/tree" "$tmp/tree.now" || return 0
+  LC_ALL=C comm -13 <(LC_ALL=C sort "$tmp/tree") <(LC_ALL=C sort "$tmp/tree.now") | sed 's/^/new   /'
+  LC_ALL=C comm -23 <(LC_ALL=C sort "$tmp/tree") <(LC_ALL=C sort "$tmp/tree.now") | sed 's/^/gone  /'
+  echo "git sees other changed or untracked files than when this run began. A step or somebody else may have done it: this does not say who."
+  return 1
+}
 
 # Why a step that ended 0 did not check everything it names, or empty when it
 # checked it all. Only the three steps that can under-check ask: the name
@@ -789,6 +805,16 @@ elif has node; then
   step "a plugin's view in a browser" node test/browser/plugin-view-check.mjs
 else
   echo "skip  a plugin's view in a browser (node is not installed)"
+fi
+tree_step="the checkout is as it was when the run began"
+if [ -e "$tmp/tree" ]; then
+  if runs "$tree_step"; then
+    rc=0
+    same_tree >"$tmp/out" 2>&1 || rc=$?
+    report "$tree_step" "$rc" "$tmp/out"
+  fi
+else
+  echo "skip  $tree_step (git reads no checkout here)"
 fi
 if [ "${#left[@]}" -gt 0 ]; then
   # The documentation tests run after the Rust tests, in the same job: left

@@ -142,7 +142,7 @@ t_lacks "$t_out" "passed already"
 
 t_case "a tree changed during the run is not kept"
 fresh
-echo "$tree/a.txt" >"$T/touch"
+echo "$tree/a.txt" >"$T/touch" && echo two >"$tree/a.txt" # changed already, so git status says the same at both ends
 t_run "$gate"
 t_eq "$t_rc" 0
 rm "$T/touch"

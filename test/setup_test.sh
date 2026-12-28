@@ -847,8 +847,7 @@ fresh
 rm -rf "$plug_home" && rm -f "$cfg/adapter-sock.env"
 run_setup "${args[@]}"
 t_eq "$t_rc" 0
-t_contains "$t_out" "tehas setup: the last step is root's:"$'\n  sudo git '
-t_contains "$(tail -n 2 <<<"$t_out")" " && sudo /opt/tehas/bootstrap.sh plugins $(id -un) --repo acme/widget"$'\n  then reboot, or '
+t_step "$(tail -n 4 <<<"$t_out" | grep -A3 "tehas setup: the last step is root's:$")" "plugins $(id -un) --repo acme/widget"$'\n  then reboot, or '
 t_lacks "$(t_calls systemctl)" "dispatch"
 t_case "a setup with the real install.sh owes no follow-up after it, and install.sh --check exits 0"
 fresh
