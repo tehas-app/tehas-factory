@@ -19,8 +19,11 @@ use std::sync::Once;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tehas_core::home::Socket;
+use tehas_core::read_folder::{alive_text, ReadFile, ReadFolder, Written};
 use tehas_core::read_front::{Caller, LINE, SOCKET};
+use tehas_core::read_keys;
 use tehas_core::testing::write_exe;
+use tehas_core::time::now;
 use tehas_ops::read_serve;
 
 /// For what must come: long, so that a busy machine is no failure.
@@ -67,6 +70,8 @@ impl Host {
     fn of(world: World) -> Host {
         let host = Host(world);
         host.0.stub(DOCKER_BIN, DOCKER);
+        host.0.stub("timedatectl", r#"cat "$T/clock""#);
+        fs::write(host.at("clock"), "yes\n").unwrap();
         fs::write(host.at("processors"), "32\n").unwrap();
         host.front(FRONT);
         let pins = format!("CADDY_VERSION=2.8.4\nCADDY_DIGEST={}\n", digest());
@@ -288,6 +293,147 @@ fn the_part_on_the_host_gets_its_words_and_no_setting() {
         folder.display()
     );
     has(&words, &start);
+}
+
+// --- the look before the start ------------------------------------------------
+
+const HOUR: i64 = 3600;
+
+impl Host {
+    fn read(&self) -> ReadFolder {
+        ReadFolder::of(&self.0.at())
+    }
+
+    fn put_time(&self, at: i64) {
+        let folder = self.read();
+        let locked = folder.lock(COMES).unwrap();
+        locked
+            .write(ReadFile::Alive, alive_text(at).as_bytes())
+            .unwrap();
+    }
+
+    /// The certificate and a key, made as a person makes them.
+    fn with_a_key(name: &str) -> (Host, String) {
+        let host = Host::new(name);
+        host.done("read-cert", &["make"]);
+        let words = ["make", "--name", "north", "--rights", "status", "--json"];
+        let made = host.done("read-key", &words);
+        let (_, key) = made.split_once("\"key\":\"").unwrap();
+        (host, key.split('"').next().unwrap().to_string())
+    }
+
+    #[track_caller]
+    fn done(&self, verb: &str, words: &[&str]) -> String {
+        let run = self.0.tehas(verb, words);
+        assert_eq!(run.rc, 0, "{verb} {words:?}");
+        run.out
+    }
+
+    fn opens(&self, key: &str) -> bool {
+        let header = format!("Bearer {key}");
+        read_keys::check(&self.read(), Some(&header), now()).is_ok()
+    }
+}
+
+/// The harm: a machine that was restored takes old keys before a person has
+/// come.
+#[test]
+fn an_old_state_keeps_the_port_shut_until_a_person_confirms_it() {
+    let (host, key) = Host::with_a_key("read-serve-old");
+    let old = now() - 2 * HOUR;
+    host.put_time(old);
+    host.refuses(78, "tehas read confirm");
+    assert_eq!(host.read().written(), Written::At(old));
+    has(&host.done("read", &["confirm"]), "confirmed");
+    host.starts();
+    assert!(host.opens(&key));
+}
+
+/// The harm: a key that was taken out is good again after a restore, though the
+/// written steps were run.
+#[test]
+fn after_a_restore_the_steps_shut_out_the_old_keys_and_the_port_opens() {
+    let (host, key) = Host::with_a_key("read-serve-restore");
+    let old_pin = host.done("read-cert", &["show"]);
+    host.put_time(now() - 2 * HOUR);
+    host.refuses(78, "tehas help read-cert");
+    host.done("read-key", &["remove", "--all"]);
+    host.done("read-cert", &["make", "--replace"]);
+    // The switch is not done.
+    let run = host.0.tehas("read", &["confirm"]);
+    assert_eq!(run.rc, 1, "{}", run.out);
+    has(&run.out, "tehas read-cert switch --to ");
+    let (_, pin) = run.out.split_once("--to ").unwrap();
+    let pin = &pin[..64];
+    lacks(&old_pin, pin);
+    host.done("read-cert", &["switch", "--to", pin]);
+    host.done("read", &["confirm"]);
+    host.starts();
+    assert!(!host.opens(&key));
+}
+
+/// The harm: the machine makes its own fresh time, or a certificate, and takes
+/// old keys.
+#[test]
+fn with_keys_and_no_time_the_port_stays_shut_and_nothing_is_made() {
+    let (host, _) = Host::with_a_key("read-serve-gone");
+    let files = [ReadFile::Alive, ReadFile::Current].map(|file| host.read().path(file));
+    for file in &files {
+        fs::remove_file(file).unwrap();
+    }
+    host.refuses(78, "no written time");
+    for file in &files {
+        assert!(!file.exists(), "{file:?}");
+    }
+    host.put_time(now() + 20);
+    host.starts();
+}
+
+/// The harm: a folder that stood open to every account is closed without a
+/// word, and what was read or put there is trusted.
+#[test]
+fn a_folder_of_the_keys_that_others_can_open_is_78_and_not_mended() {
+    let (host, _) = Host::with_a_key("read-serve-open");
+    let folder = host.read().dir().to_path_buf();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o777)).unwrap();
+    host.refuses(78, "the port stays shut");
+    assert_eq!(mode(&folder), 0o777);
+}
+
+/// The harm: a stolen key that was taken out is good again with an old list.
+#[test]
+fn an_old_list_is_put_right_at_the_start_and_one_without_its_log_is_78() {
+    let (host, key) = Host::with_a_key("read-serve-list");
+    let list = host.read().path(ReadFile::Keys);
+    let old = fs::read(&list).unwrap();
+    host.done("read-key", &["remove", "--all"]);
+    fs::write(&list, &old).unwrap();
+    assert!(host.opens(&key));
+    host.starts();
+    assert!(!host.opens(&key));
+
+    fs::write(&list, &old).unwrap();
+    fs::remove_file(host.read().log_dir().join("keys.log")).unwrap();
+    host.refuses(78, "tehas read-key list");
+    assert!(!host.opens(&key));
+}
+
+/// The harm: a machine that starts before its clock is right stays without the
+/// interface, or compares with a wrong time.
+#[test]
+fn it_waits_for_the_clock_with_the_port_shut() {
+    let host = Host::new("read-serve-clock");
+    // The clock is right from the fourth question on.
+    host.0.stub(
+        "timedatectl",
+        r#"echo asked >>"$T/asked"
+[ "$(wc -l <"$T/asked")" -lt 4 ] && echo no || echo yes
+if [ -e "$T/front.pid" ]; then echo early >"$T/early"; fi"#,
+    );
+    let run = host.starts();
+    has(&run.out, "until the system says that its clock is");
+    assert!(host.seen("asked").lines().count() >= 4);
+    assert!(!host.at("early").exists());
 }
 
 // --- how it ends --------------------------------------------------------------

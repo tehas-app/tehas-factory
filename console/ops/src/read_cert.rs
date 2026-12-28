@@ -155,10 +155,7 @@ fn run(
     Ok(match &ask.verb {
         Verb::Show => {
             let held = served(folder)?;
-            let state = State {
-                standing: folder.standing(now, synchronised()),
-                written: folder.written(),
-            };
+            let state = State::of(folder, now, synchronised());
             if ask.json {
                 line(&ShowObject {
                     api: 1,
@@ -291,12 +288,23 @@ fn served(folder: &ReadFolder) -> Result<Files, Fail> {
 
 /// Whether the server would open its port on this folder, judged by the rule
 /// of its start. Nothing is written: a fresh time would hide an old state.
-struct State {
+pub(crate) struct State {
     standing: Standing,
     written: Written,
 }
 
 impl State {
+    pub(crate) fn of(folder: &ReadFolder, now: i64, synchronised: bool) -> State {
+        State {
+            standing: folder.standing(now, synchronised),
+            written: folder.written(),
+        }
+    }
+
+    pub(crate) fn standing(&self) -> Standing {
+        self.standing
+    }
+
     fn at(&self) -> Option<i64> {
         match self.written {
             Written::At(t) => Some(t),
@@ -305,7 +313,7 @@ impl State {
     }
 
     /// Why the port would stay shut and what a person does about it.
-    fn shut(&self) -> Option<String> {
+    pub(crate) fn shut(&self) -> Option<String> {
         let at = self.at().map(time::iso).unwrap_or_default();
         let why =
             match self.standing {

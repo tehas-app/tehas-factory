@@ -8,8 +8,12 @@
 //! The container is a security boundary: every argument of it is [`run_args`]
 //! and pinned below and in console/tests/read_serve.rs.
 //!
+//! The port opens on a state that a look calls good ([`look`]).
+//!
 //! Exit: 78 what a new start does not mend, 64 another word, 1 all else: the
 //! two parts do not end by themselves.
+
+pub mod look;
 
 use std::env;
 use std::fs;
@@ -29,6 +33,7 @@ use tehas_core::read_front::{MOUNT, PORT, SOCKET};
 use tehas_core::{mask, sandbox, settings};
 
 use crate::mcp;
+use look::{Clock, Looks};
 
 const NAME: &str = "tehas-read";
 /// Where the container has the four folders, under their names in the home.
@@ -242,10 +247,14 @@ fn prepare(home: &str, docker: &str) -> Result<Run, Refused> {
         fs::create_dir_all(open)
             .map_err(|e| failed(format!("could not make {}: {e}", open.display())))?;
     }
-    for private in [&runs, &read, &Home::new(home).socket_dir(Socket::ReadFront)] {
+    for private in [&runs, &Home::new(home).socket_dir(Socket::ReadFront)] {
         mcp::snapshot_dir(private).map_err(failed)?;
     }
-    holds_no_socket(&folders(home)).map_err(unusable)?;
+    // One that is there is not mended: what stood open may have been read, and
+    // the look refuses it.
+    if fs::symlink_metadata(&read).is_err() {
+        mcp::snapshot_dir(&read).map_err(failed)?;
+    }
     let (private, sums) = mcp::masked().map_err(failed)?;
     say(&format!(
         "the read server hides {} secret values and {} names of this host",
@@ -368,6 +377,11 @@ fn passed(parts: [Option<u8>; 2]) -> u8 {
     }
 }
 
+/// What comes before the port: the look.
+fn ready(looks: &mut Looks) -> Result<(), Refused> {
+    looks.opens().map_err(unusable)
+}
+
 /// Start both parts, wait until one ends, and end the other.
 pub fn run(run: &Run, listen: SocketAddr, docker: &str) -> u8 {
     match both(run, listen, docker) {
@@ -439,8 +453,13 @@ fn serve() -> u8 {
     }
     let docker = mcp::DOCKER;
     let set = |name: &str| env::var(name).unwrap_or_default();
-    let prepared = listen(&set("TEHAS_HOST_ADDR"))
-        .and_then(|at| Ok((prepare(&set("TEHAS_HOME"), docker)?, at)));
+    let home = set("TEHAS_HOME");
+    let mut looks = Looks::of(&home, Clock::of_host());
+    let prepared = listen(&set("TEHAS_HOST_ADDR")).and_then(|at| {
+        let made = prepare(&home, docker)?;
+        ready(&mut looks)?;
+        Ok((made, at))
+    });
     match prepared {
         Ok((made, at)) => run(&made, at, docker),
         Err((status, why)) => {

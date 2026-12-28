@@ -460,8 +460,18 @@ does not start when one of [the files the mask reads](/host#what-the-mask-reads)
 there and cannot be read, or when one of the four folders holds a socket or a named
 pipe, which a read-only mount does not close. It names the file.
 
+Before the port opens it looks at the state of the interface:
+
+- It waits until the system calls its clock synchronised (`timedatectl`). The port is
+  shut that long.
+- The time in `~/tehas/read/alive` must fit the clock. After a stop of more than an hour
+  a person says [`tehas read confirm`](/tools-control#tehas-read-cert) first, and after a
+  restore the steps there come before that.
+- The keys must be ones that `keys.log` vouches for. `tehas read-key list` says what is
+  wrong with them and what to do.
+
 | Exit | Meaning |
 | ---- | ------- |
 | 1    | One of the two parts ended, or something that a new start can mend: Docker does not answer, or the program is not installed |
 | 64   | Another word than `serve` |
-| 78   | A new start does not mend it: a setting, an address in `TEHAS_HOST_ADDR` that is a name, a file of secrets that cannot be read, a socket or a pipe in a folder, a port that is taken, or a 78 of either part |
+| 78   | A new start does not mend it: a setting, an address in `TEHAS_HOST_ADDR` that is a name, a file of secrets that cannot be read, a socket or a pipe in a folder, a port that is taken, a state or keys that keep the port shut, or a 78 of either part |
