@@ -1296,12 +1296,13 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
             Some((begun, Duration::from_secs(took)))
         };
         let all = all();
-        let said = slowest(&all, &[at(0, 50), None, at(5, 60)]);
+        let said = slowest(&all, &[at(45, 15), None, at(0, 50)]);
         let lines: Vec<&str> = said.lines().collect();
-        assert_eq!(lines.len(), 6, "{said}");
-        assert_eq!(lines[1], "  5 to 65: tehas-mcp::mcp");
-        assert_eq!(lines[2], "  0 to 50: console::surface");
+        let (short, long) = ("  45 to 60: console::surface", "  0 to 50: tehas-mcp::mcp");
+        assert!(lines[0].contains("took longest"), "{said}");
+        assert_eq!(lines[1..3], [long, short]);
         assert!(lines[3].contains("ended last"), "{said}");
+        assert_eq!(lines[4..], [short, long]);
         assert_eq!(slowest(&all, &[None, None, None]), "");
     }
 

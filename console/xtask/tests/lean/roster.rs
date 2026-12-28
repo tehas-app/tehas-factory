@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+use tehas_core::testing;
 
 const PASSES: &str = "#[test]\nfn passes() {}\n";
 const RED: &str = "#[test]\nfn fails() { panic!() }\n#[test]\nfn passes() {}\n";
@@ -80,14 +81,12 @@ impl Tree {
     /// empty registry, so nothing builds offline before a fetch, and with no
     /// network where the tree holds `no-network`. It notes its arguments.
     fn path(&self) -> String {
-        use std::os::unix::fs::PermissionsExt as _;
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let stub = CARGO
             .replace("TREE", &self.0.display().to_string())
             .replace("REAL", &cargo);
-        self.write("bin/cargo", &stub);
-        let stub = self.0.join("bin/cargo");
-        fs::set_permissions(stub, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(self.0.join("bin")).unwrap();
+        testing::write_exe(self.0.join("bin/cargo"), stub).unwrap();
         format!(
             "{}:{}",
             self.0.join("bin").display(),
@@ -836,7 +835,7 @@ fn a_mark_that_names_the_running_program_stops_nothing() {
     let t = Tree::new("own", &[("a/tests/ok.rs", PASSES)]);
     let own = t.0.join("console/target/debug/tehas-lean");
     fs::create_dir_all(own.parent().unwrap()).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_tehas-lean"), &own).unwrap();
+    testing::copy_exe(env!("CARGO_BIN_EXE_tehas-lean"), &own).unwrap();
     let mark = format!("program {}\n", own.display());
     t.write("console/target/lean-test.mark", &mark);
     let mut c = Command::new(&own);
