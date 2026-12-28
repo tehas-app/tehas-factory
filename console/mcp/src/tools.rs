@@ -1000,6 +1000,8 @@ pub enum Call {
     Log(logs::LogArgs),
     Search(logs::SearchArgs),
     Status,
+    /// A status of the read interface, which says what could not be read.
+    ReadStatus,
     Issues(IssuesArgs),
     Endings,
     Console(ConsoleArgs),
@@ -1051,7 +1053,7 @@ impl Call {
         match self {
             Call::Log(_) => "factory_log",
             Call::Search(_) => "factory_search",
-            Call::Status => "factory_status",
+            Call::Status | Call::ReadStatus => "factory_status",
             Call::Issues(_) => "factory_issues",
             Call::Endings => "factory_endings",
             Call::Console(_) => "factory_console",
@@ -1098,6 +1100,7 @@ pub(crate) fn answer(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogGuar
             return Ok((out, Some(place)));
         }
         Call::Status => status(live)?.into(),
+        Call::ReadStatus => status(live)?.owning_up(live).into(),
         Call::Issues(asked) => issues(live, asked)?.into(),
         Call::Endings => endings(live)?.into(),
         Call::Console(asked) => console(live, asked)?.into(),
@@ -1407,6 +1410,31 @@ fn status(live: &Path) -> Result<StatusAnswer, ReadError> {
         hold: report.as_ref().and_then(held).map(Held::into_value),
         held: report.as_ref().and_then(held_issues),
     })
+}
+
+impl StatusAnswer {
+    /// With what could not be read said, as api/ promises it of the read
+    /// interface. The tool compares the times that are there alone, and the
+    /// health run writes an empty list of cycles also when it could not read
+    /// which run.
+    fn owning_up(mut self, live: &Path) -> StatusAnswer {
+        let is_time = |v: Option<&Value>| {
+            let text = v.and_then(Value::as_str);
+            text.and_then(tehas_core::time::from_iso).is_some()
+        };
+        let counted = self.queue.as_ref().and_then(|q| q.get("time"));
+        if !is_time(counted) || !is_time(self.generated_at.as_ref()) {
+            self.stale = Some(true);
+        }
+        let is_known = match read(live, "running.json") {
+            Ok(view) => view.is_object(),
+            // No cycle has run yet.
+            Err(ReadError::Source(bad)) => bad.fault == Fault::Missing,
+            Err(_) => false,
+        };
+        self.cycles = self.cycles.filter(|_| is_known);
+        self
+    }
 }
 
 /// The poll's report, None when there is none to read or it is of a poll
