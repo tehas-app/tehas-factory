@@ -292,7 +292,7 @@ fn the_private_key_is_in_no_output_no_argument_and_no_other_file() {
         }
     }
     assert!(read > 5, "{read}");
-    assert!(w.t().join("calls/id").is_file(), "no argument was recorded");
+    assert!(w.t().join("calls/timedatectl").is_file(), "no argument was recorded");
 }
 
 /// `TEHAS_SAMPLES_WRITE=1` writes them. Their certificates are throwaway ones:
