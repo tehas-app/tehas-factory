@@ -22,14 +22,14 @@ use serde::{Deserialize, Serialize};
 use tehas_core::clock;
 use tehas_core::exit;
 use tehas_core::home::Home;
-use tehas_core::read_folder::{LockError, Locked, ReadFolder, Standing, LOCK_WAIT};
+use tehas_core::read_folder::{
+    LockError, Locked, LogFile, LogLine, ReadFolder, Standing, LOCK_WAIT,
+};
 use tehas_core::read_keys::{self, is_id, is_name, Item, Key, Label, Right, Unreadable, MOST};
 use tehas_core::time::{self, iso};
 
 const USAGE: &str = "usage: tehas read-key make --name <name> --rights <right,...> [--days N] [--json] | list [--json] | remove <id> [--json] | remove --all [--json]";
 
-/// The kept log of the keys, in `read-log/`.
-const LOG: &str = "keys.log";
 /// How long a key works when nobody says, and at most.
 const DAYS: i64 = 90;
 const DAYS_MOST: i64 = 365;
@@ -164,6 +164,10 @@ struct Line {
     removed: Option<String>,
 }
 
+impl LogLine for Line {
+    const FILE: LogFile = LogFile::Keys;
+}
+
 impl Line {
     fn of(item: &Item) -> Line {
         let Label { id, name } = item.label().clone();
@@ -201,7 +205,7 @@ fn words_of(rights: &[Right]) -> Vec<String> {
 /// left half is passed over.
 fn logged(folder: &ReadFolder) -> Result<BTreeMap<String, Line>, Stop> {
     let text = folder
-        .read_log(LOG)
+        .read_log(LogFile::Keys)
         .map_err(|_| Stop(exit::FAILED, format!("{} cannot be read", at_log(folder))))?;
     Ok(text
         .lines()
@@ -210,16 +214,12 @@ fn logged(folder: &ReadFolder) -> Result<BTreeMap<String, Line>, Stop> {
         .collect())
 }
 
-fn append(locked: &Locked, lines: &[Line]) -> io::Result<()> {
-    let lines: Vec<String> = lines
-        .iter()
-        .map(serde_json::to_string)
-        .collect::<Result<_, _>>()?;
-    locked.append_log(LOG, &lines)
-}
-
 fn at_log(folder: &ReadFolder) -> String {
-    folder.log_dir().join(LOG).display().to_string()
+    folder
+        .log_dir()
+        .join(LogFile::Keys.name())
+        .display()
+        .to_string()
 }
 
 fn at_keys(folder: &ReadFolder) -> String {
@@ -329,15 +329,17 @@ fn make(
         .first_alive(now)
         .map_err(|e| unwritten("the time", &e))?;
     let line = Line::of(&item);
-    append(&locked, &[Line::of(&item)]).map_err(|e| unwritten(&at_log(folder), &e))?;
+    locked
+        .append_log(&[Line::of(&item)])
+        .map_err(|e| unwritten(&at_log(folder), &e))?;
     items.push(item);
     if let Err(e) = read_keys::save(&locked, &items) {
-        let _ = append(&locked, &[line.removed(now)]);
+        let _ = locked.append_log(&[line.removed(now)]);
         return Err(unwritten(&at_keys(folder), &e));
     }
     // The new key stands. Without these lines the old ones are still in the
     // log as made, with their end.
-    if let Err(e) = append(&locked, &gone) {
+    if let Err(e) = locked.append_log(&gone) {
         eprintln!(
             "tehas read-key: {}: the keys taken out for their age have no line: {e}",
             at_log(folder)
@@ -451,6 +453,9 @@ struct Removed {
     removed: Vec<Label>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     unreadable: bool,
+    /// Whether the log has the id that was asked for.
+    #[serde(skip)]
+    known: bool,
 }
 
 /// Take out the key `id`, or every key. The list is written first and the log
@@ -474,7 +479,9 @@ fn remove(folder: &ReadFolder, now: i64, id: Option<&str>) -> Result<Removed, St
     // What the log still has as made and the list has no more: the keys of a
     // list that could not be read, and those whose line was cut off.
     let known: Vec<Option<String>> = lines.iter().map(|l| l.id.clone()).collect();
-    let owed = logged(folder).map_err(after)?.into_values().filter(|l| {
+    let log = logged(folder).map_err(after)?;
+    let was_known = id.is_some_and(|id| log.contains_key(id));
+    let owed = log.into_values().filter(|l| {
         l.removed.is_none()
             && !known.contains(&l.id)
             && !stay.iter().any(|i| i.label().id == l.id)
@@ -486,11 +493,14 @@ fn remove(folder: &ReadFolder, now: i64, id: Option<&str>) -> Result<Removed, St
         removed = owed.iter().map(Line::label).collect();
     }
     lines.extend(owed);
-    append(&locked, &lines).map_err(|e| after(unwritten(&at_log(folder), &e)))?;
+    locked
+        .append_log(&lines)
+        .map_err(|e| after(unwritten(&at_log(folder), &e)))?;
     Ok(Removed {
         api: 1,
         removed,
         unreadable: unreadable_list,
+        known: was_known,
     })
 }
 
@@ -499,11 +509,37 @@ fn system_random(bytes: &mut [u8]) -> io::Result<()> {
     File::open("/dev/urandom")?.read_exact(bytes)
 }
 
+/// The answer on standard output, whole, or the status of what went wrong. A
+/// reader that has gone is no fault to tell a person of.
+fn say(text: &str) -> Result<(), Stop> {
+    match tehas_core::out::print(&format!("{text}\n")) {
+        exit::OK => Ok(()),
+        exit::CLOSED => Err(Stop(exit::CLOSED, String::new())),
+        rc => Err(Stop(rc, "the answer could not be written".into())),
+    }
+}
+
 fn print<T: Serialize>(answer: &T) -> Result<(), Stop> {
     let text = serde_json::to_string(answer)
         .map_err(|_| Stop(exit::FAILED, "the answer could not be written".into()))?;
-    tehas_core::outln!("{text}");
-    Ok(())
+    say(&text)
+}
+
+/// A new key whose answer was not written whole is taken out again: nobody was
+/// shown it.
+fn unshown(folder: &ReadFolder, now: i64, id: &str, Stop(rc, why): Stop) -> Stop {
+    let then = match remove(folder, now, Some(id)) {
+        Ok(_) => format!("the new key {id} is taken out again, as nobody was shown it"),
+        Err(Stop(_, why)) => {
+            format!("nobody was shown the new key {id}: take it out with tehas read-key remove {id} ({why})")
+        }
+    };
+    let why = if why.is_empty() {
+        "nobody read the answer".into()
+    } else {
+        why
+    };
+    Stop(rc, format!("{why}; {then}"))
 }
 
 fn keys(n: usize) -> String {
@@ -517,14 +553,17 @@ fn run(folder: &ReadFolder, clock: &Clock, ask: &Ask, json: bool) -> Result<(), 
         Ask::Make { name, rights, days } => {
             let made = make(folder, clock, &mut system_random, (name, rights, *days))?;
             let had = format!("the name {name} had {} already", keys(made.same_name));
-            if json {
-                print(&made)?;
-                eprintln!("tehas read-key: {had}; this key is not shown again");
+            let shown = if json {
+                print(&made)
             } else {
-                tehas_core::outln!(
+                say(&format!(
                     "key     {}\nid      {}\nname    {}\nrights  {}\nends    {}\n{had}; this key is not shown again",
                     made.key, made.id, made.name, made.rights.join(","), made.ends
-                );
+                ))
+            };
+            shown.map_err(|e| unshown(folder, clock.now, &made.id, e))?;
+            if json {
+                eprintln!("tehas read-key: {had}; this key is not shown again");
             }
         }
         Ask::List => {
@@ -533,20 +572,21 @@ fn run(folder: &ReadFolder, clock: &Clock, ask: &Ask, json: bool) -> Result<(), 
                 return print(&listed);
             }
             if listed.keys.is_empty() {
-                tehas_core::outln!("no keys");
+                return say("no keys");
             }
             let or = |v: Option<String>| v.unwrap_or_else(|| "?".into());
-            for k in listed.keys {
+            let lines = listed.keys.into_iter().map(|k| {
                 let rights = Some(k.rights.join(",")).filter(|r| !r.is_empty());
-                tehas_core::outln!(
+                format!(
                     "{}  {:<7}  {}  {}  {}",
                     or(k.id),
                     k.state,
                     or(k.ends),
                     or(k.name),
                     or(rights)
-                );
-            }
+                )
+            });
+            say(&lines.collect::<Vec<_>>().join("\n"))?;
         }
         Ask::Remove(_) | Ask::RemoveAll => {
             let id = match ask {
@@ -556,7 +596,17 @@ fn run(folder: &ReadFolder, clock: &Clock, ask: &Ask, json: bool) -> Result<(), 
             let gone = remove(folder, clock.now, id)?;
             let n = keys(gone.removed.len());
             let said = match id {
-                Some(id) if gone.removed.is_empty() => format!("there is no key {id}"),
+                // With no TEHAS_HOME that is the home of this account, which
+                // may be another than the one that was meant.
+                Some(id) if gone.removed.is_empty() => format!(
+                    "{} has no key {id}: {}",
+                    at_keys(folder),
+                    if gone.known {
+                        "it was taken out before"
+                    } else {
+                        "none was ever made here by that id"
+                    }
+                ),
                 Some(id) => format!("the key {id} is taken out"),
                 None if gone.unreadable => {
                     format!(
@@ -569,7 +619,7 @@ fn run(folder: &ReadFolder, clock: &Clock, ask: &Ask, json: bool) -> Result<(), 
                 print(&gone)?;
                 eprintln!("tehas read-key: {said}");
             } else {
-                tehas_core::outln!("{said}");
+                say(&said)?;
             }
         }
     }
@@ -595,7 +645,9 @@ pub fn main(given: &[String]) -> u8 {
     match run(&ReadFolder::of(&home), &clock, &ask, json) {
         Ok(()) => exit::OK,
         Err(Stop(rc, why)) => {
-            eprintln!("tehas read-key: {why}");
+            if !why.is_empty() {
+                eprintln!("tehas read-key: {why}");
+            }
             rc
         }
     }
@@ -645,7 +697,7 @@ mod tests {
     }
 
     fn lines(f: &ReadFolder) -> Vec<Line> {
-        let text = f.read_log(LOG).unwrap();
+        let text = f.read_log(LogFile::Keys).unwrap();
         text.lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
@@ -820,12 +872,12 @@ mod tests {
         let d = TestDir::new("key-line");
         let f = folder(&d);
         let one = made(&f, T, "north", 90);
-        let log = f.log_dir().join(LOG);
+        let log = f.log_dir().join(LogFile::Keys.name());
         let before = fs::read_to_string(&log).unwrap();
         remove(&f, T, Some(&one.id)).unwrap();
         fs::write(&log, format!("{before}{{\"id\":\"")).unwrap();
         assert!(remove(&f, T + 5, Some(&one.id)).unwrap().removed.is_empty());
-        let text = f.read_log(LOG).unwrap();
+        let text = f.read_log(LogFile::Keys).unwrap();
         assert!(text.ends_with(&format!("\"removed\":\"{}\"}}\n", iso(T + 5))));
         assert_eq!(text.lines().count(), 3);
     }
@@ -837,8 +889,8 @@ mod tests {
         let d = TestDir::new("key-nolog");
         let f = folder(&d);
         let one = made(&f, T, "north", 90);
-        fs::remove_file(f.log_dir().join(LOG)).unwrap();
-        fs::create_dir(f.log_dir().join(LOG)).unwrap();
+        fs::remove_file(f.log_dir().join(LogFile::Keys.name())).unwrap();
+        fs::create_dir(f.log_dir().join(LogFile::Keys.name())).unwrap();
         let before = stored(&f);
         let stop = make(&f, &at(T), &mut system_random, ("a", ALL, 1));
         assert_eq!(stop.map(|m| m.id).unwrap_err().0, exit::FAILED);
@@ -864,7 +916,10 @@ mod tests {
             }
             assert_eq!(
                 ask(&f, &one, T),
-                Err(Refusal::Ended { ends: T + DAY }),
+                Err(Refusal::Ended {
+                    id: one.id.clone(),
+                    ends: T + DAY
+                }),
                 "{seen_by}"
             );
             let shown = list(&f, &at(T)).unwrap();

@@ -4,16 +4,17 @@
 
 mod common;
 
-use common::schema_errors;
+use common::{schema_errors, World};
 use serde::Deserialize;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tehas_core::home::Home;
-use tehas_core::read_folder::ReadFolder;
-use tehas_core::read_keys::{check, Refusal, Right};
+use tehas_core::read_folder::{alive_text, ReadFile, ReadFolder};
+use tehas_core::read_keys::{self, check, Refusal, Right};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::write_exe;
 use tehas_core::time::now;
@@ -36,6 +37,10 @@ impl Host {
     /// `tehas <words>` with these settings in the environment, under a umask
     /// that takes nothing away.
     fn tehas(&self, env: &[(&str, &str)], words: &[&str]) -> Output {
+        self.command(env, words).output().unwrap()
+    }
+
+    fn command(&self, env: &[(&str, &str)], words: &[&str]) -> Command {
         let path = format!("{}:/usr/bin:/bin", self.t.join("bin").display());
         let mut c = Command::new("bash");
         c.args(["-c", "umask 000; exec \"$@\"", "bash"])
@@ -47,7 +52,7 @@ impl Host {
             .env("HOME", self.t.path())
             .env("TEHAS_HOME", &self.home)
             .envs(env.iter().copied());
-        c.output().unwrap()
+        c
     }
 
     fn folder(&self) -> ReadFolder {
@@ -131,7 +136,7 @@ fn the_printed_key_opens_what_it_was_given_until_it_is_removed() {
     let header = format!("Bearer {}", field("key"));
     let reader = check(&h.folder(), Some(&header), now()).unwrap();
     assert_eq!((reader.id(), reader.name()), (&*field("id"), "north"));
-    assert_eq!(reader.may(Right::Logs), Ok(()));
+    assert_eq!(reader.may(Right::Logs).unwrap().right(), Right::Logs);
     assert_eq!(
         reader.may(Right::Status),
         Err(Refusal::NoRight(Right::Status))
@@ -144,6 +149,96 @@ fn the_printed_key_opens_what_it_was_given_until_it_is_removed() {
         check(&h.folder(), Some(&header), now()),
         Err(Refusal::NoKey)
     );
+}
+
+/// A key that nobody was shown is not left behind, and the command ends with a
+/// status of its own and no panic.
+#[test]
+fn a_key_that_could_not_be_shown_is_taken_out_again() {
+    for json in [&["--json"][..], &[]] {
+        let h = Host::new("read-key-full");
+        let mut c = h.command(&[], &[&MAKE[..], json].concat());
+        c.stdout(
+            fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        );
+        let out = c.stderr(std::process::Stdio::piped()).output().unwrap();
+        let said = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains("taken out again"), "{said}");
+        let listed = h.tehas(&[], &["read-key", "list", "--json"]);
+        assert_eq!(crate::json(&listed, "read-key-list").keys, []);
+        for words in [
+            &["read-key", "list"][..],
+            &["read-key", "remove", "--all"],
+            &["read-cert", "make"],
+            &["read-cert", "show"],
+        ] {
+            let mut c = h.command(&[], words);
+            c.stdout(
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            );
+            assert_eq!(c.output().unwrap().status.code(), Some(1), "{words:?}");
+        }
+    }
+}
+
+/// An id that is not there is no error, and the answer says where it looked
+/// and whether the id was ever one of this home.
+#[test]
+fn remove_says_which_home_it_looked_in() {
+    let h = Host::new("read-key-home");
+    let made = h.tehas(&[], &[&MAKE[..], &["--json"]].concat());
+    let id = json(&made, "read-key-make").id;
+    let other = h.t.path().join("tehas-other");
+    fs::create_dir(&other).unwrap();
+    let env = [("TEHAS_HOME", other.to_str().unwrap())];
+    let remove = |env: &[(&str, &str)]| {
+        let out = h.tehas(env, &["read-key", "remove", &id]);
+        assert_eq!(out.status.code(), Some(0));
+        text(&out.stdout)
+    };
+    let said = remove(&env);
+    assert!(said.contains(other.to_str().unwrap()), "{said}");
+    assert!(said.contains("ever made"), "{said}");
+    assert!(remove(&[]).contains("is taken out"));
+    let said = remove(&[]);
+    assert!(said.contains(h.home.to_str().unwrap()), "{said}");
+    assert!(said.contains("taken out before"), "{said}");
+}
+
+/// A key made two days ago that has ended since, in the store of `w`, with the
+/// time that the running server writes; its header.
+fn ended(w: &World) -> String {
+    let f = ReadFolder::of(&w.at());
+    let day = 86_400;
+    let dates = (now() - 2 * day, now() - day);
+    let (item, key) = read_keys::make([1; 4], [1; 32], "north", &[Right::Logs], dates).unwrap();
+    let locked = f.lock(Duration::ZERO).unwrap();
+    read_keys::save(&locked, &[item]).unwrap();
+    let alive = alive_text(now());
+    locked.write(ReadFile::Alive, alive.as_bytes()).unwrap();
+    format!("Bearer {key}")
+}
+
+/// On a host where nobody types a command the health run is what puts an ended
+/// key down as ended, so that it stays so when the clock is set back.
+#[test]
+fn the_health_run_writes_an_ended_key_down() {
+    let w = World::new("read-key-health");
+    w.stub("timedatectl", "echo yes");
+    let header = ended(&w);
+    let f = ReadFolder::of(&w.at());
+    let before = now() - 86_400 - 3600;
+    assert!(check(&f, Some(&header), before).is_ok());
+    let ran = w.health();
+    let kind = check(&f, Some(&header), before).unwrap_err();
+    assert_eq!(kind.kind(), "key-ended", "{}", ran.out);
 }
 
 fn mode(p: &Path) -> u32 {

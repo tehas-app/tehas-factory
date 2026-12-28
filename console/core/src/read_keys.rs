@@ -326,22 +326,23 @@ pub fn make(
 }
 
 /// Why a request is refused for its key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// The store cannot be read. Nothing is open, whatever was sent.
     NoSource,
     /// No key, none of its form, a wrong one, a removed one, or one with a
     /// field or a right that this release does not know: all alike.
     NoKey,
-    /// The key is right and has passed its end.
-    Ended { ends: i64 },
+    /// The key `id` is right and has passed its end. The id is the store's, so
+    /// a log needs nothing of what the client sent.
+    Ended { id: String, ends: i64 },
     /// The key is good and has not this right.
     NoRight(Right),
 }
 
 impl Refusal {
     /// Its kind, the last word of the `type` of the answer.
-    pub const fn kind(self) -> &'static str {
+    pub const fn kind(&self) -> &'static str {
         match self {
             Refusal::NoSource => "no-source",
             Refusal::NoKey => "no-key",
@@ -353,27 +354,69 @@ impl Refusal {
 
 /// Who asks, with a good key. Made by [`check`] alone, so its rights are those
 /// that the store gave the key.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Reader {
-    id: String,
+///
+/// It lives no longer than the header it was made from, so it cannot be kept
+/// for the next request, when the key may be removed:
+///
+/// ```compile_fail
+/// use tehas_core::{read_folder::ReadFolder, read_keys::check};
+/// fn next(folder: &ReadFolder, headers: [String; 2]) {
+///     let mut kept = None;
+///     for header in headers {
+///         kept = kept.or(check(folder, Some(&header), 0).ok());
+///     }
+/// }
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reader<'r> {
+    id: &'r str,
     name: String,
     rights: Vec<Right>,
 }
 
-impl Reader {
+/// That a good key opens what needs one right. [`Reader::may`] alone makes it,
+/// so a function that gives a route's data and takes a `Grant` cannot be
+/// reached by a route that forgot to ask:
+///
+/// ```compile_fail
+/// use tehas_core::read_keys::{Grant, Reader, Right};
+/// fn forged<'a>(reader: &'a Reader<'a>) -> Grant<'a> {
+///     Grant { reader, right: Right::Logs }
+/// }
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct Grant<'r> {
+    reader: &'r Reader<'r>,
+    right: Right,
+}
+
+impl<'r> Grant<'r> {
+    pub fn reader(&self) -> &'r Reader<'r> {
+        self.reader
+    }
+
+    pub fn right(&self) -> Right {
+        self.right
+    }
+}
+
+impl Reader<'_> {
     /// The key's id, for the log and the counts. It is no secret.
     pub fn id(&self) -> &str {
-        &self.id
+        self.id
     }
 
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Whether the key opens what needs `right`.
-    pub fn may(&self, right: Right) -> Result<(), Refusal> {
+    /// The leave to read what needs `right`, when the key has it.
+    pub fn may(&self, right: Right) -> Result<Grant<'_>, Refusal> {
         if self.rights.contains(&right) {
-            Ok(())
+            Ok(Grant {
+                reader: self,
+                right,
+            })
         } else {
             Err(Refusal::NoRight(right))
         }
@@ -386,11 +429,11 @@ impl Reader {
 /// The key and its right are asked in two steps, because a server answers two
 /// other questions between them: [`Reader::may`] is the second, and only a
 /// [`Reader`] has it.
-pub fn check(
+pub fn check<'r>(
     folder: &ReadFolder,
-    authorization: Option<&str>,
+    authorization: Option<&'r str>,
     now: i64,
-) -> Result<Reader, Refusal> {
+) -> Result<Reader<'r>, Refusal> {
     let items = load(folder).map_err(|Unreadable| Refusal::NoSource)?;
     let (id, secret) = authorization.and_then(parts).ok_or(Refusal::NoKey)?;
     let hash: [u8; 32] = Sha256::digest(secret.as_bytes()).into();
@@ -408,10 +451,13 @@ pub fn check(
     // Two entries of one key say two things of it, so neither is believed.
     let key = found.filter(|_| count == 1).ok_or(Refusal::NoKey)?;
     if key.has_ended(now) {
-        return Err(Refusal::Ended { ends: key.ends });
+        return Err(Refusal::Ended {
+            id: key.id.clone(),
+            ends: key.ends,
+        });
     }
     Ok(Reader {
-        id: key.id.clone(),
+        id,
         name: key.name.clone(),
         rights: key.rights.clone(),
     })
@@ -499,11 +545,12 @@ mod tests {
             let reader = check(&f, Some(&header), T).unwrap();
             for right in Right::ALL {
                 let want = if rights.contains(&right) {
-                    Ok(())
+                    Ok(right)
                 } else {
                     Err(Refusal::NoRight(right))
                 };
-                assert_eq!(reader.may(right), want, "{rights:?}");
+                let may = reader.may(right).map(|grant| grant.right());
+                assert_eq!(may, want, "{rights:?}");
             }
         }
     }
@@ -518,7 +565,12 @@ mod tests {
         assert!(check(&f, Some(&header), T).is_ok());
         let ends = T + 90 * DAY;
         assert!(check(&f, Some(&header), ends - 1).is_ok());
-        assert_eq!(check(&f, Some(&header), ends), Err(Refusal::Ended { ends }));
+        // The refusal names the key, for the log.
+        let ended = Refusal::Ended {
+            id: "01010101".into(),
+            ends,
+        };
+        assert_eq!(check(&f, Some(&header), ends), Err(ended));
         let mut items = load(&f).unwrap().unwrap();
         items.remove(0);
         store(&f, &items);
@@ -604,6 +656,41 @@ mod tests {
         assert_eq!(label.name.as_deref(), Some("reader"));
     }
 
+    /// A key that this release would refuse is not given out by it.
+    #[test]
+    fn a_new_key_that_does_not_read_back_is_not_given_out() {
+        for (name, rights) in [
+            ("Not A Name", &[Right::Status][..]),
+            ("reader", &[]),
+            ("reader", &[Right::Status, Right::Status]),
+        ] {
+            assert!(make([1; 4], [1; 32], name, rights, (T, T + DAY)).is_err());
+        }
+    }
+
+    /// A store that others could have written opens nothing, as the commands
+    /// refuse it.
+    #[test]
+    fn a_store_that_is_open_to_others_or_behind_a_link_opens_nothing() {
+        use std::fs::{rename, set_permissions, Permissions};
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let d = TestDir::new("keys-open");
+        let f = folder(&d);
+        let (item, header) = key(1, &Right::ALL);
+        store(&f, &[item]);
+        let ask = || check(&f, Some(&header), T).map(|r| r.id().to_string());
+        let keys = f.path(ReadFile::Keys);
+        for (path, wide, narrow) in [(keys.as_path(), 0o666, 0o600), (f.dir(), 0o777, 0o700)] {
+            set_permissions(path, Permissions::from_mode(wide)).unwrap();
+            assert_eq!(ask(), Err(Refusal::NoSource), "{}", path.display());
+            set_permissions(path, Permissions::from_mode(narrow)).unwrap();
+            assert!(ask().is_ok());
+        }
+        rename(f.dir(), d.join("away")).unwrap();
+        symlink(d.join("away"), f.dir()).unwrap();
+        assert_eq!(ask(), Err(Refusal::NoSource));
+    }
+
     #[test]
     fn two_entries_of_one_key_are_neither_believed() {
         let d = TestDir::new("keys-twice");
@@ -625,7 +712,7 @@ mod tests {
         assert!(note_ended(&mut items, ends).unwrap());
         assert!(!note_ended(&mut items, ends).unwrap(), "once");
         store(&f, &items);
-        assert_eq!(check(&f, Some(&header), T), Err(Refusal::Ended { ends }));
+        assert_eq!(check(&f, Some(&header), T).unwrap_err().kind(), "key-ended");
     }
 
     /// Whatever is wrong with the store, no key is good and none is told why.
