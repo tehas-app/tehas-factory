@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::time::UNIX_EPOCH;
 use tehas_core::file::{read_regular, write_atomic, Temp, READ_BOUND};
 use tehas_core::plan::{clip_plan, text_of, CLIP};
-use tehas_core::question::{close_open_fence, q_clean, TURN_TEXT_MAX};
+use tehas_core::question::{close_open_fence, q_clean, QUESTION_MAX, TURN_TEXT_MAX};
 use tehas_core::verb::{Plans, Verb};
 use tehas_ports::{
     Happened, HappenedKind, Outcome, TicketDigest, TicketState, Unread, Window, ALL_MAX,
@@ -22,9 +22,6 @@ const STARTS: [&str; 2] = ["tehas:ready", "tehas:blocked"];
 
 /// How much of an answer the comment holds beside a whole turn's text.
 const ANSWER_MAX: usize = 15_000;
-
-/// How much of a question it holds, as the question's own comment would.
-const QUESTION_MAX: usize = 4_000;
 
 /// How much of the links to what the session filed.
 const LINKS_MAX: usize = 4_000;

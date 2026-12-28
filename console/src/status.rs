@@ -1,6 +1,5 @@
 //! The factory's state as the health file says it: the lines of `tehas
-//! status`, its `--json` object, and the lines `tehas top` puts in its frame
-//! (src/frame.rs), written once so the two cannot drift apart.
+//! status` and its `--json` object.
 //!
 //!   console status show <health file> <now> [--poll <line>] [--product <file>]
 //!     The lines of `tehas status`: the factory, the poll line given, the

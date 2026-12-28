@@ -21,26 +21,18 @@ out. The site shows the factory's live queue and the running cycle's console,
 and the manual that says how the factory is run.
 
 It succeeds when the team keeps it open, can tell at a glance what the factory
-is doing, and never has to distrust what it shows. The design may be playful;
-the facts may not be vague.
+is doing, and never has to distrust what it shows. The facts may not be vague.
 
 ## Brand Personality
 
 Tehas is serious business, but not a serious personality. Three words:
 industrious, playful, precise.
 
-The pixel design (`TEHAS_DESIGN=pixel`) carries that personality: the site
-drawn as a 16-bit machine would draw it, for a factory that is shown and
-demonstrated. The reference for form is Super Mario Bros. 3: its chunky
-outlines and its level of detail. The reference for colour is The Chaos Engine
-on the Amiga: muted and metallic, moss and mud, steel, brass and rust.
-
 The Amiga demoscene heritage (the Tehdas ASCII logo by Squarepusher and its
 credit) belongs in the footer only. It is a signature, not the theme.
 
-A factory that sets nothing is in the business register everywhere:
-beesknees26, IBM Plex on white panels with one muted green. Same voice, same
-facts, no 16-bit clothing.
+The site is in the business register everywhere: beesknees26, IBM Plex on white
+panels with one muted green. `DESIGN.md` describes it.
 
 Voice is short and plain, in the manner of game interface text: labels and
 counts. It may be dry. It does not cheer.
@@ -51,15 +43,12 @@ counts. It may be dry. It does not cheer.
   that score people or their work.
 - The dark navy SaaS dashboard with stat tiles and cyan accents.
 - Demoscene styling, other than the typeface, spreading beyond the footer.
-- Detail beyond the SMB3 level: gradients, soft shadows, smooth shading or
-  high-resolution illustration mixed into pixel art.
 
 ## Design Principles
 
-1. Decoration maps to something. A sprite or a lamp stands for something
+1. Decoration maps to something. A mark or a lamp stands for something
    real in the factory, or it is cut.
-2. One world, one level of detail. Everything on a page is drawn as if for
-   the same 16-bit machine, at the same pixel scale, from one palette.
+2. One look. Everything on a page draws on the tokens of one theme.
 3. Read-only and honest. The site never changes factory state and never
    invents progress.
 4. Sign it in the footer. The demoscene heritage is credited once, at the

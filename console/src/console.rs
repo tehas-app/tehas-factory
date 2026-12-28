@@ -1,7 +1,7 @@
 //! `tehas console <issue> [--json]`: the tail of the console file of an
-//! issue, as `tehas top` shows one on the screen. The tail rules, the plain
-//! name and the sanitizing stand in src/snapshot.rs, the one owner; this
-//! module only reads the arguments and prints.
+//! issue. The tail rules, the plain name and the sanitizing stand in
+//! src/snapshot.rs, the one owner; this module only reads the arguments and
+//! prints.
 //!
 //!   console tehas console <issue> [--after CURSOR] [--json]
 //!     The last lines of the issue's console file, masked as a log is, or

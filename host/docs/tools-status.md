@@ -1,9 +1,9 @@
 ---
-title: tehas status, api, disk, preview, top and analytics
+title: tehas status, api, disk, preview and analytics
 description: "What the factory is doing, what it speaks to a program, how full the host is, its previews, and its runs."
 ---
 
-# tehas status, api, disk, preview, top and analytics
+# tehas status, api, disk, preview and analytics
 
 ## tehas status
 
@@ -317,71 +317,11 @@ that writes the list.
 
 ## tehas top
 
-```
-tehas top                # one screen, redrawn every 2 seconds
-tehas top --once         # one frame as plain text
-tehas top --json         # the snapshot a frame is drawn from
-tehas top --every 10     # redraw every 10 seconds
-```
-
-One screen for a person, in the manner of `top`: is the factory taking work,
-what is in the queue and which issues are behind the counts, what the cycles are
-doing, which units run, and the tail of a cycle's
-console. It draws again every 2 seconds unless `--every` says otherwise; `q` or
-Ctrl-C ends it and leaves the terminal as it was. Without a terminal on standard
-output, and with `--once`, it prints one frame as plain text: no escape codes.
-
-It reads what the factory already writes under `~/tehas/live/` - the [health
-file](/tools-health#tehasbot-health), the queue snapshot, the cycles and
-the console of a cycle - asks `systemctl --user` about its units, and reads the
-host's own numbers from `/proc`, through the console beside the commands
-(`~/tehas/libexec/console top`, which also puts the snapshot together;
-without it there is no snapshot and the command says to run `install.sh`). No
-adapter call, no model call, no Docker call,
-no instance settings, and nothing is written. What it shows is as old as those
-files, and every section that has an age prints it. A file older than ten
-minutes is not believed, the same rule `tehas status` uses.
-
-The frame is drawn from one snapshot and from nothing else. `--json` prints that
-snapshot: `generatedAt`, one key per section (`factory`, `queue`, `cycle`,
-`host`, `units`, `console`) and `reading`, the raw reading of `/proc`
-the host section was computed from. A section whose source is missing,
-unreadable or too old to believe is `null`; the frame says so in one line and
-draws the rest. The factory line and the queue counts are the ones `tehas status`
-prints: both commands take them from the console (`console/src/status.rs`), so
-they cannot drift apart.
-A section added to the snapshot appears in `--json` without anything else
-changing. The snapshot is not public: it has no schema
-in `api/` and may change in any release. A program reads
-[`tehas status --json`](/api#tehas-status---json) instead.
-
-The host section compares two readings of `/proc`: the machine's cpu count, its
-three load averages, what share of its cpus and of its memory is in use between
-them, and up to fifteen processes with their pid, their short name from
-`/proc/<pid>/stat`, their share of a cpu, their share of memory and how long they
-have been running. A view that redraws hands the reading of one frame to the
-next, so a redraw measures the seconds since that frame instead of waiting; only
-a first frame, `--json` and `--once` take a second reading a second after the
-first. The reading a snapshot was computed from is in it under `reading`, which
-is how it is handed on; no frame draws it. A process is named by that short name only: the command line,
-and everything else under `/proc/<pid>/`, is never opened. A pid that was reused
-between the two readings is not shown. The figures are what changed between the
-readings, not the average since a process began. They sit between the cycle rows
-and the units; when the terminal is short the process rows go first, before the
-console lines.
-
-A frame follows the width and height of the terminal, also after a resize. Long
-lines are cut; nothing wraps and nothing scrolls. When the terminal is short,
-host process rows are dropped first, then console lines, then unit rows, then
-queue rows. Text that came out of a file has its control characters removed
-before it reaches the terminal. `COLUMNS` and `LINES` say what the size is when
-the terminal cannot be asked.
-
-Exit 0 when a frame was drawn or a snapshot printed, whatever the factory says:
-a `fail` or a stale health file is shown here, not returned - that is what
-`tehas status` is for. Exit 1 when there is no `~/tehas/live/` directory at all.
-Exit 64 on an unknown argument, or on a `--every` that is not a whole number
-from 1 to 64.
+The command shows nothing any more. With any words after it, it says so in one
+line on standard error and ends with exit 0; the name goes in 3.0. Use
+[`tehas status`](#tehas-status) for the factory, its queue and its cycles,
+[`tehas console <issue>`](#tehas-console) for one cycle, and the system's own
+`top` for the load of the host.
 
 ## tehas console
 
@@ -390,17 +330,15 @@ tehas console 7              # the tail of issue 7's console file
 tehas console 7 --json       # the same tail as one object
 ```
 
-The tail of the console file of one issue: the same file the screen above
-shows one tail of, and by the same rule. The cycle rows of
+The tail of the console file of one issue: the cycle rows of
 `~/tehas/live/running.json` name the file of the issue; with no row of its
 own the issue falls back to `console-<issue>.txt`. The bytes are sanitized,
 each kept line is masked as a log is (`DB_PASSWORD=***`), and the last 200
 non-empty lines are kept. Without `--json` the lines print
 one per line. The object, its fields and the samples stand in
 [`api/console.schema.json`](/api#tehas-console) and
-[api.md](/api#tehas-console); the command loads no settings, as `tehas top`
-does not. No adapter call, no model call, no Docker call, and nothing is
-written.
+[api.md](/api#tehas-console); the command loads no settings. No
+adapter call, no model call, no Docker call, and nothing is written.
 
 Exit 0 when the lines printed; 1 when there is no console file of that
 issue; 64 on a bad argument, or when neither `TEHAS_HOME` nor `HOME` is

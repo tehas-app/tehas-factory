@@ -4602,6 +4602,7 @@ impl<'a> Poll<'a> {
         // person's approval answers: the cycle may take it off (N4).
         st.extra.attention = has(labels, ATTENTION) && self.credits.labels_whole(n);
         driver.bind(&mut st.extra, &mut st.remove, labels);
+        st.extra.warning = (self.text(n).raw.text()).and_then(tehas_core::lean_says::warning);
         Ok(Some(st))
     }
 

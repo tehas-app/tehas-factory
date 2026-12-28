@@ -33,9 +33,6 @@
 {{- /* The public address of this host, for the absolute links that share
        previews need. Behind a TLS proxy the scheme is the forwarded one. */ -}}
 {{- $base := printf "%s://%s" (default (placeholder "http.request.scheme") (.Req.Header.Get "X-Forwarded-Proto")) .Req.Host | html -}}
-{{- /* The instance's design draws the whole site: beesknees26 unless
-       TEHAS_DESIGN says pixel. */ -}}
-{{- $design := "beesknees26" }}{{ if eq (env "TEHAS_DESIGN") "pixel" }}{{ $design = "pixel" }}{{ end -}}
 <!doctype html>
 <html lang="en">
   <head>
@@ -53,19 +50,11 @@
     <meta property="og:title" content="{{ $title }} - Tehas">
     <meta property="og:description" content="{{ $description }}">
     <meta property="og:url" content="{{ $base }}/{{ if not $isFrag }}{{ $path }}{{ end }}">
-    {{- if eq $design "pixel" }}
-    <meta property="og:image" content="{{ $base }}/fun/share.png">
-    {{- else }}
     <meta property="og:image" content="{{ $base }}/fun/share-logo.png">
-    {{- end }}
     <meta property="og:image:type" content="image/png">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
-    {{- if eq $design "pixel" }}
-    <meta property="og:image:alt" content="A pixel art factory with a wind turbine beside the word TEHAS">
-    {{- else }}
     <meta property="og:image:alt" content="The tehas logo, a white factory on a green square, beside the word TEHAS">
-    {{- end }}
     <meta name="twitter:card" content="summary_large_image">
     {{- /* Structured data for a manual page: the page as an article, where it
            sits under the front page, and its FAQ if it has one. toJson escapes
@@ -90,7 +79,7 @@
     <script type="application/ld+json">{{ dict "@context" "https://schema.org" "@graph" $graph | toJson }}</script>
     {{- end }}
     <link rel="icon" type="image/svg+xml" href="/fun/favicon.svg">
-    <link rel="stylesheet" href="/fun/theme-{{ $design }}.css">
+    <link rel="stylesheet" href="/fun/theme-beesknees26.css">
     <link rel="stylesheet" href="/fun/manual.css">
     {{- if and (env "TEHAS_SITE_ANALYTICS_SRC") (env "TEHAS_SITE_ANALYTICS_NAME") }}
     <script async src="{{ env "TEHAS_SITE_ANALYTICS_SRC" }}" data-site="{{ env "TEHAS_SITE_ANALYTICS_NAME" }}"{{ if eq (env "TEHAS_SITE_ANALYTICS_COOKIE") "1" }} data-cookie="true"{{ end }}></script>
@@ -101,16 +90,9 @@
 
     <header class="topbar topbar-short">
       <a class="brand" href="/" aria-label="Tehas, the front page">
-        {{- if eq $design "pixel" }}
-        <img src="/fun/factory.svg" width="100" height="50" alt="">
-        {{- else }}
         <img src="/fun/favicon.svg" width="50" height="50" alt="">
         <img class="wordmark" src="/fun/tehas-logotype.svg" width="99" height="28" alt="TEHAS">
         <small>FACTORY</small>
-        {{- end }}
-        {{- if eq $design "pixel" }}
-        <span>TEHAS</span>
-        {{- end }}
       </a>
       <nav class="menu" aria-label="Site">
         <a href="/dashboard">DASHBOARD</a>

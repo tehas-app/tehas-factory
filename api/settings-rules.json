@@ -80,17 +80,6 @@
       "reason": "expected on or off"
     },
     {
-      "name": "TEHAS_DESIGN",
-      "rule": "one-of",
-      "when": "always",
-      "default": "beesknees26",
-      "words": [
-        "beesknees26",
-        "pixel"
-      ],
-      "reason": "expected beesknees26 or pixel"
-    },
-    {
       "name": "TEHAS_DRIVER",
       "rule": "one-of",
       "when": "always",

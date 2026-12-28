@@ -91,10 +91,12 @@ for the rest. Give it:
 - one outcome, small enough for one pull request,
 - a `## Acceptance criteria` section with checkable items,
 - the files or area involved, if you know them,
-- the test file and the manual page the change will touch,
+- the manual page the change will touch, and a test only beside the source: the
+  lean driver [takes back](/new-project#the-spec-block-lean-needs) what a run
+  writes in a test file,
 - an `Out of scope` section naming the nearby files it must not touch.
 
-Name the tests and the pages even when they seem obvious: the plan fences the
+Name the pages even when they seem obvious: the plan fences the
 work to what the issue names, and a cycle that changes a file outside the
 fence parks with `verify-failed:develop` (see
 [Troubleshooting](/troubleshooting)). A deliverable that creates a file that
@@ -511,7 +513,6 @@ or to see or force a poll by hand on the host:
 ```
 tehas status                 # taking work? the queue, the current or last cycle, the slice's room
 tehas status --json          # the same for a program, with the demand (see the factory API)
-tehas top                    # the same overview, on one screen that redraws itself
 tehas dispatch --dry-run     # what would it do?
 tehas dispatch               # do it (returns once the cycle is started)
 tehas dispatch --soon        # ask for a poll from the timer's units, return at once
@@ -1409,7 +1410,10 @@ dispatcher's log says so.
    planner's proposals, and the comment after it holds the question and its
    choices, among them **Update this issue**. Reply with its number to take
    it, or in your own words to change the plan, and
-   the next turn drafts it again. Every turn of a session works on the
+   the next turn drafts it again. Where the plan's `pi-spec v1` block asks for
+   something [lean cannot deliver](/new-project#the-spec-block-lean-needs), the
+   question says so first, one line for each criterion, or in one sentence where
+   the lines would leave no room for the open points. Every turn of a session works on the
    commit the session started on.
 
    The planner opens each plan with a form of its own: the lines
@@ -1741,8 +1745,9 @@ the session there too, and the start takes `tehas:question` off, as a
 Every planning session gives the
 planner the issue brief, `~/tehas/lib/issue-brief.md`, after the issue's
 text. It says what a plan must be, since it may become the issue's own text:
-grounded in the code first, its files by exact path, a named test file for
-each acceptance criterion, what is out of scope, decisions and not options,
+grounded in the code first, its files by exact path, acceptance criteria that
+say what can be seen to happen and ask for a test only beside the source, what
+is out of scope, decisions and not options,
 nothing under `.github/` or `.pi/`, and no inventory of the request. Its title
 starts with its classification as a conventional-commit type, `feat:`, `fix:`,
 `chore:`, `docs:`, `test:` or `refactor:`, keeping one the request already
@@ -3486,7 +3491,7 @@ What you can do is watch it, on the [plain dashboard](/dashboard) or on the host
 
 ```
 tail -f ~/tehas/live/console-123.txt     # the console the dashboard shows
-tehas top                                # the same console, with the queue and the cycles
+tehas console 123                        # its last lines, masked
 tail -f ~/tehas/logs/work-123-*.jsonl    # the runner's NDJSON progress
 docker exec -it tehas-work-123 bash      # a shell in the cycle's container
 ```

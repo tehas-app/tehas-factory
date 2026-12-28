@@ -621,3 +621,32 @@ fn test_targets_are_the_test_kind_with_their_file_from_the_checkout() {
     }
     assert!(test_targets("{}").is_none());
 }
+
+/// A word it does not take, `--help` too, begins no gate: the script alone in
+/// an empty directory, where any step it began would write a line.
+#[test]
+fn the_gate_refuses_a_word_it_does_not_take_before_any_step() {
+    let d = TestDir::new("verify-words");
+    std::fs::create_dir(d.join("scripts")).unwrap();
+    let script = d.join("scripts/verify.sh");
+    std::fs::write(&script, include_str!("../../../../scripts/verify.sh")).unwrap();
+    for words in [
+        &["--help"][..],
+        &["--fast"],
+        &["--full", "--changed"],
+        &["--changed", ""],
+    ] {
+        let o = std::process::Command::new("bash")
+            .arg(&script)
+            .args(words)
+            .env("TEHAS_VERIFY_STOP", "1")
+            .env("TEHAS_VERIFY_LOGS", d.join("logs"))
+            .env("TMPDIR", d.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(64), "{words:?}: {said}");
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "", "{words:?}");
+        assert!(said.contains("--full and --changed"), "{words:?}: {said}");
+    }
+}

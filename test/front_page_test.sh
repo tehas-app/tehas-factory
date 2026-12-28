@@ -61,8 +61,8 @@ nav_labels() { # <page file>
   ' "$1"
 }
 
-# How many rows the menu links need in a row of this many pixels. Pixel's
-# monospace face is about 9.6px a character at body size: count 10px. A link
+# How many rows the menu links need in a row of this many pixels. A monospace
+# face is about 9.6px a character at body size: count 10px. A link
 # is 24px of type with 12px of padding above and below, a row of links 48px.
 # flex-wrap fills a row before it starts the next: this counts the greedy way.
 menu_rows() { # <labels> <row holds this many px> <gap between links>
@@ -75,9 +75,9 @@ menu_rows() { # <labels> <row holds this many px> <gap between links>
   ' <<<"$1"
 }
 
-# The height of the header band: its padding, the row the sprite makes, the
-# rows of links, the 4px rule under the band and the 8px Brass stripe painted
-# below that.
+# The height of the header band: its padding, the row the logo makes, the
+# rows of links, and at most 4px of rule under the band and 8px of stripe below
+# that.
 band() { # <padding px> <wordmark row px> <rows of links>
   echo $(($1 + $2 + $3 * 48 + 4 + 8))
 }

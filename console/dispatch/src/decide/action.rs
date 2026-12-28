@@ -370,6 +370,9 @@ pub struct StartExtra {
     /// writer binds the row it records to that cycle's own approval before
     /// it claims it, so a stale decision starts nothing.
     pub rests_attempt: Option<u64>,
+    /// What the lean driver cannot deliver of the issue's block
+    /// ([`tehas_core::lean_says::warning`]), for the comment of a new start.
+    pub warning: Option<String>,
 }
 
 /// Which credit a start rests on: the query and its issue, and the label
@@ -734,6 +737,9 @@ impl From<&CycleStart> for Value {
         if let Some(t) = x.rests_attempt {
             put("rests_attempt", json!(t));
         }
+        if let Some(w) = &x.warning {
+            put("warning", json!(w));
+        }
         if let Some(r) = &x.refresh {
             put("refresh_pr", json!(r.pr));
             put("refresh_url", json!(r.url));
@@ -785,6 +791,7 @@ mod tests {
                 credit: None,
                 attention: false,
                 rests_attempt: None,
+                warning: Some("w".into()),
             },
         }
     }
@@ -793,8 +800,8 @@ mod tests {
     fn a_start_s_extra_keys_override_none_of_its_own() {
         let v = Value::from(&Action::Start(Box::new(full())));
         let keys = v.as_object().unwrap().len();
-        // Its own keys, and the eight of the extra.
-        assert_eq!(keys, START_BASE.len() + 8, "{v}");
+        // Its own keys, and the nine of the extra.
+        assert_eq!(keys, START_BASE.len() + 9, "{v}");
     }
 
     #[test]

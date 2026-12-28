@@ -819,7 +819,7 @@ two forms:
   manual pages are what the repository's rules require a change to touch, so
   the plan's fence and the rules disagree
   (tehas-app/tehas-factory#159, trail-openers/pi-rukas#1250). Name in the issue every file
-  the change will touch, the test file and the manual page included, as
+  the change will touch, the manual page included, as
   step 1 of [Operating](/operating) says.
 - `verify command ... failed on the CONSOLIDATED tree`, or `exceeded its
   10-min timeout`. The product's gate failed on the change, or ran past its
