@@ -733,8 +733,8 @@ fn a_label_from_before_the_comment_comes_off_when_the_host_clock_is_behind() {
     let said = comments(&t);
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said[0].contains(&format!("Tehas took `{READY}` off this issue, so")));
-    let late = "Tehas took `tehas:blocked` off this issue as well.";
-    assert!(said[1].starts_with(late), "{said:?}");
+    let late = format!("Tehas took `{}` off this issue as well.", unnamed.0);
+    assert!(said[1].starts_with(&late), "{said:?}");
     nothing_fails(&t);
     let newer = [(READY, Some(site + 60))];
     reads_from(&mut t, &site_with(Some(site), &newer));
