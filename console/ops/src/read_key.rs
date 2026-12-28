@@ -874,12 +874,14 @@ fn take_out(
 /// That every key is shut, as there is no list and none can be written, and what
 /// is left to do. `log` has the lines of this removal when they are `written`.
 /// A removal by `id` speaks for that key alone: the others that an old list
-/// would open are counted, and None of `log` is one that cannot be read.
+/// would open are counted, and None of `log` is one that cannot be read. No old
+/// list is named as a way back: a removal that was cut off has no line, so its
+/// key would open again.
 fn shut(id: Option<&str>, log: Option<&Log>, written: bool) -> String {
     let ids = log.map_or(Vec::new(), |log| log.unlisted(&Store::default()));
     let left = ids.iter().filter(|other| Some(**other) != id).count();
     let others = format!(
-        "{} more can still be opened by an old list. Put the newest keys.json back with mode 0600 when there is room, which keeps what was not taken out, or take every key out: {}",
+        "{} more can still be opened by an old list. Take every key out: {}",
         keys(left),
         CLOSED.step
     );

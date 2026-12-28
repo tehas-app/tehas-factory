@@ -761,7 +761,7 @@ program. The commands take an id, which is no secret.
 
 **A key that was taken out never works again.** `keys.log` decides that. Each
 command and the health run hold the list against it, so an old `keys.json` that is
-put back alone brings no key back. If `keys.log` is missing, damaged, cut or cannot be
+put back alone brings no key back whose removal ended with 0. If `keys.log` is missing, damaged, cut or cannot be
 read, **no key is good**: `list` shows the keys as `closed`, and `list` and the
 health run say why. Then do one of two things:
 
@@ -774,10 +774,9 @@ not hold it. It opens nothing, but an older `keys.json` that is put back would o
 It is left when `remove --all` or `make` was cut off, or when `keys.json` was lost or came
 back from an older day. `list` and the health run say it until the key is out:
 
-- When there is no `keys.json`, put its newest copy back with mode 0600, or run
-  `tehas read-key remove --all`. The copy keeps the good keys: `keys.log` takes out again
-  those that were taken out since, and `list` then names those that were made since. When
-  more than `keys.json` came from the copy, or you have none, run `remove --all`.
+- When there is no `keys.json`, run `tehas read-key remove --all` and make new keys. Do not
+  put a copy of `keys.json` back: where a removal ended with 1, `keys.log` may not have its
+  line, and the copy would open that key again.
 - When there is one, run `tehas read-key remove <id>` for each id that they name. The keys
   that `list` shows go on working.
 

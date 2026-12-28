@@ -601,8 +601,9 @@ store against it, and the server's part on the host does so once a minute:
   removals it says that too, and to make room and run it again, as an old store that is put
   back before that could open its keys. With the store lost and no room for one,
   `remove <id>` says that every key is shut too. It speaks for its own key alone, says how
-  many others an old store could still open, and names both ways on for them: the newest
-  store put back, or `remove --all`.
+  many others an old store could still open, and names `remove --all` for them. It never
+  names an old store as a way back: a removal that was cut off has no line in the log, so
+  its key would open again.
 - **A first key** finds no store, or one with no key. The log is judged only against a store
   that holds keys, so a new home is not closed. If the log had lost lines, a line `empty`
   goes before the new key's, and no key of before it is good. A log that cannot be read closes
@@ -931,8 +932,8 @@ a key which the store does not hold is in `reason` alone. The status is then `wa
 | --- | --- |
 | The private key may be known to others | In this order: (1) `read-key remove --all`, (2) `read-cert make --replace`, (3) `read-cert switch`, (4) for each reader, a person has it drop every old pin and learn the new one, and only then does it get a new key. The keys go first, because a reader that meets the impostor still trusts the old pin and hands its key over. That key is then worth nothing. Until a reader has compared its pins the impostor can still show it false answers. That is a day at most, or three when the impostor blocks the command channel too, because the reader then stops |
 | `~/tehas/read` came back from an older day: a restored backup of the machine or of the home | Keys removed since would work again, and no list shows which they were. So **every key goes and a new certificate is made**, see the steps below. The restore of the store alone, as the manual has it, does not touch `~/tehas/read` and needs none of this |
-| `keys.json` alone came back from an older day | The kept log knows which keys were taken out, so they go again and the others work on, see "Keys". Keys made since are not in the list any more: `list` and the health file name them, a person takes each out by its id, and their readers get new ones |
-| `keys.json` is gone, or it lacks a key that was never taken out | `list` and the health file say so with the command to use, see "Keys": an older `keys.json` that is put back could open such a key. When the file is gone and the kept log is whole, its newest copy may be put back alone instead, as in the row above: the keys taken out since go again and the others work on |
+| `keys.json` alone came back from an older day | The kept log knows which keys were taken out, so they go again and the others work on, see "Keys". Keys made since are not in the list any more: `list` and the health file name them, a person takes each out by its id, and their readers get new ones. Where a removal ended 1 and was not run again to its end, its line may not be in the log: then `remove --all` |
+| `keys.json` is gone, or it lacks a key that was never taken out | `list` and the health file say so with the command to use, see "Keys": an older `keys.json` that is put back could open such a key. When the file is gone, `remove --all` is the only way: a removal that was cut off may have no line in the log, and a copy put back would open its key |
 | `keys.log` is missing, damaged, cut or cannot be read | No key is good, and `list` and the health file say so and why. A person puts the whole file back with mode 0600, or runs `read-key remove --all`, which keeps an unreadable one under another name, and makes new keys |
 | A machine that was copied | Both hold the same private key and the same keys, and a reader cannot tell them apart. The same steps are run on the copy. A copy that starts more than an hour later is noticed, see "An old state is noticed". One that starts within the hour is not, as it is the same in every file |
 | The factory was on 2.3 for a while | 2.3 has no command to remove a key, so one lost in that time is still in the store. The same steps are run on the return |
