@@ -11,9 +11,11 @@ const MIB: u64 = 1 << 20;
 /// once, cargo's own in it, and a part more for a run that falls out worse.
 const MEMORY: u64 = 512 * MIB;
 
-/// The scratch of one alone, most of it copies of the built programs: 2,547 MiB
-/// were measured with 8 at once.
-const SCRATCH: u64 = 320 * MIB;
+/// The scratch of one alone, most of it copies of the built programs, and a part
+/// more for a run that falls out worse: 2,249 MiB were measured with 4 at once
+/// and 6,689 with 14. In 3,000 MiB, the scratch of a cycle on a host of 32 GB,
+/// 9 at once ran out of room, and 4 took no longer than 14 do elsewhere.
+const SCRATCH: u64 = 700 * MIB;
 
 /// How many programs run at once, and why.
 #[derive(Debug, PartialEq, Eq)]
@@ -148,6 +150,14 @@ mod tests {
             "{why}"
         );
         assert!(why.ends_with("not known"), "{why}");
+    }
+
+    /// The room of a cycle's scratch on a host of 32 GB, and one with plenty.
+    #[test]
+    fn the_scratch_of_a_small_host_holds_what_was_measured() {
+        let at_once = |tmp| places(7, Some(2 * tmp), Some(tmp)).at_once;
+        assert_eq!(at_once(2_997 * MIB), 4);
+        assert_eq!(at_once(12 * GIB), 14);
     }
 
     #[test]
