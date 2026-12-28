@@ -18,6 +18,10 @@ use serde_json::Value;
 /// the day pi-rukas keeps them (trail-openers/pi-rukas#3115).
 const TAKES_TESTS_BACK: bool = true;
 
+/// What stands in for [`warning`] where there is no room for its lines. The
+/// comment of a cycle's start has room for them.
+pub const SHORT: &str = "The lean driver cannot deliver all of the `pi-spec v1` block as it is written. The comment of a cycle's start says what.";
+
 /// The most lines one block gets; the rest are counted.
 const MOST_LINES: usize = 5;
 /// The most characters of a path that are repeated, and of a criterion's id.
@@ -51,7 +55,7 @@ pub fn warning(body: &str) -> Option<String> {
         before = place.is_some();
         let mut line = String::new();
         if let Some(place) = place {
-            line += &format!(" asks for a test {}. The driver takes back what a run writes there, so the test will be missing and the pull request can stay a draft for it. Write what can be seen to happen, or ask for a test beside the source.", at(&place));
+            line += &format!(" {} be missing and the pull request can stay a draft for it. Write what can be seen to happen, or ask for a test beside the source.", asks(&place));
             named.push(place);
         }
         if c.get("verify").and_then(Value::as_str) == Some("manual") {
@@ -116,11 +120,16 @@ fn plain(path: &str) -> Option<String> {
         .then(|| format!("`{path}`"))
 }
 
-fn at(place: &str) -> String {
-    match plain(place) {
-        Some(p) => format!("at {p}"),
-        None => "in a tests folder".to_string(),
-    }
+/// What the criterion does with the place, up to "will". A file that only
+/// its name makes a test file may be a script: nobody says that it is a test.
+fn asks(place: &str) -> String {
+    let by_name = !place.split('/').any(is_test_folder);
+    let (does, what) = match plain(place) {
+        Some(p) if by_name => (format!("names the test file {p}"), "the change"),
+        Some(p) => (format!("asks for a test at {p}"), "the test"),
+        None => ("asks for a test in a tests folder".to_string(), "the test"),
+    };
+    format!("{does}. The driver takes back what a run writes there, so {what} will")
 }
 
 /// Where a criterion asks for a test that is taken back: the path, or nothing
@@ -148,6 +157,7 @@ fn place_in(sentence: &[&str], before: bool) -> Option<String> {
             && (is(i + 1, TESTS) || is(i + 2, TESTS)))
             || is(i, &["none"])
             || (is(i, &["not"]) && is(i + 1, &["in", "at", "under"]))
+            || (is(i, &["beside"]) && (is(i + 1, &["source"]) || is(i + 2, &["source"])))
     });
     let holds = any(&["tests", "cases"])
         && any(&["pass", "stay", "still", "remain", "unchanged"])
@@ -155,8 +165,12 @@ fn place_in(sentence: &[&str], before: bool) -> Option<String> {
     if denied || holds || !any(TESTS) {
         return None;
     }
-    if let Some(path) = bare.iter().find(|w| reads_as_path(w) && taken_back(w)) {
-        return Some((*path).to_string());
+    let path = (0..bare.len()).find(|&i| {
+        let not = i > 0 && is(i - 1, &["not"]);
+        !not && reads_as_path(bare[i]) && taken_back(bare[i])
+    });
+    if let Some(i) = path {
+        return Some(bare[i].to_string());
     }
     let folder = (0..low.len()).any(|i| {
         is(i, &["test", "tests", "__tests__"])
@@ -213,24 +227,27 @@ fn taken_back(path: &str) -> bool {
     let folder = path.trim_end_matches('/');
     let mut dirs: Vec<&str> = folder.split('/').collect();
     let base = dirs.pop().unwrap_or("");
-    // A name with no stop in it may be a folder: of documents, when a page in
-    // it would be one.
-    let document = if base.contains('.') {
+    // A name with no stop in it, or with a slash after it, is a folder's: of
+    // documents, when a page in it would be one.
+    let file = base.contains('.') && !path.ends_with('/');
+    let document = if file {
         is_document(&dirs, base)
     } else {
         is_document(&[dirs.as_slice(), &[base]].concat(), "page.md")
     };
-    // `TEST_BASENAME`: test or spec as a part of the name.
-    let named = base
-        .split(['.', '_', '-'])
-        .any(|part| TEST_WORDS.iter().any(|t| same(t, part)));
+    // `TEST_BASENAME`: test or spec as a part of a file's own name. A
+    // folder is a test folder only by its whole name.
+    let named = file
+        && base
+            .split(['.', '_', '-'])
+            .any(|part| TEST_WORDS.iter().any(|t| same(t, part)));
     let inside = is_test_folder(base) || dirs.iter().any(|d| is_test_folder(d));
     // `SELF_TEST_SUPPORT`.
     let low = base.to_ascii_lowercase();
     let support = low == "conftest.py"
         || low.ends_with(".snap")
         || low.split_once(".cy.").is_some_and(|(_, e)| !e.is_empty());
-    (!document && (named || inside)) || support
+    (!document && (named || inside)) || (file && support)
 }
 
 /// `isDocument`: prose at the root or under a documentation folder, and in no
@@ -357,6 +374,10 @@ mod tests {
             "A test/command criterion is a test of its own.",
             "The runner starts in a test directory of its own.",
             "The latest contest in src/attestation.rs has a test.",
+            "A test beside the source in src/a.rs reads tests/data/a.json.",
+            "A test beside its source, src/a.rs, reads tests/data/a.json.",
+            "A test in src/a.rs, not tests/a.rs, holds it.",
+            "A test holds console/core/src/mask/block_tests as it is.",
         ];
         for text in texts {
             assert_eq!(of(&[text], &[]), None, "{text}");
@@ -389,6 +410,10 @@ mod tests {
             "a/b.cy.ts",
             "docs/tests/a.md",
             "console/adapter/tests",
+            "src/test",
+            "src/test/",
+            "a/specs/",
+            "scripts/select-tests.sh",
         ] {
             assert!(taken_back(path), "{path}");
         }
@@ -400,9 +425,65 @@ mod tests {
             "docs/specs/a.md",
             "src/testing.rs",
             "src",
+            "console/core/src/mask/block_tests",
+            "console/dispatch/src/apply_tests",
+            "src/spec-parser/",
+            "src/spec-parser/read.rs",
+            "src/spec.d/",
         ] {
             assert!(!taken_back(path), "{path}");
         }
+    }
+
+    /// Every path of this repository: a folder is taken back only for a test
+    /// folder's name on it, and a file for that or for its own name.
+    #[test]
+    fn no_folder_of_this_repository_is_called_tests_for_a_part_of_its_name() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut open = vec![String::new()];
+        let (mut folders, mut files) = (Vec::new(), Vec::new());
+        while let Some(dir) = open.pop() {
+            for e in std::fs::read_dir(root.join(&dir)).unwrap() {
+                let e = e.unwrap();
+                let name = e.file_name().to_string_lossy().into_owned();
+                if [".git", "target", "node_modules"].contains(&name.as_str()) {
+                    continue;
+                }
+                let path = format!("{dir}{name}");
+                if e.file_type().unwrap().is_dir() {
+                    open.push(format!("{path}/"));
+                    folders.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+        let inside = |p: &str| p.split('/').any(is_test_folder);
+        for folder in &folders {
+            let want = inside(folder) && !folder.starts_with("docs/");
+            for path in [folder.clone(), format!("{folder}/")] {
+                assert_eq!(taken_back(&path), want, "{path}");
+            }
+        }
+        for file in files.iter().filter(|f| taken_back(f) && !inside(f)) {
+            let base = file.rsplit('/').next().unwrap().to_ascii_lowercase();
+            let own = ["test", "spec", ".snap", ".cy."];
+            assert!(own.iter().any(|w| base.contains(w)), "{file}");
+        }
+        for seen in ["console/core/src/mask/block_tests", "test", "docs/specs"] {
+            assert!(folders.iter().any(|f| f == seen), "{seen}");
+        }
+    }
+
+    #[test]
+    fn a_file_only_its_name_makes_a_test_file_is_not_said_to_be_a_test() {
+        let said = of(
+            &["scripts/select-tests.sh names the new file, and a test file names it too."],
+            &[],
+        );
+        assert!(said.unwrap().contains(
+            "- AC1 names the test file `scripts/select-tests.sh`. The driver takes back what a run writes there, so the change will be missing and "
+        ));
     }
 
     #[test]

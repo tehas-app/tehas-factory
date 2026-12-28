@@ -1415,7 +1415,8 @@ dispatcher's log says so.
    it, or in your own words to change the plan, and
    the next turn drafts it again. Where the plan's `pi-spec v1` block asks for
    something [lean cannot deliver](/new-project#the-spec-block-lean-needs), the
-   question says so first, one line for each criterion. Every turn of a session works on the
+   question says so first, one line for each criterion, or in one sentence where
+   the lines would leave no room for the open points. Every turn of a session works on the
    commit the session started on.
 
    The planner opens each plan with a form of its own: the lines

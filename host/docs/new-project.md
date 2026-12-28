@@ -136,9 +136,9 @@ size from the prose around it.
 - `size`: `S` or `M`. `L` is refused: split the issue.
 
 The driver takes back what a run writes in a test file: one in a folder
-`test/`, `tests/`, `__tests__/` or `spec/`, or one whose name says test or
-spec. So a criterion asks for no test there, and `paths` names no such file. It
-says what can be seen to happen, or asks for a test beside the source, in the
+`test/`, `tests/`, `__tests__/`, `spec/` or `specs/`, or one whose name
+says test or spec. So a criterion asks for no test there, and `paths` names no such
+file. It says what can be seen to happen, or asks for a test beside the source, in the
 source file itself or in one like `src/parse_laws.rs`. Changes to such a file
 are taken back too: where the issue cannot be done without them, it ends with a
 person. Tehas says so of a block, in the question under a drafted plan and in

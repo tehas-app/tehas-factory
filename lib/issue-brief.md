@@ -25,7 +25,7 @@ still holds, and leave nothing out that the cycle needs.
    - "Acceptance criteria": one testable bullet each: what can be seen to
      happen, or what a test beside the source checks. The cycle's driver takes
      back what a run writes in a test file: one in a folder `test/`, `tests/`,
-     `__tests__/` or `spec/`, or one whose name says test or spec. So ask for
+     `__tests__/`, `spec/` or `specs/`, or one whose name says test or spec. So ask for
      no test there, and put no such file on a path list. Beside the source a
      test stays in the source file itself or in one like `src/parse_laws.rs`.
      Name a change such a file cannot do without as work for a person.
