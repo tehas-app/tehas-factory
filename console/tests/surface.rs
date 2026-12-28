@@ -54,6 +54,10 @@ const BASELINES: [&str; 6] = [
 /// The open baseline: the last of [`BASELINES`].
 const OPEN_BASELINE: &str = BASELINES[BASELINES.len() - 1];
 
+/// The list with the planned names of the read interface: that of 2.4, the
+/// line that builds it. They leave it there when the feature ships.
+const PLANNED_BASELINE: &str = "api/surface-2.4.txt";
+
 /// The lines of the closed api/surface-2.0.txt, its comments included.
 const CLOSED_LINES: usize = 1331;
 
@@ -471,11 +475,11 @@ fn every_public_name_is_in_the_baseline() {
     assert!(new.is_empty(), "{}", append_message(&new));
 }
 
-/// The planned names of the open list are all those of the read interface and
+/// The planned names of 2.4's list are all those of the read interface and
 /// no other, and each is marked while it is building and no longer.
 #[test]
 fn the_planned_names_are_those_of_their_building_feature() {
-    let text = read(OPEN_BASELINE);
+    let text = read(PLANNED_BASELINE);
     let planned = planned(&text);
     let of: BTreeSet<&str> = planned.iter().map(|(f, _)| *f).collect();
     let listed: BTreeSet<&str> = FEATURES
@@ -483,7 +487,7 @@ fn the_planned_names_are_those_of_their_building_feature() {
         .filter(|f| f.name == "read-interface" && f.stage == Stage::Building)
         .map(|f| f.name)
         .collect();
-    assert_eq!(of, listed, "{OPEN_BASELINE}: the features of its marks");
+    assert_eq!(of, listed, "{PLANNED_BASELINE}: the features of its marks");
     for feature in FEATURES.iter().filter(|f| of.contains(f.name)) {
         let have: Vec<&str> = planned
             .iter()
@@ -498,18 +502,18 @@ fn the_planned_names_are_those_of_their_building_feature() {
             .collect();
         assert!(
             missing.is_empty(),
-            "{OPEN_BASELINE}: append these lines at its end:\n{}",
+            "{PLANNED_BASELINE}: append these lines at its end:\n{}",
             missing.join("\n")
         );
         let stray: Vec<&&str> = have.iter().filter(|n| !want.contains(**n)).collect();
         assert!(
             stray.is_empty(),
-            "{OPEN_BASELINE}: planned by nothing: {stray:?}"
+            "{PLANNED_BASELINE}: planned by nothing: {stray:?}"
         );
         assert_eq!(
             have.len(),
             want.len(),
-            "{OPEN_BASELINE}: a planned name twice"
+            "{PLANNED_BASELINE}: a planned name twice"
         );
     }
 }
@@ -518,7 +522,7 @@ fn the_planned_names_are_those_of_their_building_feature() {
 #[test]
 fn no_planned_name_is_public() {
     let (surface, listed) = (surface(), baseline());
-    for (_, name) in planned(&read(OPEN_BASELINE)) {
+    for (_, name) in planned(&read(PLANNED_BASELINE)) {
         assert!(!surface.contains(name), "{name} is on the surface");
         assert!(!listed.iter().any(|l| l == name), "{name} is in a baseline");
     }
