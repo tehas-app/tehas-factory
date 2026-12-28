@@ -296,12 +296,13 @@ The runs stay in the state store, and `TEHAS_PLUGIN=on` stays for the other
 plugins.
 
 Only the plugins' operator can open that data, so `remove` asks it to delete
-it. Where the operator does not answer, is of another version or still runs
-the plugin, the plugin is removed all the same. The command then says that the
-data is not deleted yet, and each `tehas update` asks again until it is. If you
-add the plugin from the same address before that, it finds its data again and
-keeps it. A line in `~/tehas/state/plugin-forget` stands for each plugin that
-waits for this.
+it. On a host where no operator ever ran there is none, and `remove` says
+nothing of it. Where the operator does not answer, is of another version or
+still runs the plugin, the plugin is removed all the same. The command then
+says that the data is not deleted yet, and each `tehas update` asks again until
+it is. If you add the plugin from the same address before that, it finds its
+data again and keeps it. A line in `~/tehas/state/plugin-forget` stands for
+each plugin that waits for this.
 
 The data belongs to the plugin's name and its repository's address together. A
 plugin of the same name from another repository never reads it, and neither
