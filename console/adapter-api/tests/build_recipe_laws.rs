@@ -217,14 +217,6 @@ fn a_warm_cache_and_a_missing_copy_still_build_the_bindings() {
             dir.join(name).is_file(),
             "the recipe did not remake host-wit/{name} when the tree came without it"
         );
-        // A copy of a later time than the recipe's start calls it back at the
-        // next command, and all that stands on this crate is built twice.
-        let time = |at: PathBuf| at.metadata().and_then(|m| m.modified()).unwrap();
-        assert_eq!(
-            time(dir.join(name)),
-            time(workspace().join("../api/adapter").join(name)),
-            "host-wit/{name} has the time of the file it is made of"
-        );
     }
     restore.finish();
 }

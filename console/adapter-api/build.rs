@@ -202,14 +202,6 @@ fn main() {
         if stood.as_deref() != Some(text.as_bytes()) {
             std::fs::write(dst.join(name), &text)
                 .unwrap_or_else(|why| panic!("host-wit/{name} does not write: {why}"));
-            // With the time of the file it is made of, as `cp -p` has it: cargo
-            // holds a watched file against the time this recipe began, so a
-            // copy of now would call it back at the next command, and each
-            // fresh checkout would build this crate and all above it twice.
-            let copy = std::fs::File::options().append(true).open(dst.join(name));
-            let time = std::fs::metadata(src.join(name)).and_then(|m| m.modified());
-            copy.and_then(|f| f.set_modified(time?))
-                .unwrap_or_else(|why| panic!("host-wit/{name} takes no time: {why}"));
         }
     }
 }
