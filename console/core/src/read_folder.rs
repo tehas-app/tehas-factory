@@ -529,35 +529,29 @@ mod tests {
         assert_eq!(mode(&f.log_dir().join("lock")), 0o600);
     }
 
-    /// The file in progress is closed to others too, at every moment that a
-    /// second thread can see.
+    /// The file in progress is closed to others too: as it is made, and with
+    /// all its bytes in it.
     #[test]
     fn a_file_is_the_owners_alone_while_it_is_written() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::cell::RefCell;
+        use std::rc::Rc;
         let d = TestDir::new("read-progress");
         let f = folder(&d);
         let locked = f.lock(Duration::ZERO).unwrap();
-        let done = AtomicBool::new(false);
-        let tmp = f.dir().join("next.pem.new");
-        let (seen, open) = std::thread::scope(|s| {
-            let watch = s.spawn(|| {
-                let (mut seen, mut open) = (0, 0);
-                while !done.load(Ordering::Relaxed) {
-                    if let Ok(m) = fs::symlink_metadata(&tmp) {
-                        seen += 1;
-                        open += u32::from(m.permissions().mode() & 0o077 != 0);
-                    }
-                }
-                (seen, open)
-            });
-            for _ in 0..100 {
-                locked.write(ReadFile::Next, &[b'x'; 4096]).unwrap();
-            }
-            done.store(true, Ordering::Relaxed);
-            watch.join().unwrap()
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let looks = Rc::clone(&seen);
+        crate::file::in_progress::watch(move |tmp| {
+            let bytes = fs::metadata(tmp).unwrap().len();
+            looks
+                .borrow_mut()
+                .push((tmp.to_path_buf(), bytes, mode(tmp)));
         });
-        assert!(seen > 0, "the file in progress was never seen");
-        assert_eq!(open, 0, "of {seen} looks");
+        for file in ReadFile::ALL {
+            locked.write(file, b"four").unwrap();
+            let tmp = f.dir().join(format!("{}.new", file.name()));
+            let want = [(tmp.clone(), 0, 0o600), (tmp, 4, 0o600)];
+            assert_eq!(seen.take(), want, "{file:?}");
+        }
     }
 
     #[test]
