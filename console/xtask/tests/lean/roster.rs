@@ -578,6 +578,7 @@ fn a_program_that_ends_before_its_tests_are_done_is_red() {
             ("b/tests/ok.rs", PASSES),
         ],
     );
+    // Beside each other, the second may have its verdict before the end.
     for threads in ["1", "4"] {
         let report = t.0.join("report.xml");
         let mut c = t.lean("lean-roster");
@@ -594,7 +595,7 @@ fn a_program_that_ends_before_its_tests_are_done_is_red() {
             "{tests:?}"
         );
         assert!(
-            said.contains("a::ends names 2 tests and gave no verdict of 2: a_ends, b_red"),
+            said.contains("a::ends names 2 tests and gave no verdict of "),
             "{said}"
         );
         assert!(
