@@ -376,3 +376,23 @@ fn confirm_needs_no_settings_and_shows_no_word_that_it_refuses() {
         lacks(&r.out, &line);
     }
 }
+
+/// With a key in the list a certificate that waits is a renewal: refused, a
+/// person could not confirm in the midst of one. With none served it is not.
+#[test]
+fn confirm_takes_a_renewal_that_waits_and_no_waiting_one_without_a_served_one() {
+    let w = host("confirm-next");
+    object(&w, &["make"]);
+    let words = ["make", "--name", "north", "--rights", "status"];
+    assert_eq!(w.tehas("read-key", &words).rc, 0);
+    object(&w, &["make"]);
+    let r = w.tehas("read", &["confirm"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "keys         1");
+
+    let shown = object(&w, &["show"]);
+    fs::remove_file(folder(&w).join("current.pem")).unwrap();
+    let r = w.tehas("read", &["confirm"]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(&r.out, &format!("switch --to {}", shown.pins()[1].unwrap()));
+}

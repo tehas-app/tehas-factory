@@ -708,5 +708,16 @@ fn the_start_replaces_no_certificate_that_it_cannot_use() {
     fs::remove_file(&path).unwrap();
     put(&f, ReadFile::Next, &good);
     shut("a certificate waits");
+    put(&f, ReadFile::Next, b"x");
+    shut("next.pem is no private key");
     assert!(!path.exists());
+}
+
+/// The harm: the unit ends with a status that its page does not have.
+#[test]
+fn a_lock_that_is_held_ends_the_start_with_1() {
+    let d = TestDir::new("cert-first-busy");
+    let f = folder(&d);
+    let _held = lock(&f).unwrap();
+    assert_eq!(first(&f, NOW).unwrap_err().0, 1);
 }

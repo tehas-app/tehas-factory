@@ -485,14 +485,17 @@ Before the port opens it looks at the state of the interface:
 - When there is no certificate it makes the first one and prints its pin. One that is
   there and cannot be used stays as it is, and the port stays shut.
 
-While it runs it looks again each minute, at all of this but the certificate, and
-writes the time. When two looks, two seconds apart, are bad, it closes the port and ends:
-with 78, or with 1 when only the clock is not synchronised any more, so that a new start
-waits for it. One bad look closes nothing.
+While it runs it looks again, at once and then each minute, at all of this but the
+certificate, and writes the time. It also looks whether the four folders are still the
+ones that the container was given: with another in the place of one, the server would go
+on with the old one, and a key taken out would still read. When two looks, two seconds
+apart, are bad, it closes the port and ends with 78. When only the clock is not
+synchronised any more, or a folder is another one, it ends with 1, and a new start waits
+for the clock and looks at the new folder. One bad look closes nothing.
 
 | Exit | Meaning |
 | ---- | ------- |
 | 0    | `TEHAS_READ_SERVER` is off |
-| 1    | One of the two parts ended, the clock is not synchronised any more, or something that a new start can mend: Docker does not answer, or the program is not installed |
+| 1    | One of the two parts ended, the clock is not synchronised any more, a folder of the container was changed for another, another command holds the lock of `~/tehas/read` too long, or something that a new start can mend: Docker does not answer, or the program is not installed |
 | 64   | Another word than `serve` |
 | 78   | A new start does not mend it: a setting, the plugins' gate on port 8083, an address in `TEHAS_HOST_ADDR` that is a name, a file of secrets that cannot be read, a socket or a pipe in a folder, a port that is taken, a state, keys or a certificate that keep the port shut, or a 78 of either part |
