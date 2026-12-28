@@ -58,9 +58,19 @@ impl Door {
         }
     }
 
+    /// The next connection of the server. One that does not come fails the
+    /// test, which would wait without end.
+    fn next(&self) -> UnixStream {
+        let mut fds = [PollFd::new(&self.listener, PollFlags::IN)];
+        let wait = Timespec::try_from(LONG).unwrap();
+        let ready = poll(&mut fds, Some(&wait)).unwrap();
+        assert_eq!(ready, 1, "no connection of the server waits");
+        self.listener.accept().unwrap().0
+    }
+
     /// A client from `address`, with nothing sent yet.
     fn client(&self, address: &str) -> UnixStream {
-        let (mut stream, _) = self.listener.accept().unwrap();
+        let mut stream = self.next();
         let address: IpAddr = address.parse().unwrap();
         stream.write_all(&Caller::new(address).line()).unwrap();
         stream.set_read_timeout(Some(LONG)).unwrap();
@@ -368,9 +378,7 @@ fn a_full_pool_makes_room_and_the_server_keeps_16_waiting() {
     assert_eq!(open.count(), 48);
     idle.clear();
     // Those that wait are taken first and do not count.
-    let waiting: Vec<UnixStream> = (0..SPARES)
-        .map(|_| door.listener.accept().unwrap().0)
-        .collect();
+    let waiting: Vec<UnixStream> = (0..SPARES).map(|_| door.next()).collect();
     door.listener.set_nonblocking(true).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert!(door.listener.accept().is_err(), "more than {SPARES} wait");
