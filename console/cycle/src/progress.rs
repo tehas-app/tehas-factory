@@ -239,8 +239,7 @@ fn is_number(v: &J, n: f64) -> bool {
 /// The reason as one masked line. Longer than a reader keeps, so a reader
 /// still sees that it was cut.
 fn reason_line(why: &str) -> String {
-    let line = tehas_core::mask::one_line(why, 2 * runner::REASON_MOST);
-    runner::cut(&line, 2 * runner::REASON_MOST)
+    runner::line(why, runner::in_reason, 2 * runner::REASON_MOST)
 }
 
 /// A word of the runner's, masked before it is filtered.

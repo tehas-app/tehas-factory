@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use tehas_core::mask;
 
 /// The result schema this reads.
 pub const RESULT_SCHEMA: u64 = 5;
@@ -152,7 +153,55 @@ pub const MOST: usize = 200;
 /// analytics gets is made here, before any other filter or cut. The factory's
 /// own words come out as they are.
 pub fn word(s: &str, keep: fn(char) -> bool, most: usize) -> String {
-    tehas_core::mask::word(s, keep, most).unwrap_or_default()
+    agreed(s, keep, most, &|s, most| {
+        mask::word(s, keep, most).unwrap_or_default()
+    })
+}
+
+/// A text of the runner's as one line of at most `most` characters, for a
+/// reader that filters it to the characters of `keep`.
+pub fn line(s: &str, keep: fn(char) -> bool, most: usize) -> String {
+    agreed(s, keep, most, &|s, most| {
+        cut(&mask::one_line(s, most), most)
+    })
+}
+
+/// What `made` gives of the text, when each reading of it agrees, and else
+/// [`mask::WITHHELD`]. A reading is the characters of `keep`, its lines joined
+/// without the blanks at their ends, or with one between them. It agrees when
+/// the mask leaves it as it is, or leaves what `made` does but for the blanks.
+/// A word, whose `keep` has no blank, is given whole or not at all.
+fn agreed(
+    s: &str,
+    keep: fn(char) -> bool,
+    most: usize,
+    made: &dyn Fn(&str, usize) -> String,
+) -> String {
+    let word = !keep(' ');
+    let filtered = s.chars().all(keep);
+    if filtered && !word {
+        return made(s, most);
+    }
+    // More than is read for `most` characters, so what stands at their end is
+    // read whole. The cut comes last.
+    let read = most.saturating_mul(16).max(4096).saturating_add(1 << 16);
+    let text = &s[..s.floor_char_boundary(read)];
+    let kept = |s: &str| -> String { s.chars().filter(|c| keep(*c)).collect() };
+    let left = |s: &str| kept(s).replace(' ', "");
+    let shown = left(&made(text, usize::MAX));
+    let mut agreed = !word || shown == left(text);
+    if !filtered {
+        let lines: Vec<String> = text.split('\n').map(|l| kept(l).trim().into()).collect();
+        for reading in [lines.concat(), lines.join(" ")] {
+            let masked = left(&mask::one_line(&reading, usize::MAX));
+            agreed &= masked == left(&reading) || (!word && masked == shown);
+        }
+    }
+    if agreed {
+        made(s, most)
+    } else {
+        mask::WITHHELD.to_string()
+    }
 }
 
 /// The most characters of the handoff that a comment gets.
@@ -162,6 +211,11 @@ const BODY_MOST: usize = 30_000;
 /// as many as the condensed stream keeps of a text (#718).
 pub const REASON_MOST: usize = 2000;
 const REASON_CUT: &str = " (cut)";
+
+/// The characters of a reason that its reader keeps.
+pub fn in_reason(c: char) -> bool {
+    c.is_ascii_alphanumeric() || " _.,:;/()=+-".contains(c)
+}
 
 /// A reason of at most REASON_MOST characters, ending ` (cut)` when it was
 /// longer. Cutting one already cut changes nothing.
@@ -325,7 +379,7 @@ fn outcome_of(r: &Node<RunResult>, issue: u64) -> Option<Outcome> {
         failed_step: said(&e.failed_step),
         last_step,
         park_reason: said(&e.park_reason),
-        handoff_body: tehas_core::mask::text(handoff.body.str(), BODY_MOST),
+        handoff_body: mask::text(handoff.body.str(), BODY_MOST),
         handoff_channel: plain(&handoff.channel),
         pr_state: plain(&e.pr_state),
         branch: plain(&e.branch),
@@ -648,11 +702,10 @@ pub fn progress_fields(text: Option<&str>) -> [String; 6] {
     if let Some(b) = v.review_held.get() {
         f[0] = b.to_string();
     }
-    f[1] = cut_reason(&keep(
-        &v.reason,
-        |c| c.is_ascii_alphanumeric() || " _.,:;/()=+-".contains(c),
-        usize::MAX,
-    ));
+    // The summary's reason went through `line` when it was made.
+    let reason = v.reason.get();
+    let reason = reason.and_then(|s| mask::word(s, in_reason, usize::MAX));
+    f[1] = cut_reason(&reason.unwrap_or_default());
     let from = match &v.from {
         Node::Object(from) => from.failure.get().map(|s| s.replace('\0', "")),
         Node::Absent | Node::Null => None,
