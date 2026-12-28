@@ -4,7 +4,7 @@
 //! pi-rukas's to judge.
 //!
 //! The paths are pi-rukas's own rule for the test files a lean run may not
-//! keep: `directTestFileProblem` in `extension/src/lean-direct-fold.ts` of
+//! keep: `directTestFileProblem` of its direct driver, in
 //! v3.0.0, with its document exception. The test folders a project names in
 //! `.pi/work.json` are not read here. In a criterion's prose few false alarms
 //! matter more than every wording, so a sentence is named only when it asks
