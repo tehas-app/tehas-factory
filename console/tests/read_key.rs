@@ -4,16 +4,17 @@
 
 mod common;
 
-use common::schema_errors;
+use common::{schema_errors, World};
 use serde::Deserialize;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tehas_core::home::Home;
-use tehas_core::read_folder::ReadFolder;
-use tehas_core::read_keys::{check, Refusal, Right};
+use tehas_core::read_folder::{alive_text, LogFile, LogLine, ReadFile, ReadFolder};
+use tehas_core::read_keys::{self, check, Refusal, Right, Store};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::write_exe;
 use tehas_core::time::now;
@@ -36,6 +37,10 @@ impl Host {
     /// `tehas <words>` with these settings in the environment, under a umask
     /// that takes nothing away.
     fn tehas(&self, env: &[(&str, &str)], words: &[&str]) -> Output {
+        self.command(env, words).output().unwrap()
+    }
+
+    fn command(&self, env: &[(&str, &str)], words: &[&str]) -> Command {
         let path = format!("{}:/usr/bin:/bin", self.t.join("bin").display());
         let mut c = Command::new("bash");
         c.args(["-c", "umask 000; exec \"$@\"", "bash"])
@@ -47,7 +52,24 @@ impl Host {
             .env("HOME", self.t.path())
             .env("TEHAS_HOME", &self.home)
             .envs(env.iter().copied());
-        c.output().unwrap()
+        c
+    }
+
+    /// The command while no file can grow past `kib` KiB: its status and its
+    /// words for a person.
+    fn tight(&self, kib: u32, words: &[&str]) -> (Option<i32>, String) {
+        let run = self.command(&[], words);
+        let script = format!("trap '' XFSZ; ulimit -f {kib}; exec \"$@\"");
+        let mut c = Command::new("bash");
+        c.args(["-c", &script, "bash"])
+            .arg(run.get_program())
+            .args(run.get_args())
+            .env_clear();
+        for (name, value) in run.get_envs() {
+            c.env(name, value.unwrap());
+        }
+        let out = c.output().unwrap();
+        (out.status.code(), text(&out.stderr))
     }
 
     fn folder(&self) -> ReadFolder {
@@ -131,7 +153,7 @@ fn the_printed_key_opens_what_it_was_given_until_it_is_removed() {
     let header = format!("Bearer {}", field("key"));
     let reader = check(&h.folder(), Some(&header), now()).unwrap();
     assert_eq!((reader.id(), reader.name()), (&*field("id"), "north"));
-    assert_eq!(reader.may(Right::Logs), Ok(()));
+    assert_eq!(reader.may(Right::Logs).unwrap().right(), Right::Logs);
     assert_eq!(
         reader.may(Right::Status),
         Err(Refusal::NoRight(Right::Status))
@@ -144,6 +166,296 @@ fn the_printed_key_opens_what_it_was_given_until_it_is_removed() {
         check(&h.folder(), Some(&header), now()),
         Err(Refusal::NoKey)
     );
+}
+
+/// A key that nobody was shown is not left behind, and the command ends with a
+/// status of its own and no panic.
+#[test]
+fn a_key_that_could_not_be_shown_is_taken_out_again() {
+    for json in [&["--json"][..], &[]] {
+        let h = Host::new("read-key-full");
+        let mut c = h.command(&[], &[&MAKE[..], json].concat());
+        c.stdout(
+            fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        );
+        let out = c.stderr(std::process::Stdio::piped()).output().unwrap();
+        let said = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains("taken out again"), "{said}");
+        let listed = h.tehas(&[], &["read-key", "list", "--json"]);
+        assert_eq!(crate::json(&listed, "read-key-list").keys, []);
+        for words in [
+            &["read-key", "list"][..],
+            &["read-key", "remove", "--all"],
+            &["read-cert", "make"],
+            &["read-cert", "show"],
+        ] {
+            let mut c = h.command(&[], words);
+            c.stdout(
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            );
+            assert_eq!(c.output().unwrap().status.code(), Some(1), "{words:?}");
+        }
+    }
+}
+
+/// On a full disk a removal cannot write its line. The key stops all the same,
+/// the command says that it is not done, and the next one writes the line. A
+/// key that finds no room for its line is not made.
+#[test]
+fn on_a_full_disk_a_key_goes_and_none_is_made() {
+    let h = Host::new("read-key-room");
+    let made = h.tehas(&[], &[&MAKE[..], &["--json"]].concat());
+    let made = json(&made, "read-key-make");
+    let header = format!("Bearer {}", made.key);
+    let list = h.home.join("read/keys.json");
+    let log = h.home.join("read-log/keys.log");
+    let old = fs::read_to_string(&list).unwrap();
+    // No file grows past 1 KiB, and the log is nearly there.
+    let mut full = fs::read_to_string(&log).unwrap();
+    let frame = "{\"name\":\"\"}\n".len();
+    let pad = "x".repeat(1020 - full.len() - frame);
+    full.push_str(&format!("{{\"name\":\"{pad}\"}}\n"));
+    fs::write(&log, &full).unwrap();
+    let tight = |words: &[&str]| h.tight(1, words);
+    let (rc, said) = tight(&MAKE);
+    assert_eq!(rc, Some(1), "{said}");
+    assert_eq!(fs::read_to_string(&list).unwrap(), old);
+    assert_eq!(fs::read_to_string(&log).unwrap(), full, "no half line");
+
+    let (rc, said) = tight(&["read-key", "remove", &made.id]);
+    assert_eq!(rc, Some(1), "{said}");
+    assert!(said.contains("run the command again"), "{said}");
+    let ask = || check(&h.folder(), Some(&header), now()).map(|_| ());
+    assert_eq!(ask(), Err(Refusal::NoKey));
+    assert_eq!(fs::read_to_string(&log).unwrap(), full, "no half line");
+
+    // There is room again.
+    let again = h.tehas(&[], &["read-key", "remove", &made.id]);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    fs::write(&list, old).unwrap();
+    assert!(h.tehas(&[], &["read-key", "list"]).status.success());
+    assert_eq!(
+        ask(),
+        Err(Refusal::NoKey),
+        "the old list brings nothing back"
+    );
+}
+
+/// A disk with no room at all: a stolen key goes with `remove --all`, because
+/// to take the list away needs none. With room again the next run ends it.
+#[test]
+fn with_no_room_at_all_remove_all_shuts_every_key() {
+    let h = Host::new("read-key-none");
+    let made = h.tehas(&[], &[&MAKE[..], &["--json"]].concat());
+    let made = json(&made, "read-key-make");
+    let header = format!("Bearer {}", made.key);
+    let ask = || check(&h.folder(), Some(&header), now()).map(|_| ());
+    let list = h.home.join("read/keys.json");
+    let old = fs::read_to_string(&list).unwrap();
+
+    let (rc, said) = h.tight(0, &["read-key", "remove", &made.id]);
+    assert_eq!(rc, Some(1), "{said}");
+    assert!(said.contains("the key still opens"), "{said}");
+    assert_eq!(ask(), Ok(()), "as it says");
+
+    let (rc, said) = h.tight(0, &["read-key", "remove", "--all"]);
+    assert_eq!(rc, Some(1), "{said}");
+    assert!(said.contains("every key is shut now"), "{said}");
+    assert!(said.contains("run the command again"), "{said}");
+    assert_eq!(ask(), Err(Refusal::NoKey));
+
+    let again = h.tehas(&[], &["read-key", "remove", "--all"]);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    fs::write(&list, old).unwrap();
+    assert!(h.tehas(&[], &["read-key", "list"]).status.success());
+    assert_eq!(
+        ask(),
+        Err(Refusal::NoKey),
+        "the old list brings nothing back"
+    );
+}
+
+/// With no room and a log that cannot be read, the list alone knows which ids
+/// are used up. It is not taken away, and the command says that the key opens.
+#[test]
+fn with_no_room_the_list_stays_when_it_alone_knows_the_ids() {
+    let h = Host::new("read-key-alone");
+    let made = h.tehas(&[], &[&MAKE[..], &["--json"]].concat());
+    let made = json(&made, "read-key-make");
+    let list = h.home.join("read/keys.json");
+    let old = fs::read_to_string(&list).unwrap();
+    let log = h.home.join("read-log/keys.log");
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+    let (rc, said) = h.tight(0, &["read-key", "remove", "--all"]);
+    assert_eq!(rc, Some(1), "{said}");
+    assert!(said.contains("the key still opens"), "{said}");
+    assert!(said.contains("is kept as"), "{said}");
+    assert_eq!(fs::read_to_string(&list).unwrap(), old);
+    let again = h.tehas(&[], &["read-key", "remove", "--all"]);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert!(fs::read_to_string(&log).unwrap().contains(&made.id));
+}
+
+/// Words that cannot be written stop no removal.
+#[test]
+fn remove_all_goes_through_when_nobody_can_be_told() {
+    let h = Host::new("read-key-mute");
+    let made = h.tehas(&[], &[&MAKE[..], &["--json"]].concat());
+    let header = format!("Bearer {}", json(&made, "read-key-make").key);
+    let log = h.home.join("read-log/keys.log");
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+    let full = fs::OpenOptions::new().write(true).open("/dev/full");
+    let mut c = h.command(&[], &["read-key", "remove", "--all"]);
+    let out = c.stderr(full.unwrap()).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let asked = check(&h.folder(), Some(&header), now()).map(|_| ());
+    assert_eq!(asked, Err(Refusal::NoKey));
+}
+
+/// A key that `list` cannot shut is not called shut, and the command fails.
+#[test]
+fn list_fails_while_a_removed_key_still_opens() {
+    let h = Host::new("read-key-stuck");
+    let made = h.tehas(&[], &[&MAKE[..], &["--json"]].concat());
+    let id = json(&made, "read-key-make").id;
+    let mode = |m| {
+        let read = h.home.join("read");
+        fs::set_permissions(read, fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o500);
+    let gone = h.tehas(&[], &["read-key", "remove", &id]);
+    let listed = h.tehas(&[], &["read-key", "list", "--json"]);
+    mode(0o700);
+    assert_eq!(gone.status.code(), Some(1));
+    assert_eq!(listed.status.code(), Some(1));
+    assert!(text(&listed.stdout).contains("\"state\":\"good\""));
+    assert!(text(&listed.stderr).contains("still opens"));
+}
+
+/// The run of the host that nobody types says that the keys are closed, with
+/// the command to use, and closes them for the server too.
+#[test]
+fn the_health_run_closes_the_keys_when_their_log_is_lost() {
+    let w = World::new("read-key-closed");
+    w.stub("timedatectl", "echo yes");
+    let f = ReadFolder::of(&w.at());
+    let dates = (now(), now() + 86_400);
+    let header = plant(&f, dates);
+    assert!(check(&f, Some(&header), now()).is_ok());
+    fs::remove_file(f.log_dir().join("keys.log")).unwrap();
+    let ran = w.health();
+    assert!(
+        ran.out.contains("tehas read-key remove --all"),
+        "{}",
+        ran.out
+    );
+    assert_eq!(check(&f, Some(&header), now()), Err(Refusal::NoSource));
+}
+
+/// Each word of a state and of `closed` that the schema has is one that `list`
+/// prints, and it tells a reader what a word that it does not know means.
+#[test]
+fn a_closed_list_fits_its_schema() {
+    let h = Host::new("read-key-schema");
+    assert!(h.tehas(&[], &MAKE).status.success());
+    fs::remove_file(h.home.join("read-log/keys.log")).unwrap();
+    let out = h.tehas(&[], &["read-key", "list", "--json"]);
+    let listed = json(&out, "read-key-list");
+    assert_eq!(listed.keys[0].state.as_deref(), Some("closed"));
+    let said = text(&out.stderr);
+    assert!(said.contains("tehas read-key remove --all"), "{said}");
+    let schema = common::root().join("api/read-key-list.schema.json");
+    let schema: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(schema).unwrap()).unwrap();
+    let state = &schema["properties"]["keys"]["items"]["properties"]["state"];
+    assert_eq!(
+        state["enum"],
+        serde_json::json!(["good", "ended", "unknown", "removed", "closed"])
+    );
+    let told = state["description"].as_str().unwrap();
+    assert!(told.contains("does not know takes the key as not good"));
+}
+
+/// An id that is not there is no error, and the answer says where it looked
+/// and whether the id was ever one of this home.
+#[test]
+fn remove_says_which_home_it_looked_in() {
+    let h = Host::new("read-key-home");
+    let made = h.tehas(&[], &[&MAKE[..], &["--json"]].concat());
+    let id = json(&made, "read-key-make").id;
+    let other = h.t.path().join("tehas-other");
+    fs::create_dir(&other).unwrap();
+    let env = [("TEHAS_HOME", other.to_str().unwrap())];
+    let remove = |env: &[(&str, &str)]| {
+        let out = h.tehas(env, &["read-key", "remove", &id]);
+        assert_eq!(out.status.code(), Some(0));
+        text(&out.stdout)
+    };
+    let said = remove(&env);
+    assert!(said.contains(other.to_str().unwrap()), "{said}");
+    assert!(said.contains("ever made"), "{said}");
+    assert!(remove(&[]).contains("is taken out"));
+    let said = remove(&[]);
+    assert!(said.contains(h.home.to_str().unwrap()), "{said}");
+    assert!(said.contains("taken out before"), "{said}");
+}
+
+/// The line of a key that was made.
+#[derive(serde::Serialize)]
+struct Made {
+    id: String,
+}
+
+impl LogLine for Made {
+    const FILE: LogFile = LogFile::Keys;
+}
+
+/// A key made two days ago that has ended since, in the store of `w`, with the
+/// time that the running server writes; its header.
+fn ended(w: &World) -> String {
+    let day = 86_400;
+    plant(&ReadFolder::of(&w.at()), (now() - 2 * day, now() - day))
+}
+
+/// A key with these dates in the store `f`; its header.
+fn plant(f: &ReadFolder, dates: (i64, i64)) -> String {
+    let (item, key) = read_keys::make([1; 4], [1; 32], "north", &[Right::Logs], dates).unwrap();
+    let locked = f.lock(Duration::ZERO).unwrap();
+    // As `make` does it: the line first, then the key.
+    let line = Made {
+        id: item.label().id.clone().unwrap(),
+    };
+    locked.append_log(&[line]).unwrap();
+    let store = Store {
+        items: vec![item],
+        ..Store::default()
+    };
+    read_keys::save(&locked, &store).unwrap();
+    let alive = alive_text(now());
+    locked.write(ReadFile::Alive, alive.as_bytes()).unwrap();
+    format!("Bearer {key}")
+}
+
+/// On a host where nobody types a command the health run is what puts an ended
+/// key down as ended, so that it stays so when the clock is set back.
+#[test]
+fn the_health_run_writes_an_ended_key_down() {
+    let w = World::new("read-key-health");
+    w.stub("timedatectl", "echo yes");
+    let header = ended(&w);
+    let f = ReadFolder::of(&w.at());
+    let before = now() - 86_400 - 3600;
+    assert!(check(&f, Some(&header), before).is_ok());
+    let ran = w.health();
+    let kind = check(&f, Some(&header), before).unwrap_err();
+    assert_eq!(kind.kind(), "key-ended", "{}", ran.out);
 }
 
 fn mode(p: &Path) -> u32 {

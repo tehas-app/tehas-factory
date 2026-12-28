@@ -9,27 +9,33 @@
 //!
 //! Each key made or taken out leaves a line in `read-log/keys.log`, which no
 //! container is given: its id, name, rights and dates, and never its hash. The
-//! line of a new key is written before the key is, so none is without one.
+//! line is written before the list changes, for a new key and for one that
+//! goes. Every command here and the health run hold the list against that log
+//! ([`log`]), so an old list that was put back brings no key back.
 //!
 //! Exit: 0 done; 1 a file could not be read or written; 64 a bad argument; 75
 //! another command held the lock too long; 78 no home is named.
 
-use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{self, Read};
+mod log;
 
-use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::PathBuf;
+
+use log::{compare, shuts, Line, Log};
+use serde::Serialize;
 use tehas_core::clock;
 use tehas_core::exit;
+use tehas_core::file::ReadError;
 use tehas_core::home::Home;
-use tehas_core::read_folder::{LockError, Locked, ReadFolder, Standing, LOCK_WAIT};
-use tehas_core::read_keys::{self, is_id, is_name, Item, Key, Label, Right, Unreadable, MOST};
+use tehas_core::read_folder::{LockError, Locked, LogFile, ReadFolder, Standing, LOCK_WAIT};
+use tehas_core::read_keys::{
+    self, is_id, is_name, Item, Key, Label, Right, Store, Unreadable, MOST,
+};
 use tehas_core::time::{self, iso};
 
 const USAGE: &str = "usage: tehas read-key make --name <name> --rights <right,...> [--days N] [--json] | list [--json] | remove <id> [--json] | remove --all [--json]";
 
-/// The kept log of the keys, in `read-log/`.
-const LOG: &str = "keys.log";
 /// How long a key works when nobody says, and at most.
 const DAYS: i64 = 90;
 const DAYS_MOST: i64 = 365;
@@ -146,80 +152,12 @@ fn days_of(text: &str) -> Option<i64> {
     (1..=DAYS_MOST).contains(&days).then_some(days)
 }
 
-/// A line of the kept log: a key as it was made, and again with `removed` when
-/// it was taken out. A key that is not known whole has what can be said of it.
-#[derive(Debug, Serialize, Deserialize)]
-struct Line {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    rights: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    made: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ends: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    removed: Option<String>,
-}
-
-impl Line {
-    fn of(item: &Item) -> Line {
-        let Label { id, name } = item.label().clone();
-        let key = item.key();
-        Line {
-            id,
-            name,
-            rights: key.map_or(vec![], |k| words_of(&k.rights)),
-            made: key.map(|k| iso(k.made)),
-            ends: key.map(|k| iso(k.ends)),
-            removed: None,
-        }
-    }
-
-    fn removed(self, now: i64) -> Line {
-        Line {
-            removed: Some(iso(now)),
-            ..self
-        }
-    }
-
-    fn label(&self) -> Label {
-        Label {
-            id: self.id.clone().filter(|id| is_id(id)),
-            name: self.name.clone().filter(|n| is_name(n)),
-        }
-    }
-}
-
-fn words_of(rights: &[Right]) -> Vec<String> {
-    rights.iter().map(|r| r.word().to_string()).collect()
-}
-
-/// What the kept log knows of each id: the last line of it. A line that a cut
-/// left half is passed over.
-fn logged(folder: &ReadFolder) -> Result<BTreeMap<String, Line>, Stop> {
-    let text = folder
-        .read_log(LOG)
-        .map_err(|_| Stop(exit::FAILED, format!("{} cannot be read", at_log(folder))))?;
-    Ok(text
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Line>(l).ok())
-        .filter_map(|l| Some((l.id.clone()?, l)))
-        .collect())
-}
-
-fn append(locked: &Locked, lines: &[Line]) -> io::Result<()> {
-    let lines: Vec<String> = lines
-        .iter()
-        .map(serde_json::to_string)
-        .collect::<Result<_, _>>()?;
-    locked.append_log(LOG, &lines)
-}
-
 fn at_log(folder: &ReadFolder) -> String {
-    folder.log_dir().join(LOG).display().to_string()
+    folder
+        .log_dir()
+        .join(LogFile::Keys.name())
+        .display()
+        .to_string()
 }
 
 fn at_keys(folder: &ReadFolder) -> String {
@@ -237,6 +175,97 @@ fn unreadable(folder: &ReadFolder) -> Stop {
             at_keys(folder)
         ),
     )
+}
+
+/// Why the log cannot be used and what cures it. None is one that reads and
+/// has lost lines.
+fn log_fault(folder: &ReadFolder, fault: Option<&ReadError>) -> String {
+    let why = match fault {
+        None => "is missing or has lost lines, so it may have lost that a key was taken out. Put the whole file back".into(),
+        Some(ReadError::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied => {
+            format!("cannot be read: {e}. If it is the whole file and nobody else has changed it, give it back to this account with mode 0600 (chmod 600)")
+        }
+        Some(ReadError::Io(e)) => format!("cannot be read: {e}. Put the whole file back"),
+        Some(ReadError::NotRegular) => "cannot be read: a folder, a link or something else that is no plain file stands in its place. Move that away and put the whole file back".into(),
+        Some(ReadError::Replaced) => "cannot be read: it is replaced again and again. Stop what does that".into(),
+        Some(ReadError::TooLarge) => "cannot be read: it is larger than 64 MiB. Put the right file back".into(),
+    };
+    format!("{} {why}", at_log(folder))
+}
+
+/// That no key is good though the list has some, and what a person does about
+/// it: for `list --json` and `checks.read` of the health file.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Closed {
+    pub word: &'static str,
+    pub step: &'static str,
+}
+
+const CLOSED: Closed = Closed {
+    word: "log-lost",
+    step: "tehas read-key remove --all",
+};
+
+/// [`CLOSED`] in a sentence.
+fn closed_for(folder: &ReadFolder, fault: Option<&ReadError>) -> String {
+    format!("no key opens anything: {}", ways_on(folder, fault))
+}
+
+fn ways_on(folder: &ReadFolder, fault: Option<&ReadError>) -> String {
+    format!(
+        "{}. Or take every key out ({}), which keeps a log that cannot be read under another name, and make new ones",
+        log_fault(folder, fault),
+        CLOSED.step
+    )
+}
+
+/// That there is no list though the log has keys that were not taken out: a
+/// `remove --all` was cut off on a full disk, or the list was lost.
+fn list_gone(folder: &ReadFolder, log: Option<&Log>) -> Option<String> {
+    let count = log?.standing().count();
+    (count > 0).then(|| {
+        format!(
+            "there is no {}, and {} has {} that no line calls taken out, which an old list that is put back can open. Take them out: {}",
+            at_keys(folder),
+            at_log(folder),
+            keys(count),
+            CLOSED.step
+        )
+    })
+}
+
+/// That a key opens which should not: the disk is full, or the list cannot be
+/// replaced for another cause.
+fn still_opens(folder: &ReadFolder) -> String {
+    format!(
+        "a key still opens what it did, though {} calls it taken out or cannot vouch for it: make room or mend what is wrong, and run the command again",
+        at_log(folder)
+    )
+}
+
+fn put_back(folder: &ReadFolder, count: usize) -> String {
+    format!(
+        "{} had {} again that {} calls taken out, and it is out for good. If the list came from a restore or a copy, every key goes: tehas help read-cert has the steps",
+        at_keys(folder),
+        keys(count),
+        at_log(folder)
+    )
+}
+
+fn tell_put_back(folder: &ReadFolder, count: usize) {
+    if count > 0 {
+        eprintln!("tehas read-key: {}", put_back(folder, count));
+    }
+}
+
+/// Write the lines that keys taken out before still owe to the log. Whether
+/// there was one; [`compare`] then takes them off the list.
+fn pay_owed(locked: &Locked, store: &Store, log: &mut Log, now: i64) -> io::Result<bool> {
+    let lines: Vec<Line> = store.owed.iter().map(|id| log.removal(id, now)).collect();
+    locked.append_log(&lines)?;
+    let is_paid = !lines.is_empty();
+    lines.into_iter().for_each(|l| log.add(l));
+    Ok(is_paid)
 }
 
 fn unwritten(what: &str, e: &io::Error) -> Stop {
@@ -282,18 +311,44 @@ fn make(
     (name, rights, days): (&str, &[Right], i64),
 ) -> Result<Made, Stop> {
     let locked = locked(folder)?;
-    let mut items = read_keys::load(folder)
+    let mut store = read_keys::load(folder)
         .map_err(|Unreadable| unreadable(folder))?
         .unwrap_or_default();
-    let log = logged(folder)?;
+    let mut log = Log::read(folder);
+    let is_paid = match &mut log {
+        Ok(log) => {
+            pay_owed(&locked, &store, log, clock.now).map_err(|e| unwritten(&at_log(folder), &e))?
+        }
+        Err(_) => false,
+    };
+    let compared = compare(&mut store, log.as_ref().ok());
+    if is_paid || compared.is_changed() {
+        read_keys::save(&locked, &store).map_err(|e| unwritten(&at_keys(folder), &e))?;
+    }
+    tell_put_back(folder, compared.put_back);
+    let mut log = match log {
+        Ok(log) if !store.closed => log,
+        log => {
+            let why = closed_for(folder, log.err().as_ref());
+            return Err(Stop(exit::FAILED, why));
+        }
+    };
     let now = clock.now;
+    // The list holds no key then, so what the log has lost is of no account to
+    // those that come. The ids that were lost with it are used up all the same.
+    let mut anew = Vec::new();
+    if log.is_short(&store) {
+        anew.push(Line::empty(now));
+        anew.extend(log.lacks(&store).map(|id| log.removal(id, now)));
+    }
+    let items = &mut store.items;
     // An ended key is put down as ended, and taken out a month later, by a
     // clock that can be trusted alone.
-    let mut gone = Vec::new();
+    let mut lines = Vec::new();
     if items.iter().filter_map(Item::key).any(|k| k.has_ended(now)) && clock.is_sound(folder) {
-        read_keys::note_ended(&mut items, now).map_err(|e| unwritten("the list of keys", &e))?;
+        read_keys::note_ended(items, now).map_err(|e| unwritten("the list of keys", &e))?;
         let old = |k: &Key| now - k.ends > KEPT_ENDED * DAY;
-        gone = items
+        lines = items
             .iter()
             .filter(|i| i.key().is_some_and(old))
             .map(|i| Line::of(i).removed(now))
@@ -321,27 +376,25 @@ fn make(
         // An id is never used again: the logs name a key by it.
         let id = made.0.label().id.clone().unwrap_or_default();
         let taken = items.iter().any(|i| i.label().id.as_deref() == Some(&id));
-        if !taken && !log.contains_key(&id) {
+        if !taken && !log.knows(&id) && !store.removed.contains(&id) {
             break made;
         }
     };
     locked
         .first_alive(now)
         .map_err(|e| unwritten("the time", &e))?;
+    lines.extend(anew);
     let line = Line::of(&item);
-    append(&locked, &[Line::of(&item)]).map_err(|e| unwritten(&at_log(folder), &e))?;
+    lines.push(line.clone());
+    locked
+        .append_log(&lines)
+        .map_err(|e| unwritten(&at_log(folder), &e))?;
+    lines.into_iter().for_each(|l| log.add(l));
     items.push(item);
-    if let Err(e) = read_keys::save(&locked, &items) {
-        let _ = append(&locked, &[line.removed(now)]);
+    log.teach(&mut store);
+    if let Err(e) = read_keys::save(&locked, &store) {
+        let _ = locked.append_log(&[line.removed(now)]);
         return Err(unwritten(&at_keys(folder), &e));
-    }
-    // The new key stands. Without these lines the old ones are still in the
-    // log as made, with their end.
-    if let Err(e) = append(&locked, &gone) {
-        eprintln!(
-            "tehas read-key: {}: the keys taken out for their age have no line: {e}",
-            at_log(folder)
-        );
     }
     Ok(Made {
         api: 1,
@@ -374,23 +427,38 @@ struct Shown {
 #[derive(Serialize)]
 struct Listed {
     api: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    closed: Option<Closed>,
     keys: Vec<Shown>,
+    /// Why a key opens that should not: it could not be written down.
+    #[serde(skip)]
+    still_open: Option<String>,
 }
 
 fn list(folder: &ReadFolder, clock: &Clock) -> Result<Listed, Stop> {
-    // A list is worth having when a key cannot be put down as ended.
-    if let Err(Stop(_, why)) = settle(folder, clock) {
-        eprintln!("tehas read-key: a key that has ended is not written down as ended: {why}");
+    let found = read_keys::load(folder).map_err(|Unreadable| unreadable(folder))?;
+    let is_gone = found.is_none();
+    let store = found.unwrap_or_default();
+    let log = Log::read(folder);
+    if let Some(why) = list_gone(folder, log.as_ref().ok()).filter(|_| is_gone) {
+        eprintln!("tehas read-key: {why}");
     }
-    let items = read_keys::load(folder)
-        .map_err(|Unreadable| unreadable(folder))?
-        .unwrap_or_default();
+    let is_out = |item: &Item| log.as_ref().is_ok_and(|log| log.is_removed(item));
+    let should_shut = shuts(&store, log.as_ref().ok());
+    // It was read before it is written down, so this answer still shows a key
+    // that goes. What cannot be written down is shown as a request finds it.
+    let settled = settle(folder, clock);
+    let is_down = settled.is_ok();
+    let is_shut = if is_down { should_shut } else { store.closed };
+    let opens = !is_down && !store.closed && (should_shut || store.items.iter().any(is_out));
     let shown = |item: &Item| {
         let line = Line::of(item);
         Shown {
             state: match item.key() {
+                _ if is_down && is_out(item) => "removed",
                 None => "unknown",
                 Some(k) if k.has_ended(clock.now) => "ended",
+                Some(_) if is_shut => "closed",
                 Some(_) => "good",
             },
             id: line.id,
@@ -400,49 +468,152 @@ fn list(folder: &ReadFolder, clock: &Clock) -> Result<Listed, Stop> {
             ends: line.ends,
         }
     };
-    Ok(Listed {
+    let mut listed = Listed {
         api: 1,
-        keys: items.iter().map(shown).collect(),
-    })
+        closed: is_shut.then_some(CLOSED),
+        keys: store.items.iter().map(shown).collect(),
+        still_open: None,
+    };
+    if is_shut {
+        let why = closed_for(folder, log.as_ref().err());
+        eprintln!("tehas read-key: {why}");
+    }
+    match settled {
+        Ok(n) => tell_put_back(folder, n),
+        Err(Stop(_, why)) if opens => {
+            listed.still_open = Some(format!("{}: {why}", still_opens(folder)));
+        }
+        Err(Stop(_, why)) => {
+            eprintln!("tehas read-key: what was found of the keys is not written down: {why}");
+        }
+    }
+    Ok(listed)
 }
 
-/// Write down as ended each key that has ended, when the clock can be trusted.
-/// It writes nothing and takes no lock when there is none.
-fn settle(folder: &ReadFolder, clock: &Clock) -> Result<(), Stop> {
-    let due = |items: &[Item]| {
-        let mut keys = items.iter().filter_map(Item::key);
-        keys.any(|k| !k.ended && k.has_ended(clock.now))
+/// Write down what has become of the keys: one that the log calls taken out
+/// goes, the list is closed when the log cannot vouch for it, and a key that
+/// has ended is put down as ended when the clock can be trusted. A line that is
+/// owed to the log is written. It writes nothing and takes no lock when there is
+/// nothing of it. How many keys were there again that had been taken out.
+fn settle(folder: &ReadFolder, clock: &Clock) -> Result<usize, Stop> {
+    let failed = |e| unwritten(&at_keys(folder), &e);
+    // The list is read before the log. A command writes the log first, so no
+    // key is seen without its line while another command works.
+    let look = |store: &mut Store, log: Option<&Log>| -> Result<(bool, usize), Stop> {
+        let compared = compare(store, log);
+        let mut keys = store.items.iter().filter_map(Item::key);
+        let due = keys.any(|k| !k.ended && k.has_ended(clock.now)) && clock.is_sound(folder);
+        if due {
+            read_keys::note_ended(&mut store.items, clock.now).map_err(failed)?;
+        }
+        Ok((due || compared.is_changed(), compared.put_back))
     };
-    match read_keys::load(folder) {
-        Ok(Some(items)) if due(&items) => {}
-        _ => return Ok(()),
-    }
-    if !clock.is_sound(folder) {
-        return Ok(());
+    let Ok(Some(mut store)) = read_keys::load(folder) else {
+        return Ok(0);
+    };
+    let log = Log::read(folder).ok();
+    let is_due = look(&mut store, log.as_ref())?.0;
+    if !is_due && (store.owed.is_empty() || log.is_none()) {
+        return Ok(0);
     }
     let locked = locked(folder)?;
-    let Ok(Some(mut items)) = read_keys::load(folder) else {
-        return Ok(());
+    let Ok(Some(mut store)) = read_keys::load(folder) else {
+        return Ok(0);
     };
-    let failed = |e| unwritten(&at_keys(folder), &e);
-    if read_keys::note_ended(&mut items, clock.now).map_err(failed)? {
-        read_keys::save(&locked, &items).map_err(failed)?;
+    let mut log = Log::read(folder).ok();
+    let paid = log
+        .as_mut()
+        .map_or(Ok(false), |log| pay_owed(&locked, &store, log, clock.now));
+    let is_paid = paid.unwrap_or_else(|e| {
+        // The key is out of the list, so it opens nothing.
+        let Stop(_, why) = unwritten(&at_log(folder), &e);
+        eprintln!("tehas read-key: the line of a key taken out is not in the log yet: {why}");
+        false
+    });
+    let (is_changed, put_back) = look(&mut store, log.as_ref())?;
+    if is_changed || is_paid {
+        read_keys::save(&locked, &store).map_err(failed)?;
     }
-    Ok(())
+    Ok(put_back)
 }
 
-/// The health run's part: a key that it finds ended is written down as ended.
-/// It says a line when that fails, and stops nothing.
-pub fn settle_here(home: &Home) {
+/// The health run's part, and that of the server's start: what [`settle`]
+/// does. It says a line of what it finds and stops nothing. Whether the keys
+/// can be used: a server keeps its port shut when they cannot.
+pub fn settle_here(home: &Home) -> bool {
     let clock = Clock {
         now: time::now(),
         synchronised: &clock::synchronised,
     };
-    if let Err(Stop(_, why)) = settle(&ReadFolder::of(home), &clock) {
-        eprintln!(
-            "WARN: a key of the read interface that has ended is not written down as ended: {why}"
-        );
+    let folder = ReadFolder::of(home);
+    let settled = settle(&folder, &clock);
+    match &settled {
+        Ok(0) => {}
+        Ok(n) => eprintln!("WARN: the read interface: {}", put_back(&folder, *n)),
+        Err(Stop(_, why)) => eprintln!(
+            "WARN: what is wrong with the keys of the read interface is not written down: {why}"
+        ),
     }
+    let found = health(home);
+    if let Some(why) = &found.reason {
+        eprintln!("WARN: the read interface: {why}");
+    }
+    settled.is_ok() && found.reason.is_none()
+}
+
+/// What the health file says of the keys.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Health {
+    pub closed: Option<Closed>,
+    /// Why a person should look.
+    pub reason: Option<String>,
+}
+
+/// The keys of `home` as they stand. It writes nothing.
+pub fn health(home: &Home) -> Health {
+    let folder = ReadFolder::of(home);
+    let (is_gone, mut store) = match read_keys::load(&folder) {
+        Ok(store) => (store.is_none(), store.unwrap_or_default()),
+        Err(Unreadable) => {
+            return Health {
+                closed: None,
+                reason: Some(unreadable(&folder).1),
+            }
+        }
+    };
+    let was_closed = store.closed;
+    let log = Log::read(&folder);
+    let again = compare(&mut store, log.as_ref().ok()).put_back;
+    let fault = log.as_ref().err();
+    // The run has written down what it found, so what is not down could not be,
+    // and a request finds the list as it was.
+    let reason = match (store.closed, was_closed) {
+        (true, true) => Some(closed_for(&folder, fault)),
+        (true, false) if store.items.is_empty() => Some(ways_on(&folder, fault)),
+        (true, false) => Some(format!(
+            "{}. {}",
+            still_opens(&folder),
+            ways_on(&folder, fault)
+        )),
+        (false, _) if is_gone => list_gone(&folder, log.as_ref().ok()),
+        (false, _) => (again > 0).then(|| still_opens(&folder)),
+    };
+    Health {
+        closed: (store.closed && (was_closed || store.items.is_empty())).then_some(CLOSED),
+        reason,
+    }
+}
+
+/// A list with no key that was closed and that no person has looked at.
+#[cfg(test)]
+pub fn plant_closed(home: &std::path::Path) {
+    let folder = ReadFolder::of(&Home::new(home));
+    let store = Store {
+        closed: true,
+        removed: ["0a1b2c3d".to_string()].into(),
+        ..Store::default()
+    };
+    read_keys::save(&locked(&folder).unwrap(), &store).unwrap();
 }
 
 #[derive(Debug, Serialize)]
@@ -451,47 +622,152 @@ struct Removed {
     removed: Vec<Label>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     unreadable: bool,
+    /// Whether the log has the id that was asked for.
+    #[serde(skip)]
+    known: bool,
 }
 
-/// Take out the key `id`, or every key. The list is written first and the log
-/// after it: a key that is lost must stop working, whatever becomes of its
-/// line. A line that is missing after a cut is written by the next run.
+/// Take out the key `id`, or every key. The line is on the disk before the list
+/// changes, so an old list that comes back later finds the key called taken
+/// out. A line that cannot be written keeps no key alive: the list changes all
+/// the same and owes the line, the command fails, and the next look writes it.
+///
+/// Every key goes, with `id` None, also when the log cannot be read. It is then
+/// put aside and a new one begins: that the list was emptied, and each id that
+/// the list knows, so none is used again and no list of before opens anything.
+/// It goes on a full disk too: the list itself is taken away then.
 fn remove(folder: &ReadFolder, now: i64, id: Option<&str>) -> Result<Removed, Stop> {
+    let mut aside = None;
+    let done = take_out(folder, now, id, &mut aside);
+    // After the keys: words that cannot be written must leave none standing.
+    if let Some(path) = aside {
+        let (at, path) = (at_log(folder), path.display());
+        let _ = writeln!(
+            io::stderr(),
+            "tehas read-key: {at} could not be read and is kept as {path}"
+        );
+    }
+    done
+}
+
+/// [`remove`]; `aside` is where a log that cannot be read is kept.
+fn take_out(
+    folder: &ReadFolder,
+    now: i64,
+    id: Option<&str>,
+    aside: &mut Option<PathBuf>,
+) -> Result<Removed, Stop> {
     let locked = locked(folder)?;
-    let (items, unreadable_list) = match read_keys::load(folder) {
-        Ok(items) => (items, false),
-        Err(Unreadable) if id.is_none() => (None, true),
+    let (mut store, unreadable_list) = match read_keys::load(folder) {
+        Ok(store) => (store.unwrap_or_default(), false),
+        Err(Unreadable) if id.is_none() => (Store::default(), true),
         Err(Unreadable) => return Err(unreadable(folder)),
     };
-    let goes = |i: &Item| id.is_none() || i.label().id.as_deref() == id;
-    let (out, stay): (Vec<Item>, Vec<Item>) = items.unwrap_or_default().into_iter().partition(goes);
-    if !out.is_empty() || unreadable_list {
-        read_keys::save(&locked, &stay).map_err(|e| unwritten(&at_keys(folder), &e))?;
+    let all = id.is_none();
+    let mut log = Log::read(folder);
+    let mut anew = false;
+    if let (true, Err(fault)) = (all, &log) {
+        let fault = log_fault(folder, Some(fault));
+        let path = locked.put_aside(LogFile::Keys, now).map_err(|e| {
+            Stop(
+                exit::FAILED,
+                format!("{fault}. It could not be put aside safely, so no key is taken out and each opens what it did before. Mend that and run the command again: {e}"),
+            )
+        })?;
+        *aside = Some(path);
+        (log, anew) = (Ok(Log::default()), true);
     }
-    let done = "the keys are taken out, but their lines are not in the log; run the command again";
-    let after = |Stop(rc, why)| Stop(rc, format!("{done}: {why}"));
-    let mut lines: Vec<Line> = out.iter().map(|i| Line::of(i).removed(now)).collect();
-    // What the log still has as made and the list has no more: the keys of a
-    // list that could not be read, and those whose line was cut off.
-    let known: Vec<Option<String>> = lines.iter().map(|l| l.id.clone()).collect();
-    let owed = logged(folder).map_err(after)?.into_values().filter(|l| {
-        l.removed.is_none()
-            && !known.contains(&l.id)
-            && !stay.iter().any(|i| i.label().id == l.id)
-            && (id.is_none() || l.id.as_deref() == id)
-    });
-    let owed: Vec<Line> = owed.map(|l| l.removed(now)).collect();
+    let goes = |i: &Item| all || i.label().id.as_deref() == id;
+    let items = std::mem::take(&mut store.items);
+    let (out, stay): (Vec<Item>, Vec<Item>) = items.into_iter().partition(goes);
     let mut removed: Vec<Label> = out.iter().map(|i| i.label().clone()).collect();
-    if unreadable_list {
-        removed = owed.iter().map(Line::label).collect();
+    let mut lines: Vec<Line> = Vec::new();
+    let mut written = match &mut log {
+        Err(e) => Err(Stop(exit::FAILED, log_fault(folder, Some(e)))),
+        Ok(log) => {
+            anew |= all && log.is_short(&store);
+            // What the log still has as made and the list has no more: the keys
+            // of a list that could not be read, and those whose line failed.
+            let is_listed = |l: &Line| out.iter().chain(&stay).any(|i| i.label().id == l.id);
+            let owed: Vec<Line> = log
+                .standing()
+                .filter(|l| !is_listed(l) && (id.is_none() || l.id.as_deref() == id))
+                .map(|l| l.clone().removed(now))
+                .collect();
+            if unreadable_list {
+                removed = owed.iter().map(Line::label).collect();
+            }
+            let new = out.iter().filter(|i| !log.is_removed(i));
+            lines.extend(anew.then(|| Line::empty(now)));
+            lines.extend(new.map(|i| Line::of(i).removed(now)));
+            lines.extend(owed);
+            // What the list alone still knows. Lines that the log has lost are
+            // given back only when every key goes: else it would look whole.
+            let is_due = |id: &&String| {
+                let has = |l: &Line| l.id.as_ref() == Some(*id);
+                (all || store.owed.contains(*id)) && !lines.iter().any(has)
+            };
+            let due = log.lacks(&store).filter(is_due);
+            let due: Vec<Line> = due.map(|id| log.removal(id, now)).collect();
+            lines.extend(due);
+            write_lines(&locked, log, &lines)
+        }
+    };
+    store.items = stay;
+    if written.is_err() {
+        let ids = out.iter().filter_map(|i| i.label().id.clone());
+        store.owed.extend(ids);
     }
-    lines.extend(owed);
-    append(&locked, &lines).map_err(|e| after(unwritten(&at_log(folder), &e)))?;
+    // A person who takes every key out has looked.
+    let opens = all && written.is_ok() && std::mem::take(&mut store.closed);
+    let compared = compare(&mut store, log.as_ref().ok());
+    if !out.is_empty() || unreadable_list || opens || compared.is_changed() {
+        let mut saved = read_keys::save(&locked, &store);
+        // To take a file away needs no room, and no list is no key. But what the
+        // list alone knows must be in the log first.
+        let is_safe = all && (written.is_ok() || !anew);
+        let is_away = saved.is_err() && is_safe && locked.remove_keys().is_ok();
+        if let (true, Ok(log)) = (is_away, &mut log) {
+            if written.is_err() {
+                written = write_lines(&locked, log, &lines);
+                store.closed &= written.is_err();
+                log.teach(&mut store);
+            }
+            saved = read_keys::save(&locked, &store);
+        }
+        saved.map_err(|e| {
+            let Stop(rc, why) = unwritten(&at_keys(folder), &e);
+            let still = if is_away {
+                "every key is shut now: the list could not be emptied and is taken away. Make room and run the command again, or an old list that is put back can open its keys"
+            } else {
+                "the key still opens what it did. Make room or mend what is wrong, and run the command again"
+            };
+            Stop(rc, format!("{still}: {why}"))
+        })?;
+    }
+    tell_put_back(folder, compared.put_back);
+    written.map_err(|Stop(rc, why)| {
+        let done =
+            "the keys are taken out, but their lines are not in the log. Mend that and run the command again";
+        Stop(rc, format!("{done}: {why}"))
+    })?;
     Ok(Removed {
         api: 1,
         removed,
         unreadable: unreadable_list,
+        known: id.is_some_and(|id| {
+            store.owed.contains(id)
+                || store.removed.contains(id)
+                || log.is_ok_and(|log| log.knows(id))
+        }),
     })
+}
+
+fn write_lines(locked: &Locked, log: &mut Log, lines: &[Line]) -> Result<(), Stop> {
+    let done = locked.append_log(lines);
+    done.map_err(|e| unwritten(&at_log(locked.folder()), &e))?;
+    lines.iter().cloned().for_each(|l| log.add(l));
+    Ok(())
 }
 
 /// 32 bytes at a time from the system.
@@ -499,11 +775,37 @@ fn system_random(bytes: &mut [u8]) -> io::Result<()> {
     File::open("/dev/urandom")?.read_exact(bytes)
 }
 
+/// The answer on standard output, whole, or the status of what went wrong. A
+/// reader that has gone is no fault to tell a person of.
+fn say(text: &str) -> Result<(), Stop> {
+    match tehas_core::out::print(&format!("{text}\n")) {
+        exit::OK => Ok(()),
+        exit::CLOSED => Err(Stop(exit::CLOSED, String::new())),
+        rc => Err(Stop(rc, "the answer could not be written".into())),
+    }
+}
+
 fn print<T: Serialize>(answer: &T) -> Result<(), Stop> {
     let text = serde_json::to_string(answer)
         .map_err(|_| Stop(exit::FAILED, "the answer could not be written".into()))?;
-    tehas_core::outln!("{text}");
-    Ok(())
+    say(&text)
+}
+
+/// A new key whose answer was not written whole is taken out again: nobody was
+/// shown it.
+fn unshown(folder: &ReadFolder, now: i64, id: &str, Stop(rc, why): Stop) -> Stop {
+    let then = match remove(folder, now, Some(id)) {
+        Ok(_) => format!("the new key {id} is taken out again, as nobody was shown it"),
+        Err(Stop(_, why)) => {
+            format!("nobody was shown the new key {id}: take it out with tehas read-key remove {id} ({why})")
+        }
+    };
+    let why = if why.is_empty() {
+        "nobody read the answer".into()
+    } else {
+        why
+    };
+    Stop(rc, format!("{why}; {then}"))
 }
 
 fn keys(n: usize) -> String {
@@ -517,36 +819,45 @@ fn run(folder: &ReadFolder, clock: &Clock, ask: &Ask, json: bool) -> Result<(), 
         Ask::Make { name, rights, days } => {
             let made = make(folder, clock, &mut system_random, (name, rights, *days))?;
             let had = format!("the name {name} had {} already", keys(made.same_name));
-            if json {
-                print(&made)?;
-                eprintln!("tehas read-key: {had}; this key is not shown again");
+            let shown = if json {
+                print(&made)
             } else {
-                tehas_core::outln!(
+                say(&format!(
                     "key     {}\nid      {}\nname    {}\nrights  {}\nends    {}\n{had}; this key is not shown again",
                     made.key, made.id, made.name, made.rights.join(","), made.ends
-                );
+                ))
+            };
+            shown.map_err(|e| unshown(folder, clock.now, &made.id, e))?;
+            if json {
+                eprintln!("tehas read-key: {had}; this key is not shown again");
             }
         }
         Ask::List => {
-            let listed = list(folder, clock)?;
+            let mut listed = list(folder, clock)?;
+            let done = match listed.still_open.take() {
+                Some(why) => Err(Stop(exit::FAILED, why)),
+                None => Ok(()),
+            };
             if json {
-                return print(&listed);
+                return print(&listed).and(done);
             }
             if listed.keys.is_empty() {
-                tehas_core::outln!("no keys");
+                return say("no keys").and(done);
             }
             let or = |v: Option<String>| v.unwrap_or_else(|| "?".into());
-            for k in listed.keys {
+            let lines = listed.keys.into_iter().map(|k| {
                 let rights = Some(k.rights.join(",")).filter(|r| !r.is_empty());
-                tehas_core::outln!(
+                format!(
                     "{}  {:<7}  {}  {}  {}",
                     or(k.id),
                     k.state,
                     or(k.ends),
                     or(k.name),
                     or(rights)
-                );
-            }
+                )
+            });
+            say(&lines.collect::<Vec<_>>().join("\n"))?;
+            done?;
         }
         Ask::Remove(_) | Ask::RemoveAll => {
             let id = match ask {
@@ -556,7 +867,17 @@ fn run(folder: &ReadFolder, clock: &Clock, ask: &Ask, json: bool) -> Result<(), 
             let gone = remove(folder, clock.now, id)?;
             let n = keys(gone.removed.len());
             let said = match id {
-                Some(id) if gone.removed.is_empty() => format!("there is no key {id}"),
+                // With no TEHAS_HOME that is the home of this account, which
+                // may be another than the one that was meant.
+                Some(id) if gone.removed.is_empty() => format!(
+                    "{} has no key {id}: {}",
+                    at_keys(folder),
+                    if gone.known {
+                        "it was taken out before"
+                    } else {
+                        "none was ever made here by that id"
+                    }
+                ),
                 Some(id) => format!("the key {id} is taken out"),
                 None if gone.unreadable => {
                     format!(
@@ -569,7 +890,7 @@ fn run(folder: &ReadFolder, clock: &Clock, ask: &Ask, json: bool) -> Result<(), 
                 print(&gone)?;
                 eprintln!("tehas read-key: {said}");
             } else {
-                tehas_core::outln!("{said}");
+                say(&said)?;
             }
         }
     }
@@ -595,7 +916,9 @@ pub fn main(given: &[String]) -> u8 {
     match run(&ReadFolder::of(&home), &clock, &ask, json) {
         Ok(()) => exit::OK,
         Err(Stop(rc, why)) => {
-            eprintln!("tehas read-key: {why}");
+            if !why.is_empty() {
+                eprintln!("tehas read-key: {why}");
+            }
             rc
         }
     }
@@ -603,6 +926,9 @@ pub fn main(given: &[String]) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    mod kept_log;
+
+    use super::log::words_of;
     use super::*;
     use std::fs;
     use std::time::Duration;
@@ -645,7 +971,7 @@ mod tests {
     }
 
     fn lines(f: &ReadFolder) -> Vec<Line> {
-        let text = f.read_log(LOG).unwrap();
+        let text = f.read_log(LogFile::Keys).unwrap();
         text.lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
@@ -811,7 +1137,7 @@ mod tests {
     }
 
     fn load_all(f: &ReadFolder) -> Vec<Item> {
-        read_keys::load(f).unwrap().unwrap()
+        read_keys::load(f).unwrap().unwrap().items
     }
 
     /// A line that a cut kept out of the log is written by the next run.
@@ -820,12 +1146,12 @@ mod tests {
         let d = TestDir::new("key-line");
         let f = folder(&d);
         let one = made(&f, T, "north", 90);
-        let log = f.log_dir().join(LOG);
+        let log = f.log_dir().join(LogFile::Keys.name());
         let before = fs::read_to_string(&log).unwrap();
         remove(&f, T, Some(&one.id)).unwrap();
         fs::write(&log, format!("{before}{{\"id\":\"")).unwrap();
         assert!(remove(&f, T + 5, Some(&one.id)).unwrap().removed.is_empty());
-        let text = f.read_log(LOG).unwrap();
+        let text = f.read_log(LogFile::Keys).unwrap();
         assert!(text.ends_with(&format!("\"removed\":\"{}\"}}\n", iso(T + 5))));
         assert_eq!(text.lines().count(), 3);
     }
@@ -837,16 +1163,16 @@ mod tests {
         let d = TestDir::new("key-nolog");
         let f = folder(&d);
         let one = made(&f, T, "north", 90);
-        fs::remove_file(f.log_dir().join(LOG)).unwrap();
-        fs::create_dir(f.log_dir().join(LOG)).unwrap();
-        let before = stored(&f);
+        fs::remove_file(f.log_dir().join(LogFile::Keys.name())).unwrap();
+        fs::create_dir(f.log_dir().join(LogFile::Keys.name())).unwrap();
         let stop = make(&f, &at(T), &mut system_random, ("a", ALL, 1));
         assert_eq!(stop.map(|m| m.id).unwrap_err().0, exit::FAILED);
-        assert_eq!(stored(&f), before);
+        assert_eq!(load_all(&f).len(), 1);
         let Stop(rc, why) = remove(&f, T, Some(&one.id)).unwrap_err();
         assert_eq!(rc, exit::FAILED);
         assert!(why.starts_with("the keys are taken out"), "{why}");
-        assert_eq!(ask(&f, &one, T), Err(Refusal::NoKey));
+        assert!(load_all(&f).is_empty());
+        assert!(ask(&f, &one, T).is_err());
     }
 
     #[test]
@@ -860,11 +1186,14 @@ mod tests {
             match seen_by {
                 "list" => drop(list(&f, &at(later)).unwrap()),
                 "make" => drop(made(&f, later, "south", 1)),
-                _ => settle(&f, &at(later)).unwrap(),
+                _ => assert_eq!(settle(&f, &at(later)).unwrap(), 0),
             }
             assert_eq!(
                 ask(&f, &one, T),
-                Err(Refusal::Ended { ends: T + DAY }),
+                Err(Refusal::Ended {
+                    id: one.id.clone(),
+                    ends: T + DAY
+                }),
                 "{seen_by}"
             );
             let shown = list(&f, &at(T)).unwrap();

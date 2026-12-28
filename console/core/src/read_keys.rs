@@ -13,6 +13,7 @@
 //! is not known could be a limit on every key, so the store then counts as one
 //! that cannot be read, and that opens nothing.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::hint::black_box;
 use std::io;
@@ -218,7 +219,9 @@ fn name_if<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> 
 
 impl Item {
     fn found(raw: Box<RawValue>) -> Item {
-        let key = Key::read(raw.get());
+        let key = Some(raw.get())
+            .filter(|raw| is_object(raw.as_bytes()))
+            .and_then(Key::read);
         let label = serde_json::from_str(raw.get()).unwrap_or_default();
         Item { raw, key, label }
     }
@@ -241,7 +244,37 @@ impl Item {
 #[serde(deny_unknown_fields)]
 struct File {
     version: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    closed: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    removed: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    owed: BTreeSet<String>,
     keys: Vec<Box<RawValue>>,
+}
+
+/// Whether a JSON text is an object. A list would be read by its order, and
+/// its id would not be found where every other entry has it.
+fn is_object(text: &[u8]) -> bool {
+    text.trim_ascii_start().starts_with(b"{")
+}
+
+/// The keys, as the store has them.
+#[derive(Debug, Default)]
+pub struct Store {
+    /// In the order they were made.
+    pub items: Vec<Item>,
+    /// No key is good, whatever it says of itself: the host found that its log
+    /// of the keys cannot vouch for this list. It stands in the store, because
+    /// [`check`] runs where that log is not. A release that does not know the
+    /// field cannot read the store, which opens nothing either.
+    pub closed: bool,
+    /// The id of each key that the log called taken out. A log that lacks one
+    /// has lost a line, also when it was cut between two, and a log that is
+    /// begun anew learns from here which ids are used up.
+    pub removed: BTreeSet<String>,
+    /// The id of each key taken out whose line could not be written yet.
+    pub owed: BTreeSet<String>,
 }
 
 /// The store is there and cannot be read: not a plain file, too long, or not
@@ -250,24 +283,35 @@ struct File {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unreadable;
 
-/// The entries of the store, in the order they were made. None when there is
-/// no store.
-pub fn load(folder: &ReadFolder) -> Result<Option<Vec<Item>>, Unreadable> {
+/// The store; None when there is none.
+pub fn load(folder: &ReadFolder) -> Result<Option<Store>, Unreadable> {
     let Some(bytes) = folder.read(ReadFile::Keys, BOUND).map_err(|_| Unreadable)? else {
         return Ok(None);
     };
-    let file: File = serde_json::from_slice(&bytes).map_err(|_| Unreadable)?;
-    if file.version != VERSION {
+    if !is_object(&bytes) {
         return Err(Unreadable);
     }
-    Ok(Some(file.keys.into_iter().map(Item::found).collect()))
+    let file: File = serde_json::from_slice(&bytes).map_err(|_| Unreadable)?;
+    let mut ids = file.removed.iter().chain(&file.owed);
+    if file.version != VERSION || !ids.all(|id| is_id(id)) {
+        return Err(Unreadable);
+    }
+    Ok(Some(Store {
+        items: file.keys.into_iter().map(Item::found).collect(),
+        closed: file.closed,
+        removed: file.removed,
+        owed: file.owed,
+    }))
 }
 
 /// Write the store whole. An entry that is not known goes back as it was.
-pub fn save(locked: &Locked, items: &[Item]) -> io::Result<()> {
+pub fn save(locked: &Locked, store: &Store) -> io::Result<()> {
     let file = File {
         version: VERSION,
-        keys: items.iter().map(|i| i.raw.clone()).collect(),
+        closed: store.closed,
+        removed: store.removed.clone(),
+        owed: store.owed.clone(),
+        keys: store.items.iter().map(|i| i.raw.clone()).collect(),
     };
     let mut text = serde_json::to_string_pretty(&file)?;
     text.push('\n');
@@ -326,22 +370,24 @@ pub fn make(
 }
 
 /// Why a request is refused for its key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The store cannot be read. Nothing is open, whatever was sent.
+    /// The store cannot be read or is closed. Nothing is open, whatever was
+    /// sent.
     NoSource,
     /// No key, none of its form, a wrong one, a removed one, or one with a
     /// field or a right that this release does not know: all alike.
     NoKey,
-    /// The key is right and has passed its end.
-    Ended { ends: i64 },
+    /// The key `id` is right and has passed its end. The id is the store's, so
+    /// a log needs nothing of what the client sent.
+    Ended { id: String, ends: i64 },
     /// The key is good and has not this right.
     NoRight(Right),
 }
 
 impl Refusal {
     /// Its kind, the last word of the `type` of the answer.
-    pub const fn kind(self) -> &'static str {
+    pub const fn kind(&self) -> &'static str {
         match self {
             Refusal::NoSource => "no-source",
             Refusal::NoKey => "no-key",
@@ -353,27 +399,69 @@ impl Refusal {
 
 /// Who asks, with a good key. Made by [`check`] alone, so its rights are those
 /// that the store gave the key.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Reader {
-    id: String,
+///
+/// It lives no longer than the header it was made from, so it cannot be kept
+/// for the next request, when the key may be removed:
+///
+/// ```compile_fail
+/// use tehas_core::{read_folder::ReadFolder, read_keys::check};
+/// fn next(folder: &ReadFolder, headers: [String; 2]) {
+///     let mut kept = None;
+///     for header in headers {
+///         kept = kept.or(check(folder, Some(&header), 0).ok());
+///     }
+/// }
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reader<'r> {
+    id: &'r str,
     name: String,
     rights: Vec<Right>,
 }
 
-impl Reader {
+/// That a good key opens what needs one right. [`Reader::may`] alone makes it,
+/// so a function that gives a route's data and takes a `Grant` cannot be
+/// reached by a route that forgot to ask:
+///
+/// ```compile_fail
+/// use tehas_core::read_keys::{Grant, Reader, Right};
+/// fn forged<'a>(reader: &'a Reader<'a>) -> Grant<'a> {
+///     Grant { reader, right: Right::Logs }
+/// }
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct Grant<'r> {
+    reader: &'r Reader<'r>,
+    right: Right,
+}
+
+impl<'r> Grant<'r> {
+    pub fn reader(&self) -> &'r Reader<'r> {
+        self.reader
+    }
+
+    pub fn right(&self) -> Right {
+        self.right
+    }
+}
+
+impl Reader<'_> {
     /// The key's id, for the log and the counts. It is no secret.
     pub fn id(&self) -> &str {
-        &self.id
+        self.id
     }
 
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Whether the key opens what needs `right`.
-    pub fn may(&self, right: Right) -> Result<(), Refusal> {
+    /// The leave to read what needs `right`, when the key has it.
+    pub fn may(&self, right: Right) -> Result<Grant<'_>, Refusal> {
         if self.rights.contains(&right) {
-            Ok(())
+            Ok(Grant {
+                reader: self,
+                right,
+            })
         } else {
             Err(Refusal::NoRight(right))
         }
@@ -386,19 +474,24 @@ impl Reader {
 /// The key and its right are asked in two steps, because a server answers two
 /// other questions between them: [`Reader::may`] is the second, and only a
 /// [`Reader`] has it.
-pub fn check(
+pub fn check<'r>(
     folder: &ReadFolder,
-    authorization: Option<&str>,
+    authorization: Option<&'r str>,
     now: i64,
-) -> Result<Reader, Refusal> {
-    let items = load(folder).map_err(|Unreadable| Refusal::NoSource)?;
+) -> Result<Reader<'r>, Refusal> {
+    let store = load(folder)
+        .map_err(|Unreadable| Refusal::NoSource)?
+        .unwrap_or_default();
+    if store.closed {
+        return Err(Refusal::NoSource);
+    }
     let (id, secret) = authorization.and_then(parts).ok_or(Refusal::NoKey)?;
     let hash: [u8; 32] = Sha256::digest(secret.as_bytes()).into();
     // Every entry is compared whole, its id and its hash, so the time taken
     // does not say which ids exist or how much of a hash matched.
     let mut found: Option<&Key> = None;
     let mut count = 0usize;
-    for key in items.iter().flatten().filter_map(Item::key) {
+    for key in store.items.iter().filter_map(Item::key) {
         let fits = same(&key.hash, &hash) & same(key.id.as_bytes(), id.as_bytes());
         if fits {
             found = Some(key);
@@ -408,10 +501,13 @@ pub fn check(
     // Two entries of one key say two things of it, so neither is believed.
     let key = found.filter(|_| count == 1).ok_or(Refusal::NoKey)?;
     if key.has_ended(now) {
-        return Err(Refusal::Ended { ends: key.ends });
+        return Err(Refusal::Ended {
+            id: key.id.clone(),
+            ends: key.ends,
+        });
     }
     Ok(Reader {
-        id: key.id.clone(),
+        id,
         name: key.name.clone(),
         rights: key.rights.clone(),
     })
@@ -474,8 +570,12 @@ mod tests {
         (item, format!("Bearer {key}"))
     }
 
-    fn store(f: &ReadFolder, items: &[Item]) {
-        save(&f.lock(Duration::ZERO).unwrap(), items).unwrap();
+    fn store(f: &ReadFolder, items: impl Into<Vec<Item>>) {
+        let store = Store {
+            items: items.into(),
+            ..Store::default()
+        };
+        save(&f.lock(Duration::ZERO).unwrap(), &store).unwrap();
     }
 
     fn write(f: &ReadFolder, text: &str) {
@@ -495,15 +595,16 @@ mod tests {
             let has = |r: &Right| set & (1 << *r as u8) != 0;
             let rights: Vec<Right> = Right::ALL.into_iter().filter(has).collect();
             let (item, header) = key(set, &rights);
-            store(&f, &[item]);
+            store(&f, [item]);
             let reader = check(&f, Some(&header), T).unwrap();
             for right in Right::ALL {
                 let want = if rights.contains(&right) {
-                    Ok(())
+                    Ok(right)
                 } else {
                     Err(Refusal::NoRight(right))
                 };
-                assert_eq!(reader.may(right), want, "{rights:?}");
+                let may = reader.may(right).map(|grant| grant.right());
+                assert_eq!(may, want, "{rights:?}");
             }
         }
     }
@@ -514,14 +615,19 @@ mod tests {
         let f = folder(&d);
         let (one, header) = key(1, &[Right::Status]);
         let (two, other) = key(2, &[Right::Status]);
-        store(&f, &[one, two]);
+        store(&f, [one, two]);
         assert!(check(&f, Some(&header), T).is_ok());
         let ends = T + 90 * DAY;
         assert!(check(&f, Some(&header), ends - 1).is_ok());
-        assert_eq!(check(&f, Some(&header), ends), Err(Refusal::Ended { ends }));
-        let mut items = load(&f).unwrap().unwrap();
+        // The refusal names the key, for the log.
+        let ended = Refusal::Ended {
+            id: "01010101".into(),
+            ends,
+        };
+        assert_eq!(check(&f, Some(&header), ends), Err(ended));
+        let mut items = load(&f).unwrap().unwrap().items;
         items.remove(0);
-        store(&f, &items);
+        store(&f, items);
         assert_eq!(check(&f, Some(&header), T), Err(Refusal::NoKey));
         assert_eq!(check(&f, Some(&other), T).unwrap().id(), "02020202");
     }
@@ -533,7 +639,7 @@ mod tests {
         let f = folder(&d);
         let (item, header) = key(1, &Right::ALL);
         let (_, gone) = key(2, &Right::ALL);
-        store(&f, &[item]);
+        store(&f, [item]);
         let secret = header.rsplit_once("01_").unwrap().1;
         let other = gone.rsplit_once("02_").unwrap().1;
         let wrong = [
@@ -575,6 +681,19 @@ mod tests {
             assert!(good.contains(from), "{from}");
             good.replacen(from, to, 1)
         };
+        // The same values in their order and without their names.
+        let v: serde_json::Value = serde_json::from_str(&good).unwrap();
+        let of = |name: &str| v[name].clone();
+        let as_list = serde_json::json!([
+            of("id"),
+            of("name"),
+            of("rights"),
+            of("made"),
+            of("ends"),
+            of("sha256"),
+            false
+        ]);
+        let as_list = as_list.to_string();
         for bad in [
             bent("{", r#"{"from":"192.0.2.7", "limit" : 1.50,"#),
             bent(r#"["status"]"#, r#"["status","tickets"]"#),
@@ -585,23 +704,59 @@ mod tests {
             bent("}", r#","ended":null}"#),
             bent("}", r#","id":"01010101"}"#),
             bent(r#""sha256":""#, r#""sha256":"0"#),
+            as_list,
         ] {
             write(&f, &format!(r#"{{"version":1,"keys":[{bad}]}}"#));
             assert_eq!(check(&f, Some(&header), T), Err(Refusal::NoKey), "{bad}");
-            let mut items = load(&f).unwrap().unwrap();
+            let mut items = load(&f).unwrap().unwrap().items;
             assert!(items[0].key().is_none());
             note_ended(&mut items, T + 1000 * DAY).unwrap();
             items.push(key(2, &Right::ALL).0);
-            store(&f, &items);
+            store(&f, items);
             assert!(text(&f).contains(&bad), "kept as it was found");
         }
         write(
             &f,
             &format!(r#"{{"version":1,"keys":[{}]}}"#, bent("{", r#"{"x":1,"#)),
         );
-        let label = load(&f).unwrap().unwrap()[0].label().clone();
+        let label = load(&f).unwrap().unwrap().items[0].label().clone();
         assert_eq!(label.id.as_deref(), Some("01010101"));
         assert_eq!(label.name.as_deref(), Some("reader"));
+    }
+
+    /// A key that this release would refuse is not given out by it.
+    #[test]
+    fn a_new_key_that_does_not_read_back_is_not_given_out() {
+        for (name, rights) in [
+            ("Not A Name", &[Right::Status][..]),
+            ("reader", &[]),
+            ("reader", &[Right::Status, Right::Status]),
+        ] {
+            assert!(make([1; 4], [1; 32], name, rights, (T, T + DAY)).is_err());
+        }
+    }
+
+    /// A store that others could have written opens nothing, as the commands
+    /// refuse it.
+    #[test]
+    fn a_store_that_is_open_to_others_or_behind_a_link_opens_nothing() {
+        use std::fs::{rename, set_permissions, Permissions};
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let d = TestDir::new("keys-open");
+        let f = folder(&d);
+        let (item, header) = key(1, &Right::ALL);
+        store(&f, [item]);
+        let ask = || check(&f, Some(&header), T).map(|r| r.id().to_string());
+        let keys = f.path(ReadFile::Keys);
+        for (path, wide, narrow) in [(keys.as_path(), 0o666, 0o600), (f.dir(), 0o777, 0o700)] {
+            set_permissions(path, Permissions::from_mode(wide)).unwrap();
+            assert_eq!(ask(), Err(Refusal::NoSource), "{}", path.display());
+            set_permissions(path, Permissions::from_mode(narrow)).unwrap();
+            assert!(ask().is_ok());
+        }
+        rename(f.dir(), d.join("away")).unwrap();
+        symlink(d.join("away"), f.dir()).unwrap();
+        assert_eq!(ask(), Err(Refusal::NoSource));
     }
 
     #[test]
@@ -610,7 +765,7 @@ mod tests {
         let f = folder(&d);
         let (small, header) = key(1, &[Right::Status]);
         let (large, _) = key(1, &Right::ALL);
-        store(&f, &[small, large]);
+        store(&f, [small, large]);
         assert_eq!(check(&f, Some(&header), T), Err(Refusal::NoKey));
     }
 
@@ -624,8 +779,8 @@ mod tests {
         assert!(!note_ended(&mut items, ends - 1).unwrap());
         assert!(note_ended(&mut items, ends).unwrap());
         assert!(!note_ended(&mut items, ends).unwrap(), "once");
-        store(&f, &items);
-        assert_eq!(check(&f, Some(&header), T), Err(Refusal::Ended { ends }));
+        store(&f, items);
+        assert_eq!(check(&f, Some(&header), T).unwrap_err().kind(), "key-ended");
     }
 
     /// Whatever is wrong with the store, no key is good and none is told why.
@@ -636,7 +791,7 @@ mod tests {
         let (item, header) = key(1, &Right::ALL);
         let entry = item.raw.get().to_string();
         assert_eq!(check(&f, Some(&header), T), Err(Refusal::NoKey), "no store");
-        store(&f, &[item]);
+        store(&f, [item]);
         let whole = text(&f);
         for broken in [
             String::new(),
@@ -659,6 +814,24 @@ mod tests {
         assert_eq!(check(&f, Some(&header), T), Err(Refusal::NoSource));
     }
 
+    /// What the host found out reaches the server in the one file that it reads.
+    #[test]
+    fn a_closed_store_opens_nothing_until_it_is_open_again() {
+        let d = TestDir::new("keys-closed");
+        let f = folder(&d);
+        let (item, header) = key(1, &Right::ALL);
+        store(&f, [item]);
+        assert!(!text(&f).contains("closed"));
+        for closed in [true, false] {
+            let mut kept = load(&f).unwrap().unwrap();
+            kept.closed = closed;
+            save(&f.lock(Duration::ZERO).unwrap(), &kept).unwrap();
+            assert_eq!(load(&f).unwrap().unwrap().closed, closed);
+            let refused = check(&f, Some(&header), T).err();
+            assert_eq!(refused, closed.then_some(Refusal::NoSource));
+        }
+    }
+
     /// The store has the hash of the secret and nothing of the key, and no
     /// text for a person has either.
     #[test]
@@ -668,14 +841,14 @@ mod tests {
         let (item, header) = key(1, &Right::ALL);
         let hash = hex(&item.key().unwrap().hash);
         let secret = &header[header.len() - SECRET_LEN..];
-        store(&f, &[item]);
+        store(&f, [item]);
         let kept = text(&f);
         assert!(kept.contains(&hash) && !kept.contains(secret));
         let items = load(&f).unwrap();
         let reader = check(&f, Some(&header), T);
         let shown = format!(
             "{items:?} {:?} {reader:?}",
-            items.as_ref().unwrap()[0].key()
+            items.as_ref().unwrap().items[0].key()
         );
         assert!(!shown.contains(&hash) && !shown.contains(secret), "{shown}");
         write(&f, &kept.replace(&hash, &format!("{hash}{hash}")));
