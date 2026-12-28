@@ -35,6 +35,8 @@ pub fn fits(v: &Value, s: &Value) -> bool {
         "maxItems",
         "uniqueItems",
         "contains",
+        "minContains",
+        "maxContains",
         "dependentSchemas",
         "not",
         "allOf",
@@ -44,6 +46,7 @@ pub fn fits(v: &Value, s: &Value) -> bool {
         "else",
         "minItems",
         "prefixItems",
+        "minProperties",
         "maxProperties",
         "propertyNames",
         "default",
@@ -55,7 +58,7 @@ pub fn fits(v: &Value, s: &Value) -> bool {
         "object" => v.is_object(),
         "array" => v.is_array(),
         "string" => v.is_string(),
-        "integer" => v.is_u64() || v.is_i64(),
+        "integer" => v.is_u64() || v.is_i64() || v.as_f64().is_some_and(|n| n.fract() == 0.0),
         "null" => v.is_null(),
         "boolean" => v.is_boolean(),
         other => panic!("type {other}"),
@@ -68,7 +71,9 @@ pub fn fits(v: &Value, s: &Value) -> bool {
     if !types.is_empty() && !types.into_iter().any(ty) {
         return false;
     }
-    if s.get("const").is_some_and(|c| c != v) {
+    // 2.0 is 2 to a schema, where a reader may tell them apart.
+    let same = |c: &Value| c == v || (v.is_f64() && c.as_f64() == v.as_f64());
+    if s.get("const").is_some_and(|c| !same(c)) {
         return false;
     }
     if s.get("enum")
@@ -158,12 +163,22 @@ pub fn fits(v: &Value, s: &Value) -> bool {
             }
         }
         if let Some(c) = s.get("contains") {
-            if !list.iter().any(|x| fits(x, c)) {
+            let count = list.iter().filter(|x| fits(x, c)).count() as u64;
+            let bound = |key: &str| s.get(key).and_then(Value::as_u64);
+            if count < bound("minContains").unwrap_or(1)
+                || bound("maxContains").is_some_and(|m| count > m)
+            {
                 return false;
             }
         }
     }
     if let Some(m) = v.as_object() {
+        if s.get("minProperties")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| (m.len() as u64) < n)
+        {
+            return false;
+        }
         if s.get("maxProperties")
             .and_then(Value::as_u64)
             .is_some_and(|n| (m.len() as u64) > n)
