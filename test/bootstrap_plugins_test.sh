@@ -507,13 +507,22 @@ t_run "$bootstrap root alice --root-only --repo acme/widget" && t_contains "$t_o
 t_contains "$(t_calls apt-get)" "install"
 rm -f "$T"/calls/* && t_run "$bootstrap root alice --root-only"
 t_eq "$t_rc:$(grep '^Environment=TEHAS_REPO=' "$unit")" "0:Environment=TEHAS_REPO=acme/widget"
+t_case "root says that the services of a user manager from before the group docker cannot use Docker, and only then"
+sleep 60 & manager=$!
+mkdir -p "$db/pid" && echo "$manager" >"$db/pid/user@1001.service"
+for gid in 4242:1 "$(id -g):0" :0; do
+  sed -i '/^docker:/d' "$db/group" && { [ "$gid" = :0 ] || echo "docker:x:${gid%:*}:alice" >>"$db/group"; }
+  t_run "$bootstrap root alice --root-only"
+  t_eq "$t_rc:$(grep -c 'Run sudo systemctl restart user@1001.service .* tehas drain --wait 3600 as alice, .* tehas limit clear' <<<"$t_out")" "0:${gid##*:}"
+done
+kill "$manager"
 t_case "root goes on over a host with an instance, no adapter host unit and no known repository, twice in a row, and names the command that adds them; plugins asked by name and a call naming an upstream still stop"
 upfresh && t_run "$bootstrap root alice --root-only"
 t_eq "$t_rc:$([ -e "$unit" ] && echo there):$(cd "$etc/systemd/system" && echo *.d):$(dropins alice):$(t_calls systemctl | grep ^enable)" "0::tehas-af-$a.service.d tehas-op-$a.service.d:0::$(printf '%s\n' "enable --now docker" "enable --now tehas-op-$a.socket tehas-op-$a.service")"
 t_contains "$t_out" "so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches the code host"
 t_contains "$t_out" "run sudo ./bootstrap.sh plugins alice --repo <owner/name>"
 rm -f "$T"/calls/* && t_run "$bootstrap root alice --root-only"
-t_eq "$t_rc:$(t_calls systemctl)" "0:$(printf '%s\n' "enable --now docker" "show tehas-op-$a.socket -p NeedDaemonReload" "show tehas-op-$a.service -p NeedDaemonReload" "show tehas-op-$a.service -p MainPID" "show tehas-af-$a.service -p NeedDaemonReload" "is-enabled --quiet tehas-op-$a.socket" "is-enabled --quiet tehas-op-$a.service" "show tehas-op-$a.socket -p ActiveState" "show tehas-op-$a.service -p ActiveState" "show tehas-op-$a.service -p MainPID -p ExecMainStatus -p Result -p ActiveState -p InvocationID" "is-enabled --quiet tehas-af-$a.timer" "show tehas-op-$a.service -p MainPID -p ExecMainStatus -p Result -p ActiveState -p InvocationID")"
+t_eq "$t_rc:$(t_calls systemctl)" "0:$(printf '%s\n' "enable --now docker" "show tehas-op-$a.socket -p NeedDaemonReload" "show tehas-op-$a.service -p NeedDaemonReload" "show tehas-op-$a.service -p MainPID" "show tehas-af-$a.service -p NeedDaemonReload" "is-enabled --quiet tehas-op-$a.socket" "is-enabled --quiet tehas-op-$a.service" "show tehas-op-$a.socket -p ActiveState" "show tehas-op-$a.service -p ActiveState" "show tehas-op-$a.service -p MainPID -p ExecMainStatus -p Result -p ActiveState -p InvocationID" "is-enabled --quiet tehas-af-$a.timer" "show tehas-op-$a.service -p MainPID -p ExecMainStatus -p Result -p ActiveState -p InvocationID" "show user@1001.service -p MainPID")"
 before=$(state) && rm -f "$T"/calls/* && t_run "$bootstrap plugins alice --upstream direct"
 t_eq "$t_rc:$(changes):$(state)" "1::$before" && t_contains "$t_out" "there is no adapter host unit $unit to take it from: run sudo ./bootstrap.sh plugins alice --repo <owner/name>"
 before=$(state) && rm -f "$T"/calls/* && t_run "$bootstrap root alice --root-only --upstream direct"
