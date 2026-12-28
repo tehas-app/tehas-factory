@@ -372,7 +372,10 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-case "$conf" in /proc/*/fd/*) cat "$conf" >>"$T/calls/curl-config" ;; esac
+case "$conf" in
+  /proc/*/fd/*) cat "$conf" >>"$T/calls/curl-config" ;;
+  -) cat >>"$T/calls/curl-config" ;;
+esac
 key=$(printf %s "$url" | tr -c "A-Za-z0-9" _)
 [ "$header" = 1 ] && { printf "%s " "$url"; cat; } >>"$T/calls/curl-headers"
 [ -f "$T/fx/net/$key.rc" ] && exit "$(cat "$T/fx/net/$key.rc")"

@@ -672,6 +672,6 @@ fn an_instance_that_still_sets_describe_loads_and_nothing_is_described() {
     assert_eq!(r.rc, 2, "{}", r.out);
     has(&r.out, "TEHAS_WORK_DESCRIBE is no longer read");
     assert!(!w.imgs.join("images.md").exists());
-    lacks(&w.calls("curl"), "chat/completions");
+    lacks(&w.calls("curl-config"), "chat/completions");
     assert_eq!(w.manifest(".described"), "null");
 }
