@@ -40,11 +40,15 @@ const LOOK: Duration = Duration::from_millis(20);
 /// The socket's path in `dir`, where it fits the bound of a socket's
 /// address; the one line of why not, where it does not.
 pub fn path_in(dir: &Path) -> Result<PathBuf, String> {
-    let path = dir.join(SOCKET);
+    path_of(dir, SOCKET)
+}
+
+fn path_of(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let path = dir.join(name);
     let len = path.as_os_str().len();
     if len > PATH_MAX {
         return Err(format!(
-            "the path of forge.sock, {}, is {len} bytes, past the {PATH_MAX} a socket binds at",
+            "the path of {name}, {}, is {len} bytes, past the {PATH_MAX} a socket binds at",
             path.display()
         ));
     }
@@ -63,7 +67,12 @@ fn refused(kind: ErrorKind, why: String) -> io::Error {
 /// folder `forge` of its session's state. A cycle, a planning turn and a dev
 /// session each hold their state by their lock.
 pub fn bind(dir: &Path) -> io::Result<UnixListener> {
-    let path = path_in(dir).map_err(|why| refused(ErrorKind::InvalidInput, why))?;
+    bind_as(dir, SOCKET)
+}
+
+/// [`bind`] for a socket of another name, by the same rules.
+pub fn bind_as(dir: &Path, name: &str) -> io::Result<UnixListener> {
+    let path = path_of(dir, name).map_err(|why| refused(ErrorKind::InvalidInput, why))?;
     let meta = std::fs::symlink_metadata(dir)?;
     if !meta.file_type().is_dir() {
         return Err(refused(
