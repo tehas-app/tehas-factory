@@ -227,8 +227,9 @@ mod tests {
     #[test]
     fn this_machine_s_memory_and_room_are_read() {
         assert!(free_memory(Path::new("/proc"), Path::new("/sys/fs/cgroup")).is_some());
-        // In bytes: the count of blocks alone would be far less.
-        assert!(free_room(&std::env::temp_dir()).unwrap() > SCRATCH);
+        // In bytes: the count of blocks alone would be far less. The bound is
+        // small, since other tests fill the same room.
+        assert!(free_room(&std::env::temp_dir()).unwrap() > 64 * MIB);
         assert_eq!(free_room(Path::new("/nonexistent")), None);
     }
 }
