@@ -365,12 +365,16 @@ pub enum Socket {
     /// Where `tehas-mcp-fetch.socket` listens: a connection asks for a fetch
     /// of the MCP server's checkout.
     McpFetch,
+    /// Where `tehas-read front` listens for the read server's connections
+    /// (`crate::read_front`). It holds that socket alone.
+    ReadFront,
 }
 
 impl Socket {
     const fn relative(self) -> &'static str {
         match self {
             Socket::McpFetch => "run/mcp-fetch",
+            Socket::ReadFront => "run/read-front",
         }
     }
 }
@@ -731,6 +735,7 @@ mod tests {
     #[test]
     fn each_socket_has_its_directory() {
         assert_eq!(at(h().socket_dir(Socket::McpFetch)), "/h/run/mcp-fetch");
+        assert_eq!(at(h().socket_dir(Socket::ReadFront)), "/h/run/read-front");
         assert_eq!(at(h().code_copies()), "/h/run");
     }
 
