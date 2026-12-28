@@ -125,6 +125,7 @@ pub trait Host {
 #[derive(Debug)]
 pub struct Live {
     git: String,
+    docker: &'static str,
 }
 
 impl Live {
@@ -135,6 +136,7 @@ impl Live {
     pub fn on_path(path: &str) -> Result<Live, String> {
         Ok(Live {
             git: found_in(path, "git")?,
+            docker: "docker",
         })
     }
 
@@ -144,6 +146,18 @@ impl Live {
     pub fn aimed_at(git: &Path) -> Live {
         Live {
             git: git.display().to_string(),
+            // No container has the workspace of a case.
+            docker: "true",
+        }
+    }
+
+    /// This host for a case: no container has its workspace, and the machine's
+    /// docker is not asked.
+    #[cfg(test)]
+    pub fn with_no_container(self) -> Live {
+        Live {
+            docker: "true",
+            ..self
         }
     }
 }
@@ -169,7 +183,13 @@ impl Host for Live {
     }
 
     fn holders(&mut self, workspace: &Path) -> Done {
-        within("docker", &who_has(workspace), Path::new("/"), ASKED, GRACE)
+        within(
+            self.docker,
+            &who_has(workspace),
+            Path::new("/"),
+            ASKED,
+            GRACE,
+        )
     }
 
     fn clean(&mut self, dir: &Path) {
