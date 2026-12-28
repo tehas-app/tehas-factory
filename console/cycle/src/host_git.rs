@@ -321,6 +321,24 @@ mod tests {
     }
 
     #[test]
+    fn what_is_written_beside_a_tree_counts() {
+        let d = tehas_core::testdir::TestDir::new("fits");
+        let stop = AtomicBool::new(false);
+        let pace = Pace::new(Duration::from_secs(60), &stop);
+        let git = |args: &[&str]| {
+            let out = pace.git().arg("-C").arg(d.path()).args(args).output();
+            String::from_utf8(out.unwrap().stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(d.join("a"), "a").unwrap();
+        git(&["add", "a"]);
+        let tree = git(&["write-tree"]);
+        let fits = |beside| fits(d.path(), tree.trim(), beside, &pace);
+        assert_eq!(fits(0), Ok(()));
+        assert!(matches!(fits(MOST_BYTES), Err(NoTree::Large(_))));
+    }
+
+    #[test]
     fn a_call_of_git_has_a_bound_of_memory() {
         let stop = AtomicBool::new(false);
         let mut cmd = Pace::new(Duration::from_secs(20), &stop).git();

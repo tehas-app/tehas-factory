@@ -53,6 +53,10 @@ pub const RUN_WAIT: u64 = 900;
 /// 140 past conflicts of this project was laid out in under a second.
 pub const JUDGEMENT: Duration = Duration::from_secs(120);
 
+/// The most commits both sides of a merge may have started from. Two branches
+/// that were merged into each other have more than one.
+const MOST_BASES: usize = 4;
+
 /// The most subjects of one side the agent is shown, and their length.
 const SUBJECTS: &str = "-15";
 const SUBJECT_LENGTH: usize = 200;
@@ -468,6 +472,18 @@ fn lay_within(repo: &Git, ours: &str, theirs: &str, dir: &Path) -> Result<Laid, 
     }
     fits(repo, "the project", ours, 0)?;
     fits(repo, "the project", theirs, 0)?;
+    // git first merges the commits both sides started from into one, and writes
+    // that too: with a few it is counted as they are.
+    let bases = said(repo, None, &["merge-base", "--all", ours, theirs])?;
+    let bases = String::from_utf8_lossy(&bases).into_owned();
+    if bases.lines().count() > MOST_BASES {
+        return Err(No::Person(format!(
+            "the two sides started from more than {MOST_BASES} commits"
+        )));
+    }
+    for base in bases.lines() {
+        fits(repo, "the project", base, 0)?;
+    }
     let words = ["merge-tree", "--write-tree", "-z", "--messages"];
     let (rc, out) = git(repo, None, &[&words[..], &[ours, theirs]].concat())?;
     match rc {
@@ -1484,6 +1500,40 @@ mod tests {
         // One that is only deep.
         let ours = r.grown(&r.ours, &deep(900));
         person(r.lay_of(&ours, &r.theirs), "parts");
+    }
+
+    #[test]
+    fn what_both_sides_started_from_is_counted() {
+        let r = ordinary();
+        let repo = r.repo();
+        // `n` commits that both sides hold, neither of them over another.
+        let crossed = |n: usize, entries: &str| {
+            let start = run(&repo, &["merge-base", &r.ours, &r.theirs]);
+            let bases: Vec<String> = (0..n)
+                .map(|i| r.grown(&start, &format!("{entries}{}", one(&r, i))))
+                .collect();
+            [&r.ours, &r.theirs].map(|side| {
+                let tree = format!("{side}^{{tree}}");
+                let mut words = vec!["commit-tree", &tree, "-m", "crossed", "-p", side];
+                bases.iter().for_each(|b| words.extend(["-p", b]));
+                run(&repo, &words)
+            })
+        };
+        fn one(r: &Repo, n: usize) -> String {
+            let blob = r.given(&["hash-object", "-w", "--stdin"], b"x\n");
+            format!("100644 blob {blob}\tbase{n}\n")
+        }
+        let [ours, theirs] = crossed(MOST_BASES + 1, "");
+        person(r.lay_of(&ours, &theirs), "started from more than 4 commits");
+        let [ours, theirs] = crossed(2, "");
+        assert!(r.lay_of(&ours, &theirs).is_ok());
+        // One that is too large, though neither side is.
+        let blob = r.given(&["hash-object", "-w", "--stdin"], &vec![b'0'; 32 << 20]);
+        let many: String = (0..17)
+            .map(|n| format!("100644 blob {blob}\tz{n}\n"))
+            .collect();
+        let [ours, theirs] = crossed(1, &many);
+        person(r.lay_of(&ours, &theirs), "the project is too large");
     }
 
     #[test]
