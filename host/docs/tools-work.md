@@ -30,7 +30,7 @@ has not stopped `TEHAS_WORK_GRACE` seconds (300) later is stopped with
 from the workspace `~/tehas/work/<name>-<issue>`: the outcome is the runner's
 `--json` result, which goes to `~/tehas/state/cycles/<issue>.result.json`, and
 a copy beside the log. The contract is pi-rukas's `docs/headless.md`: exit
-codes v1, result schema 5, NDJSON progress with a stable subset. The last step
+codes v2, result schema 5, NDJSON progress with a stable subset. The last step
 of `tehas work` is the watch of `tehas-cycle work`, which the console execs
 with the settings loaded. It takes the issue's lock, or under `tehasbot cycle`
 finds it already held by the cycle, and hands it down to every program it

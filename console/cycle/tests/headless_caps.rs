@@ -116,10 +116,45 @@ fn the_runner_of_v300_takes_a_cycle_and_names_the_settings_it_dropped() {
     );
 }
 
+/// The inputs a host may set in the --capabilities answer of the v1.0.0
+/// release (a4e3a72), a family as each of its members and an open one as a
+/// name of its own. The fixture keeps the names, scopes and members alone.
+fn settable_in_1_0() -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        inputs: Vec<Input>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Input {
+        name: String,
+        scope: String,
+        #[serde(default)]
+        members: Vec<String>,
+    }
+    let text = read(fixture("headless-1.0.0").join("capabilities.json"));
+    let answer: Answer = serde_json::from_str(&text).unwrap();
+    let mut all = Vec::new();
+    for i in answer.inputs {
+        if !matches!(i.scope.as_str(), "cycle" | "sandbox") {
+            continue;
+        }
+        let Some((front, _)) = i.name.split_once('<') else {
+            all.push(i.name);
+            continue;
+        };
+        assert!(i.name.ends_with('>'), "{}", i.name);
+        if i.members.is_empty() {
+            all.push(format!("{front}ANY"));
+        }
+        all.extend(i.members.iter().map(|m| format!("{front}{m}")));
+    }
+    all
+}
+
 /// The page of the update lists the settings that pi-rukas 1.0 took and 3.0
-/// refuses: each name in its step is one the runner of 3.0 does not take.
+/// refuses, all of them and no other.
 #[test]
-fn the_update_page_lists_only_settings_the_runner_of_v300_refuses() {
+fn the_update_page_lists_every_setting_of_1_0_the_runner_of_v300_refuses() {
     let page = read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../host/docs/tools-update.md"
@@ -132,11 +167,13 @@ fn the_update_page_lists_only_settings_the_runner_of_v300_refuses() {
         .split('`')
         .filter(|w| w.starts_with("PI_ENSEMBLE_"))
         .collect();
-    assert_eq!(listed.len(), 12, "{listed:?}");
-    assert_eq!(
-        unsupported(&rcaps_3_0(), "", &listed.join(" "), "").out,
-        format!("the input {}", listed.join("\nthe input "))
-    );
+    let said = unsupported(&rcaps_3_0(), "", &settable_in_1_0().join(" "), "").out;
+    let mut refused: Vec<&str> = said
+        .lines()
+        .map(|l| l.strip_prefix("the input ").unwrap())
+        .collect();
+    refused.sort_unstable();
+    assert_eq!(listed, refused);
 }
 
 #[test]
