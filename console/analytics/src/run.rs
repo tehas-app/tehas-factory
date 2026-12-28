@@ -1130,7 +1130,7 @@ pub(crate) fn in_one_line(line: &str) -> String {
     let s = PRIVATE_KEY.replace_all(line, "[private key]");
     let s = API_KEY.replace_all(&s, "${1}${2}${3}${4}***");
     let s = JWT.replace_all(&s, "[jwt]");
-    let s = mask::mask(&s);
+    let s = mask::mask_as_given(&s);
     let s = URL_HOST.replace_all(&s, "${1}[host]");
     let s = USER_AT_HOST.replace_all(&s, "[address]");
     let s = IPV4.replace_all(&s, "[address]");

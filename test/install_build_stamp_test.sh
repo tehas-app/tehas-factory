@@ -15,8 +15,8 @@ t_eq "$t_rc" 0
 t_eq "$(cat "$th/libexec/analytics")" "an analytics built from source"
 t_eq "$(stat -c %a "$th/libexec/analytics")" 755
 t_eq "$(cut -d' ' -f2 "$th/libexec/analytics.stamp")" "$(sha256sum <"$th/libexec/analytics" | cut -d' ' -f1)"
-[ "$(cut -d' ' -f1 "$th/libexec/analytics.stamp")" != "$(cut -d' ' -f1 "$th/libexec/console.stamp")" ] ||
-  t_bad "analytics and the console have the same source checksum"
+[ "$(cut -d' ' -f1 "$th/libexec/analytics.stamp")" != "$(cut -d' ' -f1 "$th/libexec/console.stamp")" ] || t_bad "analytics and the console have the same source checksum"
+[ -s "$th/libexec/tehas-mcp.stamp" ] && [ "$th/libexec/tehas-mcp.stamp" -ot "$th/libexec/console.stamp" ] || t_bad "the MCP server was not put in before the console, whose line of sums it reads"
 t_run "$part/install.sh --check"
 t_contains "$t_out" "Installed:    OK"
 
@@ -58,13 +58,13 @@ t_eq "$(cut -d' ' -f2 "$th/libexec/tehas-mcp.stamp")" "$(sha256sum <"$th/libexec
 
 t_case "a change to the store builds the console too, which links it, and its tests build nothing"
 rm -f "$T/calls/cargo"
-echo "// changed" >>"$part/console/store/src/main.rs"
+echo "// changed" | tee -a "$part/console/mcp/src/main.rs" >>"$part/console/store/src/main.rs"
 t_run "$part/install.sh --check"
 t_contains "$t_out" "differs: $th/libexec/store"
 t_contains "$t_out" "differs: $th/libexec/console"
 t_run "$part/install.sh"
 t_eq "$t_rc" 0
-t_eq "$(t_calls cargo | wc -l)" 2
+t_eq "$(t_calls cargo | wc -l)" 3; [ "$th/libexec/tehas-mcp.stamp" -ot "$th/libexec/console.stamp" ] || t_bad "the update did not put the MCP server in before the console"
 t_contains "$(t_calls cargo)" "build --release --locked --offline --quiet --manifest-path $part/console/Cargo.toml --target-dir $T/target -p store"
 t_contains "$(t_calls cargo)" "-p console"
 t_eq "$(stat -c %a "$th/libexec/store")" 755

@@ -2,7 +2,7 @@
 //! holds them. Every value here is made up.
 
 use super::{
-    build, kept_secrets, mask_by, secret_list, sums, values_by, HostSecrets, Values, MODELS_BYTES,
+    build, held_values, kept_secrets, mask_by, secret_list, sums, HostSecrets, Values, MODELS_BYTES,
 };
 use crate::kept::{self, Kept};
 use crate::testdir::TestDir;
@@ -26,7 +26,7 @@ fn home(files: &[(Kept, &str)]) -> TestDir {
 
 fn values(host: &HostSecrets) -> Values {
     let held = secret_list(host.named.iter().cloned(), &host.values);
-    values_by(&held.whole, &build)
+    held_values(&held.whole, &held.forms, &build)
 }
 
 /// The text as a program that holds the values masks it, and as one that is
@@ -294,7 +294,8 @@ fn a_value_is_hidden_as_json_writes_it_too() {
 }
 
 /// The line a program is given for its mask has a sum for every value the mask
-/// holds, from the shortest on: whole, as JSON writes it, and by its lines.
+/// holds, from the shortest on: whole, as JSON writes it with either line end,
+/// and by its lines.
 #[test]
 fn a_short_value_has_its_sum_in_every_form() {
     let shortest = r#"Hq7"Nc3X"#;
@@ -319,9 +320,10 @@ fn a_short_value_has_its_sum_in_every_form() {
         r"Tb4LpWm8\nRk1FdZx6Q",
     ];
     let words = |line: &str| -> BTreeSet<String> { line.split(' ').map(String::from).collect() };
-    let want = sums::line(
+    let want = sums::line_with(
         &whole.map(String::from),
         &["Tb4LpWm8", "Rk1FdZx6Q"].map(String::from),
+        &[r"Tb4LpWm8\r\nRk1FdZx6Q".to_string()],
         &[7; 16],
     );
     let held = secret_list(host.named.iter().cloned(), &host.values);
