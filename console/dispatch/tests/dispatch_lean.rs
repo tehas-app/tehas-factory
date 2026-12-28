@@ -123,6 +123,41 @@ fn a_start_whose_text_holds_no_block_starts_nothing_and_says_why_once() {
     has(&said[0], "Tehas took `tehas:ready` off this issue and started nothing: its text holds no `pi-spec v1` block for the lean driver to read");
 }
 
+/// A block that asks for what lean cannot deliver starts as any other. The
+/// comment of the start says so, and no later poll says it again.
+#[test]
+fn a_start_whose_block_asks_for_a_test_lean_takes_back_goes_on_and_says_so_once() {
+    let site = ready(
+        "```pi-spec v1\n{\"criteria\": [{\"id\": \"AC1\", \"text\": \"A test in a/tests/b.rs shows it to <!-- a:mark --> @alice.\"}]}\n```",
+        None,
+    );
+    let (w, _served) = host(&site);
+    let r = w.poll();
+    assert_eq!((r.rc, w.started().as_str()), (0, "7 "), "{}", r.out);
+    w.poll();
+    let said = said_of(&site, 7);
+    let of_it: Vec<&String> = said
+        .iter()
+        .filter(|s| s.contains("cannot deliver"))
+        .collect();
+    assert_eq!(of_it.len(), 1, "{said:?}");
+    has(of_it[0], "Tehas cycle started on ");
+    has(of_it[0], "\n\nThe lean driver cannot deliver all of the `pi-spec v1` block as it is written:\n\n- AC1 asks for a test at `a/tests/b.rs`.");
+    has(of_it[0], "\n\nThe cycle starts all the same.");
+    lacks(of_it[0], "a:mark");
+    lacks(of_it[0], "shows it to");
+}
+
+#[test]
+fn a_start_whose_block_lean_can_deliver_says_nothing_of_it() {
+    let site = ready(WORDS, None);
+    let (w, _served) = host(&site);
+    w.poll();
+    let said = said_of(&site, 7).join("\n");
+    has(&said, "Tehas cycle started on ");
+    lacks(&said, "cannot deliver");
+}
+
 #[test]
 fn a_standing_tehas_classic_starts_nothing_and_says_why() {
     let site = ready(WORDS, Some(Choice::Classic));

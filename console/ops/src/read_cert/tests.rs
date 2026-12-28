@@ -332,6 +332,17 @@ fn each_command_is_safe_to_run_again() {
     assert_eq!(file(&f, ReadFile::Current), bytes);
 }
 
+/// The harm: the switch goes to a certificate that no reader has learned.
+#[test]
+fn a_wrong_pin_while_one_waits_locks_nobody_out() {
+    let d = TestDir::new("read-cert-wrong-pin");
+    let f = folder(&d);
+    let reader = Reader::new(&[&made(&f, NOW)], NOW);
+    made(&f, NOW);
+    let _ = switch_to(&f, NOW, &"0".repeat(64));
+    reader.read(&f).unwrap();
+}
+
 /// `show` in the words for a person, with a clock that is trusted or not.
 fn told(f: &ReadFolder, now: i64, synchronised: fn() -> bool) -> String {
     let ask = parse(&["show".to_string()]).unwrap();
@@ -412,6 +423,27 @@ fn replace_makes_a_new_waiting_one_whatever_the_age_and_leaves_the_served_one() 
         show(&f, NOW).pins(),
         [Some(current.as_str()), Some(made.cert.pin.as_str())]
     );
+}
+
+/// The harm: the served file is taken away because its key was lost, and
+/// readers are still given the lost pin that waited.
+#[test]
+fn replace_without_a_served_one_leaves_no_waiting_one() {
+    for broken in [false, true] {
+        let d = TestDir::new("read-cert-replace-none");
+        let f = folder(&d);
+        made(&f, NOW);
+        let lost = made(&f, NOW);
+        if broken {
+            put(&f, ReadFile::Next, b"half");
+        }
+        fs::remove_file(f.path(ReadFile::Current)).unwrap();
+        let made = make_with(&f, NOW, &["--replace"]);
+        assert_eq!((made.r#as.as_str(), made.new), ("current", true));
+        assert_ne!(made.cert.pin, lost);
+        assert_eq!(show(&f, NOW).pins(), [Some(made.cert.pin.as_str()), None]);
+        assert!(!f.path(ReadFile::Next).exists());
+    }
 }
 
 /// `show` reads the two files one after the other. A switch between the two

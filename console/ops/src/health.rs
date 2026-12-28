@@ -187,20 +187,27 @@ fn mcp_check(l: &Liveness) -> J {
 }
 
 /// `checks.read`: `{on}` of a read interface that is off, else when its
-/// certificate ends and why a person should look at it.
+/// certificate ends, whether its keys are closed, and why a person should look.
 fn read_check(home: &Path, on: bool, now: i64) -> (J, Option<String>) {
     if !on {
         return (obj(vec![("on", J::Bool(false))]), None);
     }
+    let keys = crate::read_key::health(&Home::new(home));
     let cert = crate::read_cert::health(home, now);
+    let whys: Vec<String> = keys.reason.into_iter().chain(cert.reason).collect();
+    let reason = (!whys.is_empty()).then(|| whys.join("; "));
     let mut o = vec![("on", J::Bool(true))];
     if let Some(ends) = cert.ends {
         o.push(("ends", J::Str(time::iso(ends))));
     }
-    if let Some(why) = &cert.reason {
+    if let Some(c) = keys.closed {
+        let closed = vec![("word", J::str(c.word)), ("step", J::str(c.step))];
+        o.push(("closed", obj(closed)));
+    }
+    if let Some(why) = &reason {
         o.push(("reason", J::str(why.as_str())));
     }
-    (obj(o), cert.reason)
+    (obj(o), reason)
 }
 
 /// What a run asks of the store. `PlanShow` and `Publish` stop the run with
@@ -3939,6 +3946,33 @@ mod tests {
         let r = h.report(&off);
         assert_eq!(r.at(&["checks", "read"]).dump(), r#"{"on":false}"#);
         assert_eq!(said(&r).0, "pass");
+    }
+
+    /// The harm: every key is refused and nobody is told why, or a program
+    /// that reads the file has to find it in a sentence.
+    #[test]
+    fn closed_keys_warn_with_their_word_and_step() {
+        let h = home("read-closed");
+        let root = h.at().root().to_path_buf();
+        crate::read_cert::plant(&root, NOW);
+        crate::read_key::plant_closed(&root);
+        let (check, why) = read_check(&root, true, NOW);
+        let why = why.unwrap();
+        assert!(why.starts_with("no key opens anything: "), "{why}");
+        assert_eq!(
+            check.at(&["closed"]).dump(),
+            r#"{"word":"log-lost","step":"tehas read-key remove --all"}"#
+        );
+        assert_eq!(check.at(&["reason"]), &J::str(why.as_str()));
+        let r = h.report(&Given {
+            read: Some((check, Some(why))),
+            ..Given::default()
+        });
+        assert_eq!(said(&r).0, "warn");
+        // The certificate's own reason is told beside it.
+        let (_, both) = read_check(&root, true, NOW + 90 * 86_400);
+        let both = both.unwrap();
+        assert!(both.contains("no key opens") && both.contains("; the certificate ended"));
     }
 
     #[test]

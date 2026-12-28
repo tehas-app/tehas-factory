@@ -369,6 +369,15 @@ pub fn q_clean(text: &str, max: usize) -> String {
     disarmed(&masked(text, max), max)
 }
 
+/// The most characters of a question its comment shows ([`q_render`]).
+pub const QUESTION_MAX: usize = 4000;
+
+/// Whether the comment shows all of `question`: as [`q_clean`] leaves it, with
+/// what the mask and the broken marks add, it stays within [`QUESTION_MAX`].
+pub fn question_fits(question: &str) -> bool {
+    q_clean(question, TURN_TEXT_MAX).chars().count() <= QUESTION_MAX
+}
+
 /// A masked text by the rules of a comment, cut at `max` characters.
 fn disarmed(masked: &str, max: usize) -> String {
     static BOX: OnceLock<Regex> = OnceLock::new();
@@ -522,7 +531,10 @@ pub fn q_render(kind: Kind, issue: u64, turn: u64, out: &Value, line: &str) -> S
         b += &format!("{}\n\n", close_open_fence(&q_clean(s(out, "/text"), 40000)));
     }
     if out.get("question").is_some_and(|q| !q.is_null()) {
-        b += &format!("{}\n\n", q_clean(s(out, "/question/question"), 4000));
+        b += &format!(
+            "{}\n\n",
+            q_clean(s(out, "/question/question"), QUESTION_MAX)
+        );
     }
     if !line.is_empty() {
         b += &format!("{line}\n\n");

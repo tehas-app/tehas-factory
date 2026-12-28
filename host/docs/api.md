@@ -44,9 +44,7 @@ listed here when a release has it.
    under `/live/` is for the dashboard, not for a program.
 2. **`--json` prints one JSON object** on standard output and nothing else.
    Messages go to standard error. Without `--json` the same command prints for
-   a person. An object this page describes is public. `tehas top --json` is not:
-   it prints the snapshot a frame of the screen is drawn from, for the
-   dashboard, and it may change in any release.
+   a person. An object this page describes is public.
 3. **Every object carries `"api": 1`.** Within version 1 fields are only
    added, never renamed, removed or given a new meaning. A breaking change is
    version 2, and the release that brings it says so.
@@ -1906,8 +1904,7 @@ tehas console <issue> [--after CURSOR] [--json]
  "name": "console-7.txt", "next": "console-7.txt:2:51"}
 ```
 
-The tail of the console file of one issue: the same file `tehas top` shows
-one tail of on the screen, and by the same rule. The cycle rows of
+The tail of the console file of one issue: the cycle rows of
 `live/running.json` name the file of the issue; with no row of its own the
 issue falls back to `console-<issue>.txt`. The bytes are sanitized, each
 kept line is masked as a log is (`DB_PASSWORD=***`), with the same mask
@@ -1952,7 +1949,7 @@ exits 1.
 
 Exit 0 when it printed; 1 when there is no console file of that issue; 64 on
 an argument it does not know, or when neither `TEHAS_HOME` nor `HOME` is
-set. It loads no settings, so there is no 78: as with `tehas top`, the
+set. It loads no settings, so there is no 78: the
 address is a home, not an instance.
 
 ## tehas host-message

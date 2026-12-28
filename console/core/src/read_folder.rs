@@ -4,11 +4,12 @@
 //! place that makes them and writes their files whole.
 //!
 //! Each folder has mode 0700 and each file 0600 from its first byte, whatever
-//! the umask is. A folder that is a link, another account's or open to others
-//! is refused and not mended: what stood open may have been read. A file is
-//! written under another name, is on the disk before it is renamed, and the
-//! folder is on the disk after it, so a reader sees the old one or the new one
-//! and a cut leaves one of the two.
+//! the umask is. A folder or a file that is a link, another account's or open
+//! to others is refused and not mended: what stood open may have been read, or
+//! written by another. A read asks this as well as the lock, so no key is good
+//! in a store that the commands refuse. A file is written under another name, is
+//! on the disk before it is renamed, and the folder is on the disk after it, so a
+//! reader sees the old one or the new one and a cut leaves one of the two.
 //!
 //! Only who holds the lock can write ([`Locked`]). It is one lock for the keys
 //! and the certificate.
@@ -18,13 +19,13 @@
 //! read-only mount too. A container that was taken over could then keep
 //! `tehas read-key remove` waiting for as long as it runs.
 
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
+use std::fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions, TryLockError};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::file::{own_uid, read_regular, write_atomic, ReadError, Temp};
+use crate::file::{read_regular, write_atomic, ReadError, Temp};
 use crate::home::Home;
 use crate::lock::Held;
 
@@ -42,6 +43,8 @@ pub const ALIVE_AHEAD: i64 = 300;
 
 /// The bound of a file of `read-log/` that is read whole.
 const LOG_BOUND: u64 = 64 << 20;
+/// How often a file is looked at that is replaced each time.
+const READ_TRIES: u32 = 16;
 /// How long apart the lock is tried.
 const LOCK_APART: Duration = Duration::from_millis(50);
 
@@ -74,6 +77,29 @@ impl ReadFile {
             ReadFile::Alive => "alive",
         }
     }
+}
+
+/// A file of `read-log/`. Its name is one of these and comes from nowhere else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFile {
+    /// A line for each key made and each taken out. No key works against it,
+    /// so whatever shortens it keeps each line of a key taken out, and that of
+    /// each key made that is still in the list.
+    Keys,
+}
+
+impl LogFile {
+    pub const fn name(self) -> &'static str {
+        match self {
+            LogFile::Keys => "keys.log",
+        }
+    }
+}
+
+/// A line of the kept log: a type of fields that says which file it is for.
+/// No text is one, so what a client sent cannot stand as a line of its own.
+pub trait LogLine: serde::Serialize {
+    const FILE: LogFile;
 }
 
 /// The time in `alive`, as it was found.
@@ -191,13 +217,10 @@ impl ReadFolder {
     }
 
     /// The bytes of a file of `read/`; None when there is none. A link, a
-    /// folder or a file over `bound` bytes is an error. It asks for no lock.
+    /// folder or a file over `bound` bytes is an error, and so is one that
+    /// this account does not have alone. It asks for no lock.
     pub fn read(&self, file: ReadFile, bound: u64) -> Result<Option<Vec<u8>>, ReadError> {
-        match read_regular(&self.path(file), bound) {
-            Ok((bytes, _)) => Ok(Some(bytes)),
-            Err(ReadError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
+        read_own(&self.dir, file.name(), bound)
     }
 
     /// The time that was written last.
@@ -229,12 +252,9 @@ impl ReadFolder {
     }
 
     /// The text of a file of `read-log/`, empty when there is none.
-    pub fn read_log(&self, name: &str) -> Result<String, ReadError> {
-        match read_regular(&self.log.join(name), LOG_BOUND) {
-            Ok((bytes, _)) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
-            Err(ReadError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
-            Err(e) => Err(e),
-        }
+    pub fn read_log(&self, file: LogFile) -> Result<String, ReadError> {
+        let bytes = read_own(&self.log, file.name(), LOG_BOUND)?.unwrap_or_default();
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// The lock that a command which writes holds from its first look to its
@@ -288,14 +308,18 @@ impl Locked<'_> {
     /// Write a file of `read/` whole or not at all. When the bytes cannot be
     /// written the old file stands as it was.
     pub fn write(&self, file: ReadFile, bytes: &[u8]) -> io::Result<()> {
+        let path = self.folder.path(file);
         // One name for the file in progress, so what a cut left of a private
-        // key goes with the next write.
-        write_atomic(
-            &self.folder.path(file),
-            bytes,
-            FILE_MODE,
-            &Temp::Predictable,
-        )?;
+        // key goes with the next write. A link, a pipe or a folder of that
+        // name is no such leftover: it stays, and another name is taken.
+        let taken = fs::symlink_metadata(self.folder.dir.join(format!("{}.new", file.name())))
+            .is_ok_and(|m| !m.is_file());
+        let temp = if taken {
+            Temp::Unique
+        } else {
+            Temp::Predictable
+        };
+        write_atomic(&path, bytes, FILE_MODE, &temp)?;
         self.sync()
     }
 
@@ -325,9 +349,10 @@ impl Locked<'_> {
         Ok(true)
     }
 
-    /// Add `lines` to a file of `read-log/`, on the disk before it returns.
-    /// What a cut left of a line at its end stays a line of its own.
-    pub fn append_log(&self, name: &str, lines: &[String]) -> io::Result<()> {
+    /// Add `lines` to their file of `read-log/`, on the disk before it
+    /// returns. What a cut left of a line at its end stays a line of its own.
+    /// Lines that find no room leave nothing of themselves.
+    pub fn append_log<L: LogLine>(&self, lines: &[L]) -> io::Result<()> {
         if lines.is_empty() {
             return Ok(());
         }
@@ -338,12 +363,13 @@ impl Locked<'_> {
             .create(true)
             .mode(FILE_MODE)
             .custom_flags(nofollow.bits() as i32)
-            .open(self.folder.log.join(name))?;
+            .open(self.folder.log.join(L::FILE.name()))?;
         if !file.metadata()?.is_file() {
             return Err(io::Error::new(ErrorKind::InvalidInput, "not a plain file"));
         }
         let mut text = String::new();
-        if file.metadata()?.len() > 0 {
+        let before = file.metadata()?.len();
+        if before > 0 {
             let mut last = [0u8];
             file.seek(SeekFrom::End(-1))?;
             file.read_exact(&mut last)?;
@@ -352,12 +378,47 @@ impl Locked<'_> {
             }
         }
         for line in lines {
-            text.push_str(line);
+            let line = serde_json::to_string(line)?;
+            if line.contains(['\n', '\r']) {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "a line that breaks",
+                ));
+            }
+            text.push_str(&line);
             text.push('\n');
         }
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
+        let written = file.write_all(text.as_bytes());
+        if let Err(e) = written.and_then(|()| file.sync_all()) {
+            let _ = file.set_len(before);
+            return Err(e);
+        }
         File::open(&self.folder.log)?.sync_all()
+    }
+
+    /// Take the list of keys away, so that no key is good. It needs no room.
+    pub fn remove_keys(&self) -> io::Result<()> {
+        fs::remove_file(self.folder.path(ReadFile::Keys))?;
+        self.sync()
+    }
+
+    /// Put what stands in the place of `file` aside, whatever it is, under a
+    /// name that holds the time `now` and is no other's. Nothing is deleted.
+    pub fn put_aside(&self, file: LogFile, now: i64) -> io::Result<PathBuf> {
+        let time = crate::time::iso(now).replace(['-', ':'], "");
+        for count in 0..1000 {
+            let name = format!("{}.aside-{time}-{count}", file.name());
+            let aside = self.folder.log.join(name);
+            match fs::symlink_metadata(&aside) {
+                Ok(_) => continue,
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            fs::rename(self.folder.log.join(file.name()), &aside)?;
+            File::open(&self.folder.log)?.sync_all()?;
+            return Ok(aside);
+        }
+        Err(ErrorKind::AlreadyExists.into())
     }
 
     fn sync(&self) -> io::Result<()> {
@@ -379,18 +440,56 @@ fn make_dir(dir: &Path) -> io::Result<()> {
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
     }
+    own_dir(dir)
+}
+
+/// Whether `dir` is a folder, no link, and this account's alone.
+fn own_dir(dir: &Path) -> io::Result<()> {
     let found = fs::symlink_metadata(dir)?;
-    let refused = |why: &str| Err(io::Error::new(ErrorKind::PermissionDenied, why));
     if !found.is_dir() {
         return refused("it is not a folder");
     }
-    if own_uid() != Some(found.uid()) {
+    alone(&found, FOLDER_MODE)
+}
+
+/// Whether what was found is this account's, with no more than `most` of a
+/// mode.
+fn alone(found: &Metadata, most: u32) -> io::Result<()> {
+    if rustix::process::geteuid().as_raw() != found.uid() {
         return refused("it belongs to another account");
     }
-    if found.permissions().mode() & 0o7777 & !FOLDER_MODE != 0 {
-        return refused("other accounts can open it: its mode must be 0700");
+    if found.permissions().mode() & 0o7777 & !most != 0 {
+        return refused(&format!(
+            "other accounts can open it: its mode must be 0{most:o}"
+        ));
     }
     Ok(())
+}
+
+fn refused(why: &str) -> io::Result<()> {
+    Err(io::Error::new(ErrorKind::PermissionDenied, why))
+}
+
+/// The file `name` of the folder `dir`, both this account's alone; None when
+/// either is not there. A file that is replaced while it is looked at is read
+/// again: a command renames a whole one into its place.
+fn read_own(dir: &Path, name: &str, bound: u64) -> Result<Option<Vec<u8>>, ReadError> {
+    let mut tries = READ_TRIES;
+    loop {
+        tries -= 1;
+        let read = own_dir(dir)
+            .map_err(ReadError::Io)
+            .and_then(|()| read_regular(&dir.join(name), bound));
+        return match read {
+            Err(ReadError::Replaced) if tries > 0 => continue,
+            Err(ReadError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+            Ok((bytes, found)) => {
+                alone(&found, FILE_MODE).map_err(ReadError::Io)?;
+                Ok(Some(bytes))
+            }
+        };
+    }
 }
 
 #[cfg(test)]
@@ -481,7 +580,7 @@ mod tests {
     #[test]
     fn a_folder_of_another_account_is_refused() {
         let e = make_dir(Path::new("/")).unwrap_err();
-        if own_uid() != Some(0) {
+        if rustix::process::geteuid().as_raw() != 0 {
             assert!(e.to_string().contains("another account"), "{e}");
         }
     }
@@ -507,10 +606,115 @@ mod tests {
         let f = folder(&d);
         let locked = f.lock(Duration::ZERO).unwrap();
         locked.write(ReadFile::Keys, b"old").unwrap();
-        // A folder under the name of the file in progress: it cannot be made.
-        fs::create_dir(f.dir().join("keys.json.new")).unwrap();
-        assert!(locked.write(ReadFile::Keys, b"new").is_err());
-        assert_eq!(f.read(ReadFile::Keys, 9).unwrap().unwrap(), b"old");
+        // A folder that nothing can be made in.
+        fs::set_permissions(f.dir(), Permissions::from_mode(0o500)).unwrap();
+        let wrote = locked.write(ReadFile::Keys, b"new");
+        fs::set_permissions(f.dir(), Permissions::from_mode(0o700)).unwrap();
+        if rustix::process::geteuid().as_raw() != 0 {
+            assert!(wrote.is_err());
+            assert_eq!(f.read(ReadFile::Keys, 9).unwrap().unwrap(), b"old");
+        }
+        assert_eq!(names(f.dir()), ["keys.json"]);
+    }
+
+    /// Something else under the name of the file in progress keeps no write
+    /// from its work, and is neither followed nor taken away.
+    #[test]
+    fn a_name_in_the_way_of_the_file_in_progress_stops_no_write() {
+        for kind in ["link", "socket", "folder"] {
+            let d = TestDir::new("read-way");
+            let f = folder(&d);
+            let locked = f.lock(Duration::ZERO).unwrap();
+            locked.write(ReadFile::Keys, b"old").unwrap();
+            let way = f.dir().join("keys.json.new");
+            let other = d.join("other");
+            fs::write(&other, "other").unwrap();
+            match kind {
+                "link" => symlink(&other, &way).unwrap(),
+                "folder" => fs::create_dir_all(way.join("full")).unwrap(),
+                _ => drop(std::os::unix::net::UnixListener::bind(&way).unwrap()),
+            }
+            locked.write(ReadFile::Keys, b"new").unwrap();
+            assert_eq!(f.read(ReadFile::Keys, 9).unwrap().unwrap(), b"new");
+            assert_eq!(mode(&f.path(ReadFile::Keys)), 0o600);
+            assert_eq!(names(f.dir()), ["keys.json", "keys.json.new"], "{kind}");
+            assert_eq!(fs::read(&other).unwrap(), b"other");
+        }
+    }
+
+    /// What the lock refuses, a read refuses too.
+    #[test]
+    fn a_file_or_a_folder_that_others_can_open_is_not_read() {
+        let d = TestDir::new("read-wide");
+        let f = folder(&d);
+        let line = Told { word: "x".into() };
+        let locked = f.lock(Duration::ZERO).unwrap();
+        locked.write(ReadFile::Keys, b"x").unwrap();
+        locked.append_log(&[line]).unwrap();
+        let reads = || {
+            (
+                f.read(ReadFile::Keys, 9).is_ok(),
+                f.read_log(LogFile::Keys).is_ok(),
+            )
+        };
+        let keys = f.path(ReadFile::Keys);
+        let log = f.log_dir().join("keys.log");
+        assert_eq!(reads(), (true, true));
+        for (path, wide, narrow, want) in [
+            (keys.as_path(), 0o666, 0o600, (false, true)),
+            (&keys, 0o640, 0o600, (false, true)),
+            (f.dir(), 0o777, 0o700, (false, true)),
+            (f.dir(), 0o1700, 0o700, (false, true)),
+            (&log, 0o604, 0o600, (true, false)),
+            (f.log_dir(), 0o750, 0o700, (true, false)),
+        ] {
+            fs::set_permissions(path, Permissions::from_mode(wide)).unwrap();
+            assert_eq!(reads(), want, "{} {wide:o}", path.display());
+            fs::set_permissions(path, Permissions::from_mode(narrow)).unwrap();
+        }
+        for (dir, want) in [(f.dir(), (false, true)), (f.log_dir(), (true, false))] {
+            let away = d.join("away");
+            fs::rename(dir, &away).unwrap();
+            symlink(&away, dir).unwrap();
+            assert_eq!(reads(), want, "a link to {}", dir.display());
+            fs::remove_file(dir).unwrap();
+            fs::rename(&away, dir).unwrap();
+        }
+    }
+
+    /// A command puts a new file in the place of the old one all the time, and
+    /// a reader that holds no lock finds one of them at every look.
+    #[test]
+    fn a_file_that_is_replaced_while_it_is_read_is_read_again() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let d = TestDir::new("read-replaced");
+        let f = folder(&d);
+        let locked = f.lock(Duration::ZERO).unwrap();
+        locked.write(ReadFile::Current, b"one").unwrap();
+        let done = AtomicBool::new(false);
+        let bad = std::thread::scope(|s| {
+            let readers: Vec<_> = (0..4)
+                .map(|_| {
+                    s.spawn(|| {
+                        let mut bad = 0;
+                        while !done.load(Ordering::Relaxed) {
+                            bad += u32::from(!matches!(f.read(ReadFile::Current, 9), Ok(Some(_))));
+                        }
+                        bad
+                    })
+                })
+                .collect();
+            for _ in 0..2000 {
+                // As a command does it, but for the wait for the disk.
+                let new = f.dir().join("current.pem.new");
+                fs::write(&new, "two").unwrap();
+                fs::set_permissions(&new, Permissions::from_mode(0o600)).unwrap();
+                fs::rename(&new, f.path(ReadFile::Current)).unwrap();
+            }
+            done.store(true, Ordering::Relaxed);
+            readers.into_iter().map(|r| r.join().unwrap()).sum::<u32>()
+        });
+        assert_eq!(bad, 0);
     }
 
     #[test]
@@ -641,24 +845,57 @@ mod tests {
         }
     }
 
+    #[derive(serde::Serialize)]
+    struct Told {
+        word: String,
+    }
+
+    impl LogLine for Told {
+        const FILE: LogFile = LogFile::Keys;
+    }
+
+    fn told(word: &str) -> Told {
+        Told { word: word.into() }
+    }
+
     #[test]
     fn a_line_is_added_to_the_log_and_a_cut_one_stays_apart() {
         let d = TestDir::new("read-append");
         let f = folder(&d);
-        assert_eq!(f.read_log("keys.log").unwrap(), "");
+        assert_eq!(f.read_log(LogFile::Keys).unwrap(), "");
         let locked = f.lock(Duration::ZERO).unwrap();
-        locked.append_log("keys.log", &["one".into()]).unwrap();
+        locked.append_log(&[told("one")]).unwrap();
         let path = f.log_dir().join("keys.log");
         assert_eq!(mode(&path), 0o600);
         fs::write(&path, "one\nha").unwrap();
-        locked
-            .append_log("keys.log", &["two".into(), "three".into()])
-            .unwrap();
-        assert_eq!(f.read_log("keys.log").unwrap(), "one\nha\ntwo\nthree\n");
+        locked.append_log(&[told("two"), told("three")]).unwrap();
+        assert_eq!(
+            f.read_log(LogFile::Keys).unwrap(),
+            "one\nha\n{\"word\":\"two\"}\n{\"word\":\"three\"}\n"
+        );
         fs::remove_file(&path).unwrap();
         symlink(d.join("other"), &path).unwrap();
-        assert!(locked.append_log("keys.log", &["x".into()]).is_err());
+        assert!(locked.append_log(&[told("x")]).is_err());
         assert!(!d.join("other").exists());
+    }
+
+    /// The harm: a word with a line break in it forges a line, such as that a
+    /// key was taken out.
+    #[test]
+    fn a_line_break_in_a_word_makes_no_second_line() {
+        #[derive(serde::Serialize)]
+        struct Raw(Box<serde_json::value::RawValue>);
+        impl LogLine for Raw {
+            const FILE: LogFile = LogFile::Keys;
+        }
+        let d = TestDir::new("read-forged");
+        let f = folder(&d);
+        let locked = f.lock(Duration::ZERO).unwrap();
+        locked.append_log(&[told("a\n{\"removed\":1}\r")]).unwrap();
+        assert_eq!(f.read_log(LogFile::Keys).unwrap().lines().count(), 1);
+        let raw = serde_json::from_str("{\"a\":1,\n\"b\":2}").unwrap();
+        assert!(locked.append_log(&[Raw(raw)]).is_err());
+        assert_eq!(f.read_log(LogFile::Keys).unwrap().lines().count(), 1);
     }
 
     #[test]

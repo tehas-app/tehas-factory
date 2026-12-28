@@ -87,7 +87,8 @@
 # It needs bash 5.1 or newer: the side by side steps are waited for with
 # wait -n -p. The runners and the hosts have 5.2 or 5.3.
 #
-# Exit: 0 everything passed, 1 a step failed.
+# Exit: 0 everything passed, 1 a step failed, 64 a word it does not take; no
+# step has run then.
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -96,9 +97,14 @@ failed=0
 full=0
 changed=0
 stop=0
-case "${1:-}" in
-  --full) full=1 ;;
-  --changed) changed=1 stop=1 ;;
+case "$#:${1:-}" in
+  0: | 1:) ;;
+  1:--full) full=1 ;;
+  1:--changed) changed=1 stop=1 ;;
+  *)
+    echo "verify.sh: takes one of --full and --changed, or no word, not: $*" >&2
+    exit 64
+    ;;
 esac
 stop=${TEHAS_VERIFY_STOP:-$stop}
 [[ $stop == [01] ]] || {

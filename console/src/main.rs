@@ -50,11 +50,6 @@
 //! What a planning turn says and does on the host, see src/plan.rs; `tehas
 //! plan` itself runs through `console run`.
 //!
-//!   console top reading|snapshot|frame ...
-//!
-//! The snapshot behind tehas top, its host section and the frame drawn from
-//! it, see src/top.rs, src/snapshot.rs and src/frame.rs.
-//!
 //!   console health run <home> [--budget <spec>] | report ...
 //!
 //! The health file tehasbot health writes, see ops/src/health.rs.
@@ -143,7 +138,7 @@
 //! The product against the contract, and the files it is missing proposed in a
 //! pull request, see src/product.rs.
 //!
-//!   console tehas status|disk|state|limit|pause|analytics|top|api|labels|resume|drain|history|export|stop|dev|dev-login|mcp|version ...
+//!   console tehas status|disk|state|limit|pause|analytics|api|labels|resume|drain|history|export|stop|dev|dev-login|mcp|version ...
 //!   console tehasbot health|status|mcp
 //!   console usage <command>
 //!
@@ -181,7 +176,6 @@ mod dev;
 mod epics;
 mod export;
 mod forge;
-mod frame;
 mod front;
 mod history;
 mod label;
@@ -210,7 +204,6 @@ mod state;
 mod status;
 mod tail;
 mod tickets;
-mod top;
 mod version;
 mod wake;
 
@@ -1934,7 +1927,6 @@ fn main() -> ExitCode {
             Some("plan") => return ExitCode::from(plan::main(&given[1..])),
             Some("tehas") => return ExitCode::from(commands::tehas(&given[1..])),
             Some("tehasbot") => return ExitCode::from(commands::tehasbot(&given[1..])),
-            Some("top") => return ExitCode::from(top::main(&given[1..])),
             Some("update") => {
                 return ExitCode::from(update::main(
                     &given[1..],

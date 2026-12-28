@@ -127,9 +127,14 @@ pub fn main(given: &[String]) -> u8 {
         time::now(),
         clock::synchronised,
     ) {
+        // The answer is a certificate or a pin and never a key, so what was
+        // done stands though nobody read it: each command gives it again.
         Ok(text) => {
-            tehas_core::outln!("{text}");
-            exit::OK
+            let rc = tehas_core::out::print(&format!("{text}\n"));
+            if rc == exit::FAILED {
+                eprintln!("tehas read-cert: the answer could not be written");
+            }
+            rc
         }
         Err((rc, why)) => {
             eprintln!("tehas read-cert: {why}");
@@ -331,6 +336,9 @@ struct Made {
 /// is given again, so a renewal that was cut off goes on with the pin that
 /// readers may know already. One past half its life is replaced, because
 /// readers would soon refuse it.
+///
+/// With `replace` no waiting one is left, whichever place the new one takes:
+/// its private key may be the one that was lost.
 fn make(locked: &Locked, days: i64, replace: bool, now: i64) -> Result<Made, Fail> {
     let folder = locked.folder();
     let held = files(folder)?;
@@ -338,6 +346,7 @@ fn make(locked: &Locked, days: i64, replace: bool, now: i64) -> Result<Made, Fai
         Slot::Absent => ReadFile::Current,
         _ => ReadFile::Next,
     };
+    let waits = held.next != Slot::Absent;
     if let (ReadFile::Next, false, Slot::Holds(cert)) = (file, replace, held.next) {
         if cert.young(now) {
             return Ok(Made {
@@ -351,9 +360,18 @@ fn make(locked: &Locked, days: i64, replace: bool, now: i64) -> Result<Made, Fai
     let bytes = cert::make(now, days).map_err(failed)?;
     let cert = cert::read(&bytes)
         .ok_or_else(|| failed("the certificate that was made does not read".to_string()))?;
+    // Over the waiting one and then into the empty place, so a cut or a full
+    // disk leaves the old one or the new one there and never both.
+    let over = replace && file == ReadFile::Current && waits;
     locked
         .first_alive(now)
-        .and_then(|_| locked.write(file, &bytes))
+        .and_then(|_| {
+            if !over {
+                return locked.write(file, &bytes);
+            }
+            locked.write(ReadFile::Next, &bytes)?;
+            locked.rename(ReadFile::Next, file)
+        })
         .map_err(|e| {
             let path = folder.path(file);
             failed(format!("could not write {}: {e}", path.display()))

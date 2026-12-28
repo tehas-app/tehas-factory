@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
-# Tests for the themes: host/fun/theme-<name>.css. Every theme sets the same
-# tokens, the pages use no token a theme does not set, and nothing outside a
-# theme names a colour, so a theme is the whole of the look. Every page names
-# the theme file of the instance's design, TEHAS_DESIGN: beesknees26 unless it
-# says pixel. It reads the files as they are in the checkout: no browser, no
-# server.
-# shellcheck disable=SC2016  # the templates and the compose file are matched as text
+# Tests for the theme: host/fun/theme-beesknees26.css. The pages use no token it
+# does not set, and nothing outside it names a colour, so the theme is the whole
+# of the look. Every page names it. It reads the files as they are in the
+# checkout: no browser, no server.
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
 
 fun=$T_ROOT/host/fun
-themes=$(cd "$fun" && ls theme-*.css)
+theme=$fun/theme-beesknees26.css
 # The stylesheets that draw the pages, and the files that write their markup.
 sheets=(manual.css pages.css)
 markup=("$T_ROOT/host/docs/_layout.html" "$T_ROOT/host/docs/dashboard.frag")
@@ -18,21 +15,14 @@ markup=("$T_ROOT/host/docs/_layout.html" "$T_ROOT/host/docs/dashboard.frag")
 # The tokens a file sets: every custom property declared in it.
 sets() { grep -oE '^ *--[a-z0-9-]+:' "$1" | tr -d ' :' | sort -u; }
 
-t_case "there is one theme for each frontend, pixel among them"
-t_eq "$(xargs <<<"$themes")" "theme-beesknees26.css theme-pixel.css"
+t_case "there is one theme"
+t_eq "$(cd "$fun" && echo theme-*)" "theme-beesknees26.css"
 
-t_case "every theme sets the same tokens"
-pixel=$(sets "$fun/theme-pixel.css")
-for th in $themes; do
-  t_eq "$(sets "$fun/$th" | xargs)" "$(xargs <<<"$pixel")"
-done
+t_case "the theme draws an outline at its edge width, as the layout counts"
+t_contains "$(cat "$theme")" '--frame: var(--edge) solid var(--line);'
 
-t_case "every theme draws an outline at its edge width, as the layout counts"
-for th in $themes; do
-  t_contains "$(cat "$fun/$th")" '--frame: var(--edge) solid var(--line);'
-done
-
-t_case "the pages use no token that a theme does not set"
+t_case "the pages use no token that the theme does not set"
+tokens=$(sets "$theme")
 # A stylesheet may also set layout tokens of its own (--header) and a script
 # may set some on an element: those are not the theme's, and are allowed where
 # something sets them.
@@ -40,12 +30,12 @@ own=$( (cd "$fun" && cat "${sheets[@]}" && grep -ohE "setProperty\\(\"--[a-z0-9-
   grep -oE -- '--[a-z0-9-]+(:|$)' | tr -d ':' | sort -u)
 used=$(cd "$fun" && cat "${sheets[@]}" | grep -oE 'var\(--[a-z0-9-]+' | sed 's/var(//' | sort -u)
 for v in $used; do
-  grep -qxF -- "$v" <<<"$pixel" && continue
+  grep -qxF -- "$v" <<<"$tokens" && continue
   grep -qxF -- "$v" <<<"$own" && continue
-  t_bad "$v is used and neither a theme nor the stylesheets set it"
+  t_bad "$v is used and neither the theme nor the stylesheets set it"
 done
 
-t_case "nothing outside a theme names a colour"
+t_case "nothing outside the theme names a colour"
 for f in "${sheets[@]}"; do
   t_eq "$(grep -cE '[:,( ]#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(|:\s*(white|black|red|green|blue|gr[ae]y)\b' "$fun/$f")" 0
 done
@@ -53,39 +43,30 @@ for f in "$fun"/*.js "${markup[@]}"; do
   t_eq "$(grep -cE '"#[0-9a-fA-F]{3,8}"|rgba?\(|hsla?\(|theme-color' "$f")" 0
 done
 
-t_case "pixel keeps the Twelve Bit Rule"
-t_eq "$(grep -oE '#[0-9a-fA-F]+\b' "$fun/theme-pixel.css" | grep -cvE '^#[0-9a-f]{3}$')" 0
-
-t_case "every page names the theme of the instance's design, beesknees26 unless it says pixel, before its own styles"
+t_case "every page names the theme, before its own styles"
 f=$T_ROOT/host/docs/_layout.html
-t_contains "$(cat "$f")" '{{- $design := "beesknees26" }}{{ if eq (env "TEHAS_DESIGN") "pixel" }}{{ $design = "pixel" }}{{ end -}}'
 first=$(grep -oE 'href="/fun/theme-[^"]+\.css' "$f" | head -1 | sed 's/.*"//')
-t_eq "$first" '/fun/theme-{{ $design }}.css'
-t_eq "$(sed -n '1,/theme-{{ \$design }}\.css/p' "$f" | grep -c 'rel="stylesheet"')" 1
+t_eq "$first" '/fun/theme-beesknees26.css'
+t_eq "$(sed -n '1,/theme-beesknees26\.css/p' "$f" | grep -c 'rel="stylesheet"')" 1
 
 t_case "no page and no server asks for a theme to be chosen"
 for f in "${markup[@]}" "$T_ROOT/host/edge/docs.Caddyfile" "$T_ROOT/host/edge/router.Caddyfile"; do
   t_eq "$(grep -cE '/fun/theme\.css|rewrite /theme\.css' "$f")" 0
 done
 
-t_case "the docs server is given the design, beesknees26 unless the instance says pixel, and the router none"
+t_case "no page and no server is given a look to pick"
 edge=$T_ROOT/host/edge
-t_eq "$(cat "$edge"/*.Caddyfile "$edge"/*.compose.yaml | grep -cE 'TEHAS_THEME|TEHAS_LAYOUT')" 0
-t_contains "$(cat "$edge/docs.compose.yaml")" 'TEHAS_DESIGN: "${TEHAS_DESIGN:-beesknees26}"'
-t_eq "$(cat "$edge/router.Caddyfile" "$edge/router.compose.yaml" | grep -c 'TEHAS_DESIGN')" 0
+t_eq "$(cat "$edge"/*.Caddyfile "$edge"/*.compose.yaml "${markup[@]}" | grep -cE 'TEHAS_(THEME|LAYOUT|DESIGN)')" 0
 
-t_case "pixel shows the animated factory and its share card, beesknees26 the logo and its card"
+t_case "every page shows the logo and its share card"
 t_contains "$(cat "$fun/favicon.svg")" 'tehas factory icon'
-t_contains "$(cat "$fun/factory.svg")" 'turbine-rotor'
 t_contains "$(cat "$fun/theme-beesknees26.css")" '.brand img { width: 50px; height: 50px; }'
 t_contains "$(cat "$fun/manual.css")" '.brand img { width: auto; height: 40px; }'
 t_contains "$(cat "$fun/theme-beesknees26.css")" '.brand .wordmark { width: auto; height: 28px; }'
 layout=$(cat "$T_ROOT/host/docs/_layout.html")
-t_contains "$layout" '<img src="/fun/factory.svg" width="100" height="50" alt="">'
 t_contains "$layout" '<img src="/fun/favicon.svg" width="50" height="50" alt="">'
 t_contains "$layout" '<img class="wordmark" src="/fun/tehas-logotype.svg" width="99" height="28" alt="TEHAS">'
 t_contains "$layout" '<small>FACTORY</small>'
-t_contains "$layout" '/fun/share.png'
 t_contains "$layout" '/fun/share-logo.png'
 
 t_case "pages.css holds the 17 rules other pages pick by selector, each once, and no page of tehas links it"
@@ -98,11 +79,6 @@ for want in '*' '[hidden]' html body a 'a:focus-visible, button:focus-visible' '
 done
 t_eq "$(grep -lF 'pages.css' "${markup[@]}" | xargs)" ""
 
-t_case "no page asks which theme the instance picked"
-for f in "${markup[@]}"; do
-  t_eq "$(grep -c 'TEHAS_THEME' "$f")" 0
-done
-
 t_case "the router strips /fun for the shared assets and rewrites nothing"
 look=$(sed -n '/handle @look {/,/file_server/p' "$T_ROOT/host/edge/router.Caddyfile")
 t_contains "$look" 'uri strip_prefix /fun'
@@ -112,7 +88,7 @@ t_case "the docs server serves no /floor and has no business page"
 caddy=$(cat "$T_ROOT/host/edge/docs.Caddyfile")
 t_lacks "$caddy" '/floor'
 t_eq "$(grep -c 'index.html' <<<"$caddy")" 0
-t_eq "$(grep -ciE 'business|TEHAS_DESIGN:' <<<"$caddy")" 0
+t_eq "$(grep -ci 'business' <<<"$caddy")" 0
 
 t_case "no footer links to the other frontend"
 foot=$(sed -n '/<footer/,/<\/footer>/p' "$T_ROOT/host/docs/_layout.html")

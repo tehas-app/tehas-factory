@@ -178,7 +178,6 @@ pub const UNRULED: &[(&str, &str)] = &[
         "TEHAS_MANAGER_VERSION",
         "written by a program that manages the factory, shown by tehas health",
     ),
-    ("TEHAS_PROC_DIR", "a test's /proc"),
     ("TEHAS_SETTINGS_CMD", "a test's console for the settings"),
     (
         "TEHAS_ADAPTER_SOCK_DIR",

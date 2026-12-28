@@ -1,8 +1,8 @@
-//! JSON as jq reads and prints it, for the lines of `tehas status` and the
-//! frame of `tehas top`, and for the files a cycle leaves: the keys of an
-//! object keep the order they were written in, and a number keeps the text it
-//! was written with, so 0.10 is printed 0.10. serde_json does neither, and
-//! those lines were written in jq.
+//! JSON as jq reads and prints it, for the lines of `tehas status` and
+//! for the files a cycle leaves: the keys of an object keep the order they
+//! were written in, and a number keeps the text it was written with, so 0.10
+//! is printed 0.10. serde_json does neither, and those lines were written in
+//! jq.
 
 use serde_json::Value;
 use std::cmp::Ordering;

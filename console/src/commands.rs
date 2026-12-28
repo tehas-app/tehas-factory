@@ -10,7 +10,6 @@
 //!   console tehas preview [--json]
 //!   console tehas pause [--reason TEXT]
 //!   console tehas analytics copy --to <file> [--json]
-//!   console tehas top [--once | --json] [--every <seconds>]
 //!   console tehas api [--json]
 //!   console tehas labels
 //!   console tehas host-message [list] [--json] | set <id> ... | clear <id>
@@ -37,7 +36,7 @@
 //!   console tehasbot adapter-token [--cycle | --session | --lend | --read | --release] [--check]
 //!   console tehasbot git-credential get|store|erase
 //!
-//! status, disk, top and mcp key need no settings, and dev loads its own. The
+//! status, disk and mcp key need no settings, and dev loads its own. The
 //! rest run under `console run` (src/run.rs), which first asks [`check`] with the
 //! same words: an argument that cannot be right is 64 with the usage, whatever
 //! the settings hold, and only then are they loaded. [`required`] then names the
@@ -52,7 +51,7 @@
 use crate::{
     answer, api, blockers, clean, console, dev, disk, epics, export, freeze, github, health,
     history, holds, host_message, labels, mcp, order, preview, question, queue, read, read_cert,
-    remote, start, state, status, stop, top, wake,
+    remote, start, state, status, stop, wake,
 };
 use std::env;
 use std::os::unix::process::ExitStatusExt;
@@ -234,7 +233,6 @@ pub fn tehas(given: &[String]) -> u8 {
         "question" => question::main(rest),
         "pause" => flag(pause_words(rest)),
         "analytics" => analytics(rest),
-        "top" => top::view(rest),
         "console" => console::main(rest),
         "api" => api::main(rest),
         "labels" => labels::main(rest),
@@ -261,6 +259,8 @@ pub fn tehas(given: &[String]) -> u8 {
         // The dead writes verb keeps its frozen answer under the old group:
         // the plain words, 1 (api/frozen-2.x.txt).
         "github" if rest.first().map(String::as_str) == Some("writes") => refuses_writes(),
+        // The dead screen keeps its name, whatever words follow it.
+        "top" => shows_nothing(),
         _ => {
             eprintln!("console tehas: no such command: {command}");
             64
@@ -278,6 +278,16 @@ const WRITES_REFUSAL: &str = "the factory no longer keeps a list of the writes o
 fn refuses_writes() -> u8 {
     eprintln!("tehas: {WRITES_REFUSAL}");
     exit::FAILED
+}
+
+/// The line `tehas top` answers with, as the frozen list promises: the
+/// command draws nothing, and says what shows the same (api/frozen-2.x.txt,
+/// exit 0).
+const TOP_NOTICE: &str = "this command shows nothing any more, and its name goes in 3.0: tehas status shows the factory, its queue and its cycles, tehas console <issue> one cycle, and the system's own top the load of the host";
+
+pub fn shows_nothing() -> u8 {
+    eprintln!("tehas top: {TOP_NOTICE}");
+    exit::OK
 }
 
 pub fn tehasbot(given: &[String]) -> u8 {
@@ -531,7 +541,6 @@ pub fn text(command: &str) -> Option<&'static str> {
         "status" => include_str!("usage/status.txt"),
         "stop" => stop::USAGE,
         "thaw" => freeze::THAW_USAGE,
-        "top" => include_str!("usage/top.txt"),
         "update" => include_str!("usage/update.txt"),
         "version" => include_str!("usage/version.txt"),
         "wake" => include_str!("usage/wake.txt"),

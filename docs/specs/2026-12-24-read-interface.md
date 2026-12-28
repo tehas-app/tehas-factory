@@ -564,6 +564,50 @@ Otherwise a limit that a later release puts on a key would be gone after a step 
 A command that writes the file again leaves such a key as it found it. Only `remove`
 takes it out.
 
+**The kept log decides which keys were taken out.** `~/tehas/read-log/keys.log` has a line
+for each key made and one for each taken out. Each is on the disk before the store
+changes. Every `read-key` command, the health run and the start of the server hold the
+store against it, and the server's part on the host does so once a minute:
+
+- **A key with a line of its removal is never good again**, also when an old store is put
+  back alone. It is taken out of the store again, and `list` shows it as `removed` in the
+  run that finds it.
+- **When the log has lost lines while the store has keys, no key is good until a person has
+  looked.** The signs are: it is missing or cannot be read, a line of it does not read, a
+  key of the store has no line of its making, or it lacks the removal of an id that the
+  store knows as taken out (`removed`). The store then gets `closed`, and every request gets `no-source`.
+  `list` and the health file say so, with a word and the command to use (see "The access
+  log"), and what is wrong with the log in the words for a person: the mode it must have, or
+  that something else stands in its place. The person puts the whole log back, or takes every
+  key out with `remove --all` and makes new ones. `make` refuses until then.
+- **`remove --all` works also when the log cannot be read**: another mode, a link, a folder or
+  a file over 64 MiB in its place. It deletes nothing. What stands there is kept beside it as
+  `keys.log.aside-<time>-<number>`, and a new log begins with a line `empty`. The ids that
+  the store knows as taken out follow, so none of them is used again, and no store of before
+  opens anything.
+- **Only the id is never used again.** The name stays free, as a renewal is a second key of
+  the same name.
+- **When only the line of a removal cannot be written**, the key goes from the store all the
+  same, the command ends 1, and the store keeps the id under `owed`. The next command, health
+  run or look of the server writes the line. Until then an old store that is put back would
+  bring the key back.
+- **On a full disk the removal may fail; the command then ends with 1 and says that the key
+  still opens: make room and run it again.** `list` does not call such a key removed, and
+  ends 1 too when the removal has its line in the log. The way for a stolen key on a full
+  disk is `tehas read-key remove --all`: when the store cannot be replaced it is taken away,
+  which needs no room and shuts every key, unless the log cannot be read or has lost lines
+  too. If there is still no room after that, the command ends 1 and says that every key is
+  shut and to run it again, as an old store that is put back before that could open its keys.
+- **A first key** finds no store, or one with no key. The log is judged only against a store
+  that holds keys, so a new home is not closed. If the log had lost lines, a line `empty`
+  goes before the new key's, and no key of before it is good. A log that cannot be read closes
+  a store with no key too.
+
+*What it misses:* an old store together with an old log, which is a restore of the home (see
+"An old state is noticed"). And the server does not see the log, so an old store that is
+put back while it runs can open for up to a minute. After some 65,000 keys taken out the
+store has no room for one more id: no key can then be made or taken out.
+
 The store has at most 64 keys, ended ones among them. `make` takes out keys that
 ended more than 30 days ago, on the same condition as below for the clock, so
 renewals never fill it. It is not a setting, because
@@ -589,11 +633,20 @@ tehas read-key remove --all [--json]
 
 - `make` prints the key once, with its id and end date. With `--json` the key is
   in one field, `key`, and a person's words go to standard error.
-- `list` never shows a key or a hash. It shows ended keys too, marked as ended.
-- `remove` of an id that is not there exits 0 and says so. It is safe to repeat.
+- `list` never shows a key or a hash. The `state` of a key is `good`, `ended`, `unknown`,
+  `removed` or `closed`. Only `good` is good: a reader that meets a word it does not know
+  takes the key as not good.
+- `list --json` has `closed` while no key is good because the kept log has lost lines, and
+  leaves it out otherwise. It is `{word, step}`. `word` is from a fixed list, today `log-lost`
+  alone, and `step` is the command to use. A reader goes by the word and shows a sentence of
+  its own, never the text of `step` as it came. A word that it does not know means closed
+  too.
+- `remove` of an id that is not there exits 0, says so and names the home it looked in, and
+  whether that id was taken out before or never made there. It is safe to repeat.
 - `remove --all` takes out every key and says how many. It takes keys with a field it does
   not know too, and works on a file that it cannot read. It is for the cases where a list
-  cannot be trusted, see "Special cases".
+  cannot be trusted, see "Special cases". It ends the keys of all readers, so each needs a
+  new one.
 - `NAME` is 1 to 64 lower-case letters, digits, dots, dashes and underscores, so it can
   do nothing to a terminal or a list. `make` gives an id that neither the store nor
   the kept log has.
@@ -602,8 +655,9 @@ tehas read-key remove --all [--json]
   name, because each would remove the other's keys by the rule below. The factory
   cannot see who asks, so whoever makes the keys keeps the names apart. `make`
   says how many keys the name has already.
-- If `make` was cut off before its answer was read, a key is left that nobody
-  has. It can do nothing, and `list` shows it. The reader removes keys of its own
+- If the answer of `make` cannot be written, the new key is taken out again and the command
+  does not end 0. If `make` itself was cut off before that, a key is left that nobody has.
+  It can do nothing, and `list` shows it. The reader removes keys of its own
   name that it does not hold, then makes a new one.
 - No key is ever an argument.
 
@@ -614,9 +668,8 @@ off and do not exit 78 for that.
 64 and 75 depart from the standard, which wants 2 for wrong usage and 3 to 63 for a
 command's own statuses (std5, C10). They are this repository's form in every
 command (`host/docs/contract.md`, "Exit statuses"), and a new command follows the
-API it joins. The departure needs its row in `docs/architecture.md` under "Departures
-and floors". There is none yet. tehas-app/tehas-factory#5937 adds it with the commands,
-for approval.
+API it joins. The departure has its row in `docs/architecture.md` under "Departures
+and floors".
 
 **How a removed key stops working.** The server reads `keys.json` anew for every
 request. The file is small, and there is then no cached answer that could be
@@ -625,8 +678,8 @@ the old list or the new one and never half of one. The folder is mounted, not
 the file, because a mounted file would keep showing the old one after a rename.
 A request already being answered is finished.
 
-If the file is missing, no key is good. If it cannot be read, every request gets
-`no-source`. Neither ever opens a route.
+If the file is missing, no key is good. If it cannot be read, is closed, or is open to
+another account, every request gets `no-source`. Neither ever opens a route.
 
 ### The access log
 
@@ -659,7 +712,9 @@ not get it.
   removed. Without that nobody could say later whose an id was.
 - **How long.** What tells of a key is kept while the key is in the store, and 90 days after
   it left. The counts of strangers are kept for 90 days. Lines are deleted for their age
-  only while the clock is synchronised and `alive` fits it.
+  only while the clock is synchronised and `alive` fits it. **The line of a removal stays for
+  good**, and so does the line of the making of each key that is still in the store:
+  whatever shortens this log keeps both. A removal takes some 200 bytes.
 - **How much one key can add.** 256 KiB of lines a day, some 1900 lines. Past that it gets
   one line for each run, without the files, up to as much again, so that a theft in bulk is
   more than a count. Only then there is one line that says that more is not listed, and
@@ -670,8 +725,8 @@ not get it.
   strangers, then the refusals, then the other routes. Then the reads of logs are shrunk, the
   oldest days first and the key with the most lines first: one line for each key and run over
   all those days, with the first and the last time and the count. Lines are dropped only when
-  that is not enough, and a key's first day last of all. The lines of keys made and removed
-  never go before their time.
+  that is not enough, and a key's first day last of all. The lines of keys made never go
+  before their time, and those of keys removed never.
 - **When it cannot be written**, the log route answers `no-source` with `read-log` as its
   `source`, the other routes go on, and the health file warns. The first read of a run by a
   key on a day is on the disk before its answer is sent. `tehasbot read serve` tells the
@@ -771,7 +826,8 @@ and its certificate together, so one rename moves both.
   over from a renewal that was cut off long ago. `make` replaces it, because readers
   would soon refuse it. If there is no current certificate, `make` writes
   `current.pem`. With `--replace` it writes a new `next.pem` over a waiting one of
-  any age.
+  any age. If there is no current certificate then, the new one becomes `current.pem` and
+  no waiting one is left, as its private key may be the one that was lost.
 - `--days` is 14 to 365. With 14 or more, a waiting certificate that `make` gives
   again never ends within the 7 days that a reader refuses (see "Special cases").
 - `switch --to <pin>` renames `next.pem` to `current.pem`, if the pin is that of
@@ -840,7 +896,9 @@ instead, in the health file, as `checks.read`:
 - **It warns when the kept log cannot be written.**
 
 `checks.read` is `{on}` when the server is off, else `on`, `installed`, `answers`,
-`ends` and, when something is wrong, `reason`.
+`ends` and, when something is wrong, `reason`. While no key is good because the kept log has
+lost lines it also has `closed`, the same object as in `read-key list --json`. The status is
+then `warn`.
 
 ### Special cases
 
@@ -848,6 +906,8 @@ instead, in the health file, as `checks.read`:
 | --- | --- |
 | The private key may be known to others | In this order: (1) `read-key remove --all`, (2) `read-cert make --replace`, (3) `read-cert switch`, (4) for each reader, a person has it drop every old pin and learn the new one, and only then does it get a new key. The keys go first, because a reader that meets the impostor still trusts the old pin and hands its key over. That key is then worth nothing. Until a reader has compared its pins the impostor can still show it false answers. That is a day at most, or three when the impostor blocks the command channel too, because the reader then stops |
 | `~/tehas/read` came back from an older day: a restored backup of the machine or of the home | Keys removed since would work again, and no list shows which they were. So **every key goes and a new certificate is made**, see the steps below. The restore of the store alone, as the manual has it, does not touch `~/tehas/read` and needs none of this |
+| `keys.json` alone came back from an older day | The kept log knows which keys were taken out, so they go again and the others work on, see "Keys". Keys made since are not in the list any more: their readers get new ones |
+| `keys.log` is missing, damaged, cut or cannot be read | No key is good, and `list` and the health file say so and why. A person puts the whole file back with mode 0600, or runs `read-key remove --all`, which keeps an unreadable one under another name, and makes new keys |
 | A machine that was copied | Both hold the same private key and the same keys, and a reader cannot tell them apart. The same steps are run on the copy. A copy that starts more than an hour later is noticed, see "An old state is noticed". One that starts within the hour is not, as it is the same in every file |
 | The factory was on 2.3 for a while | 2.3 has no command to remove a key, so one lost in that time is still in the store. The same steps are run on the return |
 | The unit was started before a secret was added | The mask does not know that secret by its value until `tehas-read.service` is started again |
@@ -1100,6 +1160,7 @@ does not count.
 | **The modes of the files.** `~/tehas/read` and `~/tehas/read-log` are 0700 and each file in them 0600, also while it is being written and with a loose umask | another account on the host reads the private key or the hashes | a file is made first and closed afterwards |
 | **`read/` is left out of the pack.** `tehas state pack` with a full `~/tehas/read` gives a tar without any file or any byte of a key from it | the private key and the keys travel to another machine | `read` is added to the folders of the pack |
 | **A removed key after a restore.** `~/tehas/read` is saved, a key is removed, the saved folder is put back and the written steps are run. The removed key gets 401 and no fact of the factory | a stolen key that was taken away is good again | the step `remove --all` is left out |
+| **A removed key and an old list alone.** `keys.json` is saved, a key is removed and the saved file is put back. After a command, the health run or a minute of the server the key gets 401 and another key reads on. With `keys.log` missing, cut in a line, cut between two lines or not readable, no key is good, and `list` and the health file name the command to use | a stolen key that was taken away is good again, and nobody sees it | the log is not asked, or a cut one is believed |
 | **The disk stays free.** 10,000 refused requests in one minute leave no more lines than there are kinds of refusal | a stranger fills the disk, and a low disk stops new cycles | each refusal writes a line |
 | **A greedy key.** One key with `logs` asks again at once, without end. A second key's log read is answered within its first three tries | one reader keeps the logs from all others | the place goes to whoever asks first |
 | **No text of a client in the log.** Odd paths, headers and parameters are sent, and none of their bytes is in the access log | forged lines, or a secret in the log | the server logs the address it was asked for |
@@ -1248,7 +1309,8 @@ request on. A request that is being answered is finished. The other keys and the
 certificate are not touched. What was read stays read. If nobody notices the loss,
 the end date stops it, after 90 days when none was given and 365 at most. The access
 log shows how the key was used, by its id, and on which days it read which run's logs. It
-is kept while the key is in the store and 90 days after.
+is kept while the key is in the store and 90 days after. That the key was removed is kept
+for good.
 
 **The certificate's private key is lost.** Having it opens no route. It lets someone
 who also stands on the network path pose as the factory: show false answers, and
