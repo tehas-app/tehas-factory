@@ -2487,7 +2487,10 @@ mod tests {
                         .and_then(|(_, t)| t.strip_suffix(')'))
                         .unwrap_or_default();
                     let quoted = shown.len() > 1 && shown.starts_with('"') && shown.ends_with('"');
-                    if raw || !quoted || shown.chars().count() > super::super::SHOWN_MAX + 2 {
+                    if raw
+                        || !quoted
+                        || shown.chars().count() > tehas_plugin_manifest::shown::SHOWN_MAX + 2
+                    {
                         got.push(format!("{page:?}: {w:?}"));
                     }
                 }

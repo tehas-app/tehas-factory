@@ -780,7 +780,6 @@ fn as_attach(by: &dyn Site) -> Result<Handle, String> {
 pub fn issue_entry(
     run: &IssueRun,
     net: &dyn Net,
-    _program: Option<&str>,
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&std::path::Path>,
     connect: &SiteOpener,

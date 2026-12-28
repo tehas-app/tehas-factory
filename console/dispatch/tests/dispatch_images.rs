@@ -69,7 +69,7 @@ fn sandboxed(w: &World, site: &tehas_ports::fake::World, slots: u32) {
 }
 
 fn image_asks(w: &World) -> usize {
-    w.calls("curl")
+    w.calls("curl-config")
         .lines()
         .filter(|l| l.contains("chat/completions"))
         .count()
@@ -309,7 +309,8 @@ fn without_images_for_a_cycle_the_model_is_not_asked_to_read_one() {
     w.mesh(Some(MODELS));
     w.poll();
     assert_eq!(started(&w), "7");
-    lacks(&w.calls("curl"), "chat/completions");
+    has(&w.calls("curl-config"), "/v1/models");
+    assert_eq!(image_asks(&w), 0);
     drop(served);
 }
 
@@ -408,6 +409,46 @@ fn an_issue_that_links_an_image_waits_while_the_model_does_not_declare_image_inp
         assert!(patched_of(&world, 7).is_empty(), "{:?}", world.wrote());
         no_pinned_tool_ran(&w);
     }
+}
+
+/// What a poll sends to the model server, arguments and standard input
+/// alike: the main endpoint that offers nothing, its backup, and one picture.
+#[test]
+fn the_requests_of_a_poll_to_the_model_server_are_these_bytes() {
+    let site = tehas_ports::fake::World::new();
+    let (ready, asked) = ready_credit(&site);
+    let body = pictured_body();
+    let world = site.ticket(7, |t| ready_ticket(7, &body, &ready, &asked, t));
+    list_pictured(&world);
+    let (w, served) = served_world(&world, "images-requests", 1);
+    bot_by_login(&w);
+    pin_ready(&w);
+    commented(&w, &world, 1);
+    let list = json!({"providers": {"test-provider": {
+        "baseUrl": "http://mesh.test/v1", "apiKey": "$TEHAS_MODEL_KEY_MAIN",
+        "backupBaseUrl": "http://backup.test/v1", "backupApiKey": "$TEHAS_MODEL_KEY_BACKUP",
+        "models": [{"id": "test-model", "input": ["text", "image"]}]}}});
+    for file in ["instance/models.json", "home/.pi/agent/models.json"] {
+        w.fs(file, &list.to_string());
+    }
+    w.env("TEHAS_MODEL_KEY_MAIN", "main-key");
+    w.env("TEHAS_MODEL_KEY_BACKUP", "backup-key");
+    w.stub(
+        "curl",
+        r#"conf=$(cat); { printf '%s\n' "$@" "$conf"; echo --; } >>"$T/calls/model-server"
+case "$conf" in
+  *mesh.test*) printf '{"data":[]}' ;;
+  *) cat "$T/fx/mesh.json" ;;
+esac"#,
+    );
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(started(&w), "7", "{}", r.out);
+    assert_eq!(
+        w.calls("model-server"),
+        include_str!("fixtures/model-server.requests")
+    );
+    drop(served);
 }
 
 #[test]

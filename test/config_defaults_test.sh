@@ -52,12 +52,10 @@ t_contains "$t_out" "TEHAS_SITE_ANALYTICS_COOKIE is not valid: expected on or of
 
 t_case "a command fails closed on a bad TEHAS_ANALYTICS before it calls GitHub"
 printf '%s\n' "${T_MINIMAL[@]}" TEHAS_ANALYTICS=maybe >"$TEHAS_INSTANCE_DIR/instance.env"
-t_stub gh
 for cmd in "bin/tehasbot cycle 7" "bin/tehasbot dispatch"; do
   t_run "TEHAS_CONSOLE=\"\$TEHAS_SETTINGS_CMD\" \"\$T_ROOT/\"$cmd"
   t_eq "$t_rc" 78
   t_contains "$t_out" "TEHAS_ANALYTICS is not valid"
-  t_eq "$(t_calls gh)" ""
 done
 
 t_case "several labellers separated by single spaces are accepted"

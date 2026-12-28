@@ -188,8 +188,8 @@ if [ -n "$conf" ]; then
   [ -z "$body" ] || jq -r . <<<"$body" >"$T/calls/curl-body"
 fi
 heard() { [ -n "$conf" ] || cat >"$T/calls/curl-body"; }
-case "$*" in
-  *"/chat/completions") heard; [ -e "$T/fx/reads-images" ] ;;
+case "$* $conf" in
+  *"/chat/completions"*) heard; [ -e "$T/fx/reads-images" ] ;;
   *) cat "$T/fx/mesh.json" 2>/dev/null ;;
 esac"####;
 

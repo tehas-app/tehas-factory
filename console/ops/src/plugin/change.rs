@@ -360,7 +360,7 @@ fn removed(g: &Given, name: &str, url: &str) -> String {
             let _ = forget::settled(g.home, name, url);
             return format!("{name} is removed, and the data it kept");
         }
-        // Without a record of an operator no plugin has run here.
+        // No operator ever ran here, so no plugin kept anything.
         Forgot::NoOperator => return format!("{name} is removed"),
         Forgot::Down => "the plugins' operator does not answer".to_string(),
         Forgot::Kept(why) => why,
