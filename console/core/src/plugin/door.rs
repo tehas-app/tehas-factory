@@ -1878,6 +1878,34 @@ mod tests {
         assert_eq!(back.code, a.code, "the script rode wrong beside them");
     }
 
+    /// The files of a script share the one cap of the ask's code: two that
+    /// fill it together go out and read back, and one byte more is refused,
+    /// though each file fits alone.
+    #[test]
+    fn a_scripts_files_share_the_component_cap() {
+        let max = COMPONENT_MAX_MIN;
+        let of = |second: usize| {
+            let mut a = law_ask(42);
+            a.code = Code::Script {
+                entry: "dist/a.js".to_string(),
+                files: vec![
+                    ("dist/a.js".to_string(), "a".repeat(max / 2)),
+                    ("dist/b.js".to_string(), "b".repeat(second)),
+                ],
+            };
+            a
+        };
+        let full = of(max - max / 2);
+        let frame = full.encode_at(max).expect("the files that fill the cap");
+        let back = Ask::decode_at(&frame[HEAD_LEN..], max).expect("they read back");
+        assert_eq!(back.code, full.code);
+        assert_eq!(
+            of(max - max / 2 + 1).encode_at(max),
+            Err(DOOR_REFUSALS[0]),
+            "one byte past the cap they share"
+        );
+    }
+
     /// Every over-cap shape of the modules is refused on the way out:
     /// more modules than the run could load, one module past its own
     /// bytes, and a set that fits each alone but not within the total

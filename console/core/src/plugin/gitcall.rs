@@ -1527,6 +1527,72 @@ mod tests {
         String::from_utf8(out).expect("text").trim().to_string()
     }
 
+    /// A run's commit that names an annotated tag is a full hash and leads
+    /// to a commit, and is still not the commit the run reads.
+    #[test]
+    fn a_runs_commit_that_is_a_tag_is_not_answered_as_the_head() {
+        let t = crate::testdir::TestDir::new("gitcall-tag");
+        let (clone, at) = tables_clone(&t);
+        let run = at[2].as_str();
+        named_git(&clone, &["tag", "-a", "-m", "one", "v1", run]);
+        let tag = named_git(&clone, &["rev-parse", "v1"]);
+        assert_ne!(tag, run, "the tag is an object of its own");
+        match respond(&clone, run, &rules(), &Request::Head) {
+            Reply::Answer(Answer::Text(head)) => assert_eq!(head, run),
+            other => panic!("the commit answered {other:?}"),
+        }
+        match respond(&clone, &tag, &rules(), &Request::Head) {
+            Reply::Failure(ErrorName::Unavailable, _) => {}
+            other => panic!("the tag answered {other:?}"),
+        }
+    }
+
+    /// Git takes a branch name the channel does not, and an origin that
+    /// names one as its own is answered unavailable.
+    #[test]
+    fn a_default_branch_of_no_plain_name_is_unavailable() {
+        let t = crate::testdir::TestDir::new("gitcall-branch");
+        let (clone, _) = tables_clone(&t);
+        let named = |branch: &str| {
+            let to = format!("refs/remotes/origin/{branch}");
+            named_git(&clone, &["update-ref", &to, "HEAD"]);
+            named_git(&clone, &["symbolic-ref", "refs/remotes/origin/HEAD", &to]);
+            respond(&clone, SHA, &rules(), &Request::DefaultBranch)
+        };
+        match named("main") {
+            Reply::Answer(Answer::Text(branch)) => assert_eq!(branch, "main"),
+            other => panic!("main answered {other:?}"),
+        }
+        match named("a\"b") {
+            Reply::Failure(ErrorName::Unavailable, _) => {}
+            other => panic!("a name with a quote answered {other:?}"),
+        }
+    }
+
+    /// A diff the read takes and one answer cannot carry is refused as too
+    /// large, by name, and is never cut.
+    #[test]
+    fn a_diff_past_one_answer_is_too_large() {
+        let t = crate::testdir::TestDir::new("gitcall-large");
+        let (clone, at) = tables_clone(&t);
+        let line = format!("{}\n", "x".repeat(1023));
+        std::fs::write(clone.join("big.txt"), line.repeat(ANSWER_MAX / 1024 + 64)).unwrap();
+        named_git(&clone, &["add", "-A"]);
+        named_git(&clone, &["commit", "--quiet", "-m", "big"]);
+        let run = named_git(&clone, &["rev-parse", "HEAD"]);
+        let request = Request::Diff {
+            base: at[2].clone(),
+            head: run.clone(),
+        };
+        match respond(&clone, &run, &rules(), &request) {
+            Reply::Failure(ErrorName::TooLarge, why) => {
+                assert!(why.contains("git.diff: the diff"), "{why}")
+            }
+            Reply::Failure(name, why) => panic!("{name:?}: {why}"),
+            Reply::Answer(_) => panic!("a diff past the cap was answered"),
+        }
+    }
+
     #[test]
     fn the_tables_paths_are_absent_from_every_answer_at_every_commit() {
         let t = crate::testdir::TestDir::new("gitcall-tables");

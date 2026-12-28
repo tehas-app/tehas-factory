@@ -299,6 +299,11 @@ mod tests {
         // An annotated tag names the commit behind it, listed first or last.
         assert_eq!(got(&[(A, "v1.0.0"), (B, "v1.0.0^{}")]), is("v1.0.0", B));
         assert_eq!(got(&[(B, "v1.0.0^{}")]), is("v1.0.0", B));
+        // The commit behind an older annotated tag, listed later, is not it.
+        assert_eq!(
+            got(&[(B, "v1.10.0"), (A, "v1.9.0"), (A, "v1.9.0^{}")]),
+            is("v1.10.0", B)
+        );
         assert_eq!(got(&[(A, "v1.0.0-beta.1"), (A, "main")]), None);
         assert_eq!(got(&[]), None);
         assert!(newer("v1.10.0", "v1.9.9") && newer("v2.0.0", "v2.0.0-rc.1"));
