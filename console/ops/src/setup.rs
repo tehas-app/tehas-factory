@@ -621,14 +621,17 @@ fn said_by_setup(exit: Option<i32>) -> bool {
 }
 
 /// Whether `line` holds the key, or the name or the password of the address.
+/// Any line may, where one of those two has a sign that ends a host: curl can
+/// take a part of it for the host then, and name that part alone.
 fn holds_secret(line: &str, endpoint: &str, key: &str) -> bool {
     let login = endpoint.rsplit_once('@').map_or("", |(before, _)| {
         before.split_once("://").map_or(before, |(_, login)| login)
     });
     let (name, password) = login.split_once(':').unwrap_or((login, ""));
-    [name, password, key]
-        .iter()
-        .any(|part| !part.is_empty() && line.contains(part))
+    login.contains(['@', '/', '?', '#'])
+        || [name, password, key]
+            .iter()
+            .any(|part| !part.is_empty() && line.contains(part))
 }
 
 /// The model server, asked through curl. What curl says is given to `print`
@@ -672,10 +675,10 @@ fn offered(server: &dyn ModelServer, endpoint: &str, key: &str) -> Result<Vec<St
         Err(NoModels::Refused(None)) => format!("{list} refused the request"),
         Err(NoModels::NoList) => format!("{list} gave no list of models: check the address"),
         Err(NoModels::BadAddress) => {
-            format!("curl cannot read the address {list}: check the address")
+            format!("curl cannot read the address {list}: check it, its name and password too")
         }
         Err(NoModels::NoHost) => format!("the host of {list} is not known"),
-        Err(NoModels::NoConnection) => format!("nothing accepts a connection at {list}"),
+        Err(NoModels::NoConnection) => format!("no connection could be made for {list}"),
         Err(NoModels::Late) => format!("{list} gave no answer in {LIST_SECONDS} s"),
         Err(_) => format!("{list} could not be reached"),
     };
@@ -7252,7 +7255,7 @@ mod tests {
             (NoModels::Silent, "http://m/v1/models could not be reached"),
             (
                 NoModels::BadAddress,
-                "curl cannot read the address http://m/v1/models: check the address",
+                "curl cannot read the address http://m/v1/models: check it, its name and password too",
             ),
             (
                 NoModels::NoHost,
@@ -7260,7 +7263,7 @@ mod tests {
             ),
             (
                 NoModels::NoConnection,
-                "nothing accepts a connection at http://m/v1/models",
+                "no connection could be made for http://m/v1/models",
             ),
             (
                 NoModels::NoList,
@@ -7301,7 +7304,7 @@ mod tests {
     #[test]
     fn what_curl_says_of_an_address_is_printed_without_its_password() {
         let shown = "http://127.0.0.1:1/v1/models";
-        let refused = format!("nothing accepts a connection at {shown}; nothing was written");
+        let refused = format!("no connection could be made for {shown}; nothing was written");
         for password in ["p[w", "p]w", "p{w", "p}w", "p[1-3]w", "p{a,b}w"] {
             let url = format!("http://me:{password}@127.0.0.1:1/v1");
             let printed = std::cell::RefCell::new(String::new());
@@ -7316,7 +7319,7 @@ mod tests {
         let server = model_server(url, "", |said| printed.borrow_mut().push_str(said));
         assert_eq!(
             offered(&server, url, "").unwrap_err(),
-            "curl cannot read the address http://127.0.0.1:x1/v1/models: check the address; nothing was written"
+            "curl cannot read the address http://127.0.0.1:x1/v1/models: check it, its name and password too; nothing was written"
         );
         assert_eq!(*printed.borrow(), "");
     }
@@ -7337,7 +7340,13 @@ mod tests {
         let line = "curl: (60) SSL certificate problem: self-signed certificate";
         assert!(!holds_secret(line, url, "a-token"));
         assert!(!holds_secret(line, "http://m/v1", ""));
-        assert!(holds_secret("at pw/x", "http://pw/x@m/v1", ""));
+        // With one of these in it curl may take a part of it for the host.
+        for sign in ["@", "/", "?", "#"] {
+            for login in [format!("me:pw{sign}x"), format!("me{sign}x:pw")] {
+                let url = format!("http://{login}@m/v1");
+                assert!(holds_secret(line, &url, ""), "{url}");
+            }
+        }
     }
 
     /// No sentence of a run shows the name and the password of an address:
@@ -7366,7 +7375,7 @@ mod tests {
                 "pw-silent",
                 "http://me:pw-secret@127.0.0.1:1/v1",
                 "m1",
-                "nothing accepts a connection at http://127.0.0.1:1/v1/models",
+                "no connection could be made for http://127.0.0.1:1/v1/models",
             ),
             ("pw-lacks", &up, "m9", "does not offer m9"),
             ("pw-list", &up, "m1", "names main at http://127.0.0.1:"),
