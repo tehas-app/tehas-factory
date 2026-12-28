@@ -1035,8 +1035,8 @@ pinned or cloned. No view can be tried in this
 release, as no run makes one.
 [tehas-app/tehas-plugin-hoststats](https://github.com/tehas-app/tehas-plugin-hoststats)
 is public and has the view `view:host`, which shows the host the factory runs
-on. It also asks for `feed:host` and `every:1m`, which this
-release cannot grant, so `tehas update` refuses it.
+on. It also asks for `feed:host`, a feed no release makes, and `every:1m`.
+This release can grant neither, so `tehas update` refuses it.
 
 Floorplan draws a [Floorplan](https://github.com/haydenschmitty/floorplan) map of the
 product. A refresh makes or refreshes the map with the model and shows it in
