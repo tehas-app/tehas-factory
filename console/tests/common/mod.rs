@@ -287,11 +287,14 @@ impl World {
         // The adapter's curl, so nothing asks the network in a test: each
         // call is kept in $T/calls/curl, CURL_RC alone answers as curl
         // itself failing when a test wants that, and any URL a surviving
-        // read asks is answered 404.
+        // read asks is answered 404. An address given on standard input is
+        // kept beside the arguments, and nothing else of it.
         w.stub(
             "curl",
             &format!(
                 "#!{bash}\nT='{t}'\nprintf '%s\\n' \"$*\" >>\"$T/calls/curl\"\n\
+                 case \" $* \" in *\" -K - \"*) while IFS= read -r l; do\n\
+                 case $l in 'url = '*) printf '%s\\n' \"$l\" >>\"$T/calls/curl\" ;; esac; done ;; esac\n\
                  if [ -n \"${{CURL_RC:-}}\" ]; then exit \"$CURL_RC\"; fi\n\
                  printf 'HTTP/2 404 \\r\\n\\r\\n{{\"message\":\"Not Found\"}}'\n\
                  exit 0\n",

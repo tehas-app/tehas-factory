@@ -540,13 +540,18 @@ pub(crate) fn auth_from(key: &str, value: impl Fn(&str) -> String) -> String {
         return String::new();
     }
     let v = value(name);
-    // A line end would start a line of curl's config of its own.
-    if v.is_empty() || v.chars().any(char::is_control) {
-        String::new()
-    } else {
-        let v = v.replace('\\', "\\\\").replace('"', "\\\"");
-        format!("header = \"Authorization: Bearer {v}\"\n")
+    if v.is_empty() {
+        return String::new();
     }
+    config_line("header", &format!("Authorization: Bearer {v}")).unwrap_or_default()
+}
+
+/// A line of curl's config that gives the option `name` this value, quoted.
+/// None for a value with a control character in it: a line end would start a
+/// line of its own.
+fn config_line(name: &str, value: &str) -> Option<String> {
+    let quoted = value.replace('\\', "\\\\").replace('"', "\\\"");
+    (!value.chars().any(char::is_control)).then(|| format!("{name} = \"{quoted}\"\n"))
 }
 
 #[cfg(test)]

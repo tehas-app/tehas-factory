@@ -1,7 +1,7 @@
 //! The adapter of the ports' [`ModelServer`]: the one place that knows the
 //! server's paths, its documents and how curl says that it failed.
 
-use super::{auth, NoAnswer};
+use super::{auth, config_line, NoAnswer};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tehas_ports::{ModelEndpoint, ModelServer, NoModels};
@@ -19,8 +19,9 @@ where
     F: Fn(&[String], &str, Duration) -> Result<String, NoAnswer>,
 {
     fn offered(&self, at: &ModelEndpoint) -> Result<Vec<String>, NoModels> {
-        let args = ["-fsS", "-K", "-", "-m", "10", &format!("{}/models", at.url)].map(String::from);
-        let out = (self.0)(&args, &auth(&at.key), Duration::from_secs(15)).map_err(|e| why(&e))?;
+        let config = config(at, "/models").ok_or(NoModels::Silent)?;
+        let args = ["-fsS", "-K", "-", "-m", "10"].map(String::from);
+        let out = (self.0)(&args, &config, Duration::from_secs(15)).map_err(|e| why(&e))?;
         let list: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
         match list.get("data").and_then(Value::as_array) {
             Some(data) if !data.is_empty() => Ok(data
@@ -35,9 +36,11 @@ where
         let body = json!({"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": [
             {"type": "text", "text": "."},
             {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{PIXEL}")}}]}]});
+        let Some(config) = config(at, "/chat/completions") else {
+            return false;
+        };
         let config = format!(
-            "{}data = {}\n",
-            auth(&at.key),
+            "{config}data = {}\n",
             serde_json::to_string(&body.to_string()).unwrap_or_default()
         );
         let args = [
@@ -48,11 +51,17 @@ where
             "30",
             "-H",
             "Content-Type: application/json",
-            &format!("{}/chat/completions", at.url),
         ]
         .map(String::from);
         (self.0)(&args, &config, Duration::from_secs(35)).is_ok()
     }
+}
+
+/// What curl reads on standard input to ask `at` for `path`: the address and
+/// the key. None for an address no line of it can hold.
+fn config(at: &ModelEndpoint, path: &str) -> Option<String> {
+    let url = config_line("url", &format!("{}{path}", at.url))?;
+    Some(url + &auth(&at.key))
 }
 
 /// A failed run of curl in the port's words. Under `-f` an HTTP error is
@@ -77,7 +86,7 @@ mod tests {
     use std::cell::RefCell;
 
     #[test]
-    fn a_list_is_asked_for_with_the_key_on_standard_input() {
+    fn a_list_is_asked_for_with_the_address_and_the_key_on_standard_input() {
         let seen = RefCell::new(Vec::new());
         let server = CurlModels(|args: &[String], input: &str, limit| {
             seen.borrow_mut()
@@ -87,9 +96,35 @@ mod tests {
         let at = ModelEndpoint::new("http://m/v1", "k");
         assert_eq!(server.offered(&at).unwrap(), ["a", "b"]);
         let (args, input, limit) = seen.take().remove(0);
-        assert_eq!(args, "-fsS -K - -m 10 http://m/v1/models");
-        assert_eq!(input, auth("k"));
+        assert_eq!(args, "-fsS -K - -m 10");
+        assert_eq!(
+            input,
+            format!("url = \"http://m/v1/models\"\n{}", auth("k"))
+        );
         assert_eq!(limit, Duration::from_secs(15));
+    }
+
+    #[test]
+    fn an_address_is_one_quoted_line_or_is_not_asked() {
+        let seen = RefCell::new(Vec::new());
+        let server = CurlModels(|args: &[String], input: &str, _| {
+            seen.borrow_mut().push((args.join(" "), input.to_string()));
+            Ok(r#"{"data":[{"id":"a"}]}"#.to_string())
+        });
+        let at = |url: &str| ModelEndpoint::new(url, "k");
+        assert!(server.offered(&at(r#"http://m/"\"#)).is_ok());
+        assert!(server.reads_image(&at("http://m/v1"), "a"));
+        let asked = seen.take();
+        assert_eq!(asked[0].1, "url = \"http://m/\\\"\\\\/models\"\n");
+        assert!(!asked[1].0.contains("http://"), "{}", asked[1].0);
+        assert!(asked[1]
+            .1
+            .starts_with("url = \"http://m/v1/chat/completions\"\n"));
+        // A line end would start a line of curl's config of its own.
+        let split = at("http://m/v1\noutput = \"x\"");
+        assert_eq!(server.offered(&split), Err(NoModels::Silent));
+        assert!(!server.reads_image(&split, "a"));
+        assert_eq!(seen.take(), []);
     }
 
     #[test]

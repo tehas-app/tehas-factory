@@ -69,7 +69,7 @@ fn sandboxed(w: &World, site: &tehas_ports::fake::World, slots: u32) {
 }
 
 fn image_asks(w: &World) -> usize {
-    w.calls("curl")
+    w.calls("curl-config")
         .lines()
         .filter(|l| l.contains("chat/completions"))
         .count()
@@ -309,7 +309,8 @@ fn without_images_for_a_cycle_the_model_is_not_asked_to_read_one() {
     w.mesh(Some(MODELS));
     w.poll();
     assert_eq!(started(&w), "7");
-    lacks(&w.calls("curl"), "chat/completions");
+    has(&w.calls("curl-config"), "/v1/models");
+    assert_eq!(image_asks(&w), 0);
     drop(served);
 }
 
@@ -434,8 +435,8 @@ fn the_requests_of_a_poll_to_the_model_server_are_these_bytes() {
     w.env("TEHAS_MODEL_KEY_BACKUP", "backup-key");
     w.stub(
         "curl",
-        r#"{ printf '%s\n' "$@"; cat; echo --; } >>"$T/calls/model-server"
-case "$*" in
+        r#"conf=$(cat); { printf '%s\n' "$@" "$conf"; echo --; } >>"$T/calls/model-server"
+case "$conf" in
   *mesh.test*) printf '{"data":[]}' ;;
   *) cat "$T/fx/mesh.json" ;;
 esac"#,
