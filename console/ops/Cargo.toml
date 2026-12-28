@@ -18,6 +18,9 @@ testing = []
 
 [dependencies]
 libc = "0.2"
+# The key pair of the read interface's certificate and its signature
+# (src/read_cert/cert.rs).
+ring = { version = "0.17", default-features = false }
 rustix = { version = "1", default-features = false, features = ["event", "fs", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -31,10 +34,16 @@ tehas-ports = { path = "../ports" }
 # The seam a program lends the adapter host its tokens through
 # (src/github.rs, `lender`).
 tehas-adapter-api = { path = "../adapter-api" }
+# The read interface's certificate, built and read as its fields
+# (src/read_cert/cert.rs).
+x509-cert = { version = "0.2", default-features = false, features = ["pem", "std"] }
 # The counting pass over a pack `tehas plugin take` reads (src/plugin/pack.rs).
 zlib-rs = "0.6"
 
 [dev-dependencies]
+# The server and the reader of the renewal's tests (src/read_cert/tests.rs):
+# the features the adapter already builds.
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
 # The packs the tests of src/plugin/pack.rs make.
 flate2 = "1"
 # The core's test hook (core/src/testing.rs), for the tests of this crate too.

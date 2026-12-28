@@ -51,8 +51,8 @@
 
 use crate::{
     answer, api, blockers, clean, console, dev, disk, epics, export, freeze, github, health,
-    history, holds, host_message, labels, mcp, order, preview, question, queue, read, remote,
-    start, state, status, stop, top, wake,
+    history, holds, host_message, labels, mcp, order, preview, question, queue, read, read_cert,
+    remote, start, state, status, stop, top, wake,
 };
 use std::env;
 use std::os::unix::process::ExitStatusExt;
@@ -241,8 +241,9 @@ pub fn tehas(given: &[String]) -> u8 {
         // The verbs that need no settings; the others come by `run`.
         "plugin" => plugin(rest, "", "bash"),
         "host-message" => host_message::main(rest),
+        "read-cert" => read_cert::main(rest),
         "read-key" => tehas_ops::read_key::main(rest),
-        "read" | "read-cert" => read::planned(&given[0]),
+        "read" => read::planned(&given[0]),
         "remote" => remote::main(rest),
         "resume" => holds::resume(rest),
         "drain" => holds::drain(rest),
