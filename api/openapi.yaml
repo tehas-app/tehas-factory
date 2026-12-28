@@ -12,7 +12,7 @@ openapi: "3.1.0"
 info:
   title: "The factory's read interface"
   version: "1"
-  description: "Plain JSON over HTTPS for programs that read a factory. Read only. Port 8083, off unless TEHAS_READ_SERVER is on. Every answer, a refusal too, has a Content-Length or comes in chunks."
+  description: "Plain JSON over HTTPS for programs that read a factory. Read only. Port 8083, off unless TEHAS_READ_SERVER is on. Every answer, a refusal too, has a Content-Length and is never sent in chunks."
 servers:
   - url: "https://{host}:8083"
     variables:
@@ -36,8 +36,8 @@ paths:
           description: "The state of the factory, its cycles and its queue counts."
           headers:
             Content-Length:
-              required: false
-              description: "The bytes of the answer. An answer without it comes in chunks (Transfer-Encoding: chunked), so a reader always sees one that was cut."
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
               schema:
                 type: integer
                 minimum: 0
@@ -94,8 +94,8 @@ paths:
           description: The issues by stage.
           headers:
             Content-Length:
-              required: false
-              description: "The bytes of the answer. An answer without it comes in chunks (Transfer-Encoding: chunked), so a reader always sees one that was cut."
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
               schema:
                 type: integer
                 minimum: 0
@@ -144,8 +144,8 @@ paths:
           description: How the last cycles ended.
           headers:
             Content-Length:
-              required: false
-              description: "The bytes of the answer. An answer without it comes in chunks (Transfer-Encoding: chunked), so a reader always sees one that was cut."
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
               schema:
                 type: integer
                 minimum: 0
@@ -212,8 +212,8 @@ paths:
           description: "The lines of the dispatcher and the refresh, oldest first."
           headers:
             Content-Length:
-              required: false
-              description: "The bytes of the answer. An answer without it comes in chunks (Transfer-Encoding: chunked), so a reader always sees one that was cut."
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
               schema:
                 type: integer
                 minimum: 0
@@ -272,8 +272,8 @@ paths:
           description: "What the dispatcher decided, oldest first."
           headers:
             Content-Length:
-              required: false
-              description: "The bytes of the answer. An answer without it comes in chunks (Transfer-Encoding: chunked), so a reader always sees one that was cut."
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
               schema:
                 type: integer
                 minimum: 0
@@ -396,8 +396,8 @@ paths:
           description: "The runs of the last 30 days, newest first."
           headers:
             Content-Length:
-              required: false
-              description: "The bytes of the answer. An answer without it comes in chunks (Transfer-Encoding: chunked), so a reader always sees one that was cut."
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
               schema:
                 type: integer
                 minimum: 0
@@ -454,8 +454,8 @@ paths:
           description: One run.
           headers:
             Content-Length:
-              required: false
-              description: "The bytes of the answer. An answer without it comes in chunks (Transfer-Encoding: chunked), so a reader always sees one that was cut."
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
               schema:
                 type: integer
                 minimum: 0
@@ -520,8 +520,8 @@ paths:
           description: Why the last run of an issue stopped.
           headers:
             Content-Length:
-              required: false
-              description: "The bytes of the answer. An answer without it comes in chunks (Transfer-Encoding: chunked), so a reader always sees one that was cut."
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
               schema:
                 type: integer
                 minimum: 0
@@ -609,8 +609,8 @@ paths:
           description: "A part of one log of a run, masked."
           headers:
             Content-Length:
-              required: false
-              description: "The bytes of the answer. An answer without it comes in chunks (Transfer-Encoding: chunked), so a reader always sees one that was cut."
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
               schema:
                 type: integer
                 minimum: 0
