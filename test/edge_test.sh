@@ -397,7 +397,7 @@ t_contains "$(cat "$T_ROOT/instances/example/optional.env")" '#TEHAS_SITE_CONSOL
 t_case "where there is a caddy and a curl, the server keeps the console out until the switch is 1 and serves the plugins menu, never a file no page reads, answers for the health as the marker says, and asks search engines on every answer not to list it"
 if command -v caddy >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
   mkdir -p "$T/srv/live/cycles" "$T/xdg"
-  cp -r "$T_ROOT/host/docs" "$T_ROOT/host/fun" "$T/srv/"
+  cp -R "$T_ROOT/host/docs" "$T_ROOT/host/fun" "$T/srv/"
   printf 'line\n' >"$T/srv/live/console-7.txt"
   unserved=(disk.json health.down dispatch.json demand.json platform.json rukas.json cycles/7.json console-7.txt.now)
   (cd "$T/srv/live" && echo '{}' | tee endings.json >status.json && echo 'private words' | tee "${unserved[@]}" >/dev/null && printf '{"status":"x"}' >health.json)
