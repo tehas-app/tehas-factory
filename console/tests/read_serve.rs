@@ -15,7 +15,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Once;
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Once};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tehas_core::home::Socket;
@@ -25,6 +26,7 @@ use tehas_core::read_keys;
 use tehas_core::testing::write_exe;
 use tehas_core::time::now;
 use tehas_ops::read_serve;
+use tehas_ops::read_serve::look::{Bad, Clock, Looks};
 
 /// For what must come: long, so that a busy machine is no failure.
 const COMES: Duration = Duration::from_secs(20);
@@ -555,6 +557,15 @@ fn kill(pid: &str) {
     assert!(ended.unwrap().success());
 }
 
+/// Looks without a pause to speak of, each of which finds what `look` says.
+fn looks(look: impl FnMut() -> Result<(), Bad> + Send + 'static) -> Looks {
+    Looks {
+        every: Duration::from_millis(20),
+        apart: Duration::from_millis(1),
+        look: Box::new(look),
+    }
+}
+
 /// The two parts with the real front, ended by the thread's end.
 struct Both {
     host: Host,
@@ -585,6 +596,10 @@ impl Both {
     }
 
     fn start(&self) -> JoinHandle<u8> {
+        self.start_with(looks(|| Ok(())))
+    }
+
+    fn start_with(&self, looks: Looks) -> JoinHandle<u8> {
         for name in ["front.pid", "run.pid"] {
             let _ = fs::remove_file(self.host.at(name));
         }
@@ -598,7 +613,7 @@ impl Both {
         };
         let docker = self.host.at("bin").join(DOCKER_BIN).display().to_string();
         let at = self.at;
-        thread::spawn(move || read_serve::run(&run, at, &docker))
+        thread::spawn(move || read_serve::run(&run, at, &docker, looks))
     }
 
     /// The process ids of the part on the host and of docker's client, once a
@@ -665,6 +680,102 @@ fn a_port_that_is_taken_is_78_and_starts_no_container() {
     };
     assert_eq!(both.start().join().unwrap(), 78);
     assert!(!both.host.at("run.pid").exists());
+}
+
+// --- the look while it runs ------------------------------------------------------
+
+fn is_bad(why: &str) -> Result<(), Bad> {
+    Err(Bad::State(why.to_string()))
+}
+
+/// The harm: a command at work, which one look can catch, takes the interface
+/// from every reader.
+#[test]
+fn one_bad_look_closes_nothing_and_two_close_the_port_with_78() {
+    let both = Both::new();
+    let count = Arc::new(AtomicUsize::new(0));
+    let (shut, seen) = (Arc::new(AtomicUsize::new(0)), count.clone());
+    let is_shut = shut.clone();
+    let run = both.start_with(looks(move || {
+        let n = seen.fetch_add(1, Ordering::SeqCst);
+        if n % 2 == 0 || is_shut.load(Ordering::SeqCst) > 0 {
+            is_bad("a bad look")
+        } else {
+            Ok(())
+        }
+    }));
+    let (front, docker, _held) = both.serves();
+    let from = count.load(Ordering::SeqCst);
+    until("ten more looks", || {
+        (count.load(Ordering::SeqCst) > from + 10).then_some(())
+    });
+    assert!(!run.is_finished(), "one bad look ended it");
+    TcpStream::connect(both.at).unwrap();
+
+    shut.store(1, Ordering::SeqCst);
+    assert_eq!(run.join().unwrap(), 78);
+    assert!(refuses(both.at));
+    assert!(!is_there(&front) && !is_there(&docker));
+}
+
+/// The harm: a machine that was saved with its memory wakes with the port open
+/// and takes old keys.
+#[test]
+fn a_clock_that_jumps_while_it_runs_closes_the_port_and_writes_no_time() {
+    let both = Both::new();
+    both.host.done("read-cert", &["make"]);
+    for folder in ["live", "mcp"] {
+        fs::create_dir_all(both.host.0.home.join(folder)).unwrap();
+    }
+    let begun = now();
+    let ahead = Arc::new(AtomicI64::new(60));
+    let jump = ahead.clone();
+    let clock = Clock {
+        now: Box::new(move || begun + jump.load(Ordering::SeqCst)),
+        synchronised: Box::new(|| true),
+    };
+    let home = both.host.0.home.display().to_string();
+    let run = both.start_with(Looks {
+        every: Duration::from_millis(20),
+        apart: Duration::from_millis(1),
+        ..Looks::of(&home, clock)
+    });
+    let (_front, _docker, _held) = both.serves();
+    let written = |at: i64| (both.host.read().written() == Written::At(at)).then_some(());
+    until("the written time", || written(begun + 60));
+    ahead.store(120, Ordering::SeqCst);
+    until("the next written time", || written(begun + 120));
+    assert!(!run.is_finished());
+
+    ahead.store(120 + 2 * HOUR, Ordering::SeqCst);
+    assert_eq!(run.join().unwrap(), 78);
+    assert!(refuses(both.at));
+    assert_eq!(both.host.read().written(), Written::At(begun + 120));
+}
+
+/// The harm: a container that died leaves the port open for as long as a look
+/// waits for a lock or a disk.
+#[test]
+fn a_look_that_takes_long_does_not_delay_the_watch() {
+    let both = Both::new();
+    let (hold, held) = mpsc::channel::<()>();
+    let (tell, looking) = mpsc::channel();
+    let run = both.start_with(looks(move || {
+        let _ = tell.send(());
+        let _ = held.recv();
+        Ok(())
+    }));
+    let (front, docker, _held) = both.serves();
+    looking.recv_timeout(COMES).unwrap();
+    until("the container", || {
+        both.host.at("made").exists().then_some(())
+    });
+    kill(&docker);
+    until("the end", || run.is_finished().then_some(()));
+    assert_eq!(run.join().unwrap(), 1);
+    assert!(!is_there(&front));
+    assert!(refuses(both.at));
+    drop(hold);
 }
 
 // --- the whole of it, but for docker -----------------------------------------------

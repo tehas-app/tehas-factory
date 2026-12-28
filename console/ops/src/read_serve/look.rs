@@ -1,22 +1,27 @@
-//! The look at the state of the read interface: before its port opens
-//! (docs/specs/2026-12-24-read-interface.md, "An old
+//! The look at the state of the read interface: before its port opens and each
+//! minute while it is open (docs/specs/2026-12-24-read-interface.md, "An old
 //! state is noticed" and "The kept log decides which keys were taken out").
 //!
 //! A look reads, compares and only then writes the time to `alive`. One bad
 //! look says nothing yet, as a command at work can cause it: the state is bad
 //! when a second one, a moment later, is bad too.
 
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
 use tehas_core::home::Home;
 use tehas_core::read_folder::{alive_text, LockError, ReadFile, ReadFolder, Standing, LOCK_WAIT};
-use tehas_core::{clock, time};
+use tehas_core::{clock, exit, time};
 
-use super::{folders, holds_no_socket, say};
+use super::{folders, holds_no_socket, say, Refused};
 use crate::read_cert::State;
 use crate::read_key;
 
+const EVERY: Duration = Duration::from_secs(60);
 /// Longer than a command needs between the log's line and the list's.
 const APART: Duration = Duration::from_secs(2);
 
@@ -28,6 +33,15 @@ pub enum Bad {
     Clock(String),
     /// A person has something to do first.
     State(String),
+}
+
+impl Bad {
+    fn refused(self) -> Refused {
+        match self {
+            Bad::Clock(why) => (exit::FAILED, why),
+            Bad::State(why) => (exit::SETTINGS, why),
+        }
+    }
 }
 
 /// The time in Unix seconds, and whether the system trusts its clock.
@@ -94,6 +108,7 @@ fn keep_time(folder: &ReadFolder, clock: &Clock, synchronised: bool) -> Result<(
 /// The looks at one home. The fields are open for the tests, which bring looks
 /// and times of their own.
 pub struct Looks {
+    pub every: Duration,
     pub apart: Duration,
     pub look: Box<dyn FnMut() -> Result<(), Bad> + Send>,
 }
@@ -102,6 +117,7 @@ impl Looks {
     pub fn of(home: &str, clock: Clock) -> Looks {
         let home = home.to_string();
         Looks {
+            every: EVERY,
             apart: APART,
             look: Box::new(move || once(&home, &clock)),
         }
@@ -131,6 +147,52 @@ impl Looks {
             }
             thread::sleep(self.apart * 4);
         }
+    }
+
+    /// Look on a thread of its own: a look may wait for a lock or a disk, and
+    /// the watch over the two parts must not.
+    pub(super) fn each_minute(mut self) -> io::Result<Watching> {
+        let (ready, open) = UnixStream::pair()?;
+        let (stop, stopped) = mpsc::channel::<()>();
+        let (tell, found) = mpsc::channel();
+        thread::Builder::new()
+            .name("look".to_string())
+            .spawn(move || {
+                // It closes with the thread, however that ends.
+                let _open = open;
+                while stopped.recv_timeout(self.every) == Err(RecvTimeoutError::Timeout) {
+                    if let Err(bad) = self.twice() {
+                        let _ = tell.send(bad.refused());
+                        return;
+                    }
+                }
+            })?;
+        Ok(Watching {
+            ready,
+            found,
+            _stop: stop,
+        })
+    }
+}
+
+/// The looks while the port is open. They end with the value. To wait on: it is
+/// ready when they have ended, which is when the port has to close.
+pub(super) struct Watching {
+    ready: UnixStream,
+    found: Receiver<Refused>,
+    _stop: Sender<()>,
+}
+
+impl Watching {
+    /// What two looks found, if they did.
+    pub(super) fn found(&self) -> Option<Refused> {
+        self.found.try_recv().ok()
+    }
+}
+
+impl AsFd for Watching {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.ready.as_fd()
     }
 }
 
@@ -186,6 +248,7 @@ mod tests {
     fn found(these: Vec<Result<(), Bad>>) -> Looks {
         let mut these = these.into_iter();
         Looks {
+            every: Duration::from_millis(1),
             apart: Duration::from_millis(1),
             look: Box::new(move || these.next().unwrap_or(Ok(()))),
         }
@@ -299,5 +362,12 @@ mod tests {
             panic!("a pipe")
         };
         assert!(said.contains("named pipe"), "{said}");
+    }
+
+    #[test]
+    fn a_bad_state_is_78_and_a_wrong_clock_1_so_that_a_new_start_waits_for_it() {
+        let why = || "why".to_string();
+        assert_eq!(Bad::State(why()).refused(), (78, why()));
+        assert_eq!(Bad::Clock(why()).refused(), (1, why()));
     }
 }

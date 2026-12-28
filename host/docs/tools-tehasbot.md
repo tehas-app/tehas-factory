@@ -472,8 +472,13 @@ Before the port opens it looks at the state of the interface:
 - When there is no certificate it makes the first one and prints its pin. One that is
   there and cannot be used stays as it is, and the port stays shut.
 
+While it runs it looks again each minute, at all of this but the certificate, and
+writes the time. When two looks, two seconds apart, are bad, it closes the port and ends:
+with 78, or with 1 when only the clock is not synchronised any more, so that a new start
+waits for it. One bad look closes nothing.
+
 | Exit | Meaning |
 | ---- | ------- |
-| 1    | One of the two parts ended, or something that a new start can mend: Docker does not answer, or the program is not installed |
+| 1    | One of the two parts ended, the clock is not synchronised any more, or something that a new start can mend: Docker does not answer, or the program is not installed |
 | 64   | Another word than `serve` |
 | 78   | A new start does not mend it: a setting, an address in `TEHAS_HOST_ADDR` that is a name, a file of secrets that cannot be read, a socket or a pipe in a folder, a port that is taken, a state, keys or a certificate that keep the port shut, or a 78 of either part |

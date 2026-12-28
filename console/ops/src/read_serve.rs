@@ -8,10 +8,11 @@
 //! The container is a security boundary: every argument of it is [`run_args`]
 //! and pinned below and in console/tests/read_serve.rs.
 //!
-//! The port opens on a state that a look calls good ([`look`]).
+//! The port opens on a state that a look calls good ([`look`]). It is looked at
+//! each minute, and a bad state closes the port.
 //!
 //! Exit: 78 what a new start does not mend, 64 another word, 1 all else: the
-//! two parts do not end by themselves.
+//! two parts do not end by themselves, and a new start waits for the clock.
 
 pub mod look;
 
@@ -26,6 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::event::{poll, PollFd, PollFlags};
+use rustix::fd::OwnedFd;
 use rustix::process::{pidfd_open, Pid, PidfdFlags};
 use tehas_core::exit;
 use tehas_core::home::{Home, Socket};
@@ -34,7 +36,7 @@ use tehas_core::read_front::{MOUNT, PORT, SOCKET};
 use tehas_core::{mask, sandbox, settings, time};
 
 use crate::{mcp, read_cert};
-use look::{Clock, Looks};
+use look::{Clock, Looks, Watching};
 
 const NAME: &str = "tehas-read";
 /// Where the container has the four folders, under their names in the home.
@@ -325,7 +327,7 @@ impl Part {
     }
 
     /// Something to wait on, ready when it has ended.
-    fn handle(&self) -> Result<rustix::fd::OwnedFd, Refused> {
+    fn handle(&self) -> Result<OwnedFd, Refused> {
         pidfd_open(Pid::from_child(&self.0), PidfdFlags::empty())
             .map_err(|e| failed(format!("could not watch a part: {e}")))
     }
@@ -391,9 +393,10 @@ fn ready(home: &str, looks: &mut Looks) -> Result<(), Refused> {
     Ok(())
 }
 
-/// Start both parts, wait until one ends, and end the other.
-pub fn run(run: &Run, listen: SocketAddr, docker: &str) -> u8 {
-    match both(run, listen, docker) {
+/// Start both parts, wait until one ends or two of the `looks` close the port,
+/// and end what is left.
+pub fn run(run: &Run, listen: SocketAddr, docker: &str, looks: Looks) -> u8 {
+    match both(run, listen, docker, looks) {
         Ok(status) => status,
         Err((status, why)) => {
             say(&why);
@@ -402,7 +405,7 @@ pub fn run(run: &Run, listen: SocketAddr, docker: &str) -> u8 {
     }
 }
 
-fn both(run: &Run, listen: SocketAddr, docker: &str) -> Result<u8, Refused> {
+fn both(run: &Run, listen: SocketAddr, docker: &str, looks: Looks) -> Result<u8, Refused> {
     no_container(docker)?;
     let mut front = start_front(run, listen)?;
     let client = Command::new(docker)
@@ -412,27 +415,40 @@ fn both(run: &Run, listen: SocketAddr, docker: &str) -> Result<u8, Refused> {
         .spawn()
         .map_err(|e| failed(format!("could not run docker: {e}")))?;
     let mut client = Part(client);
-    let watched = front
-        .handle()
-        .and_then(|front| Ok((front, client.handle()?)));
-    let waited = watched.and_then(|(front, client)| wait_for_one(&front, &client));
-    let mut ended = [front.status(), client.status()];
-    say(match ended {
-        [Some(_), _] => "the part on the host ended",
-        [None, Some(_)] => "the read server's container ended",
-        [None, None] => "the two parts could not be watched",
+    let looking = looks
+        .each_minute()
+        .map_err(|e| failed(format!("could not look at the state while it runs: {e}")));
+    let watched = looking.and_then(|looking| {
+        wait_for_one(&front.handle()?, &client.handle()?, &looking)?;
+        Ok(looking)
     });
+    let mut ended = [front.status(), client.status()];
+    let shut = watched.as_ref().ok().and_then(Watching::found);
+    match (ended, &shut) {
+        ([Some(_), _], _) => say("the part on the host ended"),
+        ([None, Some(_)], _) => say("the read server's container ended"),
+        ([None, None], Some((_, why))) => say(why),
+        ([None, None], None) => say("the two parts could not be watched"),
+    }
     // The port first.
     drop(front);
     ended[1] = end_container(docker, &mut client);
-    waited?;
-    Ok(passed(ended))
+    watched?;
+    Ok(match shut {
+        Some((status, _)) => passed([Some(status), ended[0]]),
+        None => passed(ended),
+    })
 }
 
-fn wait_for_one(front: &rustix::fd::OwnedFd, client: &rustix::fd::OwnedFd) -> Result<(), Refused> {
-    let mut both = [front, client].map(|part| PollFd::new(part, PollFlags::IN));
+/// Until a part has ended or the looks have found the state bad.
+fn wait_for_one(front: &OwnedFd, client: &OwnedFd, looking: &Watching) -> Result<(), Refused> {
+    let mut any = [
+        PollFd::new(front, PollFlags::IN),
+        PollFd::new(client, PollFlags::IN),
+        PollFd::new(looking, PollFlags::IN),
+    ];
     loop {
-        match poll(&mut both, None) {
+        match poll(&mut any, None) {
             Ok(_) => return Ok(()),
             Err(rustix::io::Errno::INTR) => {}
             Err(e) => return Err(failed(format!("could not wait: {e}"))),
@@ -470,7 +486,7 @@ fn serve() -> u8 {
         Ok((made, at))
     });
     match prepared {
-        Ok((made, at)) => run(&made, at, docker),
+        Ok((made, at)) => run(&made, at, docker, looks),
         Err((status, why)) => {
             say(&why);
             status
