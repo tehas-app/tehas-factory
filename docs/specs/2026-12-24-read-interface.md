@@ -602,11 +602,25 @@ store against it, and the server's part on the host does so once a minute:
   that holds keys, so a new home is not closed. If the log had lost lines, a line `empty`
   goes before the new key's, and no key of before it is good. A log that cannot be read closes
   a store with no key too.
+- **A key that the log alone has is said.** Its line says that it was made, none says that it
+  was taken out, and the store does not hold it. It opens nothing, but an old store that is
+  put back would open it. That is what a `remove --all` leaves that was cut off on a full
+  disk, a `make` that was cut off, a lost store and one that came back from an older day.
+  `list` and the health run say it with the command to use, until each such key is out:
+  `remove --all` when there is no store, and `remove <id>` for each, by its id, when there is
+  one, as the keys of that store are good. They look twice, the second time under the lock,
+  because `make` writes the line before the store and a key that is just being made is not to
+  be taken out. While another command holds the lock too long they say nothing of it. A key
+  whose line the store still owes is not said, as the next look writes that line. While the
+  store is closed that alone is said. The server's port stays open for the keys that the
+  store has.
 
 *What it misses:* an old store together with an old log, which is a restore of the home (see
 "An old state is noticed"). And the server does not see the log, so an old store that is
 put back while it runs can open for up to a minute. After some 65,000 keys taken out the
-store has no room for one more id: no key can then be made or taken out.
+store has no room for one more id. No key can then be made, and one alone cannot be taken
+out: the command ends 1 and the key still opens. `remove --all` still shuts every key, by
+taking the store away, and ends 1.
 
 The store has at most 64 keys, ended ones among them. `make` takes out keys that
 ended more than 30 days ago, on the same condition as below for the clock, so
@@ -641,6 +655,11 @@ tehas read-key remove --all [--json]
   alone, and `step` is the command to use. A reader goes by the word and shows a sentence of
   its own, never the text of `step` as it came. A word that it does not know means closed
   too.
+- `list --json` has `unlisted`, `{word, step}` too, while the kept log has a key that was not
+  taken out and the store does not hold it, and leaves it out otherwise and beside `closed`.
+  `word` is `list-lost`, there is no store, or `list-short`, it lacks such a key. The ids are
+  on standard error. It says nothing against the keys that are listed, so `list` ends 0, as it
+  does for a closed store: what it was asked is done.
 - `remove` of an id that is not there exits 0, says so and names the home it looked in, and
   whether that id was taken out before or never made there. It is safe to repeat.
 - `remove --all` takes out every key and says how many. It takes keys with a field it does
@@ -897,8 +916,8 @@ instead, in the health file, as `checks.read`:
 
 `checks.read` is `{on}` when the server is off, else `on`, `installed`, `answers`,
 `ends` and, when something is wrong, `reason`. While no key is good because the kept log has
-lost lines it also has `closed`, the same object as in `read-key list --json`. The status is
-then `warn`.
+lost lines it also has `closed`, the same object as in `read-key list --json`. That the log has
+a key which the store does not hold is in `reason` alone. The status is then `warn`.
 
 ### Special cases
 
@@ -906,7 +925,8 @@ then `warn`.
 | --- | --- |
 | The private key may be known to others | In this order: (1) `read-key remove --all`, (2) `read-cert make --replace`, (3) `read-cert switch`, (4) for each reader, a person has it drop every old pin and learn the new one, and only then does it get a new key. The keys go first, because a reader that meets the impostor still trusts the old pin and hands its key over. That key is then worth nothing. Until a reader has compared its pins the impostor can still show it false answers. That is a day at most, or three when the impostor blocks the command channel too, because the reader then stops |
 | `~/tehas/read` came back from an older day: a restored backup of the machine or of the home | Keys removed since would work again, and no list shows which they were. So **every key goes and a new certificate is made**, see the steps below. The restore of the store alone, as the manual has it, does not touch `~/tehas/read` and needs none of this |
-| `keys.json` alone came back from an older day | The kept log knows which keys were taken out, so they go again and the others work on, see "Keys". Keys made since are not in the list any more: their readers get new ones |
+| `keys.json` alone came back from an older day | The kept log knows which keys were taken out, so they go again and the others work on, see "Keys". Keys made since are not in the list any more: `list` and the health file name them, a person takes each out by its id, and their readers get new ones |
+| `keys.json` is gone, or it lacks a key that was never taken out | `list` and the health file say so with the command to use, see "Keys": an older `keys.json` that is put back could open such a key |
 | `keys.log` is missing, damaged, cut or cannot be read | No key is good, and `list` and the health file say so and why. A person puts the whole file back with mode 0600, or runs `read-key remove --all`, which keeps an unreadable one under another name, and makes new keys |
 | A machine that was copied | Both hold the same private key and the same keys, and a reader cannot tell them apart. The same steps are run on the copy. A copy that starts more than an hour later is noticed, see "An old state is noticed". One that starts within the hour is not, as it is the same in every file |
 | The factory was on 2.3 for a while | 2.3 has no command to remove a key, so one lost in that time is still in the store. The same steps are run on the return |

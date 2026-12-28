@@ -319,6 +319,83 @@ fn remove_all_goes_through_when_nobody_can_be_told() {
     assert_eq!(asked, Err(Refusal::NoKey));
 }
 
+/// Nor do they turn a done command into a panic: the answer is whole on standard
+/// output and the status is that of what was done.
+#[test]
+fn words_that_cannot_be_written_change_no_answer_and_no_status() {
+    let h = Host::new("read-key-panic");
+    let run = |words: &[&str]| {
+        let full = fs::OpenOptions::new().write(true).open("/dev/full");
+        let mut c = h.command(&[], words);
+        let out = c.stderr(full.unwrap()).output().unwrap();
+        (out.status.code(), text(&out.stdout))
+    };
+    let fits = |(rc, line): (Option<i32>, String), schema: &str| -> Answer {
+        assert_eq!(rc, Some(0), "{schema}");
+        assert_eq!(schema_errors(schema, &line), "", "{schema}");
+        serde_json::from_str(&line).unwrap()
+    };
+    let make = || fits(run(&[&MAKE[..], &["--json"]].concat()), "read-key-make").id;
+    let (one, two) = (make(), make());
+    let gone = fits(
+        run(&["read-key", "remove", &one, "--json"]),
+        "read-key-remove",
+    );
+    assert_eq!(gone.removed[0].id, one);
+    let gone = fits(
+        run(&["read-key", "remove", "--all", "--json"]),
+        "read-key-remove",
+    );
+    assert_eq!(gone.removed[0].id, two);
+    // `list` has something to say: that the list is gone.
+    make();
+    fs::remove_file(h.home.join("read/keys.json")).unwrap();
+    fits(run(&["read-key", "list", "--json"]), "read-key-list");
+    // A command that fails keeps its status.
+    assert_eq!(run(&["read-key", "remove"]).0, Some(64));
+    fs::write(h.home.join("read/keys.json"), "{").unwrap();
+    assert_eq!(run(&["read-key", "list"]).0, Some(1));
+}
+
+/// A list that is gone, and one that lacks a key which was never taken out: a
+/// person reads it on standard error, a program in a field, and the command is
+/// done all the same.
+#[test]
+fn list_says_that_the_list_is_gone_or_lacks_a_key() {
+    let h = Host::new("read-key-gone");
+    let made = h.tehas(&[], &[&MAKE[..], &["--json"]].concat());
+    let lost = json(&made, "read-key-make").id;
+    fs::remove_file(h.home.join("read/keys.json")).unwrap();
+    let schema = common::root().join("api/read-key-list.schema.json");
+    let schema: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(schema).unwrap()).unwrap();
+    let words = &schema["properties"]["unlisted"]["properties"]["word"]["enum"];
+    let step = |n: usize| ["remove --all", "remove <id>"][n];
+    for (n, told) in ["there is no ", &lost].into_iter().enumerate() {
+        let plain = h.tehas(&[], &["read-key", "list"]);
+        assert_eq!(plain.status.code(), Some(0));
+        let said = text(&plain.stderr);
+        assert!(said.contains("no line calls taken out"), "{said}");
+        assert!(said.contains(told) && said.contains(step(n)), "{said}");
+
+        let out = h.tehas(&[], &["read-key", "list", "--json"]);
+        json(&out, "read-key-list");
+        assert_eq!(text(&out.stderr), said);
+        let listed: serde_json::Value = serde_json::from_str(&text(&out.stdout)).unwrap();
+        assert_eq!(listed["unlisted"]["word"], words[n]);
+        assert!(listed["unlisted"]["step"]
+            .as_str()
+            .unwrap()
+            .ends_with(step(n)));
+        assert!(h.tehas(&[], &MAKE).status.success());
+    }
+    let gone = h.tehas(&[], &["read-key", "remove", &lost]);
+    assert!(text(&gone.stdout).contains("is taken out"));
+    let quiet = h.tehas(&[], &["read-key", "list", "--json"]);
+    assert_eq!(text(&quiet.stderr), "");
+    assert!(!text(&quiet.stdout).contains("unlisted"));
+}
+
 /// A key that `list` cannot shut is not called shut, and the command fails.
 #[test]
 fn list_fails_while_a_removed_key_still_opens() {

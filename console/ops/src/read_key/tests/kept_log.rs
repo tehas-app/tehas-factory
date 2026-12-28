@@ -342,7 +342,8 @@ fn an_old_list_learns_what_was_taken_out() {
 }
 
 /// No list and a log with keys that nobody took out: a removal was cut off, and
-/// an old list would open them. It is said until every key is out.
+/// an old list would open them. It is said while there is no list. What is said
+/// once there is one again is the next test's.
 #[test]
 fn a_list_that_is_gone_is_said_while_the_log_has_keys() {
     let d = TestDir::new("key-gone");
@@ -356,10 +357,248 @@ fn a_list_that_is_gone_is_said_while_the_log_has_keys() {
         "{said}"
     );
     assert!(said.contains("tehas read-key remove --all"), "{said}");
+    assert!(
+        !settle_here(&home),
+        "no key is good, so the port stays shut"
+    );
     remove(&f, T, None).unwrap();
     assert_eq!(health(&home), Health::default());
     fs::remove_file(f.path(ReadFile::Keys)).unwrap();
     assert_eq!(health(&home), Health::default(), "every key is out");
+}
+
+/// What `list --json` says of keys that the log alone has.
+fn unlisted(f: &ReadFolder) -> serde_json::Value {
+    let listed = serde_json::to_value(list(f, &at(T)).unwrap()).unwrap();
+    listed["unlisted"].clone()
+}
+
+/// The harm: the list is gone, a new key is made in place of the second
+/// `remove --all`, and nobody is told any more that an old list opens the old
+/// key. It is said until that key is out, and to take it out alone is enough.
+#[test]
+fn a_key_that_the_log_alone_has_is_said_until_it_is_out() {
+    let d = TestDir::new("key-short-list");
+    let (f, home) = (folder(&d), Home::new(d.path()));
+    let lost = made(&f, T, "north", 90);
+    let old = stored(&f);
+    fs::remove_file(f.path(ReadFile::Keys)).unwrap();
+    let new = made(&f, T, "north", 90);
+    let now = stored(&f);
+    put(&f, &old);
+    assert_eq!(ask(&f, &lost, T), Ok(()), "the harm is there");
+    put(&f, &now);
+
+    for _ in 0..2 {
+        let said = health(&home);
+        assert_eq!(said.closed, None);
+        let why = said.reason.expect("the health run says it");
+        for part in ["1 key", "tehas read-key remove <id>", &lost.id] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+        assert!(!why.contains(&new.id) && !why.contains("--all"), "{why}");
+        assert_eq!(unlisted(&f)["word"], "list-short");
+        assert_eq!(unlisted(&f)["step"], "tehas read-key remove <id>");
+        assert!(settle_here(&home), "the other keys go on");
+        assert_eq!(ask(&f, &new, T), Ok(()));
+    }
+
+    let gone = remove(&f, T, Some(&lost.id)).unwrap();
+    assert_eq!(gone.removed.len(), 1, "it is told as taken out");
+    assert_eq!(health(&home), Health::default());
+    assert!(unlisted(&f).is_null());
+    assert_eq!(ask(&f, &new, T), Ok(()));
+    put(&f, &old);
+    settle(&f, &at(T)).unwrap();
+    assert_eq!(ask(&f, &lost, T), Err(Refusal::NoKey));
+}
+
+/// Many such keys fill no screen: some are named, the others counted.
+#[test]
+fn of_many_keys_that_the_log_alone_has_some_are_named() {
+    let d = TestDir::new("key-short-many");
+    let (f, home) = (folder(&d), Home::new(d.path()));
+    let lost: Vec<Made> = (0..11).map(|_| made(&f, T, "north", 90)).collect();
+    fs::remove_file(f.path(ReadFile::Keys)).unwrap();
+    made(&f, T, "north", 90);
+    let why = health(&home).reason.unwrap();
+    let named = lost.iter().filter(|k| why.contains(&k.id)).count();
+    assert_eq!(named, 8, "{why}");
+    assert!(why.contains("and 3 more"), "{why}");
+}
+
+/// What is ordinary is no such key: a false word here would have a person take
+/// keys out, or pass over the true one.
+#[test]
+fn what_is_ordinary_is_not_said_as_a_key_that_the_log_alone_has() {
+    let quiet = |f: &ReadFolder, d: &TestDir, how: &str| {
+        // Twice: `list` writes down what it finds.
+        for _ in 0..2 {
+            assert_eq!(health(&Home::new(d.path())), Health::default(), "{how}");
+            assert!(unlisted(f).is_null(), "{how}");
+        }
+    };
+    let d = TestDir::new("key-quiet");
+    let f = folder(&d);
+    quiet(&f, &d, "a new home");
+    let one = made(&f, T - 100 * DAY, "north", 30);
+    let two = made(&f, T, "south", 90);
+    quiet(&f, &d, "one has ended and stands in the list");
+    alive(&f, T);
+    let three = made(&f, T, "east", 90);
+    assert_eq!(load_all(&f).len(), 2, "make took the ended one out");
+    quiet(&f, &d, "make took out a key that ended long ago");
+    remove(&f, T, Some(&two.id)).unwrap();
+    quiet(&f, &d, "a key was removed");
+    remove(&f, T, Some("00000000")).unwrap();
+    quiet(&f, &d, "an id that was never there");
+
+    // What the rule for a shorter log keeps: the removals and the listed keys.
+    let log = fs::read_to_string(at_log(&f)).unwrap();
+    let is_kept = |l: &&str| l.contains("\"removed\"") || l.contains(&three.id);
+    let kept: Vec<&str> = log.lines().filter(is_kept).collect();
+    assert_eq!((log.lines().count(), kept.len()), (5, 3));
+    fs::write(at_log(&f), kept.join("\n") + "\n").unwrap();
+    quiet(&f, &d, "the log was shortened by the rule");
+    assert!(!lines(&f).iter().all(|l| l.id.as_ref() != Some(&one.id)));
+
+    // The list knows of this one: whatever looks next writes its line.
+    let mode = |m| fs::set_permissions(at_log(&f), fs::Permissions::from_mode(m)).unwrap();
+    mode(0o400);
+    remove(&f, T, Some(&three.id)).unwrap_err();
+    quiet(&f, &d, "its line is owed");
+    mode(0o600);
+    quiet(&f, &d, "its line is written");
+
+    made(&f, T, "north", 90);
+    remove(&f, T, None).unwrap();
+    quiet(&f, &d, "every key is out");
+    fs::remove_file(at_log(&f)).unwrap();
+    quiet(&f, &d, "the log is gone too, and no key is left");
+}
+
+/// While no key is good one thing is said, whose step takes out every key.
+#[test]
+fn a_closed_list_is_not_called_short_too() {
+    let d = TestDir::new("key-short-closed");
+    let f = folder(&d);
+    made(&f, T, "north", 90);
+    fs::remove_file(f.path(ReadFile::Keys)).unwrap();
+    made(&f, T, "south", 90);
+    let whole = fs::read_to_string(at_log(&f)).unwrap();
+    fs::write(at_log(&f), format!("{whole}{{\"id\":")).unwrap();
+    let listed = serde_json::to_value(list(&f, &at(T)).unwrap()).unwrap();
+    assert_eq!(listed["closed"]["word"], "log-lost");
+    assert!(listed["unlisted"].is_null());
+    let why = health(&Home::new(d.path())).reason.unwrap();
+    assert!(why.starts_with("no key opens anything"), "{why}");
+}
+
+/// `make` holds the lock, has written the line of its key, and the list has not
+/// got it yet. The first key has no list at all.
+fn half_made<'a>(f: &'a ReadFolder, first: bool) -> (tehas_core::read_folder::Locked<'a>, Store) {
+    if !first {
+        made(f, T, "north", 90);
+    }
+    let locked = f.lock(Duration::ZERO).unwrap();
+    let mut store = read_keys::load(f).unwrap().unwrap_or_default();
+    let (item, _) = read_keys::make([9; 4], [9; 32], "south", ALL, (T, T + DAY)).unwrap();
+    locked.append_log(&[Line::of(&item)]).unwrap();
+    store.items.push(item);
+    (locked, store)
+}
+
+/// The harm: `list` or the health run looks in that moment and tells a person
+/// to take out the key that is being made.
+#[test]
+fn a_key_that_is_being_made_is_not_called_lost() {
+    for first in [true, false] {
+        let d = TestDir::new("key-half");
+        let (f, home) = (folder(&d), Home::new(d.path()));
+        let (locked, store) = half_made(&f, first);
+        std::thread::scope(|s| {
+            let listed = s.spawn(|| unlisted(&f));
+            let said = s.spawn(|| health(&home));
+            // Both have looked once by then. Were they late the test would see
+            // less, and never fail for it.
+            std::thread::sleep(Duration::from_millis(700));
+            read_keys::save(&locked, &store).unwrap();
+            drop(locked);
+            assert!(listed.join().unwrap().is_null(), "first: {first}");
+            assert_eq!(said.join().unwrap(), Health::default(), "first: {first}");
+        });
+    }
+}
+
+/// While another command holds the lock to the end of the wait nothing is
+/// known, so nothing is said of it. The look after it finds what is left.
+#[test]
+fn while_another_command_works_no_key_is_called_lost() {
+    let d = TestDir::new("key-half-held");
+    let (f, home) = (folder(&d), Home::new(d.path()));
+    let (locked, _) = half_made(&f, true);
+    std::thread::scope(|s| {
+        let listed = s.spawn(|| unlisted(&f));
+        let said = s.spawn(|| health(&home));
+        assert!(listed.join().unwrap().is_null());
+        assert_eq!(said.join().unwrap(), Health::default());
+    });
+    drop(locked);
+    assert_eq!(unlisted(&f)["word"], "list-lost", "that make was cut off");
+    assert!(health(&home).reason.is_some());
+}
+
+/// The samples of api/ of a list that is gone and of one that lacks a key.
+#[test]
+fn the_samples_of_unlisted_keys_are_what_is_printed() {
+    let sample = |text: &str| -> serde_json::Value { serde_json::from_str(text).unwrap() };
+    let d = TestDir::new("key-unlisted-samples");
+    let f = folder(&d);
+    let print = || serde_json::to_value(list(&f, &at(T)).unwrap()).unwrap();
+    let make_of = |n: u8| {
+        let mut bytes = |b: &mut [u8]| {
+            b.fill(n);
+            Ok(())
+        };
+        let of = ("industry-1", &[Right::Status, Right::Events][..], 90);
+        make(&f, &at(T), &mut bytes, of).unwrap();
+    };
+    make_of(0x5f);
+    fs::remove_file(f.path(ReadFile::Keys)).unwrap();
+    let lost = include_str!("../../../../../api/read-key-list.lost.json");
+    assert_eq!(print(), sample(lost));
+    make_of(0x4e);
+    let short = include_str!("../../../../../api/read-key-list.short.json");
+    assert_eq!(print(), sample(short));
+}
+
+/// Past the bound of the list no key is made and none goes alone, and
+/// `remove --all` still shuts every key.
+#[test]
+fn with_no_room_for_one_more_id_remove_all_still_shuts_every_key() {
+    let d = TestDir::new("key-bound");
+    let f = folder(&d);
+    let keys = [made(&f, T, "north", 90), made(&f, T, "south", 90)];
+    let ids: Vec<String> = (0..65_800).map(|n| format!("{n:08x}")).collect();
+    let old = fs::read_to_string(at_log(&f)).unwrap();
+    let gone = |id: &String| format!("{{\"id\":\"{id}\",\"removed\":\"{}\"}}\n", iso(T));
+    fs::write(at_log(&f), old + &ids.iter().map(gone).collect::<String>()).unwrap();
+    let mut list: serde_json::Value = serde_json::from_str(&stored(&f)).unwrap();
+    list["removed"] = serde_json::to_value(&ids).unwrap();
+    put(&f, &list.to_string());
+    let opens = || [0, 1].map(|n| ask(&f, &keys[n], T).is_ok());
+    assert_eq!(opens(), [true, true]);
+
+    let stop = make(&f, &at(T), &mut system_random, ("a", ALL, 1));
+    assert_eq!(stop.map(|m| m.id).unwrap_err().0, exit::FAILED);
+    let Stop(rc, why) = remove(&f, T, Some(&keys[0].id)).unwrap_err();
+    assert!(rc == 1 && why.contains("the key still opens"), "{why}");
+    assert_eq!(opens(), [true, true], "as it says");
+    let Stop(rc, why) = remove(&f, T, None).unwrap_err();
+    assert!(rc == 1 && why.contains("every key is shut now"), "{why}");
+    assert_eq!(opens(), [false, false]);
+    let stop = make(&f, &at(T), &mut system_random, ("a", ALL, 1));
+    assert_eq!(stop.map(|m| m.id).unwrap_err().0, exit::FAILED);
 }
 
 /// A log that cannot be put aside: no key goes, and the words say so.

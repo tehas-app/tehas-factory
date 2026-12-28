@@ -18,6 +18,7 @@
 
 mod log;
 
+use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -88,6 +89,12 @@ fn value<'a>(
         }
         _ => Err("a flag is given twice or without its value"),
     }
+}
+
+/// Words for a person. That they cannot be written, on a full disk or with
+/// nobody there, changes nothing of what was done and no status.
+fn tell(line: fmt::Arguments) {
+    let _ = writeln!(io::stderr(), "{line}");
 }
 
 /// The arguments, or what is wrong with them. No argument is in the answer.
@@ -193,18 +200,31 @@ fn log_fault(folder: &ReadFolder, fault: Option<&ReadError>) -> String {
     format!("{} {why}", at_log(folder))
 }
 
-/// That no key is good though the list has some, and what a person does about
-/// it: for `list --json` and `checks.read` of the health file.
+/// What was found of the keys, as a word of a fixed list, and what a person does
+/// about it: for `list --json` and `checks.read` of the health file.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct Closed {
+pub struct Sign {
     pub word: &'static str,
     pub step: &'static str,
 }
 
-const CLOSED: Closed = Closed {
+/// No key is good though the list has some.
+const CLOSED: Sign = Sign {
     word: "log-lost",
     step: "tehas read-key remove --all",
 };
+/// There is no list, and the log has keys that were not taken out.
+const LIST_LOST: Sign = Sign {
+    word: "list-lost",
+    step: CLOSED.step,
+};
+/// The list lacks keys that the log has and that were not taken out.
+const LIST_SHORT: Sign = Sign {
+    word: "list-short",
+    step: "tehas read-key remove <id>",
+};
+/// How many ids a sentence names.
+const NAMED: usize = 8;
 
 /// [`CLOSED`] in a sentence.
 fn closed_for(folder: &ReadFolder, fault: Option<&ReadError>) -> String {
@@ -219,19 +239,65 @@ fn ways_on(folder: &ReadFolder, fault: Option<&ReadError>) -> String {
     )
 }
 
-/// That there is no list though the log has keys that were not taken out: a
-/// `remove --all` was cut off on a full disk, or the list was lost.
-fn list_gone(folder: &ReadFolder, log: Option<&Log>) -> Option<String> {
-    let count = log?.standing().count();
-    (count > 0).then(|| {
-        format!(
-            "there is no {}, and {} has {} that no line calls taken out, which an old list that is put back can open. Take them out: {}",
-            at_keys(folder),
-            at_log(folder),
-            keys(count),
-            CLOSED.step
-        )
+/// Keys that the log has, that nobody took out and that the list does not hold:
+/// a `remove --all` was cut off on a full disk, a `make` was, or the list was
+/// lost or came back from an older day. They open nothing until an old list is
+/// put back.
+struct Unlisted {
+    sign: Sign,
+    why: String,
+}
+
+/// [`Unlisted`] as one look has it. `store` is None when there is no list. A
+/// closed list has a step of its own, which takes these keys out too.
+fn unlisted_in(folder: &ReadFolder, store: Option<&Store>, log: Option<&Log>) -> Option<Unlisted> {
+    let log = log?;
+    let none = Store::default();
+    let ids = log.unlisted(store.unwrap_or(&none));
+    if ids.is_empty() || store.is_some_and(|store| shuts(store, Some(log))) {
+        return None;
+    }
+    let (at_keys, at_log, count) = (at_keys(folder), at_log(folder), keys(ids.len()));
+    let danger = "that no line calls taken out, which an old list that is put back can open";
+    Some(if store.is_none() {
+        let step = LIST_LOST.step;
+        Unlisted {
+            sign: LIST_LOST,
+            why: format!(
+                "there is no {at_keys}, and {at_log} has {count} {danger}. Take them out: {step}"
+            ),
+        }
+    } else {
+        let step = LIST_SHORT.step;
+        let mut named = ids[..ids.len().min(NAMED)].join(", ");
+        if ids.len() > NAMED {
+            named.push_str(&format!(" and {} more", ids.len() - NAMED));
+        }
+        Unlisted {
+            sign: LIST_SHORT,
+            why: format!(
+                "{at_log} has {count} that {at_keys} does not hold and {danger}. Take each out by its id, the keys of the list go on: {step}, for {named}"
+            ),
+        }
     })
+}
+
+/// [`Unlisted`], looked for twice. `make` writes the line of a key before the
+/// list has it, so one look can find a key that is just being made, and its
+/// step would take that out. The second look is under the lock, when no
+/// command is at work. While one holds the lock to the end of the wait nothing
+/// is known and nothing is said. When there is no lock to be had at all, no
+/// command makes a key either, and the first look stands.
+fn unlisted(folder: &ReadFolder, store: Option<&Store>, log: Option<&Log>) -> Option<Unlisted> {
+    let seen = unlisted_in(folder, store, log)?;
+    match folder.lock(LOCK_WAIT) {
+        Ok(_held) => {
+            let store = read_keys::load(folder).ok()?;
+            unlisted_in(folder, store.as_ref(), Log::read(folder).ok().as_ref())
+        }
+        Err(LockError::Busy) => None,
+        Err(LockError::Io(_)) => Some(seen),
+    }
 }
 
 /// That a key opens which should not: the disk is full, or the list cannot be
@@ -254,7 +320,7 @@ fn put_back(folder: &ReadFolder, count: usize) -> String {
 
 fn tell_put_back(folder: &ReadFolder, count: usize) {
     if count > 0 {
-        eprintln!("tehas read-key: {}", put_back(folder, count));
+        tell(format_args!("tehas read-key: {}", put_back(folder, count)));
     }
 }
 
@@ -428,7 +494,9 @@ struct Shown {
 struct Listed {
     api: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
-    closed: Option<Closed>,
+    closed: Option<Sign>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unlisted: Option<Sign>,
     keys: Vec<Shown>,
     /// Why a key opens that should not: it could not be written down.
     #[serde(skip)]
@@ -437,12 +505,9 @@ struct Listed {
 
 fn list(folder: &ReadFolder, clock: &Clock) -> Result<Listed, Stop> {
     let found = read_keys::load(folder).map_err(|Unreadable| unreadable(folder))?;
-    let is_gone = found.is_none();
-    let store = found.unwrap_or_default();
     let log = Log::read(folder);
-    if let Some(why) = list_gone(folder, log.as_ref().ok()).filter(|_| is_gone) {
-        eprintln!("tehas read-key: {why}");
-    }
+    let unlisted = unlisted(folder, found.as_ref(), log.as_ref().ok());
+    let store = found.unwrap_or_default();
     let is_out = |item: &Item| log.as_ref().is_ok_and(|log| log.is_removed(item));
     let should_shut = shuts(&store, log.as_ref().ok());
     // It was read before it is written down, so this answer still shows a key
@@ -471,12 +536,16 @@ fn list(folder: &ReadFolder, clock: &Clock) -> Result<Listed, Stop> {
     let mut listed = Listed {
         api: 1,
         closed: is_shut.then_some(CLOSED),
+        unlisted: None,
         keys: store.items.iter().map(shown).collect(),
         still_open: None,
     };
     if is_shut {
         let why = closed_for(folder, log.as_ref().err());
-        eprintln!("tehas read-key: {why}");
+        tell(format_args!("tehas read-key: {why}"));
+    } else if let Some(Unlisted { sign, why }) = unlisted {
+        tell(format_args!("tehas read-key: {why}"));
+        listed.unlisted = Some(sign);
     }
     match settled {
         Ok(n) => tell_put_back(folder, n),
@@ -484,7 +553,9 @@ fn list(folder: &ReadFolder, clock: &Clock) -> Result<Listed, Stop> {
             listed.still_open = Some(format!("{}: {why}", still_opens(folder)));
         }
         Err(Stop(_, why)) => {
-            eprintln!("tehas read-key: what was found of the keys is not written down: {why}");
+            tell(format_args!(
+                "tehas read-key: what was found of the keys is not written down: {why}"
+            ));
         }
     }
     Ok(listed)
@@ -527,7 +598,9 @@ fn settle(folder: &ReadFolder, clock: &Clock) -> Result<usize, Stop> {
     let is_paid = paid.unwrap_or_else(|e| {
         // The key is out of the list, so it opens nothing.
         let Stop(_, why) = unwritten(&at_log(folder), &e);
-        eprintln!("tehas read-key: the line of a key taken out is not in the log yet: {why}");
+        tell(format_args!(
+            "tehas read-key: the line of a key taken out is not in the log yet: {why}"
+        ));
         false
     });
     let (is_changed, put_back) = look(&mut store, log.as_ref())?;
@@ -539,7 +612,8 @@ fn settle(folder: &ReadFolder, clock: &Clock) -> Result<usize, Stop> {
 
 /// The health run's part, and that of the server's start: what [`settle`]
 /// does. It says a line of what it finds and stops nothing. Whether the keys
-/// can be used: a server keeps its port shut when they cannot.
+/// can be used: a server keeps its port shut when they cannot. A key that the
+/// list lacks shuts out none that it has.
 pub fn settle_here(home: &Home) -> bool {
     let clock = Clock {
         now: time::now(),
@@ -549,27 +623,33 @@ pub fn settle_here(home: &Home) -> bool {
     let settled = settle(&folder, &clock);
     match &settled {
         Ok(0) => {}
-        Ok(n) => eprintln!("WARN: the read interface: {}", put_back(&folder, *n)),
-        Err(Stop(_, why)) => eprintln!(
+        Ok(n) => tell(format_args!(
+            "WARN: the read interface: {}",
+            put_back(&folder, *n)
+        )),
+        Err(Stop(_, why)) => tell(format_args!(
             "WARN: what is wrong with the keys of the read interface is not written down: {why}"
-        ),
+        )),
     }
     let found = health(home);
     if let Some(why) = &found.reason {
-        eprintln!("WARN: the read interface: {why}");
+        tell(format_args!("WARN: the read interface: {why}"));
     }
-    settled.is_ok() && found.reason.is_none()
+    settled.is_ok() && (found.reason.is_none() || found.is_short)
 }
 
 /// What the health file says of the keys.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Health {
-    pub closed: Option<Closed>,
+    pub closed: Option<Sign>,
     /// Why a person should look.
     pub reason: Option<String>,
+    /// Whether that is only that the list lacks a key: those it has are good.
+    is_short: bool,
 }
 
-/// The keys of `home` as they stand. It writes nothing.
+/// The keys of `home` as they stand. It changes nothing, and takes the lock when
+/// it has to look twice.
 pub fn health(home: &Home) -> Health {
     let folder = ReadFolder::of(home);
     let (is_gone, mut store) = match read_keys::load(&folder) {
@@ -578,6 +658,7 @@ pub fn health(home: &Home) -> Health {
             return Health {
                 closed: None,
                 reason: Some(unreadable(&folder).1),
+                is_short: false,
             }
         }
     };
@@ -587,6 +668,7 @@ pub fn health(home: &Home) -> Health {
     let fault = log.as_ref().err();
     // The run has written down what it found, so what is not down could not be,
     // and a request finds the list as it was.
+    let mut is_short = false;
     let reason = match (store.closed, was_closed) {
         (true, true) => Some(closed_for(&folder, fault)),
         (true, false) if store.items.is_empty() => Some(ways_on(&folder, fault)),
@@ -595,12 +677,18 @@ pub fn health(home: &Home) -> Health {
             still_opens(&folder),
             ways_on(&folder, fault)
         )),
-        (false, _) if is_gone => list_gone(&folder, log.as_ref().ok()),
-        (false, _) => (again > 0).then(|| still_opens(&folder)),
+        (false, _) if again > 0 => Some(still_opens(&folder)),
+        (false, _) => {
+            let store = (!is_gone).then_some(&store);
+            let found = unlisted(&folder, store, log.as_ref().ok());
+            is_short = found.as_ref().is_some_and(|u| u.sign == LIST_SHORT);
+            found.map(|u| u.why)
+        }
     };
     Health {
         closed: (store.closed && (was_closed || store.items.is_empty())).then_some(CLOSED),
         reason,
+        is_short,
     }
 }
 
@@ -642,10 +730,9 @@ fn remove(folder: &ReadFolder, now: i64, id: Option<&str>) -> Result<Removed, St
     // After the keys: words that cannot be written must leave none standing.
     if let Some(path) = aside {
         let (at, path) = (at_log(folder), path.display());
-        let _ = writeln!(
-            io::stderr(),
+        tell(format_args!(
             "tehas read-key: {at} could not be read and is kept as {path}"
-        );
+        ));
     }
     done
 }
@@ -694,8 +781,10 @@ fn take_out(
                 .filter(|l| !is_listed(l) && (id.is_none() || l.id.as_deref() == id))
                 .map(|l| l.clone().removed(now))
                 .collect();
-            if unreadable_list {
-                removed = owed.iter().map(Line::label).collect();
+            // A key that the list does not know at all is taken out here and now.
+            let is_known = |id: &str| store.removed.contains(id) || store.owed.contains(id);
+            if unreadable_list || id.is_some_and(|id| !is_known(id)) {
+                removed.extend(owed.iter().map(Line::label));
             }
             let new = out.iter().filter(|i| !log.is_removed(i));
             lines.extend(anew.then(|| Line::empty(now)));
@@ -829,7 +918,9 @@ fn run(folder: &ReadFolder, clock: &Clock, ask: &Ask, json: bool) -> Result<(), 
             };
             shown.map_err(|e| unshown(folder, clock.now, &made.id, e))?;
             if json {
-                eprintln!("tehas read-key: {had}; this key is not shown again");
+                tell(format_args!(
+                    "tehas read-key: {had}; this key is not shown again"
+                ));
             }
         }
         Ask::List => {
@@ -888,7 +979,7 @@ fn run(folder: &ReadFolder, clock: &Clock, ask: &Ask, json: bool) -> Result<(), 
             };
             if json {
                 print(&gone)?;
-                eprintln!("tehas read-key: {said}");
+                tell(format_args!("tehas read-key: {said}"));
             } else {
                 say(&said)?;
             }
@@ -901,12 +992,14 @@ pub fn main(given: &[String]) -> u8 {
     let (ask, json) = match words(given) {
         Ok(asked) => asked,
         Err(why) => {
-            eprintln!("tehas read-key: {why}\n{USAGE}");
+            tell(format_args!("tehas read-key: {why}\n{USAGE}"));
             return exit::USAGE;
         }
     };
     let Some(home) = Home::of_host() else {
-        eprintln!("tehas read-key: neither TEHAS_HOME nor HOME is set");
+        tell(format_args!(
+            "tehas read-key: neither TEHAS_HOME nor HOME is set"
+        ));
         return exit::SETTINGS;
     };
     let clock = Clock {
@@ -917,7 +1010,7 @@ pub fn main(given: &[String]) -> u8 {
         Ok(()) => exit::OK,
         Err(Stop(rc, why)) => {
             if !why.is_empty() {
-                eprintln!("tehas read-key: {why}");
+                tell(format_args!("tehas read-key: {why}"));
             }
             rc
         }

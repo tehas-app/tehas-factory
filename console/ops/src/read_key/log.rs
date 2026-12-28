@@ -180,6 +180,23 @@ impl Log {
             .map(|(_, line)| line)
     }
 
+    /// The id of each key that no line calls taken out and `store` does not
+    /// hold: a list that has it would open it. One whose line `store` owes is
+    /// left out, as the next look writes that, and so is one made before the
+    /// list was written down as empty, for which this vouches no more.
+    pub fn unlisted(&self, store: &Store) -> Vec<&str> {
+        let listed: BTreeSet<&str> = store
+            .items
+            .iter()
+            .filter_map(|i| i.label().id.as_deref())
+            .collect();
+        let ids = self.made.difference(&self.removed);
+        ids.filter(|id| !store.owed.contains(*id))
+            .map(String::as_str)
+            .filter(|id| !listed.contains(id))
+            .collect()
+    }
+
     fn vouches_for(&self, item: &Item) -> bool {
         // An entry that shows no id is not known whole, so it opens nothing.
         let id = item.label().id.as_deref();

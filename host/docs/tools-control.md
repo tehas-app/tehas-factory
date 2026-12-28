@@ -767,6 +767,18 @@ health run say why. Then do one of two things:
 - Run `tehas read-key remove --all` and make new keys. A file that cannot be read,
   or what else stands in its place, is kept beside it as `keys.log.aside-<time>-<number>`.
 
+**A key that `keys.log` alone has** was made and never taken out, and `keys.json` does
+not hold it. It opens nothing, but an older `keys.json` that is put back would open it.
+It is left when `remove --all` or `make` was cut off, or when `keys.json` was lost or came
+back from an older day. `list` and the health run say it until the key is out:
+
+- When there is no `keys.json`, run `tehas read-key remove --all`.
+- When there is one, run `tehas read-key remove <id>` for each id that they name. The keys
+  that `list` shows go on working.
+
+They look again when no other command is at work, so a key that is just being made is not
+named.
+
 An id is never used twice. A name is free again at once.
 
 **On a full disk** a removal may fail. The command then ends with 1 and says that
@@ -790,9 +802,12 @@ that is far ahead ends no key for good.
 With `--json` each prints one object: `api/read-key-make.schema.json` has
 `id`, `name`, `rights`, `made`, `ends`, `key` and `sameName`, the number of keys
 the name had already; `api/read-key-list.schema.json` has `keys`, each with its
-`state`, and `closed` while no key is good; and `api/read-key-remove.schema.json` has `removed`, and `unreadable`
+`state`, `closed` while no key is good, and `unlisted` while `keys.log` alone has a key:
+its `word` is `list-lost`, there is no `keys.json`, or `list-short`, it lacks the key;
+and `api/read-key-remove.schema.json` has `removed`, and `unreadable`
 when `--all` met a list that it could not read. A person's words go to standard
-error. The exit statuses are in
+error. `list` ends 0 with either of the two, and 1 when a key still opens that should
+not. The exit statuses are in
 [the contract](/contract#tehas-read-and-tehas-read-cert-and-tehas-read-key).
 
 ## tehas read-cert
