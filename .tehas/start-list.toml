@@ -59,6 +59,7 @@
 "console/ops/src/instance_file.rs" = { count = 1, why = "bash parses the lines above a setting, and runs none" }
 "console/ops/src/mcp.rs" = { count = 7, why = "docker runs the MCP server's container" }
 "console/ops/src/plugin/vet.rs" = { count = 1, why = "a vetted program is run to be vetted" }
+"console/ops/src/read_serve.rs" = { count = 5, why = "docker runs the read server's container, and tehas-read its part on the host" }
 "console/ops/src/rukas.rs" = { count = 2, why = "rukas' checks on a run road, and git behind them" }
 "console/ops/src/settings.rs" = { count = 2, why = "bash and nproc answer what a settings step asks" }
 "console/ops/src/setup.rs" = { count = 6, why = "the setup's steps and their stty, the factory's git among them, the curl of the served read, and the child host of the adapter for the App's credentials, for the labels and for the person in TEHAS_ASSIGNEE" }
