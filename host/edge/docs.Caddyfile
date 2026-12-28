@@ -103,15 +103,14 @@
         handle_path /fun/* {
             root * /srv/fun
             # Each page names the theme file, the logo and the share card it is
-            # drawn with, from TEHAS_DESIGN as the template reads it. Nothing
-            # here rewrites a look.
+            # drawn with. Nothing here rewrites a look.
             # install.sh keeps the previous copy of a replaced file beside it.
             @backup path *.prev
             respond @backup 404
             # install.sh gives every script and stylesheet a page names by tag
             # a name with the first 12 hex digits of its content in it, so a
             # name always holds the same bytes and may be cached for ever. The
-            # theme file, which a template names at the request, stays as it is
+            # theme file, which the layout names, stays as it is
             # and is revalidated, as is every other file that keeps its name:
             # the kit's modules, which import each other by name, must not run
             # a cached old copy beside a new entry file. A hashed copy stands

@@ -284,6 +284,11 @@ pub(super) const IGNORED: &[(&str, &str, &str)] = &[
         "pause is the host flag alone since 2.0 (tehas pause, tehas resume), and the pause label on that issue no longer pauses",
         KEEP_UNTIL_FIRST_UPDATE,
     ),
+    (
+        "TEHAS_DESIGN",
+        "the site has one design since 2.4",
+        REMOVED,
+    ),
 ];
 
 const GIVEN: &str = "this kind of attachment left core in 2.0 and returns as the given plugin";
@@ -761,9 +766,9 @@ fn retired_names(vars: &mut Vars, file: &str) -> Result<(), String> {
                 format!("is set and this version of tehas has no memory budget to set: {SLICE}")
             }
             "TEHAS_DISPATCHER" => "is set and this version of tehas has no bash poll: every poll is tehas-dispatch, so take the line out".to_string(),
-            "TEHAS_THEME" => "is no longer read: TEHAS_DESIGN draws the whole site, beesknees26 by default or pixel, so take the line out".to_string(),
+            "TEHAS_THEME" => "is no longer read: the site has one design, so take the line out".to_string(),
             "TEHAS_LOW_GATE" | "TEHAS_LOW_GATE_WAIT" | "TEHAS_PRIORITY_FIELD" => "is no longer read: tehas order sets the order ready issues start in, so take the line out".to_string(),
-            "TEHAS_LAYOUT" => "is no longer read: the front page is the plain dashboard, drawn in the design TEHAS_DESIGN names, so take the line out".to_string(),
+            "TEHAS_LAYOUT" => "is no longer read: the front page is the plain dashboard, so take the line out".to_string(),
             "TEHAS_FIXER_LOGIN" => "is no longer read: the millwright is the login of the adapter's app, or the app TEHAS_MILLWRIGHT_APP names, so take the line out".to_string(),
             "TEHAS_FIXER_MAX_RETRIES" => "is no longer read: the millwright's grant left in 2.0, so take the line out".to_string(),
             _ => format!(
@@ -2733,17 +2738,19 @@ mod tests {
     }
 
     #[test]
-    fn the_design_is_beesknees26_unless_the_instance_says_pixel() {
-        assert_eq!(loads(&[]).text("TEHAS_DESIGN"), "beesknees26");
-        assert_eq!(
-            loads(&["TEHAS_DESIGN="]).text("TEHAS_DESIGN"),
-            "beesknees26"
-        );
-        assert_eq!(loads(&["TEHAS_DESIGN=pixel"]).text("TEHAS_DESIGN"), "pixel");
-        assert_eq!(
-            refused(&["TEHAS_DESIGN=paper"]),
-            format!("TEHAS_DESIGN is not valid: expected beesknees26 or pixel (see {FILE})")
-        );
+    fn a_line_of_the_design_loads_warns_once_and_is_not_read() {
+        for value in ["pixel", "beesknees26", "paper", "Pixel", "'two words'", ""] {
+            let mut vars = start(&[]);
+            let mut host = Fake::with(&[&format!("TEHAS_DESIGN={value}")]);
+            assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()), "{value}");
+            assert_eq!(
+                host.warned,
+                ["TEHAS_DESIGN is no longer read: the site has one design since 2.4; remove it from the instance"],
+                "{value}"
+            );
+            assert!(!vars.is_set("TEHAS_DESIGN"), "{value}");
+        }
+        assert!(!loads(&[]).is_set("TEHAS_DESIGN"));
     }
 
     #[test]
@@ -3140,7 +3147,7 @@ mod tests {
         for (line, why) in [
             (
                 "TEHAS_THEME=pixel",
-                "is no longer read: TEHAS_DESIGN draws the whole site, beesknees26 by default or pixel, so take the line out",
+                "is no longer read: the site has one design, so take the line out",
             ),
             (
                 "TEHAS_PRIORITY_FIELD=Priority",
@@ -3172,7 +3179,7 @@ mod tests {
             ),
             (
                 "TEHAS_LAYOUT=floor",
-                "is no longer read: the front page is the plain dashboard, drawn in the design TEHAS_DESIGN names, so take the line out",
+                "is no longer read: the front page is the plain dashboard, so take the line out",
             ),
         ] {
             assert_eq!(

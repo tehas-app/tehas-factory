@@ -24,7 +24,7 @@ in [Budgets](#budgets) holds every page at its size today.
 
 | Owned by | What |
 | --- | --- |
-| The platform | The page's structure as custom elements in the light DOM; `<dialog>`, `popover`, `<details>`, forms, `:has()`, container queries, `Intl`, SVG; the themes as global CSS |
+| The platform | The page's structure as custom elements in the light DOM; `<dialog>`, `popover`, `<details>`, forms, `:has()`, container queries, `Intl`, SVG; the theme as global CSS |
 | Solid 2 | Drawing each island, async data (feeds read with `isPending`, `<Loading>` and `<Errored>`), interface state (signals and stores, and the page stores the islands of a page share), actions |
 | Pure modules | Each island's model, `(data, props, nowMs) -> model`: no DOM, no Solid, tested with `node --test` |
 
@@ -556,11 +556,11 @@ const said = live.error()?.data?.error;
 
 ## Styling
 
-- No shadow DOM. The themes are global custom properties and global rules, and
+- No shadow DOM. The theme is global custom properties and global rules, and
   server HTML must be styled before any script runs.
-- Tokens live only in the theme files, `theme-<name>.css`
-  ([Designs](/host#designs)), with the dark set under `:root[data-mode="dark"]`.
-  No component rule goes in a theme file.
+- Tokens live only in the theme file, `theme-beesknees26.css`
+  ([The look of the site](/host#the-look-of-the-site)), with the dark set under `:root[data-mode="dark"]`.
+  No component rule goes in the theme file.
 - New CSS goes in cascade layers, `@layer theme, base, kit, page`: kit rules in
   `kit`, a page's own in `page`. A rule of today's pages stays where it is until
   moving it is shown not to change what it paints.
@@ -579,8 +579,8 @@ const said = live.error()?.data?.error;
 ## Light and dark
 
 The mode is a toggle a person sets, not the system setting. A page is light
-unless it sets `data-mode="dark"` on the root at the viewer's pick. Only a
-theme whose `--modes` token names `dark` has the set: today `beesknees26`. No
+unless it sets `data-mode="dark"` on the root at the viewer's pick. A
+theme whose `--modes` token names `dark` has the set, as `beesknees26` does. No
 page of tehas offers the toggle since the business page left core in 2.0, and
 the kit has no mode element.
 
@@ -1079,8 +1079,8 @@ the modules those import by a relative address, at any depth, each file once,
 but the library. `kit/vendor/solid.js` is counted once, on the `library solid`
 line, and in no page: a page that loads an island pays for it once.
 Its markup and style bytes are its own files and the stylesheets its
-`<link href="/fun/…">` tags name. The theme file is left out: its name comes
-from a template. An island's bytes are its three files together, the island
+`<link href="/fun/…">` tags name. The theme file,
+`fun/theme-<name>.css`, is left out. An island's bytes are its three files together, the island
 named by the path of its `.render.js` under `fun/` without the ending.
 
 The workspace test `update::pages` in `console/ops/src/update/pages.rs` checks
