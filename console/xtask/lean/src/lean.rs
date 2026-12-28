@@ -33,6 +33,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::program::{self, Left};
+use crate::scratch::Scratch;
 use crate::workspace;
 
 /// A test target: `cargo test -p <package> --test <target>` runs `file`.
@@ -719,7 +720,8 @@ fn read_build(messages: &str) -> Build {
 
 /// Runs the programs of `asked`, which `scope` and `tests` name, some at once:
 /// cargo hands each to src/program.rs, which leaves its output in `dir`. Cargo
-/// runs none while one of them does not build.
+/// runs none while one of them does not build. Gives the folder their `TMPDIR`
+/// was.
 fn run(
     root: &Path,
     asked: &[&Target],
@@ -728,7 +730,8 @@ fn run(
     scope: &[&str],
     tests: &[&str],
     build: &Build,
-) -> std::io::Result<()> {
+) -> std::io::Result<Scratch> {
+    let scratch = Scratch::new(root, &std::env::temp_dir())?;
     let runner = [
         dir.join("runner").display().to_string(),
         program::COMMAND.to_string(),
@@ -743,11 +746,13 @@ fn run(
             .args(["--no-fail-fast", "--config", &runner])
             .args(scope)
             .args(tests)
+            .env("TMPDIR", scratch.dir())
             .output()
     };
     if build.whole {
         run(scope, tests)?;
-        return program::wait(dir, limits.at_once);
+        program::wait(dir, limits.at_once)?;
+        return Ok(scratch);
     }
     // Cargo builds a package's commands for its tests, so a target is good
     // when they have built too.
@@ -773,7 +778,8 @@ fn run(
     for t in twins {
         run(&["-p", &t.package], &["--test", &t.target])?;
     }
-    program::wait(dir, limits.at_once)
+    program::wait(dir, limits.at_once)?;
+    Ok(scratch)
 }
 
 /// `lean-roster`: run every target and write the report. 0 when every test
@@ -796,13 +802,20 @@ pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits)
         }
         let built = begun.elapsed().as_secs();
         let asked: Vec<&Target> = all.iter().collect();
-        run(root, &asked, dir, limits, &scope, &tests, &build)?;
+        let scratch = run(root, &asked, dir, limits, &scope, &tests, &build)?;
         eprintln!(
             "lean-roster: built in {built} s, ran in {} s, {} programs at once",
             begun.elapsed().as_secs() - built,
             limits.at_once
         );
-        Ok(write_report(root, all, &build, dir, report_to))
+        Ok(write_report(
+            root,
+            all,
+            &build,
+            dir,
+            &scratch.left()?,
+            report_to,
+        ))
     });
     status.unwrap_or_else(|e| {
         eprintln!("lean-roster: {e}");
@@ -810,7 +823,19 @@ pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits)
     })
 }
 
-fn write_report(root: &Path, all: &[Target], build: &Build, dir: &Path, report_to: &Path) -> u8 {
+/// The suite and the name of the test that stands for the tests' scratch
+/// folder, in every checkout alike: empty after a run in which nothing failed.
+const SCRATCH: (&str, &str) = ("lean-roster", "scratch");
+const EMPTY: &str = "(nothing left)";
+
+fn write_report(
+    root: &Path,
+    all: &[Target],
+    build: &Build,
+    dir: &Path,
+    left: &[String],
+    report_to: &Path,
+) -> u8 {
     let mut runs = Vec::new();
     let mut status = 0;
     for t in all {
@@ -861,6 +886,25 @@ fn write_report(root: &Path, all: &[Target], build: &Build, dir: &Path, report_t
         runs.push((t, vec![has_tests(1, true)]));
         status = status.max(1);
     }
+    // A test that failed or was ended may have left what it held.
+    let leak = status == 0 && !left.is_empty();
+    if leak {
+        let left = left.join("\n");
+        eprintln!("lean-roster: the tests left in their TMPDIR:\n{left}");
+        status = 1;
+    }
+    let scratch = Target {
+        package: SCRATCH.0.into(),
+        target: SCRATCH.1.into(),
+        file: String::new(),
+    };
+    let outcome = if leak {
+        Outcome::Failed
+    } else {
+        Outcome::Passed
+    };
+    let name = EMPTY.to_string();
+    runs.push((scratch, vec![Case { name, outcome }]));
     if let Err(e) = std::fs::write(report_to, report(&runs)) {
         eprintln!("lean-roster: {}: {e}", report_to.display());
         return 2;
