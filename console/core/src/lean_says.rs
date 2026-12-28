@@ -290,7 +290,7 @@ mod tests {
             .map(|(i, t)| json!({"id": format!("AC{}", i + 1), "text": t, "verify": "test"}))
             .collect();
         warning(&block(
-            &json!({"problem": "p", "criteria": criteria, "scope": {"paths": paths}, "size": "S"}),
+            json!({"problem": "p", "criteria": criteria, "scope": {"paths": paths}, "size": "S"}),
         ))
     }
 
@@ -407,7 +407,7 @@ mod tests {
 
     #[test]
     fn a_criterion_nobody_can_check_and_a_size_too_large_are_named() {
-        let said = warning(&block(&json!({
+        let said = warning(&block(json!({
             "criteria": [{"id": "AC1", "text": "It looks right.", "verify": "manual"}],
             "size": "L"
         })))
@@ -429,7 +429,7 @@ mod tests {
     #[test]
     fn a_criterion_that_is_manual_too_reads_as_two_sentences() {
         let c = json!({"id": "AC1", "text": "A test in tests/a.rs shows it.", "verify": "manual"});
-        let said = warning(&block(&json!({"criteria": [c]}))).unwrap();
+        let said = warning(&block(json!({"criteria": [c]}))).unwrap();
         assert!(said.contains("- AC1 asks for a test at `tests/a.rs`. "));
         assert!(
             said.contains(" beside the source. It is also `manual`: "),
@@ -440,7 +440,7 @@ mod tests {
     #[test]
     fn a_size_too_large_is_said_however_many_criteria_are_named() {
         let c = json!({"id": "AC1", "text": "It looks right.", "verify": "manual"});
-        let said = warning(&block(&json!({"criteria": vec![c; 9], "size": "L"}))).unwrap();
+        let said = warning(&block(json!({"criteria": vec![c; 9], "size": "L"}))).unwrap();
         assert!(said.contains("\n\n- The size is `L`"), "{said}");
         assert!(said.ends_with("- And 5 more of this kind."), "{said}");
     }
@@ -449,10 +449,10 @@ mod tests {
     fn a_body_with_no_block_or_a_block_of_another_shape_says_nothing() {
         for body in [
             "A test in tests/a.rs shows it.".to_string(),
-            block(&json!([1, 2])),
-            block(&json!("x")),
-            block(&json!({"criteria": {"a": 1}, "scope": [], "size": 3})),
-            block(&json!({"criteria": [null, 4, {"text": 5}], "scope": {"paths": [1, null]}})),
+            block(json!([1, 2])),
+            block(json!("x")),
+            block(json!({"criteria": {"a": 1}, "scope": [], "size": 3})),
+            block(json!({"criteria": [null, 4, {"text": 5}], "scope": {"paths": [1, null]}})),
         ] {
             assert_eq!(warning(&body), None, "{body}");
         }
@@ -469,7 +469,7 @@ mod tests {
         for path in bad {
             let criteria = json!([{"id": "<!-- a:mark -->", "text": format!("A test in {path} shows it."), "verify": "manual"}]);
             let said = warning(&block(
-                &json!({"criteria": criteria, "scope": {"paths": [path, "tests/\n\n```\n# x"]}}),
+                json!({"criteria": criteria, "scope": {"paths": [path, "tests/\n\n```\n# x"]}}),
             ))
             .unwrap();
             assert!(said.contains("- Criterion 1 "), "{said}");
