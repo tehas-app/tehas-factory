@@ -30,7 +30,7 @@
 #
 # Usage: scripts/pack-release.sh <tag> <out dir> --console <path>
 #                               [--arch x86_64|aarch64]
-#                               [--analytics <path>] [--mcp <path>]
+#                               [--analytics <path>] [--mcp <path>] [--read <path>]
 #                               [--store <path>] [--attach <path>]
 #                               [--dispatch <path>] [--cycle <path>]
 #                               [--plugin-gate <path>] [--forge <path>]
@@ -55,6 +55,9 @@
 #   --mcp        the built MCP server, copied to libexec/tehas-mcp; the two are
 #                the other programs install.sh puts in libexec, and a release
 #                packed without them installs without them
+#   --read       the built server of the read interface, copied to
+#                libexec/tehas-read; a host installed from a release packed
+#                without it does not start it, tehasbot read serve stops with 1
 #   --store      the built state store, copied to libexec/store. install.sh
 #                makes and migrates the host's database with it, so a release
 #                packed without it installs only on a host that has one
@@ -146,7 +149,7 @@
 #       and hash line on two lines;
 #       64 a bad argument (the tag is not vX.Y.Z or a prerelease, --arch names neither
 #       architecture, --console is missing, is not a file or is the tree's own
-#       build, --analytics, --mcp, --store, --attach, --dispatch, --cycle, --plugin-gate, --forge or --adapter names no program,
+#       build, --analytics, --mcp, --read, --store, --attach, --dispatch, --cycle, --plugin-gate, --forge or --adapter names no program,
 #       --adapter or --component is given without the other, --component names no file,
 #       --kit is given without --component or names no standing folder with a kit.json,
 #       --front names no program, --engine or --engine-wit is given without the

@@ -8,8 +8,8 @@
 //! The container is a security boundary: every argument of it is [`run_args`]
 //! and pinned below and in console/tests/read_serve.rs.
 //!
-//! Exit: 78 what a new start does not mend, 64 another word, 1 all else: the
-//! two parts do not end by themselves.
+//! Exit: 0 it is off, 78 what a new start does not mend, 64 another word, 1 all
+//! else: the two parts do not end by themselves.
 
 use std::env;
 use std::fs;
@@ -222,6 +222,31 @@ fn listen(addr: &str) -> Result<SocketAddr, Refused> {
             .map_err(|_| unusable(format!("TEHAS_HOST_ADDR {addr} is not an address")))?,
     };
     Ok(SocketAddr::new(ip, PORT))
+}
+
+/// Whether it is to run: `TEHAS_READ_SERVER` as the load leaves it. The gate of
+/// the plugins keeps the port when its address names it, as an update must not
+/// begin to refuse a setting that worked.
+fn is_on(switch: &str, gate: &str) -> Result<bool, Refused> {
+    match switch {
+        "" | "0" => return Ok(false),
+        "1" => {}
+        _ => {
+            return Err(unusable(
+                "TEHAS_READ_SERVER is on or off (in ~/.config/tehas/env)".to_string(),
+            ))
+        }
+    }
+    if gate
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse().ok())
+        == Some(PORT)
+    {
+        return Err(unusable(format!(
+            "TEHAS_READ_SERVER is on and TEHAS_PLUGIN_GATE_ADDR names the read server's port {PORT}: give the gate another port, or set TEHAS_READ_SERVER to off"
+        )));
+    }
+    Ok(true)
 }
 
 fn prepare(home: &str, docker: &str) -> Result<Run, Refused> {
@@ -439,6 +464,17 @@ fn serve() -> u8 {
     }
     let docker = mcp::DOCKER;
     let set = |name: &str| env::var(name).unwrap_or_default();
+    match is_on(&set("TEHAS_READ_SERVER"), &set("TEHAS_PLUGIN_GATE_ADDR")) {
+        Ok(true) => {}
+        Ok(false) => {
+            quiet(docker, &["rm", "-f", NAME]);
+            return 0;
+        }
+        Err((status, why)) => {
+            say(&why);
+            return status;
+        }
+    }
     let prepared = listen(&set("TEHAS_HOST_ADDR"))
         .and_then(|at| Ok((prepare(&set("TEHAS_HOME"), docker)?, at)));
     match prepared {
@@ -504,6 +540,24 @@ mod tests {
             [None; 2],
         ] {
             assert_eq!(passed(ended), 1, "{ended:?}");
+        }
+    }
+
+    #[test]
+    fn it_is_off_unless_told_and_a_gate_on_its_port_keeps_it() {
+        let on = |switch: &str, gate: &str| is_on(switch, gate).map_err(|e| e.0);
+        assert_eq!(on("", ""), Ok(false));
+        assert_eq!(on("0", "127.0.0.1:8083"), Ok(false));
+        assert_eq!(on("1", ""), Ok(true));
+        assert_eq!(on("yes", ""), Err(78));
+        for (gate, is_free) in [
+            ("127.0.0.1:8083", false),
+            ("192.0.2.2:8083", false),
+            ("[::1]:8083", false),
+            ("127.0.0.1:8095", true),
+            ("[::8083]:8095", true),
+        ] {
+            assert_eq!(on("1", gate).is_ok(), is_free, "{gate}");
         }
     }
 

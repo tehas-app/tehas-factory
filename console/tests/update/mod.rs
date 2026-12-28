@@ -119,7 +119,7 @@ if [ "$1" = run ]; then
 /// nothing.
 const CARGO: &str = r##"pkg=console triple="" prev="" offline=""
 for a in "$@"; do
-  [ "$prev" != -p ] || pkg=$a
+  [[ $prev != -p && $prev != --bin ]] || pkg=$a
   [ "$prev" != --target ] || triple=$a/
   prev=$a
   [ "$a" != --offline ] || offline=1

@@ -228,7 +228,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 mkdir -p "$dir/${tr}release"
-for p in "${ps[@]}"; do : >"$dir/${tr}release/$p"; done'
+for p in "${ps[@]}" ${tr:+tehas-read}; do : >"$dir/${tr}release/$p"; done'
 t_stub rustup 'exit 0'
 t_stub od 'echo " 3e 00"'
 t_stub musl-gcc
@@ -245,7 +245,7 @@ encoded rustflags set
 CARGO_ENCODED_RUSTFLAGS=
 CC_x86_64_unknown_linux_musl=musl-gcc
 encoded rustflags set"
-t_eq "$(find "$T/rt/programs" -type f | wc -l)" 11
+t_eq "$(find "$T/rt/programs" -type f | wc -l)" 12
 t_contains "$(cat "$T_ROOT/.github/workflows/release-gate.yml")" "scripts/build-programs.sh \"\$RUNNER_TEMP/target\""
 
 t_case "without musl's C compiler the build names the package and builds nothing"

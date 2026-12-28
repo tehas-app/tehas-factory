@@ -428,7 +428,7 @@ t_stub_cargo() {
   # shellcheck disable=SC2016  # the stub's body is expanded when the stub runs
   t_stub cargo 'pkg=console triple="" prev="" offline=""
 for a in "$@"; do
-  [ "$prev" != -p ] || pkg=$a
+  [[ $prev != -p && $prev != --bin ]] || pkg=$a
   [ "$prev" != --target ] || triple=$a/
   prev=$a
   [ "$a" != --offline ] || offline=1
