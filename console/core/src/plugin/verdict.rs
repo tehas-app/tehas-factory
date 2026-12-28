@@ -264,6 +264,7 @@ mod tests {
     fn what_breaks_the_schema_breaks_the_reader_too() {
         let s: Value = serde_json::from_str(SCHEMA).unwrap();
         let long = "x".repeat(141);
+        let wide = "x".repeat(TEXT_MAX + 1);
         let bad = [
             json!({"verdict": "ok", "summary": "x"}),
             json!({"verdict": "pass"}),
@@ -273,6 +274,9 @@ mod tests {
             json!({"verdict": "pass", "summary": "x", "status": "error"}),
             json!({"verdict": "pass", "summary": "x", "findings": [{"file": "a"}]}),
             json!({"verdict": "pass", "summary": "x", "findings": [{"text": "t", "line": 0}]}),
+            json!({"verdict": "pass", "summary": "x", "findings": [{"text": ""}]}),
+            json!({"verdict": "pass", "summary": "x", "findings": [{"text": wide}]}),
+            json!({"verdict": "pass", "summary": "x", "findings": [{"text": "two\nlines"}]}),
             json!({"verdict": "pass", "summary": "x", "findings": [{"text": "t", "file": "/etc/passwd"}]}),
             json!({"verdict": "pass", "summary": "x", "findings": [{"text": "t", "url": "u"}]}),
             json!({"verdict": "pass", "summary": "x", "findings": vec![json!({"text": "t"}); 21]}),
@@ -285,7 +289,17 @@ mod tests {
         // A path out of the product is the reader's alone.
         let up = json!({"verdict": "pass", "summary": "x", "findings": [{"text": "t", "file": "a/../../b"}]});
         assert!(reads(&up).is_err());
-        assert!(read(&vec![b' '; (BYTES_MAX + 1) as usize]).is_err());
+        // The size is refused as the size, whatever the bytes say: a verdict
+        // that reads at the cap is refused past it.
+        let sized = |len: u64| {
+            let mut bytes = PASS.as_bytes().to_vec();
+            bytes.resize(len as usize, b' ');
+            read(&bytes)
+        };
+        assert!(sized(BYTES_MAX).is_ok());
+        for len in [BYTES_MAX + 1, BYTES_MAX * 2] {
+            assert_eq!(sized(len), Err(format!("more than {BYTES_MAX} bytes")));
+        }
         assert_eq!(read(b"{"), Err("not JSON".to_string()));
     }
 
