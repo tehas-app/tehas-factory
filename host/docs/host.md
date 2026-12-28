@@ -598,7 +598,7 @@ A real run builds each with `cargo` in the checkout and installs them as
 `~/tehas/libexec/tehas-cycle` and `~/tehas/libexec/tehas-forge`, the last for the
 sandbox image alone. The attachment checker fetches the files of an issue
 and of a planning reply, judges who may attach them and how much is given,
-reads their bytes, unpacks their zips, and composes what a cycle is told it was
+reads their bytes, and composes what a cycle is told it was
 given (see [Tools](/tools)). It holds no token: what an issue is given is
 what the site's own attachments answer lists, brought down through the
 adapter host's socket as the program's own caller with read scope alone;
@@ -1357,7 +1357,7 @@ checked against the stall or the time limit while its container is paused,
 and its time limit is moved forward by the time it was frozen; the runner's
 deadline is not, so a long freeze can bring the cycle to it sooner.
 
-One ticket runs two sessions under lean with pi-rukas 2.3, one that writes the
+One ticket runs two sessions under lean with pi-rukas 3.0, one that writes the
 change and one that finishes it, and `TEHAS_CHILD_TIMEOUT` bounds each. Our
 advice, which is not measured: who lowers `TEHAS_WORK_TIMEOUT` lowers
 `TEHAS_CHILD_TIMEOUT` too, to about half of what is left of the limit after two
@@ -1735,7 +1735,7 @@ removed by its own name (see [tehasbot clean](/tools-clean#tehasbot-clean)).
 
 A build first asks the base image's runner what it supports,
 `pi-rukas-headless --capabilities`. A base that does not speak the contract
-versions `tehas work` reads (exit codes 1, result schema 5, stable NDJSON 1),
+versions `tehas work` reads (exit codes 2, result schema 5, stable NDJSON 1),
 or whose `work-lean` verb does not take `--timeout` and `--json`, is
 not built on: the build exits 1 and names each gap. Whether the answer lists
 `PI_ENSEMBLE_ISSUE_IMAGES` for manifest format 1, the manifest tehas writes
@@ -1972,8 +1972,8 @@ commit a host follows:
 - `release:<line>`, the default: the commit of the newest `vX.Y.Z` tag of that
   line, by version. `release:0` takes the newest `v0.Y.Z`, `release:1` the
   newest `v1.Y.Z`, `release:1.0` the newest `v1.0.Z`. `versions.env` names the
-  line this tehas works with, `release:2.3`, so a new 2.3.Z reaches a host
-  installed from a checkout at its next `tehas update`. A 2.4 or a 3.0 waits for a
+  line this tehas works with, `release:3.0`, so a new 3.0.Z reaches a host
+  installed from a checkout at its next `tehas update`. A 3.1 or a 4.0 waits for a
   tehas change that moves the line. A release archive pins: its `versions.env` ends with
   `PI_RUKAS_FOLLOW=commit:<sha>`, the commit the line resolved to when the
   release was packed, so a host installed from releases gets a new pi-rukas
@@ -1993,7 +1993,7 @@ An instance that sets none follows the line its tehas was shipped with. A load c
 settings load and stops the command with 78 naming it.
 
 From 2.4 the sandbox image runs the lean driver, which needs pi-rukas 2.2.0 or
-later: `release:2` and a `release:2.<minor>` from `release:2.2` on are taken.
+later: `release:3`, `release:2` and a minor of either from `release:2.2` on are taken.
 An older line, a later one and `release` are refused with 78 and the line to
 set. `branch:` and `commit:` pass: the sandbox build asks their base what it
 supports. 2.2.0 is the first whose result calls a ready pull request ready. The base and
@@ -2035,7 +2035,7 @@ What follows from it:
 - The health of the factory (`checks.harness`) names the commit the image runs,
   the one the host follows and the clone's, and says `warn` while the image is
   behind, or while its instance layer is not the one `sandbox.Dockerfile` sums
-  to now. With `PI_RUKAS_FOLLOW=release:2.3` the line of `versions.env` stays the
+  to now. With `PI_RUKAS_FOLLOW=release:3.0` the line of `versions.env` stays the
   same from one pi-rukas release to the next, so no `install.sh` owes a build;
   `tehas update` runs `build.sh --if-moved` on every update, and health is what
   says a host that has not run one is behind.

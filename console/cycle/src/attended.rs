@@ -196,8 +196,11 @@ pub(crate) mod tests {
         at
     }
 
-    /// The body of a run that ends when its container is removed.
-    pub(crate) const LASTS: &str = "while [ -e up ]; do sleep 0.05; done ;;";
+    /// The body of a run that ends when its container is removed. Nobody removes
+    /// it once the test itself was killed, so it ends after a minute too, which
+    /// is longer than any test waits.
+    pub(crate) const LASTS: &str =
+        "n=0; while [ -e up ] && [ $n -lt 1200 ]; do n=$((n + 1)); sleep 0.05; done ;;";
 
     fn ran(dir: &Path, body: &str, wait: u64, stop: &AtomicBool) -> Result<End, String> {
         let docker = docker(dir, body);
@@ -230,6 +233,21 @@ pub(crate) mod tests {
         let no = AtomicBool::new(false);
         assert_eq!(ran(d.path(), LASTS, 300, &no), Ok(End::Late));
         assert!(!d.join("up").exists());
+    }
+
+    /// The stub alone, with a sleep that takes no time.
+    #[test]
+    fn a_run_whose_test_was_killed_ends_by_itself() {
+        let d = TestDir::new("attended");
+        let docker = docker(d.path(), &format!("sleep() {{ :; }}; {LASTS}"));
+        let ended = Command::new("timeout")
+            .arg("20")
+            .arg(docker)
+            .arg("run")
+            .status()
+            .unwrap();
+        assert!(ended.success(), "{ended}");
+        assert!(d.join("up").exists());
     }
 
     #[test]
@@ -267,8 +285,8 @@ pub(crate) mod tests {
         let d = TestDir::new("attended");
         let no = AtomicBool::new(false);
         // The client of a late run asks for one more as it goes.
-        let body = "while [ -e up ]; do sleep 0.05; done; printf 'a\\nb\\n' >later ;;";
-        assert_eq!(ran(d.path(), body, 300, &no), Ok(End::Late));
+        let body = LASTS.replace(" ;;", "; printf 'a\\nb\\n' >later ;;");
+        assert_eq!(ran(d.path(), &body, 300, &no), Ok(End::Late));
         assert_eq!(fs::read_to_string(d.join("later")).unwrap(), "");
         assert!(!d.join("up").exists());
     }

@@ -24,7 +24,7 @@ t_contains "$(t_calls docker)" "--build-arg=OO_VERSION=$(sed -n 's/^OO_VERSION=/
 t_lacks "$(t_calls docker | sed 's/ --pull=never / /')" "pull"
 t_contains "$(t_calls docker)" "--build-arg PI_RUKAS_IMAGE=$base --build-arg PI_RUKAS_COMMIT=$head"
 t_contains "$(t_calls docker)" "tag tehas/pi-rukas:"
-t_contains "$t_out" "with pi-rukas $head (release v2.3.80), issue images: 1, also tagged tehas/pi-rukas:uid$uid"
+t_contains "$t_out" "with pi-rukas $head (release v3.0.80), issue images: 1, also tagged tehas/pi-rukas:uid$uid"
 # A plain build does not ask what the current image is on.
 t_lacks "$(t_calls docker)" "image inspect"
 # A clone that already holds the commit is not fetched.
@@ -295,7 +295,7 @@ reset
 echo "$head" >"$fx/label"
 t_run "$build --if-moved"
 t_eq "$t_rc" 0
-t_contains "$t_out" "tehas/pi-rukas:uid$uid is on $head, release v2.3.80"
+t_contains "$t_out" "tehas/pi-rukas:uid$uid is on $head, release v3.0.80"
 t_lacks "$(t_calls docker)" "build"
 
 t_case "with --if-moved an image on another commit is rebuilt"
@@ -310,7 +310,7 @@ reset
 echo "$old" >"$fx/label"
 t_run "$build --check"
 t_eq "$t_rc" 3
-t_contains "$t_out" "is on $old, release v2.3.80 is $head"
+t_contains "$t_out" "is on $old, release v3.0.80 is $head"
 t_eq "$(t_calls docker | grep -c -e '^build' -e '^pull')" 0
 
 t_case "--check of an image with no label says so"
@@ -342,7 +342,7 @@ reset
 rm -f "$fx/head"
 t_run "$build"
 t_eq "$t_rc" 1
-t_contains "$t_out" "no pi-rukas commit for PI_RUKAS_FOLLOW=release:2.3 in https://github.com/Up-Owner/pi-rukas.git"
+t_contains "$t_out" "no pi-rukas commit for PI_RUKAS_FOLLOW=release:3.0 in https://github.com/Up-Owner/pi-rukas.git"
 t_eq "$(t_calls docker)" ""
 
 t_case "branch:<name> builds on the head of that branch"
@@ -414,7 +414,7 @@ t_lacks "$(t_calls git)" "ls-remote"
 t_contains "$(t_calls docker)" "--build-arg PI_RUKAS_COMMIT=$commit40"
 
 t_case "an instance whose PI_RUKAS_FOLLOW is not valid, or has no image here, builds nothing, with 78"
-for bad in main "commit:${commit40:0:39}" "" release release:3 release:1.0; do
+for bad in main "commit:${commit40:0:39}" "" release release:4 release:1.0; do
   reset
   t_instance "${T_MINIMAL[@]}" "PI_RUKAS_FOLLOW=$bad"
   t_run "$build"

@@ -3,14 +3,6 @@
 # gives them, one a line, sorted. The sources and Kani's list lose a deleted
 # proof together, so this list is what misses it.
 # A name that leaves this file is approved like a gate file.
-attach/src/unpack.rs unpack::proofs::clean_part_keeps_safe_bytes
-attach/src/unpack.rs unpack::proofs::parts_stay_inside
-attach/src/zip.rs zip::proofs::central_entry_never_panics
-attach/src/zip.rs zip::proofs::directory_never_panics
-attach/src/zip.rs zip::proofs::find_eocd_never_panics_at_64
-attach/src/zip.rs zip::proofs::find_eocd_never_panics_up_to_26
-attach/src/zip.rs zip::proofs::mark_overlaps_never_panics_and_leaves_no_overlap
-attach/src/zip.rs zip::proofs::read_of_a_stored_entry_gives_only_archive_bytes
 core/src/grant.rs grant::proofs::a_doubted_login_never_grants
 core/src/grant.rs grant::proofs::a_grant_is_an_allowed_recorded_pinned_application
 core/src/grant.rs grant::proofs::a_removal_after_an_application_leaves_no_grant

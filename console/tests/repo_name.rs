@@ -13,7 +13,7 @@ use std::process::Command;
 use tehas_core::testing::GIT_BIN;
 
 /// Where the old name stays, and why. A path ending in `/` is a directory.
-const KEPT: [(&str, &str); 10] = [
+const KEPT: [(&str, &str); 11] = [
     (
         "docs/plans/",
         "records of what was true when they were written",
@@ -37,6 +37,10 @@ const KEPT: [(&str, &str); 10] = [
     ),
     ("host/docs/tools-update.md", "the line tehas update says"),
     ("console/core/src/release.rs", "the one rule that knows it"),
+    (
+        "test/lib.sh",
+        "the copy on the machine a test runs on may be a clone of it",
+    ),
     (
         "test/fixtures/install-0.30/versions.env",
         "what a 0.30.x release left on a host",
