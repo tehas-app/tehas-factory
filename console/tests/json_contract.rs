@@ -1796,7 +1796,7 @@ fn console_world(w: &World) {
 /// <name>: the reading a console sample holds: `sample` is issue 7 of the
 /// running row, `ended` issue 9 of the last one, `after` issue 7 read on
 /// from after its first line. Run as a host runs it,
-/// through bin/tehas: the verb loads no settings, as the screen's does.
+/// through bin/tehas: the verb loads no settings.
 fn console_run(w: &World, name: &str) -> String {
     console_world(w);
     let args: &[&str] = match name {

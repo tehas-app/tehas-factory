@@ -158,7 +158,7 @@ pub(super) fn retired(name: &str) -> bool {
 
 const PROTOLAB: &str = "the Protolab was removed in 2.0";
 
-/// The names of features 2.0 took out, each with why. Unlike `RETIRED`, a
+/// The names of features 2.x took out, each with why. Unlike `RETIRED`, a
 /// line of one loads: a 1.4.x instance must never fail to load (the owner,
 /// 2026-11-22). The load warns once and drops the name, so no command reads
 /// it: the update's carry reads the value of the one kept name once, which
@@ -4167,7 +4167,7 @@ mod tests {
             );
         }
         assert_eq!((instance, host), (101, 10));
-        // What 2.0 dropped of v1.4.0's is all of IGNORED: a name on it that
+        // What 2.x dropped of v1.4.0's is all of IGNORED: a name on it that
         // v1.4.0 never read would be a warning for a line no config holds.
         dropped.sort_unstable();
         let mut all: Vec<&str> = IGNORED.iter().map(|(n, _, _)| *n).collect();
