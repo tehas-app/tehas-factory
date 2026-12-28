@@ -168,8 +168,7 @@ pub fn refine_told(home: &Path) -> Vec<u64> {
             .strip_suffix(".refine")?
             .parse()
             .ok()?;
-        let tried = head(&e.path(), crate::apply::SAID_MAX).starts_with(crate::apply::TRIED);
-        (!tried).then_some(n)
+        (head(&e.path(), crate::apply::SAID_MAX) == crate::apply::TOLD).then_some(n)
     })
     .collect()
 }

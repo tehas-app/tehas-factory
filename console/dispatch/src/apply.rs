@@ -311,9 +311,16 @@ fn ticket(n: u64) -> Option<TicketKey> {
 /// read/build.rs both cut the file at this length.
 pub const SAID_MAX: usize = 200;
 
-/// What the record of a notice begins with while its comment is tried, before the
-/// time of the try.
-pub(crate) const TRIED: &str = "tried ";
+/// The record of a notice that has no key of its own and is on its issue. A write that
+/// was cut leaves nothing that reads so.
+pub(crate) const TOLD: &str = "told";
+
+/// The record of a notice whose comment is tried: since when, and its words.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Tried {
+    tried: i64,
+    say: String,
+}
 
 /// What a re-ask carries (#2782), read off its action.
 struct Reask<'a> {
@@ -1400,25 +1407,25 @@ impl Writer {
         self.tell_once(n, &path, key, say, log);
     }
 
-    /// Tells `n` once what `tehas:refine` does. An empty record says that it was.
+    /// Tells `n` once what `tehas:refine` does.
     fn say_refine(&mut self, n: u64, say: &str, log: &mut Vec<String>) {
         let path = Home::new(&self.home).refine_said(n);
-        self.tell_once(n, &path, "", say, log);
+        self.tell_once(n, &path, TOLD, say, log);
     }
 
     /// Tells `n` once, and keeps `told` at `path` when it was. The record of the try,
-    /// with its time, is made first: with none no comment goes. That it was told is on
-    /// record only after the comment went. A poll that finds a try looks for its
-    /// comment before it says it again, for that poll can have ended anywhere.
+    /// with its time and its words, is made first: with none no comment goes. That it
+    /// was told is on record only after the comment went. A poll that finds a try looks
+    /// for its comment before it says it again, to the letter, for that poll can have
+    /// ended anywhere and what it had to say can read otherwise by now.
     fn tell_once(&mut self, n: u64, path: &Path, told: &str, say: &str, log: &mut Vec<String>) {
-        let before = std::fs::read_to_string(path).ok();
-        if before.as_deref() == Some(told) {
+        let before = std::fs::read_to_string(path).unwrap_or_default();
+        if before == told {
             return;
         }
-        let tried =
-            (before.as_deref()).and_then(|was| was.strip_prefix(TRIED)?.trim().parse::<i64>().ok());
-        if let Some(tried) = tried {
-            match self.said_since(n, say, tried) {
+        let tried: Option<Tried> = serde_json::from_str(&before).ok();
+        if let Some(t) = &tried {
+            match self.said_since(n, &t.say, t.tried) {
                 Some(Some(_)) => {
                     self.write_said(path, told, log);
                     return;
@@ -1432,14 +1439,17 @@ impl Writer {
                 }
             }
         }
+        let trying = tried.unwrap_or_else(|| Tried {
+            tried: tehas_core::time::now(),
+            say: say.to_string(),
+        });
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let since = tried.unwrap_or_else(tehas_core::time::now);
-        if !self.write_said(path, &format!("{TRIED}{since}"), log) {
+        if !self.write_record(path, &json!(trying).to_string(), log) {
             return;
         }
-        if self.say(n, say, log) {
+        if self.say(n, &trying.say, log) {
             self.write_said(path, told, log);
         }
     }
@@ -1470,8 +1480,14 @@ impl Writer {
     fn write_said(&self, path: &Path, key: &str, log: &mut Vec<String>) -> bool {
         // The reader compares the head of the file, so a key longer than that
         // would never be recognised and the hold would be said again forever.
-        let key = &key[..key.len().min(SAID_MAX)];
-        let wrote = std::fs::write(path, key).is_ok();
+        self.write_record(path, &key[..key.len().min(SAID_MAX)], log)
+    }
+
+    /// Writes `path` whole or leaves it as it was. False where it could not be
+    /// written, which is logged.
+    fn write_record(&self, path: &Path, text: &str, log: &mut Vec<String>) -> bool {
+        let temp = tehas_core::file::Temp::Predictable;
+        let wrote = tehas_core::file::write_atomic(path, text.as_bytes(), 0o644, &temp).is_ok();
         if !wrote {
             log.push(format!("WARN: could not write {}", path.display()));
         }

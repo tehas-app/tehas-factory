@@ -116,3 +116,85 @@ fn a_notice_that_did_not_go_is_told_by_the_next_poll_and_once() {
         }
     }
 }
+
+/// The file of the record of `notice` on issue 7.
+fn record_of(t: &World, notice: &str) -> std::path::PathBuf {
+    let home = Home::new(&t.w.home);
+    match notice {
+        "refine_said" => home.refine_said(7),
+        _ => home.approval_said(7),
+    }
+}
+
+/// What a write that was cut leaves reads as told nowhere: nothing in the record,
+/// half of a try in it, or half of a file beside it. The next poll tells the issue.
+#[test]
+fn a_record_that_was_cut_tells_nobody_that_the_issue_was_told() {
+    for notice in NOTICES {
+        for (cut, beside) in [("", false), (r#"{"tried":17"#, false), ("wants", true)] {
+            let case = format!("{notice}, {cut:?}, beside it {beside}");
+            let mut t = world();
+            let mut at = record_of(&t, notice).into_os_string();
+            fs::create_dir_all(Path::new(&at).parent().unwrap()).unwrap();
+            if beside {
+                at.push(".new");
+            }
+            fs::write(&at, cut).unwrap();
+            assert!(!on_record(&t, notice), "{case}");
+            let a = tell(&mut t, notice);
+            assert_eq!(told(&t), 1, "{case}: {:?}", a.log);
+            assert!(on_record(&t, notice), "{case}");
+        }
+    }
+}
+
+/// While the try cannot be put on record no comment goes, and what was on record
+/// stays as it was. The next poll tells the issue.
+#[test]
+fn a_try_that_cannot_be_kept_says_nothing() {
+    for notice in NOTICES {
+        let mut t = world();
+        // A folder of the name that the record is written under first.
+        let record = record_of(&t, notice);
+        let mut first = record.clone().into_os_string();
+        first.push(".new");
+        fs::create_dir_all(Path::new(&first).join("full")).unwrap();
+        let a = tell(&mut t, notice);
+        assert_eq!(told(&t), 0, "{notice}");
+        assert!(!record.exists() && !on_record(&t, notice), "{notice}");
+        assert!(
+            a.log[0].starts_with("WARN: could not write "),
+            "{:?}",
+            a.log
+        );
+        fs::remove_dir_all(&first).unwrap();
+        tell(&mut t, notice);
+        assert_eq!(told(&t), 1, "{notice}");
+        assert!(on_record(&t, notice), "{notice}");
+    }
+}
+
+/// The words of a notice read otherwise at the next poll. The comment that went is
+/// found by the words it went with, and one that did not go is said with them.
+#[test]
+fn a_notice_whose_words_changed_is_told_once() {
+    for notice in NOTICES {
+        for (ends, there) in [("stops-after", true), ("stops-before", false)] {
+            let case = format!("{notice}, {ends}");
+            let mut t = world();
+            t.fail("send", &format!(r#"{{"type":"TicketNote"|{ends}"#));
+            let first = std::panic::AssertUnwindSafe(|| tell(&mut t, notice));
+            assert!(std::panic::catch_unwind(first).is_err(), "{case}");
+            fs::remove_file(t.dir.join("fail-send")).unwrap();
+            reads_from(&mut t, &issue(there));
+            let mut a = json!({"issue": 7, "say": "It wants a label, and a hold is on it."});
+            a[notice] = json!(KEY);
+            let a = t.apply(json!([a]));
+            assert_eq!(told(&t), 1, "{case}: {:?}", a.log);
+            assert!(on_record(&t, notice), "{case}");
+            let w = t.writes();
+            let said = w.iter().find(|c| noted(c, None)).unwrap();
+            assert_eq!(note_text(said), SAY, "{case}");
+        }
+    }
+}
