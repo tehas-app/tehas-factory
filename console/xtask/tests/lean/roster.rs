@@ -537,6 +537,15 @@ fn timed_laws_run_alone_and_the_longest_starts_before_the_rest() {
     assert_eq!(code, Some(0));
     let words = "lean-roster: laws on time, one after another with no other test:\n";
     assert!(said.contains(words), "{said}");
+    for what in ["took longest", "ended last"] {
+        assert!(said.contains(what), "{said}");
+    }
+    // Two tests at a time where a third waits: 600 ms.
+    let report = fs::read_to_string(t.0.join("report.xml")).unwrap();
+    let suite = report.lines().find(|l| l.contains("\"a::ok\"")).unwrap();
+    let time = suite.split("time=\"").nth(1).unwrap();
+    let time: f64 = time.split('"').next().unwrap().parse().unwrap();
+    assert!((0.6..20.0).contains(&time), "{suite}");
     let log = fs::read_to_string(t.0.join("log")).unwrap();
     assert!(log.starts_with("t<t>t<t>t<t>f<"), "{log}");
     // The rest runs beside the longest, so each by its own notes.
@@ -636,7 +645,7 @@ fn a_verdict_that_a_child_writes_is_none_of_the_program_s() {
 /// What a red test prints is shown after the verdicts, and may look like some.
 #[test]
 fn the_words_of_a_red_test_are_no_verdicts() {
-    let red = "#[test]\nfn red() { println!(\"test inner ... ok\"); panic!() }\n";
+    let red = "#[test]\nfn red() { println!(\"test red ... ok\"); panic!() }\n";
     let (code, tests) = Tree::new("inner", &[("a/tests/red.rs", red)]).roster();
     let all = [
         "a::red (build) true",

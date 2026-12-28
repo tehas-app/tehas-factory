@@ -24,13 +24,14 @@
 //! of `console/operator/tests/wasi_laws/wasidemo.wasm`: the tests read the
 //! built file beside it, so no run of theirs says anything of the source.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs::{File, TryLockError};
 use std::io::{Error, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::places::{self, Places};
 use crate::program::{self, Left};
@@ -198,10 +199,11 @@ pub fn cases(stdout: &str) -> Vec<Case> {
 /// A JUnit report. Each test is named `<package>::<target>` and its libtest
 /// path, the same in any checkout, so the head's run and the base's name it
 /// alike. An ignored test is left out, since lean reads a skipped one as
-/// passing.
-pub fn report(runs: &[(Target, Vec<Case>)]) -> String {
+/// passing. `times` are those of the programs, in the order of `runs`.
+pub fn report(runs: &[(Target, Vec<Case>)], times: &[Duration]) -> String {
     let mut s = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n");
-    for (t, cases) in runs {
+    for (at, (t, cases)) in runs.iter().enumerate() {
+        let time = times.get(at).map_or(0.0, Duration::as_secs_f64);
         let ran: Vec<&Case> = cases
             .iter()
             .filter(|c| c.outcome != Outcome::Ignored)
@@ -210,7 +212,7 @@ pub fn report(runs: &[(Target, Vec<Case>)]) -> String {
         let failures = ran.iter().filter(|c| c.outcome == Outcome::Failed).count();
         let _ = writeln!(
             s,
-            "<testsuite name=\"{class}\" tests=\"{}\" failures=\"{failures}\">",
+            "<testsuite name=\"{class}\" tests=\"{}\" failures=\"{failures}\" time=\"{time:.1}\">",
             ran.len()
         );
         for c in ran {
@@ -662,6 +664,7 @@ fn run_readers(root: &Path, all: &[Target], readers: &[&Target], file: &str) -> 
                         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
                         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
                         ok: out.status.success(),
+                        ran: None,
                     };
                     (reader(&left), left)
                 }
@@ -939,6 +942,33 @@ pub fn run_roster(root: &Path, all: &[Target], report_to: &Path, limits: Limits)
     })
 }
 
+/// The programs that took longest and those that ended last, with their times
+/// from the start of the first: what a roster's length hangs on.
+fn slowest(all: &[Target], ran: &[Option<(SystemTime, Duration)>]) -> String {
+    let mut rows: Vec<(SystemTime, Duration, &Target)> = ran
+        .iter()
+        .zip(all)
+        .filter_map(|(r, t)| r.map(|(begun, took)| (begun, took, t)))
+        .collect();
+    let Some(first) = rows.iter().map(|r| r.0).min() else {
+        return String::new();
+    };
+    let since = |at: SystemTime| at.duration_since(first).unwrap_or_default().as_secs();
+    let mut s = String::new();
+    let mut say = |what: &str, rows: &[(SystemTime, Duration, &Target)]| {
+        let _ = writeln!(s, "lean-roster: {what}, in seconds from the first's start:");
+        for (begun, took, t) in rows.iter().take(8) {
+            let (from, to) = (since(*begun), since(*begun + *took));
+            let _ = writeln!(s, "  {from} to {to}: {}::{}", t.package, t.target);
+        }
+    };
+    rows.sort_by_key(|r| Reverse(r.1));
+    say("took longest", &rows);
+    rows.sort_by_key(|r| Reverse(r.0 + r.1));
+    say("ended last", &rows);
+    s
+}
+
 /// The suite and the name of the test that stands for the tests' scratch
 /// folder, in every checkout alike: empty after the run.
 const SCRATCH: (&str, &str) = ("lean-roster", "scratch");
@@ -953,10 +983,12 @@ fn write_report(
     report_to: &Path,
 ) -> u8 {
     let mut runs = Vec::new();
+    let mut ran = Vec::new();
     let mut status = 0;
     for t in all {
         let out = build.left(root, dir, t).unwrap_or_default();
         let stdout = out.stdout;
+        ran.push(out.ran);
         let mut cases = cases(&stdout);
         // Not what a child wrote.
         cases.retain(|c| out.tests.iter().any(|t| is(&c.name, t)));
@@ -1004,7 +1036,7 @@ fn write_report(
         }
         runs.push((t.clone(), cases));
     }
-    eprint!("{}", timed::said(&runs));
+    eprint!("{}{}", timed::said(&runs), slowest(all, &ran));
     for t in gone(NO_TESTS, all) {
         eprintln!(
             "lean-roster: {}::{} is listed as a program of no tests and is gone",
@@ -1032,7 +1064,9 @@ fn write_report(
     };
     let name = EMPTY.to_string();
     runs.push((scratch, vec![Case { name, outcome }]));
-    if let Err(e) = std::fs::write(report_to, report(&runs)) {
+    let took = |r: &Option<(_, Duration)>| r.map_or(Duration::ZERO, |(_, took)| took);
+    let times: Vec<Duration> = ran.iter().map(took).collect();
+    if let Err(e) = std::fs::write(report_to, report(&runs, &times)) {
         eprintln!("lean-roster: {}: {e}", report_to.display());
         return 2;
     }
@@ -1191,9 +1225,12 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
 
     #[test]
     fn the_report_names_tests_by_package_and_target_and_leaves_out_ignored() {
-        let r = report(&[(all()[1].clone(), cases(OUT))]);
+        let r = report(
+            &[(all()[1].clone(), cases(OUT))],
+            &[Duration::from_millis(2_340)],
+        );
         assert!(r.starts_with("<?xml"));
-        assert!(r.contains("name=\"tehas-dispatch::poll\" tests=\"2\" failures=\"1\""));
+        assert!(r.contains("name=\"tehas-dispatch::poll\" tests=\"2\" failures=\"1\" time=\"2.3\""));
         assert!(r.contains("<testcase classname=\"tehas-dispatch::poll\" name=\"a_poll_reads\"/>"));
         assert!(r.contains(
             "<testcase classname=\"tehas-dispatch::poll\" name=\"a_poll_fails\"><failure"
@@ -1214,7 +1251,7 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
             name: BUILD.into(),
             outcome: Outcome::Failed,
         }];
-        assert!(report(&[(t("p", "a", "f"), broken)])
+        assert!(report(&[(t("p", "a", "f"), broken)], &[])
             .contains("<testcase classname=\"p::a\" name=\"(build)\"><failure"));
     }
 
@@ -1226,6 +1263,7 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
             tests: ["a_poll_reads", "a_poll_fails", "slow"]
                 .map(String::from)
                 .into(),
+            ran: None,
         }
     }
 
@@ -1249,6 +1287,22 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
         for text in [short, ""] {
             assert_eq!(reader(&left(true, text, "")), Reader::Failed);
         }
+    }
+
+    #[test]
+    fn the_longest_and_the_last_are_named_with_their_times() {
+        let at = |begun: u64, took: u64| {
+            let begun = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + begun);
+            Some((begun, Duration::from_secs(took)))
+        };
+        let all = all();
+        let said = slowest(&all, &[at(0, 50), None, at(5, 60)]);
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines.len(), 6, "{said}");
+        assert_eq!(lines[1], "  5 to 65: tehas-mcp::mcp");
+        assert_eq!(lines[2], "  0 to 50: console::surface");
+        assert!(lines[3].contains("ended last"), "{said}");
+        assert_eq!(slowest(&all, &[None, None, None]), "");
     }
 
     #[test]
@@ -1478,6 +1532,8 @@ test result: FAILED. 1 passed; 1 failed; 1 ignored
             name: "x<\"&\">".into(),
             outcome: Outcome::Passed,
         }];
-        assert!(report(&[(t("p", "a", "f"), c)]).contains("name=\"x&lt;&quot;&amp;&quot;&gt;\""));
+        assert!(
+            report(&[(t("p", "a", "f"), c)], &[]).contains("name=\"x&lt;&quot;&amp;&quot;&gt;\"")
+        );
     }
 }

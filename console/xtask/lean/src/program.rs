@@ -8,7 +8,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::lean::{cases, is};
 
@@ -25,6 +25,8 @@ pub struct Left {
     pub ok: bool,
     /// Its tests by its own list, the ignored ones too.
     pub tests: Vec<String>,
+    /// When it began and how long it took.
+    pub ran: Option<(SystemTime, Duration)>,
 }
 
 fn file(dir: &Path, program: &Path, end: &str) -> PathBuf {
@@ -42,7 +44,15 @@ pub fn left(dir: &Path, program: &Path) -> Option<Left> {
         stderr: String::from_utf8_lossy(&read(".err")).into_owned(),
         ok: read(".end") == b"0",
         tests: listed_in(&read(".list")),
+        ran: time_of(&String::from_utf8_lossy(&read(".time"))),
     })
+}
+
+/// The two times as [`watched`] writes them, in milliseconds.
+fn time_of(text: &str) -> Option<(SystemTime, Duration)> {
+    let (begun, took) = text.split_once(' ')?;
+    let millis = |n: &str| n.parse().ok().map(Duration::from_millis);
+    Some((UNIX_EPOCH + millis(begun)?, millis(took)?))
 }
 
 /// `run-program`: takes a place, hands the program and the place on to a
@@ -121,6 +131,7 @@ fn watched(dir: &Path, seconds: u64, program: &Path, args: &[OsString]) -> std::
     fs::write(file(dir, program, ".list"), list.stdout)?;
     let mut stdout = File::create(file(dir, program, ".out"))?;
     let mut stderr = File::create(file(dir, program, ".err"))?;
+    let (begun, clock) = (SystemTime::now(), Instant::now());
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -140,6 +151,9 @@ fn watched(dir: &Path, seconds: u64, program: &Path, args: &[OsString]) -> std::
             1
         }
     };
+    let begun = begun.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let time = format!("{} {}", begun.as_millis(), clock.elapsed().as_millis());
+    fs::write(file(dir, program, ".time"), time)?;
     fs::write(file(dir, program, ".end"), code.to_string())?;
     Ok(code)
 }
