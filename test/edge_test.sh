@@ -435,7 +435,8 @@ if command -v caddy >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
     rm "$T/srv/live/health.down"
     out+="up: $(health)"
     for f in '' host host.md nope No.Such robots.txt sitemap.xml llms-full.txt fun/manual.css fun/favicon.svg fun/none.css live/status.json live/disk.json health; do
-      curl -s -D - -o /dev/null "http://127.0.0.1:$port/$f" | grep -qi '^x-robots-tag: noindex' || out+="/$f may be listed "
+      heads=$(curl -s -D - -o /dev/null "http://127.0.0.1:$port/$f")
+      grep -qi '^x-robots-tag: noindex' <<<"$heads" || out+="/$f may be listed "
     done
     out+=$(curl -s "http://127.0.0.1:$port/robots.txt" | xargs)
     kill "$pid" 2>/dev/null
