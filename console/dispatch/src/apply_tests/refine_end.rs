@@ -1196,11 +1196,15 @@ fn what_the_label_does_is_told_once() {
     fs::write(&dir, "").unwrap();
     let a = t.apply(tell());
     assert_eq!(comments(&t), Vec::<String>::new());
-    assert!(a.log[0].ends_with("so #7 is told nothing"), "{:?}", a.log);
+    assert!(
+        a.log[0].starts_with("WARN: could not write "),
+        "{:?}",
+        a.log
+    );
     fs::remove_file(&dir).unwrap();
     t.fail("send", r#"{"type":"TicketNote""#);
     t.apply(tell());
-    assert!(!file.exists());
+    assert!(crate::read::host::refine_told(&t.w.home).is_empty());
     nothing_fails(&t);
     let before = comments(&t).len();
     t.apply(tell());

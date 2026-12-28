@@ -156,16 +156,20 @@ pub fn head(path: &Path, bytes: usize) -> String {
         .unwrap_or_default()
 }
 
-/// The issues that were told what `tehas:refine` does.
+/// The issues that were told what `tehas:refine` does. One whose notice is being
+/// tried is not.
 pub fn refine_told(home: &Path) -> Vec<u64> {
     let dir = Home::new(home).state(State::Approval);
     let told = fs::read_dir(dir).into_iter().flatten().flatten();
     told.filter_map(|e| {
-        e.file_name()
+        let n = e
+            .file_name()
             .to_str()?
             .strip_suffix(".refine")?
             .parse()
-            .ok()
+            .ok()?;
+        let tried = head(&e.path(), crate::apply::SAID_MAX).starts_with(crate::apply::TRIED);
+        (!tried).then_some(n)
     })
     .collect()
 }

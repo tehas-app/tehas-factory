@@ -313,7 +313,7 @@ pub const SAID_MAX: usize = 200;
 
 /// What the record of a notice begins with while its comment is tried, before the
 /// time of the try.
-const TRIED: &str = "tried ";
+pub(crate) const TRIED: &str = "tried ";
 
 /// What a re-ask carries (#2782), read off its action.
 struct Reask<'a> {
@@ -1394,25 +1394,39 @@ impl Writer {
         self.write_said(&said_file(&self.home, n), key, log);
     }
 
-    /// Tells `n` once what its approval wants. The record of the try, with its
-    /// time, is made first: with none no comment goes. That it was told is on
-    /// record only after the comment went. A poll that finds a try looks for its
-    /// comment before it says it again, for that poll can have ended anywhere.
+    /// Tells `n` once what its approval wants.
     fn say_approval(&mut self, n: u64, key: &str, say: &str, log: &mut Vec<String>) {
         let path = Home::new(&self.home).approval_said(n);
-        let before = std::fs::read_to_string(&path).ok();
+        self.tell_once(n, &path, key, say, log);
+    }
+
+    /// Tells `n` once what `tehas:refine` does. An empty record says that it was.
+    fn say_refine(&mut self, n: u64, say: &str, log: &mut Vec<String>) {
+        let path = Home::new(&self.home).refine_said(n);
+        self.tell_once(n, &path, "", say, log);
+    }
+
+    /// Tells `n` once, and keeps `told` at `path` when it was. The record of the try,
+    /// with its time, is made first: with none no comment goes. That it was told is on
+    /// record only after the comment went. A poll that finds a try looks for its
+    /// comment before it says it again, for that poll can have ended anywhere.
+    fn tell_once(&mut self, n: u64, path: &Path, told: &str, say: &str, log: &mut Vec<String>) {
+        let before = std::fs::read_to_string(path).ok();
+        if before.as_deref() == Some(told) {
+            return;
+        }
         let tried =
             (before.as_deref()).and_then(|was| was.strip_prefix(TRIED)?.trim().parse::<i64>().ok());
         if let Some(tried) = tried {
             match self.said_since(n, say, tried) {
                 Some(Some(_)) => {
-                    self.write_said(&path, key, log);
+                    self.write_said(path, told, log);
                     return;
                 }
                 Some(None) => {}
                 None => {
                     log.push(format!(
-                        "WARN: whether #{n} was told what its approval wants could not be read; the next poll tries again"
+                        "WARN: whether a notice is on #{n} already could not be read; the next poll tries again"
                     ));
                     return;
                 }
@@ -1422,11 +1436,11 @@ impl Writer {
             let _ = std::fs::create_dir_all(dir);
         }
         let since = tried.unwrap_or_else(tehas_core::time::now);
-        if !self.write_said(&path, &format!("{TRIED}{since}"), log) {
+        if !self.write_said(path, &format!("{TRIED}{since}"), log) {
             return;
         }
         if self.say(n, say, log) {
-            self.write_said(&path, key, log);
+            self.write_said(path, told, log);
         }
     }
 
@@ -1450,24 +1464,6 @@ impl Writer {
         let at = notes.iter().find(|c| c.id.as_str() == id)?.created.secs();
         let now = tehas_core::time::now();
         Some(Some((id, at.clamp(tried.min(now), now))))
-    }
-
-    /// Tells `n` once what `tehas:refine` does. The record that it was told is
-    /// made first: with none no comment goes, so no poll says it again. It is
-    /// taken back when the comment did not go, so a later poll tells it.
-    fn say_refine(&mut self, n: u64, say: &str, log: &mut Vec<String>) {
-        let path = Home::new(&self.home).refine_said(n);
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        match std::fs::File::create_new(&path) {
-            Ok(_) if !self.say(n, say, log) => drop(std::fs::remove_file(&path)),
-            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => log.push(format!(
-                "WARN: could not write {} ({e}), so #{n} is told nothing",
-                path.display()
-            )),
-            _ => {}
-        }
     }
 
     /// False where it could not be written, which is logged.
