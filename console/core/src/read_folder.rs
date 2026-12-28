@@ -82,7 +82,9 @@ impl ReadFile {
 /// A file of `read-log/`. Its name is one of these and comes from nowhere else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogFile {
-    /// A line for each key made and each taken out.
+    /// A line for each key made and each taken out. No key works against it,
+    /// so whatever shortens it keeps each line of a key taken out, and that of
+    /// each key made that is still in the list.
     Keys,
 }
 
@@ -349,6 +351,7 @@ impl Locked<'_> {
 
     /// Add `lines` to their file of `read-log/`, on the disk before it
     /// returns. What a cut left of a line at its end stays a line of its own.
+    /// Lines that find no room leave nothing of themselves.
     pub fn append_log<L: LogLine>(&self, lines: &[L]) -> io::Result<()> {
         if lines.is_empty() {
             return Ok(());
@@ -365,7 +368,8 @@ impl Locked<'_> {
             return Err(io::Error::new(ErrorKind::InvalidInput, "not a plain file"));
         }
         let mut text = String::new();
-        if file.metadata()?.len() > 0 {
+        let before = file.metadata()?.len();
+        if before > 0 {
             let mut last = [0u8];
             file.seek(SeekFrom::End(-1))?;
             file.read_exact(&mut last)?;
@@ -384,8 +388,11 @@ impl Locked<'_> {
             text.push_str(&line);
             text.push('\n');
         }
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
+        let written = file.write_all(text.as_bytes());
+        if let Err(e) = written.and_then(|()| file.sync_all()) {
+            let _ = file.set_len(before);
+            return Err(e);
+        }
         File::open(&self.folder.log)?.sync_all()
     }
 

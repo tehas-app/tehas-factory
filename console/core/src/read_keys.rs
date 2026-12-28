@@ -241,7 +241,30 @@ impl Item {
 #[serde(deny_unknown_fields)]
 struct File {
     version: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    closed: bool,
+    #[serde(default, skip_serializing_if = "is_none")]
+    removals: usize,
     keys: Vec<Box<RawValue>>,
+}
+
+fn is_none(count: &usize) -> bool {
+    *count == 0
+}
+
+/// The keys, as the store has them.
+#[derive(Debug, Default)]
+pub struct Store {
+    /// In the order they were made.
+    pub items: Vec<Item>,
+    /// No key is good, whatever it says of itself: the host found that its log
+    /// of the keys cannot vouch for this list. It stands in the store, because
+    /// [`check`] runs where that log is not. A release that does not know the
+    /// field cannot read the store, which opens nothing either.
+    pub closed: bool,
+    /// How many keys the log called taken out when this was written. A log
+    /// that names fewer has lost a line, also when it was cut between two.
+    pub removals: usize,
 }
 
 /// The store is there and cannot be read: not a plain file, too long, or not
@@ -250,9 +273,8 @@ struct File {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unreadable;
 
-/// The entries of the store, in the order they were made. None when there is
-/// no store.
-pub fn load(folder: &ReadFolder) -> Result<Option<Vec<Item>>, Unreadable> {
+/// The store; None when there is none.
+pub fn load(folder: &ReadFolder) -> Result<Option<Store>, Unreadable> {
     let Some(bytes) = folder.read(ReadFile::Keys, BOUND).map_err(|_| Unreadable)? else {
         return Ok(None);
     };
@@ -260,14 +282,20 @@ pub fn load(folder: &ReadFolder) -> Result<Option<Vec<Item>>, Unreadable> {
     if file.version != VERSION {
         return Err(Unreadable);
     }
-    Ok(Some(file.keys.into_iter().map(Item::found).collect()))
+    Ok(Some(Store {
+        items: file.keys.into_iter().map(Item::found).collect(),
+        closed: file.closed,
+        removals: file.removals,
+    }))
 }
 
 /// Write the store whole. An entry that is not known goes back as it was.
-pub fn save(locked: &Locked, items: &[Item]) -> io::Result<()> {
+pub fn save(locked: &Locked, store: &Store) -> io::Result<()> {
     let file = File {
         version: VERSION,
-        keys: items.iter().map(|i| i.raw.clone()).collect(),
+        closed: store.closed,
+        removals: store.removals,
+        keys: store.items.iter().map(|i| i.raw.clone()).collect(),
     };
     let mut text = serde_json::to_string_pretty(&file)?;
     text.push('\n');
@@ -328,7 +356,8 @@ pub fn make(
 /// Why a request is refused for its key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The store cannot be read. Nothing is open, whatever was sent.
+    /// The store cannot be read or is closed. Nothing is open, whatever was
+    /// sent.
     NoSource,
     /// No key, none of its form, a wrong one, a removed one, or one with a
     /// field or a right that this release does not know: all alike.
@@ -434,14 +463,19 @@ pub fn check<'r>(
     authorization: Option<&'r str>,
     now: i64,
 ) -> Result<Reader<'r>, Refusal> {
-    let items = load(folder).map_err(|Unreadable| Refusal::NoSource)?;
+    let store = load(folder)
+        .map_err(|Unreadable| Refusal::NoSource)?
+        .unwrap_or_default();
+    if store.closed {
+        return Err(Refusal::NoSource);
+    }
     let (id, secret) = authorization.and_then(parts).ok_or(Refusal::NoKey)?;
     let hash: [u8; 32] = Sha256::digest(secret.as_bytes()).into();
     // Every entry is compared whole, its id and its hash, so the time taken
     // does not say which ids exist or how much of a hash matched.
     let mut found: Option<&Key> = None;
     let mut count = 0usize;
-    for key in items.iter().flatten().filter_map(Item::key) {
+    for key in store.items.iter().filter_map(Item::key) {
         let fits = same(&key.hash, &hash) & same(key.id.as_bytes(), id.as_bytes());
         if fits {
             found = Some(key);
@@ -520,8 +554,12 @@ mod tests {
         (item, format!("Bearer {key}"))
     }
 
-    fn store(f: &ReadFolder, items: &[Item]) {
-        save(&f.lock(Duration::ZERO).unwrap(), items).unwrap();
+    fn store(f: &ReadFolder, items: impl Into<Vec<Item>>) {
+        let store = Store {
+            items: items.into(),
+            ..Store::default()
+        };
+        save(&f.lock(Duration::ZERO).unwrap(), &store).unwrap();
     }
 
     fn write(f: &ReadFolder, text: &str) {
@@ -541,7 +579,7 @@ mod tests {
             let has = |r: &Right| set & (1 << *r as u8) != 0;
             let rights: Vec<Right> = Right::ALL.into_iter().filter(has).collect();
             let (item, header) = key(set, &rights);
-            store(&f, &[item]);
+            store(&f, [item]);
             let reader = check(&f, Some(&header), T).unwrap();
             for right in Right::ALL {
                 let want = if rights.contains(&right) {
@@ -561,7 +599,7 @@ mod tests {
         let f = folder(&d);
         let (one, header) = key(1, &[Right::Status]);
         let (two, other) = key(2, &[Right::Status]);
-        store(&f, &[one, two]);
+        store(&f, [one, two]);
         assert!(check(&f, Some(&header), T).is_ok());
         let ends = T + 90 * DAY;
         assert!(check(&f, Some(&header), ends - 1).is_ok());
@@ -571,9 +609,9 @@ mod tests {
             ends,
         };
         assert_eq!(check(&f, Some(&header), ends), Err(ended));
-        let mut items = load(&f).unwrap().unwrap();
+        let mut items = load(&f).unwrap().unwrap().items;
         items.remove(0);
-        store(&f, &items);
+        store(&f, items);
         assert_eq!(check(&f, Some(&header), T), Err(Refusal::NoKey));
         assert_eq!(check(&f, Some(&other), T).unwrap().id(), "02020202");
     }
@@ -585,7 +623,7 @@ mod tests {
         let f = folder(&d);
         let (item, header) = key(1, &Right::ALL);
         let (_, gone) = key(2, &Right::ALL);
-        store(&f, &[item]);
+        store(&f, [item]);
         let secret = header.rsplit_once("01_").unwrap().1;
         let other = gone.rsplit_once("02_").unwrap().1;
         let wrong = [
@@ -640,18 +678,18 @@ mod tests {
         ] {
             write(&f, &format!(r#"{{"version":1,"keys":[{bad}]}}"#));
             assert_eq!(check(&f, Some(&header), T), Err(Refusal::NoKey), "{bad}");
-            let mut items = load(&f).unwrap().unwrap();
+            let mut items = load(&f).unwrap().unwrap().items;
             assert!(items[0].key().is_none());
             note_ended(&mut items, T + 1000 * DAY).unwrap();
             items.push(key(2, &Right::ALL).0);
-            store(&f, &items);
+            store(&f, items);
             assert!(text(&f).contains(&bad), "kept as it was found");
         }
         write(
             &f,
             &format!(r#"{{"version":1,"keys":[{}]}}"#, bent("{", r#"{"x":1,"#)),
         );
-        let label = load(&f).unwrap().unwrap()[0].label().clone();
+        let label = load(&f).unwrap().unwrap().items[0].label().clone();
         assert_eq!(label.id.as_deref(), Some("01010101"));
         assert_eq!(label.name.as_deref(), Some("reader"));
     }
@@ -677,7 +715,7 @@ mod tests {
         let d = TestDir::new("keys-open");
         let f = folder(&d);
         let (item, header) = key(1, &Right::ALL);
-        store(&f, &[item]);
+        store(&f, [item]);
         let ask = || check(&f, Some(&header), T).map(|r| r.id().to_string());
         let keys = f.path(ReadFile::Keys);
         for (path, wide, narrow) in [(keys.as_path(), 0o666, 0o600), (f.dir(), 0o777, 0o700)] {
@@ -697,7 +735,7 @@ mod tests {
         let f = folder(&d);
         let (small, header) = key(1, &[Right::Status]);
         let (large, _) = key(1, &Right::ALL);
-        store(&f, &[small, large]);
+        store(&f, [small, large]);
         assert_eq!(check(&f, Some(&header), T), Err(Refusal::NoKey));
     }
 
@@ -711,7 +749,7 @@ mod tests {
         assert!(!note_ended(&mut items, ends - 1).unwrap());
         assert!(note_ended(&mut items, ends).unwrap());
         assert!(!note_ended(&mut items, ends).unwrap(), "once");
-        store(&f, &items);
+        store(&f, items);
         assert_eq!(check(&f, Some(&header), T).unwrap_err().kind(), "key-ended");
     }
 
@@ -723,7 +761,7 @@ mod tests {
         let (item, header) = key(1, &Right::ALL);
         let entry = item.raw.get().to_string();
         assert_eq!(check(&f, Some(&header), T), Err(Refusal::NoKey), "no store");
-        store(&f, &[item]);
+        store(&f, [item]);
         let whole = text(&f);
         for broken in [
             String::new(),
@@ -746,6 +784,24 @@ mod tests {
         assert_eq!(check(&f, Some(&header), T), Err(Refusal::NoSource));
     }
 
+    /// What the host found out reaches the server in the one file that it reads.
+    #[test]
+    fn a_closed_store_opens_nothing_until_it_is_open_again() {
+        let d = TestDir::new("keys-closed");
+        let f = folder(&d);
+        let (item, header) = key(1, &Right::ALL);
+        store(&f, [item]);
+        assert!(!text(&f).contains("closed"));
+        for closed in [true, false] {
+            let mut kept = load(&f).unwrap().unwrap();
+            kept.closed = closed;
+            save(&f.lock(Duration::ZERO).unwrap(), &kept).unwrap();
+            assert_eq!(load(&f).unwrap().unwrap().closed, closed);
+            let refused = check(&f, Some(&header), T).err();
+            assert_eq!(refused, closed.then_some(Refusal::NoSource));
+        }
+    }
+
     /// The store has the hash of the secret and nothing of the key, and no
     /// text for a person has either.
     #[test]
@@ -755,14 +811,14 @@ mod tests {
         let (item, header) = key(1, &Right::ALL);
         let hash = hex(&item.key().unwrap().hash);
         let secret = &header[header.len() - SECRET_LEN..];
-        store(&f, &[item]);
+        store(&f, [item]);
         let kept = text(&f);
         assert!(kept.contains(&hash) && !kept.contains(secret));
         let items = load(&f).unwrap();
         let reader = check(&f, Some(&header), T);
         let shown = format!(
             "{items:?} {:?} {reader:?}",
-            items.as_ref().unwrap()[0].key()
+            items.as_ref().unwrap().items[0].key()
         );
         assert!(!shown.contains(&hash) && !shown.contains(secret), "{shown}");
         write(&f, &kept.replace(&hash, &format!("{hash}{hash}")));

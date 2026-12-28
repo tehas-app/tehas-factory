@@ -13,8 +13,8 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tehas_core::home::Home;
-use tehas_core::read_folder::{alive_text, ReadFile, ReadFolder};
-use tehas_core::read_keys::{self, check, Refusal, Right};
+use tehas_core::read_folder::{alive_text, LogFile, LogLine, ReadFile, ReadFolder};
+use tehas_core::read_keys::{self, check, Refusal, Right, Store};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::write_exe;
 use tehas_core::time::now;
@@ -188,6 +188,81 @@ fn a_key_that_could_not_be_shown_is_taken_out_again() {
     }
 }
 
+/// On a full disk a removal cannot write its line. The key stops all the same,
+/// the command says that it is not done, and the next one writes the line. A
+/// key that finds no room for its line is not made.
+#[test]
+fn on_a_full_disk_a_key_goes_and_none_is_made() {
+    let h = Host::new("read-key-room");
+    let made = h.tehas(&[], &[&MAKE[..], &["--json"]].concat());
+    let made = json(&made, "read-key-make");
+    let header = format!("Bearer {}", made.key);
+    let list = h.home.join("read/keys.json");
+    let log = h.home.join("read-log/keys.log");
+    let old = fs::read_to_string(&list).unwrap();
+    // No file grows past 1 KiB, and the log is nearly there.
+    let mut full = fs::read_to_string(&log).unwrap();
+    let frame = "{\"name\":\"\"}\n".len();
+    let pad = "x".repeat(1020 - full.len() - frame);
+    full.push_str(&format!("{{\"name\":\"{pad}\"}}\n"));
+    fs::write(&log, &full).unwrap();
+    let tight = |words: &[&str]| {
+        let run = h.command(&[], words);
+        let mut c = Command::new("bash");
+        c.args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$@\"", "bash"])
+            .arg(run.get_program())
+            .args(run.get_args())
+            .env_clear();
+        for (name, value) in run.get_envs() {
+            c.env(name, value.unwrap());
+        }
+        let out = c.output().unwrap();
+        (out.status.code(), text(&out.stderr))
+    };
+    let (rc, said) = tight(&MAKE);
+    assert_eq!(rc, Some(1), "{said}");
+    assert_eq!(fs::read_to_string(&list).unwrap(), old);
+    assert_eq!(fs::read_to_string(&log).unwrap(), full, "no half line");
+
+    let (rc, said) = tight(&["read-key", "remove", &made.id]);
+    assert_eq!(rc, Some(1), "{said}");
+    assert!(said.contains("run the command again"), "{said}");
+    let ask = || check(&h.folder(), Some(&header), now()).map(|_| ());
+    assert_eq!(ask(), Err(Refusal::NoKey));
+    assert_eq!(fs::read_to_string(&log).unwrap(), full, "no half line");
+
+    // There is room again.
+    let again = h.tehas(&[], &["read-key", "remove", &made.id]);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    fs::write(&list, old).unwrap();
+    assert!(h.tehas(&[], &["read-key", "list"]).status.success());
+    assert_eq!(
+        ask(),
+        Err(Refusal::NoKey),
+        "the old list brings nothing back"
+    );
+}
+
+/// The run of the host that nobody types says that the keys are closed, with
+/// the command to use, and closes them for the server too.
+#[test]
+fn the_health_run_closes_the_keys_when_their_log_is_lost() {
+    let w = World::new("read-key-closed");
+    w.stub("timedatectl", "echo yes");
+    let f = ReadFolder::of(&w.at());
+    let dates = (now(), now() + 86_400);
+    let header = plant(&f, dates);
+    assert!(check(&f, Some(&header), now()).is_ok());
+    fs::remove_file(f.log_dir().join("keys.log")).unwrap();
+    let ran = w.health();
+    assert!(
+        ran.out.contains("tehas read-key remove --all"),
+        "{}",
+        ran.out
+    );
+    assert_eq!(check(&f, Some(&header), now()), Err(Refusal::NoSource));
+}
+
 /// An id that is not there is no error, and the answer says where it looked
 /// and whether the id was ever one of this home.
 #[test]
@@ -212,15 +287,37 @@ fn remove_says_which_home_it_looked_in() {
     assert!(said.contains("taken out before"), "{said}");
 }
 
+/// The line of a key that was made.
+#[derive(serde::Serialize)]
+struct Made {
+    id: String,
+}
+
+impl LogLine for Made {
+    const FILE: LogFile = LogFile::Keys;
+}
+
 /// A key made two days ago that has ended since, in the store of `w`, with the
 /// time that the running server writes; its header.
 fn ended(w: &World) -> String {
-    let f = ReadFolder::of(&w.at());
     let day = 86_400;
-    let dates = (now() - 2 * day, now() - day);
+    plant(&ReadFolder::of(&w.at()), (now() - 2 * day, now() - day))
+}
+
+/// A key with these dates in the store `f`; its header.
+fn plant(f: &ReadFolder, dates: (i64, i64)) -> String {
     let (item, key) = read_keys::make([1; 4], [1; 32], "north", &[Right::Logs], dates).unwrap();
     let locked = f.lock(Duration::ZERO).unwrap();
-    read_keys::save(&locked, &[item]).unwrap();
+    // As `make` does it: the line first, then the key.
+    let line = Made {
+        id: item.label().id.clone().unwrap(),
+    };
+    locked.append_log(&[line]).unwrap();
+    let store = Store {
+        items: vec![item],
+        ..Store::default()
+    };
+    read_keys::save(&locked, &store).unwrap();
     let alive = alive_text(now());
     locked.write(ReadFile::Alive, alive.as_bytes()).unwrap();
     format!("Bearer {key}")

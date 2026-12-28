@@ -735,21 +735,35 @@ it does not ask whether the interface is on.
   `--rights` is one or more of `status`, `events`, `runs` and `logs`, with
   commas between. None includes another. `logs` is the free text of the models
   and their tools: give it to a reader that needs it. `--days` is 1 to 365, 90
-  when left out.
+  when left out. When the answer cannot be written, the new key is taken out
+  again and the command does not end 0.
 - **A name belongs to one reader.** It is 1 to 64 lower-case letters, digits,
   dots, dashes and underscores. The reader may have two keys of its name while
   it changes over, and `make` says how many the name had already.
-- **`list`** never shows a key or its hash. A key is `good`, `ended` or
+- **`list`** never shows a key or its hash. A key is `good`, `ended`,
   `unknown`: one with a field or a right that this release does not know, which
-  is refused and never read as if the field were not there.
+  is refused and never read as if the field were not there, `removed`: one that
+  was taken out before and stood in the list again, or `closed`, see below.
 - **`remove <id>`** takes a key out. It is refused at the next request. An id
-  that is not there is no error.
+  that is not there is no error: the answer names the home that was looked in,
+  and says whether the key was taken out before or never made there. Without
+  `TEHAS_HOME` that is the home of this account.
 - **`remove --all`** takes out every key, also an unknown one, and works on a
   list that cannot be read. Use it after a restore of the home or the machine,
-  on a copy of a machine, and when a list cannot be trusted.
+  on a copy of a machine, and when a list cannot be trusted. It ends the keys of
+  all readers, so each needs a new one. Where an industry runs the factory, a
+  person has it renew its keys on the industry's host.
 
 Never give a key as an argument: others on the host can see the arguments of a
 program. The commands take an id, which is no secret.
+
+**A key that was taken out never works again.** `keys.log` decides that. Each
+command and the health run hold the list against it, so an old `keys.json` that is
+put back alone brings no key back. If `keys.log` is missing, damaged, cut or cannot be
+read while there are keys, **no key is good**: `list` shows them as `closed`, and
+`list` and the health run say so. Look why. Then put the whole file back, or run
+`tehas read-key remove --all` and make new keys. An id is never used twice. A name
+is free again at once.
 
 There can be 64 keys. `make` takes out those that ended more than 30 days ago.
 A key that a command or the health run finds ended is written down as ended and
@@ -761,12 +775,12 @@ that is far ahead ends no key for good.
 | --- | --- |
 | `~/tehas/read/keys.json` | The id, the name, the rights, the dates and the hash of each key. A folder of mode 0700 and a file of 0600; the command refuses the folder when others can open it |
 | `~/tehas/read/alive` | The time, written with the first key |
-| `~/tehas/read-log/keys.log` | A line of JSON for each key made, and one more when it was taken out: id, name, rights, `made`, `ends`, `removed`. So a loss that is noticed late can still be traced. Nothing deletes a line yet |
+| `~/tehas/read-log/keys.log` | A line of JSON for each key made, and one more when it was taken out: id, name, rights, `made`, `ends`, `removed`. So a loss that is noticed late can still be traced. Each line is written before the list changes. Do not shorten the file: without the line of a removal the keys are closed |
 
 With `--json` each prints one object: `api/read-key-make.schema.json` has
 `id`, `name`, `rights`, `made`, `ends`, `key` and `sameName`, the number of keys
 the name had already; `api/read-key-list.schema.json` has `keys`, each with its
-`state`; and `api/read-key-remove.schema.json` has `removed`, and `unreadable`
+`state`, and `closed` while no key is good; and `api/read-key-remove.schema.json` has `removed`, and `unreadable`
 when `--all` met a list that it could not read. A person's words go to standard
 error. The exit statuses are in
 [the contract](/contract#tehas-read-and-tehas-read-cert-and-tehas-read-key).
@@ -780,9 +794,29 @@ tehas read-cert switch --to <pin> [--json]
 tehas read confirm
 ```
 
-The certificate of the read interface, and the word that a machine was only
-switched off. Both are still being built
-([what it leaves visible](/contract#read-interface)) and exit 78.
+The certificate of the read interface, which is still being built
+([what it leaves visible](/contract#read-interface)). The three `read-cert`
+commands work, also while the interface is off; `tehas read confirm`, the word
+that a machine was only switched off, still exits 78.
+
+- **`show`** gives the pin and the dates of the certificate that is served and of
+  the one that waits, and never a private key.
+- **`make`** makes the first certificate, or one that waits beside it. A waiting
+  one is given again. `--replace` makes a new one in its place; if none is served,
+  the new one is served and none is left waiting.
+- **`switch --to <pin>`** puts the waiting one in the place of the served one.
+
+A renewal: `make`, let each reader learn the new pin, then `switch`.
+
+After a restore of the home or the machine, on a copy, and on a return from 2.3,
+keys that were taken out since would work again. Run these, and then give each
+reader the new pin and a new key:
+
+```
+tehas read-key remove --all
+tehas read-cert make --replace
+tehas read-cert switch --to <the pin that make gave>
+```
 
 ## tehas remote
 
