@@ -6,7 +6,7 @@ use crate::tools::{self, Output};
 use serde_json::{json, Value};
 use tehas_core::read_folder::ReadFile;
 use tehas_core::read_keys::Right;
-use tehas_core::time::now;
+use tehas_core::time::{iso, now};
 
 /// An answer as a client reads it.
 #[derive(Debug, PartialEq)]
@@ -85,6 +85,57 @@ fn each_route_opens_by_its_own_right_and_by_no_other() {
             assert_eq!(shut, refused, "{route:?} {right:?}");
         }
     }
+}
+
+// Harm: a reader starts a cycle on counts that nobody knows the age of, or
+// takes a factory with a running cycle for an idle one.
+#[test]
+fn a_status_says_what_it_could_not_read() {
+    let world = World::new("status");
+    let key = world.key(1, &[Right::Status]);
+    let live = |file: &str| world.factory.dirs.live.join(file);
+    let t = iso(now());
+    let status = |queue: &Value, at: Option<&str>| {
+        let health = json!({"status": "pass", "time": t, "output": "Idle.",
+            "checks": {"limit": {"state": "none"}, "cycles": [], "queue": queue}});
+        std::fs::write(live("health.json"), health.to_string()).unwrap();
+        let mut status = json!({"repo": "acme/widget", "paused": false, "planning": 0});
+        if let Some(at) = at {
+            status["generatedAt"] = json!(at);
+        }
+        std::fs::write(live("status.json"), status.to_string()).unwrap();
+        let got = ask(&world, &get("/v1/status", &key));
+        assert_eq!(got.status, 200, "{got:?}");
+        serde_json::from_str::<Value>(&got.body).unwrap()
+    };
+    let bare = json!({"inLine": 0, "building": 0, "review": 0, "stopped": 0});
+    let mut timed = bare.clone();
+    timed["time"] = json!(t);
+    for (queue, at, is_stale) in [
+        (&timed, Some(&*t), false),
+        (&Value::Null, Some(&*t), true),
+        (&bare, Some(&*t), true),
+        (&timed, None, true),
+        (&Value::Null, None, true),
+    ] {
+        assert_eq!(status(queue, at)["stale"], is_stale, "{queue} {at:?}");
+    }
+    // The health run writes an empty list also where it could not read which
+    // cycles run.
+    let running = live("running.json");
+    for text in ["", "{\"cycles\": [", "7"] {
+        std::fs::write(&running, text).unwrap();
+        let got = status(&timed, Some(&t));
+        assert!(got.get("cycles").is_none(), "{text}: {got}");
+    }
+    std::fs::write(&running, "{\"cycles\": []}").unwrap();
+    assert_eq!(status(&timed, Some(&t))["cycles"], json!([]));
+    std::fs::remove_file(&running).unwrap();
+    assert_eq!(
+        status(&timed, Some(&t))["cycles"],
+        json!([]),
+        "none ever ran"
+    );
 }
 
 // Harm: the two doors tell a reader two things of one factory.
