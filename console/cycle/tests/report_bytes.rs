@@ -30,18 +30,20 @@ const DRAFT: &str = "isDraft";
 
 /// The facts of one cycle, as they were recorded and then changed.
 #[derive(Clone)]
-struct Cycle(Value);
+struct Cycle {
+    facts: Value,
+}
 
 impl Deref for Cycle {
     type Target = Value;
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.facts
     }
 }
 
 impl DerefMut for Cycle {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+        &mut self.facts
     }
 }
 
@@ -518,7 +520,7 @@ const CHANGES: &[Change] = &[
 /// The report of these facts, whole: every field of it, and every wording of
 /// its writes, before and after the read of the last attempt.
 fn whole(facts: &Cycle) -> (String, &'static str) {
-    let mut f = Facts::from_json(&facts.0).unwrap();
+    let mut f = Facts::from_json(&facts.facts).unwrap();
     f.site = common::fixture_site();
     let mut gh = Given(facts["github"].clone());
     let mut r = report(&f, &mut gh);
@@ -537,7 +539,9 @@ fn the_whole_report_of_many_cycles_is_these_bytes() {
     ] {
         let text = fs::read_to_string(dir.join(format!("{suite}.json"))).unwrap();
         let all: Vec<Value> = serde_json::from_str(&text).unwrap();
-        cases.extend(all.into_iter().map(|c| Cycle(c["facts"].clone())));
+        cases.extend(all.into_iter().map(|c| Cycle {
+            facts: c["facts"].clone(),
+        }));
     }
     let out = std::env::var_os("REPORT_BYTES_OUT");
     let mut sums = String::new();

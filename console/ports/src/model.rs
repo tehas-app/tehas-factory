@@ -48,7 +48,8 @@ impl ModelEndpoint {
 
 /// The address `url` as a person may be shown it: a name and a password
 /// before the host are left out. Everything up to the last `@` goes, so that
-/// a password with a slash in it goes too.
+/// a password with a slash in it goes too. An address with an `@` in its path
+/// is then shown with the wrong host, on purpose: a password never shows.
 pub fn shown_address(url: &str) -> String {
     let Some((before, host)) = url.rsplit_once('@') else {
         return url.to_string();
