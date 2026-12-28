@@ -605,7 +605,11 @@ store against it, and the server's part on the host does so once a minute:
   ends 1 too when the removal has its line in the log. The way for a stolen key on a full
   disk is `tehas read-key remove --all`: when the store cannot be replaced it is taken away,
   which needs no room and shuts every key, whatever became of the log and its folder. That
-  needs no lock either, as no command can write where none can be had. A removal that was
+  needs no lock either, so a command that is stuck with the lock keeps no key open: the
+  removal waits for it, ends 75 and says that every key is shut. No other command brings the
+  store back. Each writes its new store to a file of its own name first, looks then whether
+  the store is still the one that it had read, and renames last; the removal takes the store,
+  every such new file, and the store once more. A removal that was
   stopped looks at the store that is there and says whether a key still opens; it opens one
   only where nothing can be changed in `~/tehas/read` itself. If there is still no room after
   that, the command ends 1, the second time and each time after it too, while the log cannot
