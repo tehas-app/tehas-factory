@@ -428,7 +428,7 @@ fn still(t: &World) -> [bool; 3] {
 /// What the comments say of each of the four, in their order.
 const GIVEN_UP: [&str; 4] = [
     RETRY,
-    "A refresh of pull request #50 was asked for and waited. It is not made any more. To have it made, ask again on the host: `tehas refresh --pr 50`.",
+    "A refresh of pull request #50 was asked for and waited. It is not made any more. To have it made, ask again on the host: `tehas refresh --pr 50`. None is made on an approval by a comment: there a person resolves the conflict.",
     "Tehas does not finish that cycle by itself. To have it finished, write a comment that starts with the millwright's finish marker for this issue, the reason after it, and apply `",
     "The question that the last cycle of this issue left is not asked any more.",
 ];
