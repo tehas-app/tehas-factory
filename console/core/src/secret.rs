@@ -201,7 +201,6 @@ pub(crate) fn block_footer(b: &[u8], from: usize, words: &[u8]) -> Option<usize>
 
 /// A line as the mask reads it, without its format characters: the line
 /// rule decides a block on it, for every reader that reads line by line.
-#[cfg(feature = "mask")]
 fn as_read(s: &str) -> std::borrow::Cow<'_, str> {
     if s.chars().any(crate::mask::is_format) {
         s.chars().filter(|c| !crate::mask::is_format(*c)).collect()
@@ -213,7 +212,6 @@ fn as_read(s: &str) -> std::borrow::Cow<'_, str> {
 /// Whether `s` holds a private key header whose footer is not in it: a line
 /// that opens a block continuing past itself. The question of
 /// [`open_block_label`], asked without its words.
-#[cfg(feature = "mask")]
 pub fn open_block(s: &str) -> bool {
     open_block_label(s).is_some()
 }
@@ -231,7 +229,6 @@ pub fn open_block(s: &str) -> bool {
 /// direction. The shape stays here, beside the whole-string rule of `at`.
 /// #4019. The events answer of the MCP server carries a block from line to
 /// line with it. #4110.
-#[cfg(feature = "mask")]
 pub fn open_block_label(s: &str) -> Option<String> {
     let s = as_read(s);
     let b = s.as_bytes();
@@ -260,7 +257,6 @@ pub fn open_block_label(s: &str) -> Option<String> {
 /// the whole-string rule's scan answers the same. The footer of a block the
 /// reader did not find open answers through [`block_end`], which has no
 /// header's words to compare with. #4056.
-#[cfg(feature = "mask")]
 pub fn line_footer(s: &str) -> Option<String> {
     let s = as_read(s);
     let b = s.as_bytes();
@@ -277,7 +273,6 @@ pub fn line_footer(s: &str) -> Option<String> {
 /// events answer of the MCP server carries a block from line to line with
 /// it. #4110. The end of a footer after the mask's stars is a footer too:
 /// the stars stand where its start was.
-#[cfg(feature = "mask")]
 pub fn block_end(s: &str) -> bool {
     let s = as_read(s);
     let b = s.as_bytes();
@@ -294,7 +289,6 @@ pub fn block_end(s: &str) -> bool {
 /// Whether `s` is the end of a footer marker, from one of its closing
 /// dashes back to the whole marker: the dashes alone, or type words that
 /// end as a key's do and the five dashes, after what is left of `-----END `.
-#[cfg(feature = "mask")]
 fn footer_end(s: &str) -> bool {
     let words = s.trim_end_matches('-');
     let dashes = s.len() - words.len();
@@ -330,7 +324,6 @@ fn footer_end(s: &str) -> bool {
 /// own header lines, Proc-Type and DEK-Info, are lines of its body. After a
 /// body line, `after_body`, a shorter line that ends in the padding is the
 /// body's last line.
-#[cfg(feature = "mask")]
 pub(crate) fn key_body_line(s: &str, after_body: bool) -> bool {
     let s = without_line_number(strip_console_prefix(s.trim_start())).trim_end();
     let b = s.as_bytes();
@@ -344,7 +337,6 @@ pub(crate) fn key_body_line(s: &str, after_body: bool) -> bool {
 
 /// `s` without a line number a tool printed before it: digits, then a tab,
 /// or a colon and at most one space.
-#[cfg(feature = "mask")]
 fn without_line_number(s: &str) -> &str {
     let t = s.trim_start();
     let rest = t.trim_start_matches(|c: char| c.is_ascii_digit());
@@ -371,7 +363,6 @@ fn without_line_number(s: &str) -> &str {
 /// whole, and a time-shaped line is no body line of its own, ':' being no
 /// base64. A line that does not open so is returned as it came: a plain
 /// log line stays plain. #4030.
-#[cfg(feature = "mask")]
 fn strip_console_prefix(s: &str) -> &str {
     let b = s.as_bytes();
     let time = b.len() >= 9
@@ -1625,7 +1616,6 @@ mod tests {
         assert!(!secret(hidden.as_bytes()));
     }
 
-    #[cfg(feature = "mask")]
     #[test]
     fn a_pgp_private_key_block_mutes_its_whole_window() {
         // The line rule of the tail readers over the armor: the header
@@ -1713,7 +1703,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "mask")]
     #[test]
     fn the_line_rule_pairs_the_header_and_the_footer_of_an_open_block() {
         // The line rule's questions for a block the reader found open: the
@@ -1758,7 +1747,6 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "mask")]
     #[test]
     fn the_end_of_a_footer_after_the_mask_stars_is_a_footer() {
         for line in [
@@ -1785,7 +1773,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "mask")]
     #[test]
     fn a_masked_header_opens_a_block_a_closed_key_does_not() {
         // Stars at the line's end: the mask at write time saw only this
@@ -1809,7 +1796,6 @@ mod tests {
         assert!(open_block("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE"));
     }
 
-    #[cfg(feature = "mask")]
     #[test]
     fn a_key_body_line_is_base64_alone() {
         let body_line = key_body_line;

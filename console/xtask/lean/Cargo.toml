@@ -39,4 +39,4 @@ serde_json = "1"
 
 [dev-dependencies]
 # The scratch folders of the tests, and the programs they write and start.
-tehas-core = { path = "../../core", features = ["mask", "testing"] }
+tehas-core = { path = "../../core", features = ["testing"] }
