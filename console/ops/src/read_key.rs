@@ -184,18 +184,19 @@ fn unreadable(folder: &ReadFolder) -> Stop {
     )
 }
 
-/// Why the log cannot be used and what cures it. None is one that reads and
-/// has lost lines.
+/// Why the log cannot be used. None is one that reads and has lost lines. No
+/// copy of it is named as a cure: the lines written since go with it, and with
+/// them that a key was taken out.
 fn log_fault(folder: &ReadFolder, fault: Option<&ReadError>) -> String {
     let why = match fault {
-        None => "is missing or has lost lines, so it may have lost that a key was taken out. Put the whole file back".into(),
+        None => "is missing or has lost lines, so it may have lost that a key was taken out. Put no copy of it back: a key that was taken out since could open again".into(),
         Some(ReadError::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied => {
-            format!("cannot be read: {e}. If it is the whole file and nobody else has changed it, give it back to this account with mode 0600 (chmod 600)")
+            format!("cannot be read: {e}. If it is the whole file and nobody else has changed it, give it back to this account with mode 0600 (chmod 600). If not, no key is to be trusted")
         }
-        Some(ReadError::Io(e)) => format!("cannot be read: {e}. Put the whole file back"),
-        Some(ReadError::NotRegular) => "cannot be read: a folder, a link or something else that is no plain file stands in its place. Move that away and put the whole file back".into(),
+        Some(ReadError::Io(e)) => format!("cannot be read: {e}"),
+        Some(ReadError::NotRegular) => "cannot be read: a folder, a link or something else that is no plain file stands in its place. Move that away".into(),
         Some(ReadError::Replaced) => "cannot be read: it is replaced again and again. Stop what does that".into(),
-        Some(ReadError::TooLarge) => "cannot be read: it is larger than 64 MiB. Put the right file back".into(),
+        Some(ReadError::TooLarge) => "cannot be read: it is larger than 64 MiB".into(),
     };
     format!("{} {why}", at_log(folder))
 }
@@ -233,7 +234,7 @@ fn closed_for(folder: &ReadFolder, fault: Option<&ReadError>) -> String {
 
 fn ways_on(folder: &ReadFolder, fault: Option<&ReadError>) -> String {
     format!(
-        "{}. Or take every key out ({}), which keeps a log that cannot be read under another name, and make new ones",
+        "{}. Take every key out ({}), which keeps a log that cannot be read under another name, and make new ones",
         log_fault(folder, fault),
         CLOSED.step
     )
@@ -766,7 +767,8 @@ fn take_out(
     };
     let all = id.is_none();
     let mut log = Log::read(folder);
-    let mut anew = false;
+    // A log that cannot vouch for the list, a missing one too, begins anew.
+    let mut anew = all && shuts(&store, log.as_ref().ok());
     if let (true, Err(fault)) = (all, &log) {
         let fault = log_fault(folder, Some(fault));
         let path = locked.put_aside(LogFile::Keys, now).map_err(|e| {
@@ -855,7 +857,7 @@ fn take_out(
         let done = if no_list {
             shut(id, log.as_ref().ok(), false)
         } else {
-            "the keys are taken out, but their lines are not in the log. Mend that and run the command again".into()
+            "the keys are taken out, but their lines are not in the log, so an old list that is put back can open them. Mend that and run the command again".into()
         };
         Stop(rc, format!("{done}: {why}"))
     })?;
@@ -880,6 +882,12 @@ fn take_out(
 fn shut(id: Option<&str>, log: Option<&Log>, written: bool) -> String {
     let ids = log.map_or(Vec::new(), |log| log.unlisted(&Store::default()));
     let left = ids.iter().filter(|other| Some(**other) != id).count();
+    if written && id.is_some() && log.is_none_or(Log::is_torn) {
+        return format!(
+            "every key is shut now: there is no list. But the log has lost lines, so nobody knows which keys an old list can still open. Take every key out: {}",
+            CLOSED.step
+        );
+    }
     let others = format!(
         "{} more can still be opened by an old list. Take every key out: {}",
         keys(left),
@@ -1022,7 +1030,7 @@ fn run(folder: &ReadFolder, clock: &Clock, ask: &Ask, json: bool) -> Result<(), 
                     if gone.known {
                         "it was taken out before"
                     } else {
-                        "none was ever made here by that id"
+                        "the log has no key of that id either"
                     }
                 ),
                 Some(id) => format!("the key {id} is taken out"),

@@ -582,8 +582,10 @@ store against it, and the server's part on the host does so once a minute:
   store knows as taken out (`removed`). The store then gets `closed`, and every request gets `no-source`.
   `list` and the health file say so, with a word and the command to use (see "The access
   log"), and what is wrong with the log in the words for a person: the mode it must have, or
-  that something else stands in its place. The person puts the whole log back, or takes every
-  key out with `remove --all` and makes new ones. `make` refuses until then.
+  that something else stands in its place. The person takes every key out with `remove --all`
+  and makes new ones. No copy of the log is ever put back: the lines written since would go
+  with it, and a key taken out since could open again. Only a wrong mode of the file itself is
+  mended in its place. `make` refuses until then.
 - **`remove --all` works also when the log cannot be read**: another mode, a link, a folder or
   a file over 64 MiB in its place. It deletes nothing. What stands there is kept beside it as
   `keys.log.aside-<time>-<number>`, and a new log begins with a line `empty`. The ids that
@@ -672,7 +674,7 @@ tehas read-key remove --all [--json]
   on standard error and, with `list-short`, in `ids`, at most 8 at a time. It says nothing against the keys that are listed, so `list` ends 0, as it
   does for a closed store: what it was asked is done.
 - `remove` of an id that is not there exits 0, says so and names the home it looked in, and
-  whether that id was taken out before or never made there. It is safe to repeat.
+  whether that id was taken out before or the kept log has none of that id. It is safe to repeat.
 - `remove --all` takes out every key and says how many. It takes keys with a field it does
   not know too, and works on a file that it cannot read. It is for the cases where a list
   cannot be trusted, see "Special cases". It ends the keys of all readers, so each needs a
@@ -939,7 +941,7 @@ a key which the store does not hold is in `reason` alone. The status is then `wa
 | `~/tehas/read` came back from an older day: a restored backup of the machine or of the home | Keys removed since would work again, and no list shows which they were. So **every key goes and a new certificate is made**, see the steps below. The restore of the store alone, as the manual has it, does not touch `~/tehas/read` and needs none of this |
 | `keys.json` alone came back from an older day | The kept log knows which keys were taken out, so they go again and the others work on, see "Keys". Keys made since are not in the list any more: `list` and the health file name them, a person takes each out by its id, and their readers get new ones. Where a removal ended 1 and was not run again to its end, its line may not be in the log: then `remove --all` |
 | `keys.json` is gone, or it lacks a key that was never taken out | `list` and the health file say so with the command to use, see "Keys": an older `keys.json` that is put back could open such a key. When the file is gone, `remove --all` is the only way: a removal that was cut off may have no line in the log, and a copy put back would open its key |
-| `keys.log` is missing, damaged, cut or cannot be read | No key is good, and `list` and the health file say so and why. A person puts the whole file back with mode 0600, or runs `read-key remove --all`, which keeps an unreadable one under another name, and makes new keys |
+| `keys.log` is missing, damaged, cut or cannot be read | No key is good, and `list` and the health file say so and why. A person runs `read-key remove --all`, which keeps an unreadable one under another name, and makes new keys. No copy of the log is put back |
 | A machine that was copied | Both hold the same private key and the same keys, and a reader cannot tell them apart. The same steps are run on the copy. A copy that starts more than an hour later is noticed, see "An old state is noticed". One that starts within the hour is not, as it is the same in every file |
 | The factory was on 2.3 for a while | 2.3 has no command to remove a key, so one lost in that time is still in the store. The same steps are run on the return |
 | The unit was started before a secret was added | The mask does not know that secret by its value until `tehas-read.service` is started again |

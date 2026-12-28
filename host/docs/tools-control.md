@@ -748,8 +748,8 @@ it does not ask whether the interface is on.
   was taken out before and stood in the list again, or `closed`, see below.
 - **`remove <id>`** takes a key out. It is refused at the next request. An id
   that is not there is no error: the answer names the home that was looked in,
-  and says whether the key was taken out before or never made there. Without
-  `TEHAS_HOME` that is the home of this account.
+  and says whether the key was taken out before or `keys.log` has none of that id.
+  Without `TEHAS_HOME` that is the home of this account.
 - **`remove --all`** takes out every key, also an unknown one, and works on a
   list that cannot be read. Use it after a restore of the home or the machine,
   on a copy of a machine, and when a list cannot be trusted. It ends the keys of
@@ -763,11 +763,11 @@ program. The commands take an id, which is no secret.
 command and the health run hold the list against it, so an old `keys.json` that is
 put back alone brings no key back whose removal ended with 0. If `keys.log` is missing, damaged, cut or cannot be
 read, **no key is good**: `list` shows the keys as `closed`, and `list` and the
-health run say why. Then do one of two things:
-
-- Put the whole file back, with mode 0600 (`chmod 600`).
-- Run `tehas read-key remove --all` and make new keys. A file that cannot be read,
-  or what else stands in its place, is kept beside it as `keys.log.aside-<time>-<number>`.
+health run say why. Then run `tehas read-key remove --all` and make new keys. A file that
+cannot be read, or what else stands in its place, is kept beside it as
+`keys.log.aside-<time>-<number>`. Put neither that file nor another copy of `keys.log`
+back: a key that was taken out since could open again. Only where the file itself is whole
+and has a wrong mode, `chmod 600` is enough.
 
 **A key that `keys.log` alone has** was made and never taken out, and `keys.json` does
 not hold it. It opens nothing, but an older `keys.json` that is put back would open it.
