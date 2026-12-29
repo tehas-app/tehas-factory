@@ -16,7 +16,7 @@ t_eq "$(cat "$th/libexec/analytics")" "an analytics built from source"
 t_eq "$(stat -c %a "$th/libexec/analytics")" 755
 t_eq "$(cut -d' ' -f2 "$th/libexec/analytics.stamp")" "$(sha256sum <"$th/libexec/analytics" | cut -d' ' -f1)"
 [ "$(cut -d' ' -f1 "$th/libexec/analytics.stamp")" != "$(cut -d' ' -f1 "$th/libexec/console.stamp")" ] || t_bad "analytics and the console have the same source checksum"
-[ -s "$th/libexec/tehas-mcp.stamp" ] && [ "$th/libexec/tehas-mcp.stamp" -ot "$th/libexec/console.stamp" ] || t_bad "the MCP server was not put in before the console, whose line of sums it reads"
+for prog in tehas-mcp tehas-read; do [ -s "$th/libexec/$prog.stamp" ] && [ "$th/libexec/$prog.stamp" -ot "$th/libexec/console.stamp" ] || t_bad "$prog was not put in before the console, whose line of sums it reads"; done
 t_run "$part/install.sh --check"
 t_contains "$t_out" "Installed:    OK"
 
@@ -64,7 +64,7 @@ t_contains "$t_out" "differs: $th/libexec/store"
 t_contains "$t_out" "differs: $th/libexec/console"
 t_run "$part/install.sh"
 t_eq "$t_rc" 0
-t_eq "$(t_calls cargo | wc -l)" 3; [ "$th/libexec/tehas-mcp.stamp" -ot "$th/libexec/console.stamp" ] || t_bad "the update did not put the MCP server in before the console"
+t_eq "$(t_calls cargo | wc -l)" 4; for prog in tehas-mcp tehas-read; do [ "$th/libexec/$prog.stamp" -ot "$th/libexec/console.stamp" ] || t_bad "the update did not put $prog in before the console"; done
 t_contains "$(t_calls cargo)" "build --release --locked --offline --quiet --manifest-path $part/console/Cargo.toml --target-dir $T/target -p store"
 t_contains "$(t_calls cargo)" "-p console"
 t_eq "$(stat -c %a "$th/libexec/store")" 755
