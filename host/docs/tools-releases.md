@@ -411,6 +411,20 @@ tools when its tag moves, on its next `bootstrap.sh user`.
 
 ### The release workflow
 
+Before a tag, look what runs and what waits on GitHub's own machines: it runs a
+fixed number of them for the organisation at once, and a job past that number
+waits, a release's too. Ask in each repository of the organisation:
+
+```
+gh run list --status in_progress
+gh run list --status queued
+```
+
+The nightly `fuzz` run may be put off: `gh run cancel <id>`, and after the
+release `gh workflow run fuzz.yml`. It publishes nothing and holds no tag back.
+It takes 8 machines at a time. Its schedule names a time of the night, and
+GitHub may start it hours later. Let a `release-gate` or a `release` run go on.
+
 `.github/workflows/release.yml` runs on the push of a `vX.Y.Z` tag, or of a
 prerelease tag (below), on clean
 GitHub-hosted runners (`ubuntu-24.04`), not on the organisation's own runners
