@@ -1452,14 +1452,21 @@ pub fn migrate(
         // which is why `migrate` gives its own lock back before it comes here:
         // SQLite will not run `VACUUM INTO` from within one, and the two would
         // not nest.
-        0 => write_schema(
-            conn,
-            now,
-            &settings.version,
-            &settings.commit,
-            &settings.instance,
-            &settings.repo,
-        ),
+        0 => {
+            let laid = write_schema(
+                conn,
+                now,
+                &settings.version,
+                &settings.commit,
+                &settings.instance,
+                &settings.repo,
+            );
+            // Another migrate may have laid it since `from` was read.
+            match conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)) {
+                Ok(SCHEMA_VERSION) => Ok(()),
+                _ => laid,
+            }
+        }
         // A store older than v1.4 wrote: this release has no steps for it.
         from if (1..OLDEST).contains(&from) => migrable(file, from),
         // Every step above the schema the store was found at, in the order the
