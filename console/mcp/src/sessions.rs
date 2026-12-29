@@ -5,6 +5,7 @@
 
 use crate::args::{Arg, Args};
 use crate::error::{self, Absent, BadSource, Fault, ReadError, SourceFile};
+use crate::read::schema::Schema;
 use crate::snapshot::{Fact, Loose, Many, Scalar, Session, Snapshot};
 use crate::spec::Spec;
 use crate::tools::{self, word, Dirs, Links};
@@ -629,7 +630,35 @@ impl From<ListAnswer> for Map<String, Value> {
     }
 }
 
+/// The links that the tools give of `dirs`, or none for the read interface,
+/// which reads no file for them.
+type Linking = fn(&Dirs) -> Result<Linker, ReadError>;
+
+fn unlinked(_: &Dirs) -> Result<Linker, ReadError> {
+    Ok(Linker(None))
+}
+
 pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ReadError> {
+    list_by(dirs, asked, linker, None)
+}
+
+/// The list of the read interface: without links, and a run that does not fit
+/// `own`, its schema there, is left out and counted, as one that misfits the
+/// tool's.
+pub(crate) fn read_list(
+    dirs: &Dirs,
+    asked: &ListArgs,
+    own: &Schema,
+) -> Result<ListAnswer, ReadError> {
+    list_by(dirs, asked, unlinked, Some(own))
+}
+
+fn list_by(
+    dirs: &Dirs,
+    asked: &ListArgs,
+    linking: Linking,
+    own: Option<&Schema>,
+) -> Result<ListAnswer, ReadError> {
     let ListArgs {
         outcome,
         kind,
@@ -646,7 +675,7 @@ pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ReadErro
     let json_of = |f: &Scalar| serde_json::to_value(f).expect("a scalar serialises");
 
     let snap = open(dirs)?;
-    let links = linker(dirs)?;
+    let links = linking(dirs)?;
     let eq = |s: &Session, key: &str, want: &Option<String>| {
         want.as_deref().is_none_or(|w| s.text(key) == Some(w))
     };
@@ -694,7 +723,7 @@ pub(crate) fn list(dirs: &Dirs, asked: &ListArgs) -> Result<ListAnswer, ReadErro
             continue;
         }
         let o = summary(&s);
-        if crate::conform::check(&o, &item).is_err() {
+        if crate::conform::check(&o, &item).is_err() || own.is_some_and(|own| !own.fits(&o)) {
             left_out += 1;
             continue;
         }
@@ -757,6 +786,15 @@ impl From<SessionAnswer> for Map<String, Value> {
 }
 
 pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ReadError> {
+    one_by(dirs, asked, linker)
+}
+
+/// The run of the read interface, without links.
+pub(crate) fn read_one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ReadError> {
+    one_by(dirs, asked, unlinked)
+}
+
+fn one_by(dirs: &Dirs, asked: &OneArgs, linking: Linking) -> Result<SessionAnswer, ReadError> {
     let json_of = |f: &Scalar| serde_json::to_value(f).expect("a scalar serialises");
     let id = asked.id.as_str();
     let snap = open(dirs)?;
@@ -799,7 +837,7 @@ pub(crate) fn one(dirs: &Dirs, asked: &OneArgs) -> Result<SessionAnswer, ReadErr
         .filter_map(|l| Some(json!({"file": l.word()?, "bytes": l.bytes()?})))
         .collect();
     s.insert("logs".into(), Value::Array(logs));
-    let (i, p) = session_links(&linker(dirs)?, &raw);
+    let (i, p) = session_links(&linking(dirs)?, &raw);
     if let Some(v) = i {
         s.insert("issueUrl".into(), json!(v));
     }

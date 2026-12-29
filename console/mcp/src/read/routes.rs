@@ -3,6 +3,7 @@
 //! not compile, and there is no answer for "any other".
 
 use super::refusal::{Refusal, Source, UNKNOWN};
+use super::schema;
 use crate::args::Args;
 use crate::decisions::DecisionsArgs;
 use crate::events::EventsArgs;
@@ -196,10 +197,10 @@ impl<'r> Opened<'r, '_> {
             Route::Endings => given.map(|_| Call::Endings)?,
             Route::Events => Call::Events(EventsArgs::read(&given?)?),
             Route::Decisions => Call::Decisions(DecisionsArgs::read(&given?)?),
-            Route::Runs => Call::Sessions(ListArgs::read(&given?)?),
+            Route::Runs => Call::ReadSessions(ListArgs::read(&given?)?, schema::of_a_listed_run()),
             Route::Run => {
                 let read = OneArgs::read(&Args::from(json!({ "id": part })))?;
-                given.map(|_| Call::Session(read))?
+                given.map(|_| Call::ReadSession(read))?
             }
             Route::Stop => {
                 let issue = Args::from(json!({ "issue": whole(part) }));

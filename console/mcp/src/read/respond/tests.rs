@@ -456,53 +456,136 @@ fn a_run_that_is_not_kept_is_an_old_marker_or_no_run_with_the_days() {
 }
 
 // Harm: a reader takes a run that lacks what it decides on, or a word that the
-// document has not.
+// document has not. Or one odd run hides all the others.
 #[test]
-fn runs_that_misfit_are_no_source() {
+fn a_run_that_misfits_is_left_out_of_the_list_and_alone_it_is_no_source() {
     let world = World::new("misfits");
     let key = world.key(1, &[Right::Runs]);
     let id = "work-7-1792485967";
     let good = json!({"id": id, "kind": "work", "issue": 7, "started": iso(now() - 600)});
-    let ask_both = || {
-        ["/v1/runs".to_string(), format!("/v1/runs/{id}")]
-            .map(|address| ask(&world, &get(&address, &key)))
+    let mut other = good.clone();
+    other["id"] = json!("work-8-1792485967");
+    let ask_both = |run: &Value| {
+        world.put_runs(30, &iso(now()), &[run, &other]);
+        let list = ask(&world, &get("/v1/runs", &key));
+        assert_eq!(list.status, 200, "{run}: {list:?}");
+        let list: Value = serde_json::from_str(&list.body).unwrap();
+        (list, ask(&world, &get(&format!("/v1/runs/{id}"), &key)))
     };
-    world.put_runs(30, &iso(now()), &[&good]);
-    assert_eq!(ask_both().map(|got| got.status), [200, 200]);
+    let (list, one) = ask_both(&good);
+    assert_eq!(list["runs"].as_array().unwrap().len(), 2);
+    assert_eq!((list.get("leftOut"), one.status), (None, 200));
     let none = || Got::is(Refusal::NoSource(Source::Runs));
     let mut without = good.clone();
     without.as_object_mut().unwrap().remove("issue");
     let mut untimed = good.clone();
     untimed["ended"] = json!("SECRET");
-    for run in [without, untimed] {
-        world.put_runs(30, &iso(now()), &[&run]);
-        // The tools let both through.
-        for (tool, args) in [
-            ("factory_sessions", json!({})),
-            ("factory_session", json!({"id": id})),
-        ] {
-            tools::call(&world.factory.dirs, tool, &args.into()).unwrap();
-        }
-        assert_eq!(ask_both(), [none(), none()], "{run}");
+    for run in [&without, &untimed] {
+        let (list, one) = ask_both(run);
+        assert_eq!(one, none(), "{run}");
+        let ids: Vec<&Value> = list["runs"].as_array().unwrap().iter().collect();
+        assert_eq!((ids.len(), &ids[0]["id"]), (1, &other["id"]), "{run}");
+        assert_eq!(list["leftOut"], 1, "{run}");
+        // The tools let both through, as before.
+        let of_tool =
+            |tool: &str, args: Value| match tools::call(&world.factory.dirs, tool, &args.into())
+                .unwrap()
+            {
+                Output::Json(v) => v,
+                Output::Blob { .. } => panic!("{tool} gave a file"),
+            };
+        let list = of_tool("factory_sessions", json!({}));
+        assert_eq!(list["sessions"].as_array().unwrap().len(), 2, "{run}");
+        assert!(list.get("leftOut").is_none(), "{list}");
+        assert_eq!(
+            of_tool("factory_session", json!({"id": id}))["session"]["id"],
+            id
+        );
     }
+    // The list says nothing of a run's logs.
     let mut log = good.clone();
     log["logs"] = json!([{"word": "SECRET", "name": "a", "bytes": 1}]);
-    world.put_runs(30, &iso(now()), &[&log]);
-    let [list, one] = ask_both();
-    assert_eq!((list.status, one), (200, none()));
-    // The tools' own check leaves it out of the list and says so.
+    let (list, one) = ask_both(&log);
+    assert_eq!((list["runs"].as_array().unwrap().len(), one), (2, none()));
+    // One that the tools leave out too.
     let mut odd = good.clone();
     odd["outcome"] = json!("SECRET");
-    world.put_runs(30, &iso(now()), &[&odd]);
-    let [list, one] = ask_both();
-    let list: Value = serde_json::from_str(&list.body).unwrap();
-    assert_eq!((&list["runs"], &list["leftOut"]), (&json!([]), &json!(1)));
-    assert_eq!(one, none());
-    // The links come from the status, and a broken one is said.
-    world.put_runs(30, &iso(now()), &[&good]);
-    std::fs::write(world.factory.dirs.live.join("status.json"), "{").unwrap();
-    let live = || Got::is(Refusal::NoSource(Source::Live));
-    assert_eq!(ask_both(), [live(), live()]);
+    let (list, one) = ask_both(&odd);
+    assert_eq!((&list["leftOut"], one), (&json!(1), none()));
+}
+
+// Harm: a run that is left out ends the list, shortens a page, or makes the
+// next page begin at another place, and a run is lost or given twice.
+#[test]
+fn over_the_pages_each_run_that_fits_is_given_once() {
+    let world = World::new("pages");
+    let key = world.key(1, &[Right::Runs]);
+    for fits in 0..1u32 << 7 {
+        let runs: Vec<Value> = (0..7)
+            .map(|n| {
+                let mut run = json!({"id": format!("work-{}-1792485967", n + 1), "kind": "work",
+                    "issue": n + 1, "started": iso(now() - 600 - n)});
+                if fits & 1 << n == 0 {
+                    run.as_object_mut().unwrap().remove("issue");
+                }
+                run
+            })
+            .collect();
+        world.put_runs(30, &iso(now()), &runs);
+        let want: Vec<i64> = (1..=7).filter(|n| fits & 1 << (n - 1) != 0).collect();
+        let (mut got, mut before) = (Vec::new(), String::new());
+        loop {
+            let page = ask(&world, &get(&format!("/v1/runs?limit=2{before}"), &key));
+            assert_eq!(page.status, 200, "{fits:b} {page:?}");
+            let page: Value = serde_json::from_str(&page.body).unwrap();
+            let rows = page["runs"].as_array().unwrap();
+            got.extend(rows.iter().map(|run| run["issue"].as_i64().unwrap()));
+            let Some(next) = page.get("next") else {
+                break;
+            };
+            assert_eq!((rows.len(), next), (2, &rows[1]["id"]), "{fits:b}");
+            assert!(got.len() < want.len(), "{fits:b}: nothing comes after it");
+            before = format!("&before={}", next.as_str().unwrap());
+        }
+        assert_eq!(got, want, "{fits:b}");
+        // On one page every run that was left out is counted.
+        let all = ask(&world, &get("/v1/runs", &key));
+        let all: Value = serde_json::from_str(&all.body).unwrap();
+        let left = 7 - want.len();
+        assert_eq!(
+            all["leftOut"].as_u64().unwrap_or(0),
+            left as u64,
+            "{fits:b}"
+        );
+    }
+}
+
+// Harm: a file that is read for links alone, which this server does not give,
+// hides the runs.
+#[test]
+fn the_runs_are_the_same_with_a_broken_status_and_with_none() {
+    let world = World::new("no-status");
+    let key = world.key(1, &[Right::Runs]);
+    let file = world.factory.dirs.live.join("status.json");
+    let both = || {
+        [Route::Runs, Route::Run].map(|route| {
+            let got = ask(&world, &get(&good(route), &key));
+            assert_eq!(got.status, 200, "{route:?} {got:?}");
+            got
+        })
+    };
+    let whole = both();
+    std::fs::write(&file, "{").unwrap();
+    assert_eq!(both(), whole);
+    // The tools give links, and say that they could not read them.
+    for (tool, args) in [
+        ("factory_sessions", json!({})),
+        ("factory_session", json!({"id": "work-7-1792485967"})),
+    ] {
+        assert!(tools::call(&world.factory.dirs, tool, &args.into()).is_err());
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(both(), whole);
 }
 
 // Harm: a stranger learns which routes there are, or a key what it may not
