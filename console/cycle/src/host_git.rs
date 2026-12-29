@@ -177,6 +177,12 @@ impl<'a> Pace<'a> {
         self.stop.load(Ordering::SeqCst)
     }
 
+    /// Whether the time has been over for [`STOP_GRACE`], in which a call ends by
+    /// its own `timeout`.
+    fn long_over(&self) -> bool {
+        self.until.elapsed() >= STOP_GRACE
+    }
+
     /// Asked before and after each call and in each long loop.
     pub fn check(&self) -> Result<(), Halt> {
         if self.stopped() {
@@ -557,10 +563,11 @@ pub fn read_by<T>(
 }
 
 /// Take what `child` says with `read` and wait for its end. `child` leads a
-/// process group, which gets a TERM when `pace` is stopped or the folder of
-/// `watch` holds too much, and a KILL when it is still there [`STOP_GRACE`] later:
-/// a git that says nothing would hold the read. The last answer says whether it
-/// was the folder.
+/// process group, which gets a TERM when `pace` is stopped or long over or the
+/// folder of `watch` holds too much, and a KILL when it is still there
+/// [`STOP_GRACE`] later: a git that says nothing would hold the read, and so would
+/// a helper that git started as its `timeout` ended it. The last answer says
+/// whether it was the folder.
 fn watched<T>(
     child: &mut Child,
     pace: &Pace,
@@ -574,7 +581,7 @@ fn watched<T>(
             let lives = |wait| end.recv_timeout(wait) == Err(RecvTimeoutError::Timeout);
             while lives(LOOKS) {
                 let grown = watch.as_mut().is_some_and(|w| w.over_now());
-                if grown || pace.stopped() {
+                if grown || pace.stopped() || pace.long_over() {
                     signalled("-TERM", &group);
                     if lives(STOP_GRACE) {
                         signalled("-KILL", &group);
@@ -859,7 +866,7 @@ mod tests {
         let began = Instant::now();
         let mut cmd = late.git(&std::env::temp_dir());
         cmd.args(["-c", "alias.wait=!sleep 20", "wait"]);
-        assert!(cmd.output().is_ok_and(|o| !o.status.success()));
+        assert_ne!(answered(cmd, 100, &late).unwrap().unwrap().rc, 0);
         assert!(began.elapsed() < Duration::from_secs(10));
         stop.store(true, Ordering::SeqCst);
         assert_eq!(
@@ -1058,6 +1065,22 @@ esac
                 assert_ne!(rc, Some(0));
                 ended.duration_since(asked)
             });
+            assert!(took < Duration::from_secs(most), "{trap:?}: {took:?}");
+        }
+    }
+
+    /// A helper of git that a TERM did not end holds the streams after git is gone.
+    #[test]
+    fn a_helper_that_outlives_the_time_is_ended() {
+        let stop = AtomicBool::new(false);
+        for (trap, most) in [("", 6), ("trap '' TERM; ", 10)] {
+            let pace = Pace::new(Duration::ZERO, &stop);
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", &format!("({trap}sleep 20) & exit 3")]);
+            let began = Instant::now();
+            let said = answered(cmd, 100, &pace).unwrap().unwrap();
+            assert_eq!(said.rc, 3);
+            let took = began.elapsed();
             assert!(took < Duration::from_secs(most), "{trap:?}: {took:?}");
         }
     }
