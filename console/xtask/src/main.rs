@@ -96,6 +96,7 @@ mod pack;
 mod pins;
 mod plugin_types;
 mod polyfills;
+mod relied;
 mod requires;
 mod resolver;
 mod run;

@@ -20,9 +20,11 @@
 //! CHANGELOG.md says it ([`said`]).
 //!
 //! A release is held to its api/requires.json here too, for the same workflow
-//! step runs before anything is built ([`requires`]).
+//! step runs before anything is built ([`requires`]), and a patch to what an
+//! industry of its minor relies on ([`relied`]).
 
 use crate::notes;
+use crate::relied;
 use crate::requires;
 use crate::tag::section;
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,14 +57,18 @@ fn whole(list: &str) -> bool {
 
 /// What the task prints for `tag` in the checkout `root`, and its status:
 /// that of the names ([`compared`]), 1 when the release does not say rightly
-/// which industry it needs, and 2 when that cannot be read.
+/// which industry it needs or, a patch, changes what one relies on, and 2 when
+/// that cannot be read.
 pub fn check(root: &Path, tag: &str, published: Option<&str>) -> (u8, String) {
     let (code, text) = compared(root, tag, published);
     if code == 2 {
         return (code, text);
     }
-    match requires::held_at(root, tag, &format!("refs/tags/{tag}")) {
-        Ok(_) => (code, text),
+    let rev = format!("refs/tags/{tag}");
+    let said = requires::held_at(root, tag, &rev).and_then(|_| relied::held_at(root, tag, &rev));
+    match said {
+        Ok(told) if told.is_empty() => (code, text),
+        Ok(told) => (code, format!("{text}\n- {}\n", told.join("\n- "))),
         Err(why) => {
             eprintln!("api-changes: {why}");
             match why {

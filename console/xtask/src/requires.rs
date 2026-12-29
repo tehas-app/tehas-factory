@@ -9,8 +9,8 @@ use std::path::Path;
 
 pub const FILE: &str = "api/requires.json";
 
-/// The first minor whose releases hold the file.
-const SINCE: (u64, u64) = (2, 4);
+/// The first minor whose releases hold the file, and the list of [`crate::relied`].
+pub const SINCE: (u64, u64) = (2, 4);
 /// What an industry reads of the file at the most.
 const MOST: usize = 1024;
 

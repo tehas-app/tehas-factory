@@ -1472,9 +1472,19 @@ pub fn run(
     }
     // An industry reads from the package which industry it needs, so a head
     // that does not say it, or says it wrongly for this tag, is not tagged.
-    if let Err(m) = crate::requires::held_at(root, &next, &head) {
-        say!("tag-release: {m}; nothing was tagged");
-        return 1;
+    // Nor is a patch that changes what an industry of its minor relies on.
+    let industrys = crate::requires::held_at(root, &next, &head)
+        .and_then(|_| crate::relied::held_at(root, &next, &head));
+    match industrys {
+        Ok(told) => {
+            for line in told {
+                say!("tag-release: {line}");
+            }
+        }
+        Err(m) => {
+            say!("tag-release: {m}; nothing was tagged");
+            return 1;
+        }
     }
     // A release candidate and a final never stand on the plugin's alpha:
     // its alphas move the plugin's interface freely and only its beta

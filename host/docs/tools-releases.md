@@ -744,6 +744,38 @@ has to be upgraded before a factory takes the patch: then it names that
 industry. No check asks whether the industry it names exists: look at the number
 twice.
 
+### What a patch may not change
+
+From 2.4 on an industry takes a factory to a later patch of the minor that it
+carries, without a patch of its own. So a patch changes nothing that such an
+industry relies on. `console/xtask/relied-on.json` lists it, besides the public
+names and the schemas: the systemd units, the exit statuses, the parts and
+options of `bootstrap.sh` and `install.sh`, the headers between the adapter
+host and a gateway, the required settings, the columns of `host/labels.tsv`,
+what the package holds, where things stand on a machine, the markers of
+`host/markers.tsv`, the names that a factory and a cycle's work go by and the major of pi-rukas that it follows, the versions of
+the two stores' schemas and the public signing key.
+
+Two things may change in a patch, and the release's run and the tag command name
+them. The package may grow, for a fix can need a new program; nothing goes from
+it. And pi-rukas may move within its major, from 3.0 to 3.1: whoever prepares the
+patch then looks whether a cycle still works in `.worktrees/lean-<n>` and still
+writes the word `pi-rukas:handoff`, which an industry reads. What belongs to a
+feature that is still being built is not in the list; the pull request that
+ships the feature brings it in.
+
+A test holds the list to the code in every commit: what the code has no more is
+red. For most kinds what the list lacks is red too. The places on a machine, the
+names and the single files that an industry reads out of the package are written by
+hand, and no test sees one that is missing: whoever adds something that an industry
+is to read there adds it to the list. Until vX.Y.0 a pull request that changes one
+of these changes the list with it. From vX.Y.0 on the list is
+frozen: `scripts/tag-release.sh`, in a dry run too, and the release workflow
+before it builds refuse a patch whose list is not that of vX.Y.0, and name
+each entry. **A fix that needs a step of the store's schema, a new required
+setting or another of these waits for the next minor, or a person changes the
+check itself, in `console/xtask/src/relied.rs`, in a reviewed pull request.**
+
 ### Withdrawing a plugin version
 
 A bad version of the adapter's plugin, the adapter plugin the release pins in

@@ -88,10 +88,23 @@ impl Repo {
         fs::write(self.dir.join(requires::FILE), text).unwrap();
     }
 
+    /// The list that an industry of the minor relies on, with its store's
+    /// schema.
+    fn relied(&self, store: u64) {
+        let file = self.dir.join(relied::FILE);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            file,
+            format!("{{\"package\": [\"api\"], \"store\": {store}}}\n"),
+        )
+        .unwrap();
+    }
+
     fn tag(&self, tag: &str, surface: &str, schema: &str) {
         fs::write(self.dir.join("api/surface-2.3.txt"), surface).unwrap();
         fs::write(self.dir.join("api/status.schema.json"), schema).unwrap();
         self.needs(&format!("{}.0", &tag[..4]));
+        self.relied(39);
         self.git(&["add", "."]);
         self.git(&["commit", "--quiet", "--allow-empty", "-m", tag]);
         self.git(&["tag", tag]);
@@ -159,6 +172,40 @@ fn a_release_that_does_not_say_which_industry_it_needs_stops() {
     // word against its file.
     r.git(&["tag", "-d", "v2.4.0"]);
     assert_eq!(tagged("v2.4.3", &|| ()), (2, String::new()));
+}
+
+/// The list goes with the code until vX.Y.0 and not a step further.
+#[test]
+fn a_patch_that_changes_what_an_industry_relies_on_stops() {
+    let r = Repo::new();
+    let tagged = |tag: &str, store: u64| {
+        r.relied(store);
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "--quiet", "--allow-empty", "-m", tag]);
+        r.git(&["tag", tag]);
+        check(&r.dir, tag, None)
+    };
+    r.tag("v2.4.0-rc.1", SURFACE, SCHEMA);
+    assert_eq!(tagged("v2.4.0-rc.2", 40).0, 0);
+    assert_eq!(tagged("v2.4.0", 41).0, 0);
+    assert_eq!(tagged("v2.4.1", 41).0, 0);
+    let (code, text) = tagged("v2.4.2", 42);
+    assert_eq!(code, 1, "{text}");
+    let why =
+        "v2.4.2 changes what it relies on since v2.4.0: store: `41` is gone; store: `42` is new\n";
+    assert!(text.ends_with(why), "{text}");
+    // Held to vX.Y.0, whatever the patch before it says.
+    assert_eq!(tagged("v2.4.3", 42).0, 1);
+    assert_eq!(tagged("v2.4.4", 41).0, 0);
+    // A patch may bring a program, and the page of the run names it.
+    let list = r#"{"package": ["api", "libexec/mend"], "store": 41}"#;
+    fs::write(r.dir.join(relied::FILE), list).unwrap();
+    r.git(&["commit", "--quiet", "-am", "a program"]);
+    r.git(&["tag", "v2.4.5"]);
+    let (code, text) = check(&r.dir, "v2.4.5", None);
+    assert_eq!(code, 0, "{text}");
+    let says = "\n- New in the package since v2.4.0: `libexec/mend`.\n";
+    assert!(text.ends_with(says), "{text}");
 }
 
 #[test]

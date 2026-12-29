@@ -809,6 +809,13 @@ fn a_head_that_does_not_say_which_industry_it_needs_is_not_tagged_even_dry() {
     assert_eq!(code, 1, "{heard}");
     says(&heard, "a release of v2.4 needs one of v2.4");
     let (code, heard) = needs("v2.4.0-alpha.1");
+    assert_eq!(code, 1, "{heard}");
+    says(
+        &heard,
+        "v2.4.0-alpha.1 has no console/xtask/relied-on.json; nothing was tagged",
+    );
+    r.write("up/console/xtask/relied-on.json", "{}\n");
+    let (code, heard) = needs("v2.4.0-alpha.2");
     assert_eq!(code, 0, "{heard}");
     says(&heard, "would tag");
     assert_eq!(r.tags(), "v0.1.0");
@@ -1437,7 +1444,8 @@ fn the_command_takes_the_roads_that_the_release_workflow_takes() {
         "up/api/requires.json",
         "{\"api\": 1, \"industry\": \"v2.4.0\"}\n",
     );
-    r.commit("the industry that every 2.4 of the table needs");
+    r.write("up/console/xtask/relied-on.json", "{}\n");
+    r.commit("what an industry reads of every 2.4 of the table");
     r.changelog(TWO_MINORS);
     let origin = |a: &[&str]| r.git(&[&["-C", "work"], a].concat());
     origin(&["fetch", "--quiet", "origin"]);

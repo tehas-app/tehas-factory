@@ -468,6 +468,8 @@ fn the_setting_is_read_in_one_place() {
     let naming = |word: &str| {
         let mut found: Vec<String> = files
             .iter()
+            // Tests alone, which name the features of a release's frozen list.
+            .filter(|file| **file != root.join("xtask/src/relied/tests.rs"))
             .filter(|file| {
                 let text = fs::read_to_string(file).unwrap();
                 let product = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
