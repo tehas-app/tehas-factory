@@ -705,6 +705,14 @@ fn what_one_cycle_wrote_in_its_own_state_is_not_what_the_next_cycle_of_the_issue
 fn exactly_the_documented_variables_are_passed_in() {
     let (w, _) = ran("variables");
     assert_eq!(env_names(&w), want_and(&[]));
+    // Who commits there is who git's settings of the account name.
+    for (n, key, value) in [
+        (2, "user.name", "Test Bot"),
+        (3, "user.email", "bot@example.com"),
+    ] {
+        assert_eq!(given_value(&w, &format!("GIT_CONFIG_KEY_{n}")), key);
+        assert_eq!(given_value(&w, &format!("GIT_CONFIG_VALUE_{n}")), value);
+    }
 }
 
 /// The marks and the folder by which a program of the host finds the

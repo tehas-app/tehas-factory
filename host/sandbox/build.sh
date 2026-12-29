@@ -198,11 +198,35 @@ if [ -x "$ready/vipune" ] && [ -x "$ready/oo" ] &&
   tools=("--build-arg=TOOLS_FROM=prebuilt-tools" "--build-context=prebuilt-tools=$ready")
 fi
 rm -rf "$scratch"
+# git in <checkout>, with no hook and no file system monitor. The words are those
+# of console/core/src/git_pins.rs, and console/xtask/tests/git_starts.rs holds
+# them and the one text of this function.
+pinned_git() { # <checkout> <word>...
+  local dir=$1 name pins=(-c core.hooksPath=/dev/null -c core.fsmonitor=false
+    -c fetch.recurseSubmodules=false -c submodule.recurse=false)
+  shift
+  for name in applypatch-msg pre-applypatch post-applypatch pre-commit \
+    pre-merge-commit prepare-commit-msg commit-msg post-commit pre-rebase \
+    post-checkout post-merge pre-push pre-receive update proc-receive \
+    post-receive post-update reference-transaction push-to-checkout pre-auto-gc \
+    post-rewrite sendemail-validate fsmonitor-watchman p4-changelist \
+    p4-prepare-changelist p4-post-changelist p4-pre-submit post-index-change; do
+    pins+=(-c "hook.$name.enabled=false")
+  done
+  while IFS= read -r -d '' name; do
+    name=${name#hook.}
+    case $name in *.*) name=${name%.*} ;; *) name= ;; esac
+    pins+=("--config-env=hook.$name.enabled=TEHAS_HOOK_OFF")
+  done < <(unset GIT_CONFIG && git -C "$dir" config --name-only -z --get-regexp '^hook\.')
+  # 1 says that the settings hold none.
+  wait "$!" || [ "$?" = 1 ] || return 128
+  TEHAS_HOOK_OFF=false git -C "$dir" "${pins[@]}" "$@"
+}
 if ! why=$("$console" rukas fetch "$clone" "$head" 2>&1); then
   echo "build: $why" >&2
   exit 1
 fi
-if ! git -C "$clone" archive --add-file="$base_recipe" "$head" |
+if ! pinned_git "$clone" archive --add-file="$base_recipe" "$head" |
   docker build -f base.Dockerfile -t "$base" \
     "--build-arg=TEHAS_UID=$uid" \
     "--build-arg=GITHUB_SHA=$head" \

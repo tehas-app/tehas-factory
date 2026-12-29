@@ -48,6 +48,13 @@ on [the contract](/contract).
 | `~/.pi/agent/`                       | Pi user configuration (models, MCP servers)                             |
 | `~/.config/tehas/`                   | Secrets and the `instance-dir` pointer. Never in git                    |
 
+**Git hooks.** tehas runs no git hook and no file system monitor in
+`~/tehas/platform`, in the product checkout and in `~/tehas/repos/pi-rukas`. One
+of your own there runs when you use git yourself. The other programs that your git
+settings name do run when tehas uses git there: ssh, a credential helper, gpg, a
+filter, a text conversion or a merge driver. Name each by its whole path, and none by
+a path inside a checkout, whose files change with each merge.
+
 **The cleaner.** `tehasbot clean`, from `tehas-clean.timer` once an hour, removes
 what the host can make again once nothing has touched it for
 `TEHAS_CLEAN_AFTER` hours (24 unless the instance says otherwise): the build

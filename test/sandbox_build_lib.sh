@@ -50,7 +50,7 @@ cp "$T_ROOT/test/fixtures/smoke-lean.json" "$fx/smoke"
 # build given the file named in $fx/build-fails fails. fx_ids answers the
 # inspects of an instance layer's check.
 t_stub git 'if [ "$1" = -C ]; then
-  case "$3" in
+  shift 2; while [ "$1" = -c ]; do shift 2; done; case "$1" in
     cat-file) [ ! -e "$T/fx/no-commit" ] ;;
     fetch) case "$*" in
         *--tags*) [ ! -e "$T/fx/fetch-brings" ] || rm -f "$T/fx/no-commit" ;;

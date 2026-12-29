@@ -841,8 +841,10 @@ esac; fi"#
         self.stub(
             GIT_BIN,
             &format!(
-                r#"case "$1 $3" in
-  "-C cat-file" | "-C archive") case $2 in */repos/pi-rukas) exit 0 ;; esac ;;
+                r#"case " $* " in
+  *"/repos/pi-rukas "*" cat-file "* | *"/repos/pi-rukas "*" archive "*) exit 0 ;;
+  *"/repos/pi-rukas config "*) exit 1 ;;
+  *"/repos/pi-rukas --version "*) echo "git version 2.53.0"; exit 0 ;;
 esac
 if [ "$1" = ls-remote ]; then
   for a in "$@"; do

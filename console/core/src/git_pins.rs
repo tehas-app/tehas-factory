@@ -15,14 +15,18 @@ macro_rules! fixed {
         /// Every event of git's githooks page.
         pub const EVENTS: &[&str] = &[$($event),*];
 
-        /// The words of every call: the folder of the hooks, the monitor, and
-        /// each event of the settings' hooks. A git that does not know a word
-        /// leaves it.
+        /// The words of every call: the folder of the hooks, the monitor, no way
+        /// into the submodules, whose settings nobody reads here, and each event of
+        /// the settings' hooks. A git that does not know a word leaves it.
         pub const PINS: &[&str] = &[
             "-c",
             "core.hooksPath=/dev/null",
             "-c",
             "core.fsmonitor=false",
+            "-c",
+            "fetch.recurseSubmodules=false",
+            "-c",
+            "submodule.recurse=false",
             $("-c", concat!("hook.", $event, ".enabled=false")),*
         ];
     };
@@ -41,7 +45,9 @@ fixed! {
 /// The newest git that these pins were tried with.
 pub const TRIED: Version = Version(2, 56);
 
-/// The first git whose settings name hooks.
+/// The first git whose settings name hooks. From here on each is turned off by its
+/// name, in the newer ones too that know a word for an event: that word counts for
+/// nothing where the settings also hold a hook of the event's name.
 const NAMED: Version = Version(2, 54);
 
 /// A version of git: its first two numbers.
@@ -171,7 +177,9 @@ pub fn pins(git: &str, ask: impl Fn() -> Command) -> Pins {
 
 /// The names of the hooks that the settings hold, or None where they could not
 /// all be read. A key without a name belongs to the hook with the empty one.
+/// `git config` alone takes GIT_CONFIG for the one file to read, so it is not told.
 fn names(mut ask: Command) -> Option<BTreeSet<String>> {
+    ask.env_remove("GIT_CONFIG");
     ask.args(["config", "--name-only", "-z", "--get-regexp", r"^hook\."]);
     let (status, said) = answer(&mut ask)?;
     // 1 says that no key matches.

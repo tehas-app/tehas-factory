@@ -333,12 +333,7 @@ pub(crate) fn masked() -> Result<(Vec<String>, String), String> {
         .map_err(|e| format!("could not read /dev/urandom: {e}"))?;
     // Standard error stays the command's, as git's complaint about a broken
     // configuration says more than an empty name.
-    let email = stdout_of(
-        Command::new("git")
-            .args(["config", "--global", "user.email"])
-            .stderr(Stdio::inherit()),
-    )
-    .unwrap_or_default();
+    let email = tehas_core::git_call::global("user.email", Stdio::inherit());
     Ok((
         mask::host_names(&models::host_path(), &email),
         mask::sums_line(&salt),
@@ -352,6 +347,17 @@ fn prepare(home: &str) -> Result<Run, (u8, String)> {
         &setting("TEHAS_MCP_DASHBOARD_KEYS"),
     )
     .map_err(|line| (78, line))?;
+    // The server says whether the path is a whole clone; what is refused here
+    // is refused before Docker is asked anything or makes an empty one as root.
+    let checkout = Some(setting("TEHAS_MCP_CHECKOUT")).filter(|d| !d.is_empty());
+    if let Some(dir) = &checkout {
+        if !Path::new(dir).is_dir() {
+            return Err((78, format!("TEHAS_MCP_CHECKOUT {dir} is no directory")));
+        }
+        if let Some(why) = crate::checkout::of_a_container(home, dir) {
+            return Err((78, why));
+        }
+    }
     let bin = format!("{home}/libexec/tehas-mcp");
     if !tehas_core::file::runnable(Path::new(&bin)) {
         return Err(fail(format!("no {bin}: run install.sh")));
@@ -361,13 +367,7 @@ fn prepare(home: &str) -> Result<Run, (u8, String)> {
     let (private, sums) = masked().map_err(fail)?;
     network().map_err(fail)?;
     snapshot_dir(&Path::new(home).join("mcp")).map_err(fail)?;
-    // The server says whether the path is a whole clone; a path that is no
-    // directory is refused here, before Docker makes an empty one as root.
-    let checkout = Some(setting("TEHAS_MCP_CHECKOUT")).filter(|d| !d.is_empty());
-    if let Some(dir) = &checkout {
-        if !Path::new(dir).is_dir() {
-            return Err((78, format!("TEHAS_MCP_CHECKOUT {dir} is no directory")));
-        }
+    if checkout.is_some() {
         // Made here, so Docker never makes it as root.
         snapshot_dir(&Home::new(home).socket_dir(Socket::McpFetch)).map_err(fail)?;
     }

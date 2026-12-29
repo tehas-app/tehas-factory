@@ -893,6 +893,10 @@ lingering. Exit 1 if anything is missing, at another version, or an npm tool
 not on its pinned tree. `./install.sh --check` runs it as its `Dependencies`
 line.
 
+A line that begins with `note:` says that git is newer than the newest one that
+tehas was tried with, or that its version could not be read. Everything goes on
+as before, and the exit status stays.
+
 The last three lines are the slice and the two files that keep its limit honest:
 `tehas.slice`, `96-tehas-memory-online.rules` and
 `tehas-slice-reload.service`, each `in place`, `missing` or `differs`, by

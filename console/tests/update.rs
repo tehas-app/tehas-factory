@@ -779,10 +779,11 @@ compose -f {th}/edge/router.compose.yaml up -d --force-recreate"
         .map(|l| format!("{SYSTEMCTL_BIN} {l}"))
         .collect();
     let dock: Vec<String> = docker.lines().map(|l| format!("docker {l}")).collect();
+    let pins = tehas_core::git_pins::PINS.join(" ");
     assert_eq!(
         bounded(&h),
         format!(
-            "git -C {co} fetch --prune origin\n{co}/install.sh\n{}\n{th}/sandbox/build.sh\n{}",
+            "git -C {co} {pins} fetch --prune origin\n{co}/install.sh\n{}\n{th}/sandbox/build.sh\n{}",
             sys.join("\n"),
             dock.join("\n")
         )

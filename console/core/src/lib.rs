@@ -30,6 +30,7 @@ pub mod finish_folder;
 #[cfg(any(feature = "fuzzing", test))]
 #[doc(hidden)]
 pub mod fuzz;
+pub mod git_call;
 pub mod git_pins;
 pub mod grammar;
 pub mod grant;

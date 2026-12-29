@@ -45,9 +45,9 @@ starting cycles:
    worktree for the age rule, in a tree a cycle wrote. That call is confined: the
    bound and git itself are named by absolute path before the environment is
    cleared, so neither is answered by a helper a cycle planted on the tehas user's
-   `PATH`; no config file is read at all - no system file, no global file, none of
-   the tree's own - and `core.fsmonitor`, the one hook `rev-parse` could act on,
-   is pinned off on the command line; and the answer is used only when it names an
+   `PATH`; no system file and no global file of git's settings is read; the hooks,
+   with those that the tree's own settings name, and `core.fsmonitor` are pinned off
+   on the command line; and the answer is used only when it names an
    existing directory
    under `~/tehas/work`. A cycle makes its worktrees in its container, where the
    workspace is mounted at the shared checkout's path, so a worktree's `.git`

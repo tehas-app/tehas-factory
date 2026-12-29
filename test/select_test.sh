@@ -191,7 +191,7 @@ own_setup=$T_ROOT/console/ops/src/setup.rs; t_contains "$(grep -A3 current_exe "
 own_asker=$T_ROOT/console/core/src/token_ask.rs; t_contains "$(grep -A3 current_exe "$own_asker")" 'token_ask::tests::the_child_names_the_program'
 own_sums=$T_ROOT/console/core/tests/mask_kept_sums.rs; t_contains "$(grep -A3 current_exe "$own_sums")" '"a_program_given_the_sums_alone_hides_the_client_secret_and_short_ones"' # itself again, with no home
 own_ask=$T_ROOT/console/core/src/question.rs; t_contains "$(grep -A1 current_exe "$own_ask")" 'question::tests::{name}' # itself again, with secrets of its own
-own_cut=$T_ROOT/console/core/src/plan.rs; t_contains "$(grep -A1 current_exe "$own_cut")" '"plan::tests::a_plan_is_masked_before_it_is_cut"' # and this one
+own_cut=$T_ROOT/console/core/src/plan.rs; t_contains "$(grep -A1 current_exe "$own_cut")" '"plan::tests::a_plan_is_masked_before_it_is_cut"'; own_apart_git=$T_ROOT/console/core/src/git_call.rs; t_contains "$(grep -A3 current_exe "$own_apart_git")" 'git_call::tests::the_child_reads' # and these two
 own_reader=$T_ROOT/console/core/src/testing.rs; t_contains "$(grep -A7 current_exe "$own_reader")" 'harness.then(crate::plugin::apart::asked)' # a test program that reads a plugin's code for itself
 own_apart=$T_ROOT/console/core/src/plugin/apart/tests.rs; t_eq "$(grep -A4 current_exe "$own_apart" | grep -cE '[.]arg[(]WORD[)]|COPY|a_replaced_program_reads_on') $(grep -c current_exe "$own_apart")" "4 4" # itself as that reader, or a copy of itself
 own_kinds=$T_ROOT/console/core/src/mask/cut_tests.rs; t_contains "$(grep -A1 current_exe "$own_kinds")" 'mask::cut_tests::{test}' # itself again, with secrets of its own
@@ -225,7 +225,7 @@ t_contains "$(grep -A1 current_exe "$own_engine")" 'with_file_name("engine").joi
 own_units=$T_ROOT/console/operator/tests/user_units/mod.rs
 t_eq "$(grep -A1 current_exe "$own_units" | tr -s ' ')" $' let mut law = Command::new(std::env::current_exe().expect("this test program"));\n law.args(["--exact", "with_no_program_installed_nothing_listens"])'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
-  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_rukas" -e "$own_holds" -e "$own_health" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_sums" -e "$own_ask" -e "$own_cut" -e "$own_reader" -e "$own_apart" -e "$own_kinds" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" -e "$own_ahead" -e "$own_cause" -e "$own_panic" -e "$own_engine" -e "$own_units" | while read -r f; do
+  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_rukas" -e "$own_holds" -e "$own_health" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_sums" -e "$own_ask" -e "$own_cut" -e "$own_apart_git" -e "$own_reader" -e "$own_apart" -e "$own_kinds" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" -e "$own_ahead" -e "$own_cause" -e "$own_panic" -e "$own_engine" -e "$own_units" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}
   name=$(awk -F'\t' -v d="${rel%%/*}" '$1 == d { print $2 }' <<<"$dirs")
   echo "${name:-console}"

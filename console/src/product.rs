@@ -33,6 +33,7 @@ use std::process::{self, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tehas_core::file::{write_below, Temp};
+use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State};
 use tehas_core::install::{self, Step};
 use tehas_core::settings::load::Vars;
@@ -113,9 +114,7 @@ fn host_vars() -> Vars {
 }
 
 fn git(dir: &str) -> Command {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(dir);
-    command
+    git_call::git(At::Checkout(dir.as_ref()))
 }
 
 // What a command printed, without its last newlines, when it worked.

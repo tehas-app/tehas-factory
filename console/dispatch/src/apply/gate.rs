@@ -7,9 +7,10 @@
 
 use super::Writer;
 use crate::read::host::held;
-use crate::read::run::{run, run_grace, run_quiet};
+use crate::read::run::{run, run_quiet};
 use serde_json::Value;
 use std::time::Duration;
+use tehas_core::git_call;
 use tehas_core::home::{Home, State};
 use tehas_core::units;
 
@@ -19,9 +20,8 @@ const INDEX: &str = r#"log=$1 rc=$2 again=$3; shift 3; "$@" >>"$log" 2>&1; echo 
 
 impl Writer {
     fn git(&self, args: &[&str]) -> crate::read::run::Ran {
-        let mut all = vec!["-C".to_string(), self.host.checkout.clone()];
-        all.extend(args.iter().map(|a| a.to_string()));
-        run(&self.host.git, &all, Duration::from_secs(60))
+        let dir = self.host.checkout.as_ref();
+        git_call::run_as(&self.host.git, dir, args, Duration::from_secs(60))
     }
 
     /// units_ok: systemd can load the cycle's unit; without its answer every
@@ -73,17 +73,12 @@ impl Writer {
                 "WARN: {checkout} has uncommitted changes, leaving its branch alone"
             ));
         }
-        // timeout -k 10, a group's: the fetch's helpers go with it.
-        let fetched = run_grace(
+        // A group's bound: the fetch's helpers go with it, and one that stays
+        // running does not hold the poll.
+        let fetched = git_call::quiet_as(
             &self.host.git,
-            &[
-                "-C".into(),
-                checkout.clone(),
-                "fetch".into(),
-                "-q".into(),
-                "origin".into(),
-            ],
-            None,
+            checkout.as_ref(),
+            &["fetch", "-q", "origin"],
             self.host.fetch_wait,
             Duration::from_secs(10),
         ) == Some(0);

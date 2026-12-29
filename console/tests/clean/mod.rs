@@ -240,7 +240,7 @@ fn store_binary() -> PathBuf {
     above().expect("the store of this build is above the test binary")
 }
 
-fn which(name: &str) -> String {
+pub fn which(name: &str) -> String {
     std::env::var("PATH")
         .unwrap_or_default()
         .split(':')

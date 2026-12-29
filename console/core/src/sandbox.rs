@@ -16,6 +16,7 @@
 //!
 //! Every list here is docker options, one word each.
 
+use crate::git_call::{self, At};
 use crate::home::{Home, TokenDir};
 use crate::models::{self, ModelFile};
 use crate::slice::{self, Load, Probe, Usable};
@@ -1385,9 +1386,7 @@ fn ran(cmd: &mut Command) -> bool {
 }
 
 fn git(dir: &str) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir);
-    cmd
+    git_call::git(At::Checkout(dir.as_ref()))
 }
 
 // What one git call printed, when it succeeded.
@@ -1420,19 +1419,15 @@ pub fn clone(src: &str, tree: &str, branch: &str, depth: u32) -> bool {
     };
     let one = format!("+{tip}:{tip}");
     let upstream = format!("--set-upstream-to=origin/{branch}");
-    ran(Command::new("git").args(["init", "-q", "-b", branch, tree]))
+    let timed = |git: &str| {
+        let mut cmd = Command::new("timeout");
+        cmd.args(["-k", "10", crate::depth::FETCH_WAIT, git]);
+        cmd
+    };
+    ran(git_call::git(At::New).args(["init", "-q", "-b", branch, tree]))
         && ran(git(tree).args(["remote", "add", "origin", &url]))
-        && ran(Command::new("timeout")
-            .args([
-                "-k",
-                "10",
-                crate::depth::FETCH_WAIT,
-                "git",
-                "-C",
-                tree,
-                "fetch",
-            ])
-            .args(["-q", "--no-tags"])
+        && ran(git_call::by(timed, At::Checkout(tree.as_ref()))
+            .args(["fetch", "-q", "--no-tags"])
             .args(crate::depth::words(depth))
             .args([src, &one]))
         && ran(git(tree).args(["symbolic-ref", "refs/remotes/origin/HEAD", &tip]))

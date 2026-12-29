@@ -68,6 +68,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
+use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State as HomeState};
 use tehas_core::lock;
 use tehas_core::sandbox::{self, CACHE_DIR};
@@ -469,46 +470,38 @@ fn clean_up_on_signal(index: PathBuf, left: Arc<Mutex<Left>>) -> std::io::Result
 
 impl Run {
     fn clone_at_base(&self, tree: &Path) -> bool {
+        let ran = |mut cmd: Command| cmd.status().is_ok_and(|s| s.success());
         let git = |args: &[&str]| {
-            Command::new("git")
-                .args(args)
-                .status()
-                .is_ok_and(|s| s.success())
+            let mut cmd = git_call::git(At::Checkout(tree));
+            cmd.args(args);
+            cmd
         };
-        let tree = tree.display().to_string();
         let refspec = format!(
             "+refs/remotes/origin/{0}:refs/remotes/origin/{0}",
             self.branch
         );
         let cut = tehas_core::depth::words(self.depth);
         let fetch = |what: &str| {
-            let mut args = vec!["-C", &tree, "fetch", "-q", "--no-tags"];
+            let mut args = vec!["fetch", "-q", "--no-tags"];
             args.extend(cut.iter().map(String::as_str));
             args.extend([self.src.as_str(), what]);
-            git(&args)
+            ran(git(&args))
         };
         let held = |what: &str| {
-            Command::new("git")
-                .args(["-C", &tree, "cat-file", "-e", &format!("{what}^{{commit}}")])
+            git(&["cat-file", "-e", &format!("{what}^{{commit}}")])
                 .stderr(Stdio::null())
                 .status()
                 .is_ok_and(|s| s.success())
         };
         // The base is the branch's tip as it was read: a branch that moved since
         // may hold it beyond the depth, so it is fetched too.
-        git(&["init", "-q", "-b", &self.branch, &tree])
+        let mut init = git_call::git(At::New);
+        init.args(["init", "-q", "-b", &self.branch]).arg(tree);
+        ran(init)
             && fetch(&refspec)
             && (held(&self.base)
                 || (tehas_core::grammar::commit_id(&self.base) && fetch(&self.base)))
-            && git(&[
-                "-C",
-                &tree,
-                "checkout",
-                "-q",
-                "-B",
-                &self.branch,
-                &self.base,
-            ])
+            && ran(git(&["checkout", "-q", "-B", &self.branch, &self.base]))
     }
 
     // What the container is given, in order. The exit status of the client, 127
@@ -772,8 +765,8 @@ pub fn here(before_cycle: bool) -> u8 {
     };
     let repo = env::var("TEHAS_WORK_REPO").unwrap_or_default();
     let tip = format!("refs/remotes/origin/{branch}^{{commit}}");
-    let base = Command::new("git")
-        .args(["-C", &repo, "rev-parse", "-q", "--verify", &tip])
+    let base = git_call::git(At::Checkout(repo.as_ref()))
+        .args(["rev-parse", "-q", "--verify", &tip])
         .stderr(Stdio::null())
         .output()
         .ok()
@@ -951,6 +944,62 @@ mod tests {
         assert_eq!(d.names(), ["widget.db"]);
         assert!(!aside.exists());
         assert_eq!(stale, None);
+    }
+
+    /// The base was the branch's tip when it was read. One that lies beyond the
+    /// depth by now is fetched by its id, and what is no id is not asked for.
+    #[test]
+    fn a_base_that_the_branch_has_left_behind_is_fetched_by_its_id() {
+        let d = Dir::new("moved");
+        let src = d.0.join("src");
+        let git = |dir: &Path, args: &[&str]| {
+            let out = Command::new(tehas_core::testing::GIT_BIN)
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.org"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        fs::create_dir_all(&src).unwrap();
+        git(&src, &["init", "-q", "-b", "main"]);
+        let commit = ["commit", "-q", "--allow-empty", "-m", "one"];
+        git(&src, &commit);
+        let base = git(&src, &["rev-parse", "HEAD"]);
+        for _ in 0..3 {
+            git(&src, &commit);
+        }
+        let tip = git(&src, &["rev-parse", "HEAD"]);
+        git(&src, &["update-ref", "refs/remotes/origin/main", &tip]);
+        let name = "HEAD~3".to_string();
+        for (n, (wanted, stands)) in [(&base, true), (&tip, true), (&name, false)]
+            .into_iter()
+            .enumerate()
+        {
+            let run = Run {
+                home: d.0.join("home"),
+                index: d.index(),
+                tmp: d.tmp(),
+                marker: d.0.join("index.json"),
+                failed: d.0.join("index.failed"),
+                log: d.0.join("log"),
+                src: src.display().to_string(),
+                repo: String::new(),
+                product: "widget".into(),
+                image: "img".into(),
+                branch: "main".into(),
+                base: wanted.clone(),
+                depth: 1,
+                left: Arc::default(),
+            };
+            let tree = d.0.join(format!("tree-{n}"));
+            assert_eq!(run.clone_at_base(&tree), stands, "{wanted}");
+            if stands {
+                assert_eq!(&git(&tree, &["rev-parse", "HEAD"]), wanted);
+            }
+        }
     }
 
     #[test]

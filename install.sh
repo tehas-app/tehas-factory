@@ -1420,6 +1420,31 @@ fi
 TEHAS_RELEASE_REPO=${TEHAS_RELEASE_REPO:-} "$loaded_console" update notes "$root" "${slice[@]}" "${images[@]}" ||
   echo "note: the console at $loaded_console did not compare the slice file or read the sandbox image"
 
+# git in <checkout>, with no hook and no file system monitor. The words are those
+# of console/core/src/git_pins.rs, and console/xtask/tests/git_starts.rs holds
+# them and the one text of this function.
+pinned_git() { # <checkout> <word>...
+  local dir=$1 name pins=(-c core.hooksPath=/dev/null -c core.fsmonitor=false
+    -c fetch.recurseSubmodules=false -c submodule.recurse=false)
+  shift
+  for name in applypatch-msg pre-applypatch post-applypatch pre-commit \
+    pre-merge-commit prepare-commit-msg commit-msg post-commit pre-rebase \
+    post-checkout post-merge pre-push pre-receive update proc-receive \
+    post-receive post-update reference-transaction push-to-checkout pre-auto-gc \
+    post-rewrite sendemail-validate fsmonitor-watchman p4-changelist \
+    p4-prepare-changelist p4-post-changelist p4-pre-submit post-index-change; do
+    pins+=(-c "hook.$name.enabled=false")
+  done
+  while IFS= read -r -d '' name; do
+    name=${name#hook.}
+    case $name in *.*) name=${name%.*} ;; *) name= ;; esac
+    pins+=("--config-env=hook.$name.enabled=TEHAS_HOOK_OFF")
+  done < <(unset GIT_CONFIG && git -C "$dir" config --name-only -z --get-regexp '^hook\.')
+  # 1 says that the settings hold none.
+  wait "$!" || [ "$?" = 1 ] || return 128
+  TEHAS_HOOK_OFF=false git -C "$dir" "${pins[@]}" "$@"
+}
+
 # The one place the default branch is looked up over the network. With an
 # upstream named this git could reach github.com and follow a 401 to a
 # netrc, so it runs with HOME at the run's own directory under state, the
@@ -1483,8 +1508,12 @@ if [ -z "${TEHAS_BRANCH:-}" ] && [ -d "$TEHAS_WORK_REPO/.git" ]; then
     fi
   fi
   if [ "${own_home[0]:-}" != no ]; then
-    env "${own_home[@]}" git -C "$TEHAS_WORK_REPO" remote set-head origin -a >/dev/null 2>&1 ||
-      echo "$warn"
+    ( # The words are those of env: `-u <name>` and `<name>=<value>`.
+      for word in "${own_home[@]}"; do
+        case $word in -u) ;; *=*) export "${word?}" ;; *) unset "$word" ;; esac
+      done
+      pinned_git "$TEHAS_WORK_REPO" remote set-head origin -a
+    ) >/dev/null 2>&1 || echo "$warn"
   fi
 fi
 
