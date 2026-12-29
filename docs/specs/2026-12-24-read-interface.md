@@ -1317,7 +1317,7 @@ look at it, at the certificate and at the key store.
 **A small trial comes first** in tehas-app/tehas-factory#5939: the part on the host, a
 container without a network, and nothing else of the interface. It shows that a TLS
 connection goes through as bytes, that a program in the container can reach nothing but the
-two sockets, that a client which stops reading holds its place no longer than the server's
+sockets that it is given (two in the trial, one since the host makes the links), that a client which stops reading holds its place no longer than the server's
 time limit, that the port closes when either part is killed, and what rate of new
 connections it bears. The security reader sees the result before more is built on it.
 It was made on 27 December 2026 and its changes are taken into this page. No real network, no

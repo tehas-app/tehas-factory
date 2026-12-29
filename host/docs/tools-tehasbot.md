@@ -531,9 +531,9 @@ call.
 
 ## tehasbot read serve
 
-The server of the read interface, which is still being built
+The server of [the read interface](/read-interface), which is still being built
 ([what it leaves visible](/contract#read-interface)): a release that builds it
-refuses `TEHAS_READ_SERVER=on` in every command. `tehas-read.service` runs the
+stops every command that loads the settings while `TEHAS_READ_SERVER` is `on`. `tehas-read.service` runs the
 command. Two steps switch it on: `TEHAS_READ_SERVER=on` in `~/.config/tehas/env`, and
 `systemctl --user enable --now tehas-read.service`.
 
