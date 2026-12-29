@@ -723,6 +723,43 @@ fn backups_of_one_second_never_share_a_name() {
     assert!(copies.iter().all(|(_, held)| *held == db::OLDEST));
 }
 
+/// A migrate that is killed while it copies leaves nothing under a name that
+/// says it is a backup: until the copy is whole it has another one.
+#[test]
+fn a_backup_has_its_name_only_once_it_is_whole() {
+    type Look = std::cell::RefCell<(PathBuf, std::collections::BTreeSet<String>)>;
+    // SQLite calls it over and over while it copies.
+    unsafe extern "C" fn look(to: *mut std::ffi::c_void) -> std::ffi::c_int {
+        let (dir, seen) = &mut *(*to.cast::<Look>()).borrow_mut();
+        seen.extend(names(dir));
+        0
+    }
+    fn names(dir: &Path) -> Vec<String> {
+        let files = fs::read_dir(dir).unwrap();
+        files
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+    let home = release("backup-part", db::OLDEST);
+    let dir = home.join("copies");
+    fs::create_dir(&dir).unwrap();
+    let c = db::open_write(&db::path(&home)).unwrap();
+    let seen: Look = std::cell::RefCell::new((dir.clone(), Default::default()));
+    let to = std::ptr::from_ref(&seen).cast_mut().cast();
+    unsafe { rusqlite::ffi::sqlite3_progress_handler(c.handle(), 20, Some(look), to) };
+    let (copy, _) = db::backup(&c, &dir, db::OLDEST, NOW).unwrap();
+    unsafe { rusqlite::ffi::sqlite3_progress_handler(c.handle(), 0, None, to) };
+    let whole = copy.file_name().unwrap().to_str().unwrap().to_string();
+    let part = format!("{whole}.part");
+    let seen = seen.into_inner().1;
+    assert!(seen.contains(&part), "{seen:?}");
+    assert!(
+        !seen.contains(&whole),
+        "it had its name too early: {seen:?}"
+    );
+    assert_eq!(names(&dir), [whole], "when it was done");
+}
+
 /// A copy named for the schema a store came from is what a person goes back
 /// to. Where another migrate has moved the store on before the copy was made,
 /// no copy stays under that name.
