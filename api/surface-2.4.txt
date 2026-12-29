@@ -462,3 +462,6 @@ field status.runningKnown
 # The lowest industry that may install the release: api/requires.json.
 field requires.api
 field requires.industry
+
+# Whether a search read all the logs asked for.
+tool factory_search answer whole
