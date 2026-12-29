@@ -553,7 +553,8 @@ fn start(
                     "an approval with no proof cannot start a cycle",
                 ));
             }
-            // A row of the word `comment`, its own or its root's, starts none.
+            // A row whose own proof is the word `comment` starts none. The root of
+            // a refresh's or a millwright's row is asked by the supervisor.
             if a.4.as_deref() == Some(tehas_core::approval::PROOF_COMMENT) {
                 return Err(refuse(
                     "unapproved",

@@ -197,6 +197,16 @@ fn start_on_record(home: &Path, issue: u64, events: &Dispatcher) -> Result<Value
                     ));
                     return Err(77);
                 }
+                // The store asks a row for its own proof. A derived row holds
+                // that of its first row, or none, so that one is asked here.
+                if !std::ptr::eq(root, row)
+                    && !tehas_core::approval::base_proven(root["proof"].as_str())
+                {
+                    log(&format!(
+                        "refuse #{n}: the approval on record rests on one with no proof a start may rest on"
+                    ));
+                    return Err(77);
+                }
                 let by = root["by"].as_str().unwrap_or_default();
                 if !crate::gives::stands(root["how"].as_str().unwrap_or_default(), by, &list) {
                     let whose = match std::ptr::eq(root, row) {
