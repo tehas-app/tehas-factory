@@ -684,6 +684,10 @@ fn whatever_stops_a_removal_its_words_say_what_the_keys_do() {
                 "{how}: {why}"
             );
             let is_stuck = how.starts_with("nothing");
+            // It stops where the list could not be taken away for good.
+            if all && how.starts_with("a folder for the list,") {
+                assert!(why.contains("keys.json could not be taken away: "), "{why}");
+            }
             if all {
                 assert_eq!(opens, is_stuck, "{how}: {why}");
                 let is_kept = is_stuck || how.starts_with("a folder for the list,");
@@ -809,6 +813,43 @@ fn a_removal_with_nothing_to_do_leaves_no_list_that_was_made_ready() {
     }
 }
 
+/// The harm: beside another `remove --all`, whose list without a key stood there
+/// by then, a person was told that keys open again. Here the folder keeps that
+/// list from being taken away, and it has no key all the same.
+#[test]
+fn a_list_without_a_key_is_not_said_to_open_one_again() {
+    let d = TestDir::new("key-emptied");
+    let f = folder(&d);
+    made(&f, T, "north", 90);
+    remove(&f, T, None).unwrap();
+    let mode = |m| fs::set_permissions(f.dir(), fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let Stop(rc, why) = remove(&f, T, None).unwrap_err();
+    mode(0o700);
+    assert_eq!(rc, exit::FAILED);
+    assert!(f.path(ReadFile::Keys).exists());
+    assert!(why.contains("every key is shut now"), "{why}");
+    assert!(!why.contains("opens again"), "{why}");
+}
+
+/// The harm: with no list there, a removal ended 0 though it could not take away
+/// the one that another command had ready, whose rename then opened the key.
+#[test]
+fn a_list_made_ready_that_cannot_be_taken_away_is_an_error() {
+    let d = TestDir::new("key-ready-stays");
+    let f = folder(&d);
+    made(&f, T, "north", 90);
+    fs::rename(f.path(ReadFile::Keys), f.dir().join("keys.json.5.new")).unwrap();
+    fs::remove_dir_all(f.log_dir()).unwrap();
+    let mode = |m| fs::set_permissions(f.dir(), fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let stop = remove(&f, T, None).map(|gone| gone.removed);
+    mode(0o700);
+    let Stop(rc, why) = stop.unwrap_err();
+    assert_eq!(rc, exit::FAILED);
+    assert!(why.contains("is about to write one"), "{why}");
+}
+
 /// The harm: a list that was gone was said to be there still, for a folder that
 /// can be changed and not listed.
 #[test]
@@ -823,7 +864,7 @@ fn a_list_that_is_gone_is_not_said_to_be_there() {
     assert_eq!(rc, exit::FAILED);
     let gone = "every key is shut now: there is no list";
     assert!(why.contains(gone), "{why}");
-    assert!(!why.contains("could not be taken away, and"), "{why}");
+    assert!(!why.contains("could not be taken away, or"), "{why}");
     assert!(!f.path(ReadFile::Keys).exists());
     assert!(ask(&f, &one, T).is_err());
 }

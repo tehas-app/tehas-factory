@@ -383,8 +383,14 @@ impl Locked<'_> {
     }
 
     /// Write a file of `read/` whole or not at all. When the bytes cannot be
-    /// written the old file stands as it was.
+    /// written the old file stands as it was. The list of keys is refused:
+    /// [`Locked::replace_keys`] alone writes it.
     pub fn write(&self, file: ReadFile, bytes: &[u8]) -> io::Result<()> {
+        not_the_keys(file)?;
+        self.put(file, bytes)
+    }
+
+    fn put(&self, file: ReadFile, bytes: &[u8]) -> io::Result<()> {
         let path = self.folder.path(file);
         // One name for the file in progress, so what a cut left of a private
         // key goes with the next write. A link, a pipe or a folder of that
@@ -433,8 +439,11 @@ impl Locked<'_> {
         stands(&path, before)
     }
 
-    /// Put one file of `read/` in the place of another, by one rename.
+    /// Put one file of `read/` in the place of another, by one rename. Neither is
+    /// the list of keys.
     pub fn rename(&self, from: ReadFile, to: ReadFile) -> io::Result<()> {
+        not_the_keys(from)?;
+        not_the_keys(to)?;
         fs::rename(self.folder.path(from), self.folder.path(to))?;
         self.sync()
     }
@@ -533,6 +542,14 @@ impl Locked<'_> {
     fn sync(&self) -> io::Result<()> {
         File::open(&self.folder.dir)?.sync_all()
     }
+}
+
+/// An error for the list of keys, which one place alone writes.
+fn not_the_keys(file: ReadFile) -> io::Result<()> {
+    if file == ReadFile::Keys {
+        return refused("the list of keys is not written this way");
+    }
+    Ok(())
 }
 
 /// An error unless the list at `path` is the one that `before` says.
@@ -655,7 +672,7 @@ mod tests {
         let f = folder(&d);
         let locked = f.lock(Duration::ZERO).unwrap();
         for file in ReadFile::ALL {
-            locked.write(file, b"x").unwrap();
+            locked.put(file, b"x").unwrap();
             assert_eq!(mode(&f.path(file)), 0o600, "{file:?}");
         }
         assert_eq!(mode(f.dir()), 0o700);
@@ -681,7 +698,7 @@ mod tests {
                 .push((tmp.to_path_buf(), bytes, mode(tmp)));
         });
         for file in ReadFile::ALL {
-            locked.write(file, b"four").unwrap();
+            locked.put(file, b"four").unwrap();
             let tmp = f.dir().join(format!("{}.new", file.name()));
             let want = [(tmp.clone(), 0, 0o600), (tmp, 4, 0o600)];
             assert_eq!(seen.take(), want, "{file:?}");
@@ -733,10 +750,10 @@ mod tests {
         let d = TestDir::new("read-fails");
         let f = folder(&d);
         let locked = f.lock(Duration::ZERO).unwrap();
-        locked.write(ReadFile::Keys, b"old").unwrap();
+        locked.put(ReadFile::Keys, b"old").unwrap();
         // A folder that nothing can be made in.
         fs::set_permissions(f.dir(), Permissions::from_mode(0o500)).unwrap();
-        let wrote = locked.write(ReadFile::Keys, b"new");
+        let wrote = locked.put(ReadFile::Keys, b"new");
         fs::set_permissions(f.dir(), Permissions::from_mode(0o700)).unwrap();
         if rustix::process::geteuid().as_raw() != 0 {
             assert!(wrote.is_err());
@@ -753,7 +770,7 @@ mod tests {
             let d = TestDir::new("read-way");
             let f = folder(&d);
             let locked = f.lock(Duration::ZERO).unwrap();
-            locked.write(ReadFile::Keys, b"old").unwrap();
+            locked.put(ReadFile::Keys, b"old").unwrap();
             let way = f.dir().join("keys.json.new");
             let other = d.join("other");
             fs::write(&other, "other").unwrap();
@@ -762,7 +779,7 @@ mod tests {
                 "folder" => fs::create_dir_all(way.join("full")).unwrap(),
                 _ => drop(std::os::unix::net::UnixListener::bind(&way).unwrap()),
             }
-            locked.write(ReadFile::Keys, b"new").unwrap();
+            locked.put(ReadFile::Keys, b"new").unwrap();
             assert_eq!(f.read(ReadFile::Keys, 9).unwrap().unwrap(), b"new");
             assert_eq!(mode(&f.path(ReadFile::Keys)), 0o600);
             assert_eq!(names(f.dir()), ["keys.json", "keys.json.new"], "{kind}");
@@ -777,7 +794,7 @@ mod tests {
         let f = folder(&d);
         let line = Told { word: "x".into() };
         let locked = f.lock(Duration::ZERO).unwrap();
-        locked.write(ReadFile::Keys, b"x").unwrap();
+        locked.put(ReadFile::Keys, b"x").unwrap();
         locked.append_log(&[line]).unwrap();
         let reads = || {
             (
@@ -843,6 +860,22 @@ mod tests {
             readers.into_iter().map(|r| r.join().unwrap()).sum::<u32>()
         });
         assert_eq!(bad, 0);
+    }
+
+    /// The harm: a write that does not look first brings a list back that was
+    /// taken away.
+    #[test]
+    fn the_list_of_keys_is_written_in_one_way_alone() {
+        let d = TestDir::new("read-one-way");
+        let f = folder(&d);
+        let locked = f.lock(Duration::ZERO).unwrap();
+        locked.write(ReadFile::Next, b"x").unwrap();
+        assert!(locked.write(ReadFile::Keys, b"x").is_err());
+        assert!(locked.rename(ReadFile::Next, ReadFile::Keys).is_err());
+        assert_eq!(names(f.dir()), ["next.pem"]);
+        locked.replace_keys(b"x", &Before::None).unwrap();
+        assert!(locked.rename(ReadFile::Keys, ReadFile::Next).is_err());
+        assert_eq!(names(f.dir()), ["keys.json", "next.pem"]);
     }
 
     #[test]
@@ -968,7 +1001,7 @@ mod tests {
         for file in [ReadFile::Keys, ReadFile::Current, ReadFile::Next] {
             let d = TestDir::new("read-back");
             let f = folder(&d);
-            f.lock(Duration::ZERO).unwrap().write(file, b"").unwrap();
+            f.lock(Duration::ZERO).unwrap().put(file, b"").unwrap();
             assert_eq!(f.standing(t, true), Standing::Missing, "{file:?}");
         }
     }
@@ -1037,7 +1070,7 @@ mod tests {
             let d = TestDir::new("read-alive-not");
             let f = folder(&d);
             let locked = f.lock(Duration::ZERO).unwrap();
-            locked.write(file, b"").unwrap();
+            locked.put(file, b"").unwrap();
             assert!(!locked.first_alive(0).unwrap(), "{file:?}");
             assert_eq!(names(f.dir()), [file.name()]);
         }

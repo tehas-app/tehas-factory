@@ -588,7 +588,7 @@ mod tests {
 
     fn write(f: &ReadFolder, text: &str) {
         let locked = f.lock(Duration::ZERO).unwrap();
-        locked.write(ReadFile::Keys, text.as_bytes()).unwrap();
+        locked.replace_keys(text.as_bytes(), &Before::Any).unwrap();
     }
 
     fn text(f: &ReadFolder) -> String {
@@ -1018,6 +1018,30 @@ mod tests {
             assert!(std::fs::rename(&ready, &list).is_err());
             assert_eq!(check(&f, Some(&header), T).is_ok(), is_early);
         }
+    }
+
+    /// The harm: a command looked at the list before its new file was there, so a
+    /// removal in between neither saw that file nor was seen, and the old keys
+    /// came back.
+    #[test]
+    fn a_command_looks_at_the_list_after_its_new_file_is_there() {
+        let d = TestDir::new("keys-order");
+        let f = ReadFolder::of(&Home::new(d.path()));
+        let (item, header) = key(1, &Right::ALL);
+        store(&f, [item]);
+        let locked = f.lock(Duration::ZERO).unwrap();
+        let mut store = load(&f).unwrap().unwrap();
+        let list = f.path(ReadFile::Keys);
+        // The new file is there, and has no byte yet.
+        crate::file::in_progress::watch(move |new| {
+            if std::fs::metadata(new).is_ok_and(|m| m.len() == 0) {
+                std::fs::remove_file(&list).unwrap();
+            }
+        });
+        let saved = save(&locked, &mut store);
+        crate::file::in_progress::watch(|_| {});
+        assert!(saved.is_err());
+        assert_eq!(check(&f, Some(&header), T).err(), Some(Refusal::NoKey));
     }
 
     /// Two commands that both think that they have the lock, as one can whose
