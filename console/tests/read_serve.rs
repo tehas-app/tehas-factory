@@ -122,7 +122,12 @@ impl Host {
         for name in ["order", "front.pid", "run.words"] {
             let _ = fs::remove_file(self.at(name));
         }
-        self.0.sh("\"$T/tree/bin/tehasbot\" read serve")
+        // Each program of the run has its output on 9 too, so this waits for the
+        // last one: a question for the clock can outlive the command, and its
+        // stand-in would write into the folder of a test that is over.
+        let run = self.0.sh("\"$T/tree/bin/tehasbot\" read serve 9>&1");
+        assert_eq!(self.0.unfinished(), [], "a stand-in was left");
+        run
     }
 
     /// It ended with this status and these words, and no part was started.
