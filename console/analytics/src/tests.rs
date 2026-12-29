@@ -4089,10 +4089,18 @@ fn sessions_carry_steps_roles_and_camel_case() {
         [],
     )
     .unwrap();
-    for (step, round) in [("plan", 1), ("build", 1)] {
+    // In the order they ran: two in one second, one with no start, a second
+    // round.
+    let ran = [
+        ("plan", 1, Some(now - 3500)),
+        ("build", 1, Some(now - 3500)),
+        ("report", 1, None),
+        ("build", 2, Some(now - 3400)),
+    ];
+    for (step, round, started) in ran {
         conn.execute(
             "INSERT INTO run_steps (run_id, step, round, started) VALUES ('work-7-x', ?1, ?2, ?3)",
-            rusqlite::params![step, round, now - 3500],
+            rusqlite::params![step, round, started],
         )
         .unwrap();
     }
@@ -4107,7 +4115,11 @@ fn sessions_carry_steps_roles_and_camel_case() {
     assert_eq!(line["reviewHeld"], false);
     assert_eq!(line["providerOutage"], true);
     assert_eq!(line["started"], iso(now - 3600));
-    assert_eq!(line["steps"].as_array().unwrap().len(), 2);
+    let steps = line["steps"].as_array().unwrap().iter();
+    let listed: Vec<_> = steps
+        .map(|s| (s["step"].as_str().unwrap(), s["round"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(listed, ran.map(|(step, round, _)| (step, round)));
     assert_eq!(line["roles"].as_array().unwrap().len(), 1);
     assert_eq!(line["roles"][0]["turns"], 4);
     assert_eq!(line["logs"], json!([]));
