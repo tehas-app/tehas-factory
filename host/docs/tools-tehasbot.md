@@ -600,8 +600,8 @@ apart, are bad, it closes the port and ends with 78. When only the clock is not
 synchronised any more, a folder is another one, or another command holds the lock of the
 keys too long, it ends with 1, and a new start waits for the clock and looks again. One bad
 look closes nothing. A key that ends while the disk is full, or while another command holds
-the lock, closes nothing either: it opens nothing from its end on, whether that is written
-down or not.
+the lock, closes nothing either. By the clock it opens nothing from its end on. Until its end
+is written down, a clock that is set back by up to about an hour lets it read again up to its date.
 
 | Exit | Meaning |
 | ---- | ------- |

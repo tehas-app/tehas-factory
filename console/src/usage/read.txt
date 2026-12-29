@@ -5,7 +5,7 @@ Its port stays shut when that time is more than an hour old, still to come or
 gone, as after a restore. A machine that was only off looks the same. confirm
 says that it was: it writes the time anew and nothing else, and prints what it
 confirms: the last time, the number of keys and the certificate, also that it
-has ended and one that waits for its switch. Then start the server, once this release has its unit:
+has ended and one that waits for its switch. Then start the server:
 
   systemctl --user start tehas-read.service
 

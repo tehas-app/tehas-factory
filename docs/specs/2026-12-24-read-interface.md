@@ -678,7 +678,8 @@ most 365. The factory's own clock decides. A key that a command or the health ru
 finds ended is written down as ended. It stays so when the clock is set back. It is
 written down only while the system says that the clock is synchronised and the time in
 `alive` fits it (see "An old state is noticed"). So a clock that is far ahead ends no key
-for good.
+for good. *What it misses:* until the end is written down, a clock that is set back by up to
+about an hour, which that look does not notice, lets the key read again up to its date.
 
 **The commands.** Like all of the factory's commands, they run as the factory's
 user on its host.
@@ -1012,6 +1013,11 @@ itself:
   comparison fails it writes nothing. A machine that was saved with its
   memory wakes with the unit running. When its clock is set right the time jumps, and the
   port is closed the same way.
+- With the same look it reads the kept log of the keys. A list that the log does not vouch for
+  closes the port with 78. When another command holds the folder's lock too long and more than
+  the end of a key waits to be written down, the unit ends with 1, and a new start looks
+  again. The end of a key that could not be written down, as on a full disk, **closes
+  nothing**: the date alone shuts that key, and the other readers go on.
 - There are two ways on. After a restore, a copy or a return from 2.3: the steps above.
   For a machine that was only switched off: a person says `tehas read confirm`, which writes
   the time anew, and then starts the unit with `systemctl`.

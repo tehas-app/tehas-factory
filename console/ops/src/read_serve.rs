@@ -24,7 +24,6 @@ use std::fs;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::fs::FileTypeExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -32,6 +31,8 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{poll, PollFd, PollFlags};
 use rustix::fd::OwnedFd;
+use rustix::io::Errno;
+use rustix::net::{connect, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use rustix::process::{pidfd_open, Pid, PidfdFlags};
 use tehas_core::exit;
 use tehas_core::home::{Home, Socket};
@@ -422,18 +423,20 @@ fn start_front(run: &Run, listen: SocketAddr) -> Result<Part, Refused> {
 /// part on the host. The name that an ended one leaves answers nobody. What
 /// cannot be asked is not known, and counts as one that does.
 pub(crate) fn may_listen(home: &Path) -> bool {
-    use io::ErrorKind::{ConnectionRefused, InvalidInput, NotADirectory, NotFound};
-    let folder = Home::new(home).socket_dir(Socket::ReadFront);
+    let door = Home::new(home).socket_dir(Socket::ReadFront).join(SOCKET);
     // A path that is too long for a socket is no server's either.
-    UnixStream::connect(folder.join(SOCKET)).map_or_else(
-        |e| {
-            !matches!(
-                e.kind(),
-                NotFound | ConnectionRefused | NotADirectory | InvalidInput
-            )
-        },
-        |_| true,
-    )
+    let Ok(door) = SocketAddrUnix::new(door) else {
+        return false;
+    };
+    // It never waits: a server that is stuck takes no connection, and the caller
+    // is an update or the poll's health run.
+    let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
+    socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)
+        .and_then(|asks| connect(&asks, &door))
+        .map_or_else(
+            |e| !matches!(e, Errno::NOENT | Errno::CONNREFUSED | Errno::NOTDIR),
+            |()| true,
+        )
 }
 
 /// The status of the whole from those of the two parts.
@@ -519,7 +522,7 @@ fn wait_for_one(front: &OwnedFd, client: &OwnedFd, looking: &Watching) -> Result
     loop {
         match poll(&mut any, None) {
             Ok(_) => return Ok(()),
-            Err(rustix::io::Errno::INTR) => {}
+            Err(Errno::INTR) => {}
             Err(e) => return Err(failed(format!("could not wait: {e}"))),
         }
     }
@@ -600,7 +603,7 @@ pub fn main(given: &[String]) -> u8 {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::{UnixListener, UnixStream};
     use tehas_core::read_front::FOLDER_MODE;
     use tehas_core::testdir::TestDir;
 
@@ -671,6 +674,22 @@ mod tests {
             return;
         }
         assert!(listens);
+    }
+
+    /// The harm: a server that is stuck holds up the health run, and an update,
+    /// for good.
+    #[test]
+    fn a_server_that_takes_no_connection_counts_as_one_and_is_not_waited_for() {
+        let dir = TestDir::short();
+        let folder = Home::new(dir.path()).socket_dir(Socket::ReadFront);
+        fs::create_dir_all(&folder).unwrap();
+        let stuck = UnixListener::bind(folder.join(SOCKET)).unwrap();
+        rustix::net::listen(&stuck, 0).unwrap();
+        let _waits = UnixStream::connect(folder.join(SOCKET)).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let home = dir.path().to_path_buf();
+        thread::spawn(move || tell.send(may_listen(&home)));
+        assert_eq!(told.recv_timeout(Duration::from_secs(20)), Ok(true));
     }
 
     #[test]

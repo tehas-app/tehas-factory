@@ -3104,8 +3104,8 @@ and promise nothing** until the release that ships the feature
   and `missing` keep it shut until `tehas read confirm`, and `clock` until the
   system calls its clock synchronised. A reader that cannot connect asks here
   whether the port is shut for that.
-- `checks.read` of the health file: `on`, `ends`, `reason` and `closed`;
-  `installed` and `answers` come with the server, tehas-app/tehas-factory#5939.
+- `checks.read` of the health file: `on`, `ends`, `reason` and `closed`.
+  `installed` and `answers` are not there yet (tehas-app/tehas-factory#5939).
 - `state` of a key in what `tehas read-key list --json` prints: `good`, `ended`,
   `unknown`, `removed` or `closed`. Only `good` is good, and a reader takes a
   key with a word that it does not know as not good.
