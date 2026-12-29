@@ -14,7 +14,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 use tehas_core::home::Home;
 use tehas_core::mask::sums_line_of;
-use tehas_core::read_folder::{ReadFile, ReadFolder};
+use tehas_core::read_folder::{Before, ReadFile, ReadFolder};
 use tehas_core::read_front::Caller;
 use tehas_core::read_keys::{self, Right};
 use tehas_core::testdir::TestDir;
@@ -54,7 +54,11 @@ impl Host {
 
     fn put(&self, file: ReadFile, text: &str) {
         let locked = self.read.lock(LONG).unwrap();
-        locked.write(file, text.as_bytes()).unwrap();
+        let done = match file {
+            ReadFile::Keys => locked.replace_keys(text.as_bytes(), &Before::Any),
+            _ => locked.write(file, text.as_bytes()),
+        };
+        done.unwrap();
     }
 
     fn key(&self) -> String {
