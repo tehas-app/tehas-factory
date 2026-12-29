@@ -119,6 +119,29 @@ fn gh_is_the_kits_unless_the_variable_says_forge() {
     assert_eq!(image.gh(Some("forge"), &["--version"]).0, 127);
 }
 
+/// The driver names the branch a pull request goes into in its head, as
+/// `BASE...HEAD`. tehas-forge reads that; the kit's gh wants two flags.
+#[test]
+fn the_kits_gh_is_given_a_base_of_its_own() {
+    let image = Image::new("forge-image-base", Some(&release_said()), true);
+    assert_eq!(image.install(&["place"]), (0, String::new()));
+    let create = ["pr", "create", "--title", "a b...c", "--head"];
+    for (head, want) in [
+        ("v2.4...lean/issue-7", "--base v2.4 --head lean/issue-7"),
+        ("lean/issue-7", "--head lean/issue-7"),
+        ("...lean/issue-7", "--head ...lean/issue-7"),
+        ("v2.4...", "--head v2.4..."),
+    ] {
+        let words = [&create[..], &[head, "--draft"]].concat();
+        let want = format!("the kit's gh: pr create --title a b...c {want} --draft\n");
+        assert_eq!(image.gh(None, &words), (0, want), "{head}");
+    }
+    // Another line is as it was given.
+    let words = ["pr", "list", "--head", "a...b"];
+    let want = "the kit's gh: pr list --head a...b\n";
+    assert_eq!(image.gh(None, &words), (0, want.into()));
+}
+
 #[test]
 fn an_image_without_the_program_or_without_a_kit_has_no_switch() {
     let image = Image::new("forge-image-none", None, true);

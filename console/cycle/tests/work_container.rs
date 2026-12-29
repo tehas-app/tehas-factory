@@ -148,7 +148,10 @@ fn verb_line(w: &World) -> String {
 }
 
 fn lean(w: &World) -> String {
-    format!("{} {RUNNER} work-lean 7 --timeout 360 --json ", w.image)
+    format!(
+        "{} {RUNNER} work-lean 7 --timeout 360 --json --base main ",
+        w.image
+    )
 }
 
 /// A world with one start of #7 run, which the stub ends at once.
@@ -303,7 +306,10 @@ fn the_image_and_the_working_directory_come_from_the_settings() {
     let (w, _) = ran("image");
     has(
         &w.cycle_args().join(" "),
-        &format!("{} {RUNNER} work-lean 7 --timeout 360 --json", w.image),
+        &format!(
+            "{} {RUNNER} work-lean 7 --timeout 360 --json --base main",
+            w.image
+        ),
     );
     assert_eq!(w.after("-w"), [w.inside.to_string_lossy().into_owned()]);
 }
@@ -1495,7 +1501,7 @@ fn caps_lean(w: &World) {
     w.caps_good();
     w.caps_edit(|v| {
         v["version"] = json!("2.2.0");
-        v["verbs"]["work-lean"] = json!({"flags": ["--json", "--timeout"]});
+        v["verbs"]["work-lean"] = json!({"flags": ["--json", "--timeout", "--base"]});
         let f = v["features"].as_object_mut().unwrap();
         f.insert("workLeanResultSchema".into(), json!(5));
         f.insert("leanDeadline".into(), json!(true));

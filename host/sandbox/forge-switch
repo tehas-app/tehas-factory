@@ -17,7 +17,30 @@
 # Lint: shellcheck -s sh; console/forge/tests/laws/image.rs runs it.
 kit=/opt/tehas/kit/bin/gh
 forge=/opt/tehas/forge/bin/gh
-if [ "${TEHAS_GH-}" != forge ]; then exec "$kit" "$@"; fi
+if [ "${TEHAS_GH-}" != forge ]; then
+  # The driver names both branches of a pull request in one word, `--head
+  # BASE...HEAD`, which tehas-forge reads. The kit's gh takes that for the name of
+  # one branch, so it is given the two.
+  if [ "${1-}:${2-}" = pr:create ]; then
+    left=$# head=
+    while [ "$left" -gt 0 ]; do
+      word=$1 left=$((left - 1))
+      shift
+      if [ -n "$head" ]; then
+        head=
+        case $word in
+          ?*...?*) set -- "$@" --base "${word%%...*}" --head "${word#*...}" ;;
+          *) set -- "$@" --head "$word" ;;
+        esac
+      elif [ "$word" = --head ] && [ "$left" -gt 0 ]; then
+        head=1
+      else
+        set -- "$@" "$word"
+      fi
+    done
+  fi
+  exec "$kit" "$@"
+fi
 
 ready=
 if [ $# = 3 ] || { [ $# = 4 ] && [ "$4" = --undo ]; }; then

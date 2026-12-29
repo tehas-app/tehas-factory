@@ -315,7 +315,7 @@ fn under_tehasbot_cycle_the_lock_it_holds_is_handed_down_as_fd_9_and_the_cycle_s
     assert_eq!(r.rc, 2, "{}", r.out);
     has(
         &w.cycle_args().join(" "),
-        &format!("{RUNNER} work-lean 7 --timeout 360 --json"),
+        &format!("{RUNNER} work-lean 7 --timeout 360 --json --base main"),
     );
 }
 
