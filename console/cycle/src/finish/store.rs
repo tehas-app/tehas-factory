@@ -1,8 +1,11 @@
 //! What the objects of a kept workspace take on the disk, which is the measure of
 //! what a fetch of them may bring, and whether its `.git` can be read at all: a
-//! pipe there has no end. Nothing is opened and no link is followed.
+//! pipe there has no end, and one that names another folder is not whole by itself.
+//! That is told by the names in it and their kinds. Nothing is opened and no link is
+//! followed.
 
 use super::run::Why;
+use crate::conflict::quoted;
 use crate::host_git::{Halt, Pace, Room, MOST_BYTES, MOST_ENTRIES};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
@@ -12,6 +15,29 @@ use std::time::Duration;
 /// The most entries that are read, and the time for them.
 const MOST: u64 = 1_000_000;
 const TIME: Duration = Duration::from_secs(120);
+
+/// The names in `.git` by which git reads on in another folder. A worktree's own
+/// `commondir` stands below `worktrees` and names this `.git`.
+const LEADS: [&str; 2] = ["commondir", "objects/info/alternates"];
+
+/// Why a finish does not read a `.git` that holds `name`, if it does not. Hooks may
+/// be links: none is run, and a branch or a setting that names one leads nowhere in
+/// the container that reads the workspace. So may `info/exclude`, which is not read
+/// then.
+fn leads_on(name: &Path, link: bool) -> Option<Why> {
+    let named = LEADS.iter().any(|l| name == Path::new(l));
+    let why = if named {
+        "by which git reads another folder"
+    } else if link && !name.starts_with("hooks") && name != Path::new("info/exclude") {
+        "a link"
+    } else {
+        return None;
+    };
+    let name = quoted(&format!(".git/{}", name.display()));
+    Some(Why::by_hand(format!(
+        "the workspace holds {name}, {why}, and a finish reads the workspace alone"
+    )))
+}
 
 /// The room for what comes from the workspace: what its objects take, which the
 /// disk holds already, and what any branch may bring.
@@ -31,7 +57,7 @@ fn room_in(workspace: &Path, pace: &Pace, most: u64) -> Result<Room, Why> {
     let objects = git.join("objects");
     // With no such folder the run says that there is no repository.
     if super::cmd::dir_exists(&git) {
-        todo.push((git, false));
+        todo.push((git.clone(), false));
     }
     while let Some((dir, counts)) = todo.pop() {
         for entry in std::fs::read_dir(&dir).map_err(|e| unread(&e.to_string()))? {
@@ -49,8 +75,12 @@ fn room_in(workspace: &Path, pace: &Pace, most: u64) -> Result<Room, Why> {
             if kind.is_fifo() || kind.is_char_device() || kind.is_block_device() {
                 return Err(unread("it holds a pipe or a device"));
             }
+            let path = entry.path();
+            let name = path.strip_prefix(&git).unwrap_or(&path);
+            if let Some(why) = leads_on(name, kind.is_symlink()) {
+                return Err(why);
+            }
             if of.is_dir() {
-                let path = entry.path();
                 let counts = counts || path == objects;
                 todo.push((path, counts));
             } else if counts {
@@ -91,6 +121,20 @@ mod tests {
         ] {
             let why = count(left, stop, most).unwrap_err();
             assert!(why.contains(word), "{why}");
+        }
+    }
+
+    /// What stands beside the objects counts for nothing.
+    #[test]
+    fn the_objects_are_counted_at_every_depth() {
+        let d = TestDir::new("store-counts");
+        let bytes = || room(d.path(), &AtomicBool::new(false)).ok().unwrap().bytes;
+        for (at, counts) in [("logs", false), ("objects", true), ("objects/pack/x", true)] {
+            let dir = d.join(".git").join(at);
+            std::fs::create_dir_all(&dir).unwrap();
+            let before = bytes();
+            std::fs::write(dir.join("one"), vec![1; 1 << 20]).unwrap();
+            assert_eq!(bytes() >= before + (1 << 20), counts, "{at}");
         }
     }
 
