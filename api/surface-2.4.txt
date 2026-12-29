@@ -213,6 +213,10 @@ field settings-rules.host[].building
 # building=read-interface field read-key-list.closed
 # building=read-interface field read-key-list.closed.word
 # building=read-interface field read-key-list.closed.step
+# building=read-interface field read-key-list.unlisted
+# building=read-interface field read-key-list.unlisted.word
+# building=read-interface field read-key-list.unlisted.step
+# building=read-interface field read-key-list.unlisted.ids
 # building=read-interface field read-key-list.keys
 # building=read-interface field read-key-list.keys[].state
 # building=read-interface field read-key-list.keys[].id

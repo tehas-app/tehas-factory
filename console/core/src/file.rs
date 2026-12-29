@@ -241,6 +241,18 @@ fn temp_name(path: &Path, seed: u64) -> PathBuf {
 /// parent directory, best-effort. Whatever fails, the temporary file is
 /// removed and the error returned.
 pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32, temp: &Temp) -> io::Result<()> {
+    write_atomic_if(path, bytes, mode, temp, || Ok(()))
+}
+
+/// [`write_atomic`], where `may` has the last word: it is asked when the
+/// temporary file is whole, and an error of it leaves `path` as it is.
+pub fn write_atomic_if(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    temp: &Temp,
+    may: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let (tmp, mut f) = temp_path(path, temp, mode)?;
     #[cfg(test)]
     in_progress::look(&tmp);
@@ -251,6 +263,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32, temp: &Temp) -> io::Re
     // A file made by create_new has the mode asked for masked by the umask,
     // which a service may widen.
     done = done.and(fs::set_permissions(&tmp, Permissions::from_mode(mode)));
+    done = done.and_then(|()| may());
     #[cfg(test)]
     in_progress::look(&tmp);
     done = done.and_then(|()| fs::rename(&tmp, path));
@@ -289,7 +302,8 @@ pub fn fresh(
 }
 
 /// A test's look at the file in progress of [`write_atomic`] while the write
-/// stands still: as it is made, and just before it takes its name.
+/// stands still: as it is made, and just before it takes its name. A removal
+/// of the list of read keys stands still for one too, at the list's own path.
 #[cfg(test)]
 pub(crate) mod in_progress {
     use std::cell::RefCell;
@@ -306,12 +320,12 @@ pub(crate) mod in_progress {
         LOOK.set(Some(Box::new(look)));
     }
 
-    pub(super) fn look(tmp: &Path) {
-        LOOK.with_borrow_mut(|look| {
-            if let Some(look) = look {
-                look(tmp);
-            }
-        });
+    pub(crate) fn look(tmp: &Path) {
+        // Out of its place meanwhile: what a look does is not looked at.
+        if let Some(mut now) = LOOK.take() {
+            now(tmp);
+            LOOK.set(Some(now));
+        }
     }
 }
 

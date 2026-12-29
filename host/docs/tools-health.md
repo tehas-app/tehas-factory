@@ -470,7 +470,8 @@ fifth of its life is left, it has ended, or there is none that can be used. The
 status is then `warn` and never `fail`, because the factory works on without its
 readers. `tehas help read-cert` says how to renew it. It has `closed` too, `{word, step}`,
 while no key is good because `~/tehas/read-log/keys.log` has lost lines:
-`tehas help read-key` says what to do. Whatever the switch says, the run writes such a
+`tehas help read-key` says what to do. When that log has a key that was not taken out and
+the list of keys does not hold, `reason` says so with the command to use. Whatever the switch says, the run writes such a
 finding down for the server and warns on standard error.
 
 `checks.pushFault` is `state/push-fault.json`, left out when there is none:
