@@ -397,9 +397,10 @@ fn make(locked: &Locked, days: i64, replace: bool, now: i64) -> Result<Made, Fai
 ///
 /// One that is there and cannot be used stays as it is, and so does one that
 /// waits without a current one: a new one in its place would lock the readers
-/// out without a word.
+/// out without a word. The status is the server's: 1 when a new start may mend
+/// it, a lock that is held among that, and 78 when not.
 pub(crate) fn first(folder: &ReadFolder, now: i64) -> Result<Option<String>, Fail> {
-    let locked = lock(folder)?;
+    let locked = lock(folder).map_err(|(_, why)| (exit::FAILED, why))?;
     // A new start mends neither a file that cannot be read nor a broken one.
     let shut = |why| (exit::SETTINGS, format!("the port stays shut: {why}"));
     let held = files(folder).map_err(|(_, why)| shut(why))?;
@@ -413,11 +414,21 @@ pub(crate) fn first(folder: &ReadFolder, now: i64) -> Result<Option<String>, Fai
             "{} is no private key with its certificate, and a new one in its place would lock the readers out. Put it back, or make a new one (tehas read-cert make), give its pin to each reader and switch to it",
             current.display()
         ))),
-        (Slot::Absent, _) => Err(shut(format!(
+        (Slot::Absent, Slot::Broken) => Err(shut(no_use(folder))),
+        (Slot::Absent, Slot::Holds(_)) => Err(shut(format!(
             "there is no {}, though a certificate waits. Switch to that one (tehas read-cert show has its pin), or make a new one (tehas read-cert make --replace) and give its pin to each reader",
             current.display()
         ))),
     }
+}
+
+/// That no certificate is served and the one that waits cannot be.
+fn no_use(folder: &ReadFolder) -> String {
+    format!(
+        "there is no {}, and {} is no private key with its certificate. Make a new one (tehas read-cert make --replace) and give its pin to each reader",
+        folder.path(ReadFile::Current).display(),
+        folder.path(ReadFile::Next).display()
+    )
 }
 
 /// Whether the waiting certificate became the current one; false when `to` is

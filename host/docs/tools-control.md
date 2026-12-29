@@ -847,11 +847,12 @@ while the interface is off.
 - **`tehas read confirm`** says that this machine was only switched off. The server
   writes the time to `~/tehas/read/alive` once a minute, and keeps its port shut when
   that is more than an hour old, more than five minutes ahead or gone while there are
-  keys or a certificate. `confirm` writes the time anew and nothing else, and prints
-  the last time, the number of keys and the certificate that it confirms. Then start
-  the server. It cannot see that a home was restored. It refuses, with 1, where the
-  files show that a step below is not done, and while the system does not call its
-  clock synchronised (`timedatectl`).
+  keys or a certificate. `confirm` prints what it confirms, with the last time, the
+  number of keys and the certificate. Then it writes the time anew and nothing else.
+  From then on the port can open, so start the server only when it was so. It cannot
+  see that a home was restored. It refuses, with 1, where the files show that a step
+  below is not done, and while the system does not call its clock synchronised
+  (`timedatectl`).
 
 A renewal: `make`, let each reader learn the new pin, then `switch`.
 

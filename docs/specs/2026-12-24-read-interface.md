@@ -154,7 +154,11 @@ beside the container:
 container and the part on the host, and writes the kept log and the time (see "The
 access log" and "An old state is noticed"). If the container or the part on the host
 ends, the other is ended too, the open connections and the port are closed, and systemd
-starts all of it again. A 78 is passed on and is not started again. The health check
+starts all of it again. A 78 is passed on and is not started again. A mount holds a folder and
+not its name. So the part on the host knows the four folders by device and inode from before
+the container starts, and looks at once and then each minute: when another folder stands under a name, it
+closes the port and ends with 1, and the new start judges the new folder and mounts it. A folder
+that a person exchanges and puts back within one start is not noticed. The health check
 asks through port 8083, so it sees every part.
 
 The container belongs to Docker and not to the unit. When the unit's own process is killed
@@ -868,7 +872,8 @@ tehas read confirm
 private key.
 
 It also gives `state`, one word, and `alive`, the time last written, when there is one. The
-word is judged by the same function as the start of the server (see "An old state is
+word is of the time alone, not of the keys: those have `closed` in `read-key list`. It is judged by
+the same function as the start of the server (see "An old state is
 noticed"): `good`, `new` for a folder with no key, no certificate and no time, `old`, `ahead`,
 `missing`, or `clock` while the system does not call its clock synchronised. `show` writes
 nothing by it. A reader may show the word to a person and say since when the factory stood.

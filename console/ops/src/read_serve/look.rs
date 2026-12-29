@@ -6,9 +6,12 @@
 //! look says nothing yet, as a command at work can cause it: the state is bad
 //! when a second one, a moment later, is bad too.
 
+use std::fs;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
@@ -33,12 +36,15 @@ pub enum Bad {
     Clock(String),
     /// A person has something to do first.
     State(String),
+    /// The container has another folder than the one that stands there now. A
+    /// new start judges that one and gives it to the container.
+    Moved(String),
 }
 
 impl Bad {
     fn refused(self) -> Refused {
         match self {
-            Bad::Clock(why) => (exit::FAILED, why),
+            Bad::Clock(why) | Bad::Moved(why) => (exit::FAILED, why),
             Bad::State(why) => (exit::SETTINGS, why),
         }
     }
@@ -59,18 +65,64 @@ impl Clock {
     }
 }
 
+/// The folders that the container is given, each with its device and inode. A
+/// mount holds the folder and not its name, while the look and every command go
+/// by the name. So with another folder in the place of `read/` a key that is
+/// taken out there would go on reading here.
+///
+/// It is made before the container starts: a folder that is changed before the
+/// mount is then found as well as one that is changed after it.
+///
+/// The program and the folder of the socket are not among them. A changed one
+/// does not reach the container, which goes on with the program and the socket
+/// that it began with, and no key is asked for in either. An update that
+/// changes the program starts the unit again.
+pub(super) struct Mounted(Vec<(PathBuf, (u64, u64))>);
+
+impl Mounted {
+    pub(super) fn of(folders: &[PathBuf]) -> io::Result<Mounted> {
+        let known = |folder: &PathBuf| Ok((folder.clone(), which(folder)?));
+        folders
+            .iter()
+            .map(known)
+            .collect::<Result<_, _>>()
+            .map(Mounted)
+    }
+
+    /// Whether each still stands under its name.
+    fn stand(&self) -> Result<(), Bad> {
+        let moved = |(folder, known): &&(PathBuf, _)| which(folder).ok() != Some(*known);
+        match self.0.iter().find(moved) {
+            None => Ok(()),
+            Some((folder, _)) => Err(Bad::Moved(format!(
+                "the port is closed: {} is not the folder any more that the read server was started with",
+                folder.display()
+            ))),
+        }
+    }
+}
+
+fn which(folder: &PathBuf) -> io::Result<(u64, u64)> {
+    fs::metadata(folder).map(|found| (found.dev(), found.ino()))
+}
+
+/// Whether the port may be open on this state.
+fn fits(state: &State) -> Result<(), Bad> {
+    let Some(why) = state.shut() else {
+        return Ok(());
+    };
+    let why = format!("the port {why}");
+    Err(match state.standing() {
+        Standing::Clock => Bad::Clock(why),
+        _ => Bad::State(why),
+    })
+}
+
 fn once(home: &str, clock: &Clock) -> Result<(), Bad> {
     let at = Home::of_text(home);
     let folder = ReadFolder::of(&at);
     let synchronised = (clock.synchronised)();
-    let state = State::of(&folder, (clock.now)(), synchronised);
-    if let Some(why) = state.shut() {
-        let why = format!("the port {why}");
-        return Err(match state.standing() {
-            Standing::Clock => Bad::Clock(why),
-            _ => Bad::State(why),
-        });
-    }
+    fits(&State::of(&folder, (clock.now)(), synchronised))?;
     if !read_key::settle_here(&at) {
         return Err(Bad::State(
             "the port stays shut: the keys cannot be trusted. tehas read-key list says why and what to do".to_string(),
@@ -78,31 +130,39 @@ fn once(home: &str, clock: &Clock) -> Result<(), Bad> {
     }
     holds_no_socket(&folders(home))
         .map_err(|why| Bad::State(format!("the port stays shut: {why}")))?;
-    if let Err(why) = keep_time(&folder, clock, synchronised) {
+    keep_time(&folder, clock, synchronised)
+}
+
+/// Write the time to `alive`, but only over one that fits it: the clock may
+/// have jumped since the look, and then the look is bad. Where nothing was
+/// written yet, the command that makes the first key or certificate writes it.
+/// A time that cannot be written is said and is no bad look: it grows old.
+fn keep_time(folder: &ReadFolder, clock: &Clock, synchronised: bool) -> Result<(), Bad> {
+    let unwritten = |why: String| {
         say(&format!(
             "the time is not written to {}, and after an hour without it the port is shut: {why}",
             folder.path(ReadFile::Alive).display()
         ));
+    };
+    let locked = match folder.lock(LOCK_WAIT) {
+        Ok(locked) => locked,
+        Err(LockError::Busy) => {
+            unwritten("another command holds the folder's lock".to_string());
+            return Ok(());
+        }
+        Err(LockError::Io(e)) => {
+            unwritten(e.to_string());
+            return Ok(());
+        }
+    };
+    let now = (clock.now)();
+    let state = State::of(folder, now, synchronised);
+    fits(&state)?;
+    if state.standing() == Standing::Good {
+        let done = locked.write(ReadFile::Alive, alive_text(now).as_bytes());
+        done.unwrap_or_else(|e| unwritten(e.to_string()));
     }
     Ok(())
-}
-
-/// Write the time to `alive`, but only over one that fits it: the clock may
-/// have jumped since the look. Where nothing was written yet, the command that
-/// makes the first key or certificate writes it.
-fn keep_time(folder: &ReadFolder, clock: &Clock, synchronised: bool) -> Result<(), String> {
-    let locked = folder.lock(LOCK_WAIT).map_err(|e| match e {
-        LockError::Busy => "another command holds the folder's lock".to_string(),
-        LockError::Io(e) => e.to_string(),
-    })?;
-    let now = (clock.now)();
-    if folder.standing(now, synchronised) != Standing::Good {
-        return Ok(());
-    }
-    let text = alive_text(now);
-    locked
-        .write(ReadFile::Alive, text.as_bytes())
-        .map_err(|e| e.to_string())
 }
 
 /// The looks at one home. The fields are open for the tests, which bring looks
@@ -133,25 +193,28 @@ impl Looks {
 
     /// Wait for a clock that can be trusted, then say whether the port may
     /// open, or why not.
-    pub fn opens(&mut self) -> Result<(), String> {
+    pub(super) fn opens(&mut self) -> Result<(), Refused> {
         let mut is_said = false;
         loop {
             match self.twice() {
                 Ok(()) => return Ok(()),
-                Err(Bad::State(why)) => return Err(why),
                 Err(Bad::Clock(why)) if !is_said => {
                     say(&why);
                     is_said = true;
                 }
                 Err(Bad::Clock(_)) => {}
+                Err(bad) => return Err(bad.refused()),
             }
             thread::sleep(self.apart * 4);
         }
     }
 
     /// Look on a thread of its own: a look may wait for a lock or a disk, and
-    /// the watch over the two parts must not.
-    pub(super) fn each_minute(mut self) -> io::Result<Watching> {
+    /// the watch over the two parts must not. The first look comes at once: the
+    /// state was judged before the folders of the container were put down.
+    pub(super) fn each_minute(mut self, mounted: Mounted) -> io::Result<Watching> {
+        let mut look = self.look;
+        self.look = Box::new(move || mounted.stand().and_then(|()| look()));
         let (ready, open) = UnixStream::pair()?;
         let (stop, stopped) = mpsc::channel::<()>();
         let (tell, found) = mpsc::channel();
@@ -160,9 +223,12 @@ impl Looks {
             .spawn(move || {
                 // It closes with the thread, however that ends.
                 let _open = open;
-                while stopped.recv_timeout(self.every) == Err(RecvTimeoutError::Timeout) {
+                loop {
                     if let Err(bad) = self.twice() {
                         let _ = tell.send(bad.refused());
+                        return;
+                    }
+                    if stopped.recv_timeout(self.every) != Err(RecvTimeoutError::Timeout) {
                         return;
                     }
                 }
@@ -200,9 +266,7 @@ impl AsFd for Watching {
 mod tests {
     use super::*;
     use std::cell::Cell;
-    use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
     use tehas_core::testdir::TestDir;
     use tehas_core::time::iso;
 
@@ -272,7 +336,7 @@ mod tests {
         let mut looks = found(vec![clock(), clock(), clock(), clock()]);
         assert_eq!(looks.opens(), Ok(()));
         let mut looks = found(vec![clock(), clock(), bad("old"), bad("old")]);
-        assert_eq!(looks.opens(), Err("old".to_string()));
+        assert_eq!(looks.opens(), Err((78, "old".to_string())));
     }
 
     /// The harm: a restored machine makes its own fresh time and takes old keys.
@@ -337,7 +401,8 @@ mod tests {
             }),
             synchronised: Box::new(|| true),
         };
-        assert_eq!(once(&home, &jumps), Ok(()));
+        let found = once(&home, &jumps);
+        assert!(matches!(found, Err(Bad::State(_))), "{found:?}");
         let written = fs::read_to_string(alive(&home)).unwrap();
         assert_eq!(written.trim_end(), iso(now));
     }
@@ -369,5 +434,39 @@ mod tests {
         let why = || "why".to_string();
         assert_eq!(Bad::State(why()).refused(), (78, why()));
         assert_eq!(Bad::Clock(why()).refused(), (1, why()));
+        assert_eq!(Bad::Moved(why()).refused(), (1, why()));
+    }
+
+    /// The harm: a machine that wakes with its memory keeps old keys for as long
+    /// as nobody looks, or a command at work closes the port.
+    #[test]
+    fn it_looks_each_minute_and_twice_two_seconds_apart() {
+        let looks = Looks::of("/nowhere", clock(0, true));
+        assert_eq!(looks.every, Duration::from_secs(60));
+        assert_eq!(looks.apart, Duration::from_secs(2));
+    }
+
+    /// The harm: the container has a folder that no command changes any more.
+    #[test]
+    fn a_folder_that_is_gone_or_another_is_not_the_one_that_was_mounted() {
+        let (dir, home) = new_home("look-mounted");
+        for folder in folders(&home) {
+            let mounted = Mounted::of(&folders(&home)).unwrap();
+            assert_eq!(mounted.stand(), Ok(()));
+            // The root of each file system can have the same inode.
+            let mut elsewhere = Mounted::of(&folders(&home)).unwrap();
+            let known = elsewhere.0.iter_mut().find(|(at, _)| *at == folder);
+            known.unwrap().1 .0 += 1;
+            assert!(matches!(elsewhere.stand(), Err(Bad::Moved(_))));
+            let aside = dir.join("aside");
+            fs::rename(&folder, &aside).unwrap();
+            let gone = mounted.stand();
+            assert!(matches!(gone, Err(Bad::Moved(_))), "{folder:?}");
+            fs::create_dir(&folder).unwrap();
+            assert_eq!(mounted.stand(), gone);
+            fs::remove_dir(&folder).unwrap();
+            fs::rename(&aside, &folder).unwrap();
+            assert_eq!(mounted.stand(), Ok(()));
+        }
     }
 }

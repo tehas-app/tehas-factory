@@ -5,13 +5,14 @@
 //!   console tehas read confirm
 //!
 //! It writes the time and nothing else. A machine that was only off and one
-//! that was restored look the same, so it says what is confirmed. It refuses
-//! where the files show that a step after a restore is not done.
+//! that was restored look the same, so it says what is confirmed, and says it
+//! before it writes: from the time on the port can open. It refuses where the
+//! files show that a step after a restore is not done.
 //!
 //! Exit: 0 written, or nothing was there to confirm; 1 refused or failed; 64
 //! usage; 75 another command holds the folder; 78 no home is named.
 
-use super::{files, lock, Fail, Slot};
+use super::{files, lock, no_use, Fail, Slot};
 use crate::read_key;
 use tehas_core::home::Home;
 use tehas_core::read_folder::{alive_text, ReadFile, ReadFolder, Standing, Written};
@@ -29,14 +30,12 @@ pub fn main(given: &[String]) -> u8 {
         eprintln!("tehas read confirm: neither TEHAS_HOME nor HOME is set");
         return exit::SETTINGS;
     };
-    match confirm(&home, time::now, clock::synchronised) {
-        Ok(text) => {
-            let rc = tehas_core::out::print(&format!("{text}\n"));
-            if rc == exit::FAILED {
-                eprintln!("tehas read confirm: the answer could not be written");
-            }
-            rc
-        }
+    let show = |text: &str| match tehas_core::out::print(&format!("{text}\n")) {
+        exit::OK => Ok(()),
+        rc => Err((rc, "the answer could not be written".to_string())),
+    };
+    match confirm(&home, time::now, clock::synchronised, show) {
+        Ok(()) => exit::OK,
         Err((rc, why)) => {
             eprintln!("tehas read confirm: {why}");
             rc
@@ -44,11 +43,13 @@ pub fn main(given: &[String]) -> u8 {
     }
 }
 
-pub(super) fn confirm(
+/// `show` prints. What it could not print is not confirmed.
+fn confirm(
     home: &Home,
     now: impl Fn() -> i64,
     synchronised: impl Fn() -> bool,
-) -> Result<String, Fail> {
+    show: impl Fn(&str) -> Result<(), Fail>,
+) -> Result<(), Fail> {
     let folder = ReadFolder::of(home);
     let refused = |why: String| (exit::FAILED, format!("nothing was written: {why}"));
     if !synchronised() {
@@ -57,14 +58,16 @@ pub(super) fn confirm(
         ));
     }
     if folder.standing(now(), true) == Standing::New {
-        return Ok(format!(
+        return show(&format!(
             "nothing to confirm: {} has no key, no certificate and no time",
             folder.dir().display()
         ));
     }
     // Before the lock: it takes that itself to look a second time.
     if let Some(why) = read_key::health(home).reason {
-        return Err(refused(format!("{why}. {STEPS}")));
+        return Err(refused(format!(
+            "{why}. Run tehas read-key list first, which puts right what it can. {STEPS}"
+        )));
     }
     let locked = lock(&folder)?;
     let held = files(&folder)?;
@@ -86,12 +89,21 @@ pub(super) fn confirm(
             )))
         }
         (Slot::Holds(cert), _) => format!("{}, made {}", cert.pin, time::iso(cert.made)),
+        (Slot::Absent, Slot::Broken) => return Err(refused(no_use(&folder))),
         (Slot::Absent, _) => "none, the server makes the first".to_string(),
     };
     let before = match folder.written() {
         Written::At(at) => time::iso(at),
         Written::Never | Written::Unreadable => "none that can be read".to_string(),
     };
+    show(&format!(
+        "This confirms that the machine was only stopped, and that the keys and the certificate here are not from an older day.\n\
+         {STEPS}.\n\
+         last time    {before}\n\
+         keys         {keys}\n\
+         certificate  {certificate}"
+    ))
+    .map_err(|(rc, why)| (rc, format!("nothing was written: {why}")))?;
     let now = now();
     locked
         .write(ReadFile::Alive, alive_text(now).as_bytes())
@@ -102,14 +114,9 @@ pub(super) fn confirm(
                 format!("could not write {}: {e}", path.display()),
             )
         })?;
-    Ok(format!(
-        "confirmed: this machine was only stopped, and the keys and the certificate here are not from an older day\n\
-         last time    {before}\n\
-         now          {}\n\
-         keys         {keys}\n\
-         certificate  {certificate}\n\
-         If that is not so, stop here: {STEPS}\n\
-         Then start the server: tehas help read has the command",
+    show(&format!(
+        "confirmed at {}: the port can open from now on. If it was not so, keep tehas-read.service off until the steps are done\n\
+         Else start the server: tehas help read has the command",
         time::iso(now)
     ))
 }
@@ -118,14 +125,22 @@ pub(super) fn confirm(
 mod tests {
     use super::*;
     use crate::read_cert::{lock, make, plant, slot, switch, DAYS};
+    use std::cell::RefCell;
     use std::fs;
     use std::path::Path;
     use tehas_core::testdir::TestDir;
 
     const HOUR: i64 = 3600;
 
+    /// What it shows.
     fn at(dir: &TestDir, now: i64) -> Result<String, Fail> {
-        confirm(&Home::new(dir.path()), || now, || true)
+        let shown = RefCell::new(String::new());
+        let show = |text: &str| {
+            shown.borrow_mut().push_str(text);
+            Ok(())
+        };
+        confirm(&Home::new(dir.path()), || now, || true, show)?;
+        Ok(shown.into_inner())
     }
 
     fn folder(dir: &TestDir) -> ReadFolder {
@@ -203,10 +218,34 @@ mod tests {
         let (dir, now) = (TestDir::new("confirm-clock"), time::now());
         plant(dir.path(), now - 5 * HOUR);
         let home = Home::new(dir.path());
-        let (rc, why) = confirm(&home, || now, || false).unwrap_err();
+        let (rc, why) = confirm(&home, || now, || false, |_| Ok(())).unwrap_err();
         assert_eq!(rc, 1);
         assert!(why.contains("synchronised"), "{why}");
         assert_eq!(folder(&dir).written(), Written::At(now - 5 * HOUR));
+    }
+
+    /// The harm: a person reads what was confirmed when the port can open
+    /// already, or never.
+    #[test]
+    fn what_is_confirmed_is_shown_before_the_time_is_written() {
+        let (dir, now) = (TestDir::new("confirm-shown"), time::now());
+        plant(dir.path(), now - 5 * HOUR);
+        let folder = folder(&dir);
+        let old = Written::At(now - 5 * HOUR);
+        let home = Home::new(dir.path());
+        let unshown = |_: &str| Err((141, "unshown".to_string()));
+        let (rc, why) = confirm(&home, || now, || true, unshown).unwrap_err();
+        assert_eq!((rc, &*why), (141, "nothing was written: unshown"));
+        assert_eq!(folder.written(), old);
+
+        let seen = RefCell::new(Vec::new());
+        let show = |text: &str| {
+            let is_stepped = text.contains("tehas help read-cert");
+            seen.borrow_mut().push((is_stepped, folder.written()));
+            Ok(())
+        };
+        confirm(&home, || now, || true, show).unwrap();
+        assert_eq!(seen.into_inner(), [(true, old), (false, Written::At(now))]);
     }
 
     /// The harm: the port opens on a state of which the files show that the
@@ -230,5 +269,8 @@ mod tests {
 
         fs::write(folder.path(ReadFile::Current), "x").unwrap();
         refuses(&dir, now, "current.pem is no private key");
+        fs::remove_file(folder.path(ReadFile::Current)).unwrap();
+        lock(&folder).unwrap().write(ReadFile::Next, b"x").unwrap();
+        refuses(&dir, now, "tehas read-cert make --replace");
     }
 }

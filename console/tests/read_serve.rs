@@ -541,7 +541,8 @@ fn it_waits_for_the_clock_with_the_port_shut() {
     host.0.stub(
         "timedatectl",
         r#"echo asked >>"$T/asked"
-[ "$(wc -l <"$T/asked")" -lt 4 ] && echo no || echo yes
+if [ "$(wc -l <"$T/asked")" -ge 4 ]; then echo yes; exit; fi
+echo no
 if [ -e "$T/front.pid" ]; then echo early >"$T/early"; fi"#,
     );
     let run = host.starts();
@@ -660,6 +661,11 @@ impl Both {
         let folder = host.door();
         fs::create_dir_all(&folder).unwrap();
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        for name in ["live", "mcp", "logs", "read"] {
+            let folder = host.0.home.join(name);
+            fs::create_dir_all(&folder).unwrap();
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let (kept, at) = own_port();
         Both {
             host,
@@ -869,9 +875,6 @@ fn one_bad_look_closes_nothing_and_two_close_the_port_with_78() {
 fn a_clock_that_jumps_while_it_runs_closes_the_port_and_writes_no_time() {
     let both = Both::new();
     both.host.done("read-cert", &["make"]);
-    for folder in ["live", "mcp"] {
-        fs::create_dir_all(both.host.0.home.join(folder)).unwrap();
-    }
     let begun = now();
     let ahead = Arc::new(AtomicI64::new(60));
     let jump = ahead.clone();
@@ -934,6 +937,18 @@ run)
   exec "$(cat "$T/server")" serve --home "$(cat "$T/home.name")" --front "$(cat "$T/door.name")" ;;
 esac"#;
 
+/// The words of [`SERVES`] and [`PINNED`].
+fn serves_from(host: &Host, door: &Path) {
+    let texts = [
+        ("server", front_binary()),
+        ("home.name", host.0.home.clone()),
+        ("door.name", door.to_path_buf()),
+    ];
+    for (name, path) in texts {
+        fs::write(host.at(name), path.display().to_string()).unwrap();
+    }
+}
+
 /// The answer to a request, by curl, empty without one. The header goes to it
 /// on its input.
 fn answer_of(at: SocketAddr, header: Option<&str>) -> String {
@@ -960,14 +975,7 @@ fn answer_of(at: SocketAddr, header: Option<&str>) -> String {
 fn a_new_factory_refuses_every_request_until_a_key_is_made() {
     let host = Host::of(World::short());
     host.starts();
-    let texts = [
-        ("server", front_binary()),
-        ("home.name", host.0.home.clone()),
-        ("door.name", host.door().join(SOCKET)),
-    ];
-    for (name, path) in texts {
-        fs::write(host.at(name), path.display().to_string()).unwrap();
-    }
+    serves_from(&host, &host.door().join(SOCKET));
     let both = Both::of(host, SERVES);
     let run = both.start();
     let refusal = include_str!("../../api/read-problem.no-key.json");
@@ -990,4 +998,87 @@ fn a_new_factory_refuses_every_request_until_a_key_is_made() {
     assert!(!answer.is_empty() && !answer.contains("no-key"));
     kill(&both.host.seen("run.pid"));
     assert_eq!(run.join().unwrap(), 1);
+}
+
+// --- another folder in the place of one that the container has ----------------------
+
+/// As [`SERVES`], but it holds the home and not its name, as a mount does.
+const PINNED: &str = r#"#!/bin/bash
+case "$1" in
+rm) if [ -s "$T/run.pid" ]; then kill -KILL "$(cat "$T/run.pid")" 2>/dev/null; fi ;;
+run)
+  echo $$ >"$T/run.pid"
+  cd "$(cat "$T/home.name")" || exit 9
+  exec "$(cat "$T/server")" serve --home /proc/self/cwd --front "/proc/self/cwd/$(cat "$T/door.name")" ;;
+esac"#;
+
+fn copied(from: &Path, to: &Path) {
+    let done = Command::new("cp").arg("-a").args([from, to]).status();
+    assert!(done.unwrap().success());
+}
+
+/// The harm: a key that is taken out goes on reading, for the server has a
+/// folder that no command changes any more.
+#[test]
+fn a_home_put_in_the_place_of_the_servers_closes_the_port() {
+    let host = Host::of(World::short());
+    host.starts();
+    let words = ["make", "--name", "north", "--rights", "status", "--json"];
+    let made = host.done("read-key", &words);
+    let (_, key) = made.split_once("\"key\":\"").unwrap();
+    let key = key.split('"').next().unwrap();
+    let door = host.door().join(SOCKET);
+    serves_from(&host, door.strip_prefix(&host.0.home).unwrap());
+    let both = Both::of(host, PINNED);
+    let home = both.host.0.home.clone();
+    let run = both.start_with(Looks {
+        every: Duration::from_millis(100),
+        ..Looks::of(&home.display().to_string(), Clock::of_host())
+    });
+    let is_good = || {
+        let answer = answer_of(both.at, Some(key));
+        !answer.is_empty() && !answer.contains("no-key")
+    };
+    until("the first answer", || is_good().then_some(()));
+
+    let (copy, aside) = (home.with_extension("copy"), home.with_extension("aside"));
+    copied(&home, &copy);
+    fs::rename(&home, &aside).unwrap();
+    fs::rename(&copy, &home).unwrap();
+    both.host.done("read-key", &["remove", "--all"]);
+    until("the end of the key", || (!is_good()).then_some(()));
+    // A new start mends it.
+    assert_eq!(run.join().unwrap(), 1);
+    assert!(refuses(both.at));
+}
+
+/// The harm: a folder that is changed after the look and before the mount is
+/// taken for the one that was looked at.
+#[test]
+fn a_folder_changed_while_the_parts_start_closes_the_port() {
+    let both = Both::new();
+    let read = both.host.0.home.join("read");
+    // The part on the host starts before the container.
+    both.host.front(&format!(
+        "echo $$ >\"$T/front.pid\"\nmv '{0}' '{0}.aside' && mkdir -m 700 '{0}'\nexec '{1}' \"$@\"",
+        read.display(),
+        front_binary().display()
+    ));
+    let run = both.start();
+    until("the end", || run.is_finished().then_some(()));
+    assert_eq!(run.join().unwrap(), 1);
+    assert!(refuses(both.at));
+}
+
+/// The harm: what came into a folder after the start's look is looked at a
+/// minute later.
+#[test]
+fn it_looks_as_soon_as_the_container_starts() {
+    let both = Both::new();
+    let run = both.start_with(Looks {
+        every: Duration::from_secs(3600),
+        ..looks(|| is_bad("a bad look"))
+    });
+    until("the end", || run.is_finished().then_some(()));
+    assert_eq!(run.join().unwrap(), 78);
 }

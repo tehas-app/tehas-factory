@@ -37,7 +37,7 @@ use tehas_core::read_front::{MOUNT, PORT, SOCKET};
 use tehas_core::{mask, sandbox, settings, time};
 
 use crate::{mcp, read_cert};
-use look::{Clock, Looks, Watching};
+use look::{Clock, Looks, Mounted, Watching};
 
 const NAME: &str = "tehas-read";
 /// Where the container has the four folders, under their names in the home.
@@ -409,7 +409,7 @@ fn passed(parts: [Option<u8>; 2]) -> u8 {
 /// What comes before the port: the look, and then the first certificate. An old
 /// state is seen before anything is written.
 fn ready(home: &str, looks: &mut Looks) -> Result<(), Refused> {
-    looks.opens().map_err(unusable)?;
+    looks.opens()?;
     let folder = ReadFolder::of(&Home::new(home));
     if let Some(pin) = read_cert::first(&folder, time::now())? {
         say(&format!(
@@ -420,7 +420,7 @@ fn ready(home: &str, looks: &mut Looks) -> Result<(), Refused> {
 }
 
 /// Start both parts, wait until one ends or two of the `looks` close the port,
-/// and end what is left.
+/// and end what is left. The four folders are there.
 pub fn run(run: &Run, listen: SocketAddr, docker: &str, looks: Looks) -> u8 {
     match both(run, listen, docker, looks) {
         Ok(status) => status,
@@ -432,6 +432,9 @@ pub fn run(run: &Run, listen: SocketAddr, docker: &str, looks: Looks) -> u8 {
 }
 
 fn both(run: &Run, listen: SocketAddr, docker: &str, looks: Looks) -> Result<u8, Refused> {
+    // Before the container can have one of them.
+    let mounted = Mounted::of(&folders(&run.home))
+        .map_err(|e| failed(format!("could not look at a folder of the container: {e}")))?;
     no_container(docker)?;
     let mut front = start_front(run, listen)?;
     let client = Command::new(docker)
@@ -442,7 +445,7 @@ fn both(run: &Run, listen: SocketAddr, docker: &str, looks: Looks) -> Result<u8,
         .map_err(|e| failed(format!("could not run docker: {e}")))?;
     let mut client = Part(client);
     let looking = looks
-        .each_minute()
+        .each_minute(mounted)
         .map_err(|e| failed(format!("could not look at the state while it runs: {e}")));
     let watched = looking.and_then(|looking| {
         wait_for_one(&front.handle()?, &client.handle()?, &looking)?;
