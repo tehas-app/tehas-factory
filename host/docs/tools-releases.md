@@ -753,8 +753,14 @@ names and the schemas: the systemd units, the exit statuses, the parts and
 options of `bootstrap.sh` and `install.sh`, the headers between the adapter
 host and a gateway, the required settings, the columns of `host/labels.tsv`,
 what the package holds, where things stand on a machine, the markers of
-`host/markers.tsv`, the names that a factory and a cycle's work go by and the major of pi-rukas that it follows, the versions of
-the two stores' schemas and the public signing key.
+`host/markers.tsv`, the names that a factory and a cycle's work go by, the major
+of pi-rukas that it follows, the versions of the two stores' schemas and the
+public signing key. So are the arguments of `host/release/install`, the files and
+the signature beside a package, the requests of the adapter host to a gateway with
+their scopes, and three logs by their paths. Of the words in a log only one form is
+listed, `<time> wait #<n>:` and `<time> skip #<n>:` in `dispatch.log`: an industry
+takes these issues out of those that are ready to start. A patch may say all else in
+a log in better words.
 
 Three things may change in a patch, and the release's run and the tag command name
 them. The plugins' entries in `api/plugins-default` may change, for a plugin can
@@ -766,16 +772,20 @@ feature that is still being built is not in the list; the pull request that
 ships the feature brings it in.
 
 A test holds the list to the code in every commit: what the code has no more is
-red. For most kinds what the list lacks is red too. The places on a machine, the
-names and the single files that an industry reads out of the package are written by
-hand, and no test sees one that is missing: whoever adds something that an industry
-is to read there adds it to the list. Until vX.Y.0 a pull request that changes one
+red. For most kinds what the list lacks is red too. Five things are written by
+hand, and no test sees one that is missing there: the places on a machine, the
+names, the single files that an industry reads out of the package, the programs
+that the pack lays below `libexec/`, and the columns of `host/labels.tsv`. Whoever
+adds something that an industry is to read there adds it to the list. Until vX.Y.0 a pull request that changes one
 of these changes the list with it. From vX.Y.0 on the list is
 frozen: `scripts/tag-release.sh`, in a dry run too, and the release workflow
 before it builds refuse a patch whose list is not that of vX.Y.0, and name
 each entry. **A fix that needs a step of the store's schema, a new required
-setting or another of these waits for the next minor, or a person changes the
-check itself, in `console/xtask/src/relied.rs`, in a reviewed pull request.**
+setting or another of these waits for the next minor.** Whether one cannot wait is
+decided by the maintainer who tags finals. Then a reviewed pull request changes the
+check itself, in `console/xtask/src/relied.rs`, and sets `api/requires.json` to the
+patch of industry that knows the change: an older industry would take a factory to a
+release that it does not fit.
 
 ### Withdrawing a plugin version
 
@@ -827,7 +837,8 @@ steps:
      before the patch, for an industry can carry any of them: a return to an
      earlier plugin changes the lists too. They name each final that has other
      lists, say so where the entry changed and no list did, and refuse nothing
-     for it.
+     for it. `api/plugins-lists.sample.json` shows it case by case, and an
+     industry holds its own comparison to the same file.
    - `api/requires.json` names that patch
      ([The industry a release needs](#the-industry-a-release-needs)).
    - The bad plugin keeps industry from reading releases: it reads those of its

@@ -99,6 +99,7 @@ pub fn here(home: &Path) -> PathBuf {
 
 /// A line of the poll's log, as log() prints it.
 fn say(line: &str) {
+    debug_assert!(tehas_core::log_line::is_formed(line), "{line}");
     tehas_core::outln!("{} {line}", iso_now());
 }
 

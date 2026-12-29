@@ -5,13 +5,16 @@
 //!
 //! The list follows the code until vX.Y.0: a pull request that changes a fact
 //! changes the file too, which this module's tests hold in every commit. They
-//! hold most kinds both ways. Of the places, the names and the files that an
-//! industry reads by their path they know only what a person wrote in their
-//! tables: they see one that is gone, and not one that is missing. From vX.Y.0 on it is frozen: a patch whose file says another thing
-//! than that of vX.Y.0 is neither tagged nor built. One kind may grow, what the
-//! package holds: a fix can need a new program on the same day. And pi-rukas may
-//! move within its major. The release then names what is new, and a changed
-//! api/plugins-default too ([`plugins`]).
+//! hold most kinds both ways. Of the places, the names, the files that an
+//! industry reads by their path, the programs that the pack lays in and the
+//! columns of the labels they know only what a person wrote in a table: they see
+//! one that is gone, and not one that is missing.
+//!
+//! From vX.Y.0 on it is frozen: a patch whose file says another thing than that of
+//! vX.Y.0 is neither tagged nor built. One kind may grow, what the package holds:
+//! a fix can need a new program on the same day. And pi-rukas may move within its
+//! major. The release then names what is new, and a changed api/plugins-default
+//! too ([`plugins`]).
 //!
 //! What belongs to a feature that is still being built is not in the list: nobody
 //! relies on it yet. It comes in with the change that ships the feature.
@@ -76,7 +79,8 @@ fn growth(then: &List, now: &mut List) -> Vec<String> {
     let grown = grown
         .filter_map(|e| e.as_str().map(str::to_string))
         .collect();
-    new.retain(|e| old.contains(e));
+    // What is no text is no file: it stays in, and is told as a change.
+    new.retain(|e| old.contains(e) || !e.is_string());
     grown
 }
 
