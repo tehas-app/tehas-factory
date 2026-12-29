@@ -1,0 +1,71 @@
+# The docker cases of `tehas-cycle finish`: the container that reads a kept
+# workspace, asked for real (console/cycle/src/finish/tests/real.rs). They want
+# docker and an image with git, so the gate leaves them out and this job runs
+# them: each one that the file marks. It fails when one fails or did not run, and
+# without docker. A tag from the first beta of 2.4 on wants a green run of it on the
+# tag's very commit: each push to a release line starts one.
+# It uses the network for Rust at its pinned sum, the crates of the lock file, and
+# the image: Ubuntu by its digest, with that release's git.
+# CI files are changed by people, not by a work cycle.
+name: finish-docker
+on:
+  pull_request:
+    paths:
+      - .github/workflows/finish-docker.yml
+      - console/cycle/src/finish.rs
+      - console/cycle/src/finish/**
+      - console/cycle/src/host_git.rs
+      - console/core/src/sandbox.rs
+      - console/core/src/finish_folder.rs
+      - console/core/src/git_pins.rs
+      - console/core/src/git_call.rs
+      - console/Cargo.lock
+      - host/versions.env
+  push:
+    branches: [main, 'v[0-9]+.[0-9]+']
+permissions: {}
+defaults:
+  run:
+    shell: bash
+concurrency:
+  group: finish-docker-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  cases:
+    # A clean GitHub-hosted runner, gone after the job. It holds no credential
+    # and writes nothing, so a pull request from a fork runs here too.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: rust at the pinned version
+        run: |
+          . host/versions.env
+          export RUSTUP_HOME=$RUNNER_TEMP/rustup CARGO_HOME=$RUNNER_TEMP/cargo
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/rustup-init" \
+            --proto '=https' --tlsv1.2 "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
+          echo "$RUSTUP_SHA256  $RUNNER_TEMP/rustup-init" | sha256sum -c -
+          chmod 755 "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION"
+          { echo "RUSTUP_HOME=$RUSTUP_HOME"; echo "CARGO_HOME=$CARGO_HOME"; } >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+      - name: a small image with git
+        run: |
+          mkdir "$RUNNER_TEMP/image"
+          printf 'FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09\nRUN apt-get update -qq && apt-get install -y -qq --no-install-recommends git\n' > "$RUNNER_TEMP/image/Dockerfile"
+          docker build -q -t finish-cases:1 "$RUNNER_TEMP/image"
+          docker run --rm --network none finish-cases:1 git --version
+      - name: every docker case, counted
+        env:
+          FINISH_CASE_IMAGE: finish-cases:1
+        run: |
+          set -o pipefail
+          marked=$(grep -c '^#\[ignore' console/cycle/src/finish/tests/real.rs)
+          (cd console && cargo test --locked -p tehas-cycle --lib -- --ignored finish::tests::real:: --test-threads=4) | tee "$RUNNER_TEMP/cases"
+          ran=$(sed -n 's/^test result: ok\. \([0-9]*\) passed; 0 failed.*/\1/p' "$RUNNER_TEMP/cases")
+          echo "marked $marked, passed ${ran:-0}"
+          [ "$marked" -gt 0 ] && [ "$marked" = "$ran" ]
