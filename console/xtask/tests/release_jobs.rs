@@ -1123,12 +1123,12 @@ fn waits_for_ever(text: &str) -> Vec<&str> {
 fn every_question_of_a_release_to_github_has_a_time() {
     let text = workflow();
     assert_eq!(waits_for_ever(&text), Vec::<&str>::new());
-    assert_eq!(text.matches("$(github ").count(), 11);
+    assert_eq!(text.matches("$(github ").count(), 12);
     // Five looks at a GitHub that does not answer end within the job's time: a
     // look puts its first question four times, 87 seconds with the waits between
     // them, and 80 seconds lie between the looks.
     let gate = job("gate");
-    assert_eq!(gate.matches(" --max-time 20 ").count(), 2);
+    assert_eq!(gate.matches(" --max-time 20 ").count(), 3);
     assert!(gate.contains("timeout-minutes: 10") && gate.contains("for try in 1 2 3 4 5; do"));
     let line = "got=$(github -f --retry 3 -H x";
     assert_eq!(waits_for_ever(line), [line]);
@@ -1549,9 +1549,46 @@ fn gated(title: &str, branch: &str, other: (&str, &str)) -> String {
     format!("{{\"total_count\":1,\"workflow_runs\":[{run}]}}")
 }
 
+/// A page of the list, and in `rt` each of its runs as GitHub gives it by its
+/// number, `run-<id>`: the run of the list, with the fields of its `itself` in the
+/// place of the list's own, or no answer when `itself` is null. A run without a
+/// number gets one. A page that is no list of runs stays as it is.
+fn list_page(rt: &Path, page: &str, name: &str, number: &mut u64) {
+    let mut text = page.to_string();
+    if let Ok(mut list) = serde_json::from_str::<serde_json::Value>(page) {
+        let runs = list
+            .get_mut("workflow_runs")
+            .and_then(|runs| runs.as_array_mut());
+        for run in runs.into_iter().flatten().filter_map(|r| r.as_object_mut()) {
+            *number += 1;
+            let id = run.entry("id").or_insert((*number).into()).clone();
+            let itself = run.remove("itself");
+            if !id.is_u64() || itself.as_ref().is_some_and(|own| own.is_null()) {
+                continue;
+            }
+            let mut own = run.clone();
+            own.extend(
+                itself
+                    .iter()
+                    .filter_map(|o| o.as_object())
+                    .flatten()
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+            fs::write(
+                rt.join(format!("run-{id}")),
+                serde_json::to_string(&own).unwrap(),
+            )
+            .unwrap();
+        }
+        text = list.to_string();
+    }
+    fs::write(rt.join(name), text).unwrap();
+}
+
 /// The job over these pages of runs, and the files of the commits named in
 /// `files` in the place of the ones above, or `gone`, `refused` or `down` for no
-/// file: how it ended, what it said and how often it slept. After the last page comes an empty one, or none when `gone`;
+/// file: how it ended, what it said and how often it slept. A list asked for by the
+/// state of its runs holds none of them yet, as GitHub's does for some minutes. After the last page comes an empty one, or none when `gone`;
 /// `late` is the first page from the third look on.
 fn asked_for_the_gate(
     tag: &str,
@@ -1561,11 +1598,12 @@ fn asked_for_the_gate(
     files: &[(&str, &str)],
 ) -> (i32, String, usize) {
     let m = Machine::new();
+    let (rt, mut number) = (m.dir.join("rt"), 52_593_081_000);
     for (n, page) in pages.iter().enumerate() {
-        fs::write(m.dir.join(format!("rt/page{}", n + 1)), page).unwrap();
+        list_page(&rt, page, &format!("page{}", n + 1), &mut number);
     }
     if let Some(late) = late {
-        fs::write(m.dir.join("rt/late"), late).unwrap();
+        list_page(&rt, late, "late", &mut number);
     }
     let known = [
         (RUN, blob(OWN)),
@@ -1584,7 +1622,9 @@ fn asked_for_the_gate(
         "echo '{\"total_count\":0,\"workflow_runs\":[]}'"
     };
     m.curl(&format!(
-        "asked=$*\ncase \"$*\" in\n  */repos/acme/widget/actions/workflows/release-gate.yml/runs\\?event=workflow_dispatch\"&\"status=success\"&\"per_page=100\"&\"page=*)\n    \
+        "asked=$*\ncase \"$*\" in\n  */release-gate.yml/runs\\?*status=*) echo '{{\"total_count\":0,\"workflow_runs\":[]}}' ;;\n  \
+         */repos/acme/widget/actions/runs/[0-9]*) cat \"$RUNNER_TEMP/run-${{asked##*/}}\" 2>/dev/null || exit 22 ;;\n  \
+         */repos/acme/widget/actions/workflows/release-gate.yml/runs\\?per_page=100\"&\"page=*)\n    \
          if [ -e \"$RUNNER_TEMP/late\" ] && [ \"$(grep -c '/runs?' \"$RUNNER_TEMP/asked\")\" -ge 3 ]; then cat \"$RUNNER_TEMP/late\"; exit; fi\n    \
          cat \"$RUNNER_TEMP/page${{asked##*&page=}}\" 2>/dev/null || {last} ;;\n  \
          */repos/acme/widget/contents/.github/workflows/release-gate.yml\\?ref=*)\n    \
@@ -1600,6 +1640,7 @@ fn asked_for_the_gate(
     );
     for asked in m.asked().lines() {
         assert!(asked.starts_with("-q -sS -K - -f "), "{asked}");
+        assert!(!asked.contains("/../"), "{asked}");
     }
     let slept = fs::read_to_string(m.dir.join("rt/slept")).unwrap_or_default();
     (code, said, slept.lines().count())
@@ -1675,6 +1716,121 @@ fn a_release_is_built_only_after_a_green_gate_that_counts_for_it() {
         }
     }
     let (code, said, _) = run("v2.4.0", &[bad], true, None);
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains(&unread), "{said}");
+}
+
+/// The list says which runs there are, and each run how it stands: GitHub brings a
+/// list up to date some minutes after the run has ended.
+#[test]
+fn a_run_of_the_gate_is_asked_itself_how_it_stands() {
+    let full = gated::FULL.replace("{}", RUN);
+    let on = |at: &str, state: &str, itself: serde_json::Value| {
+        let page = gated(&full, "main", ("head_sha", at));
+        let mut page: serde_json::Value = serde_json::from_str(&page).unwrap();
+        page["workflow_runs"][0]["status"] = state.into();
+        page["workflow_runs"][0]["conclusion"] = serde_json::Value::Null;
+        page["workflow_runs"][0]["itself"] = itself;
+        page["workflow_runs"][0].clone()
+    };
+    let is = |status: &str, conclusion: Option<&str>| serde_json::json!({"status": status, "conclusion": conclusion});
+    let green = || is("completed", Some("success"));
+    let goes = || is("in_progress", None);
+    let red = || is("completed", Some("failure"));
+    let good = "the release gate is green on";
+    let going = format!(
+        "v2.4.0 has no green run of the release gate on {RUN} that counts for it yet: \
+         https://example.invalid/run has not ended; nothing was built. Run this job again when it is green"
+    );
+    let none = format!("that counts for it: \"{full}\", started on main; nothing was built");
+    let other = "and that of the commit is";
+    let unread = format!("not known whether the release gate is green on {RUN}");
+    let but = |field: &str, value: serde_json::Value| {
+        let mut own = green();
+        own[field] = value;
+        own
+    };
+    for (runs, words) in [
+        // The run has ended green, and the list has not heard of it.
+        (vec![on(SAME_AT, "in_progress", green())], good),
+        (vec![on(SAME_AT, "queued", green())], good),
+        // The list says that it ended, and it goes again.
+        (vec![on(SAME_AT, "completed", goes())], going.as_str()),
+        (vec![on(SAME_AT, "queued", is("queued", None))], &going),
+        (vec![on(SAME_AT, "completed", red())], &none),
+        // One that goes says more than one that is red or cannot count, and less
+        // than one that is green or was not read.
+        (
+            vec![on(SAME_AT, "queued", red()), on(SAME_AT, "queued", goes())],
+            &going,
+        ),
+        (
+            vec![
+                on(SAME_AT, "queued", goes()),
+                on(OTHER_AT, "queued", green()),
+            ],
+            &going,
+        ),
+        (
+            vec![
+                on(SAME_AT, "queued", goes()),
+                on(SAME_AT, "queued", green()),
+            ],
+            good,
+        ),
+        (
+            vec![
+                on(SAME_AT, "queued", goes()),
+                on(UNREAD_AT, "queued", green()),
+            ],
+            &unread,
+        ),
+        // One that goes with another file is not worth the wait.
+        (vec![on(OTHER_AT, "queued", goes())], other),
+        // A red one is not asked for its file.
+        (vec![on(UNREAD_AT, "completed", red())], &none),
+        // A run that does not answer, or answers as another one.
+        (
+            vec![on(SAME_AT, "completed", serde_json::Value::Null)],
+            &unread,
+        ),
+        (vec![on(SAME_AT, "completed", but("id", 7.into()))], &unread),
+        (
+            vec![on(SAME_AT, "completed", but("display_title", "x".into()))],
+            &unread,
+        ),
+        (
+            vec![on(
+                SAME_AT,
+                "completed",
+                but("head_branch", "feature".into()),
+            )],
+            &unread,
+        ),
+        (
+            vec![on(SAME_AT, "completed", but("event", "push".into()))],
+            &unread,
+        ),
+        (
+            vec![on(
+                SAME_AT,
+                "completed",
+                but("status", serde_json::Value::Null),
+            )],
+            &unread,
+        ),
+    ] {
+        let page = serde_json::json!({"workflow_runs": runs}).to_string();
+        let pages = [page];
+        let (code, said, _) = asked_for_the_gate("v2.4.0", &pages, false, None, &[]);
+        assert_eq!(code, i32::from(words != good), "{pages:?}: {said}");
+        assert!(said.contains(words), "{pages:?}: {said}");
+    }
+    // A number that is none is asked for nowhere.
+    let mut odd = on(SAME_AT, "completed", green());
+    odd["id"] = "1/../../secrets".into();
+    let page = serde_json::json!({"workflow_runs": [odd]}).to_string();
+    let (code, said, _) = asked_for_the_gate("v2.4.0", &[page], false, None, &[]);
     assert_eq!(code, 1, "{said}");
     assert!(said.contains(&unread), "{said}");
 }
