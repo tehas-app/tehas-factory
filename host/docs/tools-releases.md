@@ -756,10 +756,11 @@ what the package holds, where things stand on a machine, the markers of
 `host/markers.tsv`, the names that a factory and a cycle's work go by and the major of pi-rukas that it follows, the versions of
 the two stores' schemas and the public signing key.
 
-Two things may change in a patch, and the release's run and the tag command name
-them. The package may grow, for a fix can need a new program; nothing goes from
-it. And pi-rukas may move within its major, from 3.0 to 3.1: whoever prepares the
-patch then looks whether a cycle still works in `.worktrees/lean-<n>` and still
+Three things may change in a patch, and the release's run and the tag command name
+them. The plugins' entries in `api/plugins-default` may change, for a plugin can
+need a patch ([Withdrawing a plugin version](#withdrawing-a-plugin-version)). The
+package may grow, for a fix can need a new program; nothing goes from it. And
+pi-rukas may move within its major, from 3.0 to 3.1: whoever prepares the patch then looks whether a cycle still works in `.worktrees/lean-<n>` and still
 writes the word `pi-rukas:handoff`, which an industry reads. What belongs to a
 feature that is still being built is not in the list; the pull request that
 ships the feature brings it in.
@@ -791,7 +792,8 @@ steps:
    the factory's release job downloads it.
 2. **The factory.** `api/adapter/component.pin` and `api/plugins-default`
    move together in one pull request, with the release law's constants in
-   `console/xtask/src/tag/lane.rs` and a changelog fragment. The first two
+   `console/xtask/src/tag/lane.rs` and a changelog fragment, which says under
+   `### Adopter action` where industry goes first (step 5). The first two
    are gate files, approved by a maintainer. Write the new `tag`, `commit`,
    `asset-sha256` and `component-sha256` into `component.pin` by hand. Then
    `cargo xtask adapter-vet --package <tgz> --write` checks the package
@@ -812,13 +814,30 @@ steps:
    patch's signed beta ([Prereleases](#prereleases)): a new plugin is a large
    patch.
 4. **The tag.** A maintainer cuts that beta. The owner tags the final patch.
-5. **Industry.** It always needs a patch of its own, since its hosts run the
-   same plugin. Its adapter pin and its vendored tehas move together, then
-   it is tagged.
-6. **The hosts.** Industry first, then its factories: industry reads a
-   factory's release through its own plugin, so it cannot fetch the fixed
-   one while the bad plugin is still in it. Industry's own upgrade needs no
-   plugin. A factory alone runs `tehas update`.
+5. **Industry.** Its hosts run the plugin that it pins, so it takes the fixed
+   one in a patch of its own: its adapter pin and its vendored tehas move
+   together, then it is tagged. From 2.4 on its factories wait for that patch
+   only where one of these holds:
+   - The plugin's lists changed: its questions, routes, origins, token shapes or
+     the address of git, which are `operations`, `reach`, `origins`,
+     `token_shapes` and `git_root` of its entry.
+     An industry passes on those that it carries, and takes no factory to a
+     patch that has others. `scripts/tag-release.sh`, in a dry run too, and the
+     release workflow compare the entry with that of each final of the minor
+     before the patch, for an industry can carry any of them: a return to an
+     earlier plugin changes the lists too. They name each final that has other
+     lists, say so where the entry changed and no list did, and refuse nothing
+     for it.
+   - `api/requires.json` names that patch
+     ([The industry a release needs](#the-industry-a-release-needs)).
+   - The bad plugin keeps industry from reading releases: it reads those of its
+     factories through its own plugin, so it cannot fetch the fixed one.
+
+   An industry of 2.3 always goes first.
+6. **The hosts.** Where industry goes first, it is upgraded before its
+   factories, and its own upgrade needs no plugin. Otherwise its factories are
+   upgraded at once. A factory alone runs `tehas update`. On each factory
+   `tehas version` then names the patch.
 7. **A factory alone whose plugin cannot read releases.** As root, run the
    first install's script for that version, without its bootstrap:
    `curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- --version <fixed> --no-bootstrap <user>`.

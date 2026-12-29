@@ -4,6 +4,7 @@
 
 use super::*;
 use std::fs;
+use tehas_core::features::PLUGINS_DEFAULT;
 use tehas_core::testdir::TestDir;
 
 fn repo_root() -> std::path::PathBuf {
@@ -100,11 +101,19 @@ impl Repo {
         .unwrap();
     }
 
+    /// The entries of the plugins, in place of `from` of them `to`.
+    fn plugins(&self, from: &str, to: &str) {
+        let ours = fs::read_to_string(repo_root().join(PLUGINS_DEFAULT)).unwrap();
+        assert!(ours.contains(from), "{from}");
+        fs::write(self.dir.join(PLUGINS_DEFAULT), ours.replace(from, to)).unwrap();
+    }
+
     fn tag(&self, tag: &str, surface: &str, schema: &str) {
         fs::write(self.dir.join("api/surface-2.3.txt"), surface).unwrap();
         fs::write(self.dir.join("api/status.schema.json"), schema).unwrap();
         self.needs(&format!("{}.0", &tag[..4]));
         self.relied(39);
+        self.plugins("", "");
         self.git(&["add", "."]);
         self.git(&["commit", "--quiet", "--allow-empty", "-m", tag]);
         self.git(&["tag", tag]);
@@ -206,6 +215,49 @@ fn a_patch_that_changes_what_an_industry_relies_on_stops() {
     assert_eq!(code, 0, "{text}");
     let says = "\n- New in the package since v2.4.0: `libexec/mend`.\n";
     assert!(text.ends_with(says), "{text}");
+}
+
+/// A plugin can need a patch, so the run names the change and does not stop.
+#[test]
+fn a_patch_with_another_plugin_passes_and_says_whether_industry_goes_first() {
+    let r = Repo::new();
+    let tagged = |tag: &str| {
+        r.git(&["commit", "--quiet", "--allow-empty", "-am", tag]);
+        r.git(&["tag", tag]);
+        check(&r.dir, tag, None)
+    };
+    // A final of another minor has other lists, and nobody asks for it.
+    r.tag("v2.3.0-rc.1", SURFACE, SCHEMA);
+    r.plugins("\"least\": 16", "\"least\": 18");
+    tagged("v2.3.0");
+    r.tag("v2.4.0", SURFACE, SCHEMA);
+    let (code, text) = tagged("v2.4.1");
+    assert!(code == 0 && !text.contains(PLUGINS_DEFAULT), "{text}");
+    r.plugins("\"least\": 16", "\"least\": 17");
+    let (code, text) = tagged("v2.4.2-beta.1");
+    let than = |finals: &str| format!(" has other lists than {finals}: an industry that ");
+    let first = than("v2.4.0 (`token_shapes`), v2.4.1 (`token_shapes`)");
+    assert!(code == 0 && text.contains(&first), "{text}");
+    let (code, text) = tagged("v2.4.2");
+    assert!(
+        code == 0 && text.contains(&first),
+        "a beta is no final: {text}"
+    );
+    // Told in each later patch: an industry can carry any final before it.
+    let (code, text) = tagged("v2.4.3");
+    assert!(code == 0 && text.contains(&first), "{text}");
+    r.plugins("", "");
+    let (code, text) = tagged("v2.4.10");
+    let back = than("v2.4.2 (`token_shapes`), v2.4.3 (`token_shapes`)");
+    assert!(code == 0 && text.contains(&back), "{text}");
+    // Of vX.Y.0 itself and of another minor nothing is asked.
+    let of = |tag: &str| relied::held_at(&r.dir, tag, "HEAD").unwrap().len();
+    assert_eq!(["v2.4.0", "v2.5.0", "v2.4.11"].map(of), [0, 0, 1]);
+    fs::remove_file(r.dir.join(PLUGINS_DEFAULT)).unwrap();
+    let (code, text) = tagged("v2.4.11");
+    assert_eq!(code, 1, "{text}");
+    let why = "**not allowed:** v2.4.11 has no api/plugins-default\n";
+    assert!(text.ends_with(why), "{text}");
 }
 
 #[test]
