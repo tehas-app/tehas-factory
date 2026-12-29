@@ -668,6 +668,28 @@ fn a_retry_after_an_outage_starts_nothing_once_a_person_took_the_label_off() {
     }
 }
 
+/// An issue that lost the park's labels to a person carries none that puts it in
+/// the queue, and its retry is spent all the same: the label back on starts nothing.
+#[test]
+fn a_retry_after_an_outage_is_spent_once_the_issue_carries_no_label_any_more() {
+    let turns = [("alice", 600, true), (FACTORY, 499, false)];
+    let (w, _served, world) = parked(From::Label, READY, &[], OUTAGE, &turns, 0);
+    let site = tehas_ports::fake::FakeSite::new(&world);
+    let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+    let caller = tehas_ports::Caller::new("test");
+    let mut hand = tehas_ports::Site::ticket_writes(&site, &by, caller).unwrap();
+    let key = tehas_ports::TicketKey::Number(7.try_into().unwrap());
+    for mark in [State::NeedsPerson, State::Question] {
+        hand.unmark(&key, &Mark::State(mark)).unwrap();
+    }
+    let out = w.poll().out;
+    has(&out, "is not started; it waits for a person");
+    assert_eq!((w.started().as_str(), spent(&w)), ("", 1), "{out}");
+    hand.mark(&key, &Mark::State(State::NeedsPerson)).unwrap();
+    let out = w.poll().out;
+    assert_eq!((w.started().as_str(), spent(&w)), ("", 1), "{out}");
+}
+
 /// A removal with no time, or a history that was not read whole, leaves the
 /// retry owed.
 #[test]

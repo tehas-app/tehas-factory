@@ -158,11 +158,12 @@ fn queue_history() -> Vec<(tehas_ports::HappenedKind, tehas_ports::Window)> {
 /// back beside it, each with the line of why: they hold a slot and are
 /// never started.
 ///
-/// `host_starts` are the issues `tehas start` approved, which need no mark.
+/// `on_record` are the issues that need no mark for a rule to act on them: those
+/// `tehas start` approved and those owed a retry.
 fn queue(
     src: &mut Sources,
     c: &Settings,
-    host_starts: &[u64],
+    on_record: &[u64],
     paused: bool,
 ) -> Result<Queued, ReadFail> {
     use std::num::NonZeroU32;
@@ -215,7 +216,7 @@ fn queue(
         }
     }
     let also: Vec<u64> = (doubts.chain(refreshes))
-        .chain(host_starts.iter().copied())
+        .chain(on_record.iter().copied())
         .chain(titled)
         .collect();
     let (work, met) = {
@@ -614,7 +615,12 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, ReadFail> {
     s["order"] = store::order(&mut src.calls);
     // A paused poll starts none of them, so it asks for none.
     let hosts = (!paused(&s)).then(|| store::hosts(&mut src.calls));
-    let starts: Vec<u64> = (hosts.iter().filter_map(Value::as_array).flatten())
+    // The parks owed a retry. One whose issue lost its labels is spent, which
+    // takes the issue's own read.
+    let owed = (!paused(&s)).then(|| store::owed(&mut src.calls));
+    let on_record: Vec<u64> = ([&hosts, &owed].into_iter().flatten())
+        .filter_map(Value::as_array)
+        .flatten()
         .filter_map(|h| h.get("issue").and_then(Value::as_u64))
         .collect();
     let Queued {
@@ -623,7 +629,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, ReadFail> {
         work,
         marks,
         pulls_unread,
-    } = queue(src, c, &starts, paused(&s))?;
+    } = queue(src, c, &on_record, paused(&s))?;
     if let Some(why) = &pulls_unread {
         s["pulls_unread"] = json!(why);
     }
@@ -1208,8 +1214,8 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, ReadFail> {
         issues[&n.to_string()]["events"] = r;
     }
 
-    // The parks owed a retry, and what they read of the issue.
-    s["owed"] = store::owed(calls);
+    // What the parks owed a retry read of the issue.
+    s["owed"] = json!(owed);
     // The issues this poll may begin a planning turn of, or that hold one.
     let may_plan = [
         ("plans", "number"),
