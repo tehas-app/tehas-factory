@@ -1763,7 +1763,7 @@ mod tests {
             key: 7,
             id: 1,
             plugin: "law".to_string(),
-            repo: "https://github.com/acme/law".to_string(),
+            repo: "https://code.example.org/acme/law".to_string(),
         }
     }
 

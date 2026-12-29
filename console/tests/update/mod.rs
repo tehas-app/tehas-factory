@@ -240,7 +240,12 @@ impl Host {
     /// A host whose adapter program answers the user ids as a child host,
     /// and nothing else stubbed.
     pub fn new(name: &str) -> Host {
-        let t = TestDir::new(&format!("update-{name}"));
+        Host::on(TestDir::new(&format!("update-{name}")))
+    }
+
+    /// The same in the folder `t`: a short one (`TestDir::short`) for a law
+    /// that serves a socket below the home, whatever `$TMPDIR` is.
+    pub fn on(t: TestDir) -> Host {
         for d in ["bin", "calls", "home", "deny", "tmp"] {
             fs::create_dir_all(t.join(d)).unwrap();
         }

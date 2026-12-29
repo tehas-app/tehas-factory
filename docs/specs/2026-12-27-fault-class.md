@@ -48,8 +48,8 @@ signs, so `provider` counts what Yokoten's `outage` counts.
 | --- | --- | --- |
 | 1 | the provider was out: `provider_outage` is 1, or the failure kind is `provider` | `provider` |
 | 2 | the run's end from the industry says `platform` (section 5) | `platform` |
-| 3 | the run's end says `bound`, or the factory names a cap it enforced itself: a time, memory or turns it set | `limit` |
-| 4 | the run's end says `command`, or there is no run's end from the industry, and the factory names a failure kind other than `provider` or `cap` | `model` |
+| 3 | the run's end says `bound`, or the cap is one of the list below, or the failure kind is `timeout` | `limit` |
+| 4 | the run's end says `command`, or there is no run's end from the industry, and the factory names a failure kind other than `provider`, `timeout` or `cap` | `model` |
 | 5 | anything else | `unknown` |
 
 The inputs are facts the factory already keeps (`provider_outage`,
@@ -95,7 +95,8 @@ Every other cap is no limit, and row 4 or 5 decides, or row 1 before them:
   `toolchain-unsound`, `verify-env`, `workstream-results-unreadable`,
   `worktree-listing-unreadable`.
 - The model's supplier was out: `provider-unavailable`. Row 1 reads the
-  outage from its own two facts and not from this cap.
+  outage from its own two facts and not from this cap. With neither fact,
+  the word is `unknown`.
 - A step or the product's gate failed: `integration-verify-failed`,
   `step-failed`, `verify-baseline-red`, `verify-failed`.
 - The work kept having faults, or went round without getting on:
@@ -120,8 +121,21 @@ Every other cap is no limit, and row 4 or 5 decides, or row 1 before them:
 - Another issue or group of the run holds it back, and no clock ran out:
   `dependency-cycle`, `dependency-parked`, `queue-stranded`.
 
+A disk stop has the cap `disk` and in most cases no word: its status is
+`stopped` and tehas parks it, so its end is `parked`, and section 2 gives that
+end none. Only one that ends `failed`, because the runner had named a failure
+before the stop, is `limit`.
+
+The failure kinds are judged as the caps are. `timeout` is a limit whatever
+the cap: the runner gives it when a time bound ended the work, a child killed
+for its time or its silence too, whose cap may be `step-failed`. `guard` is
+none by itself, for it holds a loop beside the token budget, and the budget
+has a cap of its own. Every other kind of the answer of 3.0.0 is none either,
+and row 1, 4 or 5 decides.
+
 A cap on neither list, of a later runner, is no limit until a person has
-judged it. `console/core/src/outcome/fault_tests.rs` holds both lists to the
+judged it, and a new failure kind is `model` until then.
+`console/core/src/outcome/fault_tests.rs` holds the caps and the kinds to the
 runner's answer and is red until then.
 
 The retry flag follows from the word alone (section 1). It is advice to a
@@ -143,6 +157,11 @@ table (R1). The outcome and its words do not change.
 | `runs` in `state/analytics.db` | `fault_class` (one of the five or NULL), `retry` (1, 0 or NULL) | NULL with no word, and on every run from before the columns |
 
 `tehas export` does not have the fields yet.
+
+The store and the analytics each work the word out from their own row. The
+analytics takes a cap or a failure kind that the line of history lacks from
+the runner's result, so for such a run its word can be `limit` or `model`
+where the history says `unknown`.
 
 The trace id is the cycle's `CycleId`, `<blueprint>-<attempt>` (ruled,
 question 1). It is already beside the new fields: `cycle` in `cycle.ended`,
@@ -190,7 +209,7 @@ a run was from `provider_outage`, `failure_kind` and `cap` on its own.
 - `provider` is Yokoten's `outage`, exactly, on every run.
 - Without `ended_by`, `model` is `failed` and `limit` with `unknown` is
   `aborted`, but for one case: a run that hit a limit may carry a failure
-  kind too. It is `limit` here, by row 3 of section 3, and `failed` in
+  kind too, as `timeout`. It is `limit` here, by row 3 of section 3, and `failed` in
   `versions@4`. The two differ by those runs.
 - With `ended_by`, a run the platform ended may carry a failure kind too.
   It is `platform` here and `failed` in `versions@4`. The two differ by

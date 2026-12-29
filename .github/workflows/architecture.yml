@@ -42,6 +42,19 @@ jobs:
         # scripts/riphub-count.py, which the tag gate runs from the head of
         # a release candidate or a final; its tests make their own repositories.
         run: python3 -I scripts/riphub_count_test.py
+      - name: the count of lines that name GitHub, shown and not held
+        # Only the tag of a release candidate or a final is refused for it
+        # (console/xtask/src/tag/riphub.rs). Here an answer of 1, a count that
+        # rose or a row that is off, is shown; any other fails.
+        run: |
+          for look in "--check .tehas/riphub-count.max" --gate; do
+            rc=0
+            # shellcheck disable=SC2086  # two words on purpose
+            said=$(python3 -I scripts/riphub-count.py $look) || rc=$?
+            # A counter that breaks ends 1 too, and says nothing here.
+            if [ "$rc" -gt 1 ] || { [ "$rc" -eq 1 ] && [ -z "$said" ]; }; then exit 1; fi
+            printf '%s\n' "riphub-count.py $look ends $rc" "$said" | grep -v '^|' | tee -a "$GITHUB_STEP_SUMMARY"
+          done
       - name: the architecture test
         env:
           BASE_REF: ${{ github.base_ref }}

@@ -208,8 +208,9 @@ mod tests {
     /// The server's socket is a sign that it runs, where systemd says nothing.
     #[test]
     fn the_door_is_the_socket_of_the_part_on_the_host() {
-        let d = dir("bk");
-        let home = d.0.join("home/tehas");
+        // A socket's path is short, whatever TMPDIR is.
+        let d = tehas_core::testdir::TestDir::short();
+        let home = d.join("home/tehas");
         let door = Home::new(&home).socket_dir(Socket::ReadFront);
         assert!(!is_there(&home));
         std::fs::create_dir_all(&door).unwrap();

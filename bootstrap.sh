@@ -200,14 +200,14 @@ do_root() {
 # service of it. Starting it again ends the user's services, so that is left to
 # a person. Says nothing where the manager has the group or does not run.
 docker_group_services() { # <user>
-  local uid pid gid manager
+  local uid pid gid manager groups
   uid=$(passwd_of "$1" | cut -d: -f3)
   gid=$(group_of docker | cut -d: -f3)
   manager=user@$uid.service
   pid=$(unit_show "$manager" -p MainPID) || return 0
   pid=${pid#MainPID=}
-  [ -n "$gid" ] && [ -r "/proc/${pid:-0}/status" ] || return 0
-  ! grep -qE "^Groups:(.*[[:space:]])?$gid([[:space:]]|\$)" "/proc/$pid/status" || return 0
+  [ -n "$gid" ] && groups=$(grep ^Groups: "/proc/${pid:-0}/status" 2>/dev/null) || return 0
+  ! grep -qE "[[:space:]]$gid([[:space:]]|\$)" <<<"$groups" || return 0
   echo "bootstrap: the services of $1 may not use Docker yet: $manager ran before $1 was in the group docker. Run sudo systemctl restart $manager before the factory is started. It ends every service of $1, a running cycle too: where a factory runs, first tehas drain --wait 3600 as $1, go on only when it ends with \"drained: no cycle is running\" and tehas status shows no planning turn, and tehas limit clear after it. It worked when this names docker: sudo systemd-run --quiet --pipe --wait --user --machine=$1@ id -nG"
 }
 

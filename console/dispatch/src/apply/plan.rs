@@ -15,6 +15,7 @@
 //! of the outcome out of the issue (`text_over`), the pre-check has no answer
 //! and the `update` is not written.
 
+use super::refine_end::OWN;
 use super::settle::{holder, OpenRow};
 use super::{text, word, Writer, Wrote};
 use crate::decide::refine_gone::REFINE;
@@ -688,8 +689,9 @@ impl Writer {
     }
 
     fn plan_recover(&mut self, n: u64, log: &mut Vec<String>) {
-        // What a cut-off turn left is no outcome; the ending of a session is.
-        if !self.refine_ending(n) {
+        // What a cut-off turn left is no outcome. The ending of a session is, and
+        // so is one that says that its issue could not be read.
+        if !self.refine_ending(n) && !self.unread_said(n) {
             let _ = std::fs::remove_file(self.st(n, ".out"));
         }
         let Some(show) = self.plan_show(n, log).map(|(show, _)| show) else {
@@ -1056,7 +1058,7 @@ impl Writer {
                 REFINE => format!("Its last turn did not finish: it {said}. {log_is}"),
                 _ => text,
             };
-            let said = json!({"text": text, "question": null});
+            let said = json!({"text": text, "question": null, OWN: true});
             let _ = std::fs::write(self.st(n, ".out"), format!("{said}\n"));
             self.plan_post(n, log);
             log.push(format!("done planning #{n} turn={turns} rc={rc}"));
@@ -1064,7 +1066,8 @@ impl Writer {
         }
         if label == REFINE {
             let text = format!("Its first turn did not finish: the runner {why}. The log is `~/tehas/logs/dispatch-plan-{n}.log` on `{host}`.");
-            return self.outcome_said(n, &json!({"text": text})) && self.plan_post(n, log);
+            return self.outcome_said(n, &json!({"text": text, OWN: true}))
+                && self.plan_post(n, log);
         }
         // No session came into being: the issue goes to a person.
         if !self.edit_labels(
@@ -1157,6 +1160,7 @@ impl Writer {
                 ));
                 return true;
             }
+            None if s(&show, "/planning/label") == REFINE => return self.refine_unread(n, log),
             None => {
                 log.push(format!(
                     "WARN: the state of #{n} could not be read before its planning turn was posted; the next poll tries again"

@@ -41,6 +41,16 @@ fn each_row_of_the_fault_table_decides_its_word() {
         (3, verify, None, false, Some(Bound), Limit),
         (3, FAILED, turns, false, None, Limit),
         (3, verify, turns, false, Some(Command), Limit),
+        (3, kind("timeout"), None, false, None, Limit),
+        (3, kind("timeout"), None, false, unsaid, Limit),
+        (
+            3,
+            kind("timeout"),
+            Some("step-failed:develop"),
+            false,
+            None,
+            Limit,
+        ),
         (4, verify, None, false, None, Model),
         (4, verify, None, false, Some(Command), Model),
         (4, verify, Some("step-failed:develop"), false, None, Model),
@@ -119,6 +129,23 @@ fn only_a_failed_end_has_every_word_and_a_handoff_or_a_park_only_provider() {
             assert_eq!(class(line, Some("turns"), false, by), None, "{word} {by:?}");
         }
     }
+}
+
+/// tehas parks a cycle it stopped for the disk, so its end has no word, and is
+/// a limit only where the runner had named a failure before.
+#[test]
+fn a_disk_stop_is_a_limit_only_when_the_runner_had_failed() {
+    let stop = |failure_kind| Line {
+        outcome: Some("stopped"),
+        status: Some(137),
+        change: false,
+        parked: true,
+        failure_kind,
+    };
+    assert_eq!(end(&stop(None)), "parked");
+    assert_eq!(class(stop(None), Some("disk"), false, None), None);
+    let failed = stop(Some("process"));
+    assert_eq!(class(failed, Some("disk"), false, None), Some(Limit));
 }
 
 #[test]
@@ -272,6 +299,69 @@ fn published(answer: &str) -> Vec<String> {
     let mut all = words("fixed", None);
     all.extend(words("templates", Some("prefix")));
     all
+}
+
+/// The failure kinds of the runner that say no limit ended the cycle: of them
+/// `provider` is row 1's, `cap` says that nothing failed, and any other is
+/// row 4's.
+const NO_LIMIT_KINDS: [&str; 16] = [
+    "provider",
+    "guard",
+    "process",
+    "crashed",
+    "verify",
+    "environment",
+    "forge-refused",
+    "driver",
+    "setup",
+    "no-spec",
+    "needs-decision",
+    "direct-empty",
+    "no-open-pr-for-issue",
+    "branch-gone",
+    "base-conflict",
+    "cap",
+];
+
+/// The failure kinds of an answer that nobody has judged, and the judged ones
+/// it does not name.
+fn wrong_kinds(answer: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(answer).unwrap();
+    let kinds = &v["contracts"]["resultSchema"]["failureKinds"];
+    let named: Vec<&str> = kinds
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k.as_str().unwrap())
+        .collect();
+    let judged = [&NO_LIMIT_KINDS[..], &[LIMIT_KIND]].concat();
+    let new = named.iter().filter(|k| !judged.contains(k));
+    let gone = judged.iter().filter(|k| !named.contains(k));
+    new.map(|k| format!("{k}: nobody has judged it"))
+        .chain(gone.map(|k| format!("{k}: nobody names it")))
+        .collect()
+}
+
+/// A new failure kind of the runner is judged by a person, as a cap is.
+#[test]
+fn every_failure_kind_the_runner_names_is_judged() {
+    assert_eq!(wrong_kinds(ANSWER), Vec::<String>::new());
+    let new = ANSWER.replace(r#""guard""#, r#""made-up-kind""#);
+    assert_eq!(
+        wrong_kinds(&new),
+        [
+            "made-up-kind: nobody has judged it",
+            "guard: nobody names it"
+        ]
+    );
+    for k in NO_LIMIT_KINDS {
+        let want = match k {
+            "provider" => Provider,
+            "cap" => Unknown,
+            _ => Model,
+        };
+        assert_eq!(class(kind(k), None, false, None), Some(want), "{k}");
+    }
 }
 
 /// What is wrong between the caps of an answer and the two lists: a cap
