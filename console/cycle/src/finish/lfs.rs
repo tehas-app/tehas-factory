@@ -73,8 +73,10 @@ pub(crate) fn unsent(look: &Look, onto: &str, kept: &str) -> Result<BTreeSet<Str
 /// The most files whose history is read.
 const LOOKED_UP: usize = 1000;
 
-/// The files of `found`, by their ids, that a commit of `onto` held at the same
-/// path, as far back as the run's repository goes. A path is read by its history
+/// The files of `found`, by their ids, that a commit of `onto` held at the path of
+/// any of them, as far back as the run's repository goes. Each id has one path there,
+/// the one that git names first, so files of the same content are taken together or
+/// not at all. A path is read by its history
 /// alone, so a long one costs little. None of more than [`LOOKED_UP`].
 fn held_before(
     look: &Look,

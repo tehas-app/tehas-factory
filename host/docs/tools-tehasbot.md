@@ -200,7 +200,9 @@ says.
 file kept with git-lfs, that is a pointer the default branch does not hold. An
 older version of a file may come back when the default branch held it before at the
 same path, as far back as the workspace's history goes (`TEHAS_CLONE_DEPTH`
-commits); one that is older is refused as a new file is. A finish
+commits); one that is older is refused as a new file is. Files of the branch with the
+same content count as one, at the path that git names first: they come back together
+or are refused together. A finish
 sends no such file and does not ask the server for one. The refusal names up to five of the files, also when the
 cycle did send them. A person has to send the files and open the pull request by
 hand, before the workspace goes: when the issue closes, or after
