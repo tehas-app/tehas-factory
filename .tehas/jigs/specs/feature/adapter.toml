@@ -1,0 +1,4 @@
+added = "2026-11-26"
+description = "The adapter host: the one way of the factory to the code host"
+name = "adapter"
+state = "shipped"

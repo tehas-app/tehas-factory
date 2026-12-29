@@ -817,8 +817,11 @@ JSON answer:
   600, with SQLite's `VACUUM INTO`, and then brings the schema forward. It
   never replaces a file: when that name is taken, as by an install in the same
   second, the copy is `tehas-<schema>-<time>-1.db`, and so on to `-99`. A copy
-  that cannot be made changes nothing. A database already at the version the
-  store writes is still copied, so every install leaves one copy. Nothing
+  that cannot be made changes nothing. While it is written its name ends in
+  `.part`. A `.part` older than a day, and a `.part-journal` beside it, were left
+  by a run that was killed: they are no backup and can go. Leave a younger one,
+  for an install, an update, its dry run or the daily backup may be writing it.
+  A database already at the version the store writes is still copied, so every install leaves one copy. Nothing
   removes old copies yet; remove them by hand when there are too many. A
   store at an older version is brought forward one step at a time, each step
   a transaction of its own, and the install keeps the database as it was under
