@@ -895,10 +895,15 @@ the v3 move of 2026-12-05; what stays open is here.
   reads through) are page code, outside the island and render files
   R11's `kit-own-fetch` counts: #4237, the front-end clean-up, holds
   them as its finding.
-- `py-escape` is 0 and `mypy --strict` is not in CI over the
-  repository's own two scripts yet. New Python enters typed, as R12 asks
-  of new code. The checker job of the standard's CI table is open work,
-  and #4237 names tsc over the page scripts outside the kit.
+- The job `types` (`.github/workflows/types.yml`) runs `mypy --strict`
+  over the repository's own Python and shellcheck over its shell.
+  `py-escape` stays 0. A written departure from std5 `repository.md`,
+  section 3: clippy and tsc run in the job `verify` instead, as steps of
+  `scripts/verify.sh`, since a second run would build the workspace once
+  more and find the same. `verify` leaves out a pull request from a fork,
+  so there the two run only once its change is on a branch here. tsc reads the kit and the plugins' types there;
+  the page scripts outside the kit are #4237's. The job uses the network
+  for its two checkers, each held to its sha256.
 
 ### Temporary rises
 
