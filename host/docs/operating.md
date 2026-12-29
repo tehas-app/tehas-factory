@@ -1548,7 +1548,10 @@ not installed, so an empty one is not a poll that exits 0, and either way
 `tehasbot dispatch` stops with exit 78. The poll checks the model keys before it
 acts. `tehas help dispatch` is the whole of the rules. A poll
 is, in order: the lock, the
-snapshot of the queue (the open issues read on the board in pages of 25,
+snapshot of the queue (the open issues that carry a label of tehas, read on
+the board in pages of 25, with the epics they are parts of and those that
+`tehas start` approved, read by number; up to 100 changes since the last poll,
+for the titles that ask for the `epic` label,
 beside the closed issues that still carry the running mark, the repository's
 marks and, when asked, the issue types on the tickets, and the open pull
 requests on the code host, and the repository's own name with one call
