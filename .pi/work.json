@@ -38,6 +38,9 @@
       "turns": 800,
       "tokens": 150000000,
       "minutes": 45
+    },
+    "ci": {
+      "minutes": 300
     }
   }
 }
