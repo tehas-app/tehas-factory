@@ -507,11 +507,27 @@ fn a_run_that_misfits_is_left_out_of_the_list_and_alone_it_is_no_source() {
     log["logs"] = json!([{"word": "SECRET", "name": "a", "bytes": 1}]);
     let (list, one) = ask_both(&log);
     assert_eq!((list["runs"].as_array().unwrap().len(), one), (2, none()));
-    // One that the tools leave out too.
+    // Those that the tools leave out too: a word that is none, and no time to
+    // tell by whether it is of these days.
     let mut odd = good.clone();
     odd["outcome"] = json!("SECRET");
-    let (list, one) = ask_both(&odd);
-    assert_eq!((&list["leftOut"], one), (&json!(1), none()));
+    let mut never = good.clone();
+    never.as_object_mut().unwrap().remove("started");
+    let mut once = good.clone();
+    once["started"] = json!("SECRET");
+    for run in [&odd, &never, &once] {
+        let (list, one) = ask_both(run);
+        assert_eq!(list["runs"].as_array().unwrap().len(), 1, "{run}");
+        assert_eq!((&list["leftOut"], one), (&json!(1), none()), "{run}");
+    }
+    // A line that is no run at all has no id to ask for.
+    let (list, one) = ask_both(&json!(["SECRET"]));
+    assert_eq!(list["leftOut"], 1);
+    assert_eq!(one, Got::is(Refusal::NoRun { days: 30 }));
+    // One of before these days is none of them.
+    let mut old = good.clone();
+    old["started"] = json!(iso(now() - 40 * 86_400));
+    assert!(ask_both(&old).0.get("leftOut").is_none());
 }
 
 // Harm: a run that is left out ends the list, shortens a page, or makes the
@@ -525,8 +541,13 @@ fn over_the_pages_each_run_that_fits_is_given_once() {
             .map(|n| {
                 let mut run = json!({"id": format!("work-{}-1792485967", n + 1), "kind": "work",
                     "issue": n + 1, "started": iso(now() - 600 - n)});
+                // One of three ways not to fit.
                 if fits & 1 << n == 0 {
-                    run.as_object_mut().unwrap().remove("issue");
+                    match n % 3 {
+                        0 => drop(run.as_object_mut().unwrap().remove("issue")),
+                        1 => drop(run.as_object_mut().unwrap().remove("started")),
+                        _ => run = json!([n]),
+                    }
                 }
                 run
             })
@@ -534,10 +555,12 @@ fn over_the_pages_each_run_that_fits_is_given_once() {
         world.put_runs(30, &iso(now()), &runs);
         let want: Vec<i64> = (1..=7).filter(|n| fits & 1 << (n - 1) != 0).collect();
         let (mut got, mut before) = (Vec::new(), String::new());
+        let mut left_out = 0;
         loop {
             let page = ask(&world, &get(&format!("/v1/runs?limit=2{before}"), &key));
             assert_eq!(page.status, 200, "{fits:b} {page:?}");
             let page: Value = serde_json::from_str(&page.body).unwrap();
+            left_out += page["leftOut"].as_u64().unwrap_or(0);
             let rows = page["runs"].as_array().unwrap();
             got.extend(rows.iter().map(|run| run["issue"].as_i64().unwrap()));
             let Some(next) = page.get("next") else {
@@ -557,6 +580,7 @@ fn over_the_pages_each_run_that_fits_is_given_once() {
             left as u64,
             "{fits:b}"
         );
+        assert_eq!(left_out, left as u64, "{fits:b}: over the pages");
     }
 }
 

@@ -6,7 +6,7 @@
 use crate::args::{Arg, Args};
 use crate::error::{self, Absent, BadSource, Fault, ReadError, SourceFile};
 use crate::read::schema::Schema;
-use crate::snapshot::{Fact, Loose, Many, Scalar, Session, Snapshot};
+use crate::snapshot::{Fact, Loose, Many, Row, Scalar, Session, Snapshot};
 use crate::spec::Spec;
 use crate::tools::{self, word, Dirs, Links};
 use regex::Regex;
@@ -415,12 +415,23 @@ pub fn find(snap: &Snapshot, id: &str) -> Result<Session, ReadError> {
         return Err(error::session_id());
     }
     let mut runs = snap.sessions();
-    runs.find(|s| s.text("id") == Some(id)).ok_or_else(|| {
-        runs.lacks(Absent::Run {
-            id: id.to_string(),
-            days: snap.days,
-        })
-    })
+    while let Some(row) = runs.row() {
+        match row {
+            Row::Run(s) if s.text("id") == Some(id) => return Ok(s),
+            // It is there, and says no time that it started at.
+            Row::Misfit(Some(s)) if s.text("id") == Some(id) => {
+                return Err(SourceFile::Runs.bad(Fault::RunShape {
+                    id: id.to_string(),
+                    why: "started".into(),
+                }))
+            }
+            _ => {}
+        }
+    }
+    Err(runs.lacks(Absent::Run {
+        id: id.to_string(),
+        days: snap.days,
+    }))
 }
 
 /// `live/status.json`, read for the server: the repository whose items an
@@ -704,8 +715,18 @@ fn list_by(
     let mut passed = before.is_none();
     let mut found: Vec<Value> = Vec::new();
     let mut left_out = 0u64;
+    // Those before the last run of the page. The next page begins after that
+    // run, and counts the others.
+    let mut of_page = 0u64;
     let mut runs = snap.sessions();
-    for s in runs.by_ref() {
+    while let Some(row) = runs.row() {
+        let s = match row {
+            Row::Run(s) => s,
+            Row::Misfit(_) => {
+                left_out += u64::from(passed);
+                continue;
+            }
+        };
         if !passed {
             passed = s.text("id") == before;
             continue;
@@ -733,13 +754,19 @@ fn list_by(
             continue;
         }
         found.push(o);
+        if found.len() == limit {
+            of_page = left_out;
+        }
         if found.len() > limit {
+            left_out = of_page;
             break;
         }
     }
     if !passed {
         return Err(runs.lacks(Absent::Before { days: snap.days }));
     }
+    // What was read before a fault would look like all there is.
+    runs.whole()?;
     let more = found.len() > limit;
     found.truncate(limit);
     let next = more
@@ -1286,8 +1313,56 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ReadE
 
 #[cfg(test)]
 mod tests {
-    use super::{AttemptAnswer, ATTEMPT_KEYS};
-    use crate::snapshot::Scalar;
+    use super::{list_by, AttemptAnswer, Linker, Linking, ListArgs, ATTEMPT_KEYS};
+    use crate::args::Args;
+    use crate::error::{Fault, SourceFile};
+    use crate::snapshot::{Scalar, FILE};
+    use crate::tools::{no_links, Dirs};
+    use serde_json::json;
+    use std::fs;
+    use tehas_core::snapshot::SESSIONS_SHAPE;
+    use tehas_core::testdir::TestDir;
+    use tehas_core::time::{iso, now};
+
+    /// The snapshot is taken away after its header was read, as the links are
+    /// made between the two.
+    fn gone(dirs: &Dirs) -> Result<Linker, super::ReadError> {
+        fs::remove_file(dirs.sessions.join(FILE)).unwrap();
+        Ok(Linker(None))
+    }
+
+    /// A folder in its place opens and cannot be read.
+    fn broken(dirs: &Dirs) -> Result<Linker, super::ReadError> {
+        gone(dirs)?;
+        fs::create_dir(dirs.sessions.join(FILE)).unwrap();
+        Ok(Linker(None))
+    }
+
+    // Harm: a list that was cut short is taken for all there is: a run that is
+    // not in it for one that never was.
+    #[test]
+    fn a_list_whose_reading_broke_off_is_refused() {
+        for (linking, fault) in [
+            (gone as Linking, Fault::Missing),
+            (broken, Fault::Unreadable),
+        ] {
+            let d = TestDir::new("runs-cut");
+            let dirs = Dirs {
+                live: d.path().to_path_buf(),
+                sessions: d.path().to_path_buf(),
+                logs: d.path().to_path_buf(),
+                links: no_links,
+            };
+            let head = json!({"api": 1, "days": 30, "generatedAt": iso(now()),
+                "sessions": SESSIONS_SHAPE});
+            let run = json!({"id": "work-7-1792485967", "kind": "work", "issue": 7,
+                "started": iso(now() - 600)});
+            fs::write(dirs.sessions.join(FILE), format!("{head}\n{run}\n")).unwrap();
+            let asked = ListArgs::read(&Args::from(json!({}))).unwrap();
+            let got = list_by(&dirs, &asked, linking, None).map(|list| list.sessions);
+            assert_eq!(got.unwrap_err(), SourceFile::Runs.bad(fault));
+        }
+    }
 
     // The run of a story names the keys of `ATTEMPT_KEYS` with `id` and
     // `prUrl`, which the spec of `factory_issue` names too: a field the

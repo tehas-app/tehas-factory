@@ -9,7 +9,7 @@
     "concurrent": 2,
     "dispatches": 6,
     "ended": "2026-10-20T09:31:12Z",
-    "endpoint": "local",
+    "endpoint": "main",
     "exitCode": 1,
     "failedStep": "review",
     "failureCause": "the provider did not answer",
