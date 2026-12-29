@@ -1451,14 +1451,14 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     // line that says off is a mistake the operator sees, like a retired name.
     if rules::switch(&vars.text("TEHAS_LEAN")) == Some(false) {
         return Err(format!(
-            "TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out or set it to on (see {file})"
+            "TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out (see {file})"
         ));
     }
     // Classic keeps its name in the rules file as an inert word, and a line
     // that asks for it is what the operator sees, like a line of `off`.
     if driver_said && vars.text("TEHAS_DRIVER") == "classic" {
         return Err(format!(
-            "TEHAS_DRIVER is classic and lean has been the only driver since 2.4: take the line out or set it to lean (see {file})"
+            "TEHAS_DRIVER is classic and lean has been the only driver since 2.4: take the line out (see {file})"
         ));
     }
     together(vars, &file)?;
@@ -1848,7 +1848,7 @@ mod tests {
         assert_eq!(loads(&["TEHAS_LEAN=on"]).text("TEHAS_LEAN"), "1");
         assert_eq!(loads(&["TEHAS_LEAN=1"]).text("TEHAS_LEAN"), "1");
         assert_eq!(loads(&["TEHAS_DRIVER=lean"]).text("TEHAS_LEAN"), "1");
-        let off = format!("TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out or set it to on (see {FILE})");
+        let off = format!("TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out (see {FILE})");
         for line in ["TEHAS_LEAN=off", "TEHAS_LEAN=0"] {
             assert_eq!(refused(&[line]), off, "{line}");
         }
@@ -2847,7 +2847,7 @@ mod tests {
         assert_eq!(
             refused(&["TEHAS_DRIVER=classic"]),
             format!(
-                "TEHAS_DRIVER is classic and lean has been the only driver since 2.4: take the line out or set it to lean (see {FILE})"
+                "TEHAS_DRIVER is classic and lean has been the only driver since 2.4: take the line out (see {FILE})"
             )
         );
         for bad in ["Lean", "work-lean", "both"] {

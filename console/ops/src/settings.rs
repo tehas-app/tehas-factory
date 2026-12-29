@@ -475,7 +475,7 @@ fn follow_refusal(vars: &Vars) -> Option<String> {
     let dir = vars.text("TEHAS_INSTANCE_DIR");
     let file = format!("{}/instance.env", if dir.is_empty() { "?" } else { &dir });
     Some(format!(
-        "tehas: PI_RUKAS_FOLLOW={follow} follows {why}; set PI_RUKAS_FOLLOW={set}, or drop the line to follow the pin this release carries (see {file})"
+        "tehas: PI_RUKAS_FOLLOW={follow} follows {why}; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW={set} (see {file})"
     ))
 }
 
@@ -892,12 +892,12 @@ mod tests {
             line.starts_with("tehas: PI_RUKAS_FOLLOW=release:1.0 "),
             "{line}"
         );
-        assert!(line.contains("set PI_RUKAS_FOLLOW=release:2.2,"), "{line}");
+        assert!(line.contains("; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:2.2 ("), "{line}");
         assert!(line.ends_with("(see /srv/inst/instance.env)"), "{line}");
         for past in ["release", "release:4", "release:4.1"] {
             assert_eq!(
                 follow_refusal(&vars(past)).unwrap(),
-                format!("tehas: PI_RUKAS_FOLLOW={past} follows pi-rukas releases this version cannot build its sandbox image on; set PI_RUKAS_FOLLOW=release:3.0, or drop the line to follow the pin this release carries (see /srv/inst/instance.env)")
+                format!("tehas: PI_RUKAS_FOLLOW={past} follows pi-rukas releases this version cannot build its sandbox image on; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:3.0 (see /srv/inst/instance.env)")
             );
         }
         for stands in [

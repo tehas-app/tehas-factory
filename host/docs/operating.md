@@ -511,7 +511,7 @@ does. See [Commands](/tools).
 The lean driver ships in 2.4 and is on (`lean` in
 [`tehas api --json`](/api#tehas-api) `flags`). It has been the only driver
 since 2.4, so the switch has no off state: a line of `TEHAS_LEAN=off` stops
-every command with 78 and says to take the line out or set it to on.
+every command with 78 and says to take the line out.
 Every start runs lean, by the host's default or by a person's label. The
 words of the old driver keep their names and ask for nothing: a line of
 `TEHAS_DRIVER=classic`, a `tehas:classic` label, `tehas work --driver
@@ -526,7 +526,7 @@ A cycle runs on the lean driver. A person does not choose between drivers:
 `TEHAS_DRIVER` in the instance keeps its name. An empty value and `lean`
 load, and every start runs lean; a line of `classic` stops every command with
 78 and says the lean driver has been the only driver since 2.4: take the line
-out or set it to `lean`. An approved start with no driver label runs lean
+out. An approved start with no driver label runs lean
 when the issue's text holds a `pi-spec v1` block (the same check as below:
 one fence of valid JSON); with none the poll starts nothing and asks for the
 block. The poll logs the default: `start #N on lean: TEHAS_DRIVER=lean and
@@ -3205,8 +3205,7 @@ most stop every command with 78; the exceptions are noted:
 
 - `TEHAS_DRIVER` keeps its name: an empty value and `lean` load, and every
   start runs the lean driver, the only driver since 2.4. A line of `classic`
-  stops every command with 78: take the line out or set it to `lean` before
-  updating.
+  stops every command with 78: take the line out before updating.
 - `TEHAS_ENERGY` in `~/.config/tehas/env` takes `on`, `off`, `1` or `0` like
   every switch. Any other word stops every command with 78.
 - `TEHAS_RELEASE_REPO`: an instance that names a repository whose releases are

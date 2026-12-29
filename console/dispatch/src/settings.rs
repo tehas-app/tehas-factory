@@ -153,7 +153,7 @@ impl Settings {
         // in the rules, and refused as an ask.
         if driver == tehas_core::driver::CLASSIC_WORD {
             return Some(
-                "TEHAS_DRIVER is classic and lean has been the only driver since 2.4: take the line out or set it to lean"
+                "TEHAS_DRIVER is classic and lean has been the only driver since 2.4: take the line out"
                     .into(),
             );
         }
@@ -169,7 +169,7 @@ impl Settings {
         }
         if tehas_core::settings::rules::switch(lean) == Some(false) {
             return Some(
-                "TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out or set it to on"
+                "TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out"
                     .into(),
             );
         }
@@ -245,7 +245,8 @@ mod tests {
         assert_eq!(Settings::refused(&json!({})), None);
         assert_eq!(Settings::refused(&json!({"TEHAS_LEAN": "on"})), None);
         assert_eq!(Settings::refused(&json!({"TEHAS_DRIVER": "lean"})), None);
-        let off = "TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out or set it to on";
+        let off =
+            "TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out";
         assert_eq!(
             Settings::refused(&json!({"TEHAS_LEAN": "off"})).as_deref(),
             Some(off)
@@ -304,7 +305,7 @@ mod tests {
         // asks for it is refused with the 2.2 line, as the core load does.
         assert_eq!(
             Settings::refused(&json!({"TEHAS_DRIVER": "classic"})).as_deref(),
-            Some("TEHAS_DRIVER is classic and lean has been the only driver since 2.4: take the line out or set it to lean")
+            Some("TEHAS_DRIVER is classic and lean has been the only driver since 2.4: take the line out")
         );
         for bad in ["Lean", "work-lean", " lean"] {
             assert_eq!(
