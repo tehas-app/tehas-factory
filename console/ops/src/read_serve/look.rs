@@ -453,6 +453,11 @@ mod tests {
         for folder in folders(&home) {
             let mounted = Mounted::of(&folders(&home)).unwrap();
             assert_eq!(mounted.stand(), Ok(()));
+            // The root of each file system can have the same inode.
+            let mut elsewhere = Mounted::of(&folders(&home)).unwrap();
+            let known = elsewhere.0.iter_mut().find(|(at, _)| *at == folder);
+            known.unwrap().1 .0 += 1;
+            assert!(matches!(elsewhere.stand(), Err(Bad::Moved(_))));
             let aside = dir.join("aside");
             fs::rename(&folder, &aside).unwrap();
             let gone = mounted.stand();
