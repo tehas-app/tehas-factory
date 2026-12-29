@@ -1,5 +1,5 @@
-//! The facts of a route: those of its tool, by the same function, and only
-//! when they are what api/ promises.
+//! The facts of a route: those of its tool, by the same function and under the
+//! route's own names, and only when they are what api/ promises.
 
 use super::refusal::{Refusal, Source};
 use super::routes::{Asked, Route};
@@ -15,7 +15,7 @@ pub(crate) fn answer(dirs: &Dirs, asked: &Asked) -> Result<Vec<u8>, Refusal> {
     if route.source() == Source::Logs {
         std::fs::read_dir(&dirs.logs).map_err(|_| Refusal::NoSource(Source::Logs))?;
     }
-    let facts = match tools::answer(dirs, asked.call()) {
+    let mut facts = match tools::answer(dirs, asked.call()) {
         Ok((Output::Json(facts), _)) => facts,
         Ok((Output::Blob { .. }, _)) => return Err(Refusal::NoSource(route.source())),
         // The dispatcher writes its log at its first poll.
@@ -24,6 +24,11 @@ pub(crate) fn answer(dirs: &Dirs, asked: &Asked) -> Result<Vec<u8>, Refusal> {
         }
         Err(why) => return Err(why.into()),
     };
+    if let Some((tools, own)) = route.renames() {
+        if let Some(named) = facts.as_object_mut().and_then(|all| all.remove(tools)) {
+            facts[own] = named;
+        }
+    }
     if !schema::of(route).fits(&facts) {
         return Err(Refusal::NoSource(route.source()));
     }

@@ -359,8 +359,8 @@ fn each_schema_is_2020_12_and_each_sample_fits_its_own() {
     }
 }
 
-/// The routes of the document that no server has yet.
-const NOT_SERVED: [&str; 3] = ["/v1/runs", "/v1/runs/{id}", "/v1/runs/{id}/logs/{file}"];
+/// The route of the document that no server has yet.
+const NOT_SERVED: [&str; 1] = ["/v1/runs/{id}/logs/{file}"];
 
 // Harm: a reader is built on the document and the server does something else.
 #[test]
@@ -503,7 +503,8 @@ fn the_document_the_samples_and_the_server_have_the_same_refusals() {
 }
 
 /// The full samples are what the tools print on their fixtures. That a route
-/// prints the same as its tool is the server's own test.
+/// prints the same as its tool is the server's own test, and so are the full
+/// samples of the events, the runs and one run.
 #[test]
 fn the_full_samples_are_what_the_tools_print() {
     for (golden, sample) in [

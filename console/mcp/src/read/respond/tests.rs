@@ -45,7 +45,8 @@ fn ask(world: &World, head: &str) -> Got {
 
 /// An address that each route answers.
 fn good(route: Route) -> String {
-    route.address().replace("{n}", "7")
+    let address = route.address().replace("{n}", "7");
+    address.replace("{id}", "work-7-1792485967")
 }
 
 /// The specification's rights, written out: the server's own table is what is
@@ -57,6 +58,8 @@ fn right_of(route: Route) -> Right {
         Route::Endings => Right::Status,
         Route::Events => Right::Events,
         Route::Decisions => Right::Events,
+        Route::Runs => Right::Runs,
+        Route::Run => Right::Runs,
         Route::Stop => Right::Runs,
     }
 }
@@ -298,6 +301,210 @@ fn each_route_gives_the_facts_of_its_tool() {
     same("/v1/issues/7/stop", "factory_park", json!({"issue": 7}));
 }
 
+// Harm: the two doors tell a reader two things of one factory, or a filter
+// that was taken is not used, and other runs look like the ones asked for.
+#[test]
+fn the_runs_are_those_of_the_tools_by_every_filter_and_page() {
+    let world = World::new("runs");
+    let key = world.key(1, &[Right::Runs]);
+    let image = |n: u8| format!("sha256:{}", format!("{n:02x}").repeat(32));
+    let run = |issue: i64, more: Value| {
+        let mut run = json!({"id": format!("work-{issue}-1792485967"), "kind": "work",
+            "issue": issue, "started": iso(now() - issue * 60), "outcome": "merged",
+            "how": "approved", "failureKind": "model", "tehasVersion": "v2.4.0",
+            "rukasVersion": "v3.0.0", "image": image(1),
+            "logs": [{"word": "err", "name": "work-1.err", "bytes": 9}]});
+        run.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        run
+    };
+    let runs = [
+        run(1, json!({})),
+        run(2, json!({"id": "plan-2-1792485967", "kind": "plan"})),
+        run(3, json!({"outcome": "failed"})),
+        run(4, json!({"failureKind": "verify+2"})),
+        run(5, json!({"how": "outage-retry"})),
+        run(6, json!({"image": image(2)})),
+        run(7, json!({"tehasVersion": "v2.3.1"})),
+        run(
+            8,
+            json!({"rukasVersion": "v2.0.0", "rukasCommit": "abc1234"}),
+        ),
+    ];
+    world.put_runs(30, &iso(now()), &runs);
+    let same = |address: &str, tool: &str, args: Value, was: &str, is: &str| {
+        let got = ask(&world, &get(address, &key));
+        assert_eq!(got.status, 200, "{address}: {got:?}");
+        let got: Value = serde_json::from_str(&got.body).unwrap();
+        let Output::Json(mut want) = tools::call(&world.factory.dirs, tool, &args.into()).unwrap()
+        else {
+            panic!("{tool} gave a file");
+        };
+        let facts = want.as_object_mut().unwrap().remove(was).unwrap();
+        want[is] = facts;
+        assert_eq!(got, want, "{address}");
+        got
+    };
+    let list = |query: &str, args: Value| {
+        let address = format!("/v1/runs{query}");
+        let got = same(&address, "factory_sessions", args, "sessions", "runs");
+        let next = got.get("next").map(|n| n.as_str().unwrap().to_string());
+        let issues: Vec<i64> = got["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|run| run["issue"].as_i64().unwrap())
+            .collect();
+        (issues, next)
+    };
+    assert_eq!(list("", json!({})), ((1..=8).collect(), None));
+    let hex = &image(2)[7..];
+    for (query, args, issue) in [
+        ("?issue=3", json!({"issue": 3}), 3),
+        ("?kind=plan", json!({"kind": "plan"}), 2),
+        ("?outcome=failed", json!({"outcome": "failed"}), 3),
+        // A + stays one, and %2B is one.
+        (
+            "?failureKind=verify+2",
+            json!({"failureKind": "verify+2"}),
+            4,
+        ),
+        (
+            "?failureKind=verify%2B2",
+            json!({"failureKind": "verify+2"}),
+            4,
+        ),
+        ("?how=outage-retry", json!({"how": "outage-retry"}), 5),
+        (
+            &format!("?image=sha256:{hex}"),
+            json!({"image": image(2)}),
+            6,
+        ),
+        (
+            &format!("?image={}", &hex[..12]),
+            json!({"image": hex[..12]}),
+            6,
+        ),
+        ("?tehasVersion=v2.3.1", json!({"tehasVersion": "v2.3.1"}), 7),
+        ("?rukasVersion=v2.0.0", json!({"rukasVersion": "v2.0.0"}), 8),
+        (
+            "?rukasVersion=abc1234&kind=work",
+            json!({"rukasVersion": "abc1234", "kind": "work"}),
+            8,
+        ),
+    ] {
+        assert_eq!(list(query, args), (vec![issue], None), "{query}");
+    }
+    let (mut all, mut before) = (Vec::new(), None);
+    for _ in 0..3 {
+        let (query, args) = match &before {
+            None => ("?limit=3".to_string(), json!({"limit": 3})),
+            Some(id) => (
+                format!("?limit=3&before={id}"),
+                json!({"limit": 3, "before": id}),
+            ),
+        };
+        let (issues, next) = list(&query, args);
+        all.extend(issues);
+        before = next;
+    }
+    assert_eq!((all, before), ((1..=8).collect(), None));
+    for id in ["work-1-1792485967", "plan-2-1792485967"] {
+        let address = format!("/v1/runs/{id}");
+        let got = same(
+            &address,
+            "factory_session",
+            json!({"id": id}),
+            "session",
+            "run",
+        );
+        assert_eq!(got["run"]["id"], id);
+        assert_eq!(got["run"]["logs"], json!([{"file": "err", "bytes": 9}]));
+    }
+}
+
+// Harm: a reader takes a page from the start for the next one, or waits for a
+// run that is not kept.
+#[test]
+fn a_run_that_is_not_kept_is_an_old_marker_or_no_run_with_the_days() {
+    let world = World::new("kept");
+    let key = world.key(1, &[Right::Runs]);
+    let run = |id: &str, ago: i64| {
+        json!({"id": id, "kind": "work", "issue": 7,
+            "started": iso(now() - ago)})
+    };
+    let (old, kept) = ("work-7-1791000000", "work-7-1792485967");
+    let runs = [run(kept, 600), run(old, 8 * 86_400)];
+    world.put_runs(7, &iso(now()), &runs);
+    assert_eq!(
+        ask(&world, &get(&format!("/v1/runs/{kept}"), &key)).status,
+        200
+    );
+    // One that has left the days, one that never was, and the cycle that runs.
+    let running: Value = serde_json::from_str(
+        &std::fs::read_to_string(world.factory.dirs.live.join("running.json")).unwrap(),
+    )
+    .unwrap();
+    let cycle = format!("work-7-{}", running["cycles"][0]["startedAt"]);
+    for id in [old, "work-9-1792485967", &cycle] {
+        let one = ask(&world, &get(&format!("/v1/runs/{id}"), &key));
+        assert_eq!(one, Got::is(Refusal::NoRun { days: 7 }), "{id}");
+        let page = ask(&world, &get(&format!("/v1/runs?before={id}"), &key));
+        assert_eq!(page, Got::is(Refusal::OldMarker { days: 7 }), "{id}");
+    }
+}
+
+// Harm: a reader takes a run that lacks what it decides on, or a word that the
+// document has not.
+#[test]
+fn runs_that_misfit_are_no_source() {
+    let world = World::new("misfits");
+    let key = world.key(1, &[Right::Runs]);
+    let id = "work-7-1792485967";
+    let good = json!({"id": id, "kind": "work", "issue": 7, "started": iso(now() - 600)});
+    let ask_both = || {
+        ["/v1/runs".to_string(), format!("/v1/runs/{id}")]
+            .map(|address| ask(&world, &get(&address, &key)))
+    };
+    world.put_runs(30, &iso(now()), &[&good]);
+    assert_eq!(ask_both().map(|got| got.status), [200, 200]);
+    let none = || Got::is(Refusal::NoSource(Source::Runs));
+    let mut without = good.clone();
+    without.as_object_mut().unwrap().remove("issue");
+    let mut untimed = good.clone();
+    untimed["ended"] = json!("SECRET");
+    for run in [without, untimed] {
+        world.put_runs(30, &iso(now()), &[&run]);
+        // The tools let both through.
+        for (tool, args) in [
+            ("factory_sessions", json!({})),
+            ("factory_session", json!({"id": id})),
+        ] {
+            tools::call(&world.factory.dirs, tool, &args.into()).unwrap();
+        }
+        assert_eq!(ask_both(), [none(), none()], "{run}");
+    }
+    let mut log = good.clone();
+    log["logs"] = json!([{"word": "SECRET", "name": "a", "bytes": 1}]);
+    world.put_runs(30, &iso(now()), &[&log]);
+    let [list, one] = ask_both();
+    assert_eq!((list.status, one), (200, none()));
+    // The tools' own check leaves it out of the list and says so.
+    let mut odd = good.clone();
+    odd["outcome"] = json!("SECRET");
+    world.put_runs(30, &iso(now()), &[&odd]);
+    let [list, one] = ask_both();
+    let list: Value = serde_json::from_str(&list.body).unwrap();
+    assert_eq!((&list["runs"], &list["leftOut"]), (&json!([]), &json!(1)));
+    assert_eq!(one, none());
+    // The links come from the status, and a broken one is said.
+    world.put_runs(30, &iso(now()), &[&good]);
+    std::fs::write(world.factory.dirs.live.join("status.json"), "{").unwrap();
+    let live = || Got::is(Refusal::NoSource(Source::Live));
+    assert_eq!(ask_both(), [live(), live()]);
+}
+
 // Harm: a stranger learns which routes there are, or a key what it may not
 // read. One request has every fault, and loses them one by one.
 #[test]
@@ -397,6 +604,35 @@ fn a_parameter_that_the_route_does_not_know_or_take_is_refused_by_its_name() {
         ("/v1/issues/+7/stop", "n"),
         ("/v1/issues/%37/stop", "n"),
         ("/v1/issues/1000000000/stop", "n"),
+        ("/v1/runs?days=7", "unknown"),
+        ("/v1/runs?failurekind=model", "unknown"),
+        ("/v1/runs?kind=work&kind=work", "kind"),
+        ("/v1/runs?issue=0", "issue"),
+        ("/v1/runs?issue=07", "issue"),
+        ("/v1/runs?issue=1000000000", "issue"),
+        ("/v1/runs?kind=", "kind"),
+        ("/v1/runs?kind=dev", "kind"),
+        ("/v1/runs?outcome=landed", "outcome"),
+        ("/v1/runs?failureKind=a%20b", "failureKind"),
+        ("/v1/runs?how=Refine", "how"),
+        ("/v1/runs?image=0a1b2c3d4e5", "image"),
+        ("/v1/runs?tehasVersion=", "tehasVersion"),
+        ("/v1/runs?rukasVersion=v1/2", "rukasVersion"),
+        ("/v1/runs?limit=0", "limit"),
+        ("/v1/runs?limit=201", "limit"),
+        ("/v1/runs?before=", "before"),
+        ("/v1/runs?before=work-07-1792485967", "before"),
+        ("/v1/runs/work-7-1792485967?limit=1", "unknown"),
+        ("/v1/runs/work-7-1792485967?id=work-7-1792485967", "unknown"),
+        ("/v1/runs/work-07-1792485967", "id"),
+        ("/v1/runs/dev-7-1792485967", "id"),
+        ("/v1/runs/work-7", "id"),
+        ("/v1/runs/7", "id"),
+        // Nothing of an address is decoded.
+        ("/v1/runs/work%2D7-1792485967", "id"),
+        // The address is read before what stands after the ?.
+        ("/v1/runs/7?y", "id"),
+        ("/v1/issues/0/stop?y", "n"),
     ] {
         let got = ask(&world, &get(address, &key));
         let body: Value = serde_json::from_str(&got.body).unwrap();
@@ -406,6 +642,10 @@ fn a_parameter_that_the_route_does_not_know_or_take_is_refused_by_its_name() {
             "{address}"
         );
         assert!(body["type"].as_str().unwrap().ends_with(":bad-parameter"));
+    }
+    for route in Route::ALL {
+        let got = ask(&world, &get(&(good(route) + "?x=1"), &key));
+        assert_eq!(got, Got::is(Refusal::BadParameter("unknown")), "{route:?}");
     }
 }
 
@@ -435,9 +675,10 @@ fn an_address_that_is_not_quite_a_route_is_none() {
         "/v1/issues/{n}/start",
         "https://tehas-read/v1/status",
         "/mcp",
-        // Their routes come with a later part of this release.
-        "/v1/runs",
-        "/v1/runs/work-7-1792485967",
+        "/v1/runs/",
+        "/v1/runs/work-7-1792485967/",
+        "/v1/runs/work-7-1792485967/logs",
+        // Its route comes with a later part of this release.
         "/v1/runs/work-7-1792485967/logs/err",
     ] {
         assert_eq!(
@@ -495,9 +736,14 @@ fn a_file_that_is_missing_or_misfits_is_no_source_and_says_which() {
     }
     let runs = world.factory.dirs.sessions.join(crate::snapshot::FILE);
     std::fs::write(&runs, "{}\n").unwrap();
-    is(Route::Stop, Source::Runs);
+    let of_runs = [Route::Runs, Route::Run, Route::Stop];
+    for route in of_runs {
+        is(route, Source::Runs);
+    }
     std::fs::remove_file(&runs).unwrap();
-    is(Route::Stop, Source::Runs);
+    for route in of_runs {
+        is(route, Source::Runs);
+    }
     // A new factory has no log yet. One that does not read is something else,
     // and so is a folder of logs that is not there.
     let log = world.factory.dirs.logs.join("dispatch.log");
@@ -566,6 +812,11 @@ fn nothing_that_a_client_sent_is_in_an_answer() {
         get(&format!("/v1/issues?stage={planted}"), &key),
         get(&format!("/v1/events?after={planted}"), &key),
         get(&format!("/v1/events?limit={planted}"), &key),
+        get(&format!("/v1/runs/{planted}"), &key),
+        get(&format!("/v1/runs?failureKind={planted}!"), &key),
+        get(&format!("/v1/runs?failureKind={planted}"), &key),
+        get(&format!("/v1/runs?before={planted}"), &key),
+        get(&format!("/v1/runs?issue={planted}"), &key),
         get("/v1/status", &planted),
         get("/v1/status", &key).replacen("GET", &planted, 1),
         get("/v1/status", &key) + &format!("\r\nOrigin: {planted}"),
@@ -621,14 +872,17 @@ fn the_samples_of_a_factory_with_nothing_to_tell_are_its_answers() {
     for log in ["dispatch.log", "refresh.log"] {
         std::fs::remove_file(dirs.logs.join(log)).unwrap();
     }
-    let head = json!({"api": 1, "days": 36_500, "generatedAt": t,
-        "sessions": tehas_core::snapshot::SESSIONS_SHAPE});
     let run = json!({"id": "work-7-1792485967", "kind": "work", "issue": 7,
         "started": "2026-10-20T08:46:07Z", "outcome": "refused"});
-    let runs = dirs.sessions.join(crate::snapshot::FILE);
-    std::fs::write(runs, format!("{head}\n{run}\n")).unwrap();
+    world.put_runs(36_500, t, &[run]);
     for route in Route::ALL {
-        let got = ask(&world, &get(&good(route), &key));
+        // The one run that is kept is no plan.
+        let none = if route == Route::Runs {
+            "?kind=plan"
+        } else {
+            ""
+        };
+        let got = ask(&world, &get(&(good(route) + none), &key));
         assert_eq!(got.status, 200, "{route:?} {got:?}");
         let got: Value = serde_json::from_str(&got.body).unwrap();
         assert_eq!(
@@ -639,8 +893,8 @@ fn the_samples_of_a_factory_with_nothing_to_tell_are_its_answers() {
     }
 }
 
-// The full samples of the other routes are what their tools print
-// (console/tests/read_contract.rs).
+// The full samples of the other routes, but for the runs' below, are what
+// their tools print (console/tests/read_contract.rs).
 #[test]
 fn the_full_sample_of_the_events_is_what_the_route_answers() {
     let world = World::new("events");
@@ -650,4 +904,58 @@ fn the_full_sample_of_the_events_is_what_the_route_answers() {
     // It holds the numbers of this test's own files.
     got["next"] = json!("1.4711.13206.0.5f0c7a1e9b3d2468.4712.901.0.a1b2c3d4e5f60718");
     assert_eq!(got, sample("read-events.sample"));
+}
+
+// Harm: a reader is built on a sample that no factory answers, or meets a
+// field that no sample shows. The rows are the samples' own, as the snapshot
+// has them, so nothing of a run is lost or renamed on its way.
+#[test]
+fn the_full_samples_of_the_runs_are_what_the_routes_answer() {
+    let world = World::new("full-runs");
+    let key = world.key(1, &[Right::Runs]);
+    let answer = |address: &str| {
+        let got = ask(&world, &get(address, &key));
+        assert_eq!(got.status, 200, "{address}: {got:?}");
+        serde_json::from_str::<Value>(&got.body).unwrap()
+    };
+    // The answers have no links yet, and nothing fills a work order.
+    let lacks = |have: &Value, schema: &Value| {
+        let have = have.as_object().unwrap();
+        let fields = schema["properties"].as_object().unwrap().keys();
+        let lacks: Vec<String> = fields.filter(|f| !have.contains_key(*f)).cloned().collect();
+        lacks
+    };
+    let not_yet = ["issueUrl", "prUrl", "workOrder"];
+    let t = "2026-10-20T08:46:04Z";
+
+    let want = sample("read-run.sample");
+    let shape = sample("read-run.schema");
+    assert_eq!(lacks(&want["run"], &shape["properties"]["run"]), not_yet);
+    let mut run = want["run"].clone();
+    for log in run["logs"].as_array_mut().unwrap() {
+        *log = json!({"word": log["file"], "name": "work-12.log", "bytes": log["bytes"]});
+    }
+    // A key that is not of the contract goes no further.
+    run["secretKey"] = json!("SECRET");
+    world.put_runs(36_500, t, &[&run]);
+    let id = want["run"]["id"].as_str().unwrap();
+    assert_eq!(answer(&format!("/v1/runs/{id}")), want);
+
+    let want = sample("read-runs.sample");
+    let shape = sample("read-runs.schema");
+    assert_eq!(lacks(&want, &shape), [""; 0]);
+    let mut runs = want["runs"].as_array().unwrap().clone();
+    assert_eq!(
+        lacks(&runs[0], &shape["properties"]["runs"]["items"]),
+        not_yet
+    );
+    let limit = runs.len();
+    let last = runs[limit - 1].clone();
+    // One that is left out, and one more than the page holds.
+    let mut odd = last.clone();
+    odd["outcome"] = json!("a-new-word");
+    runs.insert(1, odd);
+    runs.push(last);
+    world.put_runs(36_500, t, &runs);
+    assert_eq!(answer(&format!("/v1/runs?limit={limit}")), want);
 }

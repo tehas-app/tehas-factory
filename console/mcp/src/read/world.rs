@@ -4,6 +4,7 @@ use super::respond::Factory;
 use crate::snapshot::FILE;
 use crate::tools::{no_links, Dirs};
 use serde_json::json;
+use std::fmt::Display;
 use std::path::Path;
 use std::time::Duration;
 use tehas_core::home::Home;
@@ -38,16 +39,23 @@ impl World {
             }
         }
         std::fs::create_dir(&dirs.sessions).unwrap();
-        let head =
-            json!({"api": 1, "days": 30, "generatedAt": iso(now()), "sessions": SESSIONS_SHAPE});
         let run = json!({"id": "work-7-1792485967", "kind": "work", "issue": 7,
             "started": iso(now() - 600), "outcome": "parked", "lastStep": "develop"});
-        std::fs::write(dirs.sessions.join(FILE), format!("{head}\n{run}\n")).unwrap();
         let keys = ReadFolder::of(&home);
-        World {
+        let world = World {
             root,
             factory: Factory { dirs, keys },
-        }
+        };
+        world.put_runs(30, &iso(now()), &[run]);
+        world
+    }
+
+    /// The snapshot of the runs of these days, written `at`, has these lines.
+    pub(super) fn put_runs(&self, days: u32, at: &str, runs: &[impl Display]) {
+        let head = json!({"api": 1, "days": days, "generatedAt": at, "sessions": SESSIONS_SHAPE});
+        let lines: String = runs.iter().map(|run| format!("{run}\n")).collect();
+        let file = self.factory.dirs.sessions.join(FILE);
+        std::fs::write(file, format!("{head}\n{lines}")).unwrap();
     }
 
     /// A new key with these rights that ends at `ends`. Its id is of `n`.

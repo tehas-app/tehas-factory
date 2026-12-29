@@ -7,6 +7,7 @@ use crate::args::Args;
 use crate::decisions::DecisionsArgs;
 use crate::events::EventsArgs;
 use crate::park::ParkArgs;
+use crate::sessions::{ListArgs, OneArgs};
 use crate::tools::{Call, IssuesArgs};
 use serde_json::{json, Map, Value};
 use tehas_core::read_keys::{self, Grant, Reader, Right};
@@ -18,6 +19,8 @@ pub enum Route {
     Endings,
     Events,
     Decisions,
+    Runs,
+    Run,
     Stop,
 }
 
@@ -37,12 +40,14 @@ impl Parameter {
 }
 
 impl Route {
-    pub const ALL: [Route; 6] = [
+    pub const ALL: [Route; 8] = [
         Route::Status,
         Route::Issues,
         Route::Endings,
         Route::Events,
         Route::Decisions,
+        Route::Runs,
+        Route::Run,
         Route::Stop,
     ];
 
@@ -51,7 +56,7 @@ impl Route {
         match self {
             Route::Status | Route::Issues | Route::Endings => Right::Status,
             Route::Events | Route::Decisions => Right::Events,
-            Route::Stop => Right::Runs,
+            Route::Runs | Route::Run | Route::Stop => Right::Runs,
         }
     }
 
@@ -64,16 +69,30 @@ impl Route {
             Route::Endings => "/v1/endings",
             Route::Events => "/v1/events",
             Route::Decisions => "/v1/decisions",
+            Route::Runs => "/v1/runs",
+            Route::Run => "/v1/runs/{id}",
             Route::Stop => "/v1/issues/{n}/stop",
         }
     }
 
     pub const fn parameters(self) -> &'static [Parameter] {
         match self {
-            Route::Status | Route::Endings | Route::Stop => &[],
+            Route::Status | Route::Endings | Route::Run | Route::Stop => &[],
             Route::Issues => &[Parameter::Text("stage")],
             Route::Events => &[Parameter::Text("after"), Parameter::Whole("limit")],
             Route::Decisions => &[Parameter::Whole("limit")],
+            Route::Runs => &[
+                Parameter::Whole("issue"),
+                Parameter::Text("kind"),
+                Parameter::Text("outcome"),
+                Parameter::Text("failureKind"),
+                Parameter::Text("how"),
+                Parameter::Text("image"),
+                Parameter::Text("tehasVersion"),
+                Parameter::Text("rukasVersion"),
+                Parameter::Whole("limit"),
+                Parameter::Text("before"),
+            ],
         }
     }
 
@@ -85,6 +104,8 @@ impl Route {
             Route::Endings => "read-endings",
             Route::Events => "read-events",
             Route::Decisions => "read-decisions",
+            Route::Runs => "read-runs",
+            Route::Run => "read-run",
             Route::Stop => "read-stop",
         }
     }
@@ -94,13 +115,25 @@ impl Route {
         match self {
             Route::Status | Route::Issues | Route::Endings => Source::Live,
             Route::Events | Route::Decisions => Source::Logs,
-            Route::Stop => Source::Runs,
+            Route::Runs | Route::Run | Route::Stop => Source::Runs,
+        }
+    }
+
+    /// What its tool calls the list or the object of the answer, and what the
+    /// route calls it, where the two differ.
+    pub(super) const fn renames(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Route::Runs => Some(("sessions", "runs")),
+            Route::Run => Some(("session", "run")),
+            Route::Status
+            | Route::Issues
+            | Route::Endings
+            | Route::Events
+            | Route::Decisions
+            | Route::Stop => None,
         }
     }
 }
-
-/// The part of an address that a route asks for.
-const PART: &str = "{n}";
 
 /// A route that was asked for by its address. What stood in the part in
 /// braces is read only once the key may open the route.
@@ -118,7 +151,9 @@ pub fn find(path: &str) -> Option<Found<'_>> {
         loop {
             match (own.next(), sent.next()) {
                 (None, None) => return Some(Found { route, part }),
-                (Some(PART), Some(text)) if !text.is_empty() => part = Some(text),
+                (Some(own), Some(text)) if own.starts_with('{') && !text.is_empty() => {
+                    part = Some(text)
+                }
                 (Some(own), Some(text)) if own == text => {}
                 _ => return None,
             }
@@ -153,20 +188,24 @@ impl<'r> Opened<'r, '_> {
     /// after the `?`.
     pub fn ask(self, query: Option<&str>) -> Result<Asked<'r>, Refusal> {
         let route = self.found.route;
-        let number = |text| whole(text).ok_or(Refusal::BadParameter("n"));
-        let n = self.found.part.map(number).transpose()?;
-        let given = given(route.parameters(), query)?;
+        let part = self.found.part.unwrap_or_default();
+        let given = given(route.parameters(), query);
         let call = match route {
-            Route::Status => Call::ReadStatus,
-            Route::Issues => Call::Issues(IssuesArgs::read(&given)?),
-            Route::Endings => Call::Endings,
-            Route::Events => Call::Events(EventsArgs::read(&given)?),
-            Route::Decisions => Call::Decisions(DecisionsArgs::read(&given)?),
+            Route::Status => given.map(|_| Call::ReadStatus)?,
+            Route::Issues => Call::Issues(IssuesArgs::read(&given?)?),
+            Route::Endings => given.map(|_| Call::Endings)?,
+            Route::Events => Call::Events(EventsArgs::read(&given?)?),
+            Route::Decisions => Call::Decisions(DecisionsArgs::read(&given?)?),
+            Route::Runs => Call::Sessions(ListArgs::read(&given?)?),
+            Route::Run => {
+                let read = OneArgs::read(&Args::from(json!({ "id": part })))?;
+                given.map(|_| Call::Session(read))?
+            }
             Route::Stop => {
-                let issue = Args::from(json!({ "issue": n }));
+                let issue = Args::from(json!({ "issue": whole(part) }));
                 // The tool calls it `issue`, and the address `n`.
                 let read = ParkArgs::read(&issue).map_err(|_| Refusal::BadParameter("n"))?;
-                Call::Park(read)
+                given.map(|_| Call::Park(read))?
             }
         };
         Ok(Asked {
