@@ -33,6 +33,9 @@ const SAY_MAX: usize = 62_000;
 /// The key of the outcome that keeps that [`Writer::refine_unread`] said its line.
 const UNREAD: &str = "unread_said";
 
+/// The key of an outcome whose text is Tehas's own and not the session's.
+pub(super) const OWN: &str = "own_words";
+
 /// How a start is made once the session is over.
 pub(super) const TO_START: &str =
     "an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready`.";
@@ -88,6 +91,8 @@ struct Left {
     began: Option<i64>,
     /// The last turn's text and its question.
     text: String,
+    /// Whether that text is Tehas's own, on a turn that did not finish.
+    own: bool,
     asked: String,
     /// The title and the body of a chosen "Update this issue", and whether the
     /// plan of it is on the issue already.
@@ -183,9 +188,19 @@ fn links(filed: &[String]) -> String {
 impl Writer {
     /// Whether the outcome kept of `n` holds the ending of its session.
     pub(super) fn refine_ending(&self, n: u64) -> bool {
+        self.outcome_has(n, "over")
+    }
+
+    /// Whether the outcome kept of `n` holds that [`Writer::refine_unread`] said
+    /// its line.
+    pub(super) fn unread_said(&self, n: u64) -> bool {
+        self.outcome_has(n, UNREAD)
+    }
+
+    fn outcome_has(&self, n: u64, key: &str) -> bool {
         let out = read_regular(&self.st(n, ".out"), READ_BOUND).ok();
         let out = out.and_then(|(bytes, _)| serde_json::from_slice::<Value>(&bytes).ok());
-        out.is_some_and(|out| out.get("over").is_some())
+        out.is_some_and(|out| out.get(key).is_some())
     }
 
     /// The end of the session of `n`, one of `tehas:refine` whose issue is
@@ -273,6 +288,7 @@ impl Writer {
                 .collect(),
             began,
             text: text(&out, "text").to_string(),
+            own: out.get(OWN) == Some(&json!(true)),
             asked: asked.to_string(),
             update: update.map(|u| (text(u, "title").into(), text(u, "body").into())),
             shown: out.get("start").is_none(),
@@ -651,7 +667,10 @@ impl Writer {
                 false => "",
             };
             if !turn.is_empty() {
-                let lead = "The last words of the session:\n\n";
+                let lead = match left.own {
+                    true => "",
+                    false => "The last words of the session:\n\n",
+                };
                 texts.push(quote(lead, turn, TURN_TEXT_MAX, "the text"));
             }
             if left.filed.is_empty() {

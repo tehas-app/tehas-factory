@@ -1138,6 +1138,28 @@ fn an_issue_that_cannot_be_read_is_told_of_once() {
     }
 }
 
+/// A session that the planner lost is collected again at each poll, and is told
+/// of once all the same.
+#[test]
+fn a_lost_session_whose_issue_cannot_be_read_is_told_of_once() {
+    let mut t = world();
+    let mut row = waiting();
+    row["running"] = json!(true);
+    row["lost"] = json!(true);
+    plan_row(&t, row);
+    // What the turn that was cut off left is no outcome.
+    left(&t, r#"{"session": "s-1", "text": "Half a word"}"#);
+    reads_from(&mut t, &tehas_ports::fake::World::new());
+    let mut collected = || t.apply(json!([{"plan_collect": 7}])).log;
+    let logs = [collected(), collected(), collected()].concat();
+    let line = "WARN: the labels of #7 could not be read, so its session is not ended yet";
+    assert_eq!(logs.iter().filter(|l| *l == line).count(), 1, "{logs:?}");
+    assert!(!closed(&t));
+    carries(&mut t, &[]);
+    t.apply(json!([{"plan_collect": 7}]));
+    assert!(!over(&t).contains("Half a word"));
+}
+
 /// An outcome that does not read is left as it is: the line comes again.
 #[test]
 fn an_outcome_that_does_not_read_is_kept_while_the_issue_is_not_read() {
@@ -1258,6 +1280,8 @@ fn a_turn_that_failed_says_why() {
         let said = over(&t);
         assert!(said.contains(says), "{said}");
         assert!(said.contains("dispatch-plan-7.log"), "{said}");
+        // Those are Tehas's words, not the session's.
+        assert!(!said.contains("The last words of the session:"), "{said}");
     }
 }
 
