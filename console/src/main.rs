@@ -180,6 +180,7 @@ mod front;
 mod history;
 mod label;
 mod labels;
+mod links;
 mod login_token;
 mod notice;
 mod now;
@@ -723,6 +724,20 @@ mod wiring {
             self.site(refused)?
                 .tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
                 .map(|h| h as Box<dyn tehas_ports::Tickets>)
+                .map_err(|_| refused.to_string())
+        }
+
+        /// What makes the links on the run's one site: the code host's read
+        /// handle, as the MCP server has it, so both give one link.
+        pub(crate) fn cites(
+            &self,
+            caller: &'static str,
+        ) -> Result<Box<dyn tehas_ports::Cites + '_>, String> {
+            use tehas_ports::{Actor, Caller, Scope};
+            let refused = "no site serves the code host port";
+            self.site(refused)?
+                .code_host(&Actor::Ours(Scope::Read), Caller::new(caller))
+                .map(|h| h as Box<dyn tehas_ports::Cites>)
                 .map_err(|_| refused.to_string())
         }
 

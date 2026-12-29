@@ -24,8 +24,9 @@ use tehas_core::home::Socket;
 use tehas_core::read_folder::{alive_text, ReadFile, ReadFolder, Written};
 use tehas_core::read_front::{Caller, LINE, SOCKET};
 use tehas_core::read_keys;
+use tehas_core::snapshot::SESSIONS_SHAPE;
 use tehas_core::testing::write_exe;
-use tehas_core::time::now;
+use tehas_core::time::{iso, now};
 use tehas_ops::read_serve;
 use tehas_ops::read_serve::look::{Bad, Clock, Looks};
 use tehas_ops::read_serve::switch::Switch;
@@ -174,7 +175,7 @@ fn the_container_has_no_network_and_four_folders_read_only_and_nothing_else() {
     let (home, door) = (host.0.home.display(), host.door());
     let (live, door) = (host.0.live.display(), door.display());
     let want = format!(
-        "run --rm --init --name tehas-read --user {user}:{group} --network none --read-only \
+        "run --rm --init --interactive --name tehas-read --user {user}:{group} --network none --read-only \
          --cap-drop ALL --security-opt no-new-privileges:true --memory 256m --memory-swap 256m --pids-limit 128 \
          --cpus 2 --log-opt max-size=10m --log-opt max-file=2 \
          -v {live}:/tehas/live:ro -v {home}/mcp:/tehas/mcp:ro \
@@ -1213,6 +1214,10 @@ fn serves_from(host: &Host, door: &Path) {
 /// The answer to a request, by curl, empty without one. The header goes to it
 /// on its input.
 fn answer_of(at: SocketAddr, header: Option<&str>) -> String {
+    answer_at(at, "/v1/status", header)
+}
+
+fn answer_at(at: SocketAddr, address: &str, header: Option<&str>) -> String {
     let mut curl = Command::new("curl")
         .args(["-q", "-s", "-k", "--noproxy", "*", "--max-time", "10"])
         .args(["-K", "-"])
@@ -1220,7 +1225,7 @@ fn answer_of(at: SocketAddr, header: Option<&str>) -> String {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let mut asked = format!("url = \"https://{at}/v1/status\"\n");
+    let mut asked = format!("url = \"https://{at}{address}\"\n");
     if let Some(header) = header {
         asked.push_str(&format!("header = \"Authorization: Bearer {header}\"\n"));
     }
@@ -1259,6 +1264,76 @@ fn a_new_factory_refuses_every_request_until_a_key_is_made() {
     assert!(!answer.is_empty() && !answer.contains("no-key"));
     kill(&both.host.seen("run.pid"));
     assert_eq!(run.join().unwrap(), 1);
+}
+
+/// The harm: nobody hears the container any more, every log is refused until a
+/// person comes, and nothing says so. A new start mends it.
+#[test]
+fn a_container_that_says_nothing_any_more_is_started_anew() {
+    let quiet = STAYS.replace("sleep 0.4", "exec >&-; sleep 0.4");
+    let both = Both::of(Host::of(World::short()), &quiet);
+    let run = both.start();
+    until("the end", || run.is_finished().then_some(()));
+    assert_eq!(run.join().unwrap(), 1);
+    assert!(refuses(both.at));
+    assert!(!is_there(&both.host.seen("front.pid")));
+}
+
+/// The harm: a log goes out, and nobody can say later which key read it. Through
+/// both real programs: the server asks on its output and hears on its input.
+#[test]
+fn a_log_is_given_only_when_it_is_written_down_who_reads_it() {
+    let host = Host::of(World::short());
+    host.starts();
+    serves_from(&host, &host.door().join(SOCKET));
+    let home = host.0.home.clone();
+    let both = Both::of(host, SERVES);
+    let name = "work-7-261021-100000.jsonl.err";
+    fs::write(home.join("logs").join(name), "a line of it\n").unwrap();
+    let t = iso(now() - 600);
+    let head =
+        serde_json::json!({"api": 1, "days": 30, "generatedAt": t, "sessions": SESSIONS_SHAPE});
+    let run = serde_json::json!({"id": "work-7-1792485967", "kind": "work", "issue": 7,
+        "started": t, "logs": [{"word": "err", "name": name, "bytes": 1}]});
+    fs::write(home.join("mcp/sessions.jsonl"), format!("{head}\n{run}\n")).unwrap();
+    let words = [
+        "make",
+        "--name",
+        "north",
+        "--rights",
+        "logs,events",
+        "--json",
+    ];
+    let made = both.host.done("read-key", &words);
+    let made: serde_json::Value =
+        serde_json::from_str(&made[made.find('{').unwrap()..=made.rfind('}').unwrap()]).unwrap();
+    let (id, key) = (made["id"].as_str().unwrap(), made["key"].as_str());
+
+    let runs = both.start();
+    let log = || answer_at(both.at, "/v1/runs/work-7-1792485967/logs/err", key);
+    until("the log", || log().contains("a line of it").then_some(()));
+    let kept = fs::read_dir(home.join("read-log")).unwrap();
+    let kept = kept.map(|e| e.unwrap().path());
+    let is_day = |p: &PathBuf| p.to_string_lossy().contains("/access-2");
+    let kept: Vec<PathBuf> = kept.filter(is_day).collect();
+    let line = fs::read_to_string(&kept[0]).unwrap();
+    has(
+        &line,
+        &format!("\"key\":\"{id}\",\"run\":\"work-7-1792485967\",\"file\":\"err\""),
+    );
+    assert_eq!((line.lines().count(), mode(&kept[0])), (1, 0o600));
+    kill(&both.host.seen("run.pid"));
+    runs.join().unwrap();
+
+    // It cannot be written: no log, and the other route goes on.
+    fs::set_permissions(&kept[0], fs::Permissions::from_mode(0o644)).unwrap();
+    let runs = both.start();
+    let refused = until("a refusal", || Some(log()).filter(|said| !said.is_empty()));
+    has(&refused, ":no-source\"");
+    has(&refused, "\"source\":\"read-log\"");
+    lacks(&answer_at(both.at, "/v1/decisions", key), "read-log");
+    kill(&both.host.seen("run.pid"));
+    assert_eq!(runs.join().unwrap(), 1);
 }
 
 // --- another folder in the place of one that the container has ----------------------

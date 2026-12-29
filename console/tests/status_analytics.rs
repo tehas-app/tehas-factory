@@ -360,3 +360,26 @@ fn a_failing_outcomes_run_does_not_stop_the_snapshot() {
     assert!(snap(&w).exists());
     assert!(!counts(&w).exists());
 }
+
+/// The harm: the read interface has no links, or a factory without it asks the
+/// adapter for some at each poll.
+#[test]
+fn a_poll_makes_the_links_of_the_snapshot_while_the_read_interface_is_on() {
+    let w = world("links");
+    let evil = "https://evil.test/";
+    let run = format!("{{\"issue\":7,\"change\":8,\"title\":\"{evil}\",\"prUrl\":\"{evil}\"}}\n");
+    w.fx("sessions.jsonl", &format!("{SESSIONS}{run}"));
+    let file = w.home.join("mcp/links.json");
+    w.status();
+    assert!(!file.exists());
+    w.env(tehas_core::features::TEST_VAR, "read-interface");
+    w.env("TEHAS_READ_SERVER", "on");
+    let r = w.status();
+    assert_eq!((r.rc, r.out.as_str()), (0, ""));
+    let want = r#"{"repo":"acme/widget","issues":{"7":"https://fake.test/acme/widget/b/7"},"changes":{"8":"https://fake.test/acme/widget/c/8"}}"#;
+    assert_eq!(read(&file), want);
+    assert_eq!(mode(&file), 0o600);
+    w.env("TEHAS_READ_SERVER", "off");
+    w.status();
+    assert!(!file.exists());
+}

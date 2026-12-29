@@ -29,6 +29,7 @@ use tehas_core::clock;
 use tehas_core::exit;
 use tehas_core::file::ReadError;
 use tehas_core::home::Home;
+use tehas_core::read_access::KeyId;
 use tehas_core::read_folder::{
     Before, LockError, Locked, LogFile, ReadFolder, Standing, LOCK_WAIT,
 };
@@ -36,6 +37,8 @@ use tehas_core::read_keys::{
     self, is_id, is_name, Item, Key, Label, Right, Store, Unreadable, MOST,
 };
 use tehas_core::time::{self, iso};
+
+use crate::read_serve::tidy::Stay;
 
 const USAGE: &str = "usage: tehas read-key make --name <name> --rights <right,...> [--days N] [--json] | list [--json] | remove <id> [--json] | remove --all [--json]";
 
@@ -734,6 +737,24 @@ fn settle_at(home: &Home, clock: &Clock) -> (Trust, Vec<String>) {
         _ => Trust::Good,
     };
     (trust, stands)
+}
+
+/// The keys that are here and those that left, for the log of who read what.
+/// None while either is not known.
+pub(crate) fn stay(home: &Home) -> Option<Stay> {
+    let folder = ReadFolder::of(home);
+    let store = read_keys::load(&folder).ok()?.unwrap_or_default();
+    let log = Log::read(&folder)
+        .ok()
+        .filter(|log| !log.is_short(&store))?;
+    let ids = store.items.iter().filter_map(|i| i.label().id.as_deref());
+    let left = log.left();
+    Some(Stay {
+        here: ids.filter_map(KeyId::of).collect(),
+        left: left
+            .filter_map(|(id, at)| Some((KeyId::of(id)?, at)))
+            .collect(),
+    })
 }
 
 /// What the health file says of the keys.

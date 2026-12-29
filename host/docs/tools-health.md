@@ -482,7 +482,10 @@ a folder keeps the port shut, or that another command held the lock of the keys,
 say: the journal of `tehas-read.service` does. It has `closed` too, `{word, step}`,
 while no key is good because `~/tehas/read-log/keys.log` has lost lines:
 `tehas help read-key` says what to do. When that log has a key that was not taken out and
-the list of keys does not hold, `reason` says so with the command to use. Whatever the switch says, the run writes such a
+the list of keys does not hold, `reason` says so with the command to use. `reason` also
+says why the read server gives no log, when it cannot write down who reads one. The server says
+so itself each minute in `~/tehas/state/read-keeper.json`; while it runs and has not for three
+minutes, `reason` says that. Whatever the switch says, the run writes such a
 finding down for the server and warns on standard error.
 
 `checks.unknown` lists what the run could not read among the things that would
