@@ -216,4 +216,24 @@ mod tests {
         let _listener = UnixListener::bind(door.join(SOCKET)).unwrap();
         assert!(is_there(&home));
     }
+
+    /// The harm: the older version is installed beside a line that it can never
+    /// run, as the record could not be written.
+    #[test]
+    fn a_record_that_cannot_be_written_stops_the_way_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("way-unwritten");
+        let home = d.0.join("home/tehas");
+        tree_of_2_3(&d);
+        steps::write_record(&home, &[format!("units {READ_UNIT}")]).unwrap();
+        let state = steps::record_file(&home).parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let got = make_way_in(&d);
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(got, Err(()));
+        assert_eq!(
+            steps::read_record(&home).unwrap(),
+            [format!("units {READ_UNIT}")]
+        );
+    }
 }

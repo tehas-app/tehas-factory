@@ -2933,3 +2933,33 @@ fn a_missing_file_never_tries_the_other_name() {
         assert_eq!(h.calls("install"), "", "{to}");
     }
 }
+
+/// The harm: the port stays open under a version that does not know it, where a
+/// person had started the server by hand and systemd gives no answer.
+#[test]
+fn a_server_that_listens_and_cannot_be_stopped_stops_the_way_back() {
+    let Some(arch) = release_arch() else {
+        return;
+    };
+    let mut h = Host::new("way-door");
+    h.env("TEHAS_UPDATE_FROM", "release");
+    instance_from_release(&mut h, &[]);
+    host_at_release(&h, "v2.4.0");
+    let units = h.join("home/.config/systemd/user");
+    fs::create_dir_all(&units).unwrap();
+    fs::write(units.join("tehas-read.service"), "").unwrap();
+    let (tarball, bytes) = pack_release(&h, "v2.3.1", arch);
+    h.stub("minisign", MINISIGN);
+    h.stub(DOCKER_BIN, "exit 1");
+    h.stub(SYSTEMCTL_BIN, "exit 1");
+    let _site = h.serve_site(&release_world("v2.4.0", "v2.3.1", &tarball, &bytes));
+    let door = tehas_core::home::Home::new(&h.home).socket_dir(tehas_core::home::Socket::ReadFront);
+    fs::create_dir_all(&door).unwrap();
+    let _open =
+        std::os::unix::net::UnixListener::bind(door.join(tehas_core::read_front::SOCKET)).unwrap();
+    let r = h.update(&["--to", "v2.3.1"]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(&r.out, "could not be stopped");
+    assert_eq!(h.calls("install"), "");
+    assert_eq!(current_of(&h), "versions/v2.4.0");
+}
