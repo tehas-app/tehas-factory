@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use tehas_core::features::{Stage, FEATURES};
 use tehas_core::read_keys::Right;
+use tehas_ports::events::FaultClass;
 
 /// A route by the schema of its answer: the right it needs, the tool with the
 /// same facts, the tool's fields that the answer has not, and the list or
@@ -180,6 +181,25 @@ fn each_answer_has_the_fields_of_its_tool_but_for_the_named_differences() {
         let mut have = BTreeSet::new();
         paths("", &schema(r.answer), &mut have);
         assert_eq!(have, want, "{} against {}", r.answer, r.tool);
+    }
+}
+
+// Harm: a reader that goes by the schema refuses a word that the factory
+// gives, or waits for one that never comes.
+#[test]
+fn the_words_of_a_run_are_the_ones_the_factory_has() {
+    let (one, list) = (schema("read-run"), schema("read-runs"));
+    let row = list.properties["runs"].items.as_ref().unwrap();
+    let faults = FaultClass::ALL.map(FaultClass::as_str);
+    for (field, words) in [
+        ("faultClass", &faults[..]),
+        ("outcome", &mcp::sessions::OUTCOMES[..]),
+        ("how", &mcp::sessions::HOWS[..]),
+        ("kind", &mcp::sessions::KINDS[..]),
+    ] {
+        for (of, run) in [("read-run", &one.properties["run"]), ("read-runs", &**row)] {
+            assert_eq!(run.properties[field].words, words, "{of} {field}");
+        }
     }
 }
 
