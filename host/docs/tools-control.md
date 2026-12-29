@@ -730,7 +730,7 @@ tehas read-key remove <id> [--json]
 tehas read-key remove --all [--json]
 ```
 
-The keys of the read interface, which will answer programs that read this
+The keys of [the read interface](/read-interface), which will answer programs that read this
 factory with plain JSON. It is still being built
 ([what it leaves visible](/contract#read-interface)): keys can be made and
 taken out, and nothing answers them yet. The two lists of keys of
@@ -845,7 +845,7 @@ tehas read-cert switch --to <pin> [--json]
 tehas read confirm
 ```
 
-The certificate of the read interface, which is still being built
+The certificate of [the read interface](/read-interface), which is still being built
 ([what it leaves visible](/contract#read-interface)). The commands work also
 while the interface is off.
 

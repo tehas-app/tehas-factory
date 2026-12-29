@@ -2867,7 +2867,10 @@ api`](/api#tehas-api) names it `millwright`.
   keeps it: its characters outside the field's set, then its first bytes up to
   the field's bound (`step` 40 of `[A-Za-z0-9_.-]`, `cap` 80 of those and `:`,
   `park_reason` and `failure_kind` 40 of `[a-z-]`, `failure_cause` 60 of the
-  set of `cap`). Two parks with the same
+  set of `cap`). Of a lean cycle `step` is the one before it handed the issue
+  back, such as `ci`, and when its own check was red the cause is
+  `ci:full`, the one check that pi-rukas 3.0 names, so two stops on it have the
+  same `sig`. Two parks with the same
   `sig` stopped the same way. The free text of a park stays out of the
   marker. Only the bot's comments count: a reader ignores the line in
   anyone else's.
@@ -3412,8 +3415,11 @@ The release workflow asks for that run once more before it builds, in its job
 `gate`: with the proofs for a release candidate and a final, with or without
 them for an alpha and a beta, started on a branch the tag may stand on, and
 with the `release-gate.yml` of the tagged commit. It
-takes every run that `tag-release` takes. The job looks five times, for the list
-may lag behind. When it says that the answer is not known, run the job again.
+takes every run that `tag-release` takes. The job asks GitHub for the list of the
+runs without a filter, and each run that fits for its own state, for a filtered
+list can lag behind by many minutes. It looks five times. When it says that a run
+has not ended, wait until that one is green and run the job again. When it says
+that the answer is not known, run the job again.
 When it says that the commit a run was started on is gone, start a new run of
 the gate on the tagged commit.
 When it names two versions of `release-gate.yml`, start the gate again from a
