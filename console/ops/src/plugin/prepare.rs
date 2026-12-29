@@ -227,6 +227,21 @@ const READ_TIME: Duration = Duration::from_secs(120);
 /// commit is read or fetched any more.
 const STEP_TIME: Duration = Duration::from_secs(300);
 
+/// The moment that the times below are counted by. A test moves it on
+/// ([`LATER`]), so that none waits for minutes or hangs on a busy machine.
+fn now() -> Instant {
+    #[cfg(test)]
+    return Instant::now() + LATER.get();
+    #[cfg(not(test))]
+    Instant::now()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How far the clock of this thread's test is ahead.
+    pub static LATER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
 /// The time that reads of commits have.
 #[derive(Clone, Copy, Debug)]
 pub struct Time {
@@ -248,18 +263,18 @@ impl Time {
     /// Of an update that begins now.
     pub fn of_step() -> Time {
         Time {
-            until: Some(Instant::now() + STEP_TIME),
+            until: Some(now() + STEP_TIME),
             ..Time::of_one()
         }
     }
 
     pub fn over(&self) -> bool {
-        self.until.is_some_and(|end| Instant::now() >= end)
+        self.until.is_some_and(|end| now() >= end)
     }
 
     /// The seconds left of all, one at least.
     fn left(&self) -> Option<u32> {
-        let left = self.until?.saturating_duration_since(Instant::now());
+        let left = self.until?.saturating_duration_since(now());
         Some(u32::try_from(left.as_secs()).unwrap_or(u32::MAX).max(1))
     }
 
@@ -279,7 +294,7 @@ impl Time {
 
     /// The end of a read that begins now, and what is over then.
     fn end(&self) -> (Instant, Unread) {
-        let own = Instant::now() + self.read;
+        let own = now() + self.read;
         match self.until {
             Some(end) if end < own => (end, Unread::StepLate),
             _ => (own, Unread::Late),
