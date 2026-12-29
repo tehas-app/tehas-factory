@@ -7,7 +7,10 @@ use super::{
     mask_by, mask_lines_by, read, secret_masks, sums, sums_line_of, without_format, KeyState,
     Masks, Values,
 };
-use crate::testing::shows_no_more;
+use crate::testing::{cut_shows_no_more, shows_no_more};
+
+/// Where a text is cut: far behind its end, and inside it.
+const MOST: [usize; 3] = [4000, 5, 40];
 
 const NAMES: [&str; 2] = ["[private address]", "[private name]"];
 
@@ -121,20 +124,30 @@ fn broken(
 ) -> Vec<String> {
     let [whole, by_line] = values;
     let mut broken = Vec::new();
-    let mut check = |way: &str, keep: fn(char) -> bool, line: &str, out: &str, than: &str| {
-        // An entry has no returns, and a mask reads no format character.
-        let read = |s: &str| -> String {
-            let s = without_format(s).replace('\r', "");
-            s.chars().filter(|c| keep(*c)).collect()
+    // `most` is where the way out was cut, if it was.
+    let mut check =
+        |way: &str, most: usize, keep: fn(char) -> bool, line: &str, out: &str, than: &str| {
+            // An entry has no returns, and a mask reads no format character.
+            let read = |s: &str| -> String {
+                let s = without_format(s).replace('\r', "");
+                s.chars().filter(|c| keep(*c)).collect()
+            };
+            // Nor does any way write one.
+            let unread = out.contains(super::is_format);
+            let names = NAMES.map(read);
+            let names = names.each_ref().map(String::as_str);
+            let cut = out.chars().count() == most;
+            let holds = if cut {
+                cut_shows_no_more
+            } else {
+                shows_no_more
+            };
+            if unread || !holds(&read(line), &read(out), &read(than), &names) {
+                broken.push(format!(
+                    "{way} to {most}: {out:?}\n  for {than:?}\n  of {text:?}"
+                ));
+            }
         };
-        // Nor does any way write one.
-        let unread = out.contains(super::is_format);
-        let names = NAMES.map(read);
-        let names = names.each_ref().map(String::as_str);
-        if unread || !shows_no_more(&read(line), &read(out), &read(than), &names) {
-            broken.push(format!("{way}: {out:?}\n  for {than:?}\n  of {text:?}"));
-        }
-    };
     let alone = |run: &dyn Fn() -> String| {
         super::line_end_tests::WITHOUT_FORMS.with(|w| w.set(true));
         let out = run();
@@ -171,10 +184,14 @@ fn broken(
             "two entries" => &format!("{one}\n{two}"),
             _ => text,
         };
-        check(way, |_| true, line, &run(), &alone(run));
+        check(way, usize::MAX, |_| true, line, &run(), &alone(run));
     }
     let longest = masks.longest;
-    for ways in masked_ways(whole, sums, longest, text) {
+    let ways = |most| masked_ways(whole, sums, longest, text, most);
+    for (most, ways) in MOST
+        .iter()
+        .flat_map(|m| ways(*m).into_iter().map(|w| (*m, w)))
+    {
         let Hidden {
             way,
             line,
@@ -183,11 +200,11 @@ fn broken(
             keep,
         } = ways;
         // The masks on the line as it came, and with the values hidden first.
-        check(way, keep, &line, &out, &alone(&|| mask(&line)));
-        check(way, keep, &line, &out, &alone(&|| mask(&held[0])));
+        check(way, most, keep, &line, &out, &alone(&|| mask(&line)));
+        check(way, most, keep, &line, &out, &alone(&|| mask(&held[0])));
         // A key's header stands as it is written, in a value too.
         if !text.contains("-----") {
-            check(way, keep, &line, &out, &held[1]);
+            check(way, most, keep, &line, &out, &held[1]);
         }
     }
     broken

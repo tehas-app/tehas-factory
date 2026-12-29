@@ -287,6 +287,20 @@ pub fn shows_no_more(line: &str, out: &str, than: &str, names: &[&str]) -> bool 
         .any(|((a, _), (b, _))| *a == out.len() && *b == than.len())
 }
 
+/// The same for an `out` that was cut at a length, `than` being whole: what
+/// stands behind the cut counts as hidden. The cut can stand inside a name.
+pub fn cut_shows_no_more(line: &str, out: &str, than: &str, names: &[&str]) -> bool {
+    let begun = names.iter().chain(&["***"]).flat_map(|name| {
+        let ends = name.char_indices().skip(1).map(|(end, _)| &name[..end]);
+        ends.filter_map(|part| out.strip_suffix(part))
+    });
+    let hidden = std::iter::once(out).chain(begun);
+    shows_no_more(line, out, than, names)
+        || hidden
+            .map(|out| format!("{out}***"))
+            .any(|out| shows_no_more(line, &out, than, names))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,6 +415,30 @@ mod tests {
             ("a b c", "a x c", "a b c"),
         ] {
             assert!(!shows_no_more(line, out, than, &names), "{out:?} {than:?}");
+        }
+    }
+
+    #[test]
+    fn a_cut_text_is_read_as_far_as_it_goes() {
+        let names = ["[host]"];
+        for (line, out, than) in [
+            ("a b c", "a b", "a b c"),
+            ("a b c", "a *", "a *** c"),
+            ("a b c", "a [ho", "a [host] c"),
+            ("a b c", "a ***", "a *** c"),
+            ("a b", "a****", "a******"),
+            ("a b c", "", "a b c"),
+        ] {
+            let holds = cut_shows_no_more(line, out, than, &names);
+            assert!(holds, "{out:?} {than:?}");
+        }
+        for (line, out, than) in [
+            ("a b c", "a b", "a *** c"),
+            ("9w=9w c", "***=9w", "9w=*** c"),
+            ("a b c", "a c", "a b c"),
+        ] {
+            let holds = cut_shows_no_more(line, out, than, &names);
+            assert!(!holds, "{out:?} {than:?}");
         }
     }
 }

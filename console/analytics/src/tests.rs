@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use tehas_core::home::{Home, Live, State};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::shows_no_more;
+use tehas_core::testing::{cut_shows_no_more, shows_no_more};
 
 const DAY: i64 = 86_400;
 
@@ -1250,8 +1250,9 @@ fn masks_alone(line: &str) -> String {
     line.text().to_string()
 }
 
-/// A cause shows nothing that masking its joined line alone hides: the masks
-/// that read the text as it came only add to that one.
+/// A cause shows nothing that the masks hide in its whole line, also where it is
+/// cut. What is hidden makes a line shorter, so words from behind the cut may
+/// move into it: the whole line shows those too.
 #[test]
 fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
     // The mask reads the environment once for a process: this law has one of
@@ -1279,12 +1280,16 @@ fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
             .collect()
     };
     let mut broken = Vec::new();
-    for text in law_texts() {
+    let mut cut = 0;
+    let short = law_texts();
+    // Of each few one that is longer than a cause.
+    let long: Vec<String> = short.chunks(6).map(|few| few.join(" ")).collect();
+    for text in short.iter().chain(&long) {
         let line: String = text
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
-        let (new, old) = (run::cause(&text), masks_alone(&line));
+        let (new, old) = (run::cause(text), masks_alone(&line));
         // Each word stands in the old line as often, alone or inside another.
         let more = |w: &&String| new.matches(w.as_str()).count() > old.matches(w.as_str()).count();
         if let Some(w) = words(&new).iter().find(more) {
@@ -1293,10 +1298,18 @@ fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
         // And it shows none of them at another place.
         let read = |s: &str| s.replace(tehas_core::mask::is_format, "");
         let (line, new, old) = (read(&line), read(&new), read(&old));
-        if new.chars().count() < 200 && !shows_no_more(&line, &new, &old, &NAMES) {
+        let is_cut = new.chars().count() == 200;
+        cut += usize::from(is_cut);
+        let holds = if is_cut {
+            cut_shows_no_more
+        } else {
+            shows_no_more
+        };
+        if !holds(&line, &new, &old, &NAMES) {
             broken.push(format!("{text:?}\n  new {new:?}\n  old {old:?}"));
         }
     }
+    assert!(cut > 1000, "only {cut} texts were cut");
     assert!(
         broken.is_empty(),
         "{} texts, the first:\n{}",

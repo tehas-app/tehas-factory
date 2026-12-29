@@ -585,13 +585,15 @@ pub(super) struct Hidden {
     pub(super) keep: fn(char) -> bool,
 }
 
-/// A text of less than the room in each way out of this module.
+/// A text of less than the room in each way out of this module, cut at `most`
+/// characters as its callers do.
 #[cfg(test)]
 pub(super) fn masked_ways(
     values: &Values,
     sums: Option<&Sums>,
     longest: usize,
     text: &str,
+    most: usize,
 ) -> Vec<Hidden> {
     let held = Held {
         values,
@@ -599,7 +601,6 @@ pub(super) fn masked_ways(
         given: longest,
         longest,
     };
-    let most = 4000;
     let mask = |line: &mut MaskedLine| line.mask();
     let any: fn(char) -> bool = |_| true;
     let no_blank: fn(char) -> bool = |c| c != ' ';
@@ -610,6 +611,7 @@ pub(super) fn masked_ways(
         let hidden = |spans: &[Range<usize>]| with_stars(&line.text, &line.places(spans));
         let held = [hidden(&given), hidden(&all)];
         let line = line.text;
+        let out = out.chars().take(most).collect();
         Hidden {
             way,
             line,
