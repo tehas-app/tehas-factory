@@ -127,8 +127,29 @@ fn written_since(file: &Path, started: i64) -> bool {
 
 // `mv -f <file> <dir>`, also from one file system to another.
 fn move_into(file: &Path, dir: &Path) -> bool {
-    let to = dir.join(name(file));
-    fs::rename(file, &to).is_ok() || (fs::copy(file, &to).is_ok() && fs::remove_file(file).is_ok())
+    fs::rename(file, dir.join(name(file))).is_ok()
+        || (copy_into(file, dir).is_ok() && fs::remove_file(file).is_ok())
+}
+
+// The copy of a move from one file system to another: of a plain file and of
+// nothing a link names, made beside its name in <dir> and renamed to it, so it
+// replaces what stands there and never writes through it.
+fn copy_into(file: &Path, dir: &Path) -> io::Result<()> {
+    let mut from = tehas_core::file::open_plain(file)?;
+    if !from.metadata()?.is_file() {
+        return Err(io::Error::other("it is no plain file"));
+    }
+    let new = dir.join(format!(".{}.{}.new", name(file), std::process::id()));
+    let mut to = OpenOptions::new().write(true).create_new(true).open(&new)?;
+    let done = from
+        .metadata()
+        .and_then(|m| to.set_permissions(m.permissions()))
+        .and_then(|()| io::copy(&mut from, &mut to))
+        .and_then(|_| fs::rename(&new, dir.join(name(file))));
+    if done.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    done
 }
 
 // Move what another sandbox image wrote out of <dir>, so this run finds nothing
@@ -1125,5 +1146,34 @@ mod tests {
         assert_eq!(cycles_idle(home, "0.2"), Err(tehas_core::exit::NO));
         drop(child.stdin.take().unwrap());
         child.wait().unwrap();
+    }
+
+    /// The copy that a move between two file systems makes. A link among the
+    /// index's files is not what the indexer writes: neither the file that one
+    /// names is taken, nor the one that another names is written.
+    #[test]
+    fn a_copy_into_a_folder_is_of_a_plain_file_and_through_no_link() {
+        use std::os::unix::fs::symlink;
+        let d = tehas_core::testdir::TestDir::new("index-copy");
+        for sub in ["from", "to", "beside"] {
+            fs::create_dir(d.join(sub)).unwrap();
+        }
+        let read = |p: &str| fs::read_to_string(d.join(p)).unwrap();
+        fs::write(d.join("beside/f"), "as it was").unwrap();
+        fs::write(d.join("from/a.db"), "index").unwrap();
+        fs::write(d.join("to/a.db"), "old").unwrap();
+        copy_into(&d.join("from/a.db"), &d.join("to")).unwrap();
+        assert_eq!(read("to/a.db"), "index");
+
+        // A link at the name in the folder is replaced.
+        fs::write(d.join("from/b.db"), "index").unwrap();
+        symlink(d.join("beside/f"), d.join("to/b.db")).unwrap();
+        copy_into(&d.join("from/b.db"), &d.join("to")).unwrap();
+        assert_eq!([read("to/b.db"), read("beside/f")], ["index", "as it was"]);
+
+        // A link among the files is not taken, and leaves nothing.
+        symlink(d.join("beside/f"), d.join("from/c.db")).unwrap();
+        assert!(copy_into(&d.join("from/c.db"), &d.join("to")).is_err());
+        assert_eq!(fs::read_dir(d.join("to")).unwrap().count(), 2);
     }
 }
