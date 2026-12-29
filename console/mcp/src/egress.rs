@@ -456,6 +456,20 @@ mod tests {
         run.join().unwrap()
     }
 
+    /// A port that refuses every connection for as long as the socket is held.
+    fn shut_port() -> (std::os::fd::OwnedFd, u16) {
+        use rustix::net::{bind, getsockname, socket, AddressFamily, SocketType};
+        let held = socket(AddressFamily::INET, SocketType::STREAM, None).unwrap();
+        bind(
+            &held,
+            &std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0),
+        )
+        .unwrap();
+        let at = getsockname(&held).unwrap();
+        let at = std::net::SocketAddrV4::try_from(at).unwrap();
+        (held, at.port())
+    }
+
     #[test]
     fn a_connection_dropped_by_the_proxy_says_why() {
         // Closed with nothing sent: nothing to say.
@@ -468,12 +482,12 @@ mod tests {
         assert!(why.contains("closed after 22 bytes"), "{why}");
         // An allowed pair that does not answer: the client is told 502, and
         // the log names the pair and why.
-        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = closed.local_addr().unwrap().port();
-        drop(closed);
+        // Kept to the end and never listening, so no other program answers there.
+        let (_closed, port) = shut_port();
         let (tx, rx) = std::sync::mpsc::channel();
-        let why = served(allowed(&[&format!("localhost:{port}")]), move |mut c| {
-            c.write_all(format!("CONNECT localhost:{port} HTTP/1.1\r\n\r\n").as_bytes())
+        let why = served(allowed(&[&format!("127.0.0.1:{port}")]), move |mut c| {
+            c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            c.write_all(format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n").as_bytes())
                 .unwrap();
             let mut got = String::new();
             let _ = c.read_to_string(&mut got);
@@ -481,7 +495,7 @@ mod tests {
         })
         .unwrap_err();
         assert!(
-            why.starts_with(&format!("localhost:{port} could not be reached")),
+            why.starts_with(&format!("127.0.0.1:{port} could not be reached")),
             "{why}"
         );
         assert!(rx.recv().unwrap().starts_with("HTTP/1.1 502 "));

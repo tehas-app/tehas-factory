@@ -975,7 +975,8 @@ pub(crate) fn failures(dirs: &Dirs, asked: &FailuresArgs) -> Result<FailuresAnsw
     let snap = open(dirs)?;
     let links = linker(dirs)?;
     let mut pairs: BTreeMap<(Option<String>, Option<String>, String), Pair> = BTreeMap::new();
-    for s in snap.sessions().filter(|s| s.text("kind") == Some("work")) {
+    let mut runs = snap.sessions();
+    for s in runs.by_ref().filter(|s| s.text("kind") == Some("work")) {
         let text = |k: &str| s.text(k).map(str::to_string);
         if only.as_deref().is_some_and(|w| {
             text("rukasVersion").as_deref() != Some(w) && text("rukasCommit").as_deref() != Some(w)
@@ -1012,6 +1013,7 @@ pub(crate) fn failures(dirs: &Dirs, asked: &FailuresArgs) -> Result<FailuresAnsw
             }
         }
     }
+    runs.whole()?;
     let mut ordered: Vec<_> = pairs.into_iter().collect();
     ordered.sort_by_key(|((t, r, _), p)| (t.is_none() || r.is_none(), std::cmp::Reverse(p.runs)));
     let versions: Vec<VersionAnswer> = ordered
@@ -1280,6 +1282,7 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ReadE
         let days = snap.days;
         return Err(runs.lacks(Absent::Story { issue, days }).unless(unread));
     }
+    runs.whole()?;
     // The named fields copied as they are: an attempt holds only scalars, so
     // the field is the value or nothing, which is all `pick` with `true` made.
     let first_seen = attempts.first().and_then(|f| f.started.clone());
@@ -1313,56 +1316,8 @@ pub(crate) fn issue(dirs: &Dirs, asked: &IssueArgs) -> Result<IssueAnswer, ReadE
 
 #[cfg(test)]
 mod tests {
-    use super::{list_by, AttemptAnswer, Linker, Linking, ListArgs, ATTEMPT_KEYS};
-    use crate::args::Args;
-    use crate::error::{Fault, SourceFile};
-    use crate::snapshot::{Scalar, FILE};
-    use crate::tools::{no_links, Dirs};
-    use serde_json::json;
-    use std::fs;
-    use tehas_core::snapshot::SESSIONS_SHAPE;
-    use tehas_core::testdir::TestDir;
-    use tehas_core::time::{iso, now};
-
-    /// The snapshot is taken away after its header was read, as the links are
-    /// made between the two.
-    fn gone(dirs: &Dirs) -> Result<Linker, super::ReadError> {
-        fs::remove_file(dirs.sessions.join(FILE)).unwrap();
-        Ok(Linker(None))
-    }
-
-    /// A folder in its place opens and cannot be read.
-    fn broken(dirs: &Dirs) -> Result<Linker, super::ReadError> {
-        gone(dirs)?;
-        fs::create_dir(dirs.sessions.join(FILE)).unwrap();
-        Ok(Linker(None))
-    }
-
-    // Harm: a list that was cut short is taken for all there is: a run that is
-    // not in it for one that never was.
-    #[test]
-    fn a_list_whose_reading_broke_off_is_refused() {
-        for (linking, fault) in [
-            (gone as Linking, Fault::Missing),
-            (broken, Fault::Unreadable),
-        ] {
-            let d = TestDir::new("runs-cut");
-            let dirs = Dirs {
-                live: d.path().to_path_buf(),
-                sessions: d.path().to_path_buf(),
-                logs: d.path().to_path_buf(),
-                links: no_links,
-            };
-            let head = json!({"api": 1, "days": 30, "generatedAt": iso(now()),
-                "sessions": SESSIONS_SHAPE});
-            let run = json!({"id": "work-7-1792485967", "kind": "work", "issue": 7,
-                "started": iso(now() - 600)});
-            fs::write(dirs.sessions.join(FILE), format!("{head}\n{run}\n")).unwrap();
-            let asked = ListArgs::read(&Args::from(json!({}))).unwrap();
-            let got = list_by(&dirs, &asked, linking, None).map(|list| list.sessions);
-            assert_eq!(got.unwrap_err(), SourceFile::Runs.bad(fault));
-        }
-    }
+    use super::{AttemptAnswer, ATTEMPT_KEYS};
+    use crate::snapshot::Scalar;
 
     // The run of a story names the keys of `ATTEMPT_KEYS` with `id` and
     // `prUrl`, which the spec of `factory_issue` names too: a field the

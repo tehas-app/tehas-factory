@@ -109,6 +109,7 @@ pub enum Fault {
     Replaced,
     /// Over the 16 MiB a log may have.
     TooLarge,
+    TooManyLines,
     NotJson,
     NotObject,
     OtherApi,
@@ -259,6 +260,7 @@ impl BadSource {
             (Fault::Unreadable | Fault::LongHeader | Fault::Shrunk, _) => "could not be read",
             (Fault::NotPlain | Fault::Replaced, _) => "is not a plain file",
             (Fault::TooLarge, _) => "is over 16 MiB and is not served",
+            (Fault::TooManyLines, _) => "has over 1,000,000 lines and is not served",
             (Fault::NotJson, _) => "is not complete JSON",
             (Fault::NotObject, _) => "is not one object",
             (Fault::OtherApi, Live(_)) => "is of another api",

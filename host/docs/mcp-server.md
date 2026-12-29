@@ -568,8 +568,9 @@ is a tool error that names the word.
 
 Limits:
 
-- A file over 16 MiB is not served, plain or gzipped, and `factory_search` reads
-  none of them.
+- A file over 16 MiB or of more than 1,000,000 lines is not served, plain or gzipped.
+  A search that comes to one is refused whole, with an error that names its word. Search
+  the other logs with `ids` and `files`.
 - A plain read returns at most 1 MiB. Read a larger file in pieces: pass the
   `next` of one answer as the `offset` of the next. A piece starts and ends
   on a whole character.
@@ -590,7 +591,7 @@ Limits:
 - Two logs are sent at a time, by `factory_log` and `factory_search` together. A
   log holds its place until its answer has been sent, however slowly the client
   reads. A third call meanwhile gets a tool error that asks to try again in a few
-  seconds.
+  seconds. One log is read and masked at a time: the second call waits for the first.
 
 Every line is masked before it is sent, so `size`, `offset` and `next` count
 bytes of the masked text, not of the file on the host. The size
