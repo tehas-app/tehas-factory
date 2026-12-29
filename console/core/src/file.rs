@@ -116,7 +116,7 @@ fn read_seen(path: &Path, before: &Metadata, bound: u64) -> Result<(Vec<u8>, Met
 
 /// `path` open for reading, itself and not what a link there names, and with no
 /// wait for a writer where it is a pipe.
-fn open_plain(path: &Path) -> io::Result<File> {
+pub fn open_plain(path: &Path) -> io::Result<File> {
     open_flags(path, OFlags::NOFOLLOW | OFlags::NONBLOCK)
 }
 
