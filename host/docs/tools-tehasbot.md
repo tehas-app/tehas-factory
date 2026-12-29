@@ -460,6 +460,9 @@ it) and copies bytes. The other answers, in a container `tehas-read` that has no
 network. The two meet at one socket in `~/tehas/run/read-front`. When one part ends,
 the other is ended too, and the command ends.
 
+The answers have no links yet: where a tool of the MCP server gives the address of an
+issue or a pull request on the code host, the answer here leaves it out.
+
 The container runs as the tehas user, with a read-only root, no capabilities,
 `no-new-privileges`, 256 MB of memory, 128 processes, and at most two processors and
 half of the host's. The unit, which holds the part on the host, has 256 MB and half a
