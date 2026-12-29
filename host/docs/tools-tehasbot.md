@@ -200,7 +200,9 @@ says.
 file kept with git-lfs, that is a pointer the default branch does not hold. An
 older version of a file may come back when the default branch held it before at the
 same path, as far back as the workspace's history goes (`TEHAS_CLONE_DEPTH`
-commits); one that is older is refused as a new file is. A finish
+commits); one that is older is refused as a new file is. Files of the branch with the
+same content count as one, at the path that git names first: they come back together
+or are refused together. A finish
 sends no such file and does not ask the server for one. The refusal names up to five of the files, also when the
 cycle did send them. A person has to send the files and open the pull request by
 hand, before the workspace goes: when the issue closes, or after
@@ -600,8 +602,8 @@ apart, are bad, it closes the port and ends with 78. When only the clock is not
 synchronised any more, a folder is another one, or another command holds the lock of the
 keys too long, it ends with 1, and a new start waits for the clock and looks again. One bad
 look closes nothing. A key that ends while the disk is full, or while another command holds
-the lock, closes nothing either: it opens nothing from its end on, whether that is written
-down or not.
+the lock, closes nothing either. By the clock it opens nothing from its end on. Until its end
+is written down, a clock that is set back by up to about an hour lets it read again up to its date.
 
 | Exit | Meaning |
 | ---- | ------- |

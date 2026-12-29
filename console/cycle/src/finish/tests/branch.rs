@@ -952,11 +952,17 @@ fn a_project_that_is_large_itself_is_finished() {
 }
 
 /// An older version of a file that main kept with git-lfs before, which its server
-/// was sent then: it may come back at its path, and at no other.
+/// was sent then: it may come back at its path. Files of the same content count as
+/// one, at the path that git names first.
 #[test]
 fn an_older_version_that_main_held_before_may_come_back() {
     let (main, more) = (&pointer(OLD), &pointer(NEW));
-    for (name, taken) in [("old.bin", true), ("other.bin", false)] {
+    for (names, taken) in [
+        (&["old.bin"][..], true),
+        (&["other.bin"], false),
+        (&["old.bin", "other.bin"], true),
+        (&["also.bin", "old.bin"], false),
+    ] {
         let w = World::new("lfs-back");
         w.remote_commit("a b*.bin", more, "beside it");
         lfs_world(&w, &[("a.txt", "x\n")]);
@@ -965,13 +971,17 @@ fn an_older_version_that_main_held_before_may_come_back() {
         let from = w.origin.display().to_string();
         git_in(&w.workspace, &["fetch", "-q", &from, "main"]);
         git_in(&w.workspace, &["reset", "-q", "--hard", "FETCH_HEAD"]);
-        also(&w, OsStr::new(name), main.as_bytes());
+        for name in names {
+            also(&w, OsStr::new(name), main.as_bytes());
+        }
         let got = finish(&w.plan(), &mut host(&w, &with_lfs(&w), ""), &mut w.ports());
         if taken {
-            assert_eq!(got.why, "", "{name}");
-            assert_eq!(&pushed(&w, name), main);
+            assert_eq!(got.why, "", "{names:?}");
+            for name in names {
+                assert_eq!(&pushed(&w, name), main);
+            }
         } else {
-            let want = format!("brings 1 new file(s) kept with git-lfs: `{name}`");
+            let want = format!("brings 1 new file(s) kept with git-lfs: `{}`", names[0]);
             assert!(got.why.contains(&want), "{}", got.why);
         }
     }
