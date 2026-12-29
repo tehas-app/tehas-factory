@@ -2270,6 +2270,18 @@ four above, or better do one of these:
   host: a container's quota is the host's CPUs less one, and busy gates share those CPUs
   about equally, so with fewer cycles each gate gets more.
 
+**A big suite can fill `/tmp`.** In a cycle's container `/tmp` is in memory, half of the container's
+limit. Test programs that write much there and run as many at once as there are CPUs can fill it, and
+then tests are red for no fault of the change: `No space left on device` in the words of a red test is the
+sign. Let the gate run fewer at once. For Rust, this line in the instance's `sandbox.Dockerfile` does it for
+`cargo test`; `cargo nextest` does not read it, and wants `NEXTEST_TEST_THREADS`:
+
+```
+ENV RUST_TEST_THREADS=4
+```
+
+The checks take longer with it, so take their time again and reckon as above.
+
 **See that the settings took effect.** A green `tehas check-product` does not show it: that check reads
 no minutes from `.pi/work.json` and does not ask for the version of pi-rukas. Look at two things: that `checks.harness` of
 [the health file](/tools-health#tehasbot-health) names pi-rukas 3.0.1 or later, for `tehas update` moves it with
