@@ -3415,8 +3415,11 @@ The release workflow asks for that run once more before it builds, in its job
 `gate`: with the proofs for a release candidate and a final, with or without
 them for an alpha and a beta, started on a branch the tag may stand on, and
 with the `release-gate.yml` of the tagged commit. It
-takes every run that `tag-release` takes. The job looks five times, for the list
-may lag behind. When it says that the answer is not known, run the job again.
+takes every run that `tag-release` takes. The job asks GitHub for the list of the
+runs without a filter, and each run that fits for its own state, for a filtered
+list can lag behind by many minutes. It looks five times. When it says that a run
+has not ended, wait until that one is green and run the job again. When it says
+that the answer is not known, run the job again.
 When it says that the commit a run was started on is gone, start a new run of
 the gate on the tagged commit.
 When it names two versions of `release-gate.yml`, start the gate again from a
