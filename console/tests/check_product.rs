@@ -787,6 +787,251 @@ fn sandbox_a_tehas_verify_timeout_that_is_no_number_is_78_before_any_git_call() 
     let _ = fs::remove_file(w.t().join("bin/git"));
 }
 
+/// A product whose cycles have checks of their own, and whose `.pi/verify-cmd-full`
+/// is another command.
+fn lean_product(w: &World, work_json: &str, more: &[&str]) {
+    let file = format!(".pi/work.json={work_json}");
+    let files = [&good()[..], &[".pi/verify-cmd-full=make old", &file], more].concat();
+    product(w, &files);
+}
+
+const NOT_1: &str = ".pi/work.json: version is not 1, and lean refuses the file";
+
+const TWO_CHECKS: &str = r#"{"version": 1, "verify": {"fast": "make lint", "full": "make a; make b", "test": "t {file}"}}"#;
+
+/// The scratch directory of the check, from the arguments of docker's run.
+const RUN_IN: &str = r#"for a; do case $a in */tree) tree=$a ;; esac; done"#;
+
+/// The script of the gates' container, run on this host in the worktree.
+fn run_here() -> String {
+    format!(
+        r#"case $1 in image) exit 0 ;; run) {RUN_IN}; cd "$tree" || exit 9; while [ "$1" != -c ]; do shift; done; exec bash "$@" ;; esac"#
+    )
+}
+
+/// The check runs what a cycle runs, and names the file it has it from.
+#[test]
+fn sandbox_the_commands_of_pi_work_json_are_run_in_the_place_of_verify_cmd_full() {
+    let w = host();
+    docker_stub(
+        &w,
+        r#"case $1 in image) exit 0 ;; run) printf "%s\n" "$@" | sed -n "/^gates$/,\$p" >"$T/calls/argv" ;; esac"#,
+    );
+    for (work_json, more, want) in [
+        (TWO_CHECKS, &[][..], "gates\nmake lint\nmake a; make b\n\n"),
+        (
+            TWO_CHECKS,
+            &[".pi/smoke-cmd=make smoke"],
+            "gates\nmake lint\nmake a; make b\nmake smoke\n",
+        ),
+        (
+            r#"{"version": 1, "verify": {"full": "make all"}}"#,
+            &[],
+            "gates\nmake all\n\n",
+        ),
+        (
+            r#"{"version": 1, "verify": {"fast": "make lint", "full": " "}}"#,
+            &[],
+            "gates\nmake lint\n\n",
+        ),
+        // No command in it: the files of the contract, as without it.
+        (r#"{"version": 1}"#, &[], "gates\nmake old\n\n"),
+        (
+            r#"{"version": 1, "verify": {"test": "t {file}"}}"#,
+            &[],
+            "gates\nmake old\n\n",
+        ),
+    ] {
+        lean_product(&w, work_json, more);
+        let r = check(&w, &["--sandbox"]);
+        assert_eq!(r.rc, 0, "{work_json}: {}", r.out);
+        assert_eq!(read(&w.t().join("calls/argv")), want, "{work_json}");
+        let named = "ok    gate     .pi/work.json verify.";
+        let lean = !want.contains("make old");
+        assert_eq!(r.out.contains(named), lean, "{work_json}: {}", r.out);
+    }
+    lean_product(&w, TWO_CHECKS, &[]);
+    let r = check(&w, &[]);
+    has(&r.out, "ok    gate     .pi/verify-cmd: make test");
+    has(
+        &r.out,
+        "ok    gate     .pi/work.json verify.fast: make lint",
+    );
+    has(
+        &r.out,
+        "ok    gate     .pi/work.json verify.full: make a; make b",
+    );
+}
+
+/// The words of the failure say which command it was. The script itself runs
+/// here, with commands that end as the row says.
+#[test]
+fn sandbox_a_command_of_pi_work_json_that_fails_or_runs_too_long_is_named() {
+    let w = host();
+    let image = image(&id("-u"));
+    docker_stub(&w, &run_here());
+    for (fast, full, smoke, words) in [
+        (
+            "exit 3",
+            "true",
+            "true",
+            "verify.fast of .pi/work.json failed in @I: exit 3",
+        ),
+        (
+            "true",
+            "exit 4",
+            "true",
+            "verify.full of .pi/work.json failed in @I: exit 4",
+        ),
+        (
+            "true",
+            "true",
+            "exit 5",
+            ".pi/smoke-cmd failed in @I: exit 5",
+        ),
+        // What the command writes there itself is not believed.
+        (
+            "true",
+            "echo mine >../gate; exit 6",
+            "true",
+            "the gates failed in @I",
+        ),
+    ] {
+        let work_json =
+            serde_json::json!({"version": 1, "verify": {"fast": fast, "full": full}}).to_string();
+        lean_product(&w, &work_json, &[&format!(".pi/smoke-cmd={smoke}")]);
+        let r = check(&w, &["--sandbox"]);
+        assert_eq!(r.rc, 3, "{work_json}: {}", r.out);
+        let line = format!("FAIL  sandbox  {}\n", words.replace("@I", &image));
+        has(&format!("{}\n", r.out), &line);
+        assert_eq!(json_at(&result(&w), "/sandbox"), "false");
+    }
+    lean_product(
+        &w,
+        r#"{"version": 1, "verify": {"fast": "true", "full": "true"}}"#,
+        &[],
+    );
+    let r = check(&w, &["--sandbox"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        &format!("ok    sandbox  the gates passed in {image}"),
+    );
+
+    lean_product(
+        &w,
+        r#"{"version": 1, "verify": {"fast": "true", "full": "make slow"}}"#,
+        &[],
+    );
+    w.minimal(&["TEHAS_VERIFY_TIMEOUT=1"]);
+    fs::write(w.t().join("instance/models.json"), "{}\n").unwrap();
+    docker_stub(
+        &w,
+        &format!(
+            r#"case $1 in image) exit 0 ;; run) {RUN_IN}; printf verify.full >"$tree/../gate"; sleep 30 & echo $! >"$T/calls/run.pid"; wait ;; kill) kill "$(cat "$T/calls/run.pid")" ;; esac"#
+        ),
+    );
+    let r = check(&w, &["--sandbox"]);
+    assert_eq!(r.rc, 3);
+    has(
+        &r.out,
+        &format!("FAIL  sandbox  verify.full of .pi/work.json did not end within 1s (TEHAS_VERIFY_TIMEOUT, for all the gates together; a cycle gives each command 30 minutes or verify.tierMinutes) in {image}: make slow"),
+    );
+}
+
+/// The folder is the product's while its commands run. What they leave at the name
+/// is read as a few bytes of a plain file, or not at all.
+#[test]
+fn sandbox_what_a_command_leaves_in_the_place_of_its_name_holds_up_nothing() {
+    let w = host();
+    let image = image(&id("-u"));
+    docker_stub(&w, &run_here());
+    let outside = w.t().join("outside");
+    fs::write(&outside, "verify.full").unwrap();
+    for left in [
+        "mkfifo ../gate".to_string(),
+        "mkdir ../gate".to_string(),
+        format!("ln -s {} ../gate", outside.display()),
+        "ln -s /dev/zero ../gate".to_string(),
+        "head -c 100000 /dev/zero >../gate".to_string(),
+        "true".to_string(),
+        // The name of a command that the product does not have.
+        "printf .pi/smoke-cmd >../gate".to_string(),
+    ] {
+        let fast = format!("rm -f ../gate; {left}; exit 3");
+        let work_json = serde_json::json!({"version": 1, "verify": {"fast": fast, "full": "true"}});
+        lean_product(&w, &work_json.to_string(), &[]);
+        let began = Instant::now();
+        let r = check(&w, &["--sandbox"]);
+        assert!(began.elapsed().as_secs() < 20, "{left}: held up");
+        assert_eq!(r.rc, 3, "{left}: {}", r.out);
+        let line = format!("FAIL  sandbox  the gates failed in {image}\n");
+        has(&format!("{}\n", r.out), &line);
+        assert_eq!(tmp_count(&w), 0, "{left}");
+    }
+}
+
+/// A command is shown on one line, and cannot write over what stands before it.
+#[test]
+fn sandbox_no_control_character_of_a_command_is_shown() {
+    let w = host();
+    docker_stub(&w, &run_here());
+    let (full, smoke) = ("exit 4 #\rok\u{1b}[2K\n#x", "exit 5 #\rok    sandbox");
+    for (full, smoke, shown) in [
+        (full, "true", "failed in @I: exit 4 # ok [2K #x"),
+        ("true", smoke, "failed in @I: exit 5 # ok    sandbox"),
+    ] {
+        let work_json = serde_json::json!({"version": 1, "verify": {"full": full}});
+        let smoke = format!(".pi/smoke-cmd={smoke}");
+        lean_product(&w, &work_json.to_string(), &[&smoke]);
+        let r = check(&w, &["--sandbox"]);
+        assert_eq!(r.rc, 3, "{}", r.out);
+        assert!(!r.out.contains(['\r', '\u{1b}']), "{:?}", r.out);
+        has(&r.out, &shown.replace("@I", &image(&id("-u"))));
+    }
+}
+
+/// Lean stops every run on such a file, so the check does not fall back on
+/// another command and call the product good.
+#[test]
+fn a_pi_work_json_that_cannot_be_read_fails_the_check_and_runs_no_gate() {
+    let w = host();
+    w.stub(DOCKER_BIN, "exit 0");
+    for (work_json, words) in [
+        ("{", ".pi/work.json is not valid JSON"),
+        ("", ".pi/work.json is not valid JSON"),
+        ("[]", ".pi/work.json is not a JSON object"),
+        // Lean refuses these at the start of every cycle.
+        ("{}", NOT_1),
+        (r#"{"verify": {"full": "b"}}"#, NOT_1),
+        (r#"{"version": 2, "verify": {"full": "b"}}"#, NOT_1),
+        (r#"{"version": "1", "verify": {"full": "b"}}"#, NOT_1),
+        (
+            r#"{"version": 1, "verify": "make"}"#,
+            ".pi/work.json: verify is not an object",
+        ),
+        (
+            r#"{"version": 1, "verify": null}"#,
+            ".pi/work.json: verify is not an object",
+        ),
+        (
+            r#"{"version": 1, "verify": {"full": 7}}"#,
+            ".pi/work.json: verify.full is not a text",
+        ),
+        (
+            r#"{"version": 1, "verify": {"fast": ["a"], "full": "b"}}"#,
+            ".pi/work.json: verify.fast is not a text",
+        ),
+    ] {
+        lean_product(&w, work_json, &[]);
+        let r = check(&w, &["--sandbox"]);
+        assert_eq!(r.rc, 3, "{work_json}: {}", r.out);
+        has(&r.out, &format!("FAIL  gate     {words}"));
+        assert_eq!(w.calls(DOCKER_BIN), "", "{work_json}");
+        assert_eq!(json_at(&result(&w), "/sandbox"), "null", "{work_json}");
+    }
+}
+
 #[test]
 fn sandbox_nothing_to_run_is_a_failure_of_its_own_and_no_gate_reaches_docker() {
     let w = host();

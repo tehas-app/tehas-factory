@@ -435,7 +435,8 @@ less one. No cpuset is set, so `nproc` inside still counts the host's CPUs, as
 in a cycle. When the slice cannot be used the check stops with 78 and the line
 `tehas work` would print, and starts nothing. By hand, for a product whose one
 lockfile is `extension/bun.lock`, with `$M` the memory ceiling and `$C` the
-CPUs, it is:
+CPUs, and with no `verify.fast` or `verify.full` in `.pi/work.json`, it is as below. With them, those
+two commands stand in the place of the line with `.pi/verify-cmd-full`, each in a `sh -c` of its own:
 
 ```
 T=~/tehas/tmp/contract-test
