@@ -3888,6 +3888,8 @@ fn a_sweep_takes_the_folder_of_a_killed_finish_of_its_issue() {
     let want = format!("{} rm -f {container}", tehas_core::testing::DOCKER_BIN);
     assert_eq!(asked.collect::<Vec<_>>(), [&want]);
     assert!(used.exists() && other.exists());
+    // What stays is as deep, and goes with the case's own folder.
+    tehas_core::finish_folder::flatten(&works);
 }
 
 #[test]
