@@ -641,10 +641,69 @@ fn a_start_of_any_other_how_never_passes_continue_pr_also_when_the_image_takes_i
         lacks(&r.out, "a run by hand");
         assert_eq!(
             from_image(&w),
-            format!("{} {RUNNER} work-lean 7 --timeout 360 --json ", w.image),
+            format!(
+                "{} {RUNNER} work-lean 7 --timeout 360 --json --base main ",
+                w.image
+            ),
             "{how}"
         );
     }
+}
+
+/// The product gets a branch `release` beside its default one.
+fn release(w: &World) {
+    git_out(&w.upstream, &["branch", "release"]);
+    w.fetched();
+}
+
+/// The driver opens its pull request into the default branch the code host names
+/// unless it is told another, and the host's own word of it can be older. So it
+/// is told the branch the cycle starts from, whichever way that is known.
+#[test]
+fn a_start_tells_the_driver_the_branch_it_starts_from() {
+    for (set, moved, base) in [
+        (Some("release"), false, "release"),
+        (Some("main"), false, "main"),
+        (None, false, "main"),
+        // The default moved on the code host after the installation.
+        (None, true, "main"),
+        (Some("main"), true, "main"),
+    ] {
+        let w = world(&format!("base-{}-{moved}", set.unwrap_or("none")));
+        caps_fresh(&w);
+        release(&w);
+        if moved {
+            git_out(&w.upstream, &["checkout", "-q", "release"]);
+        }
+        if let Some(set) = set {
+            w.land_on(set);
+        }
+        let r = w.work7();
+        assert_eq!(r.rc, 2, "{set:?}: {}", r.out);
+        assert_eq!(
+            from_image(&w),
+            format!(
+                "{} {RUNNER} work-lean 7 --timeout 360 --json --base {base} ",
+                w.image
+            ),
+            "{set:?} {moved}"
+        );
+    }
+}
+
+/// An image whose driver takes no `--base` could open the pull request into
+/// another branch: the start is refused.
+#[test]
+fn an_image_that_takes_no_base_starts_nothing() {
+    let w = world("base-lacking");
+    caps_fresh(&w);
+    w.caps_edit(|v| {
+        let lean = &mut v["verbs"]["work-lean"]["flags"];
+        lean.as_array_mut().unwrap().retain(|f| f != "--base");
+    });
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "the flag --base");
 }
 
 /// A branch of a pull request that writes `file`, and main moved on with

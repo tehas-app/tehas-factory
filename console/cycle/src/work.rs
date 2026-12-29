@@ -2,7 +2,7 @@
 //! sandbox image, to its end.
 //!
 //! The container's command is pi-rukas's one-shot runner, `pi-rukas-headless
-//! work-lean <issue> --timeout <minutes> --json`, the verb of the one driver.
+//! work-lean <issue> --timeout <minutes> --json --base <branch>`, the verb of the one driver.
 //! It writes one JSON result to its
 //! standard output and NDJSON progress to its error stream, and exits with a
 //! status of its own. Nothing is read from the cycle's tree: the outcome is the
@@ -1050,6 +1050,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         record: record.clone(),
         restart: g.restart,
         driver: recorded.driver,
+        base: branch.clone(),
         lean_note: Home::new(home).cycle_note(n, Note::LeanRefused),
         refused_note: Home::new(home).cycle_note(n, Note::Refused),
         caps_wait,

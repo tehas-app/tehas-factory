@@ -1002,7 +1002,7 @@ impl World {
         self.caps_at(
             "2.2.0",
             &format!(
-                r#"{{"work-lean": {{"flags": ["{JSON_FLAG}", "--merge", "--spec-intake",
+                r#"{{"work-lean": {{"flags": ["{JSON_FLAG}", "--base", "--merge", "--spec-intake",
                     "--verify-full", "--verify-test", "--verify-roster", "--test-dir",
                     "--test-glob", "--timeout", "--unprepared"]}},
                   "work-classic": {{"flags": ["--restart", "--continue-pr", "{JSON_FLAG}", "--timeout"]}}}}"#
@@ -1775,6 +1775,14 @@ impl World {
     // --- The product -------------------------------------------------------
 
     /// A commit of the product, writing `file` with `line` when one is given.
+    /// The instance's cycles start from `branch`, and their work lands there.
+    pub fn land_on(&self, branch: &str) {
+        let file = self.t.join("instance/instance.env");
+        let text = fs::read_to_string(&file).unwrap();
+        let text = format!("{}\nTEHAS_BRANCH={branch}\n", text.trim_end());
+        fs::write(&file, text).unwrap();
+    }
+
     pub fn commit_upstream(&self, subject: &str, file: Option<(&str, &str)>) {
         commit(&self.upstream, subject, file);
     }
