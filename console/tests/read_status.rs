@@ -281,6 +281,13 @@ fn an_empty_list_of_cycles_is_served_only_of_a_view_that_held_none() {
         assert_eq!((rows, &got["stale"]), (cycles, &json!(cycles.is_none())));
         let status = if cycles.is_none() { "warn" } else { "pass" };
         assert_eq!(got["status"], status, "{got}");
+        if cycles.is_none() {
+            let sample = include_str!("../../api/read-status.no-cycles.json");
+            let sample: Value = serde_json::from_str(sample).unwrap();
+            for field in ["status", "output", "stale"] {
+                assert_eq!(got[field], sample[field], "{field}");
+            }
+        }
     };
     host.health_runs();
     is_told(Some(0));

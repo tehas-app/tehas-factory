@@ -225,21 +225,25 @@ fn a_status_with_a_part_left_out_is_its_sample() {
     let whole = read(include_str!("../../../../../api/read-status.empty.json"));
     let put = |file: &str, v: Value| std::fs::write(live(file), v.to_string()).unwrap();
     put("status.json", whole.clone());
-    let health = |queue: &Value| {
+    // What the health run says of itself is held in console/tests/read_status.rs.
+    let health = |said: &Value, unread: &str, queue: &Value| {
         let mut health = whole.clone();
-        health["checks"] = json!({"limit": whole["limit"], "cycles": [], "queue": queue});
+        health["status"] = said["status"].clone();
+        health["output"] = said["output"].clone();
+        health["checks"] = json!({"limit": whole["limit"], "cycles": [], "queue": queue,
+            "unknown": [unread]});
         put("health.json", health);
         let got = ask(&world, &get("/v1/status", &key));
         assert_eq!(got.status, 200, "{got:?}");
         read(&got.body)
     };
     std::fs::remove_file(live("dispatch.json")).unwrap();
-    std::fs::write(live("running.json"), "{").unwrap();
-    let no_cycles = include_str!("../../../../../api/read-status.no-cycles.json");
-    assert_eq!(health(&whole["queue"]), read(no_cycles));
-    std::fs::remove_file(live("running.json")).unwrap();
-    let no_queue = include_str!("../../../../../api/read-status.no-queue.json");
-    assert_eq!(health(&Value::Null), read(no_queue));
+    let no_cycles = read(include_str!(
+        "../../../../../api/read-status.no-cycles.json"
+    ));
+    assert_eq!(health(&no_cycles, "cycles", &whole["queue"]), no_cycles);
+    let no_queue = read(include_str!("../../../../../api/read-status.no-queue.json"));
+    assert_eq!(health(&no_queue, "queue", &Value::Null), no_queue);
 }
 
 // Harm: the two doors tell a reader two things of one factory.
