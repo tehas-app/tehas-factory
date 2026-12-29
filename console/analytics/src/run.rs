@@ -256,10 +256,11 @@ const MAX_LEAN_FILE: u64 = 256 << 10;
 /// The steps of the driver's record of a lean run, as the cycle kept it at
 /// state/cycles/<issue>.lean-state.json: {schema, issue, version, steps:
 /// [{state, startedAt, endedAt, ...}]}, the times in Unix milliseconds and
-/// endedAt absent of a step that never ended, read by the same rule as every other host file. The cycle
-/// writes the copy as the run ends and the next cycle of the issue removes it
-/// as it starts, so what is there when the run is recorded is this run's. None
-/// when there is no file, or one this reads no step from.
+/// endedAt absent of a step that never ended, read by the same rule as every
+/// other host file. The cycle writes the copy as the run ends and the next
+/// cycle of the issue removes it as it starts, so what is there when the run
+/// is recorded is this run's. None when there is no file, or one this reads no
+/// step from.
 pub fn lean_steps(home: &Path, issue: i64) -> Option<Vec<Step>> {
     let p = Home::new(home).cycle_note(issue as u64, Note::LeanState);
     let state = read_json_of::<Loose<LeanState>>(&p, MAX_LEAN_FILE)?.0?;

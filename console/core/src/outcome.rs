@@ -217,6 +217,10 @@ const LIMIT_CAPS: [&str; 13] = [
     "token-budget",
 ];
 
+/// The failure kind that says a time the cycle was given ended it, whatever
+/// the cap. `fault_tests` holds every other kind the runner names.
+const LIMIT_KIND: &str = "timeout";
+
 fn limit_cap(cap: &str) -> bool {
     LIMIT_CAPS.contains(&cap.split(':').next().unwrap_or(cap))
 }
@@ -228,7 +232,8 @@ fn limit_cap(cap: &str) -> bool {
 ///
 /// 1. the provider was out, or the failure kind is `provider`: `provider`
 /// 2. the platform ended the run: `platform`
-/// 3. its bound ended the run, or the cap is one of `LIMIT_CAPS`: `limit`
+/// 3. its bound ended the run, the cap is one of `LIMIT_CAPS`, or the failure
+///    kind is `LIMIT_KIND`: `limit`
 /// 4. its command ended the run, or nobody says who did, and the failure kind
 ///    is another than `cap`: `model`
 /// 5. anything else: `unknown`
@@ -248,7 +253,10 @@ pub fn fault(
         return None;
     } else if ended_by == Some(EndedBy::Platform) {
         FaultClass::Platform
-    } else if ended_by == Some(EndedBy::Bound) || cap.is_some_and(limit_cap) {
+    } else if ended_by == Some(EndedBy::Bound)
+        || cap.is_some_and(limit_cap)
+        || kind == Some(LIMIT_KIND)
+    {
         FaultClass::Limit
     } else if matches!(ended_by, None | Some(EndedBy::Command)) && kind.is_some_and(|k| k != "cap")
     {
