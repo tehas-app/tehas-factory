@@ -499,6 +499,16 @@ mod tests {
         assert!(body.ends_with("To retry, apply `tehas:ready`."), "{body}");
     }
 
+    #[test]
+    fn a_masked_reason_is_masked_as_the_comment_shows_it() {
+        let token = format!("ghp_{}", "Q".repeat(36));
+        for (c, within) in tehas_core::testing::spread(&token) {
+            let why = tehas_core::text::masked(&format!("git said {within}"));
+            let body = no_cycle_body(&why);
+            assert!(!body.contains("QQQQ"), "{c:?}: {body}");
+        }
+    }
+
     fn home(name: &str) -> TestDir {
         TestDir::new(&format!("start-{name}"))
     }

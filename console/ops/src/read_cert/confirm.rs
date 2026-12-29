@@ -7,15 +7,18 @@
 //! It writes the time and nothing else. A machine that was only off and one
 //! that was restored look the same, so it says what is confirmed, and says it
 //! before it writes: from the time on the port can open. It refuses where the
-//! files show that a step after a restore is not done.
+//! files show that a step after a restore is not done, and where the folder that
+//! it showed does not stand there any more as it was.
 //!
 //! Exit: 0 written, or nothing was there to confirm; 1 refused or failed; 64
 //! usage; 75 another command holds the folder; 78 no home is named.
 
-use super::{files, lock, no_use, Fail, Slot};
+use super::{files, lock, no_use, Fail, Slot, FILE_BOUND};
 use crate::read_key;
+use crate::read_serve::look::which;
+use std::io;
 use tehas_core::home::Home;
-use tehas_core::read_folder::{alive_text, ReadFile, ReadFolder, Standing, Written};
+use tehas_core::read_folder::{alive_text, sum_of, ReadFile, ReadFolder, Standing, Written};
 use tehas_core::{clock, exit, read_keys, time};
 
 const USAGE: &str = "usage: tehas read confirm";
@@ -43,6 +46,28 @@ pub fn main(given: &[String]) -> u8 {
     }
 }
 
+/// Which folder stands at `read/`, and the sum of each of its files: None for
+/// one that cannot be read. The lock holds off the commands, and neither a person
+/// who puts a file there nor another folder that takes the place of this one.
+#[derive(PartialEq, Eq)]
+struct Found {
+    folder: (u64, u64),
+    files: [Option<Option<[u8; 32]>>; ReadFile::ALL.len()],
+}
+
+impl Found {
+    fn at(folder: &ReadFolder) -> io::Result<Found> {
+        let sum = |file| {
+            let bytes = folder.read(file, FILE_BOUND).ok()?;
+            Some(bytes.map(|bytes| sum_of(&bytes)))
+        };
+        Ok(Found {
+            folder: which(folder.dir())?,
+            files: ReadFile::ALL.map(sum),
+        })
+    }
+}
+
 /// `show` prints. What it could not print is not confirmed.
 fn confirm(
     home: &Home,
@@ -63,6 +88,8 @@ fn confirm(
             folder.dir().display()
         ));
     }
+    let found = Found::at(&folder)
+        .map_err(|e| refused(format!("could not look at {}: {e}", folder.dir().display())))?;
     // Before the lock: it takes that itself to look a second time.
     if let Some(why) = read_key::health(home).reason {
         return Err(refused(format!(
@@ -74,6 +101,7 @@ fn confirm(
     let store = read_keys::load(&folder)
         .map_err(|_| refused("the list of keys cannot be read".to_string()))?;
     let keys = store.map_or(0, |store| store.items.len());
+    let at = now();
     let certificate = match (&held.current, &held.next) {
         (Slot::Broken, _) => {
             return Err(refused(format!(
@@ -88,7 +116,23 @@ fn confirm(
                 next.pin
             )))
         }
-        (Slot::Holds(cert), _) => format!("{}, made {}", cert.pin, time::iso(cert.made)),
+        (Slot::Holds(cert), next) => {
+            let mut said = format!("{}, made {}", cert.pin, time::iso(cert.made));
+            if cert.ended(at) {
+                said.push_str(&format!(
+                    "\n             it ended at {} and readers refuse it: renew it (tehas help read-cert)",
+                    time::iso(cert.ends)
+                ));
+            }
+            if let Slot::Holds(next) = next {
+                said.push_str(&format!(
+                    "\nwaits        {}, made {}, for tehas read-cert switch",
+                    next.pin,
+                    time::iso(next.made)
+                ));
+            }
+            said
+        }
         (Slot::Absent, Slot::Broken) => return Err(refused(no_use(&folder))),
         (Slot::Absent, _) => "none, the server makes the first".to_string(),
     };
@@ -104,6 +148,12 @@ fn confirm(
          certificate  {certificate}"
     ))
     .map_err(|(rc, why)| (rc, format!("nothing was written: {why}")))?;
+    if !Found::at(&folder).is_ok_and(|now| now == found) {
+        return Err(refused(format!(
+            "{} is not the folder any more that was looked at, or a file in it has changed since. Look why, and run tehas read confirm again",
+            folder.dir().display()
+        )));
+    }
     let now = now();
     locked
         .write(ReadFile::Alive, alive_text(now).as_bytes())
@@ -119,6 +169,10 @@ fn confirm(
          Else start the server: tehas help read has the command",
         time::iso(now)
     ))
+    .map_err(|(rc, why)| {
+        let at = time::iso(now);
+        (rc, format!("the time is written, {at}, and the port can open from now on, but {why}"))
+    })
 }
 
 #[cfg(test)]
@@ -238,6 +292,22 @@ mod tests {
         assert_eq!((rc, &*why), (141, "nothing was written: unshown"));
         assert_eq!(folder.written(), old);
 
+        // The last words are lost, and the time is written by then.
+        let shown = RefCell::new(0);
+        let half = |_: &str| {
+            *shown.borrow_mut() += 1;
+            match *shown.borrow() {
+                1 => Ok(()),
+                _ => Err((1, "unshown".to_string())),
+            }
+        };
+        let (rc, why) = confirm(&home, || now, || true, half).unwrap_err();
+        assert_eq!(rc, 1);
+        assert!(why.starts_with("the time is written, "), "{why}");
+        assert!(why.ends_with("unshown"), "{why}");
+        assert_eq!(folder.written(), Written::At(now));
+        fs::write(folder.path(ReadFile::Alive), alive_text(now - 5 * HOUR)).unwrap();
+
         let seen = RefCell::new(Vec::new());
         let show = |text: &str| {
             let is_stepped = text.contains("tehas help read-cert");
@@ -246,6 +316,84 @@ mod tests {
         };
         confirm(&home, || now, || true, show).unwrap();
         assert_eq!(seen.into_inner(), [(true, old), (false, Written::At(now))]);
+    }
+
+    /// The harm: a person starts a server that every reader refuses, or forgets
+    /// the switch of a renewal.
+    #[test]
+    fn it_names_a_certificate_that_waits_and_that_the_served_one_has_ended() {
+        let (dir, now) = (TestDir::new("confirm-ended"), time::now());
+        let made = now - (DAYS + 1) * 86_400;
+        plant(dir.path(), made);
+        crate::read_key::plant_key(dir.path());
+        let folder = folder(&dir);
+        let said = at(&dir, made + 60).unwrap();
+        assert!(
+            !said.contains("ended at") && !said.contains("waits "),
+            "{said}"
+        );
+        let next = make(&lock(&folder).unwrap(), DAYS, false, now).unwrap();
+        let said = at(&dir, now).unwrap();
+        for part in [
+            format!("it ended at {}", time::iso(made + DAYS * 86_400)),
+            format!("waits        {}, made {}", next.cert.pin, time::iso(now)),
+        ] {
+            assert!(said.contains(&part), "{part}: {said}");
+        }
+    }
+
+    /// Confirm at `now`, with `meanwhile` done once the state was shown. The
+    /// words of the refusal.
+    #[track_caller]
+    fn changed(dir: &TestDir, now: i64, meanwhile: impl Fn()) -> String {
+        let show = |_: &str| {
+            meanwhile();
+            Ok(())
+        };
+        let (rc, why) = confirm(&Home::new(dir.path()), || now, || true, show).unwrap_err();
+        assert_eq!(rc, 1, "{why}");
+        assert!(why.starts_with("nothing was written: "), "{why}");
+        why
+    }
+
+    /// The harm: a folder that nobody was shown gets a fresh time, and the port
+    /// opens on its keys.
+    #[test]
+    fn another_folder_that_came_meanwhile_gets_no_time() {
+        let (dir, now) = (TestDir::new("confirm-moved"), time::now());
+        plant(dir.path(), now - 5 * HOUR);
+        let folder = folder(&dir);
+        let (shown, aside) = (folder.dir(), dir.join("aside"));
+        let before = held(shown);
+        // The same to the byte, so only the folder is another one.
+        let why = changed(&dir, now, || {
+            fs::rename(shown, &aside).unwrap();
+            fs::create_dir(shown).unwrap();
+            fs::set_permissions(shown, fs::metadata(&aside).unwrap().permissions()).unwrap();
+            for (name, _) in &before {
+                fs::copy(aside.join(name), shown.join(name)).unwrap();
+            }
+        });
+        assert!(why.contains("is not the folder any more"), "{why}");
+        assert_eq!((held(shown), held(&aside)), (before.clone(), before));
+        at(&dir, now).unwrap();
+        assert_eq!(folder.written(), Written::At(now));
+    }
+
+    /// The harm: keys or a certificate of an older day come into the folder
+    /// while a person reads what they confirm.
+    #[test]
+    fn a_file_that_changed_meanwhile_is_not_confirmed() {
+        for file in ReadFile::ALL {
+            let (dir, now) = (TestDir::new("confirm-changed"), time::now());
+            plant(dir.path(), now - 5 * HOUR);
+            let folder = folder(&dir);
+            let path = folder.path(file);
+            let why = changed(&dir, now, || fs::write(&path, "x").unwrap());
+            assert!(why.contains("a file in it has changed"), "{why}");
+            assert_eq!(fs::read(&path).unwrap(), b"x");
+            assert_ne!(folder.written(), Written::At(now), "{file:?}");
+        }
     }
 
     /// The harm: the port opens on a state of which the files show that the

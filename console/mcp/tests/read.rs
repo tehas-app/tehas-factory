@@ -34,8 +34,9 @@ struct Host {
 }
 
 impl Host {
-    fn new(name: &str) -> Host {
-        let root = TestDir::new(&format!("read-program-{name}"));
+    fn new() -> Host {
+        // It has a socket.
+        let root = TestDir::short();
         let home = Home::new(root.path());
         for dir in [home.live_dir(), root.join("mcp"), root.join("logs")] {
             std::fs::create_dir_all(dir).unwrap();
@@ -143,7 +144,7 @@ fn said(out: &Output) -> String {
 // given in the wrong place, which could be a key, goes to the unit's journal.
 #[test]
 fn a_start_without_all_that_it_needs_is_78_and_repeats_no_word() {
-    let host = Host::new("start");
+    let host = Host::new();
     let run = |command: &mut Command| {
         let out = command.output().unwrap();
         let text = said(&out);
@@ -194,7 +195,7 @@ fn a_start_without_all_that_it_needs_is_78_and_repeats_no_word() {
 // does not start, or opens to anyone.
 #[test]
 fn a_new_factory_without_a_key_is_served_and_refuses_all() {
-    let host = Host::new("new");
+    let host = Host::new();
     let program = host.start();
     for address in ["/v1/status", "/v1/events", "/v1/issues/7/stop", "/v1/x"] {
         let bare = format!("GET {address} HTTP/1.1\r\nHost: a");
@@ -233,7 +234,7 @@ const MCP_KEY: &str = "abcdefghijklmnopqrstuvwxyz012345";
 // Harm: the one door shows what the other hides.
 #[test]
 fn both_doors_mask_the_same_words_of_the_host() {
-    let host = Host::new("mask");
+    let host = Host::new();
     let logs = host.root.join("logs");
     let live = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/live");
     for file in ["health.json", "status.json"] {
@@ -299,7 +300,7 @@ fn both_doors_mask_the_same_words_of_the_host() {
 // unit's journal or in an answer, whole or in part.
 #[test]
 fn a_planted_key_is_in_no_answer_and_in_no_word_of_the_program() {
-    let host = Host::new("planted");
+    let host = Host::new();
     let key = host.key();
     let program = host.start();
     let mut all = String::new();
@@ -352,7 +353,7 @@ fn a_planted_key_is_in_no_answer_and_in_no_word_of_the_program() {
 // writes a line, and pushes the lines of before out of the log.
 #[test]
 fn a_certificate_that_breaks_is_said_once() {
-    let host = Host::new("broken");
+    let host = Host::new();
     let program = host.start();
     let bare = "GET /v1/status HTTP/1.1\r\nHost: a";
     assert_eq!(status(&program.ask(bare)), "401");
@@ -368,7 +369,7 @@ fn a_certificate_that_breaks_is_said_once() {
 // says 5 seconds; the server's own tests give it times of their own.
 #[test]
 fn the_program_closes_a_silent_client_within_seconds() {
-    let host = Host::new("silent");
+    let host = Host::new();
     let program = host.start();
     let mut silent = program.client();
     silent

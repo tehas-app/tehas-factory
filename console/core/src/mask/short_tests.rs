@@ -90,3 +90,11 @@ fn a_short_plain_line_is_given_to_no_pattern() {
 fn no_ascii_character_is_a_format_character() {
     assert!(!('\0'..='\x7f').any(crate::textcheck::invisible));
 }
+
+#[test]
+fn the_soft_hyphen_is_a_format_character() {
+    assert!(is_format('\u{ad}'));
+    let token = format!("ghp_{}", "a".repeat(36));
+    let within = crate::testing::spread_by(&token, '\u{ad}');
+    assert_eq!(mask(&format!("at {within} it\u{ad}")), "at ghp_*** it");
+}

@@ -232,6 +232,19 @@ pub fn held_process(at: &std::path::Path) {
     }
 }
 
+/// Each character that [`crate::text::hidden`] names, and `value` with it
+/// between each two characters.
+pub fn spread(value: &str) -> Vec<(char, String)> {
+    let named = ('\0'..=char::MAX).filter(|c| crate::text::hidden(*c));
+    named.map(|c| (c, spread_by(value, c))).collect()
+}
+
+/// `value` with `c` between each two of its characters.
+pub fn spread_by(value: &str, c: char) -> String {
+    let letters: Vec<String> = value.chars().map(String::from).collect();
+    letters.join(&c.to_string())
+}
+
 /// Whether `out` shows no character of `line` at a place where `than` hides
 /// it. Both are `line` with stretches replaced: by stars, or by one of `names`.
 /// White space tells nothing and may be shown.

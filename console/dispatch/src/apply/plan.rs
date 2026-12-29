@@ -2054,4 +2054,16 @@ mod disarm_tests {
         assert_eq!(title.chars().count(), 256);
         assert_eq!(body, "Use API_KEY=***");
     }
+
+    #[test]
+    fn update_text_masks_what_it_writes_as_it_will_stand() {
+        let token = format!("ghp_{}", "Q".repeat(36));
+        for (c, within) in tehas_core::testing::spread(&token) {
+            let (title, body) = update_text(&format!("feat: {within}"), &format!("Use {within}."));
+            for text in [title, body] {
+                assert!(!text.contains("QQQQ"), "{c:?}: {text}");
+                assert!(text.contains("***"), "{c:?}: {text}");
+            }
+        }
+    }
 }

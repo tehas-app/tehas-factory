@@ -530,6 +530,69 @@ fn a_run_that_misfits_is_left_out_of_the_list_and_alone_it_is_no_source() {
     assert!(ask_both(&old).0.get("leftOut").is_none());
 }
 
+// Harm: one record without a time makes every run that stands behind it an
+// error when it is asked for by its id.
+#[test]
+fn a_run_behind_a_record_without_a_time_is_found() {
+    let world = World::new("behind");
+    let key = world.key(1, &[Right::Runs]);
+    let [bad, good] = ["work-7-1792485967", "work-8-1792485967"];
+    let run = json!({"id": good, "kind": "work", "issue": 8, "started": iso(now() - 600)});
+    let untimed = json!({"id": bad, "kind": "work", "issue": 7});
+    world.put_runs(30, &iso(now()), &[&untimed, &run]);
+    for (id, status) in [(bad, 503), (good, 200)] {
+        let got = ask(&world, &get(&format!("/v1/runs/{id}"), &key));
+        assert_eq!(got.status, status, "{id}: {got:?}");
+        let args = json!({"id": id}).into();
+        let of_tool = tools::call(&world.factory.dirs, "factory_session", &args);
+        assert_eq!(of_tool.is_ok(), status == 200, "{id}");
+    }
+}
+
+// Harm: a part of the runs, read before a fault, is taken for all there are: a
+// run that is not in it for one that never was, a count that is too small.
+#[test]
+fn runs_whose_reading_broke_off_are_no_answer() {
+    use crate::snapshot::opened;
+    let world = World::new("cut");
+    let key = world.key(1, &[Right::Runs]);
+    let run = json!({"id": "work-7-1792485967", "kind": "work", "issue": 7,
+        "started": iso(now() - 600), "outcome": "failed"});
+    let fresh = || {
+        let _ = std::fs::remove_dir(world.factory.dirs.sessions.join(crate::snapshot::FILE));
+        world.put_runs(30, &iso(now()), &[&run]);
+    };
+    let of_tools = [
+        ("factory_sessions", json!({})),
+        ("factory_failures", json!({})),
+        ("factory_issue", json!({"issue": 7})),
+        ("factory_search", json!({"issue": 7, "text": "a word"})),
+    ];
+    let faults: [fn(&std::path::Path); 3] = [
+        |_| {},
+        |file| std::fs::remove_file(file).unwrap(),
+        // A folder opens and cannot be read.
+        |file| {
+            std::fs::remove_file(file).unwrap();
+            std::fs::create_dir(file).unwrap();
+        },
+    ];
+    for (n, fault) in faults.into_iter().enumerate() {
+        for (tool, args) in &of_tools {
+            fresh();
+            opened::watch(fault);
+            let got = tools::call(&world.factory.dirs, tool, &args.clone().into());
+            assert_eq!(got.is_ok(), n == 0, "{tool}, fault {n}");
+        }
+        fresh();
+        let got = ask(&world, &get("/v1/runs", &key));
+        opened::watch(|_| {});
+        if n > 0 {
+            assert_eq!(got, Got::is(Refusal::NoSource(Source::Runs)), "fault {n}");
+        }
+    }
+}
+
 // Harm: a run that is left out ends the list, shortens a page, or makes the
 // next page begin at another place, and a run is lost or given twice.
 #[test]

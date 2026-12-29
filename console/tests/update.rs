@@ -2770,12 +2770,68 @@ fn the_way_back_to_a_version_without_the_read_server_ends_it_before_anything_is_
     has(&r.out, " --user enable --now tehas-read.service");
     fs::remove_file(&refuses).unwrap();
 
+    // It says so too when install.sh cannot be run: a folder has the name of
+    // the file for its output.
+    let blocks = r#"for d in "$TMPDIR"/tehas-update.*; do mkdir "$d/out"; done"#;
+    h.stub(SYSTEMCTL_BIN, blocks);
+    h.clear_calls();
+    let r = h.update(&["--to", "v2.3.1"]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(&r.out, "could not run install.sh");
+    has(&r.out, " --user enable --now tehas-read.service");
+    assert_eq!(h.calls("install"), "");
+    assert_eq!(current_of(&h), "versions/v2.4.0");
+    h.stub(SYSTEMCTL_BIN, "");
+
     h.clear_calls();
     let r = h.update(&["--to", "v2.3.1"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, is_off);
     lacks(&r.out, "enable --now");
     assert_eq!(h.calls(SYSTEMCTL_BIN), end);
+    assert_eq!(current_of(&h), "versions/v2.3.1");
+}
+
+/// The harm: a server that a person runs in a shell keeps its port, though
+/// systemd said yes to the end of the unit.
+#[test]
+fn a_server_outside_the_unit_that_still_listens_stops_the_way_back() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    let mut h = Host::on(TestDir::short());
+    h.env("TEHAS_UPDATE_FROM", "release");
+    instance_from_release(&mut h, &[]);
+    host_at_release(&h, "v2.4.0");
+    let units = h.join("home/.config/systemd/user");
+    fs::create_dir_all(&units).unwrap();
+    fs::write(units.join("tehas-read.service"), "").unwrap();
+    let (tarball, bytes) = pack_release(&h, "v2.3.1", arch);
+    h.stub("minisign", MINISIGN);
+    h.stub(DOCKER_BIN, "exit 1");
+    h.stub(SYSTEMCTL_BIN, "");
+    let _site = h.serve_site(&release_world("v2.4.0", "v2.3.1", &tarball, &bytes));
+    let door = tehas_core::home::Home::new(&h.home).socket_dir(tehas_core::home::Socket::ReadFront);
+    fs::create_dir_all(&door).unwrap();
+    let door = door.join(tehas_core::read_front::SOCKET);
+    let listener = std::os::unix::net::UnixListener::bind(&door).unwrap();
+    let r = h.update(&["--to", "v2.3.1"]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    for said in [
+        "may still listen outside tehas-read.service",
+        "`tehasbot read serve`",
+        "nothing was installed",
+        " --user enable --now tehas-read.service",
+    ] {
+        has(&r.out, said);
+    }
+    assert_eq!(h.calls("install"), "");
+    assert_eq!(current_of(&h), "versions/v2.4.0");
+
+    drop(listener);
+    let r = h.update(&["--to", "v2.3.1"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(current_of(&h), "versions/v2.3.1");
 }
 
@@ -2822,6 +2878,11 @@ fn the_way_back_leaves_no_owed_line_that_the_older_version_does_not_know() {
             r.out
         );
         assert_eq!(r.out.contains("it is left as it is"), copied, "{}", r.out);
+        // It says what it saw, and not that no server runs.
+        let seen = format!("no {}/run/read-front says", h.home.display());
+        assert_eq!(r.out.contains(&seen), copied, "{}", r.out);
+        lacks(&r.out, "does not run");
+        lacks(&r.out, "never started");
     }
 }
 
@@ -2935,10 +2996,11 @@ fn a_missing_file_never_tries_the_other_name() {
     }
 }
 
-/// The harm: the port stays open under a version that does not know it, where a
-/// person had started the server by hand and systemd gives no answer.
+/// The harm: the port is open under a version that does not know it, where a
+/// person had started the server by hand and systemd gives no answer. The server
+/// that waits for the clock, or for its next start, has no socket yet.
 #[test]
-fn a_server_that_listens_and_cannot_be_stopped_stops_the_way_back() {
+fn a_server_that_was_started_and_cannot_be_stopped_stops_the_way_back() {
     let Some(arch) = release_arch() else {
         return;
     };
@@ -2956,8 +3018,6 @@ fn a_server_that_listens_and_cannot_be_stopped_stops_the_way_back() {
     let _site = h.serve_site(&release_world("v2.4.0", "v2.3.1", &tarball, &bytes));
     let door = tehas_core::home::Home::new(&h.home).socket_dir(tehas_core::home::Socket::ReadFront);
     fs::create_dir_all(&door).unwrap();
-    let _open =
-        std::os::unix::net::UnixListener::bind(door.join(tehas_core::read_front::SOCKET)).unwrap();
     let r = h.update(&["--to", "v2.3.1"]);
     assert_eq!(r.rc, 1, "{}", r.out);
     has(&r.out, "could not be stopped");

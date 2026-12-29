@@ -854,7 +854,10 @@ while the interface is off.
   writes the time to `~/tehas/read/alive` once a minute, and keeps its port shut when
   that is more than an hour old, more than five minutes ahead or gone while there are
   keys or a certificate. `confirm` prints what it confirms, with the last time, the
-  number of keys and the certificate. Then it writes the time anew and nothing else.
+  number of keys and the certificate, also that this one has ended and one that waits
+  for its switch. Then it writes the time anew and nothing else.
+  It writes only into the folder that it looked at: when another one stands at
+  `~/tehas/read` by then, or a file in it has changed, it writes nothing and ends with 1.
   From then on the port can open, so start the server only when it was so. It cannot
   see that a home was restored. It refuses, with 1, where the files show that a step
   below is not done, and while the system does not call its clock synchronised
@@ -874,6 +877,30 @@ tehas read-cert switch --to <the pin that make gave>
 tehas read confirm
 systemctl --user enable --now tehas-read.service
 ```
+
+**When somebody may have got into the server's container**, or may know a private key,
+take the same steps but `confirm`, in this order:
+
+```
+systemctl --user disable --now tehas-read.service
+tehas read-key remove --all
+tehas read-cert make --replace
+tehas read-cert switch --to <the pin that make gave>
+systemctl --user enable --now tehas-read.service
+```
+
+The stop ends the container, and the start makes a new one. The keys go first: a
+reader that still trusts the old pin would hand its key to whoever has the old
+private key, and that key is then worth nothing. `make --replace` also throws away a
+certificate that waited, whose private key the container could read. If the server
+was off for more than an hour, its port stays shut until `tehas read confirm`.
+
+It worked when `tehas read-key list` says `no keys`, and `tehas read-cert show` gives the
+new pin as the one that is served and none that waits. Then a person has each reader drop
+every old pin and learn the new one, and only after that make it a new key.
+
+The container could also read `~/tehas/logs` as they lie on the disk, without the mask.
+Change each secret that may stand in them.
 
 ## tehas remote
 

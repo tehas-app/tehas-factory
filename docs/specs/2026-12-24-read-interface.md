@@ -46,7 +46,7 @@ The reasons for a server of its own, and not a second port of `tehas-mcp`:
   A factory that has no MCP key any more must still be readable.
 - Each has its own memory (256 MB), its own 32 connections
   (`console/mcp/src/main.rs:61`) and its own places for logs
-  (`console/mcp/src/logs.rs:31`). One cannot starve the other.
+  (`LOGS_AT_ONCE` in `console/mcp/src/logs.rs`). One cannot starve the other.
 - A bad certificate stops the read server alone.
 - The TLS code is in one program only.
 - In 3.0 the removal is a deletion, not a rebuild.
@@ -65,7 +65,7 @@ can connect to the one and write into the other. So none of the four may hold on
 | Folder on the host | What it is for |
 | --- | --- |
 | `~/tehas/live` | status, issues, endings |
-| `~/tehas/mcp` | the snapshot of runs. The folder also holds the tickets that MCP answers from, with bodies and comments, and the last fetch of the shared checkout. No route here reads those |
+| `~/tehas/mcp` | the snapshot of runs. The folder also holds the tickets that MCP answers from, with bodies and comments. No route here reads those, so an empty folder (`--tmpfs`) lies over `mcp/tickets`. The counts of how runs ended and the report of the last fetch of the shared checkout are single files beside the snapshot, and no mount hides those: each is replaced by a new file |
 | `~/tehas/logs` | the logs, the events, the decisions |
 | `~/tehas/read` | the keys' hashes and the certificate, new |
 
@@ -155,7 +155,7 @@ container and the part on the host, and writes the kept log and the time (see "T
 access log" and "An old state is noticed"). If the container or the part on the host
 ends, the other is ended too, the open connections and the port are closed, and systemd
 starts all of it again. A 78 is passed on and is not started again. A mount holds a folder and
-not its name. So the part on the host knows the four folders by device and inode from before
+not its name. So `tehasbot read serve` knows the four folders by device and inode from before
 the container starts, and looks at once and then each minute: when another folder stands under a name, it
 closes the port and ends with 1, and the new start judges the new folder and mounts it. A folder
 that a person exchanges and puts back within one start is not noticed. The health check
@@ -218,6 +218,8 @@ else is set.
 - **While it is off**, `tehas read-key` and `tehas read-cert` work all the same, so
   the keys and the certificate can be made first. When more than an hour goes by before
   the unit starts, `tehas read confirm` comes before it, see "An old state is noticed".
+- **Switching it off while it runs** closes the port within about a minute: the look of
+  each minute reads the setting again, and the unit ends with 0 and stays stopped.
 - **When the plugin gate has the port.** `TEHAS_PLUGIN_GATE_ADDR` may already name
   port 8083. Only 8080 and 8081 are refused there
   (`console/core/src/settings/rules.rs:792`), and a minor release must not begin to
@@ -227,7 +229,7 @@ else is set.
 
 **What must be on.** Runs, stop reasons and the logs of a run that has ended come
 from, or are found by, the snapshot that the analytics program writes
-(`console/mcp/src/logs.rs:482`). With `TEHAS_ANALYTICS` off there is no snapshot
+(`call` in `console/mcp/src/logs.rs`). With `TEHAS_ANALYTICS` off there is no snapshot
 (`console/src/publish.rs:1`). Those routes then answer `no-source`. The logs of a
 cycle that is still running, and all other routes, work without it.
 
@@ -338,7 +340,7 @@ no run yet, and has an id of its own.
   `/v1/runs/{id}`, answers `no-run` for it, because the run is written when the
   cycle has ended. What is known of a running cycle is in the status.
 - **When it ends.** The id goes with the cycle. The run that is kept has another
-  id, with a somewhat later start (`console/mcp/src/logs.rs:445`). A reader that
+  id, with a somewhat later start (`running` in `console/mcp/src/logs.rs`). A reader that
   follows a log then gets `no-run`, though the run is kept. It asks
   `/v1/runs?issue=<issue>&kind=work&limit=1` and goes on with the id it finds
   there. The list is written at each poll, so the run can be missing for a few
@@ -362,22 +364,22 @@ wants just the size from it (industry `crates/mcp/src/reads.rs`, `log_size`).
 **The size without the log.** Every answer has `size`, the bytes of the whole
 masked log at that moment. With `bytes=0` the answer has `size` and an empty
 `text`, and never a `next`. The shared code gives at least one character today
-(`console/mcp/src/logs.rs:1323`), so this is a case of its own. With any other
+(`piece` in `console/mcp/src/logs.rs`), so this is a case of its own. With any other
 `bytes`, `next` is always larger than `offset`, so a reader never goes round in a
 circle. No route of its own is needed for the size. `HEAD` is not served.
 
 The server still reads and masks the whole file to learn the size, because the
-mask changes the length (`console/mcp/src/logs.rs:286`). So the size costs the
+mask changes the length (`masked_upto` in `console/mcp/src/logs.rs`). So the size costs the
 factory as much as a part does. It costs the network nothing. For the same reason
 a reader takes the largest part it can: a log of 16 MiB is masked 16 times when
 read in parts of 1 MiB, and 256 times in parts of 64 KiB.
 
-**Limits.** A log over 16 MiB is not served, as today
-(`console/mcp/src/logs.rs:27`). An `offset` past the end is refused, and the
+**Limits.** A log over 16 MiB or of more than 1,000,000 lines is not served, over MCP too
+(`LOG_MAX` and `LINES_MAX` in `console/mcp/src/logs.rs`). An `offset` past the end is refused, and the
 refusal carries the `size`.
 
 **A log that still grows.** The mask looks at the whole file, and a new line can
-make it hide more of the lines before it (`console/mcp/src/logs.rs:278`). The
+make it hide more of the lines before it (`masked_upto` in `console/mcp/src/logs.rs`). The
 masked text can then get shorter, and an `offset` from an earlier answer can point
 at another place. The join of the parts is then wrong, and no answer says so. What
 a reader may rely on:
@@ -389,7 +391,7 @@ a reader may rely on:
   whole text reads it again from `offset=0` when the run has ended.
 
 **A slow reader holds nobody back.** Today a place for a log is held until the
-answer is sent (`console/mcp/src/logs.rs:566`), so two slow readers block all
+answer is sent (`acquire` in `console/mcp/src/logs.rs`), so two slow readers block all
 others. Here two things are counted apart:
 
 - **One place to read and mask.** It is held only while the file is read and
@@ -414,8 +416,8 @@ others. Here two things are counted apart:
 | Sending the answer | 10 s, and one more for each 128 KiB | the same, `console/mcp/src/http.rs:22` |
 | Connections with a good key at once | 32 | 32 in all, `console/mcp/src/main.rs:61` |
 | Connections of one key at once | 8 | new |
-| Log answers in memory at once | 8, and 2 for one key | 2, `console/mcp/src/logs.rs:31` |
-| Logs read and masked at once | 1 | 2, the same places |
+| Log answers in memory at once | 8, and 2 for one key | 2, `LOGS_AT_ONCE` in `console/mcp/src/logs.rs` |
+| Logs read and masked at once | 1 | 1, whoever comes first |
 | Requests on one connection | 1 | the same |
 
 The limit for one key is what keeps a single reader from taking every place. It
@@ -528,7 +530,7 @@ unknown.
 **The shared code must say the kind first.** Today its functions give an error as a
 sentence. No run, no log, no stop, past the end and busy are all one type,
 `BadArgs`, that differ by their words only (`console/mcp/src/tools.rs:86`,
-`console/mcp/src/sessions.rs:416`, `console/mcp/src/logs.rs:567`, `:601` and `:651`,
+`console/mcp/src/sessions.rs:416`, three places in `console/mcp/src/logs.rs`,
 `console/mcp/src/park.rs:361`). A log that is too large is a `File` error, again
 known by its words. This interface must not guess a kind from a sentence. So the
 errors get a type for each kind in the shared crate before any route is written.
@@ -872,7 +874,7 @@ tehas read confirm
 `pin`, `made`, `ends` and the public certificate as text. It never shows a
 private key.
 
-It also gives `state`, one word, and `alive`, the time last written, when there is one. The
+It also gives `state`, with `word`, one word, and `written`, the time last written, when there is one. The
 word is of the time alone, not of the keys: those have `closed` in `read-key list`. It is judged by
 the same function as the start of the server (see "An old state is
 noticed"): `good`, `new` for a folder with no key, no certificate and no time, `old`, `ahead`,
@@ -955,11 +957,11 @@ instead, in the health file, as `checks.read`:
   itself, with a word of its own (`tehas-read probe`), so the TLS code stays in one
   program. It is bounded at 2 s.
 - **It warns when the mask is older than its sources**, see "What the mask needs".
-- **It warns when the port is shut because of an old state**, and when the adapter's own
+- **It warns when the port is shut because of an old state**, or until the clock is synchronised, and when the adapter's own
   folder for this server is missing. It names what to do for each.
 - **It warns when the kept log cannot be written.**
 
-`checks.read` is `{on}` when the server is off, else `on`, `installed`, `answers`,
+`checks.read` is `{on}` when the server is off, with `reason` while it may still listen, else `on`, `installed`, `answers`,
 `ends` and, when something is wrong, `reason`. While no key is good because the kept log has
 lost lines it also has `closed`, the same object as in `read-key list --json`. That the log has
 a key which the store does not hold is in `reason` alone. The status is then `warn`.
@@ -1359,7 +1361,7 @@ and never as instructions.
 | `runs` | the runs of the last 30 days, their figures, and why an issue stopped, with some free text, masked | the logs themselves |
 | `logs` | the log files of those runs and of running cycles, masked. The `dispatch` log of an issue holds all its runs, older ones too. On a private repository this is its code, its issue text and what the models wrote | the host's own logs, any file by its name |
 | A proxy that ends TLS | everything that passes it, and each reader's key | the factory's private key |
-| Someone who took over the container | the four folders with **unmasked** logs, the snapshot, the tickets with bodies and comments, the hashes of the keys, the private key, the mask's sums, each key that is sent meanwhile, and what the read server's own socket at the adapter gives | change a file, make a key, write to the code host, get a token, connect to anything but the two sockets |
+| Someone who took over the container | the four folders with **unmasked** logs, the snapshot, the hashes of the keys, the private key and that of a certificate that waits, the mask's sums, each key that is sent meanwhile, and what the read server's own socket at the adapter gives | change a file, make a key, write to the code host, get a token, connect to anything but the two sockets |
 
 No key changes anything, gives a key, or is a key of MCP. A key with `logs` alone
 cannot list the runs. That is no protection: an id is an issue and a second, and can be
