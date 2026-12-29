@@ -333,6 +333,59 @@ fn a_lock_that_is_no_lock_file_stops_it_and_what_it_points_at_is_not_touched() {
     there(works(&w).join("widget-5"));
 }
 
+/// A finish holds the lock of its issue as a cycle does, and is told from one.
+#[test]
+fn a_finish_at_work_is_named_with_what_ends_it() {
+    let w = host("finish-works");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+    w.stub(SYSTEMCTL_BIN, "echo inactive");
+    cycle_files(&w, 5);
+    fs::remove_file(note(&w, 5, "stopped")).unwrap();
+    // A program of that name.
+    let program = w.t().join("tehas-cycle");
+    fs::copy("/bin/sleep", &program).unwrap();
+    let mut run = Command::new(&program).arg("60").spawn().unwrap();
+    let folder = works(&w).join(tehas_core::finish_folder::name("widget-5", run.id()));
+    write(folder.join(tehas_core::finish_folder::LOCK), "");
+    let lock = hold_whole(&w, 5);
+    let r = stop(&w, &["5"]);
+    run.kill().unwrap();
+    run.wait().unwrap();
+    rc(&r, 1);
+    has(
+        &r.out,
+        &format!("a finish of #5 is at work, process {}", run.id()),
+    );
+    has(
+        &r.out,
+        &format!("end it with kill {}, and run this again", run.id()),
+    );
+    assert_eq!(unit_stops(&w), 0);
+    assert!(!note(&w, 5, "stopped").exists());
+    there(&folder);
+    there(works(&w).join("widget-5"));
+    drop(lock);
+}
+
+/// The container of a killed finish goes with its folder, and stays with it
+/// where the workspace is kept.
+#[test]
+fn what_a_killed_finish_of_the_issue_left_goes_with_its_container() {
+    let (w, st) = served_host("finish");
+    seeded(&st, 5, &[]);
+    let pid = 4_194_999;
+    let folder = works(&w).join(tehas_core::finish_folder::name("widget-5", pid));
+    let name = tehas_core::finish_folder::container(5, pid);
+    for (words, asked) in [(&["5", "--keep-workspace"][..], ""), (&["5"], &name)] {
+        cycle_files(&w, 5);
+        write(folder.join(tehas_core::finish_folder::LOCK), "");
+        tehas_core::testing::deeper_than_open_files(&folder);
+        rc(&stop(&w, words), 0);
+        assert_eq!(removed_containers(&w).trim(), asked);
+        assert_eq!(folder.exists(), asked.is_empty());
+    }
+}
+
 #[test]
 fn a_container_that_will_not_be_removed_is_said_and_the_rest_still_goes_but_the_label_stays() {
     let w = host("container");

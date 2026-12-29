@@ -1,6 +1,6 @@
 //! What `tehasbot clean` removes. `console run` (console/src/run.rs) loads the settings
 //! and reads the free disk; this names the two images, takes the run's lock and
-//! runs the seven steps.
+//! runs the nine steps.
 //!
 //!   console clean run <dry 0|1> <home> <work dir> <after hours>
 //!     <min free MiB> <min free as set> <free KiB, or empty> <clean dirs>
@@ -54,7 +54,10 @@
 //!    a session open, and this step holds it through the removal; one that is
 //!    a link, a directory or a file no one can open is the same as held, and so
 //!    is a docker that will not say whether the session's container stands.
-//! 8. A caller's token no session holds: `state/adapter-logins/<login>`, the
+//! 8. The folder of a finish that was killed, `<name>-<n>.finish.<pid>` beside
+//!    the kept workspaces, whatever its age. A finish that works, or a git of it
+//!    that still does, holds a lock in it, and the folder is left alone.
+//! 9. A caller's token no session holds: `state/adapter-logins/<login>`, the
 //!    directory of a login whose session lock (`<login>.lock` beside it) no
 //!    one holds, which a session killed before its end left (#3426). It goes
 //!    under that lock, taken, and under the lock of the login's writes.
@@ -81,6 +84,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::lock::{Held, Probe};
+use tehas_core::sandbox::DOCKER;
 use tehas_core::verb::Verb;
 use tehas_core::{rukas, time};
 
@@ -130,7 +134,10 @@ still never touched.
                                        $TEHAS_HOME/dev, of that age, only
                                        under the minimum free and with no
                                        session open, under the clone's lock
-  8. a caller's token left             the token directory of a login
+  8. the folder of a killed finish     <name>-<n>.finish.<pid> beside the
+                                       kept workspaces, whatever its age,
+                                       once nothing works in it any more
+  9. a caller's token left             the token directory of a login
                                        whose session lock no one holds,
                                        left by a session killed before
                                        its end, under that lock
@@ -1331,6 +1338,7 @@ impl Run {
             self.base_images(),
             self.upkeep(),
             self.clone_targets(),
+            self.killed_finishes(DOCKER),
             self.login_tokens(),
         ];
         if steps.contains(&false) {
@@ -1347,7 +1355,32 @@ impl Run {
         self.rc
     }
 
-    /// Step 8: the token directories of logins no session holds.
+    /// Step 8: what a finish that was killed left beside the kept workspaces.
+    fn killed_finishes(&mut self, docker: &str) -> bool {
+        let mut ok = true;
+        for run in tehas_core::finish_folder::left(Path::new(&self.works), &self.base) {
+            let shown = run.path.display().to_string();
+            let what = "the folder of a finish that was killed";
+            let size = bytes_of(&run.path);
+            if self.dry {
+                self.log(&format!("would remove {shown}: {what}, {size} bytes"));
+                self.freed += size;
+                continue;
+            }
+            run.end_container(docker);
+            tehas_core::finish_folder::flatten(&run.path);
+            if remove(&run.path) {
+                self.log(&format!("removed {shown}: {what}, {size} bytes"));
+                self.freed += size;
+            } else {
+                self.warn(&format!("could not remove {shown}"));
+                ok = false;
+            }
+        }
+        ok
+    }
+
+    /// Step 9: the token directories of logins no session holds.
     fn login_tokens(&mut self) -> bool {
         let mut ok = true;
         for (shown, gone) in sweep_login_tokens(&Home::new(&self.home), self.dry) {
@@ -2429,6 +2462,56 @@ mod tests {
             rc: 0,
         };
         (run, bytes_of(&d.join("target")))
+    }
+
+    #[test]
+    fn what_a_killed_finish_left_goes_and_one_in_use_stays() {
+        let tmp = TestDir::new("clean-finish");
+        let (mut run, _) = one_issue_tree(&tmp.join("root"));
+        // Docker writes down what it is asked, and that the folder still stands.
+        let (docker, asked) = (tmp.join("stand-in"), tmp.join("asked"));
+        let line = format!(
+            "#!/bin/sh\necho \"$* $(ls '{}' | grep -c finish)\" >>'{}'\n",
+            run.works,
+            asked.display()
+        );
+        tehas_core::testing::write_exe(&docker, line).unwrap();
+        let docker = docker.display().to_string();
+        let works = PathBuf::from(&run.works);
+        let mut gone = Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        let folder = |issue: u64| {
+            let name = tehas_core::finish_folder::name(&format!("widget-{issue}"), gone.id());
+            fs::create_dir_all(works.join(&name).join("repo")).unwrap();
+            fs::write(works.join(&name).join("repo/big"), "x").unwrap();
+            tehas_core::testing::deeper_than_open_files(&works.join(&name));
+            let lock = works.join(&name).join(tehas_core::finish_folder::LOCK);
+            fs::write(&lock, "").unwrap();
+            (works.join(&name), File::open(lock).unwrap())
+        };
+        // The second is one whose run is gone and whose git still works.
+        let ((killed, _), (used, lock)) = (folder(7), folder(8));
+        lock.lock().unwrap();
+        assert!(run.killed_finishes(&docker));
+        assert!(killed.exists(), "a dry run removes nothing");
+        assert!(!asked.exists(), "a dry run ends no container");
+        run.dry = false;
+        assert!(run.killed_finishes(&docker));
+        assert!(!killed.exists());
+        let name = tehas_core::finish_folder::container(7, gone.id());
+        let said = fs::read_to_string(&asked).unwrap();
+        assert_eq!(said, format!("rm -f {name} 2\n"));
+        assert!(used.join("repo/big").exists());
+        assert!(works.join("widget-7/src/main.rs").exists());
+        let log = fs::read_to_string(&run.logfile).unwrap();
+        for word in ["would remove", "removed"] {
+            let line = format!("{word} {}: the folder of a finish", killed.display());
+            assert!(log.contains(&line), "{log}");
+        }
+        assert!(!log.contains("widget-8"), "{log}");
+        lock.unlock().unwrap();
+        assert!(run.killed_finishes(&docker));
+        assert!(!used.exists());
     }
 
     #[test]

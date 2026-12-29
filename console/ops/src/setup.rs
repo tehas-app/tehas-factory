@@ -2826,7 +2826,7 @@ pub(crate) fn give_git_an_identity(
     if git_keeps_its_identity(git) {
         return Ok(());
     }
-    let noreply = noreply(id, login);
+    let noreply = tehas_core::accounts::noreply(id, login);
     for (key, value) in [("user.name", login), ("user.email", &noreply)] {
         let set = git().args(["config", "--global", key, value]).status();
         if status_of(set) != 0 {
@@ -2835,11 +2835,6 @@ pub(crate) fn give_git_an_identity(
     }
     tell(&format!("git commits as {login} <{noreply}>"));
     Ok(())
-}
-
-/// The commit address of the account `login` with the user `id`.
-pub(crate) fn noreply(id: &str, login: &str) -> String {
-    format!("{id}+{login}@users.noreply.github.com")
 }
 
 /// git as a child of this process, with its environment and so the

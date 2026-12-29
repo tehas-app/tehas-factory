@@ -1211,8 +1211,11 @@ What comes back on the issue is one comment of the bot's:
   the finish opened it.
 - `<!-- tehas:finish issue=<n> result=refused -->` and the one line of why
   when it did not: no kept workspace or branch, no commit of its own, an open
-  pull request of the issue, a rebase that conflicts, a cycle still running,
-  no marked comment, or a rule above not met. The label comes off here
+  pull request of the issue, a branch too large for the host, a new file
+  kept with git-lfs, which [a person has to send](/tools-tehasbot#tehasbot-cycle), a host without
+  the sandbox image, in which the workspace is read (the line names the command
+  that builds it), a rebase that
+  conflicts, a cycle still running, no marked comment, or a rule above not met. The label comes off here
   too. To ask again, write a new marked comment and apply the label again.
   The reply points to this section for the marked comment's first line and
   does not quote it.
@@ -2370,6 +2373,10 @@ removes what has not been used for `TEHAS_CLEAN_AFTER` hours, 24 by default:
   list, or nothing
   about the host's containers, removes no image: an unknown is never a reason
   to take one away.
+- the folder of a finish that was killed, `<name>-<issue>.finish.<pid>` beside
+  the kept workspaces, whatever its age, and its container if one is left. One in
+  which the finish or a git of it still works is left alone. The poll's sweep of an issue and `tehas stop` take
+  it as well.
 - the logs of cycles, planning turns, index runs and reviews in
   `~/tehas/logs` older than 7 days, and the analyst logs an earlier version
   left. The long-lived logs stay: `dispatch.log`, `refresh.log`,
@@ -2904,7 +2911,9 @@ approval it rests on after the millwright):
   `TEHAS_ALLOWED_LABELERS` renamed or edited it since;
 - the pull request is still the bot's, the one open pull request that closes
   the issue, at the head the request named, and the adapter still says
-  `CONFLICTING`. A person who pushed to it since is handling it;
+  `CONFLICTING`. A person who pushed to it since is handling it. A push before
+  the request is part of it: the refresh takes the branch's head as it is.
+  Look at the branch's commits before you ask for one;
 - fewer than `TEHAS_REFRESH_MAX_PER_PR` refreshes of it since that approval (2 unless
   the instance says otherwise), and none that parked. A start that failed
   counts as none: where the mark of a refresh could not be put on the pull
@@ -3024,10 +3033,16 @@ that is clean runs the refresh as before, and so does one made by a git that
 has no such read of its own - it says the usage of `merge-tree`, or that the
 command is not there - with what git said in the cycle log.
 
+Both sides are counted before git merges them. The pull request may hold what
+`main` holds and 50 000 files and folders and 512 MiB on top, with no path of
+more than 40 parts; past that no container starts, and the cycle log says the
+number and the bound. What the merge writes has the same bound, is removed with its answer, and it
+starts no merge driver of the host's git config, which the container has not either.
+
 A read that judged nothing starts no container. It is the run this check exists
 to prevent, and no note is written for a conflict nobody saw. `tehas work`
 exits 78 and says in the cycle log which part of the answer was missing: the
-read ran out of time, git could not be started, the request's record holds no
+read ran out of time, a side is too large, git could not be started, the request's record holds no
 pull request, the head of the record is no commit, git wrote no tree object and
 named the side it could not merge, or git wrote a tree object and answered a
 status that is no answer. The same fault sits on the preflight log of the

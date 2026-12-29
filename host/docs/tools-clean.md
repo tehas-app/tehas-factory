@@ -142,7 +142,14 @@ starting cycles:
    is not low, <n> bytes`, or `its target was written within <N> hours, <n>
    bytes`, and a taken one
    `removed <path>: the build output of clone <name>, <n> bytes`.
-8. **A caller's token no session holds.** `~/tehas/state/adapter-logins/<login>`,
+8. **The folder of a killed finish.** `<name>-<n>.finish.<pid>` beside the kept
+   workspaces, the repository a [finish](/tools-tehasbot#tehasbot-cycle) works
+   in, whatever its age. A finish holds a lock in it, and so does every git it
+   started, so a folder in use is left alone also when its number is another
+   process's by now. The container of that run, `tehas-finish-<n>-<pid>`, is
+   removed first if one is left. A taken one says `removed <path>: the folder of a finish
+   that was killed, <n> bytes`.
+9. **A caller's token no session holds.** `~/tehas/state/adapter-logins/<login>`,
    the token a caller gave a session that acts as its login
    ([A session that acts as its caller](/tools-dev#a-session-that-acts-as-its-caller)),
    when no one holds that session's lock, `<login>.lock` beside it: what a
