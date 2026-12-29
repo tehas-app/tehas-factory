@@ -547,7 +547,14 @@ fn with_no_room_for_its_line_a_removal_by_id_speaks_of_its_own_key() {
     let (rc, said) = h.tight(0, &["read-key", "remove", &one.id]);
     assert_eq!(rc, Some(1), "{said}");
     let again = "run the command again";
-    for part in [&*one.id, again, "1 key more", "read-key remove --all"] {
+    let danger = "an old list that is put back can open it";
+    for part in [
+        &*one.id,
+        danger,
+        again,
+        "1 key more",
+        "read-key remove --all",
+    ] {
         assert!(said.contains(part), "{part}: {said}");
     }
     // What the words ask for does what they say, and no more.

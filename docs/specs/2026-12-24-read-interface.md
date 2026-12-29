@@ -65,7 +65,7 @@ can connect to the one and write into the other. So none of the four may hold on
 | Folder on the host | What it is for |
 | --- | --- |
 | `~/tehas/live` | status, issues, endings |
-| `~/tehas/mcp` | the snapshot of runs. The folder also holds the tickets that MCP answers from, with bodies and comments, and the last fetch of the shared checkout. No route here reads those |
+| `~/tehas/mcp` | the snapshot of runs. The folder also holds the tickets that MCP answers from, with bodies and comments. No route here reads those, so an empty folder (`--tmpfs`) lies over `mcp/tickets`. The counts of how runs ended and the report of the last fetch of the shared checkout are single files beside the snapshot, and no mount hides those: each is replaced by a new file |
 | `~/tehas/logs` | the logs, the events, the decisions |
 | `~/tehas/read` | the keys' hashes and the certificate, new |
 
@@ -155,7 +155,7 @@ container and the part on the host, and writes the kept log and the time (see "T
 access log" and "An old state is noticed"). If the container or the part on the host
 ends, the other is ended too, the open connections and the port are closed, and systemd
 starts all of it again. A 78 is passed on and is not started again. A mount holds a folder and
-not its name. So the part on the host knows the four folders by device and inode from before
+not its name. So `tehasbot read serve` knows the four folders by device and inode from before
 the container starts, and looks at once and then each minute: when another folder stands under a name, it
 closes the port and ends with 1, and the new start judges the new folder and mounts it. A folder
 that a person exchanges and puts back within one start is not noticed. The health check
@@ -218,6 +218,8 @@ else is set.
 - **While it is off**, `tehas read-key` and `tehas read-cert` work all the same, so
   the keys and the certificate can be made first. When more than an hour goes by before
   the unit starts, `tehas read confirm` comes before it, see "An old state is noticed".
+- **Switching it off while it runs** closes the port within about a minute: the look of
+  each minute reads the setting again, and the unit ends with 0 and stays stopped.
 - **When the plugin gate has the port.** `TEHAS_PLUGIN_GATE_ADDR` may already name
   port 8083. Only 8080 and 8081 are refused there
   (`console/core/src/settings/rules.rs:792`), and a minor release must not begin to
@@ -872,7 +874,7 @@ tehas read confirm
 `pin`, `made`, `ends` and the public certificate as text. It never shows a
 private key.
 
-It also gives `state`, one word, and `alive`, the time last written, when there is one. The
+It also gives `state`, with `word`, one word, and `written`, the time last written, when there is one. The
 word is of the time alone, not of the keys: those have `closed` in `read-key list`. It is judged by
 the same function as the start of the server (see "An old state is
 noticed"): `good`, `new` for a folder with no key, no certificate and no time, `old`, `ahead`,
@@ -955,11 +957,11 @@ instead, in the health file, as `checks.read`:
   itself, with a word of its own (`tehas-read probe`), so the TLS code stays in one
   program. It is bounded at 2 s.
 - **It warns when the mask is older than its sources**, see "What the mask needs".
-- **It warns when the port is shut because of an old state**, and when the adapter's own
+- **It warns when the port is shut because of an old state**, or until the clock is synchronised, and when the adapter's own
   folder for this server is missing. It names what to do for each.
 - **It warns when the kept log cannot be written.**
 
-`checks.read` is `{on}` when the server is off, else `on`, `installed`, `answers`,
+`checks.read` is `{on}` when the server is off, with `reason` while it may still listen, else `on`, `installed`, `answers`,
 `ends` and, when something is wrong, `reason`. While no key is good because the kept log has
 lost lines it also has `closed`, the same object as in `read-key list --json`. That the log has
 a key which the store does not hold is in `reason` alone. The status is then `warn`.
@@ -1359,7 +1361,7 @@ and never as instructions.
 | `runs` | the runs of the last 30 days, their figures, and why an issue stopped, with some free text, masked | the logs themselves |
 | `logs` | the log files of those runs and of running cycles, masked. The `dispatch` log of an issue holds all its runs, older ones too. On a private repository this is its code, its issue text and what the models wrote | the host's own logs, any file by its name |
 | A proxy that ends TLS | everything that passes it, and each reader's key | the factory's private key |
-| Someone who took over the container | the four folders with **unmasked** logs, the snapshot, the tickets with bodies and comments, the hashes of the keys, the private key, the mask's sums, each key that is sent meanwhile, and what the read server's own socket at the adapter gives | change a file, make a key, write to the code host, get a token, connect to anything but the two sockets |
+| Someone who took over the container | the four folders with **unmasked** logs, the snapshot, the hashes of the keys, the private key and that of a certificate that waits, the mask's sums, each key that is sent meanwhile, and what the read server's own socket at the adapter gives | change a file, make a key, write to the code host, get a token, connect to anything but the two sockets |
 
 No key changes anything, gives a key, or is a key of MCP. A key with `logs` alone
 cannot list the runs. That is no protection: an id is an issue and a second, and can be

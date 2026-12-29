@@ -332,6 +332,14 @@ impl State {
     }
 }
 
+/// Why the port is shut by the rule of the server's start: the state of `home`
+/// may be an old one, or the system does not call its clock synchronised and
+/// nothing was compared.
+pub fn shut_port(home: &Path, now: i64, synchronised: bool) -> Option<String> {
+    let state = State::of(&ReadFolder::of(&Home::new(home)), now, synchronised);
+    state.shut().map(|why| format!("the port {why}"))
+}
+
 /// What `make` gives.
 struct Made {
     cert: Cert,
@@ -614,4 +622,14 @@ pub fn health(home: &Path, now: i64) -> Health {
 pub fn plant(home: &Path, now: i64) {
     let folder = ReadFolder::of(&Home::new(home));
     make(&lock(&folder).unwrap(), DAYS, false, now).unwrap();
+}
+
+/// The time that the server of `home` writes while it runs, for the tests of
+/// others.
+#[cfg(test)]
+pub fn run_at(home: &Path, now: i64) {
+    let folder = ReadFolder::of(&Home::new(home));
+    let text = tehas_core::read_folder::alive_text(now);
+    let locked = lock(&folder).unwrap();
+    locked.write(ReadFile::Alive, text.as_bytes()).unwrap();
 }

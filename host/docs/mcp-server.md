@@ -177,7 +177,8 @@ setting, `SystemMaxUse=` in `journald.conf`.
 `tehasbot mcp serve`, run by `tehas-mcp.service`, checks the settings and runs
 the server, `~/tehas/libexec/tehas-mcp`, in a container of its own. The
 container runs as the tehas user, not root, with a read-only root, no
-capabilities, `no-new-privileges`, 256 MB of memory and 64 processes. It is
+capabilities, `no-new-privileges`, 256 MB of memory and as much swap, which large logs
+need, and 64 processes. It is
 given `~/tehas/live`, `~/tehas/mcp` and `~/tehas/logs` read only, the binary,
 both lists of keys as environment variables, the host's names to mask as
 arguments

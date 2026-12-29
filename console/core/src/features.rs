@@ -488,9 +488,10 @@ pub const FEATURES: &[Feature] = &[
     },
     // The read interface of 2.4: plain JSON over HTTPS for programs that
     // read a factory (docs/specs/2026-12-24-read-interface.md). Its switch
-    // is a host setting, as TEHAS_MCP is. Its program and its unit join the
-    // row with the server. The commands for its keys work without the switch,
-    // so that the keys can be made first.
+    // is a host setting, as TEHAS_MCP is. Its program and its unit are always
+    // installed, as the MCP server's are, so the row names neither. The
+    // commands for its keys work without the switch, so that the keys can be
+    // made first.
     Feature {
         name: "read-interface",
         stage: Stage::Building,

@@ -9,19 +9,22 @@
 //! and pinned below and in console/tests/read_serve.rs.
 //!
 //! The port opens on a state that a look calls good ([`look`]). It is looked at
-//! each minute, and a bad state closes the port.
+//! each minute, and a bad state closes the port. So does the setting once it is
+//! off ([`switch`]).
 //!
-//! Exit: 0 it is off, 78 what a new start does not mend, 64 another word, 1 all
+//! Exit: 0 it is off or was switched off since, 78 what a new start does not mend, 64 another word, 1 all
 //! else: the two parts do not end by themselves, and a new start waits for the
 //! clock.
 
 pub mod look;
+pub mod switch;
 
 use std::env;
 use std::fs;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::fs::FileTypeExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -38,10 +41,14 @@ use tehas_core::{mask, sandbox, settings, time};
 
 use crate::{mcp, read_cert};
 use look::{Clock, Looks, Mounted, Watching};
+use switch::Switch;
 
 const NAME: &str = "tehas-read";
 /// Where the container has the four folders, under their names in the home.
 const HOME_MOUNT: &str = "/tehas";
+/// The folder of the runs' snapshot, and in it that of the tickets.
+const RUNS: &str = "mcp";
+const TICKETS: &str = "tickets";
 /// How long the front may take until its socket is there.
 const FRONT_WITHIN: Duration = Duration::from_secs(10);
 /// How long the container is removed again and again until its client has
@@ -81,7 +88,7 @@ fn folders(home: &str) -> [PathBuf; 4] {
     let named = |name: &str| PathBuf::from(format!("{home}/{name}"));
     [
         layout.live_dir(),
-        named("mcp"),
+        named(RUNS),
         named("logs"),
         layout.read_dir(),
     ]
@@ -108,6 +115,9 @@ pub fn run_args(run: &Run) -> Vec<String> {
         "no-new-privileges:true",
         "--memory",
         "256m",
+        // Without it docker gives as much swap beside it.
+        "--memory-swap",
+        "256m",
         "--pids-limit",
         "128",
         "--cpus",
@@ -121,11 +131,16 @@ pub fn run_args(run: &Run) -> Vec<String> {
     .to_vec();
     for (folder, name) in folders(&run.home)
         .iter()
-        .zip(["live", "mcp", "logs", "read"])
+        .zip(["live", RUNS, "logs", "read"])
     {
         args.push("-v".to_string());
         args.push(format!("{}:{HOME_MOUNT}/{name}:ro", folder.display()));
     }
+    // An empty folder over the tickets, with their bodies: no route reads them.
+    args.push("--tmpfs".to_string());
+    args.push(format!(
+        "{HOME_MOUNT}/{RUNS}/{TICKETS}:ro,noexec,nosuid,nodev,size=4k"
+    ));
     args.extend(
         [
             "-v",
@@ -233,14 +248,14 @@ fn listen(addr: &str) -> Result<SocketAddr, Refused> {
     Ok(SocketAddr::new(ip, PORT))
 }
 
-/// Whether it is to run: `TEHAS_READ_SERVER` as the load leaves it. The gate of
+/// Whether it is to run, for what the setting says ([`switch::given`]). The gate of
 /// the plugins keeps the port when its address names it, as an update must not
 /// begin to refuse a setting that worked.
-fn is_on(switch: &str, gate: &str) -> Result<bool, Refused> {
-    match switch {
-        "" | "0" => return Ok(false),
-        "1" => {}
-        _ => {
+fn is_on(said: Option<bool>, gate: &str) -> Result<bool, Refused> {
+    match said {
+        Some(false) => return Ok(false),
+        Some(true) => {}
+        None => {
             return Err(unusable(
                 "TEHAS_READ_SERVER is on or off (in ~/.config/tehas/env)".to_string(),
             ))
@@ -259,24 +274,30 @@ fn is_on(switch: &str, gate: &str) -> Result<bool, Refused> {
 }
 
 fn prepare(home: &str, docker: &str) -> Result<Run, Refused> {
-    let program = front_program(home);
-    if !tehas_core::file::runnable(&program) {
-        return Err(failed(format!("no {}: run install.sh", program.display())));
-    }
-    let digest = mcp::image(home).map_err(failed)?;
     if let Some(file) = mask::unreadable_sources().first() {
         return Err(unusable(format!(
             "{} holds secrets and cannot be read, so a log could show them",
             file.display()
         )));
     }
+    // Before all that a new start can mend: the way back to an older version
+    // knows by this folder that a server may run (update/back.rs).
+    let door = Home::new(home).socket_dir(Socket::ReadFront);
+    mcp::snapshot_dir(&door).map_err(failed)?;
+    let program = front_program(home);
+    if !tehas_core::file::runnable(&program) {
+        return Err(failed(format!("no {}: run install.sh", program.display())));
+    }
+    let digest = mcp::image(home).map_err(failed)?;
     let [live, runs, logs, read] = folders(home);
     // Made here, so Docker does not make one as root.
     for open in [&live, &logs] {
         fs::create_dir_all(open)
             .map_err(|e| failed(format!("could not make {}: {e}", open.display())))?;
     }
-    for private in [&runs, &Home::new(home).socket_dir(Socket::ReadFront)] {
+    // The second too: Docker cannot make the place for a mount in a folder that
+    // it has mounted read only.
+    for private in [&runs, &runs.join(TICKETS)] {
         mcp::snapshot_dir(private).map_err(failed)?;
     }
     // One that is there is not mended: what stood open may have been read, and
@@ -397,6 +418,24 @@ fn start_front(run: &Run, listen: SocketAddr) -> Result<Part, Refused> {
     Ok(front)
 }
 
+/// Whether a read server may listen in this home, asked at the socket of its
+/// part on the host. The name that an ended one leaves answers nobody. What
+/// cannot be asked is not known, and counts as one that does.
+pub(crate) fn may_listen(home: &Path) -> bool {
+    use io::ErrorKind::{ConnectionRefused, InvalidInput, NotADirectory, NotFound};
+    let folder = Home::new(home).socket_dir(Socket::ReadFront);
+    // A path that is too long for a socket is no server's either.
+    UnixStream::connect(folder.join(SOCKET)).map_or_else(
+        |e| {
+            !matches!(
+                e.kind(),
+                NotFound | ConnectionRefused | NotADirectory | InvalidInput
+            )
+        },
+        |_| true,
+    )
+}
+
 /// The status of the whole from those of the two parts.
 fn passed(parts: [Option<u8>; 2]) -> u8 {
     if parts.contains(&Some(exit::SETTINGS)) {
@@ -464,6 +503,7 @@ fn both(run: &Run, listen: SocketAddr, docker: &str, looks: Looks) -> Result<u8,
     ended[1] = end_container(docker, &mut client);
     watched?;
     Ok(match shut {
+        Some((exit::OK, _)) => exit::OK,
         Some((status, _)) => passed([Some(status), ended[0]]),
         None => passed(ended),
     })
@@ -507,7 +547,7 @@ fn serve() -> u8 {
     }
     let docker = mcp::DOCKER;
     let set = |name: &str| env::var(name).unwrap_or_default();
-    match is_on(&set("TEHAS_READ_SERVER"), &set("TEHAS_PLUGIN_GATE_ADDR")) {
+    match is_on(switch::given(), &set("TEHAS_PLUGIN_GATE_ADDR")) {
         Ok(true) => {}
         Ok(false) => {
             quiet(docker, &["rm", "-f", NAME]);
@@ -519,7 +559,11 @@ fn serve() -> u8 {
         }
     }
     let home = set("TEHAS_HOME");
-    let mut looks = Looks::of(&home, Clock::of_host());
+    let files = Switch::of(
+        Path::new(&set("HOME")),
+        Path::new(&set("TEHAS_INSTANCE_DIR")),
+    );
+    let mut looks = Looks::of(&home, Clock::of_host()).while_on(files);
     let prepared = listen(&set("TEHAS_HOST_ADDR")).and_then(|at| {
         let made = prepare(&home, docker)?;
         ready(&home, &mut looks)?;
@@ -593,7 +637,7 @@ mod tests {
 
     #[test]
     fn it_is_off_unless_told_and_a_gate_on_its_port_keeps_it() {
-        let on = |switch: &str, gate: &str| is_on(switch, gate).map_err(|e| e.0);
+        let on = |word: &str, gate: &str| is_on(switch::is_on(word), gate).map_err(|e| e.0);
         assert_eq!(on("", ""), Ok(false));
         assert_eq!(on("0", "127.0.0.1:8083"), Ok(false));
         assert_eq!(on("1", ""), Ok(true));
@@ -607,6 +651,26 @@ mod tests {
         ] {
             assert_eq!(on("1", gate).is_ok(), is_free, "{gate}");
         }
+    }
+
+    /// The harm: a socket that cannot be asked counts as no server, so the way
+    /// back installs a version that leaves the port open, and the health file
+    /// says nothing.
+    #[test]
+    fn a_server_that_cannot_be_asked_counts_as_one_that_listens() {
+        let dir = TestDir::short();
+        assert!(!may_listen(dir.path()));
+        let folder = Home::new(dir.path()).socket_dir(Socket::ReadFront);
+        fs::create_dir_all(&folder).unwrap();
+        assert!(!may_listen(dir.path()));
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+        let listens = may_listen(dir.path());
+        fs::set_permissions(&folder, fs::Permissions::from_mode(FOLDER_MODE)).unwrap();
+        if rustix::process::geteuid().is_root() {
+            eprintln!("SKIPPED: root can look into every folder");
+            return;
+        }
+        assert!(listens);
     }
 
     #[test]

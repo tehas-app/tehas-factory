@@ -2466,10 +2466,12 @@ cd ~/tehas/state
 mv tehas.db tehas.db.broken; rm -f tehas.db-wal tehas.db-shm
 cp backup/tehas-<YYYYMMDD>.db tehas.db && chmod 600 tehas.db
 tehas state check
-systemctl --user start tehas-mcp.service tehas-read.service   # each ends at once while its setting is off; on a 2.3 leave tehas-read.service out
-systemctl --user start $(systemctl --user list-unit-files 'tehas-*.timer' 'tehas-*.path' --state=enabled --no-legend | cut -d' ' -f1)
+systemctl --user start $(systemctl --user list-unit-files tehas-mcp.service tehas-read.service 'tehas-*.timer' 'tehas-*.path' --state=enabled --no-legend | cut -d' ' -f1)
 tehas limit clear
 ```
+
+The start names only units that are enabled, so one that a person had disabled stays
+stopped. `tehas-mcp.service` and `tehas-read.service` end at once while their setting is off.
 
 Every unit that reads or writes the store is stopped first: one left running
 keeps the old file open and goes on writing to it. `tehas state check` must say
@@ -2494,7 +2496,14 @@ systemctl --user disable --now tehas-read.service
 ```
 
 `tehas update --to <version>` does this itself before it installs a version without
-the unit, and installs nothing when it does not work. It also takes the unit out of
+the unit, and installs nothing when it does not work. It installs nothing either while a
+server still listens outside the unit, as `tehasbot read serve` in a shell does: it says
+how to find that one, and a person ends it. In a shell where
+`systemctl --user` gets no answer it goes on only when the unit is not enabled and the
+server was never started, which is when there is no `~/tehas/run/read-front`: a server
+that waits for the clock opens its port later. Such a server in a shell is not found
+where `systemctl --user` answers either, as it has no port yet: end it first, with
+Ctrl-C in its shell. It also takes the unit out of
 the follow-ups that an unfinished update left, for 2.3 runs no line that names a
 unit it does not know. A checkout that a person moves back does neither: run
 `tehas update --pending` before that, until it says that nothing is owed.

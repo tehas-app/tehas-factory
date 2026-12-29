@@ -767,7 +767,8 @@ mod tests {
     #[test]
     fn a_name_in_the_way_of_the_file_in_progress_stops_no_write() {
         for kind in ["link", "socket", "folder"] {
-            let d = TestDir::new("read-way");
+            // It has a socket.
+            let d = TestDir::short();
             let f = folder(&d);
             let locked = f.lock(Duration::ZERO).unwrap();
             locked.put(ReadFile::Keys, b"old").unwrap();

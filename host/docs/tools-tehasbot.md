@@ -531,7 +531,23 @@ command. Two steps switch it on: `TEHAS_READ_SERVER=on` in `~/.config/tehas/env`
 `systemctl --user enable --now tehas-read.service`.
 
 While the setting is off or unset, the command removes a container left running,
-starts nothing and exits 0, so the unit stays stopped. When
+starts nothing and exits 0, so the unit stays stopped. A server that runs reads the
+setting again in the two files, `~/.config/tehas/env` and `instance.env`, with each look:
+within about a minute after the line says `off` or nothing, or is taken out, it closes the
+port and ends with 0, and the unit stays stopped until a person starts it. A shell reads the
+files for it, as at a start, so any line counts for what it does there. These change nothing
+while it runs: a value that is neither, a file that cannot be read, is no plain file or has
+more than 1 MiB, one that ends the shell or takes more than 10 seconds, and an `instance.env`
+whose last command fails. Two things end the server though a start would be refused: with the
+setting off, an `instance.env` that is missing, or that has another value a start does not
+take. What a file leaves running in the shell's process group is ended with it. A program that
+leaves the group, as one behind `setsid`, a daemon or a job under `set -m`, stays, and each look
+can add one more: do not start one in these files. The shell has few names of the server's
+environment, so a line that takes its value from another one of them can read otherwise than at
+a start. To close the port at
+once, or when the setting came from the shell and no file had it, run
+`systemctl --user stop tehas-read.service`, or end the command where it runs. While a
+server may still listen with the setting off, `tehasbot health` warns. When
 `TEHAS_PLUGIN_GATE_ADDR` names port 8083, the plugins' gate keeps that port: the
 command ends with 78 and names both settings. Give the gate another port.
 
@@ -542,17 +558,20 @@ It starts two parts of `~/tehas/libexec/tehas-read` and stays while both run. On
 is on the host. It has port 8083 on `TEHAS_HOST_ADDR` (the loopback address without
 it) and copies bytes. The other answers, in a container `tehas-read` that has no
 network. The two meet at one socket in `~/tehas/run/read-front`. When one part ends,
-the other is ended too, and the command ends.
+the other is ended too, and the command ends. At a stop the
+journal can have docker's own line `Error waiting for container` beside it, which means
+nothing more.
 
 The answers have no links yet: where a tool of the MCP server gives the address of an
 issue or a pull request on the code host, the answer here leaves it out. Only the
 issues that a planning run filed have theirs, for the runs' own record holds it.
 
 The container runs as the tehas user, with a read-only root, no capabilities,
-`no-new-privileges`, 256 MB of memory, 128 processes, and at most two processors and
+`no-new-privileges`, 256 MB of memory and no swap, 128 processes, and at most two processors and
 half of the host's. The unit, which holds the part on the host, has 256 MB and half a
 processor. The container is given, all read only, `~/tehas/live`, `~/tehas/mcp`,
-`~/tehas/logs`, `~/tehas/read`, its program and the folder of that socket. The host's
+`~/tehas/logs`, `~/tehas/read`, its program and the folder of that socket. An empty
+folder lies over `~/tehas/mcp/tickets`, whose tickets no route reads. The host's
 names to mask are arguments. The salted sums of its secret values are in
 `TEHAS_MCP_MASK`, not the values. It is given nothing else.
 
@@ -578,12 +597,15 @@ certificate, and writes the time. It also looks whether the four folders are sti
 ones that the container was given: with another in the place of one, the server would go
 on with the old one, and a key taken out would still read. When two looks, two seconds
 apart, are bad, it closes the port and ends with 78. When only the clock is not
-synchronised any more, or a folder is another one, it ends with 1, and a new start waits
-for the clock and looks at the new folder. One bad look closes nothing.
+synchronised any more, a folder is another one, or another command holds the lock of the
+keys too long, it ends with 1, and a new start waits for the clock and looks again. One bad
+look closes nothing. A key that ends while the disk is full, or while another command holds
+the lock, closes nothing either: it opens nothing from its end on, whether that is written
+down or not.
 
 | Exit | Meaning |
 | ---- | ------- |
-| 0    | `TEHAS_READ_SERVER` is off |
+| 0    | `TEHAS_READ_SERVER` is off, or was taken to off while the server ran |
 | 1    | One of the two parts ended, the clock is not synchronised any more, a folder of the container was changed for another, another command holds the lock of `~/tehas/read` too long, or something that a new start can mend: Docker does not answer, or the program is not installed |
 | 64   | Another word than `serve` |
 | 78   | A new start does not mend it: a setting, the plugins' gate on port 8083, an address in `TEHAS_HOST_ADDR` that is a name, a file of secrets that cannot be read, a socket or a pipe in a folder, a port that is taken, a state, keys or a certificate that keep the port shut, or a 78 of either part |
