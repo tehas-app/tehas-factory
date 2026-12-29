@@ -1,7 +1,8 @@
-//! The commands of one `finish` run, and the scratch it makes for itself.
+//! The commands of one `finish` run.
 //!
 //! A run asks git and no other program. A host's git is found once, before
-//! anything is asked of it, and every call runs under a bound of its own: a
+//! anything is asked of it, and every call runs under a bound of its own in time
+//! and in memory ([`crate::host_git::by`]): a
 //! fetch, a rebase and a push are seconds, and one that has stopped is one
 //! that did not happen. What a run once asked of the command line client it
 //! asks of its ports; a host refuses a call that names the tool. A case
@@ -12,25 +13,40 @@
 //! workspace a cycle's container wrote (see [`super::run`]). The pins of
 //! [`PINS`] stay on every call as a second guard.
 
-use crate::host_git::PINS;
+use super::sender::{Sandbox, Sender};
+use crate::host_git::{by, signalled, stays_here, Call, REMOTE, SCRUBBED, STOP_GRACE};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tehas_core::git_pins::PINS;
+use tehas_core::sandbox::DOCKER;
 use tehas_core::text::masked;
 
 /// How long one call may take before its process group is signalled.
 pub const BOUND: Duration = Duration::from_secs(600);
 
-/// How long docker may take to say who has a workspace.
+/// How long docker may take for one question, and to end a container.
 const ASKED: Duration = Duration::from_secs(30);
+
+/// How long it may take to end one when the run was stopped, and then to leave:
+/// who stops a run waits [`tehas_core::call::GRACE`] for all of it.
+const ENDED: Duration = Duration::from_secs(2);
+const LEFT: Duration = Duration::from_secs(1);
+
+/// How often a container is asked to end that docker does not know, and the time
+/// between: a call that was ended may have asked for it a moment before.
+const ENDS: u32 = 3;
+const AGAIN: Duration = Duration::from_millis(250);
 
 /// How long a call that outlived [`BOUND`] gets to leave after TERM.
 pub const GRACE: Duration = Duration::from_secs(10);
 
 /// How much of one stream a call may say: what a run reads is a name, a count
 /// and a URL. A stream past this is read to its end and dropped.
-const KEPT: u64 = 1 << 16;
+pub(crate) const KEPT: u64 = 1 << 16;
 
 /// `ETXTBSY`, the kernel's answer to a `posix_spawn` of a file that some process
 /// still holds open for writing: a program cannot be execed while a writer of it
@@ -68,6 +84,12 @@ impl Done {
         self.status == Some(0)
     }
 
+    /// What the run says of a call that it ended at its bound of time.
+    pub(super) fn late(&self) -> Option<&str> {
+        let line = self.err.lines().next()?;
+        (self.status.is_none() && line.ends_with(LATE)).then_some(line)
+    }
+
     /// The command's own words: the first line it said on either stream, each
     /// masked whole before the line is taken.
     pub fn said(&self) -> Option<String> {
@@ -80,9 +102,21 @@ impl Done {
     }
 }
 
+/// The last words of the line of a call that was ended at its bound of time.
+const LATE: &str = " s and was stopped";
+
+/// The first words of a call that was ended because the run has no more room.
+pub(super) const GROWN: &str = "the run wrote more than it has room for";
+
+/// The answer to a call that says it reads and does not.
+const WRITES: &str = "a call of git that writes was asked as one that reads";
+
+/// What a call says that was not made, or was ended, because the run stops.
+const STOPPED: &str = "the finish was stopped";
+
 /// The answer of a call that could not be run at all: nothing to read, and a
 /// line that says why.
-fn missing(why: &str) -> Done {
+pub(crate) fn missing(why: &str) -> Done {
     Done {
         status: None,
         out: String::new(),
@@ -96,15 +130,30 @@ pub trait Host {
     /// Ask `program` with `args`. The run gives only the name `git`; a call
     /// of git is given the pins of [`PINS`] as the first of its `args`,
     /// because they decide what a run does and not only how it is asked.
-    /// `dir` is the directory to ask in: the run's repository.
-    fn run(&mut self, program: &str, args: &[String], dir: &Path) -> Done;
+    /// `dir` is the directory to ask in: the run's repository. `call` says that
+    /// it only reads there, or has the limit of the run's folder: past it the
+    /// call is ended and says [`GROWN`].
+    fn run(&mut self, program: &str, args: &[String], dir: &Path, call: Call) -> Done;
 
     /// The ids of the running containers that have `workspace` mounted, one a
     /// line, as docker prints them.
     fn holders(&mut self, workspace: &Path) -> Done;
 
+    /// Why this host cannot read a workspace, if it cannot. Asked before the
+    /// run makes its folder or asks the code host.
+    fn unready(&mut self) -> Option<String>;
+
+    /// The words with which git starts its sending side on `workspace`.
+    fn sender(&self, workspace: &Path) -> String;
+
+    /// End what [`Host::sender`] started and a call that failed may have left.
+    fn end_sender(&mut self);
+
     /// Take the run's scratch away, the one thing every path does.
     fn clean(&mut self, dir: &Path);
+
+    /// The flag that a signal to the run sets. No call is made once it is set.
+    fn stop(&self) -> Arc<AtomicBool>;
 }
 
 /// The program of a host: git, found once before anything is asked of it. A
@@ -115,45 +164,85 @@ pub trait Host {
 #[derive(Debug)]
 pub struct Live {
     git: String,
-    docker: &'static str,
+    docker: String,
+    sender: Sender,
+    stop: Arc<AtomicBool>,
 }
 
 impl Live {
     /// The program of the host as it is: `git`, found on the `PATH` value
-    /// `path`, as the wiring reads it from the environment. The tool of the
+    /// `path`, as the wiring reads it from the environment, and the container in
+    /// which the workspace is read. The tool of the
     /// command line client is looked up nowhere: the ports serve what it
     /// used to answer.
-    pub fn on_path(path: &str) -> Result<Live, String> {
+    pub fn on_path(path: &str, reader: Sandbox) -> Result<Live, String> {
         Ok(Live {
             git: found_in(path, "git")?,
-            docker: "docker",
+            docker: DOCKER.to_string(),
+            sender: Sender::Container(reader),
+            stop: Arc::default(),
         })
     }
 
     /// The same host aimed at a program of the caller's own. A case needs it:
     /// the rules of a run are decided from what a program printed, and only the
     /// host a run is really given takes that from the streams of a child.
+    #[cfg(test)]
     pub fn aimed_at(git: &Path) -> Live {
         Live {
             git: git.display().to_string(),
             // No container has the workspace of a case.
-            docker: "true",
+            docker: "true".to_string(),
+            sender: Sender::Plain,
+            stop: Arc::default(),
         }
     }
 
-    /// This host for a case: no container has its workspace, and the machine's
-    /// docker is not asked.
+    /// This host for a case: no container has its workspace or reads it, and
+    /// the machine's docker is not asked.
     #[cfg(test)]
     pub fn with_no_container(self) -> Live {
         Live {
-            docker: "true",
+            docker: "true".to_string(),
+            sender: Sender::Plain,
             ..self
         }
+    }
+
+    /// This host with `docker` in the place of the machine's.
+    #[cfg(test)]
+    pub fn with_docker(self, docker: &Path) -> Live {
+        Live {
+            docker: docker.display().to_string(),
+            ..self
+        }
+    }
+
+    /// One question of docker, or the end of a container, which a stop of the
+    /// run does not keep from being asked where `stop` is not the run's.
+    fn ask_docker(
+        &self,
+        args: &[String],
+        bound: Duration,
+        grace: Duration,
+        stop: &AtomicBool,
+    ) -> Done {
+        let call = Call::Reads(crate::host_git::Read::Refs);
+        let docker = plain(&self.docker, args);
+        until(
+            &self.docker,
+            docker,
+            Path::new("/"),
+            bound,
+            grace,
+            stop,
+            call,
+        )
     }
 }
 
 impl Host for Live {
-    fn run(&mut self, program: &str, args: &[String], dir: &Path) -> Done {
+    fn run(&mut self, program: &str, args: &[String], dir: &Path, call: Call) -> Done {
         let program = match program {
             // A call that reached the host without the pins was built around
             // `git` outside `asked`, and is refused rather than run: the pins
@@ -161,7 +250,18 @@ impl Host for Live {
             "git" if !asked_of_git(args) => {
                 return missing("a call of git was asked without the pins")
             }
-            "git" => self.git.as_str(),
+            "git" if !call.is_of(args) => return missing(WRITES),
+            "git" => {
+                let git = || {
+                    let mut cmd = by(|program| Command::new(program), &self.git, dir);
+                    cmd.args(&args[PINS.len()..]);
+                    if !args.iter().any(|a| REMOTE.contains(&&**a)) {
+                        stays_here(&mut cmd);
+                    }
+                    cmd
+                };
+                return until(&self.git, git, dir, BOUND, GRACE, &self.stop, call);
+            }
             // The tool is nowhere on a run's path: a call that names it is
             // the refusal, in the words a found-and-missing lookup has
             // always said. The ports answer what the run really asks.
@@ -169,23 +269,52 @@ impl Host for Live {
             "" => return missing("no program was named"),
             other => other,
         };
-        bounded(program, args, dir)
+        let made = plain(program, args);
+        until(program, made, dir, BOUND, GRACE, &self.stop, call)
     }
 
     fn holders(&mut self, workspace: &Path) -> Done {
-        within(
-            self.docker,
-            &who_has(workspace),
-            Path::new("/"),
-            ASKED,
-            GRACE,
-        )
+        self.ask_docker(&who_has(workspace), ASKED, GRACE, &self.stop)
+    }
+
+    fn unready(&mut self) -> Option<String> {
+        let reader = self.sender.container()?;
+        let args = ["image", "inspect", "--format", "{{.Id}}", &reader.image].map(String::from);
+        reader.unusable(&self.ask_docker(&args, ASKED, GRACE, &self.stop))
+    }
+
+    fn sender(&self, workspace: &Path) -> String {
+        self.sender.words(workspace)
+    }
+
+    fn end_sender(&mut self) {
+        let Some(reader) = self.sender.container() else {
+            return;
+        };
+        let args = ["rm", "-f", &reader.name].map(String::from);
+        let stopped = self.stop.load(Ordering::SeqCst);
+        let bound = if stopped { ENDED } else { ASKED };
+        let last = Instant::now() + bound;
+        for ask in 1..=ENDS {
+            let left = last.saturating_duration_since(Instant::now());
+            let done = self.ask_docker(&args, left, LEFT, &AtomicBool::new(false));
+            // Docker names the container it took away, and no other.
+            if !done.out.trim().is_empty() || ask == ENDS || Instant::now() + AGAIN >= last {
+                return;
+            }
+            std::thread::sleep(AGAIN);
+        }
     }
 
     fn clean(&mut self, dir: &Path) {
         if dir_exists(dir) {
+            tehas_core::finish_folder::flatten(dir);
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    fn stop(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
     }
 }
 
@@ -216,7 +345,7 @@ pub fn asked(words: Vec<String>) -> Vec<String> {
 /// it was given is a call of git it should answer, and what a case reads to see
 /// that a run asked with them.
 pub fn asked_of_git(args: &[String]) -> bool {
-    args.starts_with(&PINS.map(String::from))
+    args.len() >= PINS.len() && args.iter().zip(PINS).all(|(a, pin)| a == pin)
 }
 
 /// Whether a path is a directory, a link's own entry and all.
@@ -234,60 +363,6 @@ fn found_in(path: &str, name: &str) -> Result<String, String> {
         })
         .ok_or_else(|| format!("{name} is not on PATH"))
 }
-
-/// Where one run's scratch lives: beside the kept workspace, so the tree of the
-/// run and the repository it is a worktree of are on one filesystem, and under
-/// names of the issue's own that no other program writes.
-pub struct Scratch {
-    parent: PathBuf,
-    name: String,
-}
-
-impl Scratch {
-    /// `<parent>/<name>` is the work directory and `<name>` the issue's own
-    /// prefix: `<name>.finish.<pid>` is the run's tree. The process number
-    /// keeps two runs of one issue out of one another's tree.
-    pub fn new(parent: PathBuf, name: String) -> Scratch {
-        Scratch { parent, name }
-    }
-
-    /// The run's own directory, made now: a run has a tree before it has used
-    /// one, and a tree it cannot make is a refusal and not a push.
-    pub fn dir(&self) -> Result<PathBuf, String> {
-        std::fs::create_dir_all(&self.parent)
-            .map_err(|e| format!("{}: {e}", self.parent.display()))?;
-        let dir = self
-            .parent
-            .join(format!("{}.finish.{}", self.name, std::process::id()));
-        std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        Ok(dir)
-    }
-}
-
-/// The names a call of a run is stripped of: nothing here points git or gh at
-/// another tree, runs something else in their place, or waits for a person at a
-/// prompt. The token is gh's own to find, the one its shim or its store holds: a
-/// run given one of a person's would act as that person, and the factory acts as
-/// the factory.
-const SCRUBBED: [&str; 17] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_CONFIG",
-    "GIT_CONFIG_GLOBAL",
-    "GIT_CONFIG_SYSTEM",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_TERMINAL_PROMPT",
-    "GIT_ASKPASS",
-    "SSH_ASKPASS",
-    "GIT_PAGER",
-    "PAGER",
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "BASH_ENV",
-    "ENV",
-];
 
 /// One of a command's streams, read on a thread of its own as it is written.
 /// The first [`KEPT`] bytes are kept and the rest is read and dropped, so a child
@@ -349,15 +424,8 @@ fn taken(s: Option<Stream>, until: Instant) -> Option<(String, bool)> {
     Some((text, ended))
 }
 
-/// One command in `dir`, its standard input closed, both streams read as they
-/// are written, and its process group killed when it outlives [`BOUND`].
-fn bounded(program: &str, args: &[String], dir: &Path) -> Done {
-    within(program, args, dir, BOUND, GRACE)
-}
-
-/// [`bounded`] with a bound and a grace of the caller's own. After the call
-/// ends, its streams get `grace` to reach their end; one that does not is cut
-/// there, and the answer says so.
+/// [`until`] with nothing that stops it.
+#[cfg(test)]
 pub(super) fn within(
     program: &str,
     args: &[String],
@@ -365,9 +433,82 @@ pub(super) fn within(
     bound: Duration,
     grace: Duration,
 ) -> Done {
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .current_dir(dir)
+    let stop = AtomicBool::new(false);
+    let call = Call::Reads(crate::host_git::Read::Refs);
+    until(
+        program,
+        plain(program, args),
+        dir,
+        bound,
+        grace,
+        &stop,
+        call,
+    )
+}
+
+/// A program that is no git, with its words.
+fn plain<'a>(program: &'a str, args: &'a [String]) -> impl Fn() -> Command + 'a {
+    move || {
+        let mut cmd = Command::new(program);
+        cmd.args(args);
+        cmd
+    }
+}
+
+/// The command that `made` makes, asked again while its program is held by a
+/// writer: see [`BUSY`]. `program` is its name in the answer.
+fn until(
+    program: &str,
+    made: impl Fn() -> Command,
+    dir: &Path,
+    bound: Duration,
+    grace: Duration,
+    stop: &AtomicBool,
+    call: Call,
+) -> Done {
+    let mut asks = 0;
+    loop {
+        match once(program, made(), dir, bound, grace, stop, call) {
+            Ok(done) => return done,
+            Err(why) if why.busy && asks < BUSY_ASKS => {
+                asks += 1;
+                std::thread::sleep(BUSY_WAIT);
+            }
+            Err(why) => return missing(&format!("{program} could not be run: {}", why.said)),
+        }
+    }
+}
+
+/// Why a program did not begin, and whether a writer holds it.
+struct Unrun {
+    said: String,
+    busy: bool,
+}
+
+/// The first words of the program that gives git its memory when it could not
+/// start git, and the statuses it ends with then.
+const NOT_STARTED: &str = "prlimit: failed to execute ";
+const NOT_STARTED_RC: [Option<i32>; 2] = [Some(126), Some(127)];
+
+/// One command in `dir`, its standard input closed, both streams read as they
+/// are written, and its process group ended when it outlives `bound`, when
+/// `stop` is set or when `call` has written past its limit. After the call ends,
+/// its streams get `grace` to reach their end; one that does not is cut there, and
+/// the answer says so.
+fn once(
+    program: &str,
+    mut cmd: Command,
+    dir: &Path,
+    bound: Duration,
+    mut grace: Duration,
+    stop: &AtomicBool,
+    call: Call,
+) -> Result<Done, Unrun> {
+    let over = || stop.load(Ordering::SeqCst);
+    if over() {
+        return Ok(missing(STOPPED));
+    }
+    cmd.current_dir(dir)
         .stdin(Stdio::null())
         // Both streams are taken from the child and read as they are written, so
         // a child never stops on a full pipe and the run reads the name, the
@@ -379,51 +520,49 @@ pub(super) fn within(
     for name in SCRUBBED {
         cmd.env_remove(name);
     }
-    let mut asks = 0;
-    let mut child = loop {
-        match cmd.spawn() {
-            Ok(c) => break c,
-            // A program another process still holds for writing is execed a
-            // moment later, if it is execed at all: see [`BUSY`].
-            Err(e) if e.raw_os_error() == Some(BUSY) && asks < BUSY_ASKS => {
-                asks += 1;
-                std::thread::sleep(BUSY_WAIT);
-            }
-            Err(e) => return missing(&format!("{program} could not be run: {e}")),
-        }
-    };
+    let mut watch = call.watch();
+    let mut child = cmd.spawn().map_err(|e| Unrun {
+        busy: e.raw_os_error() == Some(BUSY),
+        said: e.to_string(),
+    })?;
     // Both streams are read on a thread of their own: a child that filled one
     // while the other was still being read would never reach its end.
     let out = bounded_stream(child.stdout.take());
     let err = bounded_stream(child.stderr.take());
-    let pid = child.id().to_string();
-    let until = Instant::now() + bound;
+    let group = format!("-{}", child.id());
+    let last = Instant::now() + bound;
     // TERM to the group and KILL after the grace, as `timeout -k` does: gh's and
     // git's own helpers go with them.
-    let stop = |signal: &str| {
-        let _ = Command::new("kill")
-            .args([signal, "--", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    };
+    let signalled = |signal: &str| signalled(signal, &group);
     let name = Path::new(program)
         .file_name()
         .map_or(program.into(), |n| n.to_string_lossy());
     // Whether the run stopped the call at its bound. A status of None alone does
     // not say so: a program that died of a signal has no code either, and its
     // own last words are the line a refusal quotes.
+    let mut grown = false;
     let (status, stopped) = loop {
         match child.try_wait() {
-            Ok(Some(s)) => break (s.code(), false),
-            Ok(None) if Instant::now() >= until => {
-                stop("-TERM");
+            Ok(Some(s)) => {
+                // It may have written the most since the last look.
+                grown = watch.as_mut().is_some_and(|w| w.over());
+                break (s.code().filter(|_| !grown), false);
+            }
+            Ok(None)
+                if over() || Instant::now() >= last || {
+                    grown = watch.as_mut().is_some_and(|w| w.over_now());
+                    grown
+                } =>
+            {
+                if over() {
+                    grace = grace.min(STOP_GRACE);
+                }
+                signalled("-TERM");
                 let gone = Instant::now() + grace;
                 while Instant::now() < gone && matches!(child.try_wait(), Ok(None)) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                stop("-KILL");
+                signalled("-KILL");
                 let _ = child.wait();
                 break (None, true);
             }
@@ -431,7 +570,7 @@ pub(super) fn within(
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return missing(&format!("it could not be waited for: {e}"));
+                return Ok(missing(&format!("it could not be waited for: {e}")));
             }
         }
     };
@@ -439,14 +578,23 @@ pub(super) fn within(
     let (Some((out, out_ended)), Some((mut err, err_ended))) =
         (taken(out, drained), taken(err, drained))
     else {
-        return missing(&format!("{program}'s answer could not be read"));
+        return Ok(missing(&format!("{program}'s answer could not be read")));
     };
-    if stopped {
+    if NOT_STARTED_RC.contains(&status) {
+        if let Some(said) = err.strip_prefix(NOT_STARTED) {
+            return Err(Unrun {
+                busy: said.contains("Text file busy"),
+                said: said.trim_end().to_string(),
+            });
+        }
+    }
+    if stopped && over() {
+        err = format!("{STOPPED}\n{err}");
+    } else if grown {
+        err = format!("{GROWN}\n{err}");
+    } else if stopped {
         // The first line is what a refusal quotes, so it names the call.
-        err = format!(
-            "{name} did not end within {} s and was stopped\n{err}",
-            bound.as_secs()
-        );
+        err = format!("{name} did not end within {}{LATE}\n{err}", bound.as_secs());
     }
     if !(out_ended && err_ended) {
         if !err.is_empty() && !err.ends_with('\n') {
@@ -456,5 +604,24 @@ pub(super) fn within(
             "{name} left a process that held its output open; it was not waited for\n"
         ));
     }
-    Done { status, out, err }
+    Ok(Done { status, out, err })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The host of a live run asks the machine's docker; the cases' do not.
+    #[test]
+    fn a_live_host_asks_docker() {
+        let path = std::env::var("PATH").unwrap();
+        let reader = Sandbox {
+            image: "img".into(),
+            user: "1:1".into(),
+            name: "n".into(),
+            build: "b".into(),
+        };
+        let host = Live::on_path(&path, reader).unwrap();
+        assert_eq!(host.docker, tehas_core::testing::DOCKER_BIN);
+    }
 }

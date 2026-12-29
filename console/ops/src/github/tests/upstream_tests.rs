@@ -4328,7 +4328,7 @@ fn the_pending_gate_records_the_owed_ids_the_pin_and_the_identity() {
     assert!(!mark.exists(), "the owed pin's mark is spent");
     let git = run.gitconfig().unwrap_or_default();
     assert!(
-        git.contains(&bot()) && git.contains(&crate::setup::noreply("2001", &bot())),
+        git.contains(&bot()) && git.contains(&tehas_core::accounts::noreply("2001", &bot())),
         "git commits as the bot: {git}"
     );
 }
@@ -4413,7 +4413,7 @@ fn the_pending_gate_with_a_bot_login_and_no_id_for_it_still_records_it() {
     );
     let git = run.gitconfig().unwrap_or_default();
     assert!(
-        git.contains(&bot()) && git.contains(&crate::setup::noreply("2001", &bot())),
+        git.contains(&bot()) && git.contains(&tehas_core::accounts::noreply("2001", &bot())),
         "git commits as the bot: {git}"
     );
 }

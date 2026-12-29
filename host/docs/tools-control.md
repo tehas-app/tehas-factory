@@ -326,7 +326,12 @@ Then it removes what says a cycle runs, owes something, or is parked:
 `.frozen` and `.heads`, a `.nostart.new`, `.runner_exit.new` or `.status.new` whose
 write never finished, `~/tehas/live/console-12.txt`, `~/.pi/agent/ensemble-runs/issue-12`, and the
 workspace `~/tehas/work/<name>-12` with its `.state`, `.before-retry` and
-`.images` beside it. `--keep-workspace` keeps the workspace for you to read.
+`.images` beside it, and what a killed finish of it left. `--keep-workspace` keeps the workspace for you to read.
+
+A [finish](/tools-tehasbot#tehasbot-cycle) of the issue that is at work holds the
+same lock and has no unit. Then the command stops and removes nothing, names the
+finish's process and exits 1: wait until it has ended, or end it with `kill` and
+that number, and run the command again.
 
 Before it asks the unit to stop, it writes `state/cycles/12.stopped`: the time
 and the account that ran it. The cycle's record then says "A person stopped it
@@ -395,7 +400,7 @@ as `#12 is not an issue; tehas stops only issues`, exit 1, and nothing is
 taken off: no read failed, so no warning about the labels is said.
 
 Exit 0 when the leftovers are gone or there was nothing to do, 1 when the cycle
-still holds its lock after the stop, something could not be removed,
+still holds its lock after the stop, a finish of the issue is at work, something could not be removed,
 `tehas:running` could not be read or taken off the issue,
 `needs-human-attention` could not be put on it, or a cycle of that
 issue took its lock again before the label was read, the number is not an

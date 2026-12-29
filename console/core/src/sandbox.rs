@@ -62,6 +62,9 @@ pub const NO_MERGE: &str = "PI_ENSEMBLE_LEAN_MERGE=never";
 /// its own source (pi-rukas v0.12.80).
 pub const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";
 
+/// The docker client, by the name every host has it under.
+pub const DOCKER: &str = "docker";
+
 /// The pull policy of every container of the sandbox image, right after `run`.
 /// The image is built on the host, and its name is a Docker Hub name: an image
 /// that is gone is a fault of the host, not a cue to pull a stranger's.
@@ -731,6 +734,47 @@ pub fn install_run(
     w
 }
 
+/// The memory of the container in which a finish has a kept workspace read, in MiB.
+pub const READER_MIB: u64 = 1024;
+
+/// The container in which a finish has a kept workspace read.
+pub struct SendRun<'a> {
+    /// Its name, by which it is ended ([`crate::finish_folder::container`]).
+    pub name: &'a str,
+    pub user: &'a str,
+    /// The workspace's place on the host, and in the container.
+    pub workspace: &'a str,
+    pub image: &'a str,
+    /// How many seconds it has.
+    pub seconds: u64,
+}
+
+/// The container that sends a finish the commits of a kept workspace: `git` is
+/// the words of git's sending side, which talks on its standard input and
+/// output. A cycle wrote that workspace, so the container has it alone, to read
+/// and at its own path, with no network, no capability and nothing to write to.
+/// The whole workspace is mounted and not its `.git`, since docker follows a
+/// link in the source of a mount. No log is kept: the output is a pack. It ends by
+/// itself when its time is over, also when nobody is left who would end it. git
+/// says its words there in the language that a finish reads.
+pub fn send_run(c: &SendRun, git: &[&str]) -> Vec<String> {
+    let mut held = words(&["-i", "--name", c.name, "--network", "none", "--read-only"]);
+    held.extend(words(&["--cap-drop", "ALL"]));
+    held.extend(words(&["--security-opt", "no-new-privileges:true"]));
+    held.extend(words(&["--pids-limit", "64", "--memory"]));
+    // The same again, for docker else gives as much swap on top.
+    let most = format!("{READER_MIB}m");
+    held.extend([most.clone(), "--memory-swap".to_string(), most]);
+    held.extend(words(&["--log-driver", "none"]));
+    let mut w = short_run(&held, c.user);
+    w.extend(words(&["-e", "GIT_NO_LAZY_FETCH=1", "-e", "LC_ALL=C"]));
+    w.extend(words(&["-v", &format!("{0}:{0}:ro", c.workspace)]));
+    w.extend(words(&["--entrypoint", "timeout", c.image, "-k", "10"]));
+    w.extend(words(&[&c.seconds.to_string(), "git"]));
+    w.extend(words(git));
+    w
+}
+
 /// What a cycle's container is started from, beside its image.
 pub struct CycleRun<'a> {
     pub name: &'a str,
@@ -1028,7 +1072,7 @@ pub fn caps_wait() -> Result<u64, &'static str> {
 /// The start of a container that does one thing and is gone: what holds it, and
 /// the user it runs as.
 fn short_run(held: &[String], user: &str) -> Vec<String> {
-    let mut w = words(&["docker", "run", NEVER_PULL, "--rm"]);
+    let mut w = words(&[DOCKER, "run", NEVER_PULL, "--rm"]);
     w.extend_from_slice(held);
     w.extend(words(&["--user", user, "-e", "HOME=/home/vscode"]));
     w
@@ -1359,10 +1403,11 @@ fn git_says(dir: &str, args: &[&str]) -> Option<String> {
 /// Make <tree>: a clone at the tip the product checkout <src> last fetched for
 /// <branch>, with the product's address as origin. Nothing is fetched from the
 /// network. It holds that branch alone and `depth` commits of its history, all
-/// of it for 0 (crate::depth). The host runs git in <tree> here and in
-/// crate::depth::reach only, before a container is given it: once a container
-/// has written a tree, anything in it, hooks and git configuration included,
-/// may be an agent's. The caller decides whether <tree> may be made.
+/// of it for 0 (crate::depth). A start runs git in <tree> before a container is
+/// given it and not after: once a container has written a tree, anything in it,
+/// hooks and git configuration included, may be an agent's. A finish has its commits
+/// read in a container ([`send_run`]), and compares its files from a repository of
+/// its own. The caller decides whether <tree> may be made.
 pub fn clone(src: &str, tree: &str, branch: &str, depth: u32) -> bool {
     let tip = format!("refs/remotes/origin/{branch}");
     let verify = format!("{tip}^{{commit}}");
@@ -2418,6 +2463,65 @@ mod tests {
             w[w.len() - 6..],
             words("git img push --dry-run origin HEAD:refs/heads/tehas-preflight")[..]
         );
+    }
+
+    /// Every word of the container that reads a kept workspace, in its order.
+    /// A word more or less is a change of what an untrusted folder is read in.
+    #[test]
+    fn the_reader_of_a_kept_workspace_is_given_that_folder_to_read_and_nothing_else() {
+        let run = SendRun {
+            name: "tehas-finish-7-41",
+            user: "1000:1001",
+            workspace: "/h/work/a b-7",
+            image: "img",
+            seconds: 60,
+        };
+        let got = send_run(&run, &["-c", "a.b=*", "upload-pack"]);
+        let want = [
+            crate::testing::DOCKER_BIN,
+            "run",
+            "--pull=never",
+            "--rm",
+            "-i",
+            "--name",
+            "tehas-finish-7-41",
+            "--network",
+            "none",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges:true",
+            "--pids-limit",
+            "64",
+            "--memory",
+            "1024m",
+            "--memory-swap",
+            "1024m",
+            "--log-driver",
+            "none",
+            "--user",
+            "1000:1001",
+            "-e",
+            "HOME=/home/vscode",
+            "-e",
+            "GIT_NO_LAZY_FETCH=1",
+            "-e",
+            "LC_ALL=C",
+            "-v",
+            "/h/work/a b-7:/h/work/a b-7:ro",
+            "--entrypoint",
+            "timeout",
+            "img",
+            "-k",
+            "10",
+            "60",
+            crate::testing::GIT_BIN,
+            "-c",
+            "a.b=*",
+            "upload-pack",
+        ];
+        assert_eq!(got, want);
     }
 
     const PATHS: Paths = Paths {

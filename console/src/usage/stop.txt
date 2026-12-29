@@ -28,6 +28,8 @@ What goes is only what says a cycle runs, is owed, or is parked:
   ~/.pi/agent/ensemble-runs/issue-<issue>
   work/<repo>-<issue>, with its .state, .before-retry and .images beside it,
                  unless --keep-workspace
+  work/<repo>-<issue>.finish.<number>, what a killed finish left, when nothing
+                 works in it, unless --keep-workspace
 
 Before the unit is asked to stop, one line goes to state/cycles/<issue>.stopped:
 the time and the account. tehasbot cycle reads it and says in the record that

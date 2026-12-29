@@ -23,6 +23,7 @@
 "console/core/src/depth.rs" = { count = 1, why = "timeout and git read the depth of a checkout" }
 "console/core/src/egress.rs" = { count = 1, why = "timeout bounds the egress probe" }
 "console/core/src/file.rs" = { count = 1, why = "id says who owns a file" }
+"console/core/src/finish_folder.rs" = { count = 1, why = "the end of a container that a killed finish left, bounded, by the name of its folder" }
 "console/core/src/install.rs" = { count = 1, why = "timeout bounds an install step" }
 "console/core/src/models.rs" = { count = 1, why = "curl asks the host's endpoint for its model list" }
 "console/core/src/plugin/apart.rs" = { count = 1, why = "the program starts itself again to parse a plugin's code, so code that ends the parser ends no command" }
@@ -34,10 +35,10 @@
 "console/core/src/slice.rs" = { count = 2, why = "timeout and nproc bound a slice's work" }
 "console/cycle/src/after.rs" = { count = 4, why = "a step's status command runs behind a timeout" }
 "console/cycle/src/attended.rs" = { count = 2, why = "the one container run of the agent that resolves a conflict, and timeout in front of the docker rm that removes it at every end" }
-"console/cycle/src/conflict.rs" = { count = 1, why = "git reads a conflict, and a waiter stands behind it" }
-"console/cycle/src/finish/cmd.rs" = { count = 2, why = "the finish step's runner for its fetch, rebase and push, and the kill of a faller" }
+"console/cycle/src/finish/cmd.rs" = { count = 2, why = "the finish step's runner for its fetch, rebase and push, which host_git.rs gives their memory, and its question of docker" }
 "console/cycle/src/gives.rs" = { count = 3, why = "a give starts the attach program of the instance, with no token and a closed environment, for it asks the host for the files, and timeout binds an attach that never answers" }
 "console/cycle/src/host.rs" = { count = 1, why = "timeout bounds a host's call" }
+"console/cycle/src/host_git.rs" = { count = 2, why = "a cycle's git over commits nobody has read, behind timeout and in its memory, and the kill of one that is stopped or past its bound, which the finish step uses too" }
 "console/cycle/src/index.rs" = { count = 7, why = "mktemp and git keep a cycle's index" }
 "console/cycle/src/main.rs" = { count = 1, why = "the cycle's entry execs a program of the instance's root" }
 "console/cycle/src/prepare.rs" = { count = 9, why = "git and timeout ready a work tree" }

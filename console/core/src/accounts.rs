@@ -96,6 +96,11 @@ pub fn id_of(ids: &BTreeMap<String, u64>, key: &str) -> Option<u64> {
         .map(|(_, id)| *id)
 }
 
+/// The commit address of the account `login` with the user `id`.
+pub fn noreply(id: &str, login: &str) -> String {
+    format!("{id}+{login}@users.noreply.github.com")
+}
+
 /// Whether `login` is the factory's own, the bot's. An empty name matches
 /// nothing. Logins compare as `account` gives them, so all three spellings of
 /// the app's name are the app's.

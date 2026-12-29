@@ -41,6 +41,18 @@ pub const UNREACHED: [&str; 3] = ["gh", "docker", GIT_BIN];
 /// imports it from here.
 pub const GIT_BIN: &str = "git";
 
+/// Give this process no more open files than most hosts give one, and make a
+/// folder below `dir` that is deeper than that: a removal that holds a file open
+/// for each folder on its way down does not come to its end.
+pub fn deeper_than_open_files(dir: &Path) {
+    let me = std::process::id().to_string();
+    let set = Command::new("prlimit")
+        .args(["--pid", &me, "--nofile=1024:"])
+        .status();
+    assert!(set.unwrap().success());
+    std::fs::create_dir_all(dir.join("a/".repeat(1500))).unwrap();
+}
+
 /// One command on the repository at `repo`, with no config but its
 /// own: its standard output, trimmed.
 #[cfg(test)]
