@@ -421,7 +421,8 @@ snapshot served beside it was. The dispatcher writes them each poll, every two
 minutes, but a poll that cannot read the adapter still writes the health file, so a
 fresh `time` can sit beside counts from an older snapshot. `stale` is true when
 any of the three is more than ten minutes ago, and left out when none can be
-read. `cycles` comes from the health file and `queue.building` from the
+read. Since 2.4 it is true also where the running cycles could not be read: `cycles`
+can be empty then while one runs. `cycles` comes from the health file and `queue.building` from the
 snapshot: a cycle that started after `time` is in neither, so a program that
 acts on a free slot or an idle issue checks these times first, or reads
 `factory_events` for starts since.

@@ -196,6 +196,7 @@ fn no_source_that_cannot_be_read_is_answered_as_none() {
         if got.get("cycles").is_none() {
             assert_ne!(got["status"], "pass", "{case}");
             assert_ne!(tool["status"], "pass", "{case}");
+            assert_eq!(tool["stale"], true, "{case}");
         }
         for (field, value) in got.as_object().unwrap() {
             let is_own = ["time", "status", "stale"].contains(&field.as_str());
@@ -279,6 +280,10 @@ fn an_empty_list_of_cycles_is_served_only_of_a_view_that_held_none() {
         let got: Value = serde_json::from_str(&host.fields()).unwrap();
         let rows = got.get("cycles").map(|c| c.as_array().unwrap().len());
         assert_eq!((rows, &got["stale"]), (cycles, &json!(cycles.is_none())));
+        // The tool gives a list all the same, and says that it is not to be believed.
+        let tool = host.answer(&Call::Status).unwrap();
+        let tool: Value = serde_json::from_str(&tool).unwrap();
+        assert_eq!(tool["stale"], cycles.is_none(), "{tool}");
         let status = if cycles.is_none() { "warn" } else { "pass" };
         assert_eq!(got["status"], status, "{got}");
         if cycles.is_none() {

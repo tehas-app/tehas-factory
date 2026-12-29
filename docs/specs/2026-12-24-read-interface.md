@@ -296,7 +296,8 @@ its source could not be read. The health run names such fields in `checks.unknow
 `live/health.json`, and the server leaves a named field out and answers `stale` true.
 It does not look at the source itself, which can be whole again by then. It does so
 only for `hold` and `held`, whose file it reads itself. The tool `factory_status` has
-no such mark. Where the running cycles could not be read the health run warns and says so, so neither
+no such mark, and says `stale` true where the running cycles could not be read. There
+the health run warns and says so too, so neither
 answer has `status` `pass` then.
 
 ### Parameters and paging

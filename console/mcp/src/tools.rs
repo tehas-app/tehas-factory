@@ -226,7 +226,7 @@ fn status_schema() -> Value {
             "stale",
             prop(
                 "boolean",
-                "True when time, queue.time or generatedAt is more than ten minutes old: the counts and the cycles can be that old. Left out when none of the three can be read.",
+                "True when time, queue.time or generatedAt is more than ten minutes old: the counts and the cycles can be that old. True also when which cycles run could not be read: an empty cycles does not mean none then. Otherwise left out when none of the three can be read.",
             ),
         ),
         (
@@ -1399,6 +1399,11 @@ fn status(live: &Path) -> Result<StatusAnswer, ReadError> {
         None => Some(Unread::new()),
         Some(names) => serde_json::from_value::<Unread>(names.clone()).ok(),
     };
+    // An empty list that stands for one nobody could read is no word that
+    // nothing runs, and a reader leaves what is stale alone.
+    let is_known = unread
+        .as_ref()
+        .is_some_and(|names| !names.contains(&Field::Cycles));
     Ok(StatusAnswer {
         status: scalar_of("status", &health),
         output: scalar_of("output", &health),
@@ -1407,7 +1412,10 @@ fn status(live: &Path) -> Result<StatusAnswer, ReadError> {
         repo: scalar_of("repo", &st),
         paused: scalar_of("paused", &st),
         planning: scalar_of("planning", &st),
-        stale: oldest.map(|t| now() - t > STALE_SECS),
+        stale: match oldest {
+            _ if !is_known => Some(true),
+            oldest => oldest.map(|t| now() - t > STALE_SECS),
+        },
         limit: pick("limit"),
         queue: pick("queue"),
         cycles: cycle_rows(pick("cycles").and_then(|c| serde_json::from_value(c).ok())),
