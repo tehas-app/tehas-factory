@@ -3,11 +3,12 @@
 //! repository or the account names them. The caller starts git its own way and
 //! puts the [`Pins`] in front of its words.
 
+use crate::call::{run_read, Caps};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Mutex;
+use std::time::Duration;
 
 /// The words that stand for every call, and the events they name.
 macro_rules! fixed {
@@ -102,7 +103,9 @@ fn version(git: &str, ask: &dyn Fn() -> Command) -> Option<Version> {
     if let Some(v) = known().get(git) {
         return Some(*v);
     }
-    let (status, said) = answer(ask().arg("--version"))?;
+    let mut ask = ask();
+    ask.arg("--version");
+    let (status, said) = answer(ask)?;
     let v = Version::read(&said).filter(|_| status == Some(0))?;
     known().insert(git.to_string(), v);
     Some(v)
@@ -181,7 +184,7 @@ pub fn pins(git: &str, ask: impl Fn() -> Command) -> Pins {
 fn names(mut ask: Command) -> Option<BTreeSet<String>> {
     ask.env_remove("GIT_CONFIG");
     ask.args(["config", "--name-only", "-z", "--get-regexp", r"^hook\."]);
-    let (status, said) = answer(&mut ask)?;
+    let (status, said) = answer(ask)?;
     // 1 says that no key matches.
     if !matches!(status, Some(0 | 1)) {
         return None;
@@ -200,25 +203,27 @@ fn names(mut ask: Command) -> Option<BTreeSet<String>> {
 /// The most that an answer may be.
 const MOST: u64 = 64 << 10;
 
-/// How a question ended and what it said: None where it did not start, said more
-/// than [`MOST`] or said what is no text.
-fn answer(cmd: &mut Command) -> Option<(Option<i32>, String)> {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
-    let mut said = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .map(|out| out.take(MOST + 1).read_to_end(&mut said));
-    // The pipe is closed by now, so one that says more ends.
-    let status = child.wait().ok()?;
-    read?.ok()?;
-    if said.len() as u64 > MOST {
+/// How long a question may take, the end of its own `timeout` included.
+const ASKED: Duration = Duration::from_secs(45);
+
+/// How a question ended and what it said: None where it did not start, did not end
+/// in its time, said more than [`MOST`] or said what is no text.
+fn answer(cmd: Command) -> Option<(Option<i32>, String)> {
+    answer_in(cmd, ASKED)
+}
+
+fn answer_in(cmd: Command, bound: Duration) -> Option<(Option<i32>, String)> {
+    let caps = Caps {
+        bound,
+        grace: Duration::from_secs(3),
+        ceiling: Some(MOST),
+    };
+    let ended = run_read(cmd, None, caps)?;
+    if ended.out.over || !ended.out.read {
         return None;
     }
-    Some((status.code(), String::from_utf8(said).ok()?))
+    let said = String::from_utf8(ended.out.bytes).ok()?;
+    Some((Some(ended.status?), said))
 }
 
 #[cfg(test)]
