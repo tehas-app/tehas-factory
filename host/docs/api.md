@@ -1096,7 +1096,7 @@ running, and one cycle's still running.
 
 | Field | Meaning |
 | --- | --- |
-| `drained` | `true` when no poll held its lock and no cycle runs. `false`: a cycle still runs, a poll held its lock for the whole wait, which counts as work that may start, or which cycles run could not be read |
+| `drained` | `true` when no poll held its lock, no cycle holds its lock, and the state store has no cycle without an end. `false`: a cycle still runs, a poll held its lock for the whole wait, which counts as work that may start, the state store has a cycle without an end whose lock nobody holds, or which cycles run could not be read, from the locks or from the store |
 | `running` | The issues whose cycles hold their lock, lowest first. Empty when none does, and also when they could not be read: only `drained` says that nothing runs |
 | `limit` | The limit the command set, as [`tehas limit --json`](#tehas-limit) prints it but for `api`, which the object above already carries. `drain` always sets no cycles, no planning and no expiry |
 | `limit.state` | `ok` for the limit `drain` writes; the other three states only when the file it just wrote cannot be read back |
@@ -1107,9 +1107,20 @@ running, and one cycle's still running.
 | `limit.set` | When the limit was written, as [`set`](#tehas-limit) of `tehas limit --json`. A drain over a drain keeps the first one's |
 
 Exit 0 when no cycle is running; 3 when some still are at the end of the
-wait, a poll held its lock for the whole of it, or which cycles run could not
-be read; 64 on a bad argument; 78
-without an instance.
+wait, a poll held its lock for the whole of it, the state store has a cycle
+without an end whose lock nobody holds, or which cycles run could not be read; 64
+on a bad argument; 78 without an instance.
+
+A cycle without an end whose lock nobody holds is in most cases one that was
+killed. A poll ends its record once the cycle has not been heard from for two
+minutes, also while the factory is drained, and `--wait` waits for that. Where the
+lock file is gone nothing shows that the cycle is, and no poll ends the record:
+`tehas stop <issue>` ends the cycle or its record.
+
+A store that cannot be read is never `drained`. [`tehas state
+check`](#tehas-state-check) looks at it. To stop the host all the same, perhaps to
+mend that store, see that `systemctl --user list-units 'tehas-cycle@*'` and
+`docker ps --filter name=tehas-work-` both show no cycle.
 
 ## tehas freeze and tehas thaw
 
