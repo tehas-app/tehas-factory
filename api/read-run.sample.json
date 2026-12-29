@@ -4,7 +4,7 @@
     "attempt": 2,
     "cacheRead": 310000,
     "cacheWrite": 42000,
-    "cap": "time",
+    "cap": "provider-outage",
     "change": 14,
     "concurrent": 2,
     "dispatches": 6,
@@ -12,8 +12,9 @@
     "endpoint": "local",
     "exitCode": 1,
     "failedStep": "review",
-    "failureCause": "the model gave no answer",
-    "failureKind": "model",
+    "failureCause": "the provider did not answer",
+    "failureKind": "provider",
+    "faultClass": "provider",
     "filed": [
       {
         "issue": 20,
@@ -46,10 +47,11 @@
     "oomKills": 0,
     "outcome": "parked",
     "output": 9400,
-    "parkReason": "review-loop",
-    "providerOutage": false,
+    "parkReason": "cap:provider-outage",
+    "providerOutage": true,
     "queueWait": 35,
     "resultSchema": 4,
+    "retry": true,
     "reviewHeld": true,
     "roles": [
       {
