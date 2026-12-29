@@ -10,7 +10,8 @@
 //! tables: they see one that is gone, and not one that is missing. From vX.Y.0 on it is frozen: a patch whose file says another thing
 //! than that of vX.Y.0 is neither tagged nor built. One kind may grow, what the
 //! package holds: a fix can need a new program on the same day. And pi-rukas may
-//! move within its major. The release then names what is new.
+//! move within its major. The release then names what is new, and a changed
+//! api/plugins-default too ([`plugins`]).
 //!
 //! What belongs to a feature that is still being built is not in the list: nobody
 //! relies on it yet. It comes in with the change that ships the feature.
@@ -19,6 +20,8 @@ use crate::notes;
 use crate::requires::{self, No, SINCE};
 use serde_json::{Map, Value};
 use std::path::Path;
+
+mod plugins;
 
 pub const FILE: &str = "console/xtask/relied-on.json";
 
@@ -125,12 +128,15 @@ pub fn held(tag: &str, text: Option<&str>, first: Option<&str>) -> Result<Vec<St
     ))
 }
 
-/// [`held`] for `tag`, whose list is read at `rev` of the checkout `root`.
+/// [`held`] for `tag`, whose list is read at `rev` of the checkout `root`, and
+/// what a patch changes of the plugins' entries.
 pub fn held_at(root: &Path, tag: &str, rev: &str) -> Result<Vec<String>, No> {
     let Some(of) = requires::texts(root, tag, rev, FILE)? else {
         return Ok(Vec::new());
     };
-    held(tag, of.own.as_deref(), of.first.as_deref()).map_err(No::Refused)
+    let mut told = held(tag, of.own.as_deref(), of.first.as_deref()).map_err(No::Refused)?;
+    told.extend(plugins::told_at(root, tag, rev)?);
+    Ok(told)
 }
 
 #[cfg(test)]
