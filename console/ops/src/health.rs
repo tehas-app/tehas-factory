@@ -3916,13 +3916,16 @@ mod tests {
             },
             NOW - 40,
         );
-        let path = {
-            let dir = concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../test/fixtures/status-json"
-            );
-            std::path::Path::new(dir).join("lab.health.json")
-        };
+        is_fixture("lab.health.json", &r);
+    }
+
+    /// `r` is the health file `name` that the status samples are made of. With
+    /// TEHAS_SAMPLES_WRITE it is written there.
+    fn is_fixture(name: &str, r: &J) {
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test/fixtures/status-json"
+        );
         if std::env::var_os("TEHAS_SAMPLES_WRITE").is_some_and(|v| !v.is_empty()) {
             // The same jq pass the status samples beside it go through.
             let mut child = std::process::Command::new("jq")
@@ -3939,14 +3942,43 @@ mod tests {
                 .expect("the report reaches jq");
             let out = child.wait_with_output().expect("jq answers");
             assert!(out.status.success(), "jq refused the report");
-            fs::write(&path, out.stdout).expect("the fixture is written");
+            fs::write(Path::new(dir).join(name), out.stdout).expect("the fixture is written");
         }
-        let want = fixture("lab.health.json");
         assert_eq!(
-            J::parse(&want).expect("the fixture reads").dump(),
+            J::parse(&fixture(name)).expect("the fixture reads").dump(),
             r.dump(),
-            "lab.health.json: the report makes another object; write it again with TEHAS_SAMPLES_WRITE=1"
+            "{name}: the report makes another object; write it again with TEHAS_SAMPLES_WRITE=1"
         );
+    }
+
+    /// The health files of a cycle that has begun and not reported yet, and of
+    /// a run that could not publish the views, so that the cycles are those of
+    /// the run before. The rows are as the store's `publish` writes them.
+    #[test]
+    fn the_health_fixtures_of_running_cycles_are_reports() {
+        let begun = r#""startedAt":1792245575,"step":"starting","statusText":"""#;
+        let heard = r#""startedAt":1792236000,"updatedAt":1792245480,"step":"review","statusText":"Reviewing the change.""#;
+        for (name, row, old_views) in [
+            ("starting.health.json", begun, false),
+            ("cycles-unread.health.json", heard, true),
+        ] {
+            let h = home("running-fixture");
+            h.write(
+                Live::Status,
+                r#"{"generatedAt":"2026-10-17T13:59:30Z","queued":[],"running":[{"number":12}],"awaiting":[],"stopped":[]}"#,
+            );
+            h.write(
+                Live::Running,
+                &format!(
+                    r#"{{"cycles":[{{"issue":12,"running":true,"status":"running",{row},"console":"console-12.txt","attempt":3,"how":"approved","by":"alice"}}],"last":null}}"#
+                ),
+            );
+            let given = Given {
+                old_views,
+                ..Given::default()
+            };
+            is_fixture(name, &report(&h.0, &given, NOW - 40));
+        }
     }
 
     #[test]

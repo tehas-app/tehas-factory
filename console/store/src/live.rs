@@ -25,9 +25,10 @@
 //!
 //! The plain dashboard, tehasbot health, tehas dev and the MCP server read
 //! these views. publish renders the cycle views from the
-//! heartbeats and from the ends cycle-end records. A running cycle not heard
-//! from for two minutes whose issue lock (state/cycles/<issue>.lock) is free
-//! is shown as lost.
+//! heartbeats and from the ends cycle-end records. A cycle is shown from the
+//! moment it is on record: until its first heartbeat its step is `starting` and
+//! it has no `updatedAt`. A running cycle not heard from for two minutes whose
+//! issue lock (state/cycles/<issue>.lock) is free is shown as lost.
 
 use crate::lock;
 use crate::verbs::{self, j, line, list, obj, refuse, Args, Fail, Kind, Q};
@@ -238,7 +239,10 @@ struct View {
     step: String,
     text: String,
     started_at: i64,
+    /// When it was last heard from; its start while it was not.
     updated_at: i64,
+    /// Whether a heartbeat of this attempt is there.
+    is_heard: bool,
     at: StepAt,
     /// The start's attempt, how and account, `None` for a cycle run by hand:
     /// what `tehas status` prints as the cycle's id, `how` and `by`.
@@ -257,11 +261,15 @@ impl View {
             ("step", j(self.step.as_str())),
             ("statusText", j(self.text.as_str())),
             ("startedAt", j(self.started_at)),
-            ("updatedAt", j(self.updated_at)),
+        ];
+        if self.is_heard || !self.running {
+            pairs.push(("updatedAt", j(self.updated_at)));
+        }
+        pairs.extend([
             ("console", j(format!("console-{}.txt", self.issue))),
             ("attempt", j(self.attempt)),
             ("how", j(self.how.as_str())),
-        ];
+        ]);
         if let Some(by) = &self.by {
             pairs.push(("by", j(by.as_str())));
         }
@@ -329,24 +337,32 @@ struct Read {
 fn read(home: &Path, c: &Connection, now: i64) -> Result<Read, Fail> {
     let mut q = c
         .prepare(
-            "SELECT h.issue, h.running, h.status, h.step, h.text, c.started_at, h.at,
-               h.step_number, h.step_total, h.round, h.round_limit, h.step_since,
-               c.attempt, c.how, c.started_by
-             FROM heartbeats h JOIN cycles c ON c.issue = h.issue
-             WHERE h.at = (SELECT max(at) FROM heartbeats WHERE issue = h.issue)
-               AND h.at >= c.started_at",
+            "SELECT c.issue, coalesce(h.running, 1), h.status, h.step, h.text, c.started_at,
+               coalesce(h.at, c.started_at), h.step_number, h.step_total, h.round,
+               h.round_limit, h.step_since, c.attempt, c.how, c.started_by, h.at IS NOT NULL
+             FROM cycles c LEFT JOIN heartbeats h ON h.issue = c.issue AND h.at >= c.started_at
+               AND h.at = (SELECT max(at) FROM heartbeats WHERE issue = c.issue)
+             WHERE h.at IS NOT NULL OR c.ended_at IS NULL",
         )
         .q()?;
     let rows: Vec<View> = q
         .query_map([], |r| {
+            let is_heard: bool = r.get(15)?;
+            // What a cycle's first heartbeat says before its driver names a step.
+            let first = |word: &str| if is_heard { "" } else { word }.to_string();
             Ok(View {
                 issue: r.get(0)?,
                 running: r.get(1)?,
-                status: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                step: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                status: r
+                    .get::<_, Option<String>>(2)?
+                    .unwrap_or_else(|| first("running")),
+                step: r
+                    .get::<_, Option<String>>(3)?
+                    .unwrap_or_else(|| first("starting")),
                 text: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
                 started_at: r.get(5)?,
                 updated_at: r.get(6)?,
+                is_heard,
                 at: StepAt {
                     number: r.get(7)?,
                     total: r.get(8)?,

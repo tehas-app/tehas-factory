@@ -624,9 +624,10 @@ fields, so one reader reads both.
 
 `runningKnown` in `tehas status --json`, from 2.4, says whether `running` is
 every running cycle. It is `false` only beside a `state` other than `pass`. A
-program takes the factory for idle only on `true` beside an empty `running`.
-The field may be missing, as from an earlier release: `running` then says no
-more than it did there.
+program takes the factory to run no cycle only on `true` beside an empty
+`running`. That says nothing of planning turns, and it is as of `time`: who is
+about to stop a host asks `tehas drain`. The field may be missing, as from an
+earlier release: `running` then says no more than it did there.
 
 `testFeatures` in `tehas status --json`, with `read`, `features` and `lab`,
 reports a lab build, and that a release reads no `TEHAS_TEST_FEATURES`, so a

@@ -4,8 +4,9 @@
 //! api/status.limit-changed.json (the limit changed after the health file was
 //! written), api/status.lab.json (TEHAS_TEST_FEATURES set on a lab build),
 //! api/status.harness-unknown.json (a harness none of whose values can be
-//! read: all six null, never left out) and api/status.cycles-unread.json (not
-//! every running cycle could be read), are what
+//! read: all six null, never left out), api/status.cycles-unread.json (not
+//! every running cycle could be read) and api/status.starting.json (a cycle that
+//! has begun and not reported yet), are what
 //! console status json (console/src/status.rs) makes of the health files in
 //! test/fixtures/status-json/, with the previews' list beside one of them and
 //! the limit's file beside two, at a fixed time. A program that
@@ -39,6 +40,7 @@ const SAMPLES: &[&str] = &[
     "lab",
     "harness-unknown",
     "cycles-unread",
+    "starting",
 ];
 
 fn api(name: &str) -> PathBuf {

@@ -2,6 +2,9 @@
 //! themselves write what the server answers from. What the dispatcher, the
 //! dashboard's run and the commands leave is written here as they write it.
 
+mod common;
+
+use common::schema_errors;
 use mcp::tools::{answer, no_links, Call, Dirs, Output};
 use serde_json::{json, Value};
 use tehas_core::home::{Home, Live, State};
@@ -59,11 +62,18 @@ impl Host {
         std::fs::write(self.root.join("answers"), text).unwrap();
     }
 
-    fn start_cycle(&self) -> Held {
+    /// A cycle on record that has not been heard from yet.
+    fn begin_cycle(&self) -> Held {
         let lock = self.home.cycle_note(ISSUE, "lock");
         let held = Held::take(std::fs::File::create(&lock).unwrap()).unwrap();
         let root = self.root.path();
         tehas_ops::store::call(root, &Verb::CycleStartByHand { issue: ISSUE }).unwrap();
+        held
+    }
+
+    fn start_cycle(&self) -> Held {
+        let held = self.begin_cycle();
+        let root = self.root.path();
         let beat = Verb::CycleHeartbeat {
             issue: ISSUE,
             attempt: None,
@@ -304,4 +314,39 @@ fn an_empty_list_of_cycles_is_served_only_of_a_view_that_held_none() {
     host.publish_is_refused(false);
     host.health_runs();
     is_told(Some(1));
+}
+
+// Harm: a factory with a cycle that has just begun is answered as idle, and is
+// updated or stopped under it.
+#[test]
+fn a_cycle_that_was_not_heard_from_yet_is_in_every_answer() {
+    let host = Host::new("begun");
+    let _held = host.begin_cycle();
+    host.health_runs();
+    let read = |text: &str| -> Value { serde_json::from_str(text).unwrap() };
+    let health = std::fs::read_to_string(host.home.live(Live::Health)).unwrap();
+    let health = &read(&health)["checks"];
+    assert_eq!(health["unknown"], json!([]));
+    let tool = read(&host.answer(&Call::Status).unwrap());
+    let route = read(&host.fields());
+    for (of, answer) in [("health", health), ("tool", &tool), ("route", &route)] {
+        let rows = answer["cycles"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{of}: {answer}");
+        let row = &rows[0];
+        assert_eq!(row["issue"], ISSUE, "{of}");
+        assert_eq!(row["running"], true, "{of}");
+        assert_eq!(row["status"], "running", "{of}");
+        assert_eq!(row["step"], "starting", "{of}");
+        assert!(row["startedAt"].is_string(), "{of}");
+        // When it last reported: it has not.
+        assert!(row["time"].is_null(), "{of}: {row}");
+    }
+    assert_eq!(
+        (&tool["stale"], &route["stale"]),
+        (&json!(false), &json!(false))
+    );
+    // The server answers with no status at all where one row does not fit.
+    let mut whole = route.clone();
+    whole["api"] = json!(1);
+    assert_eq!(schema_errors("read-status", &whole.to_string()), "");
 }

@@ -3,20 +3,70 @@
   "time": "2026-10-17T13:59:40Z",
   "output": "Which cycles run could not be read, so one may be running: live/running.json is missing or broken, or the state store was busy. The next run looks again.",
   "checks": {
-    "queue": {"time": "2026-10-17T13:59:30Z", "paused": false, "inLine": 0, "building": 1, "review": 0, "stopped": 0},
-    "cycle": {"issue": 12, "running": true, "status": "running", "step": "review", "startedAt": "2026-10-17T11:20:00Z", "time": "2026-10-17T13:58:00Z"},
+    "queue": {
+      "time": "2026-10-17T13:59:30Z",
+      "paused": false,
+      "inLine": 0,
+      "building": 1,
+      "review": 0,
+      "stopped": 0
+    },
+    "cycle": {
+      "issue": 12,
+      "running": true,
+      "status": "running",
+      "step": "review",
+      "startedAt": "2026-10-17T11:20:00Z",
+      "time": "2026-10-17T13:58:00Z",
+      "attempt": 3,
+      "how": "approved",
+      "by": "alice",
+      "statusText": "Reviewing the change.",
+      "console": "console-12.txt"
+    },
     "cycles": [
-      {"issue": 12, "running": true, "status": "running", "step": "review", "startedAt": "2026-10-17T11:20:00Z", "time": "2026-10-17T13:58:00Z",
-       "attempt": 3, "how": "approved", "by": "alice"}
+      {
+        "issue": 12,
+        "running": true,
+        "status": "running",
+        "step": "review",
+        "startedAt": "2026-10-17T11:20:00Z",
+        "time": "2026-10-17T13:58:00Z",
+        "attempt": 3,
+        "how": "approved",
+        "by": "alice",
+        "statusText": "Reviewing the change.",
+        "console": "console-12.txt"
+      }
     ],
+    "last": null,
     "plans": [],
     "failed": [],
     "disk": null,
     "slice": null,
     "demand": null,
-    "limit": {"state": "none"},
-    "pause": {"flag": null},
+    "limit": {
+      "state": "none"
+    },
+    "order": {
+      "state": "none"
+    },
+    "pause": {
+      "flag": null
+    },
     "platform": null,
-    "unknown": ["cycles"]
+    "harness": null,
+    "units": null,
+    "backup": null,
+    "upkeep": null,
+    "poll_cost": null,
+    "epics": null,
+    "mcp": null,
+    "hostMessages": {
+      "list": []
+    },
+    "unknown": [
+      "cycles"
+    ]
   }
 }

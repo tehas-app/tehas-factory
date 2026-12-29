@@ -1,0 +1,70 @@
+{
+  "status": "pass",
+  "time": "2026-10-17T13:59:40Z",
+  "output": "Working on #12.",
+  "checks": {
+    "queue": {
+      "time": "2026-10-17T13:59:30Z",
+      "paused": false,
+      "inLine": 0,
+      "building": 1,
+      "review": 0,
+      "stopped": 0
+    },
+    "cycle": {
+      "issue": 12,
+      "running": true,
+      "status": "running",
+      "step": "starting",
+      "startedAt": "2026-10-17T13:59:35Z",
+      "time": null,
+      "attempt": 3,
+      "how": "approved",
+      "by": "alice",
+      "statusText": "",
+      "console": "console-12.txt"
+    },
+    "cycles": [
+      {
+        "issue": 12,
+        "running": true,
+        "status": "running",
+        "step": "starting",
+        "startedAt": "2026-10-17T13:59:35Z",
+        "time": null,
+        "attempt": 3,
+        "how": "approved",
+        "by": "alice",
+        "statusText": "",
+        "console": "console-12.txt"
+      }
+    ],
+    "last": null,
+    "plans": [],
+    "failed": [],
+    "disk": null,
+    "slice": null,
+    "demand": null,
+    "limit": {
+      "state": "none"
+    },
+    "order": {
+      "state": "none"
+    },
+    "pause": {
+      "flag": null
+    },
+    "platform": null,
+    "harness": null,
+    "units": null,
+    "backup": null,
+    "upkeep": null,
+    "poll_cost": null,
+    "epics": null,
+    "mcp": null,
+    "hostMessages": {
+      "list": []
+    },
+    "unknown": []
+  }
+}

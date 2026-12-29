@@ -14,6 +14,9 @@
   "limit": {
     "state": "none"
   },
+  "order": {
+    "state": "none"
+  },
   "running": [
     {
       "issue": 12,
@@ -22,6 +25,8 @@
       "how": "approved",
       "by": "alice",
       "status": "running",
+      "statusText": "Reviewing the change.",
+      "console": "console-12.txt",
       "updatedAt": "2026-10-17T13:58:00Z",
       "attempt": 3,
       "progress": {

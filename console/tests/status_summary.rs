@@ -437,6 +437,32 @@ fn status_json_a_busy_factory_lists_its_running_cycles() {
     shape(&r.out);
 }
 
+// Harm: a factory with a cycle that has just begun is told as idle, and is
+// updated or stopped under it.
+#[test]
+fn a_cycle_on_record_that_was_not_heard_from_yet_is_running() {
+    let w = World::new("json-begun");
+    arm_site(&w);
+    let r = w.store_locked(12, &["cycle-start", "12", "--by-hand"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let r = status_then(&w, &[]);
+    has(&r.out, "#12 running, step starting, started ");
+    let r = w.summary(&["--json"]);
+    shape(&r.out);
+    let v = json_of(&r);
+    assert_eq!(v["runningKnown"], true);
+    let rows = v["running"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{v}");
+    let row = &rows[0];
+    assert_eq!(row["issue"], 12);
+    assert_eq!(row["status"], "running");
+    assert_eq!(row["progress"]["step"], "starting");
+    assert!(
+        row["since"].is_string() && row.get("updatedAt").is_none(),
+        "{row}"
+    );
+}
+
 #[test]
 fn status_json_a_held_factory_says_why_and_the_room_under_each_cap() {
     let w = World::new("json-held");

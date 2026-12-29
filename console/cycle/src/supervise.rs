@@ -500,6 +500,11 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
         ));
         return 78;
     }
+    // The cycle is in the live view from here on, and the view names this file:
+    // it has no line of an earlier attempt.
+    let layout = Home::new(home);
+    let _ = std::fs::create_dir_all(layout.live_dir());
+    let _ = std::fs::File::create(layout.live_console(g.issue));
     let start: Option<StartRow> = serde_json::from_value(answer.clone()).ok();
     // The record this start ended as lost: its line is this start's.
     if let Some(lost) = start.as_ref().and_then(|s| s.replaced) {

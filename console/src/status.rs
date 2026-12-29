@@ -51,6 +51,9 @@ use tehas_core::verb::Verb;
 
 /// The age after which a health file is not believed.
 pub const MAX_AGE: i64 = 600;
+/// How far ahead of the clock its time may be: one written while it is read is
+/// a second ahead.
+const AHEAD: i64 = 60;
 
 pub fn main(given: &[String]) -> u8 {
     let usage = || {
@@ -1117,12 +1120,15 @@ fn test_features(checks: &J) -> Option<(bool, bool, Vec<String>)> {
 }
 
 /// Whether `rows` are all the cycles that run: true, or false when they are at
-/// least those. None when that cannot be told: the health file is stale or of a
-/// factory that does not say, it says so in a way this does not know, or it
-/// has a cycle that is no row of the answer.
-fn is_running_known(checks: &J, rows: &[J], stale: bool) -> Option<bool> {
+/// least those. None when that cannot be told: the health file is stale, of a
+/// time that is not yet or of a factory that does not say, it says so in a way
+/// this does not know, or it has a cycle that is no row of the answer.
+fn is_running_known(h: &J, rows: &[J], now: i64, stale: bool) -> Option<bool> {
+    let checks = h.get("checks");
     let unread: Unread = serde_json::from_str(&checks.get(unread::KEY).dump()).ok()?;
-    if stale {
+    // A clock that was set back makes no file old.
+    let is_ahead = h.get("time").as_str().and_then(from_iso_jq) > Some(now + AHEAD);
+    if stale || is_ahead {
         return None;
     }
     if unread.contains(&Field::Cycles) {
@@ -1155,7 +1161,7 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         .iter()
         .filter_map(cycle_row)
         .collect();
-    let running_known = is_running_known(checks, &running, stale).map_or(J::Null, J::Bool);
+    let running_known = is_running_known(h, &running, now, stale).map_or(J::Null, J::Bool);
     let planning = checks
         .get("plans")
         .items()
@@ -2668,6 +2674,19 @@ mod tests {
         ] {
             assert_eq!(&known(&checks, false), want, "{checks}");
             assert_eq!(known(&checks, true), None, "stale: {checks}");
+        }
+        // A time well ahead is that of a clock that was set back since.
+        for (time, want) in [(NOW + AHEAD, Some(true)), (NOW + AHEAD + 1, None)] {
+            let time = tehas_core::time::iso(time);
+            let health = h(&format!(
+                r#"{{"status":"pass","time":"{time}","checks":{{"cycles":[],"unknown":[]}}}}"#
+            ));
+            let said = status_json(&health, NOW, false);
+            assert_eq!(
+                said.get("runningKnown").dump(),
+                want.map_or("null".into(), |w: bool| w.to_string()),
+                "{time}"
+            );
         }
     }
 

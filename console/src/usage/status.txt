@@ -40,6 +40,7 @@ With --json the same facts as one object on standard output, for a program
    "pushFault": {"at": "...", "login": "tehas-bot", "line": "..."},
    "limit": {"state": "none"},
    "running": [{"issue": 12, "since": "...", "progress": {"step": "review"}}],
+   "runningKnown": true,
    "planning": [{"issue": 7, "turn": 2, "since": "..."}],
    "demand": {"waiting": 2, "oldestWait": 5400},
    "hold": {"why": "count", "text": "holding: ..."},
