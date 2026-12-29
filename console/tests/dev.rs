@@ -2076,7 +2076,9 @@ fn a_disposable_clone_that_could_not_be_made_leaves_nothing() {
     let real = String::from_utf8(out.stdout).unwrap().trim().to_string();
     d.w.stub(
         GIT_BIN,
-        &format!(r#"case " $* " in *'.p-fay.making fetch '*) exit 1 ;; esac; exec {real} "$@""#),
+        &format!(
+            r#"case " $* " in *'.p-fay.making '*' fetch '*) exit 1 ;; esac; exec {real} "$@""#
+        ),
     );
     let r = d.dev(&["p-fay", "--disposable"]);
     assert_eq!(r.rc, 78, "{}", r.out);
@@ -2190,7 +2192,7 @@ fn a_disposable_session_starts_at_the_tip_the_product_remote_has_now() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(read(d.t().join("calls/docker.head")).trim_end(), tip);
     // The fetch is bounded, as the clone's own is.
-    has(&read(d.t().join("calls/timeout")), "fetch");
+    has(&read(d.t().join("calls/timeout")), " fetch ");
     assert_eq!(git(&d.checkout, &["rev-parse", "origin/main"]), tip);
     assert_eq!(d.devs_with("p-ida"), Vec::<String>::new());
 }
@@ -2387,7 +2389,7 @@ fn a_disposable_start_whose_marker_cannot_be_written_refuses_with_78() {
     d.w.stub(
         GIT_BIN,
         &format!(
-            r#"case " $* " in *" -C {c} fetch -q --no-tags origin "*) chmod 555 '{devs}' ;; esac; exec {real} "$@""#,
+            r#"case " $* " in *" -C {c} "*" fetch -q --no-tags origin "*) chmod 555 '{devs}' ;; esac; exec {real} "$@""#,
             c = d.checkout.display(),
         ),
     );

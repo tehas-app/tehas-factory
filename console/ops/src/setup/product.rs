@@ -5,10 +5,11 @@
 
 use super::{status_of, tool, Vars};
 use std::process::{Command, Stdio};
+use tehas_core::git_call::{self, At};
 
 fn git(vars: &Vars, work: &str) -> Command {
-    let mut cmd = tool(vars, "git");
-    cmd.args(["-C", work]).env("GIT_TERMINAL_PROMPT", "0");
+    let mut cmd = git_call::by(|git| tool(vars, git), At::Checkout(work.as_ref()));
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd
 }
 
@@ -340,6 +341,34 @@ mod tests {
             fast_forward(&v, n),
             left(n, "git cannot read it as a checkout")
         );
+    }
+
+    #[test]
+    fn no_program_of_the_checkout_is_run() {
+        let d = scratch("monitor");
+        let (work, _) = behind(d.path());
+        plant_read(d.path());
+        let v = vars_at(d.path());
+        // The stub answers the fetch, so its words are looked at.
+        let words = d.path().join("fetch-words");
+        let stub = d.path().join("bin").join(tehas_core::testing::GIT_BIN);
+        let text = fs::read_to_string(&stub).unwrap();
+        let told = format!("*) echo \"$*\" >{}; exit 0;;", words.display());
+        assert!(text.contains("*) exit 0;;"));
+        tehas_core::testing::write_exe(&stub, text.replace("*) exit 0;;", &told)).unwrap();
+        let marker = d.path().join("ran");
+        tehas_core::testing::names_programs(&work, &marker).unwrap();
+        // git itself runs it.
+        run(&work, &["status", "--porcelain"]);
+        assert!(marker.exists(), "the fixture's programs do not run");
+        fs::remove_file(&marker).unwrap();
+        let before = head(&v, &work);
+        let said = fast_forward(&v, work.to_str().unwrap());
+        assert_ne!(head(&v, &work), before, "{said}");
+        assert!(!marker.exists(), "a program of the checkout ran");
+        let words = fs::read_to_string(&words).unwrap();
+        let pins = tehas_core::git_pins::PINS.join(" ");
+        assert!(words.contains(&pins), "{words}");
     }
 
     /// The law of the road before the git: a kept token past its time

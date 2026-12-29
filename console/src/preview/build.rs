@@ -8,6 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use tehas_core::git_call::{self, At};
 use tehas_ports::{Access, Outcome};
 
 /// The exit of a remote the code host refused: the configuration error.
@@ -189,17 +190,15 @@ impl Preview {
     /// `-C`, git goes on upward from a damaged one and works in a person's
     /// repository that holds the home.
     pub(super) fn git(&self) -> Command {
-        let mut git = Command::new("git");
-        git.arg("--git-dir").arg(&self.bare).stdin(Stdio::null());
+        let mut git = git_call::git(At::Bare(&self.bare));
+        git.stdin(Stdio::null());
         git
     }
 
     /// The product checkout knows the address and how to sign in to it. Read
     /// on every build, so a repository that moved is followed here too.
     fn origin(&self, host: &mut super::Host) -> Option<String> {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(&self.work_repo)
+        let out = git_call::git(At::Checkout(self.work_repo.as_ref()))
             .args(["config", "--get", "remote.origin.url"])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -232,7 +231,7 @@ impl Preview {
     fn clone_follows(&self, url: &str) -> bool {
         let done = |git: &mut Command| git.status().is_ok_and(|status| status.success());
         if !self.bare.is_dir() {
-            let init = Command::new("git")
+            let init = git_call::git(At::New)
                 .args(["init", "-q", "--bare"])
                 .arg(&self.bare)
                 .stdin(Stdio::null())

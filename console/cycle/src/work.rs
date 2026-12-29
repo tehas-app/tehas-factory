@@ -898,16 +898,7 @@ fn gap(home: &Path, issue: u64, kept: &Path, record: &str, log: &Path) -> String
 }
 
 fn git_email() -> String {
-    let out = Command::new("git")
-        .args(["config", "--global", "user.email"])
-        .stdin(Stdio::null())
-        .output();
-    out.map(|o| {
-        String::from_utf8_lossy(&o.stdout)
-            .trim_end_matches('\n')
-            .to_string()
-    })
-    .unwrap_or_default()
+    tehas_core::git_call::global("user.email", Stdio::null())
 }
 
 /// One cycle of tehas work. Its exit status.

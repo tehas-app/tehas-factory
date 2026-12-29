@@ -2353,13 +2353,13 @@ What each registered feature leaves visible while its flag is off:
 
 Shipped in 2.4, and on: the lean driver has been the only driver since 2.4
 (T13). The switch has no off state: a line of `TEHAS_LEAN=off` stops every
-command with exit 78 and says to take the line out or set it to on.
+command with exit 78 and says to take the line out.
 
 - `tehas api --json` has `"lean": true` in `flags`, and the word `lean` in
   `features`.
 - `TEHAS_DRIVER` loads with an empty value or with `lean`; a line of
   `classic` stops every command with exit 78 and says the lean driver is
-  the only driver since 2.4: take the line out or set it to lean. The word
+  the only driver since 2.4: take the line out. The word
   stays in the rules file as an inert name through 2.x.
 - A start with no driver label runs lean. A start asked for by a label on
   an issue whose text holds no `pi-spec v1` block starts nothing and asks

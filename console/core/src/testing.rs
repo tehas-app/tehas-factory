@@ -109,6 +109,28 @@ pub fn asks_nothing(out: &str) {
     assert_eq!(email, EMAIL, "the run's EMAIL");
 }
 
+/// The clone in `dir` names programs in its settings that each leave the file
+/// `marker`: a file system monitor and the hooks that a fetch, a checkout and a
+/// merge run.
+pub fn names_programs(dir: &Path, marker: &Path) -> io::Result<()> {
+    let git = dir.join(".git");
+    let touch = format!("touch '{}'", marker.display());
+    let config = git.join("config");
+    let text = fs::read_to_string(&config)?;
+    fs::write(
+        config,
+        format!("{text}[core]\n\tfsmonitor = \"{touch}; false\"\n"),
+    )?;
+    fs::create_dir_all(git.join("hooks"))?;
+    for hook in ["reference-transaction", "post-checkout", "post-merge"] {
+        write_exe(
+            git.join("hooks").join(hook),
+            format!("#!/bin/sh\n{touch}\n"),
+        )?;
+    }
+    Ok(())
+}
+
 /// Make `path` an executable (mode 0755) that holds `body`.
 pub fn write_exe(path: impl AsRef<Path>, body: impl AsRef<[u8]>) -> io::Result<()> {
     let path = path.as_ref();

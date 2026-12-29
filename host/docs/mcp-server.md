@@ -240,7 +240,10 @@ fsmonitor, whatever its `.git/config` and `.gitattributes` say. It reads no
 config but the clone's own file, and runs no `git`. A diff is made from the
 files as git stores them.
 
-A path that is no directory stops `tehas mcp` with 78. One that is not a git
+A path that is no directory stops `tehas mcp` with 78, and so does one in
+`~/tehas/work` or `~/tehas/dev`, which belong to the cycles and the sessions:
+name a clone of its own. So does a linked worktree, whose repository is in
+another folder. One that is not a git
 repository with a commit, or is a shallow clone, whose history would stop
 short, stops the server with 78 and one line that names the setting.
 

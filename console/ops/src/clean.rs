@@ -73,6 +73,7 @@
 use crate::account;
 use crate::store::{self, bounded, merged};
 use serde_json::json;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
@@ -82,6 +83,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use tehas_core::cycle_notes::Note;
+use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::lock::{Held, Probe};
 use tehas_core::sandbox::DOCKER;
@@ -1495,29 +1497,32 @@ impl Run {
         if !dotgit.is_file() {
             return Err(2);
         }
-        let (Some(git), Some(timeout)) = (which("git"), which("timeout")) else {
-            return Err(2);
+        let timeout = which("timeout")
+            .filter(|t| t.len() > 1 && t.starts_with('/'))
+            .ok_or(2u8)?;
+        let works = &self.works;
+        let found = Cell::new(true);
+        let start = |git: &str| {
+            let git = which(git).filter(|g| g.len() > 1 && g.starts_with('/'));
+            found.set(git.is_some());
+            // With no git the command is `timeout` alone, which starts nothing.
+            let mut cmd = Command::new(&timeout);
+            cmd.args(["-k", "5", "30"])
+                .args(git)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", "/nonexistent")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_COUNT", "0");
+            cmd
         };
-        if !(git.len() > 1 && git.starts_with('/') && timeout.len() > 1 && timeout.starts_with('/'))
-        {
+        let mut ask = git_call::by(start, At::Checkout(p));
+        if !found.get() {
             return Err(2);
         }
-        let works = &self.works;
-        let asked = Command::new(&timeout)
-            .args(["-k", "5", "30", &git, "-C"])
-            .arg(p)
-            .args([
-                "-c",
-                "core.fsmonitor=false",
-                "rev-parse",
-                "--absolute-git-dir",
-            ])
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", "/nonexistent")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_COUNT", "0")
+        let asked = ask
+            .args(["rev-parse", "--absolute-git-dir"])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()

@@ -47,7 +47,7 @@ t_contains "$(t_calls git)" "fetch --tags --force origin"
 t_case "a pi-rukas fetch that fails names the step and git's reason"
 all_present
 t_stub git "case \"\$*\" in
-  *fetch*) echo 'fatal: the remote did not answer' >&2; exit 128 ;;
+  *' fetch '*) echo 'fatal: the remote did not answer' >&2; exit 128 ;;
   *ls-remote*) printf '%s\trefs/tags/v3.0.81\n' $rukas_head ;;
   *rev-parse*) echo $rukas_stub_behind ;;
   *) echo 'git version 2.53.0' ;;
@@ -66,7 +66,7 @@ rukas_lost() {
   *cat-file*) [ -e \"\$T/fetched-by-id\" ] ;;
   *'fetch -q origin $rukas_head'*) [ -z \"\${BY_ID_FAILS:-}\" ] || { echo 'fatal: not our ref' >&2; exit 128; }; : >\"\$T/fetched-by-id\" ;;
   *ls-remote*) printf '%s\trefs/tags/v3.0.81\n' $rukas_head ;;
-  *checkout*) : >\"\$T/checked-out\" ;;
+  *' checkout -q '*) : >\"\$T/checked-out\" ;;
   *rev-parse*) if [ -e \"\$T/checked-out\" ]; then echo $rukas_head; else echo $rukas_stub_behind; fi ;;
   *) echo 'git version 2.53.0' ;;
 esac"
@@ -89,7 +89,7 @@ t_run "$bootstrap user"
 T_ENV=(BOOTSTRAP_OS_RELEASE="$T/os-ubuntu" PATH="$T_PATH")
 t_eq "$t_rc" 1
 t_contains "$t_out" "bootstrap: the pi-rukas clone in $T/home/tehas/repos/pi-rukas does not hold $rukas_head, and a fetch of its tags and of the commit by id did not bring it: fatal: not our ref"
-t_lacks "$(t_calls git)" "checkout"
+t_lacks "$(t_calls git)" " checkout -q"
 rm -rf "$T/home/tehas/repos" "$T/fetched-by-id" "$T/checked-out"
 
 t_case "check reports a pi-rukas behind its newest release"
@@ -106,7 +106,7 @@ rm -f "$T"/calls/*
 t_run "$bootstrap user"
 t_eq "$t_rc" 1
 t_contains "$t_out" "no pi-rukas commit for PI_RUKAS_FOLLOW=$PI_RUKAS_FOLLOW in $PI_RUKAS_REPO"
-t_lacks "$(t_calls git)" "fetch"
+t_lacks "$(t_calls git)" " fetch "
 
 t_case "with no console yet the user part leaves pi-rukas for after install.sh"
 all_present
@@ -118,7 +118,7 @@ t_eq "$t_rc" 0
 t_contains "$t_out" "pi-rukas waits for install.sh, then run ./bootstrap.sh user again"
 t_contains "$t_out" "user part done"
 t_lacks "$(t_calls git)" "ls-remote"
-t_lacks "$(t_calls git)" "checkout"
+t_lacks "$(t_calls git)" " checkout -q"
 t_run "$bootstrap check"
 t_eq "$t_rc" 1
 t_contains "$(grep '^pi-rukas ' <<<"$t_out")" "after install.sh: no console names the commit"

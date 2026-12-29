@@ -99,6 +99,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tehas_core::file::{held, open_below, write_below};
+use tehas_core::git_call::{self, At};
 use tehas_core::plan::{criteria_directive, WHY_MAX};
 
 /// `find ! -size +1024k`: a carried file is at most this long.
@@ -359,8 +360,8 @@ pub(super) fn place(tree: &str, keep: &str, branch: &str, first: bool) -> u8 {
 
 fn note_commit(tree: &str, keep: &str) -> io::Result<()> {
     let noted = File::create(format!("{keep}/commit"))?;
-    let status = Command::new("git")
-        .args(["-C", tree, "rev-parse", "HEAD"])
+    let status = git_call::git(At::Checkout(tree.as_ref()))
+        .args(["rev-parse", "HEAD"])
         .stdout(noted)
         .status()?;
     if status.success() {
@@ -394,8 +395,8 @@ fn pin(tree: &str, keep: &str, branch: &str) {
         ));
         return;
     }
-    let moved = Command::new("git")
-        .args(["-C", tree, "checkout", "-q", "-B", branch, pin])
+    let moved = git_call::git(At::Checkout(tree.as_ref()))
+        .args(["checkout", "-q", "-B", branch, pin])
         .stderr(Stdio::null())
         .status();
     if !moved.is_ok_and(|s| s.success()) {

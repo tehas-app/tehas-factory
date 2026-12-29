@@ -441,7 +441,7 @@ fn the_check_2_1_asks_refuses_a_pi_rukas_the_release_has_no_image_for() {
             } else {
                 "release:3.0"
             };
-            has(&holds.out, &format!("set PI_RUKAS_FOLLOW={set},"));
+            has(&holds.out, &format!("; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW={set} ("));
         }
     }
 }
