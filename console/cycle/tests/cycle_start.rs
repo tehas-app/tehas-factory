@@ -114,6 +114,25 @@ fn systemds_invocation_id_is_a_start_from_the_unit_too() {
     assert_eq!(work_calls(&w), "");
 }
 
+/// The live view names the console of a cycle from its start on.
+// Harm: the lines of an earlier attempt are read as those of this one.
+#[test]
+fn a_cycle_begins_with_an_empty_console() {
+    let mut w = World::new("start-console");
+    deny_gh(&w);
+    w.env("TEHAS_CYCLE_FROM", "unit");
+    let console = Home::new(&w.home).live_console(7);
+    fs::create_dir_all(console.parent().unwrap()).unwrap();
+    fs::write(&console, "a line of the attempt before\n").unwrap();
+    // A start that is refused is no attempt, and leaves the file.
+    assert_eq!(w.run7().rc, 77);
+    assert_ne!(fs::read_to_string(&console).unwrap(), "");
+    w.approve("alice", "approved", 1_760_000_000, &[]);
+    let r = w.run7();
+    assert_eq!(cycle(&w, "7")["attempt"], 1, "{}", r.out);
+    assert_eq!(fs::read_to_string(&console).unwrap(), "");
+}
+
 /// A row whose proof is a comment starts nothing, whatever the instance sets.
 #[test]
 fn a_start_from_the_unit_refuses_a_comment_row() {

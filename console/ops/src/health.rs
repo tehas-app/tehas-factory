@@ -937,7 +937,7 @@ mod run_tests {
         let mut s = Store::new("old-view");
         s.queue();
         assert_eq!(s.run(), 0);
-        assert_eq!(s.health()["checks"].get("unknown"), None);
+        assert_eq!(s.health()["checks"]["unknown"], serde_json::json!([]));
         s.refuses_publish(Publish::Views, 1, "store: busy #0: the read is held");
         assert_eq!(s.run(), 0);
         let checks = &s.health()["checks"];
@@ -2581,12 +2581,10 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     .into_iter()
     .filter_map(|(field, is_read)| (!is_read).then_some(field))
     .collect();
-    // Only when there is one: the health file of a factory that read all it
-    // says is as it was.
-    if !unread.is_empty() {
-        let names = serde_json::to_string(&unread).expect("names serialise");
-        checks.push((unread::KEY, J::parse(&names).expect("a list of names")));
-    }
+    // An empty list too: without the key a reader cannot tell a factory that
+    // read all from one that does not say.
+    let names = serde_json::to_string(&unread).expect("names serialise");
+    checks.push((unread::KEY, J::parse(&names).expect("a list of names")));
     // TEHAS_READ_ONLY (#608): said only when on, so a health file of any
     // other instance is as it was.
     if tehas_core::read_only::on() {
@@ -2793,7 +2791,7 @@ mod tests {
         let is_whole = |h: &Home| {
             let r = h.report(&Given::default());
             assert_eq!(said(&r), ("pass".into(), "Idle, taking work.".into()));
-            assert_eq!(names(h, &Given::default()), "null");
+            assert_eq!(names(h, &Given::default()), "[]");
         };
         is_whole(&h);
         let t = "2026-10-17T14:00:00Z";
@@ -2810,10 +2808,10 @@ mod tests {
             }
             for text in whole {
                 h.write(file, text);
-                assert_eq!(names(&h, &Given::default()), "null", "{text}");
+                assert_eq!(names(&h, &Given::default()), "[]", "{text}");
             }
             fs::remove_file(h.at().live(file)).unwrap();
-            let is_none = names(&h, &Given::default()) == "null";
+            let is_none = names(&h, &Given::default()) == "[]";
             if let Some(was) = was {
                 h.write(file, &was);
             }
@@ -2903,7 +2901,7 @@ mod tests {
             assert_eq!(managed(version, name), r#"["manager"]"#);
         }
         for (version, name) in [("-", "-"), ("", ""), ("v0.9.0", "-"), ("v0.9.0", "a")] {
-            assert_eq!(managed(version, name), "null");
+            assert_eq!(managed(version, name), "[]");
         }
     }
 
@@ -3918,13 +3916,16 @@ mod tests {
             },
             NOW - 40,
         );
-        let path = {
-            let dir = concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../test/fixtures/status-json"
-            );
-            std::path::Path::new(dir).join("lab.health.json")
-        };
+        is_fixture("lab.health.json", &r);
+    }
+
+    /// `r` is the health file `name` that the status samples are made of. With
+    /// TEHAS_SAMPLES_WRITE it is written there.
+    fn is_fixture(name: &str, r: &J) {
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test/fixtures/status-json"
+        );
         if std::env::var_os("TEHAS_SAMPLES_WRITE").is_some_and(|v| !v.is_empty()) {
             // The same jq pass the status samples beside it go through.
             let mut child = std::process::Command::new("jq")
@@ -3941,14 +3942,43 @@ mod tests {
                 .expect("the report reaches jq");
             let out = child.wait_with_output().expect("jq answers");
             assert!(out.status.success(), "jq refused the report");
-            fs::write(&path, out.stdout).expect("the fixture is written");
+            fs::write(Path::new(dir).join(name), out.stdout).expect("the fixture is written");
         }
-        let want = fixture("lab.health.json");
         assert_eq!(
-            J::parse(&want).expect("the fixture reads").dump(),
+            J::parse(&fixture(name)).expect("the fixture reads").dump(),
             r.dump(),
-            "lab.health.json: the report makes another object; write it again with TEHAS_SAMPLES_WRITE=1"
+            "{name}: the report makes another object; write it again with TEHAS_SAMPLES_WRITE=1"
         );
+    }
+
+    /// The health files of a cycle that has begun and not reported yet, and of
+    /// a run that could not publish the views, so that the cycles are those of
+    /// the run before. The rows are as the store's `publish` writes them.
+    #[test]
+    fn the_health_fixtures_of_running_cycles_are_reports() {
+        let begun = r#""startedAt":1792245575,"step":"starting","statusText":"""#;
+        let heard = r#""startedAt":1792236000,"updatedAt":1792245480,"step":"review","statusText":"Reviewing the change.""#;
+        for (name, row, old_views) in [
+            ("starting.health.json", begun, false),
+            ("cycles-unread.health.json", heard, true),
+        ] {
+            let h = home("running-fixture");
+            h.write(
+                Live::Status,
+                r#"{"generatedAt":"2026-10-17T13:59:30Z","queued":[],"running":[{"number":12}],"awaiting":[],"stopped":[]}"#,
+            );
+            h.write(
+                Live::Running,
+                &format!(
+                    r#"{{"cycles":[{{"issue":12,"running":true,"status":"running",{row},"console":"console-12.txt","attempt":3,"how":"approved","by":"alice"}}],"last":null}}"#
+                ),
+            );
+            let given = Given {
+                old_views,
+                ..Given::default()
+            };
+            is_fixture(name, &report(&h.0, &given, NOW - 40));
+        }
     }
 
     #[test]

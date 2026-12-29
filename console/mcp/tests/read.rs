@@ -243,7 +243,8 @@ fn both_doors_mask_the_same_words_of_the_host() {
     // As old as the health file of the fixture says that it is.
     let hold = json!({"time": "2026-01-01T00:00:00Z", "why": "red", "hold": bare});
     std::fs::write(host.home.live_dir().join("dispatch.json"), hold.to_string()).unwrap();
-    let t = iso(now() - 600);
+    // Far from the age at which a door calls it stale, as the two are asked in turn.
+    let t = iso(now() - 300);
     std::fs::write(logs.join("dispatch.log"), format!("{t} skip #7: {bare}\n")).unwrap();
     let file = "work-7-261029-085206.jsonl.result.json";
     let result = json!({"issues": [{"issue": 7, "causeReason": bare, "userAction": bare,

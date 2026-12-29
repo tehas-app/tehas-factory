@@ -195,7 +195,9 @@ the views of the cycles it did not keep before it writes anything, so a
 publish that fails on a write leaves no cycle that has ended shown as
 running.
 `tehas work`, `tehasbot cycle` after a cycle ends, `tehasbot health` and the
-poll call it. A running cycle not heard from for two minutes whose lock file
+poll call it. A cycle is in the view from the moment its start is on record. Until
+its first heartbeat its step is `starting`, its row has no `updatedAt`, and its
+console is empty. A running cycle not heard from for two minutes whose lock file
 is found free is shown as `lost`, and its end is kept as lost when the issue
 starts again. A missing lock file, or a missing `state/cycles`, does not make
 a cycle lost: the cycle may still hold its lock on a file that was removed.
@@ -476,8 +478,9 @@ finding down for the server and warns on standard error.
 
 `checks.unknown` lists what the run could not read among the things that would
 otherwise look like none: `output`, `queue`, `cycles`, `demand`, `harness` and
-`manager`. It is left out when all of them were read. An empty `checks.cycles`
-means that no cycle runs only when `cycles` is not in the list. `cycles` is in it
+`manager`. It is an empty list when all of them were read, and only a health file
+of a release before 2.4 has no such list. An empty `checks.cycles` means that no
+cycle runs only when the list is there and `cycles` is not in it. `cycles` is in it
 also when the store was busy and `live/running.json` is of an earlier run,
 `harness` when the image or the followed commit did not answer, and `manager`
 when its two settings hold no version of the shape above. With `cycles` in the
