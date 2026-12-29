@@ -68,6 +68,7 @@ pub mod question;
 pub mod queue_lists;
 pub mod raise;
 pub mod read_folder;
+pub mod read_front;
 pub mod read_keys;
 pub mod read_only;
 pub mod refresh;
@@ -94,6 +95,7 @@ pub mod textcheck;
 pub mod time;
 pub mod token_ask;
 pub mod units;
+pub mod unread;
 pub mod verb;
 pub mod version;
 

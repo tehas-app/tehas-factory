@@ -31,6 +31,7 @@
 //!   console tehas read confirm
 //!   console tehas remote offers|take|download|token|check-in|result|stopped ...
 //!   console tehas|tehasbot mcp serve|key
+//!   console tehasbot read serve
 //!   console tehasbot health
 //!   console tehasbot status
 //!   console tehasbot adapter-token [--cycle | --session | --lend | --read | --release] [--check]
@@ -50,8 +51,8 @@
 
 use crate::{
     answer, api, blockers, clean, console, dev, disk, epics, export, freeze, github, health,
-    history, holds, host_message, labels, mcp, order, preview, question, queue, read, read_cert,
-    remote, start, state, status, stop, wake,
+    history, holds, host_message, labels, mcp, order, preview, question, queue, read_cert, remote,
+    start, state, status, stop, wake,
 };
 use std::env;
 use std::os::unix::process::ExitStatusExt;
@@ -241,7 +242,7 @@ pub fn tehas(given: &[String]) -> u8 {
         "host-message" => host_message::main(rest),
         "read-cert" => read_cert::main(rest),
         "read-key" => tehas_ops::read_key::main(rest),
-        "read" => read::planned(&given[0]),
+        "read" => read_cert::confirm::main(rest),
         "remote" => remote::main(rest),
         "resume" => holds::resume(rest),
         "drain" => holds::drain(rest),
@@ -295,6 +296,7 @@ pub fn tehasbot(given: &[String]) -> u8 {
         Some("health") => health::loaded(),
         Some("status") => queue::main(),
         Some("mcp") => mcp::main(&given[1..]),
+        Some("read") => tehas_ops::read_serve::main(&given[1..]),
         Some("adapter-token") => github::main(&given[1..]),
         Some("git-credential") => github::git_credential(&given[1..]),
         // The 2.1 word answers as the new verb does; the route said its notice (front.rs).
@@ -303,7 +305,7 @@ pub fn tehasbot(given: &[String]) -> u8 {
         Some("github-writes") => refuses_writes(),
         _ => {
             eprintln!(
-                "console tehasbot: usage: health | status | mcp | adapter-token [--cycle | --session | --lend | --read | --release] [--check] | git-credential get|store|erase"
+                "console tehasbot: usage: health | status | mcp | read | adapter-token [--cycle | --session | --lend | --read | --release] [--check] | git-credential get|store|erase"
             );
             64
         }
@@ -385,6 +387,7 @@ pub fn check(given: &[String]) -> u8 {
         ["tehas", "order"] => order::words(rest).map(|_| ()),
         ["tehas", "blockers"] => blockers::words(rest).map(|_| ()),
         ["tehas" | "tehasbot", "mcp"] => mcp::words(rest).map(|_| ()),
+        ["tehasbot", "read"] => tehas_ops::read_serve::words(rest),
         ["tehas", "start"] => start::words(rest).map(|_| ()),
         ["tehas", "answer"] => answer::words(rest).map(|_| ()),
         ["tehas", "question"] => question::words(rest).map(|_| ()),

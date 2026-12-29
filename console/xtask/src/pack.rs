@@ -46,6 +46,7 @@ fn fail<T>(code: u8, msg: impl Into<String>) -> Result<T, Fail> {
 pub const PROGRAMS: &[(&str, &str)] = &[
     ("--analytics", "analytics"),
     ("--mcp", "tehas-mcp"),
+    ("--read", "tehas-read"),
     ("--store", "store"),
     ("--attach", "attach"),
     ("--dispatch", "tehas-dispatch"),

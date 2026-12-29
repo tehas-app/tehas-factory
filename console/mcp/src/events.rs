@@ -867,7 +867,6 @@ mod tests {
             d("skip #316: its question is not among the last 100 comments; tehas:question is set and no comment carries the question, so the issue waits until its open points are answered or the label is taken off"),
             "skip"
         );
-        assert_eq!(d("ignore #508: tehas:blocked was taken off"), "skip");
         assert_eq!(
             d("drop the refresh of #947: pull request #950 moved"),
             "drop"

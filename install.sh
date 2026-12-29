@@ -37,7 +37,8 @@
 # libexec/tehas-mcp, libexec/store, libexec/attach, libexec/tehas-dispatch and
 # libexec/tehas-cycle; the MCP server is
 # built static (musl), because it runs in a container that has none of the
-# host's libraries. Beside each, <name>.stamp holds two checksums: of the
+# host's libraries. So is the read server, libexec/tehas-read, the second
+# program of console/mcp. Beside each, <name>.stamp holds two checksums: of the
 # source it was built from and of the program itself. A program is built
 # again only when its source has changed or it is not the one that was
 # installed, and the build that fetches the crates from the network is the
@@ -240,6 +241,7 @@ program_label() {
   case $1 in
     console) echo "the console" ;;
     tehas-mcp) echo "the MCP server" ;;
+    tehas-read) echo "the read server" ;;
     store) echo "the store" ;;
     attach) echo "the attachment checker" ;;
     tehas-dispatch) echo "the dispatcher" ;;
@@ -249,7 +251,10 @@ program_label() {
   esac
 }
 # program_triple <name>: the target a program is built for, empty for the host's.
-program_triple() { case $1 in tehas-mcp | tehas-forge) echo x86_64-unknown-linux-musl ;; esac; }
+program_triple() { case $1 in tehas-mcp | tehas-read | tehas-forge) echo x86_64-unknown-linux-musl ;; esac; }
+# program_package <name>: the package that has the program, its own but for the
+# read server, the second program of the MCP server's.
+program_package() { case $1 in tehas-read) echo tehas-mcp ;; *) echo "$1" ;; esac; }
 # The build asks cargo for --offline first, so a host that has fetched once needs
 # no network, and asks again without it when cargo says a crate is missing from
 # its cache. cargo_miss_words is the one list of what cargo prints for that: a
@@ -271,7 +276,8 @@ cargo_build() {
       return 2
       ;;
   esac
-  args+=(--quiet --manifest-path "$root/console/Cargo.toml" --target-dir "$target" ${triple:+--target "$triple"} -p "$1")
+  args+=(--quiet --manifest-path "$root/console/Cargo.toml" --target-dir "$target" ${triple:+--target "$triple"} -p "$(program_package "$1")")
+  [ "$1" != tehas-read ] || args+=(--bin "$1")
   build_cmd="cargo ${args[*]}"
   out=$(timeout "$build_timeout" env "${hidden[@]}" CARGO_ENCODED_RUSTFLAGS= CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false TEHAS_LAB_BUILD="$lab" \
     ${triple:+"CC_x86_64_unknown_linux_musl=$CC_x86_64_unknown_linux_musl"} cargo "${args[@]}" 2>&1) && rc=0 || rc=$?
@@ -780,6 +786,7 @@ files=(
   "systemd/tehas-mcp.service|$units/tehas-mcp.service|644"
   "systemd/tehas-mcp-fetch.socket|$units/tehas-mcp-fetch.socket|644"
   "systemd/tehas-mcp-fetch@.service|$units/tehas-mcp-fetch@.service|644"
+  "systemd/tehas-read.service|$units/tehas-read.service|644"
   "systemd/tehas-preview.service|$units/tehas-preview.service|644"
   "systemd/tehas-preview.timer|$units/tehas-preview.timer|644"
   "systemd/tehas-preview-sweep.service|$units/tehas-preview-sweep.service|644"
@@ -961,7 +968,7 @@ login_fix=$(TEHAS_RELEASE_REPO=${TEHAS_RELEASE_REPO:-} "$loaded_console" update 
 program_puts=()
 program_stamps=()
 gate_store=$TEHAS_HOME/libexec/store
-compiled=(console analytics tehas-mcp store attach tehas-dispatch tehas-cycle tehas-forge)
+compiled=(console analytics tehas-mcp tehas-read store attach tehas-dispatch tehas-cycle tehas-forge)
 compiled+=(${featured_programs[@]+"${featured_programs[@]}"})
 # The compiled programs first, the console, analytics, the MCP server, the
 # store and the attachment checker, the members of the Cargo workspace in

@@ -2453,13 +2453,13 @@ migration, `tehas-<schema>-<time>.db`, are kept beside them and never removed.
 
 ```
 tehas drain --wait 3600         # start nothing, wait for the running cycles
-systemctl --user stop 'tehas-*.timer' 'tehas-*.path' tehas-mcp.service
+systemctl --user stop 'tehas-*.timer' 'tehas-*.path' tehas-mcp.service tehas-read.service
 systemctl --user list-units 'tehas-*' --state=active   # wait until no service is listed
 cd ~/tehas/state
 mv tehas.db tehas.db.broken; rm -f tehas.db-wal tehas.db-shm
 cp backup/tehas-<YYYYMMDD>.db tehas.db && chmod 600 tehas.db
 tehas state check
-systemctl --user start tehas-mcp.service
+systemctl --user start tehas-mcp.service tehas-read.service   # each ends at once while its setting is off
 systemctl --user start $(systemctl --user list-unit-files 'tehas-*.timer' 'tehas-*.path' --state=enabled --no-legend | cut -d' ' -f1)
 tehas limit clear
 ```
@@ -2476,6 +2476,22 @@ copy that version reads, `tehas-<schema>-<time>.db`. Restore that copy with the
 commands above as far as `tehas state check`, run `tehas update --to <version>`
 again, and only then start the units. What was recorded after the copy was made
 is not in it, so there is no way back that keeps it.
+
+**Going back from 2.4 to a 2.3**, stop the server of the read interface first,
+where it runs. 2.3 knows neither its unit nor its command, and would leave its port
+open:
+
+```
+systemctl --user disable --now tehas-read.service
+```
+
+`tehas update --to <version>` does this itself before it installs a version without
+the unit, and installs nothing when it does not work. It also takes the unit out of
+the follow-ups that an unfinished update left, for 2.3 runs no line that names a
+unit it does not know. A checkout that a person moves back does neither: run
+`tehas update --pending` before that, until it says that nothing is owed.
+`~/tehas/read` stays. Before the unit is started again on a later 2.4, run the steps
+for a return from 2.3 under [tehas read-cert](/tools-control#tehas-read-cert).
 
 **Going back from 2.3 to a 2.2**, also take away two kinds of file that 2.3 keeps
 beside the store. Do it after `tehas state check` has read the older copy, and

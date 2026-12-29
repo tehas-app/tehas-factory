@@ -6,7 +6,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version.workspace = true
 publish = false
-# The one test target below is listed by hand and nothing else under tests/ is
+# The two test targets below are listed by hand and nothing else under tests/ is
 # discovered: each of the nine suite files is a module of tests/main.rs, and
 # autotests would also link every one of them as a test target of its own.
 autotests = false
@@ -19,6 +19,12 @@ path = "src/lib.rs"
 name = "tehas-mcp"
 path = "src/main.rs"
 
+# The read interface (src/read.rs), a program of its own: its TLS and its keys
+# are in no other.
+[[bin]]
+name = "tehas-read"
+path = "src/bin/tehas-read.rs"
+
 # The nine suite files of tests/ are modules of this one rather than nine test
 # targets, so they link one binary instead of nine that each carried their own
 # copy of the harness and of this crate (#1116). A test keeps its own name, so
@@ -27,11 +33,24 @@ path = "src/main.rs"
 name = "mcp"
 path = "tests/main.rs"
 
+# `tehas-read front` alone, in a program of its own: three of its tests hold a
+# time against a time, and the roster runs a program with such a test by itself
+# (xtask/lean/src/timed.rs). It uses nothing of the harness above.
+[[test]]
+name = "read_front"
+path = "tests/read_front.rs"
+
 [dependencies]
 flate2 = "1"
 # The shared checkout (src/git.rs): read only, no process, no network.
 gix = { version = "0.90", default-features = false, features = ["blame", "revision", "sha1"] }
 regex = "1"
+# The wait on many sockets (src/read/serve.rs), and the sockets and the process's
+# own protections of the part on the host (src/read_front.rs), without unsafe.
+rustix = { version = "1", default-features = false, features = ["event", "fs", "net", "process", "std"] }
+# The TLS of the read interface (src/read/tls.rs), by the provider that the
+# adapter has: 1.3 alone, no logging.
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -44,6 +63,9 @@ tehas-core = { path = "../core" }
 tehas-ports = { path = "../ports" }
 
 [dev-dependencies]
+# The certificates of the read interface's tests (tests/reader.rs): the library
+# under its TLS.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 # The core's test hook (core/src/testing.rs), for the tests of this crate too.
 tehas-core = { path = "../core", features = ["testing"] }
 # This crate's law of its socket reads the shared port-opening check

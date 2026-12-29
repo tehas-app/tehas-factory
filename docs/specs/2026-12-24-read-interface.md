@@ -1,6 +1,6 @@
 # Spec: the factory's read interface
 
-**Status**: proposed, 2026-12-24. For release 2.4. Nothing here is built.
+**Status**: proposed, 2026-12-24. For release 2.4, and built in parts: no release has it yet.
 Read once for correctness and three times for security. All readings are taken in.
 Tracked as tehas-app/tehas-factory#5936.
 
@@ -154,7 +154,11 @@ beside the container:
 container and the part on the host, and writes the kept log and the time (see "The
 access log" and "An old state is noticed"). If the container or the part on the host
 ends, the other is ended too, the open connections and the port are closed, and systemd
-starts all of it again. A 78 is passed on and is not started again. The health check
+starts all of it again. A 78 is passed on and is not started again. A mount holds a folder and
+not its name. So the part on the host knows the four folders by device and inode from before
+the container starts, and looks at once and then each minute: when another folder stands under a name, it
+closes the port and ends with 1, and the new start judges the new folder and mounts it. A folder
+that a person exchanges and puts back within one start is not noticed. The health check
 asks through port 8083, so it sees every part.
 
 The container belongs to Docker and not to the unit. When the unit's own process is killed
@@ -282,7 +286,19 @@ answer has it until the release that brings work orders fills it for both doors.
 factory, such as the live files and the snapshot, gives `no-source` when it is
 missing. The dispatcher's log is different: a new factory has none until its first
 poll. With no such log, events and decisions answer 200 with an empty list. A log
-that is there and cannot be read gives `no-source` on both.
+that is there and cannot be read gives `no-source` on both, and so does a folder of
+logs that is not there. A stop reason is answered without that folder too: its `result`
+is `gone`, as the tool says.
+
+**The status says what it does not know.** An empty list of cycles, a count of nought
+and a field left out all read as none. So whoever finds a field empty also says when
+its source could not be read. The health run names such fields in `checks.unknown` of
+`live/health.json`, and the server leaves a named field out and answers `stale` true.
+It does not look at the source itself, which can be whole again by then. It does so
+only for `hold` and `held`, whose file it reads itself. The tool `factory_status` has
+no such mark, and says `stale` true where the running cycles could not be read. There
+the health run warns and says so too, so neither
+answer has `status` `pass` then.
 
 ### Parameters and paging
 
@@ -487,8 +503,12 @@ unknown.
 - `{id}`, `{n}` and `{file}` in an address are parameters too. One that has not the
   right form, or a `{file}` that is none of the words, gets `bad-parameter` with
   its name. A good word that this run has no log for gets `no-log`.
+- `parameter` for a name that the route does not know is the word `unknown`. The name that
+  was sent is not repeated, because a key could stand there.
 - A body of any length is refused with `bad-request`. A `Content-Length` of 0 is no
   body.
+- `no-source` is also the refusal where the answer made from the file does not fit its
+  schema: a reader is never sent one that it could take wrongly.
 - `source` is a word: `live`, `runs`, `logs`, `keys` or `read-log`. It is never a file's
   address on the host.
 - A missing key, a wrong one and a removed one all get `no-key`. Nobody learns
@@ -791,6 +811,7 @@ The server speaks TLS 1.3 only, with HTTP/1.1, no session tickets and no early
 data. All readers are new, so nothing older is needed. The keys are exchanged by
 X25519MLKEM768, X25519 or P-256, in this order, and by nothing else. The program names the
 three itself and does not take the library's own list, which can change with an update.
+Of the ways that a client begins with, the server takes the first in this order.
 The first of them keeps traffic that is recorded today closed to a later quantum computer.
 
 **Where the private key is.** In `~/tehas/read/`, in the same file as its
@@ -852,7 +873,8 @@ tehas read confirm
 private key.
 
 It also gives `state`, one word, and `alive`, the time last written, when there is one. The
-word is judged by the same function as the start of the server (see "An old state is
+word is of the time alone, not of the keys: those have `closed` in `read-key list`. It is judged by
+the same function as the start of the server (see "An old state is
 noticed"): `good`, `new` for a folder with no key, no certificate and no time, `old`, `ahead`,
 `missing`, or `clock` while the system does not call its clock synchronised. `show` writes
 nothing by it. A reader may show the word to a person and say since when the factory stood.
@@ -1034,7 +1056,9 @@ connection through unopened to one factory's port 8083 and to nothing else. TLS
 then ends in the workshop and in the factory, and the host's proxy sees no key.
 How it is built is the industry's to decide. This interface must only allow it:
 the server ignores the name a client asks for in the handshake, so a forwarder
-may use it to pick the factory.
+may use it to pick the factory. It can be any name that DNS could have, or none.
+A text that is no such name, as one with a space, is refused with an alert by the
+TLS library.
 
 ## The feature word
 

@@ -3660,7 +3660,7 @@ fn stand_in(name: &str, instead: Option<&str>) -> String {
             0,
         ),
         "analytics" | "attach" | "store" => ("--help", "usage: NAME <words>", 64),
-        "tehas-mcp" => ("--help", "usage: NAME <words>", 78),
+        "tehas-mcp" | "tehas-read" => ("--help", "usage: NAME <words>", 78),
         _ => ("--help", "Usage:\n  NAME <words>", 0),
     };
     let asked = asked.replace(' ', "\\ ");
@@ -4017,6 +4017,7 @@ fn the_step_waits_for_the_words_the_programs_say() {
         ("attach/src/main.rs", "usage: attach "),
         ("store/src/lib.rs", "usage: store "),
         ("mcp/src/main.rs", "usage: tehas-mcp "),
+        ("mcp/src/read/program.rs", "usage: tehas-read "),
         ("adapter/src/main.rs", " tehas-adapter "),
         ("cycle/src/main.rs", " tehas-cycle "),
         ("dispatch/src/main.rs", " tehas-dispatch "),

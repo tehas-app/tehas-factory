@@ -815,7 +815,7 @@ fn upstream_option(name: &str) -> &'static str {
     }
 }
 
-const SYSTEMCTL: &str = "systemctl";
+pub(crate) const SYSTEMCTL: &str = "systemctl";
 /// The unit of the MCP server, by the one name it has on every host.
 const MCP_UNIT: &str = "tehas-mcp.service";
 

@@ -146,9 +146,9 @@ fn run_once_with(keys: Option<&str>, dashboard: Option<&str>, args: &[&str]) -> 
     )
 }
 
-struct Server {
+pub struct Server {
     child: Child,
-    port: u16,
+    pub port: u16,
     log: BufReader<ChildStderr>,
     first: String,
     // Kept alive beside the child: the served fake the server reads its
@@ -186,7 +186,7 @@ impl Server {
     }
 
     /// The same, with one more setting in the environment when `set` names one.
-    fn start_full(
+    pub fn start_full(
         live: &str,
         sessions: &str,
         logs: &str,
@@ -321,7 +321,7 @@ impl Server {
         self.child.try_wait().unwrap().is_none()
     }
 
-    fn stop(self) -> String {
+    pub fn stop(self) -> String {
         self.stop_after(0)
     }
 
@@ -1042,7 +1042,7 @@ fn legacy_headers() -> [(&'static str, &'static str); 1] {
     [("MCP-Protocol-Version", "2025-11-25")]
 }
 
-fn post_raw(
+pub fn post_raw(
     method: &str,
     path: &str,
     auth: Option<&str>,
