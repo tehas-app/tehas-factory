@@ -755,10 +755,15 @@ pub(crate) fn search_call(dirs: &Dirs, args: &SearchArgs) -> Result<(Output, Log
     // newest first, which is the order the matches of the answer come in.
     let snap = Snapshot::open(&dirs.sessions, tools::now())?;
     let mut wanted: Vec<Session> = match (&issue, &ids) {
-        (Some(n), _) => snap
-            .sessions()
-            .filter(|s| s.whole("issue") == Some(*n))
-            .collect(),
+        (Some(n), _) => {
+            let mut runs = snap.sessions();
+            let of_issue = runs
+                .by_ref()
+                .filter(|s| s.whole("issue") == Some(*n))
+                .collect();
+            runs.whole()?;
+            of_issue
+        }
         (_, Some(list)) => {
             let mut left: Vec<&str> = list.clone();
             let mut found: Vec<Session> = Vec::with_capacity(list.len());

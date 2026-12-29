@@ -435,6 +435,8 @@ impl Snapshot {
             .ok_or_else(|| bad(Fault::NoDays))?;
         let generated_at = head["generatedAt"].as_str().unwrap_or("").to_string();
         let stale = from_iso(&generated_at).is_none_or(|t| now - t > STALE_SECS);
+        #[cfg(test)]
+        opened::look(&path);
         Ok(Snapshot {
             days,
             generated_at,
@@ -526,5 +528,26 @@ impl Iterator for Sessions {
                 return Some(session);
             }
         }
+    }
+}
+
+/// A test's look at a snapshot between the reading of its header and that of its
+/// sessions, where it can break it.
+#[cfg(test)]
+pub(crate) mod opened {
+    use std::cell::Cell;
+    use std::path::Path;
+
+    thread_local! {
+        static LOOK: Cell<fn(&Path)> = const { Cell::new(|_| {}) };
+    }
+
+    /// `look` is called for each snapshot that this thread opens from now on.
+    pub(crate) fn watch(look: fn(&Path)) {
+        LOOK.set(look);
+    }
+
+    pub(super) fn look(path: &Path) {
+        LOOK.get()(path);
     }
 }
