@@ -3105,6 +3105,12 @@ and promise nothing** until the release that ships the feature
   because the kept log of the keys has lost lines. `word` is from a fixed list,
   today `log-lost`, and `step` is the command to use. A reader goes by the word,
   and takes one that it does not know as closed.
+- `unlisted` in what `tehas read-key list --json` prints: `{word, step, ids}`,
+  only while the kept log has a key that was not taken out and the list does not hold,
+  so that an older list put back could open it. `word` is `list-lost`, there is no
+  list, or `list-short`, it lacks such a key. `ids` has at most 8 of these keys for the
+  `<id>` of `step`, and is left out with `list-lost`. The keys of the list are what their
+  `state` says. The exit status stays 0.
 - `api/openapi.yaml`, where each route is marked `x-building`, and the schemas
   `api/read-*.schema.json` of the answers, the refusals and the commands'
   objects.
@@ -3338,7 +3344,7 @@ release that ships it. They are the same while `TEHAS_READ_SERVER` is off:
 | 0 | Done; also a key that is not there to remove, and a certificate that is served already |
 | 1 | A file could not be read or written, also the answer itself, a pin fits no waiting certificate, or `read-key make` finds the keys closed |
 | 64 | A bad argument |
-| 75 | Another command held the lock of the folder for too long; nothing was written, and the same command may pass later |
+| 75 | Another command held the lock of the folder for too long; nothing was written, and the same command may pass later. `read-key remove --all` alone has done something: it takes the list of keys away without the lock, says whether that shut every key, and is to be run again |
 | 78 | The home of tehas is not named, or the command is not built yet |
 
 ### tehas remote
