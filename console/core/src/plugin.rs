@@ -434,20 +434,20 @@ mod tests {
     /// Two spellings are one address only where no host can tell them apart.
     #[test]
     fn an_address_has_one_spelling() {
-        let one = "https://github.com/Acme/map";
+        let one = "https://code.example.org/Acme/map";
         for same in [
             one,
-            "https://GitHub.com/Acme/map",
-            "https://github.com:443/Acme/map",
-            "https://github.com/Acme/map/",
+            "https://Code.Example.org/Acme/map",
+            "https://code.example.org:443/Acme/map",
+            "https://code.example.org/Acme/map/",
         ] {
             assert_eq!(repo_spelling(same).as_deref(), Some(one), "{same}");
         }
         for other in [
-            "https://github.com/acme/map",
-            "https://github.com/Acme/map.git",
-            "https://github.com:8443/Acme/map",
-            "https://www.github.com/Acme/map",
+            "https://code.example.org/acme/map",
+            "https://code.example.org/Acme/map.git",
+            "https://code.example.org:8443/Acme/map",
+            "https://www.code.example.org/Acme/map",
         ] {
             let read = repo_spelling(other);
             assert!(read.is_some() && read.as_deref() != Some(one), "{other}");
@@ -455,13 +455,13 @@ mod tests {
         for none in [
             "",
             "map",
-            "http://github.com/Acme/map",
-            "https://github.com",
-            "https://github.com/",
-            "https://github.com/Acme/../map",
-            "https://github.com/Acme//map",
-            "https://github.com/Acme/map?x",
-            "https://github.com/Acme/map\n",
+            "http://code.example.org/Acme/map",
+            "https://code.example.org",
+            "https://code.example.org/",
+            "https://code.example.org/Acme/../map",
+            "https://code.example.org/Acme//map",
+            "https://code.example.org/Acme/map?x",
+            "https://code.example.org/Acme/map\n",
         ] {
             assert_eq!(repo_spelling(none), None, "{none}");
         }

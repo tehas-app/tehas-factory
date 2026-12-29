@@ -53,7 +53,7 @@ const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const CTX: &str = r#"{"trigger":"gate"}"#;
 
 /// The repository of a plugin that keeps files.
-const REPO: &str = "https://github.com/acme/law";
+const REPO: &str = "https://code.example.org/acme/law";
 
 // The peer, as the kernel of this process holds it.
 
