@@ -163,10 +163,12 @@ pub fn lines(conn: &Connection, home: &Path, now: i64) -> rusqlite::Result<Vec<S
         &RUN_FIELDS,
         "WHERE started >= ?1 ORDER BY started DESC, id DESC",
     ))?;
+    // The rows are written in the order the steps ran. A start is in whole
+    // seconds, and a step may have none.
     let mut steps = conn.prepare(&select(
         "run_steps",
         &STEP_FIELDS,
-        "WHERE run_id = ?1 ORDER BY started, step, round",
+        "WHERE run_id = ?1 ORDER BY rowid",
     ))?;
     let mut roles = conn.prepare(&select(
         "run_roles",
