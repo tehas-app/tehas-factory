@@ -307,26 +307,24 @@ fn ran_once(by: &'static str, off: bool) -> (bool, String) {
     (ran, out)
 }
 
-/// An approval of the epic or by comment waits while `tehas:refine` is on the
-/// issue, and starts it at the first poll after a person took that label off.
+/// An approval of the epic waits while `tehas:refine` is on the issue, and
+/// starts it at the first poll after a person took that label off.
 #[test]
-fn an_approval_of_the_epic_or_by_comment_waits_while_tehas_refine_is_on() {
+fn an_approval_of_the_epic_waits_while_tehas_refine_is_on() {
     let refine = Mark::Act(Act::Refine);
-    for from in [From::Epic, From::Comment] {
-        let world = site(from, &[600], &[(MILL, 500, true)]);
-        let world = world.ticket(7, |t| t.mark(refine.clone()));
-        let (w, _served) = host(&world, from);
-        known_as_the_site_writes(&w);
-        let out = w.poll().out + &w.poll().out;
-        assert_eq!(w.started(), "", "{from:?}: {out}");
-        tehas_ports::fake::FakeSite::new(&world)
-            .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test"))
-            .unwrap()
-            .unmark(&world.key(7), &refine)
-            .unwrap();
-        let out = w.poll().out;
-        assert_eq!(w.started(), "7 ", "{from:?}: {out}");
-    }
+    let world = site(From::Epic, &[600], &[(MILL, 500, true)]);
+    let world = world.ticket(7, |t| t.mark(refine.clone()));
+    let (w, _served) = host(&world, From::Epic);
+    known_as_the_site_writes(&w);
+    let out = w.poll().out + &w.poll().out;
+    assert_eq!(w.started(), "", "{out}");
+    tehas_ports::fake::FakeSite::new(&world)
+        .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test"))
+        .unwrap()
+        .unmark(&world.key(7), &refine)
+        .unwrap();
+    let out = w.poll().out;
+    assert_eq!(w.started(), "7 ", "{out}");
 }
 
 /// Over whole polls, from the start of the cycle on: a part that the
@@ -420,8 +418,6 @@ pub(super) struct With {
     /// The turn that waits is the reply of this account, given this many
     /// seconds back.
     pub replied: Option<(&'static str, i64)>,
-    /// The host takes an approval by comment.
-    pub comments: bool,
     /// Epic 5 does not carry the label that its history has on.
     pub bare: bool,
     /// The host only reads.
@@ -449,7 +445,7 @@ pub(super) fn session_in(
     let marks: Vec<_> = marks.chain(plan_on).collect();
     let world = match part && !with.moved {
         true => site_with(&marks, From::Epic, &[700], turns),
-        false => site_with(&marks, From::Comment, &[], turns),
+        false => site_with(&marks, From::Label, &[], turns),
     };
     let reply = format!("{}\nAdopt all.", tehas_dispatch::questions::answer_mark(7));
     let question = plan_body(" ", " ", " ", 1, "");
@@ -518,9 +514,7 @@ pub(super) fn session_in(
     if let Some((n, ago)) = with.hold {
         super::held::said_by(&world, n, credited(&world, "alice"), ago, &[HOLD]);
     }
-    let from = [From::Epic, From::Comment];
-    let from = if with.comments { &from[..] } else { &from[..1] };
-    let (w, _served) = host_of(&world, from);
+    let (w, _served) = host(&world, From::Epic);
     if with.hold.is_some() {
         super::held::manage(&w);
     }

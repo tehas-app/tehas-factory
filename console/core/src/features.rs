@@ -488,9 +488,10 @@ pub const FEATURES: &[Feature] = &[
     },
     // The read interface of 2.4: plain JSON over HTTPS for programs that
     // read a factory (docs/specs/2026-12-24-read-interface.md). Its switch
-    // is a host setting, as TEHAS_MCP is. Its program and its unit join the
-    // row with the server. The commands for its keys work without the switch,
-    // so that the keys can be made first.
+    // is a host setting, as TEHAS_MCP is. Its program and its unit are always
+    // installed, as the MCP server's are, so the row names neither. The
+    // commands for its keys work without the switch, so that the keys can be
+    // made first.
     Feature {
         name: "read-interface",
         stage: Stage::Building,
@@ -1417,6 +1418,32 @@ mod tests {
             stage: Stage::Building,
             ..*find("plugins").unwrap()
         }
+    }
+
+    /// `.tehas/features.toml` is the standard's record of the features and
+    /// this registry is what tehas runs by: they name the same ones, in the
+    /// same state.
+    #[test]
+    fn the_record_of_the_features_and_the_registry_agree() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tehas/features.toml");
+        let record: toml::Table = std::fs::read_to_string(file).unwrap().parse().unwrap();
+        let recorded: BTreeMap<&str, &str> = record["features"]
+            .as_table()
+            .unwrap()
+            .iter()
+            .map(|(name, f)| (name.as_str(), f["state"].as_str().unwrap()))
+            .collect();
+        let here: BTreeMap<&str, &str> = FEATURES
+            .iter()
+            .map(|f| match f.stage {
+                Stage::Building => (f.name, "building"),
+                Stage::Shipped => (f.name, "shipped"),
+            })
+            .collect();
+        assert_eq!(
+            recorded, here,
+            "write .tehas/jigs/specs/feature/<name>.toml, then tehas-jig apply"
+        );
     }
 
     #[test]

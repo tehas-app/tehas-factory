@@ -25,7 +25,7 @@ fn store_told(w: &World) {
 #[test]
 fn a_report_goes_by_the_settings_the_cycle_started_with_whatever_instance_env_says_by_then() {
     for change in [
-        r#"echo TEHAS_SITE_INDEXING=yes >>"$TEHAS_INSTANCE_DIR/instance.env""#,
+        r#"echo TEHAS_SITE_CONSOLE=yes >>"$TEHAS_INSTANCE_DIR/instance.env""#,
         r#"echo "this is ( not shell" >>"$TEHAS_INSTANCE_DIR/instance.env""#,
         r#"echo TEHAS_REPO=other/place >>"$TEHAS_INSTANCE_DIR/instance.env""#,
         r#"echo TEHAS_CYCLE_REPORT=bash >>"$TEHAS_INSTANCE_DIR/instance.env""#,

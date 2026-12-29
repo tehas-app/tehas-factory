@@ -91,9 +91,10 @@ case "$name $1" in
   "store plan-note") echo "{\"api\":1,\"verb\":\"plan-note\",\"ok\":true,\"said\":$(cat "$d/said" 2>/dev/null || echo true)}" ;;
   "store "*) echo "{\"api\":1,\"verb\":\"$1\",\"ok\":true}" ;;
   "docker rm") echo "$3" ;;
-  "git -C") case "$3" in
-      status) cat "$d/dirty" 2>/dev/null ;;
-      rev-parse) echo "abc1234" ;;
+  "git -C") case " $* " in
+      *" --version "*) echo "git version 2.53.0" ;;
+      *" status "*) cat "$d/dirty" 2>/dev/null ;;
+      *" rev-parse "*) echo "abc1234" ;;
     esac ;;
   "systemctl --user") case "$*" in
       *LoadState*) cat "$d/loadstate" 2>/dev/null || echo loaded ;;
@@ -810,6 +811,48 @@ fn a_label_change_whose_reread_cannot_be_read_ends_the_poll() {
     );
     assert_eq!(a.exit, Some(1));
     assert!(t.writes().is_empty());
+}
+
+/// A label that is to come off as it was read stays where it went on or off
+/// since, or where its history cannot be read again.
+#[test]
+fn a_label_that_went_since_it_was_read_does_not_come_off() {
+    let ready = mark(READY);
+    let turn = |on: bool| {
+        let what = match on {
+            true => tehas_ports::Happened::Marked(ready.clone()),
+            false => tehas_ports::Happened::Unmarked(ready.clone()),
+        };
+        tehas_ports::TicketEvent::new(what)
+    };
+    let mut a = json!({"issue": 7, "remove": [READY], "fail": "WARN: failed",
+        "as_read": {"label": READY, "turns": 1}});
+    for (turns, off) in [(1, true), (3, false)] {
+        let mut t = world();
+        let site = open_issues().ticket(7, |i| {
+            (0..turns).fold(i.mark(ready.clone()), |i, k| i.seeded(turn(k % 2 == 0)))
+        });
+        reads_from(&mut t, &site);
+        let done = t.apply(json!([a]));
+        assert_eq!(
+            t.writes().len(),
+            usize::from(off),
+            "{turns}: {:?}",
+            done.log
+        );
+        let left = done.log.iter().any(|l| l.contains("so it stays"));
+        assert_eq!(left, !off, "{turns}: {:?}", done.log);
+    }
+    let mut t = world();
+    reads_faulty(&mut t, tehas_ports::fake::TicketsOp::History);
+    a["say"] = json!("Tehas took it off.");
+    let done = t.apply(json!([a]));
+    assert!(t.writes().is_empty(), "{:?}", done.log);
+    assert!(
+        done.log[0].contains("could not be read again"),
+        "{:?}",
+        done.log
+    );
 }
 
 /// A label word no mark has is refused at the send, never sent as a raw
@@ -1663,10 +1706,6 @@ enum PlanProof {
     Unread,
     /// The issue's labels were not read whole: the list may be missing one.
     NoLabels,
-    /// No application, the factory's ready label, and alice's approval
-    /// comment `C_7` at `READY_AT`; whether she took the ready label off
-    /// after it.
-    Commented(bool),
 }
 
 fn credits() -> tehas_core::credit::Credits {
@@ -1743,16 +1782,6 @@ fn credits_with(f: PlanProof) -> tehas_core::credit::Credits {
                     PlanProof::None => {
                         took(vec![event(ready, "alice", format!("LE_{n}"), READY_AT)])
                     }
-                    PlanProof::Commented(off) => {
-                        let id = |what: &str| format!("LE_{what}");
-                        let mut gone = event(ready, "alice", id("off"), READY_AT + 5);
-                        gone.what = Happened::Unmarked(ready.clone());
-                        let mut v = vec![event(ready, "bot", id("bot"), READY_AT + 10)];
-                        if *off {
-                            v.insert(0, gone);
-                        }
-                        took(v)
-                    }
                     PlanProof::Unread => Err(tehas_ports::Outcome::Unread(
                         tehas_ports::Unread::Inconsistent,
                     )),
@@ -1772,23 +1801,6 @@ fn credits_with(f: PlanProof) -> tehas_core::credit::Credits {
     ));
     let carried_ready = [ready.clone()];
     let carried_blocked = [blocked.clone()];
-    let approves = matches!(f, PlanProof::Commented(_)).then(|| {
-        let mut c = tehas_ports::Comment::new(
-            tehas_ports::CommentId::new("C_7"),
-            At::new(READY_AT),
-            tehas_ports::Revision::new("r"),
-            tehas_ports::WebLink::new("https://site.example/i/7").unwrap(),
-        );
-        c.author = event(ready, "alice", String::new(), READY_AT).by;
-        c.body = format!("Start #7 on {}", "a".repeat(64));
-        tehas_core::credit::Approves {
-            comments: Ok(Whole::new(vec![c])),
-            sum: "a".repeat(64),
-            used: Some(Default::default()),
-            last_start: None,
-            capped: false,
-        }
-    });
     let reads: Vec<IssueRead> = histories
         .iter()
         .map(|(n, history)| IssueRead {
@@ -1800,7 +1812,6 @@ fn credits_with(f: PlanProof) -> tehas_core::credit::Credits {
             },
             history,
             consumed: Consumed::Never,
-            approve: approves.as_ref().filter(|_| *n == 7),
             board: None,
         })
         .collect();
@@ -2235,27 +2246,6 @@ fn a_claim_refuses_an_event_its_start_was_not_decided_on() {
         "skip #7: this poll read no credit of an approval, so nothing starts"
     );
     assert!(records(&t).is_empty());
-}
-
-/// The claim of a start on an approval comment takes the comment's id, and
-/// refuses once the ready label came off the issue after the comment.
-#[test]
-fn a_claim_on_a_comment_refuses_once_the_ready_label_came_off_after_it() {
-    for off in [false, true] {
-        let mut t = world();
-        t.w.credits = Some(credits_with(PlanProof::Commented(off)));
-        let mut st = start_of(7, "approved");
-        st["credit"] = json!({"kind": "start", "issue": 7, "event_id": "C_7"});
-        let a = t.apply(json!([st]));
-        let rec = records(&t);
-        if off {
-            assert!(rec.is_empty(), "{rec:?}");
-            assert_eq!(a.log[1], "skip #7: its approval is not credited now: its ready label was taken off after its approval comment, which ended that approval, so nothing starts");
-        } else {
-            assert_eq!(rec.len(), 1, "{:?}", a.log);
-            assert!(rec[0].contains("--event-id C_7"), "{}", rec[0]);
-        }
-    }
 }
 
 /// A label start whose time cannot be read records nothing: now() is no
@@ -3863,6 +3853,44 @@ fn a_sweep_removes_an_issues_names_under_its_lock_and_no_other_issues() {
     assert!(!runs.join("issue-5").exists());
     assert!(!Home::new(&t.w.home).live_console(5).exists());
     assert!(works.join("tehas-work-51").exists());
+}
+
+/// What a killed finish left goes with its issue's workspace; one in use stays.
+#[test]
+fn a_sweep_takes_the_folder_of_a_killed_finish_of_its_issue() {
+    use tehas_core::finish_folder::{name, LOCK};
+    let mut t = world();
+    let works = t.dir.join("works");
+    fs::create_dir_all(works.join("tehas-work-5")).unwrap();
+    fs::write(works.join(".tehas-workspaces"), "").unwrap();
+    fs::create_dir_all(Home::new(&t.w.home).cycles_dir()).unwrap();
+    let ended = || {
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        gone.id()
+    };
+    let folder = |issue: u64, pid: u32| {
+        let dir = works.join(name(&format!("tehas-work-{issue}"), pid));
+        fs::create_dir_all(dir.join("repo")).unwrap();
+        tehas_core::testing::deeper_than_open_files(&dir);
+        fs::write(dir.join(LOCK), "").unwrap();
+        dir
+    };
+    let first = ended();
+    let (killed, used, other) = (folder(5, first), folder(5, 4_194_999), folder(51, first));
+    let lock = fs::File::open(used.join(LOCK)).unwrap();
+    lock.lock().unwrap();
+    let a = t.apply(json!([{"sweep": 5, "log": "removed what #5 left", "reason": {"kind": "aged", "issue": 5, "days": 7}}]));
+    assert_eq!(a.log, vec!["removed what #5 left"]);
+    assert!(!works.join("tehas-work-5").exists() && !killed.exists());
+    let container = tehas_core::finish_folder::container(5, first);
+    let asked: Vec<String> = t.calls();
+    let asked = asked.iter().filter(|c| c.contains(" rm "));
+    let want = format!("{} rm -f {container}", tehas_core::testing::DOCKER_BIN);
+    assert_eq!(asked.collect::<Vec<_>>(), [&want]);
+    assert!(used.exists() && other.exists());
+    // What stays is as deep, and goes with the case's own folder.
+    tehas_core::finish_folder::flatten(&works);
 }
 
 #[test]
@@ -7445,16 +7473,17 @@ fn a_running_cycle_leaves_the_index_alone_and_the_start_refreshes_the_checkout()
     let git: Vec<String> = t
         .calls()
         .into_iter()
-        .filter(|c| c.starts_with("git "))
+        .filter(|c| c.starts_with("git ") && !c.ends_with(" --version"))
         .collect();
     let co = t.w.host.checkout.clone();
+    let pins = tehas_core::git_pins::PINS.join(" ");
     assert_eq!(
         git,
         vec![
-            format!("git -C {co} status --porcelain --untracked-files=no"),
-            format!("git -C {co} checkout -q main"),
-            format!("git -C {co} fetch -q origin"),
-            format!("git -C {co} merge -q --ff-only origin/main"),
+            format!("git -C {co} {pins} status --porcelain --untracked-files=no"),
+            format!("git -C {co} {pins} checkout -q main"),
+            format!("git -C {co} {pins} fetch -q origin"),
+            format!("git -C {co} {pins} merge -q --ff-only origin/main"),
         ]
     );
 }
@@ -7479,7 +7508,7 @@ fn cycles_that_cannot_be_listed_leave_the_index_alone() {
 fn a_dirty_checkout_keeps_its_branch_and_a_failed_fetch_is_said() {
     let mut t = world();
     fs::write(t.dir.join("dirty"), " M src/x\n").unwrap();
-    t.fail("git", "fetch");
+    t.fail("git", " fetch ");
     let a = t.apply(gates(7, json!([3])));
     let co = t.w.host.checkout.clone();
     assert!(a.log.contains(&format!(
@@ -7489,6 +7518,33 @@ fn a_dirty_checkout_keeps_its_branch_and_a_failed_fetch_is_said() {
         .log
         .contains(&format!("WARN: could not fast-forward {co}")));
     assert!(!t.calls().iter().any(|c| c.contains("checkout -q main")));
+}
+
+/// A helper of the fetch may stay behind it with the streams it was given.
+#[test]
+fn a_program_that_a_fetch_leaves_running_does_not_hold_the_poll() {
+    let mut t = world();
+    let git = t.dir.join("git-that-leaves-one");
+    let text = "#!/bin/sh\ncase \" $* \" in\n\
+        *' --version '*) echo 'git version 2.53.0' ;;\n\
+        *' fetch '*) setsid sleep 60 &\n echo $! >\"${0%/*}/left\" ;;\nesac\n";
+    tehas_core::testing::write_exe(&git, text).unwrap();
+    t.w.host.git = git.display().to_string();
+    let began = std::time::Instant::now();
+    let a = t.apply(gates(7, json!([])));
+    let took = began.elapsed();
+    let left = fs::read_to_string(t.dir.join("left")).unwrap();
+    let there = std::process::Command::new("kill")
+        .arg(left.trim())
+        .status()
+        .unwrap();
+    assert!(there.success(), "nothing was left running");
+    assert!(took < Duration::from_secs(50), "{took:?}");
+    assert!(
+        !a.log.iter().any(|l| l.contains("fast-forward")),
+        "{:?}",
+        a.log
+    );
 }
 
 #[test]
@@ -9985,6 +10041,9 @@ fn an_outcome_over_the_read_bound_reads_as_no_outcome() {
 /// resilience test", 3, 4, 7, 10 and 11), over `Faulty<FakeSite>`.
 #[path = "apply_tests/refine_end.rs"]
 mod refine_end;
+
+#[path = "apply_tests/notice.rs"]
+mod notice;
 
 #[path = "apply_tests/owed.rs"]
 mod owed_polls;

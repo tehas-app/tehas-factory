@@ -8,18 +8,7 @@ use std::process::{Command, Stdio};
 use tehas_core::sandbox;
 
 pub fn git_global(key: &str) -> String {
-    Command::new("git")
-        .args(["config", "--global", key])
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .trim_end_matches('\n')
-                .to_string()
-        })
-        .unwrap_or_default()
+    tehas_core::git_call::global(key, Stdio::null())
 }
 
 // What the image's runner says it can do, by the sandbox's own check; empty

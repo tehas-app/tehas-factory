@@ -36,6 +36,7 @@ use std::sync::Arc;
 use tehas_core::cycle_notes::Note;
 use tehas_core::driver::Driver;
 use tehas_core::exit::work::{NOT_STARTED, NO_PUSH};
+use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State};
 use tehas_core::install::{self, Step};
 use tehas_core::models;
@@ -89,9 +90,7 @@ fn printed(mut cmd: Command) -> String {
 }
 
 fn git_identity(field: &str) -> String {
-    let mut git = Command::new("git");
-    git.args(["config", "--global", field]);
-    printed(git)
+    git_call::global(field, Stdio::inherit())
 }
 
 /// The exit status of a start that was stopped: 128 plus TERM.
@@ -891,9 +890,11 @@ fn may_merge(mut env: Vec<String>) -> Vec<String> {
 }
 
 fn git_out(tree: &str, args: &[&str]) -> String {
-    let mut words = vec!["git".to_string(), "-C".to_string(), tree.to_string()];
-    words.extend(args.iter().map(|a| a.to_string()));
-    let out = bounded(10, 60, &words).stderr(Stdio::null()).output();
+    let timed = |git: &str| bounded(10, 60, &[git.to_string()]);
+    let out = git_call::by(timed, At::Checkout(tree.as_ref()))
+        .args(args)
+        .stderr(Stdio::null())
+        .output();
     out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default()
 }

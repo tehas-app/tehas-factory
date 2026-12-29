@@ -16,13 +16,13 @@ thin wrapper around the same arguments:
 
 ```
 TEHAS_PACK_ROOT='<checkout>' scripts/pack-release.sh <tag> <out dir> --console <path> \
-  --analytics <path> --mcp <path> --store <path> --attach <path> --commit <40 hex> \
+  --analytics <path> --mcp <path> --read <path> --store <path> --attach <path> --commit <40 hex> \
   --rukas-commit <40 hex>
 ```
 
-`--analytics`, `--mcp`, `--store` and `--attach` are the other four programs
+`--analytics`, `--mcp`, `--read`, `--store` and `--attach` are the other five programs
 `install.sh` puts in `libexec`, packed as `libexec/analytics`,
-`libexec/tehas-mcp`, `libexec/store` and `libexec/attach`. Each is optional,
+`libexec/tehas-mcp`, `libexec/tehas-read`, `libexec/store` and `libexec/attach`. Each is optional,
 and a tarball packed without one has none.
 `install.sh` makes and migrates the host's database with the store, so a
 tarball without it installs only on a host that has one.
@@ -410,6 +410,20 @@ pin and what it would move to, and changes nothing. A factory takes the new
 tools when its tag moves, on its next `bootstrap.sh user`.
 
 ### The release workflow
+
+Before a tag, look what runs and what waits on GitHub's own machines: it runs a
+fixed number of them for the organisation at once, and a job past that number
+waits, a release's too. Ask in each repository of the organisation:
+
+```
+gh run list --status in_progress
+gh run list --status queued
+```
+
+The nightly `fuzz` run may be put off: `gh run cancel <id>`, and after the
+release `gh workflow run fuzz.yml`. It publishes nothing and holds no tag back.
+It takes 8 machines at a time. Its schedule names a time of the night, and
+GitHub may start it hours later. Let a `release-gate` or a `release` run go on.
 
 `.github/workflows/release.yml` runs on the push of a `vX.Y.Z` tag, or of a
 prerelease tag (below), on clean

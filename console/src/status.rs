@@ -46,10 +46,14 @@ use tehas_core::limit::Limit;
 use tehas_core::queue_lists;
 use tehas_core::text::to_space;
 use tehas_core::time::from_iso_jq;
+use tehas_core::unread::{self, Field, Unread};
 use tehas_core::verb::Verb;
 
 /// The age after which a health file is not believed.
 pub const MAX_AGE: i64 = 600;
+/// How far ahead of the clock its time may be: one written while it is read is
+/// a second ahead.
+const AHEAD: i64 = 60;
 
 pub fn main(given: &[String]) -> u8 {
     let usage = || {
@@ -1115,6 +1119,24 @@ fn test_features(checks: &J) -> Option<(bool, bool, Vec<String>)> {
     Some((*read, lab, named))
 }
 
+/// Whether `rows` are all the cycles that run: true, or false when they are at
+/// least those. None when that cannot be told: the health file is stale, of a
+/// time that is not yet or of a factory that does not say, it says so in a way
+/// this does not know, or it has a cycle that is no row of the answer.
+fn is_running_known(h: &J, rows: &[J], now: i64, stale: bool) -> Option<bool> {
+    let checks = h.get("checks");
+    let unread: Unread = serde_json::from_str(&checks.get(unread::KEY).dump()).ok()?;
+    // A clock that was set back makes no file old.
+    let is_ahead = h.get("time").as_str().and_then(from_iso_jq) > Some(now + AHEAD);
+    if stale || is_ahead {
+        return None;
+    }
+    if unread.contains(&Field::Cycles) {
+        return Some(false);
+    }
+    matches!(checks.get("cycles"), J::Arr(all) if all.len() == rows.len()).then_some(true)
+}
+
 /// The object tehas status --json prints.
 pub fn status_json(h: &J, now: i64, stale: bool) -> J {
     let checks = h.get("checks");
@@ -1133,12 +1155,13 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         J::Obj(o) => J::Obj(o.iter().filter(|(k, _)| k != "reason").cloned().collect()),
         other => other.clone(),
     };
-    let running = checks
+    let running: Vec<J> = checks
         .get("cycles")
         .items()
         .iter()
         .filter_map(cycle_row)
         .collect();
+    let running_known = is_running_known(h, &running, now, stale).map_or(J::Null, J::Bool);
     let planning = checks
         .get("plans")
         .items()
@@ -1254,6 +1277,7 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         ("limit", limit),
         ("order", checks.get("order").or(&J::Null).clone()),
         ("running", J::Arr(running)),
+        ("runningKnown", running_known),
         // Left out when the health file names no last, as files written
         // before it did not, and when its last is no row the contract
         // allows. The schema types it an object, never null.
@@ -1266,7 +1290,12 @@ pub fn status_json(h: &J, now: i64, stale: bool) -> J {
         ("capacity", capacity(s)),
         ("versions", versions(checks)),
     ];
-    fields.retain(|(k, v)| !matches!(*k, "limit" | "order" | "pushFault" | "last") || !v.is_null());
+    fields.retain(|(k, v)| {
+        !matches!(
+            *k,
+            "limit" | "order" | "pushFault" | "last" | "runningKnown"
+        ) || !v.is_null()
+    });
     // A read-only instance (#608) says so; any other leaves the key out.
     if checks.get("readOnly").is_true() {
         fields.push(("readOnly", J::Bool(true)));
@@ -2602,6 +2631,63 @@ mod tests {
             status_json(&health, NOW, false).get("running").dump(),
             r#"[{"issue":12,"since":"2026-10-17T13:50:20Z","progress":{"step":"lens-review","stepNumber":7,"stepTotal":9,"round":2,"roundLimit":3,"stepSince":"2026-10-17T13:58:00Z"}},{"issue":13,"since":"2026-10-17T13:50:20Z","progress":{"step":"develop"}},{"issue":14,"since":"2026-10-17T13:50:20Z"}]"#
         );
+    }
+
+    // Harm: a program takes an empty list for an idle factory while a cycle
+    // runs, and updates or stops the host.
+    #[test]
+    fn the_running_cycles_are_said_to_be_all_only_when_that_is_known() {
+        let known = |checks: &str, stale: bool| {
+            let health = h(&format!(r#"{{"status":"warn","checks":{{{checks}}}}}"#));
+            let said = status_json(&health, NOW, stale);
+            let J::Obj(fields) = &said else {
+                panic!("no object: {}", said.dump())
+            };
+            fields
+                .iter()
+                .find(|(k, _)| k == "runningKnown")
+                .map(|(_, v)| v.dump())
+        };
+        let (yes, no) = (Some("true".to_string()), Some("false".to_string()));
+        let one = r#""cycles":[{"issue":12}]"#;
+        for (checks, want) in [
+            (r#""cycles":[],"unknown":[]"#.to_string(), &yes),
+            (format!(r#"{one},"unknown":[]"#), &yes),
+            (format!(r#"{one},"unknown":["queue","demand"]"#), &yes),
+            (r#""cycles":[],"unknown":["cycles"]"#.to_string(), &no),
+            (format!(r#"{one},"unknown":["queue","cycles"]"#), &no),
+            // A factory before 2.4 does not say.
+            (r#""cycles":[]"#.to_string(), &None),
+            (one.to_string(), &None),
+            // Said in a way that is not known.
+            (r#""cycles":[],"unknown":null"#.to_string(), &None),
+            (r#""cycles":[],"unknown":{}"#.to_string(), &None),
+            (r#""cycles":[],"unknown":"cycles""#.to_string(), &None),
+            (r#""cycles":[],"unknown":["later"]"#.to_string(), &None),
+            // A cycle that is no row of the answer, and no list of them.
+            (
+                r#""cycles":[{"issue":12},{"issue":0}],"unknown":[]"#.to_string(),
+                &None,
+            ),
+            (r#""cycles":null,"unknown":[]"#.to_string(), &None),
+            (r#""unknown":[]"#.to_string(), &None),
+        ] {
+            assert_eq!(&known(&checks, false), want, "{checks}");
+            assert_eq!(known(&checks, true), None, "stale: {checks}");
+        }
+        // A time well ahead is that of a clock that was set back since.
+        for (time, want) in [(NOW + AHEAD, Some(true)), (NOW + AHEAD + 1, None)] {
+            let time = tehas_core::time::iso(time);
+            let health = h(&format!(
+                r#"{{"status":"pass","time":"{time}","checks":{{"cycles":[],"unknown":[]}}}}"#
+            ));
+            let said = status_json(&health, NOW, false);
+            assert_eq!(
+                said.get("runningKnown").dump(),
+                want.map_or("null".into(), |w: bool| w.to_string()),
+                "{time}"
+            );
+        }
     }
 
     /// A running cycle's id, how and by (T11.5), from the health file's

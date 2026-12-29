@@ -2,13 +2,16 @@
 //! holds them. Every value here is made up.
 
 use super::{
-    build, kept_secrets, mask_by, secret_list, sums, values_by, HostSecrets, Values, MODELS_BYTES,
+    build, held_values, kept_secrets, mask_by, models_of_home, secret_list, sums, unreadable_of,
+    HostSecrets, Values, MODELS_BYTES,
 };
 use crate::kept::{self, Kept};
 use crate::testdir::TestDir;
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::slice::from_ref;
 
 /// The form of a client secret: 40 hex signs, as a commit's name has.
 const SECRET: &str = "9f3a6c1e5b7d2048a1c4e6f8093b5d7f2a4c6e80";
@@ -26,7 +29,7 @@ fn home(files: &[(Kept, &str)]) -> TestDir {
 
 fn values(host: &HostSecrets) -> Values {
     let held = secret_list(host.named.iter().cloned(), &host.values);
-    values_by(&held.whole, &build)
+    held_values(&held.whole, &held.forms, &build)
 }
 
 /// The text as a program that holds the values masks it, and as one that is
@@ -294,7 +297,8 @@ fn a_value_is_hidden_as_json_writes_it_too() {
 }
 
 /// The line a program is given for its mask has a sum for every value the mask
-/// holds, from the shortest on: whole, as JSON writes it, and by its lines.
+/// holds, from the shortest on: whole, as JSON writes it with either line end,
+/// and by its lines.
 #[test]
 fn a_short_value_has_its_sum_in_every_form() {
     let shortest = r#"Hq7"Nc3X"#;
@@ -319,9 +323,10 @@ fn a_short_value_has_its_sum_in_every_form() {
         r"Tb4LpWm8\nRk1FdZx6Q",
     ];
     let words = |line: &str| -> BTreeSet<String> { line.split(' ').map(String::from).collect() };
-    let want = sums::line(
+    let want = sums::line_with(
         &whole.map(String::from),
         &["Tb4LpWm8", "Rk1FdZx6Q"].map(String::from),
+        &[r"Tb4LpWm8\r\nRk1FdZx6Q".to_string()],
         &[7; 16],
     );
     let held = secret_list(host.named.iter().cloned(), &host.values);
@@ -354,4 +359,98 @@ fn a_file_the_table_says_holds_no_secret_adds_none() {
             assert!(adds_nothing(&host), "{}", file.name());
         }
     }
+}
+
+/// The files of a home that hold secrets the mask reads.
+fn sources(home: &Path) -> [PathBuf; 7] {
+    [
+        kept::ENV.of_home(home),
+        kept::PRIVATE_ENV.of_home(home),
+        kept::INSTANCE_ENV.of_home(home),
+        kept::MODELS.of_home(home),
+        kept::CLIENT_SECRET.of_home(home),
+        kept::OLD_CLIENT_SECRET.of_home(home),
+        models_of_home(home),
+    ]
+}
+
+/// The harm: a log shows a secret of a file that the mask passed over without
+/// a word, and nobody was told.
+#[test]
+fn a_file_of_secrets_that_is_there_and_cannot_be_read_is_named() {
+    let home = home(&[]);
+    fs::create_dir_all(models_of_home(&home).parent().unwrap()).unwrap();
+    assert_eq!(unreadable_of(&home), [] as [PathBuf; 0]);
+    for file in sources(&home) {
+        fs::write(&file, "{}").unwrap();
+    }
+    assert_eq!(unreadable_of(&home), [] as [PathBuf; 0]);
+    for file in sources(&home) {
+        let named = |how: &str| assert_eq!(unreadable_of(&home), from_ref(&file), "{how}");
+        fs::write(&file, [0xff, 0xfe]).unwrap();
+        named("no text");
+        fs::File::create(&file)
+            .and_then(|f| f.set_len(MODELS_BYTES + 1))
+            .unwrap();
+        named("over the bound");
+        fs::remove_file(&file).unwrap();
+        symlink(home.join("nowhere"), &file).unwrap();
+        named("a link");
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        named("a folder");
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, "{}").unwrap();
+    }
+    if !rustix::process::geteuid().is_root() {
+        for file in sources(&home) {
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        assert_eq!(unreadable_of(&home).len(), sources(&home).len());
+    }
+}
+
+/// The harm: a models.json with a broken line hides no key at all.
+#[test]
+fn a_models_file_that_is_no_json_is_named_and_a_file_without_secrets_is_not() {
+    let home = home(&[
+        (kept::MODELS, "{\"providers\": {"),
+        (kept::ENV, "no json, and lines need none"),
+        (kept::CLIENT_SECRET, SECRET),
+    ]);
+    fs::create_dir(kept::VOUCHED.of_home(&home)).unwrap();
+    symlink("nowhere", kept::APP_KEY.of_home(&home)).unwrap();
+    assert_eq!(unreadable_of(&home), [kept::MODELS.of_home(&home)]);
+}
+
+/// The harm: a models.json that is JSON to one reader and none to the mask
+/// passes the start, and its keys are in no mask.
+#[test]
+fn a_models_file_that_the_mask_cannot_read_is_named() {
+    let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    for more in ["1e999", "\"\\ud83d\"", &deep, "1"] {
+        let text =
+            format!("{{\"x\": {more}, \"providers\": {{\"p\": {{\"apiKey\": \"{SECRET}\"}}}}}}");
+        let home = home(&[(kept::MODELS, &text)]);
+        let is_held = !kept_secrets(&home).values.is_empty();
+        let is_named = !unreadable_of(&home).is_empty();
+        assert_eq!(is_named, !is_held, "{more}");
+        assert_eq!(is_held, more == "1", "{more}");
+    }
+}
+
+/// The harm: a folder that cannot be entered reads as one without files.
+#[test]
+fn a_folder_that_cannot_be_entered_is_no_missing_file() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!("SKIPPED: root can enter every folder");
+        return;
+    }
+    let home = home(&[]);
+    let folder = kept::Folder::of_home(&home);
+    let mode = |mode| fs::set_permissions(folder.bare_path(), fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+    let found = unreadable_of(&home);
+    mode(0o700).unwrap();
+    assert_eq!(found.len(), 6);
 }

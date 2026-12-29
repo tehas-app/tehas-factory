@@ -50,6 +50,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use tehas_core::exit;
 use tehas_core::file::runnable;
+use tehas_core::git_call::{self, At};
 use tehas_core::kept::{self, Folder};
 use tehas_core::mask;
 use tehas_core::models::{self, CurlModels, NoAnswer};
@@ -62,10 +63,6 @@ const USAGE: &str = "usage: tehas setup [--repo owner/name] [--labelers \"a b\"]
 
 /// The host git authenticates to; HELPER_KEY is its helper's config key.
 const GIT_HOST: &str = "github.com";
-
-/// The program the one host function starts; named once so the `git-argv`
-/// count sees one place for its calls (tehas-app/tehas-factory#5560).
-const GIT: &str = "git";
 
 #[derive(Debug)]
 enum Fail {
@@ -815,7 +812,7 @@ fn upstream_option(name: &str) -> &'static str {
     }
 }
 
-const SYSTEMCTL: &str = "systemctl";
+pub(crate) const SYSTEMCTL: &str = "systemctl";
 /// The unit of the MCP server, by the one name it has on every host.
 const MCP_UNIT: &str = "tehas-mcp.service";
 
@@ -2826,7 +2823,7 @@ pub(crate) fn give_git_an_identity(
     if git_keeps_its_identity(git) {
         return Ok(());
     }
-    let noreply = noreply(id, login);
+    let noreply = tehas_core::accounts::noreply(id, login);
     for (key, value) in [("user.name", login), ("user.email", &noreply)] {
         let set = git().args(["config", "--global", key, value]).status();
         if status_of(set) != 0 {
@@ -2835,11 +2832,6 @@ pub(crate) fn give_git_an_identity(
     }
     tell(&format!("git commits as {login} <{noreply}>"));
     Ok(())
-}
-
-/// The commit address of the account `login` with the user `id`.
-pub(crate) fn noreply(id: &str, login: &str) -> String {
-    format!("{id}+{login}@users.noreply.github.com")
 }
 
 /// git as a child of this process, with its environment and so the
@@ -2856,7 +2848,7 @@ pub(crate) fn git_here() -> Command {
 /// record runs under it: for this git every config the environment
 /// names goes, so it neither writes to /dev/null nor reads a pair.
 pub(crate) fn the_person_s_git(vars: &Vars) -> Command {
-    let mut git = program(vars, GIT);
+    let mut git = git_call::by(|git| program(vars, git), At::Nowhere);
     for name in [
         "GIT_CONFIG_GLOBAL",
         "GIT_CONFIG_SYSTEM",
@@ -3115,7 +3107,10 @@ impl FactoryRan {
 /// token of the load in the call. The read of the checkout's origin goes
 /// through this same environment, so the url the guard holds is the url
 /// git itself would ride.
-fn neutral_git(vars: &Vars, command: &mut std::process::Command) {
+///
+/// `name` is git, or the program that starts it.
+fn neutral_git(vars: &Vars, name: &str) -> Command {
+    let mut command = tool(vars, name);
     // First every GIT_ name the load brought in is taken out of the
     // call: whatever the person's run carried under that stem, it
     // answers for nothing of the factory's git, on either road.
@@ -3140,6 +3135,7 @@ fn neutral_git(vars: &Vars, command: &mut std::process::Command) {
         .env_remove("SSH_ASKPASS")
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN");
+    command
 }
 
 /// The checkout's own origin url, read under [`neutral_git`]: no file of
@@ -3152,9 +3148,8 @@ fn neutral_git(vars: &Vars, command: &mut std::process::Command) {
 /// line is the one address; none is no origin, and more than one is no
 /// single address to keep to (tehas-app/tehas-factory#5560).
 fn origin_url(vars: &Vars, tree: &str, push: bool) -> Result<String, String> {
-    let mut command = tool(vars, GIT);
-    neutral_git(vars, &mut command);
-    let mut args: Vec<&str> = vec!["-C", tree, "remote", "get-url", "--all"];
+    let mut command = git_call::by(|git| neutral_git(vars, git), At::Checkout(tree.as_ref()));
+    let mut args: Vec<&str> = vec!["remote", "get-url", "--all"];
     if push {
         args.push("--push");
     }
@@ -3282,36 +3277,36 @@ pub fn the_factory_git(vars: &Vars, ask: FactoryGit<'_>) -> Result<FactoryRan, S
             if let Some(parent) = Path::new(&work).parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            let mut c = tool(vars, GIT);
+            let mut c = git_call::by(|git| neutral_git(vars, git), At::New);
             c.args(clears)
                 .args(["clone", "-q", format!("{origin}/{repo}.git").as_str(), work]);
             (c, false)
         }
         FactoryGit::Fetch { work } => {
-            let mut c = tool(vars, "timeout");
-            c.args([FETCH_LIMIT, GIT, "-C", work])
-                .args(clears)
+            let timed = |git: &str| {
+                let mut c = neutral_git(vars, "timeout");
+                c.args([FETCH_LIMIT, git]);
+                c
+            };
+            let mut c = git_call::by(timed, At::Checkout(work.as_ref()));
+            c.args(clears)
                 .args(["fetch", "--quiet", "--prune", "origin"]);
             (c, false)
         }
         FactoryGit::Push { tree, branch } => {
-            let mut c = tool(vars, GIT);
-            c.args(["-C", tree])
-                .args(clears)
-                .args(["push", "-q", "origin", branch]);
+            let mut c = git_call::by(|git| neutral_git(vars, git), At::Checkout(tree.as_ref()));
+            c.args(clears).args(["push", "-q", "origin", branch]);
             (c, false)
         }
         FactoryGit::Peek { tree, branch } => {
-            let mut c = tool(vars, GIT);
-            c.args(["-C", tree])
-                .args(clears)
+            let mut c = git_call::by(|git| neutral_git(vars, git), At::Checkout(tree.as_ref()));
+            c.args(clears)
                 .args(["ls-remote", "--heads", "origin", branch]);
             (c, true)
         }
         FactoryGit::Pair => return Ok(FactoryRan::Pair(cred.0)),
     };
     command.env("TEHAS_CREDENTIAL_DIR", &cred.1);
-    neutral_git(vars, &mut command);
     if reads {
         let done = command
             .output()
@@ -4042,7 +4037,8 @@ fn give_the_bot_an_identity(vars: &mut Vars, bot: &(String, String)) -> Result<(
         );
         return Ok(());
     }
-    give_git_an_identity(&|| tool(vars, GIT), login, id).map_err(Die)
+    let git = || git_call::by(|git| tool(vars, git), At::Nowhere);
+    give_git_an_identity(&git, login, id).map_err(Die)
 }
 
 /// The App's token check, run as every later command on the host will see
@@ -4706,6 +4702,7 @@ fn with_provider(mut models: Value, p: &str, url: &str, api_key: &str, model: &s
 mod tests {
     use super::*;
     use std::net::IpAddr;
+    use tehas_core::git_pins::PINS;
     use tehas_core::home::State;
     use tehas_core::sandbox::HELPER_KEY;
 
@@ -9520,7 +9517,7 @@ mod tests {
         let record = d.join("git-calls");
         write_exe(
             bin.join(GIT_BIN),
-            "#!/bin/sh\ncase \" $* \" in\n  *\" remote get-url \"*) echo \"GETURL $*\" >>\"$TEHAS_GIT_RECORD\"; if [ -n \"${TEHAS_GIT_ORIGINS-}\" ]; then echo \"$TEHAS_GIT_ORIGINS\" | tr ' ' '\\n'; else echo \"${TEHAS_GIT_ORIGIN-https://github.com/${TEHAS_REPO}.git}\"; fi; exit 0;;\nesac\n{\n  echo \"CALL $*\"\n  echo \"TEHAS_CREDENTIAL_DIR=${TEHAS_CREDENTIAL_DIR-<unset>}\"\n  echo \"GIT_TERMINAL_PROMPT=${GIT_TERMINAL_PROMPT-<unset>}\"\n  echo \"GIT_ASKPASS=${GIT_ASKPASS-<unset>}\"\n  echo \"SSH_ASKPASS=${SSH_ASKPASS-<unset>}\"\n  echo \"GIT_CONFIG_COUNT=${GIT_CONFIG_COUNT-<unset>}\"\n  echo \"GIT_CONFIG_PARAMETERS=${GIT_CONFIG_PARAMETERS-<unset>}\"\n  echo \"GIT_CONFIG_GLOBAL=${GIT_CONFIG_GLOBAL-<unset>}\"\n  echo \"GIT_CONFIG_SYSTEM=${GIT_CONFIG_SYSTEM-<unset>}\"\n  echo \"HOME=${HOME-<unset>}\"\n  echo \"GH_TOKEN=${GH_TOKEN-<unset>}\"\n  echo \"GITHUB_TOKEN=${GITHUB_TOKEN-<unset>}\"\n} >>\"$TEHAS_GIT_RECORD\"\nexit 0\n",
+            "#!/bin/sh\ncase \" $* \" in\n  *\" --version \"*) echo \"git version 2.53.0\"; exit 0;;\n  *\" remote get-url \"*) echo \"GETURL $*\" >>\"$TEHAS_GIT_RECORD\"; if [ -n \"${TEHAS_GIT_ORIGINS-}\" ]; then echo \"$TEHAS_GIT_ORIGINS\" | tr ' ' '\\n'; else echo \"${TEHAS_GIT_ORIGIN-https://github.com/${TEHAS_REPO}.git}\"; fi; exit 0;;\nesac\n{\n  echo \"CALL $*\"\n  echo \"TEHAS_CREDENTIAL_DIR=${TEHAS_CREDENTIAL_DIR-<unset>}\"\n  echo \"GIT_TERMINAL_PROMPT=${GIT_TERMINAL_PROMPT-<unset>}\"\n  echo \"GIT_ASKPASS=${GIT_ASKPASS-<unset>}\"\n  echo \"SSH_ASKPASS=${SSH_ASKPASS-<unset>}\"\n  echo \"GIT_CONFIG_COUNT=${GIT_CONFIG_COUNT-<unset>}\"\n  echo \"GIT_CONFIG_PARAMETERS=${GIT_CONFIG_PARAMETERS-<unset>}\"\n  echo \"GIT_CONFIG_GLOBAL=${GIT_CONFIG_GLOBAL-<unset>}\"\n  echo \"GIT_CONFIG_SYSTEM=${GIT_CONFIG_SYSTEM-<unset>}\"\n  echo \"HOME=${HOME-<unset>}\"\n  echo \"GH_TOKEN=${GH_TOKEN-<unset>}\"\n  echo \"GITHUB_TOKEN=${GITHUB_TOKEN-<unset>}\"\n} >>\"$TEHAS_GIT_RECORD\"\nexit 0\n",
         )
         .unwrap();
         write_exe(
@@ -9773,7 +9770,10 @@ mod tests {
         the_factory_git(&vars, FactoryGit::Fetch { work }).ok();
         let reads = url_reads(&record);
         assert!(
-            reads.contains("-C /work/widget remote get-url --all origin"),
+            reads.contains(&format!(
+                "-C /work/widget {} remote get-url --all origin",
+                PINS.join(" ")
+            )),
             "the fetch read: {reads}"
         );
         assert!(
@@ -9793,7 +9793,10 @@ mod tests {
         .ok();
         let reads = url_reads(&record);
         assert!(
-            reads.contains("-C /work/widget remote get-url --all --push origin"),
+            reads.contains(&format!(
+                "-C /work/widget {} remote get-url --all --push origin",
+                PINS.join(" ")
+            )),
             "the push read: {reads}"
         );
         assert!(
@@ -9917,7 +9920,8 @@ mod tests {
         );
         assert!(
             said.contains(&format!(
-                "CALL -C /work/widget -c credential.helper= -c credential.helper=!{}/sandbox/tehas-git-credential https://github.com fetch --quiet --prune origin",
+                "CALL -C /work/widget {} -c credential.helper= -c credential.helper=!{}/sandbox/tehas-git-credential https://github.com fetch --quiet --prune origin",
+                PINS.join(" "),
                 d.path().display()
             )),
             "the fetch of origin, with the helper: {said}"

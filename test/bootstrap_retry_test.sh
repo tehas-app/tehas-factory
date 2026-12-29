@@ -113,7 +113,7 @@ rukas_breaks() { # <breaks of the tags> <breaks by id> <held: yes|no>
   *'fetch -q origin $rukas_head') $(cut_short id); : >'$T/held' ;;
   *cat-file*) [ -e '$T/held' ] ;;
   *ls-remote*) printf '%s\trefs/tags/v3.0.81\n' $rukas_head ;;
-  *checkout*) : >'$T/checked-out' ;;
+  *' checkout -q '*) : >'$T/checked-out' ;;
   *rev-parse*) if [ -e '$T/checked-out' ]; then echo $rukas_head; else printf '0%.0s' {1..40}; fi ;;
   *) echo 'git version 2.53.0' ;;
 esac"

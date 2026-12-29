@@ -82,7 +82,7 @@ fn tehas_lean_off_stops_the_poll_with_78_before_it_asks_the_site() {
     assert_eq!(r.rc, 78, "{}", r.out);
     has(
         &r.out,
-        "TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out or set it to on",
+        "TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out",
     );
     assert!(site.wrote().is_empty(), "{:?}", site.wrote());
     assert_eq!(w.started(), "");

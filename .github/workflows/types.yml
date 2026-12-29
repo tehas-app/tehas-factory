@@ -1,0 +1,90 @@
+# The pinned strict checker of each language that people write here (std5
+# coding.md, rule R12, and repository.md, section 3), on every pull request
+# and on the branches of releases:
+#
+#   Python      mypy --strict, on every script but the standard's own four,
+#               scripts/architecture.py, scripts/api_changes.py and their
+#               tests. They are vendored byte for byte and never edited here.
+#   Shell       shellcheck, on every script but the stubs in the tests of the
+#               crates. An error and a warning fail; the job `verify` holds
+#               scripts and tests to every note as well.
+#   Of both     what is in a vendor/ is left out. A Python script is known by
+#               its .py; a shell script by its .sh, or by a first line that
+#               ends with the shell's name. No settings file is read, of the
+#               tree or of the runner's home.
+#   Rust, JavaScript and TypeScript
+#               not here: clippy with -D warnings and tsc over the kit and the
+#               plugins' types are steps of scripts/verify.sh, which the job
+#               `verify` runs, on every pull request but one from a fork.
+#
+# The last is a written departure in docs/architecture.md. The last two steps
+# are one command each, and a person runs the same from the root. The network
+# is used for the two checkers alone.
+name: types
+on:
+  pull_request:
+  push:
+    branches: [main, 'v[0-9]+.[0-9]+']
+permissions:
+  contents: read
+concurrency:
+  group: types-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  types:
+    # GitHub's runner: the repository is public, so a pull request may come
+    # from a fork, and this job never runs on a machine of ours.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: mypy at the pinned version
+        env:
+          # The pip that installs it: a Debian python3 has none and cannot
+          # make one. A new version: the address and the sha256 that
+          # pypi.org gives for its wheel.
+          PIP_WHEEL: https://files.pythonhosted.org/packages/81/58/267b69da183283de67d6f1567dca30b7725f556a5a96451a096e426097e4/pip-26.3.1-py3-none-any.whl
+          PIP_SHA256: 5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb
+        run: |
+          dir=$RUNNER_TEMP/mypy
+          rm -rf "$dir" && mkdir -p "$dir"
+          pip=$dir/${PIP_WHEEL##*/}
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+            -o "$pip" "$PIP_WHEEL"
+          echo "$PIP_SHA256  $pip" | sha256sum -c -
+          python3 -I -m venv --without-pip "$dir/venv"
+          # The versions and their sums are in the file. Wheels alone, so
+          # nothing of a package runs while it is installed.
+          "$dir/venv/bin/python" -I "$pip/pip" --isolated --disable-pip-version-check install \
+            --no-deps --require-hashes --only-binary :all: -r scripts/types-requirements.txt
+          "$dir/venv/bin/mypy" --version
+          echo "$dir/venv/bin" >> "$GITHUB_PATH"
+      - name: shellcheck at the pinned version
+        run: |
+          . host/versions.env
+          dir=$RUNNER_TEMP/shellcheck
+          rm -rf "$dir" && mkdir -p "$dir"
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+            -o "$dir/shellcheck.tar.xz" \
+            "https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
+          echo "$SHELLCHECK_SHA256  $dir/shellcheck.tar.xz" | sha256sum -c -
+          tar -xJf "$dir/shellcheck.tar.xz" -C "$dir" --no-same-owner --strip-components=1 \
+            "shellcheck-v$SHELLCHECK_VERSION/shellcheck"
+          "$dir/shellcheck" --version | grep -xF "version: $SHELLCHECK_VERSION"
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: mypy, strict
+        run: |
+          set -o pipefail
+          git ls-files -z '*.py' ':!vendor' ':!test/vendor' \
+            ':!scripts/architecture.py' ':!scripts/architecture_test.py' \
+            ':!scripts/api_changes.py' ':!scripts/api_changes_test.py' |
+            xargs -0 mypy --strict --config-file= --python-version 3.11 --follow-imports=silent
+      - name: shellcheck
+        run: |
+          set -o pipefail
+          { git ls-files -z '*.sh' ':!vendor' ':!test/vendor' ':!console/tests/*' ':!console/*/tests/*' &&
+              # It ends 1 when it finds none, which is no fault.
+              { git grep -zlIE '^#!.*sh$' -- ':!*.sh' ':!*.rs' ':!*.md' ':!*.js' ':!vendor' ':!test/vendor' ':!console/tests/*' ':!console/*/tests/*' || [ $? -eq 1 ]; }; } |
+            xargs -0 -P 4 -n 24 shellcheck -x --norc -P SCRIPTDIR -S warning

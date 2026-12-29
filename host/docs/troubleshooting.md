@@ -397,9 +397,7 @@ Run `tehas dispatch --dry-run` and read what it prints.
   anything. Run `install.sh`, which builds the store and makes the database.
 - `ERROR: the cycle for #N did not start: <why>`: the unit did not put a new
   attempt on record within `TEHAS_CYCLE_START_WAIT` and holds no lock, or it
-  was never started. The reason says which: `the mark that its approval comment
-  is used could not be posted` is a start on an approval comment whose unit was
-  never started, as the mark goes on first; `its start exited <code>` or `its
+  was never started. The reason says which: `its start exited <code>` or `its
   start did not end within 300s or could not be run` is the `systemctl --user start` itself;
   `the store was still busy at the end of the <n>s wait` or `the store could
   not say whether it started (<word>)` is the state store, not the unit; `it
@@ -411,9 +409,12 @@ Run `tehas dispatch --dry-run` and read what it prints.
   no approval on record to start on` (exit 77) is a unit started with no
   approval waiting, such as one started by hand with `systemctl`; `the state
   store refused the start` (exit 77) is a start the store would not take;
-  `the approval on record is a comment, and comment approval is off` (exit 77)
-  is a row that rests on an approval comment, recorded while
-  `TEHAS_COMMENT_APPROVAL` was on, after the setting was turned off;
+  `the approval on record is a comment, which starts no cycle` (exit 77) is a
+  row a release before 2.4 wrote
+  ([a comment approves no start](/operating#a-comment-approves-no-start));
+  `the approval on record rests on one with no proof a start may rest on`
+  (exit 77) is the unit asking the proof of the first approval and finding
+  none;
   `the state store did not take the start (busy)` (exit 75) is a store that
   stayed busy, and
   `the state store took the start only after it timed out` (exit 75) is a
@@ -629,7 +630,7 @@ The common ones:
 | `lean found this issue not ready to build from` | A lean run read the issue's `pi-spec v1` block and refused it (runner exit 11). The rules it failed follow in the comment | Fix the block, or run pi-rukas's `/plan` to write it, then apply `tehas:ready` |
 | `` lean read no `pi-spec v1` block in this issue's text `` | A lean run found no block it could read (runner exit 11, kind `no-spec`). The poll saw one before it started the cycle, so the text changed since, or lean did not read the block the poll read. Lean posts nothing of its own | Check that the issue holds one fenced `pi-spec v1` block of valid JSON, or run pi-rukas's `/plan` to write it, then apply `tehas:ready` |
 | `lean stopped on the repository's setup, not on this issue` | A lean run refused the repository's `.pi/work.json` (runner exit 10, kind `setup`): the file does not load, it sets no `verify.test`, or that command writes no test report lean can read. The issue's text is fine. The comment says this in tehas's words, not lean's | A person fixes `.pi/work.json`; see [the lean driver's settings](/new-project#the-lean-drivers-settings). Then apply `tehas:ready` |
-| `Lean could not write a failing test for a criterion` | A lean run handed back from specify (runner exit 10, kind `red-test-gap`): no test it wrote failed on the base for a criterion. Lean's handback, which names the criterion, follows once | Restate the criterion so a test can fail on today's code, close the issue if it already holds, or apply `tehas:ready` to retry |
+| `Lean's direct attempt kept no change` | A lean run handed back from its direct step (runner exit 10, kind `direct-empty`): the attempt left no change to keep, so nothing was built | Restate the issue so an attempt can keep a change, close it if it already holds, or apply `tehas:ready` to retry |
 | `Lean left its pull request a draft` | A lean run handed back with a draft pull request: its gate did not clear the head it pushed. A draft never waits for a merge | Read the reason in the comment and the pull request before you retry |
 | `` GitHub does not show its pull request as a draft, but lean says it is `<state>`, not `ready` `` | A lean run handed back a pull request that its own result does not call `ready`: its gate never cleared the head it pushed, a check of the pull request was red or did not end in time, or a `manual` or unrun `command` criterion holds it a draft. It does not wait for a merge | Read lean's reason that follows in the comment, then fix the pull request by hand or retry from a clean start |
 | A lean park with no pull request (`` driver `lean` `` in the comment) | Lean handed back before it opened one: it ran out of build rounds, a step ran out of its budget, the cycle's deadline came, or its gate stayed red. The comment carries lean's failure kind and reason | Read the reason; fix the spec block or the budgets in [`.pi/work.json`](/new-project#the-lean-drivers-settings), then retry from a clean start |
@@ -1265,6 +1266,22 @@ and the one before a retry as `~/tehas/work/<name>-<issue>.before-retry`. The
 cycle's container wrote it, and it can have left settings there that git would
 obey. So do not work inside it: run no git command there, and do not enter it
 with a shell or an editor that shows git's state.
+
+When a finish refused the workspace for a name in its `.git`, look at all such names
+first. The refusal names the first one it meets, and there may be more. This lists
+them, and a link with the place it leads to:
+
+```
+cd ~/tehas/work
+find <name>-<issue>/.git \( -type l -o -path "<name>-<issue>/.git/commondir" \
+  -o -path "<name>-<issue>/.git/objects/info/alternates" \) -ls
+```
+
+`less` shows the folder that `commondir` or `alternates` names. git reads on there, so go
+on only when each name in the list is your own and you know where it leads. When one is
+not, run no git command on that workspace, the fetch below included. Read its files with
+`less` and write what you want to keep into your own clone by hand, or retry the issue
+for a fresh cycle.
 
 Fetch the branch into a clone of your own instead, on the host, as the user that
 runs tehas:

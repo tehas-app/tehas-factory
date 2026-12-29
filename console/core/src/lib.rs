@@ -23,12 +23,15 @@ pub mod events;
 pub mod exit;
 pub mod features;
 pub mod file;
+pub mod finish_folder;
 // The fuzz bodies of #3352, for the workspace in ../../fuzz, and the
 // fixed corpora that run as unit tests at the foot of src/fuzz.rs. A
 // build for shipping leaves them out.
 #[cfg(any(feature = "fuzzing", test))]
 #[doc(hidden)]
 pub mod fuzz;
+pub mod git_call;
+pub mod git_pins;
 pub mod grammar;
 pub mod grant;
 pub mod hold;
@@ -68,6 +71,7 @@ pub mod question;
 pub mod queue_lists;
 pub mod raise;
 pub mod read_folder;
+pub mod read_front;
 pub mod read_keys;
 pub mod read_only;
 pub mod refresh;
@@ -94,6 +98,7 @@ pub mod textcheck;
 pub mod time;
 pub mod token_ask;
 pub mod units;
+pub mod unread;
 pub mod verb;
 pub mod version;
 

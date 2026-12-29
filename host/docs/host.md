@@ -48,6 +48,13 @@ on [the contract](/contract).
 | `~/.pi/agent/`                       | Pi user configuration (models, MCP servers)                             |
 | `~/.config/tehas/`                   | Secrets and the `instance-dir` pointer. Never in git                    |
 
+**Git hooks.** tehas runs no git hook and no file system monitor in
+`~/tehas/platform`, in the product checkout and in `~/tehas/repos/pi-rukas`. One
+of your own there runs when you use git yourself. The other programs that your git
+settings name do run when tehas uses git there: ssh, a credential helper, gpg, a
+filter, a text conversion or a merge driver. Name each by its whole path, and none by
+a path inside a checkout, whose files change with each merge.
+
 **The cleaner.** `tehasbot clean`, from `tehas-clean.timer` once an hour, removes
 what the host can make again once nothing has touched it for
 `TEHAS_CLEAN_AFTER` hours (24 unless the instance says otherwise): the build
@@ -591,7 +598,8 @@ which holds the one probe of a lock file that the store, the dispatcher, the
 health page and the cleaner ask).
 A real run builds each with `cargo` in the checkout and installs them as
 `~/tehas/libexec/console`, `~/tehas/libexec/analytics`,
-`~/tehas/libexec/tehas-mcp`, `~/tehas/libexec/store`,
+`~/tehas/libexec/tehas-mcp`, `~/tehas/libexec/tehas-read` (the server of the read
+interface, also from `console/mcp/`), `~/tehas/libexec/store`,
 `~/tehas/libexec/attach`, `~/tehas/libexec/tehas-dispatch`,
 `~/tehas/libexec/tehas-cycle` and `~/tehas/libexec/tehas-forge`, the last for the
 sandbox image alone. The attachment checker fetches the files of an issue
@@ -817,8 +825,11 @@ JSON answer:
   600, with SQLite's `VACUUM INTO`, and then brings the schema forward. It
   never replaces a file: when that name is taken, as by an install in the same
   second, the copy is `tehas-<schema>-<time>-1.db`, and so on to `-99`. A copy
-  that cannot be made changes nothing. A database already at the version the
-  store writes is still copied, so every install leaves one copy. Nothing
+  that cannot be made changes nothing. While it is written its name ends in
+  `.part`. A `.part` older than a day, and a `.part-journal` beside it, were left
+  by a run that was killed: they are no backup and can go. Leave a younger one,
+  for an install, an update, its dry run or the daily backup may be writing it.
+  A database already at the version the store writes is still copied, so every install leaves one copy. Nothing
   removes old copies yet; remove them by hand when there are too many. A
   store at an older version is brought forward one step at a time, each step
   a transaction of its own, and the install keeps the database as it was under
@@ -2147,31 +2158,23 @@ hand with the `docker compose` lines above. Where the machine is a virtual
 machine, `libvirt-guests` is what brings the host itself back with its cycles
 still running: [Resize or restart the host](/resize).
 
-Search engines are told to stay out: every page carries `noindex` and
-`/robots.txt` disallows everything. `TEHAS_SITE_INDEXING=on` in `instance.env` turns
-that off for an instance that is published and meant to be found, and adds
-`/sitemap.xml` with the front page and the manual, each page dated by when its
-file last changed on this host (an update leaves a page with the same bytes as
-it was) and the front page by the last update that brought a new version; the
-live data
-under `/live/` stays unlisted either way. The server reads the setting when its
-container is created, so run the `docker compose ... up -d` line again after
-changing it.
+### Search engines
 
-Every manual page carries structured data (JSON-LD) for search and answer
-engines, whatever `TEHAS_SITE_INDEXING` says: the page is an article under
+The pages always ask search engines not to list them: every answer of the docs
+server carries `noindex` in its `X-Robots-Tag` header, every page in a meta tag
+too, and `/robots.txt` disallows everything. There is no `/sitemap.xml`. No page
+loads a script of another site, and nothing counts visits.
+
+`TEHAS_SITE_INDEXING`, `TEHAS_SITE_ANALYTICS_SRC`, `TEHAS_SITE_ANALYTICS_NAME`
+and `TEHAS_SITE_ANALYTICS_COOKIE` are ignored from 2.4: a line of one loads with
+one warning, whatever its value, and changes nothing. Take them out of
+`instance.env`. The names go in 3.0.
+
+Every manual page carries structured data (JSON-LD): the page is an article under
 the front page; and a page whose front matter names a section in `faq:`
 has the `###` questions of that section as an FAQ, read from the text. The
 front page, the dashboard, carries none since 2.0. Its canonical address is
-`/`, the one the sitemap lists, whether it is read at `/` or `/dashboard`.
-
-Visitor analytics are optional and off by default. With `TEHAS_SITE_ANALYTICS_SRC`
-(the https address of a script) and `TEHAS_SITE_ANALYTICS_NAME` (the name it reports
-under) in `instance.env`, every page of the dashboard and the manual loads that
-script, asynchronously. `TEHAS_SITE_ANALYTICS_COOKIE=on` adds `data-cookie="true"`
-to the tag; a script that then sets a persistent cookie usually needs the
-visitor's consent. The example instance uses this for its public pages. The
-same `docker compose ... up -d` applies after a change.
+`/`, whether it is read at `/` or `/dashboard`.
 
 ### Who can see the dashboard
 
@@ -2355,7 +2358,8 @@ What it does not catch:
   stands beside a value of some 3.5 KB, makes `console --mask` hide the rest of
   the input: too much, not too little.
 - A program reads the files once, at its start. The MCP server knows a changed
-  secret after `systemctl --user try-restart tehas-mcp.service`, a running
+  secret after `systemctl --user try-restart tehas-mcp.service`, the server of
+  the read interface after the same with `tehas-read.service`, a running
   cycle or session only once it has ended and another starts.
 - The mask does not remember a secret that was replaced. Delete the old one at
   the code host, or where the model is served: it is valid until then, and logs

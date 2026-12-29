@@ -169,9 +169,11 @@ word:
   own, by the names the instance gives them, in any case, and of any name
   that begins with `tehas:`. Only `tehas:finish` passes, which starts no
   cycle by itself. Labels that are not tehas's pass.
-- `person-start`: a comment, on an issue or a pull request, that has the
-  form of [an approval](/operating#approving-with-a-comment), whether or not
-  that setting is on, or that holds the opening of a `tehas:blocked` marker.
+- `person-start`: a comment, on an issue or a pull request, that holds the
+  opening of a `tehas:blocked` marker, or that is the one line `Start #<number>
+  on <sum>`, whatever number and sum it names. No release from 2.4 on starts
+  anything on that line; it is refused until 3.0 because a host on an older one
+  may.
 - `person-retry`: a comment whose whole text is `retry`, `retry-text` or the
   label of one of the two.
 
@@ -388,11 +390,13 @@ stop it with 78. Adopter action: none.
 
 ## Amended for 2.4
 
-Amended 2026-12-28. 2.4 takes the second look of the site out, and the screen
-of `tehas top`. The setting `TEHAS_DESIGN` stays accepted until 3.0 with any
-value: a load warns of the line once and drops it, and nothing reads it
-(`IGNORED` in `console/core/src/settings/load.rs`). Its row has left
-`api/settings-rules.json`, and its name stands in `api/frozen-2.x.txt`,
+Amended 2026-12-28. 2.4 takes the second look of the site out, its listing by
+search engines and its count of visitors, the screen of `tehas top`, and
+approving a start with a comment. The six settings named below stay accepted
+until 3.0 with any value: a load warns of the line once and drops it (`IGNORED`
+in `console/core/src/settings/load.rs`), and nothing reads one but the look of
+an update at `TEHAS_COMMENT_APPROVAL`, named below. Their rows have left
+`api/settings-rules.json`, and their names stand in `api/frozen-2.x.txt`,
 as do the names of the three labels below.
 
 - **The site has one design.** `TEHAS_DESIGN` chose between two looks,
@@ -400,6 +404,25 @@ as do the names of the three labels below.
   `fun/theme-pixel.css`, `fun/factory.svg` and `fun/share.png`; every page is
   drawn in `beesknees26`.
   Adopter action: take `TEHAS_DESIGN` out of `instance.env`.
+- **A comment approves no start.** `TEHAS_COMMENT_APPROVAL=on` let an account of
+  `TEHAS_ALLOWED_LABELERS` approve one with a comment. `tehas:ready` from such
+  an account and `tehas start` approve one, as before. A `tehas update` to 2.4
+  or later reads the setting, to know which issues to tell
+  ([a comment approves no start](/operating#a-comment-approves-no-start)).
+  Adopter action: put `tehas:ready` on each issue that tehas names, and take
+  `TEHAS_COMMENT_APPROVAL` out of `instance.env` once that update has finished.
+- **The pages always ask search engines not to list them.**
+  `TEHAS_SITE_INDEXING=on` let them. The answer of a factory that had it off is
+  the only one now: `noindex` on every answer, a `/robots.txt` that disallows
+  everything, and no `/sitemap.xml`.
+  Adopter action: a site that is to be listed needs a site of its own before
+  the update to 2.4. Take `TEHAS_SITE_INDEXING` out of `instance.env` after it.
+- **The site counts no visitors.** `TEHAS_SITE_ANALYTICS_SRC`,
+  `TEHAS_SITE_ANALYTICS_NAME` and `TEHAS_SITE_ANALYTICS_COOKIE` put a script of
+  another site in every page. No page loads one. `tehas analytics`, the
+  factory's own runs, is unchanged.
+  Adopter action: a site that is to count visitors needs a site of its own
+  before the update to 2.4. Take the three out of `instance.env` after it.
 - **`tehas top` shows nothing any more.** The command and its flags stay valid
   until 3.0. Its [exit statuses](#tehas-top) name what shows the same.
   Adopter action: take `tehas top` out of your scripts.
@@ -431,6 +454,22 @@ as do the names of the three labels below.
   off where what waits may start, answer or end
   your open planning sessions before the update, and stop each program that
   sets `tehas:refine` or answers **File as a new issue**.
+- **A cycle's end says whose fault it was.** `cycle.ended` and a work line of
+  `tehas history --json` have two more optional fields, `faultClass` and `retry`
+  ([Whose fault it was](/api#whose-fault-it-was)), and `runs` of
+  `analytics.db` the columns `fault_class` and `retry`. The MCP tools
+  `factory_sessions` and `factory_session` give the two fields of a work run
+  from there. The five words are a closed set. `end`, `outcome` and what tehas starts again by itself are as
+  they were. The state store goes to schema 39 with the update, which adds
+  `cycle_history.fault_class` and `cycle_history.retry`; an end from before it
+  has neither, and none is worked out for it.
+  `tehas export` does not say it.
+  Readers: a program that reads the events, `tehas history --json` or an
+  analytics copy.
+  Adopter action: none to go up. A release before 2.4 does not read a store of
+  schema 39. To go back to one, put back the copy that the update made, as
+  [To go back to an older release](/operating#backups-and-restore) says. What
+  was recorded after the copy was made is lost.
 
 ## Public and internal
 
@@ -527,13 +566,16 @@ begins `<!-- industry:hold` and the name ends there, whatever comes after it;
 two programs read it: the industry's workshop, which shows the issue as held,
 and the dispatcher, for which it ends an older approval, so that
 [nothing begins on the issue](/operating#a-hold-comment) until a person puts
-`tehas:ready` on it: no start on an approval comment, an epic, a finished plan
+`tehas:ready` on it: no start on an epic, a finished plan
 or `tehas start`, no planning on the epic's approval, no retry or
 refresh, and no answer of the millwright. For both programs it counts from an
 account that may approve, from any app, and from any other account that has
 triage rights or more on the repository. The dispatcher asks an issue for one
-only on a host that a program manages; on any other host one counts where the
-issue's comments were read for an approval.
+only on a host that a program manages; on any other host one counts on an issue
+that carries `tehas:ready` or `tehas:blocked`, and on the issue of a cycle that
+is about to merge its own pull request, unless `state/approval-comments` says
+`none`: the first install, or the update from a release before 2.4, found
+`TEHAS_COMMENT_APPROVAL` off or not set, or a person wrote it.
 
 ## What is frozen and how
 
@@ -579,6 +621,13 @@ In `tehas status --json` the fields of `running[].progress` and of
 `last.progress` describe one driver's steps and may change. The `last` field
 holds the factory's last start in a running cycle's row shape: the same
 fields, so one reader reads both.
+
+`runningKnown` in `tehas status --json`, from 2.4, says whether `running` is
+every running cycle. It is `false` only beside a `state` other than `pass`. A
+program takes the factory to run no cycle only on `true` beside an empty
+`running`. That says nothing of planning turns, and it is as of `time`: who is
+about to stop a host asks `tehas drain`. The field may be missing, as from an
+earlier release: `running` then says no more than it did there.
 
 `testFeatures` in `tehas status --json`, with `read`, `features` and `lab`,
 reports a lab build, and that a release reads no `TEHAS_TEST_FEATURES`, so a
@@ -967,7 +1016,8 @@ and a change to them is a security change.
 ## analytics.db
 
 `~/tehas/state/analytics.db` is at `user_version` 8. Within it tables and
-columns are only added, never renamed, retyped or removed. A file of schema 4,
+columns are only added, never renamed, retyped or removed; 2.4 added
+`runs.fault_class` and `runs.retry`. A file of schema 4,
 from 1.4.x, is migrated to 8 in place as it is opened: it loses
 `samples.watts`, `runs.contractor_id`, the two `cost` columns and the three
 views, takes the events' words in `runs.how` and `runs.outcome`, and keeps
@@ -2303,13 +2353,13 @@ What each registered feature leaves visible while its flag is off:
 
 Shipped in 2.4, and on: the lean driver has been the only driver since 2.4
 (T13). The switch has no off state: a line of `TEHAS_LEAN=off` stops every
-command with exit 78 and says to take the line out or set it to on.
+command with exit 78 and says to take the line out.
 
 - `tehas api --json` has `"lean": true` in `flags`, and the word `lean` in
   `features`.
 - `TEHAS_DRIVER` loads with an empty value or with `lean`; a line of
   `classic` stops every command with exit 78 and says the lean driver is
-  the only driver since 2.4: take the line out or set it to lean. The word
+  the only driver since 2.4: take the line out. The word
   stays in the rules file as an inert name through 2.x.
 - A start with no driver label runs lean. A start asked for by a label on
   an issue whose text holds no `pi-spec v1` block starts nothing and asks
@@ -3049,7 +3099,7 @@ and promise nothing** until the release that ships the feature
   TLS 1.3 only, and nothing answers over plain HTTP. Every answer, a refusal
   too, has a `Content-Length` and is never sent in chunks, so a reader sees one
   that was cut.
-- The unit `tehas-read.service`, which will run `read serve` of `tehasbot`, and
+- The unit `tehas-read.service`, which runs `read serve` of `tehasbot`, and
   the program `tehas-read`.
 - `tehas read-key make`, `list` and `remove`, `tehas read-cert show`, `make` and
   `switch`, and `tehas read confirm`: rows of `api/commands.txt` marked
@@ -3060,8 +3110,8 @@ and promise nothing** until the release that ships the feature
   and `missing` keep it shut until `tehas read confirm`, and `clock` until the
   system calls its clock synchronised. A reader that cannot connect asks here
   whether the port is shut for that.
-- `checks.read` of the health file: `on`, `ends`, `reason` and `closed`;
-  `installed` and `answers` come with the server, tehas-app/tehas-factory#5939.
+- `checks.read` of the health file: `on`, `ends`, `reason` and `closed`.
+  `installed` and `answers` are not there yet (tehas-app/tehas-factory#5939).
 - `state` of a key in what `tehas read-key list --json` prints: `good`, `ended`,
   `unknown`, `removed` or `closed`. Only `good` is good, and a reader takes a
   key with a word that it does not know as not good.
@@ -3069,6 +3119,12 @@ and promise nothing** until the release that ships the feature
   because the kept log of the keys has lost lines. `word` is from a fixed list,
   today `log-lost`, and `step` is the command to use. A reader goes by the word,
   and takes one that it does not know as closed.
+- `unlisted` in what `tehas read-key list --json` prints: `{word, step, ids}`,
+  only while the kept log has a key that was not taken out and the list does not hold,
+  so that an older list put back could open it. `word` is `list-lost`, there is no
+  list, or `list-short`, it lacks such a key. `ids` has at most 8 of these keys for the
+  `<id>` of `step`, and is left out with `list-lost`. The keys of the list are what their
+  `state` says. The exit status stays 0.
 - `api/openapi.yaml`, where each route is marked `x-building`, and the schemas
   `api/read-*.schema.json` of the answers, the refusals and the commands'
   objects.
@@ -3302,7 +3358,7 @@ release that ships it. They are the same while `TEHAS_READ_SERVER` is off:
 | 0 | Done; also a key that is not there to remove, and a certificate that is served already |
 | 1 | A file could not be read or written, also the answer itself, a pin fits no waiting certificate, or `read-key make` finds the keys closed |
 | 64 | A bad argument |
-| 75 | Another command held the lock of the folder for too long; nothing was written, and the same command may pass later |
+| 75 | Another command held the lock of the folder for too long; nothing was written, and the same command may pass later. `read-key remove --all` alone has done something: it takes the list of keys away without the lock, says whether that shut every key, and is to be run again |
 | 78 | The home of tehas is not named, or the command is not built yet |
 
 ### tehas remote
@@ -3337,9 +3393,9 @@ it, in the constants of `exit::remote`:
 
 | Status | When |
 | --- | --- |
-| 0 | No cycle is running |
+| 0 | No cycle is running: none holds its lock, and the state store has none without an end |
 | 1 | The limit could not be written; nothing is printed on standard output and nothing is waited for |
-| 3 | Some still are at the end of the wait, or a poll held its lock for the whole of it. The answer is printed |
+| 3 | Some still are at the end of the wait, a poll held its lock for the whole of it, the state store has a cycle without an end whose lock nobody holds, or which cycles run could not be read. The answer is printed |
 | 64 | A bad argument; nothing is written |
 | 78 | The settings are missing or malformed |
 
@@ -3375,7 +3431,7 @@ it, in the constants of `exit::remote`:
 | Status | When |
 | --- | --- |
 | 0 | The cycle is stopped and its leftovers are gone, or there was nothing to do |
-| 1 | The cycle still holds its lock, a stop or a removal failed, the number is not an issue (a pull request's, or no item's), the label could not be read or taken off, `needs-human-attention` could not be put on, or the state store could not be read or written |
+| 1 | The cycle still holds its lock, a finish of the issue is at work, a stop or a removal failed, the number is not an issue (a pull request's, or no item's), the label could not be read or taken off, `needs-human-attention` could not be put on, or the state store could not be read or written |
 | 64 | No issue number, one that is not a positive number, or an argument it does not know |
 | 78 | The settings are missing or malformed, or the state store is not installed or cannot be used |
 

@@ -1,7 +1,7 @@
 // The session tools over a snapshot written by the tests.
 
 use crate::common;
-use common::{key_paths, paths, schema_of, SESSIONS_SHAPE};
+use common::{key_paths, paths, schema_of, schema_paths, SESSIONS_SHAPE};
 
 use common::{fake_links, seen, seen_links};
 use mcp::sessions::{find, Linker};
@@ -454,28 +454,6 @@ fn links_are_the_code_hosts_and_none_without_a_repo_or_an_item() {
     }
 }
 
-// The paths an outputSchema names. An object with additionalProperties is a
-// map: its keys come out as `*`.
-fn schema_paths(s: &Value, prefix: &str, out: &mut BTreeSet<String>) {
-    if let Some(props) = s["properties"].as_object() {
-        for (k, v) in props {
-            let p = if prefix.is_empty() {
-                k.clone()
-            } else {
-                format!("{prefix}.{k}")
-            };
-            out.insert(p.clone());
-            schema_paths(v, &p, out);
-        }
-    }
-    if s["additionalProperties"].is_object() {
-        out.insert(format!("{prefix}.*"));
-    }
-    if s["type"] == "array" {
-        schema_paths(&s["items"], &format!("{prefix}[]"), out);
-    }
-}
-
 // Output paths with the keys under a map replaced by `*`.
 fn normal(paths: BTreeSet<String>) -> BTreeSet<String> {
     paths
@@ -510,6 +488,8 @@ fn full_extra() -> Map<String, Value> {
         ("reviewHeld", json!(true)),
         ("failureKind", json!("model")),
         ("failureCause", json!("the model said no")),
+        ("faultClass", json!("model")),
+        ("retry", json!(false)),
         ("providerOutage", json!(false)),
         ("endpoint", json!("e")),
         ("change", json!(8)),
@@ -1672,11 +1652,18 @@ fn a_session_that_does_not_match_its_schema_is_not_served() {
         sess("plan", 4, 40, json!({"how": "fixed"})),
         sess("work", 5, 50, json!({"seconds": 1.5})),
         sess("work", 6, 60, json!({"failureKind": 7})),
+        sess(
+            "work",
+            7,
+            70,
+            json!({"faultClass": "tooling", "retry": true}),
+        ),
+        sess("work", 8, 80, json!({"faultClass": "model", "retry": 1})),
     ];
     let env = Env::new("unmatched", Some("a/b"), &rows);
     let out = env.call("factory_sessions", json!({})).unwrap();
     assert_eq!(ids(&out), vec![good["id"].as_str().unwrap().to_string()]);
-    assert_eq!(out["leftOut"], 5, "{out}");
+    assert_eq!(out["leftOut"], 7, "{out}");
     let schema = schema_of("factory_sessions");
     let item = &schema["properties"]["sessions"]["items"]["properties"];
     assert_eq!(
@@ -1685,6 +1672,10 @@ fn a_session_that_does_not_match_its_schema_is_not_served() {
     );
     assert_eq!(item["kind"]["enum"], json!(mcp::sessions::KINDS));
     assert_eq!(item["how"]["enum"], json!(mcp::sessions::HOWS));
+    assert_eq!(
+        item["faultClass"]["enum"],
+        json!(tehas_ports::events::FaultClass::ALL)
+    );
 
     // A list with nothing left out says nothing of it.
     let clean = Env::new("matched", Some("a/b"), std::slice::from_ref(&good));
@@ -1697,6 +1688,8 @@ fn a_session_that_does_not_match_its_schema_is_not_served() {
         (&rows[3], "how"),
         (&rows[4], "seconds"),
         (&rows[5], "failureKind"),
+        (&rows[6], "faultClass"),
+        (&rows[7], "retry"),
     ] {
         match env.call("factory_session", json!({"id": row["id"]})) {
             Err(ToolError::File { file, why }) => {

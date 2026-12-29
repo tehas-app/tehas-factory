@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use tehas_core::home::{Home, Live, State};
 use tehas_core::testdir::TestDir;
+use tehas_core::testing::{cut_shows_no_more, shows_no_more};
 
 const DAY: i64 = 86_400;
 
@@ -1126,6 +1127,38 @@ fn a_raw_cause_loses_its_hosts_addresses_and_keys() {
     }
 }
 
+/// A cause is masked as it reads without the characters that a comment leaves
+/// out, by its own masks too.
+#[test]
+fn a_cause_is_masked_as_it_will_be_shown() {
+    for (raw, want) in [
+        ("models.example:8000", "[host]"),
+        ("xoxb-1234-abcdefgh", "xoxb-***"),
+        ("2001:db8::1:2", "[address]"),
+        ("robot@host.tld", "[address]"),
+    ] {
+        let plain = run::cause(&format!("at {raw} it"));
+        assert_eq!(plain, format!("at {want} it"));
+        for (c, within) in tehas_core::testing::spread(raw) {
+            // A control character is a space in a cause, and stays.
+            if c.is_control() {
+                continue;
+            }
+            let shown = run::cause(&format!("at {within} it"));
+            let shown = tehas_core::text::disarm(&shown).into_owned();
+            for part in raw
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|p| p.len() > 3)
+            {
+                assert!(
+                    !shown.contains(part) || plain.contains(part),
+                    "{c:?}: {shown}"
+                );
+            }
+        }
+    }
+}
+
 /// The made-up secrets of the law below.
 const LAW_SECRETS: [(&str, &str); 5] = [
     ("MADEUP_SECRET", "first-half-4417\nsecond-half-9026"),
@@ -1227,8 +1260,31 @@ fn law_texts() -> Vec<String> {
     out
 }
 
-/// A cause shows nothing that masking its joined line alone hides: the masks
-/// that read the text as it came only add to that one.
+/// What the masks of a cause write for a hidden part, beside stars, and what a
+/// later mask leaves of it.
+const NAMES: [&str; 10] = [
+    "[***]",
+    "[private key]",
+    "[private address]",
+    "[private name]",
+    "[jwt]",
+    "[host]",
+    "[address]",
+    " key]",
+    " address]",
+    " name]",
+];
+
+/// A line as the masks of a cause alone leave it.
+fn masks_alone(line: &str) -> String {
+    let mut line = tehas_core::mask::MaskedLine::of(line);
+    run::in_one_line(&mut line);
+    line.text().to_string()
+}
+
+/// A cause shows nothing that the masks hide in its whole line, also where it is
+/// cut. What is hidden makes a line shorter, so words from behind the cut may
+/// move into it: the whole line shows those too.
 #[test]
 fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
     // The mask reads the environment once for a process: this law has one of
@@ -1256,18 +1312,36 @@ fn a_cause_shows_nothing_that_the_mask_of_its_line_hides() {
             .collect()
     };
     let mut broken = Vec::new();
-    for text in law_texts() {
+    let mut cut = 0;
+    let short = law_texts();
+    // Of each few one that is longer than a cause.
+    let long: Vec<String> = short.chunks(6).map(|few| few.join(" ")).collect();
+    for text in short.iter().chain(&long) {
         let line: String = text
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
-        let (new, old) = (run::cause(&text), run::in_one_line(&line));
+        let (new, old) = (run::cause(text), masks_alone(&line));
         // Each word stands in the old line as often, alone or inside another.
         let more = |w: &&String| new.matches(w.as_str()).count() > old.matches(w.as_str()).count();
         if let Some(w) = words(&new).iter().find(more) {
             broken.push(format!("{w} of {text:?}\n  new {new:?}\n  old {old:?}"));
         }
+        // And it shows none of them at another place.
+        let read = |s: &str| s.replace(tehas_core::mask::is_format, "");
+        let (line, new, old) = (read(&line), read(&new), read(&old));
+        let is_cut = new.chars().count() == 200;
+        cut += usize::from(is_cut);
+        let holds = if is_cut {
+            cut_shows_no_more
+        } else {
+            shows_no_more
+        };
+        if !holds(&line, &new, &old, &NAMES) {
+            broken.push(format!("{text:?}\n  new {new:?}\n  old {old:?}"));
+        }
     }
+    assert!(cut > 1000, "only {cut} texts were cut");
     assert!(
         broken.is_empty(),
         "{} texts, the first:\n{}",
@@ -4089,10 +4163,18 @@ fn sessions_carry_steps_roles_and_camel_case() {
         [],
     )
     .unwrap();
-    for (step, round) in [("plan", 1), ("build", 1)] {
+    // In the order they ran: two in one second, one with no start, a second
+    // round.
+    let ran = [
+        ("plan", 1, Some(now - 3500)),
+        ("build", 1, Some(now - 3500)),
+        ("report", 1, None),
+        ("build", 2, Some(now - 3400)),
+    ];
+    for (step, round, started) in ran {
         conn.execute(
             "INSERT INTO run_steps (run_id, step, round, started) VALUES ('work-7-x', ?1, ?2, ?3)",
-            rusqlite::params![step, round, now - 3500],
+            rusqlite::params![step, round, started],
         )
         .unwrap();
     }
@@ -4107,7 +4189,11 @@ fn sessions_carry_steps_roles_and_camel_case() {
     assert_eq!(line["reviewHeld"], false);
     assert_eq!(line["providerOutage"], true);
     assert_eq!(line["started"], iso(now - 3600));
-    assert_eq!(line["steps"].as_array().unwrap().len(), 2);
+    let steps = line["steps"].as_array().unwrap().iter();
+    let listed: Vec<_> = steps
+        .map(|s| (s["step"].as_str().unwrap(), s["round"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(listed, ran.map(|(step, round, _)| (step, round)));
     assert_eq!(line["roles"].as_array().unwrap().len(), 1);
     assert_eq!(line["roles"][0]["turns"], 4);
     assert_eq!(line["logs"], json!([]));
@@ -6422,4 +6508,108 @@ fn a_run_a_plan_and_a_copy_write_the_event_a_stopped_call_left() {
             "{what}"
         );
     }
+}
+
+/// The word and the flag of the one run of `issue`.
+fn fault_of(conn: &Connection, issue: i64) -> (Option<String>, Option<i64>) {
+    conn.query_row(
+        "SELECT fault_class, retry FROM runs WHERE issue = ?1",
+        [issue],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_run_says_whose_fault_its_end_was() {
+    let home = scratch("fault");
+    let t = 1_792_000_000;
+    let said = |class: &str, retry| (Some(class.to_string()), Some(retry));
+    let cases = [
+        (
+            json!({"status": "aborted", "failure_kind": "verify-failed"}),
+            said("model", 0),
+        ),
+        (
+            json!({"status": "handoff", "parked": true, "provider": true}),
+            said("provider", 1),
+        ),
+        (
+            json!({"status": "timeout", "cap": "wall-clock"}),
+            said("limit", 0),
+        ),
+        (
+            json!({"status": "killed", "cap": "container-killed"}),
+            said("unknown", 0),
+        ),
+        (
+            json!({"status": "killed", "cap": "signal"}),
+            said("unknown", 0),
+        ),
+        (json!({"status": "lost"}), said("unknown", 0)),
+        (json!({"status": "merged", "provider": true}), (None, None)),
+        (json!({"status": "stopped", "cap": "disk"}), (None, None)),
+        (
+            json!({"status": "refused", "failure_kind": "setup"}),
+            (None, None),
+        ),
+        (
+            json!({"status": "handoff", "pr": "https://github.com/o/r/pull/4"}),
+            (None, None),
+        ),
+        (
+            json!({"status": "handoff", "parked": true, "cap": "turns"}),
+            (None, None),
+        ),
+    ];
+    for (issue, (fields, want)) in (100..).zip(cases) {
+        let mut line = json!({"at": iso(t + 60), "started": t, "rc": 10});
+        line.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        history(&home, issue, &[line]);
+        let conn = record(&home, issue, t + 100);
+        assert_eq!(fault_of(&conn, issue), want, "{fields}");
+    }
+}
+
+/// A file of schema 8 from before `fault_class` and `retry`, as v2.3.1 made
+/// it, gets the two at its next open: every row stays and says neither, the
+/// file has the shape of a new one, and a second open writes nothing.
+#[test]
+fn a_schema_8_file_of_before_the_fault_class_gets_its_columns() {
+    let fresh = scratch("fault-fresh");
+    let (made, _) = db::open(&fresh, 0).unwrap();
+    let home = scratch("fault-old");
+    let file = db::path(&home);
+    let old = Connection::open(&file).unwrap();
+    old.execute_batch(include_str!("../tests/fixtures/schema-8-v2.3.1.sql"))
+        .unwrap();
+    old.execute_batch(
+        "INSERT INTO meta (key, value) VALUES ('schema', '8'), ('retention_days', '365'),
+           ('created', '100');
+         INSERT INTO runs (id, kind, issue, started, ended, outcome, status, failure_kind)
+           VALUES ('work-7-100', 'work', 7, 100, 700, 'failed', 'aborted', 'verify-failed');
+         PRAGMA user_version = 8;",
+    )
+    .unwrap();
+    drop(old);
+    let (conn, moved) = db::open(&home, 200).unwrap();
+    assert_eq!(moved, None, "a file of schema 8 is not moved aside");
+    assert_eq!(shape(&conn), shape(&made));
+    assert_eq!(fault_of(&conn, 7), (None, None));
+    assert_eq!(
+        one::<String>(&conn, "SELECT outcome || ' ' || failure_kind FROM runs"),
+        "failed verify-failed"
+    );
+    for bad in ["fault_class = 'tooling'", "retry = 2"] {
+        assert!(
+            conn.execute(&format!("UPDATE runs SET {bad}"), []).is_err(),
+            "{bad}"
+        );
+    }
+    drop(conn);
+    let before = fs::read(&file).unwrap();
+    drop(db::open(&home, 300).unwrap());
+    assert!(fs::read(&file).unwrap() == before, "a second open wrote");
 }

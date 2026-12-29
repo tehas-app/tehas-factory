@@ -10,10 +10,11 @@
 //! The branch of the kept workspace is fetched into a repository of the run's
 //! own, rebased there onto the default branch, pushed to a branch of its own,
 //! `finish/issue-<n>`, and opened as a draft pull request that closes the issue.
-//! No git runs in the workspace, because its git config is the container's to
-//! write. The workspace is read and never written, and its branch never moves.
-//! The run's repository and the body file go on every path, the refusals
-//! included.
+//! No git of the host runs in the workspace, because its git config is the
+//! container's to write: what it holds is read in a container of the run's own.
+//! The workspace is read and never written, and its branch never moves. The run's
+//! repository goes on every path: the refusals, a signal that stops the run, and
+//! by the cleaner the end of a run that was killed.
 //!
 //! Whether a failure is outside the change is the asker's judgement, and the
 //! reason is theirs; it goes into the draft's body. Whether the gate passed is
@@ -23,16 +24,25 @@
 //! The command is given its words, reads no settings of its own, and asks nothing
 //! of the state store. Part 2's poll step is its caller.
 //!
-//! The parts: [`cmd`] is the git and gh of one run and its scratch, [`plan`] is
-//! what a run is given and the rules of those words, `reach` is the look at what
-//! the workspace's `.git` leads to, and [`run`] is the decision:
-//! what is checked, in what order, and what is pushed and opened. The cases of
-//! all three are in [`tests`], which drives a real repository and the ports' fake.
+//! The parts: [`cmd`] is the git of one run, [`scratch`] the folder it works in
+//! and what becomes of one that a killed run left, [`plan`] what a run is given
+//! and the rules of those words. [`sender`] is what reads the workspace, in a
+//! container of its own, [`programs`] keeps the host's own programs from what a branch
+//! says of its files, [`store`] counts what a fetch from the workspace may bring,
+//! [`look`] what the branch holds before any of it is laid out, and [`lfs`]
+//! refuses a branch that brings files kept with git-lfs. [`run`] is the decision:
+//! what is checked, in what order, and what is pushed and opened. The cases are in
+//! [`tests`], which drives a real repository and the ports' fake.
 
 pub mod cmd;
+pub(crate) mod lfs;
+pub(crate) mod look;
 pub mod plan;
-mod reach;
+pub(crate) mod programs;
 pub mod run;
+mod scratch;
+pub mod sender;
+mod store;
 #[cfg(test)]
 mod tests;
 

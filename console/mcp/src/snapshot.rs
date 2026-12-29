@@ -435,6 +435,8 @@ impl Snapshot {
             .ok_or_else(|| bad(Fault::NoDays))?;
         let generated_at = head["generatedAt"].as_str().unwrap_or("").to_string();
         let stale = from_iso(&generated_at).is_none_or(|t| now - t > STALE_SECS);
+        #[cfg(test)]
+        opened::look(&path);
         Ok(Snapshot {
             days,
             generated_at,
@@ -446,7 +448,8 @@ impl Snapshot {
 
     /// The sessions within the window, one line read at a time. A line that is
     /// not a JSON object, or has no time in the window, is skipped. A read
-    /// error ends the sessions, and `Sessions::lacks` tells it.
+    /// error ends the sessions, and `Sessions::lacks` and `Sessions::whole` tell
+    /// it. `Sessions::row` gives the skipped lines too, but for the old ones.
     pub fn sessions(&self) -> Sessions {
         // Bytes, not lines of text: a line that is not UTF-8 is skipped
         // like any other bad line instead of ending the reading.
@@ -462,6 +465,14 @@ impl Snapshot {
     }
 }
 
+/// A line of a snapshot.
+pub(crate) enum Row {
+    Run(Session),
+    /// One that is no object, or says no time that it started at: nobody can
+    /// tell whether it is within the window.
+    Misfit(Option<Session>),
+}
+
 /// The sessions of a snapshot, as `Snapshot::sessions` reads them.
 pub struct Sessions {
     lines: Option<Skip<Split<BufReader<File>>>>,
@@ -471,6 +482,34 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    /// The next line that is not of a time before the window.
+    pub(crate) fn row(&mut self) -> Option<Row> {
+        loop {
+            let line = match self.lines.as_mut()?.next()? {
+                Ok(line) => line,
+                Err(_) => {
+                    self.lines = None;
+                    self.unread = Some(Fault::Unreadable);
+                    return None;
+                }
+            };
+            let Some(session) = Session::from_line(&line) else {
+                return Some(Row::Misfit(None));
+            };
+            match session.text("started").and_then(from_iso) {
+                Some(t) if t >= self.from => return Some(Row::Run(session)),
+                Some(_) => {}
+                None => return Some(Row::Misfit(Some(session))),
+            }
+        }
+    }
+
+    /// An error when the reading ended before the end of the file: what was
+    /// read so far is not all.
+    pub(crate) fn whole(&self) -> Result<(), ReadError> {
+        self.unread.clone().map_or(Ok(()), |fault| Err(bad(fault)))
+    }
+
     /// The refusal that `what` was not among the sessions read so far.
     pub(crate) fn lacks(&self, what: Absent) -> ReadError {
         what.unless(self.unread.clone().map(|fault| BadSource {
@@ -485,22 +524,30 @@ impl Iterator for Sessions {
 
     fn next(&mut self) -> Option<Session> {
         loop {
-            let line = match self.lines.as_mut()?.next()? {
-                Ok(line) => line,
-                Err(_) => {
-                    self.lines = None;
-                    self.unread = Some(Fault::Unreadable);
-                    return None;
-                }
-            };
-            let session = Session::from_line(&line).filter(|s| {
-                s.text("started")
-                    .and_then(from_iso)
-                    .is_some_and(|t| t >= self.from)
-            });
-            if session.is_some() {
-                return session;
+            if let Row::Run(session) = self.row()? {
+                return Some(session);
             }
         }
+    }
+}
+
+/// A test's look at a snapshot between the reading of its header and that of its
+/// sessions, where it can break it.
+#[cfg(test)]
+pub(crate) mod opened {
+    use std::cell::Cell;
+    use std::path::Path;
+
+    thread_local! {
+        static LOOK: Cell<fn(&Path)> = const { Cell::new(|_| {}) };
+    }
+
+    /// `look` is called for each snapshot that this thread opens from now on.
+    pub(crate) fn watch(look: fn(&Path)) {
+        LOOK.set(look);
+    }
+
+    pub(super) fn look(path: &Path) {
+        LOOK.get()(path);
     }
 }

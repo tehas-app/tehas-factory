@@ -17,7 +17,7 @@ reset
 t_run "$build"
 t_eq "$t_rc" 0
 t_contains "$(t_calls git)" "ls-remote --tags https://github.com/Up-Owner/pi-rukas.git"
-t_contains "$(t_calls git)" "-C $T/home/tehas/repos/pi-rukas archive --add-file=$home/sandbox/base.Dockerfile $head"
+t_contains "$(t_calls git | sed 's/ -c [^ ]*//g')" "-C $T/home/tehas/repos/pi-rukas archive --add-file=$home/sandbox/base.Dockerfile $head"
 t_eq "$(cat "$fx/base-context")" "tree"
 t_contains "$(t_calls docker)" "build -f base.Dockerfile -t $base --build-arg=TEHAS_UID=$uid --build-arg=GITHUB_SHA=$head"
 t_contains "$(t_calls docker)" "--build-arg=OO_VERSION=$(sed -n 's/^OO_VERSION=//p' "$home/versions.env") -"
@@ -28,7 +28,7 @@ t_contains "$t_out" "with pi-rukas $head (release v3.0.80), issue images: 1, als
 # A plain build does not ask what the current image is on.
 t_lacks "$(t_calls docker)" "image inspect"
 # A clone that already holds the commit is not fetched.
-t_lacks "$(t_calls git)" "fetch"
+t_lacks "$(t_calls git)" " fetch "
 # The bases of this uid but this build's lose their tags.
 t_contains "$(t_calls docker)" "image ls --format {{.Tag}} tehas/pi-rukas-base"
 
@@ -195,7 +195,7 @@ reset
 : >"$fx/fetch-brings"
 t_run "$build"
 t_eq "$t_rc" 0
-t_contains "$(t_calls git)" "-C $T/home/tehas/repos/pi-rukas fetch -q --tags --force origin"
+t_contains "$(t_calls git | sed 's/ -c [^ ]*//g')" "-C $T/home/tehas/repos/pi-rukas fetch -q --tags --force origin"
 t_lacks "$(t_calls git)" "fetch -q origin $head"
 reset
 : >"$fx/no-commit"
@@ -211,7 +211,7 @@ reset
 : >"$fx/fetch-id-brings"
 t_run "$build"
 t_eq "$t_rc" 0
-t_contains "$(t_calls git)" "-C $T/home/tehas/repos/pi-rukas fetch -q origin $head"
+t_contains "$(t_calls git | sed 's/ -c [^ ]*//g')" "-C $T/home/tehas/repos/pi-rukas fetch -q origin $head"
 t_contains "$(t_calls docker)" "-t $base"
 
 t_case "a base that does not build stops the build before the base is asked anything"

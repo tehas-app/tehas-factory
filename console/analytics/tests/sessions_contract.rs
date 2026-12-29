@@ -47,7 +47,9 @@ fn json_type(v: &Value) -> &'static str {
 
 // A home with one run that has every column of a session, its step, its role,
 // the build time of its image and one log: as much of the contract as a row
-// can hold. The database is made by the program itself, then filled here.
+// can hold. The database is made by the program itself, then filled here. The
+// fault class differs from the failure kind, and `retry` from the other flags,
+// so neither can be read from the wrong column unseen.
 fn home_with_a_run(name: &str) -> (TestDir, String) {
     let home = scratch(name);
     let now = tehas_core::time::now();
@@ -69,11 +71,12 @@ fn home_with_a_run(name: &str) -> (TestDir, String) {
                 park_reason, review_held, failure_kind, failure_cause, provider_outage,
                 endpoint, pr, tehas_version, tehas_commit, rukas_version, rukas_commit,
                 image, input, output, cache_read, cache_write, turns, dispatches,
-                runner_ms, oom_kills, forks_refused, concurrent, result_schema)
+                runner_ms, oom_kills, forks_refused, concurrent, result_schema,
+                fault_class, retry)
              VALUES ('{id}', 'work', 7, 2, 'approved', {started}, {started} + 600, 600,
-                5, 'failed', 'failed', 3, 'review', 'review', 'time', 'loop', 1,
+                5, 'failed', 'failed', 3, 'review', 'review', 'time', 'loop', 0,
                 'model', 'the model said no', 0, 'main', 8, 'v0.7.31', 'c1', 'v0.14.0',
-                'c2', 'sha256:ab', 1, 2, 3, 4, 9, 6, 700, 0, 1, 2, 4)"
+                'c2', 'sha256:ab', 1, 2, 3, 4, 9, 6, 700, 0, 1, 2, 4, 'provider', 1)"
         ),
         [],
     )
@@ -139,6 +142,11 @@ fn the_mcp_reader_copies_every_field_the_sessions_writer_emits() {
     // One value is pinned: the run's change number, so `change` reads the
     // `pr` column it names and no other integer column.
     assert_eq!(session["change"], json!(8));
+    // `retry` is a flag to a reader, and 1 or 0 in the table.
+    assert_eq!(
+        (&session["faultClass"], &session["retry"]),
+        (&json!("provider"), &json!(true))
+    );
     for (fields, rows) in [
         (
             tehas_core::snapshot::STEP_FIELDS.as_slice(),
@@ -167,5 +175,38 @@ fn the_mcp_reader_copies_every_field_the_sessions_writer_emits() {
                 || key == "prUrl",
             "{key}"
         );
+    }
+}
+
+// Harm: a run of before 2.4 says that a retry will not help, where nothing is
+// known of it.
+#[test]
+fn a_run_with_no_word_for_its_fault_has_neither_key() {
+    let (home, _) = home_with_a_run("sessions-no-fault");
+    let started = tehas_core::time::now() - 1800;
+    let id = format!("work-9-{started}");
+    rusqlite::Connection::open(Home::new(home.path()).state(State::AnalyticsDb))
+        .unwrap()
+        .execute(
+            "INSERT INTO runs (id, kind, issue, started, ended, outcome, failure_kind, provider_outage)
+             VALUES (?1, 'work', 9, ?2, ?2 + 60, 'failed', 'model', 0)",
+            rusqlite::params![id, started],
+        )
+        .unwrap();
+    write_snapshot(&home);
+    let dirs = mcp::tools::Dirs {
+        live: Home::new(home.path()).live_dir(),
+        sessions: home.join("mcp"),
+        logs: home.join("logs"),
+        links: mcp::tools::no_links,
+    };
+    let one = answer(&dirs, "factory_session", json!({"id": id}))["session"].clone();
+    let listed = answer(&dirs, "factory_sessions", json!({"issue": 9}))["sessions"][0].clone();
+    for run in [one, listed] {
+        assert_eq!(run["id"], json!(id));
+        assert_eq!(run["failureKind"], "model");
+        for key in ["faultClass", "retry"] {
+            assert!(run.get(key).is_none(), "{key}: {run}");
+        }
     }
 }

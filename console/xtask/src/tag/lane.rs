@@ -1283,6 +1283,12 @@ mod tests {
             FUZZ.contains("fail-fast: false"),
             "one crashing target would stop the others"
         );
+        // Harm: the nightly takes every hosted machine, and the last step of a
+        // release waits for it.
+        assert!(
+            FUZZ.contains("\n      max-parallel: 8\n"),
+            "the nightly would leave a release no machine"
+        );
     }
 
     /// cargo-fuzz takes no --locked on `run` and ends before it builds, so a

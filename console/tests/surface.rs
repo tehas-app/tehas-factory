@@ -1235,8 +1235,7 @@ fn is_name(s: &str) -> bool {
 /// The names at the front of the first cell of the Instance settings table
 /// of host/docs/tools.md, as the shell read them: backticked words at the
 /// front of a row, letters and underscores only, a trailing comma off, a
-/// `<ROLE>` suffix for the PI_ENSEMBLE_ family, and the short `_NAME` of
-/// the analytics row for its whole name.
+/// `<ROLE>` suffix for the PI_ENSEMBLE_ family.
 fn manual_setting_rows() -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let mut on = false;
@@ -1263,11 +1262,7 @@ fn manual_setting_rows() -> BTreeSet<String> {
             if !ok {
                 break;
             }
-            let name = if core == "_NAME" {
-                "TEHAS_SITE_ANALYTICS_NAME".to_string()
-            } else {
-                core.to_string()
-            };
+            let name = core.to_string();
             let kept = if let Some(rest) = name.strip_prefix("TEHAS_") {
                 is_name(rest)
             } else if let Some(rest) = name.strip_prefix("PI_ENSEMBLE_") {

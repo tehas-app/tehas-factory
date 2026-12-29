@@ -50,11 +50,11 @@ fn run_of(b: &[u8], from: usize, keep: impl Fn(u8) -> bool) -> usize {
         .map_or(0, |t| t.iter().take_while(|&&c| keep(c)).count())
 }
 
-fn alnum(c: u8) -> bool {
+const fn alnum(c: u8) -> bool {
     c.is_ascii_alphanumeric()
 }
 
-fn base64url(c: u8) -> bool {
+const fn base64url(c: u8) -> bool {
     alnum(c) || c == b'_' || c == b'-'
 }
 
@@ -648,6 +648,23 @@ fn key_block(b: &[u8], i: usize) -> Option<(usize, usize)> {
     Some((keep, end))
 }
 
+/// Each private key block in `b`, in order and apart, as [`tokens`] tells a
+/// token.
+pub(crate) fn key_blocks(b: &[u8]) -> Vec<(usize, usize, usize)> {
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match key_block(b, i) {
+            Some((keep, end)) => {
+                found.push((i, keep, end));
+                i = end.max(i + 1);
+            }
+            None => i += 1,
+        }
+    }
+    found
+}
+
 /// Each token in `b`, in order and apart: where it starts, where its kept
 /// prefix ends and where it ends. The key blocks are found first, by a scan
 /// of their own, and the other shapes in the text between them. Where the
@@ -659,17 +676,10 @@ pub fn tokens(b: &[u8]) -> Vec<(usize, usize, usize)> {
 fn tokens_with(b: &[u8], entry: &[TokenShape]) -> Vec<(usize, usize, usize)> {
     let mut found = Vec::new();
     let mut from = 0;
-    let mut i = 0;
-    while i < b.len() {
-        match key_block(b, i) {
-            Some((keep, end)) => {
-                found.extend(shapes(&b[..i], from, entry));
-                found.push((i, keep, end));
-                from = end.max(i + 1);
-                i = from;
-            }
-            None => i += 1,
-        }
+    for (i, keep, end) in key_blocks(b) {
+        found.extend(shapes(&b[..i], from, entry));
+        found.push((i, keep, end));
+        from = end.max(i + 1);
     }
     found.extend(shapes(b, from, entry));
     found
@@ -679,6 +689,31 @@ fn tokens_with(b: &[u8], entry: &[TokenShape]) -> Vec<(usize, usize, usize)> {
 /// one word, a run of the bytes a token holds, so the text is read word by
 /// word and no table is longer than this.
 const WORD_MOST: usize = 1 << 16;
+
+/// The bytes a token of the host's own shapes holds, and a dot. Made when the
+/// program is built: each line of a log is a scan, and a short one costs less
+/// than its tables.
+const HOST_HELD: [bool; 256] = {
+    let mut held = [false; 256];
+    let mut c = 0;
+    while c < held.len() {
+        held[c] = base64url(c as u8) || c as u8 == b'.';
+        c += 1;
+    }
+    held
+};
+
+/// The first bytes of the prefixes of the host's own shapes.
+const HOST_FIRST: [bool; 256] = {
+    let mut first = [false; 256];
+    let bytes = b"sxAet";
+    let mut i = 0;
+    while i < bytes.len() {
+        first[bytes[i] as usize] = true;
+        i += 1;
+    }
+    first
+};
 
 /// The bytes of a word: what a token of any shape holds, its prefix too; the
 /// first bytes of the prefixes; and the provider keys, asked word by word.
@@ -691,14 +726,8 @@ struct Words<'a> {
 
 impl Words<'_> {
     fn of(entry: &[TokenShape]) -> Words<'_> {
-        let mut held = [false; 256];
-        let mut first = [false; 256];
-        for c in 0..=255u8 {
-            held[usize::from(c)] = base64url(c) || c == b'.';
-        }
-        for c in *b"sxAet" {
-            first[usize::from(c)] = true;
-        }
+        let mut held = HOST_HELD;
+        let mut first = HOST_FIRST;
         for shape in entry {
             for c in shape.prefix.bytes() {
                 held[usize::from(c)] = true;
@@ -893,6 +922,34 @@ mod tests {
 
     fn secret_in(text: &str) -> bool {
         super::secret(text.as_bytes())
+    }
+
+    /// A token inside a key block is hidden with it, once: what is found of a
+    /// text is in order and apart, and the tokens around the block are found.
+    #[test]
+    fn a_token_inside_a_key_block_is_hidden_with_the_block() {
+        let token = format!("ghp_{}", "a".repeat(36));
+        let (head, foot) = (
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "-----END RSA PRIVATE KEY-----",
+        );
+        for end in ["\n", " "] {
+            let block = [head, &token, "x", &token, foot].join(end);
+            for (text, hidden) in [
+                (block.clone(), format!("{head}***")),
+                (
+                    format!("{token} {block} {token}"),
+                    format!("ghp_*** {head}*** ghp_***"),
+                ),
+            ] {
+                let found = tokens(text.as_bytes());
+                assert!(
+                    found.windows(2).all(|two| two[0].2 <= two[1].0),
+                    "{found:?}"
+                );
+                assert_eq!(hide(&text), hidden);
+            }
+        }
     }
 
     #[test]

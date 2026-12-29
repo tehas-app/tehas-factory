@@ -82,7 +82,10 @@ nothing is installed: `tehas update` and `tehas update --check` exit 78 and
 the host stays as it was, drained if it was drained. Edit the lines, then run
 the update again. From a release, `--check` reads the release's own console;
 from the checkout, `--check` reads the console an earlier build left, so a
-real run, which builds first, is what names the rows there.
+real run, which builds first, is what names the rows there. In a checkout moved to
+2.4 while the console is still one of 2.3, `install.sh --check` ends with 1 and
+`no package tehas-read in the workspace`, and lists no differences: that console does
+not know a package with two programs. A real run of `install.sh` is not affected.
 
 The installed version loads the settings too, before it takes the lock. When
 that load stops on such a row, it also lists every one of them, the rows of
@@ -113,7 +116,9 @@ so do this on the old version, before `tehas update`:
 1. **Take the driver lines out of `instance.env`.** A leftover
    `TEHAS_LEAN=off` or `TEHAS_DRIVER=classic` stops every command of 2.4 with
    78. The update checks the instance before it switches anything, so it stops
-   there too and the host stays on the version it runs.
+   there too and the host stays on the version it runs. Take the lines out and
+   do not change them: 2.3 stops every command with 78 on `TEHAS_LEAN=on` and
+   on `TEHAS_DRIVER=lean`.
 2. **Give each issue you want worked on its spec block.** Lean plans from a
    `pi-spec v1` block in the issue's text and starts nothing without one; the
    issue then says what is missing. `/plan` of pi-rukas writes the block, and
@@ -152,16 +157,22 @@ so do this on the old version, before `tehas update`:
    A repository that has no `.pi/work.json` needs one with `verify.test`: see
    [the lean driver's settings](/new-project#the-lean-drivers-settings).
 
-A host that follows a pi-rukas line of its own also needs a newer one: step 1
-of [From a release](#from-a-release) says which.
+Take a `PI_RUKAS_FOLLOW` that names a `release` out of `instance.env` as well.
+The update to 2.4 is run by the version installed, and 2.3 refuses every line
+from `release:1.1` on, while 2.4 refuses every line before `release:2.2`. A
+`commit:` or a `branch:` may stay when it is v2.2.0 or later. After the update
+`release:2.2`, `release:2` or `release:3` may go in again; without a line the
+host follows the pin of the release.
 
 **The way back to 2.3.** `tehas update --to` the 2.3 release you came from
 goes back, and the host runs classic again. Take the lean lines out of
 `instance.env` first: on 2.3 a leftover `TEHAS_LEAN=on` or `TEHAS_DRIVER=lean`
 stops every command with 78, because lean was still being built there. Take
-`tehas:lean` off the issues that carry it. An approval given on 2.4 names lean,
-which 2.3 does not start: apply `tehas:ready` to such an issue again after you
-are back.
+`tehas:lean` off the issues that carry it. Take `tehas:refine` off too, before
+the units start: 2.3 opens a planning session for it, and there it holds no
+start, so take `tehas:ready` or `tehas:blocked` off as well where you want no
+cycle. An approval given on 2.4 names lean, which 2.3 does not start: apply
+`tehas:ready` to such an issue again after you are back.
 
 ### Before updating to 2.0: check the settings
 
@@ -349,7 +360,7 @@ updating to 2.4](#before-updating-to-24-classic-goes) first.
    [update contract](/contract)). 2.1 to 2.3 take a line from 0.17 up to 1.0,
    and 2.2 and 2.3 refuse a later one, also on the way back. The refusal names
    the line to set, or you can drop the line and follow the pin the target
-   ships with.
+   ships with. From 2.3 to 2.4 no line passes both versions: drop it.
    It stops with 78 with nothing fetched and nothing switched.
    `branch:` and `commit:` name no line, so step 5 judges them;
 2. download `tehas-factory-<version>-linux-<arch>.tar.gz`, its `.sha256` and its
@@ -391,8 +402,9 @@ updating to 2.4](#before-updating-to-24-classic-goes) first.
    and the running factory goes on as it was. The message names the setting,
    v2.2.0 as the oldest that works, and what to write: `release:2.2`, a commit
    or a branch of v2.2.0 or later, or no line at all, which follows the pin of
-   the release. When the version cannot be read, the message says why: a
-   version with a suffix, such as 2.3.0-rc.1, is named, and where GitHub gave
+   the release. On an update from 2.3, `release:2.2` is refused in step 1: write
+   a commit or a branch, or no line. When the version cannot be read, the
+   message says why: a version with a suffix, such as 2.3.0-rc.1, is named, and where GitHub gave
    no answer it says to try again. A `TEHAS_` key in `instance.env` that the
    version never names is warned about, and a key the version's tree could not
    be searched for is named in a warning of its own;
@@ -525,7 +537,6 @@ under the login as the settings write it, in place of every other case.
 
 For a comment on an issue this goes for its last editor too: one that a listed
 account wrote and another account edited is not the listed account's word. An
-approval comment that anybody edited, its writer too, approves nothing. An
 edited comment whose editor GitHub does not name is nobody's word: it answers
 and starts nothing, a hold in it holds, and the writer says it again in a new
 comment. A retry leaves such a comment out too, on the issue and in a pull
@@ -551,22 +562,14 @@ an account with that login and another id, by one that came without an id, or
 by a listed person with no id on record holds the issue: it starts nothing
 until the login counts or a person applies the label again. Where tehas took
 the label off meanwhile, as from a part of an approved epic, only the label
-applied again starts it. An approval comment and `tehas start` hold only for
-the title and text they were given on, whoever changes them. Every edit since
+applied again starts it. A `tehas start` holds only for the title and text it
+was given on, whoever changes them. Every edit since
 the approval is read, not only the last, and in a part of an approved epic its
 author as well. A `tehas:blocked` label and an open pull request still hold
 their issue whatever the id. `tehas update` records the id of everybody the
 settings name, or stops before it installs anything, so after it nobody listed
 is without one. A login you add to `TEHAS_ALLOWED_LABELERS` later has none
 until the next `tehas update`.
-
-An [approval comment](/operating#approving-with-a-comment) of a listed login
-that does not count gets a reply: tehas could not tell that the account is the
-one on its list. The reply does not say why, and the issue gets one such
-reply, also when more such comments follow. The log says why at each poll that
-weighs the comment, which a paused or drained factory does not, and
-`tehas status` says it while the issue has its label: once tehas took
-`tehas:ready` off, only the log has it. The table below says what to do.
 
 A reply, a park's choice, a `tehas:blocked` comment, a finish's reason or a
 comment for a retry that does not count, and a change that holds the issue,
@@ -595,11 +598,7 @@ when an answer seems to be ignored:
 
 In each case [`tehas answer`](/api#tehas-answer) on the host answers a waiting
 question at once. The next poll reads the comments again, so a reply that
-counts after the update needs no second one. An approval comment that counts
-then needs none either: with `tehas:ready` on, the next poll with room starts
-the issue on it. If tehas took the label off, put it on again. Write a new
-comment only where the old one was edited, the title or the text has changed
-since, or somebody other than tehas took the label off.
+counts after the update needs no second one.
 
 A bot listed in `TEHAS_ALLOWED_LABELERS` no longer counts in 2.0: only the
 millwright (the factory's own app, or the app `TEHAS_MILLWRIGHT_APP` names) is
@@ -917,7 +916,7 @@ the shape it wants; the line is said, not counted, and changes no exit status.
 | 0    | Updated, or already up to date                                                 |
 | 1    | Another update is running, the checkout has local changes, is not on a branch, is not on the default branch of origin or does not know it, cannot fast-forward, has no commit yet, a step failed or ran out of its limit, `install.sh` ran out of its limit or gave no answer, a follow-up install.sh asked for is one this command does not know, systemd did not reload the unit files, a container or unit gave no answer, the record of steps owed exists but cannot be read, or cannot be removed once its last step ran, a status of `install.sh` this command does not know (named in the message), or `--check` found something to update (a checkout behind, files that differ, steps left over from an earlier run) or something an update does not fix (the host's tools, the slice, a host's `/usr/local/bin/tehas` that is not the checkout's, a `TEHAS_HOME` that is not provably tehas's, the tests) |
 | 64   | More than one argument, or an argument this command does not know              |
-| 69   | install.sh stopped on the carry of the old control issue's pause: a read that failed wrote the host pause flag (fail closed) before any program was copied, or the flag or its marker could not be written (nothing was installed, no unit was started or restarted, and the next update reads again); an issue that is not there, and a setting that names no issue, are marked and passed over; `--pending` stops with it too until the carry has had its one |
+| 69   | install.sh stopped on the carry of the old control issue's pause: a read that failed wrote the host pause flag (fail closed) before any program was copied, or the flag, its marker or the record `state/approval-comments` ([a comment approves no start](/operating#a-comment-approves-no-start)) could not be written, or the load of the settings that this record is made from failed (nothing was installed, no unit was started or restarted, and the next update reads again); an issue that is not there, and a setting that names no issue, are marked and passed over; `--pending` stops with it too until the carry has had its one |
 | 75   | `--pending`, behind an adapter upstream, when the ids of the accounts are still owed and no adapter host answered to mint a token through the upstream: nothing was recorded and no follow-up ran; run it again once the adapter host answers |
 | 78   | The instance settings are missing or malformed, a login cannot be resolved or its id changed, the adapter host refused the mint through the upstream (`--pending` too, when it records owed ids), git's identity of the bot could not be written or is half set, or there is no platform checkout |
 
@@ -1047,7 +1046,7 @@ production host.
    mkdir -p ~/.config/environment.d
    echo 'TEHAS_TEST_FEATURES=work-orders' > ~/.config/environment.d/tehas-lab.conf
    systemctl --user daemon-reload
-   systemctl --user restart tehas-mcp.service   # the long-running units that are active
+   systemctl --user try-restart tehas-mcp.service tehas-read.service   # the long-running units that are active
    ```
 
    Names are separated by spaces. A word that is no building feature is

@@ -16,6 +16,7 @@
 //! alert while a protection of their units is not in force on one.
 
 use std::env;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use tehas_core::features;
@@ -100,19 +101,33 @@ pub fn supervise(
 /// the poll: what the polls held for want of an answer stands there, and
 /// a book that does not read names no issue.
 pub fn from_env(home: &Path, systemd: &Path, records: &Path, now: i64) {
-    let Some(instance) = env::var_os(INSTANCE_DIR_ENV) else {
+    step(home, systemd, records, &|name| env::var_os(name), now);
+}
+
+/// [`from_env`] over the variables `get` gives.
+fn step(
+    home: &Path,
+    systemd: &Path,
+    records: &Path,
+    get: &dyn Fn(&str) -> Option<OsString>,
+    now: i64,
+) {
+    let text = |name: &str| {
+        get(name)
+            .and_then(|v| v.into_string().ok())
+            .unwrap_or_default()
+    };
+    let Some(instance) = get(INSTANCE_DIR_ENV) else {
         return;
     };
     let instance = PathBuf::from(instance);
     from_book(home, &instance, records, systemd, now);
     let looks = fences::looks(records, &instance, systemd, Path::new(fences::PROC));
-    let container = fences::in_container();
-    let upstream = env::var("TEHAS_ADAPTER_UPSTREAM").unwrap_or_default();
     let place = Place {
-        container,
-        upstream: load::names_upstream(&upstream),
+        container: fences::in_container_in(get),
+        upstream: load::names_upstream(&text("TEHAS_ADAPTER_UPSTREAM")),
     };
-    keep_units(home, &looks, features::on("plugins"), place, now);
+    keep_units(home, &looks, features::on_in("plugins", &text), place, now);
 }
 
 /// What the alert over the plugin units asks of the host: whether it is a
@@ -164,6 +179,7 @@ fn from_book(home: &Path, instance: &Path, records: &Path, systemd: &Path, now: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use tehas_core::home::{Home, State};
@@ -219,6 +235,15 @@ mod tests {
             _keep: keep,
             records,
             instance,
+        }
+    }
+
+    /// The variables of one law, given to the step alone: the environment
+    /// is the whole process's, and the laws beside this one change it.
+    fn given<'a>(set: &'a [(&str, &OsStr)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        |name| {
+            let (_, value) = set.iter().find(|(n, _)| *n == name)?;
+            Some(value.to_os_string())
         }
     }
 
@@ -312,11 +337,11 @@ mod tests {
             SYSTEMCTL_BIN,
             "case \"$*\" in *MainPID*) echo MainPID=0; echo ExecMainStatus=77 ;; *) exit 1 ;; esac",
         );
-        env::set_var(INSTANCE_DIR_ENV, &w.instance);
-        env::set_var("TEHAS_PLUGIN", "on");
-        from_env(w.home.path(), &ask, &w.records, NOW);
-        env::remove_var("TEHAS_PLUGIN");
-        env::remove_var(INSTANCE_DIR_ENV);
+        let set = [
+            (INSTANCE_DIR_ENV, w.instance.as_os_str()),
+            ("TEHAS_PLUGIN", OsStr::new("on")),
+        ];
+        step(w.home.path(), &ask, &w.records, &given(&set), NOW);
         let list = messages(w.home.path());
         assert_eq!(list.len(), 1, "{list:?}");
         assert_eq!(
@@ -337,10 +362,12 @@ mod tests {
         );
         let run = w.home.path().join("boot");
         fs::create_dir_all(run.join("systemd")).expect("the run folder");
-        env::set_var(INSTANCE_DIR_ENV, &w.instance);
-        env::set_var("BOOTSTRAP_RUN", &run);
+        let set = [
+            (INSTANCE_DIR_ENV, w.instance.as_os_str()),
+            ("BOOTSTRAP_RUN", run.as_os_str()),
+        ];
         for text in [HOST_TEXT, UNITS_TEXT] {
-            from_env(w.home.path(), &ask, &w.records, NOW);
+            step(w.home.path(), &ask, &w.records, &given(&set), NOW);
             assert_eq!(messages(w.home.path())[0].text, text);
             fs::write(run.join("systemd/container"), "lxc\n").expect("the mark");
         }
@@ -350,13 +377,48 @@ mod tests {
             ("https://adapter.example.org", UNITS_TEXT_UPSTREAM),
             ("direct", UNITS_TEXT),
         ] {
-            env::set_var("TEHAS_ADAPTER_UPSTREAM", value);
-            from_env(w.home.path(), &ask, &w.records, NOW);
+            let set = [
+                set[0],
+                set[1],
+                ("TEHAS_ADAPTER_UPSTREAM", OsStr::new(value)),
+            ];
+            step(w.home.path(), &ask, &w.records, &given(&set), NOW);
             assert_eq!(messages(w.home.path())[0].text, text, "{value}");
         }
-        env::remove_var("TEHAS_ADAPTER_UPSTREAM");
-        env::remove_var("BOOTSTRAP_RUN");
-        env::remove_var(INSTANCE_DIR_ENV);
+    }
+
+    /// The step takes its settings from the environment of its process: a
+    /// second run of this program has one of its own, so no other law sees it.
+    #[test]
+    fn the_health_step_reads_the_environment_of_its_process() {
+        const CHILD: &str = "SUPERVISE_TEST_CHILD";
+        const LAW: &str = "supervise::tests::the_health_step_reads_the_environment_of_its_process";
+        if let Some(home) = env::var_os(CHILD) {
+            let home = PathBuf::from(home);
+            let records = env::current_dir().expect("the records directory");
+            from_env(&home, &home.join(SYSTEMCTL_BIN), &records, NOW);
+            return;
+        }
+        let w = world();
+        stub(
+            w.home.path(),
+            SYSTEMCTL_BIN,
+            "case \"$*\" in *MainPID*) echo MainPID=0; echo ExecMainStatus=226 ;; *) exit 1 ;; esac",
+        );
+        let run = w.home.path().join("boot");
+        fs::create_dir_all(run.join("systemd")).expect("the run folder");
+        fs::write(run.join("systemd/container"), "lxc\n").expect("the mark");
+        let done = std::process::Command::new(env::current_exe().expect("this program"))
+            .args([LAW, "--exact"])
+            .current_dir(&w.records)
+            .env(CHILD, w.home.path())
+            .env(INSTANCE_DIR_ENV, &w.instance)
+            .env("BOOTSTRAP_RUN", &run)
+            .env("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org")
+            .output()
+            .expect("the second run");
+        assert!(done.status.success(), "{done:?}");
+        assert_eq!(messages(w.home.path())[0].text, UNITS_TEXT_UPSTREAM);
     }
 
     /// The messages of a home are served, in the health file among others.
@@ -641,12 +703,8 @@ mod tests {
             },
         ];
         gate::write_book(w.home.path(), &entries).expect("the kept book is there");
-        // The one law that goes through the setting: the environment is
-        // the whole process's, so a second one beside it would read this
-        // one's instance or none.
-        env::set_var(INSTANCE_DIR_ENV, &w.instance);
-        from_env(w.home.path(), &ask, &w.records, NOW);
-        env::remove_var(INSTANCE_DIR_ENV);
+        let set = [(INSTANCE_DIR_ENV, w.instance.as_os_str())];
+        step(w.home.path(), &ask, &w.records, &given(&set), NOW);
         let list = messages(w.home.path());
         assert_eq!(list.len(), 1, "the loop raised one alert: {list:?}");
         assert!(

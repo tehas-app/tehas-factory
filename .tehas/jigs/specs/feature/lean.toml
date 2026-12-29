@@ -1,0 +1,4 @@
+added = "2026-11-17"
+description = "The lean driver, the only one since 2.4: a cycle works from the pi-spec v1 block of its issue"
+name = "lean"
+state = "shipped"

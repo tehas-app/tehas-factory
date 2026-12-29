@@ -32,7 +32,8 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use tehas_core::file::Temp;
+use tehas_core::file::{write_below, Temp};
+use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State};
 use tehas_core::install::{self, Step};
 use tehas_core::settings::load::Vars;
@@ -41,6 +42,7 @@ use tehas_ops::setup::{the_factory_git, FactoryGit};
 
 const HEAD: &str = "tehas/init-product";
 const COMMIT: &str = "The tehas contract files";
+const SETUP: &str = ".pi/worktree-setup";
 
 const AGENTS: &str = "# AGENTS.md
 
@@ -112,9 +114,7 @@ fn host_vars() -> Vars {
 }
 
 fn git(dir: &str) -> Command {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(dir);
-    command
+    git_call::git(At::Checkout(dir.as_ref()))
 }
 
 // What a command printed, without its last newlines, when it worked.
@@ -834,7 +834,7 @@ fn propose(branch: &str, dry: bool) -> Result<u8, u8> {
     ));
     if let Some(install) = &guessed.install {
         files.push((
-            ".pi/worktree-setup",
+            SETUP,
             format!("#!/bin/sh\n{CHECK}\n# Stack: {stack}.\nset -e\n{install}"),
         ));
     }
@@ -849,10 +849,11 @@ fn propose(branch: &str, dry: bool) -> Result<u8, u8> {
             say(&format!("=== {path}\n{text}"));
             continue;
         }
-        let file = Path::new(tree).join(path);
-        let parent = file.parent().unwrap_or(Path::new(tree));
-        let put = fs::create_dir_all(parent).and_then(|()| fs::write(&file, format!("{text}\n")));
-        if let Err(e) = put {
+        // The mode is the one git records for the product's hook; this process
+        // never runs it.
+        let mode = if *path == SETUP { 0o755 } else { 0o644 };
+        let text = format!("{text}\n");
+        if let Err(e) = write_below(Path::new(tree), Path::new(path), text.as_bytes(), mode) {
             complain(&format!("tehas init-product: {path}: {e}"));
             return Err(1);
         }
@@ -906,11 +907,6 @@ fn propose(branch: &str, dry: bool) -> Result<u8, u8> {
             "tehas init-product: {HEAD} is already on origin: review or close its pull request first"
         ));
         return Err(1);
-    }
-    let setup = Path::new(tree).join(".pi/worktree-setup");
-    if setup.is_file() {
-        // The mode git records for the product's hook; this process never runs it.
-        ran(Command::new("chmod").arg("+x").arg(&setup));
     }
     let body = format!(
         "The files of the tehas contract that the default branch does not have yet: {list}.\n\n\

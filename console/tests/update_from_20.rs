@@ -74,7 +74,9 @@ fn a_2_0_console_that_crosses_with_a_follow_line_too_low_is_stopped_by_this_rele
     let r = cross(&h);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "PI_RUKAS_FOLLOW=release:0.16 follows a line");
-    has(&r.out, "set PI_RUKAS_FOLLOW=release:2.2,");
+    // Harm: the line to set comes first, and the older release that runs the
+    // update refuses it.
+    has(&r.out, "; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:2.2 (");
     has(
         &r.out,
         &h.instance_dir().join("instance.env").display().to_string(),
@@ -123,7 +125,7 @@ fn a_commit_followed_that_is_too_old_stops_the_crossing_before_it_switches() {
         }
         assert_eq!(r.rc, 78, "{}", r.out);
         has(&r.out, &format!("PI_RUKAS_FOLLOW={follow} names "));
-        has(&r.out, "set PI_RUKAS_FOLLOW=release:2.2,");
+        has(&r.out, "; drop the line to follow the pin this release carries, or name a commit or branch of v2.2.0 or later, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:2.2 (");
         has(&r.out, "nothing was switched");
         assert_eq!(current(&h), "versions/v2.0.1");
     }

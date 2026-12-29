@@ -111,7 +111,6 @@ pub fn judged_all(
             carried: *carried,
             history,
             consumed: Consumed::Never,
-            approve: None,
             board: None,
         })
         .collect();

@@ -139,7 +139,16 @@ the systemd driver.
 Last, it runs step 2, `user`, as the tehas user, with `runuser -l`. That is a
 new login session, which reads the groups again, so it has the `docker` group
 and there is no logout in the middle. A shell of that user that was open before
-gets the group at its next login. The user must be able to read the directory
+gets the group at its next login. The services of that user keep their old
+groups too when its user manager ran before, as after an earlier login over ssh,
+and Docker refuses them. `root` then says so and names the command, `sudo
+systemctl restart user@<uid>.service`, and how to see that it worked. It does
+not run it for you, since it ends every service of that user, a running cycle
+too. Run it before the factory is started. Where a factory runs, `tehas drain
+--wait 3600` first. Go on only when it says `drained: no cycle is running` and
+`tehas status` shows no planning turn, which drain does not count. After it,
+`tehas limit clear` lets the factory start work again. A drain takes the place
+of a limit you had set, so set that one again. The user must be able to read the directory
 `bootstrap.sh` is in: root's copy in `/opt/tehas`, cloned with root's default
 umask, is. `--root-only` stops before step 2, for running it by hand later.
 
@@ -883,6 +892,10 @@ then the system tools, Docker's compose and buildx, Docker without sudo, and
 lingering. Exit 1 if anything is missing, at another version, or an npm tool
 not on its pinned tree. `./install.sh --check` runs it as its `Dependencies`
 line.
+
+A line that begins with `note:` says that git is newer than the newest one that
+tehas was tried with, or that its version could not be read. Everything goes on
+as before, and the exit status stays.
 
 The last three lines are the slice and the two files that keep its limit honest:
 `tehas.slice`, `96-tehas-memory-online.rules` and

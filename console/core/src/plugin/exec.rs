@@ -349,11 +349,13 @@ type Ran = (ExitStatus, Result<Vec<u8>, Over>, Vec<u8>);
 /// The program run to its end, or to the bound it passes.
 fn ran(mut c: Command, within: Option<Within>) -> io::Result<Ran> {
     let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let (out, err) = (child.stdout.take(), child.stderr.take());
+    let (mut pipe, err) = (child.stdout.take(), child.stderr.take());
     // Side by side: a program waits when either pipe is full.
     let (out, err) = std::thread::scope(|s| {
         let err = s.spawn(|| err.map_or(Ok(Vec::new()), |mut e| end_of(&mut e)));
-        let mut out = out.map_or(Ok(Ok(Vec::new())), |mut o| answer(&mut o, within));
+        let mut out = pipe
+            .as_mut()
+            .map_or(Ok(Ok(Vec::new())), |o| answer(o, within));
         if let Some(Within { until, .. }) = within {
             // One that closed its answer can run on.
             if matches!(out, Ok(Ok(_))) && !matches!(ends(&mut child, until), Ok(true)) {
@@ -363,6 +365,9 @@ fn ran(mut c: Command, within: Option<Within>) -> io::Result<Ran> {
                 let _gone = child.kill();
             }
         }
+        // Only now: a shell whose word the closed pipe ends begins its next.
+        // And before the join: a word still at the full pipe holds the other.
+        drop(pipe);
         let broke = |_| Err(io::Error::other("its words could not be read"));
         (out, err.join().unwrap_or_else(broke))
     });
@@ -975,6 +980,25 @@ mod tests {
         assert!(done.out.is_empty() && !after.exists());
         let whole = sh("head -c 100000 /dev/zero".into(), in_time(100_000));
         assert_eq!((whole.over, whole.out.len()), (None, 100_000));
+    }
+
+    /// The same at its time, for a program that is still writing then.
+    #[test]
+    fn a_program_ended_at_its_time_does_not_come_to_its_next_word() {
+        let d = crate::testdir::TestDir::new("exec-late");
+        let after = d.join("after");
+        let words = "(while echo x; do sleep 0.01; done)";
+        let until = Instant::now() + Duration::from_millis(300);
+        let line = format!("{words}; : >'{}'", after.display());
+        let done = sh(
+            line,
+            Within {
+                until,
+                most: 100_000,
+            },
+        );
+        assert_eq!((done.over, done.ok), (Some(Over::Late), false));
+        assert!(!after.exists());
     }
 
     #[test]

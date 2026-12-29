@@ -90,6 +90,9 @@ struct Real {
     bash: String,
     /// Where warnings go instead of standard error, when a caller keeps them.
     warned: Option<Vec<String>>,
+    /// The shell said something while it read a file: what it left unset may be
+    /// a line it could not run.
+    complained: bool,
 }
 
 impl Host for Real {
@@ -123,6 +126,7 @@ impl Host for Real {
                 let mut words = Vec::new();
                 let read = said.rewind().and_then(|()| said.read_to_end(&mut words));
                 if read.is_err() || !words.is_empty() {
+                    self.complained = true;
                     eprintln!("tehas: {}", complaint(file, &words));
                 }
                 Sourced {
@@ -204,6 +208,7 @@ pub(crate) fn instance_dir(vars: &Vars) -> Folder {
     let host = Real {
         bash: String::new(),
         warned: None,
+        complained: false,
     };
     load::instance_dir(vars, &host)
 }
@@ -247,6 +252,7 @@ fn sourced_instance(instance: &str, loaded: &Vars, bash: &str) -> Vars {
     let mut host = Real {
         bash: bash.to_string(),
         warned: None,
+        complained: false,
     };
     // A file the load could not read sets nothing, and bash would print its
     // own error for it before the refusal.
@@ -263,6 +269,7 @@ pub(crate) fn source_of(file: &str, vars: &Vars, bash: &str) -> Result<Vars, Str
     let mut host = Real {
         bash: bash.to_string(),
         warned: None,
+        complained: false,
     };
     let sourced = host.source(file, vars);
     if !sourced.ok {
@@ -337,8 +344,36 @@ pub(crate) fn load_into(vars: &mut Vars, uid: &str, bash: &str) -> Result<(), St
     let mut host = Real {
         bash: bash.to_string(),
         warned: None,
+        complained: false,
     };
     load::load(vars, &mut host, uid)
+}
+
+/// What the load of this process's instance gives a switch it drops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Switch {
+    On,
+    /// Off, or not set.
+    Off,
+    /// The words say why it is neither for certain.
+    Unsure(&'static str),
+}
+
+/// What instance.env, run as the load runs it, gives the switch `name`, which
+/// the load warns of and drops. No value is shown.
+pub(crate) fn dropped_switch(name: &str) -> Result<Switch, String> {
+    let mut host = Real {
+        bash: "bash".to_string(),
+        warned: None,
+        complained: false,
+    };
+    let given = load::given_by_instance(&mut this_environment(), &mut host, name)?;
+    Ok(match given.map(|value| rules::switch(&value)) {
+        Some(Some(true)) => Switch::On,
+        Some(None) => Switch::Unsure("it holds neither on nor off"),
+        _ if host.complained => Switch::Unsure("the shell complained while it read instance.env"),
+        Some(Some(false)) | None => Switch::Off,
+    })
 }
 
 /// The host a load runs on, its warnings kept and not written: for a load
@@ -347,6 +382,7 @@ pub(crate) fn quiet_host(bash: &str) -> impl Host {
     Real {
         bash: bash.to_string(),
         warned: Some(Vec::new()),
+        complained: false,
     }
 }
 
@@ -361,6 +397,7 @@ pub(crate) fn load_keeping_warnings(
     let mut host = Real {
         bash: bash.to_string(),
         warned: Some(Vec::new()),
+        complained: false,
     };
     let got = load::load(vars, &mut host, uid);
     warned.extend(host.warned.unwrap_or_default());
@@ -438,7 +475,7 @@ fn follow_refusal(vars: &Vars) -> Option<String> {
     let dir = vars.text("TEHAS_INSTANCE_DIR");
     let file = format!("{}/instance.env", if dir.is_empty() { "?" } else { &dir });
     Some(format!(
-        "tehas: PI_RUKAS_FOLLOW={follow} follows {why}; set PI_RUKAS_FOLLOW={set}, or drop the line to follow the pin this release carries (see {file})"
+        "tehas: PI_RUKAS_FOLLOW={follow} follows {why}; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW={set} (see {file})"
     ))
 }
 
@@ -855,12 +892,12 @@ mod tests {
             line.starts_with("tehas: PI_RUKAS_FOLLOW=release:1.0 "),
             "{line}"
         );
-        assert!(line.contains("set PI_RUKAS_FOLLOW=release:2.2,"), "{line}");
+        assert!(line.contains("; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:2.2 ("), "{line}");
         assert!(line.ends_with("(see /srv/inst/instance.env)"), "{line}");
         for past in ["release", "release:4", "release:4.1"] {
             assert_eq!(
                 follow_refusal(&vars(past)).unwrap(),
-                format!("tehas: PI_RUKAS_FOLLOW={past} follows pi-rukas releases this version cannot build its sandbox image on; set PI_RUKAS_FOLLOW=release:3.0, or drop the line to follow the pin this release carries (see /srv/inst/instance.env)")
+                format!("tehas: PI_RUKAS_FOLLOW={past} follows pi-rukas releases this version cannot build its sandbox image on; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:3.0 (see /srv/inst/instance.env)")
             );
         }
         for stands in [

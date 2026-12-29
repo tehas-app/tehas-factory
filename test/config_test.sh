@@ -196,8 +196,8 @@ t_eq "$t_out" "acme/widget"
 
 t_case "a setting only in the environment is not used"
 t_instance TEHAS_ADAPTER_APP_ID=1
-T_ENV=(TEHAS_REPO=other/thing TEHAS_SITE_INDEXING=1 PI_ENSEMBLE_DEBUG=1)
-t_run "$load && echo \"[\${TEHAS_REPO:-}] [\$TEHAS_SITE_INDEXING] [\${PI_ENSEMBLE_DEBUG:-}]\""
+T_ENV=(TEHAS_REPO=other/thing TEHAS_SITE_CONSOLE=1 PI_ENSEMBLE_DEBUG=1)
+t_run "$load && echo \"[\${TEHAS_REPO:-}] [\$TEHAS_SITE_CONSOLE] [\${PI_ENSEMBLE_DEBUG:-}]\""
 t_eq "$t_out" "[] [0] []"
 
 t_case "a cycle is given no images unless the instance says so"
@@ -316,9 +316,7 @@ for bad in "TEHAS_REPO=widget" "TEHAS_REPO=a/b/c" \
 done
 
 for bad in "TEHAS_WORKSTREAMS=auto" "TEHAS_WORKSTREAMS=0" "TEHAS_MAX_CYCLES=0" "TEHAS_MAX_CYCLES=two" "TEHAS_MAX_AWAITING=-1" "TEHAS_WORK_TIMEOUT=soon" "TEHAS_WORK_STALL=0" "TEHAS_WORK_STALL=1h" "TEHAS_HOST_ADDR=not an address" \
-  "TEHAS_BRANCH=two words" "TEHAS_SITE_INDEXING=yes" "TEHAS_WORK_IMAGES=yes" "TEHAS_WORK_IMAGES=2" "TEHAS_SITE_ANALYTICS_SRC=http://plain.example/ea.js" \
-  "TEHAS_SITE_ANALYTICS_SRC=https://a.example/x.js\" onload=\"x" "TEHAS_SITE_ANALYTICS_NAME=two words" \
-  "TEHAS_SITE_ANALYTICS_COOKIE=yes" \
+  "TEHAS_BRANCH=two words" "TEHAS_SITE_CONSOLE=yes" "TEHAS_WORK_IMAGES=yes" "TEHAS_WORK_IMAGES=2" \
   "TEHAS_PLAN_MAX_TURNS=0" "TEHAS_PLAN_TIMEOUT=1h" "TEHAS_VERIFY_TIMEOUT=30m" "TEHAS_VERIFY_TIMEOUT=0" \
   "TEHAS_CHILD_TIMEOUT=30m" "TEHAS_CHILD_TIMEOUT=0" "TEHAS_CHILD_TIMEOUT=-1" "TEHAS_CHILD_TIMEOUT= \t" \
   "TEHAS_BUILD_TIMEOUT=30m" "TEHAS_BUILD_TIMEOUT=0" \
@@ -625,16 +623,20 @@ for old in TEHAS_FIXER_LOGIN=tehas-mill TEHAS_FIXER_MAX_PLAN_ANSWERS=1 TEHAS_FIX
   fi
 done
 
-t_case "analytics is off unless the instance names a script and a site"
-printf '%s\n' "${T_MINIMAL[@]}" >"$TEHAS_INSTANCE_DIR/instance.env"
-t_run "$load && echo \"[\$TEHAS_SITE_ANALYTICS_SRC][\$TEHAS_SITE_ANALYTICS_NAME][\$TEHAS_SITE_ANALYTICS_COOKIE]\""
-t_eq "$t_out" "[][][0]"
-
-t_case "analytics settings are loaded as written"
-printf '%s\n' "${T_MINIMAL[@]}" "TEHAS_SITE_ANALYTICS_SRC=https://stats.example/ea.js" "TEHAS_SITE_ANALYTICS_NAME=widget" \
-  "TEHAS_SITE_ANALYTICS_COOKIE=1" >"$TEHAS_INSTANCE_DIR/instance.env"
-t_run "$load && echo \"[\$TEHAS_SITE_ANALYTICS_SRC][\$TEHAS_SITE_ANALYTICS_NAME][\$TEHAS_SITE_ANALYTICS_COOKIE]\""
-t_eq "$t_out" "[https://stats.example/ea.js][widget][1]"
+t_case "a line of the visitor counts or the listing loads with one warning, whatever its value, and is not read"
+for pair in "TEHAS_SITE_INDEXING=on|since 2.4 the pages always ask search engines not to list them" \
+  "TEHAS_SITE_INDEXING=maybe|since 2.4 the pages always ask search engines not to list them" \
+  "TEHAS_SITE_ANALYTICS_SRC=https://stats.example/ea.js|the site counts no visitors since 2.4" \
+  "TEHAS_SITE_ANALYTICS_SRC=http://plain.example/ea.js|the site counts no visitors since 2.4" \
+  "TEHAS_SITE_ANALYTICS_NAME=a/b|the site counts no visitors since 2.4" \
+  "TEHAS_SITE_ANALYTICS_COOKIE=yes|the site counts no visitors since 2.4"; do
+  line=${pair%%|*}
+  t_instance "${T_MINIMAL[@]}" "$line"
+  t_run "$load; echo rc=\$? \"[\${${line%%=*}-unset}]\""
+  t_eq "$t_out" "tehas: ${line%%=*} is no longer read: ${pair#*|}; remove it from the instance
+rc=0 [unset]"
+done
+t_instance "${T_MINIMAL[@]}"
 
 t_case "a line of the design loads with one warning, whatever its value, and is not read"
 for value in pixel beesknees26 paper; do
@@ -658,7 +660,7 @@ t_eq "$t_out" "rc=0 [lean] [1]"
 # A line of classic is refused: the word stays as an inert name.
 t_instance "${T_MINIMAL[@]}" TEHAS_DRIVER=classic
 t_run "$load; echo rc=\$?"
-t_contains "$t_out" "tehas: TEHAS_DRIVER is classic and lean has been the only driver since 2.4: take the line out or set it to lean"
+t_contains "$t_out" "tehas: TEHAS_DRIVER is classic and lean has been the only driver since 2.4: take the line out"
 t_contains "$t_out" "rc=78"
 
 t_case "lean is on with the line left out, and only a line of off stops every command"
@@ -667,7 +669,7 @@ t_run "$load; echo rc=\$? \"[\$TEHAS_LEAN]\""
 t_eq "$t_out" "rc=0 [1]"
 t_instance "${T_MINIMAL[@]}" TEHAS_LEAN=off
 t_run "$load; echo rc=\$?"
-t_contains "$t_out" "tehas: TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out or set it to on"
+t_contains "$t_out" "tehas: TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out"
 t_contains "$t_out" "rc=78"
 t_instance "${T_MINIMAL[@]}"
 
@@ -698,11 +700,5 @@ for line in "TEHAS_THEME=" "TEHAS_THEME=beesknees26" "TEHAS_LAYOUT=" "TEHAS_LAYO
   t_eq "$t_out" "rc=0 []"
 done
 t_instance "${T_MINIMAL[@]}"
-
-t_case "an analytics script without a site is refused"
-printf '%s\n' "${T_MINIMAL[@]}" "TEHAS_SITE_ANALYTICS_SRC=https://stats.example/ea.js" >"$TEHAS_INSTANCE_DIR/instance.env"
-t_run "$load; echo rc=\$?"
-t_contains "$t_out" "rc=78"
-t_contains "$t_out" "TEHAS_SITE_ANALYTICS_NAME is not set"
 
 t_done

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::SystemTime;
+use tehas_core::git_call::{self, At};
 use tehas_core::plugin::{self, Cap, Grants, Pin};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -130,13 +131,15 @@ impl Installed {
 
     fn manifest(&self, pin: &Pin) -> Option<plugin::manifest::Manifest> {
         let repo = dir(&self.home, &pin.name).join("repo.git");
-        let out = Command::new("git")
-            .arg("--git-dir")
-            .arg(&repo)
-            .args(["-c", "core.hooksPath=/dev/null", "show"])
+        let start = |git: &str| {
+            let mut cmd = Command::new(git);
+            cmd.env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default());
+            cmd
+        };
+        let out = git_call::by(start, At::Bare(&repo))
+            .arg("show")
             .arg(format!("{}:tehas-plugin.json", pin.commit))
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
@@ -247,4 +250,62 @@ fn kit_lines(manifest: &str) -> Option<Vec<(&str, &str, &str)>> {
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tehas_core::testdir::TestDir;
+
+    /// The views of a plugin are those of its manifest at the pinned commit, read
+    /// from the host's own copy of its repository.
+    #[test]
+    fn the_facts_of_a_plugin_are_those_of_its_manifest_at_the_pin() {
+        let manifest = include_str!("../../../../api/fixtures/manifest/valid/versioned.json");
+        let said: serde_json::Value = serde_json::from_str(manifest).unwrap();
+        let name = said["name"].as_str().unwrap();
+        let home = TestDir::new("gate-catalog");
+        let (at, src) = (dir(&home, name), home.join("src"));
+        let git = |args: &[&str]| {
+            let out = git_call::git(At::Checkout(home.path()))
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.org"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        std::fs::create_dir_all(&at).unwrap();
+        git(&["init", "-q", "src"]);
+        std::fs::write(src.join("tehas-plugin.json"), manifest).unwrap();
+        git(&["-C", "src", "add", "tehas-plugin.json"]);
+        git(&["-C", "src", "commit", "-q", "-m", "one"]);
+        let commit = git(&["-C", "src", "rev-parse", "HEAD"]);
+        // The branch moves on, and the pin does not.
+        std::fs::write(src.join("tehas-plugin.json"), "{}").unwrap();
+        git(&["-C", "src", "commit", "-q", "-a", "-m", "two"]);
+        let bare = at.join("repo.git").display().to_string();
+        git(&["clone", "-q", "--bare", "src", &bare]);
+        let state = serde_json::json!({"api": 1, "state": "ready", "commit": commit});
+        std::fs::write(at.join("state.json"), state.to_string()).unwrap();
+        let asks: Vec<&str> = said["asks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect();
+        let granted = plugin::grants(&format!("{commit} {}", asks.join(" "))).unwrap();
+        let pin = Pin {
+            name: name.to_string(),
+            url: format!("https://github.com/o/{name}"),
+            commit,
+        };
+        let grants = HashMap::from([(name.to_string(), granted)]);
+        let facts = Installed::new(home.path().to_path_buf(), vec![], grants).read(&pin);
+        let views = said["views"].as_array().unwrap().iter();
+        let folder = |v: &serde_json::Value| format!("/{}/", v["id"].as_str().unwrap());
+        let views: Vec<(String, bool)> = views.map(|v| (folder(v), true)).collect();
+        assert!(!views.is_empty());
+        assert_eq!(facts.paths, views);
+    }
 }

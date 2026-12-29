@@ -888,15 +888,21 @@ impl Poll<'_> {
             ));
             return Ok(Owed::Held);
         }
-        let root = match record
-            .base(self.c.comment_approval)
-            .filter(|b| self.c.allowed(&b.by))
-        {
+        // The end of a session that refines the issue spends the retry and says
+        // on it how a cycle starts, so nothing here says it as well.
+        if record.by_comment() && (self.s.sessions.iter()).any(|s| s.issue == n && s.refine) {
+            self.log(format!(
+                "skip #{n}: its retry after a provider outage waits: a planning session that ends is open"
+            ));
+            return Ok(Owed::Held);
+        }
+        let root = match record.base().filter(|b| self.c.allowed(&b.by)) {
             Some(b) => b,
             None => {
                 self.log(format!(
                     "skip #{n}: its retry after a provider outage is not started: it rests on no approval of a person the list names now; it waits for a person"
                 ));
+                self.tell_ready_on(n, &record, super::comment_gone::OUTAGE);
                 if !self.dry {
                     self.act(Action::ParkRetry(n));
                 }
@@ -1059,9 +1065,7 @@ impl Poll<'_> {
     pub(super) fn refresh_ended(&self, n: u64) -> Option<String> {
         let approval = self.s.issues.get(&n)?.approval.as_ref()?;
         let record = approval.as_ref().ok()?.as_ref()?;
-        let rests = record
-            .base(self.c.comment_approval)
-            .filter(|b| b.stands(self.c))?;
+        let rests = record.base().filter(|b| b.stands(self.c))?;
         let over = self.root_outlasts(n, &rests).err().or_else(|| {
             let hold = self.known_hold_of(n, &rests);
             hold.filter(|over| self.keeps_refresh(n, over))
@@ -1263,10 +1267,8 @@ impl Poll<'_> {
             Some(Ok(None)) => return self.refresh_drop(n, none),
             Some(Ok(Some(r))) => r,
         };
-        let Some(rests) = record
-            .base(self.c.comment_approval)
-            .filter(|b| b.stands(self.c))
-        else {
+        let Some(rests) = record.base().filter(|b| b.stands(self.c)) else {
+            self.tell_ready_on(n, &record, super::comment_gone::REFRESH);
             return self.refresh_drop(n, none);
         };
         let count = record.refresh_count(&rests);

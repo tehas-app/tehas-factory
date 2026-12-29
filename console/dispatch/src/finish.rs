@@ -339,7 +339,7 @@ fn uncounted(a: &Ask) -> Vec<Held> {
 /// millwright's ask rests on by an account that does not count as the login it
 /// gives. The issue is told that its text was changed, and no more.
 fn uncounted_change(c: &Settings, a: &Ask) -> Option<Held> {
-    let base = record_base(a.approval.as_ref().ok()?.as_ref()?, c.comment_approval)?;
+    let base = record_base(a.approval.as_ref().ok()?.as_ref()?)?;
     let (since, approver) = (base["at"].as_str().unwrap_or(""), base_approver(&base));
     let allowed = |w: &str| c.allowed(w);
     let renamed = match &a.events {
@@ -374,7 +374,11 @@ fn approval_holds(c: &Settings, a: &Ask) -> Result<Option<String>, String> {
     let Some(record) = record else {
         return Ok(none());
     };
-    let Some(base) = record_base(record, c.comment_approval).filter(|b| base_stands(c, b)) else {
+    if Approval::of(record).by_comment() {
+        let why = "the approval its cycle rests on is a comment, which lets nothing new begin";
+        return Ok(Some(why.to_string()));
+    }
+    let Some(base) = record_base(record).filter(|b| base_stands(c, b)) else {
         return Ok(none());
     };
     let by = base["by"].as_str().unwrap_or("");
@@ -583,7 +587,7 @@ pub fn step(c: &Settings, credits: &Credits, asks: &[Ask], hands: &mut dyn Hands
             } => {
                 // No person asks: a removal or a hold since ends the approval.
                 let root = a.approval.as_ref().ok().and_then(Option::as_ref);
-                let root = root.and_then(|r| Approval::of(r).base(c.comment_approval));
+                let root = root.and_then(|r| Approval::of(r).base());
                 let stands = match (how, root) {
                     ("millwright", Some(root)) => hands.stands(n, &root),
                     _ => Ok(()),

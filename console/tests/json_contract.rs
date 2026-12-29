@@ -1396,14 +1396,25 @@ fn a_work_order_fits_a_run_and_one_of_another_shape_does_not() {
     }
 }
 
+/// But for whose fault an end was, which an export does not say yet.
 #[test]
-fn the_runs_of_an_export_are_the_runs_of_history() {
+fn the_runs_of_an_export_are_the_runs_of_history_without_the_fault() {
     let export: serde_json::Value = serde_json::from_str(&schema_text("export")).unwrap();
-    let history: serde_json::Value = serde_json::from_str(&schema_text("history")).unwrap();
+    let mut history: serde_json::Value = serde_json::from_str(&schema_text("history")).unwrap();
+    let fields = history["properties"]["runs"]["items"]["properties"]
+        .as_object_mut()
+        .unwrap();
+    for field in ["faultClass", "retry"] {
+        assert!(fields.remove(field).is_some(), "{field}");
+    }
     assert_eq!(export["properties"]["runs"], history["properties"]["runs"]);
+    let left = jq(
+        "del(.runs[].faultClass, .runs[].retry)",
+        &sample_text("history", "sample"),
+    );
     assert_eq!(
         json_at(&sample_text("export", "sample"), "/runs"),
-        json_at(&sample_text("history", "sample"), "/runs")
+        json_at(&left, "/runs")
     );
 }
 
@@ -1603,10 +1614,12 @@ fn limit_run(w: &World, name: &str) -> String {
 /// <name>: the world that `drain` sample is a reading of. Both of them are
 /// drained by the command itself, so the state it finds is one the case puts
 /// there: nothing for `sample`, and issue 12's cycle lock held by the case
-/// for `running`. The drain takes no lock of its own, so 0 is a wait long
+/// for `running`. The store is there and has no cycle, as install.sh leaves
+/// it: without one no drain says `drained`. The drain takes no lock of its own, so 0 is a wait long
 /// enough for the lock to be tried and not one the case waits through.
 fn drain_run(w: &World, name: &str) -> String {
     fs::create_dir_all(w.at().cycles_dir()).unwrap();
+    w.store_home();
     let _held = (name == "running").then(|| locked(&w.at().cycle_note(12, "lock")));
     reading(
         w,

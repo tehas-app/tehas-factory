@@ -276,7 +276,6 @@ fn on_a_default_host_a_user_named_as_the_app_finishes_nothing() {
         &approvers,
         &label,
         Some(&Default::default()),
-        None,
     );
 
     let mut f = Fake::default();
@@ -920,6 +919,23 @@ fn a_secret_across_a_cut_leaves_no_half() {
     )]);
     let reason = reason_of(&a, "alice", AT).unwrap();
     assert!(reason.ends_with(" ghp_***"), "{reason}");
+}
+
+/// A reason and a refusal are masked as the reply shows them.
+#[test]
+fn a_reply_shows_no_part_of_what_was_masked() {
+    let token = format!("ghp_{}", "Q".repeat(36));
+    for (c, within) in tehas_core::testing::spread(&token) {
+        let said = masked(&format!("git said {within} there"));
+        let replies = [
+            refused(7, &said),
+            refused(7, &one_line(&within)),
+            opened(7, &said, "https://host.example/a/1"),
+        ];
+        for reply in replies {
+            assert!(!reply.text.contains("QQQQ"), "{c:?}: {}", reply.text);
+        }
+    }
 }
 
 /// The finish's marker of issue `n` on an ask, typed.

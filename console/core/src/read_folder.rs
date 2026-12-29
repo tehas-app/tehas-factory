@@ -25,7 +25,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::file::{read_regular, write_atomic, ReadError, Temp};
+use crate::file::{read_regular, write_atomic, write_atomic_if, ReadError, Temp};
 use crate::home::Home;
 use crate::lock::Held;
 
@@ -43,6 +43,8 @@ pub const ALIVE_AHEAD: i64 = 300;
 
 /// The bound of a file of `read-log/` that is read whole.
 const LOG_BOUND: u64 = 64 << 20;
+/// How many rounds a removal of the list goes while others write one.
+const REMOVE_ROUNDS: u32 = 1000;
 /// How often a file is looked at that is replaced each time.
 const READ_TRIES: u32 = 16;
 /// How long apart the lock is tried.
@@ -187,6 +189,25 @@ pub enum LockError {
     Io(io::Error),
 }
 
+/// The list of keys that a command found, which its own takes the place of.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Before {
+    /// There was none.
+    #[default]
+    None,
+    /// The SHA-256 of its bytes. The number of a file is given anew once it is
+    /// deleted, so that would not tell two lists apart.
+    Bytes([u8; 32]),
+    /// Whatever stands there: for a list without a key, which opens nothing.
+    Any,
+}
+
+/// The sum that [`Before::Bytes`] has of a list.
+pub fn sum_of(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
+}
+
 /// The folders of one home. Naming them makes nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadFolder {
@@ -251,6 +272,62 @@ impl ReadFolder {
         standing(self.written(), now, is_used, synchronised)
     }
 
+    /// Take the list of keys away, so that no key is good, now or when a mode is
+    /// mended. It needs no room and no lock: a command that has the lock may be
+    /// stuck, or hold one that is no longer the folder's.
+    ///
+    /// No such command brings the list back. [`Locked::replace_keys`] makes its
+    /// new file first, looks at the list then, and renames last. So one that saw
+    /// the list before the first removal here has its new file there already:
+    /// the sweep takes that, and the rename finds nothing, or the rename came
+    /// before, and the second removal takes the list. A list that came so may
+    /// have been read by one more command. So a round that found anything is
+    /// followed by another: after one that found nothing no file is left that a
+    /// command could still rename, and no list that it could have looked at.
+    pub fn remove_keys(&self) -> io::Result<()> {
+        own_dir_whatever_mode(&self.dir)?;
+        let path = self.path(ReadFile::Keys);
+        // Whether there was one.
+        let take = || match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        };
+        for _ in 0..REMOVE_ROUNDS {
+            let first = take()?;
+            #[cfg(test)]
+            crate::file::in_progress::look(&path);
+            let swept = self.sweep_new_keys()?;
+            let last = take()?;
+            if !(first || swept || last) {
+                return File::open(&self.dir)?.sync_all();
+            }
+        }
+        Err(io::Error::other("a new list comes again and again"))
+    }
+
+    /// Delete each new list that a command had not put in its place. Whether there
+    /// was one.
+    fn sweep_new_keys(&self) -> io::Result<bool> {
+        let mut found = false;
+        let start = format!("{}.", ReadFile::Keys.name());
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let is_new = name
+                .to_str()
+                .is_some_and(|n| n.starts_with(&start) && n.ends_with(".new"));
+            if is_new && !entry.file_type()?.is_dir() {
+                found = true;
+                match fs::remove_file(entry.path()) {
+                    Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// The text of a file of `read-log/`, empty when there is none.
     pub fn read_log(&self, file: LogFile) -> Result<String, ReadError> {
         let bytes = read_own(&self.log, file.name(), LOG_BOUND)?.unwrap_or_default();
@@ -306,8 +383,14 @@ impl Locked<'_> {
     }
 
     /// Write a file of `read/` whole or not at all. When the bytes cannot be
-    /// written the old file stands as it was.
+    /// written the old file stands as it was. The list of keys is refused:
+    /// [`Locked::replace_keys`] alone writes it.
     pub fn write(&self, file: ReadFile, bytes: &[u8]) -> io::Result<()> {
+        not_the_keys(file)?;
+        self.put(file, bytes)
+    }
+
+    fn put(&self, file: ReadFile, bytes: &[u8]) -> io::Result<()> {
         let path = self.folder.path(file);
         // One name for the file in progress, so what a cut left of a private
         // key goes with the next write. A link, a pipe or a folder of that
@@ -323,8 +406,44 @@ impl Locked<'_> {
         self.sync()
     }
 
-    /// Put one file of `read/` in the place of another, by one rename.
+    /// Write the list of keys, but only over the one that `before` says: a
+    /// command that read a list which was taken away or replaced since writes
+    /// nothing. The lock alone does not hold that ([`ReadFolder::remove_keys`]).
+    /// Each new file has a name of its own, so no command renames another's.
+    ///
+    /// The order is the rule, and not to be tidied away: first the new file, then
+    /// the look at the list, then the rename, and [`Locked::confirm_keys`] last.
+    pub fn replace_keys(&self, bytes: &[u8], before: &Before) -> io::Result<()> {
+        let path = self.folder.path(ReadFile::Keys);
+        // What a cut write left goes with the next.
+        self.folder.sweep_new_keys()?;
+        write_atomic_if(&path, bytes, FILE_MODE, &Temp::Unique, || {
+            stands(&path, before)
+        })?;
+        self.sync()?;
+        self.confirm_keys(&Before::Bytes(sum_of(bytes)))
+    }
+
+    /// Whether the list is the one that `before` says, and no other command can
+    /// put one in its place that it had made ready before. What is told of the
+    /// keys as done is told after this alone.
+    ///
+    /// A command that looked at the list before this one changed it has its new
+    /// file there by now: the sweep takes that, and its rename finds nothing. Or
+    /// it has renamed already, and the look finds its list.
+    pub fn confirm_keys(&self, before: &Before) -> io::Result<()> {
+        let path = self.folder.path(ReadFile::Keys);
+        #[cfg(test)]
+        crate::file::in_progress::look(&path);
+        self.folder.sweep_new_keys()?;
+        stands(&path, before)
+    }
+
+    /// Put one file of `read/` in the place of another, by one rename. Neither is
+    /// the list of keys.
     pub fn rename(&self, from: ReadFile, to: ReadFile) -> io::Result<()> {
+        not_the_keys(from)?;
+        not_the_keys(to)?;
         fs::rename(self.folder.path(from), self.folder.path(to))?;
         self.sync()
     }
@@ -398,8 +517,7 @@ impl Locked<'_> {
 
     /// Take the list of keys away, so that no key is good. It needs no room.
     pub fn remove_keys(&self) -> io::Result<()> {
-        fs::remove_file(self.folder.path(ReadFile::Keys))?;
-        self.sync()
+        self.folder.remove_keys()
     }
 
     /// Put what stands in the place of `file` aside, whatever it is, under a
@@ -426,6 +544,30 @@ impl Locked<'_> {
     }
 }
 
+/// An error for the list of keys, which one place alone writes.
+fn not_the_keys(file: ReadFile) -> io::Result<()> {
+    if file == ReadFile::Keys {
+        return refused("the list of keys is not written this way");
+    }
+    Ok(())
+}
+
+/// An error unless the list at `path` is the one that `before` says.
+fn stands(path: &Path, before: &Before) -> io::Result<()> {
+    let is_same = match before {
+        Before::Any => true,
+        Before::None => matches!(
+            fs::symlink_metadata(path),
+            Err(e) if e.kind() == ErrorKind::NotFound
+        ),
+        Before::Bytes(sum) => fs::read(path).is_ok_and(|found| sum_of(&found) == *sum),
+    };
+    if is_same {
+        return Ok(());
+    }
+    refused("the list of keys was taken away or changed meanwhile")
+}
+
 /// What `alive` holds: the time as tehas writes it, and a line break.
 pub fn alive_text(now: i64) -> String {
     format!("{}\n", crate::time::iso(now))
@@ -441,6 +583,15 @@ fn make_dir(dir: &Path) -> io::Result<()> {
         Err(e) => return Err(e),
     }
     own_dir(dir)
+}
+
+/// Whether `dir` is a folder of this account and no link, whoever can enter it.
+fn own_dir_whatever_mode(dir: &Path) -> io::Result<()> {
+    let found = fs::symlink_metadata(dir)?;
+    if !found.is_dir() {
+        return refused("it is not a folder");
+    }
+    alone(&found, 0o7777)
 }
 
 /// Whether `dir` is a folder, no link, and this account's alone.
@@ -521,7 +672,7 @@ mod tests {
         let f = folder(&d);
         let locked = f.lock(Duration::ZERO).unwrap();
         for file in ReadFile::ALL {
-            locked.write(file, b"x").unwrap();
+            locked.put(file, b"x").unwrap();
             assert_eq!(mode(&f.path(file)), 0o600, "{file:?}");
         }
         assert_eq!(mode(f.dir()), 0o700);
@@ -529,35 +680,29 @@ mod tests {
         assert_eq!(mode(&f.log_dir().join("lock")), 0o600);
     }
 
-    /// The file in progress is closed to others too, at every moment that a
-    /// second thread can see.
+    /// The file in progress is closed to others too: as it is made, and with
+    /// all its bytes in it.
     #[test]
     fn a_file_is_the_owners_alone_while_it_is_written() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::cell::RefCell;
+        use std::rc::Rc;
         let d = TestDir::new("read-progress");
         let f = folder(&d);
         let locked = f.lock(Duration::ZERO).unwrap();
-        let done = AtomicBool::new(false);
-        let tmp = f.dir().join("next.pem.new");
-        let (seen, open) = std::thread::scope(|s| {
-            let watch = s.spawn(|| {
-                let (mut seen, mut open) = (0, 0);
-                while !done.load(Ordering::Relaxed) {
-                    if let Ok(m) = fs::symlink_metadata(&tmp) {
-                        seen += 1;
-                        open += u32::from(m.permissions().mode() & 0o077 != 0);
-                    }
-                }
-                (seen, open)
-            });
-            for _ in 0..100 {
-                locked.write(ReadFile::Next, &[b'x'; 4096]).unwrap();
-            }
-            done.store(true, Ordering::Relaxed);
-            watch.join().unwrap()
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let looks = Rc::clone(&seen);
+        crate::file::in_progress::watch(move |tmp| {
+            let bytes = fs::metadata(tmp).unwrap().len();
+            looks
+                .borrow_mut()
+                .push((tmp.to_path_buf(), bytes, mode(tmp)));
         });
-        assert!(seen > 0, "the file in progress was never seen");
-        assert_eq!(open, 0, "of {seen} looks");
+        for file in ReadFile::ALL {
+            locked.put(file, b"four").unwrap();
+            let tmp = f.dir().join(format!("{}.new", file.name()));
+            let want = [(tmp.clone(), 0, 0o600), (tmp, 4, 0o600)];
+            assert_eq!(seen.take(), want, "{file:?}");
+        }
     }
 
     #[test]
@@ -605,10 +750,10 @@ mod tests {
         let d = TestDir::new("read-fails");
         let f = folder(&d);
         let locked = f.lock(Duration::ZERO).unwrap();
-        locked.write(ReadFile::Keys, b"old").unwrap();
+        locked.put(ReadFile::Keys, b"old").unwrap();
         // A folder that nothing can be made in.
         fs::set_permissions(f.dir(), Permissions::from_mode(0o500)).unwrap();
-        let wrote = locked.write(ReadFile::Keys, b"new");
+        let wrote = locked.put(ReadFile::Keys, b"new");
         fs::set_permissions(f.dir(), Permissions::from_mode(0o700)).unwrap();
         if rustix::process::geteuid().as_raw() != 0 {
             assert!(wrote.is_err());
@@ -622,10 +767,11 @@ mod tests {
     #[test]
     fn a_name_in_the_way_of_the_file_in_progress_stops_no_write() {
         for kind in ["link", "socket", "folder"] {
-            let d = TestDir::new("read-way");
+            // It has a socket.
+            let d = TestDir::short();
             let f = folder(&d);
             let locked = f.lock(Duration::ZERO).unwrap();
-            locked.write(ReadFile::Keys, b"old").unwrap();
+            locked.put(ReadFile::Keys, b"old").unwrap();
             let way = f.dir().join("keys.json.new");
             let other = d.join("other");
             fs::write(&other, "other").unwrap();
@@ -634,7 +780,7 @@ mod tests {
                 "folder" => fs::create_dir_all(way.join("full")).unwrap(),
                 _ => drop(std::os::unix::net::UnixListener::bind(&way).unwrap()),
             }
-            locked.write(ReadFile::Keys, b"new").unwrap();
+            locked.put(ReadFile::Keys, b"new").unwrap();
             assert_eq!(f.read(ReadFile::Keys, 9).unwrap().unwrap(), b"new");
             assert_eq!(mode(&f.path(ReadFile::Keys)), 0o600);
             assert_eq!(names(f.dir()), ["keys.json", "keys.json.new"], "{kind}");
@@ -649,7 +795,7 @@ mod tests {
         let f = folder(&d);
         let line = Told { word: "x".into() };
         let locked = f.lock(Duration::ZERO).unwrap();
-        locked.write(ReadFile::Keys, b"x").unwrap();
+        locked.put(ReadFile::Keys, b"x").unwrap();
         locked.append_log(&[line]).unwrap();
         let reads = || {
             (
@@ -715,6 +861,22 @@ mod tests {
             readers.into_iter().map(|r| r.join().unwrap()).sum::<u32>()
         });
         assert_eq!(bad, 0);
+    }
+
+    /// The harm: a write that does not look first brings a list back that was
+    /// taken away.
+    #[test]
+    fn the_list_of_keys_is_written_in_one_way_alone() {
+        let d = TestDir::new("read-one-way");
+        let f = folder(&d);
+        let locked = f.lock(Duration::ZERO).unwrap();
+        locked.write(ReadFile::Next, b"x").unwrap();
+        assert!(locked.write(ReadFile::Keys, b"x").is_err());
+        assert!(locked.rename(ReadFile::Next, ReadFile::Keys).is_err());
+        assert_eq!(names(f.dir()), ["next.pem"]);
+        locked.replace_keys(b"x", &Before::None).unwrap();
+        assert!(locked.rename(ReadFile::Keys, ReadFile::Next).is_err());
+        assert_eq!(names(f.dir()), ["keys.json", "next.pem"]);
     }
 
     #[test]
@@ -840,7 +1002,7 @@ mod tests {
         for file in [ReadFile::Keys, ReadFile::Current, ReadFile::Next] {
             let d = TestDir::new("read-back");
             let f = folder(&d);
-            f.lock(Duration::ZERO).unwrap().write(file, b"").unwrap();
+            f.lock(Duration::ZERO).unwrap().put(file, b"").unwrap();
             assert_eq!(f.standing(t, true), Standing::Missing, "{file:?}");
         }
     }
@@ -909,7 +1071,7 @@ mod tests {
             let d = TestDir::new("read-alive-not");
             let f = folder(&d);
             let locked = f.lock(Duration::ZERO).unwrap();
-            locked.write(file, b"").unwrap();
+            locked.put(file, b"").unwrap();
             assert!(!locked.first_alive(0).unwrap(), "{file:?}");
             assert_eq!(names(f.dir()), [file.name()]);
         }

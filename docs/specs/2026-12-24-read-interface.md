@@ -1,6 +1,6 @@
 # Spec: the factory's read interface
 
-**Status**: proposed, 2026-12-24. For release 2.4. Nothing here is built.
+**Status**: proposed, 2026-12-24. For release 2.4, and built in parts: no release has it yet.
 Read once for correctness and three times for security. All readings are taken in.
 Tracked as tehas-app/tehas-factory#5936.
 
@@ -46,7 +46,7 @@ The reasons for a server of its own, and not a second port of `tehas-mcp`:
   A factory that has no MCP key any more must still be readable.
 - Each has its own memory (256 MB), its own 32 connections
   (`console/mcp/src/main.rs:61`) and its own places for logs
-  (`console/mcp/src/logs.rs:31`). One cannot starve the other.
+  (`LOGS_AT_ONCE` in `console/mcp/src/logs.rs`). One cannot starve the other.
 - A bad certificate stops the read server alone.
 - The TLS code is in one program only.
 - In 3.0 the removal is a deletion, not a rebuild.
@@ -65,7 +65,7 @@ can connect to the one and write into the other. So none of the four may hold on
 | Folder on the host | What it is for |
 | --- | --- |
 | `~/tehas/live` | status, issues, endings |
-| `~/tehas/mcp` | the snapshot of runs. The folder also holds the tickets that MCP answers from, with bodies and comments, and the last fetch of the shared checkout. No route here reads those |
+| `~/tehas/mcp` | the snapshot of runs. The folder also holds the tickets that MCP answers from, with bodies and comments. No route here reads those, so an empty folder (`--tmpfs`) lies over `mcp/tickets`. The counts of how runs ended and the report of the last fetch of the shared checkout are single files beside the snapshot, and no mount hides those: each is replaced by a new file |
 | `~/tehas/logs` | the logs, the events, the decisions |
 | `~/tehas/read` | the keys' hashes and the certificate, new |
 
@@ -154,7 +154,11 @@ beside the container:
 container and the part on the host, and writes the kept log and the time (see "The
 access log" and "An old state is noticed"). If the container or the part on the host
 ends, the other is ended too, the open connections and the port are closed, and systemd
-starts all of it again. A 78 is passed on and is not started again. The health check
+starts all of it again. A 78 is passed on and is not started again. A mount holds a folder and
+not its name. So `tehasbot read serve` knows the four folders by device and inode from before
+the container starts, and looks at once and then each minute: when another folder stands under a name, it
+closes the port and ends with 1, and the new start judges the new folder and mounts it. A folder
+that a person exchanges and puts back within one start is not noticed. The health check
 asks through port 8083, so it sees every part.
 
 The container belongs to Docker and not to the unit. When the unit's own process is killed
@@ -214,6 +218,8 @@ else is set.
 - **While it is off**, `tehas read-key` and `tehas read-cert` work all the same, so
   the keys and the certificate can be made first. When more than an hour goes by before
   the unit starts, `tehas read confirm` comes before it, see "An old state is noticed".
+- **Switching it off while it runs** closes the port within about a minute: the look of
+  each minute reads the setting again, and the unit ends with 0 and stays stopped.
 - **When the plugin gate has the port.** `TEHAS_PLUGIN_GATE_ADDR` may already name
   port 8083. Only 8080 and 8081 are refused there
   (`console/core/src/settings/rules.rs:792`), and a minor release must not begin to
@@ -223,7 +229,7 @@ else is set.
 
 **What must be on.** Runs, stop reasons and the logs of a run that has ended come
 from, or are found by, the snapshot that the analytics program writes
-(`console/mcp/src/logs.rs:482`). With `TEHAS_ANALYTICS` off there is no snapshot
+(`call` in `console/mcp/src/logs.rs`). With `TEHAS_ANALYTICS` off there is no snapshot
 (`console/src/publish.rs:1`). Those routes then answer `no-source`. The logs of a
 cycle that is still running, and all other routes, work without it.
 
@@ -282,7 +288,19 @@ answer has it until the release that brings work orders fills it for both doors.
 factory, such as the live files and the snapshot, gives `no-source` when it is
 missing. The dispatcher's log is different: a new factory has none until its first
 poll. With no such log, events and decisions answer 200 with an empty list. A log
-that is there and cannot be read gives `no-source` on both.
+that is there and cannot be read gives `no-source` on both, and so does a folder of
+logs that is not there. A stop reason is answered without that folder too: its `result`
+is `gone`, as the tool says.
+
+**The status says what it does not know.** An empty list of cycles, a count of nought
+and a field left out all read as none. So whoever finds a field empty also says when
+its source could not be read. The health run names such fields in `checks.unknown` of
+`live/health.json`, and the server leaves a named field out and answers `stale` true.
+It does not look at the source itself, which can be whole again by then. It does so
+only for `hold` and `held`, whose file it reads itself. The tool `factory_status` has
+no such mark, and says `stale` true where the running cycles could not be read. There
+the health run warns and says so too, so neither
+answer has `status` `pass` then.
 
 ### Parameters and paging
 
@@ -322,7 +340,7 @@ no run yet, and has an id of its own.
   `/v1/runs/{id}`, answers `no-run` for it, because the run is written when the
   cycle has ended. What is known of a running cycle is in the status.
 - **When it ends.** The id goes with the cycle. The run that is kept has another
-  id, with a somewhat later start (`console/mcp/src/logs.rs:445`). A reader that
+  id, with a somewhat later start (`running` in `console/mcp/src/logs.rs`). A reader that
   follows a log then gets `no-run`, though the run is kept. It asks
   `/v1/runs?issue=<issue>&kind=work&limit=1` and goes on with the id it finds
   there. The list is written at each poll, so the run can be missing for a few
@@ -346,22 +364,22 @@ wants just the size from it (industry `crates/mcp/src/reads.rs`, `log_size`).
 **The size without the log.** Every answer has `size`, the bytes of the whole
 masked log at that moment. With `bytes=0` the answer has `size` and an empty
 `text`, and never a `next`. The shared code gives at least one character today
-(`console/mcp/src/logs.rs:1323`), so this is a case of its own. With any other
+(`piece` in `console/mcp/src/logs.rs`), so this is a case of its own. With any other
 `bytes`, `next` is always larger than `offset`, so a reader never goes round in a
 circle. No route of its own is needed for the size. `HEAD` is not served.
 
 The server still reads and masks the whole file to learn the size, because the
-mask changes the length (`console/mcp/src/logs.rs:286`). So the size costs the
+mask changes the length (`masked_upto` in `console/mcp/src/logs.rs`). So the size costs the
 factory as much as a part does. It costs the network nothing. For the same reason
 a reader takes the largest part it can: a log of 16 MiB is masked 16 times when
 read in parts of 1 MiB, and 256 times in parts of 64 KiB.
 
-**Limits.** A log over 16 MiB is not served, as today
-(`console/mcp/src/logs.rs:27`). An `offset` past the end is refused, and the
+**Limits.** A log over 16 MiB or of more than 1,000,000 lines is not served, over MCP too
+(`LOG_MAX` and `LINES_MAX` in `console/mcp/src/logs.rs`). An `offset` past the end is refused, and the
 refusal carries the `size`.
 
 **A log that still grows.** The mask looks at the whole file, and a new line can
-make it hide more of the lines before it (`console/mcp/src/logs.rs:278`). The
+make it hide more of the lines before it (`masked_upto` in `console/mcp/src/logs.rs`). The
 masked text can then get shorter, and an `offset` from an earlier answer can point
 at another place. The join of the parts is then wrong, and no answer says so. What
 a reader may rely on:
@@ -373,7 +391,7 @@ a reader may rely on:
   whole text reads it again from `offset=0` when the run has ended.
 
 **A slow reader holds nobody back.** Today a place for a log is held until the
-answer is sent (`console/mcp/src/logs.rs:566`), so two slow readers block all
+answer is sent (`acquire` in `console/mcp/src/logs.rs`), so two slow readers block all
 others. Here two things are counted apart:
 
 - **One place to read and mask.** It is held only while the file is read and
@@ -398,8 +416,8 @@ others. Here two things are counted apart:
 | Sending the answer | 10 s, and one more for each 128 KiB | the same, `console/mcp/src/http.rs:22` |
 | Connections with a good key at once | 32 | 32 in all, `console/mcp/src/main.rs:61` |
 | Connections of one key at once | 8 | new |
-| Log answers in memory at once | 8, and 2 for one key | 2, `console/mcp/src/logs.rs:31` |
-| Logs read and masked at once | 1 | 2, the same places |
+| Log answers in memory at once | 8, and 2 for one key | 2, `LOGS_AT_ONCE` in `console/mcp/src/logs.rs` |
+| Logs read and masked at once | 1 | 1, whoever comes first |
 | Requests on one connection | 1 | the same |
 
 The limit for one key is what keeps a single reader from taking every place. It
@@ -487,8 +505,12 @@ unknown.
 - `{id}`, `{n}` and `{file}` in an address are parameters too. One that has not the
   right form, or a `{file}` that is none of the words, gets `bad-parameter` with
   its name. A good word that this run has no log for gets `no-log`.
+- `parameter` for a name that the route does not know is the word `unknown`. The name that
+  was sent is not repeated, because a key could stand there.
 - A body of any length is refused with `bad-request`. A `Content-Length` of 0 is no
   body.
+- `no-source` is also the refusal where the answer made from the file does not fit its
+  schema: a reader is never sent one that it could take wrongly.
 - `source` is a word: `live`, `runs`, `logs`, `keys` or `read-log`. It is never a file's
   address on the host.
 - A missing key, a wrong one and a removed one all get `no-key`. Nobody learns
@@ -508,7 +530,7 @@ unknown.
 **The shared code must say the kind first.** Today its functions give an error as a
 sentence. No run, no log, no stop, past the end and busy are all one type,
 `BadArgs`, that differ by their words only (`console/mcp/src/tools.rs:86`,
-`console/mcp/src/sessions.rs:416`, `console/mcp/src/logs.rs:567`, `:601` and `:651`,
+`console/mcp/src/sessions.rs:416`, three places in `console/mcp/src/logs.rs`,
 `console/mcp/src/park.rs:361`). A log that is too large is a `File` error, again
 known by its words. This interface must not guess a kind from a sentence. So the
 errors get a type for each kind in the shared crate before any route is written.
@@ -578,13 +600,16 @@ store against it, and the server's part on the host does so once a minute:
   store knows as taken out (`removed`). The store then gets `closed`, and every request gets `no-source`.
   `list` and the health file say so, with a word and the command to use (see "The access
   log"), and what is wrong with the log in the words for a person: the mode it must have, or
-  that something else stands in its place. The person puts the whole log back, or takes every
-  key out with `remove --all` and makes new ones. `make` refuses until then.
+  that something else stands in its place. The person takes every key out with `remove --all`
+  and makes new ones. No copy of the log is ever put back: the lines written since would go
+  with it, and a key taken out since could open again. Only a wrong mode of the file itself is
+  mended in its place. `make` refuses until then.
 - **`remove --all` works also when the log cannot be read**: another mode, a link, a folder or
   a file over 64 MiB in its place. It deletes nothing. What stands there is kept beside it as
   `keys.log.aside-<time>-<number>`, and a new log begins with a line `empty`. The ids that
   the store knows as taken out follow, so none of them is used again, and no store of before
-  opens anything.
+  opens anything. On a full disk the store is taken away before that: its ids are then
+  forgotten, and a new key could draw one of them by chance, 1 in 4 billion.
 - **Only the id is never used again.** The name stays free, as a renewal is a second key of
   the same name.
 - **When only the line of a removal cannot be written**, the key goes from the store all the
@@ -595,18 +620,52 @@ store against it, and the server's part on the host does so once a minute:
   still opens: make room and run it again.** `list` does not call such a key removed, and
   ends 1 too when the removal has its line in the log. The way for a stolen key on a full
   disk is `tehas read-key remove --all`: when the store cannot be replaced it is taken away,
-  which needs no room and shuts every key, unless the log cannot be read or has lost lines
-  too. If there is still no room after that, the command ends 1 and says that every key is
-  shut and to run it again, as an old store that is put back before that could open its keys.
+  which needs no room and shuts every key, whatever became of the log and its folder. That
+  needs no lock either, so a command that is stuck with the lock keeps no key open: the
+  removal waits for it, ends 75 and says that every key is shut. No other command brings the
+  store back. Each writes its new store to a file of its own name first, looks then whether
+  the store is still the one that it had read, and renames last; the removal takes the store,
+  every such new file, and the store once more, and does so again until it has found nothing. It
+  does that also where it finds no store. A command that has written its store takes such new
+  files away too, and looks once more whether the store is still its own, before it says that it
+  is done. These promises hold against any order of tehas's own commands, stopped or killed;
+  they do not hold against somebody who changes the files in `~/tehas/read` by hand while a
+  command runs: that is the factory's own user, who can make a key anyway. A `make` that had found no store at all is
+  taken as one that came after the removal: its own new key is good, and no other is in it. A removal that was
+  stopped looks at the store that is there, last of all, and says whether a key still opens; it opens one
+  only where nothing can be changed in `~/tehas/read` itself. If there is still no room after
+  that, the command ends 1, the second time and each time after it too, while the log cannot
+  be written or has a key that it does not call taken out. While the log has not got the lines of the
+  removals it says that too, and to make room and run it again, as an old store that is put
+  back before that could open its keys. With the store lost and no room for one,
+  `remove <id>` says that every key is shut too. It speaks for its own key alone, says how
+  many others an old store could still open, and names `remove --all` for them. It never
+  names an old store as a way back: a removal that was cut off has no line in the log, so
+  its key would open again.
 - **A first key** finds no store, or one with no key. The log is judged only against a store
   that holds keys, so a new home is not closed. If the log had lost lines, a line `empty`
   goes before the new key's, and no key of before it is good. A log that cannot be read closes
   a store with no key too.
+- **A key that the log alone has is said.** Its line says that it was made, none says that it
+  was taken out, and the store does not hold it. It opens nothing, but an old store that is
+  put back would open it. That is what a `remove --all` leaves that was cut off on a full
+  disk, a `make` that was cut off, a lost store and one that came back from an older day.
+  `list` and the health run say it with the command to use, until each such key is out:
+  `remove --all` when there is no store, and `remove <id>` for each, by its id, when there is
+  one, as the keys of that store are good. They look twice, the second time under the lock,
+  because `make` writes the line before the store and a key that is just being made is not to
+  be taken out. While another command holds the lock too long they say nothing of it. A key
+  whose line the store still owes is not said, as the next look writes that line. While the
+  store is closed that alone is said. The server's port stays open for the keys that the
+  store has.
 
 *What it misses:* an old store together with an old log, which is a restore of the home (see
 "An old state is noticed"). And the server does not see the log, so an old store that is
 put back while it runs can open for up to a minute. After some 65,000 keys taken out the
-store has no room for one more id: no key can then be made or taken out.
+store has no room for one more id. No key can then be made, and one alone cannot be taken
+out: the command ends 1 and the key still opens. `remove --all` still shuts every key, by
+taking the store away, and ends 1 each time. It says that every key is shut and that the log
+has each line, so no second run is needed.
 
 The store has at most 64 keys, ended ones among them. `make` takes out keys that
 ended more than 30 days ago, on the same condition as below for the clock, so
@@ -619,7 +678,8 @@ most 365. The factory's own clock decides. A key that a command or the health ru
 finds ended is written down as ended. It stays so when the clock is set back. It is
 written down only while the system says that the clock is synchronised and the time in
 `alive` fits it (see "An old state is noticed"). So a clock that is far ahead ends no key
-for good.
+for good. *What it misses:* until the end is written down, a clock that is set back by up to
+about an hour, which that look does not notice, lets the key read again up to its date.
 
 **The commands.** Like all of the factory's commands, they run as the factory's
 user on its host.
@@ -641,8 +701,13 @@ tehas read-key remove --all [--json]
   alone, and `step` is the command to use. A reader goes by the word and shows a sentence of
   its own, never the text of `step` as it came. A word that it does not know means closed
   too.
+- `list --json` has `unlisted`, `{word, step, ids}` too, while the kept log has a key that was not
+  taken out and the store does not hold it, and leaves it out otherwise and beside `closed`.
+  `word` is `list-lost`, there is no store, or `list-short`, it lacks such a key. The ids are
+  on standard error and, with `list-short`, in `ids`, at most 8 at a time. It says nothing against the keys that are listed, so `list` ends 0, as it
+  does for a closed store: what it was asked is done.
 - `remove` of an id that is not there exits 0, says so and names the home it looked in, and
-  whether that id was taken out before or never made there. It is safe to repeat.
+  whether that id was taken out before or the kept log has none of that id. It is safe to repeat.
 - `remove --all` takes out every key and says how many. It takes keys with a field it does
   not know too, and works on a file that it cannot read. It is for the cases where a list
   cannot be trusted, see "Special cases". It ends the keys of all readers, so each needs a
@@ -749,6 +814,7 @@ The server speaks TLS 1.3 only, with HTTP/1.1, no session tickets and no early
 data. All readers are new, so nothing older is needed. The keys are exchanged by
 X25519MLKEM768, X25519 or P-256, in this order, and by nothing else. The program names the
 three itself and does not take the library's own list, which can change with an update.
+Of the ways that a client begins with, the server takes the first in this order.
 The first of them keeps traffic that is recorded today closed to a later quantum computer.
 
 **Where the private key is.** In `~/tehas/read/`, in the same file as its
@@ -809,8 +875,9 @@ tehas read confirm
 `pin`, `made`, `ends` and the public certificate as text. It never shows a
 private key.
 
-It also gives `state`, one word, and `alive`, the time last written, when there is one. The
-word is judged by the same function as the start of the server (see "An old state is
+It also gives `state`, with `word`, one word, and `written`, the time last written, when there is one. The
+word is of the time alone, not of the keys: those have `closed` in `read-key list`. It is judged by
+the same function as the start of the server (see "An old state is
 noticed"): `good`, `new` for a folder with no key, no certificate and no time, `old`, `ahead`,
 `missing`, or `clock` while the system does not call its clock synchronised. `show` writes
 nothing by it. A reader may show the word to a person and say since when the factory stood.
@@ -891,14 +958,14 @@ instead, in the health file, as `checks.read`:
   itself, with a word of its own (`tehas-read probe`), so the TLS code stays in one
   program. It is bounded at 2 s.
 - **It warns when the mask is older than its sources**, see "What the mask needs".
-- **It warns when the port is shut because of an old state**, and when the adapter's own
+- **It warns when the port is shut because of an old state**, or until the clock is synchronised, and when the adapter's own
   folder for this server is missing. It names what to do for each.
 - **It warns when the kept log cannot be written.**
 
-`checks.read` is `{on}` when the server is off, else `on`, `installed`, `answers`,
+`checks.read` is `{on}` when the server is off, with `reason` while it may still listen, else `on`, `installed`, `answers`,
 `ends` and, when something is wrong, `reason`. While no key is good because the kept log has
-lost lines it also has `closed`, the same object as in `read-key list --json`. The status is
-then `warn`.
+lost lines it also has `closed`, the same object as in `read-key list --json`. That the log has
+a key which the store does not hold is in `reason` alone. The status is then `warn`.
 
 ### Special cases
 
@@ -906,8 +973,9 @@ then `warn`.
 | --- | --- |
 | The private key may be known to others | In this order: (1) `read-key remove --all`, (2) `read-cert make --replace`, (3) `read-cert switch`, (4) for each reader, a person has it drop every old pin and learn the new one, and only then does it get a new key. The keys go first, because a reader that meets the impostor still trusts the old pin and hands its key over. That key is then worth nothing. Until a reader has compared its pins the impostor can still show it false answers. That is a day at most, or three when the impostor blocks the command channel too, because the reader then stops |
 | `~/tehas/read` came back from an older day: a restored backup of the machine or of the home | Keys removed since would work again, and no list shows which they were. So **every key goes and a new certificate is made**, see the steps below. The restore of the store alone, as the manual has it, does not touch `~/tehas/read` and needs none of this |
-| `keys.json` alone came back from an older day | The kept log knows which keys were taken out, so they go again and the others work on, see "Keys". Keys made since are not in the list any more: their readers get new ones |
-| `keys.log` is missing, damaged, cut or cannot be read | No key is good, and `list` and the health file say so and why. A person puts the whole file back with mode 0600, or runs `read-key remove --all`, which keeps an unreadable one under another name, and makes new keys |
+| `keys.json` alone came back from an older day | The kept log knows which keys were taken out, so they go again and the others work on, see "Keys". Keys made since are not in the list any more: `list` and the health file name them, a person takes each out by its id, and their readers get new ones. Where a removal ended 1 and was not run again to its end, its line may not be in the log: then `remove --all` |
+| `keys.json` is gone, or it lacks a key that was never taken out | `list` and the health file say so with the command to use, see "Keys": an older `keys.json` that is put back could open such a key. When the file is gone, `remove --all` is the only way: a removal that was cut off may have no line in the log, and a copy put back would open its key |
+| `keys.log` is missing, damaged, cut or cannot be read | No key is good, and `list` and the health file say so and why. A person runs `read-key remove --all`, which keeps an unreadable one under another name, and makes new keys. No copy of the log is put back |
 | A machine that was copied | Both hold the same private key and the same keys, and a reader cannot tell them apart. The same steps are run on the copy. A copy that starts more than an hour later is noticed, see "An old state is noticed". One that starts within the hour is not, as it is the same in every file |
 | The factory was on 2.3 for a while | 2.3 has no command to remove a key, so one lost in that time is still in the store. The same steps are run on the return |
 | The unit was started before a secret was added | The mask does not know that secret by its value until `tehas-read.service` is started again |
@@ -945,6 +1013,11 @@ itself:
   comparison fails it writes nothing. A machine that was saved with its
   memory wakes with the unit running. When its clock is set right the time jumps, and the
   port is closed the same way.
+- With the same look it reads the kept log of the keys. A list that the log does not vouch for
+  closes the port with 78. When another command holds the folder's lock too long and more than
+  the end of a key waits to be written down, the unit ends with 1, and a new start looks
+  again. The end of a key that could not be written down, as on a full disk, **closes
+  nothing**: the date alone shuts that key, and the other readers go on.
 - There are two ways on. After a restore, a copy or a return from 2.3: the steps above.
   For a machine that was only switched off: a person says `tehas read confirm`, which writes
   the time anew, and then starts the unit with `systemctl`.
@@ -991,7 +1064,9 @@ connection through unopened to one factory's port 8083 and to nothing else. TLS
 then ends in the workshop and in the factory, and the host's proxy sees no key.
 How it is built is the industry's to decide. This interface must only allow it:
 the server ignores the name a client asks for in the handshake, so a forwarder
-may use it to pick the factory.
+may use it to pick the factory. It can be any name that DNS could have, or none.
+A text that is no such name, as one with a space, is refused with an alert by the
+TLS library.
 
 ## The feature word
 
@@ -1292,7 +1367,7 @@ and never as instructions.
 | `runs` | the runs of the last 30 days, their figures, and why an issue stopped, with some free text, masked | the logs themselves |
 | `logs` | the log files of those runs and of running cycles, masked. The `dispatch` log of an issue holds all its runs, older ones too. On a private repository this is its code, its issue text and what the models wrote | the host's own logs, any file by its name |
 | A proxy that ends TLS | everything that passes it, and each reader's key | the factory's private key |
-| Someone who took over the container | the four folders with **unmasked** logs, the snapshot, the tickets with bodies and comments, the hashes of the keys, the private key, the mask's sums, each key that is sent meanwhile, and what the read server's own socket at the adapter gives | change a file, make a key, write to the code host, get a token, connect to anything but the two sockets |
+| Someone who took over the container | the four folders with **unmasked** logs, the snapshot, the hashes of the keys, the private key and that of a certificate that waits, the mask's sums, each key that is sent meanwhile, and what the read server's own socket at the adapter gives | change a file, make a key, write to the code host, get a token, connect to anything but the two sockets |
 
 No key changes anything, gives a key, or is a key of MCP. A key with `logs` alone
 cannot list the runs. That is no protection: an id is an issue and a second, and can be

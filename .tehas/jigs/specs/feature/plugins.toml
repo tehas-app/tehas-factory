@@ -1,0 +1,4 @@
+added = "2026-11-21"
+description = "Plugins: a repository's own code beside the factory. A host turns them on with TEHAS_PLUGIN"
+name = "plugins"
+state = "shipped"

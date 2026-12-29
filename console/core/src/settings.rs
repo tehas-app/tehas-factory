@@ -4,6 +4,7 @@
 //! a setting stops with 78 before it does anything else.
 
 use crate::exit;
+use crate::git_call::{self, At};
 use crate::home::{Home, State};
 use std::env;
 use std::path::Path;
@@ -236,20 +237,20 @@ pub const GIT_WAIT: Duration = Duration::from_secs(30);
 /// when it failed, printed nothing or ran out of time. As `timeout` does it,
 /// because a read of a checkout is never worth waiting for.
 fn git_line(dir: &str, args: &[&str]) -> Option<String> {
-    let mut all = vec!["-C", dir];
-    all.extend_from_slice(args);
-    line("git", &all, GIT_WAIT)
+    let at = At::Checkout(dir.as_ref());
+    line(git_call::by(|git| timed(git, GIT_WAIT), at).args(args))
 }
 
-/// What `program` printed under `timeout -k 5 <bound>`, None when it failed or
-/// outlived the bound.
-fn line(program: &str, args: &[&str], bound: Duration) -> Option<String> {
-    let out = Command::new("timeout")
-        .arg("-k")
-        .arg("5")
-        .arg(bound.as_secs().to_string())
-        .arg(program)
-        .args(args)
+/// `program` under `timeout -k 5 <bound>`.
+fn timed(program: &str, bound: Duration) -> Command {
+    let mut cmd = Command::new("timeout");
+    cmd.args(["-k", "5", &bound.as_secs().to_string(), program]);
+    cmd
+}
+
+/// What a command printed, None when it failed or outlived its bound.
+fn line(cmd: &mut Command) -> Option<String> {
+    let out = cmd
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -508,7 +509,7 @@ mod tests {
     #[test]
     fn a_read_that_outlives_its_bound_answers_nothing_and_does_not_wait_for_it() {
         let began = Instant::now();
-        assert_eq!(line("sleep", &["9"], Duration::from_secs(1)), None);
+        assert_eq!(line(timed("sleep", Duration::from_secs(1)).arg("9")), None);
         assert!(began.elapsed() < Duration::from_secs(5));
         assert_eq!(GIT_WAIT, Duration::from_secs(30));
     }

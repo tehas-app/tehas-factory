@@ -8,11 +8,18 @@ either: the poll's lock is taken before the count, so a poll already past its
 read of the limit is waited for and its cycles counted. For a reboot or a disk
 change, or before an upgrade or a move.
 
+A state store that cannot be read is never drained. To stop the host all the
+same, perhaps to mend that store, see that both of these show no cycle:
+
+  systemctl --user list-units 'tehas-cycle@*'
+  docker ps --filter name=tehas-work-
+
 Usage: tehas drain [--wait SECONDS] [--json], which prints one object: api 1,
 drained, running (the issues whose cycles still run) and limit as tehas limit
 --json prints it. Exit 0 no cycle is running; 3 some still are at the end of the
-wait, or a poll held its lock for the whole of it, which still prints the
-object, drained false; 1 the limit could not be written, which prints no
+wait, a poll held its lock for the whole of it, the state store has a cycle
+without an end whose lock nobody holds, or which cycles run could not be read,
+which still prints the object, drained false; 1 the limit could not be written, which prints no
 object; 64 a bad argument, which writes nothing; 78 the instance settings are
 missing or malformed.
 

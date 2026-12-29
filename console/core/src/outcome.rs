@@ -4,6 +4,7 @@
 //! analytics counts runs by the ends `end` decides.
 
 use crate::exit;
+use tehas_ports::events::FaultClass;
 
 /// The word for a status no writer of this vocabulary said.
 pub const UNKNOWN: &str = "unknown";
@@ -179,6 +180,97 @@ pub fn end(line: &Line) -> &'static str {
     }
 }
 
+/// Who ended a run, as the industry's platform port tells it. No caller has
+/// one yet: a cycle runs in the factory's own container.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndedBy {
+    Command,
+    Bound,
+    Platform,
+    Unknown,
+}
+
+/// Whose fault an end was, and whether a retry may help. The flag is advice
+/// to a reader and starts nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fault {
+    pub class: FaultClass,
+    pub retry: bool,
+}
+
+/// The caps that say a limit the cycle was given ended it, without the step
+/// a cap may name after `:`. `fault_tests` holds every other cap the runner
+/// or tehas names to a list of those that are none, each with its reason.
+const LIMIT_CAPS: [&str; 13] = [
+    "wall-clock",
+    "stall",
+    "disk",
+    "process-limit",
+    "turns",
+    "deadline",
+    "child-timeout",
+    "spawn-backstop",
+    "verify-timeout",
+    "lens-review-timeout",
+    "plan-timeout",
+    "dependency-timeout",
+    "token-budget",
+];
+
+/// The failure kind that says a time the cycle was given ended it, whatever
+/// the cap. `fault_tests` holds every other kind the runner names.
+const LIMIT_KIND: &str = "timeout";
+
+fn limit_cap(cap: &str) -> bool {
+    LIMIT_CAPS.contains(&cap.split(':').next().unwrap_or(cap))
+}
+
+/// Whose fault the end of a work line was, None for an end with no such word:
+/// `failed` always has one, `handoff` and `parked` only `provider`, any other
+/// end none. `provider` says that the model's provider was out. The first row
+/// that matches:
+///
+/// 1. the provider was out, or the failure kind is `provider`: `provider`
+/// 2. the platform ended the run: `platform`
+/// 3. its bound ended the run, the cap is one of `LIMIT_CAPS`, or the failure
+///    kind is `LIMIT_KIND`: `limit`
+/// 4. its command ended the run, or nobody says who did, and the failure kind
+///    is another than `cap`: `model`
+/// 5. anything else: `unknown`
+pub fn fault(
+    line: &Line,
+    cap: Option<&str>,
+    provider: bool,
+    ended_by: Option<EndedBy>,
+) -> Option<Fault> {
+    let end = end(line);
+    let kind = line.failure_kind.filter(|k| !k.is_empty());
+    let class = if !matches!(end, "failed" | "handoff" | "parked") {
+        return None;
+    } else if provider || kind == Some("provider") {
+        FaultClass::Provider
+    } else if end != "failed" {
+        return None;
+    } else if ended_by == Some(EndedBy::Platform) {
+        FaultClass::Platform
+    } else if ended_by == Some(EndedBy::Bound)
+        || cap.is_some_and(limit_cap)
+        || kind == Some(LIMIT_KIND)
+    {
+        FaultClass::Limit
+    } else if matches!(ended_by, None | Some(EndedBy::Command)) && kind.is_some_and(|k| k != "cap")
+    {
+        FaultClass::Model
+    } else {
+        FaultClass::Unknown
+    };
+    let retry = match class {
+        FaultClass::Provider | FaultClass::Platform => true,
+        FaultClass::Model | FaultClass::Limit | FaultClass::Unknown => false,
+    };
+    Some(Fault { class, retry })
+}
+
 /// A history line as far as a run of the same parks goes. `how` is the step,
 /// the cap, the park's reason and the failure's kind and cause, each `None`
 /// when the line has none.
@@ -232,6 +324,8 @@ pub fn repeats(lines: &[ParkLine]) -> Vec<u64> {
 
 #[cfg(test)]
 mod end_tests;
+#[cfg(test)]
+mod fault_tests;
 
 #[cfg(test)]
 mod tests {

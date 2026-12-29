@@ -30,6 +30,14 @@
 //!
 //! The directory of the merge goes with the value that names it, whatever ends
 //! the merge.
+//!
+//! Nothing starts this yet. Who does sees to two things on a host with an older
+//! git. [`by_model`] is asked of every pull request and has to work there, so it
+//! goes without the `--attr-source` of [`host_git::NO_ATTRIBUTES`], which a log
+//! does not need, and keeps `log.showSignature=false`, which it does. And where git
+//! lacks a word that [`lay`] needs (`--attr-source`, `merge-tree --write-tree`,
+//! `check-attr --source`), the resolver says that git is too old and leaves the
+//! conflict to a person.
 
 use crate::attended::{Attended, End};
 use crate::held::{self, Places};
@@ -232,10 +240,9 @@ fn git_within(
 ) -> Result<Option<(i32, Vec<u8>)>, No> {
     let verb = verb(args);
     repo.check()?;
-    let mut cmd = repo.pace.git();
+    let mut cmd = repo.pace.git(repo.repo);
     cmd.args(host_git::NO_ATTRIBUTES)
-        .args(["--literal-pathspecs", "-C"])
-        .arg(repo.repo)
+        .arg("--literal-pathspecs")
         .args(args);
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);
@@ -243,7 +250,7 @@ fn git_within(
     if let Some(input) = input {
         cmd.stdin(fs::File::open(input).map_err(io("a list for git could not be read"))?);
     }
-    let said = host_git::answered(cmd, most)
+    let said = host_git::answered(cmd, most, &repo.pace)
         .map_err(|e| No::Host(format!("git {verb} could not be asked: {e}")))?;
     // One that was ended by the time says so, whatever its status is.
     repo.check()?;
@@ -256,8 +263,7 @@ fn git_within(
         for line in first(&said.err) {
             eprintln!("tehas work: git {verb}: {line}");
         }
-        // Its own word for the bound of `host_git`.
-        if String::from_utf8_lossy(&said.err).contains("ut of memory") {
+        if host_git::needs_memory(&String::from_utf8_lossy(&said.err)).is_some() {
             return Err(No::Person("git needs too much memory for the merge".into()));
         }
     }

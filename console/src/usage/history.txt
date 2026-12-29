@@ -49,6 +49,9 @@ With --json, one object on standard output and nothing else:
       "label": "tehas:refine", "auto": true, "filed": ["https://github.com/..."]}],
    "next": "1760700300-7-42"}
 
+A cycle that failed also has "faultClass", whose fault it was, and "retry",
+whether a retry may help, as in "faultClass": "model", "retry": false.
+
 host/docs/api.md has every field and the line it comes from. A field the line
 does not have is left out, never null.
 

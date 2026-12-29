@@ -1,6 +1,7 @@
 //! The contract of the read interface as files: api/openapi.yaml and the
 //! schemas api/read-*.schema.json. The feature `read-interface` is still being
-//! built, so these are its planned names: no server answers them yet.
+//! built, so some of these are planned names. What the server has of them
+//! (`mcp::read`) is held to the document here, and the document to it.
 //!
 //! Each route gives the facts of one MCP tool, so the schema of its answer has
 //! the fields of that tool, but for the differences that the specification
@@ -11,11 +12,15 @@ mod common;
 mod openapi;
 
 use common::{root, schema_errors};
+use mcp::read::refusal::{Refusal, Source};
+use mcp::read::routes::{Parameter, Route as Served};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use tehas_core::features::{Stage, FEATURES};
+use tehas_core::read_keys::Right;
+use tehas_ports::events::FaultClass;
 
 /// A route by the schema of its answer: the right it needs, the tool with the
 /// same facts, the tool's fields that the answer has not, and the list or
@@ -176,6 +181,25 @@ fn each_answer_has_the_fields_of_its_tool_but_for_the_named_differences() {
         let mut have = BTreeSet::new();
         paths("", &schema(r.answer), &mut have);
         assert_eq!(have, want, "{} against {}", r.answer, r.tool);
+    }
+}
+
+// Harm: a reader that goes by the schema refuses a word that the factory
+// gives, or waits for one that never comes.
+#[test]
+fn the_words_of_a_run_are_the_ones_the_factory_has() {
+    let (one, list) = (schema("read-run"), schema("read-runs"));
+    let row = list.properties["runs"].items.as_ref().unwrap();
+    let faults = FaultClass::ALL.map(FaultClass::as_str);
+    for (field, words) in [
+        ("faultClass", &faults[..]),
+        ("outcome", &mcp::sessions::OUTCOMES[..]),
+        ("how", &mcp::sessions::HOWS[..]),
+        ("kind", &mcp::sessions::KINDS[..]),
+    ] {
+        for (of, run) in [("read-run", &one.properties["run"]), ("read-runs", &**row)] {
+            assert_eq!(run.properties[field].words, words, "{of} {field}");
+        }
     }
 }
 
@@ -351,6 +375,170 @@ fn each_schema_is_2020_12_and_each_sample_fits_its_own() {
             schema_errors(name, &read(&format!("api/{file}"))),
             "",
             "{file}"
+        );
+    }
+}
+
+/// The route of the document that no server has yet.
+const NOT_SERVED: [&str; 1] = ["/v1/runs/{id}/logs/{file}"];
+
+// Harm: a reader is built on the document and the server does something else.
+#[test]
+fn the_document_and_the_server_have_the_same_routes() {
+    let doc: Value = serde_json::from_str(&openapi::text()).unwrap();
+    let paths = doc["paths"].as_object().unwrap();
+    let planned: BTreeSet<&str> = paths.keys().map(String::as_str).collect();
+    let served = Served::ALL.map(Served::address);
+    let have: BTreeSet<&str> = served.into_iter().chain(NOT_SERVED).collect();
+    assert_eq!(planned, have);
+    assert_eq!(have.len(), served.len() + NOT_SERVED.len());
+    for route in Served::ALL {
+        let (at, item) = (route.address(), &paths[route.address()]);
+        let methods: Vec<&String> = item.as_object().unwrap().keys().collect();
+        assert!(
+            methods.iter().all(|m| *m == "get" || m.starts_with("x-")),
+            "{at}"
+        );
+        let get = &item["get"];
+        assert_eq!(get["x-right"], route.right().word(), "{at}");
+        let answer = &get["responses"]["200"]["content"]["application/json"]["schema"]["$ref"];
+        assert_eq!(*answer, format!("{}.schema.json", route.schema()), "{at}");
+        // Whole numbers and texts are read in two ways.
+        let given: BTreeSet<(&str, bool)> = get["parameters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["in"] == "query")
+            .map(|p| {
+                (
+                    p["name"].as_str().unwrap(),
+                    p["schema"]["type"] == "integer",
+                )
+            })
+            .collect();
+        let taken = route.parameters().iter();
+        let taken = taken.map(|p| (p.name(), matches!(p, Parameter::Whole(_))));
+        assert_eq!(given, taken.collect(), "{at}");
+    }
+}
+
+/// Each refusal that the server knows, once, in the order of the document.
+fn refusals() -> Vec<Refusal> {
+    vec![
+        Refusal::BadRequest,
+        Refusal::BadParameter("limit"),
+        Refusal::OldMarker { days: 30 },
+        Refusal::PastEnd { size: 1_048_576 },
+        Refusal::NoKey,
+        // 2026-12-01T00:00:00Z
+        Refusal::KeyEnded {
+            ended: 1_796_083_200,
+        },
+        Refusal::NoRight(Right::Logs),
+        Refusal::Browser,
+        Refusal::NoRoute,
+        Refusal::NoRun { days: 30 },
+        Refusal::NoLog {
+            logs: vec!["transcript", "err"],
+        },
+        Refusal::NoStop { days: 30 },
+        Refusal::Method,
+        Refusal::Slow,
+        Refusal::LogTooLarge,
+        Refusal::TooMany,
+        Refusal::HeadTooLarge,
+        Refusal::NoSource(Source::Live),
+        Refusal::Busy,
+    ]
+}
+
+// Harm: a reader decides by a kind or a status that the server does not send.
+#[test]
+fn the_document_the_samples_and_the_server_have_the_same_refusals() {
+    let doc: Value = serde_json::from_str(&openapi::text()).unwrap();
+    let list = doc["x-refusals"].as_array().unwrap();
+    let all = refusals();
+    assert_eq!(all.len(), list.len());
+    let holds = |sample: &str, why: &Refusal| -> BTreeMap<String, Value> {
+        let text = read(&format!("api/read-problem.{sample}.json"));
+        let body = String::from_utf8(why.body()).unwrap();
+        assert_eq!(schema_errors("read-problem", &body), "", "{sample}");
+        let sent: BTreeMap<String, Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(sent, serde_json::from_str(&text).unwrap(), "{sample}");
+        sent
+    };
+    for (row, why) in list.iter().zip(&all) {
+        let kind = why.kind();
+        assert_eq!(
+            (&row["kind"], &row["status"]),
+            (&kind.into(), &why.status().into())
+        );
+        let mut sent = holds(kind, why);
+        assert_eq!(
+            sent["type"].as_str().unwrap().rsplit(':').next(),
+            Some(kind)
+        );
+        assert_eq!(sent["title"], row["title"], "{kind}");
+        for always in ["type", "title", "status"] {
+            sent.remove(always);
+        }
+        let members: Vec<&str> = row["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| m.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            sent.keys().map(String::as_str).collect::<Vec<_>>(),
+            members,
+            "{kind}"
+        );
+        // Its own headers are those of the answers that name it.
+        let any = doc["x-any-address"]["responses"].as_object().unwrap();
+        let shared = doc["components"]["responses"].as_object().unwrap();
+        let of = |one: &&Value| one["x-kinds"].as_array().unwrap().contains(&kind.into());
+        let named: BTreeMap<&str, String> = any
+            .values()
+            .chain(shared.values())
+            .filter(of)
+            .flat_map(|one| one["headers"].as_object().into_iter().flatten())
+            // no-source stands beside busy, and only busy has the header.
+            .filter(|(_, h)| h["required"] == true || kind == "busy")
+            .map(|(name, h)| (name.as_str(), h["schema"]["const"].to_string()))
+            .collect();
+        let own = why.headers().iter().map(|(name, value)| (*name, *value));
+        let own: BTreeMap<&str, String> = own
+            .map(|(name, value)| {
+                (
+                    name,
+                    value
+                        .parse()
+                        .map_or(format!("{value:?}"), |n: u32| n.to_string()),
+                )
+            })
+            .collect();
+        assert_eq!(own, named, "{kind}");
+    }
+    holds("unknown-parameter", &Refusal::BadParameter("unknown"));
+}
+
+/// The full samples are what the tools print on their fixtures. That a route
+/// prints the same as its tool is the server's own test, and so are the full
+/// samples of the events, the runs and one run.
+#[test]
+fn the_full_samples_are_what_the_tools_print() {
+    for (golden, sample) in [
+        ("status", "read-status"),
+        ("issues", "read-issues"),
+        ("endings", "read-endings"),
+        ("decisions", "read-decisions"),
+        ("park", "read-stop"),
+    ] {
+        let printed = read(&format!("console/mcp/tests/fixtures/golden/{golden}.json"));
+        assert_eq!(
+            read(&format!("api/{sample}.sample.json")),
+            printed,
+            "{sample}"
         );
     }
 }

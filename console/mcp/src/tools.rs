@@ -14,6 +14,7 @@ use crate::logs::{self, LogGuard};
 use crate::outcomes;
 use crate::outcomes_schema;
 use crate::park;
+use crate::read::schema::Schema;
 use crate::sessions;
 use crate::snapshot::Scalar;
 use crate::spec::Spec;
@@ -29,6 +30,7 @@ use tehas_core::mask::{mask, mask_lines};
 use tehas_core::outcome;
 use tehas_core::queue_lists;
 use tehas_core::text::bidi;
+use tehas_core::unread::{self, Field, Unread};
 
 /// The most of a console a call returns, and the default.
 pub const CONSOLE_MAX: u64 = 65536;
@@ -225,7 +227,7 @@ fn status_schema() -> Value {
             "stale",
             prop(
                 "boolean",
-                "True when time, queue.time or generatedAt is more than ten minutes old: the counts and the cycles can be that old. Left out when none of the three can be read.",
+                "True when time, queue.time or generatedAt is more than ten minutes old: the counts and the cycles can be that old. True also when which cycles run could not be read: an empty cycles does not mean none then. Otherwise left out when none of the three can be read.",
             ),
         ),
         (
@@ -1000,12 +1002,17 @@ pub enum Call {
     Log(logs::LogArgs),
     Search(logs::SearchArgs),
     Status,
+    /// A status of the read interface, which says what could not be read.
+    ReadStatus,
     Issues(IssuesArgs),
     Endings,
     Console(ConsoleArgs),
     Issue(sessions::IssueArgs),
     Sessions(sessions::ListArgs),
     Session(sessions::OneArgs),
+    /// The runs of the read interface, each held to its schema there.
+    ReadSessions(sessions::ListArgs, &'static Schema),
+    ReadSession(sessions::OneArgs),
     Failures(sessions::FailuresArgs),
     Events(events::EventsArgs),
     Outcomes(outcomes::OutcomesArgs),
@@ -1051,13 +1058,13 @@ impl Call {
         match self {
             Call::Log(_) => "factory_log",
             Call::Search(_) => "factory_search",
-            Call::Status => "factory_status",
+            Call::Status | Call::ReadStatus => "factory_status",
             Call::Issues(_) => "factory_issues",
             Call::Endings => "factory_endings",
             Call::Console(_) => "factory_console",
             Call::Issue(_) => "factory_issue",
-            Call::Sessions(_) => "factory_sessions",
-            Call::Session(_) => "factory_session",
+            Call::Sessions(_) | Call::ReadSessions(..) => "factory_sessions",
+            Call::Session(_) | Call::ReadSession(_) => "factory_session",
             Call::Failures(_) => "factory_failures",
             Call::Events(_) => "factory_events",
             Call::Outcomes(_) => "factory_outcomes",
@@ -1080,6 +1087,12 @@ pub fn call(dirs: &Dirs, name: &str, args: &Args) -> Result<Output, ToolError> {
 /// is written. Crate-private: a request reaches it only past
 /// `Authenticated::may_call`.
 pub(crate) fn call_held(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogGuard>), ToolError> {
+    Ok(answer(dirs, call)?)
+}
+
+/// The one answer to a call, for both doors: the tools give its refusal as a
+/// sentence ([`ToolError`]), the read interface by its kind.
+pub fn answer(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogGuard>), ReadError> {
     let name = call.name();
     let live = dirs.live.as_path();
     let mut out: Map<String, Value> = match call {
@@ -1092,12 +1105,15 @@ pub(crate) fn call_held(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogG
             return Ok((out, Some(place)));
         }
         Call::Status => status(live)?.into(),
+        Call::ReadStatus => status(live)?.owning_up()?.into(),
         Call::Issues(asked) => issues(live, asked)?.into(),
         Call::Endings => endings(live)?.into(),
         Call::Console(asked) => console(live, asked)?.into(),
         Call::Issue(asked) => sessions::issue(dirs, asked)?.into(),
         Call::Sessions(asked) => sessions::list(dirs, asked)?.into(),
         Call::Session(asked) => sessions::one(dirs, asked)?.into(),
+        Call::ReadSessions(asked, own) => sessions::read_list(dirs, asked, own)?.into(),
+        Call::ReadSession(asked) => sessions::read_one(dirs, asked)?.into(),
         Call::Failures(asked) => sessions::failures(dirs, asked)?.into(),
         Call::Events(asked) => events::call(&dirs.logs, asked)?.into(),
         Call::Outcomes(asked) => outcomes::call(dirs, asked)?.into(),
@@ -1332,6 +1348,10 @@ struct StatusAnswer {
     hold: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     held: Option<Value>,
+    /// The fields whose source was not read, None for a health file that says
+    /// it in a way this does not know. The tool does not tell them.
+    #[serde(skip)]
+    unread: Option<Unread>,
 }
 
 impl From<StatusAnswer> for Map<String, Value> {
@@ -1380,7 +1400,16 @@ fn status(live: &Path) -> Result<StatusAnswer, ReadError> {
     // "why is nothing starting" is the most useful thing to say to someone
     // waiting, and dispatch.json is published already: the hold is copied from
     // it, and left out when the poll said nothing held.
-    let report = report(live, &health);
+    let polled = Polled::of(live, health["time"].as_str());
+    let unread = match checks.get(unread::KEY) {
+        None => Some(Unread::new()),
+        Some(names) => serde_json::from_value::<Unread>(names.clone()).ok(),
+    };
+    // An empty list that stands for one nobody could read is no word that
+    // nothing runs, and a reader leaves what is stale alone.
+    let is_known = unread
+        .as_ref()
+        .is_some_and(|names| !names.contains(&Field::Cycles));
     Ok(StatusAnswer {
         status: scalar_of("status", &health),
         output: scalar_of("output", &health),
@@ -1389,7 +1418,10 @@ fn status(live: &Path) -> Result<StatusAnswer, ReadError> {
         repo: scalar_of("repo", &st),
         paused: scalar_of("paused", &st),
         planning: scalar_of("planning", &st),
-        stale: oldest.map(|t| now() - t > STALE_SECS),
+        stale: match oldest {
+            _ if !is_known => Some(true),
+            oldest => oldest.map(|t| now() - t > STALE_SECS),
+        },
         limit: pick("limit"),
         queue: pick("queue"),
         cycles: cycle_rows(pick("cycles").and_then(|c| serde_json::from_value(c).ok())),
@@ -1398,34 +1430,111 @@ fn status(live: &Path) -> Result<StatusAnswer, ReadError> {
         harness: pick("harness"),
         host_messages: pick("hostMessages"),
         manager: pick("manager"),
-        hold: report.as_ref().and_then(held).map(Held::into_value),
-        held: report.as_ref().and_then(held_issues),
+        hold: polled.hold,
+        held: polled.held,
+        unread: unread.map(|names| &names | &polled.unread),
     })
 }
 
-/// The poll's report, None when there is none to read or it is of a poll
-/// long gone. A poll that ends before it weighs room, a paused one among
+impl StatusAnswer {
+    /// With what could not be read left out, as api/ promises it of the read
+    /// interface. Each field goes by the word of whoever read its source: a
+    /// look at the source now can find it whole again.
+    fn owning_up(mut self) -> Result<StatusAnswer, ReadError> {
+        let is_time = |v: Option<&Value>| {
+            let text = v.and_then(Value::as_str);
+            text.and_then(tehas_core::time::from_iso).is_some()
+        };
+        let health = SourceFile::Live("health.json");
+        let unread = std::mem::take(&mut self.unread).ok_or(health.bad(Fault::OtherShape))?;
+        for field in &unread {
+            match field {
+                Field::Output => self.output = None,
+                Field::Queue => self.queue = None,
+                Field::Cycles => self.cycles = None,
+                Field::Demand => self.demand = None,
+                Field::Harness => self.harness = None,
+                Field::Manager => self.manager = None,
+                Field::Hold => self.hold = None,
+                Field::Held => self.held = None,
+            }
+        }
+        let counted = self.queue.as_ref().and_then(|q| q.get("time"));
+        if !unread.is_empty() || !is_time(counted) || !is_time(self.generated_at.as_ref()) {
+            self.stale = Some(true);
+        }
+        Ok(self)
+    }
+}
+
+/// What the poll's report says of the starts it held.
+#[derive(Default)]
+struct Polled {
+    hold: Option<Value>,
+    held: Option<Value>,
+    unread: Unread,
+}
+
+impl Polled {
+    /// No report holds nothing. One that could not be read, or says a hold in
+    /// a way that is not known, is not said to.
+    fn of(live: &Path, health_time: Option<&str>) -> Polled {
+        let report = match report(live, health_time) {
+            Ok(Some(report)) => report,
+            Ok(None) => return Polled::default(),
+            Err(_) => {
+                return Polled {
+                    unread: [Field::Hold, Field::Held].into(),
+                    ..Polled::default()
+                }
+            }
+        };
+        let hold = held(&report).map(Held::into_value);
+        let held = held_issues(&report);
+        let mut unread = Unread::new();
+        if hold.is_none() && report[hold::KEY_WHY] != "" {
+            unread.insert(Field::Hold);
+        }
+        let served = held.as_ref().and_then(Value::as_array).map_or(0, Vec::len);
+        let is_whole = match report.get(hold::KEY_HELD) {
+            None => true,
+            Some(list) => list.as_array().is_some_and(|l| l.len() == served),
+        };
+        if !is_whole {
+            unread.insert(Field::Held);
+        }
+        Polled { hold, held, unread }
+    }
+}
+
+/// The poll's report, None when no poll left one or it is of a poll long
+/// gone. A poll that ends before it weighs room, a paused one among
 /// them, leaves the file as it was, while the health file is written at every
 /// poll: a report whose `time` is more than `STALE_SECS` before the health
-/// file's, or that has no time to read, is not served.
+/// file's is not served.
 ///
-/// A poll that is not on record leaves `hold` out like any other field
-/// without a value, rather than failing the tool: the rest of the answer
-/// stands on its own. A file over the bound, a link or one the reader cannot
-/// open is answered the same way: the tool says nothing about a report it did
-/// not read, and a bounded read costs the same for any file.
-fn report(live: &Path, health: &Value) -> Option<Value> {
-    let (report, _) = tehas_core::file::read_regular(&live.join(DISPATCH_FILE), HOLD_BOUND).ok()?;
-    let report = serde_json::from_slice::<Value>(&report).ok()?;
-    let at = report
-        .get(hold::KEY_TIME)?
-        .as_str()
-        .and_then(tehas_core::time::from_iso)?;
-    let reference = health["time"]
-        .as_str()
+/// A report that could not be read (a file over the bound, a link, one the
+/// reader cannot open, one with no time) leaves `hold` out like any other
+/// field without a value, rather than failing the tool: the rest of the answer
+/// stands on its own, and a bounded read costs the same for any file. The read
+/// interface says so (`StatusAnswer::owning_up`).
+fn report(live: &Path, health_time: Option<&str>) -> Result<Option<Value>, Fault> {
+    let report = match tehas_core::file::read_regular(&live.join(DISPATCH_FILE), HOLD_BOUND) {
+        Ok((report, _)) => report,
+        Err(tehas_core::file::ReadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(None)
+        }
+        Err(_) => return Err(Fault::Unreadable),
+    };
+    let report = serde_json::from_slice::<Value>(&report).map_err(|_| Fault::NotJson)?;
+    let time = report.get(hold::KEY_TIME).and_then(Value::as_str);
+    let at = time
+        .and_then(tehas_core::time::from_iso)
+        .ok_or(Fault::NoTime)?;
+    let reference = health_time
         .and_then(tehas_core::time::from_iso)
         .unwrap_or_else(now);
-    (reference - at <= STALE_SECS).then_some(report)
+    Ok((reference - at <= STALE_SECS).then_some(report))
 }
 
 /// The ready issues the poll's report held one by one, as `hold::Held` writes
@@ -1496,7 +1605,7 @@ pub struct IssuesArgs {
 }
 
 impl IssuesArgs {
-    fn read(args: &Args) -> Result<Self, ReadError> {
+    pub(crate) fn read(args: &Args) -> Result<Self, ReadError> {
         let stage = match args.get("stage") {
             Arg::Absent => None,
             Arg::Text(s) if STAGES.contains(&s) => Some(s.to_string()),

@@ -311,6 +311,8 @@ impl World {
             "tehas-bot[bot]\n",
         )
         .unwrap();
+        // As an install leaves it where the setting is not there.
+        fs::write(Home::new(&w.home).state(State::CommentsEnded), "none\n").unwrap();
         w.instance(&[
             "TEHAS_ADAPTER_APP_ID=1",
             "TEHAS_REPO=acme/widget",
@@ -974,6 +976,22 @@ impl World {
             rc: out.status.code().unwrap_or(-1),
             out: String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
         }
+    }
+
+    /// Makes the newest approval on record of issue 7 a comment, as a store may
+    /// hold one: no verb of the store writes such a row.
+    pub fn by_comment(&self) {
+        let changed = rusqlite::Connection::open(
+            tehas_core::home::Home::new(&self.home).state(tehas_core::home::State::StoreDb),
+        )
+        .unwrap()
+        .execute(
+            "UPDATE approvals SET proof = 'comment', event_id = 'C_12345'
+             WHERE rowid = (SELECT max(rowid) FROM approvals WHERE issue = 7)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(changed, 1);
     }
 
     /// What the store has on record, through a read verb.

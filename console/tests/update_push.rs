@@ -9,6 +9,7 @@ mod common;
 use common::{git, has, lacks, which, Host, GIT_BIN};
 use std::fs;
 use std::path::PathBuf;
+use tehas_core::git_pins::PINS;
 use tehas_core::home::{Home, State};
 use tehas_core::testing::write_exe;
 
@@ -126,7 +127,11 @@ fn an_update_proves_the_cycle_token_pushes_then_says_the_drained_factory_is_read
     );
     has(
         &p.h.calls(GIT_BIN),
-        &format!("-C {} -c credential.helper= -c", p.product.display()),
+        &format!(
+            "-C {} {} -c credential.helper= -c",
+            p.product.display(),
+            PINS.join(" ")
+        ),
     );
     lacks(&p.h.calls(GIT_BIN), "ghs_cycle");
 }

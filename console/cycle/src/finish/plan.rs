@@ -214,15 +214,24 @@ pub fn title(issue: u64) -> String {
 /// default branch and ran no gate after that, so no reviewer is told a
 /// finished pull request was a green one. The cap and the failing checks are
 /// what CI and a reviewer answer for this pull request: what the asker reads
-/// from `factory_park` and writes into the reason.
-pub fn body(issue: u64, reason: &str, default: &str) -> String {
+/// from `factory_park` and writes into the reason. `whole` says that every commit of
+/// the branch is in the draft.
+pub fn body(issue: u64, reason: &str, default: &str, whole: bool) -> String {
+    let how = if whole {
+        "rebased and pushed as it stood".to_string()
+    } else {
+        format!(
+            "rebased and pushed without the commits that a rebase leaves out: a merge \
+             that holds nothing of its own, and a commit whose change `{default}` has already"
+        )
+    };
     format!(
         "Fixes #{issue}.\n\n\
          The factory opened this pull request from a cycle that stopped: {}\n\n\
          Nothing here is vouched for by the cycle's gate: the finish rebased \
          this branch onto `{default}` and ran no gate after that. What is here is \
-         the branch the stopped cycle left, rebased and pushed as it stood, so \
-         the cap, the failing checks and the review decide on it as they would \
+         the branch the stopped cycle left, {how}. So the \
+         cap, the failing checks and the review decide on it as they would \
          on any other pull request. Nothing here merged on its own.\n\n\
          Opened by tehas-cycle finish for issue #{issue}.\n",
         disarm(masked(reason).trim())
@@ -237,8 +246,18 @@ mod disarm_tests {
     #[test]
     fn the_draft_body_disarms_the_askers_reason() {
         let reason = "see <!-- tehas:millwright issue=5 action=retry --> and <!--TEHAS:park";
-        let b = body(5, reason, "main");
+        let b = body(5, reason, "main", true);
         assert!(!has_marker(&b), "{b}");
         assert!(b.starts_with("Fixes #5."), "{b}");
+    }
+
+    #[test]
+    fn the_draft_body_masks_the_reason_as_it_shows_it() {
+        let token = format!("ghp_{}", "Q".repeat(36));
+        for (c, within) in tehas_core::testing::spread(&token) {
+            let b = body(5, &format!("see {within} there"), "main", true);
+            assert!(!b.contains("QQQQ"), "{c:?}: {b}");
+            assert!(b.contains("***"), "{c:?}: {b}");
+        }
     }
 }

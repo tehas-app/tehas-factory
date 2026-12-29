@@ -382,7 +382,7 @@ fn database_of_2_1(h: &Host, program: &Path) {
         let r = asks(h, program, args);
         assert_eq!(r.rc, 0, "{}", r.out);
     }
-    // What schemas 36 to 38 added goes again.
+    // What schemas 36 to 39 added goes again.
     rusqlite::Connection::open(&db)
         .unwrap()
         .execute_batch(
@@ -391,6 +391,8 @@ fn database_of_2_1(h: &Host, program: &Path) {
              ALTER TABLE planning DROP COLUMN event_id;
              ALTER TABLE planning DROP COLUMN epic_issue;
              ALTER TABLE planning_answers DROP COLUMN at;
+             ALTER TABLE cycle_history DROP COLUMN fault_class;
+             ALTER TABLE cycle_history DROP COLUMN retry;
              UPDATE meta SET value = '35' WHERE key = 'schema';
              PRAGMA user_version = 35;",
         )
@@ -439,7 +441,7 @@ fn the_check_2_1_asks_refuses_a_pi_rukas_the_release_has_no_image_for() {
             } else {
                 "release:3.0"
             };
-            has(&holds.out, &format!("set PI_RUKAS_FOLLOW={set},"));
+            has(&holds.out, &format!("; drop the line to follow the pin this release carries, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW={set} ("));
         }
     }
 }

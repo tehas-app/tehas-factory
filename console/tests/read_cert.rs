@@ -343,3 +343,98 @@ fn the_samples_are_objects_the_commands_print() {
         assert_eq!(kept.shape(), now.shape(), "{sample}");
     }
 }
+
+/// `tehas read confirm` loads no settings, so it works while the interface is
+/// off and whatever they hold.
+#[test]
+fn confirm_needs_no_settings_and_shows_no_word_that_it_refuses() {
+    let w = host("confirm");
+    w.env("TEHAS_READ_SERVER", "off");
+    object(&w, &["make"]);
+    let folder = folder(&w);
+    let old = tehas_core::read_folder::alive_text(tehas_core::time::now() - 7200);
+    fs::write(folder.join("alive"), &old).unwrap();
+    for words in [
+        &[][..],
+        &["serve"],
+        &["confirm", "--json"],
+        &["confirm", "Zq7Zq7"],
+    ] {
+        let r = w.tehas("read", words);
+        assert_eq!(r.rc, 64, "{words:?}: {}", r.out);
+        lacks(&r.out, "Zq7");
+        assert_eq!(fs::read_to_string(folder.join("alive")).unwrap(), old);
+    }
+    let before = object(&w, &["show"]);
+    assert_eq!(before.state.unwrap().word, "old");
+    let r = w.tehas("read", &["confirm"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let shown = object(&w, &["show"]);
+    has(&r.out, shown.pins()[0].unwrap());
+    assert_eq!(shown.state.unwrap().word, "good");
+    for line in key_lines(&w) {
+        lacks(&r.out, &line);
+    }
+}
+
+/// With a key in the list a certificate that waits is a renewal: refused, a
+/// person could not confirm in the midst of one. With none served it is not.
+#[test]
+fn confirm_takes_a_renewal_that_waits_and_no_waiting_one_without_a_served_one() {
+    let w = host("confirm-next");
+    object(&w, &["make"]);
+    let words = ["make", "--name", "north", "--rights", "status"];
+    assert_eq!(w.tehas("read-key", &words).rc, 0);
+    object(&w, &["make"]);
+    let r = w.tehas("read", &["confirm"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "keys         1");
+
+    let shown = object(&w, &["show"]);
+    fs::remove_file(folder(&w).join("current.pem")).unwrap();
+    let r = w.tehas("read", &["confirm"]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(&r.out, &format!("switch --to {}", shown.pins()[1].unwrap()));
+}
+
+/// The harm: a person follows the manual after somebody may have got into the
+/// container, and a key or a private key that it could read is still good. The
+/// commands and the signs are those of host/docs/tools-control.md.
+#[test]
+fn the_steps_after_a_taken_container_leave_no_key_and_no_certificate_of_before() {
+    let manual = fs::read_to_string(root().join("host/docs/tools-control.md")).unwrap();
+    let part = manual
+        .split("**When somebody may have got into")
+        .nth(1)
+        .unwrap();
+    let steps: Vec<&str> = part.split("```").nth(1).unwrap().trim().lines().collect();
+    let w = host("taken");
+    let make = ["make", "--name", "a", "--rights", "logs"];
+    assert_eq!(w.tehas("read-key", &make).rc, 0);
+    object(&w, &["make"]);
+    object(&w, &["make"]);
+    let before = object(&w, &["show"]);
+    let before = before.pins().map(|pin| pin.unwrap().to_string());
+
+    let mut pin = String::new();
+    for step in &steps {
+        let step = step.replace("<the pin that make gave>", &pin);
+        let words: Vec<&str> = step.split(' ').collect();
+        match words[..] {
+            // The unit's stop and start.
+            [_, "--user", ..] => {}
+            ["tehas", "read-key", ..] => assert_eq!(w.tehas("read-key", &words[2..]).rc, 0),
+            ["tehas", "read-cert", "make", ..] => {
+                pin = object(&w, &words[2..]).pin().to_string();
+            }
+            ["tehas", "read-cert", ..] => assert_eq!(read_cert(&w, &words[2..]).rc, 0, "{step}"),
+            _ => panic!("{step}"),
+        }
+    }
+    assert_eq!(w.tehas("read-key", &["list"]).out.trim(), "no keys");
+    let after = object(&w, &["show"]);
+    assert_eq!(after.pins(), [Some(&*pin), None]);
+    assert!(!before.contains(&pin));
+    // The port opens on it.
+    assert_eq!(after.state.unwrap().word, "good");
+}

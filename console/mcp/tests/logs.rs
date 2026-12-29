@@ -993,6 +993,31 @@ fn arguments_are_checked() {
     assert!(out.get("next").is_none());
 }
 
+/// A second log is masked while the first answer is still being sent.
+#[test]
+fn an_answer_that_is_being_sent_holds_no_turn() {
+    use mcp::tools::{answer, Call};
+    let _t = turn();
+    let env = Env::new("sent", "work", 7, &[("transcript", &transcript(7), b"t\n")]);
+    let asks = [
+        ("factory_log", json!({"id": env.id(), "file": "transcript"})),
+        ("factory_search", json!({"ids": [env.id()], "text": "none"})),
+    ];
+    let asks = asks.map(|(tool, args)| Call::read(tool, &args.into()).unwrap());
+    for first in &asks {
+        let (_, sending) = answer(&env.dirs, first).unwrap();
+        assert!(sending.is_some());
+        std::thread::scope(|all| {
+            let (tell, told) = std::sync::mpsc::channel();
+            let (dirs, second) = (&env.dirs, &asks[0]);
+            all.spawn(move || tell.send(answer(dirs, second).is_ok()));
+            let got = told.recv_timeout(std::time::Duration::from_secs(20));
+            drop(sending);
+            assert_eq!(got, Ok(true));
+        });
+    }
+}
+
 #[test]
 fn two_at_once() {
     let _t = turn();

@@ -19,6 +19,7 @@
 //! folder; 78 no home is named.
 
 mod cert;
+pub mod confirm;
 #[cfg(test)]
 mod tests;
 
@@ -154,10 +155,7 @@ fn run(
     Ok(match &ask.verb {
         Verb::Show => {
             let held = served(folder)?;
-            let state = State {
-                standing: folder.standing(now, synchronised()),
-                written: folder.written(),
-            };
+            let state = State::of(folder, now, synchronised());
             if ask.json {
                 line(&ShowObject {
                     api: 1,
@@ -290,12 +288,23 @@ fn served(folder: &ReadFolder) -> Result<Files, Fail> {
 
 /// Whether the server would open its port on this folder, judged by the rule
 /// of its start. Nothing is written: a fresh time would hide an old state.
-struct State {
+pub(crate) struct State {
     standing: Standing,
     written: Written,
 }
 
 impl State {
+    pub(crate) fn of(folder: &ReadFolder, now: i64, synchronised: bool) -> State {
+        State {
+            standing: folder.standing(now, synchronised),
+            written: folder.written(),
+        }
+    }
+
+    pub(crate) fn standing(&self) -> Standing {
+        self.standing
+    }
+
     fn at(&self) -> Option<i64> {
         match self.written {
             Written::At(t) => Some(t),
@@ -304,7 +313,7 @@ impl State {
     }
 
     /// Why the port would stay shut and what a person does about it.
-    fn shut(&self) -> Option<String> {
+    pub(crate) fn shut(&self) -> Option<String> {
         let at = self.at().map(time::iso).unwrap_or_default();
         let why =
             match self.standing {
@@ -321,6 +330,14 @@ impl State {
             "stays shut: {why}. A person who knows that this machine was only stopped says so: tehas read confirm. After a restore or a copy the steps in tehas help read-cert come first"
         ))
     }
+}
+
+/// Why the port is shut by the rule of the server's start: the state of `home`
+/// may be an old one, or the system does not call its clock synchronised and
+/// nothing was compared.
+pub fn shut_port(home: &Path, now: i64, synchronised: bool) -> Option<String> {
+    let state = State::of(&ReadFolder::of(&Home::new(home)), now, synchronised);
+    state.shut().map(|why| format!("the port {why}"))
 }
 
 /// What `make` gives.
@@ -381,6 +398,45 @@ fn make(locked: &Locked, days: i64, replace: bool, now: i64) -> Result<Made, Fai
         file,
         new: true,
     })
+}
+
+/// The first certificate, for the start of the server: made when there is none
+/// and none waits, as `make` makes it. Its pin when it was made now.
+///
+/// One that is there and cannot be used stays as it is, and so does one that
+/// waits without a current one: a new one in its place would lock the readers
+/// out without a word. The status is the server's: 1 when a new start may mend
+/// it, a lock that is held among that, and 78 when not.
+pub(crate) fn first(folder: &ReadFolder, now: i64) -> Result<Option<String>, Fail> {
+    let locked = lock(folder).map_err(|(_, why)| (exit::FAILED, why))?;
+    // A new start mends neither a file that cannot be read nor a broken one.
+    let shut = |why| (exit::SETTINGS, format!("the port stays shut: {why}"));
+    let held = files(folder).map_err(|(_, why)| shut(why))?;
+    let current = folder.path(ReadFile::Current);
+    match (held.current, held.next) {
+        (Slot::Holds(_), _) => Ok(None),
+        (Slot::Absent, Slot::Absent) => {
+            make(&locked, DAYS, false, now).map(|made| Some(made.cert.pin))
+        }
+        (Slot::Broken, _) => Err(shut(format!(
+            "{} is no private key with its certificate, and a new one in its place would lock the readers out. Put it back, or make a new one (tehas read-cert make), give its pin to each reader and switch to it",
+            current.display()
+        ))),
+        (Slot::Absent, Slot::Broken) => Err(shut(no_use(folder))),
+        (Slot::Absent, Slot::Holds(_)) => Err(shut(format!(
+            "there is no {}, though a certificate waits. Switch to that one (tehas read-cert show has its pin), or make a new one (tehas read-cert make --replace) and give its pin to each reader",
+            current.display()
+        ))),
+    }
+}
+
+/// That no certificate is served and the one that waits cannot be.
+fn no_use(folder: &ReadFolder) -> String {
+    format!(
+        "there is no {}, and {} is no private key with its certificate. Make a new one (tehas read-cert make --replace) and give its pin to each reader",
+        folder.path(ReadFile::Current).display(),
+        folder.path(ReadFile::Next).display()
+    )
 }
 
 /// Whether the waiting certificate became the current one; false when `to` is
@@ -566,4 +622,14 @@ pub fn health(home: &Path, now: i64) -> Health {
 pub fn plant(home: &Path, now: i64) {
     let folder = ReadFolder::of(&Home::new(home));
     make(&lock(&folder).unwrap(), DAYS, false, now).unwrap();
+}
+
+/// The time that the server of `home` writes while it runs, for the tests of
+/// others.
+#[cfg(test)]
+pub fn run_at(home: &Path, now: i64) {
+    let folder = ReadFolder::of(&Home::new(home));
+    let text = tehas_core::read_folder::alive_text(now);
+    let locked = lock(&folder).unwrap();
+    locked.write(ReadFile::Alive, text.as_bytes()).unwrap();
 }

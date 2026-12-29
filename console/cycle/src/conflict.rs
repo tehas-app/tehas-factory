@@ -19,10 +19,25 @@
 //! time, it could not start git, the head of the request is not a commit -
 //! stops the refresh with 78: an unjudged refresh is the run this note exists
 //! to prevent (#2227).
+//!
+//! Both sides are counted before the merge ([`crate::host_git`]), and the
+//! merge writes its objects into a folder of its own, which has the room of one
+//! branch, is watched while git writes, and goes with the answer:
+//! the workspace is as large after the read as before. The attributes count, but
+//! no merge driver of the host's own config is started ([`programs`]): the
+//! container that makes the merge has none either.
 
+use crate::finish::cmd::{missing, Done, KEPT};
+use crate::finish::programs;
+use crate::host_git::{
+    answered, answered_in, behind, fits_in, needs_memory, Limit, NoTree, Pace, Read, Room, Said,
+};
 use crate::runner;
 use serde_json::{json, Value};
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 use tehas_core::text::{disarm, masked};
 
 /// The feature of the capabilities answer that says the image's pi-rukas
@@ -38,6 +53,15 @@ const MOST: usize = 20;
 /// The wait of one `merge-tree`, and what `timeout` answers when it ends the
 /// read.
 const WAIT: &str = "120";
+
+/// The same as a time.
+const WAITED: Duration = Duration::from_secs(120);
+
+/// The most a merge may say, the names of the files that conflict.
+const MOST_SAID: u64 = 64 << 20;
+
+/// The time in which both sides are counted, the same.
+const COUNTS: Duration = Duration::from_secs(120);
 
 /// What git answered to `merge-tree`, three states, so a read that failed is
 /// not read as a merge that is clean.
@@ -133,12 +157,12 @@ fn too_slow(err: &[u8]) -> Judged {
     }
 }
 
-/// Whether `head` conflicts with origin/`branch` in the git tree `tree`. Only
-/// objects are written: no ref, index or file of the tree changes.
+/// Whether `head` conflicts with origin/`branch` in the git tree `tree`. No
+/// object, ref, index or file of the tree changes.
 ///
 /// [`Judged::Unreadable`] is for a read that failed for a reason tehas can
-/// name: `timeout` ended git (124 or 137), git could not be started, or the
-/// head names no commit. A git that answered another status is [`Judged::
+/// name: `timeout` ended git, git was ended, met its bound of memory or could
+/// not be started, or the head names no commit. A git that answered another status is [`Judged::
 /// Answered`] with no paths and `judged` saying whether it judged at all: one
 /// too old for `merge-tree --write-tree` judged the host's shape and the
 /// refresh runs as before; one that wrote no tree object judged nothing, and no
@@ -146,21 +170,6 @@ fn too_slow(err: &[u8]) -> Judged {
 /// first line as the reason it was not judged.
 pub fn conflicts(tree: &str, branch: &str, head: &str) -> Judged {
     read("timeout", tree, branch, head)
-}
-
-/// git under a bound of time, with nothing to read: `wait` is `timeout`, or what
-/// a test puts in its place.
-pub(crate) fn bounded_git(wait: &str) -> Command {
-    git_behind(wait, WAIT, &[])
-}
-
-/// git under `wait` for `seconds`, behind the words of a program that runs it,
-/// with nothing to read.
-pub(crate) fn git_behind(wait: &str, seconds: &str, front: &[&str]) -> Command {
-    let mut cmd = Command::new(wait);
-    cmd.args(["-k", "10", seconds]).args(front).arg("git");
-    cmd.stdin(Stdio::null());
-    cmd
 }
 
 /// Start `wait` in front of the `merge-tree` of `tree`, and give back what it
@@ -173,17 +182,22 @@ pub(crate) fn git_behind(wait: &str, seconds: &str, front: &[&str]) -> Command {
 fn started(
     wait: &str,
     tree: &str,
+    limit: &Limit,
+    words: &[String],
     base: &str,
     head: &str,
-) -> std::io::Result<std::process::Output> {
+) -> std::io::Result<Option<Option<Said>>> {
+    let stop = AtomicBool::new(false);
+    let pace = Pace::new(COUNTS, &stop);
     let mut tries = 0;
     loop {
-        let started = bounded_git(wait)
-            .args(["-C", tree, "merge-tree"])
+        let mut cmd = behind(wait, WAIT, Path::new(tree));
+        cmd.args(words)
+            .arg("merge-tree")
             .args(["--write-tree", "--name-only", "--no-messages", "-z"])
             .args([base, head])
-            .output();
-        match started {
+            .env("GIT_OBJECT_DIRECTORY", limit.dir());
+        match answered_in(cmd, MOST_SAID, &pace, Some(limit.watch())) {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 200 => {
                 tries += 1;
                 std::thread::sleep(std::time::Duration::from_millis(5));
@@ -193,6 +207,90 @@ fn started(
     }
 }
 
+/// The folder that one merge writes its objects into. The repository's own are
+/// read beside it. It is in the repository, so what a killed start leaves goes
+/// with the workspace, and it goes when the value drops.
+struct Objects(PathBuf);
+
+impl Objects {
+    fn of(tree: &Path) -> std::io::Result<Objects> {
+        let git = std::fs::canonicalize(tree.join(".git"))?;
+        let own = Objects(git.join(format!("tehas-merge.{}", std::process::id())));
+        // Left by a start that was killed and had this number.
+        let _ = std::fs::remove_dir_all(&own.0);
+        std::fs::create_dir(&own.0)?;
+        std::fs::create_dir(own.0.join("info"))?;
+        // A file and not the environment, where a `:` in the path would cut it.
+        let beside = format!("{}\n", git.join("objects").display());
+        std::fs::write(own.0.join("info/alternates"), beside)?;
+        Ok(own)
+    }
+}
+
+impl Drop for Objects {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The room that the merge of the two sides has, or why they are too large to be
+/// merged on the host. For a side the tree does not hold, of which the merge says
+/// more, it is that of a tree by itself. A side that was not counted within `left`
+/// has no room.
+fn room(tree: &str, base: &str, head: &str, left: Duration) -> Result<Room, String> {
+    let stop = AtomicBool::new(false);
+    let pace = Pace::new(left, &stop);
+    let repo = Path::new(tree);
+    let said = |what: &str, no: NoTree, commit: &str| match no {
+        NoTree::Large(why) => Err(format!(
+            "{what} is too large to be merged on the host: {why}"
+        )),
+        NoTree::Unread => {
+            let commit = format!("{commit}^{{commit}}");
+            let mut there = pace.git(repo);
+            there.args(Read::Objects.words()).args(["-e", &commit]);
+            let held = there.stderr(Stdio::null()).status();
+            // git says 1 or 128 of a commit it does not hold. Whatever ended it
+            // otherwise, the time for one, says nothing of the commit.
+            let held = held.map_or(None, |s| s.code());
+            if pace.check().is_ok() && matches!(held, Some(1 | 128)) {
+                return Ok(Room::OWN);
+            }
+            Err(format!("the files of {what} could not be listed"))
+        }
+    };
+    let room = match Room::beside(repo, base, &pace) {
+        Ok(room) => room,
+        Err(no) => return said("the branch", no, base),
+    };
+    match fits_in(repo, head, room, &pace) {
+        Ok(()) => Ok(room),
+        Err(no) => said("the pull request", no, head),
+    }
+}
+
+/// The words that keep the merge drivers of the host's config out of a call in
+/// `tree`, written beside the objects of the merge.
+fn no_programs(tree: &str, objects: &Path) -> Result<Vec<String>, String> {
+    let stop = AtomicBool::new(false);
+    let pace = Pace::new(COUNTS, &stop);
+    let ask = |args: &[&str]| {
+        let mut cmd = pace.git(Path::new(tree));
+        cmd.args(Read::Names.words()).args(args);
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        match answered(cmd, KEPT, &pace) {
+            Ok(Some(said)) => Done {
+                status: Some(said.rc),
+                out: text(&said.out),
+                err: text(&said.err),
+            },
+            Ok(None) => missing("they are too many"),
+            Err(why) => missing(&format!("git could not be run: {why}")),
+        }
+    };
+    programs::off(ask, &objects.join("programs"), false)
+}
+
 /// The read of [`conflicts`] made with the program `wait` in front of git, so
 /// a test can put a `timeout` of its own there and name what a read failed on.
 fn read(wait: &str, tree: &str, branch: &str, head: &str) -> Judged {
@@ -200,20 +298,57 @@ fn read(wait: &str, tree: &str, branch: &str, head: &str) -> Judged {
         return not_a_commit(head);
     }
     let base = format!("refs/remotes/origin/{branch}");
-    let started = match started(wait, tree, &base, head) {
-        Ok(started) => started,
+    let room = match room(tree, &base, head, COUNTS) {
+        Ok(room) => room,
+        Err(why) => return Judged::Unreadable(why),
+    };
+    let objects = match Objects::of(Path::new(tree)) {
+        Ok(objects) => objects,
+        Err(why) => {
+            return Judged::Unreadable(format!(
+                "the folder for what the merge writes could not be made: {why}"
+            ))
+        }
+    };
+    let words = match no_programs(tree, &objects.0) {
+        Ok(words) => words,
+        Err(why) => return Judged::Unreadable(why),
+    };
+    let limit = Limit::new(&objects.0, room);
+    let began = Instant::now();
+    let said = match started(wait, tree, &limit, &words, &base, head) {
+        Ok(Some(Some(said))) => said,
+        Ok(Some(None)) => return Judged::Unreadable("git says too much of the merge".into()),
+        Ok(None) => {
+            return Judged::Unreadable(format!(
+                "the merge writes more than it has room for, {} files or {} MiB",
+                room.entries,
+                room.bytes >> 20
+            ))
+        }
         Err(why) => {
             let why = why.to_string();
             return Judged::Unreadable(format!(
                 "git merge-tree could not be started: {}",
-                tehas_core::mask::mask(&why)
+                masked(&why)
             ));
         }
     };
-    if matches!(started.status.code(), Some(124) | Some(137)) {
-        return too_slow(&started.stderr);
+    match said.rc {
+        124 => return too_slow(&said.err),
+        // `timeout` answers so for a git that it had to end by force, and for one
+        // that somebody else did.
+        137 if began.elapsed() >= WAITED => return too_slow(&said.err),
+        137 => return Judged::Unreadable("git was ended before it had answered".into()),
+        _ => {}
     }
-    let text = String::from_utf8_lossy(&started.stdout);
+    // Whatever else it answered: git had not come to its end.
+    if let Some(more) = needs_memory(&String::from_utf8_lossy(&said.err)) {
+        return Judged::Unreadable(format!(
+            "the merge needs more memory than the host gives it: {more}"
+        ));
+    }
+    let text = String::from_utf8_lossy(&said.out);
     let mut parts = text.split('\0');
     let tree_id = parts.next().unwrap_or("");
     let wrote_tree = tree_id.len() >= 40 && tree_id.bytes().all(|b| b.is_ascii_hexdigit());
@@ -222,22 +357,22 @@ fn read(wait: &str, tree: &str, branch: &str, head: &str) -> Judged {
     // the head of the pull request. A read that named a side answered the
     // question of that side, which is what the host is asked to look at; one that
     // named neither did not answer the question at all.
-    let named = named_sides(&started.stderr, branch, head);
-    match (wrote_tree, started.status.code(), paths.is_empty()) {
-        (true, Some(0), true) | (true, Some(1), false) => Judged::Answered {
+    let named = named_sides(&said.err, branch, head);
+    match (wrote_tree, said.rc, paths.is_empty()) {
+        (true, 0, true) | (true, 1, false) => Judged::Answered {
             paths,
             why: None,
             judged: true,
         },
         // A git too old for the read is the shape of the host and no fault of
         // the request: the refresh runs, as before, with git's words in the log.
-        (false, _, _) if knows_merge_tree(&started.stderr) => Judged::too_old(&started.stderr),
+        (false, _, _) if knows_merge_tree(&said.err) => Judged::too_old(&said.err),
         // A read that wrote no tree object judged nothing, whatever it said, and
         // the words say which part of its answer was missing (#2227).
-        (false, _, _) => wrote_nothing(&started.stderr, named),
+        (false, _, _) => wrote_nothing(&said.err, named),
         (true, _, _) => Judged::Unreadable(format!(
             "git wrote a tree object and answered {} with {} file(s) named",
-            started.status.code().unwrap_or(-1),
+            said.rc,
             paths.len()
         )),
     }
@@ -302,7 +437,7 @@ pub fn note(pr: u64, branch: &str, paths: &[String]) -> String {
 
 /// A path as a park names it: masked before it is cut, in backticks, with nothing that could close
 /// them or start a new line.
-fn quoted(p: &str) -> String {
+pub(crate) fn quoted(p: &str) -> String {
     let keep: fn(char) -> bool = |c| !c.is_control() && c != '`';
     let clean = runner::agreed(p, keep, 200, &|p, most| {
         runner::cut(&runner::kept(&masked(p), keep), most)
@@ -346,7 +481,9 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
     use tehas_core::testdir::TestDir;
+    use tehas_core::testing::GIT_BIN;
     use tehas_core::text::has_marker;
 
     #[test]
@@ -361,8 +498,28 @@ mod tests {
         assert!(said.contains("docs/"), "{said}");
     }
 
+    /// A path and git's own words are masked as the comment shows them, with
+    /// what it leaves out of them left out.
+    #[test]
+    fn a_path_and_a_reason_are_masked_as_they_are_shown() {
+        let token = format!("ghp_{}", "Q".repeat(36));
+        for (c, within) in tehas_core::testing::spread(&token) {
+            let paths = said(&note(7, "main", &[format!("docs/{within}.md")])).unwrap();
+            assert!(!paths.contains("QQQQ"), "{c:?}: {paths}");
+            let Judged::Unreadable(why) = too_slow(format!("fatal: {within} end\n").as_bytes())
+            else {
+                panic!("a read that was too slow");
+            };
+            let why = disarm(&why);
+            assert!(
+                why.ends_with("s: fatal: ghp_*** end") || why.ends_with("s: fatal: *** end"),
+                "{c:?}: {why}"
+            );
+        }
+    }
+
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = Command::new(GIT_BIN)
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -671,22 +828,13 @@ mod tests {
         let (r, head) = Repo::new(&base, &[], &[]);
         let dir = TestDir::new("conflict-timeout");
         let stub = dir.path().join("wait");
-        for word in ["124", "137"] {
-            tehas_core::testing::write_exe(
-                &stub,
-                format!("#!/bin/sh\nshift 3\nprintf '%s\\n' 'fatal: early EOF' >&2\nexit {word}\n"),
-            )
-            .unwrap();
-            let why = match read(&stub.display().to_string(), &r.tree, "main", &head) {
-                Judged::Unreadable(why) => why,
-                other => panic!("judged after all: {other:?}"),
-            };
-            assert!(
-                why.starts_with("git did not answer within 120s: "),
-                "{word}: {why}"
-            );
-            assert!(why.contains("early EOF"), "{word}: {why}");
-        }
+        write(&stub, "exit 124\n", "fatal: early EOF");
+        let why = reason_at(&stub, &r.tree, "main", &head);
+        assert_eq!(why, "git did not answer within 120s: fatal: early EOF");
+        // One that somebody ended at once had its time.
+        write(&stub, "exit 137\n", "");
+        let why = reason_at(&stub, &r.tree, "main", &head);
+        assert_eq!(why, "git was ended before it had answered");
         // A timeout that says nothing is still a read that failed.
         tehas_core::testing::write_exe(&stub, "#!/bin/sh\nexit 124\n").unwrap();
         assert_eq!(
@@ -700,6 +848,185 @@ mod tests {
             why.starts_with("git merge-tree could not be started: "),
             "{why}"
         );
+    }
+
+    /// A file that the tree misses is asked of no other repository, whatever the
+    /// tree's settings name for it: git here is not told to leave it.
+    #[test]
+    fn no_read_of_a_refresh_asks_another_repository_for_an_object() {
+        let base = [("a.txt", "one\n")];
+        let (r, head) = Repo::new(&base, &[("a.txt", "main's\n")], &[("a.txt", "the pr's\n")]);
+        let tree = Path::new(&r.tree);
+        let dir = TestDir::new("conflict-lent");
+        let (other, asked) = (dir.join("lender").display().to_string(), dir.join("LENT"));
+        git(tree, &["clone", "-q", "--bare", ".", &other]);
+        git(
+            Path::new(&other),
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+        );
+        let lends = format!("touch '{}'; git-upload-pack", asked.display());
+        for (name, value) in [
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialClone", "other"),
+            ("remote.other.url", &other),
+            ("remote.other.uploadpack", &lends),
+            ("remote.other.promisor", "true"),
+            ("protocol.file.allow", "always"),
+        ] {
+            git(tree, &["config", name, value]);
+        }
+        let id = git(tree, &["rev-parse", &format!("{head}:a.txt")]);
+        let all = tree.join(".git/objects");
+        let loose = all.join(&id[..2]).join(&id[2..]);
+        if !loose.exists() {
+            let packs = dir.join("packs");
+            fs::rename(all.join("pack"), &packs).unwrap();
+            fs::create_dir(all.join("pack")).unwrap();
+            for pack in fs::read_dir(&packs).unwrap().flatten() {
+                if pack.path().extension().is_some_and(|e| e == "pack") {
+                    let mut unpack = Command::new(GIT_BIN);
+                    unpack.arg("-C").arg(tree).args(["unpack-objects", "-q"]);
+                    unpack.stdin(fs::File::open(pack.path()).unwrap());
+                    assert!(unpack.status().unwrap().success());
+                }
+            }
+        }
+        fs::remove_file(&loose).unwrap();
+        // The count of the two sides meets it, and so does the merge by itself.
+        let why = reason(&r.tree, "main", &head);
+        assert!(!asked.exists(), "{why}");
+        let limit = Limit::new(&dir.join("objects"), Room::OWN);
+        fs::create_dir_all(limit.dir().join("info")).unwrap();
+        fs::write(
+            limit.dir().join("info/alternates"),
+            format!("{}\n", all.display()),
+        )
+        .unwrap();
+        let base = "refs/remotes/origin/main";
+        let said = started("timeout", &r.tree, &limit, &[], base, &head);
+        assert_ne!(said.unwrap().unwrap().unwrap().rc, 0);
+        assert!(!asked.exists());
+        // git by itself does ask.
+        git(tree, &["cat-file", "blob", &id]);
+        assert!(asked.exists());
+    }
+
+    /// The files under the repository of a tree, each with its size.
+    fn stored(tree: &str) -> Vec<(PathBuf, u64)> {
+        let mut todo = vec![Path::new(tree).join(".git")];
+        let mut files = vec![];
+        while let Some(dir) = todo.pop() {
+            for e in fs::read_dir(dir).unwrap().flatten() {
+                match e.file_type().unwrap().is_dir() {
+                    true => todo.push(e.path()),
+                    false => files.push((e.path(), e.metadata().unwrap().len())),
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    /// What the merge of large files writes is gone with its answer, whichever
+    /// it is.
+    #[test]
+    fn the_workspace_holds_after_the_read_what_it_held_before() {
+        let names: Vec<String> = (0..12).map(|i| format!("c{i}.txt")).collect();
+        let all = |text: &'static str| names.iter().map(|n| (n.as_str(), text)).collect::<Vec<_>>();
+        let big: &'static str = "a line of the pull request\n".repeat(1 << 13).leak();
+        for (main, count) in [(all("moved\n"), 12), (vec![], 0)] {
+            let (r, head) = Repo::new(&all("base\n"), &main, &all(big));
+            let before = stored(&r.tree);
+            assert_eq!(paths(&r.tree, "main", &head).len(), count);
+            assert_eq!(stored(&r.tree), before);
+            assert!(!Path::new(&r.tree)
+                .join(".git")
+                .join(format!("tehas-merge.{}", std::process::id()))
+                .exists());
+        }
+    }
+
+    /// Either side is counted before git merges anything.
+    #[test]
+    fn a_pull_request_too_large_for_the_host_is_not_merged() {
+        let (r, _) = Repo::new(&[("a.txt", "one\n")], &[], &[]);
+        let tree = Path::new(&r.tree);
+        let empty = git(tree, &["hash-object", "-t", "tree", "-w", "/dev/null"]);
+        let list = tree.join("list");
+        let many = |of: &str| {
+            let lines: String = (0..100)
+                .map(|i| format!("040000 tree {of}\tn{i}\n"))
+                .collect();
+            fs::write(&list, lines).unwrap();
+            let index = format!("!git mktree <'{}'", list.display());
+            git(tree, &["-c", &format!("alias.tree={index}"), "tree"])
+        };
+        let folders = many(&many(&many(&empty)));
+        let head = git(
+            tree,
+            &["commit-tree", &folders, "-p", "origin/main", "-m", "x"],
+        );
+        let before = stored(&r.tree);
+        let why = reason(&r.tree, "main", &head);
+        assert!(
+            why.starts_with(
+                "the pull request is too large to be merged on the host: it has more than"
+            ),
+            "{why}"
+        );
+        assert!(why.contains(": at least "), "{why}");
+        assert_eq!(stored(&r.tree), before);
+    }
+
+    /// A side that nobody could count is not merged on a guess.
+    #[test]
+    fn a_count_that_ran_out_of_time_is_no_small_side() {
+        let (r, head) = Repo::new(&[("a.txt", "one\n")], &[], &[]);
+        let base = "refs/remotes/origin/main";
+        assert!(room(&r.tree, base, &head, COUNTS).is_ok());
+        let why = room(&r.tree, base, &head, Duration::ZERO).unwrap_err();
+        assert_eq!(why, "the files of the branch could not be listed");
+    }
+
+    #[test]
+    fn a_merge_that_writes_more_than_its_room_is_no_answer() {
+        let one = |text: &'static str| [("a.txt", text)];
+        let (r, head) = Repo::new(&one("1\n"), &one("2\n"), &one("3\n"));
+        let objects = Objects::of(Path::new(&r.tree)).unwrap();
+        let written = |entries| {
+            let limit = Limit::new(
+                &objects.0,
+                Room {
+                    entries,
+                    ..Room::OWN
+                },
+            );
+            let base = "refs/remotes/origin/main";
+            started("timeout", &r.tree, &limit, &[], base, &head).unwrap()
+        };
+        assert_eq!(written(50).unwrap().unwrap().rc, 1);
+        assert!(written(1).is_none());
+    }
+
+    /// As the container that makes the merge does.
+    #[test]
+    fn the_check_merges_by_lines() {
+        for (ours, theirs) in [("main's\n", "the pr's\n"), ("a\0b", "a\0c")] {
+            let base = [(".gitattributes", "a.txt merge=mark\n"), ("a.txt", "one\n")];
+            let (r, head) = Repo::new(&base, &[("a.txt", ours)], &[("a.txt", theirs)]);
+            let tree = Path::new(&r.tree);
+            let driver = format!("touch '{}/RAN'", tree.display());
+            git(tree, &["config", "merge.mark.driver", &driver]);
+            assert_eq!(paths(&r.tree, "main", &head), ["a.txt"]);
+            assert!(!tree.join("RAN").exists());
+        }
+        // An attribute with a merge of git's own keeps it.
+        let base = [
+            (".gitattributes", "a.txt merge=union\n"),
+            ("a.txt", "one\n"),
+        ];
+        let (r, head) = Repo::new(&base, &[("a.txt", "one\na\n")], &[("a.txt", "one\nb\n")]);
+        assert_eq!(paths(&r.tree, "main", &head), Vec::<String>::new());
     }
 
     #[test]
@@ -724,6 +1051,18 @@ mod tests {
             "{said}"
         );
         assert!(!said.contains("more"), "{said}");
+    }
+
+    #[test]
+    fn a_merge_that_needs_more_memory_than_a_call_has_is_no_answer() {
+        let text = "\n".repeat(32 << 20);
+        let [base, ours, theirs] =
+            ["az", "bz", "ay"].map(|s| format!("{}{text}{}", &s[..1], &s[1..]));
+        let (r, head) = Repo::new(&[("m", &base)], &[("m", &ours)], &[("m", &theirs)]);
+        let why = reason(&r.tree, "main", &head);
+        let want = "the merge needs more memory than the host gives it: git asked for ";
+        assert!(why.starts_with(want), "{why}");
+        assert!(why.contains("one call of it may hold "), "{why}");
     }
 
     #[test]

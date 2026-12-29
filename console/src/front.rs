@@ -170,7 +170,7 @@ fn tehasbot(words: &[String]) -> Go {
             "health" | "status" | "refresh" | "clean" | "preview" | "dispatch" | "adapter-token"
             | "git-credential" | "cycle" | "plugin-gate" | "push-probe",
         ) => Go::Run,
-        Some("mcp") if words.get(1).map(String::as_str) == Some("serve") => Go::Run,
+        Some("mcp" | "read") if words.get(1).map(String::as_str) == Some("serve") => Go::Run,
         // The 2.1 verb words answer as the new verbs do, on stderr (carry.rs).
         Some("github-token") => {
             announce("github-token");
@@ -178,7 +178,7 @@ fn tehasbot(words: &[String]) -> Go {
         }
         // The dead writes verb: the old word goes to the refusal and the new
         // word to the usage line, each with its own answer (commands.rs).
-        Some("mcp" | "adapter-writes" | "github-writes") => Go::Verb,
+        Some("mcp" | "read" | "adapter-writes" | "github-writes") => Go::Verb,
         Some(c) => script("tehasbot", c).map_or_else(|| Go::Unknown(c.to_string()), Go::Script),
     }
 }
@@ -508,6 +508,12 @@ mod tests {
             Go::Unknown("outsource-proxy".into())
         );
         assert_eq!(b(&["mcp", "key"]), Go::Verb);
+        assert_eq!(b(&["read", "serve"]), Go::Run);
+        // Any other word gets the usage, before a setting is asked for.
+        for w in [&["read"][..], &["read", "confirm"]] {
+            assert_eq!(b(w), Go::Verb, "{w:?}");
+        }
+        assert_eq!(t(&["read", "serve"]), Go::Verb);
         assert_eq!(b(&["adapter-writes"]), Go::Verb);
         // Energy use left core in 2.0, and so did its sampler.
         assert_eq!(b(&["energy", "--every"]), Go::Unknown("energy".into()));

@@ -96,7 +96,10 @@ impl Ask for Given {
         })
     }
 
-    fn checks(&mut self, _: &str) -> Option<Overall> {
+    /// Of the head of a pull request it holds, and of no other commit.
+    fn checks(&mut self, head: &str) -> Option<Overall> {
+        let prs = self.0.get("prs")?.as_array()?;
+        prs.iter().find(|p| p["headCommit"] == head)?;
         serde_json::from_value(self.0.get("checks")?.clone()).ok()
     }
 }
@@ -2086,6 +2089,28 @@ mod tests {
         assert!(stuck.contains(STUCK.trim()), "{stuck}");
     }
 
+    /// The words of the cycle's record are masked as the comment shows them.
+    #[test]
+    fn the_report_comment_shows_no_part_of_what_was_masked() {
+        let token = format!("ghp_{}", "Q".repeat(36));
+        for (c, within) in tehas_core::testing::spread(&token) {
+            let body = format!("It stopped at {within} there.");
+            let result = serde_json::json!({"schemaVersion": 5, "issues": [
+                {"issue": 7, "status": "parked", "handoff": {"body": body}}]});
+            let read = crate::runner::outcome(&result.to_string(), 7).expect("an outcome");
+            assert!(read.handoff_body.starts_with("It stopped at "), "{c:?}");
+            let Action::Comment { ok, stuck } =
+                comment_of(&|s| format!("{}{s}", read.handoff_body))
+            else {
+                panic!("a comment");
+            };
+            for t in [ok, stuck] {
+                assert!(!t.contains("QQQQ"), "{c:?}: {t}");
+                assert!(t.contains("*** there."), "{c:?}: {t}");
+            }
+        }
+    }
+
     /// A cycle that wrote no result: the report reads only what tehas work
     /// left beside it. `notes` are the files of state/cycles/<issue>.*.
     fn notes(notes: Vec<(&str, &str)>) -> Report {
@@ -2584,7 +2609,7 @@ mod tests {
             "record": { "cycle": { "attempt": 1 } },
             "github": { "prs": [{
                 "url": "https://fake.test/acme/widget/c/9", "number": 9, "state": "OPEN", "isDraft": draft,
-                "body": "Fixes #7", "title": "x", "headRefName": "feature/x"
+                "body": "Fixes #7", "title": "x", "headRefName": "feature/x", "headCommit": "abc"
             }], "attention": false, "checks": checks },
         });
         let mut f = Facts::from_json(&facts).expect("the facts read");

@@ -163,6 +163,11 @@ impl Log {
         self.last.contains_key(id)
     }
 
+    /// Whether a line of it does not read.
+    pub fn is_torn(&self) -> bool {
+        self.torn
+    }
+
     /// Whether it has lost a line that `store` or the log itself still shows.
     pub fn is_short(&self, store: &Store) -> bool {
         self.torn || !store.removed.is_subset(&self.removed)
@@ -178,6 +183,23 @@ impl Log {
         let mut lines = self.last.iter();
         std::iter::from_fn(move || lines.find(|(id, _)| !self.removed.contains(*id)))
             .map(|(_, line)| line)
+    }
+
+    /// The id of each key that no line calls taken out and `store` does not
+    /// hold: a list that has it would open it. One whose line `store` owes is
+    /// left out, as the next look writes that, and so is one made before the
+    /// list was written down as empty, for which this vouches no more.
+    pub fn unlisted(&self, store: &Store) -> Vec<&str> {
+        let listed: BTreeSet<&str> = store
+            .items
+            .iter()
+            .filter_map(|i| i.label().id.as_deref())
+            .collect();
+        let ids = self.made.difference(&self.removed);
+        ids.filter(|id| !store.owed.contains(*id))
+            .map(String::as_str)
+            .filter(|id| !listed.contains(id))
+            .collect()
     }
 
     fn vouches_for(&self, item: &Item) -> bool {

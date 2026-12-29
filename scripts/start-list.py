@@ -52,6 +52,7 @@ places of the gh list, each line led by `gh`.
 import re
 import sys
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 
 # The constructions, each with the name the check says for it. A line
@@ -81,7 +82,7 @@ TABLE = ".tehas/start-list.toml"
 GH = "gh"
 
 
-def read_rows(rows: dict, where: str, rust_only: bool) -> tuple[dict[str, int], list[str]]:
+def read_rows(rows: dict[str, object], where: str, rust_only: bool) -> tuple[dict[str, int], list[str]]:
     """The file to count of the rows of a part of the table, and its problems."""
     counts, problems = {}, []
     for name, entry in rows.items():
@@ -181,7 +182,7 @@ def starts(line: str) -> bool:
     return any(pattern.search(line) for pattern in CONSTRUCTIONS)
 
 
-def hits(text: str, keep=starts) -> list[str]:
+def hits(text: str, keep: Callable[[str], object] = starts) -> list[str]:
     """The lines a file holds outside its tests and its comments that
     `keep` takes, the construction lines by default, one entry per line,
     so the count the table pins is the number of lines that carry one."""
@@ -356,6 +357,7 @@ def main(argv: list[str]) -> int:
         for problem in problems:
             print(f"start-list: {problem}", file=sys.stderr)
         return 1
+    assert table is not None  # read_table gives None only beside a problem
     failed = compared(found, table, STARTS)
     failed = compared(gh, gh_table, GH_PLACES) or failed
     if failed:

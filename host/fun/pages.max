@@ -63,16 +63,17 @@
 # The adapter route rename lengthened the nav links these pages print:
 # granted by name on 2026-12-18 in the pull request, the markup and style
 # from 31427 to 31429.
-# The pixel design left the layout and manual.css in 2.4, which lowers both
-# pages: the dashboard's markup and style to 30652, the manual's to 22855.
+# The pixel design, the visitor counts and the listing left the layout and
+# manual.css in 2.4, which lowers both pages: the dashboard's markup and style
+# to 30288, the manual's to 22491.
 # A view is told of an output that is too large, with the names and sizes of
 # its largest files: approved by the owner on 2026-12-27, the script from
 # 129437 to 140000. It is 130176 bytes today, plugin-view.js 42986 of it;
 # the rest is room for the next pieces of this feature.
-page dashboard 140000 30652
+page dashboard 140000 30288
 # The same lengthening reaches the manual: granted by name on 2026-12-18
 # in the pull request, the markup and style from 23627 to 23629.
-page manual 0 22855
+page manual 0 22491
 island factory/tehas-factory-console 4156
 island factory/parts 847
 island factory/tehas-factory-issues 3725

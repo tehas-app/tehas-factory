@@ -19,7 +19,7 @@ use tehas_core::home::{Home, State};
 use crate::live;
 
 /// PRAGMA user_version of the schema in schema.sql.
-pub const SCHEMA_VERSION: i64 = 38;
+pub const SCHEMA_VERSION: i64 = 39;
 pub const SCHEMA: &str = include_str!("schema.sql");
 
 /// The five tables schemas 15 to 28 held for outsource, which 2.0 dropped:
@@ -399,6 +399,15 @@ pub const STEP_38: &str = "
 ALTER TABLE planning ADD COLUMN event_id TEXT;
 ALTER TABLE planning ADD COLUMN epic_issue INTEGER;
 ALTER TABLE planning_answers ADD COLUMN at INTEGER;
+";
+
+/// The step from 38 to 39: a line of history says whose fault its end was and
+/// whether a retry may help. A line of before says neither: nothing is worked
+/// out afterwards.
+pub const STEP_39: &str = "
+ALTER TABLE cycle_history ADD COLUMN fault_class TEXT
+  CHECK (fault_class IN ('model','provider','limit','platform','unknown'));
+ALTER TABLE cycle_history ADD COLUMN retry INTEGER CHECK (retry IN (0, 1));
 ";
 
 /// The step from 29 to 30 (docs/specs/2026-11-22-events.md, T11.2), in the
@@ -1443,14 +1452,21 @@ pub fn migrate(
         // which is why `migrate` gives its own lock back before it comes here:
         // SQLite will not run `VACUUM INTO` from within one, and the two would
         // not nest.
-        0 => write_schema(
-            conn,
-            now,
-            &settings.version,
-            &settings.commit,
-            &settings.instance,
-            &settings.repo,
-        ),
+        0 => {
+            let laid = write_schema(
+                conn,
+                now,
+                &settings.version,
+                &settings.commit,
+                &settings.instance,
+                &settings.repo,
+            );
+            // Another migrate may have laid it since `from` was read.
+            match conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)) {
+                Ok(SCHEMA_VERSION) => Ok(()),
+                _ => laid,
+            }
+        }
         // A store older than v1.4 wrote: this release has no steps for it.
         from if (1..OLDEST).contains(&from) => migrable(file, from),
         // Every step above the schema the store was found at, in the order the
@@ -1590,6 +1606,9 @@ pub(crate) const STEPS: &[(i64, Step)] = &[
     // A store at 37 is one this binary wrote before a planning session kept
     // what it was opened on.
     (38, |c| step(c, 38, STEP_38)),
+    // A store at 38 is one this binary wrote before a line of history said
+    // whose fault its end was.
+    (39, |c| step(c, 39, STEP_39)),
 ];
 
 /// One schema step to `to`, in one transaction with `meta.schema` and
@@ -1763,14 +1782,25 @@ pub fn backup(
     from: i64,
     now: i64,
 ) -> Result<(PathBuf, Copied), DbError> {
-    // A name held by anything, a dangling link included, is skipped. Making
-    // the file is what takes the name, so two verbs never hold the same one.
+    // A name held by anything, a dangling link included, is skipped. The copy
+    // is written as `<name>.part` and renamed once whole, so a run killed
+    // partway leaves nothing under the name of a backup. Making the part takes
+    // the name: who holds it alone looks whether the name is free and renames.
     for copy in (0..BACKUP_NAMES).map(|n| backup_name_at(state, from, now, n)) {
-        match take_name(&copy) {
+        let part = copy.with_extension("db.part");
+        match take_name(&part) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             taken => taken.map_err(|e| not_made("backup", &copy, &e))?,
         }
-        let copied = fill_copy(conn, &copy, "backup")?;
+        if copy.symlink_metadata().is_ok() {
+            let _ = fs::remove_file(&part);
+            continue;
+        }
+        let copied = fill_copy(conn, &part, "backup")?;
+        fs::rename(&part, &copy).map_err(|e| {
+            let _ = fs::remove_file(&part);
+            not_made("backup", &copy, &e)
+        })?;
         return Ok((copy, copied));
     }
     Err(DbError::Unreadable(format!(

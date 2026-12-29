@@ -7,6 +7,7 @@
 //! beside it that is never run, and `install` makes the executable in a child
 //! of its own, which no thread of the test process forks from.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -39,6 +40,18 @@ pub const UNREACHED: [&str; 3] = ["gh", "docker", GIT_BIN];
 /// One owner here; the update harness re-exports it, every other test
 /// imports it from here.
 pub const GIT_BIN: &str = "git";
+
+/// Give this process no more open files than most hosts give one, and make a
+/// folder below `dir` that is deeper than that: a removal that holds a file open
+/// for each folder on its way down does not come to its end.
+pub fn deeper_than_open_files(dir: &Path) {
+    let me = std::process::id().to_string();
+    let set = Command::new("prlimit")
+        .args(["--pid", &me, "--nofile=1024:"])
+        .status();
+    assert!(set.unwrap().success());
+    std::fs::create_dir_all(dir.join("a/".repeat(1500))).unwrap();
+}
 
 /// One command on the repository at `repo`, with no config but its
 /// own: its standard output, trimmed.
@@ -94,6 +107,28 @@ pub fn asks_nothing(out: &str) {
     assert_eq!(resolver, RESOLVER, "the run's tests' resolver");
     assert!(resolver.parse::<std::net::IpAddr>().is_ok(), "{resolver}");
     assert_eq!(email, EMAIL, "the run's EMAIL");
+}
+
+/// The clone in `dir` names programs in its settings that each leave the file
+/// `marker`: a file system monitor and the hooks that a fetch, a checkout and a
+/// merge run.
+pub fn names_programs(dir: &Path, marker: &Path) -> io::Result<()> {
+    let git = dir.join(".git");
+    let touch = format!("touch '{}'", marker.display());
+    let config = git.join("config");
+    let text = fs::read_to_string(&config)?;
+    fs::write(
+        config,
+        format!("{text}[core]\n\tfsmonitor = \"{touch}; false\"\n"),
+    )?;
+    fs::create_dir_all(git.join("hooks"))?;
+    for hook in ["reference-transaction", "post-checkout", "post-merge"] {
+        write_exe(
+            git.join("hooks").join(hook),
+            format!("#!/bin/sh\n{touch}\n"),
+        )?;
+    }
+    Ok(())
 }
 
 /// Make `path` an executable (mode 0755) that holds `body`.
@@ -219,6 +254,100 @@ pub fn held_process(at: &std::path::Path) {
     }
 }
 
+/// Each character that [`crate::text::hidden`] names, and `value` with it
+/// between each two characters.
+pub fn spread(value: &str) -> Vec<(char, String)> {
+    let named = ('\0'..=char::MAX).filter(|c| crate::text::hidden(*c));
+    named.map(|c| (c, spread_by(value, c))).collect()
+}
+
+/// `value` with `c` between each two of its characters.
+pub fn spread_by(value: &str, c: char) -> String {
+    let letters: Vec<String> = value.chars().map(String::from).collect();
+    letters.join(&c.to_string())
+}
+
+/// Whether `out` shows no character of `line` at a place where `than` hides
+/// it. Both are `line` with stretches replaced: by stars, or by one of `names`.
+/// White space tells nothing and may be shown.
+///
+/// The two are read beside the line, one character at a time, in every way they
+/// can be read, so the answer is no only when no reading of them is without
+/// such a place.
+pub fn shows_no_more(line: &str, out: &str, than: &str, names: &[&str]) -> bool {
+    let read = |s: &str| s.chars().collect::<Vec<char>>();
+    let (out, than) = (read(out), read(than));
+    let mut names: Vec<Vec<char>> = names.iter().map(|name| read(name)).collect();
+    names.push(read("***"));
+    // How far a text is read, and whether what was read last is a name that
+    // stands for the characters to come.
+    type At = (usize, bool);
+    let named = |s: &[char], from: At| -> Vec<At> {
+        let mut all = vec![from];
+        let mut i = 0;
+        while i < all.len() {
+            let at = all[i].0;
+            for name in names.iter().filter(|name| s[at..].starts_with(name)) {
+                let next = (at + name.len(), true);
+                if !all.contains(&next) {
+                    all.push(next);
+                }
+            }
+            i += 1;
+        }
+        all
+    };
+    let grown = |found: &BTreeSet<(At, At)>| -> BTreeSet<(At, At)> {
+        let both = |(a, b): &(At, At)| {
+            let (a, b) = (named(&out, *a), named(&than, *b));
+            a.into_iter()
+                .flat_map(move |a| b.clone().into_iter().map(move |b| (a, b)))
+                .collect::<Vec<_>>()
+        };
+        found.iter().flat_map(both).collect()
+    };
+    let mut found = grown(&BTreeSet::from([((0, false), (0, false))]));
+    for c in line.chars() {
+        let mut next = BTreeSet::new();
+        for ((a, a_named), (b, b_named)) in found {
+            let shown = out.get(a) == Some(&c);
+            let shown_there = than.get(b) == Some(&c);
+            if a_named {
+                if b_named {
+                    next.insert(((a, true), (b, true)));
+                }
+                if shown_there {
+                    next.insert(((a, true), (b + 1, false)));
+                }
+            }
+            if shown && shown_there {
+                next.insert(((a + 1, false), (b + 1, false)));
+            }
+            if shown && b_named && c.is_whitespace() {
+                next.insert(((a + 1, false), (b, true)));
+            }
+        }
+        found = grown(&next);
+    }
+    found
+        .iter()
+        .any(|((a, _), (b, _))| *a == out.len() && *b == than.len())
+}
+
+/// The same for an `out` that was cut at a length, `than` being whole: what
+/// stands behind the cut counts as hidden. The cut can stand inside a name.
+pub fn cut_shows_no_more(line: &str, out: &str, than: &str, names: &[&str]) -> bool {
+    let begun = names.iter().chain(&["***"]).flat_map(|name| {
+        let ends = name.char_indices().skip(1).map(|(end, _)| &name[..end]);
+        ends.filter_map(|part| out.strip_suffix(part))
+    });
+    let hidden = std::iter::once(out).chain(begun);
+    shows_no_more(line, out, than, names)
+        || hidden
+            .map(|out| format!("{out}***"))
+            .any(|out| shows_no_more(line, &out, than, names))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,5 +434,58 @@ mod tests {
         let e = copy_exe(d.join("none"), d.join("b")).unwrap_err();
         assert!(e.to_string().contains("install"), "{e}");
         assert!(!d.join("b").exists());
+    }
+
+    #[test]
+    fn a_text_shows_more_where_another_hides_and_nowhere_else() {
+        let names = ["[host]"];
+        for (line, out, than) in [
+            ("a b c", "a b c", "a b c"),
+            ("a b c", "a *** c", "a b c"),
+            ("a b c", "a ***", "a *** c"),
+            ("a b c", "a *** c", "a [host] c"),
+            ("a b b", "a b ***", "a b ***"),
+            ("a [b] c", "a [b] c", "a [b] c"),
+            ("a *** c", "a *** c", "a *** c"),
+            ("a b c", "*** ***", "***"),
+            ("", "", ""),
+        ] {
+            assert!(shows_no_more(line, out, than, &names), "{out:?} {than:?}");
+        }
+        for (line, out, than) in [
+            ("a b c", "a b c", "a *** c"),
+            // The same characters, at another place.
+            ("9w=9w c", "***=9w c", "9w=*** c"),
+            ("a [b] c", "a [b] c", "a [host] c"),
+            ("a !- c", "a *** c", "*** !- c"),
+            // No reading of the line at all.
+            ("a b c", "a x c", "a b c"),
+        ] {
+            assert!(!shows_no_more(line, out, than, &names), "{out:?} {than:?}");
+        }
+    }
+
+    #[test]
+    fn a_cut_text_is_read_as_far_as_it_goes() {
+        let names = ["[host]"];
+        for (line, out, than) in [
+            ("a b c", "a b", "a b c"),
+            ("a b c", "a *", "a *** c"),
+            ("a b c", "a [ho", "a [host] c"),
+            ("a b c", "a ***", "a *** c"),
+            ("a b", "a****", "a******"),
+            ("a b c", "", "a b c"),
+        ] {
+            let holds = cut_shows_no_more(line, out, than, &names);
+            assert!(holds, "{out:?} {than:?}");
+        }
+        for (line, out, than) in [
+            ("a b c", "a b", "a *** c"),
+            ("9w=9w c", "***=9w", "9w=*** c"),
+            ("a b c", "a c", "a b c"),
+        ] {
+            let holds = cut_shows_no_more(line, out, than, &names);
+            assert!(!holds, "{out:?} {than:?}");
+        }
     }
 }

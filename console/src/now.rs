@@ -23,7 +23,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use tehas_core::mask::{is_format, mask};
+use tehas_core::mask::{is_format, text};
 
 /// The prefix of the driver's own lines, which are not what the page shows.
 const DRIVER_EVENT: &str = "pi-rukas:driver-event";
@@ -53,13 +53,11 @@ pub struct Progress {
     pub since: Option<i64>,
 }
 
-/// The text as the file holds it: masked, and of the control characters only
-/// the tab. Masked first: a secret cut in two is too short for the mask to
-/// know, and its first half would be written.
+/// The text as the file holds it: without its returns, masked, and of the
+/// control characters only the tab. The mask is given the text whole.
 fn said(s: &str) -> String {
-    mask(s)
+    text(&s.replace('\r', ""), usize::MAX)
         .chars()
-        .filter(|c| *c != '\r')
         .map(|c| match c {
             '\t' => c,
             c if c.is_control() || is_format(c) => char::REPLACEMENT_CHARACTER,
@@ -408,6 +406,25 @@ mod tests {
                 char::REPLACEMENT_CHARACTER
             )
         );
+    }
+
+    /// The returns are left out of a notice, and it is masked as it then reads.
+    #[test]
+    fn the_notice_is_masked_as_the_file_holds_it() {
+        let token = format!("ghp_{}", "Q".repeat(36));
+        let within = tehas_core::testing::spread_by(&token, '\r');
+        let line = serde_json::json!({"v": 1, "kind": "log", "message": format!("at {within} it")});
+        let text = read(&lines(&[&line.to_string()])).text;
+        assert!(!text.contains("QQQQ") && text.contains("***"), "{text}");
+        assert_eq!(said("\u{1b}[31m 42%\r"), "\u{fffd}[31m 42%");
+        // The return joins two parts of an address, and the other character ends
+        // the number before it.
+        let address = [10, 1, 2, 3].map(|n: u8| n.to_string()).join(".");
+        let split = address.replacen(".3", "\r.3", 1);
+        for c in ['\u{1b}', '\u{2028}'] {
+            let shown = said(&format!("at 2{c}{split} it"));
+            assert!(!shown.contains(&address), "{c:?}: {shown}");
+        }
     }
 
     #[test]

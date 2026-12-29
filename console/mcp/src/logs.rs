@@ -16,16 +16,20 @@ use crate::tools::{self, Dirs, Output};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::{json, Map, Value};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, Take, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 pub use tehas_core::file::base64;
 use tehas_core::mask::mask;
 use tehas_core::snapshot::{log_names, running_log_files};
 
 /// A larger file is not served.
 pub const LOG_MAX: u64 = 16 * 1024 * 1024;
+/// Nor is one of more lines than this.
+pub const LINES_MAX: usize = 1_000_000;
 /// The most of a log a plain call returns, and the default.
 pub const PLAIN_MAX: u64 = tehas_core::file::READ_BOUND;
 /// Logs sent at the same time. Each holds a whole masked file in memory.
@@ -139,6 +143,21 @@ fn logs_of(s: &Session) -> Result<Vec<LogFile<'_>>, ReadError> {
 
 static LOGS: AtomicUsize = AtomicUsize::new(0);
 
+/// Held while a log is read and masked, which is done for one log at a time.
+static MASKING: Mutex<()> = Mutex::new(());
+
+/// The turn at the mask, waited for. One that panicked with it has given it back.
+fn turn() -> MutexGuard<'static, ()> {
+    MASKING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// For the tests: a log is masked under the turn, and not read under it alone.
+#[cfg(test)]
+fn has_turn() {
+    use std::sync::TryLockError::WouldBlock;
+    assert!(matches!(MASKING.try_lock(), Err(WouldBlock)), "no turn");
+}
+
 /// One of the logs being sent. Dropping it frees the place, so it is held
 /// until the answer is written.
 #[derive(Debug)]
@@ -246,6 +265,34 @@ pub(crate) fn open_plain(path: &Path, max: u64) -> Result<(std::fs::File, u64), 
     Ok((f, meta.len()))
 }
 
+/// A log that is served, from its start, and its size: every reader of a whole log
+/// opens it here, where its bytes and lines are counted before one is kept. It
+/// ends where the count ended, also when the file grows meanwhile.
+fn open_log(path: &Path) -> Result<(BufReader<Take<File>>, u64), Fault> {
+    let (mut f, _) = open_plain(path, LOG_MAX)?;
+    let mut held = [0; 64 * 1024];
+    let (mut size, mut lines) = (0u64, 0usize);
+    loop {
+        let n = match f.read(&mut held) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return Err(Fault::Unreadable),
+        };
+        size += n as u64;
+        lines += held[..n].iter().filter(|c| **c == b'\n').count();
+        if size > LOG_MAX {
+            return Err(Fault::TooLarge);
+        }
+        // The one without an end counts too.
+        if lines + usize::from(held[n - 1] != b'\n') > LINES_MAX {
+            return Err(Fault::TooManyLines);
+        }
+    }
+    f.rewind().map_err(|_| Fault::Unreadable)?;
+    Ok((BufReader::new(f.take(size)), size))
+}
+
 /// The file masked, its lines masked as one whole by the core's line rule.
 /// Only a plain file of at most `LOG_MAX` bytes is read, never one through
 /// a link.
@@ -262,15 +309,12 @@ pub fn masked(path: &Path) -> Result<String, Fault> {
 /// the line that passes it kept in full. The second value is the size of the
 /// whole masked text, whatever the head holds of it.
 pub fn masked_upto(path: &Path, upto: u64) -> Result<(String, u64), Fault> {
-    let (f, len) = open_plain(path, LOG_MAX)?;
-    let mut whole = BufReader::new(f.take(LOG_MAX + 1));
+    let _turn = turn();
+    let (mut whole, len) = open_log(path)?;
     let mut bytes = Vec::new();
     whole
         .read_to_end(&mut bytes)
         .map_err(|_| Fault::Unreadable)?;
-    if bytes.len() as u64 > LOG_MAX {
-        return Err(Fault::TooLarge);
-    }
     // The lines as the file holds them, the newline kept apart: the one
     // line rule of the core masks them together, and the head is put
     // back line by line.
@@ -290,6 +334,8 @@ pub fn masked_upto(path: &Path, upto: u64) -> Result<(String, u64), Fault> {
             }
         }
     }
+    #[cfg(test)]
+    has_turn();
     let masked = tehas_core::mask::mask_lines(&lines).0;
     let newlines = ends.iter().filter(|e| **e).count();
     let size = (masked.iter().map(String::len).sum::<usize>() + newlines) as u64;
@@ -316,7 +362,7 @@ pub fn tool() -> Value {
     let text = |desc: &str| json!({"type": "string", "description": desc});
     json!({
         "name": "factory_log",
-        "description": "One log file of a session of the last 30 days, or of a running cycle, masked. Give id, a session id, or issue for the logs of that issue's running cycle. A running cycle's id, work-<issue>-<startedAt>, names it only while it runs; once it ends, find its session in factory_sessions. Plain: text from offset, at most bytes, 1 MiB at most; follow next for the rest. gzip: the whole masked file compressed, as an embedded application/gzip resource. Work sessions have transcript, err, preflight, console, result and dispatch; planning sessions have progress, result and dispatch. dispatch is per issue and holds every run of it. Files over 16 MiB are not served.",
+        "description": "One log file of a session of the last 30 days, or of a running cycle, masked. Give id, a session id, or issue for the logs of that issue's running cycle. A running cycle's id, work-<issue>-<startedAt>, names it only while it runs; once it ends, find its session in factory_sessions. Plain: text from offset, at most bytes, 1 MiB at most; follow next for the rest. gzip: the whole masked file compressed, as an embedded application/gzip resource. Work sessions have transcript, err, preflight, console, result and dispatch; planning sessions have progress, result and dispatch. dispatch is per issue and holds every run of it. Files over 16 MiB or of more than 1,000,000 lines are not served.",
         "inputSchema": {"type": "object", "properties": {
             "id": {"type": "string", "pattern": sessions::ID.as_str(), "description": "The session id from factory_sessions. Give this or issue."},
             "issue": {"type": "integer", "minimum": 1, "maximum": tools::ISSUE_MAX, "description": "An issue with a running cycle: that cycle's logs. Give this or id."},
@@ -354,7 +400,7 @@ pub fn search_tool() -> Value {
     let text = |desc: &str| json!({"type": "string", "description": desc});
     described(
         "factory_search",
-        "The lines of the masked logs of the last 30 days that hold a fixed string, of one issue's sessions or of sessions named by id: not a pattern, and not a regular expression. Each match names its session, its log by word, the line cut to 400 characters, and its offset in masked bytes, which is one to give factory_log. When the answer stops early it gives next, the session, the word and the offset of the rest; read on with that session's logs. Files over 16 MiB are not read, and two logs are sent at a time, as for factory_log.",
+        "The lines of the masked logs of the last 30 days that hold a fixed string, of one issue's sessions or of sessions named by id: not a pattern, and not a regular expression. Each match names its session, its log by word, the line cut to 400 characters, and its offset in masked bytes, which is one to give factory_log. When the answer stops early it gives next, the session, the word and the offset of the rest; read on with that session's logs. A search that comes to a file over 16 MiB or of more than 1,000,000 lines is refused, and two logs are sent at a time, as for factory_log.",
         json!({"type": "object", "properties": {
             "text": {"type": "string", "minLength": TEXT_MIN, "maxLength": TEXT_MAX, "description": "The fixed string a line must contain, 3 to 200 characters."},
             "issue": {"type": "integer", "minimum": 1, "maximum": tools::ISSUE_MAX, "description": "The issue whose sessions to search. Give this or ids."},
@@ -755,10 +801,15 @@ pub(crate) fn search_call(dirs: &Dirs, args: &SearchArgs) -> Result<(Output, Log
     // newest first, which is the order the matches of the answer come in.
     let snap = Snapshot::open(&dirs.sessions, tools::now())?;
     let mut wanted: Vec<Session> = match (&issue, &ids) {
-        (Some(n), _) => snap
-            .sessions()
-            .filter(|s| s.whole("issue") == Some(*n))
-            .collect(),
+        (Some(n), _) => {
+            let mut runs = snap.sessions();
+            let of_issue = runs
+                .by_ref()
+                .filter(|s| s.whole("issue") == Some(*n))
+                .collect();
+            runs.whole()?;
+            of_issue
+        }
         (_, Some(list)) => {
             let mut left: Vec<&str> = list.clone();
             let mut found: Vec<Session> = Vec::with_capacity(list.len());
@@ -900,8 +951,18 @@ fn count_a_mask() {
 /// the cut. The file must be a plain file of at most `LOG_MAX` bytes, never one
 /// through a link.
 fn scan(path: &Path, from: u64, stop: u64, needle: &str, want: usize) -> Result<Scanned, Fault> {
-    let (f, _) = open_plain(path, LOG_MAX)?;
-    let mut r = BufReader::new(f);
+    let _turn = turn();
+    if stop == 0 {
+        // The search has spent its cap: nothing of this log is read or answered.
+        open_plain(path, LOG_MAX)?;
+        return Ok(Scanned {
+            found: Vec::new(),
+            last_end: None,
+            read: 0,
+            stopped: true,
+        });
+    }
+    let (mut r, _) = open_log(path)?;
     // The lines as the file holds them, the newline kept apart: the one
     // line rule of the core masks the window as one whole, and the reading
     // itself stops where it always did.
@@ -909,10 +970,6 @@ fn scan(path: &Path, from: u64, stop: u64, needle: &str, want: usize) -> Result<
     let (mut raw_read, mut masked_read) = (0u64, 0u64);
     let mut seen = 0usize;
     while seen < want {
-        // Over `LOG_MAX` is not served, whoever asks for the lines.
-        if raw_read > LOG_MAX {
-            return Err(Fault::TooLarge);
-        }
         // One line of more than what is left of the cap is cut where the
         // reading stops: the bytes past it are never looked at.
         if raw_read >= stop {
@@ -950,6 +1007,8 @@ fn scan(path: &Path, from: u64, stop: u64, needle: &str, want: usize) -> Result<
     // The window masked as one whole and the mask's state at its end.
     #[cfg(test)]
     count_a_mask();
+    #[cfg(test)]
+    has_turn();
     let (mut masked, mut tail) = tehas_core::mask::mask_lines(&lines);
     // The reading may go on past its stop, to the cap or the end, on two
     // accounts: an open tail, whose footer may lie just below and
@@ -972,9 +1031,6 @@ fn scan(path: &Path, from: u64, stop: u64, needle: &str, want: usize) -> Result<
         && (tail.is_some()
             || (stopped_want && answers(&masked, &ends, from, needle).0.len() < want))
     {
-        if raw_read > LOG_MAX {
-            return Err(Fault::TooLarge);
-        }
         let mut left = span;
         while left > 0 && raw_read < stop {
             if !pull(&mut r, &mut lines, &mut ends, &mut raw_read)? {
@@ -985,6 +1041,8 @@ fn scan(path: &Path, from: u64, stop: u64, needle: &str, want: usize) -> Result<
         }
         #[cfg(test)]
         count_a_mask();
+        #[cfg(test)]
+        has_turn();
         (masked, tail) = tehas_core::mask::mask_lines(&lines);
         span = span.saturating_mul(2);
     }
@@ -1027,7 +1085,7 @@ fn scan(path: &Path, from: u64, stop: u64, needle: &str, want: usize) -> Result<
 /// One raw line onto the buffered window, its newline kept apart: false at
 /// the end of the file.
 fn pull(
-    r: &mut std::io::BufReader<std::fs::File>,
+    r: &mut impl BufRead,
     lines: &mut Vec<String>,
     ends: &mut Vec<bool>,
     raw_read: &mut u64,
@@ -1425,6 +1483,106 @@ mod tests {
         assert!(!head.contains("dGVzdGluZ2xpbmVz"), "{head}");
         assert!(head.contains("***"), "{head}");
         assert!(whole.starts_with(&head));
+    }
+
+    /// A log of more lines than the bound is refused, wherever the search would
+    /// have stopped: at a match, at its cap, or reading on past a key.
+    #[test]
+    fn a_log_of_too_many_lines_is_refused_and_one_less_is_read() {
+        let dir = tehas_core::testdir::TestDir::new("log-lines");
+        let path = dir.join("a.err");
+        let search = |needle: &str| scan(&path, 0, u64::MAX, needle, 1).map(|got| got.found.len());
+        for last in ["", "x"] {
+            let full = "\n".repeat(LINES_MAX - last.len()) + last;
+            std::fs::write(&path, &full).unwrap();
+            assert_eq!(masked_upto(&path, 0).unwrap().1, full.len() as u64);
+            assert_eq!(search("none"), Ok(0));
+            std::fs::write(&path, "\n".to_string() + &full).unwrap();
+            assert_eq!(masked_upto(&path, 0), Err(Fault::TooManyLines));
+            assert_eq!(search("none"), Err(Fault::TooManyLines));
+        }
+        let key = format!("{KEY_HEAD}\n{KEY_BODY1}\n{KEY_FOOT}\n");
+        for (text, needle) in [
+            ("a needle\n".to_string() + &"\n".repeat(LINES_MAX), "needle"),
+            ("123456789\n".repeat(LINES_MAX + 1), "none"),
+            (key + &"\n".repeat(LINES_MAX), "MHcCAQEE"),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let got = scan(&path, 0, SEARCH_BYTES_MAX, needle, 1).map(|got| got.read);
+            assert_eq!(got, Err(Fault::TooManyLines), "{needle}");
+            assert_eq!(open_log(&path).err(), Some(Fault::TooManyLines));
+        }
+    }
+
+    #[test]
+    fn a_log_of_the_most_bytes_is_opened_and_one_more_is_not() {
+        let dir = tehas_core::testdir::TestDir::new("log-bytes");
+        let path = dir.join("a.err");
+        let of = |size: u64| {
+            File::create(&path).unwrap().set_len(size).unwrap();
+            open_log(&path).map(|(_, size)| size)
+        };
+        assert_eq!(of(LOG_MAX), Ok(LOG_MAX));
+        assert_eq!(of(LOG_MAX + 1), Err(Fault::TooLarge));
+    }
+
+    /// A log that grows while it is read is served as far as it was counted.
+    #[test]
+    fn a_log_is_read_as_far_as_it_was_counted() {
+        let dir = tehas_core::testdir::TestDir::new("log-grows");
+        let path = dir.join("a.err");
+        std::fs::write(&path, "one\ntw").unwrap();
+        let (mut log, size) = open_log(&path).unwrap();
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        let mut got = String::new();
+        log.read_to_string(&mut got).unwrap();
+        assert_eq!((got.as_str(), size), ("one\ntw", 6));
+    }
+
+    /// A search with no cap left opens no further log.
+    #[test]
+    fn a_search_without_a_cap_left_reads_nothing() {
+        let (_dir, path) = a_log(3);
+        let got = scan(&path, 0, 0, "line", 1).unwrap();
+        assert_eq!((got.read, got.found.len(), got.last_end), (0, 0, None));
+        assert!(got.stopped);
+        // Not even to count its lines.
+        std::fs::write(&path, "\n".repeat(LINES_MAX + 1)).unwrap();
+        assert!(scan(&path, 0, 0, "line", 1).is_ok());
+        assert_eq!(
+            scan(&path.with_extension("gone"), 0, 0, "line", 1).map(|got| got.read),
+            Err(Fault::Missing)
+        );
+    }
+
+    /// A second call waits for its turn, and a panic gives it back.
+    #[test]
+    fn one_log_is_masked_at_a_time() {
+        let (_dir, path) = a_log(3);
+        let reads: [fn(&Path) -> bool; 2] = [
+            |path| masked(path).is_ok(),
+            |path| scan(path, 0, u64::MAX, "line", 1).is_ok(),
+        ];
+        for read in reads {
+            let held = turn();
+            let (tell, told) = std::sync::mpsc::channel();
+            let at = path.clone();
+            let reader = std::thread::spawn(move || tell.send(read(&at)));
+            let early = told.recv_timeout(std::time::Duration::from_millis(300));
+            assert!(early.is_err(), "it did not wait");
+            drop(held);
+            assert_eq!(
+                told.recv_timeout(std::time::Duration::from_secs(20)),
+                Ok(true)
+            );
+            reader.join().unwrap().unwrap();
+        }
+        let broken = std::thread::spawn(|| {
+            let _held = turn();
+            panic!("on purpose");
+        });
+        assert!(broken.join().is_err());
+        assert!(masked(&path).is_ok());
     }
 
     #[test]

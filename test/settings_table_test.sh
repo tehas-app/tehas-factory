@@ -46,12 +46,8 @@ body_names() {
 # names `TEHAS_SCRATCH_DIR`, and the Default cell holds words and digits, so a
 # word is taken only while it stands at the front of the row and looks like a
 # name: letters, digits and an underscore, and at the end a `<ROLE>` of the two
-# rows of the PI_ENSEMBLE_ family. The words of the one row of two settings,
-# `TEHAS_SITE_ANALYTICS_SRC`, `_NAME`, are both such words, and the second is written
-# with `TEHAS_SITE_ANALYTICS` taken off, so that one word is named here for its
-# whole name. The comma between them stands outside both pairs of backticks, so
-# it is the field between them and reaches this parse as nothing; a comma inside
-# one pair, as the one of `tehas:ready`, `tehas:plan` in the meaning of another
+# rows of the PI_ENSEMBLE_ family. A comma inside
+# one pair of backticks, as the one of `tehas:ready`, `tehas:plan` in the meaning of another
 # row, is part of that word, sits past the first `|` of the row, and is taken
 # for no name.
 manual_names() {
@@ -60,8 +56,7 @@ manual_names() {
     on && /^## / { exit }
     on && /^\| / { for (i = 2; i <= NF && ($i ~ /^[A-Za-z_]+,?$/ || $i ~ /^[A-Za-z_]+<[^>]*>$/); i += 2) printf "%s\n", $i }
   ' "$tools" | sed 's/,$//' |
-    sed -n -e '/^_NAME$/s//TEHAS_SITE_ANALYTICS_NAME/p' \
-      -e '/^TEHAS_[A-Z0-9_]*$/p' -e '/^PI_ENSEMBLE_[A-Z0-9_]*\(<[^>]*>\)?$/p' -e '/^PI_ENSEMBLE_[A-Z_]*$/p' | sort -u
+    sed -n -e '/^TEHAS_[A-Z0-9_]*$/p' -e '/^PI_ENSEMBLE_[A-Z0-9_]*\(<[^>]*>\)?$/p' -e '/^PI_ENSEMBLE_[A-Z_]*$/p' | sort -u
 }
 
 # has <name> <list>: the list holds that name on a line of its own.
@@ -91,10 +86,8 @@ t_contains "$loader" TEHAS_RELEASE_REPO
 t_contains "$loader" TEHAS_UPDATE_FROM
 t_contains "$loader" TEHAS_MAX_CYCLES
 
-t_case "the manual's table is read, and the short name of the analytics row counts"
+t_case "the manual's table is read"
 t_contains "$manual" TEHAS_REPO
-t_contains "$manual" TEHAS_SITE_ANALYTICS_SRC
-t_contains "$manual" TEHAS_SITE_ANALYTICS_NAME
 t_contains "$manual" PI_ENSEMBLE_SUBAGENT_MODEL
 
 t_case "every setting of the loader's table has a row in the manual"

@@ -39,6 +39,7 @@ tehasbot github-writes         # refused with exit 1: the operator adapter makes
 tehasbot adapter-writes        # refused with exit 1: no command keeps a list of the writes of the day
 tehasbot mcp serve            # the read-only MCP server; what tehas-mcp.service runs
 tehasbot mcp fetch            # fetch its shared checkout; what tehas-mcp-fetch@.service runs
+tehasbot read serve           # the read interface's server, still being built; what tehas-read.service runs
 tehasbot plugin-gate          # the gate of the plugins' views; what tehas-plugin-gate.service runs
 ```
 
@@ -48,6 +49,8 @@ as a cycle ends), the previews' `tehas-preview.timer` and
 by a person), `tehas-mcp.service` (installed, and enabled by a person; it runs
 `tehasbot mcp serve` only while `TEHAS_MCP=1`, and
 [The MCP server](/mcp-server) is how it is switched on),
+`tehas-read.service` (installed, and enabled by a person; it runs
+[`tehasbot read serve`](#tehasbot-read-serve) only while `TEHAS_READ_SERVER` is on),
 the gate of the plugins' views, `tehas-plugin-gate.service`, which runs
 `tehasbot plugin-gate`
 ([the plugins' gate](/tools-control#the-gate-of-the-views)), installed only while
@@ -114,19 +117,101 @@ workspace's branches into it with `git fetch <workspace>/.git`, rebases the
 branch's commits onto the remote's `<branch>` there, pushes them to a new
 branch `finish/issue-<issue>` of the remote the code host names for a push, with no
 force, and opens the draft through the code host port. It prints the URL. No
-git command runs in the workspace: the cycle's container wrote it, git
-configuration included, so nothing that configuration names (a hook, a
-filter, a signing program, a credential helper, a remote) is used. Whether
+git command of the host runs in the workspace: the cycle's container wrote it,
+git configuration included, so nothing that configuration names (a hook, a
+filter, a signing program, a credential helper, a remote) is used.
+
+The sending side of that one fetch, `git upload-pack`, runs in a container of the
+sandbox image that `PI_ENSEMBLE_IMAGE` names, `tehas-finish-<issue>-<pid>`. It has
+the workspace, read-only and at the same path, and no other folder of the host, no
+network, no capability, a read-only root, 64 processes and 1 GB of memory with no swap. The
+host's git takes the pack that comes out of it. So the image has to be on the
+host. Without it the finish refuses before it reads the workspace or asks the code
+host about the issue, and names the command that builds it,
+`~/tehas/sandbox/build.sh`; it is never pulled, and the workspace is not read in
+any other way. The container goes with the fetch, one that a stopped or overdue
+fetch left is removed by its name, and after 10 minutes it ends by itself. A
+workspace whose pack needs more than that memory is refused with words that say so,
+and one whose `.git` holds a pipe or a device is refused before the container
+starts. So is one whose `.git` holds `commondir`, `objects/info/alternates` or a link,
+other than `hooks`, a link in it, or `info/exclude`: the refusal names what it found,
+and a person takes the branch out by hand, as
+[Taking work out of a kept workspace](/troubleshooting#taking-work-out-of-a-kept-workspace)
+says.
+
+Whether
 work was left uncommitted is read with the workspace as the work tree of the
 run's own repository; its `.git/info/exclude` is copied as text and not read
 through a link. A workspace that a running container still has is refused, and
-so is one whose `.git` is no plain folder, holds a link outside its `hooks`, or
-names another repository to take objects from; the refusal says which. If the
-link is your own, remove it and ask again. A list of packs in the workspace is
-not used, and no other repository is asked for an object that is missing there.
-The kept workspace is only ever read, the cycle's own branch
-never moves, and the run's repository and the body file go on every path,
-the refusals included.
+so is one of an issue whose cycle, or another finish, is running. A workspace
+whose `.git` is no folder, or needs something outside the workspace in any other way,
+is refused: as no git repository, or as one that could not be read to
+its end. If that is your own doing, copy what it needs into the workspace and ask
+again. A list of packs in the workspace is not used, and no other repository is
+asked for an object that is missing there.
+The kept workspace is only ever read and the cycle's own branch never moves.
+The run's repository, `<name>-<issue>.finish.<pid>` beside the workspace, goes
+on every path: the refusals, and a TERM, INT or HUP, which also ends the git
+under way. What a KILL leaves, its container too, is removed by the next
+[`tehasbot clean`](/tools-clean#tehasbot-clean), once nothing works in it.
+
+The branch's `.gitattributes` counts, so line ends and `merge=union` are as the
+project says, but no filter and no merge driver of the host's own git config,
+the account's or the system's, is started by it: a filter passes the file on as
+it is, and a driver is git's own merge by lines. A project whose merges need a
+driver of the host can so conflict here where a merge by hand does not. The check
+of a refresh merges the same way, as the container of the refresh does. git-lfs
+alone runs, for the read of uncommitted work, where it asks no server.
+
+Before the branch is laid out, its commits are counted: files, links,
+submodules, folders, depth and bytes. A branch may hold what the default branch
+holds and 50 000 entries and 512 MiB on top, with no path of more than 40
+parts. git-lfs may copy as much of the workspace as half of the free disk to
+read it. A rebase writes a file anew for each commit, so what git writes is more
+than was counted. The run's folder is watched whenever git writes into it, and
+has one limit for the whole run: what the workspace's objects take and 512 MiB
+for the fetch of them, then half of the free disk for what the project gained,
+and from there what the default branch holds, 50 000 entries and 512 MiB for all
+the rest. A refusal says the bound, and the number where it was counted before.
+
+The commits that the rebase makes carry the name and address of the account's git
+settings, as a cycle's do. Where git holds none, or only one of the two, they are
+the factory's bot's: its login and its address at GitHub, which `tehas setup` gives
+git too. The author of each commit stays.
+
+Each git of a finish may hold 2048 MiB of data of its own, or a twelfth of the
+host's memory where that is less: 1280 MiB on a host of 15 GiB, 938 on one of 11.
+It starts no more than four threads for a pack. A merge takes about six times the size of a text file that
+both sides changed, and more where its lines are short: with the 682 MiB of a host
+of 8 GiB, a file of 95 MB is refused with lines of 40 characters, one of 50 MB with
+lines of 10 and one of 20 MB with lines of 4. A branch that needs more is
+refused: the line says the bound and, where git gives it, how much more it asked
+for. A person then takes the branch out by hand and opens the pull request, as
+[Taking work out of a kept workspace](/troubleshooting#taking-work-out-of-a-kept-workspace)
+says. The check of a refresh that conflicts has the same bound.
+
+**Merges on the branch.** The rebase of a finish leaves merges out. Each merge that the
+branch has over the default branch is made again first, with git's own merge of its
+parents. Where that gives the same files, as for a plain merge of the default branch,
+the finish goes on, and the draft says that merges were left out. Where the merge holds
+more, such as a conflict that was resolved in it or a change made in it, the finish
+refuses with the merge's commit. The workspace stays, and a person takes the branch out
+by hand and opens the pull request, as
+[Taking work out of a kept workspace](/troubleshooting#taking-work-out-of-a-kept-workspace)
+says.
+
+**Files kept with git-lfs.** tehas 2.4 does not finish a branch that brings a new
+file kept with git-lfs, that is a pointer the default branch does not hold. An
+older version of a file may come back when the default branch held it before at the
+same path, as far back as the workspace's history goes (`TEHAS_CLONE_DEPTH`
+commits); one that is older is refused as a new file is. Files of the branch with the
+same content count as one, at the path that git names first: they come back together
+or are refused together. A finish
+sends no such file and does not ask the server for one. The refusal names up to five of the files, also when the
+cycle did send them. A person has to send the files and open the pull request by
+hand, before the workspace goes: when the issue closes, or after
+`TEHAS_WORKSPACE_KEEP_DAYS` days.
+
 The draft's body says `Fixes #<issue>.`, that the factory opened it from a
 stopped cycle, and that nothing in the draft is vouched for by the cycle's
 gate: the finish rebased its branch onto the default branch and ran no gate
@@ -134,7 +219,8 @@ after that,
 with the `--reason` as the asker put it: whether the
 failure was outside the change is the asker's judgement, and
 the draft never says the gate was green. Of its environment it reads only
-`TEHAS_WORK_DIR`, the name the workspace was given by, and `TEHAS_BOT_LOGIN`
+`TEHAS_WORK_DIR`, the name the workspace was given by, `PI_ENSEMBLE_IMAGE`, the
+image it is read in, and `TEHAS_BOT_LOGIN`
 (the App's login, which loading the settings sets) and
 `TEHAS_ALLOWED_LABELERS`, whose pull requests count; the rest it is given,
 so what it works on is what the caller named. It asks no authorisation: who asked
@@ -144,7 +230,8 @@ before it calls this.
 When `TEHAS_ALLOWED_LABELERS` names no account it exits 78, a missing
 setting, with `tehas-cycle: finish: #<issue>: TEHAS_ALLOWED_LABELERS names no
 account` on standard error. It says so before it asks the adapter anything, and
-`TEHAS_MILLWRIGHT_LOGIN` alone does not count. It reads the recorded user ids
+`TEHAS_MILLWRIGHT_LOGIN` alone does not count. An empty `PI_ENSEMBLE_IMAGE` ends
+it with 78 in the same way. It reads the recorded user ids
 from `state/account-ids` under `--home`, never from `TEHAS_HOME`. Its own
 check and its list of open pull requests both use these ids. When that file
 cannot be read it also exits 78, with the file's line on standard error,
@@ -154,14 +241,21 @@ stand in for it.
 It refuses with one line on standard error and exit 1, and changes nothing,
 when: `state/account-ids` under `--home` records
 no id for the bot's account (then it cannot tell the
-factory's own pull requests), the workspace or the branch
-is missing or is no git repository, the
+factory's own pull requests), the sandbox image is not on the host or docker does
+not answer, a cycle of the issue or another finish of it is running, the
+workspace or the branch is missing or is no git repository, the workspace's `.git`
+names another folder or holds a link, the
 working tree holds work that was never committed (nobody has checked it), the
 branch holds no commit over `origin/<branch>`, `origin/<branch>` is not a branch
 of the remote, `finish/issue-<issue>` already stands on the remote, the issue
 already has an open pull request of its branch or one whose body closes it (a
 body that denies the closing word, `this does not fix #<n>`, names no pull
-request of the issue), or the rebase conflicts. Only the factory's own open
+request of the issue), a commit of the branch is too large, it brings a new file
+of git-lfs, the workspace's `.lfsconfig` takes settings from another file, git needs more memory than it may hold, a call of git runs out of its time, or the
+rebase conflicts or fails. A push that was stopped, or whose end was not read, may have
+been taken: the line then says that the branch stands on the remote, or may, and
+that its pull request is to be opened by hand or the branch deleted, for the next
+finish refuses while it stands. Only the factory's own open
 pull requests count, as for the poll: one on a branch of the repository that
 the bot or an account of `TEHAS_ALLOWED_LABELERS` opened. One from a fork, or
 from any other account, does not stop it. The open pull requests are read in
@@ -434,3 +528,91 @@ call.
 | 65   | The number is not work the factory takes: a pull request, a closed issue, or an answer the adapter could not give after three tries. Nothing was changed and no container started. The cycle still claimed its place, so a poll that started it does not report a failed start |
 | 70   | The state store did not take the cycle's end after five tries. The cycle reported what it could and its record stays open, which the issue's next start replaces. The `ERROR:` line names every argument of the `cycle-end` it tried |
 | 78   | The instance settings are invalid                    |
+
+## tehasbot read serve
+
+The server of the read interface, which is still being built
+([what it leaves visible](/contract#read-interface)): a release that builds it
+refuses `TEHAS_READ_SERVER=on` in every command. `tehas-read.service` runs the
+command. Two steps switch it on: `TEHAS_READ_SERVER=on` in `~/.config/tehas/env`, and
+`systemctl --user enable --now tehas-read.service`.
+
+While the setting is off or unset, the command removes a container left running,
+starts nothing and exits 0, so the unit stays stopped. A server that runs reads the
+setting again in the two files, `~/.config/tehas/env` and `instance.env`, with each look:
+within about a minute after the line says `off` or nothing, or is taken out, it closes the
+port and ends with 0, and the unit stays stopped until a person starts it. A shell reads the
+files for it, as at a start, so any line counts for what it does there. These change nothing
+while it runs: a value that is neither, a file that cannot be read, is no plain file or has
+more than 1 MiB, one that ends the shell or takes more than 10 seconds, and an `instance.env`
+whose last command fails. Two things end the server though a start would be refused: with the
+setting off, an `instance.env` that is missing, or that has another value a start does not
+take. What a file leaves running in the shell's process group is ended with it. A program that
+leaves the group, as one behind `setsid`, a daemon or a job under `set -m`, stays, and each look
+can add one more: do not start one in these files. The shell has few names of the server's
+environment, so a line that takes its value from another one of them can read otherwise than at
+a start. To close the port at
+once, or when the setting came from the shell and no file had it, run
+`systemctl --user stop tehas-read.service`, or end the command where it runs. While a
+server may still listen with the setting off, `tehasbot health` warns. When
+`TEHAS_PLUGIN_GATE_ADDR` names port 8083, the plugins' gate keeps that port: the
+command ends with 78 and names both settings. Give the gate another port.
+
+It needs no key, and makes its first certificate ([tehas read-cert](/tools-control#tehas-read-cert)) itself:
+without one the server refuses every request.
+
+It starts two parts of `~/tehas/libexec/tehas-read` and stays while both run. One
+is on the host. It has port 8083 on `TEHAS_HOST_ADDR` (the loopback address without
+it) and copies bytes. The other answers, in a container `tehas-read` that has no
+network. The two meet at one socket in `~/tehas/run/read-front`. When one part ends,
+the other is ended too, and the command ends. At a stop the
+journal can have docker's own line `Error waiting for container` beside it, which means
+nothing more.
+
+The answers have no links yet: where a tool of the MCP server gives the address of an
+issue or a pull request on the code host, the answer here leaves it out. Only the
+issues that a planning run filed have theirs, for the runs' own record holds it.
+
+The container runs as the tehas user, with a read-only root, no capabilities,
+`no-new-privileges`, 256 MB of memory and no swap, 128 processes, and at most two processors and
+half of the host's. The unit, which holds the part on the host, has 256 MB and half a
+processor. The container is given, all read only, `~/tehas/live`, `~/tehas/mcp`,
+`~/tehas/logs`, `~/tehas/read`, its program and the folder of that socket. An empty
+folder lies over `~/tehas/mcp/tickets`, whose tickets no route reads. The host's
+names to mask are arguments. The salted sums of its secret values are in
+`TEHAS_MCP_MASK`, not the values. It is given nothing else.
+
+At each start the command says how many secret values and names the server hides. It
+does not start when one of [the files the mask reads](/host#what-the-mask-reads) is
+there and cannot be read, or when one of the four folders holds a socket or a named
+pipe, which a read-only mount does not close. It names the file.
+
+Before the port opens it looks at the state of the interface:
+
+- It waits until the system calls its clock synchronised (`timedatectl`). The port is
+  shut that long.
+- The time in `~/tehas/read/alive` must fit the clock. After a stop of more than an hour
+  a person says [`tehas read confirm`](/tools-control#tehas-read-cert) first, and after a
+  restore the steps there come before that.
+- The keys must be ones that `keys.log` vouches for. `tehas read-key list` says what is
+  wrong with them and what to do.
+- When there is no certificate it makes the first one and prints its pin. One that is
+  there and cannot be used stays as it is, and the port stays shut.
+
+While it runs it looks again, at once and then each minute, at all of this but the
+certificate, and writes the time. It also looks whether the four folders are still the
+ones that the container was given: with another in the place of one, the server would go
+on with the old one, and a key taken out would still read. When two looks, two seconds
+apart, are bad, it closes the port and ends with 78. When only the clock is not
+synchronised any more, a folder is another one, or another command holds the lock of the
+keys too long, it ends with 1, and a new start waits for the clock and looks again. One bad
+look closes nothing. A key that ends while the disk is full, or while another command holds
+the lock, closes nothing either. By the clock it opens nothing from its end on. Until its end
+is written down, a clock that is set back by up to about an hour lets it read again up to its date.
+
+| Exit | Meaning |
+| ---- | ------- |
+| 0    | `TEHAS_READ_SERVER` is off, or was taken to off while the server ran |
+| 1    | One of the two parts ended, the clock is not synchronised any more, a folder of the container was changed for another, another command holds the lock of `~/tehas/read` too long, or something that a new start can mend: Docker does not answer, or the program is not installed |
+| 64   | Another word than `serve` |
+| 78   | A new start does not mend it: a setting, the plugins' gate on port 8083, an address in `TEHAS_HOST_ADDR` that is a name, a file of secrets that cannot be read, a socket or a pipe in a folder, a port that is taken, a state, keys or a certificate that keep the port shut, or a 78 of either part |

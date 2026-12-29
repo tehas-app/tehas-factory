@@ -1,0 +1,5 @@
+added = "2026-12-07"
+description = "The work order that an industry gives a cycle, on its events, its status and its history"
+name = "work-orders"
+retire_by = "2027-03-07"
+state = "building"

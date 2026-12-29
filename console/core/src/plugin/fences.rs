@@ -20,6 +20,7 @@
 //! address or without: a container's own has none until its first lease. An
 //! address or a route that is not the loopback's is one too, on any.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -50,16 +51,18 @@ const RUN: &str = "/run";
 /// The tests' stand-in for [`RUN`], named as `BOOTSTRAP_ETC` is, since the
 /// settings load lets no unknown `TEHAS_` name through. Only a build with
 /// debug assertions reads it, so no release does.
-#[cfg(debug_assertions)]
 const TEST_RUN: &str = "BOOTSTRAP_RUN";
 
 /// Whether this host is a container, which alone can be allowed to nest.
 pub fn in_container() -> bool {
-    #[cfg(debug_assertions)]
-    if let Some(run) = std::env::var_os(TEST_RUN) {
-        return Path::new(&run).join(CONTAINER).exists();
-    }
-    Path::new(RUN).join(CONTAINER).exists()
+    in_container_in(&|name| std::env::var_os(name))
+}
+
+/// [`in_container`] over the variables `get` gives.
+pub fn in_container_in(get: &dyn Fn(&str) -> Option<OsString>) -> bool {
+    let test_run = cfg!(debug_assertions).then(|| get(TEST_RUN)).flatten();
+    let run = test_run.unwrap_or_else(|| RUN.into());
+    Path::new(&run).join(CONTAINER).exists()
 }
 
 /// The interfaces the kernel puts into every new network while their

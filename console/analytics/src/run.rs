@@ -74,8 +74,8 @@ use std::time::UNIX_EPOCH;
 use tehas_core::cycle_notes::Note;
 use tehas_core::grammar::is_hex;
 use tehas_core::home::{Home, State};
-use tehas_core::mask;
-use tehas_core::outcome::{end, Line};
+use tehas_core::mask::{self, MaskedLine};
+use tehas_core::outcome::{end, fault, Line};
 use tehas_core::time::days_from_civil;
 
 // A file bigger than this is not read: none that tehas writes comes near it.
@@ -112,6 +112,10 @@ pub struct Run {
     pub seconds: Option<i64>,
     pub queue_wait: Option<i64>,
     pub outcome: Option<String>,
+    /// Whose fault the end was and whether a retry may help, None for an end
+    /// with no such word.
+    pub fault_class: Option<String>,
+    pub retry: Option<bool>,
     pub status: Option<String>,
     pub exit_code: Option<i64>,
     pub last_step: Option<String>,
@@ -252,10 +256,11 @@ const MAX_LEAN_FILE: u64 = 256 << 10;
 /// The steps of the driver's record of a lean run, as the cycle kept it at
 /// state/cycles/<issue>.lean-state.json: {schema, issue, version, steps:
 /// [{state, startedAt, endedAt, ...}]}, the times in Unix milliseconds and
-/// endedAt absent of a step that never ended, read by the same rule as every other host file. The cycle
-/// writes the copy as the run ends and the next cycle of the issue removes it
-/// as it starts, so what is there when the run is recorded is this run's. None
-/// when there is no file, or one this reads no step from.
+/// endedAt absent of a step that never ended, read by the same rule as every
+/// other host file. The cycle writes the copy as the run ends and the next
+/// cycle of the issue removes it as it starts, so what is there when the run
+/// is recorded is this run's. None when there is no file, or one this reads no
+/// step from.
 pub fn lean_steps(home: &Path, issue: i64) -> Option<Vec<Step>> {
     let p = Home::new(home).cycle_note(issue as u64, Note::LeanState);
     let state = read_json_of::<Loose<LeanState>>(&p, MAX_LEAN_FILE)?.0?;
@@ -615,7 +620,13 @@ pub fn read(home: &Path, issue: i64, given: &Given) -> Result<Run, String> {
         }
     }
 
-    run.outcome = Some(end(&run.line(parked)).to_string());
+    let line = run.line(parked);
+    let outcome = end(&line).to_string();
+    let provider = run.provider_outage == Some(true);
+    let fault = fault(&line, run.cap.as_deref(), provider, None);
+    run.outcome = Some(outcome);
+    run.fault_class = fault.map(|f| f.class.as_str().to_string());
+    run.retry = fault.map(|f| f.retry);
     Ok(run)
 }
 
@@ -752,10 +763,10 @@ pub fn insert(tx: &Connection, run: &Run) -> rusqlite::Result<()> {
            tehas_commit, rukas_version, rukas_commit, image, input, output, cache_read,
            cache_write, turns, dispatches, oom_kills, forks_refused, concurrent,
            runner_ms, result_schema, gate_runs, gate_ms, driver, tool_calls, tool_errors,
-           result_driver)
+           result_driver, fault_class, retry)
          VALUES (?1, 'work', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
            ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32,
-           ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43)",
+           ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45)",
         params![
             run.id,
             run.issue,
@@ -800,6 +811,8 @@ pub fn insert(tx: &Connection, run: &Run) -> rusqlite::Result<()> {
             run.tool_calls,
             run.tool_errors,
             run.result_driver,
+            run.fault_class,
+            run.retry,
         ],
     )?;
     crate::db::image_built(tx, run.image.as_deref(), run.image_built)?;
@@ -1114,29 +1127,31 @@ pub fn cause(c: &str) -> String {
 }
 
 /// The masks of a cause that is one line already.
-pub(crate) fn in_one_line(line: &str) -> String {
-    let s = PRIVATE_KEY.replace_all(line, "[private key]");
-    let s = API_KEY.replace_all(&s, "${1}${2}${3}${4}***");
-    let s = JWT.replace_all(&s, "[jwt]");
-    let s = mask::mask(&s);
-    let s = URL_HOST.replace_all(&s, "${1}[host]");
-    let s = USER_AT_HOST.replace_all(&s, "[address]");
-    let s = IPV4.replace_all(&s, "[address]");
-    let s = IPV6.replace_all(&s, |m: &regex::Captures| {
-        if is_ipv6(&m[0]) {
-            "[address]".to_string()
-        } else {
-            m[0].to_string()
+pub(crate) fn in_one_line(line: &mut MaskedLine) {
+    let all = |_: &str| true;
+    hide(line, &PRIVATE_KEY, "[private key]", all);
+    hide(line, &API_KEY, "***", all);
+    hide(line, &JWT, "[jwt]", all);
+    line.mask();
+    hide(line, &URL_HOST, "[host]", all);
+    hide(line, &USER_AT_HOST, "[address]", all);
+    hide(line, &IPV4, "[address]", all);
+    hide(line, &IPV6, "[address]", is_ipv6);
+    hide(line, &HOST_NAME, "[host]", is_host);
+}
+
+/// Hides behind `name` each match that `is` takes. What the groups of the
+/// pattern hold stands in front of the hidden part and is kept.
+fn hide(line: &mut MaskedLine, pattern: &Regex, name: &str, is: impl Fn(&str) -> bool) {
+    let mut places = Vec::new();
+    for found in pattern.captures_iter(line.text()) {
+        let whole = found.get_match();
+        if is(whole.as_str()) {
+            let kept = found.iter().skip(1).flatten().map(|group| group.end());
+            places.push((kept.max().unwrap_or(whole.start())..whole.end(), name));
         }
-    });
-    let s = HOST_NAME.replace_all(&s, |m: &regex::Captures| {
-        if is_host(&m[0]) {
-            "[host]".to_string()
-        } else {
-            m[0].to_string()
-        }
-    });
-    s.into_owned()
+    }
+    line.hide(&places);
 }
 
 /// The number of a pull request from its address, .../pull/<n>.

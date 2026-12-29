@@ -17,7 +17,7 @@ t_stub useradd 'n=$(($(wc -l <"$T/db/group") + 900)); c=""; while [ $# -gt 1 ]; 
 echo "$1:x:$n:$n:$c:/nonexistent:/usr/sbin/nologin" >>"$T/db/passwd"; echo "$1:x:$n:" >>"$T/db/group"'
 t_stub gpasswd '[ -n "$2" ] && awk -F: -v OFS=: -v c=, -v e= -v u="$2" -v g="$3" "\$1 == g { n = split(\$4, m, c); \$4 = e; for (i = 1; i <= n; i++) if (m[i] != u) \$4 = \$4 (\$4 == e ? e : c) m[i] } 1" "$T/db/group" >"$T/db/g" && mv "$T/db/g" "$T/db/group"'
 t_stub usermod 'sed -i -e "/^$2:/{s/:\$/:$3/;t" -e "s/\$/,$3/}" "$T/db/group"'
-t_stub runuser 'u=""; while [ "$1" != -- ]; do [ "$1" != -u ] || u=$2; shift; done; shift; case ${T_HOW:-} in "fail-$u") exit 0 ;; "hang-$u") exec setsid sh -c "sleep 45 & exec sleep 20" ;; esac; case "$*" in *tehas-adapter.conf*) [ "$(readlink /proc/$$/fd/0)" = /dev/null ] || touch "$T/stdin-$u" ;; esac; T_AS=$u exec "$@"' # runuser runs as the user it names, ends at once with no output or hangs in a new session as T_HOW says, and notes a drop in call without /dev/null; timeout keeps bootstrap's own bound and cuts only the hanging user's runuser off at 3s, noting the group's members before that call starts, so a slow host is not taken for a hang.
+t_stub runuser '[ "$1" != -l ] || exit 0; u=""; while [ "$1" != -- ]; do [ "$1" != -u ] || u=$2; shift; done; shift; case ${T_HOW:-} in "fail-$u") exit 0 ;; "hang-$u") exec setsid sh -c "sleep 45 & exec sleep 20" ;; esac; case "$*" in *tehas-adapter.conf*) [ "$(readlink /proc/$$/fd/0)" = /dev/null ] || touch "$T/stdin-$u" ;; esac; T_AS=$u exec "$@"' # runuser runs as the user it names, ends at once with no output or hangs in a new session as T_HOW says, and notes a drop in call without /dev/null; timeout keeps bootstrap's own bound and cuts only the hanging user's runuser off at 3s, noting the group's members before that call starts, so a slow host is not taken for a hang.
 t_stub test '[ "$1" = -O ] || exit 2; f=$T/db/own/$(printf %s "$2" | tr / %); o=$(cat "$f" 2>/dev/null || echo "0 0 755")
 [ "${o%% *}" = "$(getent passwd "$T_AS" | cut -d: -f3)" ]'
 t_stub timeout 'k=""; [ "$1" != -k ] || { k=$2; shift 2; }; d=$1; shift; case ${T_HOW:-} in "hang-$3") [ "$1 $2" != "runuser -u" ] || { k=1; d=3; sed -n "s/^tehas-[0-9a-f]*:x:[0-9]*:/members:/p" "$T/db/group" >"$T/at-hang"; } ;; esac; exec "$(PATH=/usr/bin:/bin command -v timeout)" ${k:+-k "$k"} "$d" "$@"'
@@ -507,13 +507,22 @@ t_run "$bootstrap root alice --root-only --repo acme/widget" && t_contains "$t_o
 t_contains "$(t_calls apt-get)" "install"
 rm -f "$T"/calls/* && t_run "$bootstrap root alice --root-only"
 t_eq "$t_rc:$(grep '^Environment=TEHAS_REPO=' "$unit")" "0:Environment=TEHAS_REPO=acme/widget"
+t_case "root says that the services of a user manager from before the group docker cannot use Docker, and only then"
+sleep 200 & manager=$!; mkdir -p "$db/pid" && echo "$manager" >"$db/pid/user@1001.service"
+for how in "4242:1 --root-only" "4242:1" "$(id -g):0" :0; do
+  gid=${how%% *} only=${how#"${how%% *}"}
+  sed -i '/^docker:/d' "$db/group" && { [ "$gid" = :0 ] || echo "docker:x:${gid%:*}:alice" >>"$db/group"; }
+  t_run "$bootstrap root alice$only"
+  t_eq "$t_rc:$(grep -c 'Run sudo systemctl restart user@1001.service .* tehas drain --wait 3600 as alice, .* tehas limit clear' <<<"$t_out")" "0:${gid##*:}"
+done
+kill "$manager"
 t_case "root goes on over a host with an instance, no adapter host unit and no known repository, twice in a row, and names the command that adds them; plugins asked by name and a call naming an upstream still stop"
 upfresh && t_run "$bootstrap root alice --root-only"
 t_eq "$t_rc:$([ -e "$unit" ] && echo there):$(cd "$etc/systemd/system" && echo *.d):$(dropins alice):$(t_calls systemctl | grep ^enable)" "0::tehas-af-$a.service.d tehas-op-$a.service.d:0::$(printf '%s\n' "enable --now docker" "enable --now tehas-op-$a.socket tehas-op-$a.service")"
 t_contains "$t_out" "so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches the code host"
 t_contains "$t_out" "run sudo ./bootstrap.sh plugins alice --repo <owner/name>"
 rm -f "$T"/calls/* && t_run "$bootstrap root alice --root-only"
-t_eq "$t_rc:$(t_calls systemctl)" "0:$(printf '%s\n' "enable --now docker" "show tehas-op-$a.socket -p NeedDaemonReload" "show tehas-op-$a.service -p NeedDaemonReload" "show tehas-op-$a.service -p MainPID" "show tehas-af-$a.service -p NeedDaemonReload" "is-enabled --quiet tehas-op-$a.socket" "is-enabled --quiet tehas-op-$a.service" "show tehas-op-$a.socket -p ActiveState" "show tehas-op-$a.service -p ActiveState" "show tehas-op-$a.service -p MainPID -p ExecMainStatus -p Result -p ActiveState -p InvocationID" "is-enabled --quiet tehas-af-$a.timer" "show tehas-op-$a.service -p MainPID -p ExecMainStatus -p Result -p ActiveState -p InvocationID")"
+t_eq "$t_rc:$(t_calls systemctl)" "0:$(printf '%s\n' "enable --now docker" "show tehas-op-$a.socket -p NeedDaemonReload" "show tehas-op-$a.service -p NeedDaemonReload" "show tehas-op-$a.service -p MainPID" "show tehas-af-$a.service -p NeedDaemonReload" "is-enabled --quiet tehas-op-$a.socket" "is-enabled --quiet tehas-op-$a.service" "show tehas-op-$a.socket -p ActiveState" "show tehas-op-$a.service -p ActiveState" "show tehas-op-$a.service -p MainPID -p ExecMainStatus -p Result -p ActiveState -p InvocationID" "is-enabled --quiet tehas-af-$a.timer" "show tehas-op-$a.service -p MainPID -p ExecMainStatus -p Result -p ActiveState -p InvocationID" "show user@1001.service -p MainPID")"
 before=$(state) && rm -f "$T"/calls/* && t_run "$bootstrap plugins alice --upstream direct"
 t_eq "$t_rc:$(changes):$(state)" "1::$before" && t_contains "$t_out" "there is no adapter host unit $unit to take it from: run sudo ./bootstrap.sh plugins alice --repo <owner/name>"
 before=$(state) && rm -f "$T"/calls/* && t_run "$bootstrap root alice --root-only --upstream direct"

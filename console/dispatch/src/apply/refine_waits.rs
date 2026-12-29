@@ -97,7 +97,7 @@ impl Writer {
                     Some(pr) => (format!("pull request #{pr}"), pr.to_string()),
                     None => ("its pull request".into(), "<number>".into()),
                 };
-                format!("A refresh of {which} was asked for and waited. It is not made any more. To have it made, ask again on the host: `tehas refresh --pr {pr}`.")
+                format!("A refresh of {which} was asked for and waited. It is not made any more. To have it made, ask again on the host: `tehas refresh --pr {pr}`. None is made on an approval by a comment: there a person resolves the conflict.")
             }
             Waits::Finish => {
                 let why = end_fault::read(home, n).map_or(String::new(), |r| {

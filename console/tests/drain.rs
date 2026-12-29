@@ -124,6 +124,116 @@ fn with_nothing_running_the_limit_is_set_and_drain_is_done_at_once() {
     wrote_nothing(&s);
 }
 
+/// The harm: a person updates or stops a factory whose cycles run, for the
+/// folder of their locks could not be read and that was taken for none.
+#[test]
+fn a_folder_of_locks_that_cannot_be_read_is_not_drained() {
+    let (w, _) = host("unread");
+    let dir = w.at().cycles_dir();
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::write(&dir, "").unwrap();
+    let r = drain(&w, &["--wait", "60"]);
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(&r.out, "not drained: which cycles run could not be read: ");
+    assert!(!r.out.contains("drained: no cycle"), "{}", r.out);
+    let r = drain(&w, &["--json"]);
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(&r.out, r#""drained":false,"running":[]"#);
+}
+
+/// A cycle of `n` on record as running, whose lock nobody holds any more.
+fn killed(w: &World, n: u32) {
+    let issue = n.to_string();
+    let r = w.store_locked(n.into(), &["cycle-start", &issue, "--by-hand"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+}
+
+fn ended(w: &World, n: u32) {
+    let words = ["cycle-end", "--attempt", "1", "--status", "killed"];
+    let issue = n.to_string();
+    let r = w.store_locked(n.into(), &[&[words[0], &issue], &words[1..]].concat());
+    assert_eq!(r.rc, 0, "{}", r.out);
+}
+
+/// The harm: the folder of the locks is gone while a cycle runs, and an
+/// update or a restart takes the empty look for a factory at rest.
+#[test]
+fn a_cycle_the_store_has_open_is_not_drained_with_no_lock_to_be_seen() {
+    let (w, s) = host("open");
+    killed(&w, 7);
+    let says = "not drained: no cycle holds its lock, but the state store has no end of #7; tehas stop <issue> ends";
+    // Its lock is free, then the whole folder is gone.
+    for gone in [false, true] {
+        if gone {
+            fs::remove_dir_all(w.at().cycles_dir()).unwrap();
+        }
+        let r = drain(&w, &[]);
+        assert_eq!(r.rc, 3, "gone {gone}: {}", r.out);
+        has(&r.out, says);
+        assert!(!r.out.contains("drained: no cycle is"), "{}", r.out);
+        let r = drain(&w, &["--json"]);
+        assert_eq!(r.rc, 3, "gone {gone}: {}", r.out);
+        assert_eq!(said(&r.out), ["false", "[]"]);
+    }
+    wrote_nothing(&s);
+    // What it names is the cure, with the folder still gone.
+    let r = w.tehas("stop", &["7"]);
+    has(&r.out, "ended the record of the cycle of #7 as stopped");
+    let r = drain(&w, &["--json"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(said(&r.out), ["true", "[]"]);
+}
+
+#[test]
+fn with_the_folder_of_locks_gone_and_no_cycle_open_it_is_drained() {
+    let (w, _) = host("never");
+    killed(&w, 7);
+    ended(&w, 7);
+    fs::remove_dir_all(w.at().cycles_dir()).unwrap();
+    let r = drain(&w, &["--json"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(said(&r.out), ["true", "[]"]);
+}
+
+#[test]
+fn an_open_record_that_ends_during_the_wait_is_exit_0() {
+    let (w, _) = host("late-end");
+    killed(&w, 7);
+    let mut end = std::process::Command::new("sh")
+        .args(["-c", r#"sleep 1; exec flock "$0" "$@""#])
+        .arg(w.at().cycle_note(7, "lock"))
+        .arg(w.home.join("libexec/store"))
+        .args(["cycle-end", "7", "--attempt", "1", "--status", "killed"])
+        .env("TEHAS_HOME", &w.home)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let r = drain(&w, &["--wait", "30", "--json"]);
+    assert!(end.wait().unwrap().success());
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(said(&r.out), ["true", "[]"]);
+}
+
+/// The harm: a store that does not answer is taken for one with no cycle.
+#[test]
+fn a_store_that_cannot_be_asked_is_not_drained() {
+    let (w, _) = host("no-answer");
+    let line = "store: unreadable: the disk";
+    w.store_answers("cycle-show --running", 78, line, 0);
+    let r = drain(&w, &["--wait", "60"]);
+    assert_eq!(r.rc, 3, "{}", r.out);
+    let says =
+        "not drained: no cycle holds its lock, but the state store could not say which run: ";
+    has(
+        &r.out,
+        &format!(
+            "{says}{line}; tehas state check looks at the store, and tehas help drain says how"
+        ),
+    );
+    let r = drain(&w, &["--json"]);
+    assert_eq!((r.rc, said(&r.out)), (3, ["false", "[]"].map(String::from)));
+}
+
 /// A drain that wrote its limit asks for a poll, so `tehas status` says
 /// the drain at once and not at the next timer; the same drain again asks
 /// for none (tehas-app/tehas-factory#5735).
