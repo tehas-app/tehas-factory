@@ -77,7 +77,7 @@ log and `tehas status` say which. The variable chooses a program and takes no
 right away: the container still holds its token, for git and for `gh pr ready`
 and the two reads of what a branch requires, which tehas-forge does not serve and
 the plugin's `gh` sends for a cycle ([their forms](/tools-adapter#tehas-forge)).
-`gh pr ready` is not in the journal and is none of the cycle's 50 writes. tehas-forge
+None of the three is in the journal or counts among the cycle's 50 writes. tehas-forge
 itself holds no token. A dev session keeps the plugin's `gh` through 2.3; that
 changes in 2.4.
 

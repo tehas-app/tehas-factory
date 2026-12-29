@@ -501,16 +501,18 @@ three lines:
 - `gh api 'repos/{owner}/{repo}/rules/branches/BRANCH?per_page=100'`.
 
 The last two are reads. With them the driver learns which checks a branch requires
-where the code host blocks a pull request though every check passed. The braces are
+where the code host blocks a pull request though every check passed. What they show
+is the names of the checks, the kinds of the branch's rules and who owns each rule,
+and the branch's last commit. The braces are
 typed as they stand here, and `gh` puts the container's project in their place. The
 branch is one part of the path, so a `/` in its name is typed `%2F`. A name with a
-`%`, or with one of `! ' ( )`, is not taken.
+`%` or one of `! ' ( )` in it, or with a `-` or a `.` in front, is not taken.
 
 tehas-forge holds no token and does not serve these lines, so the switch gives them
 to the plugin's `gh`, for the project forge.sock says the container is of and with
 no variable and no option of the caller. With `TEHAS_EGRESS=1` they go through the
-factory's proxy, whose address the switch knows. What `pr ready` writes is not in the
-journal and does not count among the cycle's 50. On a read-only instance it writes
+factory's proxy, whose address the switch knows. None of the three is in the
+journal, and what `pr ready` writes does not count among the cycle's 50. On a read-only instance it writes
 nothing, and the two reads are answered. Where the project cannot be asked nothing is
 sent and the status is 1. In any other form a line stays with tehas-forge, which
 refuses it, and so does each of the three in a planning turn. No other line goes to

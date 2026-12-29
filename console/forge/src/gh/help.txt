@@ -62,9 +62,8 @@ instead, so they are served there:
   api repos/{owner}/{repo}/rules/branches/BRANCH?per_page=100
       typed with the braces, and the branch as one part of the path: a / in
       its name is %2F
-So does a line whose call this host's
-adapter does not serve, once it was asked, as label list with an adapter made
-for an older interface. Every other line is refused with 64, and nothing is
+A line whose call this host's adapter does not serve ends 10 too, once it was
+asked, as label list with an adapter made for an older interface. Every other line is refused with 64, and nothing is
 asked. The answers are of this container's project:
 GH_REPO is not looked at, -R (--repo) with another project ends 1, and the
 current folder only says which branch is checked out. That branch's name is
