@@ -488,6 +488,8 @@ fn full_extra() -> Map<String, Value> {
         ("reviewHeld", json!(true)),
         ("failureKind", json!("model")),
         ("failureCause", json!("the model said no")),
+        ("faultClass", json!("model")),
+        ("retry", json!(false)),
         ("providerOutage", json!(false)),
         ("endpoint", json!("e")),
         ("change", json!(8)),
@@ -1650,11 +1652,18 @@ fn a_session_that_does_not_match_its_schema_is_not_served() {
         sess("plan", 4, 40, json!({"how": "fixed"})),
         sess("work", 5, 50, json!({"seconds": 1.5})),
         sess("work", 6, 60, json!({"failureKind": 7})),
+        sess(
+            "work",
+            7,
+            70,
+            json!({"faultClass": "tooling", "retry": true}),
+        ),
+        sess("work", 8, 80, json!({"faultClass": "model", "retry": 1})),
     ];
     let env = Env::new("unmatched", Some("a/b"), &rows);
     let out = env.call("factory_sessions", json!({})).unwrap();
     assert_eq!(ids(&out), vec![good["id"].as_str().unwrap().to_string()]);
-    assert_eq!(out["leftOut"], 5, "{out}");
+    assert_eq!(out["leftOut"], 7, "{out}");
     let schema = schema_of("factory_sessions");
     let item = &schema["properties"]["sessions"]["items"]["properties"];
     assert_eq!(
@@ -1663,6 +1672,10 @@ fn a_session_that_does_not_match_its_schema_is_not_served() {
     );
     assert_eq!(item["kind"]["enum"], json!(mcp::sessions::KINDS));
     assert_eq!(item["how"]["enum"], json!(mcp::sessions::HOWS));
+    assert_eq!(
+        item["faultClass"]["enum"],
+        json!(tehas_ports::events::FaultClass::ALL)
+    );
 
     // A list with nothing left out says nothing of it.
     let clean = Env::new("matched", Some("a/b"), std::slice::from_ref(&good));
@@ -1675,6 +1688,8 @@ fn a_session_that_does_not_match_its_schema_is_not_served() {
         (&rows[3], "how"),
         (&rows[4], "seconds"),
         (&rows[5], "failureKind"),
+        (&rows[6], "faultClass"),
+        (&rows[7], "retry"),
     ] {
         match env.call("factory_session", json!({"id": row["id"]})) {
             Err(ToolError::File { file, why }) => {

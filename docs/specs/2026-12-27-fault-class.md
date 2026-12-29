@@ -155,6 +155,7 @@ table (R1). The outcome and its words do not change.
 | the event `cycle.ended` (`tehas_ports::events::CycleEnded`) | `faultClass`, `retry` | no word |
 | a work line of `tehas history --json` | `faultClass`, `retry`, as the event has them | no word, and on every line from before the fields |
 | `runs` in `state/analytics.db` | `fault_class` (one of the five or NULL), `retry` (1, 0 or NULL) | NULL with no word, and on every run from before the columns |
+| a run in the answers of the MCP tools `factory_sessions` and `factory_session`, and of the read interface | `faultClass`, `retry`, from the analytics | no word, and on every run from before the columns |
 
 `tehas export` does not have the fields yet.
 

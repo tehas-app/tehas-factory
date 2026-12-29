@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
     Object,
@@ -20,7 +20,7 @@ enum Kind {
     Boolean,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(try_from = "String")]
 struct Pattern(Regex);
 
@@ -33,9 +33,9 @@ impl TryFrom<String> for Pattern {
 }
 
 /// The part of JSON Schema that the schemas of the routes use.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(super) struct Schema {
+pub struct Schema {
     #[serde(rename = "$schema", default)]
     _dialect: IgnoredAny,
     #[serde(rename = "$id", default)]
@@ -62,7 +62,7 @@ pub(super) struct Schema {
 impl Schema {
     /// Whether `v` fits, whole. It does not say what misfits: that could be a
     /// value of the factory's file.
-    pub(super) fn fits(&self, v: &Value) -> bool {
+    pub(crate) fn fits(&self, v: &Value) -> bool {
         let is_kind = self.kind.is_none_or(|kind| match kind {
             Kind::Object => v.is_object(),
             Kind::Array => v.is_array(),
@@ -91,16 +91,25 @@ pub(super) const fn text(route: Route) -> &'static str {
         Route::Endings => include_str!("../../../../api/read-endings.schema.json"),
         Route::Events => include_str!("../../../../api/read-events.schema.json"),
         Route::Decisions => include_str!("../../../../api/read-decisions.schema.json"),
+        Route::Runs => include_str!("../../../../api/read-runs.schema.json"),
+        Route::Run => include_str!("../../../../api/read-run.schema.json"),
         Route::Stop => include_str!("../../../../api/read-stop.schema.json"),
     }
 }
 
-static ALL: LazyLock<[Schema; 6]> = LazyLock::new(|| {
+static ALL: LazyLock<[Schema; 8]> = LazyLock::new(|| {
     Route::ALL.map(|route| serde_json::from_str(text(route)).expect("a schema of api/ reads"))
 });
 
 pub(super) fn of(route: Route) -> &'static Schema {
     &ALL[route as usize]
+}
+
+/// The schema of one run in the list of the runs.
+pub(super) fn of_a_listed_run() -> &'static Schema {
+    let list = of(Route::Runs).properties.get("runs");
+    list.and_then(|list| list.items.as_deref())
+        .expect("the list of the runs has a schema of its runs")
 }
 
 #[cfg(test)]

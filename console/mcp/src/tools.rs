@@ -14,6 +14,7 @@ use crate::logs::{self, LogGuard};
 use crate::outcomes;
 use crate::outcomes_schema;
 use crate::park;
+use crate::read::schema::Schema;
 use crate::sessions;
 use crate::snapshot::Scalar;
 use crate::spec::Spec;
@@ -1009,6 +1010,9 @@ pub enum Call {
     Issue(sessions::IssueArgs),
     Sessions(sessions::ListArgs),
     Session(sessions::OneArgs),
+    /// The runs of the read interface, each held to its schema there.
+    ReadSessions(sessions::ListArgs, &'static Schema),
+    ReadSession(sessions::OneArgs),
     Failures(sessions::FailuresArgs),
     Events(events::EventsArgs),
     Outcomes(outcomes::OutcomesArgs),
@@ -1059,8 +1063,8 @@ impl Call {
             Call::Endings => "factory_endings",
             Call::Console(_) => "factory_console",
             Call::Issue(_) => "factory_issue",
-            Call::Sessions(_) => "factory_sessions",
-            Call::Session(_) => "factory_session",
+            Call::Sessions(_) | Call::ReadSessions(..) => "factory_sessions",
+            Call::Session(_) | Call::ReadSession(_) => "factory_session",
             Call::Failures(_) => "factory_failures",
             Call::Events(_) => "factory_events",
             Call::Outcomes(_) => "factory_outcomes",
@@ -1108,6 +1112,8 @@ pub fn answer(dirs: &Dirs, call: &Call) -> Result<(Output, Option<LogGuard>), Re
         Call::Issue(asked) => sessions::issue(dirs, asked)?.into(),
         Call::Sessions(asked) => sessions::list(dirs, asked)?.into(),
         Call::Session(asked) => sessions::one(dirs, asked)?.into(),
+        Call::ReadSessions(asked, own) => sessions::read_list(dirs, asked, own)?.into(),
+        Call::ReadSession(asked) => sessions::read_one(dirs, asked)?.into(),
         Call::Failures(asked) => sessions::failures(dirs, asked)?.into(),
         Call::Events(asked) => events::call(&dirs.logs, asked)?.into(),
         Call::Outcomes(asked) => outcomes::call(dirs, asked)?.into(),

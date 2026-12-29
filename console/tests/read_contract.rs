@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use tehas_core::features::{Stage, FEATURES};
 use tehas_core::read_keys::Right;
+use tehas_ports::events::FaultClass;
 
 /// A route by the schema of its answer: the right it needs, the tool with the
 /// same facts, the tool's fields that the answer has not, and the list or
@@ -180,6 +181,25 @@ fn each_answer_has_the_fields_of_its_tool_but_for_the_named_differences() {
         let mut have = BTreeSet::new();
         paths("", &schema(r.answer), &mut have);
         assert_eq!(have, want, "{} against {}", r.answer, r.tool);
+    }
+}
+
+// Harm: a reader that goes by the schema refuses a word that the factory
+// gives, or waits for one that never comes.
+#[test]
+fn the_words_of_a_run_are_the_ones_the_factory_has() {
+    let (one, list) = (schema("read-run"), schema("read-runs"));
+    let row = list.properties["runs"].items.as_ref().unwrap();
+    let faults = FaultClass::ALL.map(FaultClass::as_str);
+    for (field, words) in [
+        ("faultClass", &faults[..]),
+        ("outcome", &mcp::sessions::OUTCOMES[..]),
+        ("how", &mcp::sessions::HOWS[..]),
+        ("kind", &mcp::sessions::KINDS[..]),
+    ] {
+        for (of, run) in [("read-run", &one.properties["run"]), ("read-runs", &**row)] {
+            assert_eq!(run.properties[field].words, words, "{of} {field}");
+        }
     }
 }
 
@@ -359,8 +379,8 @@ fn each_schema_is_2020_12_and_each_sample_fits_its_own() {
     }
 }
 
-/// The routes of the document that no server has yet.
-const NOT_SERVED: [&str; 3] = ["/v1/runs", "/v1/runs/{id}", "/v1/runs/{id}/logs/{file}"];
+/// The route of the document that no server has yet.
+const NOT_SERVED: [&str; 1] = ["/v1/runs/{id}/logs/{file}"];
 
 // Harm: a reader is built on the document and the server does something else.
 #[test]
@@ -503,7 +523,8 @@ fn the_document_the_samples_and_the_server_have_the_same_refusals() {
 }
 
 /// The full samples are what the tools print on their fixtures. That a route
-/// prints the same as its tool is the server's own test.
+/// prints the same as its tool is the server's own test, and so are the full
+/// samples of the events, the runs and one run.
 #[test]
 fn the_full_samples_are_what_the_tools_print() {
     for (golden, sample) in [

@@ -545,7 +545,8 @@ network. The two meet at one socket in `~/tehas/run/read-front`. When one part e
 the other is ended too, and the command ends.
 
 The answers have no links yet: where a tool of the MCP server gives the address of an
-issue or a pull request on the code host, the answer here leaves it out.
+issue or a pull request on the code host, the answer here leaves it out. Only the
+issues that a planning run filed have theirs, for the runs' own record holds it.
 
 The container runs as the tehas user, with a read-only root, no capabilities,
 `no-new-privileges`, 256 MB of memory, 128 processes, and at most two processors and

@@ -20,7 +20,7 @@ pub mod refusal;
 mod request;
 mod respond;
 pub mod routes;
-mod schema;
+pub(crate) mod schema;
 mod serve;
 mod tls;
 #[cfg(test)]
