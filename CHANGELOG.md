@@ -303,12 +303,35 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   separators and control characters, and in a comment the returns, that are
   left out of it. It hides what any of these readings finds.
 - Where a setting of 2.3 stops 2.4, tehas says first to take the line out: `TEHAS_LEAN=off`, `TEHAS_DRIVER=classic` and an older `PI_RUKAS_FOLLOW`. The value that 2.4 takes is refused by 2.3, which runs the update.
+- The read server writes down which key read which log of which run, on which day and how often, in `~/tehas/read-log/`, and counts all other requests. The first read of a log is on the disk before the log is sent: when it cannot be written, no log is given and the health file warns. The log is kept while the key is in the list and 90 days after, within 512 MiB (#5939).
+- The runs in the answers of the read interface have the addresses of their issue and pull request. The host makes them with each `tehasbot status`, so the server needs no step of root and no way to the adapter (#5939).
+- `/v1/runs/{id}/logs/{file}` of the read interface gives a log of a run, or of a cycle that is running, masked and in parts, as the MCP tool `factory_log` does; `bytes=0` asks for its size alone. A key needs the right `logs`, and no other route gives the text of a log (#5940).
+- The manual has a page on [the read interface](/read-interface): how it is switched on, the first read, who can reach the port, a proxy in front, and what the interface does not promise. The interface is still being built (#5941).
+- Each release from 2.4 on, a prerelease too, says in its package which industry it needs at the least, in `api/requires.json`: an industry reads it before it drains a factory, and an older one installs nothing and names that version. A release without the file, or with one that names an industry of another minor, is neither tagged nor built (tehas-app/tehas-factory#6073).
+- A patch from 2.4 on is released only when it changes nothing that an industry of its minor relies on: the units, the exit statuses, the parts and options of `bootstrap.sh`, the headers to a gateway, the required settings, the store's schema, the signing key and what else `console/xtask/relied-on.json` lists. An industry can so take a factory to a later patch without a patch of its own (tehas-app/tehas-factory#6073).
+- The release of a patch from 2.4 on says when its plugin has other lists than an earlier final of its minor: an industry that carries those is upgraded before its factories. The page on releases says when withdrawing a plugin needs a patch of industry (tehas-app/tehas-factory#6073).
+- `tehas check-product`, which `tehas setup` runs too, checks the branch that cycles start from and names it. With `TEHAS_BRANCH` set to another branch than the default one it checked the default one, so it said nothing of what a cycle meets (#6105).
+- `sandbox/build.sh` builds on no pi-rukas whose lean driver does not take `--base`, which a cycle that starts afresh passes, and names the flag. Such a cycle was refused at its start on that image (#6105).
+- The release job finds a green run of the release gate at once: it asks each run for its state and not a filtered list, which GitHub brings up to date late. It names a run that has not ended (#6107).
+- A factory works on a project with any number of open issues. A poll read every open issue, 25 to a request, and had half a minute for it, so with more than about 300 it read no queue and started nothing. It asks for the issues that carry a label of tehas now, and reads by number the epics they are parts of and the issues that a record of the host names: those that `tehas start` approved, those with a refresh asked for, a finish in doubt or a retry owed. The limit of about 300 stands for issues with a label of tehas alone (#6108).
+- The `epic` label for a title comes from the issues that changed since the last poll. After the update the first polls read the older issues that way too, 100 changes and at most 10 labels a poll. An idle poll makes one call more for it (#6108).
+- A cycle ends in order, with its handoff, also when `TEHAS_WORK_TIMEOUT` is over 21600. pi-rukas ends a run after 6 hours by itself, without the run's own result, and the deadline that tehas gave it could lie behind that. It now counts from 21600 seconds at most, and `tehas work` says so in the cycle's log. A value up to 25200 is still taken, but gives a cycle no more time (#6125).
+- A cycle whose target branch is protected learns which checks that branch requires. Where the code host blocks a pull request though every check passed, lean asks two things of the target branch, and `gh` in the container refused both, so the cycle ended with the words that the required checks could not be read. The two reads are now answered in a cycle, by the way `gh pr ready` has, in exactly the form lean gives them. A planning turn is not given them (tehas-app/tehas-factory#5337).
+- A program that tehas runs with a time limit is read to that limit and a few seconds more, also when a helper that it started lives on.
+- The npm tree that builds the plugin engine takes tar 8.1.6, past five published advisories (GHSA-9pfw-68pj-348w, GHSA-q6pp-gp3x-fc7h, GHSA-5vw7-xqq4-x9hg, GHSA-qxp6-2fh7-hvwj, GHSA-2h56-6pjq-xv8m). The build loads tar and calls nothing of it, and no release or host holds it: the engine a release carries is the same file as before.
+- git on the host's own checkouts ends with its time also when a helper that it started is still there: the helper is ended a few seconds later.
+- A lean cycle that is handed back is reported with the step it stopped in, such as `ci` or `direct`, where the report said `handback`. When its own check was red the report gives the cause `ci:full`. So stops in different steps have a different `sig` in the marker of the park comment, and are not taken for the same park any more; two stops on a red check still have the same one. `factory_park` gives the same step and `sig`. The first such stop after this update is not said to repeat the one before it.
+- The release runs the GitHub plugin v2.2.0-beta.1, the first beta of the plugin for tehas 2.4. It can ask GitHub for the open issues that carry one of the factory's labels, so a project with many open issues can be read. Two stored read queries are new for it. They read the same fields of the same repository as the queries they are made from, only for issues that carry one of at most twenty labels. No new permission, host or write.
 
 ### Adopter action
 
-**This is an alpha that nobody has run as a whole, and no issue has gone to a merged pull request on it. Use a machine that you can lose, not a factory that you need. The steps below were checked by reading the code. Steps 1, 2, 6 to 10 and 13 to 16 were also run in part, on test machines without an App and with the files of the release laid down by hand. `tehas update` itself was not run, and neither were steps 3 to 5, 11, 12 and 17.**
+**This is an alpha that nobody has run as a whole, and no issue has gone to a merged pull request on it. Use a machine that you can lose, not a factory that you need. The steps below were checked by reading the code. Steps 1, 2, 6 to 10 and 13 to 16 were also run in part, on test machines without an App and with the files of the release laid down by hand. `tehas update` itself was run once, from the first alpha to the second, and ended with 0. It was not run from v2.3.2, and steps 3 to 5, 11, 12 and 17 were not run at all.**
 
-They are for a host on v2.3.2 that was installed from a release (it has `~/tehas/current`), with no industry before it: industry v2.3.2 takes no factory to 2.4. `tehas version` says what runs; an older host goes to v2.3.2 first, by the page of that release. "The manual" is [this release's page of `tehas update`](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.2/host/docs/tools-update.md), for the one on the host is still that of 2.3. `instance.env` lies in the folder that `~/.config/tehas/instance-dir` names, else in `~/.config/tehas`.
+They are for a host on v2.3.2 that was installed from a release (it has `~/tehas/current`), with no industry before it. `tehas version` says what runs; an older host goes to v2.3.2 first, by the page of that release. "The manual" is [this release's page of `tehas update`](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.3/host/docs/tools-update.md), for the one on the host is still that of 2.3. `instance.env` lies in the folder that `~/.config/tehas/instance-dir` names, else in `~/.config/tehas`.
+
+**On a host that runs an earlier alpha of 2.4,** with no industry before it, two steps are enough, and of "Only if you have it" what you have. `tehas update --to v2.4.0-alpha.3`: it builds the sandbox image on pi-rukas 3.0.1, or on the commit or branch that you keep. It worked when `tehas version` begins with `tehas v2.4.0-alpha.3` and `tehas state check` says `integrity   ok`. Then step 8 for the host's own pi-rukas.
+
+**Behind an industry, wait for industry v2.4.0-alpha.3,** which comes out after this version, and stay on the version you run until then. Update the industry first: `sudo industry upgrade --version v2.4.0-alpha.3`. An older one does not know two questions that this version asks. It takes no factory to this version, and `tehas update` on such a factory stops with 78, says `update industry first` and switches nothing. Then `sudo industry factory upgrade <project> --tag v2.4.0-alpha.3` takes the place of step 7, and on v2.3.2 steps 1 to 6 come before it all the same. It worked when that command ends with 0 and `tehas version` on the factory begins with `tehas v2.4.0-alpha.3`. Nobody has tried it from v2.3.2 yet.
 
 **Before the update, while v2.3.2 runs**
 
@@ -326,7 +349,7 @@ They are for a host on v2.3.2 that was installed from a release (it has `~/tehas
 
 **The update**
 
-7. `tehas update --to v2.4.0-alpha.2`; a plain `tehas update` passes over an alpha. No step of root is needed. It stops with 78 and switches nothing when a line of step 2 is still there. It copies the state store, moves it to a newer schema and builds the sandbox image on pi-rukas 3.0, or on the commit or branch that you kept. It worked when `tehas version` begins with `tehas v2.4.0-alpha.2` and `tehas state check` says `integrity   ok`.
+7. `tehas update --to v2.4.0-alpha.3`; a plain `tehas update` passes over an alpha. No step of root is needed. It stops with 78 and switches nothing when a line of step 2 is still there. It copies the state store, moves it to a newer schema and builds the sandbox image on pi-rukas 3.0, or on the commit or branch that you kept. It worked when `tehas version` begins with `tehas v2.4.0-alpha.3` and `tehas state check` says `integrity   ok`.
 
 8. **Move the host's own pi-rukas:** `~/tehas/current/bootstrap.sh user`, as the last lines of the update ask. Where the sandbox image is not built yet it builds it too, which takes some ten minutes. It worked when `~/tehas/current/install.sh --check` says `Dependencies: OK`.
 
@@ -344,23 +367,11 @@ They are for a host on v2.3.2 that was installed from a release (it has `~/tehas
 
 - **The MCP server:** when `tehas-mcp.service` stops with 78 and its journal names `TEHAS_MCP_MASK`, run `~/tehas/current/install.sh`, then `systemctl --user restart tehas-mcp.service`. It worked when `systemctl --user is-active tehas-mcp.service` says `active`.
 
-- **`tehas:finish`:** it needs the sandbox image on the host. It runs no filter and no merge driver of the host's git config, so look its draft over before you merge it, and it does not finish a branch that brings a new file kept with git-lfs. The [troubleshooting page](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.2/host/docs/troubleshooting.md) says how to take such work out by hand.
+- **`tehas:finish`:** it needs the sandbox image on the host. It runs no filter and no merge driver of the host's git config, so look its draft over before you merge it, and it does not finish a branch that brings a new file kept with git-lfs. The [troubleshooting page](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.3/host/docs/troubleshooting.md) says how to take such work out by hand.
 
 - **A site that search engines list, or that counts its visitors:** the factory's pages do neither any more. Set up a site of your own for it, and ask the search engine to take the old one out. `curl -i <site>/robots.txt` has the header `X-Robots-Tag: noindex, nofollow`.
 
 - **Programs of your own:** `tehas top` shows nothing now; read `tehas status --json` and `tehas console <issue> --json`. `libexec/attach` takes no `--files`, no `--zips` and no `unpack`. The files `theme-pixel.css`, `factory.svg` and `share.png` under `/fun/` are now `theme-beesknees26.css`, `favicon.svg` and `share-logo.png`.
-
-**The way back to v2.3.2.** What 2.4 recorded is lost, for v2.3.2 does not read the newer store.
-
-13. `tehas drain --wait 3600`, and every line of `TEHAS_LEAN`, `TEHAS_DRIVER` and `PI_RUKAS_FOLLOW` out of `instance.env`. Then `tehas update --to v2.3.2`: it stops with 78, switches nothing and names the copy to go back on, `tehas-38-<time>.db`.
-
-14. Restore that very copy, not the `tehas-39` beside it and not a daily one, as ["Backups and restore"](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.2/host/docs/operating.md) says, as far as `tehas state check`, which says `integrity   ok`. Do not start the units yet.
-
-15. `systemctl --user disable --now tehas-read.service`, for v2.3.2 does not know that unit. Then `tehas update --to v2.3.2` again. It worked when `tehas version` begins with `tehas v2.3.2`.
-
-16. Put the copy of step 1 back in the place of `instance.env`. Where it has a `PI_RUKAS_FOLLOW`, run `tehas update` once more, which builds the image for it. Then `~/tehas/current/bootstrap.sh user`. It worked when `~/tehas/current/install.sh --check` says `Dependencies: OK`.
-
-17. Take the label `tehas:lean` off where it is on, or the first poll takes `tehas:ready` off there. Take `tehas:refine` off too: v2.3.2 opens a planning session for it, and it holds no start there, so take `tehas:ready` or `tehas:blocked` off as well where you want no cycle. Then start the units as that page says, all but `tehas-read.service`, and `tehas limit clear`. Put `tehas:ready` on again where it was given on 2.4: v2.3.2 does not start an approval that names lean.
 
 - If `TEHAS_MCP_CHECKOUT` names a folder in `~/tehas/work` or `~/tehas/dev`, make
   a clone of the product somewhere else and name that. Do the same if it names a
@@ -373,6 +384,18 @@ They are for a host on v2.3.2 that was installed from a release (it has `~/tehas
 - If you keep the submodules of the product checkout laid out, bring them up to
   date yourself after tehas has moved it: `git submodule update --init --recursive`
   in that checkout.
+
+**The way back to v2.3.2.** What 2.4 recorded is lost, for v2.3.2 does not read the newer store.
+
+13. `tehas drain --wait 3600`, and every line of `TEHAS_LEAN`, `TEHAS_DRIVER` and `PI_RUKAS_FOLLOW` out of `instance.env`. Then `tehas update --to v2.3.2`: it stops with 78, switches nothing and names the copy to go back on, `tehas-38-<time>.db`.
+
+14. Restore that very copy, not the `tehas-39` beside it and not a daily one, as ["Backups and restore"](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.3/host/docs/operating.md) says, as far as `tehas state check`, which says `integrity   ok`. Do not start the units yet.
+
+15. `systemctl --user disable --now tehas-read.service`, for v2.3.2 does not know that unit. Then `tehas update --to v2.3.2` again. It worked when `tehas version` begins with `tehas v2.3.2`.
+
+16. Put the copy of step 1 back in the place of `instance.env`. Where it has a `PI_RUKAS_FOLLOW`, run `tehas update` once more, which builds the image for it. Then `~/tehas/current/bootstrap.sh user`. It worked when `~/tehas/current/install.sh --check` says `Dependencies: OK`.
+
+17. Take the label `tehas:lean` off where it is on, or the first poll takes `tehas:ready` off there. Take `tehas:refine` off too: v2.3.2 opens a planning session for it, and it holds no start there, so take `tehas:ready` or `tehas:blocked` off as well where you want no cycle. Then start the units as that page says, all but `tehas-read.service`, and `tehas limit clear`. Put `tehas:ready` on again where it was given on 2.4: v2.3.2 does not start an approval that names lean.
 
 ## v2.3.2 (2026-12-29)
 
