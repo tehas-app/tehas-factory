@@ -13,7 +13,6 @@
   "console/dispatch": 2586,
   "console/forge": 506,
   "console/forge-supervise": 16,
-  "console/host-feed": 1,
   "console/mcp": 99,
   "console/operator": 2,
   "console/ops": 1201,
@@ -51,7 +50,7 @@
   "host": 2087,
   "name": 5197,
   "path": 7,
-  "token": 1064,
-  "total": 14407
+  "token": 1063,
+  "total": 14406
  }
 }

@@ -654,13 +654,22 @@ fn nothing_a_reader_started_is_left_alive() {
         let status = std::path::Path::new("/proc")
             .join(pid.trim())
             .join("status");
-        // Killed is enough: who waits for it then is the host's to say.
-        let gone = || std::fs::read_to_string(&status).map_or(true, |s| s.contains("State:\tZ"));
+        // Killed is enough: who waits for it then is the host's to say. It is
+        // Z until then, and X for a moment while the kernel takes it away.
+        // One look decides, so no second one meets it in another state.
         let began = Instant::now();
-        while !gone() && began.elapsed() < Duration::from_secs(10) {
+        while let Ok(now) = std::fs::read_to_string(&status) {
+            let state = now.lines().find(|l| l.starts_with("State:"));
+            let state = state.unwrap_or("no state");
+            if state.starts_with("State:\tZ") || state.starts_with("State:\tX") {
+                break;
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "{script}: its child is still there, {state}"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(gone(), "{script}: its child is still there");
     }
 }
 

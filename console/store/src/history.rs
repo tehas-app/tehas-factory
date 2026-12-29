@@ -129,7 +129,7 @@ fn cycles(c: &Connection, issue: Option<i64>, how: Option<&'static str>) -> Resu
                   WHERE a.issue = h.issue AND a.started_how = 'refresh'
                     AND a.started_by = h.attempt AND a.started_easy = 1),
                h.seq, h.step_number, h.step_total, h.round, h.recorded_at, h.signalled,
-               h.reported
+               h.reported, h.fault_class, h.retry
              FROM cycle_history h
              WHERE (?1 IS NULL OR h.issue = ?1)
                AND (?2 IS NULL OR h.how = ?2)",
@@ -141,12 +141,19 @@ fn cycles(c: &Connection, issue: Option<i64>, how: Option<&'static str>) -> Resu
             let at: [Option<i64>; 3] = [r.get(n)?, r.get(n + 1)?, r.get(n + 2)?];
             let written: (i64, Option<i64>, bool, bool) =
                 (r.get(3)?, r.get(n + 3)?, r.get(n + 4)?, r.get(n + 5)?);
-            Ok((r.get(n - 1)?, row_json(r, &CYCLE_NAMES)?, at, written))
+            let fault: (Option<String>, Option<bool>) = (r.get(n + 6)?, r.get(n + 7)?);
+            Ok((
+                r.get(n - 1)?,
+                row_json(r, &CYCLE_NAMES)?,
+                at,
+                written,
+                fault,
+            ))
         })
         .q()?;
     let mut out = Vec::new();
     for row in rows {
-        let (seq, mut p, at, (ended, recorded, signalled, reported)) = row.q()?;
+        let (seq, mut p, at, (ended, recorded, signalled, reported), fault) = row.q()?;
         p.insert(0, ("kind", j("cycle")));
         // Every cycle row answers `easy`, not only a refresh's, so a reader of
         // one kind reads one answer for every row.
@@ -169,6 +176,11 @@ fn cycles(c: &Connection, issue: Option<i64>, how: Option<&'static str>) -> Resu
         // cycle.
         if !reported {
             p.push(("reported", j(false)));
+        }
+        // Whose fault the end was, only on an end that has such a word.
+        if let (Some(class), Some(retry)) = fault {
+            p.push(("fault_class", j(class)));
+            p.push(("retry", j(retry)));
         }
         out.push((seq, obj(&p)));
     }

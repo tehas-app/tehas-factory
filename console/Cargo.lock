@@ -4289,6 +4289,7 @@ version = "0.1.0"
 dependencies = [
  "attach",
  "regex",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

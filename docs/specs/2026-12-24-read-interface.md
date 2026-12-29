@@ -286,6 +286,15 @@ that is there and cannot be read gives `no-source` on both, and so does a folder
 logs that is not there. A stop reason is answered without that folder too: its `result`
 is `gone`, as the tool says.
 
+**The status says what it does not know.** An empty list of cycles, a count of nought
+and a field left out all read as none. So whoever finds a field empty also says when
+its source could not be read. The health run names such fields in `checks.unknown` of
+`live/health.json`, and the server leaves a named field out and answers `stale` true.
+It does not look at the source itself, which can be whole again by then. It does so
+only for `hold` and `held`, whose file it reads itself. The tool `factory_status` has
+no such mark. Where the running cycles could not be read the health run warns and says so, so neither
+answer has `status` `pass` then.
+
 ### Parameters and paging
 
 | Route | Parameter | Values |
@@ -605,8 +614,18 @@ store against it, and the server's part on the host does so once a minute:
   ends 1 too when the removal has its line in the log. The way for a stolen key on a full
   disk is `tehas read-key remove --all`: when the store cannot be replaced it is taken away,
   which needs no room and shuts every key, whatever became of the log and its folder. That
-  needs no lock either, as no command can write where none can be had. A removal that was
-  stopped looks at the store that is there and says whether a key still opens; it opens one
+  needs no lock either, so a command that is stuck with the lock keeps no key open: the
+  removal waits for it, ends 75 and says that every key is shut. No other command brings the
+  store back. Each writes its new store to a file of its own name first, looks then whether
+  the store is still the one that it had read, and renames last; the removal takes the store,
+  every such new file, and the store once more, and does so again until it has found nothing. It
+  does that also where it finds no store. A command that has written its store takes such new
+  files away too, and looks once more whether the store is still its own, before it says that it
+  is done. These promises hold against any order of tehas's own commands, stopped or killed;
+  they do not hold against somebody who changes the files in `~/tehas/read` by hand while a
+  command runs: that is the factory's own user, who can make a key anyway. A `make` that had found no store at all is
+  taken as one that came after the removal: its own new key is good, and no other is in it. A removal that was
+  stopped looks at the store that is there, last of all, and says whether a key still opens; it opens one
   only where nothing can be changed in `~/tehas/read` itself. If there is still no room after
   that, the command ends 1, the second time and each time after it too, while the log cannot
   be written or has a key that it does not call taken out. While the log has not got the lines of the

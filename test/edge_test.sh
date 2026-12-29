@@ -130,17 +130,18 @@ t_eq "$(printf '%s\n' "$table" | LC_ALL=C sort -u | tr '\n' ' ')" \
 t_eq "$(printf '%s\n' "$unnamed" | LC_ALL=C sort -u | tr '\n' ' ')" \
   "$(printf '%s\n' "$unnamed" | LC_ALL=C sort | tr '\n' ' ')"
 
-t_case "the sitemap dates every page by its file and the front page by version.txt"
-sitemap=$(cat "$T_ROOT/host/docs/sitemap.xml")
-t_contains "$sitemap" '<url><loc>{{ $base }}/</loc>{{ if fileExists "/version.txt" }}<lastmod>{{ (fileStat "/version.txt").ModTime.UTC.Format "2006-01-02" }}</lastmod>{{ end }}</url>'
-t_contains "$sitemap" '<url><loc>{{ $base }}/{{ trimSuffix ".md" . }}</loc><lastmod>{{ (fileStat .).ModTime.UTC.Format "2006-01-02" }}</lastmod></url>'
-t_contains "$sitemap" '{{- if ne (env "TEHAS_SITE_INDEXING") "1" }}{{ httpError 404 }}{{ end -}}'
-# The date is the file's only while install leaves a page with the same bytes
-# alone (same_content in console/ops/src/update/files.rs).
-t_contains "$(cat "$T_ROOT/console/ops/src/update/files.rs")" 'if same_content(from, &e.to) {'
-t_contains "$(cat "$T_ROOT/host/docs/host.md")" 'file last changed on this host (an update leaves a page with the same bytes as'
+t_case "every answer, every page and robots.txt ask search engines not to list them, and no page loads a script of another site"
+layout=$(cat "$T_ROOT/host/docs/_layout.html")
+t_eq "$(grep -A1 '^    @unlisted' "$docs_caddy")" '    @unlisted path *
+    header @unlisted X-Robots-Tag "noindex, nofollow"'
+t_contains "$layout" '<meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">'
+t_eq "$(cat "$T_ROOT/host/docs/robots.txt")" 'User-agent: *
+Disallow: /'
+t_eq "$(cat "$T_ROOT"/host/edge/docs.* "$T_ROOT"/host/docs/{_layout.html,dashboard.frag,robots.txt} | grep -cE 'SITE_(INDEXING|ANALYTICS)')" 0
+t_eq "$(cat "$T_ROOT"/host/docs/{_layout.html,dashboard.frag} | grep '<script' | grep -cvE 'src="/fun/|type="application/ld\+json"')" 0
 
-t_case "the dashboard's canonical address is /, the one the sitemap lists, at / and at /dashboard"
+t_case "the dashboard's canonical address is /, at / and at /dashboard"
 t_contains "$(cat "$T_ROOT/host/docs/_layout.html")" '<link rel="canonical" href="{{ $base }}/{{ if not $isFrag }}{{ $path }}{{ end }}">'
 t_contains "$(cat "$T_ROOT/host/docs/_layout.html")" '<meta property="og:url" content="{{ $base }}/{{ if not $isFrag }}{{ $path }}{{ end }}">'
 
@@ -192,10 +193,8 @@ for want in 'respond @unfinished 404' 'respond @unnamed 404'; do
     t_bad "no respond of $want or no file_server in the live handler"
   t_eq "$((10#${respond_line%%:*} < 10#${server_line%%:*} ? 1 : 0))" 1
 done
-# Only the matcher's own line may name health, for health.json, and no line may
-# name the matcher kept for indexing: that one is for the pages.
+# Only the matcher's own line may name health, for health.json.
 t_eq "$(printf '%s\n' "$live" | grep -v 'not path' | grep -v '^[[:space:]]*#' | grep -c 'health\|unlisted')" 0
-t_eq "$(awk '/^    @unlisted expression / {n++} END {print n + 0}' "$docs_caddy")" 1
 t_contains "$live" '@unnamed'
 
 t_case "the two health addresses answer 200 with the health file under root /srv/live"
@@ -395,14 +394,15 @@ t_eq "$((10#${respond_line%%:*} < 10#${server_line%%:*} ? 1 : 0))" 1
 t_contains "$(cat "$docs_compose")" 'TEHAS_SITE_CONSOLE: "${TEHAS_SITE_CONSOLE:-0}"'
 t_contains "$(cat "$T_ROOT/instances/example/optional.env")" '#TEHAS_SITE_CONSOLE=off'
 
-t_case "where there is a caddy and a curl, the server keeps the console out until the switch is 1 and serves the plugins menu, never a file no page reads, and answers for the health as the marker says"
+t_case "where there is a caddy and a curl, the server keeps the console out until the switch is 1 and serves the plugins menu, never a file no page reads, answers for the health as the marker says, and asks search engines on every answer not to list it"
 if command -v caddy >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
-  mkdir -p "$T/srv/live/cycles" "$T/srv/docs" "$T/srv/fun" "$T/xdg"
+  mkdir -p "$T/srv/live/cycles" "$T/xdg"
+  cp -R "$T_ROOT/host/docs" "$T_ROOT/host/fun" "$T/srv/"
   printf 'line\n' >"$T/srv/live/console-7.txt"
   unserved=(disk.json health.down dispatch.json demand.json platform.json rukas.json cycles/7.json console-7.txt.now)
   (cd "$T/srv/live" && echo '{}' | tee endings.json >status.json && echo 'private words' | tee "${unserved[@]}" >/dev/null && printf '{"status":"x"}' >health.json)
   printf '{"plugins":[]}\n' >"$T/srv/live/plugins.json"
-  serve() { # <TEHAS_SITE_CONSOLE value>: the codes for the console, status.json, plugins.json and endings.json, each unserved file a stranger reads, the health down and up
+  serve() { # <TEHAS_SITE_CONSOLE value>: the codes for the console, status.json, plugins.json and endings.json, each unserved file a stranger reads, the health down and up, each answer that lets a search engine list it, and what robots.txt says
     local try port pid up f out
     code() { curl -s -o /dev/null -w '%{http_code} ' "http://127.0.0.1:$port/$1"; }
     health() { for f in health healthz; do curl -s -w ' %{http_code} %{content_type} ' "http://127.0.0.1:$port/$f"; done; }
@@ -411,7 +411,7 @@ if command -v caddy >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
     for try in 1 2 3 4 5; do
       port=$((20000 + RANDOM % 20000))
       sed -e "s|/srv/|$T/srv/|g" -e "s|^:8080 {|:$port {|" "$docs_caddy" >"$T/Caddyfile"
-      XDG_DATA_HOME=$T/xdg XDG_CONFIG_HOME=$T/xdg TEHAS_SITE_CONSOLE=$1 \
+      XDG_DATA_HOME=$T/xdg XDG_CONFIG_HOME=$T/xdg TEHAS_SITE_CONSOLE=$1 TEHAS_SITE_INDEXING=1 \
         caddy run --adapter caddyfile --config "$T/Caddyfile" >"$T/caddy.log" 2>&1 &
       pid=$!
       up=
@@ -434,12 +434,17 @@ if command -v caddy >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
     out+=" down: $(health)"
     rm "$T/srv/live/health.down"
     out+="up: $(health)"
+    for f in '' host host.md nope No.Such robots.txt sitemap.xml llms-full.txt fun/manual.css fun/favicon.svg fun/none.css live/status.json live/disk.json health; do
+      heads=$(curl -s -D - -o /dev/null "http://127.0.0.1:$port/$f")
+      grep -qi '^x-robots-tag: noindex' <<<"$heads" || out+="/$f may be listed "
+    done
+    out+=$(curl -s "http://127.0.0.1:$port/robots.txt" | xargs)
     kill "$pid" 2>/dev/null
     wait "$pid" 2>/dev/null
     echo "$out"
   }
   body='{"status":"x"}' type=application/health+json
-  answers="down: $body 503 $type $body 503 $type up: $body 200 $type $body 200 $type "
+  answers="down: $body 503 $type $body 503 $type up: $body 200 $type $body 200 $type User-agent: * Disallow: /"
   for switch in '' 0 on; do t_eq "$(serve "$switch")" "404 200 200 200  $answers"; done
   t_eq "$(serve 1)" "200 200 200 200  $answers"
 else

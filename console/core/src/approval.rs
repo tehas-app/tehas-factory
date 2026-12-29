@@ -4,8 +4,10 @@
 
 use crate::accounts::{account, folded};
 use crate::events::{EditRecord, Stamp};
+use crate::home::{Home, State};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::Path;
 use tehas_ports::{Account, At};
 
 fn sum(text: &str) -> String {
@@ -175,8 +177,8 @@ impl LastEdit {
 
 /// The words a row's proof may hold: `event` for a row its account was
 /// credited on a label event for, `host` for the host's own start, and
-/// `comment` for a row that came off a person's approval comment. These
-/// words are named here and nowhere else.
+/// `comment`, which no start writes: a row of it says what a cycle began on.
+/// These words are named here and nowhere else.
 pub const PROOF_EVENT: &str = "event";
 pub const PROOF_HOST: &str = "host";
 pub const PROOF_COMMENT: &str = "comment";
@@ -191,15 +193,6 @@ pub fn proven(proof: Option<&str>) -> bool {
     )
 }
 
-/// Whether a row's proof lets it stand as a base: the proven words, and a
-/// comment row only while comment approval is on. With the setting off a
-/// comment row is no base, as before there was comment approval. The one
-/// read of the base-ward set: every reader that lets a row stand as a base calls
-/// this; [`proven`] keeps the words.
-pub fn base_proven(proof: Option<&str>, comment_approval: bool) -> bool {
-    proven(proof) && (proof != Some(PROOF_COMMENT) || comment_approval)
-}
-
 /// Whether an approval with this proof, of this kind and by this label is one
 /// a person gave with their own label for blocked work.
 pub fn by_blocked(proof: Option<&str>, how: Option<&str>, label: Option<&str>) -> bool {
@@ -207,6 +200,18 @@ pub fn by_blocked(proof: Option<&str>, how: Option<&str>, label: Option<&str>) -
         && how == Some(crate::grammar::APPROVED)
         && label == Some(crate::credit::GrantLabel::Blocked.name())
 }
+
+/// Whether a row's proof lets something new begin on it: every proven word
+/// but `comment`. The one read of the base-ward set: every reader that lets a
+/// row stand as a base calls this; [`proven`] keeps the words.
+pub fn base_proven(proof: Option<&str>) -> bool {
+    proven(proof) && proof != Some(PROOF_COMMENT)
+}
+
+// The two forms of a comment that a release before 2.4 reads: the line that
+// approves a start and the mark that it was used. This release acts on neither.
+// It refuses to post either until 3.0 (asks.rs, and the rules of a cycle's
+// writes), for a host still on such a release, or gone back to one, reads them.
 
 /// Whether a comment names the approval of an issue: its whole text is
 /// the one line `Start #<number> on <sum>`, a period after it or none,
@@ -260,7 +265,7 @@ pub fn approval_line(body: &str) -> Option<(String, String)> {
     }
 }
 
-/// The comment the factory posts when a start has taken a person's approval
+/// The comment such a release posts when a start has taken a person's approval
 /// comment: it names the comment id, so the comment reads as used even
 /// after a copy of the store is put back. [`used_mark_of`] reads it back.
 /// The two words of its first line are the rule: nothing else may post a
@@ -281,6 +286,19 @@ pub fn used_mark_of(body: &str) -> Option<String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'='));
     ok.then(|| id.to_string())
+}
+
+/// When this host's record that a comment approves no start was made
+/// (`State::CommentsEnded`): `Ok(None)` where it says `none`, Err where there is
+/// no record or it does not read. `none` is what an update writes that knows the
+/// setting to be off, so a hold comment counts on a host where this is anything
+/// else.
+pub fn comments_ended(home: &Path) -> std::io::Result<Option<i64>> {
+    let text = std::fs::read_to_string(Home::new(home).state(State::CommentsEnded))?;
+    match text.trim() {
+        "none" => Ok(None),
+        at => at.parse().map(Some).map_err(std::io::Error::other),
+    }
 }
 
 #[cfg(test)]
@@ -515,15 +533,14 @@ mod tests {
         assert!(!proven(None));
     }
 
-    /// Read as proof: only the comment word waits on the setting.
+    /// Of the proven words, `comment` alone is no base.
     #[test]
-    fn a_comment_row_needs_the_setting_to_stand_as_a_base() {
-        assert!(base_proven(Some(PROOF_COMMENT), true));
-        assert!(!base_proven(Some(PROOF_COMMENT), false));
-        assert!(base_proven(Some(PROOF_EVENT), false));
-        assert!(base_proven(Some(PROOF_HOST), false));
-        assert!(!base_proven(Some("reply"), true));
-        assert!(!base_proven(None, true));
+    fn a_comment_row_is_no_base() {
+        assert!(base_proven(Some(PROOF_EVENT)));
+        assert!(base_proven(Some(PROOF_HOST)));
+        assert!(!base_proven(Some(PROOF_COMMENT)));
+        assert!(!base_proven(Some("reply")));
+        assert!(!base_proven(None));
     }
 
     /// The words that name an approval, as separate words and no more.

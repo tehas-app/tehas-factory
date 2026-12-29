@@ -170,6 +170,23 @@ pub fn refine_told(home: &Path) -> Vec<u64> {
     .collect()
 }
 
+/// What each `state/approval/<n>.said` holds, by the issue.
+pub fn approval_said(home: &Path) -> std::collections::BTreeMap<String, String> {
+    let dir = Home::new(home).state(State::Approval);
+    let said = fs::read_dir(dir).into_iter().flatten().flatten();
+    let said = said.filter_map(|e| {
+        let n: u64 = e
+            .file_name()
+            .to_str()?
+            .strip_suffix(".said")?
+            .parse()
+            .ok()?;
+        let key = head(&e.path(), crate::apply::SAID_MAX);
+        Some((n.to_string(), key))
+    });
+    said.collect()
+}
+
 /// Whether a retry of issue `n`'s last cycle is given the comments, by the
 /// note the cycle left.
 pub fn gives_comments(home: &Path, n: u64) -> bool {

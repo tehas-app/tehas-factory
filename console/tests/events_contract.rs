@@ -1064,6 +1064,8 @@ mod raised {
                         ("ended", "/ended"),
                         ("recorded", "/recorded"),
                         ("end", "/end"),
+                        ("faultClass", "/faultClass"),
+                        ("retry", "/retry"),
                         ("outcome", "/outcome"),
                         ("status", "/status"),
                         ("parked", "/parked"),
@@ -1128,6 +1130,57 @@ mod raised {
             };
             assert_eq!(data, &want, "{}", e.name().as_str());
         }
+    }
+
+    // A cycle that ends each way the factory can tell, and the word its
+    // `cycle.ended` carries: `platform` needs a run's end from the industry.
+    #[test]
+    fn the_end_a_cycle_raises_says_whose_fault_it_was() {
+        let w = World::new("events-fault");
+        let _st = w.serve_keeping_gh(tehas_ports::fake::World::new().named("acme/widget"));
+        let mut raised = Vec::new();
+        let cases: [(&[&str], Value, Value); 7] = [
+            (
+                &["aborted", "--failure-kind", "verify-failed"],
+                json!("model"),
+                json!(false),
+            ),
+            (
+                &["handoff", "--parked", "--provider"],
+                json!("provider"),
+                json!(true),
+            ),
+            (
+                &["timeout", "--cap", "wall-clock"],
+                json!("limit"),
+                json!(false),
+            ),
+            (
+                &["killed", "--cap", "container-killed"],
+                json!("unknown"),
+                json!(false),
+            ),
+            (&["interrupted", "--signalled"], Value::Null, Value::Null),
+            (&["handoff", "--pr", "21"], Value::Null, Value::Null),
+            (
+                &["parked", "--parked", "--cap", "turns"],
+                Value::Null,
+                Value::Null,
+            ),
+        ];
+        for (n, (args, class, retry)) in (50..).zip(cases) {
+            let s = start(&w, n);
+            let mut all = vec!["--rc", "10", "--status"];
+            all.extend(args);
+            end(&w, &s, &all);
+            let ended = Envelope::new(read(&w, &s).ended.unwrap());
+            let v = serde_json::to_value(&ended).unwrap();
+            assert_eq!(fits!("event.schema.json", &v), Vec::<String>::new(), "{v}");
+            assert_eq!(v["data"]["faultClass"], class, "{args:?}: {v}");
+            assert_eq!(v["data"]["retry"], retry, "{args:?}: {v}");
+            raised.push(ended);
+        }
+        held_to_witness(&w, &raised);
     }
 
     // The raised samples of the four names this lane raises (T11.9):

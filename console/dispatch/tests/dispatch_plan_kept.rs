@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::Home;
-use tehas_dispatch::text::plan_sum_of;
+use tehas_dispatch::text::{has_spec, plan_sum_of};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
 use tehas_ports::{Act, At, CloseReason, Mark, State, Write};
 
@@ -766,4 +766,28 @@ fn a_space_at_the_end_of_the_title_keeps_no_plan_off_its_issue() {
         let log = h.poll();
         h.holds_the_plan(&case, &log);
     }
+}
+
+/// The answer "Update this issue" writes the `pi-spec` block of the draft onto
+/// an issue that has none, which a lean start asks of it. The poll says so and
+/// approves nothing: a person's `tehas:ready` starts the work.
+#[test]
+fn update_this_issue_gives_an_issue_the_block_a_lean_start_needs() {
+    let text = format!("{BLOCK}\n\n{PLAN}");
+    let case = Case {
+        name: "block of the draft",
+        road: Road::Tick,
+        title: TITLE,
+        was: "Make it fast.".into(),
+        spec: text.clone(),
+        then: text,
+    };
+    assert!(!has_spec(&case.was));
+    let h = Host::new(&case, Fault::Unreachable);
+    let _served = re_serve(&h.w, &h.site);
+    let log = h.poll();
+    h.holds_the_plan(&case, &log);
+    assert!(has_spec(&h.wrote()[0].1), "{log}");
+    assert!(!h.approved(), "{log}");
+    assert_eq!(h.w.started(), "", "{log}");
 }

@@ -162,9 +162,10 @@ tehas drain [--wait SECONDS] [--json]
 
 Sets the limit `--cycles 0 --plan off --reason draining`, which does not
 expire, then with `--wait` waits up to that long for the running cycles to
-end. Exit 0 when none is running, 3 when some still are or a poll held its
-lock for the whole wait (`not drained:`, `drained: false` with `--json`). Each
-exit 0 or 3 prints the answer. A drain that wrote its limit, not one over a
+end. Exit 0 when none is running, 3 when some still are, when a poll held its
+lock for the whole wait, or when which cycles run could not be read
+(`not drained:`, `drained: false` with `--json`; `running` is empty then and
+does not mean that none runs). Each exit 0 or 3 prints the answer. A drain that wrote its limit, not one over a
 drain, then asks for a poll as `tehas wake` does, so `tehas status` says the
 drain at once. `tehas limit clear` ends it.
 
@@ -789,7 +790,9 @@ No id that `keys.log` or `keys.json` knows is used again. A name is free again a
 **On a full disk** a removal may fail. The command then ends with 1 and says that
 the key still opens: make room and run it again. For a stolen key run
 `tehas read-key remove --all`: it shuts every key even then, by taking the list
-away, whatever became of `keys.log` and its folder. Only where nothing can be
+away, whatever became of `keys.log` and its folder. It does so too when another command
+holds the lock and does not end: it waits ten seconds, ends with 75 and says that
+every key is shut. End that command then, and run it again. Only where nothing can be
 changed in `~/tehas/read` itself does a key go on opening, and the command says
 so. While there is no room and `keys.log` cannot be written or still has a key
 that was not taken out, it ends with 1 each time and says that every key is

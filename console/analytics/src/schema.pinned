@@ -110,7 +110,9 @@ CREATE TABLE runs (
   driver TEXT CHECK (driver IN ('classic', 'lean')),
   tool_calls INTEGER,
   tool_errors INTEGER,
-  result_driver TEXT CHECK (result_driver IN ('classic', 'lean'))
+  result_driver TEXT CHECK (result_driver IN ('classic', 'lean')),
+  fault_class TEXT CHECK (fault_class IN ('model', 'provider', 'limit', 'platform', 'unknown')),
+  retry INTEGER CHECK (retry IN (0, 1))
 );
 
 -- table samples
