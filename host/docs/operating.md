@@ -2466,7 +2466,7 @@ cd ~/tehas/state
 mv tehas.db tehas.db.broken; rm -f tehas.db-wal tehas.db-shm
 cp backup/tehas-<YYYYMMDD>.db tehas.db && chmod 600 tehas.db
 tehas state check
-systemctl --user start tehas-mcp.service tehas-read.service   # each ends at once while its setting is off
+systemctl --user start tehas-mcp.service tehas-read.service   # each ends at once while its setting is off; on a 2.3 leave tehas-read.service out
 systemctl --user start $(systemctl --user list-unit-files 'tehas-*.timer' 'tehas-*.path' --state=enabled --no-legend | cut -d' ' -f1)
 tehas limit clear
 ```
@@ -2485,8 +2485,9 @@ again, and only then start the units. What was recorded after the copy was made
 is not in it, so there is no way back that keeps it.
 
 **Going back from 2.4 to a 2.3**, stop the server of the read interface first,
-where it runs. 2.3 knows neither its unit nor its command, and would leave its port
-open:
+and do not start it with the other units after the restore. 2.3 knows neither its
+unit nor its command: it would leave its port open, and a unit that is started
+there fails every five seconds:
 
 ```
 systemctl --user disable --now tehas-read.service

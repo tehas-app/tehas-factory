@@ -187,8 +187,9 @@ without it), and nothing else: no Docker socket, no SSH key, no token. From
 `~/.config/tehas` that is the keys of the two lists, and the sums of the secrets
 in [the files the mask reads](/host#what-the-mask-reads). The server
 and the console must be of the same release. When they are not, the server can stop
-with 78 and name `TEHAS_MCP_MASK` in its journal: run `./install.sh` again, which
-puts in both, then `systemctl --user restart tehas-mcp.service`, and
+with 78 and name `TEHAS_MCP_MASK` in its journal: run `./install.sh` again
+(`~/tehas/current/install.sh` on a host on releases), which puts in both, then
+`systemctl --user restart tehas-mcp.service`, and
 `systemctl --user is-active tehas-mcp.service` says `active`. With `TEHAS_MCP_CHECKOUT` set, it is also
 given that directory at `/checkout` and `~/tehas/run/mcp-fetch` at
 `/run/tehas/fetch`, both read only, and `--checkout /checkout
