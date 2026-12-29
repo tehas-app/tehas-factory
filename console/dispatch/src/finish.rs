@@ -286,7 +286,7 @@ fn reason_of(a: &Ask, who: &str, at: &str) -> Result<String, String> {
 }
 
 /// How the `clear` of a doubt ends where the ask is over and its label off.
-const ASK_AGAIN: &str = "; once that is done, ask for the finish again";
+pub(crate) const ASK_AGAIN: &str = "; once that is done, ask for the finish again";
 /// The same where nothing makes the account count: a person's ask rests on no
 /// approval.
 const OWN_ASK: &str = "; a listed person's own ask for the finish runs it without that";

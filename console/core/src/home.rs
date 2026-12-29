@@ -150,6 +150,8 @@ pub enum State {
     Starts,
     /// The state store.
     StoreDb,
+    /// Up to where the dispatcher has read the titles of the changed issues.
+    TitlesRead,
     /// The hold that stops an update.
     UpdateHold,
     /// Held while `tehas update` runs.
@@ -240,6 +242,7 @@ impl State {
             State::RukasTarget => "state/rukas-target",
             State::Starts => "state/starts.json",
             State::StoreDb => "state/tehas.db",
+            State::TitlesRead => "state/titles-read",
             State::UpdateHold => "state/update-hold",
             State::UpdateLock => "state/update.lock",
             State::UpdatePending => "state/update-pending",
@@ -670,6 +673,7 @@ mod tests {
             (State::RukasTarget, "/h/state/rukas-target"),
             (State::Starts, "/h/state/starts.json"),
             (State::StoreDb, "/h/state/tehas.db"),
+            (State::TitlesRead, "/h/state/titles-read"),
             (State::UpdateHold, "/h/state/update-hold"),
             (State::UpdateLock, "/h/state/update.lock"),
             (State::UpdatePending, "/h/state/update-pending"),

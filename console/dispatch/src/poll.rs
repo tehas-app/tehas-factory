@@ -906,6 +906,7 @@ fn body(
         said: Vec::new(),
         credit: None,
         faults: Vec::new(),
+        titles_read: None,
     };
     // The queue read goes through the ports: the board's open work, the
     // tickets' marks, types and closed running issues, and the code host's
@@ -957,6 +958,11 @@ fn body(
     };
     for l in refresh_warn(&snap) {
         say(l);
+    }
+    if let Some(next) = src.titles_read.take().filter(|_| !dry) {
+        if let Err(e) = crate::read::titles::keep(home, &next) {
+            say(&format!("WARN: up to where the titles were read could not be kept, so the next poll reads them again: {e}"));
+        }
     }
     // What this poll read of the branch's check, before it decides: a word
     // that no longer stands is gone whatever the poll then does.
@@ -2464,6 +2470,7 @@ mod tests {
             said: Vec::new(),
             credit: None,
             faults: Vec::new(),
+            titles_read: None,
         };
         let pins = tehas_core::credit::PinState::of(&Ok(tehas_core::label_pins::Record::Absent));
         let approvers = crate::read::credit::approvers(&home, &settings);
