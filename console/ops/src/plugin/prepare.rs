@@ -239,7 +239,7 @@ fn now() -> Instant {
 #[cfg(test)]
 thread_local! {
     /// How far the clock of this thread's test is ahead.
-    pub static LATER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    pub(super) static LATER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
 }
 
 /// The time that reads of commits have.
