@@ -82,9 +82,16 @@ impl Repo {
         assert!(notes::git(&self.dir, &all).is_some(), "git {a:?}");
     }
 
+    /// The industry that the next tag needs.
+    fn needs(&self, industry: &str) {
+        let text = format!("{{\"api\": 1, \"industry\": \"{industry}\"}}\n");
+        fs::write(self.dir.join(requires::FILE), text).unwrap();
+    }
+
     fn tag(&self, tag: &str, surface: &str, schema: &str) {
         fs::write(self.dir.join("api/surface-2.3.txt"), surface).unwrap();
         fs::write(self.dir.join("api/status.schema.json"), schema).unwrap();
+        self.needs(&format!("{}.0", &tag[..4]));
         self.git(&["add", "."]);
         self.git(&["commit", "--quiet", "--allow-empty", "-m", tag]);
         self.git(&["tag", tag]);
@@ -118,6 +125,40 @@ fn a_removed_or_changed_name_stops_a_minor_and_an_added_one_does_not() {
         assert!(text.starts_with(title), "{text}");
         assert_eq!(text.contains("**not allowed:"), code == 1, "{text}");
     }
+}
+
+/// The file is read at the tag and, for a patch, at vX.Y.0, and never in the
+/// checkout.
+#[test]
+fn a_release_that_does_not_say_which_industry_it_needs_stops() {
+    let r = Repo::new();
+    let tagged = |tag: &str, change: &dyn Fn()| {
+        change();
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "--quiet", "--allow-empty", "-m", tag]);
+        r.git(&["tag", tag]);
+        check(&r.dir, tag, None)
+    };
+    r.tag("v2.4.0-rc.1", SURFACE, SCHEMA);
+    let none = || fs::remove_file(r.dir.join(requires::FILE)).unwrap();
+    let (code, text) = tagged("v2.4.0-rc.2", &none);
+    assert_eq!(code, 1, "{text}");
+    let why = "**not allowed:** v2.4.0-rc.2 has no api/requires.json\n";
+    assert!(
+        text.contains("No API changes.") && text.ends_with(why),
+        "{text}"
+    );
+    assert_eq!(tagged("v2.4.0-rc.3", &|| r.needs("v2.4.0-rc.1")).0, 0);
+    assert_eq!(tagged("v2.4.0", &|| ()).0, 1, "a final needs a final");
+    // The final was stopped and tagged anew.
+    r.git(&["tag", "-d", "v2.4.0"]);
+    assert_eq!(tagged("v2.4.0", &|| r.needs("v2.4.1")).0, 0);
+    assert_eq!(tagged("v2.4.1", &|| r.needs("v2.4.0")).0, 1, "lower");
+    assert_eq!(tagged("v2.4.2", &|| r.needs("v2.4.2")).0, 0);
+    // Without the tag of the final nothing is known of a patch: no yes, and no
+    // word against its file.
+    r.git(&["tag", "-d", "v2.4.0"]);
+    assert_eq!(tagged("v2.4.3", &|| ()), (2, String::new()));
 }
 
 #[test]
@@ -179,6 +220,7 @@ fn a_new_minor(change: impl Fn(&Path), said: &str) -> (u8, String) {
         format!("# Changelog\n\n## Unreleased\n\n### Changes\n\n{t}\n\n## v2.3.0\n\n- `tehas top`, `TEHAS_OLD`, `a:b`\n")
     };
     write("CHANGELOG.md", &log(said));
+    r.needs("v2.4.0-alpha.1");
     r.git(&["add", "."]);
     r.git(&["commit", "--quiet", "--allow-empty", "-m", "on"]);
     r.git(&["tag", "v2.4.0-alpha.1"]);

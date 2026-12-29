@@ -1470,6 +1470,12 @@ pub fn run(
         say!("tag-release: {m}; nothing was tagged");
         return 1;
     }
+    // An industry reads from the package which industry it needs, so a head
+    // that does not say it, or says it wrongly for this tag, is not tagged.
+    if let Err(m) = crate::requires::held_at(root, &next, &head) {
+        say!("tag-release: {m}; nothing was tagged");
+        return 1;
+    }
     // A release candidate and a final never stand on the plugin's alpha:
     // its alphas move the plugin's interface freely and only its beta
     // freezes it, and a core release is held to the plugin release it
@@ -2122,7 +2128,7 @@ fn not_a_final(file: &str, named: &str) -> String {
 }
 
 /// A git command in the checkout `root`, silent on stderr.
-fn git_quiet(root: &Path) -> Command {
+pub(crate) fn git_quiet(root: &Path) -> Command {
     let mut c = Command::new("git");
     c.current_dir(root).stderr(Stdio::null());
     as_made(c)

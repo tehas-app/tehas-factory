@@ -787,6 +787,33 @@ fn a_head_without_the_blessed_list_is_not_tagged() {
     assert_eq!(r.tags(), "v0.1.0");
 }
 
+/// From v2.4.0 on an industry reads which industry a release needs.
+#[test]
+fn a_head_that_does_not_say_which_industry_it_needs_is_not_tagged_even_dry() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    let alpha = ["--version", "v2.4.0", "--pre", "alpha", "--dry-run"];
+    let (code, heard) = r.tag(&alpha);
+    assert_eq!(code, 1, "{heard}");
+    says(
+        &heard,
+        "v2.4.0-alpha.1 has no api/requires.json; nothing was tagged",
+    );
+    let needs = |industry: &str| {
+        let text = format!("{{\"api\": 1, \"industry\": \"{industry}\"}}\n");
+        r.write("up/api/requires.json", &text);
+        r.commit(industry);
+        r.tag(&alpha)
+    };
+    let (code, heard) = needs("v2.3.2");
+    assert_eq!(code, 1, "{heard}");
+    says(&heard, "a release of v2.4 needs one of v2.4");
+    let (code, heard) = needs("v2.4.0-alpha.1");
+    assert_eq!(code, 0, "{heard}");
+    says(&heard, "would tag");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
 #[test]
 fn a_head_with_unparsable_default_entries_is_not_tagged_even_dry() {
     let r = Remote::new();
@@ -1406,6 +1433,11 @@ for t in $draft $pre v1.0.{77..1}; do echo $t; done | head -n \"$max\" |
 #[test]
 fn the_command_takes_the_roads_that_the_release_workflow_takes() {
     let r = Remote::new();
+    r.write(
+        "up/api/requires.json",
+        "{\"api\": 1, \"industry\": \"v2.4.0\"}\n",
+    );
+    r.commit("the industry that every 2.4 of the table needs");
     r.changelog(TWO_MINORS);
     let origin = |a: &[&str]| r.git(&[&["-C", "work"], a].concat());
     origin(&["fetch", "--quiet", "origin"]);

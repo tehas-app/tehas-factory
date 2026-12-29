@@ -484,6 +484,7 @@ since 2.2. Under its top folder a tarball carries, beside the programs:
 | `host/release/install` | the installer ("The installer", below) |
 | `libexec/front/tehas-front` | the front of a machine with no factory, static, which a part of the family installs as tehas where no tehas is; `install.sh` does not install it |
 | `api/plugins-default`, `api/plugins-blessed` | the release's default vetted entries and its blessed list, which a chain run reads from a release alone |
+| `api/requires.json` | the lowest industry that may install the release, which an industry reads before it drains a factory ([The industry a release needs](#the-industry-a-release-needs)); from 2.4 on, in a prerelease too |
 | `libexec/engine/engine.wasm`, `libexec/engine/engine.wasm.wit` | the plugin engine and its WIT listing, as `api/engine/pin` names them |
 | `libexec/tools/vipune`, `libexec/tools/oo` | vipune and oo, built once by the sandbox base's stage `cargo-tools-out`: the base image and `bootstrap.sh` take them instead of compiling them on each host, and compile them when they are missing or do not start |
 | `libexec/adapter/adapter.wasm` | the adapter's component, as `api/adapter/component.pin` names it |
@@ -717,6 +718,31 @@ without them.
 `tehas update` passes over prereleases: a host installs one only when it is
 named, `tehas update --to v1.0.0-alpha.1`. A host on a prerelease stays on it
 through a plain `tehas update` until a newer release is out.
+
+### The industry a release needs
+
+`api/requires.json` names the lowest release of industry that may install the
+package: `{"api": 1, "industry": "v2.4.0"}`, under
+`api/requires.schema.json`. An older industry installs nothing and names that
+version. `scripts/tag-release.sh`, in a dry run too, and the release workflow
+before it builds refuse a release of 2.4 or later when
+
+- the file is missing or does not read;
+- it names an industry of another X.Y than the release's own;
+- the release is a final and it names a prerelease;
+- the release is a patch and it names a lower one than vX.Y.0 did.
+
+Versions are ordered as releases are: `alpha.2` before `alpha.10`, and every
+prerelease before its final.
+
+**Who prepares a vX.Y.0 sets the file to vX.Y.0**, in the pull request that
+prepares it. Its prereleases keep the first prerelease of industry that they
+work with: the file says `v2.4.0-alpha.1` until v2.4.0 is prepared, and v2.4.0
+is refused while it does. The first pull request of a new minor sets it to the
+first prerelease of that minor. A patch leaves it as it is, unless an industry
+has to be upgraded before a factory takes the patch: then it names that
+industry. No check asks whether the industry it names exists: look at the number
+twice.
 
 ### Withdrawing a plugin version
 
