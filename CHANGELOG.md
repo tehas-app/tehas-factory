@@ -281,38 +281,37 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 **This is an alpha that nobody has run as a whole, and no issue has gone to a merged pull request on it. Use a machine that you can lose, not a factory that you need. The steps below were checked by reading the code, and none was run.**
 
-The steps are for a host on v2.3.2 with no industry before it: industry v2.3.2 takes no factory to 2.4. `tehas version` says what runs; an older host goes to v2.3.2 first, by the page of that release. "The manual" is [this release's page of `tehas update`](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.1/host/docs/tools-update.md), for the one on the host is still that of 2.3.
+They are for a host on v2.3.2 that was installed from a release (it has `~/tehas/current`), with no industry before it: industry v2.3.2 takes no factory to 2.4. `tehas version` says what runs; an older host goes to v2.3.2 first, by the page of that release. "The manual" is [this release's page of `tehas update`](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.1/host/docs/tools-update.md), for the one on the host is still that of 2.3. `instance.env` lies in the folder that `~/.config/tehas/instance-dir` names, else in `~/.config/tehas`.
 
 **Before the update, while v2.3.2 runs**
 
-1. **Take three settings out of `instance.env`:** `TEHAS_LEAN`, `TEHAS_DRIVER` and a `PI_RUKAS_FOLLOW` that names a `release`. Take the lines out and do not change them: no value of theirs is good for v2.3.2 and for 2.4. A `PI_RUKAS_FOLLOW` with `commit:` or `branch:` may stay when that is pi-rukas 2.2.0 or later. It worked when `grep -nE '^(export )?(TEHAS_LEAN|TEHAS_DRIVER|PI_RUKAS_FOLLOW)=' instance.env` prints nothing else.
+1. **Keep a copy of `instance.env`,** outside its folder: the way back needs it.
 
-2. **Take out the settings that pi-rukas 3.0 does not have,** whatever their value. A start that finds one is refused, and the update does not look for them. The manual lists all 15 under "Before updating to 2.4". It worked when `instance.env` holds none of them.
+2. **Take three settings out of `instance.env`:** `TEHAS_LEAN`, `TEHAS_DRIVER` and a `PI_RUKAS_FOLLOW` that names a `release`. Take the lines out and do not change them: no value of theirs is good for v2.3.2 and for 2.4. A `PI_RUKAS_FOLLOW` with `commit:` or `branch:` may stay when that is pi-rukas 2.2.0 or later. It worked when `grep -nE '^ *(export +)?(TEHAS_LEAN|TEHAS_DRIVER|PI_RUKAS_FOLLOW)=' instance.env` prints nothing, or only such a commit or branch.
 
-3. **Give the project a `.pi/work.json` with `verify.test`,** on the branch the factory works on, and with `verify.roster` where its tests are not run by pytest. Without it every start parks. It worked when `jq .verify.test .pi/work.json` prints the command that runs one test file.
+3. **Take out the settings that pi-rukas 3.0 does not have,** whatever their value. A start that finds one is refused, and the update does not look for them. The manual lists all 15 under "Before updating to 2.4". It worked when `instance.env` holds none of them.
 
-4. **Write a `pi-spec v1` block into each issue that is to be worked on.** `/plan` of pi-rukas writes one. An issue without it starts nothing on 2.4, and a retry or a refresh of an older approval needs it too. Put `tehas:ready` on only in step 10: on v2.3.2 it would start the old driver. Take the label `tehas:classic` off; it holds every start.
+4. **Give the project a `.pi/work.json`** on the branch the factory works on, with `"version": 1`, with a `verify.test` that has exactly one `{file}`, and with `verify.roster` where its tests are not run by pytest. Without it every start parks. It worked when `git fetch origin && git show origin/<branch>:.pi/work.json | jq -c '.version, .verify.test'` prints 1 and that command.
 
-5. **End what runs.** Close open planning sessions of `tehas:refine`, for 2.4 ends them, and stop programs of yours that set that label. Then `tehas drain --wait 3600`. It worked when that says `drained` and ends with 0, and `tehas status` shows no planning turn.
+5. **Write a `pi-spec v1` block into each issue that is to be worked on.** `/plan` of pi-rukas writes one. Ask in it for no test in a tests folder, for lean takes such a test back. Without a block no new start begins on 2.4, and a retry or a refresh of an older approval needs one too. An account of `TEHAS_ALLOWED_LABELERS` takes the label `tehas:classic` off, which holds a new start. Put `tehas:ready` on only in step 12: on v2.3.2 it would start the old driver.
+
+6. **End what runs.** End open planning sessions of `tehas:refine` with the answer `end` on their issue, for 2.4 ends them, and stop programs of yours that set that label. Then `tehas drain --wait 3600`; when it ends with 3, something still runs: say it again. It worked when it says `drained` and ends with 0, and `tehas status` has no `plan` line that says `running`.
 
 **The update**
 
-6. `tehas update --to v2.4.0-alpha.1`; a plain `tehas update` passes over an alpha. No step of root is needed. It stops with 78 and switches nothing when a line of step 1 is still there. It copies the state store, moves it to a newer schema and builds the sandbox image on pi-rukas 3.0.
+7. `tehas update --to v2.4.0-alpha.1`; a plain `tehas update` passes over an alpha. No step of root is needed. It stops with 78 and switches nothing when a line of step 2 is still there. It copies the state store, moves it to a newer schema and builds the sandbox image on pi-rukas 3.0, or on the commit or branch that you kept. It worked when `tehas version` begins with `tehas v2.4.0-alpha.1` and `tehas state check` says `integrity   ok`.
 
-7. **See that it worked,** as the factory's user: `tehas version` begins with `tehas v2.4.0-alpha.1`; `tehas state check` says `integrity   ok`; and these two name the same commit:
-
-   ```
-   grep ^PI_RUKAS_FOLLOW ~/tehas/current/host/versions.env
-   docker image inspect --format '{{index .Config.Labels "tehas.rukas"}}' "tehas/pi-rukas:uid$(id -u)"
-   ```
+8. **Move the host's own pi-rukas:** `~/tehas/current/bootstrap.sh user`, as the last lines of the update ask. It worked when `~/tehas/current/install.sh --check` says `Dependencies: OK`.
 
 **After it, before the factory starts again**
 
-8. **If cycles are to merge their own pull requests,** the factory has to allow it now: `TEHAS_CYCLE_MERGE=on` in `instance.env`, beside `"autoMerge": true` in `.pi/work.json`, which was enough before. A pull request that a cycle opened before the update still waits for a person. It worked when `tehas status` has the line `merge     a cycle may merge its own pull request`.
+9. **If cycles are to merge their own pull requests,** two things are needed now: `TEHAS_CYCLE_MERGE=on` in `instance.env`, and `"autoMerge": true` in the project's `.pi/work.json`. A sentence in `AGENTS.md`, which was enough on v2.3.2, is not. A pull request that a cycle opened before the update still waits for a person. It worked when `tehas status` has the line `merge     a cycle may merge its own pull request` and the command of step 4 with `.autoMerge` prints `true`.
 
-9. **Take out the settings that do nothing any more:** `TEHAS_DESIGN`, `TEHAS_SITE_INDEXING`, `TEHAS_SITE_ANALYTICS_SRC`, `TEHAS_SITE_ANALYTICS_NAME`, `TEHAS_SITE_ANALYTICS_COOKIE` and `TEHAS_COMMENT_APPROVAL`. The last one not before the update has ended, for the update reads it. It worked when `tehas status` no longer names one.
+10. **Take out the settings that do nothing any more:** `TEHAS_DESIGN`, `TEHAS_SITE_INDEXING`, `TEHAS_SITE_ANALYTICS_SRC`, `TEHAS_SITE_ANALYTICS_NAME`, `TEHAS_SITE_ANALYTICS_COOKIE` and `TEHAS_COMMENT_APPROVAL`. The last one not before the update has ended, for the update reads it. It worked when `tehas status` no longer names one.
 
-10. **Start the factory:** `tehas limit clear`. Then an account of `TEHAS_ALLOWED_LABELERS` puts `tehas:ready` on the issues of step 4, and on those where tehas says that a comment approves no start; take it off first where it is on. `tehas:refine` starts nothing now and holds every start on its issue: take it off where one may begin, and use `tehas:plan` for a plan. It worked when `tehas status` shows a cycle of such an issue.
+11. **Look at issues with `tehas:refine`.** It starts nothing now, and holds a start by `tehas:ready`, `tehas:blocked` or `tehas start`; an answered retry, a refresh and `tehas:finish` go on. Take it off where a start may begin. A plan is asked for with `tehas:plan`.
+
+12. **Start the factory:** `tehas limit clear`. Then an account of `TEHAS_ALLOWED_LABELERS` puts `tehas:ready` on the issues of step 5, and on those where tehas says that a comment approves no start; take it off first where it is on. It worked when `tehas status` shows a cycle of such an issue.
 
 **Only if you have it**
 
@@ -326,11 +325,15 @@ The steps are for a host on v2.3.2 with no industry before it: industry v2.3.2 t
 
 **The way back to v2.3.2.** What 2.4 recorded is lost, for v2.3.2 does not read the newer store.
 
-11. `tehas drain --wait 3600`, and the three settings of step 1 out of `instance.env` again. Then `tehas update --to v2.3.2`: it stops, switches nothing and names the copy to go back on, `tehas-38-<time>.db`.
+13. `tehas drain --wait 3600`, and every line of `TEHAS_LEAN`, `TEHAS_DRIVER` and `PI_RUKAS_FOLLOW` out of `instance.env`. Then `tehas update --to v2.3.2`: it stops with 78, switches nothing and names the copy to go back on, `tehas-38-<time>.db`.
 
-12. Restore that copy as ["Backups and restore"](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.1/host/docs/operating.md) says, as far as `tehas state check`, which says `integrity   ok`. Run `tehas update --to v2.3.2` again, start the units as that page says, then `tehas limit clear`. It worked when `tehas version` begins with `tehas v2.3.2`.
+14. Restore that very copy, not the `tehas-39` beside it and not a daily one, as ["Backups and restore"](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.1/host/docs/operating.md) says, as far as `tehas state check`, which says `integrity   ok`. Do not start the units yet.
 
-13. Take the label `tehas:lean` off where it is on, and put `tehas:ready` on again where it was given on 2.4: v2.3.2 does not start an approval that names lean.
+15. `systemctl --user disable --now tehas-read.service`, for v2.3.2 does not know that unit. Then `tehas update --to v2.3.2` again. It worked when `tehas version` begins with `tehas v2.3.2`.
+
+16. Put the copy of step 1 back in the place of `instance.env`. Where it has a `PI_RUKAS_FOLLOW`, run `tehas update` once more, which builds the image for it. Then `~/tehas/current/bootstrap.sh user`. It worked when `~/tehas/current/install.sh --check` says `Dependencies: OK`.
+
+17. Take the label `tehas:lean` off where it is on, or the first poll takes `tehas:ready` off there. Then start the units as that page says, all but `tehas-read.service`, and `tehas limit clear`. Put `tehas:ready` on again where it was given on 2.4: v2.3.2 does not start an approval that names lean.
 
 ## v2.3.2 (2026-12-29)
 
