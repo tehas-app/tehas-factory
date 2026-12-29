@@ -38,6 +38,7 @@ use tehas_core::cycle_notes;
 use tehas_core::home::Home;
 use tehas_core::lock::{probe, Held, Probe};
 use tehas_core::raise::{self, Writer};
+use tehas_core::sandbox::DOCKER;
 use tehas_core::settings::rules::is_repo;
 use tehas_core::units;
 use tehas_core::verb::{End, Verb};
@@ -271,8 +272,26 @@ impl Names {
             for end in ["", ".state", ".before-retry", ".images"] {
                 out.push(format!("{}-{}{end}", self.work_dir, self.n));
             }
+            let killed = self.killed_finishes();
+            out.extend(killed.iter().map(|k| k.path.display().to_string()));
         }
         out
+    }
+
+    /// What a killed finish of the issue left, and none that is in use.
+    fn killed_finishes(&self) -> Vec<tehas_core::finish_folder::Left> {
+        let Some((works, base)) = self.work_dir.rsplit_once('/') else {
+            return Vec::new();
+        };
+        let mut killed = tehas_core::finish_folder::left(Path::new(works), base);
+        killed.retain(|k| k.issue == self.issue());
+        killed
+    }
+
+    /// The process of a finish of the issue that works now.
+    fn finish_at_work(&self) -> Option<u32> {
+        let (works, base) = self.work_dir.rsplit_once('/')?;
+        tehas_core::finish_folder::at_work(Path::new(works), base, self.issue())
     }
 
     /// A path in the shape a person types.
@@ -463,6 +482,14 @@ impl Names {
             return Ok(0);
         }
 
+        // A finish holds the lock of its issue as well, and no unit is its.
+        if let Some(pid) = self.finish_at_work().filter(|_| lock_held && !unit_live) {
+            eprintln!(
+                "tehas stop: a finish of #{n} is at work, process {pid}, and no cycle of it runs, so nothing was removed. Wait until it has ended, or end it with kill {pid}, and run this again."
+            );
+            return Ok(1);
+        }
+
         // Before the unit is asked to stop, since the cycle may report as soon
         // as it stops. A run that only clears leftovers writes none.
         let asked_to_stop = unit_live || lock_held;
@@ -624,6 +651,12 @@ impl Names {
             }
         }
 
+        if !keep {
+            for run in self.killed_finishes() {
+                run.end_container(DOCKER);
+                tehas_core::finish_folder::flatten(&run.path);
+            }
+        }
         let mut had_lock = false;
         for p in &present {
             if *p == lock {
@@ -1010,6 +1043,23 @@ mod tests {
         assert!(all.contains(&"/h/tehas/work/widget-5.before-retry".to_string()));
         assert_eq!(fifty_one.unit(), "tehas-cycle@51.service");
         assert_eq!(fifty_one.container(), "tehas-work-51");
+    }
+
+    #[test]
+    fn a_stop_takes_what_a_killed_finish_of_the_issue_left() {
+        let d = tehas_core::testdir::TestDir::new("stop-finish");
+        let mut five = names("5");
+        five.work_dir = text(d.join("widget"));
+        for name in ["widget-5.finish.4194999", "widget-51.finish.4194999"] {
+            std::fs::create_dir(d.join(name)).unwrap();
+        }
+        let killed = |keep| {
+            let mut all = five.candidates(keep);
+            all.retain(|p| p.contains(".finish."));
+            all
+        };
+        assert_eq!(killed(false), [text(d.join("widget-5.finish.4194999"))]);
+        assert!(killed(true).is_empty());
     }
 
     #[test]

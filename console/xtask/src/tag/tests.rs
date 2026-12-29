@@ -3979,8 +3979,56 @@ fn a_failed_call_of_gh_is_its_first_line_or_its_exit() {
     assert_eq!(answer(cut), Err("gh gave no answer".to_string()));
 }
 
+/// Of the cases of the container that reads a kept workspace.
+const THROUGH_DOCKER: &str =
+    "wants docker and an image with git: by hand, when that container or its words change";
+
 /// The ignored tests that no script runs, each with the reason.
-const RUN_BY_NOBODY: [(&str, &str); 4] = [
+const RUN_BY_NOBODY: [(&str, &str); 15] = [
+    (
+        "finish::tests::real::a_sound_workspace_is_taken_through_the_container",
+        THROUGH_DOCKER,
+    ),
+    (
+        "finish::tests::real::a_shallow_workspace_is_taken_through_the_container",
+        THROUGH_DOCKER,
+    ),
+    (
+        "finish::tests::real::a_branch_of_large_files_is_taken_through_the_container",
+        THROUGH_DOCKER,
+    ),
+    (
+        "finish::tests::real::an_object_that_is_missing_comes_from_no_other_place",
+        THROUGH_DOCKER,
+    ),
+    (
+        "finish::tests::real::a_reader_that_nobody_ends_ends_itself",
+        THROUGH_DOCKER,
+    ),
+    (
+        "finish::tests::real::nothing_of_another_repository_comes_out_of_the_container",
+        THROUGH_DOCKER,
+    ),
+    (
+        "finish::tests::real::the_settings_of_a_workspace_end_at_the_workspace",
+        THROUGH_DOCKER,
+    ),
+    (
+        "finish::tests::real::a_list_of_packs_brings_nothing_out_of_the_container",
+        THROUGH_DOCKER,
+    ),
+    (
+        "finish::tests::real::a_container_that_still_reads_is_ended_by_its_name",
+        THROUGH_DOCKER,
+    ),
+    (
+        "finish::tests::real::an_image_that_is_not_on_the_host_is_not_fetched_and_nothing_is_read",
+        THROUGH_DOCKER,
+    ),
+    (
+        "git_pins::tests::the_real_versions_run_no_hook_that_the_settings_name",
+        "needs docker and two images of git: by hand, when a newer git is tried",
+    ),
     (
         "the_proof_writer_writes_the_digest_of_the_bytes_that_ran",
         "writes the committed proof: by hand, when the bytes change",

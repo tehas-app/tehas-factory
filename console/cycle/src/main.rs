@@ -721,8 +721,8 @@ fn writes(
 /// wanted nowhere: the preflight's site answers the rest through the ports,
 /// and a call that names the tool is refused by the host itself. The push
 /// keeps the host's git credential.
-fn finish_host(path: &str) -> Result<finish::Live, String> {
-    finish::Live::on_path(path)
+fn finish_host(path: &str, reader: finish::sender::Sandbox) -> Result<finish::Live, String> {
+    finish::Live::on_path(path, reader)
 }
 
 /// What a finish asks of the code host, from the operator's site acting as
@@ -1040,6 +1040,7 @@ fn outcome_verb(result: &str, n: &str) {
 /// under `--home` are the one source: the run's own count and the code host's
 /// list of pull requests both read them, never TEHAS_HOME's.
 fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     let mut home = None;
     let mut repo = None;
     let mut default = None;
@@ -1095,11 +1096,42 @@ fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
             std::process::exit(78);
         }
     };
+    // So is an image that is not named: the workspace is read in no other way.
+    let image = setting("PI_ENSEMBLE_IMAGE");
+    if image.is_empty() {
+        finish::say(n, "PI_ENSEMBLE_IMAGE names no sandbox image");
+        std::process::exit(78);
+    }
+    // A cycle of the issue writes the workspace, and one started by hand is
+    // held off by this. The lock goes with this process alone.
+    let held = Home::new(&plan.home).cycle_note(n, Note::Lock);
+    let _ = std::fs::create_dir_all(Home::new(&plan.home).cycles_dir());
+    let _held = match lock::take(&held, Duration::ZERO) {
+        Ok(Some(f)) => f,
+        Ok(None) => {
+            finish::say(n, "a cycle of the issue or another finish of it is running");
+            std::process::exit(1);
+        }
+        Err(e) => fail(e),
+    };
     ports_start(&plan.home);
-    let mut host = match finish_host(&std::env::var("PATH").unwrap_or_default()) {
+    let reader = finish::sender::Sandbox {
+        image,
+        user: tehas_core::sandbox::user(),
+        name: tehas_core::finish_folder::container(n, std::process::id()),
+        build: plan.home.join("sandbox/build.sh").display().to_string(),
+    };
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut host = match finish_host(&path, reader) {
         Ok(host) => host,
         Err(e) => fail(e),
     };
+    // A stop ends the git under way, and the run takes its folder with it.
+    for signal in [SIGTERM, SIGINT, SIGHUP] {
+        if signal_hook::flag::register(signal, finish::Host::stop(&host)).is_err() {
+            fail(format!("cannot listen for signal {signal}"));
+        }
+    }
     let mut ports = match finish_ports(&plan.home, accounts) {
         Ok(p) => p,
         Err(e) => fail(format!("the code host gives no handle: {}", e.line())),
@@ -1900,6 +1932,16 @@ mod tests {
         bin.display().to_string()
     }
 
+    /// A container that no case starts.
+    fn no_reader() -> super::finish::sender::Sandbox {
+        super::finish::sender::Sandbox {
+            image: "none".into(),
+            user: "1:1".into(),
+            name: "none".into(),
+            build: "none".into(),
+        }
+    }
+
     /// The finish's host and its ports follow the verb's preflight: served,
     /// the host is built with the tool not on the path and the ports give
     /// their handles; with no site kept the host still builds, the tool
@@ -1917,12 +1959,13 @@ mod tests {
         preflight(&lookup(&[NAMED, (name, sock.to_str().unwrap())]), &home)
             .expect("the operator answers");
         assert!(super::served());
-        super::finish_host(&path).expect("served, the finish builds its host without the tool");
+        super::finish_host(&path, no_reader())
+            .expect("served, the finish builds its host without the tool");
         super::finish_ports(&home, accounts()).expect("served, the finish gets its handles");
         // With no site kept the host still builds: the tool is wanted
         // nowhere. The ports are what stops the run, refused closed.
         clear();
-        super::finish_host(&path).expect("the host builds with no site kept");
+        super::finish_host(&path, no_reader()).expect("the host builds with no site kept");
         let Err(e) = super::finish_ports(&home, accounts()) else {
             panic!("a finish over no kept site opened a handle");
         };

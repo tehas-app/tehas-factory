@@ -4,12 +4,14 @@
 //! to the tree beside it, to the calls of the host and to the fake's writes. No
 //! case reaches GitHub, a token or the network.
 
-use super::cmd::Scratch;
 use super::plan::{body, title, Plan};
 use super::run::{has_commits, issue_branch_of, Why, REFUSED_REMOTE};
+use super::scratch::Scratch;
+use super::sender::{plain, Sandbox};
 use super::{finish, Finished, Ports};
 use crate::finish::cmd::{asked, asked_of_git, within, Done, Live};
 use crate::finish::Host;
+use crate::host_git::{Call, Limit, Read, Room};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,7 +26,12 @@ use tehas_ports::{
     Actor, Body, Bound, Caller, ChangeFilter, ChangeStates, NewChange, Refusal, Scope, Site, Write,
 };
 
+mod memory;
+
+/// The call that most cases of a host make.
+const REFS: Call = Call::Reads(Read::Refs);
 mod reach;
+mod real;
 
 /// The scratch root of one case.
 fn root(name: &str) -> TestDir {
@@ -42,22 +49,15 @@ const WHO: [&str; 6] = [
     "init.defaultBranch=main",
 ];
 
+/// The git of a case, with nothing to read.
+fn git_command() -> Command {
+    let mut git = Command::new("git");
+    git.args(WHO).stdin(Stdio::null());
+    git
+}
+
 fn git(args: &[&str]) -> String {
-    // The product's git runs in this process: it takes git's mail
-    // address from here and never asks the machine for the host's name.
-    std::env::set_var("EMAIL", tehas_core::testing::EMAIL);
-    let out = Command::new("git")
-        .args(WHO)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    git_s(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
 }
 
 fn git_in(dir: &Path, args: &[&str]) -> String {
@@ -70,10 +70,8 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
 
 /// The same ask of git, given owned words, for a caller that built them.
 fn git_s(args: &[String]) -> String {
-    let out = Command::new("git")
-        .args(WHO)
+    let out = git_command()
         .args(args)
-        .stdin(Stdio::null())
         .output()
         .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
     assert!(
@@ -161,9 +159,6 @@ impl World {
             &self.origin.display().to_string(),
             &ws.display().to_string(),
         ]);
-        // A real host has its identity in the user's config; a rebase needs one.
-        git_in(&ws, &["config", "user.name", "tehas"]);
-        git_in(&ws, &["config", "user.email", "tehas@invalid"]);
         git_in(&ws, &["checkout", "--quiet", "-b", branch, "origin/main"]);
         for (name, text) in files {
             fs::write(ws.join(name), text).unwrap();
@@ -250,8 +245,7 @@ impl World {
     /// when the case shared no such branch. The workspace is a clone and its
     /// refs are its own, so the ask is made of it and not of the seed.
     fn name_at(&self, sha: &str) -> String {
-        let out = Command::new("git")
-            .args(WHO)
+        let out = git_command()
             .args(["-C"])
             .arg(&self.workspace)
             .args(["for-each-ref", "--format=%(objectname) %(refname:short)"])
@@ -270,7 +264,7 @@ impl World {
 
     /// Whether the remote holds a branch.
     fn remote_has(&self, branch: &str) -> bool {
-        Command::new("git")
+        git_command()
             .args(["--git-dir"])
             .arg(&self.origin)
             .args(["rev-parse", "--verify", "--quiet"])
@@ -283,7 +277,7 @@ impl World {
 
     /// The subjects of a branch of the remote, oldest first.
     fn remote_log(&self, branch: &str) -> Vec<String> {
-        let out = Command::new("git")
+        let out = git_command()
             .args(["--git-dir"])
             .arg(&self.origin)
             .args(["log", "--format=%s", "--reverse"])
@@ -301,8 +295,7 @@ impl World {
     /// The subject the workspace's own branch stands at, or nothing when it is
     /// gone: what a run must never change.
     fn head_of(&self, branch: &str) -> Option<String> {
-        let out = Command::new("git")
-            .args(WHO)
+        let out = git_command()
             .args(["-C"])
             .arg(&self.workspace)
             .args(["log", "-1", "--format=%s"])
@@ -316,10 +309,10 @@ impl World {
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
-    /// The names under the work dir that hold a run's tree or body: what a run
-    /// that finished leaves none of.
+    /// The names beside the workspace that hold a run's tree: what a run that
+    /// finished leaves none of.
     fn left(&self) -> Vec<String> {
-        fs::read_dir(&self.work_dir)
+        fs::read_dir(self.plan().scratch_parent())
             .map(|d| {
                 d.flatten()
                     .filter_map(|e| e.file_name().to_str().map(str::to_string))
@@ -417,11 +410,9 @@ impl World {
         Case {
             git: git_program(),
             calls: Vec::new(),
-            held: Done {
-                status: Some(0),
-                out: String::new(),
-                err: String::new(),
-            },
+            held: nobody(),
+            sender: plain(),
+            ended: 0,
             after_fetch: None,
         }
     }
@@ -454,6 +445,25 @@ fn ports_of(site: &dyn Site) -> Ports {
     }
 }
 
+/// What docker says of a workspace that no container has.
+fn nobody() -> Done {
+    Done {
+        status: Some(0),
+        out: String::new(),
+        err: String::new(),
+    }
+}
+
+/// The container of a run, for a host that is given another one or none.
+fn reader() -> Sandbox {
+    Sandbox {
+        image: "case-image".into(),
+        user: "1000:1000".into(),
+        name: "tehas-finish-7-41".into(),
+        build: "/h/sandbox/build.sh".into(),
+    }
+}
+
 /// Where the host's git stands.
 fn git_program() -> String {
     std::env::var("PATH")
@@ -472,21 +482,27 @@ struct Case {
     calls: Vec<(String, Vec<String>)>,
     /// What docker says of who has the workspace.
     held: Done,
+    /// How git starts its sending side.
+    sender: String,
+    /// How often the run had its sending side ended.
+    ended: u32,
     /// What happens to the workspace once it was fetched from.
     after_fetch: Option<Box<dyn FnOnce()>>,
 }
 
 impl Case {
-    /// Whether a call of `program` had `word` among its words.
-    fn asked(&self, program: &str, word: &str) -> bool {
+    /// Whether a call of git had `word` among its words. A run asks no other
+    /// program.
+    fn asked_git(&self, word: &str) -> bool {
         self.calls
             .iter()
-            .any(|(p, args)| p == program && args.iter().any(|a| a == word))
+            .any(|(p, args)| p == "git" && args.iter().any(|a| a == word))
     }
 }
 
 impl Host for Case {
-    fn run(&mut self, program: &str, args: &[String], dir: &Path) -> Done {
+    fn run(&mut self, program: &str, args: &[String], dir: &Path, call: Call) -> Done {
+        assert!(call.is_of(args), "{args:?}");
         self.calls.push((program.to_string(), args.to_vec()));
         // The pins are part of the ask and not of the host, so a case reads them
         // the way the host does and answers a git call made without them the way
@@ -522,7 +538,7 @@ impl Host for Case {
         }
         if program == "git"
             && !args.iter().any(|a| a == "init")
-            && !Command::new("git")
+            && !git_command()
                 .args(["rev-parse", "--git-dir"])
                 .current_dir(dir)
                 .stdin(Stdio::null())
@@ -541,9 +557,12 @@ impl Host for Case {
             .stdin(Stdio::null())
             .env_remove("GIT_CONFIG_GLOBAL")
             .env_remove("GIT_CONFIG_SYSTEM")
-            // A host's identity is in its user's config; a rebase needs one.
-            .env("GIT_COMMITTER_NAME", "tehas")
-            .env("GIT_COMMITTER_EMAIL", "tehas@invalid")
+            // The host's git has no name: who commits is the run's to say.
+            .env_remove("GIT_COMMITTER_NAME")
+            .env_remove("GIT_COMMITTER_EMAIL")
+            .env_remove("EMAIL")
+            .env("HOME", "/nonexistent")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             // A remote the code host names is a URL of a site: git refuses
             // its transport rather than reach the network.
             .env("GIT_ALLOW_PROTOCOL", "file")
@@ -567,10 +586,26 @@ impl Host for Case {
         self.held.clone()
     }
 
+    fn unready(&mut self) -> Option<String> {
+        None
+    }
+
+    fn sender(&self, _workspace: &Path) -> String {
+        self.sender.clone()
+    }
+
+    fn end_sender(&mut self) {
+        self.ended += 1;
+    }
+
     fn clean(&mut self, dir: &Path) {
         if dir.exists() {
             let _ = fs::remove_dir_all(dir);
         }
+    }
+
+    fn stop(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        std::sync::Arc::default()
     }
 }
 
@@ -644,7 +679,7 @@ fn toolless_path(dir: &Path) -> String {
 fn a_served_finish_builds_its_host_and_asks_its_ports_without_the_tool() {
     let w = World::new("served-no-tool");
     w.kept("feature/issue-7-default", &[("a.txt", "the change\n")]);
-    let mut host = Live::on_path(&toolless_path(&w.dir))
+    let mut host = Live::on_path(&toolless_path(&w.dir), reader())
         .expect("served, the tool's absence is no refusal")
         .with_no_container();
     let mut ports = w.ports();
@@ -661,13 +696,13 @@ fn a_served_finish_builds_its_host_and_asks_its_ports_without_the_tool() {
 #[test]
 fn the_host_is_built_whether_the_tool_stands_or_not_and_git_is_wanted() {
     let w = World::new("lookups");
-    Live::on_path(&toolless_path(&w.dir)).expect("built with the tool not on the path");
+    Live::on_path(&toolless_path(&w.dir), reader()).expect("built with the tool not on the path");
     tehas_core::testing::stub_gh(w.dir.join("bin"), "exit 0").unwrap();
-    Live::on_path(&w.dir.join("bin").display().to_string())
+    Live::on_path(&w.dir.join("bin").display().to_string(), reader())
         .expect("built with the tool on the path too");
     let bare = w.dir.join("bare");
     fs::create_dir_all(&bare).unwrap();
-    let why = Live::on_path(&bare.display().to_string()).expect_err("git is wanted");
+    let why = Live::on_path(&bare.display().to_string(), reader()).expect_err("git is wanted");
     assert_eq!(why, "git is not on PATH");
 }
 
@@ -1346,8 +1381,8 @@ fn a_code_host_that_names_no_remote_stops_the_run_before_a_push() {
         "refs/heads/",
     ]);
     assert_eq!(before, after);
-    assert!(!h.asked("git", "push"), "{:?}", h.calls);
-    assert!(!h.asked("git", "remote"), "{:?}", h.calls);
+    assert!(!h.asked_git("push"), "{:?}", h.calls);
+    assert!(!h.asked_git("remote"), "{:?}", h.calls);
     assert!(w.drafts().is_empty());
     assert!(w.left().is_empty());
 }
@@ -1383,8 +1418,8 @@ fn a_refused_remote_stops_the_run_before_a_push() {
         "refs/heads/",
     ]);
     assert_eq!(before, after);
-    assert!(!h.asked("git", "push"), "{:?}", h.calls);
-    assert!(!h.asked("git", "remote"), "{:?}", h.calls);
+    assert!(!h.asked_git("push"), "{:?}", h.calls);
+    assert!(!h.asked_git("remote"), "{:?}", h.calls);
     assert!(w.drafts().is_empty());
     assert!(w.left().is_empty());
 }
@@ -1620,13 +1655,35 @@ fn a_refusal_names_the_rule_and_one_line_of_what_the_command_said() {
 #[test]
 fn a_secret_in_the_reason_is_not_in_the_draft() {
     let secret = format!("ghp_{}", "Q".repeat(36));
-    let b = body(7, &format!("for @alice: {secret} was refused"), "main");
+    let b = body(
+        7,
+        &format!("for @alice: {secret} was refused"),
+        "main",
+        true,
+    );
     assert!(b.contains("for @alice: ghp_*** was refused"), "{b}");
 }
 
 #[test]
 fn the_draft_s_words_name_the_issue_the_stopped_cycle_and_the_gate() {
-    let b = body(7, "  a flaky test the change does not touch  ", "main");
+    let text = |whole| {
+        body(
+            7,
+            "  a flaky test the change does not touch  ",
+            "main",
+            whole,
+        )
+    };
+    let (b, less) = (text(true), text(false));
+    assert!(
+        b.contains("rebased and pushed as it stood. So the cap,"),
+        "{b}"
+    );
+    assert!(!less.contains("as it stood"), "{less}");
+    assert!(
+        less.contains("whose change `main` has already. So the cap,"),
+        "{less}"
+    );
     assert!(b.starts_with("Fixes #7."), "{b}");
     assert!(b.contains("a flaky test"), "{b}");
     assert!(
@@ -1664,7 +1721,7 @@ fn the_pins_of_a_call_are_its_own_words_and_no_call_of_git_goes_without_them() {
     // difference, each planting a hook that must not run -- one under the
     // workspace's `.git`, one in a directory outside the tree the tree's config
     // names.
-    let bare = h.run("git", &["status".to_string()], &dir);
+    let bare = h.run("git", &["for-each-ref".to_string()], &dir, REFS);
     assert_eq!(bare.status, None, "{bare:?}");
     assert!(bare.err.contains("without the pins"), "{bare:?}");
     assert_eq!(bare.out, "", "a refused call reads nothing: {bare:?}");
@@ -1674,7 +1731,7 @@ fn the_pins_of_a_call_are_its_own_words_and_no_call_of_git_goes_without_them() {
 fn the_scratch_of_a_run_is_its_own_directory() {
     let dir = root("scratch");
     let s = Scratch::new(dir.to_path_buf(), "widget-7".to_string());
-    let tree = s.dir().unwrap();
+    let tree = s.dir().unwrap().path;
     assert!(tree.is_dir());
     assert!(tree
         .file_name()
@@ -1711,19 +1768,68 @@ fn live(git: &Path) -> Live {
     Live::aimed_at(git)
 }
 
-/// The host's git behind a script that gives it a committer, as a host's user
-/// config does: a rebase that rewrites a commit needs one.
-fn identified_git(dir: &Path) -> PathBuf {
+/// The host's git as a host has it whose account and system say nothing: no name,
+/// no mail address and no setting.
+fn nameless_git(dir: &Path) -> PathBuf {
     let script = dir.join("git");
-    write_exe(
-        &script,
-        format!(
-            "#!/bin/sh\nGIT_COMMITTER_NAME=tehas GIT_COMMITTER_EMAIL=tehas@invalid exec '{}' \"$@\"\n",
-            git_program()
-        ),
-    )
-    .unwrap();
+    let text = format!(
+        "#!/bin/sh\nunset EMAIL XDG_CONFIG_HOME GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL\nexport HOME='{}' GIT_CONFIG_NOSYSTEM=1\nexec '{}' \"$@\"\n",
+        dir.join("no-home").display(),
+        git_program()
+    );
+    write_exe(&script, text).unwrap();
     script
+}
+
+/// Who commits is the account's own name, and the factory's bot where git holds
+/// none or half of one. The author of a commit stays.
+#[test]
+fn the_name_of_the_account_commits_and_else_the_bot() {
+    let bot = "tehas-bot[bot] <1+tehas-bot[bot]@users.noreply.github.com>";
+    for (settings, who) in [
+        (None, bot),
+        (Some("[user]\nname = Ada\n"), bot),
+        (Some("[user]\nemail = ada@invalid\n"), bot),
+        (
+            Some("[user]\nname = Ada L\nemail = ada@invalid\n"),
+            "Ada L <ada@invalid>",
+        ),
+    ] {
+        let w = World::new("who");
+        w.kept("feature/issue-7", &[("a.txt", "x\n")]);
+        w.remote_commit("other.md", "later\n", "later");
+        let git = nameless_git(&w.dir);
+        if let Some(text) = settings {
+            fs::create_dir(w.dir.join("no-home")).unwrap();
+            fs::write(w.dir.join("no-home/.gitconfig"), text).unwrap();
+        }
+        let got = finish(&w.plan(), &mut w.live(&git), &mut w.ports());
+        assert_eq!(got.why, "", "{settings:?}");
+        let format = "--format=%an <%ae> by %cn <%ce>";
+        let said = git_in(&w.origin, &["log", "-1", format, "finish/issue-7"]);
+        assert_eq!(said, format!("tehas <tehas@invalid> by {who}"));
+    }
+}
+
+/// A call that was ended at its time is no word on what it was asked.
+#[test]
+fn a_call_that_ran_out_of_its_time_says_so() {
+    let (at, moment) = (std::env::temp_dir(), std::time::Duration::from_millis(100));
+    let slow = within("sleep", &["60".into()], &at, moment, moment);
+    let why = Why::new("the rebase onto origin/main failed")
+        .said(&slow)
+        .why;
+    let want = "the rebase onto origin/main failed: sleep did not end within 0 s and was stopped";
+    assert_eq!(why, want);
+    // What a program says itself is no such word.
+    let own = Done {
+        status: Some(1),
+        ..slow
+    };
+    let why = Why::new("the branch could not be checked out")
+        .said(&own)
+        .why;
+    assert_eq!(why, "the branch could not be checked out");
 }
 
 #[test]
@@ -1741,7 +1847,7 @@ fn a_call_carries_what_the_program_printed_on_both_its_streams() {
         "#!/bin/sh\n# One call of the case: what it prints on each stream and the\n# status it ends with, all three from the words it was given.\nprintf 'feature/issue-7-flaky\\n'\nprintf 'a word of its own\\n' >&2\nexit 0\n",
     ).unwrap();
     let mut h = live(&says);
-    let got = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir);
+    let got = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir, REFS);
     assert_eq!(got.status, Some(0), "{got:?}");
     assert_eq!(got.out, "feature/issue-7-flaky\n", "{got:?}");
     assert_eq!(got.err, "a word of its own\n", "{got:?}");
@@ -1756,7 +1862,7 @@ fn a_call_carries_what_the_program_printed_on_both_its_streams() {
     let quiet = dir.join("quiet");
     write_exe(&quiet, "#!/bin/sh\nprintf 'nothing of an issue\\n'\n").unwrap();
     let mut h = live(&quiet);
-    let said = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir);
+    let said = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir, REFS);
     assert_eq!(said.out, "nothing of an issue\n", "{said:?}");
     assert_eq!(
         issue_branch_of(&said.out, 7),
@@ -2007,12 +2113,18 @@ fn a_run_asks_its_programs_by_their_names_and_the_host_decides_where_they_are() 
     let seen = dir.join("asked");
     let says = dir.join("says");
     let script = format!(
-        "#!/bin/sh\nprintf '%s %s\\n' \"$0\" \"$*\" >>\"{}\"\n",
+        "#!/bin/sh\ncase \" $* \" in *' --version '*) echo git version 2.53.0; exit;; esac\nprintf '%s %s\\n' \"$0\" \"$*\" >>\"{}\"\n",
         seen.display()
     );
     write_exe(&says, script).unwrap();
     let mut h = live(&says);
-    h.run("git", &asked(vec!["status".to_string()]), &dir);
+    let limit = Limit::new(&dir, Room::OWN);
+    let status = asked(vec!["status".to_string()]);
+    // One that writes is not asked as one that reads.
+    let refused = h.run("git", &status, &dir, REFS);
+    assert!(refused.err.contains("asked as one that reads"));
+    assert!(!seen.exists());
+    h.run("git", &status, &dir, Call::Writes(&limit));
     let names = fs::read_to_string(&seen).unwrap_or_default();
     // The host answers the name with a program of its own, and the program
     // the run reached is the one the host was given.
@@ -2023,7 +2135,7 @@ fn a_run_asks_its_programs_by_their_names_and_the_host_decides_where_they_are() 
         "the host's own program answers the call: {names}"
     );
     assert!(lines[0].ends_with("status"), "{names}");
-    let gh = h.run("gh", &["pr".to_string(), "list".to_string()], &dir);
+    let gh = h.run("gh", &["pr".to_string(), "list".to_string()], &dir, REFS);
     assert_eq!(gh.status, None, "{gh:?}");
     assert!(gh.err.contains("gh is not on PATH"), "{gh:?}");
     assert_eq!(gh.out, "", "a refused call reads nothing: {gh:?}");
@@ -2059,7 +2171,7 @@ fn a_program_busy_under_a_writer_is_asked_again_and_is_run() {
         .spawn()
         .unwrap();
     let mut h = live(&says);
-    let got = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir);
+    let got = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir, REFS);
     assert_eq!(
         got.status,
         Some(0),
@@ -2083,7 +2195,7 @@ fn a_program_busy_past_its_bound_is_a_call_that_could_not_be_run() {
     // No child is forked, so this process itself is the writer and stays one for
     // the whole call: the asks run out and the call is refused.
     let mut h = live(&says);
-    let got = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir);
+    let got = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir, REFS);
     assert_eq!(got.status, None, "{got:?}");
     assert!(got.err.contains("could not be run"), "{got:?}");
     assert_eq!(got.out, "", "a refused call reads nothing: {got:?}");
@@ -2100,7 +2212,7 @@ fn a_run_of_the_real_host_finishes_a_repository_of_its_own() {
     let w = World::new("live-host");
     w.kept("feature/issue-7-default", &[("a.txt", "the change\n")]);
     w.remote_commit("other.md", "later\n", "later");
-    let git = identified_git(&w.dir);
+    let git = nameless_git(&w.dir);
     let mut h = w.live(&git);
     let got = finish(&w.plan(), &mut h, &mut w.ports());
     assert_eq!(got.why, "", "the run refused: {}", got.why);
@@ -2159,7 +2271,7 @@ fn the_workspace_s_git_config_runs_nothing_on_the_host_and_names_no_remote() {
     }
     fs::create_dir_all(w.workspace.join(".git/info")).unwrap();
     fs::write(w.workspace.join(".git/info/attributes"), "* filter=x\n").unwrap();
-    let git = identified_git(&w.dir);
+    let git = nameless_git(&w.dir);
     let mut h = w.live(&git);
     let got = finish(&w.plan(), &mut h, &mut w.ports());
     assert_eq!(got.why, "", "the run refused: {}", got.why);
@@ -2175,7 +2287,7 @@ fn the_workspace_s_git_config_runs_nothing_on_the_host_and_names_no_remote() {
         w.remote_log("finish/issue-7"),
         vec!["one", "later", "the change"]
     );
-    let on_decoy = Command::new("git")
+    let on_decoy = git_command()
         .args(["--git-dir", &d, "rev-parse", "--verify", "--quiet"])
         .arg("refs/heads/finish/issue-7")
         .stdin(Stdio::null())
@@ -2202,7 +2314,8 @@ fn a_file_the_workspace_excludes_is_not_uncommitted_work() {
 
 #[test]
 fn an_exclude_that_is_a_link_is_not_followed() {
-    // A link the container planted is not read, and the run says which it is.
+    // A link the container planted is not read: what it would have kept out is
+    // uncommitted work.
     let w = World::new("exclude-link");
     w.kept("feature/issue-7-default", &[("a.txt", "x\n")]);
     let elsewhere = w.dir.join("elsewhere");
@@ -2213,7 +2326,7 @@ fn an_exclude_that_is_a_link_is_not_followed() {
     fs::write(w.workspace.join("scratch.log"), "noise\n").unwrap();
     let mut h = w.host();
     let got = finish(&w.plan(), &mut h, &mut w.ports());
-    let why = ".git/info/exclude is a link";
+    let why = "holds work that was never committed";
     assert!(got.why.contains(why), "{}", got.why);
 }
 
@@ -2225,7 +2338,15 @@ fn a_byte_that_is_not_utf8_does_not_empty_what_a_program_printed() {
     let says = dir.join("says");
     write_exe(&says, "#!/bin/sh\nprintf 'main\\377\\n'\n").unwrap();
     let mut h = live(&says);
-    let got = h.run(GIT_BIN, &asked(vec!["x".to_string()]), &dir);
+    let got = h.run(
+        GIT_BIN,
+        &asked(vec!["for-each-ref".to_string()]),
+        &dir,
+        REFS,
+    );
     assert_eq!(got.status, Some(0), "{got:?}");
     assert_eq!(got.out, "main\u{fffd}\n", "{got:?}");
 }
+
+/// What a branch may bring: the attributes, the sizes and the pointers in it.
+mod branch;

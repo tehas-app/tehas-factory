@@ -2174,7 +2174,7 @@ pub(crate) mod tests {
         assert_eq!(run.global("user.name"), login);
         assert_eq!(
             run.global("user.email"),
-            crate::setup::noreply("369156487", &login)
+            tehas_core::accounts::noreply("369156487", &login)
         );
     }
 
@@ -2232,7 +2232,7 @@ pub(crate) mod tests {
         assert_eq!(plain("user.name"), login);
         assert_eq!(
             plain("user.email"),
-            crate::setup::noreply("369156487", &login)
+            tehas_core::accounts::noreply("369156487", &login)
         );
     }
 

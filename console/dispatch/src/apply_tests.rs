@@ -3854,6 +3854,42 @@ fn a_sweep_removes_an_issues_names_under_its_lock_and_no_other_issues() {
     assert!(works.join("tehas-work-51").exists());
 }
 
+/// What a killed finish left goes with its issue's workspace; one in use stays.
+#[test]
+fn a_sweep_takes_the_folder_of_a_killed_finish_of_its_issue() {
+    use tehas_core::finish_folder::{name, LOCK};
+    let mut t = world();
+    let works = t.dir.join("works");
+    fs::create_dir_all(works.join("tehas-work-5")).unwrap();
+    fs::write(works.join(".tehas-workspaces"), "").unwrap();
+    fs::create_dir_all(Home::new(&t.w.home).cycles_dir()).unwrap();
+    let ended = || {
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        gone.id()
+    };
+    let folder = |issue: u64, pid: u32| {
+        let dir = works.join(name(&format!("tehas-work-{issue}"), pid));
+        fs::create_dir_all(dir.join("repo")).unwrap();
+        tehas_core::testing::deeper_than_open_files(&dir);
+        fs::write(dir.join(LOCK), "").unwrap();
+        dir
+    };
+    let first = ended();
+    let (killed, used, other) = (folder(5, first), folder(5, 4_194_999), folder(51, first));
+    let lock = fs::File::open(used.join(LOCK)).unwrap();
+    lock.lock().unwrap();
+    let a = t.apply(json!([{"sweep": 5, "log": "removed what #5 left", "reason": {"kind": "aged", "issue": 5, "days": 7}}]));
+    assert_eq!(a.log, vec!["removed what #5 left"]);
+    assert!(!works.join("tehas-work-5").exists() && !killed.exists());
+    let container = tehas_core::finish_folder::container(5, first);
+    let asked: Vec<String> = t.calls();
+    let asked = asked.iter().filter(|c| c.contains(" rm "));
+    let want = format!("{} rm -f {container}", tehas_core::testing::DOCKER_BIN);
+    assert_eq!(asked.collect::<Vec<_>>(), [&want]);
+    assert!(used.exists() && other.exists());
+}
+
 #[test]
 fn a_sweep_that_cannot_remove_a_name_says_so_and_not_that_the_issue_is_gone() {
     let mut t = world();

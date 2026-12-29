@@ -197,6 +197,20 @@ impl Writer {
         out
     }
 
+    /// The folders that killed finishes of the issue left beside its workspace.
+    fn killed_finishes(&self, n: u64) -> Vec<tehas_core::finish_folder::Left> {
+        let work = Path::new(&self.host.work_dir);
+        let (Some(works), Some(base)) = (work.parent(), work.file_name()) else {
+            return Vec::new();
+        };
+        if !works.join(".tehas-workspaces").is_file() {
+            return Vec::new();
+        }
+        let mut left = tehas_core::finish_folder::left(works, &base.to_string_lossy());
+        left.retain(|l| l.issue == n);
+        left
+    }
+
     /// sweep_workspaces for one issue the decision found unused: its names
     /// removed under its lock, the first that cannot be ending it. A sweep
     /// for a closed issue reads the issue again first: open now, or not
@@ -235,9 +249,16 @@ impl Writer {
             return;
         };
         let mut said = false;
-        for e in self.leftovers(n) {
-            let shown = e.strip_prefix(&self.home).unwrap_or(&e);
-            let m = match std::fs::symlink_metadata(&e) {
+        // What a killed finish left goes with the rest, and one in use stays.
+        let killed = self.killed_finishes(n);
+        for run in &killed {
+            run.end_container(&self.docker);
+            tehas_core::finish_folder::flatten(&run.path);
+        }
+        let names = self.leftovers(n);
+        for e in names.iter().chain(killed.iter().map(|k| &k.path)) {
+            let shown = e.strip_prefix(&self.home).unwrap_or(e);
+            let m = match std::fs::symlink_metadata(e) {
                 Ok(m) => m,
                 Err(x) if x.kind() == std::io::ErrorKind::NotFound => continue,
                 // A name that cannot be looked at may still be there.
@@ -251,9 +272,9 @@ impl Writer {
                 }
             };
             let gone = if m.is_dir() {
-                std::fs::remove_dir_all(&e)
+                std::fs::remove_dir_all(e)
             } else {
-                std::fs::remove_file(&e)
+                std::fs::remove_file(e)
             };
             if gone.is_ok() {
                 said = true;
