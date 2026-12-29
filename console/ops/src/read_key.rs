@@ -790,6 +790,8 @@ enum Seen {
     Opens,
     /// There is one, and it does not.
     Shut,
+    /// There is one with no key in it, as another command leaves it.
+    Empty,
 }
 
 fn seen(folder: &ReadFolder, now: i64, id: Option<&str>) -> Seen {
@@ -798,6 +800,9 @@ fn seen(folder: &ReadFolder, now: i64, id: Option<&str>) -> Seen {
         Ok(None) => return Seen::Gone,
         Err(Unreadable) => return Seen::Shut,
     };
+    if store.items.is_empty() {
+        return Seen::Empty;
+    }
     let mut keys = store.items.iter().filter_map(Item::key);
     if !store.closed && keys.any(|k| !k.has_ended(now) && id.is_none_or(|id| k.id == id)) {
         Seen::Opens
@@ -824,11 +829,11 @@ fn became(folder: &ReadFolder, now: i64, id: Option<&str>, failed: &Failed) -> S
     match (id, found, &failed.if_gone) {
         (None, Seen::Opens, _) => format!("a key still opens what it did: the list of keys could not be taken away, or came back. {again}"),
         (Some(_), Seen::Opens, _) => format!("the key still opens what it did. {again}. To shut every key at once: {}", CLOSED.step),
-        (_, Seen::Shut, _) if failed.is_owed && !goes => "the keys are taken out, but their lines are not in the log, so an old list that is put back can open them. Mend that and run the command again".into(),
+        (_, Seen::Shut | Seen::Empty, _) if failed.is_owed && !goes => "the keys are taken out, but their lines are not in the log, so an old list that is put back can open them. Mend that and run the command again".into(),
         (None, Seen::Gone, _) if goes && !is_away => format!("every key is shut now: there is no list. But whether another command is about to write one could not be seen. {again} at once"),
         (_, Seen::Gone, Some(words)) => words.clone(),
-        (None, Seen::Gone, _) => format!("every key is shut now. But the log may have no line that they are taken out, so an old list that is put back can open them. {again}"),
-        (None, Seen::Shut, _) => format!("no key opens anything as things are, but the list of keys could not be taken away, and what it has opens again when that is mended. {again} at once"),
+        (None, Seen::Gone | Seen::Empty, _) => format!("every key is shut now. But the log may have no line that they are taken out, so an old list that is put back can open them. {again}"),
+        (None, Seen::Shut, _) => format!("no key opens anything as things are, but the list of keys could not be taken away, or came back, and what it has opens again when that is mended. {again} at once"),
         (Some(id), _, _) => format!("the key {id} opens nothing as things are, but the command could not do its work. {again}"),
     }
 }
