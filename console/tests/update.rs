@@ -14,6 +14,7 @@ use std::process::Command;
 use std::sync::Once;
 use std::time::{Duration, Instant};
 use tehas_core::home::{Home, State};
+use tehas_core::testdir::TestDir;
 use tehas_core::testing::write_exe;
 
 const UNITS: &str = "tehas-dispatch.timer tehas-mcp.service tehas-mcp-fetch.socket tehas-read.service tehas-preview.timer tehas-preview-sweep.timer tehas-clean.timer";
@@ -2941,7 +2942,7 @@ fn a_server_that_listens_and_cannot_be_stopped_stops_the_way_back() {
     let Some(arch) = release_arch() else {
         return;
     };
-    let mut h = Host::new("way-door");
+    let mut h = Host::on(TestDir::short());
     h.env("TEHAS_UPDATE_FROM", "release");
     instance_from_release(&mut h, &[]);
     host_at_release(&h, "v2.4.0");
