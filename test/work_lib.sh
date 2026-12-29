@@ -238,7 +238,7 @@ caps_table() {
 # What pi-rukas 2.2.0 answers to --capabilities, cut, the old verb with it.
 caps_good() {
   caps_table 2.2.0 \
-    '{"work-lean": {"flags": ["--json", "--merge", "--spec-intake", "--verify-full", "--verify-test", "--verify-roster", "--test-dir", "--test-glob", "--timeout", "--unprepared"]},
+    '{"work-lean": {"flags": ["--json", "--base", "--merge", "--spec-intake", "--verify-full", "--verify-test", "--verify-roster", "--test-dir", "--test-glob", "--timeout", "--unprepared"]},
       "work-classic": {"flags": ["--restart", "--continue-pr", "--json", "--timeout"]}}' \
     '{"resultFromMemory": true, "cycleDeadline": true, "handoffChannel": true, "restartClearsAttention": true, "workLeanResultSchema": 5, "leanDeadline": true, "leanHandoffHost": true}'
 }
