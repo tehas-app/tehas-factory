@@ -251,7 +251,7 @@ fn the_run_leaves_nothing_standing_after_its_answer() {
     let state = tehas_operator::rundirs::RunDirs::plugin_state(
         &op,
         "tool-law",
-        "https://github.com/acme/law",
+        "https://code.example.org/acme/law",
     )
     .expect("the plugin's own directory opens");
     assert_eq!(
