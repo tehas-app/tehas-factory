@@ -547,7 +547,7 @@ pub(crate) fn too_old(vars: &Vars) -> Option<String> {
     };
     let (major, minor) = rukas::LINES.floor;
     Some(format!(
-        "tehas: PI_RUKAS_FOLLOW={follow} {why} set PI_RUKAS_FOLLOW=release:{major}.{minor}, or a commit or branch of v{floor} or later, or drop the line to follow the pin this release carries (see {file})"
+        "tehas: PI_RUKAS_FOLLOW={follow} {why} drop the line to follow the pin this release carries, or name a commit or branch of v{floor} or later, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:{major}.{minor} (see {file})"
     ))
 }
 
@@ -788,7 +788,7 @@ mod tests {
         for old in [format!("commit:{}", commits[0]), "branch:at-2.1.1".into()] {
             assert_eq!(
                 said(&old).unwrap(),
-                format!("tehas: PI_RUKAS_FOLLOW={old} names pi-rukas v2.1.1, older than the v2.2.0 the sandbox image of this release needs; set PI_RUKAS_FOLLOW=release:2.2, or a commit or branch of v2.2.0 or later, or drop the line to follow the pin this release carries (see {see})")
+                format!("tehas: PI_RUKAS_FOLLOW={old} names pi-rukas v2.1.1, older than the v2.2.0 the sandbox image of this release needs; drop the line to follow the pin this release carries, or name a commit or branch of v2.2.0 or later, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:2.2 (see {see})")
             );
         }
         for good in [
@@ -836,7 +836,7 @@ mod tests {
             );
             assert!(line.contains(&why), "{line}");
             assert!(
-                line.contains(&format!("{end} set PI_RUKAS_FOLLOW=release:2.2,")),
+                line.contains(&format!("{end} drop the line to follow the pin this release carries, or name a commit or branch of v2.2.0 or later, or, on a host that runs 2.4 already, set PI_RUKAS_FOLLOW=release:2.2 (")),
                 "{line}"
             );
             assert_eq!(line.contains("try again"), end == again, "{line}");

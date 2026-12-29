@@ -279,7 +279,7 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ### Adopter action
 
-**This is an alpha that nobody has run as a whole, and no issue has gone to a merged pull request on it. Use a machine that you can lose, not a factory that you need. The steps below were checked by reading the code, and none was run.**
+**This is an alpha that nobody has run as a whole, and no issue has gone to a merged pull request on it. Use a machine that you can lose, not a factory that you need. The steps below were checked by reading the code. Steps 1, 2, 6 to 10 and 13 to 16 were also run in part, on test machines without an App and with the files of the release laid down by hand. `tehas update` itself was not run, and neither were steps 3 to 5, 11, 12 and 17.**
 
 They are for a host on v2.3.2 that was installed from a release (it has `~/tehas/current`), with no industry before it: industry v2.3.2 takes no factory to 2.4. `tehas version` says what runs; an older host goes to v2.3.2 first, by the page of that release. "The manual" is [this release's page of `tehas update`](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.1/host/docs/tools-update.md), for the one on the host is still that of 2.3. `instance.env` lies in the folder that `~/.config/tehas/instance-dir` names, else in `~/.config/tehas`.
 
@@ -301,13 +301,13 @@ They are for a host on v2.3.2 that was installed from a release (it has `~/tehas
 
 7. `tehas update --to v2.4.0-alpha.1`; a plain `tehas update` passes over an alpha. No step of root is needed. It stops with 78 and switches nothing when a line of step 2 is still there. It copies the state store, moves it to a newer schema and builds the sandbox image on pi-rukas 3.0, or on the commit or branch that you kept. It worked when `tehas version` begins with `tehas v2.4.0-alpha.1` and `tehas state check` says `integrity   ok`.
 
-8. **Move the host's own pi-rukas:** `~/tehas/current/bootstrap.sh user`, as the last lines of the update ask. It worked when `~/tehas/current/install.sh --check` says `Dependencies: OK`.
+8. **Move the host's own pi-rukas:** `~/tehas/current/bootstrap.sh user`, as the last lines of the update ask. Where the sandbox image is not built yet it builds it too, which takes some ten minutes. It worked when `~/tehas/current/install.sh --check` says `Dependencies: OK`.
 
 **After it, before the factory starts again**
 
-9. **If cycles are to merge their own pull requests,** two things are needed now: `TEHAS_CYCLE_MERGE=on` in `instance.env`, and `"autoMerge": true` in the project's `.pi/work.json`. A sentence in `AGENTS.md`, which was enough on v2.3.2, is not. A pull request that a cycle opened before the update still waits for a person. It worked when `tehas status` has the line `merge     a cycle may merge its own pull request` and the command of step 4 with `.autoMerge` prints `true`.
+9. **If cycles are to merge their own pull requests,** two things are needed now: `TEHAS_CYCLE_MERGE=on` in `instance.env`, and `"autoMerge": true` in the project's `.pi/work.json`. A sentence in `AGENTS.md`, which was enough on v2.3.2, is not. A pull request that a cycle opened before the update still waits for a person. It worked when, in a shell opened after that, `tehas status` has the line `merge     a cycle may merge its own pull request`, and the command of step 4 with `.autoMerge` prints `true`.
 
-10. **Take out the settings that do nothing any more:** `TEHAS_DESIGN`, `TEHAS_SITE_INDEXING`, `TEHAS_SITE_ANALYTICS_SRC`, `TEHAS_SITE_ANALYTICS_NAME`, `TEHAS_SITE_ANALYTICS_COOKIE` and `TEHAS_COMMENT_APPROVAL`. The last one not before the update has ended, for the update reads it. It worked when `tehas status` no longer names one.
+10. **Take out the settings that do nothing any more:** `TEHAS_DESIGN`, `TEHAS_SITE_INDEXING`, `TEHAS_SITE_ANALYTICS_SRC`, `TEHAS_SITE_ANALYTICS_NAME`, `TEHAS_SITE_ANALYTICS_COOKIE` and `TEHAS_COMMENT_APPROVAL`. The last one not before the update has ended, for the update reads it. It worked when `tehas limit` no longer names one.
 
 11. **Look at issues with `tehas:refine`.** It starts nothing now, and holds a start by `tehas:ready`, `tehas:blocked` or `tehas start`; an answered retry, a refresh and `tehas:finish` go on. Take it off where a start may begin. A plan is asked for with `tehas:plan`.
 

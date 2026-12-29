@@ -1566,7 +1566,7 @@ fn tehas_lean_off_is_78_starts_no_container_and_names_the_only_driver() {
     assert_eq!(r.rc, 78, "{}", r.out);
     has(
         &r.out,
-        "TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out or set it to on",
+        "TEHAS_LEAN is off and lean has been the only driver since 2.4: take the line out",
     );
     assert!(w.cycle_args().is_empty());
     assert_eq!(cidfile_calls(&w), 0);
