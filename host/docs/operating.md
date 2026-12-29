@@ -2867,7 +2867,10 @@ api`](/api#tehas-api) names it `millwright`.
   keeps it: its characters outside the field's set, then its first bytes up to
   the field's bound (`step` 40 of `[A-Za-z0-9_.-]`, `cap` 80 of those and `:`,
   `park_reason` and `failure_kind` 40 of `[a-z-]`, `failure_cause` 60 of the
-  set of `cap`). Two parks with the same
+  set of `cap`). Of a lean cycle `step` is the one before it handed the issue
+  back, such as `ci`, and when its own check was red the cause is
+  `ci:full`, the one check that pi-rukas 3.0 names, so two stops on it have the
+  same `sig`. Two parks with the same
   `sig` stopped the same way. The free text of a park stays out of the
   marker. Only the bot's comments count: a reader ignores the line in
   anyone else's.

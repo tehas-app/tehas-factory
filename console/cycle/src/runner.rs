@@ -426,10 +426,11 @@ fn outcome_of(r: &Node<RunResult>, issue: u64) -> Option<Outcome> {
         Node::Object(u) => u.clone(),
         Node::Other => return None,
     };
-    let last_step = match e.steps.items().iter().rfind(|s| !s.hides()) {
-        Some(Node::Object(s)) => said(&s.step),
-        _ => String::new(),
-    };
+    let steps = e.steps.items().iter().filter(|s| !s.hides());
+    let steps: Vec<String> = steps
+        .map(|s| s.object().map(|s| said(&s.step)).unwrap_or_default())
+        .collect();
+    let last_step = tehas_core::outcome::stopped_at(&steps).to_string();
     let handoff = e.handoff.object().cloned().unwrap_or_default();
     Some(Outcome {
         status: said(&e.status),
@@ -974,6 +975,18 @@ mod tests {
         let o = outcome(r, 7).unwrap();
         assert_eq!(o.status, "handoff");
         assert_eq!(o.last_step, "bx");
+        for (steps, last) in [
+            (
+                r#"{"step":"ready"},{"step":"ci"},{"step":"handback"}"#,
+                "ci",
+            ),
+            (r#"{"step":"handback"},{"step":"review"}"#, "review"),
+            (r#"{"step":"handback"}"#, "handback"),
+            (r#"{"step":""},{"step":"handback"}"#, "handback"),
+        ] {
+            let r = r.replace(r#"{"step":"a"},{"step":"b x"}"#, steps);
+            assert_eq!(outcome(&r, 7).unwrap().last_step, last, "{steps}");
+        }
         assert_eq!(o.usage.input, Number::from(3));
         assert_eq!(o.usage.output, Number::from(0));
         assert_eq!(o.build_commit, "abc");

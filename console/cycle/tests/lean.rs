@@ -497,6 +497,51 @@ fn a_lean_run_with_no_pull_request_parks_with_its_reason() {
     );
 }
 
+/// The `step` and the `sig` of the park marker of a stop without a pull
+/// request, its steps and its checks as given.
+fn park_of(steps: &[&str], kind: &str, checks: &str) -> (String, String) {
+    let checks: Value = serde_json::from_str(checks).unwrap();
+    let mut d: Value = serde_json::from_str(&doc("nopr")).unwrap();
+    let entry = &mut d["issues"][0];
+    entry["steps"] = steps.iter().map(|s| json!({"step": s})).collect();
+    entry["failure"]["kind"] = json!(kind);
+    entry["gates"] = json!({"verify": checks});
+    let r = read("park-of", &d.to_string(), 10, json!([]), "lean");
+    let (_, comment) = said(&r);
+    let field = |name: &str| {
+        let word = comment.split(' ').find_map(|w| w.strip_prefix(name));
+        word.unwrap_or_else(|| panic!("no {name}: {comment}"))
+            .to_owned()
+    };
+    (field("step="), field("sig="))
+}
+
+/// Stops of different steps, or on different checks, are different parks; the
+/// same stop is the same one.
+#[test]
+fn lean_stops_that_differ_have_different_signatures() {
+    let red = |tier: &str, criteria: &str| {
+        format!(r#"[{{"state":"ci","kind":"red","tiers":["{tier}"],"criteria":{criteria}}}]"#)
+    };
+    let full = red("full", "null");
+    let ci = ["ready", "direct", "publish", "review", "ci", "handback"];
+    let seen = [
+        park_of(&ci, "verify", &full),
+        park_of(&ci, "verify", &red("fast", "null")),
+        park_of(&ci, "verify", &red("full", r#"["AC2"]"#)),
+        park_of(&["ready", "direct", "handback"], "process", "[]"),
+        park_of(&["ready", "direct", "publish", "handback"], "process", "[]"),
+    ];
+    assert_eq!(
+        seen.iter().map(|(step, _)| &**step).collect::<Vec<_>>(),
+        ["ci", "ci", "ci", "direct", "publish"]
+    );
+    for (i, (_, sig)) in seen.iter().enumerate() {
+        assert!(seen[..i].iter().all(|(_, s)| s != sig), "{i}: {seen:?}");
+    }
+    assert_eq!(park_of(&ci, "verify", &full), seen[0]);
+}
+
 /// The park record's reason.
 fn park_reason(r: &Report) -> Option<String> {
     let words = r.actions.iter().find_map(|a| match a {
