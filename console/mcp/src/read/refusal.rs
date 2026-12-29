@@ -239,9 +239,30 @@ impl From<ReadError> for Refusal {
                 Refusal::NoSource(Source::Runs)
             }
             ReadError::Source(bad) => match (&bad.file, &bad.fault) {
-                (SourceFile::RunLog(_), Fault::TooLarge) => Refusal::LogTooLarge,
+                (SourceFile::RunLog(_), Fault::TooLarge | Fault::TooManyLines) => {
+                    Refusal::LogTooLarge
+                }
                 (file, _) => Refusal::NoSource(Source::from(file)),
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The harm: a reader takes a log that is never served for one that a later
+    /// try may give.
+    #[test]
+    fn a_log_over_either_bound_is_too_large_and_no_fault_of_the_source() {
+        let of = |file: SourceFile, fault| Refusal::from(file.bad(fault));
+        for fault in [Fault::TooLarge, Fault::TooManyLines] {
+            assert_eq!(
+                of(SourceFile::RunLog("err"), fault.clone()),
+                Refusal::LogTooLarge
+            );
+            assert_eq!(of(SourceFile::Runs, fault), Refusal::NoSource(Source::Runs));
         }
     }
 }

@@ -674,6 +674,8 @@ fn a_log_that_is_not_served() {
         .and_then(|f| f.set_len(16 * 1024 * 1024 + 1))
         .unwrap();
     both("err is over 16 MiB and is not served");
+    w.put(&at, "\n".repeat(1_000_001));
+    both("err has over 1,000,000 lines and is not served");
     w.put(&at, "0123456789");
     w.says(
         "factory_log",
