@@ -2089,6 +2089,28 @@ mod tests {
         assert!(stuck.contains(STUCK.trim()), "{stuck}");
     }
 
+    /// The words of the cycle's record are masked as the comment shows them.
+    #[test]
+    fn the_report_comment_shows_no_part_of_what_was_masked() {
+        let token = format!("ghp_{}", "Q".repeat(36));
+        for (c, within) in tehas_core::testing::spread(&token) {
+            let body = format!("It stopped at {within} there.");
+            let result = serde_json::json!({"schemaVersion": 5, "issues": [
+                {"issue": 7, "status": "parked", "handoff": {"body": body}}]});
+            let read = crate::runner::outcome(&result.to_string(), 7).expect("an outcome");
+            assert!(read.handoff_body.starts_with("It stopped at "), "{c:?}");
+            let Action::Comment { ok, stuck } =
+                comment_of(&|s| format!("{}{s}", read.handoff_body))
+            else {
+                panic!("a comment");
+            };
+            for t in [ok, stuck] {
+                assert!(!t.contains("QQQQ"), "{c:?}: {t}");
+                assert!(t.contains("*** there."), "{c:?}: {t}");
+            }
+        }
+    }
+
     /// A cycle that wrote no result: the report reads only what tehas work
     /// left beside it. `notes` are the files of state/cycles/<issue>.*.
     fn notes(notes: Vec<(&str, &str)>) -> Report {

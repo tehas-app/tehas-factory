@@ -731,6 +731,22 @@ mod tests {
         }
     }
 
+    /// A plan that is cut is masked as it will stand, with the characters left
+    /// out that no plan holds.
+    #[test]
+    fn a_plan_that_is_cut_is_masked_as_it_will_stand() {
+        let token = format!("ghp_{}", "Q".repeat(36));
+        for c in ['\u{2028}', '\u{2029}', '\0', '\u{1b}', '\u{ad}'] {
+            let within = crate::testing::spread_by(&token, c);
+            for before in [100, CLIP - 60, CLIP - 20] {
+                let spec = format!("{}{within}{}", "x ".repeat(before / 2), " y".repeat(CLIP));
+                let (_, body) = text_over(&json!({"title": "t", "spec": spec}), &json!({}));
+                assert!(body.ends_with(NOTE), "{c:?} at {before}");
+                assert!(!body.contains("QQQQ"), "{c:?} at {before}");
+            }
+        }
+    }
+
     /// What is written never passes the length a comment holds, and a body
     /// that would end up with two blocks keeps neither of the two it did not
     /// choose.

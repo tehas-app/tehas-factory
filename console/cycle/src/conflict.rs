@@ -330,7 +330,7 @@ fn read(wait: &str, tree: &str, branch: &str, head: &str) -> Judged {
             let why = why.to_string();
             return Judged::Unreadable(format!(
                 "git merge-tree could not be started: {}",
-                tehas_core::mask::mask(&why)
+                masked(&why)
             ));
         }
     };
@@ -496,6 +496,26 @@ mod tests {
         let said = said(&note(7, branch, &[path])).unwrap();
         assert!(!has_marker(&said), "{said}");
         assert!(said.contains("docs/"), "{said}");
+    }
+
+    /// A path and git's own words are masked as the comment shows them, with
+    /// what it leaves out of them left out.
+    #[test]
+    fn a_path_and_a_reason_are_masked_as_they_are_shown() {
+        let token = format!("ghp_{}", "Q".repeat(36));
+        for (c, within) in tehas_core::testing::spread(&token) {
+            let paths = said(&note(7, "main", &[format!("docs/{within}.md")])).unwrap();
+            assert!(!paths.contains("QQQQ"), "{c:?}: {paths}");
+            let Judged::Unreadable(why) = too_slow(format!("fatal: {within} end\n").as_bytes())
+            else {
+                panic!("a read that was too slow");
+            };
+            let why = disarm(&why);
+            assert!(
+                why.ends_with("s: fatal: ghp_*** end") || why.ends_with("s: fatal: *** end"),
+                "{c:?}: {why}"
+            );
+        }
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {

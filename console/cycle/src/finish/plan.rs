@@ -250,4 +250,14 @@ mod disarm_tests {
         assert!(!has_marker(&b), "{b}");
         assert!(b.starts_with("Fixes #5."), "{b}");
     }
+
+    #[test]
+    fn the_draft_body_masks_the_reason_as_it_shows_it() {
+        let token = format!("ghp_{}", "Q".repeat(36));
+        for (c, within) in tehas_core::testing::spread(&token) {
+            let b = body(5, &format!("see {within} there"), "main", true);
+            assert!(!b.contains("QQQQ"), "{c:?}: {b}");
+            assert!(b.contains("***"), "{c:?}: {b}");
+        }
+    }
 }

@@ -78,6 +78,12 @@ impl Trace {
         self.cuts.iter().filter(|c| !c.marker).map(|c| c.of.clone())
     }
 
+    /// The raw stretches where a marker stands, in order.
+    pub(super) fn markers(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        let stand = self.cuts.iter().filter(|c| c.marker && !c.at.is_empty());
+        stand.map(|c| c.of.clone())
+    }
+
     /// The text after this one, which stands behind it in the raw text too.
     pub(super) fn push(&mut self, next: &Trace) {
         self.push_part(next, 0..next.text.len());
