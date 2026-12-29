@@ -96,7 +96,10 @@ impl Ask for Given {
         })
     }
 
-    fn checks(&mut self, _: &str) -> Option<Overall> {
+    /// Of the head of a pull request it holds, and of no other commit.
+    fn checks(&mut self, head: &str) -> Option<Overall> {
+        let prs = self.0.get("prs")?.as_array()?;
+        prs.iter().find(|p| p["headCommit"] == head)?;
         serde_json::from_value(self.0.get("checks")?.clone()).ok()
     }
 }
@@ -2584,7 +2587,7 @@ mod tests {
             "record": { "cycle": { "attempt": 1 } },
             "github": { "prs": [{
                 "url": "https://fake.test/acme/widget/c/9", "number": 9, "state": "OPEN", "isDraft": draft,
-                "body": "Fixes #7", "title": "x", "headRefName": "feature/x"
+                "body": "Fixes #7", "title": "x", "headRefName": "feature/x", "headCommit": "abc"
             }], "attention": false, "checks": checks },
         });
         let mut f = Facts::from_json(&facts).expect("the facts read");
