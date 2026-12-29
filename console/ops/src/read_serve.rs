@@ -428,6 +428,11 @@ fn start_front(run: &Run, listen: SocketAddr) -> Result<Part, Refused> {
     Ok(front)
 }
 
+/// Whether the read interface is switched on for this program.
+pub fn is_switched_on() -> bool {
+    switch::given() == Some(true)
+}
+
 /// Whether a read server may listen in this home, asked at the socket of its
 /// part on the host. The name that an ended one leaves answers nobody. What
 /// cannot be asked is not known, and counts as one that does.

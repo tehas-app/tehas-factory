@@ -566,9 +566,12 @@ reads a log. `tehas-read.service` then starts it anew. At a stop the
 journal can have docker's own line `Error waiting for container` beside it, which means
 nothing more.
 
-The answers have no links yet: where a tool of the MCP server gives the address of an
-issue or a pull request on the code host, the answer here leaves it out. Only the
-issues that a planning run filed have theirs, for the runs' own record holds it.
+A run in the answers has the addresses of its issue and its pull request on the code host.
+Each [`tehasbot status`](/tools-health#tehasbot-status-and-the-console) writes them to `~/tehas/mcp/links.json`,
+for the server has no way to the adapter. A run that is newer than the last status has none until
+the next, which comes within some five minutes. Without an adapter there are none. When the adapter
+gives no address, the log of the poll has a line that begins `WARN no new links for the read
+interface`, and the links that are there stay.
 
 Logs are read and masked one at a time, and the turn goes round by key. A read waits
 three seconds for its turn at most and is then refused with `busy`. At most eight

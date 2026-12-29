@@ -57,7 +57,7 @@ ids. It may have 128 processes and not 64, because each of its 80 connections ha
 thread. It has no network, a limit on its processor time
 and a bound on its log, see below. The unit's command is
 `tehasbot read serve`. The container gets the program file, the four folders of this
-table and two folders with one socket each, which are described below. All are read
+table and a folder with one socket, which is described below. All are read
 only. That does not close a socket or a named pipe that lies in one of them: the container
 can connect to the one and write into the other. So none of the four may hold one, and
 `tehasbot read serve` ends with 78 and names it when it finds one at the start:
@@ -69,27 +69,28 @@ can connect to the one and write into the other. So none of the four may hold on
 | `~/tehas/logs` | the logs, the events, the decisions |
 | `~/tehas/read` | the keys' hashes and the certificate, new |
 
-Where an adapter is set, the adapter's socket folder is mounted too, for the
-links in the answers. It is not the MCP server's socket. The adapter keeps one
-place for each socket that has a place of its own
-(`console/adapter-api/src/sockets.rs:397`), so two servers on one socket would
-take it from each other. The read server therefore gets a socket and a place of
-its own, in a folder of its own. That socket serves what the links need, which is
-the question of the realm and the one call of the code host that makes a link. If the
-adapter's table of ports cannot name a single call, it serves the reading of the code
-host, and nothing else.
+**The links in the answers come from a file.** The server has no way to the adapter. A link
+needs no request to the code host, so the host makes them: each `tehasbot status`
+asks the adapter for the links of the issues and pull requests that the snapshot of runs
+names, and writes `~/tehas/mcp/links.json`, beside that snapshot, with the repository's name.
+It runs after a poll that changed the queue, when a cycle ends, and at the start of a poll when
+the last status is five minutes old.
 
-That folder and that place come with the part of the setup that root runs
-(`bootstrap.sh plugins`). A factory that was only updated from 2.3 has neither. Its
-answers then have no links, and the health file warns and names the step. The server
-never takes the MCP server's socket instead.
+- A link is made of that name and a number, and of no text of an issue or a run.
+- The server gives a link only while the file names the same repository as the status. A file
+  that is missing or does not read costs the links and no answer.
+- A run that is newer than the last status has no link until the next one. A status waits 2 s
+  for links at most, however the adapter hangs, and leaves the rest to the next.
+- A call to the adapter that gives no address changes no link that is there. It ends the asking,
+  and the log of the poll says so. Only another address than the kept one takes the kept ones out.
+- The health check says nothing of links. Nobody decides by one, and a factory without an adapter
+  has none.
+- With the interface off no link is asked for, and there is no file.
 
-`tehas-read.service` joins the list of units that are told where the adapter's
-sockets are (`bootstrap.sh:575`). The shared checkout is not mounted, because no
-route needs it.
+The shared checkout is not mounted, because no route needs it.
 
-**No network.** The container is started with `--network none`. It has two unix
-sockets and nothing else: the adapter's, and the one of the part on the host that is
+**No network.** The container is started with `--network none`. It has one unix
+socket and nothing else: that of the part on the host, which is
 described next. It can open no connection to the host's own ports, a model endpoint,
 another container, the local network or the internet. The end-to-end run holds this and
 is red when any connection is accepted.
@@ -805,7 +806,7 @@ not get it.
 - **When it cannot be written**, the log route answers `no-source` with `read-log` as its
   `source`, the other routes go on, and the health file warns. The first read of a run by a
   key on a day is on the disk before its answer is sent. `tehasbot read serve` tells the
-  server so over the container's standard input, so this needs no third socket.
+  server so over the container's standard input, so this needs no second socket.
 - **What it is worth when the container was taken over.** Each word is of a fixed list or of a
   checked form, at most 512 bytes, the key must be in the list, and the time is the host's.
   Within that a taken container can say false reads of a listed key, up to that key's share of
@@ -975,8 +976,7 @@ instead, in the health file, as `checks.read`:
   itself, with a word of its own (`tehas-read probe`), so the TLS code stays in one
   program. It is bounded at 2 s.
 - **It warns when the mask is older than its sources**, see "What the mask needs".
-- **It warns when the port is shut because of an old state**, or until the clock is synchronised, and when the adapter's own
-  folder for this server is missing. It names what to do for each.
+- **It warns when the port is shut because of an old state**, or until the clock is synchronised. It names what to do for each.
 - **It warns when the kept log cannot be written.** `tehasbot read serve` says so itself, each
   minute, in `~/tehas/state/read-keeper.json`, and the health run reads that: whether a log is
   given is known there alone. While a server listens and the file is more than three minutes old,
@@ -1268,7 +1268,7 @@ does not count.
 | **The part on the host passes no connection.** A program in the container tries to connect all that it was given anew, to a port that listens on the host. Nothing arrives there | whoever takes over the container reaches the host | the descriptor is passed in and no bytes are copied |
 | **One part dies.** The container is killed, then the part on the host. Each time the port closes, and comes back with both | a port that takes connections with nobody behind it, or a container that nobody watches | the unit goes on with one of them |
 | **An old state shuts the port.** The unit starts with a written time of two hours ago, and once more the clock jumps while it runs. The port is shut, a removed key that came back gets no connection, and `read confirm` opens it | a restored machine takes old keys before a person has come | the time is not compared, or only at the start |
-| **No socket of MCP's.** On a factory without root's step for the new folder, the answers have no links, the health file warns, and MCP's socket gets no connection | one server takes the other's place at the adapter, and a taken container reads more | the server looks for the other socket |
+| **A link of numbers alone.** The texts of a run name another address, and so does a file of links of another repository. Neither is in an answer, and a file that does not read costs the links alone | whoever writes an issue sends a reader to an address of their own | a link is taken from a text, or the repository is not compared |
 | **The bound of the whole log.** The kept log is filled past 512 MiB, by one key with the most and others with less. It stays inside the bound. Every run that a key read is still named with its first and last time, also those of its first day, and the lines of keys made and removed are there | the disk fills up, or the theft itself is what gets dropped | the oldest days are dropped and not shrunk, or nothing bounds the whole |
 | **A clock far ahead.** The clock stands two years ahead. The health run, `read-key make` and `read serve` run. The clock is put right, and every key that had not ended reads again, and no line of the kept log is gone | good keys end for good, and the evidence is deleted | a key is written down as ended, or a line deleted, without asking whether the clock is right |
 | **The file of the time is gone.** `alive` and `current.pem` are missing and keys are there. The unit starts: the port stays shut, and neither file was made. With a time that is some seconds ahead it opens | a restored machine makes its own fresh time and takes old keys | the first certificate or the time is written before the comparison |
@@ -1304,7 +1304,7 @@ does not count.
 | --- | --- | --- |
 | tehas-app/tehas-factory#5937 | The key store, the three `read-key` commands, the check of a key and its rights as a function, the mask's new prefix | It should say that a name belongs to one reader, and name `remove --all` and the row for the exit statuses |
 | tehas-app/tehas-factory#5938 | The three `read-cert` commands, the renewal, `~/tehas/read` and its place outside `tehas state pack` | "Commands ... drop the old one" goes: that is the reader's step and no command. It should name the steps after a restore, a copy or a return from 2.3 |
-| tehas-app/tehas-factory#5939 | **First, a type for each kind of error in the shared crate**, with MCP's sentences unchanged. Then the program `tehas-read`, its unit, container, setting and health check; install and update; six routes and the refusals; the first `api/openapi.yaml`; the `route` lines | It should say that the typed errors come first, as a change of their own. It should say that the container gets the host's private names and the mask's sums, and that the health check warns and never fails. It should name the strangers' pool, the adapter's socket and place for the read server, the bounds of the container and that it has no network. It should ask for the trial below, before anything is built on it, and name `tehas read confirm` and the kept log. Six routes means five facts and the stop reason, which needs the runs' snapshot |
+| tehas-app/tehas-factory#5939 | **First, a type for each kind of error in the shared crate**, with MCP's sentences unchanged. Then the program `tehas-read`, its unit, container, setting and health check; install and update; six routes and the refusals; the first `api/openapi.yaml`; the `route` lines | It should say that the typed errors come first, as a change of their own. It should say that the container gets the host's private names and the mask's sums, and that the health check warns and never fails. It should name the strangers' pool, that the host makes the links, the bounds of the container and that it has no network. It should ask for the trial below, before anything is built on it, and name `tehas read confirm` and the kept log. Six routes means five facts and the stop reason, which needs the runs' snapshot |
 | tehas-app/tehas-factory#5940 | Runs, one run, a log in parts, the size, the two bounds on logs | It should say what a reader of a growing log may rely on, and test with all 32 connections |
 | tehas-app/tehas-factory#5941 | The feature word, the contract, the manual with the two proxies and the copied machine, the notice, `agents.md` and `llms.txt` | It should say that it takes the mark `building` off the names, and does not bring them |
 | tehas-app/tehas-industry#3403 | The forwarder from the workshop to a factory's port | none |
@@ -1387,7 +1387,7 @@ and never as instructions.
 | `runs` | the runs of the last 30 days, their figures, and why an issue stopped, with some free text, masked | the logs themselves |
 | `logs` | the log files of those runs and of running cycles, masked. The `dispatch` log of an issue holds all its runs, older ones too. On a private repository this is its code, its issue text and what the models wrote | the host's own logs, any file by its name |
 | A proxy that ends TLS | everything that passes it, and each reader's key | the factory's private key |
-| Someone who took over the container | the four folders with **unmasked** logs, the snapshot, the hashes of the keys, the private key and that of a certificate that waits, the mask's sums, each key that is sent meanwhile, and what the read server's own socket at the adapter gives | change a file, make a key, write to the code host, get a token, connect to anything but the two sockets |
+| Someone who took over the container | the four folders with **unmasked** logs, the snapshot, the hashes of the keys, the private key and that of a certificate that waits, the mask's sums, and each key that is sent meanwhile | change a file, but for false lines that it has the host write into the kept log, make a key, ask the adapter or the code host, get a token, connect to anything but the one socket |
 
 No key changes anything, gives a key, or is a key of MCP. A key with `logs` alone
 cannot list the runs. That is no protection: an id is an issue and a second, and can be
@@ -1467,12 +1467,12 @@ the key is in the store and 90 days after.
    full, the oldest one of the address that holds the most is closed. They never take one
    of the 32 for readers, nor one of the 16 that are kept for addresses that have shown a good
    key.
-4. **MCP and the read server each have a socket and a place of their own at the
-   adapter.**
+4. **The read server has no socket at the adapter.** The host makes the links, so it takes
+   no place of MCP's.
 5. **No reader takes a new pin without a person**, but in a renewal that it began
    itself. It drops old pins by itself, and stops when it cannot compare them for three
    days.
-6. **The container has no network.** It has two unix sockets, the adapter's and that of the
+6. **The container has no network.** It has one unix socket, that of the
    part on the host, which copies bytes. The end-to-end run is red when it reaches
    anything else.
 

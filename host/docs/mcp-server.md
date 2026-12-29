@@ -55,8 +55,8 @@ each given to it read only:
 
 - `~/tehas/live/`, the dashboard's data: the docs server publishes
   [some of these files](/api#files-under-live) under `/live/`, and `/health`;
-- `~/tehas/mcp/`, the two files `tehasbot status` asks `analytics` to write on
-  each poll: the sessions snapshot `sessions.jsonl` and the outcomes counts
+- `~/tehas/mcp/`, the two files `tehasbot status` asks `analytics` to write each
+  time it runs: the sessions snapshot `sessions.jsonl` and the outcomes counts
   `outcomes.jsonl`, each with a `.stamp` line beside it, and the
   [tickets](#tickets) the status run reads from the adapter. All are private to the
   tehas user and never published;

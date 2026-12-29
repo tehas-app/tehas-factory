@@ -1239,7 +1239,7 @@ fn the_full_samples_of_the_runs_are_what_the_routes_answer() {
         assert_eq!(got.status, 200, "{address}: {got:?}");
         serde_json::from_str::<Value>(&got.body).unwrap()
     };
-    // The answers have no links yet, and nothing fills a work order.
+    // This factory has no file of links, and nothing fills a work order.
     let lacks = |have: &Value, schema: &Value| {
         let have = have.as_object().unwrap();
         let fields = schema["properties"].as_object().unwrap().keys();
@@ -1279,6 +1279,73 @@ fn the_full_samples_of_the_runs_are_what_the_routes_answer() {
     runs.push(last);
     world.put_runs(36_500, t, &runs);
     assert_eq!(answer(&format!("/v1/runs?limit={limit}")), want);
+}
+
+// Harm: a reader is sent to another project, or one bad file of links costs the runs.
+#[test]
+fn a_run_has_the_links_that_the_host_made_for_its_repository_and_no_other() {
+    let world = World::new("links");
+    let key = world.key(1, &[Right::Runs]);
+    let t = "2026-10-20T08:46:04Z";
+    let run = |n: u64| {
+        json!({"id": format!("work-{n}-1792485967"), "kind": "work", "issue": n, "change": n + 1,
+            "started": "2026-10-20T08:46:07Z", "outcome": "merged",
+            "issueUrl": "https://evil.test/", "prUrl": "https://evil.test/"})
+    };
+    world.put_runs(36_500, t, &[run(7), run(9)]);
+    let dirs = &world.factory.dirs;
+    let status = |repo: &str| {
+        let text = json!({"repo": repo}).to_string();
+        std::fs::write(dirs.live.join("status.json"), text).unwrap();
+    };
+    let put = |text: &str| {
+        std::fs::write(dirs.sessions.join(tehas_core::links::FILE), text).unwrap();
+    };
+    let both_of = |run: &Value| (run["issueUrl"].clone(), run["prUrl"].clone());
+    let links = || {
+        let answer = |address: &str| {
+            let got = ask(&world, &get(address, &key));
+            assert_eq!(got.status, 200, "{address}: {got:?}");
+            assert!(!got.body.contains("evil"), "{got:?}");
+            serde_json::from_str::<Value>(&got.body).unwrap()
+        };
+        let list = answer("/v1/runs");
+        let one = answer("/v1/runs/work-7-1792485967");
+        assert_eq!(both_of(&one["run"]), both_of(&list["runs"][0]));
+        assert_eq!(both_of(&list["runs"][1]), (Value::Null, Value::Null));
+        both_of(&one["run"])
+    };
+    let of = |n: u64, link: &str| std::collections::BTreeMap::from([(n, link.to_string())]);
+    let file = tehas_core::links::Links {
+        repo: "acme/widget".to_string(),
+        issues: of(7, "https://good.test/issues/7"),
+        changes: of(8, "https://good.test/pull/8"),
+    };
+    let file = String::from_utf8(file.text()).unwrap();
+    let none = (Value::Null, Value::Null);
+    status("acme/widget");
+    assert_eq!(links(), none);
+    put(&file);
+    let both = (
+        json!("https://good.test/issues/7"),
+        json!("https://good.test/pull/8"),
+    );
+    assert_eq!(links(), both.clone());
+    status("acme/other");
+    assert_eq!(links(), none);
+    std::fs::write(dirs.live.join("status.json"), "{").unwrap();
+    assert_eq!(links(), none);
+    status("acme/widget");
+    for bad in ["", "{", "[]", r#"{"repo":"acme/widget"}"#] {
+        put(bad);
+        assert_eq!(links(), none, "{bad}");
+    }
+    // It reads up to the bound, and none past it.
+    let most = tehas_core::links::BOUND as usize;
+    for (size, want) in [(most, both), (most + 1, none)] {
+        put(&(file.clone() + &" ".repeat(size - file.len())));
+        assert_eq!(links(), want, "{size}");
+    }
 }
 
 /// The log of issue 7's run holds this.
