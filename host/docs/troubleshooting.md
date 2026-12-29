@@ -1267,6 +1267,22 @@ cycle's container wrote it, and it can have left settings there that git would
 obey. So do not work inside it: run no git command there, and do not enter it
 with a shell or an editor that shows git's state.
 
+When a finish refused the workspace for a name in its `.git`, look at all such names
+first. The refusal names the first one it meets, and there may be more. This lists
+them, and a link with the place it leads to:
+
+```
+cd ~/tehas/work
+find <name>-<issue>/.git \( -type l -o -path "<name>-<issue>/.git/commondir" \
+  -o -path "<name>-<issue>/.git/objects/info/alternates" \) -ls
+```
+
+`less` shows the folder that `commondir` or `alternates` names. git reads on there, so go
+on only when each name in the list is your own and you know where it leads. When one is
+not, run no git command on that workspace, the fetch below included. Read its files with
+`less` and write what you want to keep into your own clone by hand, or retry the issue
+for a fresh cycle.
+
 Fetch the branch into a clone of your own instead, on the host, as the user that
 runs tehas:
 

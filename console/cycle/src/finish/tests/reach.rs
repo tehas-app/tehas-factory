@@ -29,8 +29,8 @@ pub(super) fn beside(name: &str) -> (World, PathBuf, String) {
 }
 
 /// The run refuses, says `why`, pushes nothing, reads nothing, leaves nothing of
-/// its own and keeps the workspace.
-fn refused(w: &World, h: &mut Case, why: &str) {
+/// its own and keeps the workspace. All that it says.
+fn refused(w: &World, h: &mut Case, why: &str) -> String {
     let got = finish(&w.plan(), h, &mut w.ports());
     let pushed = w.remote_has("finish/issue-7");
     let what = pushed.then(|| w.remote_log("finish/issue-7"));
@@ -40,6 +40,36 @@ fn refused(w: &World, h: &mut Case, why: &str) {
     assert_eq!(got.url, "");
     assert!(w.left().is_empty());
     assert!(w.workspace.join("a.txt").exists());
+    got.why
+}
+
+/// Every name below `dir` with what it holds: a file's bytes, a link's target.
+fn stands(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut all = BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(at) = todo.pop() {
+        let kind = fs::symlink_metadata(&at).unwrap().file_type();
+        let holds = if kind.is_symlink() {
+            let to = fs::read_link(&at).unwrap();
+            format!("to {}", to.display()).into_bytes()
+        } else if kind.is_dir() {
+            todo.extend(fs::read_dir(&at).unwrap().map(|e| e.unwrap().path()));
+            b"a folder".to_vec()
+        } else {
+            fs::read(&at).unwrap()
+        };
+        all.insert(at, holds);
+    }
+    all
+}
+
+/// Puts a link to `to` at `at`; what stood there goes to `aside`.
+fn link_at(at: &Path, to: &Path, aside: &Path) {
+    if fs::symlink_metadata(at).is_ok() {
+        fs::rename(at, aside).unwrap();
+    }
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    symlink(to, at).unwrap();
 }
 
 pub(super) fn write(path: &Path, text: &str) {
@@ -112,6 +142,67 @@ fn a_git_that_is_no_folder_is_no_repository() {
     }
 }
 
+/// A `.git` that names another folder is refused by that name, before git is asked.
+#[test]
+fn a_git_folder_that_names_another_is_refused_with_the_name() {
+    let by_name = ["commondir", "objects/info/alternates"];
+    let links = [
+        "commondir",
+        "config",
+        "HEAD",
+        "hooks-aside",
+        "info",
+        "info/exclude-aside",
+        "logs/hooks",
+        "objects",
+        "objects/info/alternates",
+        "refs/heads/feature/issue-7",
+        "worktrees",
+    ];
+    let files = by_name.iter().map(|at| (at, false));
+    for (at, link) in files.chain(links.iter().map(|at| (at, true))) {
+        let (w, other, _) = beside("reach-leads");
+        let place = w.workspace.join(".git").join(at);
+        if link {
+            link_at(&place, &other.join(at), &w.dir.join("aside"));
+        } else {
+            write(&place, &format!("{}\n", other.display()));
+        }
+        let before = stands(&w.workspace);
+        let what = match by_name.contains(at) {
+            true => "by which git reads another folder",
+            false => "a link",
+        };
+        let want = format!(
+            "the workspace holds `.git/{at}`, {what}, and a finish reads the workspace alone. "
+        );
+        let why = refused(&w, &mut w.host(), &want);
+        for part in [
+            "\"Taking work out of a kept workspace\" of the troubleshooting page",
+            "The workspace stays",
+        ] {
+            assert!(why.contains(part), "{why}");
+        }
+        assert_eq!(stands(&w.workspace), before, "{at}");
+    }
+}
+
+/// The cycle gave the name, and the issue is told it.
+#[test]
+fn a_name_in_a_git_folder_is_shown_on_one_line_and_through_the_mask() {
+    let (w, other, _) = beside("reach-leads-named");
+    let token = format!("ghp_{}", "madeUp0123456789".repeat(3).split_at(36).0);
+    let name = format!("x\n`{token}\u{1b}[2J");
+    let place = w.workspace.join(".git/refs/heads").join(name);
+    symlink(other.join("HEAD"), place).unwrap();
+    let want = "the workspace holds `.git/refs/heads/x";
+    let why = refused(&w, &mut w.host(), want);
+    assert!(!why.contains(char::is_control), "{why:?}");
+    assert!(!why.contains(&token[4..20]), "{why}");
+    assert!(why.contains("ghp_***"), "{why}");
+    assert_eq!(why.matches('`').count(), 2, "{why}");
+}
+
 /// It is looked at once more when the fetch is over.
 #[test]
 fn a_git_that_became_a_link_during_the_fetch_is_a_refusal() {
@@ -177,7 +268,7 @@ fn docker_is_asked_by_both_names_of_a_workspace() {
 }
 
 /// What a cycle leaves is taken: worktrees, a submodule's repository, packed
-/// branches.
+/// branches, the objects of git-lfs.
 #[test]
 fn an_ordinary_git_folder_leads_nowhere() {
     let (w, other, _) = beside("reach-ordinary");
@@ -186,6 +277,13 @@ fn an_ordinary_git_folder_leads_nowhere() {
         &w.workspace,
         &["worktree", "add", "--quiet", "--detach", &tree],
     );
+    // It names this `.git`.
+    let names = w.workspace.join(".git/worktrees/x/commondir");
+    assert_eq!(fs::read_to_string(names).unwrap(), "../..\n");
+    let lfs = w.workspace.join(".git/lfs");
+    let sum = "ab".repeat(32);
+    write(&lfs.join("objects/ab/ab").join(sum), "a large file\n");
+    fs::create_dir_all(lfs.join("tmp")).unwrap();
     git_in(&w.workspace, &["pack-refs", "--all"]);
     write(&w.workspace.join(".git/info/exclude"), "/.worktrees/\n");
     let module = w.workspace.join(".git/modules/m");
@@ -329,6 +427,17 @@ fn a_list_of_its_own_packs_and_linked_hooks_are_no_refusal() {
     assert_eq!(got.why, "");
     assert_eq!(w.remote_log("finish/issue-7"), ["one", "the change"]);
     assert!(!ran.exists(), "a hook of the workspace was run");
+}
+
+/// Nor is a link in the place of the folder of hooks.
+#[test]
+fn a_folder_of_hooks_that_is_a_link_is_no_refusal() {
+    let (w, ..) = beside("reach-hooks");
+    let hooks = w.workspace.join(".git/hooks");
+    link_at(&hooks, Path::new("../.githooks"), &w.dir.join("aside"));
+    let got = finish(&w.plan(), &mut w.host(), &mut w.ports());
+    assert_eq!(got.why, "");
+    assert_eq!(w.remote_log("finish/issue-7"), ["one", "the change"]);
 }
 
 /// A docker that writes down what it is asked, and answers with `says`.

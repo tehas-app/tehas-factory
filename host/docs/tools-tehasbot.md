@@ -133,15 +133,19 @@ any other way. The container goes with the fetch, one that a stopped or overdue
 fetch left is removed by its name, and after 10 minutes it ends by itself. A
 workspace whose pack needs more than that memory is refused with words that say so,
 and one whose `.git` holds a pipe or a device is refused before the container
-starts.
+starts. So is one whose `.git` holds `commondir`, `objects/info/alternates` or a link,
+other than `hooks`, a link in it, or `info/exclude`: the refusal names what it found,
+and a person takes the branch out by hand, as
+[Taking work out of a kept workspace](/troubleshooting#taking-work-out-of-a-kept-workspace)
+says.
 
 Whether
 work was left uncommitted is read with the workspace as the work tree of the
 run's own repository; its `.git/info/exclude` is copied as text and not read
 through a link. A workspace that a running container still has is refused, and
 so is one of an issue whose cycle, or another finish, is running. A workspace
-whose `.git` needs something outside the workspace, by a link or by naming another
-repository, is refused: as no git repository, or as one that could not be read to
+whose `.git` is no folder, or needs something outside the workspace in any other way,
+is refused: as no git repository, or as one that could not be read to
 its end. If that is your own doing, copy what it needs into the workspace and ask
 again. A list of packs in the workspace is not used, and no other repository is
 asked for an object that is missing there.
@@ -237,7 +241,8 @@ when: `state/account-ids` under `--home` records
 no id for the bot's account (then it cannot tell the
 factory's own pull requests), the sandbox image is not on the host or docker does
 not answer, a cycle of the issue or another finish of it is running, the
-workspace or the branch is missing or is no git repository, the
+workspace or the branch is missing or is no git repository, the workspace's `.git`
+names another folder or holds a link, the
 working tree holds work that was never committed (nobody has checked it), the
 branch holds no commit over `origin/<branch>`, `origin/<branch>` is not a branch
 of the remote, `finish/issue-<issue>` already stands on the remote, the issue

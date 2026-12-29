@@ -4,7 +4,8 @@
 //!
 //! The rules, in the order they stop a run:
 //!
-//! 1. the workspace is there and is a repository, and holds the issue's branch;
+//! 1. the workspace is there and is a repository, whose `.git` names no other folder
+//!    ([`super::store`]), and holds the issue's branch;
 //! 2. the remote holds the default branch, and the commit the workspace stood at
 //!    has room beside it;
 //! 3. nothing of the workspace is uncommitted, because nobody has checked work
@@ -118,7 +119,7 @@ impl Why {
     }
 
     /// The refusal of a branch that only a person can finish.
-    fn by_hand(why: impl std::fmt::Display) -> Why {
+    pub(super) fn by_hand(why: impl std::fmt::Display) -> Why {
         Why::new(format!(
             "{why}. Take the branch \
              out by hand, as \"Taking work out of a kept workspace\" of the \
@@ -330,7 +331,12 @@ fn in_scratch(
 /// `.git` itself and has git take that folder or nothing: asked for the workspace,
 /// git takes the workspace's own root, or a folder beside, for a repository where
 /// `.git` is not a sound one.
-fn taken(h: &mut dyn Host, workspace: &Path, dir: &Path, limit: &Limit) -> Result<Own, Why> {
+pub(super) fn taken(
+    h: &mut dyn Host,
+    workspace: &Path,
+    dir: &Path,
+    limit: &Limit,
+) -> Result<Own, Why> {
     apart(h, workspace)?;
     is_folder(workspace)?;
     let own = Own::new(dir).map_err(Why::only)?;

@@ -1,12 +1,16 @@
 //! The container of a run, asked for real: a sound workspace is taken through it,
 //! and what comes out is the workspace's own. A case that ends at the container is
-//! run with git itself as well, so that the end is the container's doing.
+//! run with git itself as well, so that the end is the container's doing. Where a run
+//! refuses the workspace by the names in its `.git`, the case asks the step that reads
+//! it, [`taken`], by itself.
 //!
 //! They want docker and an image with git, by the name in `FINISH_CASE_IMAGE`:
 //! `FINISH_CASE_IMAGE=<image> cargo nextest run -p tehas-cycle --run-ignored only real::`
 
+use super::super::run::taken;
 use super::reach::{beside, list_a_pack_of, write, BRANCH};
 use super::*;
+use crate::host_git::{MOST_BYTES, MOST_ENTRIES};
 use std::io::Read as _;
 use std::os::unix::fs::symlink;
 use tehas_core::sandbox::DOCKER;
@@ -26,12 +30,8 @@ fn image() -> String {
     std::env::var("FINISH_CASE_IMAGE").expect("FINISH_CASE_IMAGE names an image with git")
 }
 
-/// The run of a workspace that `lead` has changed: what it pushed.
-fn pushed(
-    name: &str,
-    mut host: Live,
-    lead: &dyn Fn(&World, &Path, &str),
-) -> (Option<Vec<String>>, String) {
+/// A workspace that `lead` has changed, beside another repository.
+fn led(name: &str, lead: &dyn Fn(&World, &Path, &str)) -> World {
     let (w, other, sum) = beside(&format!("real-{name}"));
     git_in(&other, &["branch", BRANCH]);
     git_in(&w.workspace, &["config", "gc.auto", "0"]);
@@ -39,12 +39,38 @@ fn pushed(
     fs::remove_file(w.workspace.join("a.txt")).unwrap();
     fs::write(w.workspace.join("private.txt"), "private\n").unwrap();
     lead(&w, &other, &sum);
+    w
+}
+
+/// The run of a workspace that `lead` has changed: what it pushed.
+fn pushed(
+    name: &str,
+    mut host: Live,
+    lead: &dyn Fn(&World, &Path, &str),
+) -> (Option<Vec<String>>, String) {
+    let w = led(name, lead);
     let got = finish(&w.plan(), &mut host, &mut w.ports());
     assert!(w.left().is_empty());
     let log = w
         .remote_has("finish/issue-7")
         .then(|| w.remote_log("finish/issue-7"));
     (log, format!("{}: {}", got.why, got.said))
+}
+
+/// What the step that reads the workspace brings of its branch into a repository of
+/// its own, or what it says.
+fn brought(w: &World, mut host: Live) -> Result<Vec<String>, String> {
+    let dir = w.dir.join("own");
+    fs::create_dir(&dir).unwrap();
+    let room = Room {
+        entries: MOST_ENTRIES,
+        bytes: MOST_BYTES,
+    };
+    let own = taken(&mut host, &w.workspace, &dir, &Limit::new(&dir, room))
+        .map_err(|w| format!("{}: {}", w.why, w.said))?;
+    let branch = format!("refs/kept/heads/{BRANCH}");
+    let log = git_in(own.path(), &["log", "--format=%s", "--reverse", &branch]);
+    Ok(log.lines().map(str::to_string).collect())
 }
 
 /// The branch and `HEAD` of the workspace stand at `sum`, which it does not hold.
@@ -229,19 +255,22 @@ fn nothing_of_another_repository_comes_out_of_the_container() {
         }),
     ];
     let image = image();
-    let private = Some(vec!["one".to_string(), "private".to_string()]);
+    let private = Ok(vec!["one".to_string(), "private".to_string()]);
     for (name, lead) in leads {
         let plain = container(name, &image).with_no_container();
-        let (log, why) = pushed(&format!("{name}-plain"), plain, &lead);
-        assert_eq!(log, private, "{name} leads nowhere: {why}");
-        let (log, why) = pushed(name, container(name, &image), &lead);
-        assert_eq!(log, None, "{name}: {why}");
-        assert!(refuses(&why), "{name}: {why}");
+        let got = brought(&led(&format!("{name}-plain"), &lead), plain);
+        assert_eq!(got, private, "{name} leads nowhere");
+        let got = brought(&led(name, &lead), container(name, &image));
+        assert!(
+            got.as_ref().is_err_and(|why| refuses(why)),
+            "{name}: {got:?}"
+        );
     }
 }
 
-/// A workspace's settings that name another file, by a line and by a link: the run
-/// is that of a workspace without them, and says nothing of the file.
+/// A workspace's settings that name another file, by a line and by a link: its branch
+/// is brought as without them, and nothing is said of the file. A line is no refusal
+/// of the whole run either.
 #[test]
 #[ignore = "wants docker and an image with git, in FINISH_CASE_IMAGE"]
 fn the_settings_of_a_workspace_end_at_the_workspace() {
@@ -259,23 +288,27 @@ fn the_settings_of_a_workspace_end_at_the_workspace() {
     ];
     let image = image();
     for (name, lead) in leads {
-        let run = |mut host: Live| {
+        let changed = || {
             let w = World::new(&format!("real-settings-{name}"));
             w.kept(BRANCH, &[("a.txt", "x\n")]);
             let other = w.dir.join("other");
             write(&other, &format!("[uploadpack]\n\tkeepAlive = {LINE}\n"));
             lead(&w, &other);
+            w
+        };
+        let got = brought(&changed(), container(name, &image).with_no_container());
+        let told = got.as_ref().is_err_and(|said| said.contains(LINE));
+        assert!(told, "{name} leads nowhere: {got:?}");
+        let got = brought(&changed(), container(name, &image));
+        let own = Ok(vec!["one".to_string(), "the change".to_string()]);
+        assert_eq!(got, own, "{name}");
+        if name == "line" {
+            let (w, mut host) = (changed(), container("whole", &image));
             let got = finish(&w.plan(), &mut host, &mut w.ports());
             let said = format!("{} {} {:?}", got.why, got.said, w.drafts());
-            (w.remote_has("finish/issue-7"), said)
-        };
-        let (taken, said) = run(container(name, &image).with_no_container());
-        assert!(
-            !taken && said.contains(LINE),
-            "{name} leads nowhere: {said}"
-        );
-        let (taken, said) = run(container(name, &image));
-        assert!(taken && !said.contains(LINE), "{name}: {said}");
+            let pushed = w.remote_has("finish/issue-7");
+            assert!(pushed && !said.contains(LINE), "{said}");
+        }
     }
 }
 
