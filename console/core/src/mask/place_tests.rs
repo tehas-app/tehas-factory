@@ -46,6 +46,25 @@ const CASES: [(&str, &str); 8] = [
     ("one-4417\nhttps://u:pa", "a one-4417\r\nhttps://u:pa55@h b"),
 ];
 
+const PARTS: [&str; 16] = [
+    "opt=",
+    "KEN=",
+    "first",
+    "9w",
+    "!-",
+    "part-4417",
+    " ",
+    "[part]",
+    "x7",
+    "+",
+    "\"",
+    "***",
+    "\u{200b}",
+    "TOKEN=",
+    "é",
+    ": ",
+];
+
 struct Numbers(u64);
 
 impl Numbers {
@@ -65,24 +84,6 @@ impl Numbers {
 /// Two values that end in the start of what a mask knows a secret by, and a
 /// text that shows them with other line ends and goes on with the rest of it.
 fn made_up(numbers: &mut Numbers) -> (Vec<String>, String) {
-    const PARTS: [&str; 16] = [
-        "opt=",
-        "KEN=",
-        "first",
-        "9w",
-        "!-",
-        "part-4417",
-        " ",
-        "[part]",
-        "x7",
-        "+",
-        "\"",
-        "***",
-        "\u{200b}",
-        "TOKEN=",
-        "é",
-        ": ",
-    ];
     const SPLIT: [[&str; 2]; 8] = [
         ["MY_TO", "KEN="],
         ["pass@h", "ost "],
@@ -227,6 +228,68 @@ fn a_value_over_what_a_mask_knows_a_secret_by_shows_no_place_more() {
         found.extend(broken_with(&[value.to_string()], text));
     }
     assert!(found.is_empty(), "{}:\n{}", found.len(), found.join("\n"));
+}
+
+/// The ways out that a program shows with a place in them that the masks hide
+/// of the text without the characters it leaves out.
+fn broken_when_shown(values: &[String], text: &str) -> Vec<String> {
+    let masks = secret_masks(std::iter::empty(), values);
+    let ways = |text: &str| masked_ways(&masks.whole, None, masks.longest, text, MOST[0]);
+    let hidden = crate::text::hidden;
+    let programs: [fn(char) -> bool; 2] = [hidden, |c| c == '\r' || crate::text::hidden(c)];
+    let mut broken = Vec::new();
+    for (n, left_out) in programs.into_iter().enumerate() {
+        let without = |s: &str| s.chars().filter(|c| !left_out(*c)).collect::<String>();
+        for (at, out) in ways(text).into_iter().enumerate() {
+            let one_line = out.way.starts_with("one_line");
+            if one_line && n > 0 {
+                continue;
+            }
+            // A line has a space for a control character, which stays.
+            let stays = |c: char| !left_out(c) || one_line && c.is_control();
+            let as_shown: String = text.chars().filter(|c| stays(*c)).collect();
+            let as_shown = &ways(&as_shown)[at];
+            let line: String = as_shown.line.chars().filter(|c| (out.keep)(*c)).collect();
+            let shown = without(&out.out);
+            let names = NAMES.map(|name| name.replace(|c| !(out.keep)(c), ""));
+            let names = names.each_ref().map(String::as_str);
+            if !shows_no_more(&line, &shown, &as_shown.out, &names) {
+                broken.push(format!(
+                    "{}: {shown:?}\n  for {:?}\n  of {text:?}",
+                    out.way, as_shown.out
+                ));
+            }
+        }
+    }
+    broken
+}
+
+/// The same texts with characters in them that are left out later. No place is
+/// shown that the masks hide of the text as it came, or as it will be shown.
+#[test]
+fn no_way_out_shows_a_place_that_the_masks_hide_of_what_is_shown_later() {
+    const LEFT_OUT: [&str; 8] = [
+        "\u{2028}", "\u{2029}", "\0", "\u{1b}", "\u{85}", "\r", "\u{ad}", "\u{202e}",
+    ];
+    let mut numbers = Numbers(0x2828_1b1b_1234_7777);
+    let mut found = Vec::new();
+    for _ in 0..400 {
+        let (values, mut text) = made_up(&mut numbers);
+        for _ in 0..1 + numbers.below(6) {
+            let at = text.floor_char_boundary(numbers.below(text.len()));
+            text.insert_str(at, LEFT_OUT[numbers.below(LEFT_OUT.len())]);
+        }
+        let mut broken = broken_with(&values, &text);
+        broken.extend(broken_when_shown(&values, &text));
+        found.extend(
+            broken
+                .into_iter()
+                .map(|b| format!("{b}\n  with {values:?}")),
+        );
+    }
+    found.sort_by_key(String::len);
+    let first = found[..found.len().min(6)].join("\n");
+    assert!(found.is_empty(), "{}, the shortest:\n{first}", found.len());
 }
 
 #[test]

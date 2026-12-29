@@ -50,6 +50,8 @@ mod line_end_tests;
 mod place_tests;
 #[cfg(test)]
 mod short_tests;
+#[cfg(test)]
+mod shown_tests;
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a pattern of the mask is not a regular expression")

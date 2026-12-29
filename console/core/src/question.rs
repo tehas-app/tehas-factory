@@ -1021,6 +1021,30 @@ mod tests {
         assert_eq!(q_clean("a\tb", 100), "a\tb");
     }
 
+    /// A comment is masked as it will be read, without the returns too, and so
+    /// is a text of which the lines are joined first.
+    #[test]
+    fn a_comment_is_masked_as_it_will_be_read() {
+        let token = format!("ghp_{}", "Q".repeat(36));
+        let mut all = crate::testing::spread(&token);
+        assert!(all.iter().any(|(c, _)| *c == '\u{2028}'));
+        all.push(('\r', crate::testing::spread_by(&token, '\r')));
+        for (c, within) in all {
+            let said = q_clean(&format!("see {within} there"), 300);
+            assert!(
+                !said.contains("QQQQ") && said.contains("***"),
+                "{c:?}: {said}"
+            );
+            let out = json!({"text": within, "question": {"question": within,
+                "options": [{"label": within, "description": within}, {"label": "B"}]}});
+            let plan = q_render(Kind::Plan, 7, 2, &out, "");
+            assert!(
+                !plan.contains("QQQQ") && plan.contains("1. "),
+                "{c:?}: {plan}"
+            );
+        }
+    }
+
     const TWO: &str = "first-half-4417\nsecond-half-9026";
 
     /// One longer than the small bounds of a question, with no white space.
@@ -1100,7 +1124,8 @@ mod tests {
 
     /// A comment with no value of the environment in it is what the plain mask
     /// and the rules of a comment make of it, to the byte: code blocks, links,
-    /// markers, line ends, and where it is cut.
+    /// markers, line ends, and where it is cut. Only what stands together once a
+    /// lone return is left out can be hidden beside that.
     #[test]
     fn a_text_with_no_secret_value_comes_out_as_by_the_plain_mask() {
         let calls = Regex::new("@([A-Za-z0-9])").unwrap();
@@ -1118,19 +1143,26 @@ mod tests {
         ] {
             all.push(unit.repeat(150_000 / unit.len()));
         }
+        let mut more = 0;
         for text in all {
+            let lone = text.replace("\r\n", "").contains('\r');
             for max in [40, 300, 4000, 60_000] {
                 let plain = disarmed(&crate::mask::mask(&text), max);
-                assert_eq!(q_clean(&text, max), plain, "{max} of {:.200?}", text);
+                let said = q_clean(&text, max);
+                if !lone && said != plain {
+                    panic!("{max} of {text:.200?}\n{said}\n{plain}");
+                }
+                more += usize::from(said != plain);
             }
             // What an agent posts itself is not cut, and loses only its mentions.
             let whole = crate::mask::mask(&text);
             let plain = calls.replace_all(&whole, "@\u{200b}${1}");
-            assert_eq!(crate::text::posted(&text), plain);
+            assert!(lone || crate::text::posted(&text) == plain, "{text:.200?}");
             // A caller that joins lines masks twice, and the second finds nothing.
             let once = masked(&text, 60_000);
             assert_eq!(crate::mask::mask(&once), once);
         }
+        assert!((1..600).contains(&more), "{more} of 12,000 hide more");
     }
 
     #[test]

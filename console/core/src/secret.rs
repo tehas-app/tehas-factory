@@ -924,6 +924,34 @@ mod tests {
         super::secret(text.as_bytes())
     }
 
+    /// A token inside a key block is hidden with it, once: what is found of a
+    /// text is in order and apart, and the tokens around the block are found.
+    #[test]
+    fn a_token_inside_a_key_block_is_hidden_with_the_block() {
+        let token = format!("ghp_{}", "a".repeat(36));
+        let (head, foot) = (
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "-----END RSA PRIVATE KEY-----",
+        );
+        for end in ["\n", " "] {
+            let block = [head, &token, "x", &token, foot].join(end);
+            for (text, hidden) in [
+                (block.clone(), format!("{head}***")),
+                (
+                    format!("{token} {block} {token}"),
+                    format!("ghp_*** {head}*** ghp_***"),
+                ),
+            ] {
+                let found = tokens(text.as_bytes());
+                assert!(
+                    found.windows(2).all(|two| two[0].2 <= two[1].0),
+                    "{found:?}"
+                );
+                assert_eq!(hide(&text), hidden);
+            }
+        }
+    }
+
     #[test]
     fn the_shapes_are_seen() {
         for shape in [

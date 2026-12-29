@@ -1127,6 +1127,38 @@ fn a_raw_cause_loses_its_hosts_addresses_and_keys() {
     }
 }
 
+/// A cause is masked as it reads without the characters that a comment leaves
+/// out, by its own masks too.
+#[test]
+fn a_cause_is_masked_as_it_will_be_shown() {
+    for (raw, want) in [
+        ("models.example:8000", "[host]"),
+        ("xoxb-1234-abcdefgh", "xoxb-***"),
+        ("2001:db8::1:2", "[address]"),
+        ("robot@host.tld", "[address]"),
+    ] {
+        let plain = run::cause(&format!("at {raw} it"));
+        assert_eq!(plain, format!("at {want} it"));
+        for (c, within) in tehas_core::testing::spread(raw) {
+            // A control character is a space in a cause, and stays.
+            if c.is_control() {
+                continue;
+            }
+            let shown = run::cause(&format!("at {within} it"));
+            let shown = tehas_core::text::disarm(&shown).into_owned();
+            for part in raw
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|p| p.len() > 3)
+            {
+                assert!(
+                    !shown.contains(part) || plain.contains(part),
+                    "{c:?}: {shown}"
+                );
+            }
+        }
+    }
+}
+
 /// The made-up secrets of the law below.
 const LAW_SECRETS: [(&str, &str); 5] = [
     ("MADEUP_SECRET", "first-half-4417\nsecond-half-9026"),
