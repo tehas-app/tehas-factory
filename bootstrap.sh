@@ -178,6 +178,7 @@ do_root() {
   plugin_apply "$user"
   if [ "$only" = --root-only ]; then
     echo "bootstrap: root part done. Next, as $user: ./bootstrap.sh user"
+    docker_group_services "$user"
     plugin_last_word
     return 0
   fi
@@ -189,8 +190,25 @@ do_root() {
     die "the user part failed; run it again as $user: $root/bootstrap.sh user${rc:+. Beside that, $rc}"
   }
   echo "bootstrap: done. A shell $user already had open gets the docker group at its next login."
+  docker_group_services "$user"
   # The host is set up whole, and what it does not give is the last word.
   plugin_last_word
+}
+
+# The services of $1 run under its user manager. One that ran before this
+# script gave the group docker keeps its old groups, and Docker refuses every
+# service of it. Starting it again ends the user's services, so that is left to
+# a person. Says nothing where the manager has the group or does not run.
+docker_group_services() { # <user>
+  local uid pid gid manager
+  uid=$(passwd_of "$1" | cut -d: -f3)
+  gid=$(group_of docker | cut -d: -f3)
+  manager=user@$uid.service
+  pid=$(unit_show "$manager" -p MainPID) || return 0
+  pid=${pid#MainPID=}
+  [ -n "$gid" ] && [ -r "/proc/${pid:-0}/status" ] || return 0
+  ! grep -qE "^Groups:(.*[[:space:]])?$gid([[:space:]]|\$)" "/proc/$pid/status" || return 0
+  echo "bootstrap: the services of $1 may not use Docker yet: $manager ran before $1 was in the group docker. Run sudo systemctl restart $manager before the factory is started. It ends every service of $1, a running cycle too: where a factory runs, first tehas drain --wait 3600 as $1, go on only when it ends with \"drained: no cycle is running\" and tehas status shows no planning turn, and tehas limit clear after it. It worked when this names docker: sudo systemd-run --quiet --pipe --wait --user --machine=$1@ id -nG"
 }
 
 # Docker on cgroup v2 with the cgroupfs driver cannot put a container in a

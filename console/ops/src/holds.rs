@@ -688,31 +688,43 @@ fn try_until(
 }
 
 /// The issues whose cycles hold their locks, lowest first. A lock that cannot
-/// be probed counts as held: drained is never said on a guess.
-pub(crate) fn cycles_running(dir: &Path) -> Vec<u64> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
+/// be probed counts as held, and a folder that cannot be read is an error:
+/// drained is never said on a guess. With no folder no cycle has run yet.
+pub(crate) fn cycles_running(dir: &Path) -> std::io::Result<Vec<u64>> {
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
     };
-    let mut held: Vec<u64> = entries
-        .flatten()
-        .filter_map(|e| {
-            let path = e.path();
-            let issue: u64 = path
-                .file_name()?
-                .to_str()?
-                .strip_suffix(".lock")?
-                .parse()
-                .ok()?;
-            matches!(lock::probe(&path), Probe::Held | Probe::Unknown(_)).then_some(issue)
-        })
-        .collect();
+    let mut held = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        let name = path.file_name().and_then(|n| n.to_str());
+        let issue = name.and_then(|n| n.strip_suffix(".lock")?.parse().ok());
+        let Some(issue) = issue else { continue };
+        if matches!(lock::probe(&path), Probe::Held | Probe::Unknown(_)) {
+            held.push(issue);
+        }
+    }
     held.sort_unstable();
-    held
+    Ok(held)
 }
 
-/// The answer of a drain. `passed` is false when a poll held its lock for the
-/// whole wait: its cycles may not be counted, so nothing is drained.
-fn drain_report(said: &str, running: &[u64], passed: bool, limit: &str, json: bool) -> String {
+/// Why a factory is not known to be drained, beside the cycles that run.
+enum Unsure {
+    /// A poll held its lock for the whole wait: its cycles may not be counted.
+    Poll,
+    /// Which cycles run could not be read.
+    Cycles(String),
+}
+
+/// The answer of a drain. While something is `unsure` nothing is drained.
+fn drain_report(
+    said: &str,
+    running: &[u64],
+    unsure: Option<&Unsure>,
+    limit: &str,
+    json: bool,
+) -> String {
     let numbers = |sep: &str, mark: &str| {
         let each: Vec<String> = running.iter().map(|n| format!("{mark}{n}")).collect();
         each.join(sep)
@@ -720,17 +732,21 @@ fn drain_report(said: &str, running: &[u64], passed: bool, limit: &str, json: bo
     if json {
         return format!(
             "{{\"api\":1,\"drained\":{},\"running\":[{}],\"limit\":{limit}}}",
-            passed && running.is_empty(),
+            unsure.is_none() && running.is_empty(),
             numbers(",", "")
         );
     }
     let mut out = said.to_string();
-    if !passed {
-        out += "\nnot drained: a poll held its lock for the whole wait";
+    match unsure {
+        Some(Unsure::Poll) => out += "\nnot drained: a poll held its lock for the whole wait",
+        Some(Unsure::Cycles(why)) => {
+            out += &format!("\nnot drained: which cycles run could not be read: {why}");
+        }
+        None => {}
     }
     if !running.is_empty() {
         out += &format!("\nstill running: {}", numbers(", ", "#"));
-    } else if passed {
+    } else if unsure.is_none() {
         out += "\ndrained: no cycle is running";
     }
     out
@@ -776,24 +792,34 @@ pub fn drain(given: &[String]) -> u8 {
         asked.wait.unwrap_or(POLL_WAIT),
     );
     let deadline = Instant::now() + Duration::from_secs(asked.wait.unwrap_or(0));
-    let running = loop {
-        let running = cycles_running(&here.cycles_dir());
-        if !passed || running.is_empty() || Instant::now() >= deadline {
-            break running;
+    let dir = here.cycles_dir();
+    let (running, unsure) = loop {
+        let running = match cycles_running(&dir) {
+            Ok(running) => running,
+            Err(e) => {
+                let why = format!("{}: {e}", dir.display());
+                break (Vec::new(), Some(Unsure::Cycles(why)));
+            }
+        };
+        if !passed {
+            break (running, Some(Unsure::Poll));
+        }
+        if running.is_empty() || Instant::now() >= deadline {
+            break (running, None);
         }
         sleep(Duration::from_secs(1));
     };
     let limit = read(&file, now()).with_set();
     tehas_core::outln!(
         "{}",
-        drain_report(&said, &running, passed, &limit, asked.json)
+        drain_report(&said, &running, unsure.as_ref(), &limit, asked.json)
     );
     // Asked once the count is made, so the poll it starts holds no lock
     // the count waits for.
     if changed {
         ask_a_poll(&file);
     }
-    if !passed || !running.is_empty() {
+    if unsure.is_some() || !running.is_empty() {
         tehas_core::exit::NO
     } else {
         tehas_core::exit::OK
@@ -2178,19 +2204,19 @@ mod tests {
     fn a_drain_reports_as_it_always_has() {
         let limit = r#"{"state":"ok"}"#;
         assert_eq!(
-            drain_report("said", &[], true, limit, true),
+            drain_report("said", &[], None, limit, true),
             r#"{"api":1,"drained":true,"running":[],"limit":{"state":"ok"}}"#
         );
         assert_eq!(
-            drain_report("said", &[7, 12], true, limit, true),
+            drain_report("said", &[7, 12], None, limit, true),
             r#"{"api":1,"drained":false,"running":[7,12],"limit":{"state":"ok"}}"#
         );
         assert_eq!(
-            drain_report("said", &[], true, limit, false),
+            drain_report("said", &[], None, limit, false),
             "said\ndrained: no cycle is running"
         );
         assert_eq!(
-            drain_report("said", &[7, 12], true, limit, false),
+            drain_report("said", &[7, 12], None, limit, false),
             "said\nstill running: #7, #12"
         );
     }
@@ -2199,15 +2225,15 @@ mod tests {
     fn a_poll_that_kept_its_lock_is_not_drained_and_still_answered() {
         let limit = r#"{"state":"ok"}"#;
         assert_eq!(
-            drain_report("said", &[], false, limit, true),
+            drain_report("said", &[], Some(&Unsure::Poll), limit, true),
             r#"{"api":1,"drained":false,"running":[],"limit":{"state":"ok"}}"#
         );
         assert_eq!(
-            drain_report("said", &[], false, limit, false),
+            drain_report("said", &[], Some(&Unsure::Poll), limit, false),
             "said\nnot drained: a poll held its lock for the whole wait"
         );
         assert_eq!(
-            drain_report("said", &[7], false, limit, false),
+            drain_report("said", &[7], Some(&Unsure::Poll), limit, false),
             "said\nnot drained: a poll held its lock for the whole wait\nstill running: #7"
         );
     }
@@ -2215,7 +2241,7 @@ mod tests {
     #[test]
     fn only_a_held_lock_of_an_issue_is_a_running_cycle() {
         let d = dir("cycles");
-        assert_eq!(cycles_running(&d.join("none")), Vec::<u64>::new());
+        assert_eq!(cycles_running(&d.join("none")).unwrap(), Vec::<u64>::new());
         fs::write(d.join("5.lock"), "").unwrap();
         let held = File::create(d.join("12.lock")).unwrap();
         held.lock().unwrap();
@@ -2223,7 +2249,9 @@ mod tests {
         held2.lock().unwrap();
         fs::write(d.join("x.lock"), "").unwrap();
         fs::write(d.join("9.status"), "").unwrap();
-        assert_eq!(cycles_running(d.path()), vec![7, 12]);
+        assert_eq!(cycles_running(d.path()).unwrap(), vec![7, 12]);
+        // The harm: a folder that cannot be read is taken for no cycle.
+        assert!(cycles_running(&d.join("5.lock")).is_err());
     }
 
     #[test]
