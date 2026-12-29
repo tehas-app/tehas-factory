@@ -644,6 +644,40 @@ fn two_migrates_at_once_both_end_well() {
     same_shape_as_init(&home, &conn(&self::home("migrate-once")), "two at once");
 }
 
+/// The same over an empty file that is in WAL mode already: the second finds
+/// the schema laid and does not call it corrupt. A file that has tables and no
+/// version is still refused.
+#[test]
+fn a_second_migrate_of_an_empty_store_does_not_call_it_corrupt() {
+    let home = release_home("migrate-empty-twice", "");
+    let file = db::path(&home);
+    let both = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        let runs: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut c = db::open_write(&file).unwrap();
+                    both.wait();
+                    db::migrate(&mut c, &file, 0, NOW, &settings())
+                })
+            })
+            .collect();
+        for run in runs {
+            assert_eq!(run.join().unwrap().map_err(|e| e.detail()), Ok(()));
+        }
+    });
+    same_shape_as_init(&home, &conn(&self::home("migrate-empty")), "two at once");
+
+    let other = release_home("migrate-no-version", "CREATE TABLE mine (a)");
+    let file = db::path(&other);
+    let mut c = db::open_write(&file).unwrap();
+    let said = db::migrate(&mut c, &file, 0, NOW, &settings()).map_err(|e| e.detail());
+    assert_eq!(
+        said,
+        Err(Some("the file already holds a schema".to_string()))
+    );
+}
+
 /// The copies in `dir` whose name says `from`, each with the schema it holds.
 fn copies_of(dir: &Path, from: i64) -> Vec<(PathBuf, i64)> {
     let mut all: Vec<_> = fs::read_dir(dir)
@@ -687,6 +721,43 @@ fn backups_of_one_second_never_share_a_name() {
     let copies = copies_of(&dir, db::OLDEST);
     assert_eq!(copies.len(), 8, "{copies:?}");
     assert!(copies.iter().all(|(_, held)| *held == db::OLDEST));
+}
+
+/// A migrate that is killed while it copies leaves nothing under a name that
+/// says it is a backup: until the copy is whole it has another one.
+#[test]
+fn a_backup_has_its_name_only_once_it_is_whole() {
+    type Look = std::cell::RefCell<(PathBuf, std::collections::BTreeSet<String>)>;
+    // SQLite calls it over and over while it copies.
+    unsafe extern "C" fn look(to: *mut std::ffi::c_void) -> std::ffi::c_int {
+        let (dir, seen) = &mut *(*to.cast::<Look>()).borrow_mut();
+        seen.extend(names(dir));
+        0
+    }
+    fn names(dir: &Path) -> Vec<String> {
+        let files = fs::read_dir(dir).unwrap();
+        files
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+    let home = release("backup-part", db::OLDEST);
+    let dir = home.join("copies");
+    fs::create_dir(&dir).unwrap();
+    let c = db::open_write(&db::path(&home)).unwrap();
+    let seen: Look = std::cell::RefCell::new((dir.clone(), Default::default()));
+    let to = std::ptr::from_ref(&seen).cast_mut().cast();
+    unsafe { rusqlite::ffi::sqlite3_progress_handler(c.handle(), 20, Some(look), to) };
+    let (copy, _) = db::backup(&c, &dir, db::OLDEST, NOW).unwrap();
+    unsafe { rusqlite::ffi::sqlite3_progress_handler(c.handle(), 0, None, to) };
+    let whole = copy.file_name().unwrap().to_str().unwrap().to_string();
+    let part = format!("{whole}.part");
+    let seen = seen.into_inner().1;
+    assert!(seen.contains(&part), "{seen:?}");
+    assert!(
+        !seen.contains(&whole),
+        "it had its name too early: {seen:?}"
+    );
+    assert_eq!(names(&dir), [whole], "when it was done");
 }
 
 /// A copy named for the schema a store came from is what a person goes back

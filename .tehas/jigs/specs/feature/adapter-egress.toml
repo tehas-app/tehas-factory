@@ -1,0 +1,5 @@
+added = "2026-12-11"
+description = "The hosts that the adapter's way out refuses, and the origin of each plugin"
+name = "adapter-egress"
+retire_by = "2027-03-11"
+state = "building"

@@ -1452,14 +1452,21 @@ pub fn migrate(
         // which is why `migrate` gives its own lock back before it comes here:
         // SQLite will not run `VACUUM INTO` from within one, and the two would
         // not nest.
-        0 => write_schema(
-            conn,
-            now,
-            &settings.version,
-            &settings.commit,
-            &settings.instance,
-            &settings.repo,
-        ),
+        0 => {
+            let laid = write_schema(
+                conn,
+                now,
+                &settings.version,
+                &settings.commit,
+                &settings.instance,
+                &settings.repo,
+            );
+            // Another migrate may have laid it since `from` was read.
+            match conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)) {
+                Ok(SCHEMA_VERSION) => Ok(()),
+                _ => laid,
+            }
+        }
         // A store older than v1.4 wrote: this release has no steps for it.
         from if (1..OLDEST).contains(&from) => migrable(file, from),
         // Every step above the schema the store was found at, in the order the
@@ -1775,14 +1782,25 @@ pub fn backup(
     from: i64,
     now: i64,
 ) -> Result<(PathBuf, Copied), DbError> {
-    // A name held by anything, a dangling link included, is skipped. Making
-    // the file is what takes the name, so two verbs never hold the same one.
+    // A name held by anything, a dangling link included, is skipped. The copy
+    // is written as `<name>.part` and renamed once whole, so a run killed
+    // partway leaves nothing under the name of a backup. Making the part takes
+    // the name: who holds it alone looks whether the name is free and renames.
     for copy in (0..BACKUP_NAMES).map(|n| backup_name_at(state, from, now, n)) {
-        match take_name(&copy) {
+        let part = copy.with_extension("db.part");
+        match take_name(&part) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             taken => taken.map_err(|e| not_made("backup", &copy, &e))?,
         }
-        let copied = fill_copy(conn, &copy, "backup")?;
+        if copy.symlink_metadata().is_ok() {
+            let _ = fs::remove_file(&part);
+            continue;
+        }
+        let copied = fill_copy(conn, &part, "backup")?;
+        fs::rename(&part, &copy).map_err(|e| {
+            let _ = fs::remove_file(&part);
+            not_made("backup", &copy, &e)
+        })?;
         return Ok((copy, copied));
     }
     Err(DbError::Unreadable(format!(
