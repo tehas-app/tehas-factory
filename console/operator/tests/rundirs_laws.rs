@@ -28,7 +28,7 @@ use tehas_plugin_api::grant::{Grants, RunPath};
 use tehas_plugin_api::port::Fs;
 
 /// The repository a law's plugin is of.
-const REPO: &str = "https://github.com/acme/plugh";
+const REPO: &str = "https://code.example.org/acme/plugh";
 
 /// Bytes well under both the per-file cap and the run's total, so a law
 /// crosses the total with its last write only when the total binds.

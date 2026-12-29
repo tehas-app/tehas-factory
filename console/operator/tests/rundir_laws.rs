@@ -46,9 +46,9 @@ const PROBE: &str = r#"(component
 /// Where the operator keeps the files of its plugins.
 const KEPT: &str = "state";
 /// The repository of the laws' plugins.
-const REPO: &str = "https://github.com/acme/law";
+const REPO: &str = "https://code.example.org/acme/law";
 /// Another one, whose plugin may have the same name.
-const OTHER_REPO: &str = "https://github.com/else/law";
+const OTHER_REPO: &str = "https://code.example.org/else/law";
 
 fn var() -> (tempfile::TempDir, PathBuf) {
     let keep = tempfile::tempdir().expect("a place for the operator's var");
@@ -1159,10 +1159,10 @@ fn the_door_keeps_one_repository_files_from_another() {
         &path,
         &op,
         3,
-        Some("https://GitHub.com/acme/law/")
+        Some("https://Code.Example.org/acme/law/")
     ));
     let at = |repo: &str| RunDirs::plugin_state(&op, "law", repo).expect("it opens");
-    assert_ne!(at(REPO), at("https://github.com/Acme/law"));
+    assert_ne!(at(REPO), at("https://code.example.org/Acme/law"));
     assert!(state_named("law", &at("https://h/a/b/c/d/e")));
     for bad in ["", "/etc", "../law", "https://h/a/../../b"] {
         assert!(RunDirs::plugin_state(&op, "law", bad).is_err(), "{bad:?}");

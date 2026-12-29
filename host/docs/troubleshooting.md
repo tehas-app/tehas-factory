@@ -412,6 +412,9 @@ Run `tehas dispatch --dry-run` and read what it prints.
   `the approval on record is a comment, which starts no cycle` (exit 77) is a
   row a release before 2.4 wrote
   ([a comment approves no start](/operating#a-comment-approves-no-start));
+  `the approval on record rests on one with no proof a start may rest on`
+  (exit 77) is the unit asking the proof of the first approval and finding
+  none;
   `the state store did not take the start (busy)` (exit 75) is a store that
   stayed busy, and
   `the state store took the start only after it timed out` (exit 75) is a
