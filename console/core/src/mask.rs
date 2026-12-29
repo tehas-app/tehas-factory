@@ -817,23 +817,13 @@ fn push_run(
 
 // The line as the writer writes it: held bytes and a covered run become
 // `***`, a counting marker stands as written with a header in the mask's
-// written form, and a run the shapes answer. A run of covered runs is one
-// `***`. What `forms` hides of the line is hidden beside all that.
+// written form, and a run the shapes answer. Between two covered runs stands a
+// marker or held bytes. What `forms` hides of the line is hidden beside all that.
 fn write_line(line: &str, segs: &[Seg], forms: Vec<std::ops::Range<usize>>) -> String {
     let mut out = Trace::of("", 0);
-    let mut covered = false;
     for seg in segs {
-        let was = std::mem::replace(&mut covered, false);
         match &seg.kind {
-            SegKind::Held => out.push_cut("***", seg.of.clone(), false),
-            SegKind::Muted => {
-                if was {
-                    out.last_stands_to(seg.of.end);
-                } else {
-                    out.push_cut("***", seg.of.clone(), false);
-                }
-                covered = true;
-            }
+            SegKind::Held | SegKind::Muted => out.push_cut("***", seg.of.clone(), false),
             SegKind::Marker(marker) => {
                 let marker = match marker {
                     Marker::Header { words } => format!("-----BEGIN {words}-----***"),

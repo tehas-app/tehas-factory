@@ -128,13 +128,6 @@ impl Trace {
         });
     }
 
-    /// The last thing written stands for all up to `end` in the raw text.
-    pub(super) fn last_stands_to(&mut self, end: usize) {
-        if let Some(cut) = self.cuts.last_mut() {
-            cut.of.end = cut.of.end.max(end);
-        }
-    }
-
     /// The piece `r` of the text, as a trace of its own.
     pub(super) fn part(&self, r: Range<usize>) -> Trace {
         let mut out = Trace::of("", 0);
