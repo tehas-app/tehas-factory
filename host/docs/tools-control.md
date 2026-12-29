@@ -162,9 +162,10 @@ tehas drain [--wait SECONDS] [--json]
 
 Sets the limit `--cycles 0 --plan off --reason draining`, which does not
 expire, then with `--wait` waits up to that long for the running cycles to
-end. Exit 0 when none is running, 3 when some still are or a poll held its
-lock for the whole wait (`not drained:`, `drained: false` with `--json`). Each
-exit 0 or 3 prints the answer. A drain that wrote its limit, not one over a
+end. Exit 0 when none is running, 3 when some still are, when a poll held its
+lock for the whole wait, or when which cycles run could not be read
+(`not drained:`, `drained: false` with `--json`; `running` is empty then and
+does not mean that none runs). Each exit 0 or 3 prints the answer. A drain that wrote its limit, not one over a
 drain, then asks for a poll as `tehas wake` does, so `tehas status` says the
 drain at once. `tehas limit clear` ends it.
 

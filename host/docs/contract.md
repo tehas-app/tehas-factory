@@ -3381,7 +3381,7 @@ it, in the constants of `exit::remote`:
 | --- | --- |
 | 0 | No cycle is running |
 | 1 | The limit could not be written; nothing is printed on standard output and nothing is waited for |
-| 3 | Some still are at the end of the wait, or a poll held its lock for the whole of it. The answer is printed |
+| 3 | Some still are at the end of the wait, a poll held its lock for the whole of it, or which cycles run could not be read. The answer is printed |
 | 64 | A bad argument; nothing is written |
 | 78 | The settings are missing or malformed |
 

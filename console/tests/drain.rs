@@ -124,6 +124,23 @@ fn with_nothing_running_the_limit_is_set_and_drain_is_done_at_once() {
     wrote_nothing(&s);
 }
 
+/// The harm: a person updates or stops a factory whose cycles run, for the
+/// folder of their locks could not be read and that was taken for none.
+#[test]
+fn a_folder_of_locks_that_cannot_be_read_is_not_drained() {
+    let (w, _) = host("unread");
+    let dir = w.at().cycles_dir();
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::write(&dir, "").unwrap();
+    let r = drain(&w, &["--wait", "60"]);
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(&r.out, "not drained: which cycles run could not be read: ");
+    assert!(!r.out.contains("drained: no cycle"), "{}", r.out);
+    let r = drain(&w, &["--json"]);
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(&r.out, r#""drained":false,"running":[]"#);
+}
+
 /// A drain that wrote its limit asks for a poll, so `tehas status` says
 /// the drain at once and not at the next timer; the same drain again asks
 /// for none (tehas-app/tehas-factory#5735).
