@@ -295,9 +295,19 @@ fn status_json_a_fresh_idle_factory_one_object_of_the_promised_shape() {
     assert_eq!(
         field(
             &v,
-            &["state", "stale", "reasons", "paused", "limit", "running", "demand", "hold"]
+            &[
+                "state",
+                "stale",
+                "reasons",
+                "paused",
+                "limit",
+                "running",
+                "runningKnown",
+                "demand",
+                "hold"
+            ]
         ),
-        json!({"state":"pass","stale":false,"reasons":[],"paused":{"local":false,"label":false},"limit":{"state":"none"},"running":[],"demand":{"waiting":0},"hold":null})
+        json!({"state":"pass","stale":false,"reasons":[],"paused":{"local":false,"label":false},"limit":{"state":"none"},"running":[],"runningKnown":true,"demand":{"waiting":0},"hold":null})
     );
     assert!(v["age"].as_f64().unwrap() < 60.0, "{v}");
 }

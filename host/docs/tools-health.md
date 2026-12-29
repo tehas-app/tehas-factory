@@ -476,8 +476,9 @@ finding down for the server and warns on standard error.
 
 `checks.unknown` lists what the run could not read among the things that would
 otherwise look like none: `output`, `queue`, `cycles`, `demand`, `harness` and
-`manager`. It is left out when all of them were read. An empty `checks.cycles`
-means that no cycle runs only when `cycles` is not in the list. `cycles` is in it
+`manager`. It is an empty list when all of them were read, and only a health file
+of a release before 2.4 has no such list. An empty `checks.cycles` means that no
+cycle runs only when the list is there and `cycles` is not in it. `cycles` is in it
 also when the store was busy and `live/running.json` is of an earlier run,
 `harness` when the image or the followed commit did not answer, and `manager`
 when its two settings hold no version of the shape above. With `cycles` in the

@@ -94,6 +94,10 @@
         "reason": {"type": "string", "maxLength": 200}
       }
     },
+    "runningKnown": {
+      "description": "Whether running holds every cycle that ran at time. true: it does, so an empty running means that none ran. false: which cycles run could not all be read, so running holds at least those, a cycle may run that is not in it, and state is never pass. Left out when that cannot be told, as from a release before 2.4 and when stale is true: an empty running is then no proof that none runs.",
+      "type": "boolean"
+    },
     "running": {
       "description": "The running cycles of the factory.",
       "type": "array",

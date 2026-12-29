@@ -2,9 +2,10 @@
 //! object holds. The samples beside it, api/status.busy.json,
 //! api/status.quiet.json, api/status.readonly.json, api/status.pushfault.json,
 //! api/status.limit-changed.json (the limit changed after the health file was
-//! written), api/status.lab.json (TEHAS_TEST_FEATURES set on a lab build) and
+//! written), api/status.lab.json (TEHAS_TEST_FEATURES set on a lab build),
 //! api/status.harness-unknown.json (a harness none of whose values can be
-//! read: all six null, never left out), are what
+//! read: all six null, never left out) and api/status.cycles-unread.json (not
+//! every running cycle could be read), are what
 //! console status json (console/src/status.rs) makes of the health files in
 //! test/fixtures/status-json/, with the previews' list beside one of them and
 //! the limit's file beside two, at a fixed time. A program that
@@ -37,6 +38,7 @@ const SAMPLES: &[&str] = &[
     "pushfault",
     "lab",
     "harness-unknown",
+    "cycles-unread",
 ];
 
 fn api(name: &str) -> PathBuf {
@@ -186,7 +188,7 @@ fn api_status_name_json_fits_the_schema() {
 fn tehas_status_json_prints_what_the_sample_holds_but_for_the_clock() {
     let w = World::new("contract-samples");
     fs::create_dir_all(&w.live).unwrap();
-    let clockless = "del(.age, .stale, .demand.oldestWait?)";
+    let clockless = "del(.age, .stale, .runningKnown, .demand.oldestWait?)";
     for name in SAMPLES {
         fs::copy(
             fixtures().join(format!("{name}.health.json")),
@@ -209,6 +211,7 @@ fn tehas_status_json_prints_what_the_sample_holds_but_for_the_clock() {
         let r = w.summary(&["--json"]);
         // The health file is days old: stale, so the exit status is 3.
         assert_eq!(r.rc, 3, "{name}: {}", r.out);
+        assert_eq!(jq("has(\"runningKnown\")", &r.out), "false", "{name}");
         assert_eq!(
             jq(clockless, &r.out),
             jq(clockless, &sample_file(name)),

@@ -937,7 +937,7 @@ mod run_tests {
         let mut s = Store::new("old-view");
         s.queue();
         assert_eq!(s.run(), 0);
-        assert_eq!(s.health()["checks"].get("unknown"), None);
+        assert_eq!(s.health()["checks"]["unknown"], serde_json::json!([]));
         s.refuses_publish(Publish::Views, 1, "store: busy #0: the read is held");
         assert_eq!(s.run(), 0);
         let checks = &s.health()["checks"];
@@ -2581,12 +2581,10 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     .into_iter()
     .filter_map(|(field, is_read)| (!is_read).then_some(field))
     .collect();
-    // Only when there is one: the health file of a factory that read all it
-    // says is as it was.
-    if !unread.is_empty() {
-        let names = serde_json::to_string(&unread).expect("names serialise");
-        checks.push((unread::KEY, J::parse(&names).expect("a list of names")));
-    }
+    // An empty list too: without the key a reader cannot tell a factory that
+    // read all from one that does not say.
+    let names = serde_json::to_string(&unread).expect("names serialise");
+    checks.push((unread::KEY, J::parse(&names).expect("a list of names")));
     // TEHAS_READ_ONLY (#608): said only when on, so a health file of any
     // other instance is as it was.
     if tehas_core::read_only::on() {
@@ -2793,7 +2791,7 @@ mod tests {
         let is_whole = |h: &Home| {
             let r = h.report(&Given::default());
             assert_eq!(said(&r), ("pass".into(), "Idle, taking work.".into()));
-            assert_eq!(names(h, &Given::default()), "null");
+            assert_eq!(names(h, &Given::default()), "[]");
         };
         is_whole(&h);
         let t = "2026-10-17T14:00:00Z";
@@ -2810,10 +2808,10 @@ mod tests {
             }
             for text in whole {
                 h.write(file, text);
-                assert_eq!(names(&h, &Given::default()), "null", "{text}");
+                assert_eq!(names(&h, &Given::default()), "[]", "{text}");
             }
             fs::remove_file(h.at().live(file)).unwrap();
-            let is_none = names(&h, &Given::default()) == "null";
+            let is_none = names(&h, &Given::default()) == "[]";
             if let Some(was) = was {
                 h.write(file, &was);
             }
@@ -2903,7 +2901,7 @@ mod tests {
             assert_eq!(managed(version, name), r#"["manager"]"#);
         }
         for (version, name) in [("-", "-"), ("", ""), ("v0.9.0", "-"), ("v0.9.0", "a")] {
-            assert_eq!(managed(version, name), "null");
+            assert_eq!(managed(version, name), "[]");
         }
     }
 

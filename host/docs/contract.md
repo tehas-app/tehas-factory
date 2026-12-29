@@ -622,6 +622,12 @@ In `tehas status --json` the fields of `running[].progress` and of
 holds the factory's last start in a running cycle's row shape: the same
 fields, so one reader reads both.
 
+`runningKnown` in `tehas status --json`, from 2.4, says whether `running` is
+every running cycle. It is `false` only beside a `state` other than `pass`. A
+program takes the factory for idle only on `true` beside an empty `running`.
+The field may be missing, as from an earlier release: `running` then says no
+more than it did there.
+
 `testFeatures` in `tehas status --json`, with `read`, `features` and `lab`,
 reports a lab build, and that a release reads no `TEHAS_TEST_FEATURES`, so a
 person can tell a lab host from a release host. A release prints it only
