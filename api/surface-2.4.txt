@@ -270,6 +270,7 @@ field settings-rules.host[].building
 # building=read-interface field read-run.run.failedStep
 # building=read-interface field read-run.run.failureCause
 # building=read-interface field read-run.run.failureKind
+# building=read-interface field read-run.run.faultClass
 # building=read-interface field read-run.run.filed
 # building=read-interface field read-run.run.filed[].issue
 # building=read-interface field read-run.run.filed[].url
@@ -294,6 +295,7 @@ field settings-rules.host[].building
 # building=read-interface field read-run.run.providerOutage
 # building=read-interface field read-run.run.queueWait
 # building=read-interface field read-run.run.resultSchema
+# building=read-interface field read-run.run.retry
 # building=read-interface field read-run.run.reviewHeld
 # building=read-interface field read-run.run.roles
 # building=read-interface field read-run.run.roles[].cacheRead
@@ -332,6 +334,7 @@ field settings-rules.host[].building
 # building=read-interface field read-runs.runs[].failedStep
 # building=read-interface field read-runs.runs[].failureCause
 # building=read-interface field read-runs.runs[].failureKind
+# building=read-interface field read-runs.runs[].faultClass
 # building=read-interface field read-runs.runs[].how
 # building=read-interface field read-runs.runs[].id
 # building=read-interface field read-runs.runs[].image
@@ -342,6 +345,7 @@ field settings-rules.host[].building
 # building=read-interface field read-runs.runs[].outcome
 # building=read-interface field read-runs.runs[].parkReason
 # building=read-interface field read-runs.runs[].prUrl
+# building=read-interface field read-runs.runs[].retry
 # building=read-interface field read-runs.runs[].rukasVersion
 # building=read-interface field read-runs.runs[].seconds
 # building=read-interface field read-runs.runs[].started
@@ -445,3 +449,9 @@ field event-cycle-ended.faultClass
 field event-cycle-ended.retry
 field history.runs[].faultClass
 field history.runs[].retry
+
+# The same two on a run, in the answers of the MCP server.
+tool factory_session answer session.faultClass
+tool factory_session answer session.retry
+tool factory_sessions answer sessions[].faultClass
+tool factory_sessions answer sessions[].retry

@@ -48,7 +48,7 @@ pub const OUTCOMES_SHAPE: i64 = 1;
 
 /// The fields of a session, in the order the writer selects them. `concurrent`
 /// is last, and it is the one field only a full session answers.
-pub const RUN_FIELDS: [Field; 39] = [
+pub const RUN_FIELDS: [Field; 41] = [
     ("id", Shape::Text, "The session id, like work-12-1792485967."),
     ("kind", Shape::Text, "work or plan."),
     ("issue", Shape::Int, "The issue number."),
@@ -92,6 +92,16 @@ pub const RUN_FIELDS: [Field; 39] = [
     ),
     ("failureKind", Shape::Text, "The kind of failure."),
     ("failureCause", Shape::Text, "The cause of the failure."),
+    (
+        "faultClass",
+        Shape::Text,
+        "Whose fault the end of a work run was: model, provider, limit, platform or unknown. Left out, with retry, where the end has no such word and on a run from before 2.4.",
+    ),
+    (
+        "retry",
+        Shape::Bool,
+        "Whether a retry may help, on a work run. Advice to a reader: it starts nothing. There when faultClass is.",
+    ),
     (
         "providerOutage",
         Shape::Bool,
