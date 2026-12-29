@@ -2179,7 +2179,7 @@ that matches decides:
 | --- | --- | --- |
 | 1 | the model's provider was out, or the failure kind is `provider` | `provider` |
 | 2 | the platform ended the run | `platform` |
-| 3 | the run's own bound ended it, or the cap is one of the list below, with or without `:<step>` after it | `limit` |
+| 3 | the run's own bound ended it, or the cap is one of the list below, with or without `:<step>` after it, or the failure kind is `timeout` | `limit` |
 | 4 | the line has another failure kind than `cap` | `model` |
 | 5 | anything else, as a lost cycle | `unknown` |
 
@@ -2188,7 +2188,10 @@ The caps of row 3 are `wall-clock`, `stall`, `disk`, `process-limit`, `turns`,
 `lens-review-timeout`, `plan-timeout`, `dependency-timeout` and
 `token-budget`. No other cap is a limit: `container-killed` and `signal` are
 not, for tehas did not cause the kill or the signal and cannot say who did,
-nor is `round-cap`, for the work kept having faults.
+nor is `round-cap`, for the work kept having faults. `provider-unavailable`
+alone is `unknown`: row 1 reads the outage and the failure kind, not the cap.
+A cycle that tehas stopped for the disk ends `parked` in most cases, and so
+has no word; the cap `disk` makes a `limit` only of an end `failed`.
 
 Nothing tells tehas yet who ended a run, so row 2 and the bound of row 3 never
 match and no cycle ends with `platform`.
