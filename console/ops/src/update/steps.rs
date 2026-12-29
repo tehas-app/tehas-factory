@@ -325,6 +325,26 @@ pub(crate) fn take_off(home: &Path, gone: impl Fn(&str) -> bool) -> Result<(), (
     write_record(home, &rest)
 }
 
+/// Take each unit that `known` does not take out of the `units` lines of the
+/// record, and a line that names no other.
+pub(super) fn keep_units(home: &Path, known: impl Fn(&str) -> bool) -> Result<(), ()> {
+    let lines = read_record(home)?;
+    let rest: Vec<String> = lines
+        .iter()
+        .filter_map(|line| {
+            if !is_units(line) || units_in(line).all(&known) {
+                return Some(line.clone());
+            }
+            let kept: Vec<&str> = units_in(line).filter(|unit| known(unit)).collect();
+            (!kept.is_empty()).then(|| format!("units {}", kept.join(" ")))
+        })
+        .collect();
+    if rest == lines {
+        return Ok(());
+    }
+    write_record(home, &rest)
+}
+
 /// Whether this line is a step of the id.
 pub(crate) fn is_id(line: &str, id: &str) -> bool {
     line_id(line) == id

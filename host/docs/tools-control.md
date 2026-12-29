@@ -861,10 +861,12 @@ keys that were taken out since would work again. Run these, and then give each
 reader the new pin and a new key:
 
 ```
+systemctl --user disable --now tehas-read.service
 tehas read-key remove --all
 tehas read-cert make --replace
 tehas read-cert switch --to <the pin that make gave>
 tehas read confirm
+systemctl --user enable --now tehas-read.service
 ```
 
 ## tehas remote
