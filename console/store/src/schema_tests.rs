@@ -644,6 +644,40 @@ fn two_migrates_at_once_both_end_well() {
     same_shape_as_init(&home, &conn(&self::home("migrate-once")), "two at once");
 }
 
+/// The same over an empty file that is in WAL mode already: the second finds
+/// the schema laid and does not call it corrupt. A file that has tables and no
+/// version is still refused.
+#[test]
+fn a_second_migrate_of_an_empty_store_does_not_call_it_corrupt() {
+    let home = release_home("migrate-empty-twice", "");
+    let file = db::path(&home);
+    let both = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        let runs: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut c = db::open_write(&file).unwrap();
+                    both.wait();
+                    db::migrate(&mut c, &file, 0, NOW, &settings())
+                })
+            })
+            .collect();
+        for run in runs {
+            assert_eq!(run.join().unwrap().map_err(|e| e.detail()), Ok(()));
+        }
+    });
+    same_shape_as_init(&home, &conn(&self::home("migrate-empty")), "two at once");
+
+    let other = release_home("migrate-no-version", "CREATE TABLE mine (a)");
+    let file = db::path(&other);
+    let mut c = db::open_write(&file).unwrap();
+    let said = db::migrate(&mut c, &file, 0, NOW, &settings()).map_err(|e| e.detail());
+    assert_eq!(
+        said,
+        Err(Some("the file already holds a schema".to_string()))
+    );
+}
+
 /// The copies in `dir` whose name says `from`, each with the schema it holds.
 fn copies_of(dir: &Path, from: i64) -> Vec<(PathBuf, i64)> {
     let mut all: Vec<_> = fs::read_dir(dir)

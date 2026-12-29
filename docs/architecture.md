@@ -49,7 +49,7 @@ The traits that stand between the code and an outside system today.
 | `Tickets`, `TicketWrites` | `console/ports/src/tickets.rs`, answered by the adapter (T4.3) | a ticket's digest, its marks going on and off, the factory's labels made, a mark put on or taken off | yes | `tehas_ports::fake` |
 | `Runs` | `console/ports/src/runs.rs`, read only; a site that serves none refuses it as unsupported | the runs of a project's automation: a list by commit, branch and workflow, and one run by its number | yes | `tehas_ports::fake` |
 | `ModelServer` | `console/ports/src/model.rs`, answered over curl by `console/core/src/models/server.rs`; a plugin's `model.chat` still asks beside it | the server the agents' models answer from: the models an endpoint offers, and whether one reads a picture | yes | `tehas_ports::fake` |
-| `GitHub` | `console/core/src/access.rs` | a collaborator's permission | partly | in `access.rs` tests |
+| `AccessSource` | `console/core/src/access.rs` | a collaborator's permission | partly | in `access.rs` tests |
 | `Net` | `console/attach/src/take.rs` | fetching an issue's files | yes | in attach's tests |
 | `Hands` | `console/dispatch/src/finish.rs`, `auto_finish.rs` | the finish's effects | partly | in dispatch's tests |
 | `Catalog`, `Refresh`, `Signins` | `console/plugin/src/gate.rs`, `gate/catalog.rs` | the gate of the views: a plugin's facts, a press's refresh (no runner answers it since #3312) and the sign-in | yes | in the crate's tests |
