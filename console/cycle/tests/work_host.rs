@@ -769,11 +769,18 @@ fn scope(w: &World, id: &str) -> PathBuf {
     w.path(&format!("cgroup/tehas.slice/docker-{id}.scope"))
 }
 
-/// A container that runs a second, then its scope goes with it, and half a
-/// second more.
-fn scope_goes(w: &World, tail: &str) {
+/// A container that runs until the watch has read its counts, then its scope
+/// goes with it, and it runs on until the watch has looked once more. The watch
+/// writes the list of the running cycles after each look, and once before the
+/// first: a list that is written anew twice comes after one.
+fn scope_goes(w: &World) {
     w.container(&format!(
-        r#""$nap" 1; rm -rf '{}'{tail}"#,
+        r#"looked() {{
+  rm -f "$live"
+  for _ in $(seq 2400); do [ ! -s "$live" ] || return 0; "$nap" 0.05; done
+}}
+live='{}'; looked; looked; rm -rf '{}'; looked; looked"#,
+        w.live.join("running.json").display(),
         scope(w, &w.cid).display()
     ));
 }
@@ -791,7 +798,7 @@ fn the_containers_oom_kill_count_is_printed_and_written_to_the_state_directory_a
         "low 0\nhigh 0\nmax 9\noom 9\noom_kill 9\n",
     );
     // The scope goes with the container: the count is the last one seen.
-    scope_goes(&w, r#"; "$nap" 0.5"#);
+    scope_goes(&w);
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     has(
@@ -846,14 +853,14 @@ fn a_kernel_log_that_cannot_be_read_or_says_fewer_leaves_the_count_of_the_scope(
     w.slice_good();
     w.slice_child(&w.cid, 1000, 0, "max", 3);
     w.fs("kernel.log", kill_line(&w.cid));
-    scope_goes(&w, "");
+    scope_goes(&w);
     w.work7();
     assert_eq!(read(&w.oom_file), "3");
     w.rm("kernel.log");
     w.fresh();
     w.slice_good();
     w.slice_child(&w.cid, 1000, 0, "max", 3);
-    scope_goes(&w, "");
+    scope_goes(&w);
     w.work7();
     assert_eq!(read(&w.oom_file), "3");
 }
@@ -868,7 +875,7 @@ fn the_starts_the_pids_limit_refused_are_printed_and_written_to_the_state_direct
     w.slice_child(&b, 1000, 0, "max", 0);
     fs::write(scope(&w, &w.cid).join("pids.events"), "max 41\n").unwrap();
     fs::write(scope(&w, &b).join("pids.events"), "max 7\n").unwrap();
-    scope_goes(&w, r#"; "$nap" 0.5"#);
+    scope_goes(&w);
     let r = w.work7();
     has(
         &r.out,
