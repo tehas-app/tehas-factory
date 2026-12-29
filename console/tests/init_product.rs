@@ -809,3 +809,27 @@ fn a_wrong_argument_is_64() {
     assert_eq!(r.rc, 64);
     assert_eq!(r.out, "usage: tehas init-product [--dry-run]");
 }
+
+/// The files go into the checkout of the command alone: where the branch has
+/// `.pi` as a link, nothing is proposed and it says why.
+#[test]
+fn a_pi_that_is_a_link_gets_no_file_through_it() {
+    let w = world();
+    product(&w, &["Cargo.toml=[package]"]);
+    let beside = w.t().join("beside");
+    fs::create_dir_all(&beside).unwrap();
+    let src = w.t().join("src");
+    std::os::unix::fs::symlink(&beside, src.join(".pi")).unwrap();
+    g_ok(Some(&src), &["add", "-A"]);
+    g_ok(Some(&src), &["commit", "-q", "-m", "link"]);
+    let to = origin(&w).display().to_string();
+    g_ok(Some(&src), &["push", "-q", &to, "HEAD:main"]);
+    g_ok(Some(&widget(&w)), &["fetch", "-q"]);
+    let r = init(&w, &[]);
+    assert_eq!(fs::read_dir(&beside).unwrap().count(), 0, "{}", r.out);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    // It is the last word: the command stops there.
+    let last = r.out.trim_end().lines().last();
+    let why = "tehas init-product: .pi/verify-cmd: .pi is a link and no folder";
+    assert_eq!(last, Some(why), "{}", r.out);
+}
