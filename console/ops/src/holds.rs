@@ -92,6 +92,7 @@
 //! 64 a bad argument, which writes nothing.
 
 use crate::account;
+use crate::store;
 use serde_json::Value;
 use std::env;
 use std::fs::{self, OpenOptions, TryLockError};
@@ -105,6 +106,7 @@ use tehas_core::limit::{self as limit_file, leading_number};
 pub use tehas_core::limit::{oneline, REASON};
 use tehas_core::lock::{self, Probe};
 use tehas_core::time;
+use tehas_core::verb::Verb;
 use tehas_ports::events::Dispatcher;
 
 /// The clock a run reads: the host's, or the whole number of seconds in
@@ -688,16 +690,17 @@ fn try_until(
 }
 
 /// The issues whose cycles hold their locks, lowest first. A lock that cannot
-/// be probed counts as held, and a folder that cannot be read is an error:
-/// drained is never said on a guess. With no folder no cycle has run yet.
-pub(crate) fn cycles_running(dir: &Path) -> std::io::Result<Vec<u64>> {
+/// be probed counts as held, and a folder that cannot be read is an error that
+/// names it: drained is never said on a guess. With no folder no lock is held.
+pub(crate) fn cycles_running(dir: &Path) -> Result<Vec<u64>, String> {
+    let unread = |e: std::io::Error| format!("{}: {e}", dir.display());
     let entries = match fs::read_dir(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        entries => entries?,
+        entries => entries.map_err(unread)?,
     };
     let mut held = Vec::new();
     for entry in entries {
-        let path = entry?.path();
+        let path = entry.map_err(unread)?.path();
         let name = path.file_name().and_then(|n| n.to_str());
         let issue = name.and_then(|n| n.strip_suffix(".lock")?.parse().ok());
         let Some(issue) = issue else { continue };
@@ -709,12 +712,50 @@ pub(crate) fn cycles_running(dir: &Path) -> std::io::Result<Vec<u64>> {
     Ok(held)
 }
 
+/// The issues whose cycle the state store has on record with no end. An error
+/// where it does not answer, or cannot tell of a lock while it has none open.
+fn cycles_open(home: &Path) -> Result<Vec<u64>, String> {
+    let said = store::try_call(home, 3, &Verb::CyclesRunning).map_err(|no| no.line)?;
+    let cycles = said["cycles"]
+        .as_array()
+        .ok_or("the state store names no list of cycles")?;
+    let has_no_end = |c: &&Value| c["cycle"].is_object() && c["cycle"]["ended_at"].is_null();
+    let open: Vec<u64> = cycles
+        .iter()
+        .filter(has_no_end)
+        .map(|c| c["issue"].as_u64().ok_or("the state store names no issue"))
+        .collect::<Result<_, _>>()?;
+    if open.is_empty() && said["probe_rc"] != 0 {
+        let why = said["why"].as_str();
+        return Err(why.unwrap_or("the state store could not tell").to_string());
+    }
+    Ok(open)
+}
+
 /// Why a factory is not known to be drained, beside the cycles that run.
 enum Unsure {
     /// A poll held its lock for the whole wait: its cycles may not be counted.
     Poll,
     /// Which cycles run could not be read.
     Cycles(String),
+    /// No lock is held, and the state store did not say which cycles run.
+    Store(String),
+    /// No lock is held, and the state store has these cycles with no end.
+    Open(Vec<u64>),
+}
+
+/// The cycles that hold their lock and, once none does, whether the state store
+/// agrees: a lock that is gone is no proof that its cycle ended.
+fn cycles_left(home: &Home) -> (Vec<u64>, Option<Unsure>) {
+    match cycles_running(&home.cycles_dir()) {
+        Err(why) => (Vec::new(), Some(Unsure::Cycles(why))),
+        Ok(running) if !running.is_empty() => (running, None),
+        Ok(none) => match cycles_open(home.root()) {
+            Err(why) => (none, Some(Unsure::Store(why))),
+            Ok(open) if !open.is_empty() => (none, Some(Unsure::Open(open))),
+            Ok(_) => (none, None),
+        },
+    }
 }
 
 /// The answer of a drain. While something is `unsure` nothing is drained.
@@ -725,15 +766,15 @@ fn drain_report(
     limit: &str,
     json: bool,
 ) -> String {
-    let numbers = |sep: &str, mark: &str| {
-        let each: Vec<String> = running.iter().map(|n| format!("{mark}{n}")).collect();
+    let numbers = |of: &[u64], sep: &str, mark: &str| {
+        let each: Vec<String> = of.iter().map(|n| format!("{mark}{n}")).collect();
         each.join(sep)
     };
     if json {
         return format!(
             "{{\"api\":1,\"drained\":{},\"running\":[{}],\"limit\":{limit}}}",
             unsure.is_none() && running.is_empty(),
-            numbers(",", "")
+            numbers(running, ",", "")
         );
     }
     let mut out = said.to_string();
@@ -742,10 +783,21 @@ fn drain_report(
         Some(Unsure::Cycles(why)) => {
             out += &format!("\nnot drained: which cycles run could not be read: {why}");
         }
+        Some(Unsure::Store(why)) => {
+            out += &format!(
+                "\nnot drained: no cycle holds its lock, but the state store could not say which run: {why}; tehas state check looks at the store, and tehas help drain says how to see by hand that none runs"
+            );
+        }
+        Some(Unsure::Open(open)) => {
+            out += &format!(
+                "\nnot drained: no cycle holds its lock, but the state store has no end of {}; tehas stop <issue> ends the cycle or its record",
+                numbers(open, ", ", "#")
+            );
+        }
         None => {}
     }
     if !running.is_empty() {
-        out += &format!("\nstill running: {}", numbers(", ", "#"));
+        out += &format!("\nstill running: {}", numbers(running, ", ", "#"));
     } else if unsure.is_none() {
         out += "\ndrained: no cycle is running";
     }
@@ -792,20 +844,15 @@ pub fn drain(given: &[String]) -> u8 {
         asked.wait.unwrap_or(POLL_WAIT),
     );
     let deadline = Instant::now() + Duration::from_secs(asked.wait.unwrap_or(0));
-    let dir = here.cycles_dir();
     let (running, unsure) = loop {
-        let running = match cycles_running(&dir) {
-            Ok(running) => running,
-            Err(e) => {
-                let why = format!("{}: {e}", dir.display());
-                break (Vec::new(), Some(Unsure::Cycles(why)));
-            }
-        };
-        if !passed {
+        let (running, unsure) = cycles_left(&here);
+        if !passed && !matches!(unsure, Some(Unsure::Cycles(_) | Unsure::Store(_))) {
             break (running, Some(Unsure::Poll));
         }
-        if running.is_empty() || Instant::now() >= deadline {
-            break (running, None);
+        // An open record can still get its end within the wait.
+        let may_end = !running.is_empty() || matches!(unsure, Some(Unsure::Open(_)));
+        if !may_end || Instant::now() >= deadline {
+            break (running, unsure);
         }
         sleep(Duration::from_secs(1));
     };

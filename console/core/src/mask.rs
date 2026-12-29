@@ -48,40 +48,82 @@ mod kept_tests;
 mod line_end_tests;
 #[cfg(test)]
 mod place_tests;
+#[cfg(test)]
+mod short_tests;
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a pattern of the mask is not a regular expression")
 }
 
-static URL_PASSWORD: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"(?i)([a-z][a-z0-9+.-]*://[^:/\s@]*:)[^@\s/]+@"));
+/// A pattern of the shapes, and the bytes of which every match of it holds
+/// one. A log can be millions of short lines, and there a search that finds
+/// nothing costs far more than the look for a byte.
+struct Shape {
+    pattern: Regex,
+    needs: &'static [u8],
+}
+
+impl Shape {
+    fn of(needs: &'static [u8], pattern: &str) -> Shape {
+        let pattern = regex(pattern);
+        Shape { pattern, needs }
+    }
+
+    /// The pattern, for a text it can match in.
+    fn on(&self, s: &str) -> Option<&Regex> {
+        let searched = s.bytes().any(|c| self.needs.contains(&c));
+        #[cfg(test)]
+        SEARCHES.with(|n| n.set(n.get() + usize::from(searched)));
+        searched.then_some(&self.pattern)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The texts of this thread that a pattern of the shapes searched.
+    static SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+static URL_PASSWORD: LazyLock<Shape> =
+    LazyLock::new(|| Shape::of(b"@", r"(?i)([a-z][a-z0-9+.-]*://[^:/\s@]*:)[^@\s/]+@"));
 // `NAME=value` where the name is secret by crate::secret::secret_name.
-static SECRET_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
+static SECRET_ASSIGNMENT: LazyLock<Shape> = LazyLock::new(|| {
     let words = crate::secret::NAME_WORDS.join("|");
-    regex(&format!(r"(?-u:\b)([A-Z0-9_]*(?:{words})[A-Z0-9_]*=)\S+"))
+    let pattern = format!(r"(?-u:\b)([A-Z0-9_]*(?:{words})[A-Z0-9_]*=)\S+");
+    Shape::of(b"=", &pattern)
 });
 // A name that ends in one of these words, in any case, then `=` or `:`, as in
 // a shell, a YAML file or JSON (`"apiKey": "..."`). The value ends where a
 // quote, a separator or white space does, so the rest of the line is kept.
-static KEYED_SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    regex(
+static KEYED_SECRET: LazyLock<Shape> = LazyLock::new(|| {
+    Shape::of(
+        b":=",
         r#"(?i)((?:api[_-]?key|access[_-]?key|token|secret(?:[_-]?key)?|password|passwd)\\?["']?[ \t]*[:=][ \t]*\\?["']?)[^\s"'\\,;&}]+"#,
     )
 });
-static BEARER: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"(?i)(bearer[ \t]+)[A-Za-z0-9._~+/-]{16,}=*"));
+static BEARER: LazyLock<Shape> =
+    LazyLock::new(|| Shape::of(b" \t", r"(?i)(bearer[ \t]+)[A-Za-z0-9._~+/-]{16,}=*"));
 // The private IPv4 ranges, the tailnet range and link-local, and the IPv6
 // unique local range. The groups at either end take what would make the
 // address part of something longer, see private_address.
-static PRIVATE_IPV4: LazyLock<Regex> = LazyLock::new(|| {
-    regex(
+static PRIVATE_IPV4: LazyLock<Shape> = LazyLock::new(|| {
+    Shape::of(
+        b".",
         r"([0-9.])?(?:10\.[0-9]{1,3}|192\.168|172\.(?:1[6-9]|2[0-9]|3[01])|169\.254|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9]{1,3}\.[0-9]{1,3}([0-9])?",
     )
 });
-static PRIVATE_IPV6: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"(?i)([0-9a-f:])?f[cd][0-9a-f]{2}(?::[0-9a-f]{0,4}){2,}"));
-static TAILNET_NAME: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"(?-u:\b)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.ts\.net(?-u:\b)"));
+static PRIVATE_IPV6: LazyLock<Shape> = LazyLock::new(|| {
+    Shape::of(
+        b":",
+        r"(?i)([0-9a-f:])?f[cd][0-9a-f]{2}(?::[0-9a-f]{0,4}){2,}",
+    )
+});
+static TAILNET_NAME: LazyLock<Shape> = LazyLock::new(|| {
+    Shape::of(
+        b".",
+        r"(?-u:\b)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.ts\.net(?-u:\b)",
+    )
+});
 
 /// A private network address: an agent can read the container's hosts file,
 /// and a connection error names the address it failed to reach. An address
@@ -93,9 +135,10 @@ fn private_address(found: &Captures) -> bool {
 }
 
 /// The format characters of Unicode (category Cf): invisible, and inside a
-/// token they would hide it from the patterns.
+/// token they would hide it from the patterns. None is ASCII, as nearly every
+/// character of a log is, and each is asked for several times.
 pub fn is_format(c: char) -> bool {
-    crate::textcheck::invisible(c)
+    !c.is_ascii() && crate::textcheck::invisible(c)
 }
 
 // The text as the mask reads it, and a secret value as the mask holds it.
@@ -242,13 +285,18 @@ fn shapes(text: &mut Trace) {
     hide_behind(text, &SECRET_ASSIGNMENT, "");
     hide_behind(text, &KEYED_SECRET, "");
     hide_behind(text, &BEARER, "");
-    for pattern in [&PRIVATE_IPV4, &PRIVATE_IPV6] {
+    for shape in [&PRIVATE_IPV4, &PRIVATE_IPV6] {
+        let Some(pattern) = shape.on(text.text()) else {
+            continue;
+        };
         let found = pattern.captures_iter(text.text()).filter(private_address);
         let edits = found.map(|c| (c.get_match().range(), "[private address]"));
         let edits: Vec<_> = edits.collect();
         text.replace(&edits);
     }
-    hide_names(text, &TAILNET_NAME);
+    if let Some(names) = TAILNET_NAME.on(text.text()) {
+        hide_names(text, names);
+    }
     if let Some(names) = PRIVATE.get().and_then(Option::as_ref) {
         hide_names(text, names);
     }
@@ -260,9 +308,12 @@ fn hide_names(text: &mut Trace, names: &Regex) {
     text.replace(&edits);
 }
 
-// Each match of `pattern` hidden behind its first group, which it starts with,
+// Each match of `shape` hidden behind its first group, which it starts with,
 // up to `end`, which it ends with.
-fn hide_behind(text: &mut Trace, pattern: &Regex, end: &str) {
+fn hide_behind(text: &mut Trace, shape: &Shape, end: &str) {
+    let Some(pattern) = shape.on(text.text()) else {
+        return;
+    };
     let edits: Vec<_> = pattern
         .captures_iter(text.text())
         .map(|c| {
@@ -421,10 +472,10 @@ fn kept_marker(s: &str, i: usize) -> Option<usize> {
     (marker.ends_with(stars) && read.is_some()).then_some(i + end)
 }
 
-// The key blocks among the tokens of crate::secret: those whose kept part,
-// its header alone, opens a block.
+// The key blocks of crate::secret: those whose kept part, its header alone,
+// opens a block.
 fn key_blocks(s: &str) -> Vec<(usize, usize, usize)> {
-    crate::secret::tokens(s.as_bytes())
+    crate::secret::key_blocks(s.as_bytes())
         .into_iter()
         .filter(|(start, keep, _)| crate::secret::open_block_label(&s[*start..*keep]).is_some())
         .collect()
@@ -766,23 +817,13 @@ fn push_run(
 
 // The line as the writer writes it: held bytes and a covered run become
 // `***`, a counting marker stands as written with a header in the mask's
-// written form, and a run the shapes answer. A run of covered runs is one
-// `***`. What `forms` hides of the line is hidden beside all that.
+// written form, and a run the shapes answer. Between two covered runs stands a
+// marker or held bytes. What `forms` hides of the line is hidden beside all that.
 fn write_line(line: &str, segs: &[Seg], forms: Vec<std::ops::Range<usize>>) -> String {
     let mut out = Trace::of("", 0);
-    let mut covered = false;
     for seg in segs {
-        let was = std::mem::replace(&mut covered, false);
         match &seg.kind {
-            SegKind::Held => out.push_cut("***", seg.of.clone(), false),
-            SegKind::Muted => {
-                if was {
-                    out.last_stands_to(seg.of.end);
-                } else {
-                    out.push_cut("***", seg.of.clone(), false);
-                }
-                covered = true;
-            }
+            SegKind::Held | SegKind::Muted => out.push_cut("***", seg.of.clone(), false),
             SegKind::Marker(marker) => {
                 let marker = match marker {
                     Marker::Header { words } => format!("-----BEGIN {words}-----***"),

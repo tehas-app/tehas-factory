@@ -1613,10 +1613,12 @@ fn limit_run(w: &World, name: &str) -> String {
 /// <name>: the world that `drain` sample is a reading of. Both of them are
 /// drained by the command itself, so the state it finds is one the case puts
 /// there: nothing for `sample`, and issue 12's cycle lock held by the case
-/// for `running`. The drain takes no lock of its own, so 0 is a wait long
+/// for `running`. The store is there and has no cycle, as install.sh leaves
+/// it: without one no drain says `drained`. The drain takes no lock of its own, so 0 is a wait long
 /// enough for the lock to be tried and not one the case waits through.
 fn drain_run(w: &World, name: &str) -> String {
     fs::create_dir_all(w.at().cycles_dir()).unwrap();
+    w.store_home();
     let _held = (name == "running").then(|| locked(&w.at().cycle_note(12, "lock")));
     reading(
         w,
