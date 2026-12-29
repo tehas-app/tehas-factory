@@ -1014,3 +1014,25 @@ fn the_name_of_a_removed_key_stays_free() {
     settle(&f, &at(T)).unwrap();
     assert_eq!(ask(&f, &two, T), Ok(()));
 }
+
+/// The harm: what a key read is deleted while the key is still here, or because
+/// the log of the keys is lost.
+#[test]
+fn the_log_of_the_reads_hears_who_is_here_and_who_left_when() {
+    let d = TestDir::new("key-stay");
+    let f = folder(&d);
+    let home = Home::new(d.path());
+    assert_eq!(stay(&home), Some(Stay::default()));
+    let (here, left) = (made(&f, T, "north", 90), made(&f, T, "south", 90));
+    remove(&f, T + 9, Some(&left.id)).unwrap();
+    let id = |key: &Made| KeyId::of(&key.id).unwrap();
+    let want = Stay {
+        here: [id(&here)].into(),
+        left: [(id(&left), T + 9)].into(),
+    };
+    assert_eq!(stay(&home), Some(want));
+    fs::write(at_log(&f), "x\n").unwrap();
+    assert_eq!(stay(&home), None);
+    fs::remove_file(at_log(&f)).unwrap();
+    assert_eq!(stay(&home), None);
+}

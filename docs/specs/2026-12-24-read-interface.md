@@ -203,6 +203,10 @@ warns when one of those files is newer than the server's start.
 
 The container gets nothing beside what this section names. A test pins the whole
 list of arguments, these two, the bounds and the mounts among them, as for MCP.
+Its standard output and input are two pipes to `tehasbot read serve`. On the one it says
+which key asked for what, on the other it hears whether a log may be given ("The access
+log"). When its output ends, nobody could write down who reads a log any more, so the unit
+ends with 1 and is started anew.
 
 **The setting.** `TEHAS_READ_SERVER`, `on` or `off`, off when unset. Like every
 switch it takes `1` and `0` too (`console/core/src/settings/rules.rs:50`). It is a
@@ -399,6 +403,12 @@ others. Here two things are counted apart:
   three seconds for it, then is refused with `busy`. The place goes round by key: of
   those that wait, the key that had it longest ago is next, and a key waits with one
   read at a time. So a key that asks again at once does not win each time.
+  A key that is refused with `busy` has a claim: it keeps its place for 8 s, the 5 s of
+  `Retry-After` and 3 s to come back, and a key that had the place later does not get it
+  meanwhile. A claim is for one turn. One that nobody came back for counts as a turn, so
+  nobody holds the others off with claims. There are 64 at most, and a claim opens nothing:
+  the key is asked for all the same. The place has no limit of time: the most bytes and
+  lines of a log bound how long one is masked.
 - **Eight log answers in memory**, from the masking until the last byte is sent, and
   at most two of them for one key. The ninth is refused with `busy`, and the third of
   one key with `too-many`. JSON can make a part of odd bytes six times larger, so
@@ -753,7 +763,7 @@ does not write a line of its own. What is alike within one minute is one line wi
 count, so a stranger cannot fill the disk or push older lines out:
 
 - **With a good key:** one line for each key, route and status: the key's id, the
-  route's pattern, the status, the count and the longest time taken. On the log route
+  route's name (as `read-stop`), the status, the count and the longest time taken. On the log route
   also the run's id and the word of the file, and one line for each of them. They are
   written only after the server has found that run.
 - **Refused with a good key**, and with one that has ended: the same line, with the
@@ -796,6 +806,13 @@ not get it.
   `source`, the other routes go on, and the health file warns. The first read of a run by a
   key on a day is on the disk before its answer is sent. `tehasbot read serve` tells the
   server so over the container's standard input, so this needs no third socket.
+- **What it is worth when the container was taken over.** Each word is of a fixed list or of a
+  checked form, at most 512 bytes, the key must be in the list, and the time is the host's.
+  Within that a taken container can say false reads of a listed key, up to that key's share of
+  a day, and it can read the logs that it is given and say nothing. So from that moment on the
+  log proves nothing. The days before stay as they are.
+- *What it misses:* when the clock ran some days behind, a day can be taken for one that was
+  shrunk already. Its runs stay named, their counts and first times do not.
 
 A restore of the home brings this log back to an older day too. The manual says to copy it
 off first.
@@ -960,7 +977,10 @@ instead, in the health file, as `checks.read`:
 - **It warns when the mask is older than its sources**, see "What the mask needs".
 - **It warns when the port is shut because of an old state**, or until the clock is synchronised, and when the adapter's own
   folder for this server is missing. It names what to do for each.
-- **It warns when the kept log cannot be written.**
+- **It warns when the kept log cannot be written.** `tehasbot read serve` says so itself, each
+  minute, in `~/tehas/state/read-keeper.json`, and the health run reads that: whether a log is
+  given is known there alone. While a server listens and the file is more than three minutes old,
+  the health file warns of that.
 
 `checks.read` is `{on}` when the server is off, with `reason` while it may still listen, else `on`, `installed`, `answers`,
 `ends` and, when something is wrong, `reason`. While no key is good because the kept log has

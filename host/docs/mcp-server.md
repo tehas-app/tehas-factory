@@ -575,7 +575,7 @@ Limits:
 - A plain read returns at most 1 MiB. Read a larger file in pieces: pass the
   `next` of one answer as the `offset` of the next. A piece starts and ends
   on a whole character.
-- `factory_search` answers at most 200 matches, 50 without `limit`, and reads at
+- `factory_search` answers at most 200 matches, 50 without `limit`, and searches at
   most 8 MiB of raw bytes in a call. The cap is the call's, not one log's: what
   one log costs is off what the rest of the call has left, and where the reading
   stops the answer says so with `next`. As with `factory_log`, whose `next` is

@@ -560,13 +560,20 @@ It starts two parts of `~/tehas/libexec/tehas-read` and stays while both run. On
 is on the host. It has port 8083 on `TEHAS_HOST_ADDR` (the loopback address without
 it) and copies bytes. The other answers, in a container `tehas-read` that has no
 network. The two meet at one socket in `~/tehas/run/read-front`. When one part ends,
-the other is ended too, and the command ends. At a stop the
+the other is ended too, and the command ends. It ends too, with 1, when the container
+closes its standard output, though it may still run: nobody could write down any more who
+reads a log. `tehas-read.service` then starts it anew. At a stop the
 journal can have docker's own line `Error waiting for container` beside it, which means
 nothing more.
 
 The answers have no links yet: where a tool of the MCP server gives the address of an
 issue or a pull request on the code host, the answer here leaves it out. Only the
 issues that a planning run filed have theirs, for the runs' own record holds it.
+
+Logs are read and masked one at a time, and the turn goes round by key. A read waits
+three seconds for its turn at most and is then refused with `busy`. At most eight
+answers with a log are in memory at once, and two of one key, each until its last byte
+is sent. A ninth is refused with `busy` and a third of one key with `too-many`.
 
 The container runs as the tehas user, with a read-only root, no capabilities,
 `no-new-privileges`, 256 MB of memory and no swap, 128 processes, and at most two processors and
@@ -575,7 +582,9 @@ processor. The container is given, all read only, `~/tehas/live`, `~/tehas/mcp`,
 `~/tehas/logs`, `~/tehas/read`, its program and the folder of that socket. An empty
 folder lies over `~/tehas/mcp/tickets`, whose tickets no route reads. The host's
 names to mask are arguments. The salted sums of its secret values are in
-`TEHAS_MCP_MASK`, not the values. It is given nothing else.
+`TEHAS_MCP_MASK`, not the values. On its standard output it says which key asked for what,
+and on its standard input the command answers whether a log may be given. It is given
+nothing else.
 
 At each start the command says how many secret values and names the server hides. It
 does not start when one of [the files the mask reads](/host#what-the-mask-reads) is
@@ -608,6 +617,6 @@ is written down, a clock that is set back by up to about an hour lets it read ag
 | Exit | Meaning |
 | ---- | ------- |
 | 0    | `TEHAS_READ_SERVER` is off, or was taken to off while the server ran |
-| 1    | One of the two parts ended, the clock is not synchronised any more, a folder of the container was changed for another, another command holds the lock of `~/tehas/read` too long, or something that a new start can mend: Docker does not answer, or the program is not installed |
+| 1    | One of the two parts ended, the container closed its standard output, the clock is not synchronised any more, a folder of the container was changed for another, another command holds the lock of `~/tehas/read` too long, or something that a new start can mend: Docker does not answer, or the program is not installed |
 | 64   | Another word than `serve` |
 | 78   | A new start does not mend it: a setting, the plugins' gate on port 8083, an address in `TEHAS_HOST_ADDR` that is a name, a file of secrets that cannot be read, a socket or a pipe in a folder, a port that is taken, a state, keys or a certificate that keep the port shut, or a 78 of either part |

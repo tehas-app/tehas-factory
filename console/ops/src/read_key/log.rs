@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tehas_core::file::ReadError;
 use tehas_core::read_folder::{LogFile, LogLine, ReadFolder};
 use tehas_core::read_keys::{is_id, is_name, Item, Label, Right, Store};
-use tehas_core::time::iso;
+use tehas_core::time::{from_iso, iso};
 
 /// A line of the kept log: a key as it was made, and again with `removed` when
 /// it was taken out. A key that is not known whole has what can be said of it.
@@ -171,6 +171,13 @@ impl Log {
     /// Whether it has lost a line that `store` or the log itself still shows.
     pub fn is_short(&self, store: &Store) -> bool {
         self.torn || !store.removed.is_subset(&self.removed)
+    }
+
+    /// Each id taken out, with the time in Unix seconds.
+    pub fn left(&self) -> impl Iterator<Item = (&String, i64)> {
+        let time = |line: &Line| line.removed.as_deref().and_then(from_iso);
+        let of = self.last.iter();
+        of.filter_map(move |(id, line)| Some((id, time(line)?)))
     }
 
     pub fn is_removed(&self, item: &Item) -> bool {

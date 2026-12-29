@@ -16,6 +16,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+use tehas_core::read_access::Seen;
 use tehas_core::read_front::{Caller, GONE_AFTER, LINE, SPARES};
 use tehas_core::time::now;
 
@@ -143,18 +144,38 @@ impl Server {
     /// One request and its answer. An error is a client that has not kept to
     /// TLS, to HTTP's head or to the time: it is closed with no answer.
     fn exchange(&self, stream: &UnixStream, ticket: u64, until: Instant) -> io::Result<()> {
+        let mut seen = None;
+        let done = self.answered(stream, ticket, until, &mut seen);
+        match seen {
+            Some((seen, since)) => self.factory.access.add(seen, since.elapsed()),
+            None => self.factory.access.closed(),
+        }
+        done
+    }
+
+    /// [`Server::exchange`]. `seen` is what the access log says of the request
+    /// and when it was there, once there is an answer to it.
+    fn answered(
+        &self,
+        stream: &UnixStream,
+        ticket: u64,
+        until: Instant,
+        seen: &mut Option<(Seen, Instant)>,
+    ) -> io::Result<()> {
         let tls = ServerConnection::new(self.certificate.now()).map_err(io::Error::other)?;
         let mut tls = StreamOwned::new(tls, Timed { stream, until });
         let head = read_head(&mut tls)?;
+        let since = Instant::now();
         // Not before: a key may end while its request is on its way.
         let at = now();
-        let (answer, place) = match head {
+        let (mut answer, place) = match head {
             Some(head) => respond(&self.factory, &head, at, |id| {
                 self.table().places.admit(ticket, id)
             }),
             None => (Answer::from(Refusal::HeadTooLarge), None),
         };
-        let bytes = answer.bytes(at);
+        *seen = Some((std::mem::take(&mut answer.seen), since));
+        let (bytes, held) = answer.bytes(at);
         // Only a good key gives more time.
         if place.is_some() {
             tls.sock.until = Instant::now() + write_time(self.to_send, bytes.len());
@@ -162,6 +183,8 @@ impl Server {
         tls.write_all(&bytes)?;
         tls.conn.send_close_notify();
         tls.flush()?;
+        // All is sent: a client that is slow to end holds no memory.
+        drop((bytes, held));
         // This end is done. The client has the time that is left to take it
         // all: closed whole now, a slow one would lose the rest.
         stream.shutdown(Shutdown::Write)?;

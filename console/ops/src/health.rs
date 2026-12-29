@@ -196,7 +196,8 @@ const READ_STILL_OPEN: &str = "TEHAS_READ_SERVER is off and its server may still
 /// `checks.read`: `{on}` of a read interface that is off, with a reason while its
 /// server may listen all the same. Else when its
 /// certificate ends, whether its keys are closed, and why a person should look:
-/// the state that keeps the port shut first. `synchronised` asks the system
+/// the state that keeps the port shut first, and last a kept log that cannot be
+/// written. `synchronised` asks the system
 /// about its clock.
 fn read_check(home: &Path, on: bool, now: i64, synchronised: fn() -> bool) -> (J, Option<String>) {
     if !on {
@@ -208,7 +209,8 @@ fn read_check(home: &Path, on: bool, now: i64, synchronised: fn() -> bool) -> (J
     let keys = crate::read_key::health(&Home::new(home));
     let cert = crate::read_cert::health(home, now);
     let shut = crate::read_cert::shut_port(home, now, synchronised());
-    let whys: Vec<String> = [shut, keys.reason, cert.reason]
+    let log = crate::read_serve::keeper::health(&Home::new(home), now);
+    let whys: Vec<String> = [shut, keys.reason, cert.reason, log]
         .into_iter()
         .flatten()
         .collect();
@@ -4311,6 +4313,33 @@ mod tests {
         let (_, both) = read_check(&root, true, NOW + 90 * 86_400, || true);
         let both = both.unwrap();
         assert!(both.contains("no key opens") && both.contains("; the certificate ended"));
+    }
+
+    /// The harm: no log can be read, and the health file says that all is well.
+    #[test]
+    fn a_kept_log_that_cannot_be_written_warns_while_a_server_runs() {
+        let h = home("read-log");
+        let short = tehas_core::testdir::TestDir::short();
+        let at = tehas_core::home::Home::new(short.path());
+        crate::read_cert::plant(short.path(), NOW);
+        let problem = || Some("no log is given".to_string());
+        crate::read_serve::keeper::note(&at, NOW, problem());
+        let why = || read_check(short.path(), true, NOW, || true);
+        assert_eq!(why().1, None, "no server runs");
+        let folder = at.socket_dir(tehas_core::home::Socket::ReadFront);
+        fs::create_dir_all(&folder).unwrap();
+        let door = folder.join(tehas_core::read_front::SOCKET);
+        let _listener = std::os::unix::net::UnixListener::bind(&door).unwrap();
+        let (check, said_why) = why();
+        assert_eq!(said_why, problem());
+        assert_eq!(check.at(&["reason"]), &J::str("no log is given"));
+        let r = h.report(&Given {
+            read: Some((check, said_why)),
+            ..Given::default()
+        });
+        assert_eq!(said(&r).0, "warn");
+        crate::read_serve::keeper::note(&at, NOW, None);
+        assert_eq!(why().1, None);
     }
 
     /// The harm: the port is shut after a restore, and the health file says that
