@@ -7,16 +7,21 @@
 //! sums of the host's secret values. Without it a log would show here what the
 //! MCP server hides, so the server does not start.
 //!
+//! Standard output is for the part on the host alone, which writes down who read
+//! which log, and standard input is its answer (`super::told`).
+//!
 //! Exit 78 for an argument, for TEHAS_MCP_MASK, or for a certificate that is
 //! missing or broken; 1 when the socket has been away for 3 seconds.
 //!
 //! No word of an argument or of the environment is printed: a key could stand
 //! in one by mistake.
 
+use super::log_places::LogPlaces;
 use super::respond::Factory;
 use super::say;
 use super::serve::Server;
 use super::tls::Certificate;
+use super::told::AccessLog;
 use crate::tools::{no_links, Dirs};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -67,7 +72,7 @@ fn given(args: &[String]) -> Result<Given, String> {
     })
 }
 
-fn server(home: PathBuf, private: &[String]) -> Result<Server, &'static str> {
+fn server(home: PathBuf, private: &[String], access: AccessLog) -> Result<Server, &'static str> {
     mask::set_private(private).map_err(|_| "a name of --private cannot be hidden")?;
     let sums = std::env::var("TEHAS_MCP_MASK").map_err(|_| "TEHAS_MCP_MASK is not set")?;
     mask::set_sums(&sums).map_err(|_| "TEHAS_MCP_MASK cannot be read")?;
@@ -81,7 +86,14 @@ fn server(home: PathBuf, private: &[String]) -> Result<Server, &'static str> {
         logs: home.root().join("logs"),
         links: no_links,
     };
-    Ok(Server::new(Factory { dirs, keys }, certificate))
+    let logs = LogPlaces::default();
+    let factory = Factory {
+        dirs,
+        keys,
+        logs,
+        access,
+    };
+    Ok(Server::new(factory, certificate))
 }
 
 pub fn main(args: &[String]) -> u8 {
@@ -104,7 +116,13 @@ pub fn main(args: &[String]) -> u8 {
             return BAD_CONFIG;
         }
     };
-    let server = match server(home, &private) {
+    let hears = std::io::BufReader::new(std::io::stdin());
+    // A new start may mend it, so it is not 78.
+    let Ok(access) = AccessLog::to_the_host(std::io::stdout(), hears) else {
+        say("a thread for the access log cannot start");
+        return 1;
+    };
+    let server = match server(home, &private, access) {
         Ok(server) => server,
         Err(why) => {
             say(why);

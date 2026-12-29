@@ -230,6 +230,7 @@ mod tests {
         // In bytes: the count of blocks alone would be far less. The bound is
         // small, since other tests fill the same room.
         assert!(free_room(&std::env::temp_dir()).unwrap() > 64 * MIB);
-        assert_eq!(free_room(Path::new("/nonexistent")), None);
+        let d = TestDir::new("lean-room");
+        assert_eq!(free_room(&d.join("missing")), None);
     }
 }

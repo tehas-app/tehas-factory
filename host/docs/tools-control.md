@@ -812,11 +812,17 @@ stays so when the clock is set back, but only while the system says that its
 clock is synchronised and the time in `~/tehas/read/alive` fits it, so a clock
 that is far ahead ends no key for good.
 
+What tells of a key is kept while the key is in the list and 90 days after it was taken
+out, and the counts of strangers for 90 days. The journal of `tehas-read.service` has
+lines of the same each minute, at most 60 and one for the rest of each key.
+
 | File | What it holds |
 | --- | --- |
 | `~/tehas/read/keys.json` | The id, the name, the rights, the dates and the hash of each key. A folder of mode 0700 and a file of 0600; the command refuses the folder when others can open it |
 | `~/tehas/read/alive` | The time: written with the first key or certificate, then once a minute by the server while it runs, and by `tehas read confirm` |
 | `~/tehas/read-log/keys.log` | A line of JSON for each key made, and one more when it was taken out: id, name, rights, `made`, `ends`, `removed`. So a loss that is noticed late can still be traced. Each line is written before the list changes. Do not shorten the file: without the line of a removal the keys are closed |
+| `~/tehas/read-log/access-<day>.log` | Who read what on that day, written by `tehasbot read serve`: a line of JSON for each key, run and file of a log, with the first and last time and the count, and counts of the other routes, of the refusals and of requests without a good key. The first read of a log is in it before the log is sent. When it cannot be written, no log is given. One with lines that do not read is kept as `access-<day>.log.aside-<time>-<number>` and the rest goes on: it counts in the 512 MiB and is never shortened, so take it away once you have looked at it. Docker keeps the same words of the server, ids of keys and runs among them, in the log of the container `tehas-read`, 20 MB at most, until that container ends |
+| `~/tehas/read-log/access-key-<id>.log` | The reads of older days of that key, one line for each run. The files are shortened to it when all of the folder nears 512 MiB |
 
 With `--json` each prints one object: `api/read-key-make.schema.json` has
 `id`, `name`, `rights`, `made`, `ends`, `key` and `sameName`, the number of keys

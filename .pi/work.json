@@ -3,6 +3,7 @@
   "verify": {
     "fast": "scripts/verify.sh --changed",
     "full": "scripts/verify.sh",
+    "tierMinutes": 300,
     "test": "scripts/lean-test.sh {file}",
     "format": "scripts/lean-format.sh {file}",
     "roster": "scripts/lean-roster.sh {dir} {report}",
@@ -38,6 +39,9 @@
       "turns": 800,
       "tokens": 150000000,
       "minutes": 45
+    },
+    "ci": {
+      "minutes": 300
     }
   }
 }

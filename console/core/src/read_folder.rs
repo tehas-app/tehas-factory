@@ -18,6 +18,9 @@
 //! container is given `read/`, and who may open a file may lock it, on a
 //! read-only mount too. A container that was taken over could then keep
 //! `tehas read-key remove` waiting for as long as it runs.
+//!
+//! The log of who read what stands beside the keys' log and has a writer and a
+//! lock of its own ([`Access`]).
 
 use std::fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions, TryLockError};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
@@ -28,6 +31,9 @@ use std::time::{Duration, Instant};
 use crate::file::{read_regular, write_atomic, write_atomic_if, ReadError, Temp};
 use crate::home::Home;
 use crate::lock::Held;
+
+mod access;
+pub use access::{Access, AccessFile, Lines};
 
 /// The mode of both folders.
 pub const FOLDER_MODE: u32 = 0o700;
@@ -340,32 +346,35 @@ impl ReadFolder {
     pub fn lock(&self, wait: Duration) -> Result<Locked<'_>, LockError> {
         make_dir(&self.log).map_err(LockError::Io)?;
         make_dir(&self.dir).map_err(LockError::Io)?;
-        let nofollow = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(FILE_MODE)
-            .custom_flags(nofollow.bits() as i32)
-            .open(self.log.join("lock"))
-            .map_err(LockError::Io)?;
-        let until = Instant::now() + wait;
-        loop {
-            match Held::try_take(file) {
-                Ok(held) => {
-                    return Ok(Locked {
-                        folder: self,
-                        _held: held,
-                    })
-                }
-                Err((TryLockError::WouldBlock, back)) => file = back,
-                Err((TryLockError::Error(e), _)) => return Err(LockError::Io(e)),
-            }
-            if Instant::now() >= until {
-                return Err(LockError::Busy);
-            }
-            std::thread::sleep(LOCK_APART);
+        Ok(Locked {
+            _held: hold(&self.log.join("lock"), wait)?,
+            folder: self,
+        })
+    }
+}
+
+/// The lock on the file `path`, which is made when it is not there.
+fn hold(path: &Path, wait: Duration) -> Result<Held, LockError> {
+    let nofollow = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(FILE_MODE)
+        .custom_flags(nofollow.bits() as i32)
+        .open(path)
+        .map_err(LockError::Io)?;
+    let until = Instant::now() + wait;
+    loop {
+        match Held::try_take(file) {
+            Ok(held) => return Ok(held),
+            Err((TryLockError::WouldBlock, back)) => file = back,
+            Err((TryLockError::Error(e), _)) => return Err(LockError::Io(e)),
         }
+        if Instant::now() >= until {
+            return Err(LockError::Busy);
+        }
+        std::thread::sleep(LOCK_APART);
     }
 }
 
@@ -475,44 +484,8 @@ impl Locked<'_> {
         if lines.is_empty() {
             return Ok(());
         }
-        let nofollow = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-        let mut file = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .create(true)
-            .mode(FILE_MODE)
-            .custom_flags(nofollow.bits() as i32)
-            .open(self.folder.log.join(L::FILE.name()))?;
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::new(ErrorKind::InvalidInput, "not a plain file"));
-        }
-        let mut text = String::new();
-        let before = file.metadata()?.len();
-        if before > 0 {
-            let mut last = [0u8];
-            file.seek(SeekFrom::End(-1))?;
-            file.read_exact(&mut last)?;
-            if last != *b"\n" {
-                text.push('\n');
-            }
-        }
-        for line in lines {
-            let line = serde_json::to_string(line)?;
-            if line.contains(['\n', '\r']) {
-                return Err(io::Error::new(
-                    ErrorKind::InvalidInput,
-                    "a line that breaks",
-                ));
-            }
-            text.push_str(&line);
-            text.push('\n');
-        }
-        let written = file.write_all(text.as_bytes());
-        if let Err(e) = written.and_then(|()| file.sync_all()) {
-            let _ = file.set_len(before);
-            return Err(e);
-        }
-        File::open(&self.folder.log)?.sync_all()
+        let file = open_log(&self.folder.log.join(L::FILE.name()))?;
+        append_lines(file, &self.folder.log, lines)
     }
 
     /// Take the list of keys away, so that no key is good. It needs no room.
@@ -523,25 +496,77 @@ impl Locked<'_> {
     /// Put what stands in the place of `file` aside, whatever it is, under a
     /// name that holds the time `now` and is no other's. Nothing is deleted.
     pub fn put_aside(&self, file: LogFile, now: i64) -> io::Result<PathBuf> {
-        let time = crate::time::iso(now).replace(['-', ':'], "");
-        for count in 0..1000 {
-            let name = format!("{}.aside-{time}-{count}", file.name());
-            let aside = self.folder.log.join(name);
-            match fs::symlink_metadata(&aside) {
-                Ok(_) => continue,
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-            fs::rename(self.folder.log.join(file.name()), &aside)?;
-            File::open(&self.folder.log)?.sync_all()?;
-            return Ok(aside);
-        }
-        Err(ErrorKind::AlreadyExists.into())
+        aside(&self.folder.log, file.name(), now)
     }
 
     fn sync(&self) -> io::Result<()> {
         File::open(&self.folder.dir)?.sync_all()
     }
+}
+
+/// The plain file at `path` to add lines to, made when it is not there.
+fn open_log(path: &Path) -> io::Result<File> {
+    let nofollow = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let file = OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .mode(FILE_MODE)
+        .custom_flags(nofollow.bits() as i32)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "not a plain file"));
+    }
+    Ok(file)
+}
+
+/// Add `lines` to `file` of the folder `dir`: see [`Locked::append_log`].
+fn append_lines<L: serde::Serialize>(mut file: File, dir: &Path, lines: &[L]) -> io::Result<()> {
+    let mut text = String::new();
+    let before = file.metadata()?.len();
+    if before > 0 {
+        let mut last = [0u8];
+        file.seek(SeekFrom::End(-1))?;
+        file.read_exact(&mut last)?;
+        if last != *b"\n" {
+            text.push('\n');
+        }
+    }
+    for line in lines {
+        let line = serde_json::to_string(line)?;
+        if line.contains(['\n', '\r']) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "a line that breaks",
+            ));
+        }
+        text.push_str(&line);
+        text.push('\n');
+    }
+    let written = file.write_all(text.as_bytes());
+    if let Err(e) = written.and_then(|()| file.sync_all()) {
+        let _ = file.set_len(before);
+        return Err(e);
+    }
+    File::open(dir)?.sync_all()
+}
+
+/// Rename the file `name` of the folder `dir` to a name that holds the time
+/// `now` and is no other's.
+fn aside(dir: &Path, name: &str, now: i64) -> io::Result<PathBuf> {
+    let time = crate::time::iso(now).replace(['-', ':'], "");
+    for count in 0..1000 {
+        let aside = dir.join(format!("{name}.aside-{time}-{count}"));
+        match fs::symlink_metadata(&aside) {
+            Ok(_) => continue,
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        fs::rename(dir.join(name), &aside)?;
+        File::open(dir)?.sync_all()?;
+        return Ok(aside);
+    }
+    Err(ErrorKind::AlreadyExists.into())
 }
 
 /// An error for the list of keys, which one place alone writes.

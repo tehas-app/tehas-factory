@@ -7,6 +7,7 @@ use super::schema;
 use crate::args::Args;
 use crate::decisions::DecisionsArgs;
 use crate::events::EventsArgs;
+use crate::logs::LogArgs;
 use crate::park::ParkArgs;
 use crate::sessions::{ListArgs, OneArgs};
 use crate::tools::{Call, IssuesArgs};
@@ -23,6 +24,7 @@ pub enum Route {
     Runs,
     Run,
     Stop,
+    Log,
 }
 
 /// A parameter after the `?`, and what it is.
@@ -41,7 +43,7 @@ impl Parameter {
 }
 
 impl Route {
-    pub const ALL: [Route; 8] = [
+    pub const ALL: [Route; 9] = [
         Route::Status,
         Route::Issues,
         Route::Endings,
@@ -50,6 +52,7 @@ impl Route {
         Route::Runs,
         Route::Run,
         Route::Stop,
+        Route::Log,
     ];
 
     /// The one table from a route to its right.
@@ -58,6 +61,7 @@ impl Route {
             Route::Status | Route::Issues | Route::Endings => Right::Status,
             Route::Events | Route::Decisions => Right::Events,
             Route::Runs | Route::Run | Route::Stop => Right::Runs,
+            Route::Log => Right::Logs,
         }
     }
 
@@ -73,6 +77,7 @@ impl Route {
             Route::Runs => "/v1/runs",
             Route::Run => "/v1/runs/{id}",
             Route::Stop => "/v1/issues/{n}/stop",
+            Route::Log => "/v1/runs/{id}/logs/{file}",
         }
     }
 
@@ -94,6 +99,7 @@ impl Route {
                 Parameter::Whole("limit"),
                 Parameter::Text("before"),
             ],
+            Route::Log => &[Parameter::Whole("offset"), Parameter::Whole("bytes")],
         }
     }
 
@@ -108,6 +114,7 @@ impl Route {
             Route::Runs => "read-runs",
             Route::Run => "read-run",
             Route::Stop => "read-stop",
+            Route::Log => "read-log",
         }
     }
 
@@ -115,7 +122,7 @@ impl Route {
     pub const fn source(self) -> Source {
         match self {
             Route::Status | Route::Issues | Route::Endings => Source::Live,
-            Route::Events | Route::Decisions => Source::Logs,
+            Route::Events | Route::Decisions | Route::Log => Source::Logs,
             Route::Runs | Route::Run | Route::Stop => Source::Runs,
         }
     }
@@ -131,16 +138,17 @@ impl Route {
             | Route::Endings
             | Route::Events
             | Route::Decisions
-            | Route::Stop => None,
+            | Route::Stop
+            | Route::Log => None,
         }
     }
 }
 
-/// A route that was asked for by its address. What stood in the part in
-/// braces is read only once the key may open the route.
+/// A route that was asked for by its address. What stood in its parts in
+/// braces, two at most, is read only once the key may open the route.
 pub struct Found<'a> {
     route: Route,
-    part: Option<&'a str>,
+    parts: [&'a str; 2],
 }
 
 /// The route at `path`, part by part and as it was sent: nothing is decoded,
@@ -148,12 +156,13 @@ pub struct Found<'a> {
 pub fn find(path: &str) -> Option<Found<'_>> {
     Route::ALL.into_iter().find_map(|route| {
         let (mut own, mut sent) = (route.address().split('/'), path.split('/'));
-        let mut part = None;
+        let mut parts = [""; 2];
+        let mut free = parts.iter_mut();
         loop {
             match (own.next(), sent.next()) {
-                (None, None) => return Some(Found { route, part }),
+                (None, None) => return Some(Found { route, parts }),
                 (Some(own), Some(text)) if own.starts_with('{') && !text.is_empty() => {
-                    part = Some(text)
+                    *free.next()? = text
                 }
                 (Some(own), Some(text)) if own == text => {}
                 _ => return None,
@@ -163,6 +172,10 @@ pub fn find(path: &str) -> Option<Found<'_>> {
 }
 
 impl<'a> Found<'a> {
+    pub fn route(&self) -> Route {
+        self.route
+    }
+
     /// The route opened by the right that [`Route::right`] has for it.
     pub fn open<'r>(self, reader: &'r Reader<'r>) -> Result<Opened<'r, 'a>, read_keys::Refusal> {
         let grant = reader.may(self.route.right())?;
@@ -185,11 +198,11 @@ pub struct Asked<'r> {
 }
 
 impl<'r> Opened<'r, '_> {
-    /// The parameters read: the part of the address first, then what stands
+    /// The parameters read: the parts of the address first, then what stands
     /// after the `?`.
     pub fn ask(self, query: Option<&str>) -> Result<Asked<'r>, Refusal> {
         let route = self.found.route;
-        let part = self.found.part.unwrap_or_default();
+        let [part, second] = self.found.parts;
         let given = given(route.parameters(), query);
         let call = match route {
             Route::Status => given.map(|_| Call::ReadStatus)?,
@@ -208,6 +221,7 @@ impl<'r> Opened<'r, '_> {
                 let read = ParkArgs::read(&issue).map_err(|_| Refusal::BadParameter("n"))?;
                 given.map(|_| Call::Park(read))?
             }
+            Route::Log => Call::Log(LogArgs::of_address(part, second)?.part(&given?)?),
         };
         Ok(Asked {
             route,

@@ -1071,6 +1071,7 @@ mod tests {
             "vetted-list",
             "plugins-signers",
             "plugins-hosts",
+            "requires",
         ]);
         let mut found = Vec::new();
         for e in fs::read_dir(api).unwrap() {

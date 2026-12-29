@@ -379,19 +379,15 @@ fn each_schema_is_2020_12_and_each_sample_fits_its_own() {
     }
 }
 
-/// The route of the document that no server has yet.
-const NOT_SERVED: [&str; 1] = ["/v1/runs/{id}/logs/{file}"];
-
 // Harm: a reader is built on the document and the server does something else.
 #[test]
 fn the_document_and_the_server_have_the_same_routes() {
     let doc: Value = serde_json::from_str(&openapi::text()).unwrap();
     let paths = doc["paths"].as_object().unwrap();
     let planned: BTreeSet<&str> = paths.keys().map(String::as_str).collect();
-    let served = Served::ALL.map(Served::address);
-    let have: BTreeSet<&str> = served.into_iter().chain(NOT_SERVED).collect();
-    assert_eq!(planned, have);
-    assert_eq!(have.len(), served.len() + NOT_SERVED.len());
+    let served = BTreeSet::from(Served::ALL.map(Served::address));
+    assert_eq!(planned, served);
+    assert_eq!(served.len(), Served::ALL.len());
     for route in Served::ALL {
         let (at, item) = (route.address(), &paths[route.address()]);
         let methods: Vec<&String> = item.as_object().unwrap().keys().collect();

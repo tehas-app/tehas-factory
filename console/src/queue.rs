@@ -1296,6 +1296,17 @@ pub fn main() -> u8 {
     tehas_adapter_api::caller::stop_on(Some(Arc::clone(&stop)));
     queue(&home, &live, &analytics, &stop);
     analytics.publish();
+    if !stop.load(Ordering::Relaxed) {
+        let repo = tehas_core::settings::repo().unwrap_or_default();
+        let is_on = tehas_ops::read_serve::is_switched_on();
+        crate::links::publish(&home, &repo, is_on, &stop, |ask, is_over| {
+            tehas_adapter_api::caller::stop_on(Some(is_over));
+            let site = crate::wiring::OneSite::asking(operator_site_once);
+            let cites = site.cites("status")?;
+            ask(&*cites);
+            Ok(())
+        });
+    }
     if !from_poll {
         health();
     }

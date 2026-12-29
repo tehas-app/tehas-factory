@@ -3,7 +3,8 @@
 //!
 //! It starts two parts and is there while both are: `tehas-read front` on the
 //! host, which has the port, and `tehas-read serve` in a container without a
-//! network. When one ends, the other is ended too.
+//! network. When one ends, the other is ended too. What the container says of
+//! its requests is written down here ([`keeper`]).
 //!
 //! The container is a security boundary: every argument of it is [`run_args`]
 //! and pinned below and in console/tests/read_serve.rs.
@@ -16,8 +17,11 @@
 //! else: the two parts do not end by themselves, and a new start waits for the
 //! clock.
 
+mod book;
+pub(crate) mod keeper;
 pub mod look;
 pub mod switch;
+pub(crate) mod tidy;
 
 use std::env;
 use std::fs;
@@ -29,8 +33,8 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rustix::event::{poll, PollFd, PollFlags};
-use rustix::fd::OwnedFd;
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
+use rustix::fd::{AsFd, OwnedFd};
 use rustix::io::Errno;
 use rustix::net::{connect, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use rustix::process::{pidfd_open, Pid, PidfdFlags};
@@ -41,10 +45,13 @@ use tehas_core::read_front::{MOUNT, PORT, SOCKET};
 use tehas_core::{mask, sandbox, settings, time};
 
 use crate::{mcp, read_cert};
+use keeper::Keeping;
 use look::{Clock, Looks, Mounted, Watching};
 use switch::Switch;
 
 const NAME: &str = "tehas-read";
+/// How long a container whose output has ended has to end itself.
+const ENDS_WITHIN: Duration = Duration::from_secs(5);
 /// Where the container has the four folders, under their names in the home.
 const HOME_MOUNT: &str = "/tehas";
 /// The folder of the runs' snapshot, and in it that of the tickets.
@@ -103,6 +110,8 @@ pub fn run_args(run: &Run) -> Vec<String> {
         "run",
         "--rm",
         "--init",
+        // Its input tells it which log may be given, see `keeper`.
+        "--interactive",
         "--name",
         NAME,
         "--user",
@@ -419,24 +428,33 @@ fn start_front(run: &Run, listen: SocketAddr) -> Result<Part, Refused> {
     Ok(front)
 }
 
+/// Whether the read interface is switched on for this program.
+pub fn is_switched_on() -> bool {
+    switch::given() == Some(true)
+}
+
 /// Whether a read server may listen in this home, asked at the socket of its
 /// part on the host. The name that an ended one leaves answers nobody. What
 /// cannot be asked is not known, and counts as one that does.
+///
+/// It connects to nobody: the part on the host takes who connects for the container,
+/// opens the port, and ends when that one has gone. So the question comes from a socket
+/// of another type, which the system refuses in one way while somebody has the name and
+/// in another when nobody does. It waits for no one either, so a server that is stuck
+/// does not hold up an update or the poll's health run.
 pub(crate) fn may_listen(home: &Path) -> bool {
     let door = Home::new(home).socket_dir(Socket::ReadFront).join(SOCKET);
     // A path that is too long for a socket is no server's either.
     let Ok(door) = SocketAddrUnix::new(door) else {
         return false;
     };
-    // It never waits: a server that is stuck takes no connection, and the caller
-    // is an update or the poll's health run.
     let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
-    socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)
-        .and_then(|asks| connect(&asks, &door))
-        .map_or_else(
-            |e| !matches!(e, Errno::NOENT | Errno::CONNREFUSED | Errno::NOTDIR),
-            |()| true,
-        )
+    let refused = socket_with(AddressFamily::UNIX, SocketType::DGRAM, flags, None)
+        .and_then(|asks| connect(&asks, &door));
+    !matches!(
+        refused,
+        Err(Errno::NOENT | Errno::CONNREFUSED | Errno::NOTDIR)
+    )
 }
 
 /// The status of the whole from those of the two parts.
@@ -478,32 +496,49 @@ fn both(run: &Run, listen: SocketAddr, docker: &str, looks: Looks) -> Result<u8,
     let mounted = Mounted::of(&folders(&run.home))
         .map_err(|e| failed(format!("could not look at a folder of the container: {e}")))?;
     no_container(docker)?;
+    // Before anybody can find the server: what one before it said is no longer so.
+    keeper::note(&Home::new(&run.home), time::now(), None);
     let mut front = start_front(run, listen)?;
     let client = Command::new(docker)
         .args(run_args(run))
         .env("TEHAS_MCP_MASK", &run.sums)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| failed(format!("could not run docker: {e}")))?;
     let mut client = Part(client);
+    let (says, hears) = (client.0.stdout.take(), client.0.stdin.take());
+    let keeping = says
+        .zip(hears)
+        .ok_or_else(|| io::Error::other("the container has no output"))
+        .and_then(|(says, hears)| Keeping::start(Home::new(&run.home), says, hears))
+        .map_err(|e| failed(format!("nobody could write down who reads a log: {e}")));
     let looking = looks
         .each_minute(mounted)
         .map_err(|e| failed(format!("could not look at the state while it runs: {e}")));
-    let watched = looking.and_then(|looking| {
-        wait_for_one(&front.handle()?, &client.handle()?, &looking)?;
-        Ok(looking)
+    let watched = looking.as_ref().map_err(Clone::clone).and_then(|looking| {
+        let keeping = keeping.as_ref().map_err(Clone::clone)?;
+        wait_for_one(&front.handle()?, &client.handle()?, looking, keeping)
     });
     let mut ended = [front.status(), client.status()];
-    let shut = watched.as_ref().ok().and_then(Watching::found);
+    let is_silent = keeping.as_ref().is_ok_and(|k| is_ready(k, Duration::ZERO));
+    let shut = looking.as_ref().ok().and_then(Watching::found);
     match (ended, &shut) {
         ([Some(_), _], _) => say("the part on the host ended"),
         ([None, Some(_)], _) => say("the read server's container ended"),
         ([None, None], Some((_, why))) => say(why),
+        ([None, None], None) if is_silent => {
+            say("the read server's container says nothing any more, so nobody could write down who reads a log");
+        }
         ([None, None], None) => say("the two parts could not be watched"),
     }
     // The port first.
     drop(front);
     ended[1] = end_container(docker, &mut client);
+    drop(looking);
+    if let Ok(keeping) = keeping {
+        keeping.end();
+    }
     watched?;
     Ok(match shut {
         Some((exit::OK, _)) => exit::OK,
@@ -512,20 +547,39 @@ fn both(run: &Run, listen: SocketAddr, docker: &str, looks: Looks) -> Result<u8,
     })
 }
 
-/// Until a part has ended or the looks have found the state bad.
-fn wait_for_one(front: &OwnedFd, client: &OwnedFd, looking: &Watching) -> Result<(), Refused> {
+/// Until a part has ended, the keeper has, or the looks have found the state bad.
+/// Without the keeper the server would refuse every log until its next start.
+fn wait_for_one(
+    front: &OwnedFd,
+    client: &OwnedFd,
+    looking: &Watching,
+    keeping: &Keeping,
+) -> Result<(), Refused> {
     let mut any = [
         PollFd::new(front, PollFlags::IN),
         PollFd::new(client, PollFlags::IN),
         PollFd::new(looking, PollFlags::IN),
+        PollFd::new(keeping, PollFlags::IN),
     ];
     loop {
         match poll(&mut any, None) {
+            // A container that ends closes its output first: its own status counts.
+            Ok(_) if any[..3].iter().all(|part| part.revents().is_empty()) => {
+                let within = Timespec::try_from(ENDS_WITHIN).ok();
+                let _ = poll(&mut any[..3], within.as_ref());
+                return Ok(());
+            }
             Ok(_) => return Ok(()),
             Err(Errno::INTR) => {}
             Err(e) => return Err(failed(format!("could not wait: {e}"))),
         }
     }
+}
+
+fn is_ready(what: &impl AsFd, within: Duration) -> bool {
+    let mut one = [PollFd::new(what, PollFlags::IN)];
+    let within = Timespec::try_from(within).unwrap_or_default();
+    poll(&mut one, Some(&within)).is_ok_and(|n| n > 0)
 }
 
 /// Remove the container until its client has ended, and its status. Once is
@@ -674,6 +728,24 @@ mod tests {
             return;
         }
         assert!(listens);
+    }
+
+    /// The harm: the question takes a place at the part on the host, which counts who
+    /// connects as the container.
+    #[test]
+    fn asking_whether_a_server_listens_connects_to_nobody() {
+        let dir = TestDir::short();
+        let folder = Home::new(dir.path()).socket_dir(Socket::ReadFront);
+        fs::create_dir_all(&folder).unwrap();
+        let door = UnixListener::bind(folder.join(SOCKET)).unwrap();
+        door.set_nonblocking(true).unwrap();
+        assert!(may_listen(dir.path()));
+        let came = door.accept().map(|_| ()).map_err(|e| e.kind());
+        assert_eq!(came, Err(io::ErrorKind::WouldBlock));
+        // The name that an ended one leaves is nobody's.
+        drop(door);
+        assert!(folder.join(SOCKET).exists());
+        assert!(!may_listen(dir.path()));
     }
 
     /// The harm: a server that is stuck holds up the health run, and an update,

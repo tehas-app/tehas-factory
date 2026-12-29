@@ -128,6 +128,8 @@ pub enum State {
     /// The exit status of the last push probe the poll started, until a poll
     /// has said it.
     PushProbeRc,
+    /// What the keeper of the read interface's access log last said of it.
+    ReadKeeper,
     /// The local records of starts a read-only host made.
     ReadOnly,
     /// The writes a read-only host did not make.
@@ -227,6 +229,7 @@ impl State {
             State::PushProbe => "state/push-probe",
             State::PushProbeLock => "state/push-probe.lock",
             State::PushProbeRc => "state/push-probe.rc",
+            State::ReadKeeper => "state/read-keeper.json",
             State::ReadOnly => "state/read-only",
             State::ReadOnlyLog => "state/read-only.log",
             State::Refined => "state/refined.jsonl",
@@ -657,6 +660,7 @@ mod tests {
             (State::PushProbeLock, "/h/state/push-probe.lock"),
             (State::PushProbeRc, "/h/state/push-probe.rc"),
             (State::ReadOnly, "/h/state/read-only"),
+            (State::ReadKeeper, "/h/state/read-keeper.json"),
             (State::ReadOnlyLog, "/h/state/read-only.log"),
             (State::Refined, "/h/state/refined.jsonl"),
             (State::RefreshHeld, "/h/state/refresh/.held"),

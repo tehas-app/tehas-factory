@@ -21,7 +21,7 @@ use tehas_core::read_folder::{alive_text, LockError, ReadFile, ReadFolder, Stand
 use tehas_core::{clock, exit, time};
 
 use super::switch::{self, Switch};
-use super::{folders, holds_no_socket, say, Refused};
+use super::{folders, holds_no_socket, say, Refused, ENDS_WITHIN};
 use crate::read_cert::State;
 use crate::read_key::{self, Trust};
 
@@ -292,7 +292,7 @@ impl Looks {
         Ok(Watching {
             ready,
             found,
-            _stop: stop,
+            stop: Some(stop),
         })
     }
 }
@@ -302,7 +302,16 @@ impl Looks {
 pub(super) struct Watching {
     ready: UnixStream,
     found: Receiver<Refused>,
-    _stop: Sender<()>,
+    stop: Option<Sender<()>>,
+}
+
+/// A look that is under way ends first, with the programs that it asks: they would
+/// be left behind by a command that has ended. One that is stuck is not waited for.
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.stop = None;
+        super::is_ready(&*self, ENDS_WITHIN);
+    }
 }
 
 impl Watching {
@@ -581,5 +590,27 @@ mod tests {
             fs::rename(&aside, &folder).unwrap();
             assert_eq!(mounted.stand(), Ok(()));
         }
+    }
+
+    /// The harm: the command has ended, and a program that its look started goes on
+    /// without it.
+    #[test]
+    fn a_look_that_is_under_way_ends_before_the_command() {
+        let (tell, began) = mpsc::channel();
+        let (end, ended) = mpsc::channel();
+        let looks = Looks {
+            every: EVERY,
+            apart: Duration::ZERO,
+            look: Box::new(move || {
+                tell.send(()).unwrap();
+                thread::sleep(Duration::from_millis(300));
+                end.send(()).unwrap();
+                Ok(())
+            }),
+        };
+        let looking = looks.each_minute(Mounted(Vec::new())).unwrap();
+        began.recv_timeout(Duration::from_secs(20)).unwrap();
+        drop(looking);
+        assert_eq!(ended.try_recv(), Ok(()));
     }
 }

@@ -1,6 +1,8 @@
 //! A factory's four folders for the tests of this interface, with keys.
 
+use super::log_places::LogPlaces;
 use super::respond::Factory;
+use super::told::AccessLog;
 use crate::snapshot::FILE;
 use crate::tools::{no_links, Dirs};
 use serde_json::json;
@@ -19,7 +21,10 @@ pub(super) struct World {
     pub(super) factory: Factory,
 }
 
-/// Issue 7 has a stopped run, and no other issue has one.
+/// The file of the one log of issue 7's run.
+pub(super) const ERR: &str = "work-7-261021-100000.jsonl.err";
+
+/// Issue 7 has a stopped run with an empty log, and no other issue has one.
 impl World {
     pub(super) fn new(name: &str) -> World {
         let root = TestDir::new(&format!("read-{name}"));
@@ -40,11 +45,18 @@ impl World {
         }
         std::fs::create_dir(&dirs.sessions).unwrap();
         let run = json!({"id": "work-7-1792485967", "kind": "work", "issue": 7,
-            "started": iso(now() - 600), "outcome": "parked", "lastStep": "develop"});
+            "started": iso(now() - 600), "outcome": "parked", "lastStep": "develop",
+            "logs": [{"word": "err", "name": ERR, "bytes": 0}]});
+        std::fs::write(dirs.logs.join(ERR), "").unwrap();
         let keys = ReadFolder::of(&home);
         let world = World {
             root,
-            factory: Factory { dirs, keys },
+            factory: Factory {
+                dirs,
+                keys,
+                logs: LogPlaces::default(),
+                access: AccessLog::of(|_, _, _| true),
+            },
         };
         world.put_runs(30, &iso(now()), &[run]);
         world
