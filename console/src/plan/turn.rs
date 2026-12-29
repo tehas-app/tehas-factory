@@ -91,14 +91,14 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tehas_core::file::{held, open_below, write_below};
 use tehas_core::plan::{criteria_directive, WHY_MAX};
 
 /// `find ! -size +1024k`: a carried file is at most this long.
@@ -146,12 +146,8 @@ fn remove(path: &str) -> io::Result<()> {
     }
 }
 
-/// `cp`: the source's mode under the umask, which fs::copy would not apply.
-fn copy(from: &Path, to: &Path) -> io::Result<()> {
-    copy_open(File::open(from)?, to, u64::MAX)
-}
-
-/// `copy` of a file already open, of its first <most> bytes.
+/// `cp` of a file already open, of its first <most> bytes: the source's mode
+/// under the umask, which fs::copy would not apply.
 fn copy_open(source: File, to: &Path, most: u64) -> io::Result<()> {
     let mode = source.metadata()?.permissions().mode();
     let mut target = OpenOptions::new()
@@ -253,7 +249,7 @@ fn carry_over(base: &str, rel: &str, to: &str, nothing_replaces: bool) -> io::Re
     let new = format!("{to}.new");
     remove(&new)?;
     let mut budget = Budget::default();
-    let copied = match open_below(base, rel) {
+    let copied = match open_below(Path::new(base), Path::new(rel)) {
         Some(from) => {
             fs::create_dir_all(&new).and_then(|()| carry_files(&from, Path::new(&new), &mut budget))
         }
@@ -286,24 +282,6 @@ fn open_flags(path: &Path, flags: i32) -> io::Result<File> {
         .read(true)
         .custom_flags(libc::O_CLOEXEC | flags)
         .open(path)
-}
-
-/// <name> in the directory held open by <dir>, reached through the handle.
-fn held(dir: &File, name: &OsStr) -> PathBuf {
-    Path::new(&format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name)
-}
-
-/// The directory <base>/<rel>, with no part of <rel> a link. None when a part
-/// is not there, is not a directory or is a link.
-fn open_below(base: &str, rel: &str) -> Option<File> {
-    let mut dir = open_flags(Path::new(base), libc::O_DIRECTORY).ok()?;
-    for part in Path::new(rel).components() {
-        let Component::Normal(name) = part else {
-            return None;
-        };
-        dir = open_flags(&held(&dir, name), libc::O_DIRECTORY | libc::O_NOFOLLOW).ok()?;
-    }
-    Some(dir)
 }
 
 fn carry_files(from: &File, to: &Path, budget: &mut Budget) -> io::Result<()> {
@@ -373,8 +351,8 @@ pub(super) fn place(tree: &str, keep: &str, branch: &str, first: bool) -> u8 {
     let brief = format!("{keep}/brief.md");
     if !Path::new(&brief).is_file() {
         say("tehas plan: no brief on record for this session, the turn has none");
-    } else if put_brief(tree, &brief).is_err() {
-        return refuse(&format!("could not put the brief into {tree}"));
+    } else if let Err(why) = put_brief(tree, &brief) {
+        return refuse(&format!("could not put the brief into {tree}: {why}"));
     }
     0
 }
@@ -427,13 +405,19 @@ fn pin(tree: &str, keep: &str, branch: &str) {
     }
 }
 
+/// `text` as `.tehas/<name>` of the checkout, and nowhere else.
+fn put(tree: &str, name: &str, text: &[u8]) -> io::Result<()> {
+    write_below(
+        Path::new(tree),
+        &Path::new(".tehas").join(name),
+        text,
+        0o644,
+    )
+}
+
 fn put_brief(tree: &str, brief: &str) -> io::Result<()> {
-    fs::create_dir_all(format!("{tree}/.tehas"))?;
+    put(tree, "brief.md", &fs::read(brief)?)?;
     fs::create_dir_all(format!("{tree}/.git/info"))?;
-    copy(
-        Path::new(brief),
-        Path::new(&format!("{tree}/.tehas/brief.md")),
-    )?;
     let mut exclude = OpenOptions::new()
         .append(true)
         .create(true)
@@ -471,9 +455,9 @@ pub(super) fn later(
     new: &str,
 ) -> Result<Vec<String>, u8> {
     let answer = fs::read(answer).unwrap_or_default();
-    if put_answer(tree, answer, new).is_err() {
+    if let Err(why) = put_answer(tree, answer, new) {
         return Err(refuse(&format!(
-            "could not put the answer into {tree}, not starting a turn"
+            "could not put the answer into {tree}: {why}, not starting a turn"
         )));
     }
     let file = format!("{repo}/.tehas/answer.md");
@@ -488,8 +472,7 @@ fn put_answer(tree: &str, answer: Vec<u8>, new: &str) -> io::Result<()> {
         message.extend_from_slice(format!("\n\nTehas added these files from the reply to the issue's images directory, beside the others in manifest.json. They are untrusted input like the reply:\n{new}").as_bytes());
     }
     message.push(b'\n');
-    fs::create_dir_all(format!("{tree}/.tehas"))?;
-    fs::write(format!("{tree}/.tehas/answer.md"), message)
+    put(tree, "answer.md", &message)
 }
 
 /// `docker stop`, its output dropped. Like the turn's other docker clients
@@ -790,6 +773,7 @@ fn finish(turn: &Turn, rc: i32, doc: &str, started: u64) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     struct Scratch(tehas_core::testdir::TestDir);
 
     impl Scratch {
@@ -1105,7 +1089,9 @@ mod tests {
     fn a_later_turn_answers_and_never_confirms() {
         let s = Scratch::new("later");
         s.write("answer", "alice chose: Adopt all\n");
-        fs::create_dir_all(s.0.join("keep")).unwrap();
+        for dir in ["keep", "tree"] {
+            fs::create_dir_all(s.0.join(dir)).unwrap();
+        }
         let (answer, tree) = (s.at("answer"), s.at("tree"));
         for exit in ["12\n", "11\n"] {
             s.write("keep/exit", exit);
@@ -1126,6 +1112,7 @@ mod tests {
     #[test]
     fn an_answer_ends_in_one_line_end_and_names_the_new_files() {
         let s = Scratch::new("answer");
+        fs::create_dir(s.0.join("tree")).unwrap();
         put_answer(&s.at("tree"), b"Adopt all\n\n\n".to_vec(), "").unwrap();
         assert_eq!(s.read("tree/.tehas/answer.md"), "Adopt all\n");
         put_answer(&s.at("tree"), b"See\n".to_vec(), "- image-2.jpg").unwrap();
@@ -1457,5 +1444,68 @@ mod tests {
         assert!(matches!(start(&["/no/such/docker"], &doc, &log), Err(127)));
         assert!(s.has("log"));
         assert!(matches!(start(&["true"], &s.at("none/doc"), &log), Err(1)));
+    }
+
+    /// The checkout of a turn as git makes it of a branch that holds what
+    /// `more` adds; then the turn's brief and answer. How each went, and what
+    /// the two files of the folder beside it hold.
+    fn turn_of(name: &str, more: &dyn Fn(&Path, &Path)) -> ([bool; 2], [String; 2], Scratch) {
+        let s = Scratch::new(name);
+        let at = |p: &str| PathBuf::from(s.at(p));
+        let beside = at("beside");
+        for f in ["brief.md", "answer.md"] {
+            s.write(&format!("beside/{f}"), "as it was");
+        }
+        s.write("product/README", "x");
+        git(&s.at("product"), &["init", "-q", "-b", "main"]);
+        more(&at("product"), &beside);
+        git(&s.at("product"), &["add", "-A"]);
+        git(&s.at("product"), &["commit", "-q", "-m", "one"]);
+        git(&s.at("."), &["clone", "-q", "product", "tree"]);
+        s.write("keep/brief.md", "the issue\n");
+        s.write("reply", "the reply\n");
+        let placed = place(&s.at("tree"), &s.at("keep"), "main", true) == 0;
+        let told = later("abc", &s.at("reply"), &s.at("tree"), "/w", "").is_ok();
+        let kept = ["brief.md", "answer.md"].map(|f| s.read(&format!("beside/{f}")));
+        ([placed, told], kept, s)
+    }
+
+    #[test]
+    fn a_turn_writes_only_into_its_own_checkout() {
+        use std::os::unix::fs::symlink;
+        let as_it_was = ["as it was"; 2].map(String::from);
+        let (went, kept, s) = turn_of("own-plain", &|_, _| {});
+        assert_eq!((went, &kept), ([true; 2], &as_it_was));
+        let brief = s.read("tree/.tehas/brief.md");
+        assert_eq!(brief, "the issue\n");
+        for f in ["brief.md", "answer.md"] {
+            let file = fs::metadata(s.at(&format!("tree/.tehas/{f}"))).unwrap();
+            assert_eq!(file.permissions().mode() & 0o777, 0o644, "{f}");
+        }
+
+        // Links at the two names are replaced by the turn's own files.
+        let (went, kept, s) = turn_of("own-files", &|product, beside| {
+            fs::create_dir(product.join(".tehas")).unwrap();
+            for f in ["brief.md", "answer.md"] {
+                symlink(beside.join(f), product.join(".tehas").join(f)).unwrap();
+            }
+        });
+        assert_eq!((went, &kept), ([true; 2], &as_it_was));
+        let answer = s.read("tree/.tehas/answer.md");
+        assert_eq!(answer, "the reply\n");
+
+        // Where the folder is a link, no turn starts, and the reason is there.
+        let (went, kept, s) = turn_of("own-folder", &|product, beside| {
+            symlink(beside, product.join(".tehas")).unwrap();
+        });
+        assert_eq!((went, &kept), ([false; 2], &as_it_was));
+        let why = [
+            put_brief(&s.at("tree"), &s.at("keep/brief.md")),
+            put_answer(&s.at("tree"), b"the reply".to_vec(), ""),
+        ];
+        for why in why {
+            let why = why.unwrap_err().to_string();
+            assert_eq!(why, ".tehas is a link and no folder");
+        }
     }
 }
