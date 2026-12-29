@@ -129,7 +129,7 @@ fn entries_that_do_not_read_are_refused() {
     }
 }
 
-/// The samples that an industry holds its own comparison to as well. Each lays
+/// The samples that an industry can hold its own comparison to as well. Each lays
 /// members over our entry on both sides, null for one that is left out, and
 /// names the lists that differ.
 #[test]

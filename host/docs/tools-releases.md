@@ -838,7 +838,7 @@ steps:
      earlier plugin changes the lists too. They name each final that has other
      lists, say so where the entry changed and no list did, and refuse nothing
      for it. `api/plugins-lists.sample.json` shows it case by case, and an
-     industry holds its own comparison to the same file.
+     industry can hold its own comparison to the same file.
    - `api/requires.json` names that patch
      ([The industry a release needs](#the-industry-a-release-needs)).
    - The bad plugin keeps industry from reading releases: it reads those of its
