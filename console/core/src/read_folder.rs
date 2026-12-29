@@ -43,6 +43,8 @@ pub const ALIVE_AHEAD: i64 = 300;
 
 /// The bound of a file of `read-log/` that is read whole.
 const LOG_BOUND: u64 = 64 << 20;
+/// How many rounds a removal of the list goes while others write one.
+const REMOVE_ROUNDS: u32 = 1000;
 /// How often a file is looked at that is replaced each time.
 const READ_TRIES: u32 = 16;
 /// How long apart the lock is tried.
@@ -278,24 +280,36 @@ impl ReadFolder {
     /// new file first, looks at the list then, and renames last. So one that saw
     /// the list before the first removal here has its new file there already:
     /// the sweep takes that, and the rename finds nothing, or the rename came
-    /// before, and the second removal takes the list.
+    /// before, and the second removal takes the list. A list that came so may
+    /// have been read by one more command. So a round that found anything is
+    /// followed by another: after one that found nothing no file is left that a
+    /// command could still rename, and no list that it could have looked at.
     pub fn remove_keys(&self) -> io::Result<()> {
         own_dir_whatever_mode(&self.dir)?;
         let path = self.path(ReadFile::Keys);
-        let gone = |done: io::Result<()>| match done {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+        // Whether there was one.
+        let take = || match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
         };
-        gone(fs::remove_file(&path))?;
-        #[cfg(test)]
-        crate::file::in_progress::look(&path);
-        self.sweep_new_keys()?;
-        gone(fs::remove_file(&path))?;
-        File::open(&self.dir)?.sync_all()
+        for _ in 0..REMOVE_ROUNDS {
+            let first = take()?;
+            #[cfg(test)]
+            crate::file::in_progress::look(&path);
+            let swept = self.sweep_new_keys()?;
+            let last = take()?;
+            if !(first || swept || last) {
+                return File::open(&self.dir)?.sync_all();
+            }
+        }
+        Err(io::Error::other("a new list comes again and again"))
     }
 
-    /// Delete each new list that a command had not put in its place.
-    fn sweep_new_keys(&self) -> io::Result<()> {
+    /// Delete each new list that a command had not put in its place. Whether there
+    /// was one.
+    fn sweep_new_keys(&self) -> io::Result<bool> {
+        let mut found = false;
         let start = format!("{}.", ReadFile::Keys.name());
         for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
@@ -304,13 +318,14 @@ impl ReadFolder {
                 .to_str()
                 .is_some_and(|n| n.starts_with(&start) && n.ends_with(".new"));
             if is_new && !entry.file_type()?.is_dir() {
+                found = true;
                 match fs::remove_file(entry.path()) {
                     Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
                     _ => {}
                 }
             }
         }
-        Ok(())
+        Ok(found)
     }
 
     /// The text of a file of `read-log/`, empty when there is none.
@@ -391,26 +406,31 @@ impl Locked<'_> {
     /// Each new file has a name of its own, so no command renames another's.
     ///
     /// The order is the rule, and not to be tidied away: first the new file, then
-    /// the look at the list, then the rename.
+    /// the look at the list, then the rename, and [`Locked::confirm_keys`] last.
     pub fn replace_keys(&self, bytes: &[u8], before: &Before) -> io::Result<()> {
         let path = self.folder.path(ReadFile::Keys);
         // What a cut write left goes with the next.
         self.folder.sweep_new_keys()?;
         write_atomic_if(&path, bytes, FILE_MODE, &Temp::Unique, || {
-            let is_same = match before {
-                Before::Any => true,
-                Before::None => matches!(
-                    fs::symlink_metadata(&path),
-                    Err(e) if e.kind() == ErrorKind::NotFound
-                ),
-                Before::Bytes(sum) => fs::read(&path).is_ok_and(|found| sum_of(&found) == *sum),
-            };
-            if is_same {
-                return Ok(());
-            }
-            refused("the list of keys was taken away or changed meanwhile")
+            stands(&path, before)
         })?;
-        self.sync()
+        self.sync()?;
+        self.confirm_keys(&Before::Bytes(sum_of(bytes)))
+    }
+
+    /// Whether the list is the one that `before` says, and no other command can
+    /// put one in its place that it had made ready before. What is told of the
+    /// keys as done is told after this alone.
+    ///
+    /// A command that looked at the list before this one changed it has its new
+    /// file there by now: the sweep takes that, and its rename finds nothing. Or
+    /// it has renamed already, and the look finds its list.
+    pub fn confirm_keys(&self, before: &Before) -> io::Result<()> {
+        let path = self.folder.path(ReadFile::Keys);
+        #[cfg(test)]
+        crate::file::in_progress::look(&path);
+        self.folder.sweep_new_keys()?;
+        stands(&path, before)
     }
 
     /// Put one file of `read/` in the place of another, by one rename.
@@ -513,6 +533,22 @@ impl Locked<'_> {
     fn sync(&self) -> io::Result<()> {
         File::open(&self.folder.dir)?.sync_all()
     }
+}
+
+/// An error unless the list at `path` is the one that `before` says.
+fn stands(path: &Path, before: &Before) -> io::Result<()> {
+    let is_same = match before {
+        Before::Any => true,
+        Before::None => matches!(
+            fs::symlink_metadata(path),
+            Err(e) if e.kind() == ErrorKind::NotFound
+        ),
+        Before::Bytes(sum) => fs::read(path).is_ok_and(|found| sum_of(&found) == *sum),
+    };
+    if is_same {
+        return Ok(());
+    }
+    refused("the list of keys was taken away or changed meanwhile")
 }
 
 /// What `alive` holds: the time as tehas writes it, and a line break.

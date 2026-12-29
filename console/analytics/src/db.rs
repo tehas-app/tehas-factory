@@ -18,6 +18,16 @@ pub const SCHEMA_VERSION: i64 = 8;
 const MIGRATES_FROM: std::ops::RangeInclusive<i64> = 4..=7;
 pub const SCHEMA: &str = include_str!("schema.sql");
 pub const RETENTION_DAYS: i64 = 365;
+/// The columns schema.sql gained within SCHEMA_VERSION, as it words them. A
+/// file made before one gets it at its next open, NULL on every row there.
+const ADDED: [(&str, &str, &str); 2] = [
+    (
+        "runs",
+        "fault_class",
+        "TEXT CHECK (fault_class IN ('model', 'provider', 'limit', 'platform', 'unknown'))",
+    ),
+    ("runs", "retry", "INTEGER CHECK (retry IN (0, 1))"),
+];
 
 const DAY: i64 = 86_400;
 
@@ -492,6 +502,8 @@ fn try_open(
         .map_err(classify)?;
     settle(&mut conn, version, now)?;
     stamp();
+    add_missing(&mut conn)?;
+    stamp();
     rewrite_hows(&mut conn)?;
     stamp();
     // Only now: a file that is moved aside is moved as it was found.
@@ -604,6 +616,41 @@ pub(crate) fn settle(conn: &mut Connection, seen: i64, now: i64) -> Result<(), U
     tx.commit().map_err(classify)
 }
 
+/// Adds the columns of [`ADDED`] the file lacks. Read first without a lock,
+/// so an open of a file that has them all writes nothing, and again under the
+/// write lock, where another opener may have added them since.
+fn add_missing(conn: &mut Connection) -> Result<(), Unusable> {
+    if lacking(conn).map_err(classify)?.is_empty() {
+        return Ok(());
+    }
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(classify)?;
+    for (table, column, kind) in lacking(&tx).map_err(classify)? {
+        tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))
+            .map_err(classify)?;
+    }
+    tx.commit().map_err(classify)
+}
+
+fn lacking(conn: &Connection) -> rusqlite::Result<Vec<(&'static str, &'static str, &'static str)>> {
+    let mut out = Vec::new();
+    for (table, column, kind) in ADDED {
+        if !has_column(conn, table, column)? {
+            out.push((table, column, kind));
+        }
+    }
+    Ok(out)
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2",
+        params![table, column],
+        |r| r.get(0),
+    )
+}
+
 /// The hows of before 2.0 in their words of 2.0, on every open: a retry
 /// ticked before 2.0 (`retry-tick`) is a retry a person's reply asked for
 /// (`reply`), as the state store's step to 27 has it (#2782), and a run
@@ -682,12 +729,7 @@ fn migrate(tx: &Transaction, from: i64) -> rusqlite::Result<()> {
 /// Drops each column of a table where the table has it.
 fn drop_columns(tx: &Transaction, columns: &[(&str, &str)]) -> rusqlite::Result<()> {
     for (table, column) in columns {
-        let there: i64 = tx.query_row(
-            "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2",
-            params![table, column],
-            |r| r.get(0),
-        )?;
-        if there != 0 {
+        if has_column(tx, table, column)? {
             tx.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}"))?;
         }
     }

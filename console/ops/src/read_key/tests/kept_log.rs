@@ -741,6 +741,93 @@ fn a_stuck_command_with_the_lock_keeps_no_key_open() {
     assert_eq!(ask(&f, &one, T), Err(Refusal::NoKey));
 }
 
+/// The harm: the list was lost, and an old one came back while a removal was at
+/// work. It said that every key is shut, as there had been no list, and the key
+/// opened.
+#[test]
+fn a_list_that_comes_back_meanwhile_is_in_the_words_of_a_removal() {
+    for all in [true, false] {
+        let is_met = (0..50).any(|_| {
+            let d = TestDir::new("key-meanwhile");
+            let f = folder(&d);
+            let one = made(&f, T, "north", 90);
+            let (list, kept) = (f.path(ReadFile::Keys), f.dir().join("kept"));
+            fs::rename(&list, &kept).unwrap();
+            // It comes once, while the removal writes its own list.
+            let back = std::thread::spawn({
+                let dir = f.dir().to_path_buf();
+                let until = std::time::Instant::now() + Duration::from_secs(20);
+                let is_new = |e: io::Result<fs::DirEntry>| {
+                    e.is_ok_and(|e| e.file_name().to_string_lossy().ends_with(".new"))
+                };
+                move || {
+                    while !fs::read_dir(&dir).unwrap().any(is_new)
+                        && std::time::Instant::now() < until
+                    {}
+                    fs::rename(&kept, &list).unwrap();
+                }
+            });
+            let done = remove(&f, T, (!all).then_some(&*one.id));
+            back.join().unwrap();
+            let opens = ask(&f, &one, T).is_ok();
+            let Err(Stop(rc, why)) = done else {
+                // Every key: the list that came is taken away too.
+                return all && !opens;
+            };
+            assert_eq!((rc, opens), (exit::FAILED, !all), "{why}");
+            assert_eq!(why.contains("still opens what it did"), opens, "{why}");
+            assert_eq!(why.contains("every key is shut now"), !opens, "{why}");
+            true
+        });
+        assert!(is_met, "all {all}: the list came too late each time");
+    }
+}
+
+/// The harm: a command with an old lock had its new list ready, a removal found
+/// nothing to do and ended 0, and the rename then opened the key again.
+#[test]
+fn a_removal_with_nothing_to_do_leaves_no_list_that_was_made_ready() {
+    for (how, all) in [("no list", true), ("no key", true), ("no key", false)] {
+        let d = TestDir::new("key-ready");
+        let f = folder(&d);
+        let one = made(&f, T, "north", 90);
+        let (list, ready) = (f.path(ReadFile::Keys), f.dir().join("keys.json.5.new"));
+        let old = fs::read_to_string(&list).unwrap();
+        if how == "no list" {
+            fs::remove_file(&list).unwrap();
+            fs::remove_dir_all(f.log_dir()).unwrap();
+        } else {
+            remove(&f, T, Some(&one.id)).unwrap();
+        }
+        fs::write(&ready, old).unwrap();
+        fs::set_permissions(&ready, fs::Permissions::from_mode(0o600)).unwrap();
+        let gone = remove(&f, T, (!all).then_some(&*one.id)).unwrap();
+        assert!(gone.removed.is_empty(), "{how}, all {all}");
+        assert!(fs::rename(&ready, &list).is_err(), "{how}, all {all}");
+        assert!(ask(&f, &one, T).is_err(), "{how}, all {all}");
+        assert_eq!(list.exists(), how == "no key", "{how}, all {all}");
+    }
+}
+
+/// The harm: a list that was gone was said to be there still, for a folder that
+/// can be changed and not listed.
+#[test]
+fn a_list_that_is_gone_is_not_said_to_be_there() {
+    let d = TestDir::new("key-unlistable");
+    let f = folder(&d);
+    let one = made(&f, T, "north", 90);
+    let mode = |m| fs::set_permissions(f.dir(), fs::Permissions::from_mode(m)).unwrap();
+    mode(0o300);
+    let Stop(rc, why) = remove(&f, T, None).unwrap_err();
+    mode(0o700);
+    assert_eq!(rc, exit::FAILED);
+    let gone = "every key is shut now: there is no list";
+    assert!(why.contains(gone), "{why}");
+    assert!(!why.contains("could not be taken away, and"), "{why}");
+    assert!(!f.path(ReadFile::Keys).exists());
+    assert!(ask(&f, &one, T).is_err());
+}
+
 /// While the list cannot be replaced, `list` and the health run call no key
 /// refused that a request would still be answered for.
 #[test]

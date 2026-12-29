@@ -23,7 +23,7 @@ use serde_json::Value;
 use std::num::{NonZeroU32, NonZeroU64};
 use tehas_ports::events::{
     Builder, ChangeMerged, ChangeOffered, CycleEnded, CycleId, CycleParked, CycleStarted,
-    Dispatcher, End, Envelope, How, LimitChanged, LimitState, Payload, QuestionAsked,
+    Dispatcher, End, Envelope, FaultClass, How, LimitChanged, LimitState, Payload, QuestionAsked,
     QuestionChoice, QuestionNo, RunnerWord, TicketActed, TicketClosed,
 };
 use tehas_ports::{
@@ -162,6 +162,10 @@ pub struct HistoryRow {
     pub seq: u64,
     pub recorded_at: Option<f64>,
     pub signalled: bool,
+    /// Whose fault the end was and whether a retry may help, as the store
+    /// decided them; none on a line from before they were kept.
+    pub fault_class: Option<FaultClass>,
+    pub retry: Option<bool>,
     /// A report wrote the line. False on the line of a refused start,
     /// `tehas stop` and a lost cycle.
     #[serde(default = "yes")]
@@ -371,6 +375,8 @@ pub fn ended(
         end,
         status,
     );
+    ended.fault_class = line.fault_class;
+    ended.retry = line.retry;
     ended.recorded = line.recorded_at.map(|r| At::new(r.floor() as i64));
     ended.status = line.rc.and_then(|rc| u8::try_from(rc).ok());
     ended.parked = line.parked;
@@ -669,6 +675,21 @@ mod tests {
         assert_eq!(reported(12, 3, &lines, None), Ended::default());
         let wordless = [row(3, 4, |r| r.status = None)];
         assert_eq!(reported(12, 3, &wordless, None), Ended::default());
+    }
+
+    #[test]
+    fn an_end_says_whose_fault_it_was_as_its_line_does() {
+        let old = reported(12, 3, &[row(3, 9, |_| {})], None).ended.unwrap();
+        assert_eq!((old.fault_class, old.retry), (None, None));
+        for class in FaultClass::ALL {
+            let mut line = serde_json::json!({"kind": "cycle", "issue": 12, "attempt": 3,
+                "at": 1_763_820_000, "status": "failed", "rc": 10, "seq": 9});
+            line["fault_class"] = class.as_str().into();
+            line["retry"] = true.into();
+            let line: HistoryRow = serde_json::from_value(line).unwrap();
+            let e = reported(12, 3, &[line], None).ended.unwrap();
+            assert_eq!((e.fault_class, e.retry), (Some(class), Some(true)));
+        }
     }
 
     // One line per start, and one writer of it: a short line is raised by

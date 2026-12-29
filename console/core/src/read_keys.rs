@@ -929,10 +929,95 @@ mod tests {
         store(&f, [item]);
         let new = f.dir().join("keys.json.5.new");
         std::fs::copy(f.path(ReadFile::Keys), &new).unwrap();
-        crate::file::in_progress::watch(move |list| std::fs::rename(&new, list).unwrap());
+        crate::file::in_progress::watch(move |list| drop(std::fs::rename(&new, list)));
         f.remove_keys().unwrap();
         assert_eq!(check(&f, Some(&header), T).err(), Some(Refusal::NoKey));
         assert!(!f.path(ReadFile::Keys).exists());
+    }
+
+    /// The harm: the list that came back in between was read by one more command,
+    /// which makes its new file after the sweep and renames it at the end.
+    #[test]
+    fn a_removal_goes_on_until_a_whole_round_finds_nothing() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let d = TestDir::new("keys-rounds");
+        let f = ReadFolder::of(&Home::new(d.path()));
+        let (item, header) = key(1, &Right::ALL);
+        store(&f, [item]);
+        let list = f.path(ReadFile::Keys);
+        let old = std::fs::read(&list).unwrap();
+        let (first, second) = (
+            f.dir().join("keys.json.5.new"),
+            f.dir().join("keys.json.6.new"),
+        );
+        std::fs::write(&first, &old).unwrap();
+        let rounds = Rc::new(Cell::new(0));
+        let (seen, late) = (Rc::clone(&rounds), second.clone());
+        crate::file::in_progress::watch(move |list| {
+            seen.set(seen.get() + 1);
+            match seen.get() {
+                1 => std::fs::rename(&first, list).unwrap(),
+                2 => std::fs::write(&late, &old).unwrap(),
+                _ => {}
+            }
+        });
+        f.remove_keys().unwrap();
+        assert_eq!(rounds.get(), 3);
+        assert!(
+            std::fs::rename(&second, &list).is_err(),
+            "it can be renamed"
+        );
+        assert_eq!(check(&f, Some(&header), T).err(), Some(Refusal::NoKey));
+    }
+
+    /// The harm: a list that comes back each time is called taken away.
+    #[test]
+    fn a_removal_that_finds_a_list_each_time_ends_with_an_error() {
+        let d = TestDir::new("keys-again");
+        let f = ReadFolder::of(&Home::new(d.path()));
+        let (item, header) = key(1, &Right::ALL);
+        store(&f, [item]);
+        let old = std::fs::read(f.path(ReadFile::Keys)).unwrap();
+        crate::file::in_progress::watch(move |list| std::fs::write(list, &old).unwrap());
+        assert!(f.remove_keys().is_err());
+        assert_eq!(check(&f, Some(&header), T).err(), Some(Refusal::NoKey));
+    }
+
+    /// The harm: a command with an old lock, which had looked at the list before
+    /// this one changed it, put its own over it after this one had said that it
+    /// was done. Its new file is there before the rename here, and its rename
+    /// comes before the last look or after it.
+    #[test]
+    fn a_list_that_was_written_is_not_undone_by_one_made_ready_before() {
+        use std::fs::Permissions;
+        use std::os::unix::fs::PermissionsExt;
+        for is_early in [false, true] {
+            let d = TestDir::new("keys-undone");
+            let f = ReadFolder::of(&Home::new(d.path()));
+            let (item, header) = key(1, &Right::ALL);
+            store(&f, [item]);
+            let list = f.path(ReadFile::Keys);
+            let old = std::fs::read(&list).unwrap();
+            let ready = f.dir().join("keys.json.5.new");
+            let (late, at) = (ready.clone(), list.clone());
+            crate::file::in_progress::watch(move |path| {
+                if path != at {
+                    std::fs::write(&late, &old).unwrap();
+                    std::fs::set_permissions(&late, Permissions::from_mode(0o600)).unwrap();
+                } else if is_early {
+                    std::fs::rename(&late, path).unwrap();
+                }
+            });
+            let locked = f.lock(Duration::ZERO).unwrap();
+            let mut store = load(&f).unwrap().unwrap();
+            store.items.clear();
+            let saved = save(&locked, &mut store);
+            crate::file::in_progress::watch(|_| {});
+            assert_eq!(saved.is_err(), is_early);
+            assert!(std::fs::rename(&ready, &list).is_err());
+            assert_eq!(check(&f, Some(&header), T).is_ok(), is_early);
+        }
     }
 
     /// Two commands that both think that they have the lock, as one can whose
