@@ -1350,7 +1350,12 @@ It may be at most
 `TEHAS_WORK_TIMEOUT`, so no child outlives the cycle that spawned it: a longer
 one is refused with 78, because tehas would only see such a child when the
 cycle itself ended. Before the limit comes the cycle's deadline,
-`PI_ENSEMBLE_CYCLE_DEADLINE`: `TEHAS_WORK_TIMEOUT` less the handoff allowance.
+`PI_ENSEMBLE_CYCLE_DEADLINE`: `TEHAS_WORK_TIMEOUT` less the handoff allowance, and
+never later than 21600 seconds less it. For pi-rukas ends a run after 6 hours by
+itself, as `driver-wedged` and without the run's own result, and no setting moves that.
+So a limit over 21600 gives a cycle no more time to work. Where it is set, `tehas work` writes
+`TEHAS_WORK_TIMEOUT is <n>s, but pi-rukas ends a run after 6 hours by itself: the
+cycle's deadline counts from 21600s` into the cycle's log, and the cycle ends in order as with 21600.
 The allowance is 8 minutes, and pi-rukas is given it as
 `PI_ENSEMBLE_HANDOFF_TIMEOUT_MS`, so both sides count the same time for the
 handoff. pi-rukas bounds every step by the deadline. After it pi-rukas starts
@@ -1416,7 +1421,8 @@ the same way, with `the adapter's answer for its labels could not be read
 `tehas-cycle@.service` stops a cycle after 8 hours (`RuntimeMaxSec`), as the
 last bound for a hang that none of these reaches. The stop is a TERM, and the
 cycle is reported as one that stopped. A unit cannot read the instance's
-settings, so `TEHAS_WORK_TIMEOUT` may be at most 25200, 7 hours: a longer one
+settings, so `TEHAS_WORK_TIMEOUT` may be at most 25200, 7 hours (what lies over 21600 gives
+no more time, as said above): a longer one
 is refused with exit 78. The hour between is for the stop and the report.
 The 8 hours are wall-clock time from the unit's start, and time a cycle spends
 frozen counts toward them.
