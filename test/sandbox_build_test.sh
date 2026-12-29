@@ -239,12 +239,13 @@ done
 
 t_case "a base whose contract tehas work cannot use is not built on, and each gap is named"
 reset
-jq '.contracts.resultSchema.version = 6 | .verbs["work-lean"].flags -= ["--timeout"]' "$caps" >"$fx/caps.json"
+jq '.contracts.resultSchema.version = 6 | .verbs["work-lean"].flags -= ["--timeout", "--base"]' "$caps" >"$fx/caps.json"
 t_run "$build"
 t_eq "$t_rc" 1
 t_contains "$t_out" "does not support what tehas work needs, not building"
 t_contains "$t_out" "result schema version 6, not 5"
 t_contains "$t_out" "the flag --timeout"
+t_contains "$t_out" "the flag --base"
 t_lacks "$(t_calls docker)" "build --build-arg"
 
 t_case "a lean answer that names no restart anywhere still builds"

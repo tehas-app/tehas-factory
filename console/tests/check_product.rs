@@ -296,7 +296,7 @@ fn a_product_that_keeps_the_contract_passes_and_the_result_is_written() {
     let r = check(&w, &[]);
     assert_eq!(r.rc, 0);
     has(&r.out, "ok    origin");
-    has(&r.out, "ok    default  origin/HEAD is origin/main");
+    has(&r.out, "ok    default  cycles start from origin/main");
     has(&r.out, "ok    gate     .pi/verify-cmd: make test");
     has(&r.out, "no .pi/settings.json, the instance's model is used");
     let text = result(&w);
@@ -375,6 +375,78 @@ fn no_origin_head_named_with_the_command_that_sets_it() {
     let r = check(&w, &[]);
     assert_eq!(r.rc, 3);
     has(&r.out, "FAIL  default  origin/HEAD is not set");
+}
+
+/// The product's `release`, which keeps the contract where `main` does not, or
+/// the other way round.
+fn with_release(w: &World, main: &[&str], release: &[&str]) {
+    product(w, main);
+    let there = widget(w);
+    g_ok(Some(&there), &["checkout", "-q", "--orphan", "release"]);
+    g_ok(Some(&there), &["rm", "-rfq", "--ignore-unmatch", "."]);
+    for spec in release {
+        let (path, content) = spec.split_once('=').expect("path=content");
+        let file = there.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, format!("{content}\n")).unwrap();
+    }
+    g_ok(Some(&there), &["add", "-A"]);
+    g_ok(
+        Some(&there),
+        &["commit", "-q", "--allow-empty", "-m", "two"],
+    );
+    g_ok(
+        Some(&there),
+        &["update-ref", "refs/remotes/origin/release", "HEAD"],
+    );
+}
+
+/// Cycles start from TEHAS_BRANCH, so that is the branch looked at, whatever the
+/// default one holds.
+#[test]
+fn the_branch_that_cycles_start_from_is_checked_and_named() {
+    let w = host();
+    with_release(&w, &[], &good());
+    w.minimal(&["TEHAS_BRANCH=release"]);
+    let r = check(&w, &[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "ok    default  cycles start from origin/release");
+    has(&r.out, "ok    gate     .pi/verify-cmd: make test");
+
+    let w = host();
+    with_release(&w, &good(), &["README=words"]);
+    w.minimal(&["TEHAS_BRANCH=release"]);
+    let r = check(&w, &[]);
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(&r.out, "FAIL  agents   no AGENTS.md");
+}
+
+#[test]
+fn a_branch_that_the_checkout_does_not_have_is_a_failure_that_names_it() {
+    let w = host();
+    product(&w, &good());
+    w.minimal(&["TEHAS_BRANCH=release"]);
+    let r = check(&w, &[]);
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(&r.out, "no origin/release in ");
+}
+
+#[test]
+fn sandbox_the_gates_run_on_the_branch_that_cycles_start_from() {
+    let w = host();
+    let gate = format!(
+        ".pi/verify-cmd-full=test -f only-release && test \"$({GIT_BIN} rev-parse --abbrev-ref origin/HEAD)\" = origin/release"
+    );
+    with_release(
+        &w,
+        &good(),
+        &[&good()[..], &["only-release=yes", gate.as_str()]].concat(),
+    );
+    w.minimal(&["TEHAS_BRANCH=release"]);
+    docker_stub(&w, RUN_BASH);
+    let r = check(&w, &["--sandbox"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "ok    sandbox  the gates passed");
 }
 
 #[test]
@@ -503,7 +575,7 @@ fn golden_every_line_of_a_run_that_fails_each_check_and_the_result_file() {
     assert_eq!(
         r.out.replace(&w.t().display().to_string(), "@T"),
         "ok    origin   @T/home/tehas/repos/widget is a clone of acme/widget
-ok    default  origin/HEAD is origin/main
+ok    default  cycles start from origin/main
 FAIL  agents   no AGENTS.md: tehas init-product proposes one
 FAIL  gate     no command in .pi/verify-cmd: tehas init-product proposes one
 FAIL  model    .pi/settings.json is not valid JSON

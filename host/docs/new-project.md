@@ -340,8 +340,8 @@ tehas check-product
 tehas init-product
 ```
 
-`tehas check-product` says which files of the contract above the default
-branch lacks, and exits 3 when one is missing. `tehas init-product` writes the
+`tehas check-product` says which files of the contract above the branch that
+cycles start from lacks, and exits 3 when one is missing. `tehas init-product` writes the
 missing `AGENTS.md`, `.pi/verify-cmd` and `.pi/worktree-setup` on a branch and
 opens a pull request with the bot. The gate is guessed from the stack: check
 it, then merge it. See [tehas check-product](/tools-setup#tehas-check-product).
@@ -425,8 +425,8 @@ the image.
 
 `tehas setup` builds the sandbox image when there is none, it is not on the commit `PI_RUKAS_FOLLOW` resolves to or it was not built from the instance's `sandbox.Dockerfile` as it is now, then runs `tehas check-product --sandbox` once. It runs the product's
 install and its own gates inside the image, as the unprivileged user, with
-nothing mounted but a clone made as a cycle's is, with `origin/main` and
-`origin/HEAD`, and checks the contract files first. The install runs at the root
+nothing mounted but a clone made as a cycle's is, with the branch that
+cycles start from as `origin/<branch>` and `origin/HEAD`, and checks the contract files first. The install runs at the root
 of the clone and the gates in a worktree of it, as in a cycle. Both containers
 get the limits a cycle's container gets on this host (see
 [Limits and concurrency](/host#limits-and-concurrency)): `--memory` is the
