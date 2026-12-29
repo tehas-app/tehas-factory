@@ -1,0 +1,24 @@
+[Unit]
+Description=Tehas: the read interface, plain JSON over HTTPS for programs that read this factory
+
+[Service]
+NoNewPrivileges=yes
+# The part on the host and docker's client run in this unit. The part has room
+# for 128 connections: some 75M with the kernel's buffers of all of them. What
+# answers is a container with bounds of its own.
+MemoryMax=256M
+# Half of one processor, so that a flood at the port leaves the rest to the
+# factory's work.
+CPUQuota=50%
+# Off unless ~/.config/tehas/env says TEHAS_READ_SERVER=on: then the command
+# exits 0 and the unit stays stopped. What a new start does not mend ends it
+# with 78, and that is not restarted: the journal says why once, not every 5
+# seconds. A stop ends every process of the unit, so no KillMode= stands here:
+# the port closes, and docker's client ends the container.
+ExecStart=/bin/bash -c ". %h/tehas/env.sh && exec %h/tehas/bin/tehasbot read serve"
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=78
+
+[Install]
+WantedBy=default.target

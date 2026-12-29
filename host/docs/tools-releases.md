@@ -16,13 +16,13 @@ thin wrapper around the same arguments:
 
 ```
 TEHAS_PACK_ROOT='<checkout>' scripts/pack-release.sh <tag> <out dir> --console <path> \
-  --analytics <path> --mcp <path> --store <path> --attach <path> --commit <40 hex> \
+  --analytics <path> --mcp <path> --read <path> --store <path> --attach <path> --commit <40 hex> \
   --rukas-commit <40 hex>
 ```
 
-`--analytics`, `--mcp`, `--store` and `--attach` are the other four programs
+`--analytics`, `--mcp`, `--read`, `--store` and `--attach` are the other five programs
 `install.sh` puts in `libexec`, packed as `libexec/analytics`,
-`libexec/tehas-mcp`, `libexec/store` and `libexec/attach`. Each is optional,
+`libexec/tehas-mcp`, `libexec/tehas-read`, `libexec/store` and `libexec/attach`. Each is optional,
 and a tarball packed without one has none.
 `install.sh` makes and migrates the host's database with the store, so a
 tarball without it installs only on a host that has one.

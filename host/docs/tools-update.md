@@ -1034,7 +1034,7 @@ production host.
    mkdir -p ~/.config/environment.d
    echo 'TEHAS_TEST_FEATURES=work-orders' > ~/.config/environment.d/tehas-lab.conf
    systemctl --user daemon-reload
-   systemctl --user restart tehas-mcp.service   # the long-running units that are active
+   systemctl --user try-restart tehas-mcp.service tehas-read.service   # the long-running units that are active
    ```
 
    Names are separated by spaces. A word that is no building feature is

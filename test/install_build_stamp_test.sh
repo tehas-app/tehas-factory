@@ -43,7 +43,7 @@ rm -f "$T/calls/cargo"
 t_run "$part/install.sh"
 t_eq "$(t_calls cargo)" "build --release --locked --offline --quiet --manifest-path $part/console/Cargo.toml --target-dir $T/target -p console"
 
-t_case "the MCP server is built static and installed beside the console, with its own stamp"
+t_case "the MCP server and the read server are built static and installed beside the console, each with its own stamp"
 rm -f "$T/calls/cargo"
 echo "// changed" >>"$part/console/mcp/src/main.rs"
 t_run "$part/install.sh --check"
@@ -51,7 +51,8 @@ t_contains "$t_out" "differs: $th/libexec/tehas-mcp"
 t_lacks "$t_out" "differs: $th/libexec/console"
 t_run "$part/install.sh"
 t_eq "$t_rc" 0
-t_eq "$(t_calls cargo)" "build --release --locked --offline --quiet --manifest-path $part/console/Cargo.toml --target-dir $T/target --target x86_64-unknown-linux-musl -p tehas-mcp"
+t_eq "$(t_calls cargo)" "build --release --locked --offline --quiet --manifest-path $part/console/Cargo.toml --target-dir $T/target --target x86_64-unknown-linux-musl -p tehas-mcp
+build --release --locked --offline --quiet --manifest-path $part/console/Cargo.toml --target-dir $T/target --target x86_64-unknown-linux-musl -p tehas-mcp --bin tehas-read"
 t_eq "$(cat "$th/libexec/tehas-mcp")" "a tehas-mcp built from source"
 t_eq "$(stat -c %a "$th/libexec/tehas-mcp")" 755
 t_eq "$(cut -d' ' -f2 "$th/libexec/tehas-mcp.stamp")" "$(sha256sum <"$th/libexec/tehas-mcp" | cut -d' ' -f1)"

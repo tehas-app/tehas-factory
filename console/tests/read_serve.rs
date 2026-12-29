@@ -15,13 +15,19 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Once;
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Once};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use tehas_core::features::TEST_VAR;
 use tehas_core::home::Socket;
+use tehas_core::read_folder::{alive_text, ReadFile, ReadFolder, Written};
 use tehas_core::read_front::{Caller, LINE, SOCKET};
+use tehas_core::read_keys;
 use tehas_core::testing::write_exe;
+use tehas_core::time::now;
 use tehas_ops::read_serve;
+use tehas_ops::read_serve::look::{Bad, Clock, Looks};
 
 /// For what must come: long, so that a busy machine is no failure.
 const COMES: Duration = Duration::from_secs(20);
@@ -67,11 +73,21 @@ impl Host {
     fn of(world: World) -> Host {
         let host = Host(world);
         host.0.stub(DOCKER_BIN, DOCKER);
+        host.0.stub("timedatectl", r#"cat "$T/clock""#);
+        fs::write(host.at("clock"), "yes\n").unwrap();
         fs::write(host.at("processors"), "32\n").unwrap();
         host.front(FRONT);
         let pins = format!("CADDY_VERSION=2.8.4\nCADDY_DIGEST={}\n", digest());
         host.0.home_file("versions.env", &pins);
+        // The interface is still being built: a test names it.
+        host.0.env(TEST_VAR, "read-interface");
+        host.switch("on");
         host
+    }
+
+    /// `TEHAS_READ_SERVER` for the runs from here on.
+    fn switch(&self, word: &str) {
+        self.0.env("TEHAS_READ_SERVER", word);
     }
 
     fn at(&self, name: &str) -> PathBuf {
@@ -216,6 +232,70 @@ fn the_secret_values_reach_the_container_as_sums_by_name_and_are_counted() {
     }
 }
 
+// --- the setting ---------------------------------------------------------------
+
+/// The harm: a factory that was only updated has a new port open, or one that
+/// was switched off keeps it.
+#[test]
+fn it_is_off_unless_told_and_takes_away_a_container_that_was_left() {
+    let host = Host::new("read-serve-off");
+    for off in ["", "off", "0"] {
+        host.switch(off);
+        let run = host.serve();
+        assert_eq!((run.rc, run.out.as_str()), (0, ""), "{off:?}");
+        assert_eq!(host.seen("order"), "rm\n", "{off:?}");
+    }
+    assert!(!host.0.home.join("read").exists());
+    host.switch("1");
+    host.starts();
+}
+
+#[test]
+fn a_word_that_is_no_switch_is_78_and_named() {
+    let host = Host::new("read-serve-word");
+    host.switch("yes");
+    host.refuses(78, "TEHAS_READ_SERVER");
+}
+
+/// The harm: an update takes the port of a gate that worked, or a server that
+/// never comes up is started again every five seconds.
+#[test]
+fn a_gate_on_the_port_keeps_it_and_both_settings_are_named() {
+    let host = Host::new("read-serve-gate");
+    host.0.minimal(&["TEHAS_PLUGIN_GATE_ADDR=127.0.0.1:8083"]);
+    host.refuses(78, "TEHAS_READ_SERVER is on and TEHAS_PLUGIN_GATE_ADDR");
+    assert_eq!(host.seen("order"), "", "docker was asked");
+    host.0.minimal(&["TEHAS_PLUGIN_GATE_ADDR=127.0.0.1:8095"]);
+    host.starts();
+}
+
+/// Each line of the unit's service, comments left out. The harms: a flood at the
+/// port takes the factory's processor and memory; a start that cannot work is
+/// made every five seconds; a stop leaves a part that has the port.
+#[test]
+fn the_unit_has_its_bounds_and_ends_every_part() {
+    let file = common::root().join("host/systemd/tehas-read.service");
+    let unit = fs::read_to_string(file).unwrap();
+    let (_, service) = unit.split_once("[Service]\n").unwrap();
+    let (service, install) = service.split_once("\n[Install]\n").unwrap();
+    let mut lines: Vec<&str> = service
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    lines.sort_unstable();
+    let want = [
+        "CPUQuota=50%",
+        "ExecStart=/bin/bash -c \". %h/tehas/env.sh && exec %h/tehas/bin/tehasbot read serve\"",
+        "MemoryMax=256M",
+        "NoNewPrivileges=yes",
+        "Restart=on-failure",
+        "RestartPreventExitStatus=78",
+        "RestartSec=5",
+    ];
+    assert_eq!(lines, want);
+    assert_eq!(install, "WantedBy=default.target\n");
+}
+
 // --- what it refuses ---------------------------------------------------------
 
 /// The harm: both doors show a secret alike, because its file was passed over
@@ -288,6 +368,186 @@ fn the_part_on_the_host_gets_its_words_and_no_setting() {
         folder.display()
     );
     has(&words, &start);
+}
+
+// --- the look before the start ------------------------------------------------
+
+const HOUR: i64 = 3600;
+
+impl Host {
+    fn read(&self) -> ReadFolder {
+        ReadFolder::of(&self.0.at())
+    }
+
+    fn put_time(&self, at: i64) {
+        let folder = self.read();
+        let locked = folder.lock(COMES).unwrap();
+        locked
+            .write(ReadFile::Alive, alive_text(at).as_bytes())
+            .unwrap();
+    }
+
+    /// The certificate and a key, made as a person makes them.
+    fn with_a_key(name: &str) -> (Host, String) {
+        let host = Host::new(name);
+        host.done("read-cert", &["make"]);
+        let words = ["make", "--name", "north", "--rights", "status", "--json"];
+        let made = host.done("read-key", &words);
+        let (_, key) = made.split_once("\"key\":\"").unwrap();
+        (host, key.split('"').next().unwrap().to_string())
+    }
+
+    #[track_caller]
+    fn done(&self, verb: &str, words: &[&str]) -> String {
+        let run = self.0.tehas(verb, words);
+        assert_eq!(run.rc, 0, "{verb} {words:?}");
+        run.out
+    }
+
+    fn opens(&self, key: &str) -> bool {
+        let header = format!("Bearer {key}");
+        read_keys::check(&self.read(), Some(&header), now()).is_ok()
+    }
+
+    /// Whether a line of a private key of the folder stands in `text`.
+    fn shows_a_private_key(&self, text: &str) -> bool {
+        let file = fs::read_to_string(self.read().path(ReadFile::Current)).unwrap();
+        let key = file.split("-----END PRIVATE KEY").next().unwrap();
+        let mut lines = key.lines().skip(1).filter(|l| l.len() > 16).peekable();
+        assert!(lines.peek().is_some());
+        lines.any(|line| text.contains(line)) || text.contains("PRIVATE KEY")
+    }
+}
+
+/// The harm: a factory that is switched on before it has a key does not start,
+/// or has a key that nobody made.
+#[test]
+fn a_new_factory_starts_with_a_certificate_and_no_key() {
+    let host = Host::new("read-serve-first");
+    let run = host.starts();
+    has(&run.out, "the read interface's first certificate is made");
+    let current = fs::read(host.read().path(ReadFile::Current)).unwrap();
+    assert!(!host.shows_a_private_key(&run.out));
+    assert!(!host.shows_a_private_key(&host.seen("run.words")));
+    assert!(!host.read().path(ReadFile::Keys).exists());
+    has(&host.done("read-key", &["list"]), "no keys");
+    // It is made once.
+    lacks(&host.starts().out, "first certificate");
+    let again = fs::read(host.read().path(ReadFile::Current)).unwrap();
+    assert!(current == again, "the certificate was made anew");
+}
+
+/// The harm: every reader is locked out without a word.
+#[test]
+fn a_broken_certificate_is_78_and_stays_as_it_is() {
+    let host = Host::new("read-serve-broken");
+    host.starts();
+    let path = host.read().path(ReadFile::Current);
+    let half = fs::read(&path).unwrap()[..200].to_vec();
+    fs::write(&path, &half).unwrap();
+    host.refuses(78, "make a new one (tehas read-cert make)");
+    assert!(fs::read(&path).unwrap() == half);
+}
+
+/// The harm: a machine that was restored takes old keys before a person has
+/// come.
+#[test]
+fn an_old_state_keeps_the_port_shut_until_a_person_confirms_it() {
+    let (host, key) = Host::with_a_key("read-serve-old");
+    let old = now() - 2 * HOUR;
+    host.put_time(old);
+    host.refuses(78, "tehas read confirm");
+    assert_eq!(host.read().written(), Written::At(old));
+    has(&host.done("read", &["confirm"]), "confirmed");
+    host.starts();
+    assert!(host.opens(&key));
+}
+
+/// The harm: a key that was taken out is good again after a restore, though the
+/// written steps were run.
+#[test]
+fn after_a_restore_the_steps_shut_out_the_old_keys_and_the_port_opens() {
+    let (host, key) = Host::with_a_key("read-serve-restore");
+    let old_pin = host.done("read-cert", &["show"]);
+    host.put_time(now() - 2 * HOUR);
+    host.refuses(78, "tehas help read-cert");
+    host.done("read-key", &["remove", "--all"]);
+    host.done("read-cert", &["make", "--replace"]);
+    // The switch is not done.
+    let run = host.0.tehas("read", &["confirm"]);
+    assert_eq!(run.rc, 1, "{}", run.out);
+    has(&run.out, "tehas read-cert switch --to ");
+    let (_, pin) = run.out.split_once("--to ").unwrap();
+    let pin = &pin[..64];
+    lacks(&old_pin, pin);
+    host.done("read-cert", &["switch", "--to", pin]);
+    host.done("read", &["confirm"]);
+    host.starts();
+    assert!(!host.opens(&key));
+}
+
+/// The harm: the machine makes its own fresh time, or a certificate, and takes
+/// old keys.
+#[test]
+fn with_keys_and_no_time_the_port_stays_shut_and_nothing_is_made() {
+    let (host, _) = Host::with_a_key("read-serve-gone");
+    let files = [ReadFile::Alive, ReadFile::Current].map(|file| host.read().path(file));
+    for file in &files {
+        fs::remove_file(file).unwrap();
+    }
+    host.refuses(78, "no written time");
+    for file in &files {
+        assert!(!file.exists(), "{file:?}");
+    }
+    host.put_time(now() + 20);
+    host.starts();
+}
+
+/// The harm: a folder that stood open to every account is closed without a
+/// word, and what was read or put there is trusted.
+#[test]
+fn a_folder_of_the_keys_that_others_can_open_is_78_and_not_mended() {
+    let (host, _) = Host::with_a_key("read-serve-open");
+    let folder = host.read().dir().to_path_buf();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o777)).unwrap();
+    host.refuses(78, "the port stays shut");
+    assert_eq!(mode(&folder), 0o777);
+}
+
+/// The harm: a stolen key that was taken out is good again with an old list.
+#[test]
+fn an_old_list_is_put_right_at_the_start_and_one_without_its_log_is_78() {
+    let (host, key) = Host::with_a_key("read-serve-list");
+    let list = host.read().path(ReadFile::Keys);
+    let old = fs::read(&list).unwrap();
+    host.done("read-key", &["remove", "--all"]);
+    fs::write(&list, &old).unwrap();
+    assert!(host.opens(&key));
+    host.starts();
+    assert!(!host.opens(&key));
+
+    fs::write(&list, &old).unwrap();
+    fs::remove_file(host.read().log_dir().join("keys.log")).unwrap();
+    host.refuses(78, "tehas read-key list");
+    assert!(!host.opens(&key));
+}
+
+/// The harm: a machine that starts before its clock is right stays without the
+/// interface, or compares with a wrong time.
+#[test]
+fn it_waits_for_the_clock_with_the_port_shut() {
+    let host = Host::new("read-serve-clock");
+    // The clock is right from the fourth question on.
+    host.0.stub(
+        "timedatectl",
+        r#"echo asked >>"$T/asked"
+[ "$(wc -l <"$T/asked")" -lt 4 ] && echo no || echo yes
+if [ -e "$T/front.pid" ]; then echo early >"$T/early"; fi"#,
+    );
+    let run = host.starts();
+    has(&run.out, "until the system says that its clock is");
+    assert!(host.seen("asked").lines().count() >= 4);
+    assert!(!host.at("early").exists());
 }
 
 // --- how it ends --------------------------------------------------------------
@@ -370,6 +630,15 @@ fn kill(pid: &str) {
     assert!(ended.unwrap().success());
 }
 
+/// Looks without a pause to speak of, each of which finds what `look` says.
+fn looks(look: impl FnMut() -> Result<(), Bad> + Send + 'static) -> Looks {
+    Looks {
+        every: Duration::from_millis(20),
+        apart: Duration::from_millis(1),
+        look: Box::new(look),
+    }
+}
+
 /// The two parts with the real front, ended by the thread's end.
 struct Both {
     host: Host,
@@ -379,8 +648,11 @@ struct Both {
 
 impl Both {
     fn new() -> Both {
-        let host = Host::of(World::short());
-        host.0.stub(DOCKER_BIN, STAYS);
+        Both::of(Host::of(World::short()), STAYS)
+    }
+
+    fn of(host: Host, docker: &str) -> Both {
+        host.0.stub(DOCKER_BIN, docker);
         host.front(&format!(
             "echo $$ >\"$T/front.pid\"\nexec '{}' \"$@\"",
             front_binary().display()
@@ -397,6 +669,10 @@ impl Both {
     }
 
     fn start(&self) -> JoinHandle<u8> {
+        self.start_with(looks(|| Ok(())))
+    }
+
+    fn start_with(&self, looks: Looks) -> JoinHandle<u8> {
         for name in ["front.pid", "run.pid"] {
             let _ = fs::remove_file(self.host.at(name));
         }
@@ -406,11 +682,11 @@ impl Both {
             digest: digest(),
             cpus: "1".to_string(),
             private: vec![],
-            sums: "none".to_string(),
+            sums: tehas_core::mask::sums_line_of(&[], &[7; 16]),
         };
         let docker = self.host.at("bin").join(DOCKER_BIN).display().to_string();
         let at = self.at;
-        thread::spawn(move || read_serve::run(&run, at, &docker))
+        thread::spawn(move || read_serve::run(&run, at, &docker, looks))
     }
 
     /// The process ids of the part on the host and of docker's client, once a
@@ -477,4 +753,241 @@ fn a_port_that_is_taken_is_78_and_starts_no_container() {
     };
     assert_eq!(both.start().join().unwrap(), 78);
     assert!(!both.host.at("run.pid").exists());
+}
+
+// --- both real parts --------------------------------------------------------------
+
+/// `run` starts the container's program as this process, with the folders of
+/// its mounts in their places in the arguments. The rest is [`DOCKER`]'s.
+const RUNS_IT: &str = r#"case "$1" in
+info) echo 2 ;;
+run)
+  mounts=() given=("$@")
+  for ((i = 0; i < ${#given[@]}; i++)); do
+    [ "${given[i]}" != -v ] || mounts+=("${given[i + 1]}")
+    [ "${given[i]}" != serve ] || break
+  done
+  words=()
+  for word in "${given[@]:i}"; do
+    if [ "$word" = /tehas ]; then word=$T/home/tehas; fi
+    for mount in "${mounts[@]}"; do
+      IFS=: read -r from to _ <<<"$mount"
+      if [[ $word == "$to"/* ]]; then word=$from${word#"$to"}; fi
+    done
+    words+=("$word")
+  done
+  exec env -i TEHAS_MCP_MASK="$TEHAS_MCP_MASK" "$(cat "$T/program")" "${words[@]}" ;;
+esac"#;
+
+/// What an HTTPS client gets, and the status on a line of its own.
+fn ask(more: &[&str]) -> String {
+    let out = Command::new("curl")
+        .args(["-sSk", "--noproxy", "*", "--max-time", "20"])
+        .args(["-w", "\n%{http_code}"])
+        .args(more)
+        .output()
+        .unwrap();
+    let said = [out.stdout, out.stderr].concat();
+    String::from_utf8_lossy(&said).into_owned()
+}
+
+/// The whole of it in a new folder, through the command and both real programs:
+/// it makes its certificate, has no key, opens its port and knows nobody. The harm:
+/// the first start waits for a key, or without one lets everyone read.
+#[test]
+fn in_a_new_folder_with_no_key_it_starts_and_refuses_everything() {
+    let host = Host::of(World::short());
+    let program = front_binary().display().to_string();
+    host.0.stub(DOCKER_BIN, RUNS_IT);
+    fs::write(host.at("program"), &program).unwrap();
+    // The command names the interface's own port. A test never opens that one.
+    let (_kept, at) = own_port();
+    host.front(&format!(
+        "echo $$ >\"$T/front.pid\"\n[ \"$3\" = 127.0.0.1:8083 ] || exit 99\nexec '{program}' \"${{@:1:2}}\" {at} \"${{@:4}}\""
+    ));
+    let front = host.at("front.pid");
+    let asked = thread::spawn(move || {
+        until("the open port", || TcpStream::connect(at).ok());
+        let key = format!("Authorization: Bearer {}", "k".repeat(43));
+        let mut said = Vec::new();
+        for route in ["status", "issues", "nothing"] {
+            let url = format!("https://{at}/v1/{route}");
+            said.extend([ask(&[&url]), ask(&["-H", &key, &url])]);
+        }
+        kill(&fs::read_to_string(front).unwrap());
+        said
+    });
+    let run = host.serve();
+    for said in asked.join().unwrap() {
+        assert!(said.ends_with("\n401"), "{said}\n{}", run.out);
+        has(&said, "no-key");
+    }
+    assert_eq!(run.rc, 1, "{}", run.out);
+    assert!(refuses(at));
+    assert!(!host.0.home.join("read/keys.json").exists());
+}
+
+// --- the look while it runs ------------------------------------------------------
+
+fn is_bad(why: &str) -> Result<(), Bad> {
+    Err(Bad::State(why.to_string()))
+}
+
+/// The harm: a command at work, which one look can catch, takes the interface
+/// from every reader.
+#[test]
+fn one_bad_look_closes_nothing_and_two_close_the_port_with_78() {
+    let both = Both::new();
+    let count = Arc::new(AtomicUsize::new(0));
+    let (shut, seen) = (Arc::new(AtomicUsize::new(0)), count.clone());
+    let is_shut = shut.clone();
+    let run = both.start_with(looks(move || {
+        let n = seen.fetch_add(1, Ordering::SeqCst);
+        if n % 2 == 0 || is_shut.load(Ordering::SeqCst) > 0 {
+            is_bad("a bad look")
+        } else {
+            Ok(())
+        }
+    }));
+    let (front, docker, _held) = both.serves();
+    let from = count.load(Ordering::SeqCst);
+    until("ten more looks", || {
+        (count.load(Ordering::SeqCst) > from + 10).then_some(())
+    });
+    assert!(!run.is_finished(), "one bad look ended it");
+    TcpStream::connect(both.at).unwrap();
+
+    shut.store(1, Ordering::SeqCst);
+    assert_eq!(run.join().unwrap(), 78);
+    assert!(refuses(both.at));
+    assert!(!is_there(&front) && !is_there(&docker));
+}
+
+/// The harm: a machine that was saved with its memory wakes with the port open
+/// and takes old keys.
+#[test]
+fn a_clock_that_jumps_while_it_runs_closes_the_port_and_writes_no_time() {
+    let both = Both::new();
+    both.host.done("read-cert", &["make"]);
+    for folder in ["live", "mcp"] {
+        fs::create_dir_all(both.host.0.home.join(folder)).unwrap();
+    }
+    let begun = now();
+    let ahead = Arc::new(AtomicI64::new(60));
+    let jump = ahead.clone();
+    let clock = Clock {
+        now: Box::new(move || begun + jump.load(Ordering::SeqCst)),
+        synchronised: Box::new(|| true),
+    };
+    let home = both.host.0.home.display().to_string();
+    let run = both.start_with(Looks {
+        every: Duration::from_millis(20),
+        apart: Duration::from_millis(1),
+        ..Looks::of(&home, clock)
+    });
+    let (_front, _docker, _held) = both.serves();
+    let written = |at: i64| (both.host.read().written() == Written::At(at)).then_some(());
+    until("the written time", || written(begun + 60));
+    ahead.store(120, Ordering::SeqCst);
+    until("the next written time", || written(begun + 120));
+    assert!(!run.is_finished());
+
+    ahead.store(120 + 2 * HOUR, Ordering::SeqCst);
+    assert_eq!(run.join().unwrap(), 78);
+    assert!(refuses(both.at));
+    assert_eq!(both.host.read().written(), Written::At(begun + 120));
+}
+
+/// The harm: a container that died leaves the port open for as long as a look
+/// waits for a lock or a disk.
+#[test]
+fn a_look_that_takes_long_does_not_delay_the_watch() {
+    let both = Both::new();
+    let (hold, held) = mpsc::channel::<()>();
+    let (tell, looking) = mpsc::channel();
+    let run = both.start_with(looks(move || {
+        let _ = tell.send(());
+        let _ = held.recv();
+        Ok(())
+    }));
+    let (front, docker, _held) = both.serves();
+    looking.recv_timeout(COMES).unwrap();
+    until("the container", || {
+        both.host.at("made").exists().then_some(())
+    });
+    kill(&docker);
+    until("the end", || run.is_finished().then_some(()));
+    assert_eq!(run.join().unwrap(), 1);
+    assert!(!is_there(&front));
+    assert!(refuses(both.at));
+    drop(hold);
+}
+
+// --- the whole of it, but for docker -----------------------------------------------
+
+/// The container's stand-in is the real server, on the same home.
+const SERVES: &str = r#"#!/bin/bash
+case "$1" in
+rm) if [ -s "$T/run.pid" ]; then kill -KILL "$(cat "$T/run.pid")" 2>/dev/null; fi ;;
+run)
+  echo $$ >"$T/run.pid"
+  exec "$(cat "$T/server")" serve --home "$(cat "$T/home.name")" --front "$(cat "$T/door.name")" ;;
+esac"#;
+
+/// The answer to a request, by curl, empty without one. The header goes to it
+/// on its input.
+fn answer_of(at: SocketAddr, header: Option<&str>) -> String {
+    let mut curl = Command::new("curl")
+        .args(["-q", "-s", "-k", "--noproxy", "*", "--max-time", "10"])
+        .args(["-K", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut asked = format!("url = \"https://{at}/v1/status\"\n");
+    if let Some(header) = header {
+        asked.push_str(&format!("header = \"Authorization: Bearer {header}\"\n"));
+    }
+    let mut input = curl.stdin.take().unwrap();
+    input.write_all(asked.as_bytes()).unwrap();
+    drop(input);
+    let out = curl.wait_with_output().unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// The harm: a factory that was only just switched on answers someone.
+#[test]
+fn a_new_factory_refuses_every_request_until_a_key_is_made() {
+    let host = Host::of(World::short());
+    host.starts();
+    let texts = [
+        ("server", front_binary()),
+        ("home.name", host.0.home.clone()),
+        ("door.name", host.door().join(SOCKET)),
+    ];
+    for (name, path) in texts {
+        fs::write(host.at(name), path.display().to_string()).unwrap();
+    }
+    let both = Both::of(host, SERVES);
+    let run = both.start();
+    let refusal = include_str!("../../api/read-problem.no-key.json");
+    let refusal: serde_json::Value = serde_json::from_str(refusal).unwrap();
+    let is_refused = |header: Option<&str>| {
+        let answer: serde_json::Value =
+            serde_json::from_str(&answer_of(both.at, header)).unwrap_or_default();
+        answer == refusal
+    };
+    until("the first answer", || is_refused(None).then_some(()));
+    let nobodys = format!("{}0a1b2c3d_{}", read_keys::PREFIX, "x".repeat(43));
+    for header in ["", "x", &nobodys] {
+        assert!(is_refused(Some(header)));
+    }
+    // So the refusal is not what every request gets.
+    let words = ["make", "--name", "north", "--rights", "status", "--json"];
+    let made = both.host.done("read-key", &words);
+    let (_, key) = made.split_once("\"key\":\"").unwrap();
+    let answer = answer_of(both.at, key.split('"').next());
+    assert!(!answer.is_empty() && !answer.contains("no-key"));
+    kill(&both.host.seen("run.pid"));
+    assert_eq!(run.join().unwrap(), 1);
 }
